@@ -1,6 +1,9 @@
 ﻿using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Extensions;
+using AiDotNet.Models.Options;
+using AiDotNet.Optimizers;
+using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.LinearAlgebra;
 
 namespace AiDotNet.TimeSeries.AnomalyDetection;
@@ -17,10 +20,11 @@ namespace AiDotNet.TimeSeries.AnomalyDetection;
 /// </para>
 /// <para>
 /// Key components:
-/// - LSTM Encoder: Compresses time series into latent space
+/// - LSTM Encoder: an LSTM run over the window, one value per step; its last hidden state gives the latent mean and log-variance
 /// - Latent Space: Probabilistic representation (mean and variance)
-/// - LSTM Decoder: Reconstructs time series from latent representation
-/// - Anomaly Detection: Based on reconstruction error and KL divergence
+/// - LSTM Decoder: an LSTM fed the latent sample at every step, with a linear head per step reconstructing the window
+/// - Training: the negative ELBO (reconstruction MSE + KLWeight * KL) with Adam on the gradient tape
+/// - Anomaly Detection: the reconstruction error of the window decoded from the posterior mean
 /// </para>
 /// <para><b>For Beginners:</b> LSTM-VAE is like a compression and decompression system for time series:
 /// 1. The encoder "compresses" your time series into a simpler representation
@@ -59,10 +63,23 @@ public partial class LSTMVAE<T> : TimeSeriesModelBase<T>
 
     private static readonly INumericOperations<T> _numOps = MathHelper.GetNumericOperations<T>();
 
-    // Encoder (Tensor-based)
+    // Log-variance bounds applied before exponentiating (see Forward).
+    private const double LogVarianceFloor = -30.0;
+    private const double LogVarianceCeiling = 20.0;
+
+    // Windows scored per forward pass when calibrating the threshold: bounds the recurrent state and reconstruction
+    // tensors whatever the number of training rows.
+    private const int CalibrationChunkRows = 1024;
+
+    // The window width the encoder and decoder were built for. The options object stays caller-owned and mutable, so
+    // training, padding and scoring read this construction-time value: a later edit of WindowSize cannot make the
+    // windows narrower or wider than the decoder's reconstruction.
+    private readonly int _windowSize;
+
+    // Encoder: an LSTM over the window's values, then the mean and log-variance heads on its last hidden state.
     private LSTMEncoderTensor<T> _encoder;
 
-    // Decoder (Tensor-based)
+    // Decoder: an LSTM fed the latent at every step, with a linear head per step.
     private LSTMDecoderTensor<T> _decoder;
 
     // Anomaly threshold
@@ -76,195 +93,121 @@ public partial class LSTMVAE<T> : TimeSeriesModelBase<T>
     {
         _options = options;
         Options = _options;
+        if (_options.WindowSize <= 0) throw new ArgumentException("WindowSize must be positive.", nameof(options));
+        if (_options.LatentDim <= 0) throw new ArgumentException("LatentDim must be positive.", nameof(options));
+        if (_options.HiddenSize <= 0) throw new ArgumentException("HiddenSize must be positive.", nameof(options));
+        if (_options.BatchSize <= 0) throw new ArgumentException("BatchSize must be positive.", nameof(options));
 
-        _encoder = new LSTMEncoderTensor<T>(_options.WindowSize, _options.LatentDim, _options.HiddenSize, SeedOr(42));
-        _decoder = new LSTMDecoderTensor<T>(_options.LatentDim, _options.WindowSize, _options.HiddenSize, SeedOr(42));
+        _windowSize = _options.WindowSize;
+        _encoder = new LSTMEncoderTensor<T>(_windowSize, _options.LatentDim, _options.HiddenSize, SeedOr(42));
+        _decoder = new LSTMDecoderTensor<T>(_options.LatentDim, _windowSize, _options.HiddenSize, SeedOr(43));
 
         _reconstructionThreshold = _numOps.FromDouble(0.1);
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Trains the encoder and decoder by minimizing the negative evidence lower bound with Adam, one batch of
+    /// windows (the input's rows) per step.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The per-window loss is <c>(1/n) Σ_t (x_t − x̂_t)² + KLWeight · KL</c> with
+    /// <c>KL = −½ Σ_j (1 + logσ²_j − μ_j² − σ²_j)</c>, averaged over the batch. The reconstruction term is the
+    /// Gaussian negative log-likelihood of a fixed-variance decoder up to constants (Park et al. 2018 score the same
+    /// reconstruction error), taken as a per-value mean so it does not grow with the window, and the KL term is the
+    /// closed-form divergence of the diagonal posterior from N(0, I) (Kingma &amp; Welling 2014), weighted by
+    /// <see cref="LSTMVAEOptions{T}.KLWeight"/> (β of β-VAE).
+    /// </para>
+    /// <para>
+    /// The decoder reads the reparametrised sample z = μ + exp(½ logσ²) · ε, ε ~ N(0, I) drawn from the model's
+    /// seeded random generator. ε travels in the batch tensor itself, so a compiled training plan sees a fresh
+    /// draw on every replay. After training the anomaly threshold is the 95th percentile of the training windows'
+    /// (deterministic) scores, scored in bounded chunks.
+    /// </para>
+    /// <para>
+    /// A callback or patience stop ends the epochs early and still calibrates the threshold for the weights reached.
+    /// A cancellation (the caller's token or MaxTrainingTimeSeconds) stops the run before calibration, and the weights
+    /// and threshold are rolled back to the detector the run started from, so the model never pairs partially
+    /// updated weights with a threshold calibrated for other weights.
+    /// </para>
+    /// </remarks>
     protected override void TrainCore(Matrix<T> x, Vector<T> y)
     {
-        T learningRate = _numOps.FromDouble(_options.LearningRate);
-        List<T> reconstructionErrors = new List<T>();
+        int window = _windowSize, latent = _options.LatentDim;
+        if (x.Rows == 0) throw new ArgumentException("LSTM-VAE needs at least one training window.", nameof(x));
+        int observed = Math.Min(x.Columns, window);
 
-        // Hoist the RNG out of the per-sample loop. The original code called
-        // RandomHelper.CreateSeededRandom(42 + epoch * 10000 + i) on EVERY
-        // sample, allocating a fresh Mersenne-style generator each time.
-        // A single deterministic RNG keyed off a fixed seed gives reproducible
-        // training while saving Epochs × x.Rows allocations.
-        var random = RandomHelper.CreateSeededRandom(SeedOr(42));
-
-        for (int epoch = 0; epoch < _options.Epochs; epoch++)
+        // The dataset is allocated outside the base training TensorArena (as DeepANT's): the first step's tape
+        // disposal resets that arena, and a padded window tensor built inside it would be overwritten before the
+        // second batch and the threshold calibration read it.
+        Tensor<T> windows;
+        using (AiDotNet.Tensors.Helpers.TensorArena.Suspend())
         {
-            reconstructionErrors.Clear();
-
-            // Process in batches
-            for (int batchStart = 0; batchStart < x.Rows; batchStart += _options.BatchSize)
-            {
-                int batchEnd = Math.Min(batchStart + _options.BatchSize, x.Rows);
-                int batchSize = batchEnd - batchStart;
-
-                // Reset gradient accumulators
-                _encoder.ResetGradients();
-                _decoder.ResetGradients();
-
-                // Accumulate gradients over batch
-                for (int i = batchStart; i < batchEnd; i++)
-                {
-                    Vector<T> input = x.GetRow(i);
-
-                    // Forward pass with caching
-                    var (mean, logVar, hidden) = _encoder.EncodeWithCache(input);
-
-                    // Reparameterization trick: z = mean + std * epsilon, where
-                    // std = exp(0.5 * logVar). Done with span-level access so
-                    // the per-element ops bypass the deferred-materializer
-                    // monitor (the same lock contention that profiling on
-                    // PR #1184 showed dominated this method's wall-clock).
-                    using var z = new Tensor<T>(mean._shape);
-                    // epsilon and sigma are kept because the reparameterization gradient needs them:
-                    // z = mu + sigma * eps means dz/dlogVar = 0.5 * sigma * eps. Regenerating eps
-                    // after the forward would differentiate a DIFFERENT sample than the one decoded.
-                    using var epsilon = new Tensor<T>(mean._shape);
-                    using var sigma = new Tensor<T>(mean._shape);
-                    var clampedActive = new bool[mean.Length];
-                    {
-                        var meanSpan = mean.Data.Span;
-                        var lvSpan = logVar.Data.Span;
-                        var zSpan = z.Data.Span;
-                        T half = _numOps.FromDouble(0.5);
-
-                        // CLAMP THE LOG-VARIANCE BEFORE EXPONENTIATING. exp(0.5 * logVar) is unbounded
-                        // above: logVar is a free network output, so nothing stops the encoder from
-                        // driving it past the exponent's range during training. At logVar ~ 710 the
-                        // double overflows to +Infinity, std becomes Infinity, and z = mean + std * eps
-                        // is Infinity or NaN -- which then flows through the decoder into the forecast
-                        // (the observed "Out-of-sample forecast contains NaN or Infinity").
-                        //
-                        // Clamping to [-30, 20] is the standard guard for a diagonal-Gaussian latent:
-                        // CompVis latent-diffusion's DiagonalGaussianDistribution applies exactly
-                        // torch.clamp(logvar, -30.0, 20.0) before deriving std, and the same bounds are
-                        // conventional across VAE implementations. They are deliberately wide rather
-                        // than tuned -- exp(20/2) is about 2.2e4 and exp(-30/2) about 3.1e-7, so every
-                        // variance a healthy encoder actually produces passes through untouched and
-                        // only the divergent tail is bounded. The lower bound matters too: an
-                        // unbounded-below logVar underflows std to exactly 0, which silently removes
-                        // the sampling noise that makes this a VAE rather than an autoencoder.
-                        T logVarFloor = _numOps.FromDouble(-30.0);
-                        T logVarCeiling = _numOps.FromDouble(20.0);
-
-                        var epsSpan = epsilon.Data.Span;
-                        var sigmaSpan = sigma.Data.Span;
-
-                        for (int j = 0; j < mean.Length; j++)
-                        {
-                            T clampedLogVar = lvSpan[j];
-                            if (_numOps.LessThan(clampedLogVar, logVarFloor)) { clampedLogVar = logVarFloor; clampedActive[j] = true; }
-                            else if (_numOps.GreaterThan(clampedLogVar, logVarCeiling)) { clampedLogVar = logVarCeiling; clampedActive[j] = true; }
-
-                            T std = _numOps.Exp(_numOps.Multiply(half, clampedLogVar));
-                            T eps = _numOps.FromDouble(random.NextGaussian());
-                            sigmaSpan[j] = std;
-                            epsSpan[j] = eps;
-                            zSpan[j] = _numOps.Add(meanSpan[j], _numOps.Multiply(std, eps));
-                        }
-                    }
-
-                    // Decode with caching
-                    var (reconstruction, decoderHidden) = _decoder.DecodeWithCache(z);
-
-                    // Compute reconstruction error
-                    T error = ComputeReconstructionError(input, reconstruction);
-                    reconstructionErrors.Add(error);
-
-                    // BACKPROPAGATION OF THE ELBO. This block previously did not exist: the loop
-                    // reset the gradient accumulators, ran the forward, and called ApplyGradients on
-                    // accumulators nothing had written, so every update was `w -= lr/batch * 0` and
-                    // the model never left its initialization. Nothing in the file wrote a gradient.
-                    //
-                    // The objective is the standard VAE bound (Kingma & Welling, arXiv:1312.6114),
-                    // maximised as a minimised loss:
-                    //     L = ||x - x_hat||^2 / n  +  beta * KL(q(z|x) || N(0, I))
-                    //     KL = -0.5 * sum_j (1 + logVar_j - mu_j^2 - exp(logVar_j))
-                    // with the Gaussian-likelihood reconstruction term reducing to MSE, exactly as
-                    // ComputeReconstructionError already measures it, and the LSTM-VAE anomaly
-                    // formulation of Park et al. (RA-L 2018) scoring by that same reconstruction term.
-                    int reconLength = Math.Min(input.Length, reconstruction.Length);
-                    T reconScale = _numOps.FromDouble(reconLength > 0 ? 2.0 / reconLength : 0.0);
-
-                    // dL/dx_hat = 2 (x_hat - x) / n
-                    using var dOutput = new Tensor<T>(reconstruction._shape);
-                    {
-                        var dOutSpan = dOutput.Data.Span;
-                        var reconSpan = reconstruction.Data.Span;
-                        for (int j = 0; j < reconLength; j++)
-                        {
-                            dOutSpan[j] = _numOps.Multiply(reconScale, _numOps.Subtract(reconSpan[j], input[j]));
-                        }
-                    }
-
-                    using var dLatent = _decoder.AccumulateGradients(z, decoderHidden, dOutput);
-
-                    // Reparameterization + KL, per latent coordinate.
-                    using var dMean = new Tensor<T>(mean._shape);
-                    using var dLogVar = new Tensor<T>(logVar._shape);
-                    {
-                        var dLatentSpan = dLatent.Data.Span;
-                        var dMeanSpan = dMean.Data.Span;
-                        var dLogVarSpan = dLogVar.Data.Span;
-                        var meanSpan = mean.Data.Span;
-                        var sigmaSpan = sigma.Data.Span;
-                        var epsSpan = epsilon.Data.Span;
-                        T half = _numOps.FromDouble(0.5);
-                        T beta = _numOps.FromDouble(_options.KLWeight);
-
-                        for (int j = 0; j < mean.Length; j++)
-                        {
-                            // z = mu + sigma * eps  =>  dz/dmu = 1, dz/dlogVar = 0.5 * sigma * eps.
-                            T dz = dLatentSpan[j];
-                            T dLogVarFromRecon = _numOps.Multiply(
-                                dz, _numOps.Multiply(half, _numOps.Multiply(sigmaSpan[j], epsSpan[j])));
-
-                            // d/dmu KL = mu ; d/dlogVar KL = 0.5 * (exp(logVar) - 1).
-                            // sigma was computed from the clamped log-variance, so sigma^2 is the
-                            // same bounded exp(clampedLogVar) used by the forward distribution. Using
-                            // exp(raw logVar) here defeated the forward clamp and overflowed the
-                            // gradient when an encoder coordinate had already diverged.
-                            T dMeanFromKL = _numOps.Multiply(beta, meanSpan[j]);
-                            T boundedVariance = _numOps.Multiply(sigmaSpan[j], sigmaSpan[j]);
-                            T dLogVarFromKL = _numOps.Multiply(
-                                beta,
-                                _numOps.Multiply(half, _numOps.Subtract(boundedVariance, _numOps.One)));
-
-                            dMeanSpan[j] = _numOps.Add(dz, dMeanFromKL);
-
-                            // A saturated clamp has zero local derivative, so the reconstruction path
-                            // contributes nothing there. Keep a bounded KL restoring gradient so a
-                            // diverged coordinate can return to range without exp(raw logVar) overflowing.
-                            dLogVarSpan[j] = clampedActive[j]
-                                ? dLogVarFromKL
-                                : _numOps.Add(dLogVarFromRecon, dLogVarFromKL);
-                        }
-                    }
-
-                    _encoder.AccumulateGradients(input, hidden, dMean, dLogVar);
-                }
-
-                // Apply accumulated gradients
-                _encoder.ApplyGradients(learningRate, batchSize);
-                _decoder.ApplyGradients(learningRate, batchSize);
-            }
+            windows = ToWindows(Tensor<T>.FromMatrix(x));
         }
 
-        // Set threshold based on training reconstruction errors
-        if (reconstructionErrors.Count > 0)
+        var optimizer = new AdamOptimizer<T, Tensor<T>, Tensor<T>>(null, new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
         {
-            // Use 95th percentile as threshold
-            var sorted = reconstructionErrors.Select(e => _numOps.ToDouble(e)).OrderBy(e => e).ToList();
-            int idx = (int)(0.95 * sorted.Count);
-            _reconstructionThreshold = _numOps.FromDouble(sorted[Math.Min(idx, sorted.Count - 1)]);
+            InitialLearningRate = _options.LearningRate,
+            UseAdaptiveLearningRate = false,
+            UseAdaptiveBetas = false,
+            EnableGradientClipping = false,
+        });
+        var parameters = Training.TapeTrainingStep<T>.CollectParameters(new ILayer<T>[] { _encoder, _decoder });
+        var random = RandomHelper.CreateSeededRandom(SeedOr(42));
+
+        // The detector this run starts from (Train does not reinitialize the weights): restored together with its
+        // threshold if a cancellation stops the run before the new threshold is calibrated.
+        var startWeights = SnapshotParameters(parameters, null);
+        T startThreshold = _reconstructionThreshold;
+
+        try
+        {
+            for (int epoch = 0; epoch < _options.Epochs; epoch++)
+            {
+                TrainingCancellationToken.ThrowIfCancellationRequested();
+                var batchSizes = new List<int>();
+                var batchLosses = new List<T>();
+                for (int start = 0; start < x.Rows; start += _options.BatchSize)
+                {
+                    int batch = Math.Min(_options.BatchSize, x.Rows - start);
+                    // One step's data [B, WindowSize + LatentDim]: the windows, then their ε. Outside the arena, like
+                    // the windows it is cut from, so the step's own arena reset cannot recycle it mid-step.
+                    Tensor<T> data;
+                    using (AiDotNet.Tensors.Helpers.TensorArena.Suspend())
+                    {
+                        data = Engine.TensorConcatenate(new[]
+                        {
+                            Engine.TensorSlice(windows, new[] { start, 0 }, new[] { batch, window }),
+                            StandardNormal(random, batch, latent),
+                        }, 1);
+                    }
+                    T loss = TrainTapeBatch(Array.Empty<ITrainableLayer<T>>(), data, data,
+                        step => Forward(
+                            Engine.TensorSlice(step, new[] { 0, 0 }, new[] { step.Shape[0], window }),
+                            Engine.TensorSlice(step, new[] { 0, window }, new[] { step.Shape[0], latent }),
+                            observed).Loss,
+                        static (value, _) => value, optimizer, extraParameters: parameters);
+                    batchSizes.Add(batch);
+                    batchLosses.Add(loss);
+                }
+                if (!ReportEpoch(epoch, _options.Epochs, _numOps.FromDouble(EpochLoss(batchSizes, ArimaEstimation.ToDoubles(new Vector<T>(batchLosses)))))) break;
+            }
+
+            // ReportEpoch returns false for a cancellation as well as for a callback or patience stop; only the latter
+            // two leave weights worth calibrating.
+            TrainingCancellationToken.ThrowIfCancellationRequested();
+
+            // Threshold: the 95th percentile of the training windows' scores, scored as DetectAnomalies scores them.
+            _reconstructionThreshold = CalibrateThreshold(windows, observed);
+        }
+        catch (OperationCanceledException)
+        {
+            RestoreParameters(parameters, startWeights);
+            _reconstructionThreshold = startThreshold;
+            ModelParameters = new Vector<T>(1);
+            ModelParameters[0] = _reconstructionThreshold;
+            throw;
         }
 
         // Populate ModelParameters
@@ -272,26 +215,139 @@ public partial class LSTMVAE<T> : TimeSeriesModelBase<T>
         ModelParameters[0] = _reconstructionThreshold;
     }
 
-    private T ComputeReconstructionError(Vector<T> input, Tensor<T> reconstruction)
+    /// <summary>
+    /// The 95th percentile of the windows' anomaly scores, scored with the current weights
+    /// <see cref="CalibrationChunkRows"/> windows at a time so only the scalar errors are retained.
+    /// </summary>
+    private T CalibrateThreshold(Tensor<T> windows, int observed)
     {
-        // Span access bypasses the deferred-materializer monitor; previously
-        // the loop's reconstruction[i] hit it once per element.
-        // Σ (x - x_hat)² / len over the overlapping elements
-        int len = Math.Min(input.Length, reconstruction.Length);
-        T error = _numOps.Zero;
-        if (len > 0)
+        int rows = windows.Shape[0];
+        var errors = new double[rows];
+        for (int start = 0; start < rows; start += CalibrationChunkRows)
         {
-            var diff = Engine.Subtract(input.GetSubVector(0, len), reconstruction.ToVector().GetSubVector(0, len));
-            error = _numOps.Add(error, Engine.DotProduct(diff, diff));
+            TrainingCancellationToken.ThrowIfCancellationRequested();
+            int count = Math.Min(CalibrationChunkRows, rows - start);
+            // A nested arena per chunk recycles the chunk's scratch without touching the training arena.
+            using var chunkArena = AiDotNet.Tensors.Helpers.TensorArena.Create();
+            var chunk = Engine.TensorSlice(windows, new[] { start, 0 }, new[] { count, _windowSize });
+            var chunkErrors = ArimaEstimation.ToDoubles(Forward(chunk, null, observed).ReconstructionError.ToVector());
+            Array.Copy(chunkErrors, 0, errors, start, count);
         }
-        return _numOps.Divide(error, _numOps.FromDouble(len > 0 ? len : 1));
+        Array.Sort(errors);
+        int idx = (int)(0.95 * rows);
+        return _numOps.FromDouble(errors[Math.Min(idx, rows - 1)]);
+    }
+
+    /// <summary>
+    /// Rejects a training matrix with no columns before <c>Train</c> resets the model: a window with no observed
+    /// values has no reconstruction error to minimize (its mean over zero values is undefined), and zero padding does
+    /// not make it one. A one-column matrix stays valid.
+    /// </summary>
+    protected override void ValidateTrainingInputs(Matrix<T> x, Vector<T> y)
+    {
+        base.ValidateTrainingInputs(x, y);
+        if (x.Columns == 0)
+            throw new ArgumentException("LSTM-VAE needs at least one value per training window; the input has no columns.", nameof(x));
+    }
+
+    /// <summary>
+    /// One pass of the LSTM-VAE over a batch of windows.
+    /// </summary>
+    /// <param name="windows">The windows, <c>[B, WindowSize]</c>.</param>
+    /// <param name="epsilon">ε for the reparametrised sample, <c>[B, LatentDim]</c>; null decodes the posterior
+    /// mean (z = μ), as scoring does.</param>
+    /// <param name="observed">How many leading values of each window are data; the reconstruction error is the mean
+    /// over those (the rest is zero padding of a shorter input).</param>
+    /// <returns>The encoder's last hidden state, μ, logσ², z, the reconstruction <c>[B, WindowSize]</c>, each
+    /// window's reconstruction error and KL divergence <c>[B]</c>, and the batch loss (their β-weighted sum,
+    /// averaged over the batch).</returns>
+    internal (Tensor<T> Hidden, Tensor<T> Mean, Tensor<T> LogVar, Tensor<T> Latent, Tensor<T> Reconstruction,
+        Tensor<T> ReconstructionError, Tensor<T> KL, Tensor<T> Loss) Forward(Tensor<T> windows, Tensor<T>? epsilon, int observed)
+    {
+        var (hidden, mean, logVar) = _encoder.Encode(windows);
+
+        // CLAMP THE LOG-VARIANCE BEFORE EXPONENTIATING. logσ² is a free network output; past ~710 exp overflows and
+        // z becomes Infinity/NaN. [-30, 20] is CompVis latent-diffusion's DiagonalGaussianDistribution bound
+        // (torch.clamp(logvar, -30.0, 20.0)): wide enough that a healthy encoder never reaches it. The KL term reads
+        // the same bounded value, so its exp(logσ²) cannot overflow either.
+        var boundedLogVar = Engine.TensorClamp(logVar, _numOps.FromDouble(LogVarianceFloor), _numOps.FromDouble(LogVarianceCeiling));
+
+        var latent = epsilon is null
+            ? mean
+            : Engine.TensorAdd(mean, Engine.TensorMultiply(
+                Engine.TensorExp(Engine.TensorMultiplyScalar(boundedLogVar, _numOps.FromDouble(0.5))), epsilon));
+
+        var reconstruction = _decoder.Decode(latent);
+
+        int batch = windows.Shape[0];
+        var target = windows;
+        var predicted = reconstruction;
+        if (observed < _windowSize)
+        {
+            target = Engine.TensorSlice(windows, new[] { 0, 0 }, new[] { batch, observed });
+            predicted = Engine.TensorSlice(reconstruction, new[] { 0, 0 }, new[] { batch, observed });
+        }
+        var diff = Engine.TensorSubtract(target, predicted);
+        var reconstructionError = Engine.ReduceMean(Engine.TensorMultiply(diff, diff), new[] { 1 }, keepDims: false);
+
+        // KL = -1/2 Σ_j (1 + logσ²_j - μ_j² - exp(logσ²_j)). Outside [floor, ceiling] exp(logσ²) is continued by its
+        // tangent at the bound, exp(b)·(1 + logσ² - b) with b the clamped value: exp still only sees the bounded value,
+        // but the KL keeps a bounded, nonzero gradient -1/2 (1 - exp(b)) there, which pulls a saturated coordinate back
+        // into range (the clamp alone has zero adjoint outside it, so that coordinate would stop learning). Inside
+        // the range logσ² - b is exactly 0 and the term is exactly exp(logσ²).
+        var expBounded = Engine.TensorExp(boundedLogVar);
+        var variance = Engine.TensorAdd(expBounded, Engine.TensorMultiply(expBounded, Engine.TensorSubtract(logVar, boundedLogVar)));
+        var klTerms = Engine.TensorSubtract(
+            Engine.TensorSubtract(Engine.TensorAddScalar(logVar, _numOps.One), Engine.TensorMultiply(mean, mean)),
+            variance);
+        var kl = Engine.TensorMultiplyScalar(Engine.ReduceSum(klTerms, new[] { 1 }, keepDims: false), _numOps.FromDouble(-0.5));
+
+        var perWindow = Engine.TensorAdd(reconstructionError, Engine.TensorMultiplyScalar(kl, _numOps.FromDouble(_options.KLWeight)));
+        var loss = Engine.ReduceMean(perWindow, new[] { 0 }, keepDims: false);
+
+        return (hidden, mean, logVar, latent, reconstruction, reconstructionError, kl, loss);
+    }
+
+    /// <summary>
+    /// The epoch's loss for reporting: the mean per-window loss, Σ_b n_b·loss_b / Σ_b n_b over its batches, so a short
+    /// last batch carries the weight of its own windows only. Equal-size batches give the plain mean of their losses.
+    /// </summary>
+    internal static double EpochLoss(IReadOnlyList<int> batchSizes, IReadOnlyList<double> batchLosses)
+    {
+        double sum = 0.0;
+        long windows = 0;
+        for (int b = 0; b < batchSizes.Count; b++)
+        {
+            sum += batchSizes[b] * batchLosses[b];
+            windows += batchSizes[b];
+        }
+        return windows == 0 ? 0.0 : sum / windows;
+    }
+
+    // Rows [B, n] as windows [B, WindowSize]: truncated past WindowSize, zero-padded on the right below it.
+    private Tensor<T> ToWindows(Tensor<T> rows)
+    {
+        int batch = rows.Shape[0], columns = rows.Shape[1], window = _windowSize;
+        if (columns == window) return rows;
+        if (columns > window) return Engine.TensorSlice(rows, new[] { 0, 0 }, new[] { batch, window });
+        var padding = new Tensor<T>(new[] { batch, window - columns });
+        return columns == 0 ? padding : Engine.TensorConcatenate(new[] { rows, padding }, 1);
+    }
+
+    // ε ~ N(0, I) of shape [rows, columns], drawn in row-major order from the training generator.
+    [AiDotNet.Attributes.ScalarKernel("one Gaussian draw per latent coordinate from the model's seeded System.Random; there is no engine op for a host RNG stream")]
+    private static Tensor<T> StandardNormal(Random random, int rows, int columns)
+    {
+        var values = new T[rows * columns];
+        for (int i = 0; i < values.Length; i++) values[i] = _numOps.FromDouble(random.NextGaussian());
+        return new Tensor<T>(new[] { rows, columns }, new Vector<T>(values));
     }
 
     /// <inheritdoc />
     public override Vector<T> Predict(Matrix<T> input)
     {
         // A one-column input is the series to score: the anomaly score of each value's window.
-        if (TryScoreSeries(input, _options.WindowSize, PredictSingle, out var scores))
+        if (TryScoreSeries(input, _windowSize, PredictSingle, out var scores))
         {
             return scores;
         }
@@ -301,14 +357,16 @@ public partial class LSTMVAE<T> : TimeSeriesModelBase<T>
         return TimeSeriesEngineOps<T>.PredictRows(input, PredictSingle);
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// The anomaly score of one window: the mean squared error of its reconstruction from the posterior mean
+    /// (z = μ, no sampling, so the score is deterministic).
+    /// </summary>
     public override T PredictSingle(Vector<T> input)
     {
-        // Return reconstruction error as anomaly score
-        var (mean, _) = _encoder.Encode(input);
-        var reconstruction = _decoder.Decode(mean);
-
-        return ComputeReconstructionError(input, reconstruction);
+        int observed = Math.Min(input.Length, _windowSize);
+        if (observed == 0) return _numOps.Zero;
+        var windows = ToWindows(Engine.Reshape(Tensor<T>.FromVector(input), new[] { 1, input.Length }));
+        return Forward(windows, null, observed).ReconstructionError[0];
     }
 
     /// <summary>
@@ -328,10 +386,6 @@ public partial class LSTMVAE<T> : TimeSeriesModelBase<T>
         return TimeSeriesEngineOps<T>.PredictRows(data, PredictSingle);
     }
 
-
-
-
-
     /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()
     {
@@ -340,11 +394,11 @@ public partial class LSTMVAE<T> : TimeSeriesModelBase<T>
             Name = "LSTM-VAE",
             Description = "LSTM Variational Autoencoder for time series anomaly detection",
             Complexity = ParameterCount,
-            FeatureCount = _options.WindowSize,
+            FeatureCount = _windowSize,
             AdditionalInfo = new Dictionary<string, object>
             {
                 { "LatentDim", _options.LatentDim },
-                { "WindowSize", _options.WindowSize },
+                { "WindowSize", _windowSize },
                 { "HiddenSize", _options.HiddenSize },
                 { "ReconstructionThreshold", _numOps.ToDouble(_reconstructionThreshold) }
             }
@@ -363,6 +417,43 @@ public partial class LSTMVAE<T> : TimeSeriesModelBase<T>
         var encoderGrads = _encoder.GetParameterGradients();
         var decoderGrads = _decoder.GetParameterGradients();
         return Vector<T>.Concatenate(encoderGrads, decoderGrads);
+    }
+
+    // Marks the stacked-gate LSTM encoder layout (bias [4H], input weights [4H, 1], hidden weights [4H, H]).
+    // Checkpoints written before it held a differently shaped and named encoder recurrence; the stable-ID restore
+    // skips those slots while the mean and log-variance heads still match.
+    internal const int StateFormatMarker = 0x4C564145; // "LVAE"
+    internal const int CurrentStateFormat = 1;
+
+    /// <summary>Writes the state-format marker after the base payload.</summary>
+    protected override void SerializeCore(BinaryWriter writer)
+    {
+        writer.Write(StateFormatMarker);
+        writer.Write(CurrentStateFormat);
+    }
+
+    /// <summary>
+    /// Refuses a trained checkpoint from an earlier state format: its encoder recurrence cannot be restored into the
+    /// current layout, so loading it would score with freshly initialized encoder gates while reporting a trained
+    /// detector. It must be retrained and saved again. An untrained checkpoint carries no fitted state and loads as
+    /// before.
+    /// </summary>
+    /// <exception cref="InvalidDataException">A trained payload is not in the current state format.</exception>
+    protected override void DeserializeCore(BinaryReader reader)
+    {
+        int format = 0;
+        if (reader.BaseStream.Length - reader.BaseStream.Position >= 2 * sizeof(int) && reader.ReadInt32() == StateFormatMarker)
+        {
+            format = reader.ReadInt32();
+        }
+
+        if (IsTrained && format != CurrentStateFormat)
+        {
+            throw new InvalidDataException(
+                $"This {GetType().Name} was saved in state format {format}; only format {CurrentStateFormat} can be " +
+                "loaded. Earlier formats stored a differently shaped LSTM encoder, so its gates cannot be restored into " +
+                "the current layout. Retrain the model and save it again.");
+        }
     }
 }
 
@@ -401,12 +492,16 @@ public class LSTMVAEOptions<T> : TimeSeriesRegressionOptions<T>
 }
 
 /// <summary>
-/// Tensor-based LSTM Encoder for VAE with proper backpropagation.
+/// The LSTM-VAE encoder: an LSTM run over the window one value per step, and two linear heads on its final hidden
+/// state giving the posterior mean and log-variance.
 /// </summary>
-// Rank 1 only, and that is the shape the layer is CONSTRUCTED at rather than an assumption:
-// `base(new[] { inputSize }, new[] { latentDim * 2 })`. ForwardTraced flattens with
-// `input.ToVector()`, so a higher-rank input would not throw - but nothing in this layer states what
-// one would mean, and the tensor it emits is rank 1 regardless.
+/// <remarks>
+/// The cell is the standard LSTM (gate order i, f, g, o): with <c>a = W_x x_t + W_h h_{t-1} + b</c> split into four
+/// H-wide blocks, <c>c_t = σ(a_f) ⊙ c_{t-1} + σ(a_i) ⊙ tanh(a_g)</c> and <c>h_t = σ(a_o) ⊙ tanh(c_t)</c>, from
+/// <c>h_0 = c_0 = 0</c>. Then <c>μ = W_μ h_n + b_μ</c> and <c>logσ² = W_σ h_n + b_σ</c>. Trained on the gradient tape.
+/// </remarks>
+// Rank 1 at the layer surface, as CONSTRUCTED: `base(new[] { inputSize }, new[] { latentDim * 2 })`. ForwardTraced
+// encodes one window [W] into [mean | logVar]; the model drives the batched Encode directly.
 [TensorLayout(TensorAxis.Features, Direction = TensorLayoutDirection.Input)]
 [TensorLayout(TensorAxis.Features, Direction = TensorLayoutDirection.Output)]
 [AutoParameters]
@@ -414,11 +509,8 @@ internal partial class LSTMEncoderTensor<T> : NeuralNetworks.Layers.LayerBase<T>
 {
     /// <inheritdoc />
     /// <remarks>
-    /// HAND-WRITTEN because the emitted width is not carried through and is not a bare field: the
-    /// forward allocates <c>new Tensor&lt;T&gt;(new[] { _latentDim * 2 })</c>, filling the first
-    /// <c>_latentDim</c> slots with the mean and the next <c>_latentDim</c> with the log-variance.
-    /// That doubling IS the VAE's [mean | logVar] packing, so the output width is set by the latent
-    /// size alone and is independent of how wide the input window was.
+    /// HAND-WRITTEN because the emitted width is the VAE's [mean | logVar] packing, <c>2 · latentDim</c>, set by the
+    /// latent size alone and independent of how long the window was.
     /// </remarks>
     public IReadOnlyList<OutputAxisContract>? OutputAxesFor(int inputRank)
     {
@@ -430,286 +522,93 @@ internal partial class LSTMEncoderTensor<T> : NeuralNetworks.Layers.LayerBase<T>
         };
     }
 
-
-    private readonly int _inputSize;
+    private readonly int _windowSize;
     private readonly int _latentDim;
     private readonly int _hiddenSize;
 
-    // LSTM weights (Tensor-based)
+    // LSTM weights, the four gates stacked in the order (i, f, g, o).
     [AiDotNet.Attributes.TrainableParameter]
-    private Tensor<T> _weights;      // [hiddenSize, inputSize]
+    private Tensor<T> _inputWeights;   // [4H, 1]
     [AiDotNet.Attributes.TrainableParameter]
-    private Tensor<T> _bias;         // [hiddenSize]
+    private Tensor<T> _hiddenWeights;  // [4H, H]
+    [AiDotNet.Attributes.TrainableParameter]
+    private Tensor<T> _bias;           // [4H]
 
-    // Mean projection weights
+    // Mean head
     [AiDotNet.Attributes.TrainableParameter]
-    private Tensor<T> _meanWeights;  // [latentDim, hiddenSize]
+    private Tensor<T> _meanWeights;    // [L, H]
     [AiDotNet.Attributes.TrainableParameter]
-    private Tensor<T> _meanBias;     // [latentDim]
+    private Tensor<T> _meanBias;       // [L]
 
-    // Log variance projection weights
+    // Log-variance head
     [AiDotNet.Attributes.TrainableParameter]
-    private Tensor<T> _logVarWeights; // [latentDim, hiddenSize]
+    private Tensor<T> _logVarWeights;  // [L, H]
     [AiDotNet.Attributes.TrainableParameter]
-    private Tensor<T> _logVarBias;    // [latentDim]
-
-    // Gradient accumulators
-    [Scratch]
-    private Tensor<T> _weightsGrad;
-    [Scratch]
-    private Tensor<T> _biasGrad;
-    [Scratch]
-    private Tensor<T> _meanWeightsGrad;
-    [Scratch]
-    private Tensor<T> _meanBiasGrad;
-    [Scratch]
-    private Tensor<T> _logVarWeightsGrad;
-    [Scratch]
-    private Tensor<T> _logVarBiasGrad;
+    private Tensor<T> _logVarBias;     // [L]
 
     public override bool SupportsTraining => true;
 
-    public override void ResetState() { ResetGradients(); }
-
-    public override void UpdateParameters(T learningRate)
-    {
-        ApplyGradients(learningRate, 1);
-    }
+    public override void ResetState() { }
 
     /// <summary>
-    /// Forward pass: takes input tensor, runs through LSTM + VAE projections.
-    /// Output is [mean | logVar] concatenated (2 * latentDim).
+    /// Encodes one window <c>[W]</c>; the output is [mean | logVar] concatenated (2 · latentDim).
     /// </summary>
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
     {
-        var vec = input.ToVector();
-        var (mean, logVar) = Encode(vec);
-        var output = new Tensor<T>(new[] { _latentDim * 2 });
-        for (int i = 0; i < _latentDim; i++)
-        {
-            output[i] = mean[i];
-            output[_latentDim + i] = logVar[i];
-        }
-        return output;
+        var (_, mean, logVar) = Encode(Engine.Reshape(input, new[] { 1, input.Length }));
+        return Engine.Reshape(Engine.TensorConcatenate(new[] { mean, logVar }, 1), new[] { _latentDim * 2 });
     }
 
     public LSTMEncoderTensor(int inputSize, int latentDim, int hiddenSize, int seed = 42)
         : base(new[] { inputSize }, new[] { latentDim * 2 })
     {
-        _inputSize = inputSize;
+        _windowSize = inputSize;
         _latentDim = latentDim;
         _hiddenSize = hiddenSize;
 
         var random = RandomHelper.CreateSeededRandom(seed);
-        double stddev = Math.Sqrt(2.0 / Math.Max(1, inputSize));
+        (_inputWeights, _hiddenWeights, _bias) = LstmInitialization<T>.Create(Engine, 1, hiddenSize, random);
 
-        _weights = InitTensor(new[] { hiddenSize, inputSize }, stddev, random);
-        _bias = new Tensor<T>(new[] { hiddenSize });
-
-        stddev = Math.Sqrt(2.0 / Math.Max(1, hiddenSize));
-        _meanWeights = InitTensor(new[] { latentDim, hiddenSize }, stddev, random);
+        double stddev = Math.Sqrt(2.0 / Math.Max(1, hiddenSize));
+        _meanWeights = LstmInitialization<T>.Uniform(Engine, new[] { latentDim, hiddenSize }, stddev, random);
         _meanBias = new Tensor<T>(new[] { latentDim });
-        _logVarWeights = InitTensor(new[] { latentDim, hiddenSize }, stddev, random);
+        _logVarWeights = LstmInitialization<T>.Uniform(Engine, new[] { latentDim, hiddenSize }, stddev, random);
         _logVarBias = new Tensor<T>(new[] { latentDim });
-
-        // Initialize gradient accumulators
-        _weightsGrad = new Tensor<T>(new[] { hiddenSize, inputSize });
-        _biasGrad = new Tensor<T>(new[] { hiddenSize });
-        _meanWeightsGrad = new Tensor<T>(new[] { latentDim, hiddenSize });
-        _meanBiasGrad = new Tensor<T>(new[] { latentDim });
-        _logVarWeightsGrad = new Tensor<T>(new[] { latentDim, hiddenSize });
-        _logVarBiasGrad = new Tensor<T>(new[] { latentDim });
-    }
-
-    private Tensor<T> InitTensor(int[] shape, double stddev, Random random)
-    {
-        // (u · 2 - 1) · stddev with u uniform in [0, 1), drawn in row-major order
-        return Engine.TensorMultiplyScalar(
-            Engine.TensorSubtractScalar(
-                Engine.TensorMultiplyScalar(Tensor<T>.CreateRandom(random, shape), NumOps.FromDouble(2.0)),
-                NumOps.One),
-            NumOps.FromDouble(stddev));
-    }
-
-    public (Tensor<T> mean, Tensor<T> logVar) Encode(Vector<T> input)
-    {
-        var (mean, logVar, _) = EncodeWithCache(input);
-        return (mean, logVar);
-    }
-
-    public (Tensor<T> mean, Tensor<T> logVar, Tensor<T> hidden) EncodeWithCache(Vector<T> input)
-    {
-        // Bulk-op rewrite of the original per-element loop. The previous
-        // implementation drove 99% of LSTMVAE.Train wall-clock into
-        // DeferredArrayMaterializer.TryMaterialize lock contention because
-        // every tensor[i] read/write went through the deferred materializer's
-        // monitor. Computing W·x + b as a single TensorMatMul + TensorAdd
-        // amortises that cost across one bulk op per matrix instead of
-        // one lock per element.
-        //
-        // Hidden:  tanh(_weights [H, I] @ input [I, 1] + _bias [H])
-        // Mean:    _meanWeights   [L, H] @ hidden [H, 1] + _meanBias   [L]
-        // LogVar:  _logVarWeights [L, H] @ hidden [H, 1] + _logVarBias [L]
-
-        int effectiveInput = Math.Min(input.Length, _inputSize);
-        var inputCol = new Tensor<T>(new[] { _inputSize, 1 });
-        input.AsSpan().Slice(0, effectiveInput).CopyTo(inputCol.Data.Span);
-
-        var hiddenCol = Engine.TensorMatMul(_weights, inputCol);                   // [H, 1]
-        var hiddenPreAct = Engine.TensorAdd(hiddenCol.Reshape(new[] { _hiddenSize }), _bias);
-        var hidden = Engine.TensorTanh(hiddenPreAct);                              // [H]
-        var hiddenColForProj = hidden.Reshape(new[] { _hiddenSize, 1 });
-
-        var meanRaw = Engine.TensorMatMul(_meanWeights, hiddenColForProj);         // [L, 1]
-        var mean = Engine.TensorAdd(meanRaw.Reshape(new[] { _latentDim }), _meanBias);
-
-        var logVarRaw = Engine.TensorMatMul(_logVarWeights, hiddenColForProj);     // [L, 1]
-        var logVar = Engine.TensorAdd(logVarRaw.Reshape(new[] { _latentDim }), _logVarBias);
-
-        return (mean, logVar, hidden);
-    }
-
-    public void ResetGradients()
-    {
-        _weightsGrad = new Tensor<T>(_weightsGrad._shape);
-        _biasGrad = new Tensor<T>(_biasGrad._shape);
-        _meanWeightsGrad = new Tensor<T>(_meanWeightsGrad._shape);
-        _meanBiasGrad = new Tensor<T>(_meanBiasGrad._shape);
-        _logVarWeightsGrad = new Tensor<T>(_logVarWeightsGrad._shape);
-        _logVarBiasGrad = new Tensor<T>(_logVarBiasGrad._shape);
-        ClearScatteredParameterGradients();
-    }
-
-    public void ApplyGradients(T learningRate, int batchSize)
-    {
-        T batchSizeT = NumOps.FromDouble(batchSize);
-
-        ApplyGradientToTensor(_weights, _weightsGrad, learningRate, batchSizeT);
-        ApplyGradientToTensor(_bias, _biasGrad, learningRate, batchSizeT);
-        ApplyGradientToTensor(_meanWeights, _meanWeightsGrad, learningRate, batchSizeT);
-        ApplyGradientToTensor(_meanBias, _meanBiasGrad, learningRate, batchSizeT);
-        ApplyGradientToTensor(_logVarWeights, _logVarWeightsGrad, learningRate, batchSizeT);
-        ApplyGradientToTensor(_logVarBias, _logVarBiasGrad, learningRate, batchSizeT);
     }
 
     /// <summary>
-    /// Backpropagates dL/dmu and dL/dlogVar through the encoder's two projection heads and its
-    /// shared hidden layer.
+    /// Runs the LSTM over each window, one value per step, and applies the two heads to its last hidden state.
     /// </summary>
-    /// <param name="input">x, the example this forward consumed.</param>
-    /// <param name="hidden">h = tanh(W x + b), cached from <see cref="EncodeWithCache"/>.</param>
-    /// <param name="dMean">dL/dmu for this example, shape [latentDim].</param>
-    /// <param name="dLogVar">dL/dlogVar for this example, shape [latentDim].</param>
-    /// <remarks>
-    /// mu and logVar are two independent affine heads over the SAME hidden vector, so the hidden
-    /// gradient is the SUM of both paths: <c>dh = W_muᵀ dmu + W_logVarᵀ dlogVar</c>. Dropping either
-    /// term is the classic VAE-backprop error — it silently stops the posterior variance (or the
-    /// mean) from shaping the representation. From there the tanh derivative gives
-    /// <c>dpre = dh ⊙ (1 - h²)</c>, and <c>dW = dpre ⊗ x</c>, <c>db = dpre</c>.
-    /// </remarks>
-    public void AccumulateGradients(Vector<T> input, Tensor<T> hidden, Tensor<T> dMean, Tensor<T> dLogVar)
+    /// <param name="windows">The windows, <c>[B, T]</c>.</param>
+    /// <returns>The last hidden state <c>[B, H]</c>, μ and logσ² <c>[B, L]</c>.</returns>
+    public (Tensor<T> Hidden, Tensor<T> Mean, Tensor<T> LogVar) Encode(Tensor<T> windows)
     {
-        var hiddenRow = hidden.Reshape(new[] { 1, _hiddenSize });                      // [1,H]
-        var dMeanCol = dMean.Reshape(new[] { _latentDim, 1 });                         // [L,1]
-        var dLogVarCol = dLogVar.Reshape(new[] { _latentDim, 1 });                     // [L,1]
-
-        // Both projection heads.
-        _meanWeightsGrad = Engine.TensorAdd(_meanWeightsGrad, Engine.TensorMatMul(dMeanCol, hiddenRow));
-        _meanBiasGrad = Engine.TensorAdd(_meanBiasGrad, dMean);
-        _logVarWeightsGrad = Engine.TensorAdd(_logVarWeightsGrad, Engine.TensorMatMul(dLogVarCol, hiddenRow));
-        _logVarBiasGrad = Engine.TensorAdd(_logVarBiasGrad, dLogVar);
-
-        // The hidden vector feeds BOTH heads, so its gradient is the sum of the two paths.
-        var dHidden = Engine.TensorAdd(
-            Engine.TensorMatMul(Engine.TensorTranspose(_meanWeights), dMeanCol).Reshape(new[] { _hiddenSize }),
-            Engine.TensorMatMul(Engine.TensorTranspose(_logVarWeights), dLogVarCol).Reshape(new[] { _hiddenSize }));
-
-        using var ones = new Tensor<T>(new[] { _hiddenSize });
-        ones.Fill(NumOps.One);
-        var tanhDerivative = Engine.TensorSubtract(ones, Engine.TensorMultiply(hidden, hidden));
-        var dPre = Engine.TensorMultiply(dHidden, tanhDerivative);                     // [H]
-
-        // Input projection. The forward pads or truncates x to _inputSize, so mirror that here.
-        using var inputRow = new Tensor<T>(new[] { 1, _inputSize });
-        int effective = Math.Min(input.Length, _inputSize);
-        input.AsSpan().Slice(0, effective).CopyTo(inputRow.Data.Span);
-
-        _weightsGrad = Engine.TensorAdd(
-            _weightsGrad, Engine.TensorMatMul(dPre.Reshape(new[] { _hiddenSize, 1 }), inputRow));
-        _biasGrad = Engine.TensorAdd(_biasGrad, dPre);
-
-        PublishGradients(_weightsGrad, _biasGrad, _meanWeightsGrad, _meanBiasGrad, _logVarWeightsGrad, _logVarBiasGrad);
-    }
-
-    /// <summary>
-    /// Publishes the accumulated gradients on the layer's gradient surface, so
-    /// <see cref="NeuralNetworks.Layers.LayerBase{T}.GetParameterGradients"/> reports what this
-    /// hand-written backward computed instead of an empty "never computed" vector.
-    /// </summary>
-    /// <remarks>
-    /// This layer trains outside the autodiff tape, so no <c>ScatterParameterGradients</c> call
-    /// ever reaches it. The order matches the parameter order of the trainable tensors.
-    /// </remarks>
-    private void PublishGradients(params Tensor<T>[] gradients)
-    {
-        int total = 0;
-        foreach (var gradient in gradients) total += gradient.Length;
-        var flat = new T[total];
-        int offset = 0;
-        foreach (var gradient in gradients)
+        if (windows.Rank != 2)
+            throw new ArgumentException("Expected windows of shape [batch, steps].", nameof(windows));
+        int batch = windows.Shape[0];
+        var hidden = new Tensor<T>(new[] { batch, _hiddenSize });
+        var cell = new Tensor<T>(new[] { batch, _hiddenSize });
+        for (int t = 0; t < windows.Shape[1]; t++)
         {
-            gradient.Data.Span.CopyTo(flat.AsSpan(offset, gradient.Length));
-            offset += gradient.Length;
+            var step = Engine.Reshape(Engine.TensorNarrow(windows, 1, t, 1), new[] { batch, 1 });
+            (hidden, cell) = Engine.TensorLstmCell(step, hidden, cell, _inputWeights, _hiddenWeights, _bias);
         }
-        ParameterGradients = new Vector<T>(flat);
-    }
 
-    private void ApplyGradientToTensor(Tensor<T> tensor, Tensor<T> grad, T learningRate, T batchSize)
-    {
-        // Vectorized SGD: tensor -= (lr / batchSize) * grad. The previous
-        // copy-back used `tensor[i] = updated[i]` per element, which routed
-        // every assignment through the deferred-materializer monitor —
-        // ~96 KB of traffic per call multiplied by Epochs × batches × 6
-        // tensors. Span-level CopyTo is one materialize + one memcpy.
-        T scaledLR = NumOps.Divide(learningRate, batchSize);
-        var scaledGrad = Engine.TensorMultiplyScalar<T>(grad, scaledLR);
-        var updated = Engine.TensorSubtract(tensor, scaledGrad);
-        updated.Data.Span.CopyTo(tensor.Data.Span);
-    }
-
-    private void WriteTensor(BinaryWriter writer, Tensor<T> tensor)
-    {
-        writer.Write(tensor.Shape.Length);
-        foreach (int dim in tensor._shape)
-            writer.Write(dim);
-        writer.Write(tensor.Length);
-        for (int i = 0; i < tensor.Length; i++)
-            writer.Write(NumOps.ToDouble(tensor[i]));
-    }
-
-    private Tensor<T> ReadTensor(BinaryReader reader)
-    {
-        int rank = reader.ReadInt32();
-        int[] shape = new int[rank];
-        for (int i = 0; i < rank; i++)
-            shape[i] = reader.ReadInt32();
-        int length = reader.ReadInt32();
-        var tensor = new Tensor<T>(shape);
-        for (int i = 0; i < length; i++)
-        {
-            double v = reader.ReadDouble();
-            if (i < tensor.Length)
-                tensor[i] = NumOps.FromDouble(v);
-        }
-        return tensor;
+        var mean = Engine.TensorAdd(Engine.TensorMatMul(hidden, Engine.TensorTranspose(_meanWeights)), _meanBias);
+        var logVar = Engine.TensorAdd(Engine.TensorMatMul(hidden, Engine.TensorTranspose(_logVarWeights)), _logVarBias);
+        return (hidden, mean, logVar);
     }
 }
 
 /// <summary>
-/// Tensor-based LSTM Decoder for VAE with proper backpropagation.
+/// The LSTM-VAE decoder: an LSTM that reads the latent z at every one of the window's steps, and a linear head
+/// mapping each step's hidden state to that step's reconstructed value.
 /// </summary>
-// Rank 1 only, matching the shapes the layer is CONSTRUCTED with:
-// `base(new[] { latentDim }, new[] { outputSize })`.
+/// <remarks>
+/// The same cell as the encoder's (gate order i, f, g, o) from <c>h_0 = c_0 = 0</c> with input z at every step;
+/// <c>x̂_t = w_o · h_t + b_o</c>. Trained on the gradient tape.
+/// </remarks>
+// Rank 1 at the layer surface, as CONSTRUCTED: `base(new[] { latentDim }, new[] { outputSize })`.
 [TensorLayout(TensorAxis.Features, Direction = TensorLayoutDirection.Input)]
 [TensorLayout(TensorAxis.Features, Direction = TensorLayoutDirection.Output)]
 [AutoParameters]
@@ -717,11 +616,8 @@ internal partial class LSTMDecoderTensor<T> : NeuralNetworks.Layers.LayerBase<T>
 {
     /// <inheritdoc />
     /// <remarks>
-    /// HAND-WRITTEN because the width is reconstruction size, not the latent size it was handed.
-    /// DecodeWithCache copies at most <c>_latentDim</c> values out of whatever it is given
-    /// (<c>Math.Min(latent.Length, _latentDim)</c>) and then projects through
-    /// <c>_outputWeights</c> [O, H], returning <c>Reshape(new[] { _outputSize })</c> - so the input
-    /// width does not reach the output at all.
+    /// HAND-WRITTEN because the width is the number of reconstructed steps (the window size), not the latent size
+    /// it was handed.
     /// </remarks>
     public IReadOnlyList<OutputAxisContract>? OutputAxesFor(int inputRank)
     {
@@ -733,47 +629,31 @@ internal partial class LSTMDecoderTensor<T> : NeuralNetworks.Layers.LayerBase<T>
         };
     }
 
-
     private readonly int _latentDim;
     private readonly int _outputSize;
     private readonly int _hiddenSize;
 
-    // LSTM weights (Tensor-based)
+    // LSTM weights, the four gates stacked in the order (i, f, g, o).
     [AiDotNet.Attributes.TrainableParameter]
-    private Tensor<T> _weights;      // [hiddenSize, latentDim]
+    private Tensor<T> _inputWeights;   // [4H, L]
     [AiDotNet.Attributes.TrainableParameter]
-    private Tensor<T> _bias;         // [hiddenSize]
+    private Tensor<T> _hiddenWeights;  // [4H, H]
+    [AiDotNet.Attributes.TrainableParameter]
+    private Tensor<T> _bias;           // [4H]
 
-    // Output projection weights
+    // Per-step output head (shared over steps)
     [AiDotNet.Attributes.TrainableParameter]
-    private Tensor<T> _outputWeights; // [outputSize, hiddenSize]
+    private Tensor<T> _outputWeights;  // [1, H]
     [AiDotNet.Attributes.TrainableParameter]
-    private Tensor<T> _outputBias;    // [outputSize]
-
-    // Gradient accumulators
-    [Scratch]
-    private Tensor<T> _weightsGrad;
-    [Scratch]
-    private Tensor<T> _biasGrad;
-    [Scratch]
-    private Tensor<T> _outputWeightsGrad;
-    [Scratch]
-    private Tensor<T> _outputBiasGrad;
+    private Tensor<T> _outputBias;     // [1]
 
     public override bool SupportsTraining => true;
 
-    public override void ResetState() { ResetGradients(); }
+    public override void ResetState() { }
 
-    public override void UpdateParameters(T learningRate)
-    {
-        ApplyGradients(learningRate, 1);
-    }
-
+    /// <summary>Decodes one latent <c>[L]</c> into a window <c>[outputSize]</c>.</summary>
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
-    {
-        var (output, _) = DecodeWithCache(input);
-        return output;
-    }
+        => Engine.Reshape(Decode(Engine.Reshape(input, new[] { 1, input.Length })), new[] { _outputSize });
 
     public LSTMDecoderTensor(int latentDim, int outputSize, int hiddenSize, int seed = 42)
         : base(new[] { latentDim }, new[] { outputSize })
@@ -783,195 +663,66 @@ internal partial class LSTMDecoderTensor<T> : NeuralNetworks.Layers.LayerBase<T>
         _hiddenSize = hiddenSize;
 
         var random = RandomHelper.CreateSeededRandom(seed);
-        double stddev = Math.Sqrt(2.0 / Math.Max(1, latentDim));
-
-        _weights = InitTensor(new[] { hiddenSize, latentDim }, stddev, random);
-        _bias = new Tensor<T>(new[] { hiddenSize });
-
-        stddev = Math.Sqrt(2.0 / Math.Max(1, hiddenSize));
-        _outputWeights = InitTensor(new[] { outputSize, hiddenSize }, stddev, random);
-        _outputBias = new Tensor<T>(new[] { outputSize });
-
-        // Initialize gradient accumulators
-        _weightsGrad = new Tensor<T>(new[] { hiddenSize, latentDim });
-        _biasGrad = new Tensor<T>(new[] { hiddenSize });
-        _outputWeightsGrad = new Tensor<T>(new[] { outputSize, hiddenSize });
-        _outputBiasGrad = new Tensor<T>(new[] { outputSize });
+        (_inputWeights, _hiddenWeights, _bias) = LstmInitialization<T>.Create(Engine, latentDim, hiddenSize, random);
+        _outputWeights = LstmInitialization<T>.Uniform(Engine, new[] { 1, hiddenSize }, Math.Sqrt(2.0 / Math.Max(1, hiddenSize)), random);
+        _outputBias = new Tensor<T>(new[] { 1 });
     }
 
-    private Tensor<T> InitTensor(int[] shape, double stddev, Random random)
-    {
-        // (u · 2 - 1) · stddev with u uniform in [0, 1), drawn in row-major order
-        return Engine.TensorMultiplyScalar(
-            Engine.TensorSubtractScalar(
-                Engine.TensorMultiplyScalar(Tensor<T>.CreateRandom(random, shape), NumOps.FromDouble(2.0)),
-                NumOps.One),
-            NumOps.FromDouble(stddev));
-    }
-
+    /// <summary>
+    /// Reconstructs a window from each latent.
+    /// </summary>
+    /// <param name="latent">z, <c>[B, L]</c>.</param>
+    /// <returns>The reconstruction <c>[B, outputSize]</c>.</returns>
     public Tensor<T> Decode(Tensor<T> latent)
     {
-        var (output, _) = DecodeWithCache(latent);
-        return output;
-    }
-
-    public (Tensor<T> output, Tensor<T> hidden) DecodeWithCache(Tensor<T> latent)
-    {
-        // Bulk-op rewrite — same rationale as LSTMEncoderTensor.EncodeWithCache:
-        // the per-element loops walked tensor[i] / NumOps.Multiply through the
-        // deferred-materializer monitor for every element, dominating training
-        // wall-clock with lock contention. One TensorMatMul + TensorAdd per
-        // matrix replaces 1300+ per-element ops here.
-        //
-        // Hidden: tanh(_weights [H, L] @ latent [L, 1] + _bias [H])
-        // Output: _outputWeights [O, H] @ hidden [H, 1] + _outputBias [O]
-
-        int effectiveLatent = Math.Min(latent.Length, _latentDim);
-        var latentCol = new Tensor<T>(new[] { _latentDim, 1 });
+        if (latent.Rank != 2 || latent.Shape[1] != _latentDim)
+            throw new ArgumentException($"Expected latents of shape [batch, {_latentDim}].", nameof(latent));
+        int batch = latent.Shape[0];
+        var hidden = new Tensor<T>(new[] { batch, _hiddenSize });
+        var cell = new Tensor<T>(new[] { batch, _hiddenSize });
+        var head = Engine.TensorTranspose(_outputWeights);                      // [H, 1]
+        var steps = new Tensor<T>[_outputSize];
+        for (int t = 0; t < _outputSize; t++)
         {
-            var span = latentCol.Data.Span;
-            var srcSpan = latent.Data.Span;
-            for (int j = 0; j < effectiveLatent; j++) span[j] = srcSpan[j];
+            (hidden, cell) = Engine.TensorLstmCell(latent, hidden, cell, _inputWeights, _hiddenWeights, _bias);
+            steps[t] = Engine.TensorAdd(Engine.TensorMatMul(hidden, head), _outputBias); // [B, 1]
         }
-
-        var hiddenCol = Engine.TensorMatMul(_weights, latentCol);                  // [H, 1]
-        var hiddenPreAct = Engine.TensorAdd(hiddenCol.Reshape(new[] { _hiddenSize }), _bias);
-        var hidden = Engine.TensorTanh(hiddenPreAct);                              // [H]
-
-        var outputRaw = Engine.TensorMatMul(
-            _outputWeights, hidden.Reshape(new[] { _hiddenSize, 1 }));             // [O, 1]
-        var output = Engine.TensorAdd(outputRaw.Reshape(new[] { _outputSize }), _outputBias);
-
-        return (output, hidden);
+        return Engine.TensorConcatenate(steps, 1);
     }
+}
 
-    public void ResetGradients()
-    {
-        _weightsGrad = new Tensor<T>(_weightsGrad._shape);
-        _biasGrad = new Tensor<T>(_biasGrad._shape);
-        _outputWeightsGrad = new Tensor<T>(_outputWeightsGrad._shape);
-        _outputBiasGrad = new Tensor<T>(_outputBiasGrad._shape);
-        ClearScatteredParameterGradients();
-    }
-
-    public void ApplyGradients(T learningRate, int batchSize)
-    {
-        T batchSizeT = NumOps.FromDouble(batchSize);
-
-        ApplyGradientToTensor(_weights, _weightsGrad, learningRate, batchSizeT);
-        ApplyGradientToTensor(_bias, _biasGrad, learningRate, batchSizeT);
-        ApplyGradientToTensor(_outputWeights, _outputWeightsGrad, learningRate, batchSizeT);
-        ApplyGradientToTensor(_outputBias, _outputBiasGrad, learningRate, batchSizeT);
-    }
-
+/// <summary>Initialization shared by the LSTM-VAE encoder and decoder cells.</summary>
+internal static class LstmInitialization<T>
+{
     /// <summary>
-    /// Backpropagates the reconstruction gradient through the decoder and returns dL/dz, the
-    /// gradient with respect to the latent sample.
+    /// Stacked (i, f, g, o) LSTM weights: W_x [4H, input] and W_h [4H, H] uniform in ±sqrt(2 / (fan-in + H)) and
+    /// ±sqrt(2 / 2H) (as DeepARLstmCellTape), and a bias of zero but for a forget-gate bias of one.
     /// </summary>
-    /// <param name="latent">z, the latent sample this forward consumed.</param>
-    /// <param name="hidden">g = tanh(W_d z + b_d), cached from <see cref="DecodeWithCache"/>.</param>
-    /// <param name="dOutput">dL/dx̂ for this example.</param>
-    /// <returns>dL/dz, shape [latentDim].</returns>
-    /// <remarks>
-    /// The decoder is x̂ = W_o · tanh(W_d z + b_d) + b_o, so the chain is
-    /// <c>dW_o = dx̂ ⊗ g</c>, <c>db_o = dx̂</c>, <c>dg = W_oᵀ dx̂</c>,
-    /// <c>dpre = dg ⊙ (1 - g²)</c> (the tanh derivative), <c>dW_d = dpre ⊗ z</c>,
-    /// <c>db_d = dpre</c>, and <c>dz = W_dᵀ dpre</c>. Gradients ACCUMULATE so a batch sums before
-    /// <see cref="ApplyGradients"/> divides by the batch size.
-    /// </remarks>
-    public Tensor<T> AccumulateGradients(Tensor<T> latent, Tensor<T> hidden, Tensor<T> dOutput)
+    public static (Tensor<T> InputWeights, Tensor<T> HiddenWeights, Tensor<T> Bias) Create(
+        IEngine engine, int inputSize, int hiddenSize, Random random)
     {
-        var dOutCol = dOutput.Reshape(new[] { _outputSize, 1 });                       // [O,1]
-        var hiddenRow = hidden.Reshape(new[] { 1, _hiddenSize });                      // [1,H]
-
-        // Output projection.
-        _outputWeightsGrad = Engine.TensorAdd(_outputWeightsGrad, Engine.TensorMatMul(dOutCol, hiddenRow));
-        _outputBiasGrad = Engine.TensorAdd(_outputBiasGrad, dOutput);
-
-        // Into the hidden activation, then through tanh: d/dx tanh(x) = 1 - tanh(x)^2.
-        var dHidden = Engine.TensorMatMul(Engine.TensorTranspose(_outputWeights), dOutCol)
-            .Reshape(new[] { _hiddenSize });                                           // [H]
-        using var ones = new Tensor<T>(new[] { _hiddenSize });
-        ones.Fill(NumOps.One);
-        var tanhDerivative = Engine.TensorSubtract(ones, Engine.TensorMultiply(hidden, hidden));
-        var dPre = Engine.TensorMultiply(dHidden, tanhDerivative);                     // [H]
-
-        // Latent projection. DecodeWithCache pads short latent vectors and truncates long ones;
-        // backward must use the exact same effective input instead of requiring latent.Length == L.
-        using var latentRow = new Tensor<T>(new[] { 1, _latentDim });                  // [1,L]
-        int effectiveLatent = Math.Min(latent.Length, _latentDim);
-        latent.Data.Span[..effectiveLatent].CopyTo(latentRow.Data.Span);
-        var dPreCol = dPre.Reshape(new[] { _hiddenSize, 1 });                          // [H,1]
-        _weightsGrad = Engine.TensorAdd(_weightsGrad, Engine.TensorMatMul(dPreCol, latentRow));
-        _biasGrad = Engine.TensorAdd(_biasGrad, dPre);
-
-        PublishGradients(_weightsGrad, _biasGrad, _outputWeightsGrad, _outputBiasGrad);
-
-        return Engine.TensorMatMul(Engine.TensorTranspose(_weights), dPreCol)
-            .Reshape(new[] { _latentDim });                                            // dL/dz, [L]
-    }
-
-    /// <summary>
-    /// Publishes the accumulated gradients on the layer's gradient surface, so
-    /// <see cref="NeuralNetworks.Layers.LayerBase{T}.GetParameterGradients"/> reports what this
-    /// hand-written backward computed instead of an empty "never computed" vector.
-    /// </summary>
-    /// <remarks>
-    /// This layer trains outside the autodiff tape, so no <c>ScatterParameterGradients</c> call
-    /// ever reaches it. The order matches the parameter order of the trainable tensors.
-    /// </remarks>
-    private void PublishGradients(params Tensor<T>[] gradients)
-    {
-        int total = 0;
-        foreach (var gradient in gradients) total += gradient.Length;
-        var flat = new T[total];
-        int offset = 0;
-        foreach (var gradient in gradients)
+        var numOps = MathHelper.GetNumericOperations<T>();
+        var inputWeights = Uniform(engine, new[] { 4 * hiddenSize, inputSize }, Math.Sqrt(2.0 / (inputSize + hiddenSize)), random);
+        var hiddenWeights = Uniform(engine, new[] { 4 * hiddenSize, hiddenSize }, Math.Sqrt(2.0 / (2 * hiddenSize)), random);
+        var forgetBias = new Tensor<T>(new[] { hiddenSize });
+        engine.TensorFill(forgetBias, numOps.One);
+        var bias = engine.TensorConcatenate(new[]
         {
-            gradient.Data.Span.CopyTo(flat.AsSpan(offset, gradient.Length));
-            offset += gradient.Length;
-        }
-        ParameterGradients = new Vector<T>(flat);
+            new Tensor<T>(new[] { hiddenSize }),
+            forgetBias,
+            new Tensor<T>(new[] { 2 * hiddenSize }),
+        }, 0);
+        return (inputWeights, hiddenWeights, bias);
     }
 
-    private void ApplyGradientToTensor(Tensor<T> tensor, Tensor<T> grad, T learningRate, T batchSize)
+    /// <summary>(u · 2 − 1) · stddev with u uniform in [0, 1), drawn in row-major order.</summary>
+    public static Tensor<T> Uniform(IEngine engine, int[] shape, double stddev, Random random)
     {
-        // Vectorized SGD: tensor -= (lr / batchSize) * grad. The previous
-        // copy-back used `tensor[i] = updated[i]` per element, which routed
-        // every assignment through the deferred-materializer monitor —
-        // ~96 KB of traffic per call multiplied by Epochs × batches × 6
-        // tensors. Span-level CopyTo is one materialize + one memcpy.
-        T scaledLR = NumOps.Divide(learningRate, batchSize);
-        var scaledGrad = Engine.TensorMultiplyScalar<T>(grad, scaledLR);
-        var updated = Engine.TensorSubtract(tensor, scaledGrad);
-        updated.Data.Span.CopyTo(tensor.Data.Span);
+        var numOps = MathHelper.GetNumericOperations<T>();
+        return engine.TensorMultiplyScalar(
+            engine.TensorSubtractScalar(
+                engine.TensorMultiplyScalar(Tensor<T>.CreateRandom(random, shape), numOps.FromDouble(2.0)),
+                numOps.One),
+            numOps.FromDouble(stddev));
     }
-
-    private void WriteTensor(BinaryWriter writer, Tensor<T> tensor)
-    {
-        writer.Write(tensor.Shape.Length);
-        foreach (int dim in tensor._shape)
-            writer.Write(dim);
-        writer.Write(tensor.Length);
-        for (int i = 0; i < tensor.Length; i++)
-            writer.Write(NumOps.ToDouble(tensor[i]));
-    }
-
-    private Tensor<T> ReadTensor(BinaryReader reader)
-    {
-        int rank = reader.ReadInt32();
-        int[] shape = new int[rank];
-        for (int i = 0; i < rank; i++)
-            shape[i] = reader.ReadInt32();
-        int length = reader.ReadInt32();
-        var tensor = new Tensor<T>(shape);
-        for (int i = 0; i < length; i++)
-        {
-            double v = reader.ReadDouble();
-            if (i < tensor.Length)
-                tensor[i] = NumOps.FromDouble(v);
-        }
-        return tensor;
-    }
-
 }

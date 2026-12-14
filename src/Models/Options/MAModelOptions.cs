@@ -31,6 +31,29 @@ namespace AiDotNet.Models.Options;
 public class MAModelOptions<T> : TimeSeriesRegressionOptions<T>
 {
     /// <summary>
+    /// Creates MA options whose <see cref="TimeSeriesRegressionOptions{T}.Trend"/> defaults to
+    /// <see cref="AiDotNet.Enums.AutoRegressiveTrend.Constant"/> rather than the shared default of
+    /// <see cref="AiDotNet.Enums.AutoRegressiveTrend.Auto"/>.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A moving-average model of order q describes a stationary series around a fixed mean: its forecast is the mean
+    /// once the q moving-average terms have expired (issue #2840), the model statsmodels'
+    /// <c>ARIMA(order=(0, 0, q), trend='c')</c> fits. Under <c>Auto</c> a series with a drift would get a linear
+    /// baseline instead, and the forecast would follow that line forever. A trend or seasonal baseline remains
+    /// available by setting <see cref="TimeSeriesRegressionOptions{T}.Trend"/> explicitly; the forecast then reverts
+    /// to that baseline after q steps rather than to a fixed mean.
+    /// </para>
+    /// <para><b>For Beginners:</b> By default the MA model assumes your series wanders around one average level, and
+    /// its long-range forecast is that level. Choose a trend yourself only if you want the forecast to keep rising
+    /// or falling.</para>
+    /// </remarks>
+    public MAModelOptions()
+    {
+        Trend = AiDotNet.Enums.AutoRegressiveTrend.Constant;
+    }
+
+    /// <summary>
     /// Gets or sets the order of the Moving Average model, which determines how many past error terms are included.
     /// </summary>
     /// <value>The MA order (q), defaulting to 1.</value>

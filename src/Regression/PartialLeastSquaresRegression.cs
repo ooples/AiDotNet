@@ -232,8 +232,11 @@ public partial class PartialLeastSquaresRegression<T> : RegressionBase<T>
         T ySum = Engine.Sum(y);
         _yMean = NumOps.Divide(ySum, NumOps.FromDouble(n));
 
-        // Scaling is recorded so a caller can inspect it; the deflation below works on the centred
-        // residuals either way.
+        // Scale every column to unit variance before extracting components, as the class documents and as
+        // scikit-learn's PLSRegression(scale=True) does: PLS directions maximise covariance, so without this a
+        // feature measured in large units dominates the first component. (The deflation used to run on the
+        // unscaled residuals, which is PLSRegression(scale=False).) The response needs no scaling: with a
+        // single target the weight directions are proportional to X'y, so its scale cancels.
         var centred = Engine.TensorSubtract(xTensor, Engine.TensorBroadcastTo(meanRow, new[] { n, p }));
         var variance = Engine.TensorDivideScalar(
             Engine.ReduceSum(Engine.TensorSquare(centred), new[] { 0 }, keepDims: false),
@@ -245,7 +248,8 @@ public partial class PartialLeastSquaresRegression<T> : RegressionBase<T>
             Tensor<T>.FromVector(sd)).ToVector();
         _yStd = NumOps.One;
 
-        var e = centred.ToMatrix();
+        var e = Engine.TensorDivide(
+            centred, Engine.TensorBroadcastTo(Tensor<T>.FromVector(_xStd).Reshape(new[] { 1, p }), new[] { n, p })).ToMatrix();
         var f = Engine.Subtract(y, Engine.Fill(n, _yMean));
 
         var weightColumns = new List<Vector<T>>(components);   // weights
@@ -301,9 +305,10 @@ public partial class PartialLeastSquaresRegression<T> : RegressionBase<T>
             beta = Engine.MatrixVectorMultiply(w, alpha);
         }
 
-        Coefficients = beta;
+        // Back to the original feature units.
+        Coefficients = Engine.Divide(beta, _xStd);
 
-        Intercept = NumOps.Subtract(_yMean, Engine.DotProduct(beta, _xMean));
+        Intercept = NumOps.Subtract(_yMean, Engine.DotProduct(Coefficients, _xMean));
     }
 
     /// <summary>

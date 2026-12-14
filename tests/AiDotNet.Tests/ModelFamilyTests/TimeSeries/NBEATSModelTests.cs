@@ -30,6 +30,10 @@ public class NBEATSModelTests : TimeSeriesModelTestBase
             MaxTrainingTimeSeconds = 5
         });
 
+    public override ReferenceExemption? ReferenceExemption => new(
+        "N-BEATS is implemented only in torch-based libraries (pytorch-forecasting, darts, neuralforecast); none of them is in the reference venv (statsmodels/scipy/sklearn/numpy only), so there is no fixture. The exact-answer tests set every parameter and check PredictSingle/ForecastHorizon against a hand-computed two-block doubly-residual forward (ReLU MLP, generic V_b/V_f bases, block 1 fed x minus block 0 backcast, forecasts summed).",
+        typeof(AiDotNet.Tests.UnitTests.TimeSeries.NBEATSModelExactAnswerTests));
+
     [Fact]
     public void Train_SeriesShorterThanOneWindow_Throws()
     {

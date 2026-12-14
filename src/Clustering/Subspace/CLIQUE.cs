@@ -61,6 +61,8 @@ public partial class CLIQUE<T> : ClusteringBase<T>
     /// <inheritdoc/>
     public override ModelOptions GetOptions() => _options;
     private List<SubspaceClusterInternal>? _subspaceClustersInternal;
+    private int _labelDimensions;
+    private int[]? _clusterLabels;
     private Vector<T> _minBounds = new Vector<T>(0);
     private Vector<T> _maxBounds = new Vector<T>(0);
     private Vector<T> _intervalWidths = new Vector<T>(0);
@@ -147,8 +149,13 @@ public partial class CLIQUE<T> : ClusteringBase<T>
         // Group dense units into clusters
         _subspaceClustersInternal = MergeIntoSubspaceClusters(allDenseUnits);
 
-        // Assign labels based on highest-dimensional subspace cluster membership
-        var labelIds = AssignLabels(n, _subspaceClustersInternal);
+        // Labels are the clusters of the deepest space searched (the full space unless MaxSubspaceDimensions stops
+        // earlier, as pyclustering's CLIQUE labels points); a point in none of them is noise. Clusters of
+        // lower-dimensional subspaces stay in SubspaceClusters: they may overlap, so they cannot be one label per point.
+        _labelDimensions = maxDim;
+        var labelClusters = LabelClusters();
+        _clusterLabels = Enumerable.Range(0, labelClusters.Count).ToArray();
+        var labelIds = AssignLabels(n, labelClusters, _clusterLabels);
         Labels = ClusteringTensorOps.FromIntArray<T>(labelIds);
 
         // Count unique clusters
@@ -160,30 +167,13 @@ public partial class CLIQUE<T> : ClusteringBase<T>
         int premergeK = NumClusters;
         MergeDegenerateClusters(x);
 
-        // Update subspace cluster IDs after merge to match the post-merge label space
-        if (NumClusters < premergeK && _subspaceClustersInternal is not null && Labels is not null)
+        // Carry a merge over to the label of each cluster
+        if (NumClusters < premergeK && Labels is not null)
         {
-            // Build old→new label map from the merged Labels
-            var mergedIds = ClusteringTensorOps.ToIntArray(Labels);
-            var oldToNew = new Dictionary<int, int>();
-            for (int i = 0; i < mergedIds.Length; i++)
+            var merged = ClusteringTensorOps.ToIntArray(Labels);
+            for (int i = 0; i < labelIds.Length; i++)
             {
-                int newLabel = mergedIds[i];
-                // Find which subspace cluster originally owned this point
-                foreach (var sc in _subspaceClustersInternal)
-                {
-                    if (sc.Points.Contains(i) && !oldToNew.ContainsKey(sc.ClusterId))
-                    {
-                        oldToNew[sc.ClusterId] = newLabel;
-                        break;
-                    }
-                }
-            }
-
-            foreach (var sc in _subspaceClustersInternal)
-            {
-                if (oldToNew.TryGetValue(sc.ClusterId, out int newId))
-                    sc.ClusterId = newId;
+                if (labelIds[i] >= 0) _clusterLabels[labelIds[i]] = merged[i];
             }
         }
 
@@ -224,17 +214,16 @@ public partial class CLIQUE<T> : ClusteringBase<T>
             labels[i] = -1;
         }
 
-        // Sort clusters by dimensionality (prefer higher dimensional matches)
-        var subspaceClusters = _subspaceClustersInternal ?? throw new InvalidOperationException("_subspaceClustersInternal has not been initialized.");
-        var sortedClusters = subspaceClusters
-            .OrderByDescending(c => c.Dimensions.Length)
-            .ToList();
+        // The clusters that label points, in the order the fit labelled with them
+        var sortedClusters = LabelClusters();
+        var clusterLabels = _clusterLabels ?? Enumerable.Range(0, sortedClusters.Count).ToArray();
 
         // For each new point, check if it falls within any cluster's dense units
         for (int i = 0; i < n; i++)
         {
-            foreach (var cluster in sortedClusters)
+            for (int c = 0; c < sortedClusters.Count; c++)
             {
+                var cluster = sortedClusters[c];
                 // Check if the point falls within any dense unit of this cluster
                 bool inCluster = false;
 
@@ -249,8 +238,8 @@ public partial class CLIQUE<T> : ClusteringBase<T>
 
                 if (inCluster)
                 {
-                    labels[i] = cluster.ClusterId;
-                    break; // Assigned to highest-dimensional cluster
+                    labels[i] = clusterLabels[c];
+                    break;
                 }
             }
         }
@@ -513,31 +502,23 @@ public partial class CLIQUE<T> : ClusteringBase<T>
         return diffCount == 1;
     }
 
-    private int[] AssignLabels(int n, List<SubspaceClusterInternal> clusters)
+    /// <summary>The clusters that label points: those of the deepest space searched, in order of discovery.</summary>
+    private List<SubspaceClusterInternal> LabelClusters()
+        => (_subspaceClustersInternal ?? new List<SubspaceClusterInternal>())
+            .Where(c => c.Dimensions.Length == _labelDimensions)
+            .ToList();
+
+    /// <summary>The label of the first cluster containing each point, or -1.</summary>
+    private static int[] AssignLabels(int n, List<SubspaceClusterInternal> clusters, int[] clusterLabels)
     {
-        // Initialize as noise
-        var labels = new int[n];
+        var labels = Enumerable.Repeat(-1, n).ToArray();
         for (int i = 0; i < n; i++)
         {
-            labels[i] = -1;
-        }
-
-        if (clusters.Count == 0)
-        {
-            return labels;
-        }
-
-        // Sort clusters by dimensionality (prefer higher dimensional)
-        var sortedClusters = clusters.OrderByDescending(c => c.Dimensions.Length).ToList();
-
-        // Assign points to highest-dimensional cluster they belong to
-        for (int i = 0; i < n; i++)
-        {
-            foreach (var cluster in sortedClusters)
+            for (int c = 0; c < clusters.Count; c++)
             {
-                if (cluster.Points.Contains(i))
+                if (clusters[c].Points.Contains(i))
                 {
-                    labels[i] = cluster.ClusterId;
+                    labels[i] = clusterLabels[c];
                     break;
                 }
             }

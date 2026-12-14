@@ -1,6 +1,6 @@
 using AiDotNet.Interfaces;
-using AiDotNet.Models;
 using AiDotNet.Models.Options;
+using AiDotNet.Models;
 using AiDotNet.Regression;
 using AiDotNet.Regularization;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -148,4 +148,9 @@ public class LogisticRegressionTests : RegressionModelTestBase
 
         Assert.Equal(analytic, finiteDifference, 6);
     }
+
+    protected override string? Reference => "statsmodels.Logit(y > 140) [probabilities]";
+
+    protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(RegressionReference reference, int featureCount)
+        => new LogisticRegression<double>(new LogisticRegressionOptions<double> { Tolerance = 1e-12, MaxIterations = 10000 });
 }

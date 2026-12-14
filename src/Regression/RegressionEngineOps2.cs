@@ -65,6 +65,41 @@ internal static class RegressionEngineOps2
         => count == 0 ? new Vector<T>(0) : source.GetSubVector(start, count);
 
     /// <summary>
+    /// The minimum-norm least-squares solution of <c>design * b = target</c>, computed from the design itself
+    /// rather than from the normal equations.
+    /// </summary>
+    /// <remarks>
+    /// Forming X'X squares the condition number, and the usual remedy -- adding a small ridge to the diagonal --
+    /// changes the answer: on the Diabetes data a ridge of 1e-9 times the mean diagonal moved every prediction by
+    /// up to 5e-5. Here the columns are scaled to unit norm (so a feature's units cannot make it look negligible)
+    /// and the system is solved with the SVD pseudo-inverse, which is exact for a full-rank design and returns the
+    /// minimum-norm solution, with finite predictions, when columns are collinear.
+    /// </remarks>
+    public static Vector<T> SolveLeastSquares<T>(Matrix<T> design, Vector<T> target)
+    {
+        var numOps = MathHelper.GetNumericOperations<T>();
+        int columns = design.Columns;
+        if (columns == 0)
+        {
+            return new Vector<T>(0);
+        }
+
+        var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+        var designTensor = Tensor<T>.FromMatrix(design);
+        var norms = engine.TensorSqrt(engine.ReduceSum(engine.TensorSquare(designTensor), new[] { 0 }, keepDims: false));
+        var scales = engine.TensorWhere(
+            engine.TensorGreaterThan(norms, numOps.Zero), norms, engine.TensorOnesLike(norms)).ToVector();
+        var scaled = engine.TensorDivide(
+            designTensor,
+            engine.TensorBroadcastTo(Tensor<T>.FromVector(scales).Reshape(new[] { 1, columns }), new[] { design.Rows, columns }))
+            .ToMatrix();
+
+        var solution = engine.Divide(
+            new AiDotNet.DecompositionMethods.MatrixDecomposition.SvdDecomposition<T>(scaled).Solve(target), scales);
+        return solution;
+    }
+
+    /// <summary>
     /// Wraps integer positions as a rank-1 <see cref="Tensor{T}"/> of <see cref="int"/> for the
     /// engine's index operations.
     /// </summary>

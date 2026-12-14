@@ -22,7 +22,7 @@ namespace AiDotNet.AnomalyDetection.DistanceBased;
 /// 1. Find k-nearest neighbors (kNN) for each point
 /// 2. Find reverse k-nearest neighbors (RkNN) - points that have this point as a neighbor
 /// 3. Compute influence space = kNN union RkNN
-/// 4. Compare point's density to its influence space's density
+/// 4. Compare point's density (1 / k-distance) to its influence space's average density
 /// </para>
 /// <para>
 /// <b>When to use:</b>
@@ -50,12 +50,10 @@ public partial class INFLODetector<T> : AnomalyDetectorBase<T>
     private readonly int _k;
     [Buffer]
     private Matrix<T>? _trainingData;
+    // k-distance of every training point (itself excluded): den(o) = 1 / k-distance(o), and o is in the
+    // reverse neighbourhood RkNN(q) of a query q when d(o, q) <= k-distance(o)
     [Buffer]
-    private Vector<T>? _localDensities;
-    // [n, k] kNN of every training point (itself excluded). The influence space IS(j) = kNN(j) union RkNN(j)
-    // follows from it: i is in RkNN(j) exactly when j is in kNN(i). Held row-major as int[] so the fitted
-    // state serializes; the [n, k] tensor is rebuilt from it at scoring time.
-    private int[]? _knnIndexData;
+    private Vector<T>? _kDistances;
     private int _nFeatures;
 
     /// <summary>
@@ -96,15 +94,11 @@ public partial class INFLODetector<T> : AnomalyDetectorBase<T>
         _trainingData = X;
         _nFeatures = X.Columns;
 
-        // kNN of every training point (itself excluded by index) and its local density
+        // k-distance of every training point, itself excluded by index
         var engine = Engine;
-        int n = X.Rows;
         var data = AnomalyTensorOps.ToTensor(X);
-        var distances = AnomalyTensorOps.NearestNeighbors(data, data, _k, true, out var neighbors);
-        _localDensities = LocalDensities(engine.ReduceSum(distances, new[] { 1 }, false), NumOps.FromDouble(_k)).ToVector();
-
-        // Influence spaces kNN union RkNN are derived from the kNN lists at scoring time (no [n, n] matrix)
-        _knnIndexData = neighbors.ToArray();
+        var distances = AnomalyTensorOps.NearestNeighbors(data, data, _k, true, out _);
+        _kDistances = engine.ReduceMax(distances, new[] { 1 }, false).ToVector();
 
         // Calculate scores for training data to set threshold
         var trainingScores = ScoreAnomaliesInternal(X);
@@ -131,101 +125,68 @@ public partial class INFLODetector<T> : AnomalyDetectorBase<T>
                 nameof(X));
         }
 
-        var localDensities = _localDensities;
-        var knnIndexData = _knnIndexData;
+        var kDistances = _kDistances;
         var trainingData = _trainingData;
-        if (localDensities == null || knnIndexData == null || trainingData == null
-            || trainingData.Rows == 0 || knnIndexData.Length % trainingData.Rows != 0)
+        if (kDistances == null || trainingData == null)
         {
             throw new InvalidOperationException("Model not properly fitted.");
         }
 
-        var knnIndices = new Tensor<int>(knnIndexData, new[] { trainingData.Rows, knnIndexData.Length / trainingData.Rows });
-
-        // Query rows are scored in bounded blocks (only [block, nTraining * k] tensors are live)
+        // Query rows are scored in bounded blocks (only [block, nTraining] tensors are live)
         var training = AnomalyTensorOps.ToTensor(trainingData);
-        int nTraining = trainingData.Rows;
-        int slots = Math.Min(_k, nTraining);
-        long perRow = (long)nTraining * Math.Max(1, knnIndices.Shape[1]);
-        return AnomalyTensorOps.MapRowBlocks(AnomalyTensorOps.ToTensor(X), perRow,
-            query => ScoreBlock(query, training, localDensities.AsTensor(), knnIndices, slots)).ToVector();
+        var trainingKDistances = kDistances.AsTensor();
+        var densities = Densities(trainingKDistances);
+        return AnomalyTensorOps.MapRowBlocks(AnomalyTensorOps.ToTensor(X), trainingData.Rows,
+            query => ScoreBlock(query, training, trainingKDistances, densities)).ToVector();
     }
 
-    // INFLO scores of one block of query rows.
-    private Tensor<T> ScoreBlock(Tensor<T> query, Tensor<T> training, Tensor<T> localDensities, Tensor<int> knnIndices,
-        int slots)
+    // INFLO (Jin et al. 2006) of one block of query rows against the training points:
+    // den(p) = 1 / k-distance(p), IS(q) = kNN(q) union RkNN(q), INFLO(q) = mean of den over IS(q) / den(q).
+    // kNN(q) holds the training points within k-distance(q) (ties included, as the paper's N_k), RkNN(q) the
+    // training points o with d(o, q) <= k-distance(o). The first training row equal to q is left out, so a
+    // training row passed back in gets exactly its fit-time influence space and score.
+    private Tensor<T> ScoreBlock(Tensor<T> query, Tensor<T> training, Tensor<T> trainingKDistances, Tensor<T> densities)
     {
         var engine = Engine;
         int m = query.Shape[0];
         int nTraining = training.Shape[0];
 
-        // k nearest training points at a positive distance (nearest first, by index on ties). Distances
-        // sort ascending, so after the zero distances the next (at most) k entries are the neighbours.
-        var (sorted, order) = AnomalyTensorOps.StableSortRows(
-            AnomalyTensorOps.PairwiseDistances(query, training), descending: false);
-        var positive = engine.TensorGreaterThan(sorted, NumOps.Zero);
-        var neighborMask = engine.TensorMultiply(positive,
-            engine.TensorLessThan(engine.TensorCumSum(positive, 1), NumOps.FromDouble(_k + 0.5)));
-        var count = engine.ReduceSum(neighborMask, new[] { 1 }, false);
+        var distances = AnomalyTensorOps.PairwiseDistances(query, training);
+        var equal = engine.TensorEquals(distances, Tensor<T>.CreateZeros(new[] { m, nTraining }));
+        var leftOut = engine.TensorMultiply(equal,
+            engine.TensorEquals(engine.TensorCumSum(equal, 1), Tensor<T>.CreateOnes(new[] { m, nTraining })));
+        distances = engine.TensorWhere(leftOut, engine.Reshape(engine.Fill(m * nTraining, NumOps.MaxValue).AsTensor(), new[] { m, nTraining }), distances);
 
-        // Local density from the neighbour distances; 0 without neighbours
-        var localDensity = engine.TensorWhere(
-            engine.TensorGreaterThan(count, NumOps.Zero),
-            LocalDensities(engine.ReduceSum(engine.TensorMultiply(neighborMask, sorted), new[] { 1 }, false), count),
-            Tensor<T>.CreateZeros(new[] { m }));
+        // k-distance of each query: its k-th smallest distance
+        var (sorted, _) = AnomalyTensorOps.StableSortRows(distances, descending: false);
+        var kDistance = engine.Reshape(engine.TensorSlice(sorted, new[] { 0, _k - 1 }, new[] { m, 1 }), new[] { m });
 
-        // For new data the influence space is the kNN N(q) plus the union of the influence spaces
-        // IS(j) = kNN(j) union RkNN(j) of those training neighbours j:
-        // (a) i in kNN(j) for a neighbour j: scatter the kNN lists of the (at most k) neighbours, which a stable
-        //     descending sort of the mask moves to the first slots;
-        // (b) i in RkNN(j) for a neighbour j, i.e. kNN(i) meets N(q): gather N(q) at every kNN(i) and take the max.
-        var knnMatrix = engine.TensorTakeAlongDim(neighborMask, engine.TensorArgsort(order, 1, false), 1);
-        int listLength = knnIndices.Shape[1];
-        var (slotMask, slotPositions) = AnomalyTensorOps.StableSortRows(neighborMask, descending: true);
-        var firstSlots = engine.TensorSlice(slotPositions, new[] { 0, 0 }, new[] { m, slots });
-        var neighborIndices = engine.TensorTakeAlongDim(order, firstSlots, 1);
-        var valid = engine.TensorSlice(slotMask, new[] { 0, 0 }, new[] { m, slots });
-        var neighborLists = engine.Reshape(
-            engine.TensorGather(knnIndices, engine.Reshape(neighborIndices, new[] { m * slots }), 0),
-            new[] { m, slots * listLength });
-        var listWeights = engine.Reshape(engine.TensorBroadcastTo(engine.Reshape(valid, new[] { m, slots, 1 }),
-            new[] { m, slots, listLength }), new[] { m, slots * listLength });
-        var inNeighborKnn = engine.TensorGreaterThan(
-            engine.TensorScatterReduce(
-                Tensor<T>.CreateZeros(new[] { m, nTraining }), 1, neighborLists, listWeights, ScatterReduceMode.Sum), NumOps.Zero);
-        var reverse = engine.ReduceMax(engine.Reshape(
-            engine.TensorGather(knnMatrix, engine.Reshape(knnIndices, new[] { nTraining * listLength }), 1),
-            new[] { m, nTraining, listLength }), new[] { 2 }, false);
-        var membership = engine.TensorClamp(
-            engine.TensorAdd(engine.TensorAdd(knnMatrix, inNeighborKnn), reverse), NumOps.Zero, NumOps.One);
+        // Influence space kNN(q) union RkNN(q)
+        var inKnn = engine.ScalarMinusTensor(NumOps.One,
+            engine.TensorGreaterThan(distances, AnomalyTensorOps.BroadcastColumn(kDistance, nTraining)));
+        var inReverse = engine.ScalarMinusTensor(NumOps.One,
+            engine.TensorGreaterThan(distances, AnomalyTensorOps.BroadcastRow(trainingKDistances, m)));
+        var membership = engine.TensorClamp(engine.TensorAdd(inKnn, inReverse), NumOps.Zero, NumOps.One);
         var influenceCount = engine.ReduceSum(membership, new[] { 1 }, false);
         var influenceSum = engine.Reshape(
-            engine.TensorMatMul(membership, engine.Reshape(localDensities, new[] { nTraining, 1 })), new[] { m });
-        var hasInfluence = engine.TensorGreaterThan(influenceCount, NumOps.Zero);
-        var avgInfluenceDensity = engine.TensorWhere(hasInfluence,
-            engine.TensorDivide(influenceSum, engine.TensorWhere(hasInfluence, influenceCount, Tensor<T>.CreateOnes(new[] { m }))),
-            Tensor<T>.CreateZeros(new[] { m }));
+            engine.TensorMatMul(membership, engine.Reshape(densities, new[] { nTraining, 1 })), new[] { m });
+        var average = engine.TensorDivide(influenceSum, influenceCount);
 
-        // INFLO = average influence density / local density, 1 when the local density is not positive
+        // INFLO = average influence density * k-distance(q); 1 when k-distance(q) is 0 (k duplicates of q)
         return engine.TensorWhere(
-            engine.TensorGreaterThan(localDensity, NumOps.Zero),
-            engine.TensorDivide(avgInfluenceDensity, localDensity),
+            engine.TensorGreaterThan(kDistance, NumOps.Zero),
+            engine.TensorMultiply(average, kDistance),
             Tensor<T>.CreateOnes(new[] { m }));
     }
 
-    // Local density 1 / (average neighbour distance) from the distance sums and neighbour counts,
-    // MaxValue when the average is 0.
-    private Tensor<T> LocalDensities(Tensor<T> distanceSums, Tensor<T> counts)
+    // den(o) = 1 / k-distance(o), MaxValue when the k-distance is 0.
+    private Tensor<T> Densities(Tensor<T> kDistances)
     {
         var engine = Engine;
-        int m = distanceSums.Length;
-        var avgDist = engine.TensorDivide(distanceSums, counts);
-        var positive = engine.TensorGreaterThan(avgDist, NumOps.Zero);
+        int m = kDistances.Length;
+        var positive = engine.TensorGreaterThan(kDistances, NumOps.Zero);
         return engine.TensorWhere(positive,
-            engine.TensorReciprocal(engine.TensorWhere(positive, avgDist, Tensor<T>.CreateOnes(new[] { m }))),
+            engine.TensorReciprocal(engine.TensorWhere(positive, kDistances, Tensor<T>.CreateOnes(new[] { m }))),
             engine.Fill(m, NumOps.MaxValue).AsTensor());
     }
-
-    private Tensor<T> LocalDensities(Tensor<T> distanceSums, T count)
-        => LocalDensities(distanceSums, Engine.Fill(distanceSums.Length, count).AsTensor());
 }

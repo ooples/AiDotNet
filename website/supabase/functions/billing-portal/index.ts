@@ -25,6 +25,9 @@ const corsHeaders = {
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 const PORTAL_CONFIG_TAG = "aidotnet-plans-v1";
+// Bumped whenever `features` changes, so a configuration created by older code is brought up to date
+// instead of being reused as is (the products alone used to decide that).
+const PORTAL_FEATURES_REVISION = "2";
 const PAID_TIERS = ["pro", "enterprise"] as const;
 type PaidTier = typeof PAID_TIERS[number];
 const LIVE_STATUSES = new Set(["active", "trialing", "past_due", "unpaid", "incomplete"]);
@@ -73,20 +76,26 @@ async function portalConfiguration(s: Stripe, prices: Stripe.Price[]): Promise<s
       enabled: products.size > 0,
       default_allowed_updates: ["price", "quantity"],
       proration_behavior: "create_prorations",
+      // A plan change during a trial keeps the trial. Stripe's default ("end_trial") ends it on the
+      // spot and bills the new plan; a trial with no card cannot pay that invoice, so the change stays
+      // pending and the trial's missing-payment-method rule cancels the subscription instead. An
+      // upgrade must never cancel the customer (#2872).
+      trial_update_behavior: "continue_trial",
       products: [...products].map(([product, ids]) => ({ product, prices: ids })),
-    },
+    } as Stripe.BillingPortal.ConfigurationCreateParams.Features.SubscriptionUpdate,
   };
-  const wanted = JSON.stringify(features.subscription_update.products);
+  const wanted = JSON.stringify(features.subscription_update!.products);
+  const metadata = { tag: PORTAL_CONFIG_TAG, products: wanted.slice(0, 500), features: PORTAL_FEATURES_REVISION };
   for await (const c of s.billingPortal.configurations.list({ active: true, limit: 100 })) {
     if (c.metadata?.tag !== PORTAL_CONFIG_TAG) continue;
-    if (c.metadata?.products === wanted.slice(0, 500)) return c.id;
-    await s.billingPortal.configurations.update(c.id, { features, metadata: { tag: PORTAL_CONFIG_TAG, products: wanted.slice(0, 500) } });
+    if (c.metadata?.products === metadata.products && c.metadata?.features === metadata.features) return c.id;
+    await s.billingPortal.configurations.update(c.id, { features, metadata });
     return c.id;
   }
   const created = await s.billingPortal.configurations.create({
     features,
     business_profile: { headline: "AiDotNet subscription" },
-    metadata: { tag: PORTAL_CONFIG_TAG, products: wanted.slice(0, 500) },
+    metadata,
   });
   return created.id;
 }

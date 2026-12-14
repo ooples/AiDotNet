@@ -2466,6 +2466,82 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     }
 
     /// <summary>
+    /// Forecasts the conditional variance of the next <paramref name="steps"/> observations past the end of the
+    /// training series, for a model with a variance equation (GARCH). <see cref="Predict(TInput)"/> stays the
+    /// conditional-mean forecast; this is how uncertain each of those steps is.
+    /// </summary>
+    /// <param name="steps">The number of steps ahead.</param>
+    /// <returns>The conditional variance of steps 1..<paramref name="steps"/>, in the target's original units.</returns>
+    /// <exception cref="NotSupportedException">
+    /// The built model has no variance equation, or a fitted target scaling is not linear, so a variance cannot be
+    /// carried back through it.
+    /// </exception>
+    /// <exception cref="InvalidOperationException">The model has not been trained.</exception>
+    /// <remarks>
+    /// <para>
+    /// When the target was scaled before training, the model's variance is in scaled units; a linear (affine)
+    /// scaling y = a z + b multiplies a variance by a^2, which is applied here. The postprocessing pipeline is for
+    /// point predictions and is not applied to a variance.
+    /// </para>
+    /// <para><b>For Beginners:</b> Predict tells you the expected value of each future period; PredictVariance
+    /// tells you how much the actual value is likely to vary around it (its square root is the volatility).
+    /// </para>
+    /// </remarks>
+    public Vector<T> PredictVariance(int steps)
+    {
+        if (EnsureModel is not AiDotNet.TimeSeries.GARCHModel<T> garch)
+        {
+            throw new NotSupportedException(
+                $"PredictVariance requires a model with a conditional-variance equation (GARCHModel<T>); the built " +
+                $"model is {EnsureModel.GetType().Name}.");
+        }
+
+        var variance = garch.ForecastVariance(steps);
+        if (steps == 0 || PreprocessingInfo?.IsTargetFitted != true)
+        {
+            return variance;
+        }
+
+        // The slope of the inverse target scaling at each step, from the inverse images of 0, 1 and 2 in scaled
+        // units; an affine scaling has the same difference over both unit steps, anything else is refused.
+        double[] zero = InverseTargetScaling(new double[steps]);
+        double[] one = InverseTargetScaling(Enumerable.Repeat(1.0, steps).ToArray());
+        double[] two = InverseTargetScaling(Enumerable.Repeat(2.0, steps).ToArray());
+        double[] scaled = AiDotNet.TimeSeries.ArimaEstimation.ToDoubles(variance);
+        var result = new double[steps];
+        for (int h = 0; h < steps; h++)
+        {
+            double slope = one[h] - zero[h];
+            double secondStep = two[h] - one[h];
+            if (!(Math.Abs(secondStep - slope) <= 1e-3 * Math.Max(Math.Abs(slope), Math.Abs(secondStep))))
+            {
+                throw new NotSupportedException(
+                    "The fitted target scaling is not linear, so the model's variance (in scaled units) cannot be " +
+                    "carried back to the target's units. Use a linear target scaling or none.");
+            }
+
+            result[h] = slope * slope * scaled[h];
+        }
+
+        return AiDotNet.TimeSeries.ArimaEstimation.ToVector<T>(result);
+    }
+
+    /// <summary>The fitted inverse target scaling applied to a vector of values in scaled units.</summary>
+    private double[] InverseTargetScaling(double[] values)
+    {
+        if ((object)AiDotNet.TimeSeries.ArimaEstimation.ToVector<T>(values) is TOutput scaled
+            && PreprocessingInfo is { } preprocessing
+            && (object?)preprocessing.InverseTransformPredictions(scaled) is Vector<T> restored)
+        {
+            return AiDotNet.TimeSeries.ArimaEstimation.ToDoubles(restored);
+        }
+
+        throw new NotSupportedException(
+            "The fitted target scaling does not map a vector of forecasts, so a variance cannot be carried back " +
+            "through it.");
+    }
+
+    /// <summary>
     /// Produces an N-step-ahead forecast for a time-series model through the unified <see cref="Predict(TInput)"/> front:
     /// the row count of <paramref name="newData"/> is the horizon, and the forecast extends the series the model was
     /// trained on.
