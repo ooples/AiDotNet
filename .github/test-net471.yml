@@ -1,0 +1,75 @@
+# Test classes the net471 job in .github/workflows/sonarcloud.yml runs on Windows.
+#
+# Same entry format as .github/test-shards.yml (name, project, framework, filter). It is a separate
+# file because every shard in test-shards.yml runs net10.0 from the build job's artifact, and that
+# artifact deliberately leaves bin/Release/net471 out; this job builds net471 itself on a Windows
+# runner, where .NET Framework 4.7.1 can actually execute.
+#
+# Why it exists: build-compat only COMPILES net471. Six tests passed on net10.0 and failed at
+# runtime on net471 (#2855) - five in SharedMemoryAllReduceExactnessTests and the FP16 case of
+# StreamingTrainingConfigurationTests.MixedPrecision_OnStreaming_... - and no job ever ran them there.
+#
+# What it selects, and why:
+#   - DistributedTraining (unit and integration): the shared-memory, in-memory and Gloo backends,
+#     the gradient bucket reducer and the tape coordinator all carry #if NETFRAMEWORK /
+#     AIDN_LEGACY_TFM paths. This includes SharedMemoryAllReduceExactnessTests and
+#     StreamingTrainingConfigurationTests.
+#   - MixedPrecision (unit and integration): Float8Types has a legacy-TFM conversion path.
+#   - Test classes covering the other src types with framework-conditional code (grep src for
+#     `#if NETFRAMEWORK`, `AIDN_LEGACY_TFM` and `NET4`):
+#       P256KeyAgreement                          -> SecureAggregationTests
+#       LicenseValidator, LicensingEndpoints,
+#       OnlineLicenseServices, TimedWebClient,
+#       AssemblyIntegrityChecker                  -> LicenseValidatorTests, LicensingEndpointFallbackTests,
+#                                                    OnlineLicenseServicesTests, SelfHostedLicenseKeyTests,
+#                                                    BuildKeyAndEncryptionTests
+#       MachineFingerprint                        -> LicenseKeyTests
+#       ModelPayloadEncryption                    -> ModelPayloadEncryptionTests
+#       ModelTypeRegistry                         -> ModelTypeRegistryTests
+#       IParameterizable, ParameterTransfer,
+#       ModelParameterCheckpoint, ModelWrapperBase -> FoundationRootRestoreTests, TeacherParameterTransferTests
+#       Int8WeightOnlyMatMul                      -> Int8WeightOnlyMatMulTests
+#       GradientBasedOptimizerBase (clipping)     -> GradientClippingHelperIntegrationTests, TapeStepGradientClippingTests
+#       SqliteConversationStore                   -> SqliteConversationStoreTests
+#   - ParameterChunkParityTests is not listed: it is Category=Sweep and its one test returns early
+#     below net10.0, so it would add no net471 coverage. FoundationRootRestoreTests covers chunk
+#     restore and ParameterTransfer dispatch instead, less its two tests of the streaming-only
+#     dispatch (BestModelTransfer_UsesExplicitStreamingImplementation and
+#     Wrappers_ForwardStreamingContractsWithoutFlattening): under AIDN_LEGACY_TFM, ParameterTransfer
+#     and ModelWrapperBase deliberately take the flat GetParameters/SetParameters path, which those
+#     tests' models reject by design.
+#   - Not selected: the diffusion, AutoML and point-cloud model suites that reach DiffusionModelBase,
+#     LatentDiffusionModelBase, AutoMLModelBase and ShapeNetCorePartSegmentationDataLoader. They are
+#     whole-model suites that would take this job well past its time budget.
+#
+# Category!=GPU&Category!=Stress&Category!=Sweep matches the net10.0 shards. Keep the job under
+# about 20 minutes on windows-latest; check locally with
+#   dotnet test tests/AiDotNet.Tests/AiDotNetTests.csproj -c Release -f net471 -p:CompatBuildOnly=true -p:CompatNet471Only=true --filter "<filter>"
+
+shard:
+  - name: net471 - Framework-conditional paths
+    project: tests/AiDotNet.Tests/AiDotNetTests.csproj
+    framework: net471
+    filter: >-
+      Category!=GPU&Category!=Stress&Category!=Sweep&
+      FullyQualifiedName!~.FoundationRootRestoreTests.BestModelTransfer_UsesExplicitStreamingImplementation&
+      FullyQualifiedName!~.FoundationRootRestoreTests.Wrappers_ForwardStreamingContractsWithoutFlattening&(
+      FullyQualifiedName~.IntegrationTests.DistributedTraining.|
+      FullyQualifiedName~.UnitTests.DistributedTraining.|
+      FullyQualifiedName~.IntegrationTests.MixedPrecision.|
+      FullyQualifiedName~.UnitTests.MixedPrecision.|
+      FullyQualifiedName~.FederatedLearning.SecureAggregationTests.|
+      FullyQualifiedName~AiDotNet.Tests.Helpers.LicenseValidatorTests.|
+      FullyQualifiedName~AiDotNet.Tests.Helpers.LicensingEndpointFallbackTests.|
+      FullyQualifiedName~AiDotNet.Tests.Helpers.OnlineLicenseServicesTests.|
+      FullyQualifiedName~AiDotNet.Tests.Helpers.SelfHostedLicenseKeyTests.|
+      FullyQualifiedName~AiDotNet.Tests.Helpers.BuildKeyAndEncryptionTests.|
+      FullyQualifiedName~.UnitTests.Serialization.LicenseKeyTests.|
+      FullyQualifiedName~.UnitTests.Serialization.ModelPayloadEncryptionTests.|
+      FullyQualifiedName~.UnitTests.Serialization.ModelTypeRegistryTests.|
+      FullyQualifiedName~.UnitTests.Training.FoundationRootRestoreTests.|
+      FullyQualifiedName~.UnitTests.Training.TeacherParameterTransferTests.|
+      FullyQualifiedName~.UnitTests.Inference.Int8WeightOnlyMatMulTests.|
+      FullyQualifiedName~.IntegrationTests.Helpers.GradientClippingHelperIntegrationTests.|
+      FullyQualifiedName~.UnitTests.Optimizers.TapeStepGradientClippingTests.|
+      FullyQualifiedName~.UnitTests.Agentic.Agents.SqliteConversationStoreTests.)

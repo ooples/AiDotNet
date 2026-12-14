@@ -192,7 +192,7 @@ public partial class CLARANS<T> : ClusteringBase<T>
         Labels = ClusteringTensorOps.FromIntArray<T>(
             ClusteringTensorOps.ArgMinRows(ClusteringTensorOps.SelectColumns(distMatrix, _medoidIndices).ToMatrix()));
 
-        MergeDegenerateClusters(x);
+        // The algorithm's own clusters are kept: no distance rule merges them afterwards (issue #2884).
         IsTrained = true;
     }
 

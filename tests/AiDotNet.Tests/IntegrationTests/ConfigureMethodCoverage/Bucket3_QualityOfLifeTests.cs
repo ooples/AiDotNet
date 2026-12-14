@@ -99,6 +99,108 @@ public class Bucket3_QualityOfLifeTests : ConfigureMethodTestBase
     }
 
     /// <summary>
+    /// ConfigureProfiling with loss attribution and the weight-entropy calorimeter: the build measures the trained
+    /// model and reports it on the result and on its profiling report.
+    /// </summary>
+    [Fact(Timeout = 60_000)]
+    [Trait("category", "integration-configure-method")]
+    public async Task ConfigureProfiling_LossAttribution_ReportsMeasuredModel()
+    {
+        var (features, labels) = MakeMemorizationSet();
+        var model = MakeCanaryModel();
+        var builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>();
+        builder.ConfigureProfiling(new ProfilingConfig
+        {
+            Enabled = true,
+            EnableLossAttribution = true,
+            EnableWeightEntropyCalorimeter = true,
+            WeightEntropyBins = 64,
+        });
+        builder.ConfigureModel(model);
+        builder.ConfigureDataLoader(MakeCanaryLoader(features, labels));
+        var result = await builder.BuildAsync();
+
+        var report = result.LossAttributionReport;
+        Assert.NotNull(report);
+        Assert.Same(report, result.ProfilingReport?.LossAttribution);
+
+        // One entry per parameterized layer, covering every trained parameter.
+        var trained = Assert.IsAssignableFrom<AiDotNet.NeuralNetworks.NeuralNetworkBase<float>>(result.Model);
+        long layerParameters = trained.Layers.Where(l => l.ParameterCount > 0).Sum(l => (long)l.ParameterCount);
+        Assert.NotEmpty(report.WeightEntropies);
+        Assert.Equal(layerParameters, report.WeightEntropies.Sum(w => w.ParameterCount));
+        Assert.Equal(report.WeightEntropies.Count, report.MantissaPrecisions.Count);
+        Assert.All(report.WeightEntropies, w => Assert.True(w.EmpiricalEntropyBits > 0.0, w.LayerName));
+        Assert.All(report.MantissaPrecisions, m => Assert.Equal(m.ParameterCount, m.FiniteCount));
+        // Redundancy is measured on the layers' weight matrices; a build supplies no updates, so the ULP flush rate is
+        // reported as not measured rather than as zero.
+        Assert.Contains(report.WeightEntropies, w => w.MeanAbsRowCosine.HasValue);
+        Assert.All(report.MantissaPrecisions, m => Assert.Null(m.UlpUnderflowFlushRate));
+
+        // The canary trains with categorical cross-entropy, so the build measures its NLL.
+        Assert.NotNull(report.TrainingNll);
+        double trainingNll = report.TrainingNll ?? double.NaN;
+        Assert.True(trainingNll > 0.0 && !double.IsInfinity(trainingNll), $"training NLL {trainingNll}");
+        _output.WriteLine(report.FormatSummary());
+    }
+
+    /// <summary>
+    /// A model read back by LoadModel or DeserializeModel gets the calorimeter's report too: diagnostics are attached
+    /// after the loaded model is set on the result, not before (when there was nothing to measure).
+    /// </summary>
+    [Fact(Timeout = 120_000)]
+    [Trait("category", "integration-configure-method")]
+    public async Task ConfigureProfiling_LossAttribution_ReportsALoadedModel()
+    {
+        var (features, labels) = MakeMemorizationSet();
+        var trainer = new AiModelBuilder<float, Tensor<float>, Tensor<float>>();
+        trainer.ConfigureModel(MakeCanaryModel());
+        trainer.ConfigureDataLoader(MakeCanaryLoader(features, labels));
+        var trained = await trainer.BuildAsync();
+
+        var loader = new AiModelBuilder<float, Tensor<float>, Tensor<float>>();
+        loader.ConfigureProfiling(new ProfilingConfig { Enabled = true, EnableWeightEntropyCalorimeter = true });
+
+        var deserialized = loader.DeserializeModel(trained.Serialize());
+        Assert.NotNull(deserialized.LossAttributionReport);
+        Assert.NotEmpty(deserialized.LossAttributionReport!.WeightEntropies);
+
+        // LoadModel reads a self-describing model file (a network saved by SaveModel).
+        var network = new AiDotNet.NeuralNetworks.FeedForwardNeuralNetwork<float>(
+            new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<float>(
+                AiDotNet.Enums.InputType.OneDimensional, AiDotNet.Enums.NeuralNetworkTaskType.Regression,
+                inputSize: 2, outputSize: 3));
+        string path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"loss-attribution-{Guid.NewGuid():N}.aimf");
+        try
+        {
+            using (AiDotNet.Helpers.ModelPersistenceGuard.InternalOperation()) network.SaveModel(path);
+            var loaded = loader.LoadModel(path);
+            Assert.NotNull(loaded.LossAttributionReport);
+            Assert.NotEmpty(loaded.LossAttributionReport!.WeightEntropies);
+        }
+        finally
+        {
+            if (System.IO.File.Exists(path)) System.IO.File.Delete(path);
+        }
+    }
+
+    /// <summary>Without the attribution flags the result carries no attribution report.</summary>
+    [Fact(Timeout = 60_000)]
+    [Trait("category", "integration-configure-method")]
+    public async Task ConfigureProfiling_WithoutLossAttribution_LeavesReportNull()
+    {
+        var (features, labels) = MakeMemorizationSet();
+        var builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>();
+        builder.ConfigureProfiling(new ProfilingConfig { Enabled = true });
+        builder.ConfigureModel(MakeCanaryModel());
+        builder.ConfigureDataLoader(MakeCanaryLoader(features, labels));
+        var result = await builder.BuildAsync();
+
+        Assert.Null(result.LossAttributionReport);
+        Assert.Null(result.ProfilingReport?.LossAttribution);
+    }
+
+    /// <summary>
     /// ConfigureTelemetry — verifies the metadata path doesn't crash builds.
     /// </summary>
     [Fact(Timeout = 60_000)]

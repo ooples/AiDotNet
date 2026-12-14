@@ -25,7 +25,7 @@ shard:
   - name: Unit - 03a Diffusion Core/Schedulers/Encoding
     project: tests/AiDotNet.Tests/AiDotNetTests.csproj
     framework: net10.0
-    filter: 'Category!=GPU&Category!=Stress&Category!=Sweep&(FullyQualifiedName~UnitTests.Encoding|FullyQualifiedName~UnitTests.Diffusion.AudioProcessingTests|FullyQualifiedName~UnitTests.Diffusion.MemoryManagementTests|FullyQualifiedName~UnitTests.Diffusion.SchedulerTests|FullyQualifiedName~UnitTests.Diffusion.Conditioning|FullyQualifiedName~UnitTests.Diffusion.Schedulers|FullyQualifiedName~UnitTests.Diffusion.LatentDiffusionTrainingSampleTests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.Models.MmditReplayTests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.Models.VideoGenerateFromTextFrameCountTests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.Models.VideoGenerateFromImageFrameCountTests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.ControlNetEncoderParameterLayoutTests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.PredictorParameterIoDiskFootprintTests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.NoisePredictorUndeclaredCountTests.)'
+    filter: 'Category!=GPU&Category!=Stress&Category!=Sweep&(FullyQualifiedName~UnitTests.Encoding|FullyQualifiedName~UnitTests.Diffusion.AudioProcessingTests|FullyQualifiedName~UnitTests.Diffusion.MemoryManagementTests|FullyQualifiedName~UnitTests.Diffusion.SchedulerTests|FullyQualifiedName~UnitTests.Diffusion.Conditioning|FullyQualifiedName~UnitTests.Diffusion.Schedulers|FullyQualifiedName~UnitTests.Diffusion.LatentDiffusionTrainingSampleTests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.Models.MmditReplayTests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.Models.VideoGenerateFromTextFrameCountTests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.Models.VideoGenerateFromImageFrameCountTests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.ControlNetEncoderParameterLayoutTests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.ControlNetLazyEncoderSeedTests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.PredictorParameterIoDiskFootprintTests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.NoisePredictorUndeclaredCountTests.)'
   - name: Unit - 03b1 Diffusion Preprocessors
     project: tests/AiDotNet.Tests/AiDotNetTests.csproj
     framework: net10.0
@@ -1501,6 +1501,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.MoEPackedExpertsTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelLoading.PretrainedBf16StreamingTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.CheckpointedAuxiliaryLossTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.BuilderDefaultCheckpointingTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.AutomaticGradientCheckpointingTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.FrozenSubLayerTrainingTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.GroupedQueryAttentionStepTests.|
@@ -1558,6 +1559,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.Helpers.LicensingEndpointFallbackTests.|
       FullyQualifiedName~AiDotNet.Tests.Helpers.SelfHostedLicenseKeyTests.|
       FullyQualifiedName~AiDotNet.Tests.Helpers.OnlineLicenseServicesTests.|
+      FullyQualifiedName~AiDotNet.Tests.Helpers.LicenseSeatIdentityTests.|
       FullyQualifiedName~AiDotNet.Tests.Helpers.TrialStateManagerTests.|
       FullyQualifiedName~AiDotNet.Tests.IntegrationTests.ComputerVision.ConcertoPretrainingTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Layers.BatchNormalizationInvariantTests.|
@@ -1739,6 +1741,7 @@ shard:
       FullyQualifiedName~AiDotNetTests.UnitTests.NeuralNetworks.NeuralNetworkBaseResolveShapesTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.NODEEntmaxTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.NeuralNetworkSweepAdversarialTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.LayerSeedScopeRootModelTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.RetrievalModuleTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.TabNetSparsityLossTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.TabPFNContextTests.|
@@ -1831,6 +1834,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Layers.ConvSubsamplingLayerInvariantTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Layers.WhisperConvStemLayerInvariantTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Layers.TemporalResnetBlock3DLayerInvariantTests.|
+      FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Layers.BilinearGLUFeedForwardLayerInvariantTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelLoading.GgufEndToEndTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelLoading.LlamaRopePermuteTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelLoading.ModelHubCatalogParityTests.|

@@ -55,6 +55,13 @@ public partial class MetaVoice1B<T>
     protected override void OnMutableConstructorConfigurationRestored()
     {
         base.OnMutableConstructorConfigurationRestored();
+        // Rebuilt after construction: any layer these helpers build draws its seed from this model's own construction
+        // sequence, not whatever the thread holds
+        BuildFromConstructionSequence(RestoreOwnedComponents);
+    }
+
+    private void RestoreOwnedComponents()
+    {
         if (_useNativeMode && Architecture.Layers is not { Count: > 0 })
         {
             if (_secondLayerCount <= 0 || _speakerLayerCount <= 0 || _secondLayerCount + _speakerLayerCount > ComponentLayers.Count)

@@ -199,7 +199,7 @@ public class MixedPrecisionScope : IDisposable
         var fp16Data = new Half[fp32Tensor.Length];
         for (int i = 0; i < fp32Tensor.Length; i++)
         {
-            fp16Data[i] = (Half)fp32Tensor.GetFlatIndexValue(i);
+            fp16Data[i] = (Half)BitConverterHelper.Fp16RoundTrip(fp32Tensor.GetFlatIndexValue(i));
         }
 
         var fp16Tensor = new Tensor<Half>(fp32Tensor._shape, new Vector<Half>(fp16Data));
@@ -284,7 +284,7 @@ public class MixedPrecisionScope : IDisposable
         var fp16Data = new Half[fp32Tensor.Length];
         for (int i = 0; i < fp32Tensor.Length; i++)
         {
-            fp16Data[i] = (Half)fp32Tensor.GetFlatIndexValue(i);
+            fp16Data[i] = (Half)BitConverterHelper.Fp16RoundTrip(fp32Tensor.GetFlatIndexValue(i));
         }
 
         return new Tensor<Half>(fp32Tensor._shape, new Vector<Half>(fp16Data));

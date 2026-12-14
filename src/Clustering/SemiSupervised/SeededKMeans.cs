@@ -151,7 +151,7 @@ public partial class SeededKMeans<T> : ClusteringBase<T>
         ClusterCenters = centers;
         Labels = ClusteringTensorOps.FromIntArray<T>(labels);
 
-        MergeDegenerateClusters(x);
+        // The algorithm's own clusters are kept: no distance rule merges them afterwards (issue #2884).
         IsTrained = true;
     }
 

@@ -261,10 +261,9 @@ public partial class BisectingKMeans<T> : ClusteringBase<T>
         // Compute final inertia
         Inertia = ComputeInertia(x, Labels, ClusterCenters);
 
-        // Merge degenerate clusters (single natural cluster split into K)
-        MergeDegenerateClusters(x);
+        // The algorithm's own clusters are kept: no distance rule merges them afterwards (issue #2884).
 
-        // Each leaf of the tree carries the final (post-merge) label of its rows
+        // Each leaf of the tree carries the final label of its rows
         var finalIds = ClusteringTensorOps.ToIntArray(Labels);
         var leafLabels = Enumerable.Repeat(-1, treeChildren.Count).ToArray();
         for (int i = 0; i < n; i++)

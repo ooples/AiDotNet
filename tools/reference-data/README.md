@@ -71,6 +71,9 @@ python -m venv .venv-diffusers
 .venv-diffusers\Scripts\python tools/reference-data/diffusers_diffusion_reference.py
 ```
 
+`diffusers_ddim_family_reference.py` (DDPM, DDIM, PNDM and LCM, for `DiffusersDdimFamilyReferenceTests`) runs in
+the same environment.
+
 Parler-TTS's code runs only on `transformers` 4.46 (it imports helpers that later versions removed), so
 `parler_tts_reference.py` needs an environment of its own:
 

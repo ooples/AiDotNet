@@ -1,0 +1,20 @@
+<Project>
+  <!--
+    Imported into every project of the opencl-foundations build through CustomAfterMicrosoftCommonTargets
+    (.github/workflows/recurrent-foundations.yml). It acts only on the AiDotNet.Tensors projects checked out from
+    source under $(LocalTensorsRoot): those reference packages directly, so this repository's central pins
+    (Directory.Packages.props) never reach them. The release the library references, v0.156.0, references
+    System.Text.Json 10.0.14, which carries GHSA-jhxf-6qff-p2jg and GHSA-mr7c-36pq-2g89 (NU1903, an error under the
+    companion's TreatWarningsAsErrors). This moves that reference to the version this repository pins, passed in as
+    $(CompanionSystemTextJsonVersion), so the companion restores a patched package and the NuGet audit still runs.
+  -->
+  <PropertyGroup>
+    <_CompanionTensorsRoot Condition="'$(LocalTensorsRoot)' != ''">$([MSBuild]::NormalizeDirectory('$(LocalTensorsRoot)'))</_CompanionTensorsRoot>
+    <_IsCompanionTensorsProject>false</_IsCompanionTensorsProject>
+    <_IsCompanionTensorsProject Condition="'$(_CompanionTensorsRoot)' != '' and $([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)').StartsWith('$(_CompanionTensorsRoot)'))">true</_IsCompanionTensorsProject>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(_IsCompanionTensorsProject)' == 'true' and '$(ManagePackageVersionsCentrally)' != 'true' and '$(CompanionSystemTextJsonVersion)' != ''">
+    <PackageReference Update="System.Text.Json" Version="$(CompanionSystemTextJsonVersion)" />
+  </ItemGroup>
+</Project>

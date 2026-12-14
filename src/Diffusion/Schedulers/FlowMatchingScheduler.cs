@@ -46,7 +46,7 @@ namespace AiDotNet.Diffusion.Schedulers;
 /// </remarks>
 [ComponentType(ComponentType.Scheduler)]
 [PipelineStage(PipelineStage.Training)]
-public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>
+public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, INoiseSchedulerTrainingTarget<T>
 {
     /// <summary>
     /// Sigma values for each timestep (optional noise scaling for stochastic sampling).
@@ -279,6 +279,28 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>
         var signalPart = Engine.Multiply(originalSample, oneMinusT);
         var noisePart = Engine.Multiply(noise, t);
         return Engine.Add(signalPart, noisePart);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// The target matches how <see cref="Step"/> reads the model output for x_t = (1 - t) x_0 + t noise: the velocity
+    /// noise - x_0 for v-prediction (rectified flow), the noise for epsilon prediction and x_0 for sample prediction.
+    /// </remarks>
+    public Vector<T> GetTrainingTarget(Vector<T> originalSample, Vector<T> noise, int timestep)
+    {
+        if (originalSample == null)
+            throw new ArgumentNullException(nameof(originalSample));
+        if (noise == null)
+            throw new ArgumentNullException(nameof(noise));
+        if (originalSample.Length != noise.Length)
+            throw new ArgumentException("Original sample and noise must have the same length.", nameof(noise));
+
+        return Config.PredictionType switch
+        {
+            DiffusionPredictionType.VPrediction => Engine.Subtract(noise, originalSample),
+            DiffusionPredictionType.Sample => originalSample,
+            _ => noise,
+        };
     }
 
     /// <inheritdoc />

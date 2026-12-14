@@ -378,7 +378,20 @@ internal class ContinuousBatcher<T> : IDisposable
         {
             foreach (var seq in prefillSequences)
             {
-                int? firstToken = RunPrefill(seq);
+                int? firstToken;
+                try
+                {
+                    firstToken = RunPrefill(seq);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    // A prefill forward that throws (e.g. the paged cache failing to allocate a block's storage)
+                    // must not leave the sequence stuck Prefilling with a half-built cache slot: AllocateSequence
+                    // would reject the retry's id and the request would never complete. Fail it (which frees its
+                    // cache blocks) so the caller gets an error result instead of a hung request.
+                    FailSequenceWithError(seq, $"Prefill failed: {ex.Message}");
+                    continue;
+                }
                 if (firstToken.HasValue)
                 {
                     tokensGenerated += AccountForToken(seq, firstToken.Value, useSpeculation);
@@ -699,7 +712,19 @@ internal class ContinuousBatcher<T> : IDisposable
         }
 
         var ctx = new InferenceForwardContext(seqIds, positions) { RowLengths = promptLens, LoraTasks = AdapterTasksFor(sequences) };
-        var logits = model.PredictWithContext(input, ctx);
+        Tensor<T> logits;
+        try
+        {
+            logits = model.PredictWithContext(input, ctx);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // The forward failed after every row's cache slot was allocated (e.g. lazy block storage could not
+            // be allocated). Fail every row (freeing its blocks) rather than leaving them Prefilling with a slot
+            // that AllocateSequence would reject on retry; an empty result marks the batch as handled.
+            foreach (var seq in sequences) FailSequenceWithError(seq, $"Prefill failed: {ex.Message}");
+            return new List<(SequenceState<T>, int)>();
+        }
 
         var results = new List<(SequenceState<T>, int)>(batch);
         for (int i = 0; i < batch; i++)

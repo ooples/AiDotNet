@@ -240,7 +240,8 @@ public partial class ControlNetModel<T> : LatentDiffusionModelBase<T>, AiDotNet.
                 BetaSchedule = BetaSchedule.ScaledLinear
             },
             scheduler ?? new DDIMScheduler<T>(SchedulerConfig<T>.CreateStableDiffusion()),
-            architecture)
+            architecture,
+            constructionSeed: seed)
     {
         _controlType = controlType;
         _conditioner = conditioner;
@@ -315,7 +316,7 @@ public partial class ControlNetModel<T> : LatentDiffusionModelBase<T>, AiDotNet.
     /// The ControlNet for <paramref name="controlType"/>.
     /// </summary>
     /// <exception cref="ArgumentException">The model holds no ControlNet for that type.</exception>
-    private ControlNetBranch<T> ControlNetFor(ControlType controlType)
+    internal ControlNetBranch<T> ControlNetFor(ControlType controlType)
     {
         if (controlType == _controlType) return _controlNet;
         if (_additionalControlNets.TryGetValue(controlType, out var branch)) return branch;
