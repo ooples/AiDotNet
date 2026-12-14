@@ -177,4 +177,77 @@ public class RequestedClusterCountTests
         var truth = new Vector<double>(Enumerable.Range(0, 12).Select(i => (double)(i / 4)).ToArray());
         Assert.Equal(1.0, ModelTestHelpers.CalculateAdjustedRandIndex(labels, truth), 12);
     }
+    private static Matrix<double> ThreeGroupsOfFour()
+    {
+        var x = new Matrix<double>(12, 1);
+        for (int g = 0; g < 3; g++)
+            for (int i = 0; i < 4; i++)
+                x[g * 4 + i, 0] = 100.0 * g + 0.01 * i;
+        return x;
+    }
+
+    // The fraction decides which runs qualify. MinSamples = 3 alone (fraction 0) keeps the three groups of four;
+    // a fraction of 0.42 gives max(2, int(0.42 * 12)) = 5, so no four-row group qualifies and, as in scikit-learn
+    // 1.10, only the whole plot (all twelve rows) is a cluster. Ignoring the fraction would keep three clusters.
+    [Fact]
+    public void Optics_MinClusterSizeFraction_DecidesWhichGroupsQualify()
+    {
+        var x = ThreeGroupsOfFour();
+        var unset = new OPTICS<double>(new OPTICSOptions<double> { MinSamples = 3 });
+        unset.Train(x, new Vector<double>(x.Rows));
+        Assert.Equal(3, unset.NumClusters);
+
+        var fraction = new OPTICS<double>(new OPTICSOptions<double> { MinSamples = 3, MinClusterSizeFraction = 0.42 });
+        fraction.Train(x, new Vector<double>(x.Rows));
+        Assert.Equal(1, fraction.NumClusters);
+        var labels = Assert.IsType<Vector<double>>(fraction.Labels);
+        Assert.All(labels.ToArray(), l => Assert.Equal(0.0, l));
+    }
+
+    // scikit-learn computes the size as max(2, int(fraction * n)). At 100 rows, 0.07 * 100 is 7.000000000000001 in
+    // binary64, which truncates to 7: fourteen 7-row groups (plus two isolated rows) are all clusters, as scikit-learn
+    // 1.10 finds. Rounding the product up would demand 8 rows and reject every group; 0.08 does demand 8.
+    [Fact]
+    public void Optics_MinClusterSizeFraction_TruncatesAWholeNumberOfRows()
+    {
+        var x = new Matrix<double>(100, 1);
+        int row = 0;
+        for (int g = 0; g < 14; g++)
+            for (int i = 0; i < 7; i++)
+                x[row++, 0] = 100.0 * g + 0.01 * i;
+        x[row++, 0] = 5000.0;
+        x[row, 0] = 5050.0;
+
+        var seven = new OPTICS<double>(new OPTICSOptions<double> { MinSamples = 3, MinClusterSizeFraction = 0.07 });
+        seven.Train(x, new Vector<double>(x.Rows));
+        Assert.Equal(14, seven.NumClusters);
+
+        var eight = new OPTICS<double>(new OPTICSOptions<double> { MinSamples = 3, MinClusterSizeFraction = 0.08 });
+        eight.Train(x, new Vector<double>(x.Rows));
+        Assert.Equal(1, eight.NumClusters);
+    }
+
+    // A refit that finds no cluster must not keep the previous fit's centers. With MaxEpsilon = 0.01 (standardized
+    // units) the three tight groups are clusters, but evenly spaced rows are all unreachable from each other, so
+    // every row is noise, as in scikit-learn.
+    [Fact]
+    public void Optics_RefitWithNoCluster_ClearsTheCenters()
+    {
+        var optics = new OPTICS<double>(new OPTICSOptions<double> { MinSamples = 3, MaxEpsilon = 0.01 });
+        var grouped = ThreeGroupsOfFour();
+        optics.Train(grouped, new Vector<double>(grouped.Rows));
+        Assert.Equal(3, optics.NumClusters);
+        Assert.NotNull(optics.ClusterCenters);
+
+        var even = new Matrix<double>(12, 1);
+        for (int i = 0; i < 12; i++) even[i, 0] = i;
+        optics.Train(even, new Vector<double>(even.Rows));
+
+        Assert.Equal(0, optics.NumClusters);
+        Assert.Null(optics.ClusterCenters);
+        var labels = Assert.IsType<Vector<double>>(optics.Labels);
+        Assert.All(labels.ToArray(), l => Assert.True(l < 0));
+        var predicted = optics.Predict(even);
+        Assert.All(predicted.ToArray(), l => Assert.True(l < 0));
+    }
 }

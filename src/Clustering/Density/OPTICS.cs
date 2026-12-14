@@ -213,7 +213,8 @@ public partial class OPTICS<T> : ClusteringBase<T>
         _clusteredCoreDistances = ClusteringTensorOps.SelectElements(_coreDistances, clustered);
         _clusteredLabels = clustered.Select(i => fitted[i]).ToArray();
 
-        // Compute cluster centers
+        // Compute cluster centers (none when no cluster qualifies, so a refit never keeps the previous fit's centers)
+        _normalizedClusterCenters = null;
         ComputeClusterCenters(x);
 
         // Save normalized centers for Predict (where input is also normalized)
@@ -385,9 +386,10 @@ public partial class OPTICS<T> : ClusteringBase<T>
 
         int minSamples = _options.MinSamples;
         // scikit-learn's min_cluster_size: unset (a fraction of 0) falls back to min_samples, the paper's MinPts; a
-        // fraction is max(2, fraction * n), and a run qualifies when it is at least that long (issue #2884).
+        // fraction is max(2, int(fraction * n)), truncated as scikit-learn truncates it, and a run qualifies when it
+        // is at least that long (issue #2884).
         int minClusterSize = _options.MinClusterSizeFraction > 0
-            ? (int)Math.Max(2, Math.Ceiling(n * _options.MinClusterSizeFraction))
+            ? Math.Max(2, (int)(n * _options.MinClusterSizeFraction))
             : Math.Max(2, minSamples);
         double xiComplement = 1 - _options.Xi;
 
@@ -633,6 +635,7 @@ public partial class OPTICS<T> : ClusteringBase<T>
     {
         if (NumClusters <= 0 || Labels is null)
         {
+            ClusterCenters = null;
             return;
         }
 

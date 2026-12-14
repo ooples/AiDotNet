@@ -327,6 +327,8 @@ public partial class SpectralClustering<T> : ClusteringBase<T>
     {
         if (Labels is null || NumClusters <= 0)
         {
+            // No clusters: no centers, rather than the previous fit's
+            ClusterCenters = null;
             return;
         }
 

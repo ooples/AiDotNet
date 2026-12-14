@@ -77,7 +77,7 @@ public class OPTICSOptions<T> : ClusteringOptions<T>
     /// <value>
     /// Minimum cluster size fraction. Default is 0, which uses <see cref="MinSamples"/> as the minimum cluster size,
     /// as scikit-learn's <c>OPTICS(min_cluster_size=None)</c> does. A positive fraction gives
-    /// <c>max(2, ceil(fraction * n))</c>.
+    /// <c>max(2, (int)(fraction * n))</c>, truncated as scikit-learn truncates it.
     /// </value>
     public double MinClusterSizeFraction { get; set; }
 
