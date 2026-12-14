@@ -230,6 +230,13 @@ public partial class NGBoostClassifier<T> : EnsembleClassifierBase<T>
             }
 
             double scale = LineSearch(fitted, start, batchLabels, classes);
+            if (scale == 0.0)
+            {
+                // No usable step (the natural gradient overflowed where a class probability underflowed to zero):
+                // the round is dropped, as a zero-scaled tree would only add 0 * infinity to the logits.
+                continue;
+            }
+
             _trees.Add(trees);
             _scalings.Add(scale);
 
@@ -340,6 +347,9 @@ public partial class NGBoostClassifier<T> : EnsembleClassifierBase<T>
                 norm += Math.Sqrt(squares);
             }
 
+            // A direction that overflowed has no finite norm however far it is scaled down; without this the
+            // halving never ended (issue #2886: NGBoost hung on Iris once a class probability reached zero).
+            if (double.IsNaN(norm) || double.IsInfinity(norm)) return 0.0;
             if (norm / Math.Max(1, m) < LineSearchTolerance) break;
             if (!double.IsNaN(score) && !double.IsInfinity(score) && score < initialScore) break;
             scale *= 0.5;

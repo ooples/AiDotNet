@@ -309,6 +309,16 @@ public partial class HoeffdingTreeClassifier<T> : ClassifierBase<T>, IOnlineClas
     {
         // Batch training: one streaming pass (the splits the Hoeffding bound already supports), then every leaf is
         // grown greedily from the rows that reach it, since the whole batch has been seen.
+        // A fresh model registers the batch's classes in sorted order first, so ClassLabels (and the probability
+        // columns) are sorted as scikit-learn's classes_, not in the order the rows happen to show them.
+        if (_knownClasses.Count == 0)
+        {
+            foreach (var label in ExtractClassLabels(y).ToArray())
+            {
+                GetOrCreateClassIndex(label);
+            }
+        }
+
         PartialFit(x, y);
         GrowBatch(x, y);
     }
