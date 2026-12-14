@@ -314,15 +314,71 @@ public static class ModelFileHeader
             throw new ArgumentNullException(nameof(model));
         }
 
+        using var ms = new MemoryStream();
+        using var writer = new BinaryWriter(ms);
+        WriteHeaderFields(writer, model, inputShape, outputShape, format, dynamicShapeInfo,
+            encryptionScheme, salt, nonce, tag);
+
+        // Payload length
+        writer.Write((long)payload.Length);
+
+        // Payload
+        writer.Write(payload);
+
+        writer.Flush();
+        return ms.ToArray();
+    }
+
+    /// <summary>
+    /// Writes an AIMF header for a payload that is streamed after it, and returns the stream offset of the
+    /// payload-length field, which the caller patches once the payload has been written.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="WrapWithHeader"/> needs the whole payload as one <c>byte[]</c>, which caps a model file at
+    /// the 2 GB a single .NET array can hold. The length field is already a 64-bit value, so the format itself
+    /// has no such cap; only the in-memory route did. Streaming the payload straight into the file lifts it.
+    /// </remarks>
+    internal static long WriteStreamingHeader(
+        Stream destination,
+        IModelSerializer model,
+        int[] inputShape,
+        int[] outputShape,
+        SerializationFormat format,
+        DynamicShapeInfo? dynamicShapeInfo)
+    {
+        if (destination is null) throw new ArgumentNullException(nameof(destination));
+        if (!destination.CanSeek)
+            throw new ArgumentException("A streamed AIMF payload needs a seekable destination.", nameof(destination));
+        if (model is null) throw new ArgumentNullException(nameof(model));
+
+        using var writer = new BinaryWriter(destination, System.Text.Encoding.UTF8, leaveOpen: true);
+        WriteHeaderFields(writer, model, inputShape, outputShape, format, dynamicShapeInfo,
+            PayloadEncryptionScheme.None, null, null, null);
+        writer.Flush();
+        long lengthOffset = destination.Position;
+        writer.Write(0L);
+        writer.Flush();
+        return lengthOffset;
+    }
+
+    private static void WriteHeaderFields(
+        BinaryWriter writer,
+        IModelSerializer model,
+        int[] inputShape,
+        int[] outputShape,
+        SerializationFormat format,
+        DynamicShapeInfo? dynamicShapeInfo,
+        PayloadEncryptionScheme encryptionScheme,
+        byte[]? salt,
+        byte[]? nonce,
+        byte[]? tag)
+    {
         inputShape ??= Array.Empty<int>();
         outputShape ??= Array.Empty<int>();
 
         var modelType = model.GetType();
         string typeName = modelType.Name;
         string assemblyQualifiedName = modelType.AssemblyQualifiedName ?? modelType.FullName ?? typeName;
-
-        using var ms = new MemoryStream();
-        using var writer = new BinaryWriter(ms);
 
         // Magic
         writer.Write(AimfMagic);
@@ -377,15 +433,6 @@ public static class ModelFileHeader
             writer.Write(nonce ?? throw new InvalidOperationException("Nonce is required for encrypted payloads."));
             writer.Write(tag ?? throw new InvalidOperationException("Tag is required for encrypted payloads."));
         }
-
-        // Payload length
-        writer.Write((long)payload.Length);
-
-        // Payload
-        writer.Write(payload);
-
-        writer.Flush();
-        return ms.ToArray();
     }
 
     /// <summary>
