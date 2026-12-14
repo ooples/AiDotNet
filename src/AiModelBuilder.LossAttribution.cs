@@ -1,24 +1,145 @@
 using AiDotNet.Diagnostics;
+using AiDotNet.Interfaces;
 using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Tensors.LinearAlgebra;
 
 namespace AiDotNet;
 
+/// <summary>
+/// End-of-training loss attribution (<see cref="ProfilingConfig.EnableLossAttribution"/>,
+/// <see cref="ProfilingConfig.EnableWeightEntropyCalorimeter"/>, <see cref="ProfilingConfig.EnableBitPlaneSensitivity"/>):
+/// the build's own training and validation NLL, the weight sections, and the evaluation measured on the trained model
+/// with the held-out data the build already holds, attached to the result and to its profile report.
+/// </summary>
 public partial class AiModelBuilder<T, TInput, TOutput>
 {
-    // Builds the loss-attribution report that ProfilingConfig.EnableLossAttribution / EnableWeightEntropyCalorimeter
-    // ask for, from the trained model and the build's own training and validation predictions, and attaches it to the
-    // result (and to its profiling report when one was captured). Runs from AttachDiagnostics, so every build path
-    // that returns a trained model (in-memory and streaming) reports it.
+    // The measured evaluation sections of the build in progress and the model they were measured on, taken by
+    // AttachLossAttribution for that model's result.
+    private (IFullModel<T, TInput, TOutput> Model, LossAttributionMeasurement Measurement)? _pendingLossAttribution;
+
+    private bool IsLossAttributionRequested =>
+        _profilingConfig is { } config
+        && (config.EnableLossAttribution || config.EnableWeightEntropyCalorimeter || config.EnableBitPlaneSensitivity);
+
+    /// <summary>
+    /// Fails before training when the loss-attribution flags cannot take effect, rather than silently producing no
+    /// report after it. Also drops a measurement a previous build left behind.
+    /// </summary>
+    private void ValidateLossAttributionConfiguration()
+    {
+        _pendingLossAttribution = null;
+        if (!IsLossAttributionRequested || _profilingConfig is not { } config) return;
+        if (!config.Enabled)
+        {
+            throw new InvalidOperationException(
+                "ProfilingConfig.EnableLossAttribution / EnableWeightEntropyCalorimeter / EnableBitPlaneSensitivity attach " +
+                "their report to the result and its profile report, which are produced only when ProfilingConfig.Enabled is true.");
+        }
+
+        if (config.LossAttributionMaxLayers < 0)
+        {
+            throw new InvalidOperationException(
+                $"ProfilingConfig.LossAttributionMaxLayers must be non-negative; got {config.LossAttributionMaxLayers}.");
+        }
+
+        if (config.LossAttributionMaxEvalSamples < 1)
+        {
+            throw new InvalidOperationException(
+                $"ProfilingConfig.LossAttributionMaxEvalSamples must be positive; got {config.LossAttributionMaxEvalSamples}.");
+        }
+    }
+
+    private LossAttributionRequest CreateLossAttributionRequest(ProfilingConfig config, string? evaluationSplit) => new()
+    {
+        TokenMetrics = config.EnableLossAttribution,
+        WeightBitEntropy = config.EnableWeightEntropyCalorimeter,
+        BitPlaneSensitivity = config.EnableBitPlaneSensitivity,
+        MaxLayers = config.LossAttributionMaxLayers,
+        MaxEvalSamples = config.LossAttributionMaxEvalSamples,
+        Seed = ResolveLossAttributionSeed(),
+        BatchSize = ResolveConfiguredDirectBatchSize(32),
+        EvaluationSplit = evaluationSplit,
+    };
+
+    /// <summary>
+    /// Measures the evaluation sections on <paramref name="model"/> with the held-out <paramref name="evalX"/> /
+    /// <paramref name="evalY"/> and keeps them for <see cref="AttachLossAttribution"/>. Never throws: a failure is
+    /// recorded in <see cref="LossAttributionReport.Error"/>, and the trained model is returned unchanged.
+    /// </summary>
+    /// <param name="session">The profiler session the measurement is timed in.</param>
+    /// <param name="model">The trained model.</param>
+    /// <param name="evalX">The held-out inputs, or default when there are none.</param>
+    /// <param name="evalY">The held-out targets, or default when there are none.</param>
+    /// <param name="evaluationSplit">Which split <paramref name="evalX"/> came from, recorded in the report.</param>
+    /// <param name="trainingTargets">The training targets, used only to rank target classes by frequency.</param>
+    /// <param name="notes">Reasons recorded before measurement (such as why no held-out data is available).</param>
+    private void MeasureLossAttribution(
+        ProfilerSession? session,
+        IFullModel<T, TInput, TOutput>? model,
+        TInput? evalX,
+        TOutput? evalY,
+        string? evaluationSplit,
+        TOutput? trainingTargets = default,
+        IEnumerable<string>? notes = null)
+    {
+        _pendingLossAttribution = null;
+        if (model is null || !IsLossAttributionRequested || _profilingConfig is not { Enabled: true } config) return;
+        LossAttributionMeasurement measurement;
+        using (session?.Scope("LossAttribution"))
+        {
+            measurement = SafeMeasureLossAttribution(
+                model, evalX, evalY, trainingTargets, CreateLossAttributionRequest(config, evaluationSplit));
+        }
+
+        if (notes is not null)
+        {
+            foreach (var note in notes) measurement.AddNote(note);
+        }
+
+        _pendingLossAttribution = (model, measurement);
+    }
+
+    private static LossAttributionMeasurement SafeMeasureLossAttribution(
+        IFullModel<T, TInput, TOutput> model, TInput? evalX, TOutput? evalY, TOutput? trainingTargets, LossAttributionRequest request)
+    {
+        try
+        {
+            return ComputeLossAttribution(model, evalX, evalY, trainingTargets, request);
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Trace.TraceWarning($"Loss attribution failed and was skipped: {ex}");
+            return new LossAttributionMeasurement
+            {
+                ModelName = model.GetType().Name,
+                EvaluationSplit = request.EvaluationSplit,
+                Error = $"{ex.GetType().Name}: {ex.Message}",
+            };
+        }
+    }
+
+    // Builds the loss-attribution report that ProfilingConfig.EnableLossAttribution / EnableWeightEntropyCalorimeter /
+    // EnableBitPlaneSensitivity ask for, from the trained model, the build's own training and validation predictions and
+    // the evaluation the build measured on its held-out data, and attaches it to the result (and to its profiling report
+    // when one was captured). Runs from AttachDiagnostics, so every path that returns a model (in-memory and streaming
+    // builds, LoadModel, DeserializeModel) reports it; a path without held-out data reports why in Notes.
     private void AttachLossAttribution(AiModelResult<T, TInput, TOutput> result)
     {
+        var pending = _pendingLossAttribution;
+        _pendingLossAttribution = null;
         if (_profilingConfig is not { Enabled: true } config
-            || !(config.EnableLossAttribution || config.EnableWeightEntropyCalorimeter)
+            || !IsLossAttributionRequested
             || result.Model is not { } model)
         {
             return;
         }
+
+        // The build's measurement belongs to this result only when it was measured on this result's model.
+        var measured = pending is { } p
+            && (ReferenceEquals(p.Model, model) || ReferenceEquals(UnwrapForLossAttribution(p.Model), UnwrapForLossAttribution(model)))
+            ? p.Measurement
+            : SafeMeasureLossAttribution(model, default, default, default, CreateLossAttributionRequest(config, null));
 
         var numOps = MathHelper.GetNumericOperations<T>();
         var weightEntropies = new List<WeightEntropySummary>();
@@ -65,18 +186,138 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 trainingNll = training;
         }
 
-        var report = new LossAttributionReport
-        {
-            ModelName = model.GetType().Name,
-            EvaluatedTokens = evaluatedTokens,
-            ValidationNll = validationNll,
-            TrainingNll = trainingNll,
-            WeightEntropies = weightEntropies,
-            MantissaPrecisions = mantissaPrecisions,
-        };
+        var report = measured.ToReport(validationNll, trainingNll, evaluatedTokens, weightEntropies, mantissaPrecisions);
         result.LossAttributionReport = report;
         if (result.ProfilingReport is { } profile)
             profile.LossAttribution = report;
+    }
+
+    /// <summary>
+    /// The bit-plane coin-flip seed: the streaming options' seed, else the configured optimizer's seed, else 0.
+    /// </summary>
+    private int ResolveLossAttributionSeed()
+        => _streamingTrainingOptions?.Seed ?? _optimizer?.GetOptions()?.Seed ?? 0;
+
+    /// <summary>The network inside distributed wrappers, which forward to the model they shard.</summary>
+    private static IFullModel<T, TInput, TOutput> UnwrapForLossAttribution(IFullModel<T, TInput, TOutput> model)
+    {
+        var current = model;
+        for (int depth = 0; depth < 16 && current is IShardedModel<T, TInput, TOutput> sharded; depth++)
+        {
+            current = sharded.WrappedModel;
+        }
+
+        return current;
+    }
+
+    private static LossAttributionMeasurement ComputeLossAttribution(
+        IFullModel<T, TInput, TOutput> model, TInput? evalX, TOutput? evalY, TOutput? trainingTargets, LossAttributionRequest request)
+    {
+        var inner = UnwrapForLossAttribution(model);
+        if (inner is NeuralNetworks.NeuralNetworkBase<T> network)
+        {
+            var networkReport = network.MeasureLossAttribution(
+                evalX as Tensor<T>, evalY as Tensor<T>, request, trainingTargets as Tensor<T>);
+            if (!ReferenceEquals(inner, model))
+            {
+                networkReport.AddNote($"Measured on the {inner.GetType().Name} inside the returned {model.GetType().Name}.");
+            }
+
+            if ((request.TokenMetrics || request.BitPlaneSensitivity) && evalX is not null && evalX is not Tensor<T>)
+            {
+                networkReport.AddNote($"The held-out data is {evalX.GetType().Name}, not a tensor; the token-level sections were not measured.");
+            }
+
+            return networkReport;
+        }
+
+        // A model without layers exposes one parameter vector; its entropy is the only section measurable without
+        // a categorical output head.
+        var report = new LossAttributionMeasurement { ModelName = model.GetType().Name, EvaluationSplit = request.EvaluationSplit };
+        if (request.TokenMetrics || request.BitPlaneSensitivity)
+        {
+            report.AddNote(
+                $"The returned model {inner.GetType().Name} is not a neural network (it may be a compressed or other wrapper); " +
+                "only the parameter entropy can be measured.");
+        }
+
+        if (request.WeightBitEntropy)
+        {
+            report.WeightBitEntropies = new[] { LossAttributionAnalyzer.ComputeHalfBitEntropy("parameters", ToHalfBits(inner.GetParameters())) };
+        }
+
+        return report;
+    }
+
+    [AiDotNet.Attributes.ScalarKernel("Diagnostic conversion of each value to FP16 bits, run once at the end of training.")]
+    private static ushort[] ToHalfBits(Vector<T> parameters)
+    {
+        var numOps = MathHelper.GetNumericOperations<T>();
+        var span = parameters.AsSpan();
+        var values = new ushort[span.Length];
+        for (int i = 0; i < values.Length; i++) values[i] = AiDotNet.Diagnostics.HalfBits.FromDouble(numOps.ToDouble(span[i]));
+        return values;
+    }
+
+    /// <summary>
+    /// The streaming path's held-out data for the report: the first samples of the configured validation loader
+    /// (unshuffled, with the same preprocessing the streaming validation applies), stacked into one batch. Returns
+    /// defaults, with the reason, when no report is requested, no validation loader is configured, or its samples are
+    /// not tensors that stack into one batch.
+    /// </summary>
+    private async Task<(TInput? X, TOutput? Y, string? Reason)> CollectStreamingLossAttributionDataAsync()
+    {
+        if (!IsLossAttributionRequested || _profilingConfig is not { Enabled: true } config)
+        {
+            return (default, default, null);
+        }
+
+        if (_streamingTrainingOptions?.ValidationLoader is not { } loader)
+        {
+            return (default, default,
+                "The streaming build has no StreamingTrainingOptions.ValidationLoader, so there is no held-out data; " +
+                "the token-level sections were not measured.");
+        }
+
+        if (!loader.IsLoaded)
+        {
+            await loader.LoadAsync().ConfigureAwait(false);
+        }
+
+        var xs = new List<Tensor<T>>();
+        var ys = new List<Tensor<T>>();
+        int max = config.LossAttributionMaxEvalSamples;
+        await foreach (var (inputs, outputs) in loader.GetBatchesAsync(shuffle: false).ConfigureAwait(false))
+        {
+            for (int i = 0; i < inputs.Length && xs.Count < max; i++)
+            {
+                var input = _preprocessingPipeline is { IsFitted: true } pipeline
+                    && pipeline.Transform(inputs[i]) is TInput transformed ? transformed : inputs[i];
+                var output = _targetPipeline is { IsFitted: true } targets ? targets.Transform(outputs[i]) : outputs[i];
+                if (input is not Tensor<T> x || output is not Tensor<T> y)
+                {
+                    return (default, default, "The streaming validation samples are not tensors; the token-level sections were not measured.");
+                }
+
+                xs.Add(x);
+                ys.Add(y);
+            }
+
+            if (xs.Count >= max) break;
+        }
+
+        if (xs.Count == 0)
+        {
+            return (default, default, "The streaming validation loader yielded no samples; the token-level sections were not measured.");
+        }
+
+        if (!TryStackTensorBatch(xs.ToArray(), out var stackedX) || stackedX is not TInput batchX
+            || !TryStackTensorBatch(ys.ToArray(), out var stackedY) || stackedY is not TOutput batchY)
+        {
+            return (default, default, "The streaming validation samples do not stack into one batch; the token-level sections were not measured.");
+        }
+
+        return (batchX, batchY, null);
     }
 
     // One group per parameterized layer for a neural network (with the layer's weight matrix, when it has one),
