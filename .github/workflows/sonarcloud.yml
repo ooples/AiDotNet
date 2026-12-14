@@ -370,6 +370,15 @@ jobs:
         with:
           fetch-depth: 0
 
+      # This job may run on a self-hosted aidotnet-cpu runner (runs-on above), which may lack yq: the shard-inventory
+      # and test-selection steps below call it. ensure-ci-tools installs into this job's RUNNER_TEMP and PATH only,
+      # so select-shards installing it does not carry over. A no-op on hosted runners.
+      - name: Ensure CI tools
+        uses: ./.github/actions/ensure-ci-tools
+        with:
+          jq: 'true'
+          yq: 'true'
+
       # The full-solution Release build spans three target frameworks
       # (net471/net8.0/net10.0) across ~20 projects and overflows the hosted
       # runner's ~14 GB free space â€” the runner worker dies with
@@ -455,7 +464,8 @@ jobs:
             if command -v python3 >/dev/null; then
               python3 -c 'import json,sys; json.load(open(sys.argv[1], encoding="utf-8"), parse_constant=lambda c: sys.exit("not valid JSON: " + c))' "$1"
             else
-              pwsh -NoProfile -Command 'if (-not (Test-Json -Json (Get-Content -LiteralPath $args[0] -Raw) -ErrorAction SilentlyContinue)) { exit 1 }' "$1"
+              # Through the environment: pwsh -Command binds no trailing arguments to $args.
+              JSON_FILE="$1" pwsh -NoProfile -Command 'if (-not (Test-Json -Json (Get-Content -LiteralPath $env:JSON_FILE -Raw) -ErrorAction SilentlyContinue)) { exit 1 }'
             fi
           }
           for f in src/BuildKey/LicensePublicKey.json src/BuildKey/LicenseRevocation.json; do

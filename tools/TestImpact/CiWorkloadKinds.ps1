@@ -384,10 +384,11 @@ function Get-BuildRunsOn {
 #   Pending:   per label, the jobs of every run queued for or running on it ($null when the scan fails, so the caller
 #              routes hosted rather than trusting a partial count);
 #   Claimants: slots that OTHER runs' routing steps ($RoutingSteps: step name -> slots it may take) may hold whose
-#              jobs are not queued yet: a routing step in progress in a run with a lower id (the earlier run decides
-#              first, so two simultaneous runs neither both count nor both ignore each other), or one that finished in
-#              the last $ClaimSeconds in any run (its jobs may not be listed yet; counting a slot twice is the safe
-#              error). A run still on its earlier steps holds nothing: it reads the queue again when it decides.
+#              jobs are not queued yet: a routing step in progress in any other run, or one that finished in the last
+#              $ClaimSeconds (its jobs may not be listed yet). Both counts are conservative: two runs routing at once
+#              each count the other, so neither takes a slot only one of them could have (both may go hosted; that is
+#              the safe error). A run still on its earlier steps holds nothing: it reads the queue again when it
+#              decides. Get-SettledControlRouteState closes the remaining gap, a step the API does not list yet.
 # -Get replaces the HTTP call in tests; -Now fixes the clock.
 function Get-ControlRouteState {
     param([string] $Repository, [string] $Token, [string[]] $Labels, [long] $RunId, [hashtable] $RoutingSteps,
@@ -398,10 +399,15 @@ function Get-ControlRouteState {
     $deadline = [DateTime]::UtcNow.AddSeconds($BudgetSeconds)
     if ($null -eq $Get) {
         $headers = @{ Authorization = "Bearer $Token"; Accept = 'application/vnd.github+json'; 'X-GitHub-Api-Version' = '2022-11-28' }
+        $boundsBodyReads = (Get-Command Invoke-RestMethod).Parameters.ContainsKey('OperationTimeoutSeconds')
         $Get = { param([string] $Uri) for ($try = 1; ; $try++) {
             $left = [int][Math]::Floor(($deadline - [DateTime]::UtcNow).TotalSeconds)
             if ($left -lt 1) { throw "control routing scan exceeded its $BudgetSeconds s budget" }
-            try { return Invoke-RestMethod -Uri $Uri -Headers $headers -TimeoutSec ([Math]::Min(30, $left)) -ErrorAction Stop }
+            # -TimeoutSec bounds only the request and the response headers; -OperationTimeoutSeconds (PowerShell 7.4+)
+            # bounds each body read, so a body that stalls after the headers cannot hold the job past the budget.
+            $bodyLimit = @{}
+            if ($boundsBodyReads) { $bodyLimit['OperationTimeoutSeconds'] = [Math]::Min(30, $left) }
+            try { return Invoke-RestMethod -Uri $Uri -Headers $headers -TimeoutSec ([Math]::Min(30, $left)) @bodyLimit -ErrorAction Stop }
             catch { if ($try -ge 3) { throw }; Start-Sleep -Seconds (2 * $try) } } }
     }
     try {
@@ -425,7 +431,7 @@ function Get-ControlRouteState {
                 if ([long] $run.id -ne $RunId -and $null -ne $RoutingSteps) {
                     foreach ($step in @($jobs | ForEach-Object { @($_ | Select-Object -ExpandProperty steps -ErrorAction Ignore) } | Where-Object { $_ -and $RoutingSteps.ContainsKey([string] $_.name) })) {
                         $slots = [int] $RoutingSteps[[string] $step.name]
-                        if ($step.status -eq 'in_progress' -and [long] $run.id -lt $RunId) { $claimants += $slots }
+                        if ($step.status -eq 'in_progress') { $claimants += $slots }
                         elseif ($step.status -eq 'completed' -and $step.completed_at -and
                             ($clock - ([DateTime] $step.completed_at).ToUniversalTime()).TotalSeconds -le $ClaimSeconds) { $claimants += $slots }
                     }
@@ -439,6 +445,27 @@ function Get-ControlRouteState {
         Write-Host "Control routing scan failed: $($_.Exception.Message)"
         return $failed
     }
+}
+
+# Get-ControlRouteState twice, $SettleSeconds apart, keeping the larger count of each kind. A routing step that
+# started just before this one may not be listed by the API at the first scan; every routing step runs for longer
+# than the settle time, so if two runs route at the same moment each sees the other by the second scan at the
+# latest, and neither takes a slot only one could. Either scan failing fails the whole state (routes hosted).
+# -Scan replaces Get-ControlRouteState and -Sleep the wait in tests.
+function Get-SettledControlRouteState {
+    param([hashtable] $ScanArguments, [int] $SettleSeconds = 10, [scriptblock] $Scan = $null,
+        [scriptblock] $Sleep = { param($seconds) Start-Sleep -Seconds $seconds })
+    if ($null -eq $Scan) { $Scan = { param([hashtable] $Arguments) Get-ControlRouteState @Arguments } }
+    $first = & $Scan $ScanArguments
+    if ($null -eq $first.Pending) { return $first }
+    & $Sleep $SettleSeconds
+    $second = & $Scan $ScanArguments
+    if ($null -eq $second.Pending) { return $second }
+    $pending = @{}
+    foreach ($label in @($first.Pending.Keys) + @($second.Pending.Keys) | Select-Object -Unique) {
+        $pending[$label] = [Math]::Max([int] $first.Pending[$label], [int] $second.Pending[$label])
+    }
+    return [pscustomobject]@{ Pending = $pending; Claimants = [Math]::Max([int] $first.Claimants, [int] $second.Claimants) }
 }
 
 # Counts jobs of unfinished runs that are queued for, or running on, the label. Returns 0 when the count

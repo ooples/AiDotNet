@@ -431,20 +431,52 @@ $fake = { param([hashtable] $Queued, [hashtable] $InProgress)
 $state = { param($Get, [long] $RunId, [string[]] $Labels = @('aidotnet-control', 'aidotnet-cpu'))
     Get-ControlRouteState -Repository 'o/r' -Token 't' -Labels $Labels -RunId $RunId -RoutingSteps $routing -Get $Get -Now $now }
 
-# THE RACE, control: runs 10, 11 and 12 are all in their select-shards routing step; one free control runner.
+# THE RACE, control: runs 10, 11 and 12 are all in their select-shards routing step; one free control runner. Each
+# counts the other two, whatever their run ids, so none takes the runner only one of them could have.
 $racing = @{}
 foreach ($id in 10, 11, 12) { $racing[[long] $id] = @(& $job 'Resolve certified PR validation' 'in_progress' @('ubuntu-latest') @((& $step 'Route select-shards' 'in_progress'))) }
 $get = & $fake @{} $racing
 $tiers = foreach ($id in 10, 11, 12) { $s = & $state $get $id; (Get-ControlRunsOn -Runners @($ctl, $cpuBusy) -Pending $s.Pending -Claimants $s.Claimants).Tier }
-Assert-True (($tiers -join ',') -ceq 'control,hosted,hosted') "Three runs deciding at once oversubscribed the one free control runner ($($tiers -join ','))."
-# THE RACE, builds: runs 10 and 11 route their builds at once onto three idle cpu runners. Run 10 decides first and
-# takes two; run 11 counts those two and gets one; nothing is oversubscribed.
+Assert-True (@($tiers | Where-Object { $_ -cne 'hosted' }).Count -le 1) "Three runs deciding at once oversubscribed the one free control runner ($($tiers -join ','))."
+# With three free control runners, the same three runs each still find one.
+$tiers = foreach ($id in 10, 11, 12) { $s = & $state $get $id; (Get-ControlRunsOn -Runners @($ctl, $ctl, $ctl) -Pending $s.Pending -Claimants $s.Claimants).Tier }
+Assert-True (($tiers -join ',') -ceq 'control,control,control') "Three runs deciding at once left free control runners unused ($($tiers -join ','))."
+# THE RACE, builds: runs 10 and 11 route their builds at once onto three idle cpu runners. Each counts the other's
+# two slots and takes one; together they never take more than the three there are.
 $racing = @{}
 foreach ($id in 10, 11) { $racing[[long] $id] = @(& $job 'Select shards' 'in_progress' @('self-hosted', 'linux', 'x64', 'aidotnet-control') @((& $step 'Route builds' 'in_progress'))) }
 $get = & $fake @{} $racing
 $cpuIdle3 = New-Runner 'online' @('self-hosted', 'Linux', 'X64', 'aidotnet-cpu')
 $taken = foreach ($id in 10, 11) { $s = & $state $get $id; @(Get-BuildRunsOn -Runners @($cpuIdle, $cpuIdle2, $cpuIdle3) -Pending $s.Pending -Claimants $s.Claimants | Where-Object Tier -ceq 'cpu').Count }
-Assert-True (($taken -join ',') -ceq '2,1') "Two runs routing builds at once took $($taken -join ',') of three free cpu runners."
+Assert-True (($taken -join ',') -ceq '1,1') "Two runs routing builds at once took $($taken -join ',') of three free cpu runners."
+# THE RACE, out of order (review of #2866): run 11 scans while run 10 is still on an earlier step, then run 10 reaches
+# its routing step while run 11 is still in its own. Run 10 counts run 11 although 11 > 10, so only run 11 takes the
+# one free runner.
+$early = & $fake @{} @{ [long] 10 = @(& $job 'Resolve certified PR validation' 'in_progress' @('ubuntu-latest') @((& $step 'Resolve exact-tree PR run' 'in_progress'), (& $step 'Route select-shards' 'pending')))
+    [long] 11 = @(& $job 'Resolve certified PR validation' 'in_progress' @('ubuntu-latest') @((& $step 'Route select-shards' 'in_progress'))) }
+$late = & $fake @{} @{ [long] 10 = @(& $job 'Resolve certified PR validation' 'in_progress' @('ubuntu-latest') @((& $step 'Route select-shards' 'in_progress')))
+    [long] 11 = @(& $job 'Resolve certified PR validation' 'in_progress' @('ubuntu-latest') @((& $step 'Route select-shards' 'in_progress'))) }
+$s11 = & $state $early 11
+$s10 = & $state $late 10
+$tiers = @((Get-ControlRunsOn -Runners @($ctl) -Pending $s11.Pending -Claimants $s11.Claimants).Tier, (Get-ControlRunsOn -Runners @($ctl) -Pending $s10.Pending -Claimants $s10.Claimants).Tier)
+Assert-True (($tiers -join ',') -ceq 'control,hosted') "An earlier run that reached routing later took the runner a later run had already taken ($($tiers -join ','))."
+# Get-SettledControlRouteState: a competing step the API does not list at the first scan is seen at the second, the
+# larger count wins, and with no competitor the free runner is still taken.
+$scans = [System.Collections.Generic.Queue[object]]::new()
+$scans.Enqueue([pscustomobject]@{ Pending = @{ 'aidotnet-control' = 0 }; Claimants = 0 })
+$scans.Enqueue([pscustomobject]@{ Pending = @{ 'aidotnet-control' = 0; 'aidotnet-cpu' = 2 }; Claimants = 1 })
+$slept = [System.Collections.Generic.List[int]]::new()
+$s = Get-SettledControlRouteState -ScanArguments @{} -SettleSeconds 10 -Scan { param($a) $scans.Dequeue() } -Sleep { param($seconds) $slept.Add($seconds) }
+Assert-True ($s.Claimants -eq 1 -and $s.Pending['aidotnet-cpu'] -eq 2 -and ($slept -join ',') -ceq '10') 'The settled scan did not keep the larger counts of its two scans.'
+Assert-True ((Get-ControlRunsOn -Runners @($ctl) -Pending $s.Pending -Claimants $s.Claimants).Tier -ceq 'hosted') 'A competitor seen only at the second scan did not keep this run off the runner.'
+$scans.Enqueue([pscustomobject]@{ Pending = @{ 'aidotnet-control' = 0 }; Claimants = 0 })
+$scans.Enqueue([pscustomobject]@{ Pending = @{ 'aidotnet-control' = 0 }; Claimants = 0 })
+$s = Get-SettledControlRouteState -ScanArguments @{} -Scan { param($a) $scans.Dequeue() } -Sleep { param($seconds) }
+Assert-True ((Get-ControlRunsOn -Runners @($ctl) -Pending $s.Pending -Claimants $s.Claimants).Tier -ceq 'control') 'With no competitor the settled scan gave up a free runner.'
+$scans.Enqueue([pscustomobject]@{ Pending = @{ 'aidotnet-control' = 0 }; Claimants = 0 })
+$scans.Enqueue([pscustomobject]@{ Pending = $null; Claimants = 0 })
+$s = Get-SettledControlRouteState -ScanArguments @{} -Scan { param($a) $scans.Dequeue() } -Sleep { param($seconds) }
+Assert-True ($null -eq $s.Pending) 'A failed second scan did not fail the settled state.'
 # Twelve runs decide one after another against a control runner, three idle cpu runners and one busy one. Each
 # decision's jobs then show as queued for the next: no runner ever gets more jobs than it can start.
 $fleet = @($ctl, $cpuIdle, $cpuIdle2, $cpuIdle3, $cpuBusy)
@@ -466,9 +498,9 @@ $s = & $state (& $fake @{} @{ [long] 20 = @(& $job 'Select shards' 'completed' @
 Assert-True ($s.Claimants -eq 0) 'A routing decision from fifteen minutes ago still held a runner.'
 $s = & $state (& $fake @{} @{ [long] 20 = @(& $job 'Select shards' 'in_progress' @('ubuntu-latest') @((& $step 'Select shards' 'in_progress'), (& $step 'Route builds' 'pending'))); [long] 21 = @() }) 21
 Assert-True ($s.Claimants -eq 0) 'A run that had not reached its routing step held a runner.'
-# A later run in its routing step is not counted by an earlier one (it counts the earlier one instead).
+# A later run in its routing step is counted by an earlier one too: run ids say nothing about who decides first.
 $s = & $state (& $fake @{} @{ [long] 30 = @(& $job 'Resolve certified PR validation' 'in_progress' @('ubuntu-latest') @((& $step 'Route select-shards' 'in_progress'))) }) 29
-Assert-True ($s.Claimants -eq 0) 'An earlier run waited for a later run to decide.'
+Assert-True ($s.Claimants -eq 1) 'An earlier run ignored a later run that was deciding at the same time.'
 # Queued jobs of every run count against their label; the run's own routing steps are not claimants.
 $s = & $state (& $fake @{ [long] 40 = @(& $job 'Build' 'queued' @('self-hosted', 'linux', 'x64', 'aidotnet-cpu')), (& $job 'Select shards' 'queued' @('self-hosted', 'linux', 'x64', 'aidotnet-control')) } `
     @{ [long] 41 = @(& $job 'Resolve certified PR validation' 'in_progress' @('ubuntu-latest') @((& $step 'Route select-shards' 'in_progress'))) }) 41
@@ -492,8 +524,22 @@ foreach ($case in @(@{ Trusted = $false; Token = 't' }, @{ Trusted = $true; Toke
     Assert-True (((Get-Content -LiteralPath $out) -join '|') -ceq 'build_runs_on="ubuntu-latest"|build_compat_runs_on="ubuntu-latest"') "Resolve-ControlRunsOn -Kind Build did not route hosted (trusted $($case.Trusted))."
 }
 Remove-Item -LiteralPath $out -ErrorAction SilentlyContinue
-# The step names the planner counts are the workflow's.
 $workflow = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../../.github/workflows/sonarcloud.yml') -Raw
+# A job a routing step can send to a self-hosted runner installs the CLI tools its scripts call (review of #2866):
+# ensure-ci-tools installs into one job's RUNNER_TEMP, so each such job that calls yq needs it itself.
+foreach ($jobName in 'build', 'select-shards') {
+    $m = [regex]::Match($workflow, "(?ms)^  $([regex]::Escape($jobName)):\r?\n(?<body>.*?)(?=^  [a-z0-9_-]+:\r?$)")
+    Assert-True $m.Success "sonarcloud.yml has no job '$jobName'."
+    $body = $m.Groups['body'].Value
+    Assert-True ($body -cmatch 'runs-on: \$\{\{ fromJSON\(needs\.') "Job '$jobName' is no longer routed at run time; revisit this check."
+    $tools = [regex]::Match($body, "(?s)uses: \./\.github/actions/ensure-ci-tools\r?\n\s+with:(?<with>(?:\r?\n\s+[a-z]+: '[a-z]+')+)")
+    $firstYq = [regex]::Match($body, '(?m)^\s+run: .*(?:Assert-ShardInventory|Select-AffectedTests|Select-Shards)\.ps1')
+    if ($firstYq.Success) {
+        Assert-True ($tools.Success -and $tools.Index -lt $firstYq.Index -and $tools.Groups['with'].Value -cmatch "yq: 'true'") `
+            "Job '$jobName' can run on a self-hosted runner without yq: it calls a yq script before ensure-ci-tools installs yq."
+    }
+}
+# The step names the planner counts are the workflow's.
 foreach ($name in $routing.Keys) { Assert-True ($workflow -cmatch "(?m)^\s+- name: $([regex]::Escape($name))\s*$") "sonarcloud.yml has no routing step named '$name'." }
 Write-Host 'Workload partitions passed, including five executions of the shipping workflow emitter, six malformed kinds and six nightly-deferral cases, shard runner routing and self-hosted planning.'
 exit 0

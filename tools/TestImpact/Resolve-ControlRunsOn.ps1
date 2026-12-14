@@ -29,8 +29,8 @@ try {
     else {
         $labels = Get-ControlRoutingLabels -Config $Config
         $runners = Get-SelfHostedRunners -Repository $Repository -Token $Token
-        $state = Get-ControlRouteState -Repository $Repository -Token $Token -Labels @($labels.Control, $labels.Cpu) -RunId $RunId `
-            -RoutingSteps $routingSteps
+        $state = Get-SettledControlRouteState -ScanArguments @{ Repository = $Repository; Token = $Token
+            Labels = @($labels.Control, $labels.Cpu); RunId = $RunId; RoutingSteps = $routingSteps }
         $routes = if ($Kind -ceq 'Build') {
             Get-BuildRunsOn -Config $Config -Runners $runners -Pending $state.Pending -Claimants $state.Claimants -Count $Outputs.Count
         }
