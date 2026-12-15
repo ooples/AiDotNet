@@ -151,8 +151,8 @@ def float64_tree_apply(est, xtr, xte):
     coincide with a held-out value). Every threshold is restored to the float64 midpoint of the two training values
     it separates and the float64 row is routed through the same tree; the leaf values are scikit-learn's own.
     A held-out value exactly ON a restored midpoint (three equally spaced lattice values, the middle one absent from
-    the node) goes right: AiDotNet documents "strictly below the split value goes left", and scikit-learn has no
-    float64 rule to follow, since it only ever compares in float32.
+    the node) goes left, by scikit-learn's own comparison x <= threshold. That is also where scikit-learn's float32
+    arithmetic usually puts it: on Iris, float32(2.9) / 2 + float32(3.1) / 2 is exactly 3.0, and 3.0 goes left.
     """
     t = est.tree_
     path = est.decision_path(xtr).tocsc()
@@ -169,7 +169,7 @@ def float64_tree_apply(est, xtr, xte):
     for i, row in enumerate(xte):
         node = 0
         while t.children_left[node] != -1:
-            node = t.children_left[node] if row[t.feature[node]] < thresholds[node] else t.children_right[node]
+            node = t.children_left[node] if row[t.feature[node]] <= thresholds[node] else t.children_right[node]
         leaves[i] = node
     return leaves
 
@@ -883,13 +883,13 @@ def build_mixed_and_learned(datasets):
 # ---------------------------------------------------------------------------------------------
 
 
-def float64_route(est, xfit, x, ties_left=False):
+def float64_route(est, xfit, x, ties_left=True):
     """Leaf of every row of x when est's tree (grown on xfit, e.g. a bootstrap sample) is read in double precision.
 
     The float64_tree_apply rule, but the thresholds are restored from the rows the tree was GROWN on: a forest's tree
-    places its midpoint between the in-bag values it saw, not between all training values. ties_left sends a value
-    exactly ON a restored midpoint left, for AiDotNet models that document "not greater than the threshold goes
-    left" (DART) rather than DecisionTreeRegression's "strictly below goes left".
+    places its midpoint between the in-bag values it saw, not between all training values. ties_left (the default)
+    sends a value exactly ON a restored midpoint left, as scikit-learn's x <= threshold does and as every AiDotNet
+    tree now routes; False keeps the old "strictly below goes left" reading.
     """
     t = est.tree_
     path = est.decision_path(xfit).tocsc()
