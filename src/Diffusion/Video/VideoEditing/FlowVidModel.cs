@@ -149,19 +149,20 @@ public partial class FlowVidModel<T> : VideoDiffusionModelBase<T>
         // a separate systemic fix. Passing the seed here is correct and required for that fix to take.)
         _predictor = predictor ?? new VideoUNetPredictor<T>(
             inputChannels: LATENT_CHANNELS,
-            baseChannels: 320,
+            baseChannels: PredictorSize.BaseChannels ?? 320,
             channelMultipliers: new[] { 1, 2, 4, 4 },
-            numResBlocks: 2,
-            numHeads: 8,
+            numResBlocks: PredictorSize.NumResBlocks ?? 2,
+            numHeads: PredictorSize.NumHeads ?? 8,
             contextDim: CONTEXT_DIM,
-            seed: seed);
+            seed: seed,
+            numTemporalLayers: PredictorSize.NumTemporalLayers ?? 1);
 
         _temporalVAE = temporalVAE ?? new TemporalVAE<T>(
             inputChannels: 3,
             latentChannels: LATENT_CHANNELS,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: new[] { 1, 2, 4, 4 },
-            numTemporalLayers: 3,
+            numTemporalLayers: VaeSize.NumTemporalLayers ?? 3,
             temporalKernelSize: 3,
             causalMode: false,
             latentScaleFactor: 0.18215,

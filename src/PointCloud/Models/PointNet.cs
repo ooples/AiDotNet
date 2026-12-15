@@ -108,7 +108,10 @@ public partial class PointNet<T> : NeuralNetworkBase<T>, IPointCloudModel<T>, IP
     /// <param name="options">Configuration options for the PointNet model.</param>
     /// <param name="lossFunction">Optional loss function for training.</param>
     public PointNet(PointNetOptions options, ILossFunction<T>? lossFunction = null, PointNetModelOptions? modelOptions = null)
-        : base(CreateArchitecture(options.NumClasses, options.InputFeatureDim), lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(NeuralNetworkTaskType.MultiClassClassification))
+        : base(CreateArchitecture(options.NumClasses, options.InputFeatureDim), lossFunction ?? new AiDotNet.LossFunctions.CrossEntropyWithLogitsLoss<T>())
+        // The head ends in an identity Dense layer (raw logits), so the default must be the logits form of
+        // cross-entropy (PyTorch F.cross_entropy), as for DGCNN. CategoricalCrossEntropyLoss expects
+        // probabilities: on logits it clamps a negative true-class logit to eps and the gradient vanishes.
     {
         _options = modelOptions ?? new PointNetModelOptions();
         Options = _options;
@@ -356,8 +359,9 @@ public partial class PointNet<T> : NeuralNetworkBase<T>, IPointCloudModel<T>, IP
     {
         var output = Predict(pointCloud);
 
-        // Output should be [1, numClasses], convert to vector
-        return new Vector<T>(output.Data.ToArray());
+        // The head emits raw logits ([1, numClasses]); the contract returns class probabilities summing to 1.
+        var probabilities = Engine.Softmax(output.Reshape(new[] { 1, output.Length }), axis: 1);
+        return new Vector<T>(probabilities.Data.ToArray());
     }
 
     /// <inheritdoc />

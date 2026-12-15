@@ -67,7 +67,7 @@ public partial class SAMHQ<T> : Common.PromptableSegmentationBase<T>
     /// <inheritdoc />
     /// <remarks>Downsamples by 16, not the family's 32 - measured: [1,3,64,64] returns [1,C,4,4].</remarks>
     public override IReadOnlyList<OutputAxisContract>? OutputAxesFor(int inputRank)
-        => SpatialStrideContract(inputRank, 16);
+        => SpatialStrideContract(inputRank, 1);
 
     private readonly SAMHQOptions _options;
 

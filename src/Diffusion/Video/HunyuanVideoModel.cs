@@ -297,18 +297,18 @@ public partial class HunyuanVideoModel<T> : VideoDiffusionModelBase<T>
     {
         _dit = dit ?? new DiTNoisePredictor<T>(
             inputChannels: LATENT_CHANNELS,
-            hiddenSize: HIDDEN_DIM,
-            numLayers: NUM_LAYERS,
-            numHeads: NUM_HEADS,
+            hiddenSize: PredictorSize.HiddenSize ?? HIDDEN_DIM,
+            numLayers: PredictorSize.NumLayers ?? NUM_LAYERS,
+            numHeads: PredictorSize.NumHeads ?? NUM_HEADS,
             patchSize: PATCH_SIZE,
             contextDim: CONTEXT_DIM);
 
         _temporalVAE = temporalVAE ?? new TemporalVAE<T>(
             inputChannels: 3,
             latentChannels: LATENT_CHANNELS,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: new[] { 1, 2, 4, 4 },
-            numTemporalLayers: 3,
+            numTemporalLayers: VaeSize.NumTemporalLayers ?? 3,
             temporalKernelSize: 3,
             causalMode: true,
             latentScaleFactor: 0.13025);

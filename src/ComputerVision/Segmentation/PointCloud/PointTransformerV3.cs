@@ -120,6 +120,9 @@ public partial class PointTransformerV3<T> : Common.SemanticSegmentationBase<T>
     /// <summary>The data-dependent serialization and pooling indices cannot be fused into a compiled plan.</summary>
     protected override bool SupportsFusedCompiledTraining => false;
 
+    /// <summary>Per-point logits are not an image-aligned map, so Predict does not resample them.</summary>
+    private protected override bool ResamplesToInputResolution => false;
+
     /// <inheritdoc />
     public override IReadOnlyList<OutputAxisContract>? OutputAxesFor(int inputRank) => PointCloudContract(inputRank, _numClasses);
 

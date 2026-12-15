@@ -217,16 +217,21 @@ public partial class Flux2Model<T> : LatentDiffusionModelBase<T>
     {
         // FLUX.2 uses improved double-stream predictor (V2 variant)
         _predictor = predictor ?? new FluxDoubleStreamPredictor<T>(
+            inputChannels: 16,
             variant: FluxPredictorVariant.V2,
-            seed: seed);
+            seed: seed,
+            hiddenSize: PredictorSize.HiddenSize ?? FluxDoubleStreamPredictor<T>.PaperHiddenSize,
+            numJointLayers: PredictorSize.NumLayers ?? FluxDoubleStreamPredictor<T>.PaperNumJointLayers,
+            numSingleLayers: PredictorSize.NumSingleLayers ?? FluxDoubleStreamPredictor<T>.PaperNumSingleLayers,
+            numHeads: PredictorSize.NumHeads ?? FluxDoubleStreamPredictor<T>.PaperNumHeads);
 
         // 16-channel VAE (same family as FLUX.1/SD3)
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,
             latentChannels: FLUX2_LATENT_CHANNELS,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: [1, 2, 4, 4],
-            numResBlocksPerLevel: 2,
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
             latentScaleFactor: 1.5305,
             seed: seed);
     }

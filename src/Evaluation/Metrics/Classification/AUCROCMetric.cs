@@ -104,7 +104,9 @@ public class AUCROCMetric<T> : IProbabilisticClassificationMetric<T>
         var classAucs = new List<T>(numClasses);
         using var noGrad = new NoGradScope<T>();
         var probMatrix = engine.Reshape(EvaluationTensorOps<T>.ToTensor(probs), new[] { n, numClasses });
-        var actualTensor = EvaluationTensorOps<T>.ToTensor(actuals);
+        // Labels outside 0..K-1 (for example {3, 5, 7}) map to the columns in sorted order, as in scikit-learn;
+        // comparing them with 0..K-1 directly would drop every sample.
+        var actualTensor = EvaluationTensorOps<T>.ClassIndexLabels(EvaluationTensorOps<T>.ToTensor(actuals), numClasses);
 
         int c = 0;
         foreach (T classValue in engine.TensorArange<T>(0, numClasses, 1))
@@ -137,6 +139,13 @@ public class AUCROCMetric<T> : IProbabilisticClassificationMetric<T>
             throw new ArgumentOutOfRangeException(nameof(bootstrapSamples), "Bootstrap samples must be at least 2.");
         if (confidenceLevel <= 0 || confidenceLevel >= 1)
             throw new ArgumentOutOfRangeException(nameof(confidenceLevel), "Confidence level must be between 0 and 1 (exclusive).");
+
+        // Map multiclass labels to column indices once, from the full data, so every bootstrap draw keeps the same
+        // class-to-column correspondence (a draw may miss classes and could not infer the mapping on its own).
+        if (numClasses > 2 && actuals.Length > 0)
+        {
+            actuals = EvaluationTensorOps<T>.ClassIndexLabels(EvaluationTensorOps<T>.ToTensor(actuals), numClasses).ToArray();
+        }
 
         var value = Compute(probabilities, actuals, numClasses);
         var (lower, upper) = BootstrapCI(probabilities, actuals, numClasses, bootstrapSamples, confidenceLevel, randomSeed);

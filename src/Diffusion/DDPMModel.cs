@@ -187,12 +187,12 @@ public partial class DDPMModel<T> : DiffusionModelBase<T>
             architecture: architecture,
             inputChannels: channels,
             outputChannels: channels,
-            baseChannels: 128,
+            baseChannels: PredictorSize.BaseChannels ?? 128,
             channelMultipliers: [1, 2, 2, 2],
-            numResBlocks: 2,
+            numResBlocks: PredictorSize.NumResBlocks ?? 2,
             attentionResolutions: [1],  // Attention at 16×16 (after first downsample)
             contextDim: 0,  // No cross-attention (unconditional DDPM)
-            numHeads: 4,
+            numHeads: PredictorSize.NumHeads ?? 4,
             inputHeight: imageSize,
             seed: seed);
     }
