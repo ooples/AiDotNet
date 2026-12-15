@@ -136,6 +136,19 @@ shard:
     project: tests/AiDotNet.Tests/AiDotNetTests.csproj
     framework: net10.0
     filter: 'Category!=GPU&Category!=Stress&Category!=Sweep&FullyQualifiedName~UnitTests.Diffusion.Models&FullyQualifiedName~NewConditionerContractTests'
+  # Diffusion size options (#2852): default parameter counts of every model, the test-scale sweep (every sized
+  # model built small, denoised and cloned), the size settings' effect, and the VAE clone / own-materialization fixes.
+  - name: Unit - 03e Diffusion Size Options
+    project: tests/AiDotNet.Tests/AiDotNetTests.csproj
+    framework: net10.0
+    filter: 'Category!=GPU&Category!=Stress&Category!=Sweep&(FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.SizeOptions.|FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.VaeCloneConfigurationTests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.OwnParameterMaterializationTests.)'
+  # Diffusion paper-fidelity checks: ControlNet residual injection and the control paths of the other control models
+  # (control input reaches the prediction, zero-initialized paths leave the base unchanged, clone/serialize carry the
+  # control weights), and Zero123's camera conditioning.
+  - name: Unit - 03f Diffusion Paper Fidelity
+    project: tests/AiDotNet.Tests/AiDotNetTests.csproj
+    framework: net10.0
+    filter: 'Category!=GPU&Category!=Stress&Category!=Sweep&FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.PaperFidelity.'
   - name: Unit - 04 Feature/Fit/Fitness/Genetics
     project: tests/AiDotNet.Tests/AiDotNetTests.csproj
     framework: net10.0

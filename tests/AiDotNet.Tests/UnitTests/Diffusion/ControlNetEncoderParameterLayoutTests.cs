@@ -45,15 +45,16 @@ public sealed class ControlNetEncoderParameterLayoutTests
                 inputChannels: 3, latentChannels: 16, baseChannels: 8,
                 channelMultipliers: new[] { 1, 2 }, numResBlocksPerLevel: 1, seed: 1),
             seed: 1);
-        // A fresh model's only values are the zero convolutions, and a fresh copy's are zero too: counts and
+        // The ControlNet's zero layers hold zeros in the source and in a fresh copy alike: counts and
         // zeros agree whether or not anything was shared. Give the source values a copy can only have by
         // taking them from it.
-        var sourceConv = model.ControlEncoder.ZeroConvolutions[0];
+        var sourceConv = model.ControlNet.ControlInputEmbedding;
+        sourceConv.MaterializeParameters(); // the zero layer allocates on first use
         var marked = Ramp(checked((int)sourceConv.ParameterCount), offset: 0.25f);
         sourceConv.SetParameters(marked);
 
         var copy = (ControlNetFluxModel<float>)AiDotNet.Models.CloneEngine.CopyConfiguration(model);
-        var copyConv = copy.ControlEncoder.ZeroConvolutions[0];
+        var copyConv = copy.ControlNet.ControlInputEmbedding;
         Assert.NotSame(sourceConv, copyConv);
         Assert.All(copyConv.GetParameters().ToArray(), value => Assert.Equal(0f, value));
 
@@ -90,12 +91,13 @@ public sealed class ControlNetEncoderParameterLayoutTests
                 inputChannels: 3, latentChannels: 16, baseChannels: 8,
                 channelMultipliers: new[] { 1, 2 }, numResBlocksPerLevel: 1, seed: 1),
             seed: 1);
-        var sourceConv = model.ControlEncoder.ZeroConvolutions[0];
+        var sourceConv = model.ControlNet.ControlInputEmbedding;
+        sourceConv.MaterializeParameters(); // the zero layer allocates on first use
         var marked = Ramp(checked((int)sourceConv.ParameterCount), offset: 0.25f);
         sourceConv.SetParameters(marked);
 
         var clone = Assert.IsType<ControlNetFluxModel<float>>(model.Clone());
-        var cloneConv = clone.ControlEncoder.ZeroConvolutions[0];
+        var cloneConv = clone.ControlNet.ControlInputEmbedding;
 
         Assert.NotSame(sourceConv, cloneConv);
         Assert.Equal(marked.ToArray(), cloneConv.GetParameters().ToArray());

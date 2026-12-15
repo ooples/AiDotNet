@@ -213,18 +213,22 @@ public partial class CogVideoModel<T> : VideoDiffusionModelBase<T>
 
         _videoUnet = videoUnet ?? new VideoUNetPredictor<T>(
             inputChannels: COG_LATENT_CHANNELS,
-            baseChannels: baseChannels,
+            baseChannels: PredictorSize.BaseChannels ?? baseChannels,
             contextDim: COG_CROSS_ATTENTION_DIM,
-            numTemporalLayers: 2,
-            seed: seed);
+            numTemporalLayers: PredictorSize.NumTemporalLayers ?? 2,
+            seed: seed,
+            numResBlocks: PredictorSize.NumResBlocks ?? 2,
+            numHeads: PredictorSize.NumHeads ?? 8);
 
         // CogVideoX's 3D causal VAE (Yang et al. 2024, section 2.1): 8x8 spatial and 4x temporal compression into
         // 16 channels, the first frame kept on its own, so 49 frames are 13 latent frames.
         _temporalVae = temporalVae ?? new Causal3DVAE<T>(
             inputChannels: 3,
             latentChannels: COG_LATENT_CHANNELS,
+            layersPerBlock: VaeSize.NumResBlocksPerLevel ?? 3,
             temporalCompression: 4,
-            seed: seed);
+            seed: seed,
+            baseChannels: VaeSize.BaseChannels);
     }
 
     #endregion

@@ -247,12 +247,13 @@ public partial class KandinskyModel<T> : LatentDiffusionModelBase<T>
             architecture: Architecture,
             inputChannels: KANDINSKY_IMAGE_EMBEDDING_DIM,
             outputChannels: KANDINSKY_IMAGE_EMBEDDING_DIM,
-            baseChannels: 384,
+            baseChannels: PredictorSize.BaseChannels ?? 384,
             channelMultipliers: [1, 2, 4],
-            numResBlocks: 2,
+            numResBlocks: PredictorSize.NumResBlocks ?? 2,
             attentionResolutions: [2, 1],
             contextDim: KANDINSKY_CROSS_ATTENTION_DIM,
-            seed: seed);
+            seed: seed,
+            numHeads: PredictorSize.NumHeads ?? 8);
 
         // Decoder: Latent diffusion U-Net (~1.2B parameters)
         // Generates images conditioned on image embeddings from the prior
@@ -260,21 +261,22 @@ public partial class KandinskyModel<T> : LatentDiffusionModelBase<T>
             architecture: Architecture,
             inputChannels: KANDINSKY_LATENT_CHANNELS,
             outputChannels: KANDINSKY_LATENT_CHANNELS,
-            baseChannels: 384,
+            baseChannels: PredictorSize.BaseChannels ?? 384,
             channelMultipliers: [1, 2, 4, 4],
-            numResBlocks: 3,
+            numResBlocks: PredictorSize.NumResBlocks ?? 3,
             attentionResolutions: [4, 2, 1],
             contextDim: KANDINSKY_CROSS_ATTENTION_DIM,
-            seed: seed);
+            seed: seed,
+            numHeads: PredictorSize.NumHeads ?? 8);
 
         // MoVQ-GAN: Vector-quantized GAN decoder
         // Same latent structure as SD VAE but uses vector quantization
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,
             latentChannels: KANDINSKY_LATENT_CHANNELS,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: [1, 2, 4, 4],
-            numResBlocksPerLevel: 2,
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
             latentScaleFactor: 0.18215,
             seed: seed);
     }

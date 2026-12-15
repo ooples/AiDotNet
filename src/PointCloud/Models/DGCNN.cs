@@ -385,7 +385,11 @@ public partial class DGCNN<T> : NeuralNetworkBase<T>, IPointCloudModel<T>, IPoin
     public Vector<T> ClassifyPointCloud(Tensor<T> pointCloud)
     {
         var output = Predict(pointCloud);
-        return new Vector<T>(output.Data.ToArray());
+
+        // The head emits raw logits (it trains with CrossEntropyWithLogitsLoss); the contract returns class
+        // probabilities summing to 1.
+        var probabilities = Engine.Softmax(output.Reshape(new[] { 1, output.Length }), axis: 1);
+        return new Vector<T>(probabilities.Data.ToArray());
     }
 
     /// <inheritdoc />

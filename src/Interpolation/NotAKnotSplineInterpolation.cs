@@ -211,13 +211,15 @@ public class NotAKnotSplineInterpolation<T> : IInterpolation<T>
         T hn_2 = _numOps.Subtract(_x[n - 2], _x[n - 3]);
         T hn_1 = _numOps.Subtract(_x[n - 1], _x[n - 2]);
 
-        A[0, 0] = _numOps.Multiply(h1, _numOps.Add(h0, h1));
-        A[0, 1] = _numOps.Multiply(h0, _numOps.Negate(_numOps.Add(h0, h1)));
-        A[0, 2] = _numOps.Multiply(h0, h0);
+        // Third derivative continuous at x1: (m1 - m0)/h0 = (m2 - m1)/h1, i.e. h1*m0 - (h0+h1)*m1 + h0*m2 = 0,
+        // and the same at x_{n-2} (scipy CubicSpline bc_type='not-a-knot'). The right-hand side stays 0.
+        A[0, 0] = h1;
+        A[0, 1] = _numOps.Negate(_numOps.Add(h0, h1));
+        A[0, 2] = h0;
 
-        A[n - 1, n - 3] = _numOps.Multiply(hn_1, hn_1);
-        A[n - 1, n - 2] = _numOps.Multiply(hn_2, _numOps.Negate(_numOps.Add(hn_2, hn_1)));
-        A[n - 1, n - 1] = _numOps.Multiply(hn_2, _numOps.Add(hn_2, hn_1));
+        A[n - 1, n - 3] = hn_1;
+        A[n - 1, n - 2] = _numOps.Negate(_numOps.Add(hn_2, hn_1));
+        A[n - 1, n - 1] = hn_2;
 
         // Solve the system
         var decomposition = _decomposition ?? new LuDecomposition<T>(A);

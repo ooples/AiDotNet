@@ -236,20 +236,21 @@ public partial class PlaygroundV25Model<T> : LatentDiffusionModelBase<T>
             architecture: Architecture,
             inputChannels: PG_LATENT_CHANNELS,
             outputChannels: PG_LATENT_CHANNELS,
-            baseChannels: 320,
+            baseChannels: PredictorSize.BaseChannels ?? 320,
             channelMultipliers: [1, 2, 4],
-            numResBlocks: 2,
+            numResBlocks: PredictorSize.NumResBlocks ?? 2,
             attentionResolutions: [4, 2],
             contextDim: PG_CROSS_ATTENTION_DIM,
-            seed: seed);
+            seed: seed,
+            numHeads: PredictorSize.NumHeads ?? 8);
 
         // SDXL VAE (slightly different scale factor: 0.13025)
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,
             latentChannels: PG_LATENT_CHANNELS,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: [1, 2, 4, 4],
-            numResBlocksPerLevel: 2,
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
             latentScaleFactor: 0.13025,
             seed: seed);
     }

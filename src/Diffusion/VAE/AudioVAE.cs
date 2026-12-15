@@ -71,6 +71,11 @@ public partial class AudioVAE<T> : VAEModelBase<T>
     private readonly int _inputChannels;
     private readonly int _latentChannels;
     private readonly int[] _blockOutChannels;
+    // Kept so a configuration copy (Clone) replays every constructor argument instead of a default or, worse, a
+    // same-typed field the clone planner would otherwise match the argument to.
+    private readonly int? _baseChannels;
+    private readonly int _layersPerBlock;
+    private readonly int _normGroups;
     private readonly int _melBins;
     private readonly double _latentScaleFactor;
 
@@ -119,6 +124,9 @@ public partial class AudioVAE<T> : VAEModelBase<T>
     /// uses <see cref="AudioLdm2LatentScale"/>).</param>
     /// <param name="lossFunction">Reconstruction loss for training (mean squared error by default).</param>
     /// <param name="seed">Seed for the weight initialization and the posterior sampling.</param>
+    /// <param name="baseChannels">Width of the first encoder stage when <paramref name="blockOutChannels"/> is not given;
+    /// the stages are then 1x, 2x and 4x it, the proportions of AudioLDM's (128, 256, 512). Null keeps those widths.
+    /// Explicit <paramref name="blockOutChannels"/> take precedence.</param>
     public AudioVAE(
         int inputChannels = 1,
         int latentChannels = 8,
@@ -128,7 +136,8 @@ public partial class AudioVAE<T> : VAEModelBase<T>
         int melBins = 64,
         double latentScaleFactor = AudioLdmLatentScale,
         ILossFunction<T>? lossFunction = null,
-        int? seed = null)
+        int? seed = null,
+        int? baseChannels = null)
         : base(lossFunction ?? new MeanSquaredErrorLoss<T>(), seed)
     {
         if (inputChannels <= 0) throw new ArgumentOutOfRangeException(nameof(inputChannels));
@@ -136,7 +145,9 @@ public partial class AudioVAE<T> : VAEModelBase<T>
         if (layersPerBlock <= 0) throw new ArgumentOutOfRangeException(nameof(layersPerBlock));
         if (melBins <= 0) throw new ArgumentOutOfRangeException(nameof(melBins));
         if (latentScaleFactor <= 0) throw new ArgumentOutOfRangeException(nameof(latentScaleFactor));
-        var widths = blockOutChannels ?? new[] { 128, 256, 512 };
+        if (baseChannels <= 0) throw new ArgumentOutOfRangeException(nameof(baseChannels));
+        var widths = blockOutChannels
+            ?? (baseChannels is int width0 ? new[] { width0, 2 * width0, 4 * width0 } : new[] { 128, 256, 512 });
         if (widths.Length == 0) throw new ArgumentException("At least one stage is required.", nameof(blockOutChannels));
         foreach (int width in widths)
         {
@@ -146,7 +157,13 @@ public partial class AudioVAE<T> : VAEModelBase<T>
 
         _inputChannels = inputChannels;
         _latentChannels = latentChannels;
-        _blockOutChannels = (int[])widths.Clone();
+        // The parameter is reassigned to the effective (privately copied) widths and stored as itself, so a configuration
+        // copy (Clone) replays exactly these widths rather than the defaults.
+        blockOutChannels = (int[])widths.Clone();
+        _blockOutChannels = blockOutChannels;
+        _baseChannels = baseChannels;
+        _layersPerBlock = layersPerBlock;
+        _normGroups = normGroups;
         _melBins = melBins;
         _latentScaleFactor = latentScaleFactor;
 
