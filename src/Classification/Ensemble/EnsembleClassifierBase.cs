@@ -79,13 +79,17 @@ public abstract partial class EnsembleClassifierBase<T> : ProbabilisticClassifie
 
         var aggregatedProbs = new Matrix<T>(input.Rows, NumClasses);
 
-        // Collect predictions from all estimators
+        // Collect predictions from all estimators. A member's columns follow its own ClassLabels, which miss a class
+        // its bootstrap sample did not draw, so they are put in this model's ClassLabels order first.
         var allPredictions = new List<Matrix<T>>();
         foreach (var estimator in Estimators)
         {
             if (estimator is IProbabilisticClassifier<T> probClassifier)
             {
-                allPredictions.Add(probClassifier.PredictProbabilities(input));
+                var memberProbs = probClassifier.PredictProbabilities(input);
+                allPredictions.Add(estimator.ClassLabels is { } memberLabels && memberLabels.Length != NumClasses
+                    ? AlignProbabilities(memberProbs, memberLabels)
+                    : memberProbs);
             }
         }
 
