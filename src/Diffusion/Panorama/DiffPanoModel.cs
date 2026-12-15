@@ -109,10 +109,14 @@ public partial class DiffPanoModel<T> : LatentDiffusionModelBase<T>
     {
         _predictor = predictor ?? new UNetNoisePredictor<T>(
             architecture: Architecture, inputChannels: 4, outputChannels: LATENT_CHANNELS,
-            baseChannels: 320, channelMultipliers: new[] { 1, 2, 4, 4 },
-            numResBlocks: 2, attentionResolutions: new[] { 4, 2, 1 }, contextDim: 768, seed: seed);
+            baseChannels: PredictorSize.BaseChannels ?? 320, channelMultipliers: new[] { 1, 2, 4, 4 },
+            numResBlocks: PredictorSize.NumResBlocks ?? 2, attentionResolutions: new[] { 4, 2, 1 }, contextDim: 768, seed: seed,
+            numHeads: PredictorSize.NumHeads ?? 8);
         _vae = vae ?? new StandardVAE<T>(inputChannels: 3, latentChannels: LATENT_CHANNELS,
-            baseChannels: 128, channelMultipliers: new[] { 1, 2, 4, 4 }, numResBlocksPerLevel: 2, seed: seed);
+            baseChannels: VaeSize.BaseChannels ?? 128,
+            channelMultipliers: new[] { 1, 2, 4, 4 },
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
+            seed: seed);
     }
 
 

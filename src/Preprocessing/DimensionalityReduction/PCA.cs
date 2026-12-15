@@ -176,8 +176,10 @@ public class PCA<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         var keptVariance = engine.TensorNarrow(eigenvalues, 0, 0, _nComponentsOut);
 
         _mean = mean.ToVector();
-        _explainedVariance = eigenvalues.ToVector();
-        _explainedVarianceRatio = explainedVarianceRatio.ToVector();
+        // One entry per kept component, as documented and as scikit-learn's explained_variance_(ratio_), so the
+        // ratio sums to the fraction of variance retained rather than always 1.
+        _explainedVariance = keptVariance.ToVector();
+        _explainedVarianceRatio = engine.TensorNarrow(explainedVarianceRatio, 0, 0, _nComponentsOut).ToVector();
         _components = engine.TensorTranspose(
             DimensionalityReductionOps.FirstColumns(eigenvectors, _nComponentsOut)).ToMatrix();
         _singularValues = engine.TensorSqrt(engine.TensorMultiplyScalar(keptVariance, NumOps.FromDouble(n - 1))).ToVector();

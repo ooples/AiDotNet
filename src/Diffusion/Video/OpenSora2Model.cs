@@ -144,9 +144,9 @@ public partial class OpenSora2Model<T> : VideoDiffusionModelBase<T>
     {
         _predictor = predictor ?? new DiTNoisePredictor<T>(
             inputChannels: LATENT_CHANNELS,
-            hiddenSize: 2048,
-            numLayers: 32,
-            numHeads: 16,
+            hiddenSize: PredictorSize.HiddenSize ?? 2048,
+            numLayers: PredictorSize.NumLayers ?? 32,
+            numHeads: PredictorSize.NumHeads ?? 16,
             patchSize: 2,
             contextDim: CONTEXT_DIM,
             seed: seed);
@@ -154,9 +154,9 @@ public partial class OpenSora2Model<T> : VideoDiffusionModelBase<T>
         _temporalVAE = temporalVAE ?? new TemporalVAE<T>(
             inputChannels: 3,
             latentChannels: LATENT_CHANNELS,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: new[] { 1, 2, 4, 4 },
-            numTemporalLayers: 4,
+            numTemporalLayers: VaeSize.NumTemporalLayers ?? 4,
             temporalKernelSize: 3,
             causalMode: true,
             latentScaleFactor: 0.18215,

@@ -203,6 +203,14 @@ public class BarlowTwinsLoss<T> : ContrastiveLossBase<T>
         // gradZ2[b,i] = sum_j gradC[j,i] * z1Norm[b,j] / N
         var gradZ2 = Engine.TensorMatMul(z1Scaled, gradC);
 
+        // The gradients above are with respect to the batch-standardized embeddings; chain through the batch
+        // standardization (its mean and variance terms) so the result is dLoss/dz for the caller's tensors.
+        if (_normalize)
+        {
+            gradZ1 = ObjectiveOps.BatchStandardizeBackward(z1, gradZ1, 1e-8);
+            gradZ2 = ObjectiveOps.BatchStandardizeBackward(z2, gradZ2, 1e-8);
+        }
+
         return (totalLoss, gradZ1, gradZ2);
     }
 

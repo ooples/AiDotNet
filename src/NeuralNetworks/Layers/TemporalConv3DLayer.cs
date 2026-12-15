@@ -196,7 +196,12 @@ public sealed partial class TemporalConv3DLayer<T> : LayerBase<T>, IShapeContrac
     }
 
     /// <inheritdoc />
-    protected override void EnsureParametersMaterialized()
+    /// <remarks>
+    /// This is the layer's OWN materialization hook, the one a per-layer parameter read reaches. Allocating only on
+    /// the composite-wide EnsureParametersMaterialized left the first read of this layer empty, so a predictor's
+    /// chunk stream carried these weights later than its restore expected them.
+    /// </remarks>
+    protected override void EnsureInitialized()
     {
         if (_kernels.Length > 0) return;
 

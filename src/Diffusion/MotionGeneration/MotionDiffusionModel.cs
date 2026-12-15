@@ -98,9 +98,17 @@ public partial class MotionDiffusionModel<T> : LatentDiffusionModelBase<T>
         // (HumanML3D representation). The predictor runs on these directly,
         // no spatial latent — set inputChannels to LATENT_CHANNELS so
         // patchify shapes line up.
-        _predictor = predictor ?? new SiTPredictor<T>(inputChannels: LATENT_CHANNELS, seed: seed);
+        _predictor = predictor ?? new SiTPredictor<T>(
+            inputChannels: LATENT_CHANNELS,
+            seed: seed,
+            hiddenSize: PredictorSize.HiddenSize ?? 1152,
+            numLayers: PredictorSize.NumLayers ?? 28,
+            numHeads: PredictorSize.NumHeads ?? 16);
         _vae = vae ?? new StandardVAE<T>(inputChannels: LATENT_CHANNELS, latentChannels: LATENT_CHANNELS,
-            baseChannels: 128, channelMultipliers: new[] { 1, 2, 4, 4 }, numResBlocksPerLevel: 2, seed: seed);
+            baseChannels: VaeSize.BaseChannels ?? 128,
+            channelMultipliers: new[] { 1, 2, 4, 4 },
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
+            seed: seed);
     }
 
 

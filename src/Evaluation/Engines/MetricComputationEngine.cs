@@ -74,7 +74,8 @@ public class MetricComputationEngine<T>
         // Additional classification metrics
         RegisterClassificationMetric(new JaccardScoreMetric<T>());
         RegisterClassificationMetric(new HammingLossMetric<T>());
-        RegisterClassificationMetric(new HingeLossMetric<T>());
+        // HingeLossMetric is not registered by default: it scores raw decision values (margins), and this
+        // label-only pass hands it class labels, which would report a loss of 0.5 for perfect predictions.
         RegisterClassificationMetric(new ZeroOneLossMetric<T>());
         RegisterClassificationMetric(new NPVMetric<T>());
         RegisterClassificationMetric(new FalsePositiveRateMetric<T>());
