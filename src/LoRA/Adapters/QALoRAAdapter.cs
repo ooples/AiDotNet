@@ -313,50 +313,42 @@ public partial class QALoRAAdapter<T> : LoRAAdapterBase<T>
 
     /// <summary>
     /// Group-wise asymmetric min-max fake quantization of input-major weights [input, output]: one scale and
-    /// zero point per output unit and per group of <see cref="GroupSize"/> consecutive input rows.
+    /// zero point per output unit and per group of <see cref="GroupSize"/> consecutive input rows. Runs entirely
+    /// through engine ops, so device-resident weights never leave the device.
     /// </summary>
     private Tensor<T> QuantizeBaseWeights(Tensor<T> inputMajorWeights)
     {
         int inputSize = inputMajorWeights.Shape[0];
         int outputSize = inputMajorWeights.Shape[1];
-        var w = inputMajorWeights.Cast<double>().ToArray();
-        var result = new double[w.Length];
-        int groupSize = Math.Max(1, _groupSize);
-        double qMax = Math.Pow(2, _quantizationBits) - 1;
+        int groupSize = Math.Max(1, Math.Min(_groupSize, inputSize));
+        int groups = (inputSize + groupSize - 1) / groupSize;
+        int padded = groups * groupSize;
 
-        for (int start = 0; start < inputSize; start += groupSize)
+        // Pad a partial last group by repeating its last row: that changes neither its min nor its max.
+        var source = inputMajorWeights;
+        if (padded != inputSize)
         {
-            int end = Math.Min(inputSize, start + groupSize);
-            for (int o = 0; o < outputSize; o++)
-            {
-                double min = double.MaxValue, max = double.MinValue;
-                for (int i = start; i < end; i++)
-                {
-                    double v = w[i * outputSize + o];
-                    if (v < min) min = v;
-                    if (v > max) max = v;
-                }
-
-                double range = max - min;
-                if (range <= 0 || qMax <= 0)
-                {
-                    // A constant group is represented exactly by its zero-point offset.
-                    for (int i = start; i < end; i++)
-                        result[i * outputSize + o] = w[i * outputSize + o];
-                    continue;
-                }
-
-                double scale = range / qMax;
-                for (int i = start; i < end; i++)
-                {
-                    double q = Math.Round((w[i * outputSize + o] - min) / scale, MidpointRounding.ToEven);
-                    q = Math.Max(0, Math.Min(qMax, q));
-                    result[i * outputSize + o] = q * scale + min;
-                }
-            }
+            var last = Engine.TensorNarrow(inputMajorWeights, 0, inputSize - 1, 1);
+            var parts = new Tensor<T>[1 + padded - inputSize];
+            parts[0] = inputMajorWeights;
+            for (int i = 1; i < parts.Length; i++) parts[i] = last;
+            source = Engine.TensorConcatenate(parts, 0);
         }
 
-        return new Tensor<double>(new[] { inputSize, outputSize }, new Vector<double>(result)).Cast<T>();
+        var grouped = Engine.Reshape(source, new[] { groups, groupSize, outputSize });
+        var max = Engine.ReduceMax(grouped, new[] { 1 }, keepDims: true);
+        var min = Engine.TensorNegate(Engine.ReduceMax(Engine.TensorNegate(grouped), new[] { 1 }, keepDims: true));
+        double qMax = Math.Pow(2, _quantizationBits) - 1;
+        var range = Engine.TensorSubtract(max, min);
+        // A constant group (range 0) is represented exactly by its zero-point offset: scale 1 gives code 0 -> min.
+        var scale = Engine.TensorWhere(Engine.TensorEquals(range, NumOps.Zero),
+            Tensor<T>.CreateDefault(range.Shape.ToArray(), NumOps.One),
+            Engine.TensorMultiplyScalar(range, NumOps.FromDouble(1.0 / qMax)));
+        var codes = Engine.TensorClamp(
+            Engine.TensorRound(Engine.TensorDivide(Engine.TensorSubtract(grouped, min), scale)),
+            NumOps.Zero, NumOps.FromDouble(qMax));
+        var dequantized = Engine.Reshape(Engine.TensorAdd(Engine.TensorMultiply(codes, scale), min), new[] { padded, outputSize });
+        return padded == inputSize ? dequantized : Engine.TensorNarrow(dequantized, 0, 0, inputSize);
     }
 
     /// <summary>Quantizes the canonical factor stream in groups, preserving groups across tensor boundaries.</summary>
