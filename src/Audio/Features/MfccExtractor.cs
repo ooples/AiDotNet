@@ -124,11 +124,15 @@ public class MfccExtractor<T> : AudioFeatureExtractorBase<T>
                 melSpec,
                 Engine.TensorTranspose(Engine.TensorSlice(DctTensor(), [0, 0], [_numCoefficients, numMels])));
 
-        // Optionally replace first coefficient with energy: log(max(sum_m exp(mel), 1e-10))
+        // Optionally replace first coefficient with the log energy ln(max(sum_m power_m, 1e-10)). The mel
+        // spectrogram is in dB (10 log10 power), so the power is 10^(dB / 10) = exp(dB ln(10) / 10); exp(dB)
+        // made the coefficient about max_m dB_m instead.
         if (_includeEnergy && numFrames > 0)
         {
             var energy = numMels > 0
-                ? Engine.ReduceSum(Engine.TensorExp(melSpec), [1], keepDims: true) // Undo log
+                ? Engine.ReduceSum(
+                    Engine.TensorExp(Engine.TensorMultiplyScalar(melSpec, NumOps.FromDouble(Math.Log(10.0) / 10.0))),
+                    [1], keepDims: true)
                 : new Tensor<T>([numFrames, 1]);
             T floor = NumOps.FromDouble(1e-10);
             var logEnergy = Engine.TensorLog(Engine.TensorWhere(

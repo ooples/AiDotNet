@@ -21,7 +21,6 @@ public class ChromaOptions : AudioFeatureOptions
 
         Normalize = other.Normalize;
         TuningFrequency = other.TuningFrequency;
-        NumOctaves = other.NumOctaves;
     }
 
     /// <summary>
@@ -35,10 +34,4 @@ public class ChromaOptions : AudioFeatureOptions
     /// Default is 440 Hz (standard concert pitch).
     /// </summary>
     public double TuningFrequency { get; set; } = 440.0;
-
-    /// <summary>
-    /// Gets or sets the number of octaves to include.
-    /// Default is 7 (piano range).
-    /// </summary>
-    public int NumOctaves { get; set; } = 7;
 }

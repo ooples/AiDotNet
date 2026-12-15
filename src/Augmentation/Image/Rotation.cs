@@ -127,26 +127,29 @@ public class Rotation<T> : SpatialAugmentationBase<T, ImageTensor<T>>
         int width = data.Width;
         int channels = data.Channels;
 
-        // Center of rotation
+        // Center of rotation in continuous coordinates (pixel i covers [i, i + 1)), the same frame the
+        // bounding boxes and keypoints are rotated in
         double centerX = width / 2.0;
         double centerY = height / 2.0;
 
         // Precompute rotation matrix components
-        double cos = Math.Cos(angleRadians);
-        double sin = Math.Sin(angleRadians);
+        double cos = SnapUnit(Math.Cos(angleRadians));
+        double sin = SnapUnit(Math.Sin(angleRadians));
 
         // For each pixel in the output, find the corresponding input pixel
         for (int y = 0; y < height; y++)
         {
             for (int x = 0; x < width; x++)
             {
-                // Translate to center, rotate (inverse), translate back
-                double dx = x - centerX;
-                double dy = y - centerY;
+                // Rotate the pixel center (x + 0.5, y + 0.5) about the image center, then go back to
+                // pixel-index space. This pivots on ((width - 1) / 2, (height - 1) / 2) in index space,
+                // so 180 degrees equals flipping both axes and 90 degrees permutes a square exactly.
+                double dx = x + 0.5 - centerX;
+                double dy = y + 0.5 - centerY;
 
                 // Inverse rotation to find source pixel
-                double srcX = cos * dx + sin * dy + centerX;
-                double srcY = -sin * dx + cos * dy + centerY;
+                double srcX = cos * dx + sin * dy + centerX - 0.5;
+                double srcY = -sin * dx + cos * dy + centerY - 0.5;
 
                 // Sample the source pixel
                 for (int c = 0; c < channels; c++)
@@ -168,6 +171,20 @@ public class Rotation<T> : SpatialAugmentationBase<T, ImageTensor<T>>
         };
 
         return (result, parameters);
+    }
+
+    /// <summary>
+    /// Rounds a sine or cosine within 1e-12 of 0 or +-1 to that value, so multiples of 90 degrees map pixel
+    /// centers onto pixel centers exactly (Math.Cos(Math.PI / 2) is 6e-17, not 0).
+    /// </summary>
+    private static double SnapUnit(double value)
+    {
+        const double tolerance = 1e-12;
+        if (Math.Abs(value) < tolerance)
+            return 0.0;
+        if (Math.Abs(Math.Abs(value) - 1.0) < tolerance)
+            return Math.Sign(value);
+        return value;
     }
 
     /// <summary>
@@ -395,8 +412,8 @@ public class Rotation<T> : SpatialAugmentationBase<T, ImageTensor<T>>
         double centerX = imageCenterX * maskWidth / imageWidth;
         double centerY = imageCenterY * maskHeight / imageHeight;
 
-        double cos = Math.Cos(angleRadians);
-        double sin = Math.Sin(angleRadians);
+        double cos = SnapUnit(Math.Cos(angleRadians));
+        double sin = SnapUnit(Math.Sin(angleRadians));
 
         // Get the dense mask data
         var data = mask.ToDense();
@@ -407,12 +424,13 @@ public class Rotation<T> : SpatialAugmentationBase<T, ImageTensor<T>>
         {
             for (int x = 0; x < maskWidth; x++)
             {
-                double dx = x - centerX;
-                double dy = y - centerY;
+                // Pixel centers, as in the image loop
+                double dx = x + 0.5 - centerX;
+                double dy = y + 0.5 - centerY;
 
                 // Inverse rotation to find source pixel
-                double srcX = cos * dx + sin * dy + centerX;
-                double srcY = -sin * dx + cos * dy + centerY;
+                double srcX = cos * dx + sin * dy + centerX - 0.5;
+                double srcY = -sin * dx + cos * dy + centerY - 0.5;
 
                 int srcXi = (int)Math.Round(srcX);
                 int srcYi = (int)Math.Round(srcY);

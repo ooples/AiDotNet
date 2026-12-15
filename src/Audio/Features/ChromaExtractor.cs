@@ -80,8 +80,7 @@ public class ChromaExtractor<T> : AudioFeatureExtractorBase<T>
         _chromaFilterbank = CreateChromaFilterbank(
             chromaOptions.FftSize,
             chromaOptions.SampleRate,
-            chromaOptions.TuningFrequency,
-            chromaOptions.NumOctaves);
+            chromaOptions.TuningFrequency);
     }
 
     /// <inheritdoc/>
@@ -151,64 +150,59 @@ public class ChromaExtractor<T> : AudioFeatureExtractorBase<T>
         return _chromaFilterbankTensor;
     }
 
-    private static double[,] CreateChromaFilterbank(
-        int fftSize,
-        int sampleRate,
-        double tuningFrequency,
-        int numOctaves)
+    /// <summary>
+    /// librosa <c>filters.chroma(sr, n_fft, n_chroma=12, ctroct=5.0, octwidth=2, norm=2, base_c=True)</c>, with
+    /// <paramref name="tuningFrequency"/> as the A4 reference: <c>[12, fftSize / 2 + 1]</c>, row 0 = C.
+    /// </summary>
+    /// <remarks>
+    /// Every bin k (DC included, placed 1.5 octaves below bin 1) is mapped to a fractional chroma position
+    /// <c>12 log2(f_k / (A4 / 16))</c>. Its weight for pitch class c is a Gaussian in the circular semitone distance
+    /// with a standard deviation of half the bin's chroma width (at least one semitone); each bin's 12 weights are
+    /// L2-normalised and then multiplied by a Gaussian octave window centred 5 octaves above A0 (880 Hz) with a
+    /// 2-octave standard deviation. The whole spectrum contributes: the previous hard band ended near 185 Hz
+    /// (A4 · 2^(-4.75 + 7/2)), so A4 and every pitch above F#3 were classified from window leakage alone.
+    /// </remarks>
+    private static double[,] CreateChromaFilterbank(int fftSize, int sampleRate, double tuningFrequency)
     {
+        const int nChroma = 12;
+        const double centerOctave = 5.0, octaveWidth = 2.0;
         int numFreqs = fftSize / 2 + 1;
-        var filterbank = new double[12, numFreqs];
 
-        // Reference: A4 = tuningFrequency (typically 440 Hz)
-        // Each pitch class spans 1/12 of an octave
-
-        for (int freq = 1; freq < numFreqs; freq++)
+        // frqbins over the full n_fft columns (librosa builds them before keeping the first 1 + n_fft / 2).
+        var frqbins = new double[fftSize];
+        double a0 = tuningFrequency / 16.0;
+        for (int k = 1; k < fftSize; k++)
         {
-            double hz = (double)freq * sampleRate / fftSize;
-
-            // Skip frequencies below the lowest C we care about
-            double minFreq = tuningFrequency * Math.Pow(2, -4.75 - numOctaves / 2.0); // C below A4
-            if (hz < minFreq) continue;
-
-            // Skip frequencies above the highest C we care about
-            double maxFreq = tuningFrequency * Math.Pow(2, -4.75 + numOctaves / 2.0);
-            if (hz > maxFreq) continue;
-
-            // Convert Hz to pitch class
-            // A4 = 440 Hz = MIDI note 69 = pitch class 9 (A)
-            // semitone = 12 * log2(f / A4) + 69
-            // pitch class = semitone mod 12
-
-            double semitone = 12 * MathHelper.Log2(hz / tuningFrequency) + 69;
-            int pitchClass = ((int)Math.Round(semitone) % 12 + 12) % 12;
-
-            // Calculate weight based on how close frequency is to the pitch class center
-            double closestSemitone = Math.Round(semitone);
-            double distance = Math.Abs(semitone - closestSemitone);
-
-            // Use a cosine window for smooth interpolation
-            double weight = Math.Cos(Math.PI * distance);
-            weight = weight * weight; // Square for sharper peaks
-
-            filterbank[pitchClass, freq] = weight;
+            double hz = (double)k * sampleRate / fftSize;
+            frqbins[k] = nChroma * MathHelper.Log2(hz / a0);
         }
+        frqbins[0] = fftSize > 1 ? frqbins[1] - 1.5 * nChroma : 0.0;
 
-        // Normalize each pitch class filter
-        for (int p = 0; p < 12; p++)
+        var filterbank = new double[nChroma, numFreqs];
+        var column = new double[nChroma];
+        int half = (int)Math.Round(nChroma / 2.0);
+        for (int k = 0; k < numFreqs; k++)
         {
-            double sum = 0;
-            for (int freq = 0; freq < numFreqs; freq++)
+            double binWidth = k + 1 < fftSize ? Math.Max(frqbins[k + 1] - frqbins[k], 1.0) : 1.0;
+            double norm = 0;
+            for (int c = 0; c < nChroma; c++)
             {
-                sum += filterbank[p, freq];
+                // D = (frqbins - c + n2 + 10 n) mod n - n2: circular distance to class c (A-based), in semitones.
+                double d = frqbins[k] - c + half + 10 * nChroma;
+                d = d - nChroma * Math.Floor(d / nChroma) - half;
+                double z = 2 * d / binWidth;
+                column[c] = Math.Exp(-0.5 * z * z);
+                norm += column[c] * column[c];
             }
 
-            if (sum > 0)
+            norm = Math.Sqrt(norm);
+            double octave = (frqbins[k] / nChroma - centerOctave) / octaveWidth;
+            double octaveWeight = Math.Exp(-0.5 * octave * octave);
+            for (int c = 0; c < nChroma; c++)
             {
-                for (int freq = 0; freq < numFreqs; freq++)
-                {
-                    filterbank[p, freq] /= sum;
-                }
+                // base_c: roll by -3 so row 0 is C (class c is c semitones above A, so C = A + 3).
+                int row = ((c - 3) % nChroma + nChroma) % nChroma;
+                filterbank[row, k] = (norm > 0 ? column[c] / norm : column[c]) * octaveWeight;
             }
         }
 
