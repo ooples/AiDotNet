@@ -226,7 +226,9 @@ public partial class BaggingClassifier<T> : MetaClassifierBase<T>
         }
 
         // Count votes from each estimator, using the same feature indices used during training
-        // (in int: a sum of T one-hot rows stops growing at 2048 for Half)
+        // (in int: a sum of T one-hot rows stops growing at 2048 for Half). Every classifier's Predict returns
+        // the original class labels (issue #2886), so a member's predictions are matched against ClassLabels
+        // directly; a member trained on a bootstrap that missed a class still predicts labels of this model.
         var votes = new Tensor<int>(new[] { input.Rows, NumClasses });
         for (int e = 0; e < _estimators.Length; e++)
         {
