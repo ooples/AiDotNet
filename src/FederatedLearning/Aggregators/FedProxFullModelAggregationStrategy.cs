@@ -9,7 +9,8 @@ namespace AiDotNet.FederatedLearning.Aggregators;
 /// </summary>
 /// <remarks>
 /// The server-side aggregation step for FedProx is identical to FedAvg. The proximal term
-/// affects local training, not aggregation.
+/// affects local training, not aggregation: the in-memory federated trainer reads <see cref="GetMu"/> and
+/// applies the proximal pull toward the round's global weights during each client's local training.
 /// <para><b>For Beginners:</b> FedProxFullModelAggregationStrategy provides AI safety functionality. Default values follow the original paper settings.</para>
 /// </remarks>
 [ComponentType(ComponentType.FederatedAggregator)]

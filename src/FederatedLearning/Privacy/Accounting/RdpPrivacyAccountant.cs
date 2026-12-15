@@ -58,7 +58,8 @@ public sealed class RdpPrivacyAccountant : PrivacyAccountantBase
 
         // Convert per-round (epsilon, delta) for a Gaussian mechanism with L2 sensitivity = clipNorm
         // into an equivalent noise sigma, then apply a conservative (non-subsampled) RDP bound:
-        // RDP(α) = α / (2σ^2).
+        // RDP(α) = α Δ² / (2σ²) with Δ = sensitivity (Mironov 2017, Prop. 7). Since σ is proportional to Δ,
+        // this equals α ε² / (4 ln(1.25/δ)) and does not depend on the clip norm.
         //
         // Note: This ignores privacy amplification by subsampling; using samplingRate only for validation
         // keeps the report conservative.
@@ -69,7 +70,7 @@ public sealed class RdpPrivacyAccountant : PrivacyAccountantBase
         for (int i = 0; i < _orders.Count; i++)
         {
             double alpha = _orders[i];
-            _rdpTotals[i] += alpha / twoSigmaSq;
+            _rdpTotals[i] += alpha * sensitivity * sensitivity / twoSigmaSq;
         }
 
         _deltaTotal += delta;
