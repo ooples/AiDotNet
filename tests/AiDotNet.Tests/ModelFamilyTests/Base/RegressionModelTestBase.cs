@@ -473,13 +473,16 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
         Assert.True(failure is null, failure);
     }
 
-    [ScaledFact(60000)]
+    [ScaledSkippableFact(BaseTimeoutMilliseconds = 60000)]
     public async Task TranslationEquivariance_ShiftingTargets_ShiftsPredictions()
     {
         await Task.Yield();
-        if (!IdentityLinkInvariantsApplicable) return;
+        Skip.IfNot(IdentityLinkInvariantsApplicable,
+            "This regressor is not an additive identity-link model (IdentityLinkInvariantsApplicable), so translation "
+            + "equivariance on the response scale does not apply; its reference check covers it.");
         var expectation = TranslationEquivariance;
-        if (expectation.RelativeTolerance is not double tolerance) return;
+        Skip.If(expectation.RelativeTolerance is null, "Not translation-equivariant: " + expectation.Reason);
+        double tolerance = expectation.RelativeTolerance ?? 0.0;
         using var _arena = TensorArena.Create();
         var rng1 = ModelTestHelpers.CreateSeededRandom(42);
         var rng2 = ModelTestHelpers.CreateSeededRandom(42);
@@ -526,13 +529,16 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
     // Scaling all targets by factor K must scale predictions by K.
     // =====================================================
 
-    [ScaledFact(60000)]
+    [ScaledSkippableFact(BaseTimeoutMilliseconds = 60000)]
     public async Task ScalingEquivariance_ScalingTargets_ScalesPredictions()
     {
         await Task.Yield();
-        if (!IdentityLinkInvariantsApplicable) return;
+        Skip.IfNot(IdentityLinkInvariantsApplicable,
+            "This regressor is not an additive identity-link model (IdentityLinkInvariantsApplicable), so scaling "
+            + "equivariance on the response scale does not apply; its reference check covers it.");
         var expectation = ScaleEquivariance;
-        if (expectation.RelativeTolerance is not double tolerance) return;
+        Skip.If(expectation.RelativeTolerance is null, "Not scaling-equivariant: " + expectation.Reason);
+        double tolerance = expectation.RelativeTolerance ?? 0.0;
         using var _arena = TensorArena.Create();
         var rng1 = ModelTestHelpers.CreateSeededRandom(42);
         var rng2 = ModelTestHelpers.CreateSeededRandom(42);
