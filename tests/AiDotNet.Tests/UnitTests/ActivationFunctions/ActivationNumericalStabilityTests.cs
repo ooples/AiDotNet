@@ -128,6 +128,17 @@ public sealed class ActivationNumericalStabilityTests
         }
     }
 
+    [Fact]
+    public void MishDerivative_DecimalAndHalf_StayFiniteAndAccurate()
+    {
+        Assert.Equal(0m, Math.Round(new MishActivation<decimal>().Derivative(-100m), 10));
+        Assert.Equal(1m, Math.Round(new MishActivation<decimal>().Derivative(100m), 10));
+
+        // float64 reference -0.002347394; Half keeps ~3 significant digits.
+        double half = (double)new MishActivation<Half>().Derivative((Half)(-8.0));
+        Assert.True(Math.Abs(half - (-0.002347394)) < 5e-6, $"Half Mish'(-8) = {half}");
+    }
+
     // Autograd of torch.nn.functional.gelu(x, approximate="tanh"), float64.
     [Theory]
     [InlineData(-3.0, -0.011584166630969516)]

@@ -132,30 +132,32 @@ public class MishActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivati
         // d/dx [x * tanh(sp(x))] = tanh(sp) + x * sigmoid(x) * (1 - tanh^2(sp)), with sp = softplus(x).
         // Every factor is bounded, so this tends to 1 for large positive x and to 0 for large negative x;
         // the expanded closed form e^x * omega / delta^2 overflows to inf/inf = NaN above x ~ 177.
-        T tanhSp = MathHelper.Tanh(StableSoftplus(input));
-        T sech2 = NumOps.Subtract(NumOps.One, NumOps.Multiply(tanhSp, tanhSp));
-        return NumOps.Add(tanhSp, NumOps.Multiply(NumOps.Multiply(input, MathHelper.Sigmoid(input)), sech2));
+        // Evaluated in double: Half would round 1 + e^x to 1 (losing softplus for moderately negative x),
+        // and decimal would overflow in exp(-x) inside a plain sigmoid.
+        double x = NumOps.ToDouble(input);
+        double tanhSp = Math.Tanh(StableSoftplus(x));
+        double sech2 = 1.0 - tanhSp * tanhSp;
+        return NumOps.FromDouble(tanhSp + x * StableSigmoid(x) * sech2);
     }
 
     /// <summary>
-    /// softplus(x) = ln(1 + e^x) without overflow for large x or cancellation for very negative x.
+    /// softplus(x) = ln(1 + e^x) = max(x, 0) + ln(1 + e^-|x|), which neither overflows for large x nor loses
+    /// the small value for very negative x.
     /// </summary>
-    private static T StableSoftplus(T x)
+    private static double StableSoftplus(double x) => Math.Max(x, 0.0) + Math.Log(1.0 + Math.Exp(-Math.Abs(x)));
+
+    /// <summary>
+    /// sigmoid(x) evaluated so the exponent is never positive.
+    /// </summary>
+    private static double StableSigmoid(double x)
     {
-        T threshold = NumOps.FromDouble(20.0);
-        if (NumOps.GreaterThan(x, threshold))
+        if (x >= 0.0)
         {
-            // ln(1 + e^x) = x + ln(1 + e^-x); the correction is below 2.1e-9 and tanh(x) is 1 there anyway.
-            return NumOps.Add(x, NumOps.Exp(NumOps.Negate(x)));
+            return 1.0 / (1.0 + Math.Exp(-x));
         }
 
-        if (NumOps.LessThan(x, NumOps.Negate(threshold)))
-        {
-            // ln(1 + e^x) = e^x - e^(2x)/2 + ...; e^x alone is exact to relative 1e-9 here.
-            return NumOps.Exp(x);
-        }
-
-        return NumericalStabilityHelper.SafeLog(NumOps.Add(NumOps.One, NumOps.Exp(x)));
+        double e = Math.Exp(x);
+        return e / (1.0 + e);
     }
 
     #region GPU Training Support
