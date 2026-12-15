@@ -426,11 +426,28 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
     /// </remarks>
     protected virtual bool CoefficientOrderingInvariantApplicable => true;
 
-    // =====================================================
-    // MATHEMATICAL INVARIANT: Translation Equivariance
-    // Shifting all targets by constant C must shift predictions by C.
-    // Any regression model violating this has a bias bug.
-    // =====================================================
+    /// <summary>
+    /// How exactly this model's predictions follow a shift of every training target by a constant, checked by
+    /// <see cref="TranslationEquivariance_ShiftingTargets_ShiftsPredictions"/>, and why (issue #2809).
+    /// </summary>
+    /// <remarks>
+    /// The default is <see cref="TargetEquivariance.Exact"/>: a least-squares, likelihood or nearest-neighbour fit
+    /// with an unpenalized intercept, or a tree whose leaf values are means of its targets, commutes with the shift.
+    /// Override with <see cref="TargetEquivariance.WithinSolverTolerance"/> when an iterative solver's stopping rule
+    /// limits the agreement, or with <see cref="TargetEquivariance.NotEquivariant"/> when the algorithm itself does
+    /// not commute with the shift (for example a prior centred on zero); a model that does so must declare a
+    /// <see cref="Reference"/>, which RegressionReferenceCoverageTests enforces.
+    /// </remarks>
+    protected virtual TargetEquivariance TranslationEquivariance => TargetEquivariance.Exact;
+
+    /// <summary>
+    /// How exactly this model's predictions follow a rescaling of every training target, checked by
+    /// <see cref="ScalingEquivariance_ScalingTargets_ScalesPredictions"/>, and why (issue #2809). Overridden under the
+    /// same rules as <see cref="TranslationEquivariance"/>: a penalty, prior, kernel noise level or epsilon-tube held
+    /// at a fixed absolute size does not rescale with the targets, so such a model is
+    /// <see cref="TargetEquivariance.NotEquivariant"/>.
+    /// </summary>
+    protected virtual TargetEquivariance ScaleEquivariance => TargetEquivariance.Exact;
 
     // =====================================================
     // CONTRACT: Fitted State Lives Outside The Arena
@@ -456,11 +473,16 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
         Assert.True(failure is null, failure);
     }
 
-    [ScaledFact(60000)]
+    [ScaledSkippableFact(BaseTimeoutMilliseconds = 60000)]
     public async Task TranslationEquivariance_ShiftingTargets_ShiftsPredictions()
     {
         await Task.Yield();
-        if (!IdentityLinkInvariantsApplicable) return;
+        Skip.IfNot(IdentityLinkInvariantsApplicable,
+            "This regressor is not an additive identity-link model (IdentityLinkInvariantsApplicable), so translation "
+            + "equivariance on the response scale does not apply; its reference check covers it.");
+        var expectation = TranslationEquivariance;
+        Skip.If(expectation.RelativeTolerance is null, "Not translation-equivariant: " + expectation.Reason);
+        double tolerance = expectation.RelativeTolerance ?? 0.0;
         using var _arena = TensorArena.Create();
         var rng1 = ModelTestHelpers.CreateSeededRandom(42);
         var rng2 = ModelTestHelpers.CreateSeededRandom(42);
@@ -485,13 +507,21 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
         Assert.True(
             ModelTestHelpers.AllFinite(pred1) && ModelTestHelpers.AllFinite(pred2),
             "Translation-equivariance predictions must be finite.");
+
+        // Two-sided: the shifted fit must predict the original prediction plus exactly the shift, to within the
+        // stated relative tolerance of the shifted prediction's size.
+        var failures = new List<string>();
         for (int i = 0; i < pred1.Length; i++)
         {
-            double actualShift = pred2[i] - pred1[i];
-            Assert.True(Math.Abs(actualShift - shift) < shift * 0.3,
-                $"Translation equivariance violated: predicted shift = {actualShift:F2}, expected ~{shift}. " +
-                $"pred_original={pred1[i]:F4}, pred_shifted={pred2[i]:F4}");
+            double error = Math.Abs(pred2[i] - pred1[i] - shift);
+            double allowed = tolerance * (shift + Math.Abs(pred1[i]));
+            if (!(error <= allowed))
+                failures.Add($"row {i}: shift {pred2[i] - pred1[i]:G10} (|error| {error:G3} > {allowed:G3})");
         }
+
+        Assert.True(failures.Count == 0,
+            $"Translation equivariance violated: shifting every target by {shift} must shift every prediction by {shift}, "
+            + $"to relative tolerance {tolerance:G3} ({expectation.Reason}). " + string.Join("; ", failures.Take(5)));
     }
 
     // =====================================================
@@ -499,11 +529,16 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
     // Scaling all targets by factor K must scale predictions by K.
     // =====================================================
 
-    [ScaledFact(60000)]
+    [ScaledSkippableFact(BaseTimeoutMilliseconds = 60000)]
     public async Task ScalingEquivariance_ScalingTargets_ScalesPredictions()
     {
         await Task.Yield();
-        if (!IdentityLinkInvariantsApplicable) return;
+        Skip.IfNot(IdentityLinkInvariantsApplicable,
+            "This regressor is not an additive identity-link model (IdentityLinkInvariantsApplicable), so scaling "
+            + "equivariance on the response scale does not apply; its reference check covers it.");
+        var expectation = ScaleEquivariance;
+        Skip.If(expectation.RelativeTolerance is null, "Not scaling-equivariant: " + expectation.Reason);
+        double tolerance = expectation.RelativeTolerance ?? 0.0;
         using var _arena = TensorArena.Create();
         var rng1 = ModelTestHelpers.CreateSeededRandom(42);
         var rng2 = ModelTestHelpers.CreateSeededRandom(42);
@@ -528,16 +563,22 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
         Assert.True(
             ModelTestHelpers.AllFinite(pred1) && ModelTestHelpers.AllFinite(pred2),
             "Scaling-equivariance predictions must be finite.");
+
+        // Two-sided: the rescaled fit must predict exactly scale times the original prediction. The tolerance is
+        // relative to the scaled prediction's size, floored at one scaled target unit so rows predicted near zero
+        // are judged on the target's scale rather than by an ill-conditioned ratio.
+        var failures = new List<string>();
         for (int i = 0; i < pred1.Length; i++)
         {
-            if (Math.Abs(pred1[i]) > 0.01)
-            {
-                double ratio = pred2[i] / pred1[i];
-                Assert.True(ratio > scale * 0.5 && ratio < scale * 2.0,
-                    $"Scaling equivariance violated at sample {i}: ratio = {ratio:F2}, expected ~{scale}. " +
-                    $"pred_original={pred1[i]:F4}, pred_scaled={pred2[i]:F4}");
-            }
+            double error = Math.Abs(pred2[i] - (scale * pred1[i]));
+            double allowed = tolerance * scale * Math.Max(1.0, Math.Abs(pred1[i]));
+            if (!(error <= allowed))
+                failures.Add($"row {i}: original {pred1[i]:G10}, scaled {pred2[i]:G10} (|error| {error:G3} > {allowed:G3})");
         }
+
+        Assert.True(failures.Count == 0,
+            $"Scaling equivariance violated: scaling every target by {scale} must scale every prediction by {scale}, "
+            + $"to relative tolerance {tolerance:G3} ({expectation.Reason}). " + string.Join("; ", failures.Take(5)));
     }
 
     // =====================================================

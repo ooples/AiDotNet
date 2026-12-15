@@ -9,6 +9,14 @@ namespace AiDotNet.Tests.ModelFamilyTests.Regression;
 
 public class ExplainableBoostingMachineRegressionTests : RegressionModelTestBase
 {
+    /// <summary>Not equivariant under a shift of the targets (issue #2809); see the reason.</summary>
+    protected override TargetEquivariance TranslationEquivariance => TargetEquivariance.NotEquivariant(
+        "Early stopping compares validation-loss improvements with an absolute tolerance and the bins are boosted with a fixed regularization strength, both in target units");
+
+    /// <summary>Not equivariant under a rescaling of the targets (issue #2809); see the reason.</summary>
+    protected override TargetEquivariance ScaleEquivariance => TargetEquivariance.NotEquivariant(
+        "Early stopping compares validation-loss improvements with an absolute tolerance and the bins are boosted with a fixed regularization strength, both in target units");
+
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
         => new ExplainableBoostingMachineRegression<double>();
 

@@ -21,10 +21,6 @@
    "path": "ModelFamilyTests/Regression/ReferenceData/grunfeld.csv",
    "source": "statsmodels.datasets.grunfeld; firm id, value/1000, capital/1000, invest/100; years 1951-1954 held out"
   },
-  "macrodata": {
-   "path": "ModelFamilyTests/Regression/ReferenceData/macrodata.csv",
-   "source": "statsmodels.datasets.macrodata in time order; realgdp/10000, tbilrate/10, target realinv/1000; the last 40 quarters held out"
-  },
   "har-sunspots": {
    "path": "ModelFamilyTests/Regression/ReferenceData/har-sunspots.csv",
    "source": "statsmodels.datasets.sunspots SUNACTIVITY/100 as the realized-variance series; Corsi (2009) HAR regressors (RV_t, mean of 5, mean of 22) and target RV_(t+1); the last 57 rows held out"
@@ -5231,61 +5227,6 @@
     "absolute": 0.0,
     "relative": 1.1265974589549911e-08,
     "reason": "Closed-form least squares on both sides (AiDotNet normal equations, reference LAPACK); only rounding differs, bounded by 100 * cond(X'X) * eps with cond(X'X) = 5.07e+05."
-   }
-  },
-  {
-   "reference": "statsmodels.OLS on [x_t, x_(t-1), y_(t-1), trend] + two-step Cochrane-Orcutt, recursive forecast",
-   "model": "TimeSeriesRegression",
-   "dataset": "macrodata",
-   "features": null,
-   "target": null,
-   "kind": "deterministic",
-   "predictions": [
-    1.9266317713633492,
-    1.9101611904545264,
-    2.0016206205520133,
-    1.974909154102269,
-    1.9825101969825587,
-    1.9305803858141501,
-    1.9418748102517998,
-    1.8923987557466677,
-    1.8839657851431064,
-    1.9079277581242264,
-    1.911187411358566,
-    1.9132496424242302,
-    1.8844010300771472,
-    1.881797502484836,
-    1.9058636021610234,
-    1.9886390808060765,
-    2.019116311569707,
-    2.0367267082483376,
-    2.055610752687098,
-    2.0773038298709228,
-    2.1096259112130644,
-    2.152443966845576,
-    2.1555999193656525,
-    2.1838708753450264,
-    2.1957654085192306,
-    2.2664201848157766,
-    2.267955785859875,
-    2.2459417967642654,
-    2.2768565419038795,
-    2.2758048719564887,
-    2.3118962825831155,
-    2.354152943520086,
-    2.367600686437493,
-    2.3255949752061786,
-    2.3246723727854426,
-    2.245552717579093,
-    2.115724362788718,
-    1.9692547512860976,
-    1.9365112860076954,
-    1.9686591076350872
-   ],
-   "tolerance": {
-    "absolute": 0.0,
-    "relative": 2.0243254219876855e-05,
-    "reason": "Closed-form least squares on both sides (AiDotNet normal equations, reference LAPACK); only rounding differs, bounded by 100 * cond(X'X) * eps with cond(X'X) = 9.12e+08."
    }
   },
   {

@@ -8,6 +8,10 @@ namespace AiDotNet.Tests.ModelFamilyTests.Regression;
 
 public class BayesianRegressionTests : RegressionModelTestBase
 {
+    /// <summary>Not equivariant under a shift of the targets (issue #2809); see the reason.</summary>
+    protected override TargetEquivariance TranslationEquivariance => TargetEquivariance.NotEquivariant(
+        "The Gaussian prior is centred at zero on every coefficient, the intercept included, so a shifted target is shrunk towards zero by a different amount");
+
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
         => new BayesianRegression<double>();
 
