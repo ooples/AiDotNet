@@ -28,6 +28,48 @@ public static class StatisticsHelper<T>
     /// <summary>Zero-copy rank-1 tensor view of <paramref name="values"/>.</summary>
     private static Tensor<T> AsTensor(Vector<T> values) => values.AsTensor();
 
+    private static double[] ToDoubles(Vector<T> values) => values.AsTensor().Cast<double>().ToArray();
+
+    /// <summary>Sum of t^3 - t over the groups of tied values (t = group size), the usual rank-test tie term.</summary>
+    private static double TieCubeSum(double[] values)
+    {
+        var sorted = (double[])values.Clone();
+        Array.Sort(sorted);
+        double sum = 0.0;
+        int start = 0;
+        for (int i = 1; i <= sorted.Length; i++)
+        {
+            if (i == sorted.Length || sorted[i] != sorted[start])
+            {
+                double t = i - start;
+                sum += t * t * t - t;
+                start = i;
+            }
+        }
+
+        return sum;
+    }
+
+    /// <summary>Number of tied pairs, sum of t(t-1)/2 over the groups of tied values.</summary>
+    private static double TiedPairCount(double[] values)
+    {
+        var sorted = (double[])values.Clone();
+        Array.Sort(sorted);
+        double pairs = 0.0;
+        int start = 0;
+        for (int i = 1; i <= sorted.Length; i++)
+        {
+            if (i == sorted.Length || sorted[i] != sorted[start])
+            {
+                double t = i - start;
+                pairs += t * (t - 1) / 2.0;
+                start = i;
+            }
+        }
+
+        return pairs;
+    }
+
     /// <summary>The values as a rank-1 tensor (a zero-copy view when they already are a vector).</summary>
     private static Tensor<T> AsTensor(IEnumerable<T> values)
         => values is Vector<T> vector ? vector.AsTensor() : new Vector<T>(values).AsTensor();
@@ -530,13 +572,22 @@ public static class StatisticsHelper<T>
         T leftVariance = CalculateVariance(leftY, leftMean);
         T rightVariance = CalculateVariance(rightY, rightMean);
 
-        T pooledStandardError = _numOps.Sqrt(_numOps.Add(
-            _numOps.Divide(leftVariance, _numOps.FromDouble(leftY.Length)),
-            _numOps.Divide(rightVariance, _numOps.FromDouble(rightY.Length))
-        ));
+        // Student's two-sample t-test (scipy.stats.ttest_ind(equal_var=True)): the pooled variance
+        // s_p^2 = ((n1-1)s1^2 + (n2-1)s2^2) / (n1+n2-2) goes with df = n1+n2-2. Welch's unpooled standard
+        // error must not be paired with the pooled df, which matches neither test.
+        int degreesOfFreedom = leftY.Length + rightY.Length - 2;
+        T pooledVariance = _numOps.Divide(
+            _numOps.Add(
+                _numOps.Multiply(_numOps.FromDouble(leftY.Length - 1), leftVariance),
+                _numOps.Multiply(_numOps.FromDouble(rightY.Length - 1), rightVariance)),
+            _numOps.FromDouble(degreesOfFreedom));
+        T pooledStandardError = _numOps.Sqrt(_numOps.Multiply(
+            pooledVariance,
+            _numOps.Add(
+                _numOps.Divide(_numOps.One, _numOps.FromDouble(leftY.Length)),
+                _numOps.Divide(_numOps.One, _numOps.FromDouble(rightY.Length)))));
 
         T tStatistic = _numOps.Divide(_numOps.Subtract(leftMean, rightMean), pooledStandardError);
-        int degreesOfFreedom = leftY.Length + rightY.Length - 2;
 
         T pValue = CalculatePValueFromTDistribution(tStatistic, degreesOfFreedom);
 
@@ -590,17 +641,21 @@ public static class StatisticsHelper<T>
 
         T u = _numOps.LessThan(u1, u2) ? u1 : u2;
 
-        // Calculate p-value using normal approximation
-        T mean = _numOps.Divide(_numOps.Multiply(_numOps.FromDouble(leftY.Length), _numOps.FromDouble(rightY.Length)), _numOps.FromDouble(2));
-        T standardDeviation = _numOps.Sqrt(_numOps.Divide(
-            _numOps.Multiply(
-                _numOps.Multiply(_numOps.FromDouble(leftY.Length), _numOps.FromDouble(rightY.Length)),
-                _numOps.FromDouble(leftY.Length + rightY.Length + 1)),
-            _numOps.FromDouble(12)
-        ));
-
-        T zScore = _numOps.Divide(_numOps.Subtract(u, mean), standardDeviation);
-        T pValue = CalculatePValueFromZScore(zScore);
+        // Normal approximation as in scipy.stats.mannwhitneyu(method='asymptotic', use_continuity=True):
+        // sigma^2 = n1*n2/12 * ((n+1) - sum(t^3 - t) / (n(n-1))) carries the tie correction, and the 0.5
+        // continuity correction moves the smaller U toward its mean (never past it).
+        double n1 = leftY.Length;
+        double n2 = rightY.Length;
+        double nTotal = n1 + n2;
+        double tieTerm = nTotal > 1
+            ? TieCubeSum(ToDoubles(leftY).Concat(ToDoubles(rightY)).ToArray()) / (nTotal * (nTotal - 1))
+            : 0.0;
+        double meanU = n1 * n2 / 2.0;
+        double sigmaU = Math.Sqrt(n1 * n2 / 12.0 * ((nTotal + 1) - tieTerm));
+        double uValue = _numOps.ToDouble(u);
+        double z = sigmaU > 0 ? Math.Min(0.0, uValue - meanU + 0.5) / sigmaU : 0.0;
+        T zScore = _numOps.FromDouble(z);
+        T pValue = _numOps.FromDouble(Math.Min(1.0, StatisticalSpecialFunctions.NormalTwoSidedPValue(z)));
 
         return new MannWhitneyUTestResult<T>(u, zScore, pValue, significanceLevel);
     }
@@ -844,7 +899,11 @@ public static class StatisticsHelper<T>
         // PValue is the documented "probability of seeing an F at least this
         // extreme by chance" instead of the lower-tail CDF that
         // CalculatePValueFromFDistribution returns.
-        T pValue = FDistributionPValue(fStatistic, numeratorDf, denominatorDf);
+        // With the larger variance on top, the upper tail alone is one-sided; the equal-variance test is
+        // two-sided, so p = 2 * min(F.cdf, F.sf), capped at 1.
+        T upperTail = FDistributionPValue(fStatistic, numeratorDf, denominatorDf);
+        double upperTailValue = _numOps.ToDouble(upperTail);
+        T pValue = _numOps.FromDouble(Math.Min(1.0, 2.0 * Math.Min(upperTailValue, 1.0 - upperTailValue)));
 
         // Calculate confidence intervals (95% by default)
         T confidenceLevel = _numOps.FromDouble(0.95);
@@ -1093,35 +1152,7 @@ public static class StatisticsHelper<T>
     /// </remarks>
     private static T LogGamma(T x)
     {
-        // Lanczos approximation for log(Gamma(x))
-        // Based on Numerical Recipes implementation with g=5
-        // For x > 0, Gamma(x) ≈ sqrt(2*pi) * (x + g + 0.5)^(x + 0.5) * exp(-(x + g + 0.5)) * Ag(x)
-        // where Ag(x) = c0 + c1/(x+1) + c2/(x+2) + ...
-
-        double[] coefficients = {
-            76.18009172947146,
-            -86.50532032941677,
-            24.01409824083091,
-            -1.231739572450155,
-            0.001208650973866179,
-            -0.000005395239384953
-        };
-
-        double xd = _numOps.ToDouble(x);
-
-        // Compute the series sum: c0 + c1/(x+1) + c2/(x+2) + ...
-        double sum = 1.000000000190015;
-        for (int i = 0; i < 6; i++)
-        {
-            sum += coefficients[i] / (xd + i + 1);
-        }
-
-        // log(Gamma(x)) = (x + 0.5) * log(x + 5.5) - (x + 5.5) + log(sqrt(2*pi) * sum / x)
-        // Note: The Lanczos approximation gives Gamma(x+1), so we divide by x to get Gamma(x)
-        double tmp = xd + 5.5;
-        double logGammaValue = (xd + 0.5) * Math.Log(tmp) - tmp + Math.Log(2.5066282746310005 * sum / xd);
-
-        return _numOps.FromDouble(logGammaValue);
+        return _numOps.FromDouble(StatisticalSpecialFunctions.LogGamma(_numOps.ToDouble(x)));
     }
 
     /// <summary>
@@ -1453,12 +1484,9 @@ public static class StatisticsHelper<T>
     /// </remarks>
     private static T CalculatePValueFromTDistribution(T tStatistic, int degreesOfFreedom)
     {
-        T _x = _numOps.Divide(_numOps.FromDouble(degreesOfFreedom), _numOps.Add(_numOps.Square(tStatistic), _numOps.FromDouble(degreesOfFreedom)));
-        T _a = _numOps.Divide(_numOps.FromDouble(degreesOfFreedom), _numOps.FromDouble(2));
-        T _b = _numOps.FromDouble(0.5);
-
-        // I_x(df/2, 1/2) with x = df/(t²+df) directly gives the two-tailed p-value P(|T| > |t|)
-        return RegularizedIncompleteBetaFunction(_x, _a, _b);
+        // Two-tailed p-value P(|T| > |t|) = 2 * P(T > |t|).
+        double t = Math.Abs(_numOps.ToDouble(tStatistic));
+        return _numOps.FromDouble(Math.Min(1.0, 2.0 * StatisticalSpecialFunctions.StudentTSurvival(t, degreesOfFreedom)));
     }
 
     /// <summary>
@@ -1475,17 +1503,8 @@ public static class StatisticsHelper<T>
     /// </remarks>
     private static T CalculatePValueFromZScore(T zScore)
     {
-        // Use the error function (erf) to calculate the cumulative distribution function (CDF)
-        T cdf = _numOps.Divide(
-            _numOps.Add(
-                _numOps.FromDouble(1),
-                MathHelper.Erf(_numOps.Divide(zScore, _numOps.Sqrt(_numOps.FromDouble(2))))
-            ),
-            _numOps.FromDouble(2)
-        );
-
-        // The p-value is twice the area in the tail
-        return _numOps.Multiply(_numOps.FromDouble(2), _numOps.LessThan(cdf, _numOps.FromDouble(0.5)) ? cdf : _numOps.Subtract(_numOps.FromDouble(1), cdf));
+        // Twice the tail area, from erfc so small p-values keep their relative accuracy.
+        return _numOps.FromDouble(StatisticalSpecialFunctions.NormalTwoSidedPValue(_numOps.ToDouble(zScore)));
     }
 
     /// <summary>
@@ -1841,33 +1860,7 @@ public static class StatisticsHelper<T>
     /// </remarks>
     private static T Erf(T x)
     {
-        // Abramowitz & Stegun approximation 7.1.26
-        // Uses the complementary error function: erfc(x) = 1 - erf(x)
-        T absX = _numOps.Abs(x);
-        T t = _numOps.Divide(_numOps.One, _numOps.Add(_numOps.One, _numOps.Multiply(_numOps.FromDouble(0.3275911), absX)));
-
-        // Polynomial coefficients for the approximation
-        T poly = _numOps.Add(
-            _numOps.FromDouble(0.254829592),
-            _numOps.Multiply(t, _numOps.Add(
-                _numOps.FromDouble(-0.284496736),
-                _numOps.Multiply(t, _numOps.Add(
-                    _numOps.FromDouble(1.421413741),
-                    _numOps.Multiply(t, _numOps.Add(
-                        _numOps.FromDouble(-1.453152027),
-                        _numOps.Multiply(t, _numOps.FromDouble(1.061405429))
-                    ))
-                ))
-            ))
-        );
-
-        // erfc(x) = t * poly * exp(-x²)
-        T erfc = _numOps.Multiply(_numOps.Multiply(t, poly), _numOps.Exp(_numOps.Negate(_numOps.Square(absX))));
-
-        // erf(x) = 1 - erfc(x) for x >= 0, erf(x) = erfc(-x) - 1 for x < 0
-        T erfPositive = _numOps.Subtract(_numOps.One, erfc);
-
-        return _numOps.LessThan(x, _numOps.Zero) ? _numOps.Negate(erfPositive) : erfPositive;
+        return _numOps.FromDouble(StatisticalSpecialFunctions.Erf(_numOps.ToDouble(x)));
     }
 
     /// <summary>
@@ -2218,26 +2211,11 @@ public static class StatisticsHelper<T>
     /// </remarks>
     public static T CalculateInverseNormalCDF(T probability)
     {
-        // Approximation of inverse normal CDF
         if (_numOps.LessThanOrEquals(probability, _numOps.Zero) || _numOps.GreaterThanOrEquals(probability, _numOps.One))
             throw new ArgumentOutOfRangeException(nameof(probability), "Probability must be between 0 and 1");
 
-        T t = _numOps.Sqrt(_numOps.Multiply(_numOps.FromDouble(-2), _numOps.Log(_numOps.LessThan(probability, _numOps.FromDouble(0.5)) ? probability :
-            _numOps.Subtract(_numOps.One, probability))));
-        T c0 = _numOps.FromDouble(2.515517);
-        T c1 = _numOps.FromDouble(0.802853);
-        T c2 = _numOps.FromDouble(0.010328);
-        T d1 = _numOps.FromDouble(1.432788);
-        T d2 = _numOps.FromDouble(0.189269);
-        T d3 = _numOps.FromDouble(0.001308);
-
-        T x = _numOps.Subtract(t, _numOps.Divide(
-            _numOps.Add(c0, _numOps.Add(_numOps.Multiply(c1, t), _numOps.Multiply(c2, _numOps.Multiply(t, t)))),
-            _numOps.Add(_numOps.One, _numOps.Add(_numOps.Multiply(d1, t),
-                _numOps.Add(_numOps.Multiply(d2, _numOps.Multiply(t, t)),
-                    _numOps.Multiply(d3, _numOps.Multiply(t, _numOps.Multiply(t, t))))))));
-
-        return _numOps.LessThan(probability, _numOps.FromDouble(0.5)) ? _numOps.Negate(x) : x;
+        // Wichura's AS 241, accurate to about 1e-16 (the earlier A&S 26.2.23 formula erred by up to 4.5e-4).
+        return _numOps.FromDouble(StatisticalSpecialFunctions.InverseNormal(_numOps.ToDouble(probability)));
     }
 
     /// <summary>
@@ -2389,26 +2367,12 @@ public static class StatisticsHelper<T>
     {
         if (_numOps.LessThanOrEquals(probability, _numOps.Zero) || _numOps.GreaterThanOrEquals(probability, _numOps.One))
             throw new ArgumentOutOfRangeException(nameof(probability), "Probability must be between 0 and 1");
+        if (degreesOfFreedom <= 0)
+            throw new ArgumentOutOfRangeException(nameof(degreesOfFreedom), "Degrees of freedom must be positive.");
 
-        T x = CalculateInverseNormalCDF(probability);
-        T y = _numOps.Square(x);
-
-        T a = _numOps.Divide(_numOps.Add(y, _numOps.One), _numOps.FromDouble(4));
-        T b = _numOps.Divide(_numOps.Add(_numOps.Add(_numOps.Multiply(_numOps.FromDouble(5), y), _numOps.FromDouble(16)), _numOps.Multiply(y, _numOps.FromDouble(3))), _numOps.FromDouble(96));
-        T c = _numOps.Divide(_numOps.Subtract(_numOps.Add(_numOps.Multiply(_numOps.Add(_numOps.Multiply(_numOps.FromDouble(3), y), _numOps.FromDouble(19)), y), _numOps.FromDouble(17)), _numOps.FromDouble(15)), _numOps.FromDouble(384));
-        T d = _numOps.Divide(_numOps.Subtract(_numOps.Subtract(_numOps.Add(_numOps.Multiply(_numOps.Add(_numOps.Multiply(_numOps.FromDouble(79), y), _numOps.FromDouble(776)), y), _numOps.FromDouble(1482)), _numOps.Multiply(y, _numOps.FromDouble(1920))), _numOps.FromDouble(945)), _numOps.FromDouble(92160));
-
-        T t = _numOps.Multiply(x, _numOps.Add(_numOps.One, _numOps.Divide(_numOps.Add(a, _numOps.Divide(_numOps.Add(b, _numOps.Divide(_numOps.Add(c, _numOps.Divide(d, _numOps.FromDouble(degreesOfFreedom))), _numOps.FromDouble(degreesOfFreedom))), _numOps.FromDouble(degreesOfFreedom))), _numOps.FromDouble(degreesOfFreedom))));
-
-        if (degreesOfFreedom <= 2)
-        {
-            // Additional refinement for low degrees of freedom
-            T sign = _numOps.GreaterThan(x, _numOps.Zero) ? _numOps.One : _numOps.Negate(_numOps.One);
-            T innerTerm = _numOps.Subtract(_numOps.Power(probability, _numOps.Divide(_numOps.FromDouble(-2.0), _numOps.FromDouble(degreesOfFreedom))), _numOps.One);
-            t = _numOps.Multiply(sign, _numOps.Sqrt(_numOps.Multiply(_numOps.FromDouble(degreesOfFreedom), innerTerm)));
-        }
-
-        return t;
+        // Exact closed forms for df 1 and 2, otherwise a Cornish-Fisher start refined by Newton iteration on
+        // the regularized incomplete beta tail (scipy.stats.t.ppf).
+        return _numOps.FromDouble(StatisticalSpecialFunctions.InverseStudentT(_numOps.ToDouble(probability), degreesOfFreedom));
     }
 
     /// <summary>
@@ -2798,7 +2762,8 @@ public static class StatisticsHelper<T>
             )
         );
 
-        return _numOps.Divide(numerator, denominator);
+        // The location-scale density carries the 1/stdDev Jacobian: f(x) = t_df((x - mean)/stdDev) / stdDev.
+        return _numOps.Divide(_numOps.Divide(numerator, denominator), stdDev);
     }
 
     /// <summary>
@@ -3378,7 +3343,11 @@ public static class StatisticsHelper<T>
             kurtosisSum = Engine.TensorSum(Engine.TensorMultiply(diff3, diff));
         }
 
-        T skewness = n > 2 ? _numOps.Divide(skewnessSum, _numOps.Multiply(_numOps.FromDouble(n - 1), _numOps.FromDouble(n - 2))) : _numOps.Zero;
+        // Adjusted Fisher-Pearson skewness (scipy.stats.skew(bias=False), Excel SKEW):
+        // n / ((n-1)(n-2)) * sum(z^3) with z standardized by the sample standard deviation.
+        T skewness = n > 2
+            ? _numOps.Divide(_numOps.Multiply(_numOps.FromDouble(n), skewnessSum), _numOps.Multiply(_numOps.FromDouble(n - 1), _numOps.FromDouble(n - 2)))
+            : _numOps.Zero;
         T kurtosis = n > 3 ?
             _numOps.Subtract(
                 _numOps.Multiply(
@@ -5632,14 +5601,21 @@ public static class StatisticsHelper<T>
             }
         }
 
+        // Kendall's tau-b (scipy.stats.kendalltau default): (C - D) / sqrt((n0 - n1)(n0 - n2)), where n1 and n2
+        // count the pairs tied in x and in y. With no ties this is tau-a.
         int n = x.Length;
-        T numerator = _numOps.Subtract(_numOps.FromDouble(concordantPairs), _numOps.FromDouble(discordantPairs));
-        T denominator = _numOps.Sqrt(_numOps.Multiply(
-            _numOps.FromDouble((double)n * (n - 1) / 2),
-            _numOps.FromDouble((double)n * (n - 1) / 2)
-        ));
+        double n0 = (double)n * (n - 1) / 2.0;
+        double tiedX = n > 1 ? TiedPairCount(ToDoubles(x)) : 0.0;
+        double tiedY = n > 1 ? TiedPairCount(ToDoubles(y)) : 0.0;
+        double denominator = Math.Sqrt((n0 - tiedX) * (n0 - tiedY));
+        if (denominator <= 0.0)
+        {
+            // A constant input has no ordering to agree with: keep the earlier 0 rather than SciPy's NaN, so
+            // PredictionStats on constant predictions stays finite.
+            return _numOps.Zero;
+        }
 
-        return _numOps.Divide(numerator, denominator);
+        return _numOps.FromDouble((concordantPairs - (double)discordantPairs) / denominator);
     }
 
     /// <summary>

@@ -104,7 +104,9 @@ public class AUCROCMetric<T> : IProbabilisticClassificationMetric<T>
         var classAucs = new List<T>(numClasses);
         using var noGrad = new NoGradScope<T>();
         var probMatrix = engine.Reshape(EvaluationTensorOps<T>.ToTensor(probs), new[] { n, numClasses });
-        var actualTensor = EvaluationTensorOps<T>.ToTensor(actuals);
+        // Labels outside 0..K-1 (for example {3, 5, 7}) map to the columns in sorted order, as in scikit-learn;
+        // comparing them with 0..K-1 directly would drop every sample.
+        var actualTensor = EvaluationTensorOps<T>.ClassIndexLabels(EvaluationTensorOps<T>.ToTensor(actuals), numClasses);
 
         int c = 0;
         foreach (T classValue in engine.TensorArange<T>(0, numClasses, 1))

@@ -73,13 +73,17 @@ public class BrierScoreMetric<T> : IProbabilisticClassificationMetric<T>
 
     private T ComputeMultiClassBrier(ReadOnlySpan<T> probs, ReadOnlySpan<T> actuals, int numClasses)
     {
-        // Mean over the n * numClasses cells of (p - y)^2 with y the one-hot rounded true class.
+        // Brier (1950), scikit-learn's multiclass brier_score_loss: the squared error summed over the classes and
+        // averaged over the samples, so the mean over the n * numClasses cells is scaled back up by numClasses.
         var engine = AiDotNetEngine.Current;
         using var noGrad = new NoGradScope<T>();
         int n = actuals.Length;
+        if (probs.Length != n * numClasses)
+            throw new ArgumentException($"Expected {n * numClasses} probabilities for {n} samples and {numClasses} classes.", nameof(probs));
         var probMatrix = engine.Reshape(EvaluationTensorOps<T>.ToTensor(probs).Cast<double>(), new[] { n, numClasses });
-        var oneHot = EvaluationTensorOps<T>.RoundedOneHot(EvaluationTensorOps<T>.ToTensor(actuals), numClasses).Cast<double>();
-        return NumOps.FromDouble(engine.TensorMean(engine.TensorSquare(engine.TensorSubtract(probMatrix, oneHot))));
+        var labels = EvaluationTensorOps<T>.ClassIndexLabels(EvaluationTensorOps<T>.ToTensor(actuals), numClasses);
+        var oneHot = EvaluationTensorOps<T>.RoundedOneHot(labels, numClasses).Cast<double>();
+        return NumOps.FromDouble(numClasses * engine.TensorMean(engine.TensorSquare(engine.TensorSubtract(probMatrix, oneHot))));
     }
 
     /// <inheritdoc />

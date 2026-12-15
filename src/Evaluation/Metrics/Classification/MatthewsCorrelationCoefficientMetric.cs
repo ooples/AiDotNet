@@ -44,6 +44,7 @@ public class MatthewsCorrelationCoefficientMetric<T> : IClassificationMetric<T>
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
 
     private readonly T _positiveLabel;
+    private readonly bool _hasExplicitPositiveLabel;
 
     /// <inheritdoc/>
     public string Name => "MatthewsCorrelationCoefficient";
@@ -70,7 +71,7 @@ public class MatthewsCorrelationCoefficientMetric<T> : IClassificationMetric<T>
     public bool SupportsMultiClass => true;
 
     /// <summary>
-    /// Initializes a new MCC metric with default positive label (1).
+    /// Initializes a new MCC metric; with two classes any labels work, since MCC does not depend on which is positive.
     /// </summary>
     public MatthewsCorrelationCoefficientMetric()
     {
@@ -84,6 +85,7 @@ public class MatthewsCorrelationCoefficientMetric<T> : IClassificationMetric<T>
     public MatthewsCorrelationCoefficientMetric(T positiveLabel)
     {
         _positiveLabel = positiveLabel;
+        _hasExplicitPositiveLabel = true;
     }
 
     /// <inheritdoc/>
@@ -106,9 +108,13 @@ public class MatthewsCorrelationCoefficientMetric<T> : IClassificationMetric<T>
         var classes = EvaluationTensorOps<T>.UniqueLabels(predictionTensor, actualTensor);
         int classCount = classes.Length;
 
-        if (classCount == 2)
+        // MCC is symmetric in which class is called positive, so for two classes Gorodkin's formula below equals
+        // the binary (TP*TN - FP*FN) form whatever the labels are; tying it to the label 1 returned 0 for {0, 2}.
+        // An explicit positive label that never occurs is a caller error (scikit-learn raises the same way).
+        if (classCount == 2 && _hasExplicitPositiveLabel
+            && NumOps.Compare(classes[0], _positiveLabel) != 0 && NumOps.Compare(classes[1], _positiveLabel) != 0)
         {
-            return ComputeBinaryMCC(predictions, actuals);
+            throw new ArgumentException("The positive label does not occur in the predictions or the actuals.");
         }
 
         var engine = AiDotNetEngine.Current;
@@ -119,28 +125,6 @@ public class MatthewsCorrelationCoefficientMetric<T> : IClassificationMetric<T>
         int correct = EvaluationTensorOps<T>.Count(EvaluationTensorOps<T>.PairEqualMask(predictionTensor, actualTensor));
 
         return ComputeMultiClassMCC(predictedCounts, actualCounts, correct, predictions.Length);
-    }
-
-    private T ComputeBinaryMCC(ReadOnlySpan<T> predictions, ReadOnlySpan<T> actuals)
-    {
-        var (tp, tn, fp, fn) = EvaluationTensorOps<T>.BinaryConfusion(predictions, actuals, _positiveLabel);
-
-        // MCC = (TP*TN - FP*FN) / sqrt((TP+FP)(TP+FN)(TN+FP)(TN+FN))
-        double numerator = (double)tp * tn - (double)fp * fn;
-
-        double d1 = tp + fp;
-        double d2 = tp + fn;
-        double d3 = tn + fp;
-        double d4 = tn + fn;
-
-        double denominator = Math.Sqrt(d1 * d2 * d3 * d4);
-
-        if (denominator == 0)
-        {
-            return NumOps.Zero;
-        }
-
-        return NumOps.FromDouble(numerator / denominator);
     }
 
     private static T ComputeMultiClassMCC(Tensor<double> predictedCounts, Tensor<double> actualCounts, int correct, int n)
