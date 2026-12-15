@@ -1354,7 +1354,7 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
     /// <summary>
     /// Predicts a single value based on the decomposed components.
     /// </summary>
-    /// <param name="input">The input vector containing time information.</param>
+    /// <param name="input">One row of the feature matrix <c>Predict</c> takes, with as many values as the training feature matrix had columns (for a model trained on a time index, the one time to predict). It is not a history of values: use <c>Forecast(history, steps)</c> for the values after a history.</param>
     /// <returns>The predicted value.</returns>
     /// <exception cref="InvalidOperationException">Thrown when the model has not been trained.</exception>
     /// <remarks>
@@ -1380,6 +1380,7 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
     /// </remarks>
     public override T PredictSingle(Vector<T> input)
     {
+        ValidateFeatureRow(input);
         if (_trend == null || _seasonal == null)
         {
             throw new InvalidOperationException("Model has not been trained. Call Train before making predictions.");

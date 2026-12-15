@@ -978,7 +978,7 @@ public partial class UnobservedComponentsModel<T, TInput, TOutput> : TimeSeriesM
     /// <summary>
     /// Generates a prediction for a single input vector.
     /// </summary>
-    /// <param name="input">A vector containing the time index and any additional features.</param>
+    /// <param name="input">One row of the feature matrix <c>Predict</c> takes, with as many values as the training feature matrix had columns (for a model trained on a time index, the one time to predict). It is not a history of values: use <c>Forecast(history, steps)</c> for the values after a history.</param>
     /// <returns>The predicted value for the specified time point.</returns>
     /// <exception cref="InvalidOperationException">Thrown when the model has not been trained.</exception>
     /// <exception cref="ArgumentException">Thrown when the input index is invalid or out of range.</exception>
@@ -1008,6 +1008,7 @@ public partial class UnobservedComponentsModel<T, TInput, TOutput> : TimeSeriesM
     /// </remarks>
     public override T PredictSingle(Vector<T> input)
     {
+        ValidateFeatureRow(input);
         if (input.Length == 0)
         {
             throw new ArgumentException("Input vector must contain at least one element (time index).", nameof(input));

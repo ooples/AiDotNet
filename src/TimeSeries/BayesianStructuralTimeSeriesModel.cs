@@ -1072,7 +1072,7 @@ public partial class BayesianStructuralTimeSeriesModel<T> : TimeSeriesModelBase<
     /// <summary>
     /// Predicts a single value based on a single input vector of external regressors.
     /// </summary>
-    /// <param name="input">Vector of external regressors for a single time point.</param>
+    /// <param name="input">One row of the feature matrix <c>Predict</c> takes, with as many values as the training feature matrix had columns (for a model trained on a time index, the one time to predict). It is not a history of values: use <c>Forecast(history, steps)</c> for the values after a history.</param>
     /// <returns>The predicted value for that time point.</returns>
     /// <remarks>
     /// <para>
@@ -1096,6 +1096,7 @@ public partial class BayesianStructuralTimeSeriesModel<T> : TimeSeriesModelBase<
     /// </remarks>
     public override T PredictSingle(Vector<T> input)
     {
+        ValidateFeatureRow(input);
         // One row: the time it asks about and the regressors at that time.
         return Predict(Matrix<T>.CreateFromVector(input))[0];
     }

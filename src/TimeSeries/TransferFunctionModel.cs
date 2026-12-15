@@ -536,7 +536,7 @@ public partial class TransferFunctionModel<T> : TimeSeriesModelBase<T>
     /// <summary>
     /// Generates a prediction for a single input vector.
     /// </summary>
-    /// <param name="input">The input vector containing features for prediction.</param>
+    /// <param name="input">One row of the feature matrix <c>Predict</c> takes, with as many values as the training feature matrix had columns (for a model trained on a time index, the one time to predict). It is not a history of values: use <c>Forecast(history, steps)</c> for the values after a history.</param>
     /// <returns>The predicted value.</returns>
     /// <exception cref="InvalidOperationException">Thrown when the model hasn't been trained.</exception>
     /// <remarks>
@@ -562,6 +562,7 @@ public partial class TransferFunctionModel<T> : TimeSeriesModelBase<T>
     /// </remarks>
     public override T PredictSingle(Vector<T> input)
     {
+        ValidateFeatureRow(input);
         if (!IsTrained)
         {
             throw new InvalidOperationException("The model must be trained before making predictions.");

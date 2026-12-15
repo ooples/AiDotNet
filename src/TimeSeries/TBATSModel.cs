@@ -750,7 +750,7 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
     /// <summary>
     /// Predicts a single value for the given input vector.
     /// </summary>
-    /// <param name="input">The input vector containing features for prediction.</param>
+    /// <param name="input">One row of the feature matrix <c>Predict</c> takes, with as many values as the training feature matrix had columns (for a model trained on a time index, the one time to predict). It is not a history of values: use <c>Forecast(history, steps)</c> for the values after a history.</param>
     /// <returns>The predicted value.</returns>
     /// <remarks>
     /// <para>
@@ -771,6 +771,7 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
     /// </remarks>
     public override T PredictSingle(Vector<T> input)
     {
+        ValidateFeatureRow(input);
         // Create a matrix with a single row for the prediction request
         Matrix<T> inputMatrix = Matrix<T>.CreateFromVector(input);
 
