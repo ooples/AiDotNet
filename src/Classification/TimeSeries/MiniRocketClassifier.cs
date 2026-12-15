@@ -142,6 +142,10 @@ public partial class MiniRocketClassifier<T> : ClassifierBase<T>, ITimeSeriesCla
     {
         ValidateSequenceInput(sequences, labels);
 
+        // The fitted biases are engine results and outlive this call: renting them from the caller's TensorArena
+        // would let the arena reissue them after Reset/Dispose.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+
         int numSamples = sequences.Shape[0];
         int seqLen = sequences.Shape[1];
         NumChannels = sequences.Shape.Length > 2 ? sequences.Shape[2] : 1;

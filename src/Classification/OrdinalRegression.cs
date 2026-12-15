@@ -286,7 +286,9 @@ public partial class OrdinalRegression<T> : ClassifierBase<T>, IProbabilisticCla
                 T candidate;
                 (candidateCoefficientGradient, candidateThresholdGradient, candidate) = ComputeGradients(xs, y);
                 candidateLikelihood = ToDouble(candidate) * scale;
-                if (candidateLikelihood >= logLikelihood && !double.IsNaN(candidateLikelihood))
+                // Strictly higher: a step that leaves the likelihood unchanged is not progress. Accepting it kept
+                // the loop alive at the optimum, so with Tolerance = 0 the fit ran every one of MaxIterations.
+                if (candidateLikelihood > logLikelihood && !double.IsNaN(candidateLikelihood))
                 {
                     improved = true;
                     break;
