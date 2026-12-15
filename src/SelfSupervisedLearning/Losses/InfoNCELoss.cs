@@ -184,7 +184,17 @@ public class InfoNCELoss<T> : ContrastiveLossBase<T>
         var avgLoss = NumOps.Divide(totalLoss, NumOps.FromDouble(batchSize));
         var scale = NumOps.FromDouble(1.0 / batchSize);
 
-        return (avgLoss, Engine.TensorMultiplyScalar(gradQ, scale), Engine.TensorMultiplyScalar(gradK, scale));
+        gradQ = Engine.TensorMultiplyScalar(gradQ, scale);
+        gradK = Engine.TensorMultiplyScalar(gradK, scale);
+
+        // Chain through the L2 normalization so the gradients are with respect to the raw inputs.
+        if (_normalize)
+        {
+            gradQ = ObjectiveOps.L2NormalizeRowsBackward(queries, gradQ, 1e-8);
+            gradK = ObjectiveOps.L2NormalizeRowsBackward(keys, gradK, 1e-8);
+        }
+
+        return (avgLoss, gradQ, gradK);
     }
 
     /// <summary>
@@ -227,7 +237,17 @@ public class InfoNCELoss<T> : ContrastiveLossBase<T>
         var avgLoss = NumOps.Divide(totalLoss, NumOps.FromDouble(batchSize));
         var scale = NumOps.FromDouble(1.0 / batchSize);
 
-        return (avgLoss, Engine.TensorMultiplyScalar(gradQ, scale), Engine.TensorMultiplyScalar(gradKPos, scale));
+        gradQ = Engine.TensorMultiplyScalar(gradQ, scale);
+        gradKPos = Engine.TensorMultiplyScalar(gradKPos, scale);
+
+        // Chain through the L2 normalization so the gradients are with respect to the raw inputs.
+        if (_normalize)
+        {
+            gradQ = ObjectiveOps.L2NormalizeRowsBackward(queries, gradQ, 1e-8);
+            gradKPos = ObjectiveOps.L2NormalizeRowsBackward(positiveKeys, gradKPos, 1e-8);
+        }
+
+        return (avgLoss, gradQ, gradKPos);
     }
 
     /// <summary>

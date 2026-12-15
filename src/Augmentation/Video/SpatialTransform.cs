@@ -116,40 +116,31 @@ public class SpatialTransform<T> : SpatialVideoAugmenterBase<T>
         {
             for (int x = 0; x < outWidth; x++)
             {
-                // Map output coordinates to input coordinates
-                int srcY = y;
-                int srcX = x;
+                // Flips are applied to the rotated output image, so mirror the OUTPUT coordinate with the output
+                // extent first, then reverse-map the rotation into the source frame. Mirroring the source coordinate
+                // with the rotated extent (the old order) is wrong on non-square frames.
+                int oy = verticalFlip ? outHeight - 1 - y : y;
+                int ox = horizontalFlip ? outWidth - 1 - x : x;
+
+                int srcY = oy;
+                int srcX = ox;
 
                 // Apply rotation (reverse mapping)
                 switch (rotation)
                 {
                     case 90:
-                        srcY = width - 1 - x;
-                        srcX = y;
+                        srcY = width - 1 - ox;
+                        srcX = oy;
                         break;
                     case 180:
-                        srcY = height - 1 - y;
-                        srcX = width - 1 - x;
+                        srcY = height - 1 - oy;
+                        srcX = width - 1 - ox;
                         break;
                     case 270:
-                        srcY = x;
-                        srcX = height - 1 - y;
+                        srcY = ox;
+                        srcX = height - 1 - oy;
                         break;
                 }
-
-                // Apply flips (on the rotated coordinates)
-                if (horizontalFlip)
-                {
-                    srcX = (rotation == 90 || rotation == 270 ? height : width) - 1 - srcX;
-                }
-                if (verticalFlip)
-                {
-                    srcY = (rotation == 90 || rotation == 270 ? width : height) - 1 - srcY;
-                }
-
-                // Clamp to valid range
-                srcY = Math.Max(0, Math.Min(srcY, height - 1));
-                srcX = Math.Max(0, Math.Min(srcX, width - 1));
 
                 // Copy all channels
                 for (int c = 0; c < channels; c++)
