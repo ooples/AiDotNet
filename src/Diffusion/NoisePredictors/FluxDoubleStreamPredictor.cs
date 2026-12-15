@@ -50,11 +50,19 @@ namespace AiDotNet.Diffusion.NoisePredictors;
 public class FluxDoubleStreamPredictor<T> : MMDiTNoisePredictor<T>
 {
     // FLUX.1 scale: 19 double-stream (joint) + 38 single-stream blocks,
-    // hidden 3072, 24 heads (3072 % 24 = 128).
-    private const int FLUX_HIDDEN_SIZE = 3072;
-    private const int FLUX_NUM_JOINT_LAYERS = 19;
-    private const int FLUX_NUM_SINGLE_LAYERS = 38;
-    private const int FLUX_NUM_HEADS = 24;
+    // hidden 3072, 24 heads (3072 / 24 = 128 per head).
+
+    /// <summary>FLUX.1's transformer width (3072).</summary>
+    internal const int PaperHiddenSize = 3072;
+
+    /// <summary>FLUX.1's number of double-stream (joint) blocks (19).</summary>
+    internal const int PaperNumJointLayers = 19;
+
+    /// <summary>FLUX.1's number of single-stream blocks (38).</summary>
+    internal const int PaperNumSingleLayers = 38;
+
+    /// <summary>FLUX.1's attention head count (24).</summary>
+    internal const int PaperNumHeads = 24;
 
     // Retained for a type-correct Clone().
     private readonly FluxPredictorVariant _variant;
@@ -81,8 +89,8 @@ public class FluxDoubleStreamPredictor<T> : MMDiTNoisePredictor<T>
         int contextDim = 4096,
         int? seed = null)
         : this(
-            inputChannels, FLUX_HIDDEN_SIZE, FLUX_NUM_JOINT_LAYERS,
-            FLUX_NUM_SINGLE_LAYERS, FLUX_NUM_HEADS,
+            inputChannels, PaperHiddenSize, PaperNumJointLayers,
+            PaperNumSingleLayers, PaperNumHeads,
             patchSize: 2, contextDim: contextDim, variant: variant, seed: seed)
     {
     }

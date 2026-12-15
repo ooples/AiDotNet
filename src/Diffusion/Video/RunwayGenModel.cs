@@ -322,21 +322,21 @@ public partial class RunwayGenModel<T> : VideoDiffusionModelBase<T>
         _videoUNet = videoUNet ?? new VideoUNetPredictor<T>(
             inputChannels: LATENT_CHANNELS,
             outputChannels: LATENT_CHANNELS,
-            baseChannels: _isGen3 ? GEN3_BASE_CHANNELS : GEN2_BASE_CHANNELS,
+            baseChannels: PredictorSize.BaseChannels ?? (_isGen3 ? GEN3_BASE_CHANNELS : GEN2_BASE_CHANNELS),
             channelMultipliers: new[] { 1, 2, 4, 4 },
-            numResBlocks: 2,
+            numResBlocks: PredictorSize.NumResBlocks ?? 2,
             attentionResolutions: new[] { 4, 2, 1 },
             contextDim: _isGen3 ? GEN3_CROSS_ATTENTION_DIM : GEN2_CROSS_ATTENTION_DIM,
-            numHeads: _isGen3 ? 16 : 8,
-            numTemporalLayers: _isGen3 ? 3 : 1,
+            numHeads: PredictorSize.NumHeads ?? (_isGen3 ? 16 : 8),
+            numTemporalLayers: PredictorSize.NumTemporalLayers ?? (_isGen3 ? 3 : 1),
             supportsImageConditioning: true);
 
         _temporalVAE = temporalVAE ?? new TemporalVAE<T>(
             inputChannels: 3,
             latentChannels: LATENT_CHANNELS,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: new[] { 1, 2, 4, 4 },
-            numTemporalLayers: 1,
+            numTemporalLayers: VaeSize.NumTemporalLayers ?? 1,
             temporalKernelSize: 3,
             causalMode: _isGen3,
             latentScaleFactor: 0.18215);

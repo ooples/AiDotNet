@@ -360,19 +360,22 @@ public partial class MMDiTNoisePredictor<T> : NoisePredictorBase<T>
 
         for (int i = 0; i < _numSingleLayers; i++)
         {
-            _singleBlocks.Add(new MMDiTSingleBlock
-            {
-                Norm = EagerLayerNorm(_hiddenSize),
-                QProj = LazyDense(_hiddenSize, _hiddenSize),
-                KProj = LazyDense(_hiddenSize, _hiddenSize),
-                VProj = LazyDense(_hiddenSize, _hiddenSize),
-                OutProj = LazyDense(_hiddenSize, _hiddenSize),
-                MLP1 = LazyDense(_hiddenSize, mlpHidden, new GELUActivation<T>()),
-                MLP2 = LazyDense(mlpHidden, _hiddenSize),
-                AdaLN = LazyDense(timeEmbedDim, _hiddenSize * 3)
-            });
+            _singleBlocks.Add(CreateDefaultSingleBlock(timeEmbedDim, mlpHidden));
         }
     }
+
+    private MMDiTSingleBlock CreateDefaultSingleBlock(int timeEmbedDim, int mlpHidden) =>
+        new MMDiTSingleBlock
+        {
+            Norm = EagerLayerNorm(_hiddenSize),
+            QProj = LazyDense(_hiddenSize, _hiddenSize),
+            KProj = LazyDense(_hiddenSize, _hiddenSize),
+            VProj = LazyDense(_hiddenSize, _hiddenSize),
+            OutProj = LazyDense(_hiddenSize, _hiddenSize),
+            MLP1 = LazyDense(_hiddenSize, mlpHidden, new GELUActivation<T>()),
+            MLP2 = LazyDense(mlpHidden, _hiddenSize),
+            AdaLN = LazyDense(timeEmbedDim, _hiddenSize * 3)
+        };
 
     /// <summary>
     /// Yields only the layers this predictor owns so <see cref="NoisePredictorBase{T}.Dispose(bool)"/>
@@ -396,37 +399,47 @@ public partial class MMDiTNoisePredictor<T> : NoisePredictorBase<T>
         // Joint and single blocks: only enumerate sublayers when this predictor
         // created them. Caller-supplied blocks are external resources.
         foreach (var b in _jointBlocks)
-        {
-            yield return b.ImageNorm1;
-            yield return b.ImageNorm2;
-            yield return b.ImageMLP1;
-            yield return b.ImageMLP2;
-            yield return b.ImageAdaLN;
-            yield return b.ImageQProj;
-            yield return b.ImageKProj;
-            yield return b.ImageVProj;
-            yield return b.ImageOutProj;
-            yield return b.TextNorm1;
-            yield return b.TextNorm2;
-            yield return b.TextMLP1;
-            yield return b.TextMLP2;
-            yield return b.TextAdaLN;
-            yield return b.TextQProj;
-            yield return b.TextKProj;
-            yield return b.TextVProj;
-            yield return b.TextOutProj;
-        }
+            foreach (var layer in JointBlockLayers(b))
+                yield return layer;
         foreach (var s in _singleBlocks)
-        {
-            yield return s.Norm;
-            yield return s.QProj;
-            yield return s.KProj;
-            yield return s.VProj;
-            yield return s.OutProj;
-            yield return s.MLP1;
-            yield return s.MLP2;
-            yield return s.AdaLN;
-        }
+            foreach (var layer in SingleBlockLayers(s))
+                yield return layer;
+    }
+
+    /// <summary>The layers of a joint block, in parameter order.</summary>
+    internal static IEnumerable<ILayer<T>> JointBlockLayers(MMDiTBlock b)
+    {
+        yield return b.ImageNorm1;
+        yield return b.ImageNorm2;
+        yield return b.ImageMLP1;
+        yield return b.ImageMLP2;
+        yield return b.ImageAdaLN;
+        yield return b.ImageQProj;
+        yield return b.ImageKProj;
+        yield return b.ImageVProj;
+        yield return b.ImageOutProj;
+        yield return b.TextNorm1;
+        yield return b.TextNorm2;
+        yield return b.TextMLP1;
+        yield return b.TextMLP2;
+        yield return b.TextAdaLN;
+        yield return b.TextQProj;
+        yield return b.TextKProj;
+        yield return b.TextVProj;
+        yield return b.TextOutProj;
+    }
+
+    /// <summary>The layers of a single-stream block, in parameter order.</summary>
+    internal static IEnumerable<ILayer<T>> SingleBlockLayers(MMDiTSingleBlock s)
+    {
+        yield return s.Norm;
+        yield return s.QProj;
+        yield return s.KProj;
+        yield return s.VProj;
+        yield return s.OutProj;
+        yield return s.MLP1;
+        yield return s.MLP2;
+        yield return s.AdaLN;
     }
 
     #endregion
@@ -460,7 +473,9 @@ public partial class MMDiTNoisePredictor<T> : NoisePredictorBase<T>
         return x;
     }
 
-    private Tensor<T> Forward(Tensor<T> x, Tensor<T> timeEmbed, Tensor<T>? conditioning)
+    private Tensor<T> Forward(
+        Tensor<T> x, Tensor<T> timeEmbed, Tensor<T>? conditioning,
+        IReadOnlyList<Tensor<T>>? jointResiduals = null, IReadOnlyList<Tensor<T>>? singleResiduals = null)
     {
         var shape = x._shape;
         var batch = shape[0];
@@ -497,11 +512,16 @@ public partial class MMDiTNoisePredictor<T> : NoisePredictorBase<T>
         for (int i = 0; i < _jointBlocks.Count; i++)
         {
             var block = _jointBlocks[i];
+            int index = i;
             jointForwards[i] = p =>
             {
                 var img = Engine.TensorNarrow(p, 1, 0, numImageTokens);
                 var txt = Engine.TensorNarrow(p, 1, numImageTokens, numTextTokens);
                 var (imgOut, txtOut) = ForwardJointBlock(img, txt, timeEmbed, block);
+                // A ControlNet's residual for this block is added to its image tokens (diffusers' SD3/FLUX
+                // transformers: hidden_states + controlnet_block_samples[index_block // interval_control]).
+                var residual = ControlResidualFor(jointResiduals, index, _jointBlocks.Count);
+                if (residual is not null) imgOut = AddControlResidual(imgOut, residual);
                 return Engine.TensorConcatenate<T>(new[] { imgOut, txtOut }, axis: 1);
             };
         }
@@ -517,10 +537,21 @@ public partial class MMDiTNoisePredictor<T> : NoisePredictorBase<T>
             // G4 (#1624): checkpoint the single-stream block stack (recompute activations in backward)
             // — gradient-equivalent. timeEmbed is captured as a constant in each closure.
             var blockForwards = new System.Func<Tensor<T>, Tensor<T>>[_singleBlocks.Count];
+            int textLength = textTokens.Shape[1];
             for (int i = 0; i < _singleBlocks.Count; i++)
             {
                 var block = _singleBlocks[i];
-                blockForwards[i] = h => ForwardSingleBlock(h, timeEmbed, block);
+                var residual = ControlResidualFor(singleResiduals, i, _singleBlocks.Count);
+                blockForwards[i] = residual is null
+                    ? h => ForwardSingleBlock(h, timeEmbed, block)
+                    : h =>
+                    {
+                        // FLUX adds a single-stream ControlNet residual to the image part of the joint sequence.
+                        var output = ForwardSingleBlock(h, timeEmbed, block);
+                        var text = Engine.TensorNarrow(output, 1, 0, textLength);
+                        var image = Engine.TensorNarrow(output, 1, textLength, numImageTokens);
+                        return Engine.TensorConcatenate<T>(new[] { text, AddControlResidual(image, residual) }, axis: 1);
+                    };
             }
             combined = CheckpointBlocks(blockForwards, combined);
             // Extract image tokens from the combined sequence
@@ -532,6 +563,215 @@ public partial class MMDiTNoisePredictor<T> : NoisePredictorBase<T>
 
         // Unpatchify back to image
         return Unpatchify(imageTokens, height, width);
+    }
+
+    #endregion
+
+    #region ControlNet
+
+    /// <summary>
+    /// The trainable copy a transformer ControlNet runs (diffusers' <c>SD3ControlNetModel</c> and
+    /// <c>FluxControlNetModel</c>): its own patch embedding, time and text embeddings, and copies of the first joint
+    /// and single-stream blocks.
+    /// </summary>
+    internal sealed class ControlNetCopy
+    {
+        internal ControlNetCopy(
+            DenseLayer<T> patchEmbed, DenseLayer<T> timeEmbed1, DenseLayer<T> timeEmbed2, DenseLayer<T> contextProj,
+            List<MMDiTBlock> jointBlocks, List<MMDiTSingleBlock> singleBlocks)
+        {
+            PatchEmbed = patchEmbed;
+            TimeEmbed1 = timeEmbed1;
+            TimeEmbed2 = timeEmbed2;
+            ContextProj = contextProj;
+            JointBlocks = jointBlocks;
+            SingleBlocks = singleBlocks;
+        }
+
+        internal DenseLayer<T> PatchEmbed { get; }
+        internal DenseLayer<T> TimeEmbed1 { get; }
+        internal DenseLayer<T> TimeEmbed2 { get; }
+        internal DenseLayer<T> ContextProj { get; }
+        internal List<MMDiTBlock> JointBlocks { get; }
+        internal List<MMDiTSingleBlock> SingleBlocks { get; }
+
+        /// <summary>Every layer of the copy, in parameter order.</summary>
+        internal IEnumerable<ILayer<T>> Layers()
+        {
+            yield return PatchEmbed;
+            yield return TimeEmbed1;
+            yield return TimeEmbed2;
+            yield return ContextProj;
+            foreach (var block in JointBlocks)
+                foreach (var layer in JointBlockLayers(block))
+                    yield return layer;
+            foreach (var block in SingleBlocks)
+                foreach (var layer in SingleBlockLayers(block))
+                    yield return layer;
+        }
+    }
+
+    /// <summary>The number of values in one patch of the latent: what a patch embedding reads.</summary>
+    internal int PatchDimension => _inputChannels * _patchSize * _patchSize;
+
+    /// <summary>
+    /// Builds the layers of a transformer ControlNet's copy of this predictor: the embeddings and the first
+    /// <paramref name="numJointLayers"/> joint and <paramref name="numSingleLayers"/> single-stream blocks, with this
+    /// predictor's widths. The layers start lazy; <see cref="PairControlNetCopyLayers"/> pairs them with the layers
+    /// they copy.
+    /// </summary>
+    internal ControlNetCopy CreateControlNetCopy(int numJointLayers, int numSingleLayers)
+    {
+        if (!_ownsBlocks)
+            throw new InvalidOperationException(
+                "A transformer ControlNet copies the predictor's blocks, so it needs a predictor that built its own blocks.");
+        if (numJointLayers < 0 || numJointLayers > _jointBlocks.Count)
+            throw new ArgumentOutOfRangeException(nameof(numJointLayers),
+                $"The predictor has {_jointBlocks.Count} joint blocks; a ControlNet cannot copy {numJointLayers}.");
+        if (numSingleLayers < 0 || numSingleLayers > _singleBlocks.Count)
+            throw new ArgumentOutOfRangeException(nameof(numSingleLayers),
+                $"The predictor has {_singleBlocks.Count} single-stream blocks; a ControlNet cannot copy {numSingleLayers}.");
+        if (numJointLayers + numSingleLayers == 0)
+            throw new ArgumentException("A ControlNet needs at least one block.", nameof(numJointLayers));
+
+        int timeEmbedDim = _hiddenSize;
+        int mlpHidden = (int)(_hiddenSize * _mlpRatio);
+        var joint = new List<MMDiTBlock>(numJointLayers);
+        for (int i = 0; i < numJointLayers; i++) joint.Add(CreateDefaultJointBlock(timeEmbedDim));
+        var single = new List<MMDiTSingleBlock>(numSingleLayers);
+        for (int i = 0; i < numSingleLayers; i++) single.Add(CreateDefaultSingleBlock(timeEmbedDim, mlpHidden));
+
+        return new ControlNetCopy(
+            LazyDense(PatchDimension, _hiddenSize),
+            LazyDense(TimeEmbeddingDim, timeEmbedDim, new SiLUActivation<T>()),
+            LazyDense(timeEmbedDim, timeEmbedDim, new SiLUActivation<T>()),
+            LazyDense(_contextDim, _hiddenSize),
+            joint, single);
+    }
+
+    /// <summary>
+    /// Pairs each layer of <paramref name="copy"/> with the layer of this predictor it copies: the embeddings, then the
+    /// first joint and single-stream blocks (diffusers' <c>from_transformer</c>).
+    /// </summary>
+    internal List<(ILayer<T> Source, ILayer<T> Copy)> PairControlNetCopyLayers(ControlNetCopy copy)
+    {
+        if (copy is null) throw new ArgumentNullException(nameof(copy));
+        if (copy.JointBlocks.Count > _jointBlocks.Count || copy.SingleBlocks.Count > _singleBlocks.Count)
+            throw new InvalidOperationException("The ControlNet copy has more blocks than the predictor it copies.");
+
+        var pairs = new List<(ILayer<T> Source, ILayer<T> Copy)>
+        {
+            (_patchEmbed, copy.PatchEmbed),
+            (_timeEmbed1, copy.TimeEmbed1),
+            (_timeEmbed2, copy.TimeEmbed2),
+            (_contextProj, copy.ContextProj),
+        };
+        for (int i = 0; i < copy.JointBlocks.Count; i++)
+            pairs.AddRange(JointBlockLayers(_jointBlocks[i]).Zip(JointBlockLayers(copy.JointBlocks[i]), (a, b) => (a, b)));
+        for (int i = 0; i < copy.SingleBlocks.Count; i++)
+            pairs.AddRange(SingleBlockLayers(_singleBlocks[i]).Zip(SingleBlockLayers(copy.SingleBlocks[i]), (a, b) => (a, b)));
+        foreach (var (source, target) in pairs)
+        {
+            if (source.ParameterCount != target.ParameterCount)
+                throw new InvalidOperationException("The ControlNet copy does not have this predictor's layer sizes.");
+        }
+        return pairs;
+    }
+
+    /// <summary>
+    /// Runs a transformer ControlNet's copy on the noisy latent, with the control latent embedded by
+    /// <paramref name="controlEmbed"/> (zero-initialized: SD3's <c>pos_embed_input</c>, FLUX's
+    /// <c>controlnet_x_embedder</c>) added to its image tokens.
+    /// </summary>
+    /// <returns>The image tokens after each joint block and after each single-stream block, [batch, tokens, hidden].</returns>
+    internal (List<Tensor<T>> Joint, List<Tensor<T>> Single) ForwardControlNetCopy(
+        ControlNetCopy copy, DenseLayer<T> controlEmbed,
+        Tensor<T> noisySample, int timestep, Tensor<T>? conditioning, Tensor<T> controlLatent)
+    {
+        if (copy is null) throw new ArgumentNullException(nameof(copy));
+        if (controlEmbed is null) throw new ArgumentNullException(nameof(controlEmbed));
+        ValidatePatchInput(noisySample);
+        ValidatePatchInput(controlLatent);
+        if (!noisySample.Shape.ToArray().SequenceEqual(controlLatent.Shape.ToArray()))
+            throw new ArgumentException(
+                $"The control latent must be [{string.Join(", ", noisySample.Shape)}]; got [{string.Join(", ", controlLatent.Shape)}].",
+                nameof(controlLatent));
+
+        var timeEmbed = copy.TimeEmbed2.Forward(copy.TimeEmbed1.Forward(GetTimestepEmbedding(timestep)));
+        var imageTokens = PatchifyAndEmbed(noisySample, copy.PatchEmbed);
+        int numImageTokens = imageTokens.Shape[1];
+        imageTokens = AddPositionEmbedding(imageTokens, numImageTokens);
+        imageTokens = Engine.TensorAdd(imageTokens, PatchifyAndEmbed(controlLatent, controlEmbed));
+
+        var textConditioning = conditioning ?? new Tensor<T>(new[] { noisySample.Shape[0], 1, _contextDim });
+        var textTokens = copy.ContextProj.Forward(textConditioning);
+
+        var joint = new List<Tensor<T>>(copy.JointBlocks.Count);
+        foreach (var block in copy.JointBlocks)
+        {
+            (imageTokens, textTokens) = ForwardJointBlock(imageTokens, textTokens, timeEmbed, block);
+            joint.Add(imageTokens);
+        }
+
+        var single = new List<Tensor<T>>(copy.SingleBlocks.Count);
+        if (copy.SingleBlocks.Count > 0)
+        {
+            int textLength = textTokens.Shape[1];
+            var combined = ConcatenateSequences(textTokens, imageTokens);
+            foreach (var block in copy.SingleBlocks)
+            {
+                combined = ForwardSingleBlock(combined, timeEmbed, block);
+                single.Add(ExtractImageTokens(combined, textLength, numImageTokens));
+            }
+        }
+
+        return (joint, single);
+    }
+
+    /// <summary>
+    /// Predicts noise with transformer ControlNet residuals added to the image tokens after the joint and
+    /// single-stream blocks. With fewer residuals than blocks, block <c>i</c> takes residual
+    /// <c>i / ceil(blocks / residuals)</c>, as diffusers' SD3 and FLUX transformers do.
+    /// </summary>
+    /// <param name="noisySample">The noisy latent.</param>
+    /// <param name="timestep">The timestep.</param>
+    /// <param name="conditioning">Optional text conditioning.</param>
+    /// <param name="jointResiduals">Residuals for the joint blocks, each [batch, image tokens, hidden]; may be empty.</param>
+    /// <param name="singleResiduals">Residuals for the single-stream blocks; may be empty.</param>
+    internal Tensor<T> PredictNoiseWithControlResiduals(
+        Tensor<T> noisySample, int timestep, Tensor<T>? conditioning,
+        IReadOnlyList<Tensor<T>> jointResiduals, IReadOnlyList<Tensor<T>> singleResiduals)
+    {
+        if (jointResiduals is null) throw new ArgumentNullException(nameof(jointResiduals));
+        if (singleResiduals is null) throw new ArgumentNullException(nameof(singleResiduals));
+        if (jointResiduals.Count > _jointBlocks.Count)
+            throw new ArgumentException(
+                $"The predictor has {_jointBlocks.Count} joint blocks; got {jointResiduals.Count} residuals.", nameof(jointResiduals));
+        if (singleResiduals.Count > _singleBlocks.Count)
+            throw new ArgumentException(
+                $"The predictor has {_singleBlocks.Count} single-stream blocks; got {singleResiduals.Count} residuals.",
+                nameof(singleResiduals));
+
+        ValidatePatchInput(noisySample);
+        using var streaming = BeginWeightStreamingForward();
+        var timeEmbed = ProjectTimeEmbedding(GetTimestepEmbedding(timestep));
+        return streaming.Complete(Forward(noisySample, timeEmbed, conditioning, jointResiduals, singleResiduals));
+    }
+
+    /// <summary>The residual block <paramref name="index"/> of <paramref name="blockCount"/> takes, if any.</summary>
+    private static Tensor<T>? ControlResidualFor(IReadOnlyList<Tensor<T>>? residuals, int index, int blockCount)
+    {
+        if (residuals is null || residuals.Count == 0) return null;
+        int interval = (blockCount + residuals.Count - 1) / residuals.Count;
+        return residuals[index / interval];
+    }
+
+    private Tensor<T> AddControlResidual(Tensor<T> imageTokens, Tensor<T> residual)
+    {
+        if (!imageTokens.Shape.ToArray().SequenceEqual(residual.Shape.ToArray()))
+            throw new ArgumentException(
+                $"A ControlNet residual must be [{string.Join(", ", imageTokens.Shape)}]; got [{string.Join(", ", residual.Shape)}].");
+        return Engine.TensorAdd(imageTokens, residual);
     }
 
     #endregion
@@ -550,7 +790,7 @@ public partial class MMDiTNoisePredictor<T> : NoisePredictorBase<T>
             throw new ArgumentException($"MMDiT spatial dimensions must be divisible by patch size {_patchSize}.", nameof(input));
     }
 
-    private Tensor<T> PatchifyAndEmbed(Tensor<T> x)
+    private Tensor<T> PatchifyAndEmbed(Tensor<T> x, DenseLayer<T>? embed = null)
     {
         ValidatePatchInput(x);
         var shape = x._shape;
@@ -561,7 +801,7 @@ public partial class MMDiTNoisePredictor<T> : NoisePredictorBase<T>
         var grid = Engine.Reshape(x, new[] { batch, channels, patchRows, _patchSize, patchColumns, _patchSize });
         var patches = Engine.TensorPermute(grid, new[] { 0, 2, 4, 1, 3, 5 });
         var flatPatches = Engine.Reshape(patches, new[] { batch * numPatches, patchDim });
-        return Engine.Reshape(_patchEmbed.Forward(flatPatches), new[] { batch, numPatches, _hiddenSize });
+        return Engine.Reshape((embed ?? _patchEmbed).Forward(flatPatches), new[] { batch, numPatches, _hiddenSize });
     }
 
     private Tensor<T> AddPositionEmbedding(Tensor<T> x, int numPatches)

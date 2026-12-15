@@ -205,14 +205,17 @@ public partial class PlaygroundV3Model<T> : LatentDiffusionModelBase<T>
     {
         _predictor = predictor ?? new MMDiTXNoisePredictor<T>(
             variant: MMDiTXVariant.Large,
-            seed: seed);
+            seed: seed,
+            hiddenSizeOverride: PredictorSize.HiddenSize ?? 0,
+            numLayersOverride: PredictorSize.NumLayers ?? 0,
+            numHeadsOverride: PredictorSize.NumHeads ?? 0);
 
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,
             latentChannels: PG3_LATENT_CHANNELS,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: [1, 2, 4, 4],
-            numResBlocksPerLevel: 2,
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
             latentScaleFactor: 1.5305,
             seed: seed);
     }

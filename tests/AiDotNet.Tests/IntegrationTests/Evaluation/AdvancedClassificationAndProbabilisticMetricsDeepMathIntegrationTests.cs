@@ -766,16 +766,16 @@ public class AdvancedClassificationAndProbabilisticMetricsDeepMathIntegrationTes
     [Fact(Timeout = 120000)]
     public async Task BrierScore_MultiClass_ThreeClasses()
     {
-        // Multi-class Brier Score: (1/N*K) * ΣΣ (p_ik - y_ik)²
+        // Multi-class Brier Score (Brier 1950, sklearn brier_score_loss): (1/N) * Σ_i Σ_k (p_ik - y_ik)²
         // 2 samples, 3 classes
         // Sample 0: actual=0, probs=[0.7, 0.2, 0.1] → errors: (0.7-1)² + (0.2-0)² + (0.1-0)² = 0.09+0.04+0.01 = 0.14
         // Sample 1: actual=2, probs=[0.1, 0.2, 0.7] → errors: (0.1-0)² + (0.2-0)² + (0.7-1)² = 0.01+0.04+0.09 = 0.14
-        // Brier = (0.14 + 0.14) / (2*3) = 0.28/6 ≈ 0.04667
+        // Brier = (0.14 + 0.14) / 2 = 0.14
         var metric = new BrierScoreMetric<double>();
         double[] probs = [0.7, 0.2, 0.1, 0.1, 0.2, 0.7]; // flattened
         double[] actual = [0, 2];
         double result = metric.Compute(probs, actual, numClasses: 3);
-        Assert.Equal(0.28 / 6.0, result, Tol);
+        Assert.Equal(0.28 / 2.0, result, Tol);
     }
 
     [Fact(Timeout = 120000)]

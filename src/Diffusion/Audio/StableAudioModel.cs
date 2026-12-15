@@ -190,13 +190,17 @@ public partial class StableAudioModel<T> : AudioDiffusionModelBase<T>
     {
         _dit = dit ?? new DiTNoisePredictor<T>(
             inputChannels: LATENT_CHANNELS,
-            hiddenSize: HIDDEN_DIM,
-            numLayers: NUM_LAYERS,
-            numHeads: NUM_HEADS,
+            hiddenSize: PredictorSize.HiddenSize ?? HIDDEN_DIM,
+            numLayers: PredictorSize.NumLayers ?? NUM_LAYERS,
+            numHeads: PredictorSize.NumHeads ?? NUM_HEADS,
             patchSize: 1,
             contextDim: CONTEXT_DIM);
 
-        _audioVAE = audioVAE ?? new AudioVAE<T>(melBins: STABLE_AUDIO_MEL_CHANNELS, latentChannels: LATENT_CHANNELS);
+        _audioVAE = audioVAE ?? new AudioVAE<T>(
+            melBins: STABLE_AUDIO_MEL_CHANNELS,
+            latentChannels: LATENT_CHANNELS,
+            baseChannels: VaeSize.BaseChannels,
+            layersPerBlock: VaeSize.NumResBlocksPerLevel ?? 2);
     }
 
     #endregion
@@ -235,9 +239,9 @@ public partial class StableAudioModel<T> : AudioDiffusionModelBase<T>
         metadata.SetProperty("sample_rate", STABLE_AUDIO_SAMPLE_RATE);
         metadata.SetProperty("max_duration_seconds", STABLE_AUDIO_MAX_DURATION);
         metadata.SetProperty("latent_channels", LATENT_CHANNELS);
-        metadata.SetProperty("hidden_dim", HIDDEN_DIM);
-        metadata.SetProperty("num_transformer_layers", NUM_LAYERS);
-        metadata.SetProperty("num_attention_heads", NUM_HEADS);
+        metadata.SetProperty("hidden_dim", _dit.HiddenSize);
+        metadata.SetProperty("num_transformer_layers", _dit.NumLayers);
+        metadata.SetProperty("num_attention_heads", _dit.NumHeads);
         metadata.SetProperty("context_dim", CONTEXT_DIM);
         metadata.SetProperty("mel_channels", STABLE_AUDIO_MEL_CHANNELS);
         metadata.SetProperty("supports_stereo", true);

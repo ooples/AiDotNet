@@ -30,6 +30,14 @@ namespace AiDotNet.Diffusion.Control;
 /// <para>
 /// Reference: Peng et al., "ControlNeXt: Powerful and Efficient Control for Image and Video Generation", 2024
 /// </para>
+/// <para>
+/// Control path: ControlNeXt (Peng et al. 2024) replaces ControlNet's encoder copy with a light convolutional module on
+/// the control image, whose output on the latent grid is added once to the U-Net's features, after its input
+/// convolution. Cross normalization takes the place of zero convolutions: the control features are normalized and
+/// rescaled to the U-Net features' mean and standard deviation before being added, scaled by the conditioning strength.
+/// The module is not zero-initialized, so it changes the prediction from the start; a strength of zero leaves it
+/// unchanged.
+/// </para>
 /// </remarks>
 /// <example>
 /// <code>
@@ -64,14 +72,21 @@ public partial class ControlNeXtModel<T> : LatentDiffusionModelBase<T>
     protected override void RegisterComponents()
     {
         RegisterParameterComponent(_baseUNet);
-        RegisterParameterComponent(_controlEncoder);
+        RegisterParameterComponent(_controlNet);
     }
 
     private const int LATENT_CHANNELS = 4;
 
+    /// <summary>The VAE's spatial downsampling: the control image is this many times the latent's size.</summary>
+    private const int CONTROL_VAE_SCALE_FACTOR = 8;
+
     private UNetNoisePredictor<T> _baseUNet;
     private StandardVAE<T> _vae;
-    private ControlNetEncoder<T> _controlEncoder;
+    /// <summary>
+    /// The ControlNeXt control module: a light convolutional network whose output is cross-normalized and added to the
+    /// U-Net's features after its input convolution.
+    /// </summary>
+    private ControlNeXtModule<T> _controlNet;
     private readonly IConditioningModule<T>? _conditioner;
     private readonly ControlType _controlType;
 
@@ -110,22 +125,64 @@ public partial class ControlNeXtModel<T> : LatentDiffusionModelBase<T>
         InitializeLayers(baseUNet, vae, seed);
     }
 
-    [MemberNotNull(nameof(_baseUNet), nameof(_vae), nameof(_controlEncoder))]
+    [MemberNotNull(nameof(_baseUNet), nameof(_vae), nameof(_controlNet))]
     private void InitializeLayers(UNetNoisePredictor<T>? baseUNet, StandardVAE<T>? vae, int? seed)
     {
         _baseUNet = baseUNet ?? new UNetNoisePredictor<T>(
             architecture: Architecture, inputChannels: LATENT_CHANNELS, outputChannels: LATENT_CHANNELS,
-            baseChannels: 320, channelMultipliers: new[] { 1, 2, 4, 4 }, numResBlocks: 2,
-            attentionResolutions: new[] { 4, 2, 1 }, contextDim: 768, seed: seed);
+            baseChannels: PredictorSize.BaseChannels ?? 320, channelMultipliers: new[] { 1, 2, 4, 4 }, numResBlocks: PredictorSize.NumResBlocks ?? 2,
+            attentionResolutions: new[] { 4, 2, 1 }, contextDim: 768, seed: seed,
+            numHeads: PredictorSize.NumHeads ?? 8);
         _vae = vae ?? new StandardVAE<T>(
-            inputChannels: 3, latentChannels: LATENT_CHANNELS, baseChannels: 128,
-            channelMultipliers: new[] { 1, 2, 4, 4 }, numResBlocksPerLevel: 2, seed: seed);
-        // ControlNeXt uses cross-normalization, simulated here with a smaller encoder
-        _controlEncoder = new ControlNetEncoder<T>(
-            inputChannels: 3, baseChannels: 256, channelMultipliers: new[] { 1, 2, 4 }, seed: seed);
+            inputChannels: 3, latentChannels: LATENT_CHANNELS, baseChannels: VaeSize.BaseChannels ?? 128,
+            channelMultipliers: new[] { 1, 2, 4, 4 }, numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2, seed: seed);
+        _controlNet = new ControlNeXtModule<T>(_baseUNet, ControlNetModel<T>.GetControlChannels(_controlType));
     }
 
 
+    /// <summary>The ControlNeXt control module.</summary>
+    internal ControlNeXtModule<T> ControlNet => _controlNet;
+
+    /// <summary>
+    /// Generates an image whose structure follows <paramref name="controlImage"/>: the control path acts inside the
+    /// noise predictor at every denoising step.
+    /// </summary>
+    /// <param name="prompt">The text prompt.</param>
+    /// <param name="controlImage">The control image of the model's control type, [1, channels, height, width].</param>
+    /// <param name="negativePrompt">Optional negative prompt.</param>
+    /// <param name="width">Output width in pixels.</param>
+    /// <param name="height">Output height in pixels.</param>
+    /// <param name="numInferenceSteps">Number of denoising steps.</param>
+    /// <param name="guidanceScale">Classifier-free guidance scale, or null for the model's default.</param>
+    /// <param name="conditioningStrength">How strongly the control acts (the scale of its contribution; 0 turns it off).</param>
+    /// <param name="seed">Optional random seed.</param>
+    /// <returns>The generated image.</returns>
+    public virtual Tensor<T> GenerateWithControl(
+        string prompt,
+        Tensor<T> controlImage,
+        string? negativePrompt = null,
+        int width = 512,
+        int height = 512,
+        int numInferenceSteps = 50,
+        double? guidanceScale = null,
+        double conditioningStrength = 1.0,
+        int? seed = null)
+    {
+        var encoded = _controlNet.Encode(controlImage);
+        return SampleWithNoisePrediction(
+            prompt, negativePrompt,
+            new[] { 1, LATENT_CHANNELS, height / CONTROL_VAE_SCALE_FACTOR, width / CONTROL_VAE_SCALE_FACTOR },
+            numInferenceSteps, guidanceScale, seed,
+            (latents, timestep, conditioning) => _controlNet.PredictNoise(_baseUNet, latents, timestep, conditioning, encoded, conditioningStrength));
+    }
+
+    /// <summary>Predicts noise for one denoising step with the control path reading <paramref name="controlImage"/>.</summary>
+    internal Tensor<T> PredictNoiseWithControl(
+        Tensor<T> noisyLatent, int timestep, Tensor<T>? conditioning, Tensor<T> controlImage, double strength = 1.0)
+    {
+        var encoded = _controlNet.Encode(controlImage);
+        return _controlNet.PredictNoise(_baseUNet, noisyLatent, timestep, conditioning, encoded, strength);
+    }
 
     /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()
