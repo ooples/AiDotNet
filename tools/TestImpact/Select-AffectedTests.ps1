@@ -127,10 +127,12 @@ function Write-Output-Value([string] $Name, [string] $Value) {
 function Write-Effective([string] $Mode, [string] $Why, $Shards) {
     # Report-only and never fatal: the matrix outputs above are what the workflow consumes.
     try {
-        $rows = @(foreach ($shard in @($Shards)) {
+        # A pass-through with no matrix hands $null (or entries without a name); under strict mode reading .name
+        # off those threw, so the report was lost with a "property 'name' cannot be found" warning.
+        $rows = @(foreach ($shard in @($Shards | Where-Object { $null -ne $_ })) {
             $narrowed = [bool] ($shard.PSObject.Properties['narrowed'] -and $shard.narrowed)
             [pscustomobject]@{
-                name = [string] $shard.name
+                name = $(if ($shard.PSObject.Properties['name']) { [string] $shard.name } else { '' })
                 narrowed = $narrowed
                 classes = $(if ($narrowed -and $shard.PSObject.Properties['narrowedClasses']) { [int] $shard.narrowedClasses } else { $null })
             }

@@ -67,4 +67,86 @@ public class KVCacheDecodeEquivalenceTests
             $"incremental cached decode diverges from the full-sequence forward (relErr={relErr:E3}) — "
           + "the KV-cache decode path is not causally equivalent to a single forward.");
     }
+    // Issue #2890 (1): in a stack sharing one KVCache, layer 0 has already appended the step's tokens when
+    // layer 1 runs, so a RoPE start position read from layer 0's length rotated layer 1's new Q/K at n + seqLen
+    // instead of n. Prefill 3 tokens, decode 3 one at a time through two RoPE layers; the cached outputs must
+    // equal a full causal forward (the issue measured 6.8e-3 on the decode steps).
+    [Theory(Timeout = 120000)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    public async Task TwoLayerRoPEStack_CachedDecode_MatchesFullForward(bool groupedQuery, bool flash)
+    {
+        await Task.Yield();
+        const int nLayers = 2, seqLen = 6, embDim = 8, heads = 2, headDim = embDim / heads;
+        int kvHeads = groupedQuery ? 1 : heads;
+
+        var layers = new AiDotNet.Interfaces.ILayer<double>[nLayers];
+        var rng = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(2890);
+        for (int l = 0; l < nLayers; l++)
+        {
+            if (groupedQuery)
+            {
+                var gqa = new CachedGroupedQueryAttention<double>(seqLen, embDim, heads, kvHeads,
+                    useFlashAttention: flash, layerIndex: l, useCausalMask: true);
+                gqa.ConfigurePositionalEncoding(AiDotNet.Enums.PositionalEncodingType.Rotary, maxSequenceLength: 64);
+                layers[l] = gqa;
+            }
+            else
+            {
+                var mha = new CachedMultiHeadAttention<double>(seqLen, embDim, heads,
+                    useFlashAttention: flash, layerIndex: l, useCausalMask: true);
+                mha.ConfigurePositionalEncoding(AiDotNet.Enums.PositionalEncodingType.Rotary, maxSequenceLength: 64);
+                layers[l] = mha;
+            }
+
+            var p = layers[l].GetParameters();
+            var w = new double[p.Length];
+            for (int i = 0; i < w.Length; i++) w[i] = (rng.NextDouble() - 0.5) * 0.8;
+            layers[l].SetParameters(new AiDotNet.Tensors.LinearAlgebra.Vector<double>(w));
+        }
+
+        var data = new double[seqLen * embDim];
+        for (int i = 0; i < data.Length; i++) data[i] = rng.NextDouble() - 0.5;
+
+        Tensor<double> RunStack(Tensor<double> x)
+        {
+            foreach (var layer in layers) x = layer.Forward(x);
+            return x;
+        }
+
+        void SetInference(bool on, KVCache<double>? cache)
+        {
+            foreach (var layer in layers)
+            {
+                if (layer is CachedMultiHeadAttention<double> m) { m.Cache = cache; m.InferenceMode = on; }
+                else if (layer is CachedGroupedQueryAttention<double> g) { g.Cache = cache; g.InferenceMode = on; }
+            }
+        }
+
+        SetInference(false, null);
+        var full = RunStack(new Tensor<double>((double[])data.Clone(), new[] { 1, seqLen, embDim })).ToArray();
+
+        var kv = new KVCache<double>(nLayers, kvHeads, headDim, 64, 1);
+        SetInference(true, kv);
+        var cached = new double[seqLen * embDim];
+        const int prefill = 3;
+        var pre = new double[prefill * embDim];
+        Array.Copy(data, pre, pre.Length);
+        Array.Copy(RunStack(new Tensor<double>(pre, new[] { 1, prefill, embDim })).ToArray(), cached, pre.Length);
+        for (int t = prefill; t < seqLen; t++)
+        {
+            var tok = new double[embDim];
+            Array.Copy(data, t * embDim, tok, 0, embDim);
+            Array.Copy(RunStack(new Tensor<double>(tok, new[] { 1, 1, embDim })).ToArray(), 0, cached, t * embDim, embDim);
+        }
+
+        Assert.Equal(seqLen, kv.GetLayerSequenceLength(0));
+        Assert.Equal(seqLen, kv.GetLayerSequenceLength(1));
+        double maxDiff = 0;
+        for (int i = 0; i < full.Length; i++) maxDiff = Math.Max(maxDiff, Math.Abs(full[i] - cached[i]));
+        // Flash attention's blockwise softmax rounds differently from the full forward (~1e-8); the bug is 1e-3.
+        Assert.True(maxDiff < 1e-6, $"cached decode diverges from the full forward (max abs diff {maxDiff:E3}).");
+    }
 }

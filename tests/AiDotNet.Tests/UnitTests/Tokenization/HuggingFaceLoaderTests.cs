@@ -308,4 +308,63 @@ public class HuggingFaceLoaderTests : IDisposable
         File.WriteAllText(Path.Combine(_tempDir, "tokenizer.json"),
             JsonConvert.SerializeObject(tokenizerJson));
     }
+    [Fact(Timeout = 60000)]
+    public async Task LoadFromTokenizerJson_UnigramMetaspaceWithoutPostProcessor_MatchesHuggingFace()
+    {
+        await Task.Yield();
+
+        // Issue #2890 (3). A Unigram tokenizer.json with a Metaspace pre-tokenizer (prepend_scheme "always") and
+        // no post-processor: HF adds no specials (BERT [CLS]/[SEP] defaults used to become <unk> at both ends)
+        // and prepends U+2581 to the first word (which used to be missing).
+        var vocab = new object[]
+        {
+            new object[] { "<unk>", 0.0 },        // 0
+            new object[] { "\u2581Hello", -2.0 }, // 1
+            new object[] { "\u2581world", -2.0 }, // 2
+            new object[] { "!", -3.0 },           // 3
+            new object[] { "\u2581", -3.0 },      // 4
+            new object[] { "Hello", -1.0 },       // 5 (only reachable without the Metaspace prefix)
+            new object[] { "\u2581c", -2.0 },     // 6
+            new object[] { "c", -3.0 },           // 7
+            new object[] { "a", -3.0 },           // 8
+            new object[] { "f", -3.0 },           // 9
+            new object[] { "\u00e9", -3.0 },      // 10
+            new object[] { "</s>", 0.0 },         // 11
+        };
+
+        object Json(object? postProcessor) => new
+        {
+            model = new { type = "Unigram", unk_id = 0, vocab },
+            added_tokens = new[]
+            {
+                new { id = 0, content = "<unk>", special = true },
+                new { id = 11, content = "</s>", special = true },
+            },
+            pre_tokenizer = new { type = "Metaspace", replacement = "\u2581", prepend_scheme = "always", split = true },
+            post_processor = postProcessor,
+        };
+
+        var path = Path.Combine(_tempDir, "tokenizer.json");
+        File.WriteAllText(path, JsonConvert.SerializeObject(Json(null)));
+        var tokenizer = HuggingFaceTokenizerLoader.LoadFromTokenizerJson(path);
+
+        var hello = tokenizer.Encode("Hello world!");
+        Assert.Equal(new List<string> { "\u2581Hello", "\u2581world", "!" }, hello.Tokens);
+        Assert.Equal(new List<int> { 1, 2, 3 }, hello.TokenIds);
+
+        var cafe = tokenizer.Encode("caf\u00e9");
+        Assert.Equal(new List<string> { "\u2581c", "a", "f", "\u00e9" }, cafe.Tokens);
+        Assert.Equal(new List<int> { 6, 8, 9, 10 }, cafe.TokenIds);
+        Assert.Equal("Hello world!", tokenizer.Decode(hello.TokenIds));
+
+        // Specials come only from the post-processor: a T5-style template appends </s>.
+        var template = new
+        {
+            type = "TemplateProcessing",
+            single = new object[] { new { Sequence = new { id = "A", type_id = 0 } }, new { SpecialToken = new { id = "</s>", type_id = 0 } } },
+        };
+        File.WriteAllText(path, JsonConvert.SerializeObject(Json(template)));
+        var withTemplate = HuggingFaceTokenizerLoader.LoadFromTokenizerJson(path);
+        Assert.Equal(new List<int> { 1, 2, 3, 11 }, withTemplate.Encode("Hello world!").TokenIds);
+    }
 }

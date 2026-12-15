@@ -461,11 +461,14 @@ public partial class MelSpectrogram<T>
         // Convert Mel points back to Hz
         var hzPoints = melPoints.Select(MelToHz).ToArray();
 
-        // Convert Hz to FFT bin indices
-        var binPoints = hzPoints.Select(hz => (int)Math.Floor((nFft + 1) * hz / sampleRate)).ToArray();
-
-        // The triangles are built in double over one flat buffer and cast to T once: bin indices are integers, and
-        // Half cannot represent the ones above 2048 (nFft >= 4096). This runs once per model, at construction. As
+        // The triangles are evaluated at each FFT bin's own frequency f_k = k * sampleRate / nFft (librosa
+        // filters.mel, torchaudio melscale_fbanks; MelFilterbanks.Htk/Slaney): w = max(0, min((f - lo) / (c - lo),
+        // (hi - f) / (hi - c))). Rounding the edges down to integer bins first (floor((nFft + 1) * hz / sr)) collapsed
+        // every filter narrower than a bin onto one index, so 4 of Whisper's 80 and 21 of its 128 bands at nFft = 400
+        // were all zero (a constant -80 dB channel for any input). Now a band is empty only when no bin frequency lies
+        // strictly inside it, exactly as in librosa (which warns then): none of 80 HTK bands over 0-8 kHz at nFft = 400,
+        // 4 of 128 (their low bands are about 14 Hz apart, finer than the 40 Hz bins).
+        // Built in double over one flat buffer and cast to T once: this runs once per model, at construction. As
         // engine ops it took about a dozen [nMels, numFreqs] double temporaries (~30 MB for a census audio model) and
         // JIT-compiled double broadcast/compare/where kernels that nothing else in a float model uses, which cost
         // ~60 ms of first construction (Tempogram, PANNs, ConformerFP, SpeakerEmbeddingExtractor, PeakNetFP: 2.6-3x
@@ -474,15 +477,18 @@ public partial class MelSpectrogram<T>
         var span = weights.AsSpan();
         for (int mel = 0; mel < nMels; mel++)
         {
-            int left = binPoints[mel], center = binPoints[mel + 1], right = binPoints[mel + 2];
+            double left = hzPoints[mel], center = hzPoints[mel + 1], right = hzPoints[mel + 2];
+            double lowWidth = center - left, highWidth = right - center;
             var row = span.Slice(mel * numFreqs, numFreqs);
+            if (!(lowWidth > 0) || !(highWidth > 0)) continue; // a degenerate (fMin == fMax) band stays zero
 
-            // Rising edge (f - left) / (center - left) on [left, center), falling edge (right - f) / (right - center)
-            // on [center, right), zero elsewhere. A non-empty edge range implies a non-zero denominator.
-            for (int f = Math.Max(left, 0); f < Math.Min(center, numFreqs); f++)
-                row[f] = (double)(f - left) / (center - left);
-            for (int f = Math.Max(center, 0); f < Math.Min(right, numFreqs); f++)
-                row[f] = (double)(right - f) / (right - center);
+            for (int f = 0; f < numFreqs; f++)
+            {
+                double hz = (double)f * sampleRate / nFft;
+                double rising = (hz - left) / lowWidth;
+                double falling = (right - hz) / highWidth;
+                row[f] = Math.Max(0.0, Math.Min(rising, falling));
+            }
 
             // Normalize each filter to unit area (Slaney-style); filters summing to at most 1e-8 stay unnormalized.
             double sum = 0;
