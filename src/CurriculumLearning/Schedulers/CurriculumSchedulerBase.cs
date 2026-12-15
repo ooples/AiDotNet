@@ -105,7 +105,7 @@ public abstract class CurriculumSchedulerBase<T> : ICurriculumScheduler<T>
     public virtual bool IsComplete => CurrentEpoch >= TotalEpochs;
 
     /// <summary>Whether an optional fraction was left at its default (null, or default(T) for a value type).</summary>
-    private static bool IsUnset(T? value) => value is null || EqualityComparer<T>.Default.Equals(value, default(T));
+    private static bool IsUnset(T? value) => value is null || object.Equals(value, default(T));
 
     /// <summary>
     /// Initializes a new instance of the <see cref="CurriculumSchedulerBase{T}"/> class.
