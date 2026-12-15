@@ -28,7 +28,7 @@ namespace AiDotNet.Augmentation.Image;
 /// </para>
 /// </remarks>
 /// <typeparam name="T">The numeric type for calculations.</typeparam>
-public class Resize<T> : ImageAugmenterBase<T>
+public class Resize<T> : SpatialImageAugmenterBase<T>
 {
     /// <summary>
     /// Gets the target height.
@@ -77,6 +77,41 @@ public class Resize<T> : ImageAugmenterBase<T>
     /// Applies the resize operation to the image.
     /// </summary>
     protected override ImageTensor<T> ApplyAugmentation(ImageTensor<T> data, AugmentationContext<T> context)
+        => ApplyWithTransformParams(data, context).data;
+
+    /// <summary>
+    /// Applies the transform and returns the scale and padding that boxes, keypoints and masks follow.
+    /// </summary>
+    protected override (ImageTensor<T> data, IDictionary<string, object> parameters) ApplyWithTransformParams(
+        ImageTensor<T> data, AugmentationContext<T> context)
+    {
+        var parameters = ResizePadTargets<T>.Parameters(
+            data.Width, data.Height, TargetWidth, TargetHeight, 0, 0, TargetWidth, TargetHeight);
+        return (ResizeImage(data), parameters);
+    }
+
+    /// <summary>
+    /// Scales (and offsets by the padding) a bounding box with the image.
+    /// </summary>
+    protected override BoundingBox<T> TransformBoundingBox(BoundingBox<T> box,
+        IDictionary<string, object> transformParams, AugmentationContext<T> context)
+        => ResizePadTargets<T>.TransformBoundingBox(box, transformParams);
+
+    /// <summary>
+    /// Scales (and offsets by the padding) a keypoint with the image.
+    /// </summary>
+    protected override Keypoint<T> TransformKeypoint(Keypoint<T> keypoint,
+        IDictionary<string, object> transformParams, AugmentationContext<T> context)
+        => ResizePadTargets<T>.TransformKeypoint(keypoint, transformParams);
+
+    /// <summary>
+    /// Resamples (nearest-exact, so labels are kept) and pads a segmentation mask with the image.
+    /// </summary>
+    protected override SegmentationMask<T> TransformMask(SegmentationMask<T> mask,
+        IDictionary<string, object> transformParams, AugmentationContext<T> context)
+        => ResizePadTargets<T>.TransformMask(mask, transformParams);
+
+    private ImageTensor<T> ResizeImage(ImageTensor<T> data)
     {
         if (data.Height == TargetHeight && data.Width == TargetWidth)
             return data.Clone();
@@ -177,9 +212,11 @@ public class Resize<T> : ImageAugmenterBase<T>
 
             default:
             {
-                // Bilinear
+                // Bilinear (PyTorch align_corners=False). Both taps come from the unclamped floor, so a
+                // source position left of the first pixel center (src < 0) puts all of its weight on
+                // pixel 0, exactly as PyTorch's clamp of src at 0 does.
                 var i0 = engine.TensorClamp(floorColumn, NumOps.Zero, last);
-                var i1 = engine.TensorClamp(engine.TensorAddScalar(i0, NumOps.One), NumOps.Zero, last);
+                var i1 = engine.TensorClamp(engine.TensorAddScalar(floorColumn, NumOps.One), NumOps.Zero, last);
                 var frac = engine.TensorSubtract(srcColumn, floorColumn);
                 return Tap(engine,
                     engine.TensorConcatenate([i0, i1], 1),

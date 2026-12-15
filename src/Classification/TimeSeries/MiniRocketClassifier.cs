@@ -329,6 +329,9 @@ public partial class MiniRocketClassifier<T> : ClassifierBase<T>, ITimeSeriesCla
             throw new InvalidOperationException("Kernels and dilations must be generated first.");
         }
 
+        // The biases are fitted state: built under an active TensorArena they would live in scratch memory that
+        // the arena reissues after Reset/Dispose, silently overwriting them.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         var engine = AiDotNetEngine.Current;
         int numExamples = sequences.Shape[0];
         int seqLen = sequences.Shape[1];

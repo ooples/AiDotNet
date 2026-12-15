@@ -569,7 +569,7 @@ public partial class GraphAttentionNetwork<T> : GraphModelLayoutBase<T>
             if (layer is IGraphConvolutionLayer<T> graphLayer)
             {
                 var loraAdapter = new GraphConvolutionalLoRAAdapter<T>(
-                    layer, rank, alpha, freezeBaseLayers);
+                    layer, GraphConvolutionalLoRAAdapter<T>.RankFor(graphLayer, rank), alpha, freezeBaseLayers);
                 newLayers.Add(loraAdapter);
             }
             else

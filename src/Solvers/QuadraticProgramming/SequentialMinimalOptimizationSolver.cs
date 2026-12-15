@@ -337,6 +337,13 @@ public sealed class SequentialMinimalOptimizationSolver<T>
         => Engine.TensorNegate(Engine.TensorMultiply(y, new Tensor<T>(new[] { n }, new Vector<T>(gradient))));
 
     /// <summary>
+    /// Whether a step moves a multiplier onto its lower (0) or upper bound when it was not already there.
+    /// </summary>
+    private static bool ReachesNewBound(T oldAlpha, T newAlpha, T upperBound)
+        => (NumOps.Equals(newAlpha, NumOps.Zero) && !NumOps.Equals(oldAlpha, NumOps.Zero))
+            || (NumOps.Equals(newAlpha, upperBound) && !NumOps.Equals(oldAlpha, upperBound));
+
+    /// <summary>
     /// Optimizes one pair exactly and updates the gradient incrementally.
     /// </summary>
     /// <returns><c>false</c> when the step is too small to represent progress.</returns>
@@ -447,8 +454,15 @@ public sealed class SequentialMinimalOptimizationSolver<T>
         T changeI = NumOps.Subtract(newAlphaI, oldAlphaI);
         T changeJ = NumOps.Subtract(newAlphaJ, oldAlphaJ);
 
+        // A sub-epsilon step is noise unless it puts a multiplier onto a bound it was not on. Earlier steps can
+        // leave a rounding residue (1.7e-18 where 0 was meant); working-set selection still sees that multiplier
+        // as free and picks it, and the step that clears it is tiny. Rejecting that step ended the whole solve
+        // with the violation still 4x the tolerance (Iris nu-SVC, 0.018 off scikit-learn's decision values).
+        // LIBSVM takes the step, which moves the multiplier to its bound and out of the working set.
         if (NumOps.LessThan(NumOps.Abs(changeI), epsilon)
-            && NumOps.LessThan(NumOps.Abs(changeJ), epsilon))
+            && NumOps.LessThan(NumOps.Abs(changeJ), epsilon)
+            && !ReachesNewBound(oldAlphaI, newAlphaI, ci)
+            && !ReachesNewBound(oldAlphaJ, newAlphaJ, cj))
         {
             return false;
         }

@@ -10,6 +10,14 @@ namespace AiDotNet.Tests.ModelFamilyTests.Regression;
 
 public class TimeSeriesRegressionTests : RegressionModelTestBase
 {
+    /// <summary>
+    /// The regression coefficients are estimated jointly with the ARIMA errors by exact maximum likelihood, an iterative
+    /// optimizer that stops on its convergence tolerance; a shifted series starts the optimizer from a different point,
+    /// so the two fits agree to that tolerance (measured: 5e-6 of the shifted prediction), not to rounding.
+    /// </summary>
+    protected override TargetEquivariance TranslationEquivariance => TargetEquivariance.WithinSolverTolerance(
+        2e-5, "the ARIMA-error maximum-likelihood optimizer stops on its convergence tolerance, not at the exact optimum");
+
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
         => new TimeSeriesRegression<double>();
 

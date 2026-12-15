@@ -94,6 +94,17 @@ When you name fixtures, the generator merges them into the existing `fixtures.js
 
 If you change a reference expression, the test class's `Reference` property must equal the new expression character for character. `ClassificationReferenceCoverageTests` fails on any mismatch, and on any concrete classifier that has no fixture.
 
+### Ordered logit at the MLE: `ordinal_logit.py`
+
+`ordinal_logit.py` writes `ReferenceData/ordinal_logit_reference.json` for `OrdinalLogisticRegressionReferenceTests`
+(issue #2886): the seeded data of the issue's reproduction, statsmodels `OrderedModel(distr="logit")` coefficients, cut
+points and test probabilities, and a penalized fit (0.5 * penalty * ||beta||^2, cut points unpenalized). It needs only
+numpy 2.5.5, scipy 1.18.1 and statsmodels 0.15.0 from the environment above:
+
+```sh
+.venv/Scripts/python -I scripts/reference-fixtures/ordinal_logit.py
+```
+
 ## Time series: `timeseries.py`
 
 Writes `tests/AiDotNet.Tests/ModelFamilyTests/TimeSeries/ReferenceData/timeseries_reference.json`.

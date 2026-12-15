@@ -9,6 +9,12 @@ namespace AiDotNet.Tests.ModelFamilyTests.Regression;
 
 public class ZeroInflatedRegressionTests : RegressionModelTestBase
 {
+    /// <summary>
+    /// A zero-inflated count model with a log link: multiplicative in its features and defined for counts, so the
+    /// additive, identity-link invariants do not apply. Correctness is checked by the statsmodels reference instead.
+    /// </summary>
+    protected override bool IdentityLinkInvariantsApplicable => false;
+
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
         => new ZeroInflatedRegression<double>();
 
@@ -29,6 +35,12 @@ public class ZeroInflatedRegressionTests : RegressionModelTestBase
 /// </summary>
 public class ZeroInflatedNegativeBinomialRegressionTests : RegressionModelTestBase
 {
+    /// <summary>
+    /// A zero-inflated count model with a log link: multiplicative in its features and defined for counts, so the
+    /// additive, identity-link invariants do not apply. Correctness is checked by the statsmodels reference instead.
+    /// </summary>
+    protected override bool IdentityLinkInvariantsApplicable => false;
+
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
         => new ZeroInflatedRegression<double>(new ZeroInflatedRegressionOptions
         {

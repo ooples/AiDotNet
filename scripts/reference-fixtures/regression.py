@@ -151,8 +151,8 @@ def float64_tree_apply(est, xtr, xte):
     coincide with a held-out value). Every threshold is restored to the float64 midpoint of the two training values
     it separates and the float64 row is routed through the same tree; the leaf values are scikit-learn's own.
     A held-out value exactly ON a restored midpoint (three equally spaced lattice values, the middle one absent from
-    the node) goes right: AiDotNet documents "strictly below the split value goes left", and scikit-learn has no
-    float64 rule to follow, since it only ever compares in float32.
+    the node) goes left, by scikit-learn's own comparison x <= threshold. That is also where scikit-learn's float32
+    arithmetic usually puts it: on Iris, float32(2.9) / 2 + float32(3.1) / 2 is exactly 3.0, and 3.0 goes left.
     """
     t = est.tree_
     path = est.decision_path(xtr).tocsc()
@@ -169,7 +169,7 @@ def float64_tree_apply(est, xtr, xte):
     for i, row in enumerate(xte):
         node = 0
         while t.children_left[node] != -1:
-            node = t.children_left[node] if row[t.feature[node]] < thresholds[node] else t.children_right[node]
+            node = t.children_left[node] if row[t.feature[node]] <= thresholds[node] else t.children_right[node]
         leaves[i] = node
     return leaves
 
@@ -442,21 +442,6 @@ def build(datasets):
 EXTRA_DATASETS = {}
 
 
-def write_macro():
-    """US macroeconomic quarterly series 1959Q1-2009Q3 (bundled with statsmodels), in time order: real GDP/10000,
-    3-month T-bill rate/10, target real private investment/1000. The last 40 quarters are held out, so the held-out
-    rows continue the training series."""
-    m = sm.datasets.macrodata.load_pandas().data
-    out = pd.DataFrame({"realgdp": m["realgdp"] / 10000.0, "tbilrate": m["tbilrate"] / 10.0,
-                        "realinv": m["realinv"] / 1000.0})
-    out["split"] = ["test" if i >= len(out) - 40 else "train" for i in range(len(out))]
-    out.to_csv(os.path.join(OUT_DIR, "macrodata.csv"), index=False, float_format="%.17g")
-    path = "ModelFamilyTests/Regression/ReferenceData/macrodata.csv"
-    EXTRA_DATASETS["macrodata"] = {"path": path, "source": "statsmodels.datasets.macrodata in time order; realgdp/10000, "
-                                   "tbilrate/10, target realinv/1000; the last 40 quarters held out"}
-    return path
-
-
 def har_design(rv):
     """Corsi (2009) HAR-RV regressors for every t with a full month behind it and a next value: the daily RV_t, the
     weekly mean of RV_(t-4..t), the monthly mean of RV_(t-21..t); target RV_(t+1)."""
@@ -661,31 +646,10 @@ def build_statistical(datasets):
     entry("KMeans(10, lloyd, farthest-point init from row 0) centers + LinearRegression() on [X, exp(-10 |x - c|^2)]",
           "RadialBasisFunctionRegression", d, m.predict(rbf_design(d.xte)), tol_closed_form(rbf_design(d.xtr)))
 
-    # ---- time series: lag regression with Cochrane-Orcutt, HAR-RV ----------------------------------
-    macro = Data("macrodata", write_macro())
-
-    def lag_design(x, y):
-        """[x_t, x_(t-1), y_(t-1), t] for t = 1..n-1 (trend counts the design rows from 1)."""
-        n = len(y)
-        return np.column_stack([x[1:], x[:-1], y[:-1], np.arange(1, n, dtype=float)])
-
-    xd, yd = lag_design(macro.xtr, macro.ytr), macro.ytr[1:]
-    first = sm.OLS(yd, const(xd)).fit()
-    e = first.resid
-    rho = float(sm.OLS(e[1:], e[:-1]).fit().params[0])
-    if abs(rho) >= 0.99:
-        raise SystemExit("TimeSeriesRegression reference: rho at the 0.99 clamp")
-    second = sm.OLS(yd[1:] - rho * yd[:-1], const(xd[1:] - rho * xd[:-1])).fit()
-    prev_row, prev_y, prev_x = xd[-1], macro.ytr[-1], macro.xtr[-1]
-    forecasts = []
-    for t in range(len(macro.yte)):
-        row = np.concatenate([macro.xte[t], prev_x, [prev_y], [len(yd) + t + 1.0]])
-        pred = float(second.params[0] + (row - rho * prev_row) @ second.params[1:] + rho * prev_y)
-        forecasts.append(pred)
-        prev_row, prev_y, prev_x = row, pred, macro.xte[t]
-    entry("statsmodels.OLS on [x_t, x_(t-1), y_(t-1), trend] + two-step Cochrane-Orcutt, recursive forecast",
-          "TimeSeriesRegression", macro, forecasts, tol_closed_form(xd))
-
+    # ---- time series: HAR-RV ----------------------------------------------------------------------
+    # TimeSeriesRegression is a regression with ARIMA errors; it is checked against statsmodels SARIMAX by
+    # TimeSeriesRegressionTests.ArimaErrors_RegressionCoefficientsMatchStatsmodelsSarimaxExog (an exemption in
+    # RegressionReferenceCoverageTests), so no fixture entry is written for it here.
     har = Data("har-sunspots", write_har())
     fit = sm.OLS(har.ytr, const(har.xtr)).fit()
     entry("statsmodels.OLS(RV_(t+1) ~ RV_t + RV_week + RV_month) (Corsi 2009 HAR-RV)", "HarRvModel", har,
@@ -883,13 +847,13 @@ def build_mixed_and_learned(datasets):
 # ---------------------------------------------------------------------------------------------
 
 
-def float64_route(est, xfit, x, ties_left=False):
+def float64_route(est, xfit, x, ties_left=True):
     """Leaf of every row of x when est's tree (grown on xfit, e.g. a bootstrap sample) is read in double precision.
 
     The float64_tree_apply rule, but the thresholds are restored from the rows the tree was GROWN on: a forest's tree
-    places its midpoint between the in-bag values it saw, not between all training values. ties_left sends a value
-    exactly ON a restored midpoint left, for AiDotNet models that document "not greater than the threshold goes
-    left" (DART) rather than DecisionTreeRegression's "strictly below goes left".
+    places its midpoint between the in-bag values it saw, not between all training values. ties_left (the default)
+    sends a value exactly ON a restored midpoint left, as scikit-learn's x <= threshold does and as every AiDotNet
+    tree now routes; False keeps the old "strictly below goes left" reading.
     """
     t = est.tree_
     path = est.decision_path(xfit).tocsc()

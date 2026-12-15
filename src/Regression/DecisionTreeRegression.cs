@@ -903,6 +903,9 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
         for (int i = 0; i < source.Length; i++) destination[i] = numOps.ToDouble(source[i]);
     }
 
+    /// <summary>The impurity at or below which a node is pure: double machine epsilon, scikit-learn's EPSILON.</summary>
+    private const double PureNodeImpurity = 2.220446049250313e-16;
+
     private DecisionTreeNode<T> BuildNode(
         double[][] columns, double[] yArr, int[] indices, int start, int count, int depth, SplitScratch scratch)
     {
@@ -919,7 +922,11 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
         var (bestFeature, bestThreshold, reduction, nodeVar) = UseRandomThresholds
             ? FindBestRandomSplit(columns, yArr, rows, features, Math.Max(1, _options.MinSamplesLeaf))
             : FindBestSplitFast(columns, yArr, rows, features, scratch, Math.Max(1, _options.MinSamplesLeaf));
-        if (bestFeature == -1)
+        // A pure node is a leaf, as in scikit-learn's tree builder (impurity <= EPSILON). Without this, a node whose
+        // targets are all equal still split on whichever zero-gain boundary came first: a gradient-boosting stage on
+        // Iris grew a depth-3 tree where scikit-learn grows one split, and new points were routed by those
+        // arbitrary splits.
+        if (bestFeature == -1 || nodeVar <= PureNodeImpurity)
         {
             return MakeLeaf(yArr, rows);
         }
@@ -1147,10 +1154,30 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
     /// midpoint and the upper value left where the reference sends it right. When rounding lands the midpoint on the
     /// lower value (adjacent doubles), the upper value is the only threshold that still separates the two.
     /// </summary>
+    /// <remarks>
+    /// scikit-learn sends <c>x &lt;= midpoint</c> left; this tree sends <c>x &lt; threshold</c> left. The two agree
+    /// for every x only when the threshold is the next double above the midpoint, so that is what is stored. With
+    /// the midpoint itself, a new point exactly on it went right where the reference sends it left: on Iris the
+    /// midpoint of 2.9 and 3.1 is exactly 3.0, a held-out sepal width of 3.0 was routed to the opposite leaf in
+    /// two dozen boosting stages, and GradientBoostingClassifier scored 0.900 where scikit-learn scores 0.967.
+    /// Training rows never sit between the two values, so the fitted partition is unchanged. For float and Half the
+    /// stored threshold rounds back to the midpoint, so those types still send a value exactly on it right.
+    /// </remarks>
     private static double SplitBetween(double lower, double upper)
     {
         double midpoint = lower / 2 + upper / 2;
-        return midpoint > lower ? midpoint : upper;
+        // scikit-learn's own fallback: a midpoint that rounds onto the upper value becomes the lower value.
+        if (midpoint >= upper) midpoint = lower;
+        return NextUp(midpoint);
+    }
+
+    /// <summary>The smallest double greater than <paramref name="value"/> (Math.BitIncrement, which net471 lacks).</summary>
+    private static double NextUp(double value)
+    {
+        if (double.IsNaN(value) || double.IsPositiveInfinity(value)) return value;
+        if (value == 0.0) return double.Epsilon;
+        long bits = BitConverter.DoubleToInt64Bits(value);
+        return BitConverter.Int64BitsToDouble(value > 0.0 ? bits + 1 : bits - 1);
     }
 
     /// <summary>The prediction for row <paramref name="row"/> of <paramref name="input"/>, as <see cref="Predict"/> makes it.</summary>

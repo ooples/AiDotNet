@@ -235,4 +235,22 @@ public class WordPieceTokenizerTests
     }
 
     #endregion
+    [Fact(Timeout = 60000)]
+    public async Task SpecialTokensInText_AreMatched_AndDecodeCleansPunctuation_MatchesHuggingFace()
+    {
+        await Task.Yield();
+
+        // Issue #2890 (4). HF BertTokenizer matches special tokens written in the text before basic tokenization,
+        // so [MASK] stays one token (it used to become [UNK] [UNK] [UNK]); the WordPiece decoder's cleanup removes
+        // the space before punctuation.
+        var pieces = new[] { "[PAD]", "[UNK]", "[CLS]", "[SEP]", "[MASK]", "the", "cat", "sat", "." };
+        var ids = new Dictionary<string, int>();
+        for (int i = 0; i < pieces.Length; i++) ids[pieces[i]] = i;
+        var tk = new WordPieceTokenizer(new AiDotNet.Tokenization.Vocabulary.Vocabulary(ids, "[UNK]"), new SpecialTokens());
+
+        Assert.Equal(new List<int> { 2, 5, 4, 7, 8, 3 }, tk.Encode("the [MASK] sat.").TokenIds);
+        Assert.Equal(new List<int> { 2, 5, 6, 7, 8, 3 }, tk.Encode("[CLS] the cat sat. [SEP]", new EncodingOptions { AddSpecialTokens = false }).TokenIds);
+
+        Assert.Equal("the cat sat.", tk.Decode(new List<int> { 2, 5, 6, 7, 8, 3 }));
+    }
 }

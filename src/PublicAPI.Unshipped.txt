@@ -27609,18 +27609,18 @@ AiDotNet.Deployment.Configuration.ProfilingConfig.EnableWeightEntropyCalorimeter
 AiDotNet.Deployment.Configuration.ProfilingConfig.WeightEntropyBins.get -> int
 AiDotNet.Deployment.Configuration.ProfilingConfig.WeightEntropyBins.set -> void
 AiDotNet.Diagnostics.LayerContributionEntry
-AiDotNet.Diagnostics.LayerContributionEntry.ActivationRms.get -> double
+AiDotNet.Diagnostics.LayerContributionEntry.ActivationRms.get -> double?
 AiDotNet.Diagnostics.LayerContributionEntry.ActivationRms.init -> void
-AiDotNet.Diagnostics.LayerContributionEntry.DeltaNllFromPrevious.get -> double
+AiDotNet.Diagnostics.LayerContributionEntry.DeltaNllFromPrevious.get -> double?
 AiDotNet.Diagnostics.LayerContributionEntry.DeltaNllFromPrevious.init -> void
 AiDotNet.Diagnostics.LayerContributionEntry.LayerContributionEntry() -> void
 AiDotNet.Diagnostics.LayerContributionEntry.LayerIndex.get -> int
 AiDotNet.Diagnostics.LayerContributionEntry.LayerIndex.init -> void
 AiDotNet.Diagnostics.LayerContributionEntry.LayerName.get -> string!
 AiDotNet.Diagnostics.LayerContributionEntry.LayerName.init -> void
-AiDotNet.Diagnostics.LayerContributionEntry.LogitLensNll.get -> double
+AiDotNet.Diagnostics.LayerContributionEntry.LogitLensNll.get -> double?
 AiDotNet.Diagnostics.LayerContributionEntry.LogitLensNll.init -> void
-AiDotNet.Diagnostics.LayerContributionEntry.LogitLensPerplexity.get -> double
+AiDotNet.Diagnostics.LayerContributionEntry.LogitLensPerplexity.get -> double?
 AiDotNet.Diagnostics.LayerContributionEntry.ZeroAblationDeltaNll.get -> double
 AiDotNet.Diagnostics.LayerContributionEntry.ZeroAblationDeltaNll.init -> void
 AiDotNet.Diagnostics.LossAttributionReport
@@ -27688,6 +27688,75 @@ AiDotNet.Diagnostics.TokenStratificationEntry.Perplexity.get -> double
 AiDotNet.Diagnostics.TokenStratificationEntry.TokenCount.get -> long
 AiDotNet.Diagnostics.TokenStratificationEntry.TokenCount.init -> void
 AiDotNet.Diagnostics.TokenStratificationEntry.TokenStratificationEntry() -> void
+AiDotNet.Deployment.Configuration.ProfilingConfig.EnableBitPlaneSensitivity.get -> bool
+AiDotNet.Deployment.Configuration.ProfilingConfig.EnableBitPlaneSensitivity.set -> void
+AiDotNet.Deployment.Configuration.ProfilingConfig.LossAttributionMaxLayers.get -> int
+AiDotNet.Deployment.Configuration.ProfilingConfig.LossAttributionMaxLayers.set -> void
+AiDotNet.Deployment.Configuration.ProfilingConfig.LossAttributionMaxEvalSamples.get -> int
+AiDotNet.Deployment.Configuration.ProfilingConfig.LossAttributionMaxEvalSamples.set -> void
+AiDotNet.Diagnostics.LossAttributionReport.EvaluatedSamples.get -> int?
+AiDotNet.Diagnostics.LossAttributionReport.TokenNll.get -> AiDotNet.Diagnostics.TokenNllSummary?
+AiDotNet.Diagnostics.LossAttributionReport.WeightBitEntropies.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Diagnostics.WeightBitEntropy!>?
+AiDotNet.Diagnostics.LossAttributionReport.BitPlaneSensitivities.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Diagnostics.LayerBitPlaneSensitivity!>?
+AiDotNet.Diagnostics.TokenNllSummary
+AiDotNet.Diagnostics.TokenNllSummary.ScoredTokens.get -> long
+AiDotNet.Diagnostics.TokenNllSummary.VocabularySize.get -> int
+AiDotNet.Diagnostics.TokenNllSummary.TotalNllNats.get -> double
+AiDotNet.Diagnostics.TokenNllSummary.MeanNllNats.get -> double
+AiDotNet.Diagnostics.TokenNllSummary.UniformBitsPerToken.get -> double
+AiDotNet.Diagnostics.TokenNllSummary.StoredInformationBits.get -> double
+AiDotNet.Diagnostics.TokenNllSummary.StoredInformationBitsPerToken.get -> double
+AiDotNet.Diagnostics.WeightBitEntropy
+AiDotNet.Diagnostics.WeightBitEntropy.Name.get -> string!
+AiDotNet.Diagnostics.WeightBitEntropy.ParameterCount.get -> long
+AiDotNet.Diagnostics.WeightBitEntropy.DistinctPatterns.get -> int
+AiDotNet.Diagnostics.WeightBitEntropy.PlugInEntropyBits.get -> double
+AiDotNet.Diagnostics.WeightBitEntropy.MillerMadowEntropyBits.get -> double
+AiDotNet.Diagnostics.WeightBitEntropy.SampleSizeBoundBits.get -> double
+AiDotNet.Diagnostics.WeightBitEntropy.SignEntropyBits.get -> double
+AiDotNet.Diagnostics.WeightBitEntropy.ExponentEntropyBits.get -> double
+AiDotNet.Diagnostics.WeightBitEntropy.MantissaEntropyBits.get -> double
+AiDotNet.Diagnostics.LayerBitPlaneSensitivity
+AiDotNet.Diagnostics.LayerBitPlaneSensitivity.LayerIndex.get -> int
+AiDotNet.Diagnostics.LayerBitPlaneSensitivity.LayerName.get -> string!
+AiDotNet.Diagnostics.LayerBitPlaneSensitivity.ParameterCount.get -> long
+AiDotNet.Diagnostics.LayerBitPlaneSensitivity.Fp16BaselineNllNats.get -> double
+AiDotNet.Diagnostics.LayerBitPlaneSensitivity.Fp16BaselineRefitNllNats.get -> double
+AiDotNet.Diagnostics.LayerBitPlaneSensitivity.Fp16BaselineInverseTemperature.get -> double
+AiDotNet.Diagnostics.LayerBitPlaneSensitivity.Bits.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Diagnostics.BitPlaneSensitivityEntry!>!
+AiDotNet.Diagnostics.BitPlaneSensitivityEntry
+AiDotNet.Diagnostics.BitPlaneSensitivityEntry.BitIndex.get -> int
+AiDotNet.Diagnostics.BitPlaneSensitivityEntry.Field.get -> string!
+AiDotNet.Diagnostics.BitPlaneSensitivityEntry.ProbedNllNats.get -> double
+AiDotNet.Diagnostics.BitPlaneSensitivityEntry.DeltaNllNats.get -> double
+AiDotNet.Diagnostics.BitPlaneSensitivityEntry.RefitNllNats.get -> double
+AiDotNet.Diagnostics.BitPlaneSensitivityEntry.RefitInverseTemperature.get -> double
+AiDotNet.Diagnostics.BitPlaneSensitivityEntry.BoundedDeltaNllNats.get -> double
+AiDotNet.Diagnostics.LossAttributionAnalyzer
+static AiDotNet.Diagnostics.LossAttributionAnalyzer.ComputeWeightBitEntropy(string! name, System.ReadOnlySpan<float> weights) -> AiDotNet.Diagnostics.WeightBitEntropy!
+static AiDotNet.Diagnostics.LossAttributionAnalyzer.ComputeHalfBitEntropy(string! name, System.ReadOnlySpan<ushort> halfBits) -> AiDotNet.Diagnostics.WeightBitEntropy!
+static AiDotNet.Diagnostics.LossAttributionAnalyzer.ComputeTokenNll(System.ReadOnlySpan<float> logits, int vocabularySize, System.ReadOnlySpan<int> targets) -> double[]!
+static AiDotNet.Diagnostics.LossAttributionAnalyzer.SummarizeTokenNll(System.ReadOnlySpan<double> tokenNllNats, int vocabularySize) -> AiDotNet.Diagnostics.TokenNllSummary!
+static AiDotNet.Diagnostics.LossAttributionAnalyzer.FitInverseTemperature(System.ReadOnlySpan<float> logits, int vocabularySize, System.ReadOnlySpan<int> targets, out double refitMeanNllNats) -> double
+static AiDotNet.Diagnostics.LossAttributionAnalyzer.MeasureBitPlaneSensitivity(int layerIndex, string! layerName, float[]! weights, System.Action<float[]!>! applyWeights, System.Func<float[]!>! evaluateLogits, int[]! targets, int vocabularySize, int seed) -> AiDotNet.Diagnostics.LayerBitPlaneSensitivity!
+static AiDotNet.Diagnostics.LossAttributionAnalyzer.StratifyByBounds(System.ReadOnlySpan<double> tokenNlls, System.ReadOnlySpan<int> keys, System.ReadOnlySpan<int> upperBounds, System.Collections.Generic.IReadOnlyList<string!>! labels) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Diagnostics.TokenStratificationEntry!>!
+AiDotNet.Diagnostics.LossAttributionReport.EvaluationSplit.get -> string?
+AiDotNet.Diagnostics.LossAttributionReport.Error.get -> string?
+AiDotNet.Diagnostics.LossAttributionReport.Notes.get -> System.Collections.Generic.IReadOnlyList<string!>!
+AiDotNet.Diagnostics.TokenNllSummary.IgnoredTokens.get -> long
+AiDotNet.Diagnostics.LossAttributionReport.EvaluationSplit.init -> void
+AiDotNet.Diagnostics.LossAttributionReport.Error.init -> void
+AiDotNet.Diagnostics.LossAttributionReport.Notes.init -> void
+AiDotNet.Diagnostics.LossAttributionReport.EvaluatedSamples.init -> void
+AiDotNet.Diagnostics.LossAttributionReport.TokenNll.init -> void
+AiDotNet.Diagnostics.LossAttributionReport.WeightBitEntropies.init -> void
+AiDotNet.Diagnostics.LossAttributionReport.BitPlaneSensitivities.init -> void
+AiDotNet.Diagnostics.LayerContributionEntry.ParameterCount.get -> long
+AiDotNet.Diagnostics.LayerContributionEntry.ParameterCount.init -> void
+AiDotNet.Diagnostics.LayerContributionEntry.BaselineNll.get -> double
+AiDotNet.Diagnostics.LayerContributionEntry.BaselineNll.init -> void
+AiDotNet.Diagnostics.LayerContributionEntry.ZeroAblatedNll.get -> double
+AiDotNet.Diagnostics.LayerContributionEntry.ZeroAblatedNll.init -> void
 AiDotNet.Diagnostics.WeightEntropySummary
 AiDotNet.Diagnostics.WeightEntropySummary.CodewordFlipRate.get -> double?
 AiDotNet.Diagnostics.WeightEntropySummary.CodewordFlipRate.init -> void
@@ -28117,6 +28186,8 @@ AiDotNet.Tokenization.Algorithms.SentencePieceAddedToken.SentencePieceAddedToken
 AiDotNet.Tokenization.Algorithms.SentencePieceAddedToken.Special.get -> bool
 override AiDotNet.Tokenization.Algorithms.SentencePieceModelTokenizer.EncodesEmptyText.get -> bool
 override AiDotNet.Tokenization.Algorithms.SentencePieceModelTokenizer.SpecialTokensAddedCount.get -> int
+override AiDotNet.Tokenization.Algorithms.UnigramTokenizer.AddSpecialTokensToSequence(System.Collections.Generic.List<string!>! tokens) -> System.Collections.Generic.List<string!>!
+override AiDotNet.Tokenization.Algorithms.UnigramTokenizer.SpecialTokensAddedCount.get -> int
 virtual AiDotNet.Tokenization.Core.TokenizerBase.EncodesEmptyText.get -> bool
 virtual AiDotNet.Tokenization.Core.TokenizerBase.SpecialTokensAddedCount.get -> int
 AiDotNet.Diffusion.VideoDiffusionModelBase<T>.NoiseImageLatentIntoEveryFrame(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! noise, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! imageLatent, int timestep) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
@@ -28277,6 +28348,18 @@ override AiDotNet.TimeSeries.NHiTSModel<T>.DeserializeCore(System.IO.BinaryReade
 override AiDotNet.TimeSeries.NHiTSModel<T>.SerializeCore(System.IO.BinaryWriter! writer) -> void
 override AiDotNet.TimeSeries.NLinearModel<T>.DeserializeCore(System.IO.BinaryReader! reader) -> void
 override AiDotNet.TimeSeries.NLinearModel<T>.SerializeCore(System.IO.BinaryWriter! writer) -> void
+AiDotNet.Classification.Ordinal.OrdinalLogisticRegression<T>.OrdinalLogisticRegression(AiDotNet.Models.Options.OrdinalLogisticRegressionOptions<T>? options = null) -> void
+override AiDotNet.Classification.Ordinal.OrdinalLogisticRegression<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
+AiDotNet.Models.Options.OrdinalLogisticRegressionOptions<T>
+AiDotNet.Models.Options.OrdinalLogisticRegressionOptions<T>.OrdinalLogisticRegressionOptions() -> void
+AiDotNet.Models.Options.OrdinalLogisticRegressionOptions<T>.MaxIterations.get -> int
+AiDotNet.Models.Options.OrdinalLogisticRegressionOptions<T>.MaxIterations.set -> void
+AiDotNet.Models.Options.OrdinalLogisticRegressionOptions<T>.Tolerance.get -> double
+AiDotNet.Models.Options.OrdinalLogisticRegressionOptions<T>.Tolerance.set -> void
+AiDotNet.Models.Options.OrdinalLogisticRegressionOptions<T>.Regularization.get -> double
+AiDotNet.Models.Options.OrdinalLogisticRegressionOptions<T>.Regularization.set -> void
+*REMOVED*AiDotNet.Classification.Ordinal.OrdinalLogisticRegression<T>.OrdinalLogisticRegression(AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? optimizer = null, int maxIterations = 1000, double tolerance = 1E-06, double regularization = 0, int? seed = null) -> void
+*REMOVED*AiDotNet.Classification.Ordinal.OrdinalLogisticRegression<T>.OrdinalLogisticRegression(double learningRate, int maxIterations = 1000, double tolerance = 1E-06, double regularization = 0, int? seed = null) -> void
 *REMOVED*AiDotNet.Clustering.Base.ClusteringBase<T>.MergeDegenerateClusters(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x) -> void
 override AiDotNet.Finance.Portfolio.HierarchicalRiskParity<T>.OptimizeWeights(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expectedReturns, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! covariance) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 static AiDotNet.Finance.Portfolio.HierarchicalRiskParity<T>.Allocate(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! covariance) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
@@ -28293,6 +28376,26 @@ virtual AiDotNet.Diffusion.Control.ControlNetSD3Model<T>.GenerateWithControl(str
 virtual AiDotNet.Diffusion.Control.ControlNetInpaintingModel<T>.InpaintWithControl(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! mask, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! controlImage, string! prompt, string? negativePrompt = null, int numInferenceSteps = 50, double? guidanceScale = null, double conditioningStrength = 1, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 virtual AiDotNet.Diffusion.Control.ControlNetUnionProModel<T>.GenerateWithControl(string! prompt, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! controlImage, AiDotNet.Diffusion.Control.ControlType controlType, string? negativePrompt = null, int width = 512, int height = 512, int numInferenceSteps = 50, double? guidanceScale = null, double conditioningStrength = 1, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 virtual AiDotNet.Diffusion.Control.ControlNetUnionProModel<T>.GenerateWithMultiControl(string! prompt, AiDotNet.Tensors.LinearAlgebra.Tensor<T>![]! controlImages, AiDotNet.Diffusion.Control.ControlType[]! controlTypes, string? negativePrompt = null, int width = 512, int height = 512, int numInferenceSteps = 50, double? guidanceScale = null, double conditioningStrength = 1, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Augmentation.Image.LongestMaxSize<T>.ApplyWithTransformParams(AiDotNet.Augmentation.Image.ImageTensor<T>! data, AiDotNet.Augmentation.AugmentationContext<T>! context) -> (AiDotNet.Augmentation.Image.ImageTensor<T>! data, System.Collections.Generic.IDictionary<string!, object!>! parameters)
+override AiDotNet.Augmentation.Image.LongestMaxSize<T>.TransformBoundingBox(AiDotNet.Augmentation.Image.BoundingBox<T>! box, System.Collections.Generic.IDictionary<string!, object!>! transformParams, AiDotNet.Augmentation.AugmentationContext<T>! context) -> AiDotNet.Augmentation.Image.BoundingBox<T>!
+override AiDotNet.Augmentation.Image.LongestMaxSize<T>.TransformKeypoint(AiDotNet.Augmentation.Image.Keypoint<T>! keypoint, System.Collections.Generic.IDictionary<string!, object!>! transformParams, AiDotNet.Augmentation.AugmentationContext<T>! context) -> AiDotNet.Augmentation.Image.Keypoint<T>!
+override AiDotNet.Augmentation.Image.LongestMaxSize<T>.TransformMask(AiDotNet.Augmentation.Image.SegmentationMask<T>! mask, System.Collections.Generic.IDictionary<string!, object!>! transformParams, AiDotNet.Augmentation.AugmentationContext<T>! context) -> AiDotNet.Augmentation.Image.SegmentationMask<T>!
+override AiDotNet.Augmentation.Image.PadToSquare<T>.ApplyWithTransformParams(AiDotNet.Augmentation.Image.ImageTensor<T>! data, AiDotNet.Augmentation.AugmentationContext<T>! context) -> (AiDotNet.Augmentation.Image.ImageTensor<T>! data, System.Collections.Generic.IDictionary<string!, object!>! parameters)
+override AiDotNet.Augmentation.Image.PadToSquare<T>.TransformBoundingBox(AiDotNet.Augmentation.Image.BoundingBox<T>! box, System.Collections.Generic.IDictionary<string!, object!>! transformParams, AiDotNet.Augmentation.AugmentationContext<T>! context) -> AiDotNet.Augmentation.Image.BoundingBox<T>!
+override AiDotNet.Augmentation.Image.PadToSquare<T>.TransformKeypoint(AiDotNet.Augmentation.Image.Keypoint<T>! keypoint, System.Collections.Generic.IDictionary<string!, object!>! transformParams, AiDotNet.Augmentation.AugmentationContext<T>! context) -> AiDotNet.Augmentation.Image.Keypoint<T>!
+override AiDotNet.Augmentation.Image.PadToSquare<T>.TransformMask(AiDotNet.Augmentation.Image.SegmentationMask<T>! mask, System.Collections.Generic.IDictionary<string!, object!>! transformParams, AiDotNet.Augmentation.AugmentationContext<T>! context) -> AiDotNet.Augmentation.Image.SegmentationMask<T>!
+override AiDotNet.Augmentation.Image.Resize<T>.ApplyWithTransformParams(AiDotNet.Augmentation.Image.ImageTensor<T>! data, AiDotNet.Augmentation.AugmentationContext<T>! context) -> (AiDotNet.Augmentation.Image.ImageTensor<T>! data, System.Collections.Generic.IDictionary<string!, object!>! parameters)
+override AiDotNet.Augmentation.Image.Resize<T>.TransformBoundingBox(AiDotNet.Augmentation.Image.BoundingBox<T>! box, System.Collections.Generic.IDictionary<string!, object!>! transformParams, AiDotNet.Augmentation.AugmentationContext<T>! context) -> AiDotNet.Augmentation.Image.BoundingBox<T>!
+override AiDotNet.Augmentation.Image.Resize<T>.TransformKeypoint(AiDotNet.Augmentation.Image.Keypoint<T>! keypoint, System.Collections.Generic.IDictionary<string!, object!>! transformParams, AiDotNet.Augmentation.AugmentationContext<T>! context) -> AiDotNet.Augmentation.Image.Keypoint<T>!
+override AiDotNet.Augmentation.Image.Resize<T>.TransformMask(AiDotNet.Augmentation.Image.SegmentationMask<T>! mask, System.Collections.Generic.IDictionary<string!, object!>! transformParams, AiDotNet.Augmentation.AugmentationContext<T>! context) -> AiDotNet.Augmentation.Image.SegmentationMask<T>!
+override AiDotNet.Augmentation.Image.ResizeWithAspectRatio<T>.ApplyWithTransformParams(AiDotNet.Augmentation.Image.ImageTensor<T>! data, AiDotNet.Augmentation.AugmentationContext<T>! context) -> (AiDotNet.Augmentation.Image.ImageTensor<T>! data, System.Collections.Generic.IDictionary<string!, object!>! parameters)
+override AiDotNet.Augmentation.Image.ResizeWithAspectRatio<T>.TransformBoundingBox(AiDotNet.Augmentation.Image.BoundingBox<T>! box, System.Collections.Generic.IDictionary<string!, object!>! transformParams, AiDotNet.Augmentation.AugmentationContext<T>! context) -> AiDotNet.Augmentation.Image.BoundingBox<T>!
+override AiDotNet.Augmentation.Image.ResizeWithAspectRatio<T>.TransformKeypoint(AiDotNet.Augmentation.Image.Keypoint<T>! keypoint, System.Collections.Generic.IDictionary<string!, object!>! transformParams, AiDotNet.Augmentation.AugmentationContext<T>! context) -> AiDotNet.Augmentation.Image.Keypoint<T>!
+override AiDotNet.Augmentation.Image.ResizeWithAspectRatio<T>.TransformMask(AiDotNet.Augmentation.Image.SegmentationMask<T>! mask, System.Collections.Generic.IDictionary<string!, object!>! transformParams, AiDotNet.Augmentation.AugmentationContext<T>! context) -> AiDotNet.Augmentation.Image.SegmentationMask<T>!
+override AiDotNet.Augmentation.Image.SmallestMaxSize<T>.ApplyWithTransformParams(AiDotNet.Augmentation.Image.ImageTensor<T>! data, AiDotNet.Augmentation.AugmentationContext<T>! context) -> (AiDotNet.Augmentation.Image.ImageTensor<T>! data, System.Collections.Generic.IDictionary<string!, object!>! parameters)
+override AiDotNet.Augmentation.Image.SmallestMaxSize<T>.TransformBoundingBox(AiDotNet.Augmentation.Image.BoundingBox<T>! box, System.Collections.Generic.IDictionary<string!, object!>! transformParams, AiDotNet.Augmentation.AugmentationContext<T>! context) -> AiDotNet.Augmentation.Image.BoundingBox<T>!
+override AiDotNet.Augmentation.Image.SmallestMaxSize<T>.TransformKeypoint(AiDotNet.Augmentation.Image.Keypoint<T>! keypoint, System.Collections.Generic.IDictionary<string!, object!>! transformParams, AiDotNet.Augmentation.AugmentationContext<T>! context) -> AiDotNet.Augmentation.Image.Keypoint<T>!
+override AiDotNet.Augmentation.Image.SmallestMaxSize<T>.TransformMask(AiDotNet.Augmentation.Image.SegmentationMask<T>! mask, System.Collections.Generic.IDictionary<string!, object!>! transformParams, AiDotNet.Augmentation.AugmentationContext<T>! context) -> AiDotNet.Augmentation.Image.SegmentationMask<T>!
 AiDotNet.Interfaces.INoiseSchedulerTrainingTarget<T>
 AiDotNet.Interfaces.INoiseSchedulerTrainingTarget<T>.GetTrainingTarget(AiDotNet.Tensors.LinearAlgebra.Vector<T>! originalSample, AiDotNet.Tensors.LinearAlgebra.Vector<T>! noise, int timestep) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 AiDotNet.Diffusion.Schedulers.FlowMatchingScheduler<T>.GetTrainingTarget(AiDotNet.Tensors.LinearAlgebra.Vector<T>! originalSample, AiDotNet.Tensors.LinearAlgebra.Vector<T>! noise, int timestep) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
@@ -28304,3 +28407,5 @@ AiDotNet.Diffusion.Schedulers.EulerAncestralDiscreteScheduler<T>.InitialNoiseSig
 AiDotNet.Diffusion.Schedulers.EulerAncestralDiscreteScheduler<T>.ScaleModelInput(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! sample, int timestep) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 AiDotNet.Diffusion.Schedulers.DPMSolverSDEScheduler<T>.InitialNoiseSigma.get -> T
 AiDotNet.Diffusion.Schedulers.DPMSolverSDEScheduler<T>.ScaleModelInput(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! sample, int timestep) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.Audio.Features.ChromaOptions.NumOctaves.get -> int
+*REMOVED*AiDotNet.Audio.Features.ChromaOptions.NumOctaves.set -> void

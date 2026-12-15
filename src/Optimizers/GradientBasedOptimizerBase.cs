@@ -448,7 +448,16 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// True when the regularization was chosen by the caller (options or <see cref="SetRegularization"/>) rather than
     /// left at the options' default. See <c>GradientBasedOptimizerOptions.RegularizationExplicitlySet</c>.
     /// </summary>
-    internal bool RegularizationExplicitlyConfigured { get; private set; }
+    internal bool RegularizationExplicitlyConfigured
+    {
+        // The default L2 is shared with the options, so a strength a caller sets on it after construction counts too.
+        get => _regularizationExplicitlyConfigured
+            || (Regularization is not null
+                && GradientBasedOptimizerOptions<T, TInput, TOutput>.DefaultRegularizationWasChanged(Regularization));
+        private set => _regularizationExplicitlyConfigured = value;
+    }
+
+    private bool _regularizationExplicitlyConfigured;
 
     /// <summary>
     /// The global-norm threshold this optimizer's own tape step clips gradients to, on top of whatever the network
@@ -2114,7 +2123,14 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         TOutput y)
     {
         using var __trainingSet = NeuralNetworks.NeuralNetworkBase<T>.ScopeTrainingSetExamples(_fitTrainingSetExamples, _fitToken);
-        string cacheKey = GenerateGradientCacheKey(solution, X, y);
+        // A neural network trains with only the regularization its caller chose, on every path: its own step, the
+        // fused step and the streaming loop never apply the options' implicit L2 default, so this path does not either.
+        bool applyRegularization = RegularizationExplicitlyConfigured
+            || solution is not NeuralNetworks.NeuralNetworkBase<T>;
+        // The cached gradient is the regularized one, so the key carries the regularization that went into it: two
+        // optimizers sharing a cache (copied options) must not hand an unregularized gradient to one that regularizes,
+        // nor one regularized at another strength.
+        string cacheKey = GenerateGradientCacheKey(solution, X, y) + RegularizationCacheKeySuffix(applyRegularization);
         var cachedGradient = GradientCache.GetCachedGradient(cacheKey);
         if (cachedGradient != null)
         {
@@ -2294,6 +2310,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         // got past its first batch step).
         Vector<T> Regularize(Vector<T> g)
         {
+            if (!applyRegularization) return g;
             if (Regularization is RegularizationNs.RegularizationBase<T, TInput, TOutput> regBase)
                 return regBase.Regularize(g, parameters);
             // External IRegularization implementations: route through the
@@ -3100,6 +3117,21 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
 
         return $"{model.GetType().Name}_{InputHelper<T, TInput>.GetBatchSize(X)}_{InputHelper<T, TInput>.GetInputSize(X)}"
             + $"_{GradientOptions.GetType().Name}_{modelIdentity:X8}_{xIdentity:X8}_{yIdentity:X8}_{paramFingerprint:X16}";
+    }
+
+    /// <summary>The part of the gradient-cache key that names the regularization a cached gradient carries.</summary>
+    private string RegularizationCacheKeySuffix(bool applyRegularization)
+    {
+        if (!applyRegularization || Regularization is null) return "_reg-none";
+        int identity = System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(Regularization);
+        if (Regularization is RegularizationNs.RegularizationBase<T, TInput, TOutput> regBase)
+        {
+            var options = regBase.GetOptions();
+            return FormattableString.Invariant(
+                $"_reg-{Regularization.GetType().Name}-{identity:X8}-{options.Type}-{options.Strength:R}-{options.L1Ratio:R}");
+        }
+
+        return $"_reg-{Regularization.GetType().Name}-{identity:X8}";
     }
 
     /// <summary>

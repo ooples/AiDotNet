@@ -322,10 +322,53 @@ namespace AiDotNet.Tokenization.Algorithms
             if (string.IsNullOrEmpty(text))
                 return new List<string>();
 
+            // Special tokens written in the text ([MASK], [CLS], [SEP], ...) are matched first, on the raw text and
+            // longest first, and emitted verbatim; only the spans between them go through basic tokenization, as Hugging
+            // Face matches added special tokens before the normalizer and pre-tokenizer (BpeTokenizer does the same).
+            var specials = SpecialTokens.GetAllSpecialTokens()
+                .Where(s => !string.IsNullOrEmpty(s))
+                .Distinct(StringComparer.Ordinal)
+                .OrderByDescending(s => s.Length)
+                .ToList();
+
             var outputTokens = new List<string>();
-            foreach (var word in BasicTokenize(text, _lowercase, _stripAccents))
-                outputTokens.AddRange(TokenizeWord(word));
+            int spanStart = 0;
+            int pos = 0;
+            while (pos < text.Length)
+            {
+                string? special = null;
+                foreach (var candidate in specials)
+                {
+                    if (string.CompareOrdinal(text, pos, candidate, 0, candidate.Length) == 0)
+                    {
+                        special = candidate;
+                        break;
+                    }
+                }
+
+                if (special is null)
+                {
+                    pos++;
+                    continue;
+                }
+
+                TokenizeSpan(text.Substring(spanStart, pos - spanStart), outputTokens);
+                outputTokens.Add(special);
+                pos += special.Length;
+                spanStart = pos;
+            }
+
+            TokenizeSpan(text.Substring(spanStart), outputTokens);
             return outputTokens;
+        }
+
+        private void TokenizeSpan(string span, List<string> outputTokens)
+        {
+            if (span.Length == 0)
+                return;
+
+            foreach (var word in BasicTokenize(span, _lowercase, _stripAccents))
+                outputTokens.AddRange(TokenizeWord(word));
         }
 
         /// <summary>
@@ -393,7 +436,10 @@ namespace AiDotNet.Tokenization.Algorithms
         }
 
         /// <summary>
-        /// Cleans up tokens and converts them back to text.
+        /// Cleans up tokens and converts them back to text, as the Hugging Face WordPiece decoder does with
+        /// <c>cleanup = true</c> (the BERT default): continuation prefixes are removed, other tokens are joined
+        /// with a space, and each token's tokenization spaces are cleaned (no space before punctuation or before
+        /// English contractions).
         /// </summary>
         protected override string CleanupTokens(List<string> tokens)
         {
@@ -401,21 +447,33 @@ namespace AiDotNet.Tokenization.Algorithms
                 return string.Empty;
 
             var result = new StringBuilder();
-            foreach (var token in tokens)
+            for (int i = 0; i < tokens.Count; i++)
             {
-                if (token.StartsWith(_continuingSubwordPrefix))
-                {
-                    result.Append(token.Substring(_continuingSubwordPrefix.Length));
-                }
+                var token = tokens[i];
+                string piece;
+                if (token.StartsWith(_continuingSubwordPrefix, StringComparison.Ordinal))
+                    piece = token.Substring(_continuingSubwordPrefix.Length);
                 else
-                {
-                    if (result.Length > 0)
-                        result.Append(' ');
-                    result.Append(token);
-                }
+                    piece = i > 0 ? " " + token : token;
+
+                result.Append(CleanupTokenizationSpaces(piece));
             }
 
             return result.ToString();
         }
+
+        // tokenizers' decoders::wordpiece::cleanup, applied to each decoded token.
+        private static string CleanupTokenizationSpaces(string piece) =>
+            piece.Replace(" .", ".")
+                .Replace(" ?", "?")
+                .Replace(" !", "!")
+                .Replace(" ,", ",")
+                .Replace(" ' ", "'")
+                .Replace(" n't", "n't")
+                .Replace(" 'm", "'m")
+                .Replace(" do not", " don't")
+                .Replace(" 's", "'s")
+                .Replace(" 've", "'ve")
+                .Replace(" 're", "'re");
     }
 }

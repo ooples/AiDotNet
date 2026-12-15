@@ -402,6 +402,27 @@ public sealed class ModelStateRegistry<T>
         public bool RestoreAfterParameters;
         // Read from older payloads, never written: the value now travels elsewhere in the payload.
         public bool ReadOnly;
+        // Every payload of the current format carries it; one without it is rejected on load.
+        public bool Required;
+    }
+
+    /// <summary>
+    /// Requires every payload to carry an already-declared entry: <see cref="StageAll"/> throws
+    /// <see cref="InvalidDataException"/> when the state block lacks it, before anything is installed. Entries not
+    /// marked keep restoring from payloads without them. Emitted by the state generator for members marked
+    /// <see cref="AiDotNet.Attributes.RequiredStateAttribute"/>.
+    /// </summary>
+    /// <param name="name">The name the entry was declared under.</param>
+    internal void RequiredInPayload(string name)
+    {
+        foreach (var entry in _entries)
+        {
+            if (!string.Equals(entry.Name, name, StringComparison.Ordinal)) continue;
+            entry.Required = true;
+            return;
+        }
+
+        throw new ArgumentException($"State '{name}' is not declared on this model.", nameof(name));
     }
 
     /// <summary>
@@ -3134,6 +3155,7 @@ public sealed class ModelStateRegistry<T>
         // Stage every entry first, then commit: nothing is installed until the whole block has been read and
         // validated, so a corrupt or truncated entry leaves the target exactly as it was.
         var commits = new List<Action>(count);
+        var present = new HashSet<string>(StringComparer.Ordinal);
         try
         {
             for (int i = 0; i < count; i++)
@@ -3145,6 +3167,7 @@ public sealed class ModelStateRegistry<T>
                 var bytes = reader.ReadBytes(length);
                 if (bytes.Length != length)
                     throw new InvalidDataException($"State '{name}' is truncated: expected {length} bytes, got {bytes.Length}.");
+                present.Add(name);
 
                 if (!byName.TryGetValue(name, out var entry)
                     || (restoreAfterParameters.HasValue
@@ -3156,6 +3179,15 @@ public sealed class ModelStateRegistry<T>
                 using var buffer = new MemoryStream(bytes);
                 using var inner = new BinaryReader(buffer, System.Text.Encoding.UTF8, leaveOpen: true);
                 commits.Add(entry.Stage(inner));
+            }
+
+            foreach (var entry in _entries)
+            {
+                if (!entry.Required || present.Contains(entry.Name)) continue;
+                if (restoreAfterParameters.HasValue && entry.RestoreAfterParameters != restoreAfterParameters.Value) continue;
+                throw new InvalidDataException(
+                    $"State '{entry.Name}' is required but missing from the payload: it was not written by this " +
+                    "version of the model. Refit the model and save it again.");
             }
         }
         catch

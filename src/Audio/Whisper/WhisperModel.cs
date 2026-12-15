@@ -409,7 +409,7 @@ public partial class WhisperModel<T> : AudioNeuralNetworkBase<T>, ISpeechRecogni
             hopLength: WhisperHopLength, // Whisper uses 10ms hop at 16kHz
             fMin: 0,
             fMax: 8000,     // Whisper limits to 8kHz
-            logMel: true);
+            logMel: false); // mel power: PreprocessAudio applies Whisper's own log scale
 
         MelSpec = _melSpectrogram;
 
@@ -529,7 +529,7 @@ public partial class WhisperModel<T> : AudioNeuralNetworkBase<T>, ISpeechRecogni
             hopLength: WhisperHopLength,
             fMin: 0,
             fMax: 8000,
-            logMel: true);
+            logMel: false); // mel power: PreprocessAudio applies Whisper's own log scale
 
         MelSpec = _melSpectrogram;
 
@@ -822,14 +822,66 @@ public partial class WhisperModel<T> : AudioNeuralNetworkBase<T>, ISpeechRecogni
         int targetLength = SampleRate * _maxAudioLengthSeconds;
         var paddedAudio = PadOrTruncate(rawAudio, targetLength);
 
-        // Compute mel spectrogram
-        var melSpec = _melSpectrogram.Forward(paddedAudio);
-
         // OpenAI Whisper computes a centered 400-point STFT and removes its
         // final time frame (`stft[..., :-1]`), leaving exactly 3000 frames for
         // a 30-second chunk (and proportionally fewer for shorter chunks).
         int expectedFrames = targetLength / WhisperHopLength;
-        return TrimMelFrames(melSpec, expectedFrames);
+
+        // whisper.audio.log_mel_spectrogram exactly (the release's mel filters, periodic Hann, log10 floored at
+        // 1e-10, clamped to max - 8, then (x + 4) / 4), which is the input a Whisper encoder (an ONNX export of the
+        // released weights included) was trained on. The dB scale this fed before ranged over -80..+34 instead of
+        // about -1..1.5.
+        if (SampleRate == WhisperSampleRate && _numMels is 80 or 128)
+        {
+            if (paddedAudio.Rank == 1)
+                return TrimMelFrames(WhisperLogMel(paddedAudio), expectedFrames);
+
+            int batch = paddedAudio.Shape[0];
+            var items = new Tensor<T>[batch];
+            for (int b = 0; b < batch; b++)
+            {
+                var row = Engine.TensorSlice(paddedAudio, [b, 0], [1, paddedAudio.Shape[1]]);
+                items[b] = TrimMelFrames(WhisperLogMel(row), expectedFrames);
+            }
+            return Engine.TensorStack(items, 0);
+        }
+
+        // Other configurations have no released filter table: the same log scale over this model's mel power.
+        return TrimMelFrames(WhisperLogScale(_melSpectrogram.Forward(paddedAudio)), expectedFrames);
+    }
+
+    private const int WhisperSampleRate = 16000;
+
+    /// <summary><see cref="OpenAiWhisperTranscriber{T}.LogMelSpectrogram(Tensor{T}, int, int)"/> of one waveform,
+    /// frame-major: <c>[frames, NumMels]</c>.</summary>
+    private Tensor<T> WhisperLogMel(Tensor<T> audio)
+    {
+        var mel = OpenAiWhisperTranscriber<T>.LogMelSpectrogram(audio, _numMels);
+        return Engine.TensorTranspose(mel).Contiguous();
+    }
+
+    /// <summary>Whisper's log scale on a mel power spectrogram <c>[frames, mels]</c> or <c>[batch, frames, mels]</c>:
+    /// x = log10(max(p, 1e-10)), x = max(x, max(x) - 8) per waveform, (x + 4) / 4.</summary>
+    private Tensor<T> WhisperLogScale(Tensor<T> power)
+    {
+        if (power.Rank == 3)
+        {
+            var items = new Tensor<T>[power.Shape[0]];
+            for (int b = 0; b < items.Length; b++)
+            {
+                var item = Engine.Reshape(
+                    Engine.TensorSlice(power, [b, 0, 0], [1, power.Shape[1], power.Shape[2]]),
+                    [power.Shape[1], power.Shape[2]]);
+                items[b] = WhisperLogScale(item);
+            }
+            return Engine.TensorStack(items, 0);
+        }
+
+        using var noGrad = new Tensors.Engines.Autodiff.NoGradScope<T>();
+        var log = Engine.TensorLog10(Engine.TensorMax(power, NumOps.FromDouble(1e-10)));
+        T max = Engine.TensorMaxValue(log);
+        var clipped = Engine.TensorMax(log, NumOps.Subtract(max, NumOps.FromDouble(8.0)));
+        return Engine.TensorDivideScalar(Engine.TensorAddScalar(clipped, NumOps.FromDouble(4.0)), NumOps.FromDouble(4.0));
     }
 
     /// <summary>

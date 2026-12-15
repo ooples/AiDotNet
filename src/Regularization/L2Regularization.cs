@@ -28,6 +28,9 @@ namespace AiDotNet.Regularization;
 [PipelineStage(PipelineStage.Training)]
 public class L2Regularization<T, TInput, TOutput> : RegularizationBase<T, TInput, TOutput>
 {
+    /// <summary>The strength an L2 regularization created without options uses.</summary>
+    internal const double DefaultStrength = 0.01;
+
     /// <summary>
     /// Initializes a new instance of the L2Regularization class with optional custom options.
     /// </summary>
@@ -46,7 +49,7 @@ public class L2Regularization<T, TInput, TOutput> : RegularizationBase<T, TInput
     public L2Regularization(RegularizationOptions? options = null) : base(options ?? new RegularizationOptions
     {
         Type = RegularizationType.L2,
-        Strength = 0.01, // Default L2 regularization strength
+        Strength = DefaultStrength,
         L1Ratio = 0.0  // For L2, this should always be 0.0
     })
     {

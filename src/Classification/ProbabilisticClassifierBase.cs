@@ -45,11 +45,12 @@ public abstract class ProbabilisticClassifierBase<T> : ClassifierBase<T>, IProba
     /// Predicts class labels for the given input data by taking the argmax of probabilities.
     /// </summary>
     /// <param name="input">The input features matrix where each row is an example and each column is a feature.</param>
-    /// <returns>A vector of predicted class indices for each input example.</returns>
+    /// <returns>The predicted class label (a value of <see cref="ClassifierBase{T}.ClassLabels"/>) for each input example.</returns>
     /// <remarks>
     /// <para>
     /// This implementation uses the argmax of the probability distribution to determine
-    /// the predicted class. For binary classification with a custom decision threshold,
+    /// the predicted class, and returns that class's original label, as scikit-learn's predict returns
+    /// classes_[argmax]. Probability column k belongs to ClassLabels[k]. For binary classification with a custom decision threshold,
     /// you may want to use PredictProbabilities() directly and apply your own threshold.
     /// </para>
     /// <para>
@@ -57,7 +58,7 @@ public abstract class ProbabilisticClassifierBase<T> : ClassifierBase<T>, IProba
     /// This method picks the class with the highest probability for each sample.
     ///
     /// For example, if the probabilities are [0.1, 0.7, 0.2] for classes [A, B, C],
-    /// this method returns class B (index 1) because it has the highest probability (0.7).
+    /// this method returns the label of class B because it has the highest probability (0.7).
     /// </para>
     /// </remarks>
     public override Vector<T> Predict(Matrix<T> input)
@@ -73,11 +74,12 @@ public abstract class ProbabilisticClassifierBase<T> : ClassifierBase<T>, IProba
             return new Vector<T>(0);
         }
 
-        // Arg-max over the first NumClasses columns, returned as the class index value.
+        // Arg-max over the first NumClasses columns, returned as that class's original label (issue #2886: the
+        // index used to be returned, so labels other than 0..K-1 came back renamed).
         var classScores = probabilities.Columns == NumClasses
             ? probabilities
             : probabilities.GetSubMatrix(0, 0, probabilities.Rows, NumClasses);
-        return ClassIndicesToValues(ArgMaxRows(classScores), NumClasses);
+        return ClassIndicesToLabels(ArgMaxRows(classScores));
     }
 
     /// <summary>

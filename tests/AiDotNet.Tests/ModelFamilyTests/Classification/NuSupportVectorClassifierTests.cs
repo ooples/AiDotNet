@@ -15,4 +15,9 @@ public class NuSupportVectorClassifierTests : ClassificationModelTestBase
         // paper-valid value for the entire model-family suite instead of silently changing a
         // caller's requested nu during training.
         => new NuSupportVectorClassifier<double>(nu: 0.1);
+
+    // The reference was generated with nu = 0.5 (see Reference); comparing the suite's nu = 0.1 model against it
+    // compares two different problems.
+    protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel()
+        => new NuSupportVectorClassifier<double>(nu: 0.5);
 }
