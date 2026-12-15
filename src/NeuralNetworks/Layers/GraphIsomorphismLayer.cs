@@ -51,7 +51,7 @@ namespace AiDotNet.NeuralNetworks.Layers;
     Note = "Node features: the leading axis is the graph's nodes, sized by the installed adjacency matrix.")]
 [TensorLayout(TensorAxis.Other, TensorAxis.Features, Direction = TensorLayoutDirection.Output)]
 [AutoParameters]
-public partial class GraphIsomorphismLayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>, IShapeContract
+public partial class GraphIsomorphismLayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>, IShapeContract, IPrimaryWeightDeltaGraphLayer<T>
 {
     /// <inheritdoc />
     /// <remarks>
@@ -238,6 +238,31 @@ public partial class GraphIsomorphismLayer<T> : LayerBase<T>, IGraphConvolutionL
         return _adjacencyMatrix;
     }
 
+    /// <summary>The primary-weight delta of the forward in progress (see <see cref="IPrimaryWeightDeltaGraphLayer{T}"/>), else null.</summary>
+    [Scratch]
+    [KeepsActivation("Not an activation: the LoRA weight delta is read by this same forward and cleared when it returns.")]
+    private Tensor<T>? _primaryWeightDelta;
+
+    /// <inheritdoc/>
+    (int Rows, int Columns) IPrimaryWeightDeltaGraphLayer<T>.PrimaryWeightShape => (_inputFeatures, _mlpHiddenDim);
+
+    /// <inheritdoc/>
+    Tensor<T> IPrimaryWeightDeltaGraphLayer<T>.ForwardWithPrimaryWeightDelta(Tensor<T> input, Tensor<T> weightDelta)
+    {
+        _primaryWeightDelta = weightDelta;
+        try
+        {
+            return Forward(input);
+        }
+        finally
+        {
+            _primaryWeightDelta = null;
+        }
+    }
+
+    /// <summary>The first MLP weight this forward uses: the stored one, plus the delta of a LoRA forward.</summary>
+    private Tensor<T> EffectiveMlpWeights1 => _primaryWeightDelta is null ? _mlpWeights1 : Engine.TensorAdd(_mlpWeights1, _primaryWeightDelta);
+
     /// <inheritdoc/>
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
     {
@@ -311,7 +336,7 @@ public partial class GraphIsomorphismLayer<T> : LayerBase<T>, IGraphConvolutionL
         SaveForBackward(ref _lastAggregated, aggregated);
 
         // Step 3: Apply MLP - First layer (3D @ 2D requires reshape pattern)
-        var hidden1 = BatchedMatMul3Dx2D(aggregated, _mlpWeights1, batchSize, numNodes, _inputFeatures, _mlpHiddenDim);
+        var hidden1 = BatchedMatMul3Dx2D(aggregated, EffectiveMlpWeights1, batchSize, numNodes, _inputFeatures, _mlpHiddenDim);
         var bias1Broadcast = BroadcastBias(_mlpBias1, batchSize, numNodes);
         var lastMlpHiddenPreRelu = Engine.TensorAdd(hidden1, bias1Broadcast);
         SaveForBackward(ref _lastMlpHiddenPreRelu, lastMlpHiddenPreRelu);

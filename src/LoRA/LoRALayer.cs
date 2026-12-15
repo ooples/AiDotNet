@@ -407,6 +407,13 @@ public partial class LoRALayer<T> : LayerBase<T>, IShapeContract
     }
 
     /// <summary>
+    /// The weight delta <c>A * B * scaling</c> ([inputSize, outputSize]) as engine ops over the live factor tensors,
+    /// so a forward that adds it to a wrapped layer's weight records gradients for both factors.
+    /// </summary>
+    internal Tensor<T> WeightDeltaTensor()
+        => Engine.TensorMultiplyScalar(Engine.TensorMatMul(_loraA, _loraB), _scaling);
+
+    /// <summary>
     /// Gets the rank of this LoRA layer.
     /// </summary>
     public int Rank => _rank;

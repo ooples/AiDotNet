@@ -1547,11 +1547,14 @@ public static partial class LayerHelper<T>
         // was permanently 0 and ParameterCount was 0 until the first Forward.
         var layers = new List<ILayer<T>>();
 
+        // Every DenseLayer here is linear: the ActivationLayer that follows it supplies the nonlinearity. A ReLU on
+        // the Dense itself would make the bottleneck non-negative (it is meant to be linear) and turn the output into
+        // sigmoid(relu(z)), which never goes below 0.5.
         // Encoder layers
         for (int i = 0; i < middleIndex; i++)
         {
             int outputSize = layerSizes[i + 1];
-            layers.Add(new DenseLayer<T>(outputSize, new ReLUActivation<T>() as IActivationFunction<T>));
+            layers.Add(new DenseLayer<T>(outputSize, new IdentityActivation<T>() as IActivationFunction<T>));
 
             if (i < middleIndex - 1)
             {
@@ -1570,7 +1573,7 @@ public static partial class LayerHelper<T>
         for (int i = middleIndex; i < layerSizes.Length - 1; i++)
         {
             int outputSize = layerSizes[i + 1];
-            layers.Add(new DenseLayer<T>(outputSize, new ReLUActivation<T>() as IActivationFunction<T>));
+            layers.Add(new DenseLayer<T>(outputSize, new IdentityActivation<T>() as IActivationFunction<T>));
 
             if (i < layerSizes.Length - 2)
             {
