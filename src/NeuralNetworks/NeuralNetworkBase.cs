@@ -19804,7 +19804,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         {
             var layer = pending.Pop();
             if (!seen.Add(layer) || layer is not LayerBase<T> owner) continue;
-            if (owner.LearningRateScale != 1.0 || owner.MaxLearningRate.HasValue) { found = true; break; }
+            if (owner.DeclaresLearningRatePolicy) { found = true; break; }
             var subLayers = owner.GetSubLayers();
             if (subLayers is not null)
                 foreach (var child in subLayers) pending.Push(child);

@@ -9866,6 +9866,27 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     private double? _maxLearningRate;
 
     /// <summary>
+    /// Learning-rate factors for slices of this layer's OWN flat parameter vector (offset and length into
+    /// <see cref="GetParameters"/>), applied on top of <see cref="LearningRateScale"/>; null for none.
+    /// </summary>
+    /// <remarks>
+    /// The per-tensor form of PyTorch's <c>param_groups</c>, for layers whose tensors need different rates
+    /// (LoRA+ trains the B factor at <c>ratio x</c> the rate of A; Hayou et al. 2024). A layer that returns
+    /// segments must call <see cref="NoteLearningRatePolicyChanged"/> whenever they change.
+    /// </remarks>
+    internal virtual IReadOnlyList<(int Offset, int Length, double Factor)>? OwnParameterLearningRateSegments => null;
+
+    /// <summary>
+    /// Invalidates cached learning-rate policy walks after a change to <see cref="OwnParameterLearningRateSegments"/>.
+    /// </summary>
+    internal static void NoteLearningRatePolicyChanged() =>
+        System.Threading.Interlocked.Increment(ref s_learningRatePolicyEpoch);
+
+    /// <summary>Whether this layer declares any learning-rate policy of its own (scale, cap or segments).</summary>
+    internal bool DeclaresLearningRatePolicy =>
+        _learningRateScale != 1.0 || _maxLearningRate.HasValue || OwnParameterLearningRateSegments is { Count: > 0 };
+
+    /// <summary>
     /// Gets the number of tensors held by this layer's base registration list.
     /// </summary>
     /// <remarks>

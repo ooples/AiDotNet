@@ -100,6 +100,7 @@ public partial class LoRAPlusAdapter<T> : LoRAAdapterBase<T>
                 throw new ArgumentException("Learning rate ratio must be at least 1.0", nameof(value));
             }
             _learningRateRatio = value;
+            _loraLayer.FactorBLearningRateScale = value;
             UpdateScaledLearningRate();
         }
     }
@@ -152,6 +153,10 @@ public partial class LoRAPlusAdapter<T> : LoRAAdapterBase<T>
         }
 
         _learningRateRatio = learningRateRatio;
+        // The optimizer's tape step (NeuralNetwork.Train) never calls UpdateParameters, so the ratio is
+        // declared as a per-tensor learning-rate group on the LoRA child: every GradientBasedOptimizerBase
+        // step then moves B ratio x as far as A, like peft's create_loraplus_optimizer.
+        _loraLayer.FactorBLearningRateScale = learningRateRatio;
         _baseLearningRate = NumOps.Zero;
         _scaledLearningRate = NumOps.Zero;
     }

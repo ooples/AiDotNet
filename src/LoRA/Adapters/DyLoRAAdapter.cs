@@ -103,11 +103,6 @@ public partial class DyLoRAAdapter<T> : LoRAAdapterBase<T>
     private readonly Random _random;
 
     /// <summary>
-    /// Whether the adapter is in training mode (uses nested dropout).
-    /// </summary>
-    private bool _isTraining;
-
-    /// <summary>
     /// Cached active rank from the last forward pass for gradient computation.
     /// </summary>
     private int _cachedActiveRank;
@@ -143,11 +138,13 @@ public partial class DyLoRAAdapter<T> : LoRAAdapterBase<T>
     /// </summary>
     /// <remarks>
     /// When in training mode, nested dropout is applied. In eval mode, the deployment rank is used.
+    /// This is the layer's standard training mode, so <see cref="LayerBase{T}.SetTrainingMode(bool)"/>
+    /// (which a network uses to switch to inference) selects the deterministic deployment rank too.
     /// </remarks>
     public bool IsTraining
     {
-        get => _isTraining;
-        set => _isTraining = value;
+        get => IsTrainingMode;
+        set => SetTrainingMode(value);
     }
 
     /// <summary>
@@ -216,7 +213,6 @@ public partial class DyLoRAAdapter<T> : LoRAAdapterBase<T>
         _activeRanks = activeRanks.ToArray();
         _currentDeploymentRank = activeRanks[activeRanks.Length - 1]; // Default to highest rank
         _random = RandomHelper.CreateSecureRandom();
-        _isTraining = true; // Start in training mode
     }
 
     /// <summary>
@@ -277,7 +273,7 @@ public partial class DyLoRAAdapter<T> : LoRAAdapterBase<T>
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
     {
         // Select rank for this forward pass
-        int activeRank = _isTraining
+        int activeRank = IsTrainingMode
             ? _activeRanks[_random.Next(_activeRanks.Length)]  // Random rank during training
             : _currentDeploymentRank;                          // Fixed rank during inference
 
@@ -470,8 +466,8 @@ public partial class DyLoRAAdapter<T> : LoRAAdapterBase<T>
         }
 
         // Ensure we're in training mode
-        bool wasTraining = _isTraining;
-        _isTraining = true;
+        bool wasTraining = IsTrainingMode;
+        IsTrainingMode = true;
 
         try
         {
@@ -496,7 +492,7 @@ public partial class DyLoRAAdapter<T> : LoRAAdapterBase<T>
         finally
         {
             // Restore original training state
-            _isTraining = wasTraining;
+            IsTrainingMode = wasTraining;
         }
     }
 
@@ -579,7 +575,7 @@ public partial class DyLoRAAdapter<T> : LoRAAdapterBase<T>
     /// </remarks>
     public void Train()
     {
-        _isTraining = true;
+        SetTrainingMode(true);
     }
 
     /// <summary>
@@ -592,6 +588,6 @@ public partial class DyLoRAAdapter<T> : LoRAAdapterBase<T>
     /// </remarks>
     public void Eval()
     {
-        _isTraining = false;
+        SetTrainingMode(false);
     }
 }
