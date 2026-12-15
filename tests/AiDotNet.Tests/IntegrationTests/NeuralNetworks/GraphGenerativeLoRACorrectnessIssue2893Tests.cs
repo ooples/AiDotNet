@@ -274,8 +274,43 @@ public class GraphGenerativeLoRACorrectnessIssue2893Tests
 
         network.TrainOnGraph(x, adjacency, labels, epochs: 3);
         network.EnableLoRAFineTuning();
-        network.TrainOnGraph(x, adjacency, labels, epochs: 3);
         Assert.True(network.IsLoRAEnabled);
+        GraphConvolutionalLoRAAdapter<double>? found = null;
+        foreach (var layer in network.Layers)
+            if (layer is GraphConvolutionalLoRAAdapter<double> a) { found = a; break; }
+        var adapter = found ?? throw new InvalidOperationException("no graph LoRA adapter");
+        var beforeLoRA = adapter.LoRALayer.GetParameters().ToArray();
+        var beforeBase = adapter.BaseLayer.GetParameters().ToArray();
+
+        network.TrainOnGraph(x, adjacency, labels, epochs: 3);
+
+        // The low-rank factors learn; the frozen base weights stay put.
+        Assert.True(MaxAbsDiff(new Tensor<double>([beforeLoRA.Length], new Vector<double>(beforeLoRA)),
+            new Tensor<double>([beforeLoRA.Length], adapter.LoRALayer.GetParameters())) > 0);
+        Assert.Equal(beforeBase, adapter.BaseLayer.GetParameters().ToArray());
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(6)]
+    public void GraphLoRA_OnGin_MergeMatchesForward(int mlpHidden)
+    {
+        var a = ConnectedPathGraph();
+        var gin = new GraphIsomorphismLayer<double>(InFeatures, OutFeatures, mlpHiddenDim: mlpHidden);
+        gin.SetAdjacencyMatrix(a);
+        var adapter = new GraphConvolutionalLoRAAdapter<double>(gin, 2, 4.0, true);
+        adapter.SetAdjacencyMatrix(a);
+        var x = Features(Nodes, InFeatures);
+        var baseOut = gin.Forward(x);
+        Assert.True(MaxAbsDiff(baseOut, adapter.Forward(x)) < 1e-12);
+
+        Perturb(adapter, 0.3);
+        var y = adapter.Forward(x);
+        Assert.True(MaxAbsDiff(baseOut, y) > 1e-3);
+
+        var merged = adapter.MergeToOriginalLayer();
+        ((IGraphConvolutionLayer<double>)merged).SetAdjacencyMatrix(a);
+        Assert.True(MaxAbsDiff(merged.Forward(x), y) < 1e-9);
     }
 
     // ---------------------------------------------------------------- 5. DeltaLoRA forward

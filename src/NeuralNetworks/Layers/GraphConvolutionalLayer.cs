@@ -797,6 +797,9 @@ public partial class GraphConvolutionalLayer<T> : LayerBase<T>, IAuxiliaryLossLa
     private Tensor<T>? _primaryWeightDelta;
 
     /// <inheritdoc/>
+    (int Rows, int Columns) IPrimaryWeightDeltaGraphLayer<T>.PrimaryWeightShape => (InputFeatures, OutputFeatures);
+
+    /// <inheritdoc/>
     Tensor<T> IPrimaryWeightDeltaGraphLayer<T>.ForwardWithPrimaryWeightDelta(Tensor<T> input, Tensor<T> weightDelta)
     {
         _primaryWeightDelta = weightDelta;

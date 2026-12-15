@@ -325,6 +325,9 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
     private Tensor<T>? _primaryWeightDelta;
 
     /// <inheritdoc/>
+    (int Rows, int Columns) IPrimaryWeightDeltaGraphLayer<T>.PrimaryWeightShape => (_inputFeatures, _outputFeatures);
+
+    /// <inheritdoc/>
     Tensor<T> IPrimaryWeightDeltaGraphLayer<T>.ForwardWithPrimaryWeightDelta(Tensor<T> input, Tensor<T> weightDelta)
     {
         _primaryWeightDelta = weightDelta;

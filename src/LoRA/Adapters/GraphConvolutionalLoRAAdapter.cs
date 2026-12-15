@@ -165,10 +165,10 @@ public partial class GraphConvolutionalLoRAAdapter<T> : LoRAAdapterBase<T>, IGra
     /// <exception cref="InvalidOperationException">Thrown when adjacency matrix is not set.</exception>
     /// <remarks>
     /// <para>
-    /// For GraphConvolutionalLayer, GraphSAGELayer and GraphAttentionLayer the low-rank update is applied inside
-    /// the graph operator: the layer runs with its primary weight W replaced by W + A·B·scaling, so a GCN computes
-    /// Â X (W + ΔW) + b, GraphSAGE adds ΔW to its self-weight, and a GAT adds ΔW to every head's weight (it feeds the
-    /// attention scores as well). <see cref="MergeToOriginalLayer"/> folds the same ΔW into the same weight, so the
+    /// For GraphConvolutionalLayer, GraphSAGELayer, GraphAttentionLayer and GraphIsomorphismLayer the low-rank
+    /// update is applied inside the graph operator: the layer runs with its primary weight W replaced by
+    /// W + A·B·scaling, so a GCN computes Â X (W + ΔW) + b, GraphSAGE adds ΔW to its self-weight, a GAT adds ΔW to
+    /// every head's weight (it feeds the attention scores as well), and GIN adds it to its first MLP weight. <see cref="MergeToOriginalLayer"/> folds the same ΔW into the same weight, so the
     /// merged layer reproduces this forward exactly. Other graph layers keep the feature-space form
     /// graph_layer(input) + lora_layer(input).
     /// </para>
@@ -200,8 +200,8 @@ public partial class GraphConvolutionalLoRAAdapter<T> : LoRAAdapterBase<T>, IGra
     /// <remarks>
     /// <para>
     /// This creates a standalone copy of the graph layer (same configuration: activation, aggregator, heads,
-    /// normalization) whose primary weight is W + ΔW. For GraphConvolutionalLayer, GraphSAGELayer and
-    /// GraphAttentionLayer it behaves identically to the adapter.
+    /// normalization) whose primary weight is W + ΔW. For GraphConvolutionalLayer, GraphSAGELayer,
+    /// GraphAttentionLayer and GraphIsomorphismLayer (first MLP weight) it behaves identically to the adapter.
     /// </para>
     /// <para><b>For Beginners:</b> After training with LoRA, you can "bake in" the adaptation
     /// to create a single layer for deployment. This is faster for inference since it doesn't
@@ -214,8 +214,9 @@ public partial class GraphConvolutionalLoRAAdapter<T> : LoRAAdapterBase<T>, IGra
         Matrix<T> loraWeights = _loraLayer.MergeWeights();
         Vector<T> baseParams = _baseLayer.GetParameters();
 
-        int inputSize = InputFeatures;
-        int outputSize = OutputFeatures;
+        // The delta's [rows, columns] is the primary weight's: [in, out] for GCN / SAGE / GAT, [in, mlpHidden] for GIN.
+        int inputSize = loraWeights.Rows;
+        int outputSize = loraWeights.Columns;
 
         Vector<T> mergedParams;
         if (_baseLayer is GraphAttentionLayer<T> gat)
@@ -229,7 +230,7 @@ public partial class GraphConvolutionalLoRAAdapter<T> : LoRAAdapterBase<T>, IGra
         }
         else
         {
-            // GCN: _weights; GraphSAGE: _selfWeights - the leading [inputFeatures, outputFeatures] block.
+            // GCN: _weights; GraphSAGE: _selfWeights; GIN: _mlpWeights1 - the leading block of the parameters.
             mergedParams = AddFlatWeightsToParameters(baseParams, loraWeights, inputSize * outputSize);
         }
 
@@ -243,7 +244,9 @@ public partial class GraphConvolutionalLoRAAdapter<T> : LoRAAdapterBase<T>, IGra
     /// </summary>
     internal static int RankFor(IGraphConvolutionLayer<T> layer, int requestedRank)
     {
-        int maxRank = Math.Min(layer.InputFeatures, layer.OutputFeatures);
+        int maxRank = layer is IPrimaryWeightDeltaGraphLayer<T> deltaLayer
+            ? Math.Min(deltaLayer.PrimaryWeightShape.Rows, deltaLayer.PrimaryWeightShape.Columns)
+            : Math.Min(layer.InputFeatures, layer.OutputFeatures);
         return maxRank > 0 ? Math.Min(requestedRank, maxRank) : requestedRank;
     }
 

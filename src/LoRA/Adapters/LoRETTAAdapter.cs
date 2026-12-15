@@ -268,48 +268,80 @@ public partial class LoRETTAAdapter<T> : LoRAAdapterBase<T>
     {
         Tensor<T> baseOutput = _baseLayer.Forward(input);
 
-        Tensor<T> deltaWeights = ContractTensorTrain(); // [inputSize, outputSize]
-        int inputSize = deltaWeights.Shape[0];
+        // ΔW = U · V · scale, kept factorized: (x · U) · V never materializes the [inputSize, outputSize] delta.
+        var (inputFactor, outputFactor) = ContractFactors();
+        int inputSize = inputFactor.Shape[0];
         var inputRows = Engine.Reshape(input, [input.Length / inputSize, inputSize]);
-        var ttOutput = Engine.Reshape(Engine.TensorMatMul(inputRows, deltaWeights), baseOutput._shape);
+        var projected = Engine.TensorMatMul(Engine.TensorMatMul(inputRows, inputFactor), outputFactor);
+        var ttOutput = Engine.Reshape(Engine.TensorMultiplyScalar(projected, Scaling), baseOutput._shape);
 
         return Engine.TensorAdd(baseOutput, ttOutput);
     }
 
+    /// <summary>The LoRETTA scale, alpha / rank.</summary>
+    private T Scaling => NumOps.Divide(NumOps.FromDouble(Alpha), NumOps.FromDouble(TTRank));
+
     /// <summary>
-    /// Contracts all TT cores into the scaled weight delta ΔW, [inputSize, outputSize] (input-major, the
-    /// <see cref="LoRALayer{T}"/> convention), as engine ops over the live core tensors.
+    /// Contracts the input cores into U [inputSize, bond] and the output cores into V [bond, outputSize], as engine
+    /// ops over the live core tensors, where bond is the tensor-train rank between the last input core and the first
+    /// output core. The full contraction, read row-major, is U · V, so ΔW = U · V · scale ([inputSize, outputSize],
+    /// the <see cref="LoRALayer{T}"/> convention).
     /// </summary>
-    private Tensor<T> ContractTensorTrain()
+    private (Tensor<T> InputFactor, Tensor<T> OutputFactor) ContractFactors()
     {
         int inputSize = GetInputShape()[0];
         int outputSize = GetOutputLayerShape().RequireConcrete("Sizing a LoRA adapter's low-rank factors")[0];
+        ValidateCoreLayout();
 
-        // contracted: [prod(modes so far), rightRank]; the first core has leftRank 1.
-        Tensor<T> contracted = Engine.Reshape(_ttCores[0], [_coreShapes[0], _ttRanks[1]]);
-        for (int k = 1; k < _numCores; k++)
+        int inputCores = _numCores / 2;
+
+        // U: [prod(input modes), bond]; the first core has leftRank 1.
+        Tensor<T> u = Engine.Reshape(_ttCores[0], [_coreShapes[0], _ttRanks[1]]);
+        for (int k = 1; k < inputCores; k++)
+            u = ChainCore(u, k);
+
+        // V: [bond * prod(output modes), 1] -> [bond, prod(output modes)]; the last core has rightRank 1.
+        int bond = _ttRanks[inputCores];
+        Tensor<T> v = Engine.Reshape(_ttCores[inputCores], [bond * _coreShapes[inputCores], _ttRanks[inputCores + 1]]);
+        for (int k = inputCores + 1; k < _numCores; k++)
+            v = ChainCore(v, k);
+        v = Engine.Reshape(v, [bond, v.Length / bond]);
+
+        if (u.Shape[0] != inputSize) u = Engine.TensorNarrow(u, 0, 0, inputSize);
+        if (v.Shape[1] != outputSize) v = Engine.TensorNarrow(v, 1, 0, outputSize);
+        return (u, v);
+    }
+
+    /// <summary>contracted [p, leftRank] · core k [leftRank, c, r] -> [p * c, r].</summary>
+    private Tensor<T> ChainCore(Tensor<T> contracted, int k)
+    {
+        int leftRank = _ttRanks[k];
+        int coreShape = _coreShapes[k];
+        int rightRank = _ttRanks[k + 1];
+        return Engine.Reshape(
+            Engine.TensorMatMul(contracted, Engine.Reshape(_ttCores[k], [leftRank, coreShape * rightRank])),
+            [contracted.Shape[0] * coreShape, rightRank]);
+    }
+
+    /// <summary>
+    /// Rejects cores whose shapes differ from this adapter's layout (for example cores restored from a checkpoint
+    /// written before the tensor-train layout split the cores into input and output modes), instead of contracting
+    /// incompatible shapes.
+    /// </summary>
+    private void ValidateCoreLayout()
+    {
+        if (_ttCores.Count != _numCores)
+            throw new InvalidOperationException(
+                $"LoRETTAAdapter expects {_numCores} tensor-train cores but holds {_ttCores.Count}.");
+        for (int k = 0; k < _numCores; k++)
         {
-            int leftRank = _ttRanks[k];
-            int coreShape = _coreShapes[k];
-            int rightRank = _ttRanks[k + 1];
-            int rows = contracted.Shape[0];
-            // contracted[p, l] · core[l, c, r] -> [p * coreShape + c, r]
-            contracted = Engine.Reshape(
-                Engine.TensorMatMul(contracted, Engine.Reshape(_ttCores[k], [leftRank, coreShape * rightRank])),
-                [rows * coreShape, rightRank]);
+            var shape = _ttCores[k].Shape;
+            if (shape.Length != 3 || shape[0] != _ttRanks[k] || shape[1] != _coreShapes[k] || shape[2] != _ttRanks[k + 1])
+                throw new InvalidOperationException(
+                    $"LoRETTAAdapter core {k} has shape [{string.Join(", ", shape.ToArray())}] but this adapter's layout is " +
+                    $"[{_ttRanks[k]}, {_coreShapes[k]}, {_ttRanks[k + 1]}]. The cores were restored from an incompatible " +
+                    "(older) LoRETTA layout; recreate the adapter and fine-tune it again.");
         }
-
-        int inputModes = 1;
-        for (int k = 0; k < _numCores / 2; k++) inputModes *= _coreShapes[k];
-        int outputModes = contracted.Length / inputModes;
-
-        Tensor<T> full = Engine.Reshape(contracted, [inputModes, outputModes]);
-        if (inputModes != inputSize) full = Engine.TensorNarrow(full, 0, 0, inputSize);
-        if (outputModes != outputSize) full = Engine.TensorNarrow(full, 1, 0, outputSize);
-
-        // Apply scaling (alpha / rank)
-        T scaling = NumOps.Divide(NumOps.FromDouble(Alpha), NumOps.FromDouble(TTRank));
-        return Engine.TensorMultiplyScalar(full, scaling);
     }
 
 
@@ -370,7 +402,8 @@ public partial class LoRETTAAdapter<T> : LoRAAdapterBase<T>
         Matrix<T> ttWeights;
         using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
         {
-            ttWeights = ContractTensorTrain().ToMatrix();
+            var (inputFactor, outputFactor) = ContractFactors();
+            ttWeights = Engine.TensorMultiplyScalar(Engine.TensorMatMul(inputFactor, outputFactor), Scaling).ToMatrix();
         }
 
         Vector<T> baseParams = _baseLayer.GetParameters();

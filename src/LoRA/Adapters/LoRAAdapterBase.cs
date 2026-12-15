@@ -374,6 +374,16 @@ public abstract partial class LoRAAdapterBase<T> : LayerBase<T>, ILoRAAdapter<T>
         // A graph layer states its feature widths directly, and its weight layout is not the Dense / Conv one a
         // shape probe assumes: GraphAttentionLayer stores [numHeads, inputFeatures, outputFeatures], which the
         // rank-3 (Conv) rule below would read as outputSize = numHeads.
+        // A graph layer that adapts its primary weight inside its forward sizes the factors from that weight
+        // (GIN's first MLP weight is [inputFeatures, mlpHiddenDim]).
+        if (baseLayer is IPrimaryWeightDeltaGraphLayer<T> deltaLayer && deltaLayer.PrimaryWeightShape.Rows > 0
+            && deltaLayer.PrimaryWeightShape.Columns > 0)
+        {
+            inputSize = deltaLayer.PrimaryWeightShape.Rows;
+            outputSize = deltaLayer.PrimaryWeightShape.Columns;
+            return true;
+        }
+
         if (baseLayer is IGraphConvolutionLayer<T> graphLayer && graphLayer.InputFeatures > 0 && graphLayer.OutputFeatures > 0)
         {
             inputSize = graphLayer.InputFeatures;
