@@ -2659,7 +2659,6 @@
 1	ADNELEM002|AiDotNet.CausalDiscovery.ContinuousOptimization.NOTEARSLinear<T>.UnflattenMatrix(double[], int)
 3	ADNELEM002|AiDotNet.CausalDiscovery.Functional.ANMAlgorithm<T>.DiscoverStructureCore(AiDotNet.Tensors.LinearAlgebra.Matrix<T>)
 1	ADNELEM002|AiDotNet.CausalDiscovery.Functional.CAMAlgorithm<T>.FitAndPrune(AiDotNet.Tensors.LinearAlgebra.Matrix<T>, int, int, System.Collections.Generic.List<int>)
-1	ADNELEM002|AiDotNet.CausalDiscovery.Functional.CAMUVAlgorithm<T>.DiscoverStructureCore(AiDotNet.Tensors.LinearAlgebra.Matrix<T>)
 9	ADNELEM002|AiDotNet.CausalDiscovery.Functional.CCDrAlgorithm<T>.DiscoverStructureCore(AiDotNet.Tensors.LinearAlgebra.Matrix<T>)
 1	ADNELEM002|AiDotNet.CausalDiscovery.Functional.ICALiNGAMAlgorithm<T>.FindCausalOrder(AiDotNet.Tensors.LinearAlgebra.Matrix<T>, int)
 1	ADNELEM002|AiDotNet.CausalDiscovery.Functional.ICALiNGAMAlgorithm<T>.FindRowPermutation(AiDotNet.Tensors.LinearAlgebra.Matrix<T>, int)
