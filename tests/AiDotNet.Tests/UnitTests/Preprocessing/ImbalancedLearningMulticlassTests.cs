@@ -83,7 +83,7 @@ public class ImbalancedLearningMulticlassTests
 
         // TomekLinks: the class-1 member of each of the three links is removed (class 0 is the minority on a tie)
         var (tx, _) = new TomekLinks<double>().Resample(x, y);
-        Assert.Equal(new[] { 0, 5, 10, 20, 30 }, Enumerable.Range(0, tx.Rows).Select(i => tx[i, 0]).ToArray());
+        Assert.Equal(new[] { 0.0, 5.0, 10.0, 20.0, 30.0 }, Enumerable.Range(0, tx.Rows).Select(i => tx[i, 0]).ToArray());
 
         // ENN: every class-1 point has a class-0 point among its 3 nearest neighbours
         var (ex, ey) = new EditedNearestNeighbors<double>(3).Resample(x, y);
