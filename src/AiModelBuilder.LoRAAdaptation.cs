@@ -12,17 +12,21 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// Reads the first sample of a streaming loader as the LoRA warm-up input: preprocessed the way training
     /// batches are, with a leading batch dimension of 1.
     /// </summary>
-    /// <remarks>
-    /// A pipeline that is not fitted yet is fitted later, on the batch the training loop's fit plan chooses. The
-    /// warm-up only needs the shape a preprocessed sample will have, so it transforms the sample through a copy of the
-    /// pipeline fitted on the first batch of the stream. The configured pipeline stays unfitted, and the loop's fit
-    /// refits every step on the batch it chooses.
-    /// </remarks>
-    /// <exception cref="InvalidOperationException">The loader yields no sample.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// The loader yields no sample, or the preprocessing pipeline is not fitted, so the shape the layers will
+    /// train on is not known.
+    /// </exception>
     private async Task<TInput> PeekStreamingLoRAWarmupSampleAsync(
         IStreamingDataLoader<T, TInput, TOutput> loader,
         CancellationToken cancellationToken)
     {
+        if (_preprocessingPipeline is { IsFitted: false })
+        {
+            throw new InvalidOperationException(
+                $"{nameof(ConfigureLoRA)} has to size a LoRA target layer on a preprocessed sample, and the " +
+                "preprocessing pipeline is not fitted.");
+        }
+
         if (!loader.IsLoaded)
         {
             await loader.LoadAsync(cancellationToken).ConfigureAwait(false);
@@ -35,20 +39,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 continue;
             }
 
-            var pipeline = _preprocessingPipeline;
-            if (pipeline is { IsFitted: false })
-            {
-                // Fitted the way the loop fits the first batch: stacked when the samples stack, else on one sample.
-                pipeline = pipeline.Clone();
-                pipeline.Fit(peekInputs[0] is Tensor<T> && peekInputs.Length > 1
-                    && TryStackTensorBatch(peekInputs.Cast<Tensor<T>>().ToArray(), out var stackedForFit)
-                    && stackedForFit is TInput typedForFit
-                        ? typedForFit
-                        : peekInputs[0]);
-            }
-
-            TInput sample = pipeline is not null
-                && pipeline.Transform(peekInputs[0]) is TInput transformed
+            TInput sample = _preprocessingPipeline is { IsFitted: true } fittedPipeline
+                && fittedPipeline.Transform(peekInputs[0]) is TInput transformed
                     ? transformed
                     : peekInputs[0];
             return sample is Tensor<T> sampleTensor
@@ -60,6 +52,76 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         throw new InvalidOperationException(
             $"{nameof(ConfigureLoRA)} needs one sample to size its target layers, and the streaming loader yielded none.");
+    }
+
+    /// <summary>
+    /// Fits the configured feature and target pipelines for a LoRA warm-up exactly as the streaming loop's fit plan
+    /// would: the same seed and batch size (shared across ranks), the same shuffled first batch, stacked when the
+    /// samples stack. The configured instances are fitted, once; the loop then finds them fitted and trains on the
+    /// same state the adapters were sized from. Returns the plan, which the loop records for checkpoint resume.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">
+    /// The run resumes from a checkpoint, whose saved fit plan is not read until after the adapters are in place.
+    /// </exception>
+    private async Task<(int Seed, int BatchSize)> FitStreamingPipelinesForLoRAWarmupAsync(
+        StreamingTrainingOptions<T, TInput, TOutput>? streamingOptions,
+        IStreamingDataLoader<T, TInput, TOutput> rawLoader,
+        Data.Loaders.DistributedStreamingDataLoader<T, TInput, TOutput>? distLoader,
+        DistributedTraining.ICommunicationBackend<T>? distBackend,
+        CancellationToken cancellationToken)
+    {
+        if (streamingOptions?.ResumeFromLatestCheckpoint == true)
+        {
+            throw new InvalidOperationException(
+                $"{nameof(ConfigureLoRA)} has to size a LoRA target layer that takes its shape from its first input on " +
+                "a preprocessed sample, and a run that resumes from a checkpoint fits the preprocessing pipeline from " +
+                "the checkpoint's saved plan, which is read only after the adapters are in place. Give the layer its " +
+                "sizes in its constructor.");
+        }
+
+        if (!rawLoader.IsLoaded)
+        {
+            await rawLoader.LoadAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        var (seed, batchSize) = ResolveStreamingPipelineFitPlan(streamingOptions, rawLoader, distLoader, distBackend, null, null);
+        int savedBatchSize = rawLoader.BatchSize;
+        if (batchSize > 0 && savedBatchSize != batchSize)
+        {
+            rawLoader.BatchSize = batchSize;
+        }
+
+        try
+        {
+            await foreach (var (inputs, outputs) in rawLoader.GetBatchesAsync(shuffle: true, seed: seed, cancellationToken: cancellationToken).ConfigureAwait(false))
+            {
+                if (inputs.Length == 0) continue;
+                _preprocessingPipeline!.Fit(inputs[0] is Tensor<T> && inputs.Length > 1
+                    && TryStackTensorBatch(inputs.Cast<Tensor<T>>().ToArray(), out var stacked)
+                    && stacked is TInput typed
+                        ? typed
+                        : inputs[0]);
+                if (_targetPipeline is { IsFitted: false } && outputs.Length > 0)
+                {
+                    _targetPipeline.Fit(outputs[0] is Tensor<T> && outputs.Length > 1
+                        && TryStackTensorBatch(outputs.Cast<Tensor<T>>().ToArray(), out var stackedY)
+                        && stackedY is TOutput typedY
+                            ? typedY
+                            : outputs[0]);
+                }
+
+                break;
+            }
+        }
+        finally
+        {
+            if (rawLoader.BatchSize != savedBatchSize)
+            {
+                rawLoader.BatchSize = savedBatchSize;
+            }
+        }
+
+        return (seed, batchSize);
     }
 
     /// <summary>

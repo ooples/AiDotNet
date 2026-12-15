@@ -69,6 +69,27 @@ public class TrainRegularizationIsExplicitOnlyTests
         Assert.True(maxDiff > 1e-6, $"an explicitly configured L2 did not reach the training step (max diff {maxDiff:E3})");
     }
 
+    // A caller who sets a strength on the default L2 in place chose that regularization as surely as one who assigned
+    // it; only the untouched default L2(0.01) is skipped.
+    [Fact]
+    public void A_strength_set_in_place_on_the_default_regularization_is_applied()
+    {
+        Vector<double> start;
+        using (var seed = Network()) start = seed.GetParameters();
+
+        var untouched = new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 0.01 };
+        Assert.False(untouched.RegularizationExplicitlySet);
+        var tuned = new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 0.01 };
+        ((RegularizationBase<double, Tensor<double>, Tensor<double>>)tuned.Regularization).GetOptions().Strength = 0.5;
+        Assert.True(tuned.RegularizationExplicitlySet);
+
+        var none = TrainOnce(start, untouched);
+        var withStrength = TrainOnce(start, tuned);
+        double maxDiff = 0;
+        for (int i = 0; i < none.Length; i++) maxDiff = System.Math.Max(maxDiff, System.Math.Abs(none[i] - withStrength[i]));
+        Assert.True(maxDiff > 1e-6, $"a strength set on the default L2 did not reach the training step (max diff {maxDiff:E3})");
+    }
+
     [Fact]
     public void Copying_options_keeps_whether_the_regularization_was_chosen()
     {

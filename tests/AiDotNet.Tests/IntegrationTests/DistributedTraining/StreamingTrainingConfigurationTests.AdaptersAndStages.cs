@@ -99,6 +99,111 @@ public sealed partial class StreamingTrainingConfigurationTests
         Assert.False(float.IsNaN(model.GetLastLoss()), "Training on the transformed input produced no loss.");
     }
 
+    // A transform whose output width depends on its fit batch: it keeps the columns that vary across that batch.
+    private sealed class KeepsVaryingColumns : IDataTransformer<float, Tensor<float>, Tensor<float>>
+    {
+        private int[] _kept = Array.Empty<int>();
+
+        public bool IsFitted { get; private set; }
+
+        public int[]? ColumnIndices => null;
+
+        public bool SupportsInverseTransform => false;
+
+        public int KeptWidth => _kept.Length;
+
+        public void Fit(Tensor<float> data)
+        {
+            int rows = data.Shape.Length == 1 ? 1 : data.Shape[0];
+            int width = data.Shape[data.Shape.Length - 1];
+            float At(int r, int c) => data.Shape.Length == 1 ? data[c] : data[r, c];
+            _kept = Enumerable.Range(0, width).Where(c => Enumerable.Range(1, rows - 1).Any(r => At(r, c) != At(0, c))).ToArray();
+            IsFitted = true;
+        }
+
+        public Tensor<float> Transform(Tensor<float> data)
+        {
+            if (data.Shape.Length == 1)
+            {
+                var sample = new Tensor<float>(new[] { _kept.Length });
+                for (int k = 0; k < _kept.Length; k++) sample[k] = data[_kept[k]];
+                return sample;
+            }
+
+            var batch = new Tensor<float>(new[] { data.Shape[0], _kept.Length });
+            for (int r = 0; r < data.Shape[0]; r++)
+            {
+                for (int k = 0; k < _kept.Length; k++) batch[r, k] = data[r, _kept[k]];
+            }
+
+            return batch;
+        }
+
+        public Tensor<float> FitTransform(Tensor<float> data)
+        {
+            Fit(data);
+            return Transform(data);
+        }
+
+        public Tensor<float> InverseTransform(Tensor<float> data) => throw new NotSupportedException();
+
+        public string[] GetFeatureNamesOut(string[]? inputFeatureNames = null) => Array.Empty<string>();
+    }
+
+    // Two ranks of 4 over 8 samples: the training loop fits the pipeline on the shared global batch of all 8, where
+    // column 0 varies; the first local batch alone (samples 0-3) holds it constant. The adapters must be sized from the
+    // state training fits, so the first base layer takes all InDim columns and both ranks train without a width error.
+    [Fact(Timeout = 120000)]
+    public async Task LoRA_OnStreaming_TwoRanks_LazyTargetsAreSizedFromTheSamePipelineFitAsTraining()
+    {
+        var (inputs, targets) = CreateDataset(sampleCount: 8, seed: 475);
+        for (int i = 0; i < inputs.Length; i++)
+        {
+            inputs[i][0] = i < 4 ? 0f : 1f;
+        }
+
+        string session = "lora_fit_plan_" + Guid.NewGuid().ToString("N");
+        var backends = new ICommunicationBackend<float>[]
+        {
+            new InMemoryCommunicationBackend<float>(0, 2, session),
+            new InMemoryCommunicationBackend<float>(1, 2, session),
+        };
+        var models = new FeedForwardNeuralNetwork<float>[2];
+        var pipelines = new KeepsVaryingColumns[2];
+        try
+        {
+            await Task.WhenAll(Enumerable.Range(0, 2).Select(rank => Task.Run(async () =>
+            {
+                var optimizer = CreateAdam();
+                var model = CreateLazyMlp(optimizer, InDim);
+                models[rank] = model;
+                pipelines[rank] = new KeepsVaryingColumns();
+                await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+                    .ConfigureModel(model)
+                    .ConfigureOptimizer(optimizer)
+                    .ConfigureDataLoader(CreateLoader(inputs, targets, batchSize: 4), StepOptions(2))
+                    .ConfigureGpuAcceleration(CpuOnlyConfig())
+                    .ConfigurePreprocessing(pipelines[rank])
+                    .ConfigureLoRA(new DefaultLoRAConfiguration<float>(rank: 2, alpha: 2, freezeBaseLayer: true))
+                    .ConfigureDistributedTraining(backends[rank], DistributedStrategy.DDP)
+                    .BuildAsync();
+            })));
+        }
+        finally
+        {
+            Shutdown(backends);
+        }
+
+        for (int rank = 0; rank < 2; rank++)
+        {
+            Assert.Equal(InDim, pipelines[rank].KeptWidth);
+            var first = models[rank].Layers.OfType<LoRAAdapterBase<float>>().First();
+            Assert.Equal(InDim * HiddenDim + HiddenDim, first.BaseLayer.GetParameters().Length);
+        }
+
+        Assert.True(MaxAbsDiff(models[0].GetParameters(), models[1].GetParameters()) == 0.0, "The ranks diverged.");
+    }
+
     [Theory(Timeout = 120000)]
     [InlineData(MixedPrecisionType.FP16)]
     [InlineData(MixedPrecisionType.BF16)]

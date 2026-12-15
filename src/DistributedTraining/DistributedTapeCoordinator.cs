@@ -1627,12 +1627,17 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
         for (int i = 0; i < uniqueParams.Length; i++)
         {
             int length = uniqueParams[i].Length;
-            if (gradients.TryGetValue(uniqueParams[i], out var grad) && grad is not null && grad.Length == length)
+            // A rank with no local samples this step (the tail of an uneven epoch) brings no gradient tensors, yet it
+            // owns a shard of the reduced gradient: give every parameter a destination so that shard is not dropped.
+            if (!gradients.TryGetValue(uniqueParams[i], out var grad) || grad is null || grad.Length != length)
             {
-                PrepareTensorForFullHostOverwrite(grad, gpuEngine);
-                flat.Slice(offset, length).CopyTo(grad.AsWritableSpan());
-                grad.IncrementVersion();
+                grad = GetOrCreateGradientSlot(uniqueParams[i]);
+                gradients[uniqueParams[i]] = grad;
             }
+
+            PrepareTensorForFullHostOverwrite(grad, gpuEngine);
+            flat.Slice(offset, length).CopyTo(grad.AsWritableSpan());
+            grad.IncrementVersion();
 
             offset += length;
         }
