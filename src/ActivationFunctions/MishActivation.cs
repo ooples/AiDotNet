@@ -129,28 +129,33 @@ public class MishActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivati
     /// </remarks>
     public override T Derivative(T input)
     {
-        T exp_x = NumOps.Exp(input);
-        T exp_2x = NumOps.Exp(NumOps.Multiply(NumOps.FromDouble(2), input));
-        T exp_3x = NumOps.Exp(NumOps.Multiply(NumOps.FromDouble(3), input));
+        // d/dx [x * tanh(sp(x))] = tanh(sp) + x * sigmoid(x) * (1 - tanh^2(sp)), with sp = softplus(x).
+        // Every factor is bounded, so this tends to 1 for large positive x and to 0 for large negative x;
+        // the expanded closed form e^x * omega / delta^2 overflows to inf/inf = NaN above x ~ 177.
+        T tanhSp = MathHelper.Tanh(StableSoftplus(input));
+        T sech2 = NumOps.Subtract(NumOps.One, NumOps.Multiply(tanhSp, tanhSp));
+        return NumOps.Add(tanhSp, NumOps.Multiply(NumOps.Multiply(input, MathHelper.Sigmoid(input)), sech2));
+    }
 
-        T omega = NumOps.Add(
-            NumOps.Add(
-                NumOps.Multiply(NumOps.FromDouble(4), NumOps.Add(input, NumOps.One)),
-                NumOps.Multiply(NumOps.FromDouble(4), exp_2x)
-            ),
-            NumOps.Add(
-                exp_3x,
-                NumOps.Multiply(exp_x, NumOps.Add(NumOps.Multiply(NumOps.FromDouble(4), input), NumOps.FromDouble(6)))
-            )
-        );
+    /// <summary>
+    /// softplus(x) = ln(1 + e^x) without overflow for large x or cancellation for very negative x.
+    /// </summary>
+    private static T StableSoftplus(T x)
+    {
+        T threshold = NumOps.FromDouble(20.0);
+        if (NumOps.GreaterThan(x, threshold))
+        {
+            // ln(1 + e^x) = x + ln(1 + e^-x); the correction is below 2.1e-9 and tanh(x) is 1 there anyway.
+            return NumOps.Add(x, NumOps.Exp(NumOps.Negate(x)));
+        }
 
-        // delta = 2 + 2*e^x + e^(2x) = (1 + e^x)^2 + 1
-        T delta = NumOps.Add(
-            NumOps.Add(NumOps.FromDouble(2), NumOps.Multiply(NumOps.FromDouble(2), exp_x)),
-            exp_2x
-        );
+        if (NumOps.LessThan(x, NumOps.Negate(threshold)))
+        {
+            // ln(1 + e^x) = e^x - e^(2x)/2 + ...; e^x alone is exact to relative 1e-9 here.
+            return NumOps.Exp(x);
+        }
 
-        return NumOps.Divide(NumOps.Multiply(exp_x, omega), NumOps.Square(delta));
+        return NumericalStabilityHelper.SafeLog(NumOps.Add(NumOps.One, NumOps.Exp(x)));
     }
 
     #region GPU Training Support
