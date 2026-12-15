@@ -207,31 +207,39 @@ public class CounterfactualExplainer<T> : ILocalExplainer<T, CounterfactualExpla
                     break;
                 }
 
-                // Gradient-free optimization: try small perturbations
+                // Gradient-free coordinate search: step each feature both ways and keep the direction that moves the
+                // prediction toward the target. The direction has to come from the feature's effect, not from the
+                // target class alone: a feature with a negative effect must decrease to raise the prediction.
                 foreach (int f in mutableFeatures)
                 {
                     double originalVal = NumOps.ToDouble(counterfactual[f]);
-
-                    // Try positive perturbation
                     double delta = _stepSize * (1 + rand.NextDouble());
-                    double newVal = originalVal + delta * (targetValue >= _targetThreshold ? 1 : -1);
-                    newVal = ClipToRange(newVal, f);
+                    double bestVal = originalVal, bestValue = currentValue, bestImprovement = 0;
 
-                    counterfactual[f] = NumOps.FromDouble(newVal);
-                    var testMatrix = CreateSingleRowMatrix(new Vector<T>(counterfactual));
-                    var testPred = _predictFunction(testMatrix)[0];
-                    double testValue = NumOps.ToDouble(testPred);
-
-                    // Check if this moves us closer to target
-                    double improvement = (targetValue >= _targetThreshold)
-                        ? testValue - currentValue
-                        : currentValue - testValue;
-
-                    if (improvement <= 0)
+                    foreach (int direction in new[] { 1, -1 })
                     {
-                        // Revert if no improvement
-                        counterfactual[f] = NumOps.FromDouble(originalVal);
+                        double newVal = ClipToRange(originalVal + direction * delta, f);
+                        counterfactual[f] = NumOps.FromDouble(newVal);
+
+                        var testMatrix = CreateSingleRowMatrix(new Vector<T>(counterfactual));
+                        double testValue = NumOps.ToDouble(_predictFunction(testMatrix)[0]);
+
+                        // Check if this moves us closer to target
+                        double improvement = (targetValue >= _targetThreshold)
+                            ? testValue - currentValue
+                            : currentValue - testValue;
+
+                        if (improvement > bestImprovement)
+                        {
+                            bestImprovement = improvement;
+                            bestVal = newVal;
+                            bestValue = testValue;
+                        }
                     }
+
+                    // Keep the better step, or revert when neither direction helps.
+                    counterfactual[f] = NumOps.FromDouble(bestVal);
+                    currentValue = bestValue;
                 }
             }
         }

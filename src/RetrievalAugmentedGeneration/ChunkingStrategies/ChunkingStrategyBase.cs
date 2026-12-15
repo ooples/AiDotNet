@@ -255,4 +255,127 @@ public abstract class ChunkingStrategyBase : IChunkingStrategy
 
         return chunks;
     }
+
+    /// <summary>
+    /// Recursive character splitting as LangChain's <c>RecursiveCharacterTextSplitter</c> runs it (separators kept at the
+    /// start of the piece that follows them, whitespace stripped): split on the first separator that occurs in the text,
+    /// merge consecutive pieces up to <see cref="ChunkSize"/> carrying at most <see cref="ChunkOverlap"/> characters of
+    /// trailing pieces into the next chunk, and re-split any piece of <see cref="ChunkSize"/> or more with the remaining
+    /// separators. An empty separator splits into single characters.
+    /// </summary>
+    /// <remarks>
+    /// Every piece is a range of <paramref name="text"/>, and a chunk is the contiguous source range from its first piece
+    /// to its last, so each chunk's text is exactly <c>text.Substring(start, end - start)</c> and neighbouring chunks
+    /// report their real overlap. A chunk exceeds <see cref="ChunkSize"/> only when a piece is that long and no separator
+    /// is left to split it (a separator list without the empty separator).
+    /// </remarks>
+    private protected List<(string Chunk, int StartPosition, int EndPosition)> SplitRecursivelyWithPositions(
+        string text, IReadOnlyList<string> separators)
+    {
+        var ranges = new List<(int Start, int End)>();
+        SplitRange(text, 0, text.Length, separators, 0, ranges);
+        var chunks = new List<(string, int, int)>(ranges.Count);
+        foreach (var (start, end) in ranges)
+            chunks.Add((text.Substring(start, end - start), start, end));
+        return chunks;
+    }
+
+    private void SplitRange(string text, int start, int end, IReadOnlyList<string> separators, int firstSeparator,
+        List<(int Start, int End)> output)
+    {
+        // The first separator present in the range; the empty separator (characters) always applies.
+        string separator = separators.Count > 0 ? separators[separators.Count - 1] : string.Empty;
+        int nextSeparator = separators.Count;
+        for (int i = firstSeparator; i < separators.Count; i++)
+        {
+            if (separators[i].Length == 0)
+            {
+                separator = separators[i];
+                nextSeparator = separators.Count;
+                break;
+            }
+
+            if (text.IndexOf(separators[i], start, end - start, StringComparison.Ordinal) >= 0)
+            {
+                separator = separators[i];
+                nextSeparator = i + 1;
+                break;
+            }
+        }
+
+        // Pieces with the separator kept at the start of the piece that follows it.
+        var pieces = new List<(int Start, int End)>();
+        if (separator.Length == 0)
+        {
+            for (int i = start; i < end; i++) pieces.Add((i, i + 1));
+        }
+        else
+        {
+            int pieceStart = start;
+            int at = text.IndexOf(separator, start, end - start, StringComparison.Ordinal);
+            while (at >= 0)
+            {
+                if (at > pieceStart) pieces.Add((pieceStart, at));
+                pieceStart = at;
+                int searchFrom = at + separator.Length;
+                at = searchFrom < end ? text.IndexOf(separator, searchFrom, end - searchFrom, StringComparison.Ordinal) : -1;
+            }
+
+            if (end > pieceStart) pieces.Add((pieceStart, end));
+        }
+
+        var good = new List<(int Start, int End)>();
+        foreach (var piece in pieces)
+        {
+            if (piece.End - piece.Start < ChunkSize)
+            {
+                good.Add(piece);
+                continue;
+            }
+
+            if (good.Count > 0)
+            {
+                MergeRanges(text, good, output);
+                good.Clear();
+            }
+
+            if (nextSeparator >= separators.Count)
+                AddStripped(text, piece.Start, piece.End, output);
+            else
+                SplitRange(text, piece.Start, piece.End, separators, nextSeparator, output);
+        }
+
+        if (good.Count > 0) MergeRanges(text, good, output);
+    }
+
+    // LangChain's _merge_splits over contiguous source ranges (the separator lives inside the pieces).
+    private void MergeRanges(string text, List<(int Start, int End)> pieces, List<(int Start, int End)> output)
+    {
+        int first = 0, total = 0;
+        for (int i = 0; i < pieces.Count; i++)
+        {
+            int length = pieces[i].End - pieces[i].Start;
+            if (total + length > ChunkSize && i > first)
+            {
+                AddStripped(text, pieces[first].Start, pieces[i - 1].End, output);
+                while (first < i && (total > ChunkOverlap || total + length > ChunkSize))
+                {
+                    total -= pieces[first].End - pieces[first].Start;
+                    first++;
+                }
+            }
+
+            total += length;
+        }
+
+        if (first < pieces.Count) AddStripped(text, pieces[first].Start, pieces[pieces.Count - 1].End, output);
+    }
+
+    private static void AddStripped(string text, int start, int end, List<(int Start, int End)> output)
+    {
+        while (start < end && char.IsWhiteSpace(text[start])) start++;
+        while (end > start && char.IsWhiteSpace(text[end - 1])) end--;
+        if (end > start && (output.Count == 0 || output[output.Count - 1] != (start, end)))
+            output.Add((start, end));
+    }
 }

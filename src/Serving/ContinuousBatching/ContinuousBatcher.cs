@@ -1264,7 +1264,8 @@ internal class ContinuousBatcher<T> : IDisposable
                 InferenceDiagnostics.RecordDecision("Serving.ContinuousBatching", "SpeculativeDecoding", enabled: false, reason: reason);
                 return false;
             }
-            if (seq.Request.FrequencyPenalty != 0f || seq.Request.PresencePenalty != 0f || seq.Request.LogitBias is { Count: > 0 })
+            if (seq.Request.FrequencyPenalty != 0f || seq.Request.PresencePenalty != 0f || seq.Request.RepetitionPenalty != 1f
+                || seq.Request.LogitBias is { Count: > 0 })
             {
                 reason = "PenaltyOrLogitBias";
                 InferenceDiagnostics.RecordDecision("Serving.ContinuousBatching", "SpeculativeDecoding", enabled: false, reason: reason);
@@ -1547,6 +1548,29 @@ internal class ContinuousBatcher<T> : IDisposable
                 ? [batchIndex, lastPos, i]
                 : [batchIndex, i];
             lastLogits[i] = Convert.ToSingle(logits[indices]);
+        }
+
+        // Repetition penalty (Keskar et al. 2019, CTRL; Hugging Face RepetitionPenaltyLogitsProcessor): every token
+        // already in the sequence (prompt and generated) has a positive logit divided by the penalty and a negative
+        // logit multiplied by it, so a penalty above 1 always makes a repeat less likely. Each token is penalized
+        // once however often it appeared.
+        if (request.RepetitionPenalty != 1f)
+        {
+            float penalty = request.RepetitionPenalty;
+            if (!(penalty > 0f) || float.IsInfinity(penalty))
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(GenerationRequest<T>.RepetitionPenalty), penalty, "The repetition penalty must be a positive, finite number.");
+            }
+
+            var seen = new HashSet<int>();
+            foreach (int t in sequence.TokenIds)
+            {
+                if (t >= 0 && t < vocabSize && seen.Add(t))
+                {
+                    lastLogits[t] = lastLogits[t] < 0f ? lastLogits[t] * penalty : lastLogits[t] / penalty;
+                }
+            }
         }
 
         // Repetition control (OpenAI frequency_penalty / presence_penalty): reduce a token's logit by

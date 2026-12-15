@@ -251,11 +251,12 @@ public class CTCLoss<T> : LossFunctionBase<T>, ISequenceLossFunction<T>
             if (inputLengths[b] <= 0 || inputLengths[b] > logProbs.Shape[1])
                 throw new ArgumentException($"Invalid input length at index {b}: {inputLengths[b]}");
 
-            if (targetLengths[b] <= 0)
+            // An empty target is valid (silence or a noise-only clip): its one alignment is all blanks, so its loss is
+            // -sum_t log p(blank), as torch.nn.functional.ctc_loss scores it. A target too long for its input, whether
+            // by length alone or once the blanks between repeated labels are counted, has no alignment; both cases
+            // score +infinity, as PyTorch does with zero_infinity=False, rather than one throwing and the other not.
+            if (targetLengths[b] < 0)
                 throw new ArgumentException($"Invalid target length at index {b}: {targetLengths[b]}");
-
-            if (targetLengths[b] > inputLengths[b])
-                throw new ArgumentException($"Target length ({targetLengths[b]}) exceeds input length ({inputLengths[b]}) at index {b}");
 
             if (targets[b] == null || targets[b].Length < targetLengths[b])
                 throw new ArgumentException($"Target sequence at index {b} is null or shorter than specified length");

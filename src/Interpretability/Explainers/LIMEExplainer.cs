@@ -80,9 +80,9 @@ public class LIMEExplainer<T> : ILocalExplainer<T, LIMEExplanationResult<T>>, IG
     /// <param name="predictFunction">A function that takes input data and returns predictions.</param>
     /// <param name="numFeatures">Number of input features.</param>
     /// <param name="nSamples">Number of perturbed samples to generate (default: 500).</param>
-    /// <param name="kernelWidth">Width of the exponential kernel for weighting samples (default: 0.75).</param>
+    /// <param name="kernelWidth">Width of the exponential kernel for weighting samples, in units of sqrt(numFeatures) standardized distance (default: 0.75, lime_tabular's 0.75 * sqrt(M)).</param>
     /// <param name="featureNames">Optional names for features.</param>
-    /// <param name="featureStdDevs">Standard deviations for perturbing features (default: 1.0 for all).</param>
+    /// <param name="featureStdDevs">Standard deviations for perturbing features (default: 1.0 for all). Each coefficient is the local effect of a one standard deviation change of its feature.</param>
     /// <param name="randomState">Random seed for reproducibility.</param>
     /// <remarks>
     /// <para>
@@ -156,17 +156,18 @@ public class LIMEExplainer<T> : ILocalExplainer<T, LIMEExplanationResult<T>>, IG
             ? RandomHelper.CreateSeededRandom(_randomState.Value)
             : RandomHelper.CreateSecureRandom();
 
-        // Generate perturbed samples
-        var (perturbedData, perturbedBinary) = GeneratePerturbedSamples(instance, rand);
+        // Samples around the instance (lime_tabular's sample_around_instance): every feature is the instance's value
+        // plus Gaussian noise of that feature's standard deviation; the first sample is the instance itself.
+        var (perturbedData, offsets) = GeneratePerturbedSamples(instance, rand);
 
         // Get predictions for perturbed samples
-        var predictions = _predictFunction(perturbedData);
+        double[] predictions = _predictFunction(perturbedData).AsTensor().Cast<double>().ToArray();
 
-        // Compute distances and weights
-        var weights = ComputeWeights(perturbedBinary, instance);
+        // Kernel weights from the standardized distance to the instance
+        var weights = ComputeWeights(offsets);
 
-        // Fit weighted linear model
-        var (coefficients, intercept, r2) = FitWeightedLinearModel(perturbedBinary, predictions, weights);
+        // The weighted linear model of the prediction on the standardized feature offsets
+        var (coefficients, intercept, r2) = FitWeightedLinearModel(offsets, predictions, weights);
 
         // Get original prediction
         var originalPrediction = PredictSingle(instance);
@@ -191,155 +192,108 @@ public class LIMEExplainer<T> : ILocalExplainer<T, LIMEExplanationResult<T>>, IG
     }
 
     /// <summary>
-    /// Generates perturbed samples around the instance.
+    /// Samples around the instance: row 0 is the instance, every other row draws each feature as
+    /// <c>x_j + N(0, 1) * std_j</c>. Returns the samples and their standardized offsets <c>(z - x) / std</c>.
     /// </summary>
-    private (Matrix<T> Data, Matrix<T> Binary) GeneratePerturbedSamples(Vector<T> instance, Random rand)
+    /// <remarks>
+    /// The explanation regresses the predictions on these offsets, as lime_tabular does with
+    /// <c>sample_around_instance=True</c> and continuous features: each coefficient is the local effect of a one
+    /// standard deviation change of its feature (the slope times the standard deviation). Regressing on whether each
+    /// feature was perturbed instead, with the perturbation centered on the instance's own value, made the expected
+    /// effect of every feature zero for a locally linear model, so the coefficients measured only noise.
+    /// </remarks>
+    private (Matrix<T> Data, double[,] Offsets) GeneratePerturbedSamples(Vector<T> instance, Random rand)
     {
-        var data = new T[_nSamples, NumFeatures];
-        var binary = new T[_nSamples, NumFeatures];
+        int numFeatures = NumFeatures;
+        double[] x = instance.AsTensor().Cast<double>().ToArray();
+        var data = new double[_nSamples * numFeatures];
+        var offsets = new double[_nSamples, numFeatures];
+        Array.Copy(x, 0, data, 0, numFeatures);
 
-        // First sample is the original instance
-        for (int j = 0; j < NumFeatures; j++)
-        {
-            data[0, j] = instance[j];
-            binary[0, j] = NumOps.One;
-        }
-
-        // Generate perturbed samples
         for (int i = 1; i < _nSamples; i++)
         {
-            for (int j = 0; j < NumFeatures; j++)
+            for (int j = 0; j < numFeatures; j++)
             {
-                // Randomly decide whether to keep or perturb this feature
-                bool keep = rand.NextDouble() > 0.5;
-                binary[i, j] = keep ? NumOps.One : NumOps.Zero;
-
-                if (keep)
-                {
-                    data[i, j] = instance[j];
-                }
-                else
-                {
-                    // Perturb with Gaussian noise
-                    double stdDev = _featureStdDevs?[j] ?? 1.0;
-                    double originalValue = NumOps.ToDouble(instance[j]);
-                    double perturbation = SampleGaussian(rand) * stdDev;
-                    data[i, j] = NumOps.FromDouble(originalValue + perturbation);
-                }
+                double stdDev = _featureStdDevs?[j] ?? 1.0;
+                double offset = SampleGaussian(rand);
+                offsets[i, j] = offset;
+                data[i * numFeatures + j] = x[j] + offset * stdDev;
             }
         }
 
-        return (new Matrix<T>(data), new Matrix<T>(binary));
+        var samples = new Tensor<double>(data, new[] { _nSamples, numFeatures }).Cast<T>().ToMatrix();
+        return (samples, offsets);
     }
 
     /// <summary>
-    /// Computes sample weights based on distance from original instance.
+    /// LIME's exponential kernel <c>sqrt(exp(-d^2 / width^2))</c> on the Euclidean distance d of the standardized
+    /// offsets, with width <c>kernelWidth * sqrt(M)</c> (lime_tabular's default width is <c>0.75 * sqrt(M)</c>).
     /// </summary>
-    private Vector<T> ComputeWeights(Matrix<T> binaryData, Vector<T> instance)
+    private double[] ComputeWeights(double[,] offsets)
     {
-        var engine = AiDotNetEngine.Current;
-        var binary = Tensor<T>.FromMatrix(binaryData.GetSubMatrix(0, 0, binaryData.Rows, NumFeatures));
+        int n = offsets.GetLength(0), numFeatures = offsets.GetLength(1);
+        double width2 = _kernelWidth * _kernelWidth * numFeatures;
+        var weights = new double[n];
+        for (int i = 0; i < n; i++)
+        {
+            double d2 = 0;
+            for (int j = 0; j < numFeatures; j++) d2 += offsets[i, j] * offsets[i, j];
+            weights[i] = Math.Exp(-d2 / (2.0 * width2));
+        }
 
-        // Squared Euclidean distance in binary space from the all-ones (original) sample: the number of switched-off
-        // features, counted in int (a 0/1 sum in Half stops at 2048)
-        var switchedOff = engine.TensorSubtract(engine.TensorFullLike(binary, NumOps.One), binary).Cast<int>();
-        var squaredDistance = engine.ReduceSum(switchedOff, new[] { 1 }, false).Cast<T>();
-
-        // LIME's exponential kernel sqrt(exp(-d^2 / width^2)) = exp(-d^2 / (2 width^2)) (lime_base / lime_tabular)
-        T scale = NumOps.Negate(NumOps.Divide(NumOps.One, NumOps.FromDouble(2.0 * _kernelWidth * _kernelWidth)));
-        return engine.TensorExp(engine.TensorMultiplyScalar(squaredDistance, scale)).ToVector();
+        return weights;
     }
 
     /// <summary>
-    /// Fits a weighted linear regression model.
+    /// Weighted least squares with an intercept (a 1e-6 ridge on the coefficients only for conditioning) and the
+    /// weighted R^2 of the fit.
     /// </summary>
-    private (Vector<T> Coefficients, T Intercept, T R2) FitWeightedLinearModel(
-        Matrix<T> X,
-        Vector<T> y,
-        Vector<T> weights)
+    private (Vector<T> Coefficients, T Intercept, T R2) FitWeightedLinearModel(double[,] X, double[] y, double[] w)
     {
-        int n = X.Rows;
-        int p = X.Columns;
-
-        // Add intercept column
-        var XWithIntercept = new double[n, p + 1];
-        for (int i = 0; i < n; i++)
-        {
-            XWithIntercept[i, 0] = 1.0; // Intercept
-            for (int j = 0; j < p; j++)
-            {
-                XWithIntercept[i, j + 1] = NumOps.ToDouble(X[i, j]);
-            }
-        }
-
-        // Convert to double arrays
-        var yDouble = new double[n];
-        var wDouble = new double[n];
-        for (int i = 0; i < n; i++)
-        {
-            yDouble[i] = NumOps.ToDouble(y[i]);
-            wDouble[i] = NumOps.ToDouble(weights[i]);
-        }
-
-        // Weighted least squares: (X'WX)^-1 X'Wy
+        int n = X.GetLength(0);
+        int p = X.GetLength(1);
         var XtWX = new double[p + 1, p + 1];
         var XtWy = new double[p + 1];
+        var row = new double[p + 1];
 
-        for (int j1 = 0; j1 <= p; j1++)
+        for (int i = 0; i < n; i++)
         {
-            for (int j2 = 0; j2 <= p; j2++)
+            row[0] = 1.0;
+            for (int j = 0; j < p; j++) row[j + 1] = X[i, j];
+            for (int j1 = 0; j1 <= p; j1++)
             {
-                double sum = 0;
-                for (int i = 0; i < n; i++)
-                {
-                    sum += XWithIntercept[i, j1] * wDouble[i] * XWithIntercept[i, j2];
-                }
-                XtWX[j1, j2] = sum;
+                double wx = w[i] * row[j1];
+                XtWy[j1] += wx * y[i];
+                for (int j2 = 0; j2 <= p; j2++) XtWX[j1, j2] += wx * row[j2];
             }
-
-            double sumY = 0;
-            for (int i = 0; i < n; i++)
-            {
-                sumY += XWithIntercept[i, j1] * wDouble[i] * yDouble[i];
-            }
-            XtWy[j1] = sumY;
         }
 
-        // Add regularization
-        for (int j = 0; j <= p; j++)
-        {
-            XtWX[j, j] += 1e-6;
-        }
-
-        // Solve
+        for (int j = 1; j <= p; j++) XtWX[j, j] += 1e-6;
         var beta = SolveLinearSystem(XtWX, XtWy);
 
-        // Extract intercept and coefficients
-        T intercept = NumOps.FromDouble(beta[0]);
-        var coefficients = new T[p];
-        for (int j = 0; j < p; j++)
+        double weightSum = 0, weightedMean = 0;
+        for (int i = 0; i < n; i++)
         {
-            coefficients[j] = NumOps.FromDouble(beta[j + 1]);
+            weightSum += w[i];
+            weightedMean += w[i] * y[i];
         }
 
-        // Compute R²
+        weightedMean = weightSum > 0 ? weightedMean / weightSum : 0;
         double ssRes = 0, ssTot = 0;
-        double yMean = yDouble.Average();
         for (int i = 0; i < n; i++)
         {
             double yPred = beta[0];
-            for (int j = 0; j < p; j++)
-            {
-                yPred += beta[j + 1] * NumOps.ToDouble(X[i, j]);
-            }
-            double residual = yDouble[i] - yPred;
-            ssRes += wDouble[i] * residual * residual;
-            ssTot += wDouble[i] * (yDouble[i] - yMean) * (yDouble[i] - yMean);
+            for (int j = 0; j < p; j++) yPred += beta[j + 1] * X[i, j];
+            double residual = y[i] - yPred;
+            ssRes += w[i] * residual * residual;
+            ssTot += w[i] * (y[i] - weightedMean) * (y[i] - weightedMean);
         }
 
-        T r2 = ssTot > 1e-10 ? NumOps.FromDouble(1 - ssRes / ssTot) : NumOps.Zero;
-
-        return (new Vector<T>(coefficients), intercept, r2);
+        var coefficients = new double[p];
+        Array.Copy(beta, 1, coefficients, 0, p);
+        double r2 = ssTot > 1e-10 ? 1 - ssRes / ssTot : 0.0;
+        var tail = new Tensor<double>(new[] { beta[0], r2 }, new[] { 2 }).Cast<T>().ToArray();
+        return (new Vector<T>(new Tensor<double>(coefficients, new[] { p }).Cast<T>().ToArray()), tail[0], tail[1]);
     }
 
     private double[] SolveLinearSystem(double[,] A, double[] b)
