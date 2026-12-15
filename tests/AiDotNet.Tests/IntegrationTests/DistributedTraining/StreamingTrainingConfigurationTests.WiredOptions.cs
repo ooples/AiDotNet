@@ -559,9 +559,14 @@ public sealed partial class StreamingTrainingConfigurationTests
     }
 
     [Theory(Timeout = 90000)]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task NeuralNetwork_TwoRanks_MatchOneProcessThatAccumulatesTheSameShards(bool eagerAccumulation)
+    [InlineData(false, DistributedStrategy.DDP)]
+    [InlineData(true, DistributedStrategy.DDP)]
+    [InlineData(false, DistributedStrategy.ZeRO1)]
+    [InlineData(false, DistributedStrategy.ZeRO2)]
+    [InlineData(true, DistributedStrategy.ZeRO2)]
+    [InlineData(false, DistributedStrategy.FSDP)]
+    [InlineData(true, DistributedStrategy.FSDP)]
+    public async Task NeuralNetwork_TwoRanks_MatchOneProcessThatAccumulatesTheSameShards(bool eagerAccumulation, DistributedStrategy strategy)
     {
         var (inputs, targets) = CreateDataset(sampleCount: 24, seed: 461);
         const long steps = 6;
@@ -604,21 +609,76 @@ public sealed partial class StreamingTrainingConfigurationTests
                     .ConfigureOptimizer(optimizer)
                     .ConfigureDataLoader(CreateLoader(inputs, targets, batchSize: 4), StepOptions(steps))
                     .ConfigureGpuAcceleration(CpuOnlyConfig())
-                    .ConfigureDistributedTraining(backends[rank], DistributedStrategy.DDP)
+                    .ConfigureDistributedTraining(backends[rank], strategy)
                     .BuildAsync();
             })));
 
-            Assert.True(MaxAbsDiff(models[0].GetParameters(), models[1].GetParameters()) == 0.0, "The ranks diverged.");
+            Assert.True(MaxAbsDiff(models[0].GetParameters(), models[1].GetParameters()) == 0.0, $"{strategy}: the ranks diverged.");
             double moved = MaxAbsDiff(Initial(reference.GetParameters().Length), reference.GetParameters());
             Assert.True(moved > 1e-3, $"The one-process reference barely trained (largest weight change {moved:R}).");
             double diff = MaxAbsDiff(reference.GetParameters(), models[0].GetParameters());
             Assert.True(diff == 0.0,
-                $"Two ranks differ from one process accumulating the same two shards by {diff:R}.");
+                $"{strategy}: two ranks differ from one process accumulating the same two shards by {diff:R}.");
         }
         finally
         {
             Shutdown(backends);
         }
+    }
+
+    // 17 samples over two ranks of 4: the third step has one sample, so one rank is idle and contributes no local
+    // gradients. A sharded strategy with a clip gathers the reduced shards into the full gradient; the idle rank must
+    // still receive the reduced gradient for the shard it owns, so it ends where DDP (which reduces full gradients)
+    // ends, bit for bit. Adam's clipping is enabled in every run.
+    [Theory(Timeout = 90000)]
+    [InlineData(DistributedStrategy.ZeRO2)]
+    [InlineData(DistributedStrategy.FSDP)]
+    public async Task ShardedStrategyWithClip_TailStepWithAnIdleRank_MatchesDdp(DistributedStrategy strategy)
+    {
+        var (inputs, targets) = CreateDataset(sampleCount: 17, seed: 471);
+        const long steps = 3;
+        Vector<float> Initial(int length) => CreateInitialWeights(length, seed: 472);
+
+        async Task<FeedForwardNeuralNetwork<float>[]> TrainTwoRanks(DistributedStrategy s)
+        {
+            string session = "idle_tail_" + Guid.NewGuid().ToString("N");
+            var backends = new ICommunicationBackend<float>[]
+            {
+                new InMemoryCommunicationBackend<float>(0, 2, session),
+                new InMemoryCommunicationBackend<float>(1, 2, session),
+            };
+            try
+            {
+                var models = new FeedForwardNeuralNetwork<float>[2];
+                await Task.WhenAll(Enumerable.Range(0, 2).Select(rank => Task.Run(async () =>
+                {
+                    var optimizer = CreateAdam();
+                    var model = CreateMlp(optimizer, eagerAccumulation: true);
+                    model.SetParameters(Initial(model.GetParameters().Length));
+                    models[rank] = model;
+                    await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+                        .ConfigureModel(model)
+                        .ConfigureOptimizer(optimizer)
+                        .ConfigureDataLoader(CreateLoader(inputs, targets, batchSize: 4), StepOptions(steps))
+                        .ConfigureGpuAcceleration(CpuOnlyConfig())
+                        .ConfigureDistributedTraining(backends[rank], s)
+                        .BuildAsync();
+                })));
+                return models;
+            }
+            finally
+            {
+                Shutdown(backends);
+            }
+        }
+
+        var ddp = await TrainTwoRanks(DistributedStrategy.DDP);
+        var sharded = await TrainTwoRanks(strategy);
+
+        Assert.True(MaxAbsDiff(ddp[0].GetParameters(), ddp[1].GetParameters()) == 0.0, "DDP: the ranks diverged.");
+        Assert.True(MaxAbsDiff(sharded[0].GetParameters(), sharded[1].GetParameters()) == 0.0, $"{strategy}: the ranks diverged.");
+        double diff = MaxAbsDiff(ddp[0].GetParameters(), sharded[0].GetParameters());
+        Assert.True(diff == 0.0, $"{strategy}: with an idle rank on the tail step, the run differs from DDP by {diff:R}.");
     }
 
     [Fact(Timeout = 90000)]

@@ -134,8 +134,9 @@ public sealed class StreamingDistributedGpuResidentTests
                 }
 
                 contract.AssertExecuted();
-                Assert.True(StreamingDistributedEnablersTests.MaxAbsDiff(models[0].GetParameters(), models[1].GetParameters()) < 1e-6,
-                    $"{strategy}: the ranks diverged from each other by {StreamingDistributedEnablersTests.MaxAbsDiff(models[0].GetParameters(), models[1].GetParameters())}.");
+                // Every rank steps on the same reduced, clipped gradient, so the ranks agree bit for bit.
+                double ranks = StreamingDistributedEnablersTests.MaxAbsDiff(models[0].GetParameters(), models[1].GetParameters());
+                Assert.True(ranks == 0.0, $"{strategy}: the ranks diverged from each other by {ranks:R}.");
                 Assert.True(StreamingDistributedEnablersTests.MaxAbsDiff(refWeights, models[0].GetParameters()) < 1e-5,
                     $"{strategy}: diverged from the single-rank clipped trajectory by {StreamingDistributedEnablersTests.MaxAbsDiff(refWeights, models[0].GetParameters())}.");
             }

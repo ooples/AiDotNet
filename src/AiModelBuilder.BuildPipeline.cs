@@ -3099,27 +3099,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         ApplyConfiguredCreditRule();
         ApplyStreamingRegularization();
 
-        // LoRA adapters go in before mixed precision and before any rank exchanges or restores parameters, as on
-        // the in-memory path, so everything after this sees the adapted network.
-        await ApplyConfiguredLoRAAdaptersAsync(() => PeekStreamingLoRAWarmupSampleAsync(
-            (streamingLoader as Data.Loaders.DistributedStreamingDataLoader<T, TInput, TOutput>)?.InnerLoader ?? streamingLoader,
-            cancellationToken)).ConfigureAwait(false);
-
-        var (mixedPrecisionEngaged, mixedPrecisionStatus) = ConfigureStreamingMixedPrecision();
-
         var distBackend = ResolveStreamingDistributedBackend();
         if (distBackend is not null && !distBackend.IsInitialized)
         {
             distBackend.Initialize();
         }
-
-        // Neural networks synchronize on the tape path (DistributedTapeCoordinator); every other model that exposes
-        // its gradient and parameters takes one mean-gradient step per batch (AccumulateStreamingGradientModelStep),
-        // summed across the ranks when there is more than one. One rank has nothing to exchange and trains exactly as it
-        // does with no backend.
-        EnsureStreamingModelSupportsDistributedTraining(distBackend);
-        RejectUnsynchronizedTrainersOnMultipleRanks(distBackend);
-        bool gradientModelDistributed = IsStreamingGradientModelDistributed(distBackend);
 
         IStreamingDataLoader<T, TInput, TOutput> rawLoader =
             (streamingLoader as Data.Loaders.DistributedStreamingDataLoader<T, TInput, TOutput>)?.InnerLoader
@@ -3130,6 +3114,32 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             ? (streamingLoader as Data.Loaders.DistributedStreamingDataLoader<T, TInput, TOutput>
                 ?? new Data.Loaders.DistributedStreamingDataLoader<T, TInput, TOutput>(rawLoader, distBackend))
             : (streamingLoader as Data.Loaders.DistributedStreamingDataLoader<T, TInput, TOutput>);
+
+        // LoRA adapters go in before mixed precision and before any rank exchanges or restores parameters, as on
+        // the in-memory path, so everything after this sees the adapted network. A lazy target is sized on a
+        // preprocessed sample; when the pipelines are not fitted yet, the warm-up fits them through the training
+        // loop's own fit plan, so the loop trains on exactly the fitted state the adapters were sized from.
+        (int Seed, int BatchSize)? warmupFitPlan = null;
+        await ApplyConfiguredLoRAAdaptersAsync(async () =>
+        {
+            if (_preprocessingPipeline is { IsFitted: false })
+            {
+                warmupFitPlan = await FitStreamingPipelinesForLoRAWarmupAsync(
+                    _streamingTrainingOptions, rawLoader, distLoader, distBackend, cancellationToken).ConfigureAwait(false);
+            }
+
+            return await PeekStreamingLoRAWarmupSampleAsync(rawLoader, cancellationToken).ConfigureAwait(false);
+        }).ConfigureAwait(false);
+
+        var (mixedPrecisionEngaged, mixedPrecisionStatus) = ConfigureStreamingMixedPrecision();
+
+        // Neural networks synchronize on the tape path (DistributedTapeCoordinator); every other model that exposes
+        // its gradient and parameters takes one mean-gradient step per batch (AccumulateStreamingGradientModelStep),
+        // summed across the ranks when there is more than one. One rank has nothing to exchange and trains exactly as it
+        // does with no backend.
+        EnsureStreamingModelSupportsDistributedTraining(distBackend);
+        RejectUnsynchronizedTrainersOnMultipleRanks(distBackend);
+        bool gradientModelDistributed = IsStreamingGradientModelDistributed(distBackend);
 
         // The coordinator exists only to exchange with other ranks. With one rank it would still weight and
         // re-normalize every gradient by the token count, which rounds differently from the plain step, so a
@@ -3244,8 +3254,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             long resumeSkipSamples = 0L;
             int? savedFitSeed = null;
             int? savedFitBatchSize = null;
-            int? activeFitSeed = streamingOptions?.Seed;
-            int? activeFitBatchSize = null;
+            // A LoRA warm-up that fitted the pipelines records the plan it used, as the loop's own fit would.
+            int? activeFitSeed = warmupFitPlan?.Seed ?? streamingOptions?.Seed;
+            int? activeFitBatchSize = warmupFitPlan?.BatchSize;
             T? lastValidationLoss = default;
             bool hasValidationLoss = false;
             int cursorEpoch = 0;
