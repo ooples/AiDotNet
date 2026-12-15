@@ -27589,7 +27589,6 @@ override AiDotNet.NeuralNetworks.Layers.HyperConnectionExpandLayer<T>.SupportsTr
 override AiDotNet.NeuralNetworks.Layers.HyperConnectionExpandLayer<T>.ResetState() -> void
 AiDotNet.NeuralNetworks.Layers.HyperConnectionCollapseLayer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
 AiDotNet.NeuralNetworks.Layers.HyperConnectionExpandLayer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
-
 AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.EnableLayerSensitivityProfiling.get -> bool
 AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.EnableLayerSensitivityProfiling.set -> void
 AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.EnableTwoStageScaleInvariantSte.get -> bool
@@ -28410,3 +28409,17 @@ AiDotNet.Diffusion.Schedulers.DPMSolverSDEScheduler<T>.ScaleModelInput(AiDotNet.
 *REMOVED*AiDotNet.Audio.Features.ChromaOptions.NumOctaves.get -> int
 *REMOVED*AiDotNet.Audio.Features.ChromaOptions.NumOctaves.set -> void
 override AiDotNet.ComputerVision.Segmentation.Common.SegmentationModelBase<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.PhysicsInformed.PDEs.AdvectionDiffusionEquation<T>.AdvectionDiffusionEquation(T diffusionCoeff, T velocityX, T velocityY, T? sourceTerm = default(T?)) -> void
+*REMOVED*AiDotNet.PhysicsInformed.PDEs.AdvectionDiffusionEquation<T>.AdvectionDiffusionEquation(T diffusionCoeff, T velocityX, T? sourceTerm = default(T?)) -> void
+*REMOVED*AiDotNet.PhysicsInformed.PDEs.AdvectionDiffusionEquation<T>.AdvectionDiffusionEquation(double diffusionCoeff = 0.1, double velocityX = 1, double sourceTerm = 0) -> void
+*REMOVED*AiDotNet.PhysicsInformed.PDEs.AdvectionDiffusionEquation<T>.AdvectionDiffusionEquation(double diffusionCoeff, double velocityX, double velocityY, double sourceTerm = 0) -> void
+AiDotNet.PhysicsInformed.Options.AdvectionDiffusionOptions<T>
+AiDotNet.PhysicsInformed.Options.AdvectionDiffusionOptions<T>.AdvectionDiffusionOptions() -> void
+AiDotNet.PhysicsInformed.Options.AdvectionDiffusionOptions<T>.DiffusionCoefficient.get -> T
+AiDotNet.PhysicsInformed.Options.AdvectionDiffusionOptions<T>.DiffusionCoefficient.set -> void
+AiDotNet.PhysicsInformed.Options.AdvectionDiffusionOptions<T>.SourceTerm.get -> T
+AiDotNet.PhysicsInformed.Options.AdvectionDiffusionOptions<T>.SourceTerm.set -> void
+AiDotNet.PhysicsInformed.Options.AdvectionDiffusionOptions<T>.Validate() -> void
+AiDotNet.PhysicsInformed.Options.AdvectionDiffusionOptions<T>.Velocity.get -> T[]!
+AiDotNet.PhysicsInformed.Options.AdvectionDiffusionOptions<T>.Velocity.set -> void
+AiDotNet.PhysicsInformed.PDEs.AdvectionDiffusionEquation<T>.AdvectionDiffusionEquation(AiDotNet.PhysicsInformed.Options.AdvectionDiffusionOptions<T>? options = null) -> void
