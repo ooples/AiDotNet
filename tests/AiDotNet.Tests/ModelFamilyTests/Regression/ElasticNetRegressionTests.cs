@@ -17,6 +17,10 @@ public class ElasticNetRegressionTests : RegressionModelTestBase
 
     protected override string? Reference => "sklearn.linear_model.ElasticNet(alpha=1.0, l1_ratio=0.5)";
 
+    /// <summary>
+    /// The reference is scikit-learn's estimator at its defaults, so the model is built at AiDotNet's defaults: a
+    /// default that differs from the documented one (issue #2800) fails the reference check (issue #2809).
+    /// </summary>
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(RegressionReference reference, int featureCount)
-        => new ElasticNetRegression<double>(new ElasticNetRegressionOptions<double> { Alpha = 1.0, L1Ratio = 0.5 });
+        => new ElasticNetRegression<double>();
 }

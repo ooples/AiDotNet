@@ -17,6 +17,10 @@ public class LassoRegressionTests : RegressionModelTestBase
 
     protected override string? Reference => "sklearn.linear_model.Lasso(alpha=1.0)";
 
+    /// <summary>
+    /// The reference is scikit-learn's estimator at its defaults, so the model is built at AiDotNet's defaults: a
+    /// default that differs from the documented one (issue #2800) fails the reference check (issue #2809).
+    /// </summary>
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(RegressionReference reference, int featureCount)
-        => new LassoRegression<double>(new LassoRegressionOptions<double> { Alpha = 1.0 });
+        => new LassoRegression<double>();
 }

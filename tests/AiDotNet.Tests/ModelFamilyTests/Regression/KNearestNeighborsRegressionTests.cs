@@ -15,8 +15,12 @@ public class KNearestNeighborsRegressionTests : RegressionModelTestBase
 
     protected override string? Reference => "sklearn.neighbors.KNeighborsRegressor(n_neighbors=5)";
 
+    /// <summary>
+    /// The reference is scikit-learn's estimator at its defaults, so the model is built at AiDotNet's defaults: a
+    /// default that differs from the documented one (issue #2800) fails the reference check (issue #2809).
+    /// </summary>
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(RegressionReference reference, int featureCount)
-        => new KNearestNeighborsRegression<double>(new KNearestNeighborsOptions { K = 5, Weights = WeightingScheme.Uniform });
+        => new KNearestNeighborsRegression<double>();
 
     /// <summary>
     /// KNN averages the targets of the nearest training rows, so it cannot extrapolate: the probes at -5 and 15
