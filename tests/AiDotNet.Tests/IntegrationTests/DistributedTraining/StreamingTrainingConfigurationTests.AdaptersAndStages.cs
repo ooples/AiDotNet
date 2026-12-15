@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using AiDotNet.ActivationFunctions;
+using AiDotNet.CheckpointManagement;
 using AiDotNet.Data.Loaders;
 using AiDotNet.DistributedTraining;
 using AiDotNet.Enums;
@@ -202,6 +203,76 @@ public sealed partial class StreamingTrainingConfigurationTests
         }
 
         Assert.True(MaxAbsDiff(models[0].GetParameters(), models[1].GetParameters()) == 0.0, "The ranks diverged.");
+    }
+
+    // A run with a lazy LoRA target behind an unfitted pipeline, checkpointed every 2 steps, is resumed from its step-2
+    // checkpoint by a fresh builder (new model, new unfitted pipeline). With no configured seed, the fit seed exists only
+    // in the checkpoint: the warm-up must fit on that saved plan, so the resumed run trains on the same columns and
+    // the same data order and ends where the uninterrupted run ended, bit for bit.
+    [Fact(Timeout = 120000)]
+    public async Task LoRA_OnStreaming_LazyTargetsBehindAnUnfittedPipeline_ResumeMatchesTheUninterruptedRun()
+    {
+        var (inputs, targets) = CreateDataset(sampleCount: 16, seed: 477);
+        for (int i = 0; i < inputs.Length; i++)
+        {
+            inputs[i][0] = i % 3 == 0 ? 1f : 0f;
+        }
+
+        string directory = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "lora_resume_" + Guid.NewGuid().ToString("N"));
+        StreamingTrainingOptions<float, Tensor<float>, Tensor<float>> Options(long steps, bool resume) => new()
+        {
+            MaxSteps = steps,
+            ResumeFromLatestCheckpoint = resume,
+        };
+
+        async Task<(FeedForwardNeuralNetwork<float> Model, KeepsVaryingColumns Pipeline)> Run(long steps, bool resume, int saveFrequency)
+        {
+            var optimizer = CreateAdam();
+            var model = CreateLazyMlp(optimizer, InDim);
+            var pipeline = new KeepsVaryingColumns();
+            var checkpoints = new CheckpointManager<float, Tensor<float>, Tensor<float>>(directory);
+            checkpoints.ConfigureAutoCheckpointing(saveFrequency: saveFrequency, keepLast: 10, saveOnImprovement: false);
+            await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+                .ConfigureModel(model)
+                .ConfigureOptimizer(optimizer)
+                .ConfigureDataLoader(CreateLoader(inputs, targets, batchSize: 4), Options(steps, resume))
+                .ConfigureGpuAcceleration(CpuOnlyConfig())
+                .ConfigurePreprocessing(pipeline)
+                .ConfigureCheckpointManager(checkpoints)
+                .ConfigureLoRA(new DefaultLoRAConfiguration<float>(rank: 2, alpha: 2, freezeBaseLayer: true))
+                .BuildAsync();
+            return (model, pipeline);
+        }
+
+        try
+        {
+            var (straight, straightPipeline) = await Run(steps: 4, resume: false, saveFrequency: 2);
+            Vector<float> expected = straight.GetParameters();
+
+            // Interrupt after step 2: drop every checkpoint past it.
+            var manager = new CheckpointManager<float, Tensor<float>, Tensor<float>>(directory);
+            while (manager.LoadLatestCheckpoint() is { } latest
+                && Convert.ToInt64(latest.Metadata[AiModelBuilder<float, Tensor<float>, Tensor<float>>.StreamingGlobalStepKey],
+                    System.Globalization.CultureInfo.InvariantCulture) > 2)
+            {
+                manager.DeleteCheckpoint(latest.CheckpointId);
+            }
+
+            var step2 = manager.LoadLatestCheckpoint();
+            Assert.NotNull(step2);
+            Assert.Equal(2L, Convert.ToInt64(step2!.Metadata[AiModelBuilder<float, Tensor<float>, Tensor<float>>.StreamingGlobalStepKey],
+                System.Globalization.CultureInfo.InvariantCulture));
+
+            var (resumed, resumedPipeline) = await Run(steps: 4, resume: true, saveFrequency: 100);
+
+            Assert.Equal(straightPipeline.KeptWidth, resumedPipeline.KeptWidth);
+            double diff = MaxAbsDiff(expected, resumed.GetParameters());
+            Assert.True(diff == 0.0, $"The resumed run differs from the uninterrupted run by {diff:R}.");
+        }
+        finally
+        {
+            try { System.IO.Directory.Delete(directory, recursive: true); } catch (System.IO.IOException) { }
+        }
     }
 
     [Theory(Timeout = 120000)]

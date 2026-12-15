@@ -90,6 +90,55 @@ public class TrainRegularizationIsExplicitOnlyTests
         Assert.True(maxDiff > 1e-6, $"a strength set on the default L2 did not reach the training step (max diff {maxDiff:E3})");
     }
 
+    private sealed class GradientProbe : AdamOptimizer<double, Tensor<double>, Tensor<double>>
+    {
+        public GradientProbe(AdamOptimizerOptions<double, Tensor<double>, Tensor<double>> options) : base(null, options) { }
+
+        public double[] Gradient(FeedForwardNeuralNetwork<double> model, Tensor<double> x, Tensor<double> y)
+            => CalculateGradient(model, x, y).ToArray();
+    }
+
+    // The gradient cache holds regularized gradients, so its key must carry the regularization: two optimizers sharing
+    // a cache (copied options) on the same model and batch must not hand the unregularized gradient of the untouched
+    // default to one with an explicit L2, and a strength changed in place must not be served the gradient cached at
+    // the old strength.
+    [Fact]
+    public void The_gradient_cache_never_serves_a_gradient_regularized_differently()
+    {
+        using var net = Network();
+        var x = new Tensor<double>(new[] { 3, 4 });
+        var y = new Tensor<double>(new[] { 3, 2 });
+        for (int i = 0; i < x.Length; i++) x[i] = ((i % 5) - 2) * 0.3;
+        for (int i = 0; i < y.Length; i++) y[i] = ((i % 3) - 1) * 0.5;
+
+        var shared = new AiDotNet.Caching.DefaultGradientCache<double>();
+        var l2 = new L2Regularization<double, Tensor<double>, Tensor<double>>(new RegularizationOptions
+        {
+            Type = RegularizationType.L2,
+            Strength = 0.5,
+            L1Ratio = 0.0,
+        });
+        var untouched = new GradientProbe(new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>> { GradientCache = shared });
+        var withL2 = new GradientProbe(new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>> { GradientCache = shared, Regularization = l2 });
+        var uncachedL2 = new GradientProbe(new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>>
+        {
+            GradientCache = new AiDotNet.Caching.DefaultGradientCache<double>(),
+            Regularization = l2,
+        });
+
+        double[] plain = untouched.Gradient(net, x, y);
+        double[] regularized = withL2.Gradient(net, x, y);
+        double[] expectedRegularized = uncachedL2.Gradient(net, x, y);
+        Assert.NotEqual(plain, regularized);
+        Assert.Equal(expectedRegularized, regularized);
+
+        // The same optimizer, model and batch, with the strength changed in place.
+        l2.GetOptions().Strength = 2.0;
+        double[] stronger = withL2.Gradient(net, x, y);
+        Assert.NotEqual(regularized, stronger);
+        Assert.Equal(uncachedL2.Gradient(net, x, y), stronger);
+    }
+
     [Fact]
     public void Copying_options_keeps_whether_the_regularization_was_chosen()
     {

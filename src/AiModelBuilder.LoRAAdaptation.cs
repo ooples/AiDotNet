@@ -60,9 +60,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// samples stack. The configured instances are fitted, once; the loop then finds them fitted and trains on the
     /// same state the adapters were sized from. Returns the plan, which the loop records for checkpoint resume.
     /// </summary>
-    /// <exception cref="InvalidOperationException">
-    /// The run resumes from a checkpoint, whose saved fit plan is not read until after the adapters are in place.
-    /// </exception>
+    /// <remarks>
+    /// A run that resumes from a checkpoint fits on the checkpoint's saved plan, as the loop's resume would: rank 0 (or
+    /// the only process) reads the saved fit seed and batch size here, ahead of the adapters, and the plan broadcast
+    /// shares them with every rank.
+    /// </remarks>
     private async Task<(int Seed, int BatchSize)> FitStreamingPipelinesForLoRAWarmupAsync(
         StreamingTrainingOptions<T, TInput, TOutput>? streamingOptions,
         IStreamingDataLoader<T, TInput, TOutput> rawLoader,
@@ -70,21 +72,18 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         DistributedTraining.ICommunicationBackend<T>? distBackend,
         CancellationToken cancellationToken)
     {
-        if (streamingOptions?.ResumeFromLatestCheckpoint == true)
-        {
-            throw new InvalidOperationException(
-                $"{nameof(ConfigureLoRA)} has to size a LoRA target layer that takes its shape from its first input on " +
-                "a preprocessed sample, and a run that resumes from a checkpoint fits the preprocessing pipeline from " +
-                "the checkpoint's saved plan, which is read only after the adapters are in place. Give the layer its " +
-                "sizes in its constructor.");
-        }
+        var (savedFitSeed, savedFitBatchSize) = streamingOptions?.ResumeFromLatestCheckpoint == true
+            && (distBackend is not { WorldSize: > 1 } || distBackend.Rank == 0)
+                ? ReadSavedStreamingFitPlan()
+                : ((int?)null, (int?)null);
 
         if (!rawLoader.IsLoaded)
         {
             await rawLoader.LoadAsync(cancellationToken).ConfigureAwait(false);
         }
 
-        var (seed, batchSize) = ResolveStreamingPipelineFitPlan(streamingOptions, rawLoader, distLoader, distBackend, null, null);
+        var (seed, batchSize) = ResolveStreamingPipelineFitPlan(
+            streamingOptions, rawLoader, distLoader, distBackend, savedFitSeed, savedFitBatchSize);
         int savedBatchSize = rawLoader.BatchSize;
         if (batchSize > 0 && savedBatchSize != batchSize)
         {
@@ -122,6 +121,24 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         return (seed, batchSize);
+    }
+
+    /// <summary>
+    /// The fit seed and batch size the latest checkpoint saved, read the way the streaming resume reads them; both are
+    /// null when there is no checkpoint (a fresh run with resume enabled) or no checkpoint manager.
+    /// </summary>
+    private (int? FitSeed, int? FitBatchSize) ReadSavedStreamingFitPlan()
+    {
+        var latest = _checkpointManager?.LoadLatestCheckpoint();
+        if (latest is null)
+        {
+            return (null, null);
+        }
+
+        var metadata = latest.Metadata;
+        int savedBatchSize = checked((int)ReadStreamingCursor(metadata, StreamingBatchSizeKey, latest.CheckpointId));
+        return (TryReadOptionalIntMetadata(metadata, StreamingFitSeedKey),
+            TryReadOptionalIntMetadata(metadata, StreamingFitBatchSizeKey) ?? savedBatchSize);
     }
 
     /// <summary>
