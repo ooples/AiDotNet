@@ -371,6 +371,16 @@ public abstract partial class LoRAAdapterBase<T> : LayerBase<T>, ILoRAAdapter<T>
         inputSize = -1;
         outputSize = -1;
 
+        // A graph layer states its feature widths directly, and its weight layout is not the Dense / Conv one a
+        // shape probe assumes: GraphAttentionLayer stores [numHeads, inputFeatures, outputFeatures], which the
+        // rank-3 (Conv) rule below would read as outputSize = numHeads.
+        if (baseLayer is IGraphConvolutionLayer<T> graphLayer && graphLayer.InputFeatures > 0 && graphLayer.OutputFeatures > 0)
+        {
+            inputSize = graphLayer.InputFeatures;
+            outputSize = graphLayer.OutputFeatures;
+            return true;
+        }
+
         if (weights.Count == 0) return false;
 
         // Find the first WEIGHT-MATRIX-shaped tensor (rank >= 2). A naive

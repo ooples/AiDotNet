@@ -97,11 +97,6 @@ public partial class LoRETTAAdapter<T> : LoRAAdapterBase<T>
     [Scratch]
     private List<Tensor<T>>? _ttCoreGradients;
 
-    /// <summary>
-    /// Cached intermediate tensors from forward pass, needed for gradient computation.
-    /// </summary>
-    [Scratch]
-    private List<Tensor<T>>? _forwardIntermediates;
 
     /// <summary>
     /// Gets the tensor-train rank.
@@ -198,58 +193,41 @@ public partial class LoRETTAAdapter<T> : LoRAAdapterBase<T>
     }
 
     /// <summary>
-    /// Computes the shape of each core by factorizing the total dimension.
+    /// Mode sizes of the tensor-train cores. The first <c>numCores / 2</c> cores factor the input dimension and the
+    /// rest factor the output dimension, so the full contraction, read row-major, is a
+    /// [prod(input modes), prod(output modes)] matrix whose leading [inputSize, outputSize] block is the weight delta.
+    /// The tensor-train bond between the last input core and the first output core carries the low-rank coupling
+    /// (with two cores this is exactly a rank-r LoRA factorization).
     /// </summary>
-    /// <param name="inputSize">Input dimension.</param>
-    /// <param name="outputSize">Output dimension.</param>
-    /// <param name="numCores">Number of cores.</param>
-    /// <returns>Array of core shapes.</returns>
-    /// <remarks>
-    /// <para>
-    /// We need to factorize the total dimensionality (inputSize × outputSize) across the cores.
-    /// The product of all core shapes should approximately equal inputSize × outputSize.
-    ///
-    /// Strategy: Use geometric decomposition
-    /// - First core: ~inputSize^(1/2) × outputSize^(1/(numCores-1))
-    /// - Last core: ~inputSize^(1/2) × outputSize^(1/(numCores-1))
-    /// - Middle cores: uniform sizes based on geometric mean
-    /// </para>
-    /// </remarks>
-    private int[] ComputeCoreShapes(int inputSize, int outputSize, int numCores)
+    private static int[] ComputeCoreShapes(int inputSize, int outputSize, int numCores)
     {
+        int inputCores = numCores / 2;
+        int outputCores = numCores - inputCores;
         int[] shapes = new int[numCores];
-
-        // Total "logical" dimension to decompose
-        double totalDim = Math.Sqrt((double)inputSize * outputSize);
-
-        // Use geometric factorization
-        double dimPerCore = Math.Pow(totalDim, 2.0 / numCores);
-
-        // Ensure each core has at least dimension 2
-        int baseDim = Math.Max(2, (int)Math.Ceiling(dimPerCore));
-
-        // Distribute dimensions
-        for (int k = 0; k < numCores; k++)
-        {
-            shapes[k] = baseDim;
-        }
-
-        // Adjust first and last cores to better match input/output sizes
-        shapes[0] = Math.Max(2, (int)Math.Ceiling(Math.Sqrt(inputSize)));
-        shapes[numCores - 1] = Math.Max(2, (int)Math.Ceiling(Math.Sqrt(outputSize)));
-
+        FactorDimension(inputSize, shapes, 0, inputCores);
+        FactorDimension(outputSize, shapes, inputCores, outputCores);
         return shapes;
     }
 
     /// <summary>
-    /// Initializes all TT cores with small random values.
+    /// Writes <paramref name="count"/> balanced mode sizes whose product is at least <paramref name="dimension"/>.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// Each core is initialized with Gaussian noise scaled by 1/sqrt(product of dimensions).
-    /// This ensures the overall adaptation starts small.
-    /// </para>
-    /// </remarks>
+    private static void FactorDimension(int dimension, int[] shapes, int offset, int count)
+    {
+        int remaining = Math.Max(1, dimension);
+        for (int j = 0; j < count; j++)
+        {
+            int size = Math.Max(1, (int)Math.Ceiling(Math.Pow(remaining, 1.0 / (count - j)) - 1e-9));
+            shapes[offset + j] = size;
+            remaining = (remaining + size - 1) / size;
+        }
+    }
+
+    /// <summary>
+    /// Initializes the TT cores: small Gaussian values everywhere except the last core, which starts at zero, so
+    /// the weight delta - and therefore the adapter's contribution - is exactly zero at initialization (the
+    /// adapted layer starts as the pretrained layer, the same convention as LoRA's B = 0).
+    /// </summary>
     private void InitializeTTCores()
     {
         Random random = RandomHelper.CreateSeededRandom(42);
@@ -261,15 +239,15 @@ public partial class LoRETTAAdapter<T> : LoRAAdapterBase<T>
             int rightRank = _ttRanks[k + 1];
 
             // Core has shape [leftRank, coreShape, rightRank]
-            int[] shape = new int[] { leftRank, coreShape, rightRank };
-            Tensor<T> core = new Tensor<T>(shape);
+            Tensor<T> core = new Tensor<T>(new[] { leftRank, coreShape, rightRank });
 
-            // Initialize with small Gaussian noise
-            double scale = 1.0 / Math.Sqrt(leftRank * coreShape * rightRank);
-
-            for (int i = 0; i < core.Length; i++)
+            if (k < _numCores - 1)
             {
-                core[i] = NumOps.Multiply(NumOps.FromDouble(random.NextGaussian()), NumOps.FromDouble(scale));
+                double scale = 1.0 / Math.Sqrt(leftRank * coreShape * rightRank);
+                var values = new double[core.Length];
+                for (int i = 0; i < values.Length; i++)
+                    values[i] = random.NextGaussian() * scale;
+                new Tensor<double>(values, new[] { values.Length }).Cast<T>().AsSpan().CopyTo(core.AsWritableSpan());
             }
 
             _ttCores.Add(core);
@@ -277,262 +255,63 @@ public partial class LoRETTAAdapter<T> : LoRAAdapterBase<T>
     }
 
     /// <summary>
-    /// Performs the forward pass through the LoRETTA adapter.
+    /// Performs the forward pass: base output plus <c>input · ΔW</c>, where ΔW is the contracted tensor train.
     /// </summary>
-    /// <param name="input">Input tensor.</param>
-    /// <returns>Sum of base layer output and LoRETTA output.</returns>
+    /// <param name="input">Input tensor; features on the last axis.</param>
+    /// <returns>The base layer's output plus the LoRETTA adaptation.</returns>
     /// <remarks>
-    /// <para>
-    /// The forward pass computes the tensor-train contraction to produce the adaptation,
-    /// then adds it to the base layer output.
-    /// </para>
-    /// <para><b>For Beginners:</b> This processes input through both the original layer and
-    /// the LoRETTA adaptation, then combines them.
-    ///
-    /// The LoRETTA forward pass:
-    /// 1. Forward through base layer (original behavior)
-    /// 2. Contract tensor-train cores with input (compute adaptation)
-    /// 3. Add base output + adaptation output
-    ///
-    /// The tensor contraction is done sequentially through the cores, which is efficient
-    /// even though it looks complex mathematically.
-    /// </para>
+    /// The weight delta is built from the cores with engine ops, so autodiff gives every core its gradient, and it
+    /// is the same delta <see cref="MergeToOriginalLayer"/> folds into the base weights, so the merged layer
+    /// reproduces this forward.
     /// </remarks>
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
     {
-        // Collect intermediates only when a manual backward will read them (the list stays null otherwise,
-        // so ComputeTensorTrainForward skips recording)
-        SaveForBackward(ref _forwardIntermediates, new List<Tensor<T>>());
-
-        // Forward through base layer
         Tensor<T> baseOutput = _baseLayer.Forward(input);
 
-        // Compute LoRETTA adaptation via tensor-train contraction
-        Tensor<T> ttOutput = ComputeTensorTrainForward(input);
+        Tensor<T> deltaWeights = ContractTensorTrain(); // [inputSize, outputSize]
+        int inputSize = deltaWeights.Shape[0];
+        var inputRows = Engine.Reshape(input, [input.Length / inputSize, inputSize]);
+        var ttOutput = Engine.Reshape(Engine.TensorMatMul(inputRows, deltaWeights), baseOutput._shape);
 
-        // Sum the outputs
-        Tensor<T> result = Engine.TensorAdd(baseOutput, ttOutput);
-
-        return result;
+        return Engine.TensorAdd(baseOutput, ttOutput);
     }
 
     /// <summary>
-    /// Computes the forward pass through the tensor-train decomposition.
+    /// Contracts all TT cores into the scaled weight delta ΔW, [inputSize, outputSize] (input-major, the
+    /// <see cref="LoRALayer{T}"/> convention), as engine ops over the live core tensors.
     /// </summary>
-    /// <param name="input">Input tensor of shape [batchSize, inputSize].</param>
-    /// <returns>Output tensor of shape [batchSize, outputSize].</returns>
-    /// <remarks>
-    /// <para>
-    /// This performs the tensor-train contraction:
-    /// 1. Reshape input to match first core dimensions
-    /// 2. Contract through each core sequentially
-    /// 3. Reshape output to match expected output dimensions
-    /// </para>
-    /// </remarks>
-    private Tensor<T> ComputeTensorTrainForward(Tensor<T> input)
+    private Tensor<T> ContractTensorTrain()
     {
-        int batchSize = input.Shape[0];
-        int inputSize = input.Shape.Length > 1 ? input.Shape[1] : input.Length;
-
-        // Start with input reshaped to work with first core
-        // For simplicity, we'll use a matrix-based contraction approach
-
-        // Flatten input to [batchSize × inputSize]
-        Matrix<T> currentMatrix = Engine.Reshape(input, [batchSize, inputSize]).ToMatrix();
-
-
-        // Contract through each core
-        for (int k = 0; k < _numCores; k++)
-        {
-            currentMatrix = ContractWithCore(currentMatrix, _ttCores[k], k);
-
-            // Store intermediate for backward pass
-            if (_forwardIntermediates != null)
-            {
-                _forwardIntermediates.Add(TensorFromMatrix(currentMatrix));
-            }
-        }
-
-        // Extract output
-        int outputSize = GetOutputLayerShape().RequireConcrete("Sizing a LoRA adapter's low-rank factors")[0];
-        // Direct extraction without modulo wrapping: the first outputSize columns, zero beyond
-        Tensor<T> outputData = TakeColumnsZeroPadded(Tensor<T>.FromMatrix(currentMatrix), outputSize);
-
-        // Apply scaling (alpha / rank)
-        T scaling = NumOps.Divide(
-            NumOps.FromDouble(Alpha),
-            NumOps.FromDouble(TTRank)
-        );
-
-        return Engine.TensorMultiplyScalar(outputData, scaling);
-    }
-
-    /// <summary>
-    /// Contracts a matrix with a tensor-train core.
-    /// </summary>
-    /// <param name="input">Input matrix [batchSize, currentDim].</param>
-    /// <param name="core">TT core tensor [leftRank, coreShape, rightRank].</param>
-    /// <param name="coreIndex">Index of the core being processed.</param>
-    /// <returns>Output matrix [batchSize, nextDim].</returns>
-    private Matrix<T> ContractWithCore(Matrix<T> input, Tensor<T> core, int coreIndex)
-    {
-        int batchSize = input.Rows;
-        int leftRank = _ttRanks[coreIndex];
-        int coreShape = _coreShapes[coreIndex];
-        int rightRank = _ttRanks[coreIndex + 1];
-
-        // Simplified contraction: treat core as a sequence of matrices
-        // Core shape: [leftRank, coreShape, rightRank]
-        // We'll contract by reshaping and matrix multiplication
-
-        int inputDim = input.Columns;
-        int outputDim = coreShape * rightRank;
-
-        // Simplified: use first 'leftRank' dimensions of input:
-        // output[b, c * rightRank + r] = sum_{l < min(leftRank, inputDim)} input[b, l] * core[l, c, r]
-        int usedRank = Math.Min(leftRank, inputDim);
-        if (usedRank == 0)
-        {
-            return new Matrix<T>(batchSize, outputDim);
-        }
-
-        Matrix<T> output = Engine.TensorMatMul(
-            Engine.TensorNarrow(Tensor<T>.FromMatrix(input), 1, 0, usedRank),
-            Engine.TensorNarrow(Engine.Reshape(core, [leftRank, outputDim]), 0, 0, usedRank)).ToMatrix();
-
-        return output;
-    }
-
-    /// <summary>
-    /// Converts a matrix to a tensor.
-    /// </summary>
-    private Tensor<T> TensorFromMatrix(Matrix<T> matrix)
-    {
-        return Tensor<T>.FromMatrix(matrix);
-    }
-
-    /// <summary>
-    /// Returns the first <paramref name="columns"/> columns of a [rows, cols] tensor, padding with
-    /// zero columns when it has fewer.
-    /// </summary>
-    private Tensor<T> TakeColumnsZeroPadded(Tensor<T> matrix, int columns)
-    {
-        int rows = matrix.Shape[0];
-        int kept = Math.Min(columns, matrix.Shape[1]);
-        if (kept == 0)
-        {
-            return new Tensor<T>([rows, columns]);
-        }
-
-        Tensor<T> taken = Engine.TensorNarrow(matrix, 1, 0, kept);
-        return kept < columns
-            ? Engine.TensorConcatenate([taken, new Tensor<T>([rows, columns - kept])], 1)
-            : taken;
-    }
-
-    /// <summary>
-    /// Converts a tensor to a matrix.
-    /// </summary>
-    private Matrix<T> MatrixFromTensor(Tensor<T> tensor)
-    {
-        if (tensor.Shape.Length != 2)
-        {
-            throw new ArgumentException($"Expected 2D tensor, got {tensor.Shape.Length}D");
-        }
-
-        Matrix<T> matrix = tensor.ToMatrix();
-
-        return matrix;
-    }
-
-    /// <summary>
-    /// Computes the backward pass through the tensor-train decomposition.
-    /// </summary>
-    /// <param name="outputGradient">Gradient from the output.</param>
-    /// <returns>Gradient with respect to input.</returns>
-    private Tensor<T> ComputeTensorTrainBackward(Tensor<T> outputGradient)
-    {
-        // Initialize core gradients
-        _ttCoreGradients = new List<Tensor<T>>();
-        for (int k = 0; k < _numCores; k++)
-        {
-            _ttCoreGradients.Add(new Tensor<T>(_ttCores[k]._shape));
-        }
-
-        int batchSize = outputGradient.Shape[0];
         int inputSize = GetInputShape()[0];
         int outputSize = GetOutputLayerShape().RequireConcrete("Sizing a LoRA adapter's low-rank factors")[0];
 
-        // Apply inverse scaling to output gradient
-        T scaling = NumOps.Divide(
-            NumOps.FromDouble(Alpha),
-            NumOps.FromDouble(TTRank)
-        );
-
-        // Scaled output gradient in matrix form [batchSize, outputSize]
-        Tensor<T> gradMatrix = Engine.Reshape(
-            Engine.TensorMultiplyScalar(outputGradient, scaling), [batchSize, outputSize]);
-
-        // Backpropagate through cores in reverse order
-        for (int k = _numCores - 1; k >= 0; k--)
+        // contracted: [prod(modes so far), rightRank]; the first core has leftRank 1.
+        Tensor<T> contracted = Engine.Reshape(_ttCores[0], [_coreShapes[0], _ttRanks[1]]);
+        for (int k = 1; k < _numCores; k++)
         {
             int leftRank = _ttRanks[k];
             int coreShape = _coreShapes[k];
             int rightRank = _ttRanks[k + 1];
-
-            Tensor<T> core = _ttCores[k];
-
-            // Only core slices c < min(coreShape, gradient columns) receive gradient; with
-            // g = gradMatrix[:, 0 : usableCore * rightRank] and x = coreInput[:, 0 : min(leftRank, cols)]:
-            // ∂L/∂core_k[l, c, r] = sum_b x[b, l] * g[b, c * rightRank + r]
-            int usableCore = Math.Min(coreShape, gradMatrix.Shape[1]);
-            int width = usableCore * rightRank;
-            Tensor<T> g = width > 0 ? Engine.TensorNarrow(gradMatrix, 1, 0, width) : new Tensor<T>([batchSize, 0]);
-
-            // The input to this core comes from the forward intermediates (the first core gets zero input).
-            if (width > 0 && k > 0 && _forwardIntermediates is { } inputs && k <= inputs.Count)
-            {
-                Tensor<T> coreInput = inputs[k - 1]; // [batchSize, cols] from TensorFromMatrix
-
-                int usedRank = Math.Min(leftRank, coreInput.Shape[1]);
-                if (usedRank > 0)
-                {
-                    Tensor<T> partial = Engine.TensorMatMul(
-                        Engine.TensorTranspose(Engine.TensorNarrow(coreInput, 1, 0, usedRank)), g); // [usedRank, width]
-                    if (width < coreShape * rightRank)
-                    {
-                        partial = Engine.TensorConcatenate(
-                            [partial, new Tensor<T>([usedRank, coreShape * rightRank - width])], 1);
-                    }
-
-                    if (usedRank < leftRank)
-                    {
-                        partial = Engine.TensorConcatenate(
-                            [partial, new Tensor<T>([leftRank - usedRank, coreShape * rightRank])], 0);
-                    }
-
-                    _ttCoreGradients[k] = Engine.Reshape(partial, core.Shape.ToArray());
-                }
-            }
-
-            // Compute gradient to pass to previous core:
-            // prevGrad[b, l] = sum_{c < usableCore, r} core[l, c, r] * g[b, c * rightRank + r]
-            if (k > 0)
-            {
-                gradMatrix = width > 0
-                    ? Engine.TensorMatMul(
-                        g,
-                        Engine.TensorTranspose(Engine.TensorNarrow(
-                            Engine.Reshape(core, [leftRank, coreShape * rightRank]), 1, 0, width)))
-                    : new Tensor<T>([batchSize, leftRank]);
-            }
+            int rows = contracted.Shape[0];
+            // contracted[p, l] · core[l, c, r] -> [p * coreShape + c, r]
+            contracted = Engine.Reshape(
+                Engine.TensorMatMul(contracted, Engine.Reshape(_ttCores[k], [leftRank, coreShape * rightRank])),
+                [rows * coreShape, rightRank]);
         }
 
-        // Convert final gradient matrix to input gradient tensor (first inputSize columns, zero beyond)
-        Tensor<T> inputGradient = TakeColumnsZeroPadded(gradMatrix, inputSize);
+        int inputModes = 1;
+        for (int k = 0; k < _numCores / 2; k++) inputModes *= _coreShapes[k];
+        int outputModes = contracted.Length / inputModes;
 
-        return inputGradient;
+        Tensor<T> full = Engine.Reshape(contracted, [inputModes, outputModes]);
+        if (inputModes != inputSize) full = Engine.TensorNarrow(full, 0, 0, inputSize);
+        if (outputModes != outputSize) full = Engine.TensorNarrow(full, 1, 0, outputSize);
+
+        // Apply scaling (alpha / rank)
+        T scaling = NumOps.Divide(NumOps.FromDouble(Alpha), NumOps.FromDouble(TTRank));
+        return Engine.TensorMultiplyScalar(full, scaling);
     }
+
 
     /// <summary>
     /// Updates parameters using the specified learning rate.
@@ -572,27 +351,10 @@ public partial class LoRETTAAdapter<T> : LoRAAdapterBase<T>
     }
 
     /// <summary>
-    /// Merges the LoRETTA adaptation into the base layer and returns the merged layer.
+    /// Merges the LoRETTA adaptation into the base layer: W + ΔW, with ΔW the contracted tensor train the forward
+    /// uses, so the merged layer reproduces the adapter's forward.
     /// </summary>
-    /// <returns>A new layer with LoRETTA weights merged into the base layer's weights.</returns>
-    /// <exception cref="InvalidOperationException">Thrown when the base layer type is not supported.</exception>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> This "bakes in" your LoRETTA adaptation to create a regular layer.
-    ///
-    /// After training:
-    /// 1. Contract all TT cores to form a full weight matrix
-    /// 2. Add this matrix to the base layer's weights
-    /// 3. Create a new layer with the merged weights
-    ///
-    /// The result is a standard layer that behaves like your adapted model but:
-    /// - Faster inference (no tensor-train contraction needed)
-    /// - Simpler deployment (single layer instead of adapter)
-    /// - Compatible with any framework
-    ///
-    /// The tensor-train cores are contracted to form a full weight update matrix,
-    /// which is then added to the original weights.
-    /// </para>
-    /// </remarks>
+    /// <returns>A new layer with the adaptation merged into its weights.</returns>
     public override ILayer<T> MergeToOriginalLayer()
     {
         // Check base layer type
@@ -605,103 +367,23 @@ public partial class LoRETTAAdapter<T> : LoRAAdapterBase<T>
                 "LoRETTAAdapter merging only supports DenseLayer or FullyConnectedLayer base layers");
         }
 
-        // Contract TT cores to form full weight matrix
-        Matrix<T> ttWeights = ContractTensorTrainToMatrix();
+        Matrix<T> ttWeights;
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        {
+            ttWeights = ContractTensorTrain().ToMatrix();
+        }
 
-        // Get base layer parameters
         Vector<T> baseParams = _baseLayer.GetParameters();
+        int weightCount = ttWeights.Rows * ttWeights.Columns;
 
-        int inputSize = GetInputShape()[0];
-        int outputSize = GetOutputLayerShape().RequireConcrete("Sizing a LoRA adapter's low-rank factors")[0];
-        int weightCount = inputSize * outputSize;
-
-        // Merge weights: the LoRETTA contribution is [outputSize, inputSize]; DenseLayer stores its
-        // weights input-major and FullyConnectedLayer output-major, so the helper transposes it for
-        // DenseLayer. Biases are kept unchanged.
-        Vector<T> mergedParams = AddOutputMajorDeltaToParameters(baseParams, ttWeights, weightCount);
+        // ΔW is [inputSize, outputSize]; DenseLayer stores its weights input-major and FullyConnectedLayer
+        // output-major, so the helper transposes it for FullyConnectedLayer. Biases are kept unchanged.
+        Vector<T> mergedParams = AddInputMajorDeltaToParameters(baseParams, ttWeights, weightCount);
 
         // Clone the base layer (keeping its type, activation and bias settings) with the merged parameters
         return CreateMergedLayerWithClone(mergedParams);
     }
 
-    /// <summary>
-    /// Contracts the tensor-train cores into a full weight matrix.
-    /// </summary>
-    /// <returns>Full weight matrix representing the TT decomposition.</returns>
-    /// <remarks>
-    /// This performs the full contraction of all TT cores to recover the
-    /// complete weight update matrix. This is expensive but only needed for merging.
-    /// </remarks>
-    private Matrix<T> ContractTensorTrainToMatrix()
-    {
-        int inputSize = GetInputShape()[0];
-        int outputSize = GetOutputLayerShape().RequireConcrete("Sizing a LoRA adapter's low-rank factors")[0];
-
-        // Perform sequential contraction of all TT cores
-        // Start with first core: [r0=1, n1, r1] → effectively [n1, r1]
-        int r0 = _ttRanks[0];  // Should be 1
-        int n1 = _coreShapes[0];
-        int r1 = _ttRanks[1];
-
-        // Extract first core as matrix [n1, r1]: core [r0=1, n1, r1], index 0 * n1 * r1 + i * r1 + j
-        Tensor<T> firstCore = _ttCores[0];
-        Tensor<T> contracted = Engine.Reshape(
-            Engine.TensorNarrow(Engine.Reshape(firstCore, [firstCore.Length]), 0, 0, n1 * r1), [n1, r1]);
-
-        // Contract with remaining cores
-        for (int k = 1; k < _numCores; k++)
-        {
-            int leftRank = _ttRanks[k];
-            int coreShape = _coreShapes[k];
-            int rightRank = _ttRanks[k + 1];
-
-            Tensor<T> core = _ttCores[k];
-
-            // Current contracted has shape [prevDim, leftRank]
-            // Core has shape [leftRank, coreShape, rightRank]
-            // Result will have shape [prevDim, coreShape, rightRank] → [prevDim * coreShape, rightRank]
-
-            int prevDim = contracted.Shape[0];
-            int newDim = prevDim * coreShape;
-
-            // newContracted[i*coreShape + c, r] = sum_{l < min(leftRank, cols)} contracted[i, l] * core[l, c, r]
-            int usedRank = Math.Min(leftRank, contracted.Shape[1]);
-            Tensor<T> newContracted = usedRank == 0
-                ? new Tensor<T>([newDim, rightRank])
-                : Engine.Reshape(
-                    Engine.TensorMatMul(
-                        Engine.TensorNarrow(contracted, 1, 0, usedRank),
-                        Engine.TensorNarrow(Engine.Reshape(core, [leftRank, coreShape * rightRank]), 0, 0, usedRank)),
-                    [newDim, rightRank]);
-
-            contracted = newContracted;
-        }
-
-        // Final contracted tensor has shape [totalDim, rd=1]
-        // Reshape to [outputSize, inputSize]
-        // Copy column 0 of the contraction (the last rank should be 1) into the first
-        // min(totalDim, outputSize * inputSize) row-major positions; the rest stay zero.
-        int totalDim = contracted.Shape[0];
-        int matrixSize = outputSize * inputSize;
-        int copied = Math.Min(totalDim, matrixSize);
-        Tensor<T> flat = contracted.Shape[1] > 0 && copied > 0
-            ? Engine.TensorNarrow(Engine.Reshape(Engine.TensorNarrow(contracted, 1, 0, 1), [totalDim]), 0, 0, copied)
-            : new Tensor<T>([0]);
-        if (copied < matrixSize)
-        {
-            flat = Engine.TensorConcatenate([flat, new Tensor<T>([matrixSize - copied])], 0);
-        }
-
-        Matrix<T> result = Engine.Reshape(flat, [outputSize, inputSize]).ToMatrix();
-
-        // Apply scaling
-        T scaling = NumOps.Divide(
-            NumOps.FromDouble(Alpha),
-            NumOps.FromDouble(TTRank)
-        );
-
-        return Engine.MatrixMultiplyScalar(result, scaling);
-    }
 
     /// <summary>
     /// Resets the internal state of the adapter.
@@ -709,7 +391,6 @@ public partial class LoRETTAAdapter<T> : LoRAAdapterBase<T>
     public override void ResetState()
     {
         _baseLayer.ResetState();
-        _forwardIntermediates = null;
         _ttCoreGradients = null;
     }
 

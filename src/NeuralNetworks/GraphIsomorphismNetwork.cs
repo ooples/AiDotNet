@@ -772,9 +772,10 @@ public partial class GraphIsomorphismNetwork<T> : GraphModelLayoutBase<T>
 
         foreach (var layer in Layers)
         {
-            if (layer is IGraphConvolutionLayer<T>)
+            if (layer is IGraphConvolutionLayer<T> graphLayer)
             {
-                var loraAdapter = new GraphConvolutionalLoRAAdapter<T>(layer, rank, alpha, freezeBaseLayers);
+                var loraAdapter = new GraphConvolutionalLoRAAdapter<T>(
+                    layer, GraphConvolutionalLoRAAdapter<T>.RankFor(graphLayer, rank), alpha, freezeBaseLayers);
                 newLayers.Add(loraAdapter);
             }
             else

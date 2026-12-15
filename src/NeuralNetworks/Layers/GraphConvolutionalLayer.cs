@@ -48,7 +48,7 @@ namespace AiDotNet.NeuralNetworks.Layers;
     Note = "Node features: the leading axis is the graph's nodes, sized by the installed adjacency matrix.")]
 [TensorLayout(TensorAxis.Other, TensorAxis.Features, Direction = TensorLayoutDirection.Output)]
 [AutoParameters]
-public partial class GraphConvolutionalLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, IGraphConvolutionLayer<T>, IShapeContract, ICompiledBindingSource
+public partial class GraphConvolutionalLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, IGraphConvolutionLayer<T>, IShapeContract, ICompiledBindingSource, IPrimaryWeightDeltaGraphLayer<T>
 {
     /// <inheritdoc />
     /// <remarks>
@@ -791,6 +791,28 @@ public partial class GraphConvolutionalLayer<T> : LayerBase<T>, IAuxiliaryLossLa
         }
     }
 
+    /// <summary>The primary-weight delta of the forward in progress (see <see cref="IPrimaryWeightDeltaGraphLayer{T}"/>), else null.</summary>
+    [Scratch]
+    [KeepsActivation("Not an activation: the LoRA weight delta is read by this same forward and cleared when it returns.")]
+    private Tensor<T>? _primaryWeightDelta;
+
+    /// <inheritdoc/>
+    Tensor<T> IPrimaryWeightDeltaGraphLayer<T>.ForwardWithPrimaryWeightDelta(Tensor<T> input, Tensor<T> weightDelta)
+    {
+        _primaryWeightDelta = weightDelta;
+        try
+        {
+            return Forward(input);
+        }
+        finally
+        {
+            _primaryWeightDelta = null;
+        }
+    }
+
+    /// <summary>The primary weight this forward uses: the stored one, plus the delta of a LoRA forward.</summary>
+    private Tensor<T> EffectiveWeights => _primaryWeightDelta is null ? _weights : Engine.TensorAdd(_weights, _primaryWeightDelta);
+
     /// <inheritdoc />
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
     {
@@ -813,7 +835,7 @@ public partial class GraphConvolutionalLayer<T> : LayerBase<T>, IAuxiliaryLossLa
             int nodes2d = input.Shape[0];
             int outFeatures2d = _weights.Shape[1];
             KeepResident(ref _residentTiledAdjacency, _adjacencyMatrix);
-            var xw2d = Engine.TensorMatMul(input, _weights);
+            var xw2d = Engine.TensorMatMul(input, EffectiveWeights);
             var prop2d = Engine.TensorMatMul(_adjacencyMatrix, xw2d);
             var biased2d = _useBias
                 ? Engine.TensorAdd(prop2d, Engine.Reshape(_bias, [1, outFeatures2d]))
@@ -850,6 +872,7 @@ public partial class GraphConvolutionalLayer<T> : LayerBase<T>, IAuxiliaryLossLa
 
         int numNodes = processInput.Shape[1];
         int outputFeatures = _weights.Shape[1];
+        var effectiveWeights = EffectiveWeights;
 
         int inputFeatures = processInput.Shape[2];
         Tensor<T> result;
@@ -857,7 +880,7 @@ public partial class GraphConvolutionalLayer<T> : LayerBase<T>, IAuxiliaryLossLa
         if (_useSparseAggregation && _edgeSourceIndices != null && _edgeTargetIndices != null)
         {
             // Perform graph convolution: A * X * W. First X * W, then the edge aggregation.
-            var xw = BatchedMatMul3Dx2D(processInput, _weights, batchSize, numNodes, inputFeatures, outputFeatures);
+            var xw = BatchedMatMul3Dx2D(processInput, effectiveWeights, batchSize, numNodes, inputFeatures, outputFeatures);
 
             // Sparse aggregation using scatter operations (production-recommended for large graphs)
             // For each batch, gather source features and scatter-add to target nodes
@@ -910,7 +933,7 @@ public partial class GraphConvolutionalLayer<T> : LayerBase<T>, IAuxiliaryLossLa
 
             // A (X W): the weight multiply first, then propagation over the graph. (A X) W with a fused linear epilogue
             // was measured too: no faster on CPU inference and noisier on CUDA at the benchmark shapes.
-            var xw = BatchedMatMul3Dx2D(processInput, _weights, batchSize, numNodes, inputFeatures, outputFeatures);
+            var xw = BatchedMatMul3Dx2D(processInput, effectiveWeights, batchSize, numNodes, inputFeatures, outputFeatures);
             result = ApplyActivation(AddBias(Engine.BatchMatMul(adjForBatch, xw), outputFeatures));
         }
 

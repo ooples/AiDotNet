@@ -54,7 +54,7 @@ namespace AiDotNet.NeuralNetworks.Layers;
     Note = "Node features: the leading axis is the graph's nodes, sized by the installed adjacency matrix.")]
 [TensorLayout(TensorAxis.Other, TensorAxis.Features, Direction = TensorLayoutDirection.Output)]
 [AutoParameters]
-public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>, IShapeContract, ICompiledBindingSource
+public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>, IShapeContract, ICompiledBindingSource, IPrimaryWeightDeltaGraphLayer<T>
 {
     /// <inheritdoc />
     /// <remarks>
@@ -319,6 +319,28 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
         _useSparseAggregation = false;
     }
 
+    /// <summary>The primary-weight delta of the forward in progress (see <see cref="IPrimaryWeightDeltaGraphLayer{T}"/>), else null.</summary>
+    [Scratch]
+    [KeepsActivation("Not an activation: the LoRA weight delta is read by this same forward and cleared when it returns.")]
+    private Tensor<T>? _primaryWeightDelta;
+
+    /// <inheritdoc/>
+    Tensor<T> IPrimaryWeightDeltaGraphLayer<T>.ForwardWithPrimaryWeightDelta(Tensor<T> input, Tensor<T> weightDelta)
+    {
+        _primaryWeightDelta = weightDelta;
+        try
+        {
+            return Forward(input);
+        }
+        finally
+        {
+            _primaryWeightDelta = null;
+        }
+    }
+
+    /// <summary>The primary weight this forward uses: the stored one, plus the delta of a LoRA forward.</summary>
+    private Tensor<T> EffectiveWeights => _primaryWeightDelta is null ? _weights : Engine.TensorAdd(_weights, Engine.Reshape(_primaryWeightDelta, [1, _inputFeatures, _outputFeatures]));
+
     /// <inheritdoc/>
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
     {
@@ -328,6 +350,8 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
             throw new InvalidOperationException(
                 "Graph structure must be set using SetAdjacencyMatrix or SetEdges before calling Forward.");
         }
+
+        var effectiveWeights = EffectiveWeights;
 
         // Store original shape for any-rank tensor support
         _originalInputShape = input._shape;
@@ -390,7 +414,7 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
                     batchFeatures,
                     _edgeSourceIndices,
                     _edgeTargetIndices,
-                    _weights,
+                    effectiveWeights,
                     attnWeightsSource,
                     attnWeightsTarget,
                     alpha,
@@ -453,8 +477,8 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
         // neighbours is exactly the dense softmax with the -1e9 additive mask: every masked entry contributes
         // exp(-1e9 - max) = 0, so the coefficients, the dropout on them and the aggregation agree, at O(edges * heads)
         // instead of O(nodes^2 * heads) work and memory (the dense path materializes several [N, N] tensors per head
-        // and rebuilds the mask and the dropout mask on the host every forward). It needs every row to have an edge
-        // (a fully masked dense row softmaxes to a uniform 1/N over all nodes), which a GAT's self-loops guarantee.
+        // and rebuilds the mask and the dropout mask on the host every forward). The CSR pattern is only used when every
+        // row has an edge; a graph with an isolated node takes the dense path, which gives that node zero aggregation.
         // A training step's own adjacency (GraphStepAdjacency), while a compiled plan traces the step, is a plan input
         // that every replay refreshes: a CSR pattern or mask built from it on the host here would be frozen into the
         // plan with the traced step's graph. Such a forward takes the dense path with the mask recorded from the live
@@ -469,8 +493,8 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
         {
             // Wh for every head at once: [B*N, in] @ [in, H*F], laid out [B, N, H, F] as the CSR op reads it.
             var allHeadWeights = _numHeads == 1
-                ? Engine.Reshape(_weights, [_inputFeatures, _outputFeatures])
-                : Engine.Reshape(Engine.TensorPermute(_weights, [1, 0, 2]), [_inputFeatures, _numHeads * _outputFeatures]);
+                ? Engine.Reshape(effectiveWeights, [_inputFeatures, _outputFeatures])
+                : Engine.Reshape(Engine.TensorPermute(effectiveWeights, [1, 0, 2]), [_inputFeatures, _numHeads * _outputFeatures]);
             var transformedAll = Engine.TensorMatMul(
                 Engine.Reshape(processInput, [batchSize * numNodes, _inputFeatures]), allHeadWeights);
             bool dropoutActive = _dropoutRate > 0.0 && IsTrainingMode;
@@ -489,10 +513,20 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
         // mask _numHeads times per element inside the (h, b) nest. It is a constant tensor (not a
         // tape parameter), so the same instance can be reused across heads.
         var perBatchMasks = new Tensor<T>[batchSize];
+        // A node with no neighbour (an all-zero adjacency row, e.g. no self-loop) has every entry of its row masked,
+        // and the softmax of a fully masked row is a uniform 1/N over ALL nodes - it would aggregate features of nodes
+        // it is not connected to. Its neighbourhood is empty, so its aggregation must be zero (as in PyG / DGL with an
+        // empty neighbourhood): [N, 1] row gates, 1 where the row has an edge (its mask row max is 0), else 0.
+        var perBatchRowGates = new Tensor<T>[batchSize];
         for (int b = 0; b < batchSize; b++)
+        {
             perBatchMasks[b] = graphIsReplayedData
                 ? RecordedAttentionMask(adjacency, adjacency2D, b, numNodes, maskNegInf)
                 : BuildAttentionMask(adjacency, adjacency2D, b, numNodes, maskNegInf);
+            // Engine ops over the mask (no host read), so a compiled plan replays them on each step's adjacency.
+            perBatchRowGates[b] = Engine.TensorEquals(
+                Engine.ReduceMax(perBatchMasks[b], new[] { 1 }, true), NumOps.Zero);
+        }
 
         // Retain every head output until the paper's head-combination operation. Hidden
         // GAT layers concatenate heads; the final prediction layer averages them.
@@ -503,7 +537,7 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
             // Head weight [inputFeatures, outputFeatures] sliced from the real _weights tensor
             // ([numHeads, inputFeatures, outputFeatures]) via Engine so the tape connects to it.
             var headWeight = Engine.Reshape(
-                Engine.TensorSlice(_weights, [h, 0, 0], [1, _inputFeatures, _outputFeatures]),
+                Engine.TensorSlice(effectiveWeights, [h, 0, 0], [1, _inputFeatures, _outputFeatures]),
                 [_inputFeatures, _outputFeatures]);
             // Wh for every graph in the batch: [batchSize, numNodes, outputFeatures] (on-tape).
             var transformedHead = BatchedMatMul3Dx2D(processInput, headWeight, batchSize, numNodes, _inputFeatures, _outputFeatures);
@@ -533,7 +567,8 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
                 var maskAdd = perBatchMasks[b];
                 var maskedScores = Engine.TensorAdd(scores, maskAdd);
                 // Softmax over the neighbour axis (axis 1); Engine.Softmax is max-subtracted.
-                var coeff = Engine.Softmax(maskedScores, 1);
+                // A row without neighbours gets zero coefficients instead of the uniform softmax fallback.
+                var coeff = Engine.TensorMultiply(Engine.Softmax(maskedScores, 1), perBatchRowGates[b]);
                 // Dropout on the normalized attention coefficients (Velickovic 2018 §3.3):
                 // inverted, seeded (reproducible), training only. A constant {0, 1/(1-p)} mask
                 // multiplied on-tape keeps the aggregation differentiable.
@@ -602,7 +637,7 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
 
     /// <summary>
     /// The nonzero pattern of <paramref name="adjacency"/> for the sparse attention kernel, or null when some node has
-    /// no edge (the dense path's uniform fallback for a fully masked row has no sparse equivalent).
+    /// no edge (the dense path, which zeroes an isolated node's aggregation, handles that graph).
     /// </summary>
     private object? GetCsrGraph(Tensor<T> adjacency, CsrAttentionOperations<T> csr)
     {

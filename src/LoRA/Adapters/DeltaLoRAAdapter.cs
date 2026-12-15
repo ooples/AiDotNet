@@ -209,10 +209,12 @@ public partial class DeltaLoRAAdapter<T> : LoRAAdapterBase<T>
         // Get LoRA layer output
         Tensor<T> loraOutput = _loraLayer.Forward(input);
 
-        // Compute delta contribution: delta_weights @ input * delta_scaling — vectorized
-        var deltaWeightsTensor = _deltaWeights;
-        var inputCol = input.Reshape(_deltaWeights.Shape[1], 1);
-        var deltaOutput = Engine.TensorMatMul(deltaWeightsTensor, inputCol).Reshape(baseOutput._shape);
+        // Delta contribution: input @ delta_weights * delta_scaling. _deltaWeights is [inputSize, outputSize], the
+        // LoRALayer / DenseLayer convention MergeToOriginalLayer folds it in with, so features (the last axis) are
+        // flattened to rows [N, inputSize] for any batch rank.
+        int inputSize = _deltaWeights.Shape[0];
+        var inputRows = Engine.Reshape(input, [input.Length / inputSize, inputSize]);
+        var deltaOutput = Engine.Reshape(Engine.TensorMatMul(inputRows, _deltaWeights), baseOutput._shape);
         deltaOutput = Engine.TensorMultiplyScalar(deltaOutput, NumOps.FromDouble(_deltaScaling));
 
         // Combine all three outputs — vectorized
