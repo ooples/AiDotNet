@@ -4608,20 +4608,19 @@ jobs:
   # which is also the only runner labelled sm86. Both GPUs stay visible: the job never sets CUDA_VISIBLE_DEVICES, and
   # each worker process the tests start binds its own device. It runs only when a change touches distributed training
   # (or on a schedule / manual run), so other pull requests do not queue behind the one two-GPU machine.
-  two-gpu-distributed-acceptance:
-    name: Two-GPU distributed acceptance and PyTorch DDP throughput
-    runs-on: [self-hosted, Windows, X64, gpu, cuda, sm86]
-    timeout-minutes: 90
-    needs: [validation-source, select-shards, build]
+  # Decides on a hosted runner whether the change touches distributed training, so an unrelated pull request never
+  # waits for the one two-GPU machine just to learn it has nothing to run there.
+  two-gpu-distributed-scope:
+    name: Two-GPU distributed acceptance scope
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [validation-source]
     permissions:
-      actions: read
       contents: read
       pull-requests: read
-    # Untrusted fork code must never execute on the persistent GPU runner.
-    if: "${{ !cancelled() && needs.build.result == 'success' && needs.validation-source.outputs.execute_validation == 'true' && needs.select-shards.outputs.requires_validation == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.event.pull_request.draft != true && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release')) }}"
-    env:
-      AIDOTNET_DIRECTGPU_BACKENDS: cuda
-      CUDA_DEVICE_ORDER: PCI_BUS_ID
+    if: "${{ !cancelled() && needs.validation-source.outputs.execute_validation == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.event.pull_request.draft != true && !startsWith(github.head_ref, 'release-please--') }}"
+    outputs:
+      run: ${{ steps.scope.outputs.run }}
     defaults:
       run:
         shell: pwsh
@@ -4643,8 +4642,25 @@ jobs:
           $hit = @($files | Where-Object { $_ -match $pattern -or $_ -eq '(scheduled or manual run)' })
           Write-Host "Matching files: $($hit -join ', ')"
           "run=$($hit.Count -gt 0)".ToLowerInvariant() >> $env:GITHUB_OUTPUT
+
+  two-gpu-distributed-acceptance:
+    name: Two-GPU distributed acceptance and PyTorch DDP throughput
+    runs-on: [self-hosted, Windows, X64, gpu, cuda, sm86]
+    timeout-minutes: 90
+    needs: [validation-source, select-shards, build, two-gpu-distributed-scope]
+    permissions:
+      actions: read
+      contents: read
+    # Untrusted fork code must never execute on the persistent GPU runner.
+    if: "${{ !cancelled() && needs.two-gpu-distributed-scope.outputs.run == 'true' && needs.build.result == 'success' && needs.validation-source.outputs.execute_validation == 'true' && needs.select-shards.outputs.requires_validation == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.event.pull_request.draft != true && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release')) }}"
+    env:
+      AIDOTNET_DIRECTGPU_BACKENDS: cuda
+      CUDA_DEVICE_ORDER: PCI_BUS_ID
+    defaults:
+      run:
+        shell: pwsh
+    steps:
       - name: Stop test hosts left in this workspace by a killed job
-        if: steps.scope.outputs.run == 'true'
         run: |
           $workspace = [IO.Path]::GetFullPath('${{ github.workspace }}').TrimEnd('\')
           $self = $PID
@@ -4654,17 +4670,14 @@ jobs:
           foreach ($p in $stale) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
           foreach ($p in $stale) { Wait-Process -Id $p.ProcessId -Timeout 30 -ErrorAction SilentlyContinue }
       - name: Checkout tested tree
-        if: steps.scope.outputs.run == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
         with:
           persist-credentials: false
       - name: Set up .NET
-        if: steps.scope.outputs.run == 'true'
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: 10.0.x
       - name: Receive identical tested build
-        if: steps.scope.outputs.run == 'true'
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
@@ -4674,7 +4687,6 @@ jobs:
             -ExpectedDigest '${{ needs.build.outputs.artifact_digest }}' `
             -Destination '.' -RunId '${{ github.run_id }}' -JobIndex 0
       - name: Require two visible NVIDIA GPUs
-        if: steps.scope.outputs.run == 'true'
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:CUDA_VISIBLE_DEVICES) { throw "CUDA_VISIBLE_DEVICES is set to '$env:CUDA_VISIBLE_DEVICES'; both GPUs must be visible." }
@@ -4684,24 +4696,27 @@ jobs:
           if ($gpus.Count -lt 2) { throw "Two NVIDIA GPUs are required; found $($gpus.Count)." }
       # The same torch build as the RTX parity qualification, kept in the runner's tool cache between runs.
       - name: Set up PyTorch for the DDP baseline
-        if: steps.scope.outputs.run == 'true'
         timeout-minutes: 30
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           $venv = Join-Path $env:RUNNER_TOOL_CACHE 'aidotnet-ddp-baseline-torch-2.14.1-cu126'
           $python = Join-Path $venv 'Scripts/python.exe'
-          if (-not (Test-Path $python)) {
+          # The marker is written only after both installs succeed; an environment without it (an install that
+          # failed or was killed part-way) is rebuilt from scratch rather than reused.
+          $marker = Join-Path $venv '.aidotnet-complete'
+          if (-not (Test-Path $marker)) {
+            if (Test-Path $venv) { Remove-Item -Recurse -Force $venv }
             $base = (Get-Command py -ErrorAction SilentlyContinue) ? 'py' : 'python'
             & $base -m venv $venv
             & $python -m pip install --disable-pip-version-check torch==2.14.1 --index-url https://download.pytorch.org/whl/cu126
             & $python -m pip install --disable-pip-version-check numpy==2.5.4
+            Set-Content -Path $marker -Value 'torch==2.14.1+cu126 numpy==2.5.4'
           }
           & $python -c "import torch; print(torch.__version__, torch.version.cuda, torch.cuda.device_count())"
           "DDP_BASELINE_PYTHON=$python" >> $env:GITHUB_ENV
       - name: Run the two-GPU acceptance tests
         id: acceptance
-        if: steps.scope.outputs.run == 'true'
         timeout-minutes: 60
         env:
           AIDOTNET_LICENSE_KEY: ${{ secrets.AIDOTNET_LICENSE_KEY }}
@@ -4724,7 +4739,7 @@ jobs:
           $skipped | ForEach-Object { Write-Host "  $($_.outcome): $($_.testName)" }
           if ($results.Count -eq 0 -or $skipped.Count -gt 0) { throw 'Every two-GPU acceptance test must run and pass on this runner.' }
       - name: Measure PyTorch DDP (gloo) on the same two GPUs
-        if: steps.scope.outputs.run == 'true' && steps.acceptance.outcome == 'success'
+        if: steps.acceptance.outcome == 'success'
         timeout-minutes: 30
         run: |
           $ErrorActionPreference = 'Stop'
@@ -4745,7 +4760,7 @@ jobs:
           $lines | ForEach-Object { Write-Host $_ }
           $lines | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
       - name: Upload two-GPU evidence
-        if: always() && steps.scope.outputs.run == 'true'
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4
         with:
           name: two-gpu-distributed-acceptance-${{ github.sha }}
