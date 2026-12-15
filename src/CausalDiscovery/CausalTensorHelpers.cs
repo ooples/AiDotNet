@@ -9,6 +9,27 @@ namespace AiDotNet.CausalDiscovery;
 internal static class CausalTensorHelpers
 {
     /// <summary>
+    /// The elements of <paramref name="tensor"/> in row-major order as doubles, for small dense
+    /// linear-algebra steps (Gram matrices, regression systems) solved in double.
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Converts a small Gram/covariance matrix once; float and double take direct loops.")]
+    internal static double[] ToDoubles<T>(Tensor<T> tensor)
+    {
+        var values = tensor.ToArray();
+        if (values is double[] doubles) return doubles;
+        var result = new double[values.Length];
+        if (values is float[] singles)
+        {
+            for (int i = 0; i < singles.Length; i++) result[i] = singles[i];
+            return result;
+        }
+
+        var numOps = MathHelper.GetNumericOperations<T>();
+        for (int i = 0; i < values.Length; i++) result[i] = numOps.ToDouble(values[i]);
+        return result;
+    }
+
+    /// <summary>
     /// A zero matrix holding <c>weights[p]</c> at the row-major position <c>p</c> of each entry.
     /// </summary>
     internal static Matrix<T> FromValues<T>(int rows, int cols, Dictionary<int, T> weights)

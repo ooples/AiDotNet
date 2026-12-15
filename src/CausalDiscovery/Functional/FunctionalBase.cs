@@ -1,3 +1,4 @@
+using AiDotNet.Helpers;
 using AiDotNet.Enums;
 using AiDotNet.Extensions;
 
@@ -138,6 +139,327 @@ public abstract class FunctionalBase<T> : CausalDiscoveryBase<T>
     {
         var y = Tensor<T>.FromVector(response);
         return Engine.TensorSubtract(y, NadarayaWatson(Tensor<T>.FromVector(predictor), y)).ToVector();
+    }
+
+    /// <summary>
+    /// Hyvärinen's (1998) maximum-entropy approximation of the differential entropy of a
+    /// STANDARDIZED (zero-mean, unit-variance) variable, for every column of <paramref name="u"/> [n x m].
+    /// Lower entropy ⇒ more non-Gaussian.
+    /// This is the entropy term DirectLiNGAM (Shimizu et al. 2011) — which RCD (Maeda &amp;
+    /// Shimizu 2020) builds on — uses to score causal direction, because the non-Gaussianity of
+    /// a residual is what identifies direction; a histogram MI cannot resolve this on
+    /// near-collinear data.
+    /// </summary>
+    private protected static Tensor<T> DifferentialEntropy(Tensor<T> u)
+    {
+        var engine = AiDotNetEngine.Current;
+        var numOps = MathHelper.GetNumericOperations<T>();
+
+        // Constants from Hyvärinen (1998) "New approximations of differential entropy…":
+        // the two non-quadratic contrast functions G1(u)=log cosh(u), G2(u)=u·exp(-u²/2),
+        // with gamma = E[G1(standard normal)].
+        const double k1 = 79.047;
+        const double k2 = 7.4129;
+        const double gamma = 0.37457;
+        double gaussEntropy = (1.0 + Math.Log(2.0 * Math.PI)) / 2.0;
+
+        var m1 = engine.ReduceMean(engine.TensorLog(engine.TensorCosh(u)), new[] { 0 }, false);
+        var m2 = engine.ReduceMean(engine.TensorMultiply(u,
+            engine.TensorExp(engine.TensorMultiplyScalar(engine.TensorSquare(u), numOps.FromDouble(-0.5)))),
+            new[] { 0 }, false);
+
+        var m1Excess = engine.TensorSquare(engine.TensorSubtractScalar(m1, numOps.FromDouble(gamma)));
+        var penalty = engine.TensorAdd(engine.TensorMultiplyScalar(m1Excess, numOps.FromDouble(k1)),
+            engine.TensorMultiplyScalar(engine.TensorSquare(m2), numOps.FromDouble(k2)));
+        return engine.TensorSubtract(engine.TensorFullLike(penalty, numOps.FromDouble(gaussEntropy)), penalty);
+    }
+
+    /// <summary>
+    /// Both direction-evidence accumulators for <paramref name="candidate"/> against the other
+    /// variables in <paramref name="remaining"/>, in ONE pass.
+    /// </summary>
+    /// <returns>
+    /// <c>EffectEvidence</c> is the sum of squared WRONG-WAY evidence, min(0, DiffMI)^2, which the
+    /// discovery loop ranks candidates by. <c>TotalEvidence</c> is the sum of DiffMI^2, the
+    /// denominator that makes the RCD confounding ratio scale-free.
+    /// </returns>
+    /// <remarks>
+    /// One definition of the criterion, called from both the candidate ranking and the confounding
+    /// stop. The two used to accumulate the same quantity from the same DiffMutualInfo calls, so the
+    /// selected candidate's calls ran twice per round and a change to the criterion had to be made
+    /// in two places to stay correct.
+    /// </remarks>
+    private protected static (double EffectEvidence, double TotalEvidence) DirectionEvidence(
+        Tensor<T> residualData, int candidate, IReadOnlyList<int> remaining)
+    {
+        var engine = AiDotNetEngine.Current;
+        var numOps = MathHelper.GetNumericOperations<T>();
+        var others = remaining.Where(other => other != candidate).ToArray();
+        if (others.Length == 0)
+            return (0, 0);
+
+        var diffMI = DiffMutualInfo(residualData, candidate, others);
+        var wrongWay = engine.TensorMin(diffMI, numOps.Zero);
+        double effectEvidence = numOps.ToDouble(engine.TensorSum(engine.TensorSquare(wrongWay)));   // sum of min(0, DiffMI)^2
+        double totalEvidence = numOps.ToDouble(engine.TensorSum(engine.TensorSquare(diffMI)));      // sum of DiffMI^2
+
+        return (effectEvidence, totalEvidence);
+    }
+
+    /// <summary>
+    /// DirectLiNGAM's entropy-based mutual-information difference for the ordered pairs (i, j), one per
+    /// column j in <paramref name="others"/>:
+    /// a positive value means <c>i → j</c> (variable i is the cause), a negative value means
+    /// <c>j → i</c>. Both variables are standardized; the regression residuals in each direction
+    /// are r_{i|j} = x_i − ρ·x_j and r_{j|i} = x_j − ρ·x_i (ρ = correlation), and the measure is
+    /// [H(x_j) + H(r_{i|j})] − [H(x_i) + H(r_{j|i})] using
+    /// <see cref="DifferentialEntropy(Tensor{T})"/>. A pair where either standard deviation is below
+    /// 1e-12 scores 0.
+    /// </summary>
+    private protected static Tensor<T> DiffMutualInfo(Tensor<T> data, int i, int[] others)
+    {
+        var engine = AiDotNetEngine.Current;
+        var numOps = MathHelper.GetNumericOperations<T>();
+        int n = data.Shape[0];
+        int m = others.Length;
+        var tiny = numOps.FromDouble(1e-12);
+
+        var di = engine.TensorSubtractScalar(engine.TensorSliceAxis(data, 1, i), engine.TensorMean(engine.TensorSliceAxis(data, 1, i)))
+            .Reshape(new[] { n, 1 });
+        var columns = engine.TensorIndexSelect(data, new Tensor<int>(others, new[] { m }), 1);
+        var dj = engine.TensorSubtract(columns,
+            engine.TensorBroadcastTo(engine.ReduceMean(columns, new[] { 0 }, true), new[] { n, m }));
+
+        T stdI = numOps.Sqrt(engine.TensorMean(engine.TensorSquare(di)));
+        var stdJ = engine.TensorSqrt(engine.ReduceMean(engine.TensorSquare(dj), new[] { 0 }, true)); // [1, m]
+        var cov = engine.ReduceMean(engine.TensorMultiply(engine.TensorBroadcastTo(di, new[] { n, m }), dj), new[] { 0 }, true);
+
+        // A pair is scored only when neither standard deviation is below 1e-12 (NaN is scored).
+        var degenerate = engine.TensorLessThan(stdJ, tiny);
+        if (numOps.LessThan(stdI, tiny))
+            degenerate = engine.TensorOnesLike(stdJ);
+        var safeStdJ = engine.TensorWhere(degenerate, engine.TensorOnesLike(stdJ), stdJ);
+        T safeStdI = numOps.LessThan(stdI, tiny) ? numOps.One : stdI;
+
+        var rho = engine.TensorDivideScalar(engine.TensorDivide(cov, safeStdJ), safeStdI);
+        rho = engine.TensorWhere(engine.TensorGreaterThan(rho, numOps.One), engine.TensorOnesLike(rho), rho);
+        rho = engine.TensorWhere(engine.TensorLessThan(rho, numOps.Negate(numOps.One)),
+            engine.TensorFullLike(rho, numOps.Negate(numOps.One)), rho);
+        var oneMinusRhoSq = engine.TensorSubtract(engine.TensorOnesLike(rho), engine.TensorSquare(rho));
+        var residStd = engine.TensorSqrt(engine.TensorWhere(engine.TensorLessThan(oneMinusRhoSq, tiny),
+            engine.TensorFullLike(oneMinusRhoSq, tiny), oneMinusRhoSq));
+
+        var shape = new[] { n, m };
+        var xis = engine.TensorBroadcastTo(engine.TensorDivideScalar(di, safeStdI), shape);
+        var xjs = engine.TensorDivide(dj, engine.TensorBroadcastTo(safeStdJ, shape));
+        var rhoB = engine.TensorBroadcastTo(rho, shape);
+        var residStdB = engine.TensorBroadcastTo(residStd, shape);
+        var rIgivenJ = engine.TensorDivide(engine.TensorSubtract(xis, engine.TensorMultiply(rhoB, xjs)), residStdB);
+        var rJgivenI = engine.TensorDivide(engine.TensorSubtract(xjs, engine.TensorMultiply(rhoB, xis)), residStdB);
+
+        var hXi = DifferentialEntropy(engine.TensorDivideScalar(di, safeStdI));
+        var diff = engine.TensorSubtract(
+            engine.TensorAdd(DifferentialEntropy(xjs), DifferentialEntropy(rIgivenJ)),
+            engine.TensorAdd(engine.TensorBroadcastTo(hXi, new[] { m }), DifferentialEntropy(rJgivenI)));
+        return engine.TensorWhere(degenerate.Reshape(new[] { m }), engine.TensorZerosLike(diff), diff);
+    }
+
+    /// <summary>
+    /// Coefficients of each target on its causal predecessors, estimated as DirectLiNGAM does
+    /// (Shimizu et al. 2011; the lingam / causal-learn <c>predict_adaptive_lasso</c>): the target is
+    /// regressed on ALL its predecessors jointly, the support is selected by an adaptive lasso
+    /// (weights |OLS coefficient| on standardized data, penalty chosen by BIC along the lasso path),
+    /// and the selected predecessors are refitted by OLS on <paramref name="data"/>'s own scale.
+    /// </summary>
+    /// <param name="data">The [n x d] data whose scale the coefficients are reported in.</param>
+    /// <param name="predecessors">For each target column, the columns it may be regressed on
+    /// (empty for a root).</param>
+    /// <returns>[d x d] B with B[p, j] the direct effect of p on j (0 off the selected support).</returns>
+    /// <remarks>
+    /// A coefficient from a simple (one-predictor) regression is the TOTAL effect of p on j, so every
+    /// ancestor would become a parent; the joint regression gives direct effects, and the adaptive-lasso
+    /// step removes predecessors whose direct effect is zero.
+    /// </remarks>
+    private protected Matrix<T> EstimateDirectEffects(Matrix<T> data, IReadOnlyList<int>[] predecessors)
+    {
+        int n = data.Rows;
+        int d = data.Columns;
+        var centered = CenterColumns(Tensor<T>.FromMatrix(data));
+        var covarianceT = Engine.TensorDivideScalar(
+            Engine.TensorMatMul(Engine.TensorTranspose(centered), centered), NumOps.FromDouble(n));
+        var flat = CausalTensorHelpers.ToDoubles(covarianceT);
+        var covariance = new double[d, d];
+        for (int i = 0; i < d; i++)
+            for (int j = 0; j < d; j++)
+                covariance[i, j] = flat[i * d + j];
+
+        var result = new double[d * d];
+        for (int target = 0; target < d; target++)
+        {
+            var predictors = predecessors[target].Where(p => p != target && covariance[p, p] > 1e-12).ToArray();
+            if (predictors.Length == 0 || covariance[target, target] <= 1e-12) continue;
+
+            var coefficients = AdaptiveLassoFromCovariance(covariance, n, target, predictors);
+            for (int k = 0; k < predictors.Length; k++)
+                result[predictors[k] * d + target] = coefficients[k];
+        }
+
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(result), new[] { d, d }).ToMatrix();
+    }
+
+    /// <summary>
+    /// Adaptive lasso of <paramref name="target"/> on <paramref name="predictors"/> from the population
+    /// covariance (divisor n): standardized OLS gives weights w = |beta|, a coordinate-descent lasso
+    /// path on the weighted standardized predictors is scored by BIC = RSS/sigma² + df·ln n with sigma²
+    /// the OLS residual variance RSS_OLS / (n - p - 1) (scikit-learn's LassoLarsIC), and the predictors
+    /// selected by the best BIC are refitted by OLS in the original scale.
+    /// </summary>
+    private static double[] AdaptiveLassoFromCovariance(double[,] covariance, int n, int target, int[] predictors)
+    {
+        int p = predictors.Length;
+        var scale = new double[p];
+        for (int a = 0; a < p; a++) scale[a] = Math.Sqrt(covariance[predictors[a], predictors[a]]);
+        double targetScale = Math.Sqrt(covariance[target, target]);
+
+        // Correlations: R (p x p) among predictors, r (p) with the target.
+        var r = new double[p];
+        var R = new double[p, p];
+        for (int a = 0; a < p; a++)
+        {
+            r[a] = covariance[predictors[a], target] / (scale[a] * targetScale);
+            for (int b = 0; b < p; b++)
+                R[a, b] = covariance[predictors[a], predictors[b]] / (scale[a] * scale[b]);
+        }
+
+        var ols = SolveRegularized(R, r);
+        double olsExplained = 0;
+        for (int a = 0; a < p; a++) olsExplained += ols[a] * r[a];
+        double olsRss = Math.Max(0, n * (1 - olsExplained));
+        double noiseVariance = Math.Max(olsRss / Math.Max(1, n - p - 1), 1e-12);
+
+        // Weighted problem: z_a = w_a x_a, Gram Gz = w_a w_b R_ab, cross-products cz = w_a r_a (all per n).
+        var w = new double[p];
+        for (int a = 0; a < p; a++) w[a] = Math.Abs(ols[a]);
+        var gz = new double[p, p];
+        var cz = new double[p];
+        double alphaMax = 0;
+        for (int a = 0; a < p; a++)
+        {
+            cz[a] = w[a] * r[a];
+            alphaMax = Math.Max(alphaMax, Math.Abs(cz[a]));
+            for (int b = 0; b < p; b++) gz[a, b] = w[a] * w[b] * R[a, b];
+        }
+
+        // Path: the empty model, 100 log-spaced penalties from alphaMax down to alphaMax * 1e-4, and the
+        // unpenalized end point (b = 1, i.e. the OLS fit).
+        var bestSupport = new bool[p];
+        double bestCriterion = n / noiseVariance; // empty model: RSS = n (standardized target), df = 0
+        var bvec = new double[p];
+        const int steps = 100;
+        for (int step = 0; step <= steps; step++)
+        {
+            bool unpenalized = step == steps;
+            double alpha = unpenalized ? 0 : alphaMax * Math.Pow(1e-4, step / (double)(steps - 1));
+            if (unpenalized)
+            {
+                for (int a = 0; a < p; a++) bvec[a] = w[a] > 0 ? 1 : 0;
+            }
+            else
+            {
+                for (int sweep = 0; sweep < 1000; sweep++)
+                {
+                    double maxChange = 0;
+                    for (int a = 0; a < p; a++)
+                    {
+                        if (gz[a, a] <= 1e-15) { bvec[a] = 0; continue; }
+                        double rho = cz[a];
+                        for (int b = 0; b < p; b++)
+                            if (b != a) rho -= gz[a, b] * bvec[b];
+                        double updated = Math.Sign(rho) * Math.Max(Math.Abs(rho) - alpha, 0) / gz[a, a];
+                        maxChange = Math.Max(maxChange, Math.Abs(updated - bvec[a]));
+                        bvec[a] = updated;
+                    }
+                    if (maxChange < 1e-10) break;
+                }
+            }
+
+            double fit = 0, quadratic = 0;
+            int df = 0;
+            for (int a = 0; a < p; a++)
+            {
+                fit += bvec[a] * cz[a];
+                for (int b = 0; b < p; b++) quadratic += bvec[a] * gz[a, b] * bvec[b];
+                if (bvec[a] * w[a] != 0) df++;
+            }
+            double rss = Math.Max(0, n * (1 - 2 * fit + quadratic));
+            double criterion = rss / noiseVariance + df * Math.Log(n);
+            if (criterion < bestCriterion - 1e-12)
+            {
+                bestCriterion = criterion;
+                for (int a = 0; a < p; a++) bestSupport[a] = bvec[a] * w[a] != 0;
+            }
+        }
+
+        // OLS refit on the selected predictors, in the data's own scale.
+        var selected = Enumerable.Range(0, p).Where(a => bestSupport[a]).ToArray();
+        var coefficients = new double[p];
+        if (selected.Length == 0) return coefficients;
+
+        var S = new double[selected.Length, selected.Length];
+        var s = new double[selected.Length];
+        for (int a = 0; a < selected.Length; a++)
+        {
+            s[a] = covariance[predictors[selected[a]], target];
+            for (int b = 0; b < selected.Length; b++)
+                S[a, b] = covariance[predictors[selected[a]], predictors[selected[b]]];
+        }
+        var refit = SolveRegularized(S, s);
+        for (int a = 0; a < selected.Length; a++) coefficients[selected[a]] = refit[a];
+        return coefficients;
+    }
+
+    /// <summary>
+    /// Solves A x = b for a symmetric positive semi-definite A by Gaussian elimination with partial
+    /// pivoting, adding a ridge of 1e-10 · trace(A)/p so collinear predictors still give a solution.
+    /// </summary>
+    private protected static double[] SolveRegularized(double[,] matrix, double[] rhs)
+    {
+        int p = rhs.Length;
+        var a = new double[p, p + 1];
+        double trace = 0;
+        for (int i = 0; i < p; i++) trace += matrix[i, i];
+        double ridge = 1e-10 * Math.Max(trace / Math.Max(1, p), 1e-300);
+        for (int i = 0; i < p; i++)
+        {
+            for (int j = 0; j < p; j++) a[i, j] = matrix[i, j] + (i == j ? ridge : 0);
+            a[i, p] = rhs[i];
+        }
+
+        for (int col = 0; col < p; col++)
+        {
+            int pivot = col;
+            for (int row = col + 1; row < p; row++)
+                if (Math.Abs(a[row, col]) > Math.Abs(a[pivot, col])) pivot = row;
+            if (Math.Abs(a[pivot, col]) < 1e-300) continue;
+            if (pivot != col)
+                for (int k = 0; k <= p; k++) (a[col, k], a[pivot, k]) = (a[pivot, k], a[col, k]);
+            for (int row = col + 1; row < p; row++)
+            {
+                double factor = a[row, col] / a[col, col];
+                if (factor == 0) continue;
+                for (int k = col; k <= p; k++) a[row, k] -= factor * a[col, k];
+            }
+        }
+
+        var x = new double[p];
+        for (int row = p - 1; row >= 0; row--)
+        {
+            if (Math.Abs(a[row, row]) < 1e-300) { x[row] = 0; continue; }
+            double sum = a[row, p];
+            for (int k = row + 1; k < p; k++) sum -= a[row, k] * x[k];
+            x[row] = sum / a[row, row];
+        }
+        return x;
     }
 
     /// <summary>

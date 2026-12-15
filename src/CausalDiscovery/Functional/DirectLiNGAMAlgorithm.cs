@@ -12,7 +12,8 @@ namespace AiDotNet.CausalDiscovery.Functional;
 /// <para>
 /// DirectLiNGAM avoids the ICA step entirely and instead uses a direct regression-based
 /// approach to identify the causal ordering. It iteratively finds the "root" variable
-/// (the one with the most independent residuals) and removes its effect.
+/// (the one with the most independent residuals, scored with the pairwise likelihood-ratio measure of
+/// Hyvarinen and Smith 2013) and removes its effect.
 /// </para>
 /// <para>
 /// <b>Algorithm:</b>
@@ -20,7 +21,8 @@ namespace AiDotNet.CausalDiscovery.Functional;
 /// <item>Find the variable with minimum dependence on others (root cause)</item>
 /// <item>Regress out the root's effect from all remaining variables</item>
 /// <item>Repeat on the residuals until all variables are ordered</item>
-/// <item>Estimate connection strengths via OLS in the causal order</item>
+/// <item>Estimate connection strengths by regressing each variable on all its predecessors in the
+/// causal order (OLS with adaptive-lasso pruning), in the scale of the input data</item>
 /// </list>
 /// </para>
 /// <para>
@@ -85,44 +87,33 @@ public class DirectLiNGAMAlgorithm<T> : FunctionalBase<T>
     {
         int n = data.Rows;
         int d = data.Columns;
-        var standardized = StandardizeData(data);
 
         var remaining = Enumerable.Range(0, d).ToList();
         T varianceFloor = NumOps.FromDouble(VarianceFloor);
         var causalOrder = new List<int>();
-        var currentData = standardized;
+        var currentData = Tensor<T>.FromMatrix(data);
 
-        // Iteratively find root and regress out
+        // Iteratively find the exogenous variable and regress it out (Shimizu et al. 2011, Algorithm 1).
         while (remaining.Count > 0)
         {
-            // Find the variable with minimum total dependence on remaining variables
-            int root = -1;
-            double minDep = double.MaxValue;
-
-            foreach (int j in remaining)
+            // Root selection with the pairwise likelihood-ratio measure of Hyvarinen and Smith (2013),
+            // the default of the lingam / causal-learn DirectLiNGAM: for each candidate i, sum over the
+            // other remaining j of min(0, R(i, j))^2, where R(i, j) > 0 is evidence for i -> j. The
+            // exogenous variable has no evidence of being an effect, so it minimizes the sum.
+            int root = remaining[0];
+            if (remaining.Count > 1)
             {
-                double totalDep = 0;
-                var col = currentData.GetColumn(j);
-
-                foreach (int k in remaining)
+                double minEvidence = double.MaxValue;
+                foreach (int candidate in remaining)
                 {
-                    if (k == j) continue;
-                    var resid = RegressOut(col, currentData.GetColumn(k));
-
-                    // Measure non-Gaussianity of residuals (kurtosis-based independence)
-                    double kurtRes = Math.Abs(ComputeKurtosis(resid) - 3.0);
-                    double kurtOrig = Math.Abs(ComputeKurtosis(col) - 3.0);
-                    totalDep += Math.Abs(kurtOrig - kurtRes);
-                }
-
-                if (totalDep < minDep)
-                {
-                    minDep = totalDep;
-                    root = j;
+                    var (effectEvidence, _) = DirectionEvidence(currentData, candidate, remaining);
+                    if (effectEvidence < minEvidence)
+                    {
+                        minEvidence = effectEvidence;
+                        root = candidate;
+                    }
                 }
             }
-
-            if (root < 0) root = remaining[0];
 
             causalOrder.Add(root);
             remaining.Remove(root);
@@ -132,8 +123,7 @@ public class DirectLiNGAMAlgorithm<T> : FunctionalBase<T>
             {
                 // Every remaining column is replaced by its residual after regressing on the root
                 // (the centered RegressOut residual, for all columns at once).
-                var current = Tensor<T>.FromMatrix(currentData);
-                var centered = CenterColumns(current);
+                var centered = CenterColumns(currentData);
                 var rootCentered = Engine.TensorSliceAxis(centered, 1, root).Reshape(new[] { n, 1 });
                 // beta = sxy / sxx, or 0 when the root has no variation (sxx <= 1e-10)
                 var sxx = Engine.TensorBroadcastTo(Engine.ReduceSum(Engine.TensorSquare(rootCentered), new[] { 0 }, true), new[] { 1, centered.Shape[1] });
@@ -145,32 +135,20 @@ public class DirectLiNGAMAlgorithm<T> : FunctionalBase<T>
                 var remainingIndex = new Tensor<int>(remaining.ToArray(), new[] { remaining.Count });
                 var replace = Engine.TensorScatter(new Tensor<T>(new[] { d }), remainingIndex,
                     Engine.TensorOnesLike(new Tensor<T>(new[] { remaining.Count })), 0).Reshape(new[] { 1, d });
-                currentData = Engine.TensorWhere(Engine.TensorBroadcastTo(replace, new[] { n, d }), residuals, current)
-                    .ToMatrix();
+                currentData = Engine.TensorWhere(Engine.TensorBroadcastTo(replace, new[] { n, d }), residuals, currentData);
             }
         }
 
-        // Estimate B matrix using OLS in causal order
+        // Connection strengths: each variable regressed on ALL its predecessors in the causal order jointly,
+        // with adaptive-lasso pruning, in the scale of the input data (Shimizu et al. 2011, Section 3.3).
         // The UNTHRESHOLDED coefficients are kept alongside the thresholded graph. VARLiNGAM forms
         // (I - B_0) M_tau from B_0, and a matrix operation on a thresholded matrix biases its result:
         // every coefficient below the edge threshold is treated as an exact zero rather than as the
         // small value it is. Thresholding belongs to the reported GRAPH, not to the algebra.
-        // Simple regression coefficient of every column j on every column p: G[p, j] / G[p, p] with
-        // G the centered Gram matrix, 0 when G[p, p] is not above VarianceFloor.
-        var standardCentered = CenterColumns(Tensor<T>.FromMatrix(standardized));
-        var gram = Engine.TensorMatMul(Engine.TensorTranspose(standardCentered), standardCentered);
-        var sxxColumn = Engine.TensorDiagonal(gram).Reshape(new[] { d, 1 });
-        var validRow = Engine.TensorBroadcastTo(Engine.TensorGreaterThan(sxxColumn, varianceFloor), new[] { d, d });
-        var safeSxx = Engine.TensorWhere(validRow, Engine.TensorBroadcastTo(sxxColumn, new[] { d, d }),
-            Engine.TensorOnesLike(gram));
-        var coefficients = Engine.TensorWhere(validRow, Engine.TensorDivide(gram, safeSxx), Engine.TensorZerosLike(gram));
-
-        // Only parent -> j pairs with the parent earlier in the causal order carry a coefficient.
-        var earlierPairs = new List<int>();
-        for (int idx = 1; idx < d; idx++)
-            for (int pidx = 0; pidx < idx; pidx++)
-                earlierPairs.Add(causalOrder[pidx] * d + causalOrder[idx]);
-        var raw = CausalTensorHelpers.KeepPositions(coefficients, earlierPairs);
+        var predecessors = new IReadOnlyList<int>[d];
+        for (int position = 0; position < d; position++)
+            predecessors[causalOrder[position]] = causalOrder.Take(position).ToArray();
+        var raw = EstimateDirectEffects(data, predecessors);
 
         var rawTensor = Tensor<T>.FromMatrix(raw);
         var keep = Engine.TensorGreaterEqual(Engine.TensorAbs(rawTensor),

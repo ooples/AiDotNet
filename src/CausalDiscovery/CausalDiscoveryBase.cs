@@ -1,3 +1,4 @@
+using AiDotNet.Distributions;
 using AiDotNet.Enums;
 using AiDotNet.Extensions;
 using AiDotNet.Helpers;
@@ -97,6 +98,102 @@ public abstract class CausalDiscoveryBase<T> : ICausalDiscoveryAlgorithm<T>
         string[] allNames = [.. names, "target"];
 
         return DiscoverStructure(combined, allNames);
+    }
+
+    /// <summary>
+    /// Gaussian kernel matrix of one series and the quantities the HSIC gamma test needs from it.
+    /// </summary>
+    internal sealed class GaussianKernel
+    {
+        public GaussianKernel(int samples, T squaredWidth, Tensor<T>? centered, T offDiagonalMean)
+        {
+            Samples = samples;
+            SquaredWidth = squaredWidth;
+            Centered = centered;
+            OffDiagonalMean = offDiagonalMean;
+        }
+
+        /// <summary>Number of samples m.</summary>
+        public int Samples { get; }
+
+        /// <summary>2σ², the median of the positive squared pairwise distances (zero for a constant series).</summary>
+        public T SquaredWidth { get; }
+
+        /// <summary>HKH with H = I - 11ᵀ/m, or null for a constant series (no positive distance).</summary>
+        public Tensor<T>? Centered { get; }
+
+        /// <summary>Mean of the off-diagonal kernel entries, (1ᵀK1 - m) / (m(m-1)).</summary>
+        public T OffDiagonalMean { get; }
+    }
+
+    /// <summary>
+    /// K[a, b] = exp(-(x_a - x_b)² / (2σ²)) with the median heuristic 2σ² = median of the positive
+    /// squared distances (Gretton et al. 2008), returned centered together with its off-diagonal mean.
+    /// </summary>
+    internal GaussianKernel BuildGaussianKernel(Tensor<T> series)
+    {
+        int m = series.Length;
+        var square = new[] { m, m };
+        var difference = Engine.TensorSubtract(
+            Engine.TensorBroadcastTo(Engine.Reshape(series, new[] { m, 1 }), square),
+            Engine.TensorBroadcastTo(Engine.Reshape(series, new[] { 1, m }), square));
+        var squaredDistance = Engine.TensorMultiply(difference, difference);
+
+        // The positive entries come in symmetric pairs, so their median equals the median over the
+        // strict lower triangle; after an ascending sort they are the last `positives` entries.
+        int positives = (int)Engine.TensorCountNonzero(Engine.TensorGreaterThan(squaredDistance, NumOps.Zero));
+        if (positives == 0) return new GaussianKernel(m, NumOps.Zero, null, NumOps.One);
+
+        var (sorted, _) = Engine.TensorSort(Engine.Reshape(squaredDistance, new[] { m * m }), 0, false);
+        int lowerMiddle = m * m - positives + positives / 2 - 1;
+        T squaredWidth = NumOps.Divide(
+            Engine.TensorSum(Engine.TensorSlice(sorted, new[] { lowerMiddle }, new[] { 2 })), NumOps.FromDouble(2));
+
+        var gram = Engine.TensorExp(Engine.TensorMultiplyScalar(squaredDistance,
+            NumOps.Negate(NumOps.Divide(NumOps.One, squaredWidth))));
+        var rowMean = Engine.TensorBroadcastTo(Engine.ReduceMean(gram, new[] { 1 }, true), square);
+        var columnMean = Engine.TensorBroadcastTo(Engine.ReduceMean(gram, new[] { 0 }, true), square);
+        var centered = Engine.TensorAddScalar(
+            Engine.TensorSubtract(Engine.TensorSubtract(gram, rowMean), columnMean), Engine.TensorMean(gram));
+
+        // The diagonal is exp(0) = 1, so the off-diagonal sum is the total minus m.
+        T offDiagonalMean = NumOps.Divide(
+            NumOps.Subtract(Engine.TensorSum(gram), NumOps.FromDouble(m)), NumOps.FromDouble((double)m * (m - 1)));
+        return new GaussianKernel(m, squaredWidth, centered, offDiagonalMean);
+    }
+
+    /// <summary>
+    /// HSIC test statistic m·HSIC_b = tr(K̃L̃)/m and its p-value under the gamma approximation of the
+    /// null distribution (Gretton et al. 2008): mean (1 + μ_K μ_L - μ_K - μ_L)/m, variance
+    /// 72(m-4)(m-5)/(m(m-1)(m-2)(m-3)) · Σ_{a≠b}((K̃∘L̃)_ab/6)² / (m(m-1)), shape mean²/variance and
+    /// scale m·variance/mean. A constant series is independent of everything (p-value 1).
+    /// </summary>
+    internal (T Statistic, double PValue) HsicGammaTest(GaussianKernel x, GaussianKernel y)
+    {
+        if (x.Centered is not Tensor<T> kx || y.Centered is not Tensor<T> ky) return (NumOps.Zero, 1.0);
+
+        int m = x.Samples;
+        var product = Engine.TensorMultiply(kx, ky);
+        T statistic = NumOps.Divide(Engine.TensorSum(product), NumOps.FromDouble(m));
+
+        var scaledSquare = Engine.TensorSquare(Engine.TensorMultiplyScalar(product, NumOps.FromDouble(1.0 / 6)));
+        T offDiagonal = NumOps.Subtract(Engine.TensorSum(scaledSquare), Engine.TensorTrace(scaledSquare));
+        double md = m;
+        double varianceFactor = 72.0 * (md - 4) * (md - 5) / (md * (md - 1) * (md - 2) * (md - 3)) / (md * (md - 1));
+        T variance = NumOps.Multiply(offDiagonal, NumOps.FromDouble(varianceFactor));
+
+        T muX = x.OffDiagonalMean;
+        T muY = y.OffDiagonalMean;
+        T mean = NumOps.Divide(
+            NumOps.Subtract(NumOps.Add(NumOps.One, NumOps.Multiply(muX, muY)), NumOps.Add(muX, muY)),
+            NumOps.FromDouble(m));
+        if (!NumOps.GreaterThan(variance, NumOps.Zero) || !NumOps.GreaterThan(mean, NumOps.Zero))
+            return (statistic, 1.0);
+
+        T shape = NumOps.Divide(NumOps.Multiply(mean, mean), variance);
+        T rate = NumOps.Divide(mean, NumOps.Multiply(variance, NumOps.FromDouble(m)));
+        var nullDistribution = new GammaDistribution<T>(shape, rate);
+        return (statistic, 1.0 - NumOps.ToDouble(nullDistribution.Cdf(statistic)));
     }
 
     /// <summary>
