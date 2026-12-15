@@ -435,8 +435,15 @@ public sealed class MmditReplayTests : IDisposable
     private static Tensor<double> DenseWeights(object layer) => Field<Tensor<double>>(layer, "_weights");
     private static T Field<T>(object instance, string name) =>
         (T)instance.GetType().GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(instance)!;
-    private static Tensor<double> InvokeTensor(object instance, string name, params object[] arguments) =>
-        (Tensor<double>)instance.GetType().GetMethod(name, BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(instance, arguments)!;
+    // Optional parameters the call leaves out are passed as Type.Missing, so they take their defaults.
+    private static Tensor<double> InvokeTensor(object instance, string name, params object[] arguments)
+    {
+        var method = instance.GetType().GetMethod(name, BindingFlags.NonPublic | BindingFlags.Instance)!;
+        var all = method.GetParameters()
+            .Select((p, i) => i < arguments.Length ? arguments[i] : p.IsOptional ? Type.Missing : throw new ArgumentException(p.Name))
+            .ToArray();
+        return (Tensor<double>)method.Invoke(instance, all)!;
+    }
     private static double Dot(double[] first, double[] second) => first.Zip(second, (a, b) => a * b).Sum();
     private static void Check(double[] expected, double[] actual, double tolerance)
     {

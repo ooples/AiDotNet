@@ -130,18 +130,18 @@ public partial class MinimaxVideoModel<T> : VideoDiffusionModelBase<T>
     {
         _predictor = predictor ?? new DiTNoisePredictor<T>(
             inputChannels: LATENT_CHANNELS,
-            hiddenSize: 2560,
-            numLayers: 32,
-            numHeads: 20,
+            hiddenSize: PredictorSize.HiddenSize ?? 2560,
+            numLayers: PredictorSize.NumLayers ?? 32,
+            numHeads: PredictorSize.NumHeads ?? 20,
             patchSize: 2,
             contextDim: CONTEXT_DIM);
 
         _temporalVAE = temporalVAE ?? new TemporalVAE<T>(
             inputChannels: 3,
             latentChannels: LATENT_CHANNELS,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: new[] { 1, 2, 4, 4 },
-            numTemporalLayers: 3,
+            numTemporalLayers: VaeSize.NumTemporalLayers ?? 3,
             temporalKernelSize: 3,
             causalMode: true,
             latentScaleFactor: 0.13025);

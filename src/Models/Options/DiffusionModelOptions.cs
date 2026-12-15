@@ -57,6 +57,58 @@ public class DiffusionModelOptions<T> : ModelOptions
         UseGpuExecutionGraph = other.UseGpuExecutionGraph;
         LatentChannels = other.LatentChannels;
         TrainingSampleSpace = other.TrainingSampleSpace;
+        NoisePredictor = new DiffusionNoisePredictorOptions(other.NoisePredictor);
+        Vae = new DiffusionVaeOptions(other.Vae);
+        ImageEncoder = new DiffusionImageEncoderOptions(other.ImageEncoder);
+    }
+
+    private DiffusionNoisePredictorOptions _noisePredictor = new();
+    private DiffusionVaeOptions _vae = new();
+    private DiffusionImageEncoderOptions _imageEncoder = new();
+
+    /// <summary>
+    /// Gets or sets the size of the noise predictor (U-Net or diffusion transformer) the model builds when none is
+    /// supplied to its constructor.
+    /// </summary>
+    /// <value>Every size unset, which builds the predictor from the model's paper.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Leave this alone for the published network. Set, for example,
+    /// <c>NoisePredictor.BaseChannels = 64</c> to build a smaller U-Net of the same design.</para>
+    /// </remarks>
+    /// <exception cref="ArgumentNullException">The value is null.</exception>
+    public DiffusionNoisePredictorOptions NoisePredictor
+    {
+        get => _noisePredictor;
+        set => _noisePredictor = value ?? throw new ArgumentNullException(nameof(value));
+    }
+
+    /// <summary>
+    /// Gets or sets the size of the VAE a latent diffusion model builds when none is supplied to its constructor.
+    /// </summary>
+    /// <value>Every size unset, which builds the VAE from the model's paper.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Leave this alone for the published autoencoder. Pixel-space models have no VAE and
+    /// ignore it.</para>
+    /// </remarks>
+    /// <exception cref="ArgumentNullException">The value is null.</exception>
+    public DiffusionVaeOptions Vae
+    {
+        get => _vae;
+        set => _vae = value ?? throw new ArgumentNullException(nameof(value));
+    }
+
+    /// <summary>
+    /// Gets or sets the size of the image encoder a model builds to condition on an image (IP-Adapter, Zero-1-to-3).
+    /// </summary>
+    /// <value>Every size unset, which builds the encoder from the model's paper.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Only models that read a reference image use this; text-to-image models ignore it.</para>
+    /// </remarks>
+    /// <exception cref="ArgumentNullException">The value is null.</exception>
+    public DiffusionImageEncoderOptions ImageEncoder
+    {
+        get => _imageEncoder;
+        set => _imageEncoder = value ?? throw new ArgumentNullException(nameof(value));
     }
 
     /// <summary>

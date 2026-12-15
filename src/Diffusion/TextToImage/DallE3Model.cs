@@ -199,17 +199,21 @@ public partial class DallE3Model<T> : LatentDiffusionModelBase<T>, IDallE3Model<
     [MemberNotNull(nameof(_unet), nameof(_vae))]
     private void InitializeLayers(UNetNoisePredictor<T>? unet, StandardVAE<T>? vae, IConditioningModule<T>? conditioner)
     {
-        _vae = vae ?? new StandardVAE<T>(inputChannels: 3, latentChannels: LATENT_CHANNELS);
+        _vae = vae ?? new StandardVAE<T>(
+            inputChannels: 3,
+            latentChannels: LATENT_CHANNELS,
+            baseChannels: VaeSize.BaseChannels ?? 128,
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2);
         _unet = unet ?? new UNetNoisePredictor<T>(
             architecture: Architecture,
             inputChannels: LATENT_CHANNELS,
             outputChannels: LATENT_CHANNELS,
-            baseChannels: 320,
+            baseChannels: PredictorSize.BaseChannels ?? 320,
             channelMultipliers: [1, 2, 4, 4],
-            numResBlocks: 2,
+            numResBlocks: PredictorSize.NumResBlocks ?? 2,
             attentionResolutions: [4, 2, 1],
             contextDim: conditioner?.EmbeddingDimension ?? 768,
-            numHeads: 8);
+            numHeads: PredictorSize.NumHeads ?? 8);
     }
 
     #endregion

@@ -178,13 +178,14 @@ public partial class InstructPix2PixModel<T> : LatentDiffusionModelBase<T>
     {
         _unet = unet ?? new UNetNoisePredictor<T>(
             architecture: Architecture, inputChannels: INPUT_CHANNELS,
-            outputChannels: LATENT_CHANNELS, baseChannels: BASE_CHANNELS,
-            channelMultipliers: new[] { 1, 2, 4, 4 }, numResBlocks: 2,
-            attentionResolutions: new[] { 4, 2, 1 }, contextDim: CROSS_ATTENTION_DIM, seed: seed);
+            outputChannels: LATENT_CHANNELS, baseChannels: PredictorSize.BaseChannels ?? BASE_CHANNELS,
+            channelMultipliers: new[] { 1, 2, 4, 4 }, numResBlocks: PredictorSize.NumResBlocks ?? 2,
+            attentionResolutions: new[] { 4, 2, 1 }, contextDim: CROSS_ATTENTION_DIM, seed: seed,
+            numHeads: PredictorSize.NumHeads ?? 8);
 
         _vae = vae ?? new StandardVAE<T>(inputChannels: 3, latentChannels: LATENT_CHANNELS,
-            baseChannels: 128, channelMultipliers: new[] { 1, 2, 4, 4 },
-            numResBlocksPerLevel: 2, latentScaleFactor: 0.18215, seed: seed);
+            baseChannels: VaeSize.BaseChannels ?? 128, channelMultipliers: new[] { 1, 2, 4, 4 },
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2, latentScaleFactor: 0.18215, seed: seed);
     }
 
     #endregion

@@ -212,10 +212,14 @@ public sealed partial class StreamingTrainingConfigurationTests
     [Fact(Timeout = 120000)]
     public async Task LoRA_OnStreaming_LazyTargetsBehindAnUnfittedPipeline_ResumeMatchesTheUninterruptedRun()
     {
+        // Column 0 is constant in every sample, so whichever shuffled batch the fit plan picks, the pipeline drops it
+        // and keeps InDim - 1 columns. (With a column that varied only in some batches, the kept width depended on the
+        // fit seed, which with no configured seed is random per run, so the test was nondeterministic.) The transformed
+        // width still differs from the raw width, so adapters sized from the raw sample would fail every run.
         var (inputs, targets) = CreateDataset(sampleCount: 16, seed: 477);
         for (int i = 0; i < inputs.Length; i++)
         {
-            inputs[i][0] = i % 3 == 0 ? 1f : 0f;
+            inputs[i][0] = 1f;
         }
 
         string directory = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "lora_resume_" + Guid.NewGuid().ToString("N"));
@@ -265,6 +269,7 @@ public sealed partial class StreamingTrainingConfigurationTests
 
             var (resumed, resumedPipeline) = await Run(steps: 4, resume: true, saveFrequency: 100);
 
+            Assert.Equal(InDim - 1, straightPipeline.KeptWidth);
             Assert.Equal(straightPipeline.KeptWidth, resumedPipeline.KeptWidth);
             double diff = MaxAbsDiff(expected, resumed.GetParameters());
             Assert.True(diff == 0.0, $"The resumed run differs from the uninterrupted run by {diff:R}.");

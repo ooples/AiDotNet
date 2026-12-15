@@ -230,14 +230,17 @@ public partial class SANAModel<T> : LatentDiffusionModelBase<T>
         _predictor = predictor ?? new EMMDiTPredictor<T>(
             inputChannels: SANA_LATENT_CHANNELS,
             contextDim: SANA_CONTEXT_DIM,
-            seed: seed);
+            seed: seed,
+            hiddenSizeOverride: PredictorSize.HiddenSize ?? 0,
+            numLayersOverride: PredictorSize.NumLayers ?? 0,
+            numHeadsOverride: PredictorSize.NumHeads ?? 0);
 
         // DC-AE with 32x spatial compression and 32 latent channels
         _vae = vae ?? new DeepCompressionVAE<T>(
             inputChannels: 3,
             latentChannels: SANA_LATENT_CHANNELS,
             downsampleFactor: SANA_DOWNSAMPLE_FACTOR,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             seed: seed);
     }
 

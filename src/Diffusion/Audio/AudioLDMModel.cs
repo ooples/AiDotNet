@@ -234,7 +234,9 @@ public partial class AudioLDMModel<T> : AudioDiffusionModelBase<T>
             melBins: melChannels,
             latentChannels: AUDIOLDM_LATENT_CHANNELS,
             latentScaleFactor: AudioVAE<T>.AudioLdmLatentScale,
-            seed: seed);
+            seed: seed,
+            baseChannels: VaeSize.BaseChannels,
+            layersPerBlock: VaeSize.NumResBlocksPerLevel ?? 2);
 
         var unetBaseChannels = isVersion2 ? 384 : 256;
         var contextDim = isVersion2 ? 1024 : 768;
@@ -242,13 +244,14 @@ public partial class AudioLDMModel<T> : AudioDiffusionModelBase<T>
         _unet = unet ?? new UNetNoisePredictor<T>(
             inputChannels: AUDIOLDM_LATENT_CHANNELS,
             outputChannels: AUDIOLDM_LATENT_CHANNELS,
-            baseChannels: unetBaseChannels,
+            baseChannels: PredictorSize.BaseChannels ?? unetBaseChannels,
             channelMultipliers: new[] { 1, 2, 4, 4 },
-            numResBlocks: 2,
+            numResBlocks: PredictorSize.NumResBlocks ?? 2,
             attentionResolutions: new[] { 4, 2, 1 },
             contextDim: contextDim,
             architecture: Architecture,
-            seed: seed);
+            seed: seed,
+            numHeads: PredictorSize.NumHeads ?? 8);
     }
 
     #endregion

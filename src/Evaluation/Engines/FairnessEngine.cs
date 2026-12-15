@@ -78,7 +78,7 @@ public class FairnessEngine<T>
         result.EqualOpportunityDifference = ComputeEqualOpportunityDifference(result.GroupMetrics);
         result.DisparateImpactRatio = ComputeDisparateImpactRatio(result.GroupMetrics);
         result.AverageOddsDifference = ComputeAverageOddsDifference(result.GroupMetrics);
-        result.TheilIndex = ComputeTheilIndex(predictions, actuals, sensitiveAttribute);
+        result.TheilIndex = ComputeTheilIndex(predictions, actuals);
 
         // Determine overall fairness
         double threshold = _options?.DisparityThreshold ?? 0.1;
@@ -151,22 +151,32 @@ public class FairnessEngine<T>
         return (tprDiff + fprDiff) / 2;
     }
 
-    private double ComputeTheilIndex(T[] predictions, T[] actuals, int[] groups)
+    private double ComputeTheilIndex(T[] predictions, T[] actuals)
     {
-        // Theil index measures inequality in benefit distribution
+        // Theil index of the individual benefits b_i = yhat_i - y_i + 1 (Speicher et al. 2018; AIF360
+        // theil_index = generalized_entropy_index(alpha = 1)): a correct prediction has benefit 1, a false
+        // positive 2 and a false negative 0, and Theil = mean over i of (b_i / mu) ln(b_i / mu), with 0 ln 0 = 0.
         int n = predictions.Length;
         if (n == 0) return 0;
 
-        // Compute benefit (1 for correct prediction, 0 for incorrect); only the count of ones matters
-        var (tp, tn, _, _) = EvaluationTensorOps<T>.ThresholdConfusion(predictions, actuals, NumOps.FromDouble(0.5));
+        var (tp, tn, fp, _) = EvaluationTensorOps<T>.ThresholdConfusion(predictions, actuals, NumOps.FromDouble(0.5));
         int correct = tp + tn;
 
-        double meanBenefit = (double)correct / n;
+        double meanBenefit = (correct + 2.0 * fp) / n;
         if (meanBenefit < 1e-10) return 0;
 
-        // Every benefit of 1 contributes ratio * ln(ratio) with ratio = 1 / meanBenefit; zeros contribute nothing
-        double ratio = 1.0 / meanBenefit;
-        double theil = correct * (ratio * Math.Log(ratio));
+        double theil = 0.0;
+        if (correct > 0)
+        {
+            double ratio = 1.0 / meanBenefit;
+            theil += correct * ratio * Math.Log(ratio);
+        }
+
+        if (fp > 0)
+        {
+            double ratio = 2.0 / meanBenefit;
+            theil += fp * ratio * Math.Log(ratio);
+        }
 
         return theil / n;
     }

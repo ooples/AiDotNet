@@ -226,11 +226,11 @@ internal static class PreprocessorFilters
     /// </summary>
     internal static Tensor<T> LabelColors<T>(Tensor<T> labels, int red, int green, int blue)
     {
-        // Half rounds integer color hashes before the remainder, changing ordinary label colors.
-#if NET5_0_OR_GREATER
+        // Half rounds integer color hashes before the remainder, changing ordinary label colors, so the hashes are
+        // computed in double and rounded once. On every target: net471's Half (the AiDotNet.Tensors shim) is a
+        // separate type that also must not do this arithmetic itself.
         if (typeof(T) == typeof(Half))
             return LabelColors(labels.Cast<double>(), red, green, blue).Cast<T>();
-#endif
         var engine = AiDotNetEngine.Current;
         var ops = MathHelper.GetNumericOperations<T>();
         var scale = ops.FromDouble(1.0 / 255.0);

@@ -211,13 +211,21 @@ public class CoifletWavelet<T> : WaveletFunctionBase<T>
         var lowPass = GetScalingCoefficients();
         var highPass = GetWaveletCoefficients();
 
-        var approximation = Convolve(input, lowPass);
-        var detail = Convolve(input, highPass);
+        // Periodic analysis, as in DaubechiesWavelet/SymletWavelet (pywt mode='periodization'):
+        // a[i] = sum_j h[j] x[(2i + j) mod n], d[i] = sum_j g[j] x[(2i + j) mod n]. Linear convolution with
+        // truncation lost the filter delay and the edges, so Reconstruct could not invert it. An odd-length
+        // signal gets its last sample repeated first, as PyWavelets does.
+        if (input.Length % 2 != 0)
+        {
+            var padded = new Vector<T>(input.Length + 1);
+            input.AsSpan().CopyTo(padded.AsWritableSpan());
+            padded.AsWritableSpan()[input.Length] = input.AsSpan()[input.Length - 1];
+            input = padded;
+        }
 
-        // Downsample by 2
-        approximation = Downsample(approximation, 2);
-        detail = Downsample(detail, 2);
-
+        int halfLength = input.Length / 2;
+        var approximation = WaveletEngineOps<T>.PeriodicCorrelate(input, lowPass, 2, halfLength);
+        var detail = WaveletEngineOps<T>.PeriodicCorrelate(input, highPass, 2, halfLength);
         return (approximation, detail);
     }
 
@@ -247,35 +255,15 @@ public class CoifletWavelet<T> : WaveletFunctionBase<T>
     /// </remarks>
     public Vector<T> Reconstruct(Vector<T> approximation, Vector<T> detail)
     {
-        var lowPass = GetScalingCoefficients();
-        var highPass = GetWaveletCoefficients();
+        if (approximation.Length != detail.Length)
+        {
+            throw new ArgumentException(
+                $"Approximation ({approximation.Length}) and detail ({detail.Length}) bands must have the same length.",
+                nameof(detail));
+        }
 
-        // Upsample by 2
-        var upsampledApprox = Upsample(approximation, 2);
-        var upsampledDetail = Upsample(detail, 2);
-
-        // Convolve with time-reversed filters
-        var reconLow = ConvolveReversed(upsampledApprox, lowPass);
-        var reconHigh = ConvolveReversed(upsampledDetail, highPass);
-
-        // Add the results - ensure same length
-        return WaveletEngineOps<T>.AddTruncated(reconLow, reconHigh);
-    }
-
-    /// <summary>
-    /// Upsamples a signal by inserting zeros.
-    /// </summary>
-    private static Vector<T> Upsample(Vector<T> input, int factor)
-    {
-        return WaveletEngineOps<T>.Upsample(input, factor);
-    }
-
-    /// <summary>
-    /// Convolves with a time-reversed filter.
-    /// </summary>
-    private Vector<T> ConvolveReversed(Vector<T> input, Vector<T> filter)
-    {
-        return Convolve(input, WaveletEngineOps<T>.Reverse(filter));
+        // The orthogonal inverse is the adjoint of the periodic analysis in Decompose.
+        return WaveletEngineOps<T>.PeriodicSynthesis(approximation, detail, GetScalingCoefficients(), GetWaveletCoefficients());
     }
 
     /// <summary>
@@ -452,69 +440,5 @@ public class CoifletWavelet<T> : WaveletFunctionBase<T>
     {
         double normFactor = Math.Sqrt(coeffs.Sum(c => c * c));
         return new Vector<T>([.. coeffs.Select(c => NumOps.FromDouble(c / normFactor))]);
-    }
-
-    /// <summary>
-    /// Performs convolution of an input signal with a filter.
-    /// </summary>
-    /// <param name="input">The input signal vector.</param>
-    /// <param name="filter">The filter vector.</param>
-    /// <returns>The convolved signal vector.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// Convolution is a mathematical operation that combines two functions to produce a third function.
-    /// In signal processing, it's like sliding a filter over a signal and calculating a weighted sum
-    /// at each position.
-    /// 
-    /// The process works like this:
-    /// 1. For each position in the input signal:
-    ///    a. Center the filter at that position
-    ///    b. Multiply each filter coefficient by the corresponding signal value
-    ///    c. Sum these products to get the output value at that position
-    /// 
-    /// Convolution is fundamental to wavelet transforms and many other signal processing operations.
-    /// It's how filters are applied to signals to extract specific frequency components.
-    /// 
-    /// This implementation handles boundary conditions by only including filter coefficients
-    /// that overlap with the input signal, effectively using zero-padding at the boundaries.
-    /// </para>
-    /// </remarks>
-    private Vector<T> Convolve(Vector<T> input, Vector<T> filter)
-    {
-        // result[i] = sum_j input[i - j + L / 2] * filter[j] with zero padding
-        return WaveletEngineOps<T>.CenteredConvolve(input, filter);
-    }
-
-    /// <summary>
-    /// Downsamples a signal by keeping only every nth sample.
-    /// </summary>
-    /// <param name="input">The input signal vector.</param>
-    /// <param name="factor">The downsampling factor.</param>
-    /// <returns>The downsampled signal vector.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// Downsampling reduces the sampling rate of a signal by keeping only a subset of the samples.
-    /// 
-    /// For example, with a factor of 2:
-    /// - Original signal: [10, 20, 30, 40, 50, 60]
-    /// - Downsampled signal: [10, 30, 50]
-    /// 
-    /// This method keeps every nth sample (where n is the factor) and discards the rest.
-    /// In wavelet decomposition, downsampling by 2 is standard after filtering, because:
-    /// 
-    /// 1. The filters have already removed frequency components that would cause aliasing
-    /// 2. It reduces the data size by half at each decomposition level
-    /// 3. It ensures that the total size of approximation and detail coefficients equals the input size
-    /// 
-    /// Downsampling is crucial for the efficiency of wavelet transforms, especially for
-    /// multi-level decomposition and compression applications.
-    /// </para>
-    /// </remarks>
-    private static Vector<T> Downsample(Vector<T> input, int factor)
-    {
-        // Keeps indices 0, factor, 2 * factor, ... (ceil(n / factor) samples).
-        return WaveletEngineOps<T>.Decimate(input, factor, (input.Length + factor - 1) / factor);
     }
 }
