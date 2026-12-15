@@ -196,6 +196,49 @@ internal static class EvaluationTensorOps<T>
     }
 
     /// <summary>
+    /// The class index (0..numClasses-1) of each label, for the probability columns of a multiclass metric.
+    /// Labels that already round to 0..numClasses-1 are returned as they are; otherwise the sorted distinct
+    /// labels are mapped to the columns in order, as scikit-learn does, which needs exactly numClasses of them.
+    /// </summary>
+    /// <exception cref="ArgumentException">The labels are not class indices and there are not exactly
+    /// <paramref name="numClasses"/> distinct labels, so no column can be assigned to them.</exception>
+    internal static Tensor<T> ClassIndexLabels(Tensor<T> labels, int numClasses)
+    {
+        using var noGrad = new NoGradScope<T>();
+        var engine = AiDotNetEngine.Current;
+        if (labels.Length == 0)
+        {
+            return labels;
+        }
+
+        var classes = UniqueLabels(labels);
+        var rounded = engine.TensorRound(classes.Cast<double>()).ToArray();
+        bool areIndices = true;
+        foreach (double value in rounded)
+        {
+            if (!(value >= 0 && value <= numClasses - 1))
+            {
+                areIndices = false;
+                break;
+            }
+        }
+
+        if (areIndices)
+        {
+            return labels;
+        }
+
+        if (classes.Length != numClasses)
+        {
+            throw new ArgumentException(
+                $"The labels are not class indices 0..{numClasses - 1} and there are {classes.Length} distinct labels, " +
+                $"so they cannot be matched to the {numClasses} probability columns.", nameof(labels));
+        }
+
+        return LabelIndices(labels, classes).Cast<T>();
+    }
+
+    /// <summary>
     /// Element-wise <c>Math.Max(value, floor)</c>, which returns NaN for a NaN value (the engine max returns the
     /// floor).
     /// </summary>

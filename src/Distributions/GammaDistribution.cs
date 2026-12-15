@@ -132,7 +132,7 @@ public class GammaDistribution<T> : DistributionBase<T>
     public override T InverseCdf(T p)
     {
         double pVal = NumOps.ToDouble(p);
-        if (pVal < 0 || pVal > 1)
+        if (double.IsNaN(pVal) || pVal < 0 || pVal > 1)
             throw new ArgumentOutOfRangeException(nameof(p), "Probability must be in [0, 1].");
 
         if (pVal == 0) return Zero;
@@ -141,23 +141,18 @@ public class GammaDistribution<T> : DistributionBase<T>
         double alpha = NumOps.ToDouble(_shape);
         double beta = NumOps.ToDouble(_rate);
 
-        // Newton-Raphson iteration
-        double x = alpha / beta; // Initial guess = mean
-        for (int i = 0; i < 100; i++)
+        // Newton on log P(alpha, x) (or log Q in the upper half) with a bisection bracket, so the quantile
+        // converges in relative terms however small p is (scipy.stats.gamma.ppf).
+        // Far in the lower tail P(alpha, x) = x^alpha / Γ(alpha + 1) (1 + O(x)), so the unit-rate quantile is taken
+        // in log form and the rate applied before exponentiating: the unit-rate value can underflow a double while
+        // the scaled quantile is representable.
+        double logUnitQuantile = (Math.Log(pVal) + StatisticalSpecialFunctions.LogGamma(alpha + 1.0)) / alpha;
+        if (logUnitQuantile < -600.0)
         {
-            double currentCdf = GammaIncomplete(alpha, beta * x);
-            double error = currentCdf - pVal;
-
-            if (Math.Abs(error) < 1e-10)
-                break;
-
-            double pdf = Math.Exp(alpha * Math.Log(beta) - LogGamma(alpha) +
-                                  (alpha - 1) * Math.Log(x) - beta * x);
-
-            x = Math.Max(1e-10, x - error / pdf);
+            return NumOps.FromDouble(Math.Exp(logUnitQuantile - Math.Log(beta)));
         }
 
-        return NumOps.FromDouble(x);
+        return NumOps.FromDouble(StatisticalSpecialFunctions.InverseRegularizedGammaP(alpha, pVal) / beta);
     }
 
     /// <inheritdoc/>
@@ -247,75 +242,10 @@ public class GammaDistribution<T> : DistributionBase<T>
         if (x < 0 || a <= 0)
             throw new ArgumentException("Invalid arguments for incomplete gamma function.");
 
-        if (x == 0)
-            return 0;
-
-        if (x < a + 1)
-        {
-            // Use series expansion
-            return GammaIncompleteSeriesExpansion(a, x);
-        }
-        else
-        {
-            // Use continued fraction
-            return 1 - GammaIncompleteContinuedFraction(a, x);
-        }
+        return StatisticalSpecialFunctions.RegularizedGammaP(a, x);
     }
 
-    private static double GammaIncompleteSeriesExpansion(double a, double x)
-    {
-        const int maxIterations = 100;
-        const double epsilon = 3e-7;
 
-        double ap = a;
-        double sum = 1.0 / a;
-        double del = sum;
-
-        for (int n = 1; n <= maxIterations; n++)
-        {
-            ap += 1;
-            del *= x / ap;
-            sum += del;
-
-            if (Math.Abs(del) < Math.Abs(sum) * epsilon)
-            {
-                return sum * Math.Exp(-x + a * Math.Log(x) - LogGamma(a));
-            }
-        }
-
-        throw new InvalidOperationException("Incomplete gamma series did not converge.");
-    }
-
-    private static double GammaIncompleteContinuedFraction(double a, double x)
-    {
-        const int maxIterations = 100;
-        const double epsilon = 3e-7;
-
-        double b = x + 1 - a;
-        double c = 1.0 / 1e-30;
-        double d = 1.0 / b;
-        double h = d;
-
-        for (int i = 1; i <= maxIterations; i++)
-        {
-            double an = -i * (i - a);
-            b += 2;
-            d = an * d + b;
-            if (Math.Abs(d) < 1e-30) d = 1e-30;
-            c = b + an / c;
-            if (Math.Abs(c) < 1e-30) c = 1e-30;
-            d = 1.0 / d;
-            double del = d * c;
-            h *= del;
-
-            if (Math.Abs(del - 1) < epsilon)
-            {
-                return Math.Exp(-x + a * Math.Log(x) - LogGamma(a)) * h;
-            }
-        }
-
-        throw new InvalidOperationException("Incomplete gamma continued fraction did not converge.");
-    }
 
     /// <summary>
     /// Creates a Gamma distribution from mean and variance.
