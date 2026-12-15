@@ -165,9 +165,9 @@ public partial class PixArtDeltaModel<T> : LatentDiffusionModelBase<T>
     {
         _dit = dit ?? new DiTNoisePredictor<T>(
             inputChannels: LATENT_CHANNELS,
-            hiddenSize: 1152,
-            numLayers: 28,
-            numHeads: 16,
+            hiddenSize: PredictorSize.HiddenSize ?? 1152,
+            numLayers: PredictorSize.NumLayers ?? 28,
+            numHeads: PredictorSize.NumHeads ?? 16,
             patchSize: 2,
             contextDim: CROSS_ATTENTION_DIM,
             seed: seed);
@@ -175,9 +175,9 @@ public partial class PixArtDeltaModel<T> : LatentDiffusionModelBase<T>
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,
             latentChannels: LATENT_CHANNELS,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: [1, 2, 4, 4],
-            numResBlocksPerLevel: 2,
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
             latentScaleFactor: 0.18215,
             seed: seed);
     }

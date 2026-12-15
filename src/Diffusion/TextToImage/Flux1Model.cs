@@ -228,10 +228,10 @@ public partial class Flux1Model<T> : LatentDiffusionModelBase<T>
         // FLUX.1 uses hybrid MMDiT with both joint and single-stream blocks
         _mmdit = mmdit ?? new MMDiTNoisePredictor<T>(
             inputChannels: FLUX_LATENT_CHANNELS,
-            hiddenSize: FLUX_HIDDEN_SIZE,
-            numJointLayers: FLUX_JOINT_LAYERS,
-            numSingleLayers: FLUX_SINGLE_LAYERS,
-            numHeads: FLUX_NUM_HEADS,
+            hiddenSize: PredictorSize.HiddenSize ?? FLUX_HIDDEN_SIZE,
+            numJointLayers: PredictorSize.NumLayers ?? FLUX_JOINT_LAYERS,
+            numSingleLayers: PredictorSize.NumSingleLayers ?? FLUX_SINGLE_LAYERS,
+            numHeads: PredictorSize.NumHeads ?? FLUX_NUM_HEADS,
             patchSize: 2,
             contextDim: FLUX_CONTEXT_DIM,
             seed: seed);
@@ -240,9 +240,9 @@ public partial class Flux1Model<T> : LatentDiffusionModelBase<T>
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,
             latentChannels: FLUX_LATENT_CHANNELS,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: [1, 2, 4, 4],
-            numResBlocksPerLevel: 2,
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
             latentScaleFactor: 1.5305,
             seed: seed);
     }

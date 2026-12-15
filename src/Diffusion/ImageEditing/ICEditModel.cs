@@ -104,9 +104,14 @@ public partial class ICEditModel<T> : LatentDiffusionModelBase<T>
     [MemberNotNull(nameof(_predictor), nameof(_vae))]
     private void InitializeLayers(SiTPredictor<T>? predictor, StandardVAE<T>? vae, int? seed)
     {
-        _predictor = predictor ?? new SiTPredictor<T>(inputChannels: LATENT_CHANNELS, seed: seed);
+        _predictor = predictor ?? new SiTPredictor<T>(
+            inputChannels: LATENT_CHANNELS,
+            seed: seed,
+            hiddenSize: PredictorSize.HiddenSize ?? 1152,
+            numLayers: PredictorSize.NumLayers ?? 28,
+            numHeads: PredictorSize.NumHeads ?? 16);
         _vae = vae ?? new StandardVAE<T>(inputChannels: 3, latentChannels: LATENT_CHANNELS,
-            baseChannels: 128, channelMultipliers: [1, 2, 4, 4], numResBlocksPerLevel: 2,
+            baseChannels: VaeSize.BaseChannels ?? 128, channelMultipliers: [1, 2, 4, 4], numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
             latentScaleFactor: 1.5305, seed: seed);
     }
 

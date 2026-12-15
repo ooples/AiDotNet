@@ -706,7 +706,7 @@ public partial class NeRF<T> : AiDotNet.NeuralNetworks.VectorModelLayoutBase<T>,
     {
         int numRays = rayOrigins.Shape[0];
         var (samplePositions, sampleDirections, sampleTs, rayNear, rayFar) = SamplePointsAlongRays(
-            rayOrigins, rayDirections, numSamples, nearBound, farBound, stratified: true);
+            rayOrigins, rayDirections, numSamples, nearBound, farBound, stratified: IsTrainingMode);
 
         if (_useHierarchicalSampling && _hierarchicalSamples > 0 && numSamples > 1)
         {
@@ -715,7 +715,7 @@ public partial class NeRF<T> : AiDotNet.NeuralNetworks.VectorModelLayoutBase<T>,
                 (_, density) = QueryField(samplePositions, sampleDirections);
 
             var weights = ComputeSampleWeights(density, numRays, numSamples, rayNear, rayFar, sampleTs);
-            var fineTs = SampleImportance(sampleTs, weights, numRays, numSamples, _hierarchicalSamples);
+            var fineTs = SampleImportance(sampleTs, weights, rayFar, numRays, numSamples, _hierarchicalSamples, IsTrainingMode);
             var mergedTs = MergeSampleTs(sampleTs, fineTs, numRays, numSamples, _hierarchicalSamples);
             var (mergedPositions, mergedDirections) = BuildSamplePositions(rayOrigins, rayDirections, mergedTs);
             return (mergedPositions, mergedDirections,
@@ -956,12 +956,21 @@ public partial class NeRF<T> : AiDotNet.NeuralNetworks.VectorModelLayoutBase<T>,
         return weights;
     }
 
+    /// <summary>
+    /// Draws the fine samples by inverting the piecewise-uniform CDF of the coarse weights. Coarse weight <c>s</c>
+    /// belongs to the interval <c>[t_s, t_(s+1)]</c> (the last one ends at the ray's far bound), exactly the
+    /// interval <see cref="ComputeSampleWeights"/> integrates over, so the fine samples land where the density is.
+    /// With <paramref name="stratified"/> off (inference) the CDF is inverted at fixed evenly spaced quantiles,
+    /// as the NeRF reference does with <c>det=True</c>, so rendering is deterministic.
+    /// </summary>
     private double[] SampleImportance(
         double[] sampleTs,
         double[] weights,
+        double[] rayFar,
         int numRays,
         int numSamples,
-        int numFineSamples)
+        int numFineSamples,
+        bool stratified)
     {
         var fineTs = new double[numRays * numFineSamples];
         var random = SamplingRandom;
@@ -976,13 +985,14 @@ public partial class NeRF<T> : AiDotNet.NeuralNetworks.VectorModelLayoutBase<T>,
                 weightSum += weights[coarseOffset + s];
             }
 
+            double farT = rayFar[r];
             if (weightSum <= 1e-8)
             {
                 double minT = sampleTs[coarseOffset];
-                double maxT = sampleTs[coarseOffset + numSamples - 1];
+                double maxT = Math.Max(farT, sampleTs[coarseOffset + numSamples - 1]);
                 for (int i = 0; i < numFineSamples; i++)
                 {
-                    double u = (i + random.NextDouble()) / numFineSamples;
+                    double u = (i + (stratified ? random.NextDouble() : 0.5)) / numFineSamples;
                     fineTs[fineOffset + i] = minT + u * (maxT - minT);
                 }
                 continue;
@@ -998,7 +1008,7 @@ public partial class NeRF<T> : AiDotNet.NeuralNetworks.VectorModelLayoutBase<T>,
 
             for (int i = 0; i < numFineSamples; i++)
             {
-                double u = (i + random.NextDouble()) / numFineSamples;
+                double u = (i + (stratified ? random.NextDouble() : 0.5)) / numFineSamples;
                 int idx = 0;
                 while (idx < numSamples - 1 && u > cdf[idx])
                 {
@@ -1007,8 +1017,13 @@ public partial class NeRF<T> : AiDotNet.NeuralNetworks.VectorModelLayoutBase<T>,
 
                 double cdfPrev = idx > 0 ? cdf[idx - 1] : 0.0;
                 double cdfNext = cdf[idx];
-                double t0 = sampleTs[coarseOffset + Math.Max(idx - 1, 0)];
-                double t1 = sampleTs[coarseOffset + idx];
+                // Weight idx covers [t_idx, t_(idx+1)]; the last sample's interval ends at the far bound.
+                double t0 = sampleTs[coarseOffset + idx];
+                double t1 = idx + 1 < numSamples ? sampleTs[coarseOffset + idx + 1] : farT;
+                if (t1 < t0)
+                {
+                    t1 = farT;
+                }
                 double denom = cdfNext - cdfPrev;
                 double t = denom > 0.0 ? t0 + (u - cdfPrev) / denom * (t1 - t0) : t0;
                 fineTs[fineOffset + i] = t;

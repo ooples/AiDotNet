@@ -207,15 +207,18 @@ public partial class MeissonicModel<T> : LatentDiffusionModelBase<T>
         _predictor = predictor ?? new EMMDiTPredictor<T>(
             inputChannels: MEISSONIC_LATENT_CHANNELS,
             contextDim: MEISSONIC_CONTEXT_DIM,
-            seed: seed);
+            seed: seed,
+            hiddenSizeOverride: PredictorSize.HiddenSize ?? 0,
+            numLayersOverride: PredictorSize.NumLayers ?? 0,
+            numHeadsOverride: PredictorSize.NumHeads ?? 0);
 
         // VQ-VAE tokenizer (discrete token space)
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,
             latentChannels: MEISSONIC_LATENT_CHANNELS,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: [1, 2, 4, 4],
-            numResBlocksPerLevel: 2,
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
             seed: seed);
     }
 

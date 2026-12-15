@@ -134,6 +134,14 @@ public class NTXentLoss<T> : ContrastiveLossBase<T>
         var gradZ1 = Engine.TensorSlice(gradCombined, new[] { 0, 0 }, new[] { batchSize, dim });
         var gradZ2 = Engine.TensorSlice(gradCombined, new[] { batchSize, 0 }, new[] { batchSize, dim });
 
+        // The gradients above are with respect to the normalized embeddings; chain through the L2 normalization
+        // so the result is dLoss/dz for the tensors the caller passed.
+        if (_normalize)
+        {
+            gradZ1 = ObjectiveOps.L2NormalizeRowsBackward(z1, gradZ1, 1e-8);
+            gradZ2 = ObjectiveOps.L2NormalizeRowsBackward(z2, gradZ2, 1e-8);
+        }
+
         return (loss, gradZ1, gradZ2);
     }
 
@@ -209,11 +217,13 @@ public class NTXentLoss<T> : ContrastiveLossBase<T>
             Engine.TensorWhere(positive, similarity, zeros), new[] { 1 }, keepDims: true);
         T totalLoss = Engine.TensorSum(Engine.TensorSubtract(logSumExp, positiveSim));
 
-        // Gradients: (p_ij - [j == positive(i)]) / tau for j != i, accumulated over e_j
-        var invTemp = NumOps.FromDouble(1.0 / _temperature);
+        // dL/dS_ij = (p_ij - [j == positive(i)]) / (tau * n) for j != i (the loss is the mean over the n rows).
+        // S = E E^T, so every embedding receives the row term AND the column term: dL/dE = (G + G^T) E.
         var prob = Engine.TensorDivide(expVals, sumExp);
         var gradWeight = Engine.TensorWhere(self, zeros, Engine.TensorSubtract(prob, positive));
-        var grad = Engine.TensorMatMul(Engine.TensorMultiplyScalar(gradWeight, invTemp), embeddings);
+        var symmetric = Engine.TensorAdd(gradWeight, Engine.TensorTranspose(gradWeight));
+        var grad = Engine.TensorMatMul(
+            Engine.TensorMultiplyScalar(symmetric, NumOps.FromDouble(1.0 / (_temperature * n))), embeddings);
 
         return (NumOps.Divide(totalLoss, NumOps.FromDouble(n)), grad);
     }

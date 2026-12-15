@@ -293,9 +293,9 @@ public partial class ShapEModel<T> : ThreeDDiffusionModelBase<T>
     {
         _latentPredictor = latentPredictor ?? new DiTNoisePredictor<T>(
             inputChannels: SHAPE_LATENT_DIM,
-            hiddenSize: SHAPE_HIDDEN_SIZE,
-            numLayers: SHAPE_NUM_LAYERS,
-            numHeads: SHAPE_NUM_HEADS,
+            hiddenSize: PredictorSize.HiddenSize ?? SHAPE_HIDDEN_SIZE,
+            numLayers: PredictorSize.NumLayers ?? SHAPE_NUM_LAYERS,
+            numHeads: PredictorSize.NumHeads ?? SHAPE_NUM_HEADS,
             patchSize: 1,
             contextDim: SHAPE_CONTEXT_DIM,
             seed: seed);
@@ -303,8 +303,9 @@ public partial class ShapEModel<T> : ThreeDDiffusionModelBase<T>
         _imageVAE = new StandardVAE<T>(
             inputChannels: 3,
             latentChannels: 4,
-            baseChannels: 64,
-            seed: seed);
+            baseChannels: VaeSize.BaseChannels ?? 64,
+            seed: seed,
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2);
     }
 
     #endregion

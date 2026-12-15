@@ -49,7 +49,7 @@ public static class SegmentationMetrics<T>
                 $"Predictions and ground truth must have the same length. Got {predictions.Length} and {groundTruth.Length}.");
         }
 
-        var confusionMatrix = ComputeConfusionMatrix(predictions, groundTruth, numClasses, ignoreIndex);
+        var confusionMatrix = ComputeConfusionMatrix(predictions, groundTruth, numClasses, ignoreIndex, out var missedPredictions);
 
         double sumIoU = 0.0;
         int validClasses = 0;
@@ -71,6 +71,8 @@ public static class SegmentationMetrics<T>
                 }
             }
 
+            // Pixels of class c whose prediction is outside [0, numClasses) are misses (false negatives) too.
+            falseNegatives += missedPredictions[c];
             int union = truePositives + falsePositives + falseNegatives;
             if (union > 0)
             {
@@ -99,7 +101,7 @@ public static class SegmentationMetrics<T>
                 $"Predictions and ground truth must have the same length. Got {predictions.Length} and {groundTruth.Length}.");
         }
 
-        var confusionMatrix = ComputeConfusionMatrix(predictions, groundTruth, numClasses, ignoreIndex);
+        var confusionMatrix = ComputeConfusionMatrix(predictions, groundTruth, numClasses, ignoreIndex, out var missedPredictions);
         var iouValues = new double[numClasses];
 
         for (int c = 0; c < numClasses; c++)
@@ -123,6 +125,8 @@ public static class SegmentationMetrics<T>
                 }
             }
 
+            // Pixels of class c whose prediction is outside [0, numClasses) are misses (false negatives) too.
+            falseNegatives += missedPredictions[c];
             int union = truePositives + falsePositives + falseNegatives;
             iouValues[c] = union > 0 ? (double)truePositives / union : 0.0;
         }
@@ -185,7 +189,7 @@ public static class SegmentationMetrics<T>
                 $"Predictions and ground truth must have the same length. Got {predictions.Length} and {groundTruth.Length}.");
         }
 
-        var confusionMatrix = ComputeConfusionMatrix(predictions, groundTruth, numClasses, ignoreIndex);
+        var confusionMatrix = ComputeConfusionMatrix(predictions, groundTruth, numClasses, ignoreIndex, out var missedPredictions);
         var accuracies = new double[numClasses];
 
         for (int c = 0; c < numClasses; c++)
@@ -203,6 +207,7 @@ public static class SegmentationMetrics<T>
                 classTotal += confusionMatrix[c, i];
             }
 
+            classTotal += missedPredictions[c];
             accuracies[c] = classTotal > 0 ? (double)truePositives / classTotal : 0.0;
         }
 
@@ -360,7 +365,17 @@ public static class SegmentationMetrics<T>
     /// Computes the confusion matrix internally.
     /// </summary>
     private static int[,] ComputeConfusionMatrix(int[] predictions, int[] groundTruth, int numClasses, int ignoreIndex)
+        => ComputeConfusionMatrix(predictions, groundTruth, numClasses, ignoreIndex, out _);
+
+    /// <summary>
+    /// Computes the confusion matrix and, per ground-truth class, the number of valid pixels whose prediction is
+    /// outside <c>[0, numClasses)</c>. Those pixels have no column in the matrix but are still misses for their
+    /// class (as in mmsegmentation's <c>intersect_and_union</c>), so IoU and recall must count them.
+    /// </summary>
+    private static int[,] ComputeConfusionMatrix(
+        int[] predictions, int[] groundTruth, int numClasses, int ignoreIndex, out int[] missedPredictions)
     {
+        missedPredictions = new int[numClasses];
         var matrix = new int[numClasses, numClasses];
 
         for (int i = 0; i < predictions.Length; i++)
@@ -369,7 +384,11 @@ public static class SegmentationMetrics<T>
             int gt = groundTruth[i];
 
             if (gt == ignoreIndex || gt < 0 || gt >= numClasses) continue;
-            if (pred < 0 || pred >= numClasses) continue;
+            if (pred < 0 || pred >= numClasses)
+            {
+                missedPredictions[gt]++;
+                continue;
+            }
 
             matrix[gt, pred]++;
         }

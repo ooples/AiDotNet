@@ -143,8 +143,10 @@ public class PolynomialFeatures<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             return;
         }
 
+        // Highest power of the earlier feature first, so each degree lists its terms in scikit-learn's order
+        // (combinations with replacement of the feature indices in lexicographic order: a^2, ab, b^2).
         int maxPower = _interactionOnly ? Math.Min(1, remaining) : remaining;
-        for (int power = 0; power <= maxPower; power++)
+        for (int power = maxPower; power >= 0; power--)
         {
             current[startIdx] = power;
             GenerateCombinationsRecursive(nFeatures, remaining - power, startIdx + 1, current, result);
