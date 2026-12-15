@@ -75,7 +75,7 @@ public partial class ViTCoMer<T> : Common.SemanticSegmentationBase<T>
     /// CNN branch keeps far more spatial resolution than a plain /32 backbone.
     /// </remarks>
     public override IReadOnlyList<OutputAxisContract>? OutputAxesFor(int inputRank)
-        => SpatialStrideContract(inputRank, 4);
+        => SpatialStrideContract(inputRank, 1);
 
     private readonly ViTCoMerOptions _options;
 
