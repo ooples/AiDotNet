@@ -69,11 +69,9 @@ public class SoftminActivation<T> : ActivationFunctionBase<T>
     /// </remarks>
     public override Vector<T> Activate(Vector<T> input)
     {
-        Vector<T> negInput = input.Transform(NumOps.Negate);
-        Vector<T> expValues = negInput.Transform(NumOps.Exp);
-        T sum = expValues.Sum();
-
-        return expValues.Transform(x => NumOps.Divide(x, sum));
+        // softmin(x) = softmax(-x); shifting by min(x) keeps every exponent <= 0 so very negative
+        // inputs cannot overflow to inf/inf = NaN (matches the tensor path).
+        return StableSoftmin(input);
     }
 
     /// <summary>

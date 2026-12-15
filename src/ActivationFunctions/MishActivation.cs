@@ -129,28 +129,35 @@ public class MishActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivati
     /// </remarks>
     public override T Derivative(T input)
     {
-        T exp_x = NumOps.Exp(input);
-        T exp_2x = NumOps.Exp(NumOps.Multiply(NumOps.FromDouble(2), input));
-        T exp_3x = NumOps.Exp(NumOps.Multiply(NumOps.FromDouble(3), input));
+        // d/dx [x * tanh(sp(x))] = tanh(sp) + x * sigmoid(x) * (1 - tanh^2(sp)), with sp = softplus(x).
+        // Every factor is bounded, so this tends to 1 for large positive x and to 0 for large negative x;
+        // the expanded closed form e^x * omega / delta^2 overflows to inf/inf = NaN above x ~ 177.
+        // Evaluated in double: Half would round 1 + e^x to 1 (losing softplus for moderately negative x),
+        // and decimal would overflow in exp(-x) inside a plain sigmoid.
+        double x = NumOps.ToDouble(input);
+        double tanhSp = Math.Tanh(StableSoftplus(x));
+        double sech2 = 1.0 - tanhSp * tanhSp;
+        return NumOps.FromDouble(tanhSp + x * StableSigmoid(x) * sech2);
+    }
 
-        T omega = NumOps.Add(
-            NumOps.Add(
-                NumOps.Multiply(NumOps.FromDouble(4), NumOps.Add(input, NumOps.One)),
-                NumOps.Multiply(NumOps.FromDouble(4), exp_2x)
-            ),
-            NumOps.Add(
-                exp_3x,
-                NumOps.Multiply(exp_x, NumOps.Add(NumOps.Multiply(NumOps.FromDouble(4), input), NumOps.FromDouble(6)))
-            )
-        );
+    /// <summary>
+    /// softplus(x) = ln(1 + e^x) = max(x, 0) + ln(1 + e^-|x|), which neither overflows for large x nor loses
+    /// the small value for very negative x.
+    /// </summary>
+    private static double StableSoftplus(double x) => Math.Max(x, 0.0) + Math.Log(1.0 + Math.Exp(-Math.Abs(x)));
 
-        // delta = 2 + 2*e^x + e^(2x) = (1 + e^x)^2 + 1
-        T delta = NumOps.Add(
-            NumOps.Add(NumOps.FromDouble(2), NumOps.Multiply(NumOps.FromDouble(2), exp_x)),
-            exp_2x
-        );
+    /// <summary>
+    /// sigmoid(x) evaluated so the exponent is never positive.
+    /// </summary>
+    private static double StableSigmoid(double x)
+    {
+        if (x >= 0.0)
+        {
+            return 1.0 / (1.0 + Math.Exp(-x));
+        }
 
-        return NumOps.Divide(NumOps.Multiply(exp_x, omega), NumOps.Square(delta));
+        double e = Math.Exp(x);
+        return e / (1.0 + e);
     }
 
     #region GPU Training Support
