@@ -435,7 +435,9 @@ public partial class MGTSD<T> : TimeSeriesFoundationModelBase<T>
     /// <inheritdoc />
     public override bool SupportsTraining => _useNativeMode;
     /// <inheritdoc />
-    protected override Tensor<T> PredictCore(Tensor<T> input) => _useNativeMode ? ForwardNative(input) : ForecastOnnx(input);
+    // The core reads its input as ONE series, so a [B, L, F] batch is predicted row by row (#2915).
+    protected override Tensor<T> PredictCore(Tensor<T> input)
+        => PredictEachRow(input, row => _useNativeMode ? ForwardNative(row) : ForecastOnnx(row));
 
     /// <summary>
     /// Tape-aware training forward. Runs the existing Layers stack as a

@@ -249,7 +249,9 @@ public partial class TSDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingObje
     /// <inheritdoc />
     public override bool SupportsTraining => _useNativeMode;
     /// <inheritdoc />
-    protected override Tensor<T> PredictCore(Tensor<T> input) => _useNativeMode ? ForwardNative(input) : ForecastOnnx(input);
+    // The core reads its input as ONE series, so a [B, L, F] batch is predicted row by row (#2915).
+    protected override Tensor<T> PredictCore(Tensor<T> input)
+        => PredictEachRow(input, row => _useNativeMode ? ForwardNative(row) : ForecastOnnx(row));
 
     /// <summary>
     /// One epsilon-prediction training step over the same denoiser graph the sampler runs.

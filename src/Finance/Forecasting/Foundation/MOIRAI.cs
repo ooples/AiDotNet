@@ -740,7 +740,8 @@ public partial class MOIRAI<T> : TimeSeriesFoundationModelBase<T>
         // tape training. Otherwise the smoke-test loss pair — Predict(input)
         // as target vs Forecast output as training forward — collides with
         // raw [1, horizon, numMixtures] vs extracted [horizon] shapes.
-        return Forecast(input, quantiles: null);
+        // The core reads its input as ONE series, so a [B, L, F] batch is forecast row by row (#2915).
+        return PredictEachRow(input, row => Forecast(row, quantiles: null));
     }
 
     /// <inheritdoc/>

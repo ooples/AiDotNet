@@ -337,10 +337,9 @@ public partial class TOTEM<T> : TimeSeriesFoundationModelBase<T>
     public override bool SupportsTraining => _useNativeMode;
 
     /// <inheritdoc/>
+    // The core reads its input as ONE series, so a [B, L, F] batch is predicted row by row (#2915).
     protected override Tensor<T> PredictCore(Tensor<T> input)
-    {
-        return _useNativeMode ? ForwardNative(input) : ForecastOnnx(input);
-    }
+        => PredictEachRow(input, row => _useNativeMode ? ForwardNative(row) : ForecastOnnx(row));
 
     /// <inheritdoc/>
     protected override Tensor<T> ForwardNativeForTraining(Tensor<T> input)
