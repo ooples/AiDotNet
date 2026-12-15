@@ -28233,3 +28233,5 @@ AiDotNet.Diffusion.Schedulers.EulerAncestralDiscreteScheduler<T>.InitialNoiseSig
 AiDotNet.Diffusion.Schedulers.EulerAncestralDiscreteScheduler<T>.ScaleModelInput(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! sample, int timestep) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 AiDotNet.Diffusion.Schedulers.DPMSolverSDEScheduler<T>.InitialNoiseSigma.get -> T
 AiDotNet.Diffusion.Schedulers.DPMSolverSDEScheduler<T>.ScaleModelInput(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! sample, int timestep) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.Audio.Features.ChromaOptions.NumOctaves.get -> int
+*REMOVED*AiDotNet.Audio.Features.ChromaOptions.NumOctaves.set -> void
