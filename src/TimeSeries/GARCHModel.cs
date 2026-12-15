@@ -1092,7 +1092,7 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
     /// <summary>
     /// Predicts a single value based on the input vector.
     /// </summary>
-    /// <param name="input">The input vector containing features for the prediction.</param>
+    /// <param name="input">The input of the mean model's own <c>PredictSingle</c>, in the layout that model documents (for the default ARIMA mean model, recent values of the series, newest first). The returned value is the conditional mean.</param>
     /// <returns>The predicted value for the given input.</returns>
     /// <remarks>
     /// <para>

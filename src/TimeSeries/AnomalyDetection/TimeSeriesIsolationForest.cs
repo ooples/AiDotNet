@@ -442,7 +442,10 @@ public partial class TimeSeriesIsolationForest<T> : TimeSeriesModelBase<T>
         return 2 * H - 2.0 * (n - 1) / n;
     }
 
-    /// <inheritdoc/>
+    /// <summary>The anomaly score of the last value of a series.</summary>
+    /// <param name="input">A series of values, oldest first; its last value is scored, with the values before it as
+    /// its lag and rolling-window features.</param>
+    /// <returns>The anomaly score of the last value (higher is more anomalous), not a forecast.</returns>
     public override T PredictSingle(Vector<T> input)
     {
         // Return anomaly score for the last point

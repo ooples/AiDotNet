@@ -221,7 +221,7 @@ public partial class MAModel<T> : TimeSeriesModelBase<T>
     /// <summary>
     /// Predicts the value one step past the end of the training series.
     /// </summary>
-    /// <param name="input">Input vector (not used: an MA model's prediction depends only on the past errors).</param>
+    /// <param name="input">Not used: an MA model's prediction depends only on the past errors of the series it was trained on, so this is the one-step forecast after the training series. Use <c>Forecast(history, steps)</c> to forecast after another history.</param>
     /// <returns>The one-step-ahead forecast.</returns>
     /// <remarks>
     /// <b>For Beginners:</b>

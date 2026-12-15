@@ -602,7 +602,7 @@ public partial class ExponentialSmoothingModel<T> : TimeSeriesModelBase<T>
     /// <summary>
     /// Predicts a single value based on the input features vector.
     /// </summary>
-    /// <param name="input">The input features vector.</param>
+    /// <param name="input">One row of the feature matrix <c>Predict</c> takes, with as many values as the training feature matrix had columns (for a model trained on a time index, the one time to predict). It is not a history of values: use <c>Forecast(history, steps)</c> for the values after a history.</param>
     /// <returns>The predicted value.</returns>
     /// <remarks>
     /// <para>
@@ -623,6 +623,7 @@ public partial class ExponentialSmoothingModel<T> : TimeSeriesModelBase<T>
     /// </remarks>
     public override T PredictSingle(Vector<T> input)
     {
+        ValidateFeatureRow(input);
         // Create a single-row matrix from the input vector
         Matrix<T> singleRowMatrix = Matrix<T>.CreateFromVector(input);
 

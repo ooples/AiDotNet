@@ -848,7 +848,7 @@ public partial class NeuralNetworkARIMAModel<T> : TimeSeriesModelBase<T>
     /// <summary>
     /// Predicts a single value for the given input vector.
     /// </summary>
-    /// <param name="input">The input vector containing features or past values.</param>
+    /// <param name="input">One row of the feature matrix <c>Predict</c> takes, with as many values as the training feature matrix had columns (for a model trained on a time index, the one time to predict). It is not a history of values: use <c>Forecast(history, steps)</c> for the values after a history.</param>
     /// <returns>A single predicted value.</returns>
     /// <remarks>
     /// <para>
@@ -866,6 +866,7 @@ public partial class NeuralNetworkARIMAModel<T> : TimeSeriesModelBase<T>
     /// </remarks>
     public override T PredictSingle(Vector<T> input)
     {
+        ValidateFeatureRow(input);
         // Create a temporary matrix with a single row
         Matrix<T> singleRowMatrix = Matrix<T>.CreateFromVector(input);
 
