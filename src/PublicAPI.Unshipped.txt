@@ -28191,6 +28191,86 @@ override AiDotNet.Tokenization.Algorithms.UnigramTokenizer.SpecialTokensAddedCou
 virtual AiDotNet.Tokenization.Core.TokenizerBase.EncodesEmptyText.get -> bool
 virtual AiDotNet.Tokenization.Core.TokenizerBase.SpecialTokensAddedCount.get -> int
 AiDotNet.Diffusion.VideoDiffusionModelBase<T>.NoiseImageLatentIntoEveryFrame(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! noise, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! imageLatent, int timestep) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Diffusion.DiffusionModelBase<T>.PredictorSize.get -> AiDotNet.Models.Options.DiffusionNoisePredictorOptions!
+AiDotNet.Diffusion.DiffusionModelBase<T>.VaeSize.get -> AiDotNet.Models.Options.DiffusionVaeOptions!
+AiDotNet.Models.Options.DiffusionModelOptions<T>.NoisePredictor.get -> AiDotNet.Models.Options.DiffusionNoisePredictorOptions!
+AiDotNet.Models.Options.DiffusionModelOptions<T>.NoisePredictor.set -> void
+AiDotNet.Models.Options.DiffusionModelOptions<T>.Vae.get -> AiDotNet.Models.Options.DiffusionVaeOptions!
+AiDotNet.Models.Options.DiffusionModelOptions<T>.Vae.set -> void
+AiDotNet.Models.Options.DiffusionNoisePredictorOptions
+AiDotNet.Models.Options.DiffusionNoisePredictorOptions.BaseChannels.get -> int?
+AiDotNet.Models.Options.DiffusionNoisePredictorOptions.BaseChannels.set -> void
+AiDotNet.Models.Options.DiffusionNoisePredictorOptions.DiffusionNoisePredictorOptions() -> void
+AiDotNet.Models.Options.DiffusionNoisePredictorOptions.DiffusionNoisePredictorOptions(AiDotNet.Models.Options.DiffusionNoisePredictorOptions! other) -> void
+AiDotNet.Models.Options.DiffusionNoisePredictorOptions.HiddenSize.get -> int?
+AiDotNet.Models.Options.DiffusionNoisePredictorOptions.HiddenSize.set -> void
+AiDotNet.Models.Options.DiffusionNoisePredictorOptions.NumHeads.get -> int?
+AiDotNet.Models.Options.DiffusionNoisePredictorOptions.NumHeads.set -> void
+AiDotNet.Models.Options.DiffusionNoisePredictorOptions.NumKeyValueHeads.get -> int?
+AiDotNet.Models.Options.DiffusionNoisePredictorOptions.NumKeyValueHeads.set -> void
+AiDotNet.Models.Options.DiffusionNoisePredictorOptions.NumLayers.get -> int?
+AiDotNet.Models.Options.DiffusionNoisePredictorOptions.NumLayers.set -> void
+AiDotNet.Models.Options.DiffusionNoisePredictorOptions.NumResBlocks.get -> int?
+AiDotNet.Models.Options.DiffusionNoisePredictorOptions.NumResBlocks.set -> void
+AiDotNet.Models.Options.DiffusionNoisePredictorOptions.NumSingleLayers.get -> int?
+AiDotNet.Models.Options.DiffusionNoisePredictorOptions.NumSingleLayers.set -> void
+AiDotNet.Models.Options.DiffusionNoisePredictorOptions.NumTemporalLayers.get -> int?
+AiDotNet.Models.Options.DiffusionNoisePredictorOptions.NumTemporalLayers.set -> void
+AiDotNet.Models.Options.DiffusionVaeOptions
+AiDotNet.Models.Options.DiffusionVaeOptions.BaseChannels.get -> int?
+AiDotNet.Models.Options.DiffusionVaeOptions.BaseChannels.set -> void
+AiDotNet.Models.Options.DiffusionVaeOptions.DiffusionVaeOptions() -> void
+AiDotNet.Models.Options.DiffusionVaeOptions.DiffusionVaeOptions(AiDotNet.Models.Options.DiffusionVaeOptions! other) -> void
+AiDotNet.Models.Options.DiffusionVaeOptions.NumResBlocksPerLevel.get -> int?
+AiDotNet.Models.Options.DiffusionVaeOptions.NumResBlocksPerLevel.set -> void
+AiDotNet.Models.Options.DiffusionVaeOptions.NumTemporalLayers.get -> int?
+AiDotNet.Models.Options.DiffusionVaeOptions.NumTemporalLayers.set -> void
+AiDotNet.Diffusion.ThreeD.MultiViewUNet<T>.MultiViewUNet(int inputChannels, int outputChannels, int baseChannels, int numViews, int contextDim, int? seed = null, int numResBlocks = 2, int numHeads = 8) -> void
+AiDotNet.Diffusion.VAE.AudioVAE<T>.AudioVAE(int inputChannels = 1, int latentChannels = 8, int[]? blockOutChannels = null, int layersPerBlock = 2, int normGroups = 32, int melBins = 64, double latentScaleFactor = 0.9392935633659363, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, int? seed = null, int? baseChannels = null) -> void
+*REMOVED*AiDotNet.Diffusion.ThreeD.MultiViewUNet<T>.MultiViewUNet(int inputChannels, int outputChannels, int baseChannels, int numViews, int contextDim, int? seed = null) -> void
+*REMOVED*AiDotNet.Diffusion.VAE.AudioVAE<T>.AudioVAE(int inputChannels = 1, int latentChannels = 8, int[]? blockOutChannels = null, int layersPerBlock = 2, int normGroups = 32, int melBins = 64, double latentScaleFactor = 0.9392935633659363, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, int? seed = null) -> void
+AiDotNet.Diffusion.Control.IPAdapterModel<T>.IPAdapterModel(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Models.Options.DiffusionModelOptions<T>? options = null, AiDotNet.Interfaces.INoiseScheduler<T>? scheduler = null, AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>? baseUNet = null, AiDotNet.Diffusion.VAE.StandardVAE<T>? vae = null, AiDotNet.Interfaces.IConditioningModule<T>? conditioner = null, int? seed = null) -> void
+AiDotNet.Diffusion.DiffusionModelBase<T>.ImageEncoderSize.get -> AiDotNet.Models.Options.DiffusionImageEncoderOptions!
+AiDotNet.Diffusion.TextToImage.PixArtModel<T>.PixArtModel(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Models.Options.DiffusionModelOptions<T>? options = null, AiDotNet.Enums.PixArtVariant modelSize = AiDotNet.Enums.PixArtVariant.Alpha, AiDotNet.Interfaces.IConditioningModule<T>? conditioner = null, AiDotNet.Interfaces.INoiseScheduler<T>? scheduler = null, AiDotNet.Diffusion.NoisePredictors.DiTNoisePredictor<T>? dit = null, AiDotNet.Diffusion.VAE.StandardVAE<T>? vae = null, int? seed = null) -> void
+AiDotNet.Diffusion.VAE.Causal3DVAE<T>.Causal3DVAE(int inputChannels = 3, int latentChannels = 16, int[]? blockOutChannels = null, int layersPerBlock = 3, int normGroups = 32, int temporalCompression = 4, double latentScaleFactor = 1.15258426, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, int? seed = null, int? baseChannels = null) -> void
+AiDotNet.Models.Options.DiffusionImageEncoderOptions
+AiDotNet.Models.Options.DiffusionImageEncoderOptions.DiffusionImageEncoderOptions() -> void
+AiDotNet.Models.Options.DiffusionImageEncoderOptions.DiffusionImageEncoderOptions(AiDotNet.Models.Options.DiffusionImageEncoderOptions! other) -> void
+AiDotNet.Models.Options.DiffusionImageEncoderOptions.HiddenSize.get -> int?
+AiDotNet.Models.Options.DiffusionImageEncoderOptions.HiddenSize.set -> void
+AiDotNet.Models.Options.DiffusionImageEncoderOptions.NumHeads.get -> int?
+AiDotNet.Models.Options.DiffusionImageEncoderOptions.NumHeads.set -> void
+AiDotNet.Models.Options.DiffusionImageEncoderOptions.NumLayers.get -> int?
+AiDotNet.Models.Options.DiffusionImageEncoderOptions.NumLayers.set -> void
+AiDotNet.Models.Options.DiffusionModelOptions<T>.ImageEncoder.get -> AiDotNet.Models.Options.DiffusionImageEncoderOptions!
+AiDotNet.Models.Options.DiffusionModelOptions<T>.ImageEncoder.set -> void
+*REMOVED*AiDotNet.Diffusion.Control.IPAdapterModel<T>.IPAdapterModel(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Models.Options.DiffusionModelOptions<T>? options = null, AiDotNet.Interfaces.INoiseScheduler<T>? scheduler = null, AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>? baseUNet = null, AiDotNet.Diffusion.VAE.StandardVAE<T>? vae = null, AiDotNet.Interfaces.IConditioningModule<T>? conditioner = null, int embedDim = 768, int? seed = null) -> void
+*REMOVED*AiDotNet.Diffusion.TextToImage.PixArtModel<T>.PixArtModel(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Enums.PixArtVariant modelSize = AiDotNet.Enums.PixArtVariant.Alpha, AiDotNet.Interfaces.IConditioningModule<T>? conditioner = null, AiDotNet.Interfaces.INoiseScheduler<T>? scheduler = null, AiDotNet.Diffusion.NoisePredictors.DiTNoisePredictor<T>? dit = null, AiDotNet.Diffusion.VAE.StandardVAE<T>? vae = null, int? seed = null) -> void
+*REMOVED*AiDotNet.Diffusion.VAE.Causal3DVAE<T>.Causal3DVAE(int inputChannels = 3, int latentChannels = 16, int[]? blockOutChannels = null, int layersPerBlock = 3, int normGroups = 32, int temporalCompression = 4, double latentScaleFactor = 1.15258426, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, int? seed = null) -> void
+AiDotNet.Diffusion.Control.ControlNetModel<T>.ControlNetModel(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Models.Options.DiffusionModelOptions<T>? options = null, AiDotNet.Interfaces.INoiseScheduler<T>? scheduler = null, AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>? baseUNet = null, AiDotNet.Diffusion.VAE.StandardVAE<T>? vae = null, AiDotNet.Interfaces.IConditioningModule<T>? conditioner = null, AiDotNet.Diffusion.Control.ControlType controlType = AiDotNet.Diffusion.Control.ControlType.Canny, AiDotNet.Diffusion.Control.ControlType[]? additionalControlTypes = null, int? seed = null) -> void
+AiDotNet.Diffusion.ThreeD.Zero123CameraProjection<T>
+AiDotNet.Diffusion.ThreeD.Zero123CameraProjection<T>.Combine(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! imageEmbedding, double polarAngle, double azimuthAngle, double radiusChange) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Diffusion.ThreeD.Zero123CameraProjection<T>.EmbedDim.get -> int
+AiDotNet.Diffusion.ThreeD.Zero123CameraProjection<T>.GetParameters() -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.Diffusion.ThreeD.Zero123CameraProjection<T>.ParameterCount.get -> long
+AiDotNet.Diffusion.ThreeD.Zero123CameraProjection<T>.SetParameters(AiDotNet.Tensors.LinearAlgebra.Vector<T>! parameters) -> void
+AiDotNet.Diffusion.ThreeD.Zero123CameraProjection<T>.Zero123CameraProjection(int embedDim = 768) -> void
+const AiDotNet.Diffusion.ThreeD.Zero123CameraProjection<T>.PoseSize = 4 -> int
+static AiDotNet.Diffusion.ThreeD.Zero123CameraProjection<T>.PoseVector(double polarAngle, double azimuthAngle, double radiusChange) -> T[]!
+virtual AiDotNet.Diffusion.ThreeD.Zero123Model<T>.GenerateNovelView(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, double polarAngle, double azimuthAngle, double radiusChange = 0, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.Diffusion.Control.ControlNetModel<T>.ControlNetModel(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Models.Options.DiffusionModelOptions<T>? options = null, AiDotNet.Interfaces.INoiseScheduler<T>? scheduler = null, AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>? baseUNet = null, AiDotNet.Diffusion.VAE.StandardVAE<T>? vae = null, AiDotNet.Interfaces.IConditioningModule<T>? conditioner = null, AiDotNet.Diffusion.Control.ControlType controlType = AiDotNet.Diffusion.Control.ControlType.Canny, int? seed = null) -> void
+*REMOVED*AiDotNet.Diffusion.ThreeD.CameraPoseEncoder<T>
+*REMOVED*AiDotNet.Diffusion.ThreeD.CameraPoseEncoder<T>.CameraPoseEncoder(int embedDim = 768, int? seed = null) -> void
+*REMOVED*AiDotNet.Diffusion.ThreeD.CameraPoseEncoder<T>.Encode(double polarAngle, double azimuthAngle, double radius) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.Diffusion.ThreeD.CameraPoseEncoder<T>.GetParameters() -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*AiDotNet.Diffusion.ThreeD.CameraPoseEncoder<T>.ParameterCount.get -> long
+*REMOVED*AiDotNet.Diffusion.ThreeD.CameraPoseEncoder<T>.SetParameters(AiDotNet.Tensors.LinearAlgebra.Vector<T>! parameters) -> void
+*REMOVED*virtual AiDotNet.Diffusion.ThreeD.Zero123Model<T>.GenerateNovelView(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, double polarAngle, double azimuthAngle, double radius = 1, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Diffusion.NoisePredictors.DiTNoisePredictor<T>.NumHeads.get -> int
+AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>.NumHeads.get -> int
+AiDotNet.Diffusion.Control.ImageEncoder<T>.EmbedDim.get -> int
+AiDotNet.Diffusion.Control.ImageEncoder<T>.NumHeads.get -> int
+AiDotNet.Diffusion.Control.ImageEncoder<T>.NumLayers.get -> int
 override AiDotNet.TimeSeries.DLinearModel<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 AiDotNet.Models.Options.MixedEffectsModelOptions.GroupColumnIndex.get -> int?
 AiDotNet.Models.Options.MixedEffectsModelOptions.GroupColumnIndex.set -> void
@@ -28283,6 +28363,19 @@ AiDotNet.Models.Options.OrdinalLogisticRegressionOptions<T>.Regularization.set -
 *REMOVED*AiDotNet.Clustering.Base.ClusteringBase<T>.MergeDegenerateClusters(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x) -> void
 override AiDotNet.Finance.Portfolio.HierarchicalRiskParity<T>.OptimizeWeights(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expectedReturns, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! covariance) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 static AiDotNet.Finance.Portfolio.HierarchicalRiskParity<T>.Allocate(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! covariance) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.Diffusion.Control.ImageEncoder<T>.EncodePooled(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+virtual AiDotNet.Diffusion.Control.ControlNetTileModel<T>.GenerateWithControl(string! prompt, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! controlImage, string? negativePrompt = null, int width = 512, int height = 512, int numInferenceSteps = 50, double? guidanceScale = null, double conditioningStrength = 1, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+virtual AiDotNet.Diffusion.Control.ControlNetQRModel<T>.GenerateWithControl(string! prompt, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! controlImage, string? negativePrompt = null, int width = 512, int height = 512, int numInferenceSteps = 50, double? guidanceScale = null, double conditioningStrength = 1, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+virtual AiDotNet.Diffusion.Control.ControlNetPlusPlusModel<T>.GenerateWithControl(string! prompt, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! controlImage, string? negativePrompt = null, int width = 512, int height = 512, int numInferenceSteps = 50, double? guidanceScale = null, double conditioningStrength = 1, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+virtual AiDotNet.Diffusion.Control.ControlNetLiteModel<T>.GenerateWithControl(string! prompt, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! controlImage, string? negativePrompt = null, int width = 512, int height = 512, int numInferenceSteps = 50, double? guidanceScale = null, double conditioningStrength = 1, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+virtual AiDotNet.Diffusion.Control.ControlARModel<T>.GenerateWithControl(string! prompt, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! controlImage, string? negativePrompt = null, int width = 512, int height = 512, int numInferenceSteps = 50, double? guidanceScale = null, double conditioningStrength = 1, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+virtual AiDotNet.Diffusion.Control.ControlNeXtModel<T>.GenerateWithControl(string! prompt, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! controlImage, string? negativePrompt = null, int width = 512, int height = 512, int numInferenceSteps = 50, double? guidanceScale = null, double conditioningStrength = 1, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+virtual AiDotNet.Diffusion.Control.ControlNetFluxModel<T>.GenerateWithControl(string! prompt, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! controlImage, string? negativePrompt = null, int width = 1024, int height = 1024, int numInferenceSteps = 50, double? guidanceScale = null, double conditioningStrength = 1, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+virtual AiDotNet.Diffusion.Control.ControlNetPlusPlusFluxModel<T>.GenerateWithControl(string! prompt, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! controlImage, string? negativePrompt = null, int width = 1024, int height = 1024, int numInferenceSteps = 50, double? guidanceScale = null, double conditioningStrength = 1, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+virtual AiDotNet.Diffusion.Control.ControlNetSD3Model<T>.GenerateWithControl(string! prompt, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! controlImage, string? negativePrompt = null, int width = 1024, int height = 1024, int numInferenceSteps = 50, double? guidanceScale = null, double conditioningStrength = 1, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+virtual AiDotNet.Diffusion.Control.ControlNetInpaintingModel<T>.InpaintWithControl(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! mask, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! controlImage, string! prompt, string? negativePrompt = null, int numInferenceSteps = 50, double? guidanceScale = null, double conditioningStrength = 1, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+virtual AiDotNet.Diffusion.Control.ControlNetUnionProModel<T>.GenerateWithControl(string! prompt, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! controlImage, AiDotNet.Diffusion.Control.ControlType controlType, string? negativePrompt = null, int width = 512, int height = 512, int numInferenceSteps = 50, double? guidanceScale = null, double conditioningStrength = 1, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+virtual AiDotNet.Diffusion.Control.ControlNetUnionProModel<T>.GenerateWithMultiControl(string! prompt, AiDotNet.Tensors.LinearAlgebra.Tensor<T>![]! controlImages, AiDotNet.Diffusion.Control.ControlType[]! controlTypes, string? negativePrompt = null, int width = 512, int height = 512, int numInferenceSteps = 50, double? guidanceScale = null, double conditioningStrength = 1, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.Augmentation.Image.LongestMaxSize<T>.ApplyWithTransformParams(AiDotNet.Augmentation.Image.ImageTensor<T>! data, AiDotNet.Augmentation.AugmentationContext<T>! context) -> (AiDotNet.Augmentation.Image.ImageTensor<T>! data, System.Collections.Generic.IDictionary<string!, object!>! parameters)
 override AiDotNet.Augmentation.Image.LongestMaxSize<T>.TransformBoundingBox(AiDotNet.Augmentation.Image.BoundingBox<T>! box, System.Collections.Generic.IDictionary<string!, object!>! transformParams, AiDotNet.Augmentation.AugmentationContext<T>! context) -> AiDotNet.Augmentation.Image.BoundingBox<T>!
 override AiDotNet.Augmentation.Image.LongestMaxSize<T>.TransformKeypoint(AiDotNet.Augmentation.Image.Keypoint<T>! keypoint, System.Collections.Generic.IDictionary<string!, object!>! transformParams, AiDotNet.Augmentation.AugmentationContext<T>! context) -> AiDotNet.Augmentation.Image.Keypoint<T>!

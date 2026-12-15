@@ -206,33 +206,35 @@ public partial class Magic3DModel<T> : ThreeDDiffusionModelBase<T>
         _coarseUnet = coarseUnet ?? new UNetNoisePredictor<T>(
             inputChannels: 3,
             outputChannels: 3,
-            baseChannels: 256,
+            baseChannels: PredictorSize.BaseChannels ?? 256,
             channelMultipliers: [1, 2, 3, 4],
-            numResBlocks: 3,
+            numResBlocks: PredictorSize.NumResBlocks ?? 3,
             attentionResolutions: [4, 2, 1],
             contextDim: MAGIC3D_CROSS_ATTENTION_DIM,
             architecture: Architecture,
-            seed: seed);
+            seed: seed,
+            numHeads: PredictorSize.NumHeads ?? 8);
 
         // Fine stage: Latent-space U-Net for high-res SDS (SD 1.5 architecture)
         _fineUnet = fineUnet ?? new UNetNoisePredictor<T>(
             inputChannels: MAGIC3D_LATENT_CHANNELS,
             outputChannels: MAGIC3D_LATENT_CHANNELS,
-            baseChannels: 320,
+            baseChannels: PredictorSize.BaseChannels ?? 320,
             channelMultipliers: [1, 2, 4, 4],
-            numResBlocks: 2,
+            numResBlocks: PredictorSize.NumResBlocks ?? 2,
             attentionResolutions: [4, 2, 1],
             contextDim: MAGIC3D_CROSS_ATTENTION_DIM,
             architecture: Architecture,
-            seed: seed);
+            seed: seed,
+            numHeads: PredictorSize.NumHeads ?? 8);
 
         // Standard SD 1.5 VAE for fine stage
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,
             latentChannels: MAGIC3D_LATENT_CHANNELS,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: [1, 2, 4, 4],
-            numResBlocksPerLevel: 2,
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
             latentScaleFactor: 0.18215,
             seed: seed);
     }

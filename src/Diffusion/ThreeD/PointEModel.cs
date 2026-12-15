@@ -294,9 +294,9 @@ public partial class PointEModel<T> : ThreeDDiffusionModelBase<T>
     {
         _pointCloudPredictor = pointCloudPredictor ?? new DiTNoisePredictor<T>(
             inputChannels: POINTE_LATENT_CHANNELS,
-            hiddenSize: POINTE_HIDDEN_SIZE,
-            numLayers: POINTE_NUM_LAYERS,
-            numHeads: POINTE_NUM_HEADS,
+            hiddenSize: PredictorSize.HiddenSize ?? POINTE_HIDDEN_SIZE,
+            numLayers: PredictorSize.NumLayers ?? POINTE_NUM_LAYERS,
+            numHeads: PredictorSize.NumHeads ?? POINTE_NUM_HEADS,
             patchSize: 1,
             contextDim: POINTE_CONTEXT_DIM,
             seed: seed);
@@ -304,8 +304,9 @@ public partial class PointEModel<T> : ThreeDDiffusionModelBase<T>
         _imageVAE = new StandardVAE<T>(
             inputChannels: 3,
             latentChannels: 4,
-            baseChannels: 64,
-            seed: seed);
+            baseChannels: VaeSize.BaseChannels ?? 64,
+            seed: seed,
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2);
     }
 
     #endregion

@@ -191,19 +191,20 @@ public partial class Imagen2Model<T> : LatentDiffusionModelBase<T>
             architecture: Architecture,
             inputChannels: LATENT_CHANNELS,
             outputChannels: LATENT_CHANNELS,
-            baseChannels: baseChannels,
+            baseChannels: PredictorSize.BaseChannels ?? baseChannels,
             channelMultipliers: [1, 2, 4, 4],
-            numResBlocks: 3,
+            numResBlocks: PredictorSize.NumResBlocks ?? 3,
             attentionResolutions: [4, 2, 1],
             contextDim: contextDim,
-            seed: seed);
+            seed: seed,
+            numHeads: PredictorSize.NumHeads ?? 8);
 
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,
             latentChannels: LATENT_CHANNELS,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: [1, 2, 4, 4],
-            numResBlocksPerLevel: 2,
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
             latentScaleFactor: 0.18215,
             seed: seed);
     }

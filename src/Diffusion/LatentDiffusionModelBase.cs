@@ -673,6 +673,66 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         return DecodeFromLatent(latents);
     }
 
+    /// <summary>
+    /// Samples latents of <paramref name="latentShape"/> with <paramref name="predictNoise"/> in place of the noise
+    /// predictor, with the prompt's text conditioning and classifier-free guidance, and decodes the result: the
+    /// denoising loop of <see cref="GenerateFromText"/> for models whose prediction takes a further input, such as a
+    /// control image.
+    /// </summary>
+    /// <param name="prompt">The prompt; ignored without a conditioning module.</param>
+    /// <param name="negativePrompt">The negative prompt for guidance, or null for the unconditional embedding.</param>
+    /// <param name="latentShape">The shape of the latents to sample.</param>
+    /// <param name="numInferenceSteps">The number of denoising steps.</param>
+    /// <param name="guidanceScale">The guidance scale, or null for <see cref="GuidanceScale"/>.</param>
+    /// <param name="seed">The noise seed.</param>
+    /// <param name="predictNoise">Predicts noise for (latents, timestep, text conditioning).</param>
+    /// <returns>The decoded image.</returns>
+    private protected Tensor<T> SampleWithNoisePrediction(
+        string prompt,
+        string? negativePrompt,
+        int[] latentShape,
+        int numInferenceSteps,
+        double? guidanceScale,
+        int? seed,
+        Func<Tensor<T>, int, Tensor<T>?, Tensor<T>> predictNoise)
+    {
+        if (latentShape is null) throw new ArgumentNullException(nameof(latentShape));
+        if (predictNoise is null) throw new ArgumentNullException(nameof(predictNoise));
+
+        Tensor<T>? promptEmbedding = null;
+        Tensor<T>? negativeEmbedding = null;
+        var effectiveGuidanceScale = guidanceScale ?? GuidanceScale;
+        if (Conditioner != null)
+        {
+            promptEmbedding = Conditioner.EncodeText(Conditioner.Tokenize(prompt));
+            if (effectiveGuidanceScale > 1.0 && NoisePredictor.SupportsCFG)
+            {
+                negativeEmbedding = !string.IsNullOrEmpty(negativePrompt)
+                    ? Conditioner.EncodeText(Conditioner.Tokenize(negativePrompt ?? string.Empty))
+                    : Conditioner.GetUnconditionalEmbedding(1);
+            }
+        }
+
+        var rng = CreateInferenceRng(seed);
+        var latents = SampleNoiseTensor(latentShape, rng);
+        Scheduler.SetTimesteps(numInferenceSteps);
+
+        foreach (var timestep in Scheduler.Timesteps)
+        {
+            var noisePrediction = negativeEmbedding != null
+                ? ApplyGuidance(
+                    predictNoise(latents, timestep, negativeEmbedding),
+                    predictNoise(latents, timestep, promptEmbedding),
+                    effectiveGuidanceScale)
+                : predictNoise(latents, timestep, promptEmbedding);
+
+            var latentVector = Scheduler.Step(noisePrediction.ToVector(), timestep, latents.ToVector(), NumOps.Zero);
+            latents = new Tensor<T>(latentShape, latentVector);
+        }
+
+        return DecodeFromLatent(latents);
+    }
+
     /// <inheritdoc />
     public virtual void SetGuidanceScale(double scale)
     {

@@ -194,16 +194,22 @@ public partial class JEN1Model<T> : AudioDiffusionModelBase<T>
         _unet = unet ?? new UNetNoisePredictor<T>(
             inputChannels: JEN1_LATENT_CHANNELS,
             outputChannels: JEN1_LATENT_CHANNELS,
-            baseChannels: 256,
+            baseChannels: PredictorSize.BaseChannels ?? 256,
             channelMultipliers: [1, 2, 4, 4],
-            numResBlocks: 2,
+            numResBlocks: PredictorSize.NumResBlocks ?? 2,
             attentionResolutions: [4, 2, 1],
             contextDim: JEN1_CROSS_ATTENTION_DIM,
             architecture: Architecture,
-            seed: seed);
+            seed: seed,
+            numHeads: PredictorSize.NumHeads ?? 8);
 
         // 1D Audio VAE for waveform encoding/decoding
-        _audioVae = audioVae ?? new AudioVAE<T>(melBins: 128, latentChannels: JEN1_LATENT_CHANNELS, seed: seed);
+        _audioVae = audioVae ?? new AudioVAE<T>(
+            melBins: 128,
+            latentChannels: JEN1_LATENT_CHANNELS,
+            seed: seed,
+            baseChannels: VaeSize.BaseChannels,
+            layersPerBlock: VaeSize.NumResBlocksPerLevel ?? 2);
     }
 
     #endregion

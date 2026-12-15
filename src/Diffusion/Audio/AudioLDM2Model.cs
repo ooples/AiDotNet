@@ -289,7 +289,9 @@ public partial class AudioLDM2Model<T> : AudioDiffusionModelBase<T>
             melBins: AUDIOLDM2_MEL_CHANNELS,
             latentChannels: AUDIOLDM2_LATENT_CHANNELS,
             latentScaleFactor: AudioVAE<T>.AudioLdm2LatentScale,
-            seed: seed);
+            seed: seed,
+            baseChannels: VaeSize.BaseChannels,
+            layersPerBlock: VaeSize.NumResBlocksPerLevel ?? 2);
 
         var (baseChannels, numResBlocks) = variant switch
         {
@@ -302,13 +304,14 @@ public partial class AudioLDM2Model<T> : AudioDiffusionModelBase<T>
         _unet = unet ?? new UNetNoisePredictor<T>(
             inputChannels: AUDIOLDM2_LATENT_CHANNELS,
             outputChannels: AUDIOLDM2_LATENT_CHANNELS,
-            baseChannels: baseChannels,
+            baseChannels: PredictorSize.BaseChannels ?? baseChannels,
             channelMultipliers: new[] { 1, 2, 3, 4, 4 },
-            numResBlocks: numResBlocks,
+            numResBlocks: PredictorSize.NumResBlocks ?? numResBlocks,
             attentionResolutions: new[] { 4, 2, 1 },
             contextDim: AUDIOLDM2_CONTEXT_DIM,
             architecture: Architecture,
-            seed: seed);
+            seed: seed,
+            numHeads: PredictorSize.NumHeads ?? 8);
 
         var clapDim = 512;
         var languageDim = variant == AudioLDM2Variant.Music ? 1024 : 768;

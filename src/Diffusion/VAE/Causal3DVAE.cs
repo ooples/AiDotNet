@@ -66,6 +66,11 @@ public partial class Causal3DVAE<T> : VAEModelBase<T>, IVideoVAEModel<T>
     private readonly int _inputChannels;
     private readonly int _latentChannels;
     private readonly int[] _blockOutChannels;
+    // Kept so a configuration copy (Clone) replays every constructor argument instead of a default or, worse, a
+    // same-typed field the clone planner would otherwise match the argument to.
+    private readonly int? _baseChannels;
+    private readonly int _layersPerBlock;
+    private readonly int _normGroups;
     private readonly int _temporalCompression;
     private readonly int _temporalCompressLevel;
     private readonly double _latentScaleFactor;
@@ -109,6 +114,9 @@ public partial class Causal3DVAE<T> : VAEModelBase<T>, IVideoVAEModel<T>
     /// <param name="latentScaleFactor">The latent's scale for diffusion (1.15258426, CogVideoX-2b's).</param>
     /// <param name="lossFunction">Reconstruction loss for training (mean squared error by default).</param>
     /// <param name="seed">Seed for the weight initialization and the posterior sampling.</param>
+    /// <param name="baseChannels">Width of the first encoder stage when <paramref name="blockOutChannels"/> is not given;
+    /// the stages are then 1x, 2x, 2x and 4x it, the proportions of CogVideoX's (128, 256, 256, 512). Null keeps those
+    /// widths. Explicit <paramref name="blockOutChannels"/> take precedence.</param>
     public Causal3DVAE(
         int inputChannels = 3,
         int latentChannels = 16,
@@ -118,14 +126,19 @@ public partial class Causal3DVAE<T> : VAEModelBase<T>, IVideoVAEModel<T>
         int temporalCompression = 4,
         double latentScaleFactor = 1.15258426,
         ILossFunction<T>? lossFunction = null,
-        int? seed = null)
+        int? seed = null,
+        int? baseChannels = null)
         : base(lossFunction ?? new MeanSquaredErrorLoss<T>(), seed)
     {
         if (inputChannels <= 0) throw new ArgumentOutOfRangeException(nameof(inputChannels));
         if (latentChannels <= 0) throw new ArgumentOutOfRangeException(nameof(latentChannels));
         if (layersPerBlock <= 0) throw new ArgumentOutOfRangeException(nameof(layersPerBlock));
         if (latentScaleFactor <= 0) throw new ArgumentOutOfRangeException(nameof(latentScaleFactor));
-        var widths = blockOutChannels ?? new[] { 128, 256, 256, 512 };
+        if (baseChannels <= 0) throw new ArgumentOutOfRangeException(nameof(baseChannels));
+        var widths = blockOutChannels
+            ?? (baseChannels is int width0
+                ? new[] { width0, 2 * width0, 2 * width0, 4 * width0 }
+                : new[] { 128, 256, 256, 512 });
         if (widths.Length == 0) throw new ArgumentException("At least one stage is required.", nameof(blockOutChannels));
         foreach (int width in widths)
         {
@@ -142,7 +155,13 @@ public partial class Causal3DVAE<T> : VAEModelBase<T>, IVideoVAEModel<T>
 
         _inputChannels = inputChannels;
         _latentChannels = latentChannels;
-        _blockOutChannels = (int[])widths.Clone();
+        // The parameter is reassigned to the effective (privately copied) widths and stored as itself, so a configuration
+        // copy (Clone) replays exactly these widths rather than the defaults.
+        blockOutChannels = (int[])widths.Clone();
+        _blockOutChannels = blockOutChannels;
+        _baseChannels = baseChannels;
+        _layersPerBlock = layersPerBlock;
+        _normGroups = normGroups;
         _temporalCompression = temporalCompression;
         _temporalCompressLevel = level;
         _latentScaleFactor = latentScaleFactor;

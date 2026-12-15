@@ -131,18 +131,18 @@ public partial class CogVideoX15Model<T> : VideoDiffusionModelBase<T>
     {
         _predictor = predictor ?? new DiTNoisePredictor<T>(
             inputChannels: LATENT_CHANNELS,
-            hiddenSize: 2560,
-            numLayers: 36,
-            numHeads: 20,
+            hiddenSize: PredictorSize.HiddenSize ?? 2560,
+            numLayers: PredictorSize.NumLayers ?? 36,
+            numHeads: PredictorSize.NumHeads ?? 20,
             patchSize: 2,
             contextDim: CONTEXT_DIM);
 
         _temporalVAE = temporalVAE ?? new TemporalVAE<T>(
             inputChannels: 3,
             latentChannels: LATENT_CHANNELS,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: new[] { 1, 2, 4, 4 },
-            numTemporalLayers: 4,
+            numTemporalLayers: VaeSize.NumTemporalLayers ?? 4,
             temporalKernelSize: 3,
             causalMode: true,
             latentScaleFactor: 0.18215);

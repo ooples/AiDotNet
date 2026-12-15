@@ -275,9 +275,10 @@ public class ControlModelContractTests : DiffusionUnitTestBase
     public async Task ControlNetFluxModel_Clone_CreatesIndependentCopy()
     {
         var model = new ControlNetFluxModel<float>();
-        // The one weight a fresh model holds values in. Marked, so that a clone which shares nothing (and
+        // The ControlNet's zero-initialized control embedding. Marked, so that a clone which shares nothing (and
         // would report the same count and the same zeros) is told apart from one that carries the source.
-        var sourceConv = model.ControlEncoder.ZeroConvolutions[0];
+        var sourceConv = model.ControlNet.ControlInputEmbedding;
+        sourceConv.MaterializeParameters(); // the zero layer allocates on first use
         var marked = new Vector<float>(checked((int)sourceConv.ParameterCount));
         for (int i = 0; i < marked.Length; i++) marked[i] = 0.25f + (i % 251) * 0.003f;
         sourceConv.SetParameters(marked);
@@ -288,7 +289,7 @@ public class ControlModelContractTests : DiffusionUnitTestBase
         Assert.NotSame(model, clone);
         Assert.Equal(model.ParameterCount, clone.ParameterCount); // long==long: (int) truncated valid >2.1B (e.g. 12B FLUX) counts
 
-        var cloneConv = Assert.IsType<ControlNetFluxModel<float>>(clone).ControlEncoder.ZeroConvolutions[0];
+        var cloneConv = Assert.IsType<ControlNetFluxModel<float>>(clone).ControlNet.ControlInputEmbedding;
         Assert.NotSame(sourceConv, cloneConv);
         Assert.Equal(marked.ToArray(), cloneConv.GetParameters().ToArray());
 

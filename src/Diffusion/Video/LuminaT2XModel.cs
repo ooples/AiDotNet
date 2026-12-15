@@ -161,14 +161,14 @@ public partial class LuminaT2XModel<T> : LatentDiffusionModelBase<T>
     private void InitializeLayers(DiTNoisePredictor<T>? dit, StandardVAE<T>? vae, int? seed)
     {
         _dit = dit ?? new DiTNoisePredictor<T>(
-            inputChannels: LATENT_CHANNELS, hiddenSize: 1536,
-            numLayers: 30, numHeads: 16, patchSize: 2,
+            inputChannels: LATENT_CHANNELS, hiddenSize: PredictorSize.HiddenSize ?? 1536,
+            numLayers: PredictorSize.NumLayers ?? 30, numHeads: PredictorSize.NumHeads ?? 16, patchSize: 2,
             contextDim: CROSS_ATTENTION_DIM, seed: seed);
 
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3, latentChannels: LATENT_CHANNELS,
-            baseChannels: 128, channelMultipliers: [1, 2, 4, 4],
-            numResBlocksPerLevel: 2, latentScaleFactor: 0.13025, seed: seed);
+            baseChannels: VaeSize.BaseChannels ?? 128, channelMultipliers: [1, 2, 4, 4],
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2, latentScaleFactor: 0.13025, seed: seed);
     }
 
     #endregion

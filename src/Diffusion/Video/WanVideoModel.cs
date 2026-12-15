@@ -349,18 +349,18 @@ public partial class WanVideoModel<T> : VideoDiffusionModelBase<T>
 
         _dit = dit ?? new DiTNoisePredictor<T>(
             inputChannels: LATENT_CHANNELS,
-            hiddenSize: hiddenDim,
-            numLayers: numLayers,
-            numHeads: numHeads,
+            hiddenSize: PredictorSize.HiddenSize ?? hiddenDim,
+            numLayers: PredictorSize.NumLayers ?? numLayers,
+            numHeads: PredictorSize.NumHeads ?? numHeads,
             patchSize: PATCH_SIZE,
             contextDim: CONTEXT_DIM);
 
         _temporalVAE = temporalVAE ?? new TemporalVAE<T>(
             inputChannels: 3,
             latentChannels: LATENT_CHANNELS,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: new[] { 1, 2, 4, 4 },
-            numTemporalLayers: 3,
+            numTemporalLayers: VaeSize.NumTemporalLayers ?? 3,
             temporalKernelSize: 3,
             causalMode: true,
             latentScaleFactor: 0.13025);
