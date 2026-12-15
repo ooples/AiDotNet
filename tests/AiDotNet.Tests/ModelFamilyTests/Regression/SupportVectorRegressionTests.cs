@@ -9,6 +9,10 @@ namespace AiDotNet.Tests.ModelFamilyTests.Regression;
 
 public class SupportVectorRegressionTests : RegressionModelTestBase
 {
+    /// <summary>Not equivariant under a rescaling of the targets (issue #2809); see the reason.</summary>
+    protected override TargetEquivariance ScaleEquivariance => TargetEquivariance.NotEquivariant(
+        "The epsilon-insensitive tube and the cost C are fixed in target units, so rescaling the targets changes which rows are support vectors");
+
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
         => new SupportVectorRegression<double>();
 

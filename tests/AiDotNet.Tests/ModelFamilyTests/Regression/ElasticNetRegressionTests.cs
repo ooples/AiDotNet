@@ -8,6 +8,10 @@ namespace AiDotNet.Tests.ModelFamilyTests.Regression;
 
 public class ElasticNetRegressionTests : RegressionModelTestBase
 {
+    /// <summary>Not equivariant under a rescaling of the targets (issue #2809); see the reason.</summary>
+    protected override TargetEquivariance ScaleEquivariance => TargetEquivariance.NotEquivariant(
+        "The L1/L2 penalty alpha is fixed in target units, so rescaling the targets changes the solution (sklearn's ElasticNet is not scale-equivariant either)");
+
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
         => new ElasticNetRegression<double>();
 

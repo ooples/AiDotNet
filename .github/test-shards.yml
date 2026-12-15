@@ -258,6 +258,8 @@ shard:
     project: tests/AiDotNet.Tests/AiDotNetTests.csproj
     framework: net10.0
     filter: '(FullyQualifiedName~ModelFamilyTests.Clustering|FullyQualifiedName~ModelFamilyTests.GaussianProcess)'
+  # Includes the #2809 reference checks: RegressionModelTestBase.ReferenceImplementation_ReproducesHeldOutPredictions
+  # and RegressionReferenceCoverageTests.
   - name: ModelFamily - Regression
     project: tests/AiDotNet.Tests/AiDotNetTests.csproj
     framework: net10.0
