@@ -35,4 +35,21 @@ public class AnchorMatcherLowQualityTieTests
             Assert.Equal(0, m.MatchedGtIndices[i]);
         }
     }
+
+    [Fact(Timeout = 60000)]
+    public async Task LowQualityMatching_KeepsTheAnchorsOwnBestGroundTruth()
+    {
+        await Task.Yield();
+
+        // The anchor is GT1's best (IoU 0.2) but its own best match is GT0 (IoU 0.6): as in torchvision, the
+        // low-quality pass makes it positive while it keeps matched index 0 and IoU 0.6.
+        var anchors = new List<BoundingBox<double>> { new(0, 0, 3, 2) };
+        var gts = new List<BoundingBox<double>> { new(0, 0, 5, 2), new(2, 0, 5, 2) };
+
+        var m = new AnchorMatcher<double>(0.9, 0.3, allowLowQualityMatches: true).Match(anchors, gts);
+
+        Assert.Equal(MatchLabel.Positive, m.Labels[0]);
+        Assert.Equal(0, m.MatchedGtIndices[0]);
+        Assert.Equal(0.6, m.MatchedIoUs[0], 12);
+    }
 }

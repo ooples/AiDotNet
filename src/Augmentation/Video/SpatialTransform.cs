@@ -129,7 +129,9 @@ public class SpatialTransform<T> : SpatialVideoAugmenterBase<T>
                 switch (rotation)
                 {
                     case 90:
-                        srcY = width - 1 - ox;
+                        // Clockwise: out[y, x] = in[H - 1 - x, y]. The row index runs over the SOURCE height;
+                        // the old width - 1 - x read rows that do not exist on non-square frames.
+                        srcY = height - 1 - ox;
                         srcX = oy;
                         break;
                     case 180:
@@ -137,8 +139,9 @@ public class SpatialTransform<T> : SpatialVideoAugmenterBase<T>
                         srcX = width - 1 - ox;
                         break;
                     case 270:
+                        // Counter-clockwise: out[y, x] = in[x, W - 1 - y].
                         srcY = ox;
-                        srcX = height - 1 - oy;
+                        srcX = width - 1 - oy;
                         break;
                 }
 

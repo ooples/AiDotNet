@@ -1,3 +1,4 @@
+using System.Reflection;
 using AiDotNet.Augmentation;
 using AiDotNet.Augmentation.Image;
 using AiDotNet.Augmentation.Video;
@@ -55,5 +56,33 @@ public class SpatialTransformRotationFlipTests
                 Assert.Contains(frame.GetPixel(frame.Height - 1, frame.Width - 1, 0), corners);
             }
         }
+    }
+
+    [Theory(Timeout = 60000)]
+    [InlineData(90, new double[] { 10, 0, 11, 1, 12, 2, 13, 3 })]
+    [InlineData(270, new double[] { 3, 13, 2, 12, 1, 11, 0, 10 })]
+    public async Task QuarterTurns_OnNonSquareFrames_UseSourceDimensions(int rotation, double[] expected)
+    {
+        await Task.Yield();
+        const int h = 2, w = 4;
+        var frame = new ImageTensor<double>(h, w, 1, ChannelOrder.CHW);
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+                frame.SetPixel(y, x, 0, y * 10 + x);
+
+        var method = typeof(SpatialTransform<double>).GetMethod(
+            "ApplyTransformToFrame", BindingFlags.NonPublic | BindingFlags.Instance);
+        Assert.NotNull(method);
+        var output = Assert.IsType<ImageTensor<double>>(
+            method?.Invoke(new SpatialTransform<double>(), new object[] { frame, false, false, rotation }));
+
+        // 90 is clockwise (out[y, x] = in[H - 1 - x, y]), 270 counter-clockwise (out[y, x] = in[x, W - 1 - y]).
+        Assert.Equal(w, output.Height);
+        Assert.Equal(h, output.Width);
+        var values = new List<double>();
+        for (int y = 0; y < output.Height; y++)
+            for (int x = 0; x < output.Width; x++)
+                values.Add(output.GetPixel(y, x, 0));
+        Assert.Equal(expected, values.ToArray());
     }
 }
