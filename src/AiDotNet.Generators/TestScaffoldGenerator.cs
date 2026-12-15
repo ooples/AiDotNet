@@ -11661,7 +11661,11 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             {
                 // openai-whisper's network at width 16 with one encoder and one decoder block. The 30-second window
                 // (80 mel bins, 1500 encoder positions) and the 51,865-token multilingual vocabulary are kept: the
-                // tokenizer's special tokens need it. Production defaults are each checkpoint's.
+                // tokenizer's special tokens need it. The text context is 32 positions rather than 448: transcribe()
+                // samples up to half the context per window at each fallback temperature, and on these random weights
+                // every window falls back through all six, so 448 made each transcription ~30 s and the Temperatures
+                // and WordTimestamps option probes (five or more transcriptions each) ran past their 300 s timeout on a
+                // loaded machine. Production defaults are each checkpoint's.
                 string whisperNamespace = model.ClassName switch
                 {
                     "WhisperCPP" => "Specialized",
@@ -11675,7 +11679,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputSize: 3200, outputSize: 51865), " +
                     $"new AiDotNet.SpeechRecognition.{whisperNamespace}.{model.ClassName}Options " +
                     "{ NumMels = 80, EncoderDim = 16, DecoderDim = 16, NumEncoderLayers = 1, NumDecoderLayers = 1, " +
-                    "NumAttentionHeads = 2, VocabSize = 51865, Language = \"en\" })";
+                    "NumAttentionHeads = 2, VocabSize = 51865, MaxTextLength = 32, Language = \"en\" })";
             }
             else if ((model.ClassName is "CanaryFlash" or "NeMoMultitask") && model.TypeParameterCount == 1)
             {
