@@ -63,6 +63,58 @@ public sealed class ActivationNumericalStabilityTests
     }
 
     [Fact]
+    public void SoftmaxAndSoftminVector_HalfLongerThanHalfMaxValue_SumToOne()
+    {
+        // 70,000 equal logits: the exp sum (70,000) exceeds Half.MaxValue (65,504). Accumulated in Half it would
+        // overflow to infinity and every probability would collapse to zero.
+        const int n = 70000;
+        var logits = new Vector<Half>(n);
+        logits.AsWritableSpan().Fill((Half)3.0);
+
+        foreach (var probabilities in new[]
+                 {
+                     new SoftmaxActivation<Half>().Activate(logits),
+                     new SoftminActivation<Half>().Activate(logits),
+                 })
+        {
+            double total = 0;
+            var span = probabilities.AsSpan();
+            for (int i = 0; i < span.Length; i++)
+            {
+                total += (double)span[i];
+            }
+
+            Assert.Equal((double)(Half)(1.0 / n), (double)span[0], 12);
+            Assert.Equal((double)(Half)(1.0 / n), (double)span[n - 1], 12);
+            Assert.True(Math.Abs(total - 1.0) < 1e-2, $"Half probabilities sum to {total}");
+        }
+    }
+
+    [Fact]
+    public void SoftmaxVector_HalfMixedLogits_MatchesFloatReference()
+    {
+        var x = new[] { -2.0, 0.5, 1.0, 4.0 };
+        var logits = new Vector<Half>(x.Length);
+        var write = logits.AsWritableSpan();
+        for (int i = 0; i < x.Length; i++)
+        {
+            write[i] = (Half)x[i];
+        }
+
+        var result = new SoftmaxActivation<Half>().Activate(logits);
+        double sum = 0;
+        for (int i = 0; i < x.Length; i++)
+        {
+            sum += Math.Exp(x[i] - 4.0);
+        }
+
+        for (int i = 0; i < x.Length; i++)
+        {
+            Assert.Equal(Math.Exp(x[i] - 4.0) / sum, (double)result[i], 3);
+        }
+    }
+
+    [Fact]
     public void SoftmaxFamilyJacobians_LargeLogits_AreFinite()
     {
         var big = new Vector<double>(new[] { 1000.0, 1001.0, 1002.0 });

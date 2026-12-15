@@ -282,6 +282,11 @@ public abstract class ActivationFunctionBase<T> : IActivationFunction<T>, IVecto
     /// </remarks>
     private protected static Vector<T> NormalizeShiftedExponentials(Vector<T> shifted)
     {
+        if (NumOps.ToDouble(NumOps.MaxValue) < float.MaxValue)
+        {
+            return NormalizeShiftedExponentialsInFloat(shifted);
+        }
+
         var expValues = TensorPrimitivesHelper<T>.Exp(shifted);
         T sum = TensorPrimitivesHelper<T>.Sum(expValues);
         return TensorPrimitivesHelper<T>.Divide(expValues, Broadcast(sum, expValues.Length));
@@ -313,6 +318,27 @@ public abstract class ActivationFunctionBase<T> : IActivationFunction<T>, IVecto
 
         T min = TensorPrimitivesHelper<T>.Min(logits);
         return NormalizeShiftedExponentials(TensorPrimitivesHelper<T>.Subtract(Broadcast(min, logits.Length), logits));
+    }
+
+    /// <summary>
+    /// <see cref="NormalizeShiftedExponentials"/> for element types narrower than float (Half's largest value is
+    /// 65504). Every maximal logit contributes exp(0) = 1, so the sum of a vector with more than 65504 elements is
+    /// not representable in such a type: it overflows to infinity and every probability collapses to 1/inf = 0.
+    /// The exponentials, sum and division run in float and only the probabilities are converted back.
+    /// </summary>
+    private static Vector<T> NormalizeShiftedExponentialsInFloat(Vector<T> shifted)
+    {
+        var wide = new Vector<float>(shifted.Length);
+        NumOps.ToFloatSpan(shifted.AsSpan(), wide.AsWritableSpan());
+        var expValues = TensorPrimitivesHelper<float>.Exp(wide);
+        float sum = TensorPrimitivesHelper<float>.Sum(expValues);
+        var sums = new Vector<float>(expValues.Length);
+        sums.AsWritableSpan().Fill(sum);
+        var probabilities = TensorPrimitivesHelper<float>.Divide(expValues, sums);
+
+        var result = new Vector<T>(probabilities.Length);
+        NumOps.FromFloatSpan(probabilities.AsSpan(), result.AsWritableSpan());
+        return result;
     }
 
     private static Vector<T> Broadcast(T value, int length)

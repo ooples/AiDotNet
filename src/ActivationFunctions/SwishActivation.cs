@@ -155,8 +155,10 @@ public class SwishActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivat
         var derivative = engine.TensorAdd(
             sigmoid, engine.TensorMultiply(input, engine.TensorMultiply(sigmoid, oneMinusSigmoid)));
         // At an infinite input the product is inf * (a vanishing or clamped sigmoid term), which is NaN or an
-        // infinity; the derivative tends to the sigmoid itself there, as in the scalar overload. NaN stays NaN.
-        return engine.TensorWhere(engine.TensorIsFinite(input), derivative, sigmoid);
+        // infinity; the derivative tends to the sigmoid itself there, as in the scalar overload. Only the
+        // infinities are replaced: selecting on "not finite" also replaced NaN with the engine's sigmoid(NaN),
+        // which the SIMD float sigmoid returns as 1, so NaN must keep the formula (NaN * anything = NaN).
+        return engine.TensorWhere(engine.TensorIsInf(input), sigmoid, derivative);
     }
 
     /// <summary>
