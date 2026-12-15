@@ -258,6 +258,11 @@ try {
     try {
         $baseline = @(& pwsh -NoProfile -File $contractPath 2>&1)
         if ($LASTEXITCODE -ne 0) { throw "The unmodified workflow must pass first: $($baseline -join [Environment]::NewLine)" }
+        # Each case runs the whole contract in its own pwsh process (a fresh parse of the 5,000-line workflow).
+        # Run serially, the cases alone took 15-20 minutes on the hosted control runner and the "Verify the impact
+        # tooling" step hit its 20-minute limit; the cases are independent, so they run in parallel and are
+        # judged afterwards in their declared order.
+        $prepared = [System.Collections.Generic.List[object]]::new()
         foreach ($case in $cases) {
             $hasManifestMutation = $null -ne $case.PSObject.Properties['ManifestContent']
             if ($case.Content -ceq $workflow -and -not $hasManifestMutation) { throw "$($case.Name): negative control did not mutate the workflow" }
@@ -272,12 +277,28 @@ try {
                 $caseManifest = Join-Path $fixture ($case.Name + '.shards.yml')
                 Set-Content -LiteralPath $caseManifest -Value $case.ManifestContent -Encoding utf8
             }
-            $output = @(& pwsh -NoProfile -File $contractPath -ValidationWorkflow $path -ShardManifest $caseManifest 2>&1)
-            if ($LASTEXITCODE -eq 0) {
+            $prepared.Add([pscustomobject]@{ Name = $case.Name; Reason = $case.Reason; Path = $path; Manifest = $caseManifest })
+        }
+
+        $throttle = [Math]::Max(2, [Environment]::ProcessorCount)
+        $location = (Get-Location).Path
+        $results = @($prepared | ForEach-Object -ThrottleLimit $throttle -Parallel {
+            Set-Location -LiteralPath $using:location
+            $output = @(& pwsh -NoProfile -File $using:contractPath -ValidationWorkflow $_.Path -ShardManifest $_.Manifest 2>&1)
+            [pscustomobject]@{ Name = $_.Name; Reason = $_.Reason; ExitCode = $LASTEXITCODE; Output = ($output -join [Environment]::NewLine) }
+        })
+        $byName = @{}
+        foreach ($result in $results) { $byName[$result.Name] = $result }
+        foreach ($case in $prepared) {
+            $result = $byName[$case.Name]
+            if ($null -eq $result) {
+                [void] $failures.Add("$($case.Name): the contract did not report a result")
+            }
+            elseif ($result.ExitCode -eq 0) {
                 [void] $failures.Add("$($case.Name): unsafe workflow wiring passed the contract")
             }
-            elseif (($output -join [Environment]::NewLine) -notmatch $case.Reason) {
-                [void] $failures.Add("$($case.Name): rejected for an unrelated reason: $($output -join [Environment]::NewLine)")
+            elseif ($result.Output -notmatch $case.Reason) {
+                [void] $failures.Add("$($case.Name): rejected for an unrelated reason: $($result.Output)")
             }
             else {
                 Write-Host "Rejected unsafe workflow: $($case.Name)"

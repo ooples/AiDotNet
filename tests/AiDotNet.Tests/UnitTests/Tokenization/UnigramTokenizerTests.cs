@@ -159,4 +159,29 @@ public class UnigramTokenizerTests
         // Long unknown words should be broken into subwords
         Assert.True(tokens.Count >= 1);
     }
+    [Fact(Timeout = 60000)]
+    public async Task Viterbi_OnlySingleCharacterUnknownPieces_MatchesSentencePiece()
+    {
+        await Task.Yield();
+
+        // Issue #2890 (2). SentencePiece / HF Unigram only admit an unknown piece of one character (scored
+        // min score - 10); a multi-character out-of-vocabulary substring is never a candidate, so a span whose
+        // real pieces sum below -100 must not collapse into one <unk>.
+        var pieces = new[] { "<unk>", "a", "b", "c", "d" };
+        var ids = new Dictionary<string, int>();
+        for (int i = 0; i < pieces.Length; i++) ids[pieces[i]] = i;
+        var vocab = new AiDotNet.Tokenization.Vocabulary.Vocabulary(ids, "<unk>");
+        var scores = new Dictionary<string, double>();
+        foreach (var p in pieces) scores[p] = -7.0;
+        var tk = new UnigramTokenizer(vocab, scores, new SpecialTokens { UnkToken = "<unk>" });
+
+        Assert.Equal(new List<string> { "a", "b", "c", "d" }, tk.Tokenize("abcd"));
+
+        var expected = new List<string>();
+        for (int r = 0; r < 4; r++) expected.AddRange(new[] { "a", "b", "c", "d" });
+        Assert.Equal(expected, tk.Tokenize("abcdabcdabcdabcd"));
+
+        // Out-of-vocabulary characters become single-character unknowns, fused like HF's Unigram (fuse_unk).
+        Assert.Equal(new List<string> { "a", "b", "<unk>", "c" }, tk.Tokenize("abXYc"));
+    }
 }

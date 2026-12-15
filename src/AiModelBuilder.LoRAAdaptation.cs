@@ -13,7 +13,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// batches are, with a leading batch dimension of 1.
     /// </summary>
     /// <exception cref="InvalidOperationException">
-    /// The loader yields no sample, or the preprocessing pipeline is not fitted yet, so the shape the layers will
+    /// The loader yields no sample, or the preprocessing pipeline is not fitted, so the shape the layers will
     /// train on is not known.
     /// </exception>
     private async Task<TInput> PeekStreamingLoRAWarmupSampleAsync(
@@ -23,10 +23,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (_preprocessingPipeline is { IsFitted: false })
         {
             throw new InvalidOperationException(
-                $"{nameof(ConfigureLoRA)} has to size a LoRA target layer that takes its shape from its first input, " +
-                "and on the streaming path that input is a preprocessed sample; the preprocessing pipeline is fitted " +
-                "on the first training batch, which comes later. Give the layer its sizes in its constructor, or " +
-                "pass a preprocessing pipeline that is already fitted.");
+                $"{nameof(ConfigureLoRA)} has to size a LoRA target layer on a preprocessed sample, and the " +
+                "preprocessing pipeline is not fitted.");
         }
 
         if (!loader.IsLoaded)
@@ -54,6 +52,93 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         throw new InvalidOperationException(
             $"{nameof(ConfigureLoRA)} needs one sample to size its target layers, and the streaming loader yielded none.");
+    }
+
+    /// <summary>
+    /// Fits the configured feature and target pipelines for a LoRA warm-up exactly as the streaming loop's fit plan
+    /// would: the same seed and batch size (shared across ranks), the same shuffled first batch, stacked when the
+    /// samples stack. The configured instances are fitted, once; the loop then finds them fitted and trains on the
+    /// same state the adapters were sized from. Returns the plan, which the loop records for checkpoint resume.
+    /// </summary>
+    /// <remarks>
+    /// A run that resumes from a checkpoint fits on the checkpoint's saved plan, as the loop's resume would: rank 0 (or
+    /// the only process) reads the saved fit seed and batch size here, ahead of the adapters, and the plan broadcast
+    /// shares them with every rank.
+    /// </remarks>
+    private async Task<(int Seed, int BatchSize)> FitStreamingPipelinesForLoRAWarmupAsync(
+        StreamingTrainingOptions<T, TInput, TOutput>? streamingOptions,
+        IStreamingDataLoader<T, TInput, TOutput> rawLoader,
+        Data.Loaders.DistributedStreamingDataLoader<T, TInput, TOutput>? distLoader,
+        DistributedTraining.ICommunicationBackend<T>? distBackend,
+        CancellationToken cancellationToken)
+    {
+        var (savedFitSeed, savedFitBatchSize) = streamingOptions?.ResumeFromLatestCheckpoint == true
+            && (distBackend is not { WorldSize: > 1 } || distBackend.Rank == 0)
+                ? ReadSavedStreamingFitPlan()
+                : ((int?)null, (int?)null);
+
+        if (!rawLoader.IsLoaded)
+        {
+            await rawLoader.LoadAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        var (seed, batchSize) = ResolveStreamingPipelineFitPlan(
+            streamingOptions, rawLoader, distLoader, distBackend, savedFitSeed, savedFitBatchSize);
+        int savedBatchSize = rawLoader.BatchSize;
+        if (batchSize > 0 && savedBatchSize != batchSize)
+        {
+            rawLoader.BatchSize = batchSize;
+        }
+
+        try
+        {
+            await foreach (var (inputs, outputs) in rawLoader.GetBatchesAsync(shuffle: true, seed: seed, cancellationToken: cancellationToken).ConfigureAwait(false))
+            {
+                if (inputs.Length == 0) continue;
+                _preprocessingPipeline!.Fit(inputs[0] is Tensor<T> && inputs.Length > 1
+                    && TryStackTensorBatch(inputs.Cast<Tensor<T>>().ToArray(), out var stacked)
+                    && stacked is TInput typed
+                        ? typed
+                        : inputs[0]);
+                if (_targetPipeline is { IsFitted: false } && outputs.Length > 0)
+                {
+                    _targetPipeline.Fit(outputs[0] is Tensor<T> && outputs.Length > 1
+                        && TryStackTensorBatch(outputs.Cast<Tensor<T>>().ToArray(), out var stackedY)
+                        && stackedY is TOutput typedY
+                            ? typedY
+                            : outputs[0]);
+                }
+
+                break;
+            }
+        }
+        finally
+        {
+            if (rawLoader.BatchSize != savedBatchSize)
+            {
+                rawLoader.BatchSize = savedBatchSize;
+            }
+        }
+
+        return (seed, batchSize);
+    }
+
+    /// <summary>
+    /// The fit seed and batch size the latest checkpoint saved, read the way the streaming resume reads them; both are
+    /// null when there is no checkpoint (a fresh run with resume enabled) or no checkpoint manager.
+    /// </summary>
+    private (int? FitSeed, int? FitBatchSize) ReadSavedStreamingFitPlan()
+    {
+        var latest = _checkpointManager?.LoadLatestCheckpoint();
+        if (latest is null)
+        {
+            return (null, null);
+        }
+
+        var metadata = latest.Metadata;
+        int savedBatchSize = checked((int)ReadStreamingCursor(metadata, StreamingBatchSizeKey, latest.CheckpointId));
+        return (TryReadOptionalIntMetadata(metadata, StreamingFitSeedKey),
+            TryReadOptionalIntMetadata(metadata, StreamingFitBatchSizeKey) ?? savedBatchSize);
     }
 
     /// <summary>

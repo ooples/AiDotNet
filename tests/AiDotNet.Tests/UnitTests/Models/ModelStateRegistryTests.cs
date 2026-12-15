@@ -288,6 +288,52 @@ public sealed class ModelStateRegistryTests
         Assert.Equal(new[] { 1.0, 4.0, 2.0, 5.0, 3.0, 6.0 }, restored?.ToArray());
     }
 
+    [Fact]
+    public void RequiredEntry_MissingFromThePayload_IsRejectedBeforeAnythingIsInstalled()
+    {
+        // A payload with the optional entry but not the required one.
+        var writer = new ModelStateRegistry<double>();
+        writer.Declare("optional", () => new Vector<double>(new[] { 1.0, 2.0 }), _ => { });
+        using var payload = Write(writer);
+
+        Vector<double>? optional = null;
+        Vector<double>? required = null;
+        var reader = new ModelStateRegistry<double>();
+        reader.Declare("optional", () => optional, value => optional = value);
+        reader.Declare("required", () => required, value => required = value);
+        reader.RequiredInPayload("required");
+
+        using var binary = new BinaryReader(payload, System.Text.Encoding.UTF8, leaveOpen: true);
+        var error = Assert.Throws<InvalidDataException>(() => reader.ReadAll(binary));
+        Assert.Contains("'required'", error.Message);
+        // Staged, not installed: the entry the payload did carry was not applied either.
+        Assert.Null(optional);
+    }
+
+    [Fact]
+    public void RequiredEntry_PresentInThePayload_Restores_AndUnmarkedEntriesStayOptional()
+    {
+        var writer = new ModelStateRegistry<double>();
+        writer.Declare("required", () => new Vector<double>(new[] { 3.0 }), _ => { });
+        using var payload = Write(writer);
+
+        Vector<double>? required = null;
+        Vector<double>? unmarked = null;
+        var reader = new ModelStateRegistry<double>();
+        reader.Declare("required", () => required, value => required = value);
+        reader.Declare("unmarked", () => unmarked, value => unmarked = value);
+        reader.RequiredInPayload("required");
+
+        using (var binary = new BinaryReader(payload, System.Text.Encoding.UTF8, leaveOpen: true))
+        {
+            reader.ReadAll(binary);
+        }
+
+        Assert.Equal(new[] { 3.0 }, required!.ToArray());
+        Assert.Null(unmarked);
+        Assert.Throws<ArgumentException>(() => reader.RequiredInPayload("undeclared"));
+    }
+
     private static MemoryStream Write(ModelStateRegistry<double> registry)
     {
         var stream = new MemoryStream();

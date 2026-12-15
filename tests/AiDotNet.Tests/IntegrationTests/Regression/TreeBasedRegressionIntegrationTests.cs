@@ -239,12 +239,12 @@ public class TreeBasedRegressionIntegrationTests
         private int _feature = -1;
         private double _threshold;
 
-        // Halfway between the two training values the split separates (scikit-learn's rule); the upper value when
-        // the midpoint rounds onto the lower one.
+        // Halfway between the two training values the split separates, the lower value when the midpoint rounds onto
+        // the upper one, and x <= threshold goes left: scikit-learn's rule.
         private static double Midpoint(double lower, double upper)
         {
             double mid = (lower / 2) + (upper / 2);
-            return mid > lower ? mid : upper;
+            return mid < upper ? mid : lower;
         }
         private double _value;
         private ReferenceTree? _left;
@@ -269,7 +269,7 @@ public class TreeBasedRegressionIntegrationTests
         public double Predict(Matrix<double> x, int row)
         {
             var node = this;
-            while (node._feature >= 0) node = x[row, node._feature] < node._threshold ? node._left! : node._right!;
+            while (node._feature >= 0) node = x[row, node._feature] <= node._threshold ? node._left! : node._right!;
             return node._value;
         }
 
@@ -313,8 +313,8 @@ public class TreeBasedRegressionIntegrationTests
             }
 
             if (best == -1) return Leaf(y, indices);
-            var left = indices.Where(i => columns[best][i] < bestThreshold).ToArray();
-            var right = indices.Where(i => !(columns[best][i] < bestThreshold)).ToArray();
+            var left = indices.Where(i => columns[best][i] <= bestThreshold).ToArray();
+            var right = indices.Where(i => !(columns[best][i] <= bestThreshold)).ToArray();
             if (left.Length == 0 || right.Length == 0) return Leaf(y, indices);
             return new ReferenceTree
             {

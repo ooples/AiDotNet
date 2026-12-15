@@ -280,7 +280,7 @@ public partial class CachedGroupedQueryAttention<T> : LayerBase<T>, IShapeContra
         // managed rotation, so the whole forward can be captured/fused on GPU; the CPU path is identical.
         if (_ropeLayer != null)
         {
-            int startPosition = _cache.CurrentLength;
+            int startPosition = _cache.GetLayerSequenceLength(_layerIndex);
             var (cosCache, sinCache) = _ropeLayer.GetInterleavedCaches(startPosition + seqLen);
             queries = Engine.ApplyRoPEInterleaved(queries, cosCache, sinCache, startPosition);
             newKeys = Engine.ApplyRoPEInterleaved(newKeys, cosCache, sinCache, startPosition);

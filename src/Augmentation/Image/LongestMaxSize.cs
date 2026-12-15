@@ -21,7 +21,7 @@ namespace AiDotNet.Augmentation.Image;
 /// </para>
 /// </remarks>
 /// <typeparam name="T">The numeric type for calculations.</typeparam>
-public class LongestMaxSize<T> : ImageAugmenterBase<T>
+public class LongestMaxSize<T> : SpatialImageAugmenterBase<T>
 {
     /// <summary>
     /// Gets the maximum size for the longest edge.
@@ -51,18 +51,50 @@ public class LongestMaxSize<T> : ImageAugmenterBase<T>
     /// Resizes so the longest edge equals MaxSize.
     /// </summary>
     protected override ImageTensor<T> ApplyAugmentation(ImageTensor<T> data, AugmentationContext<T> context)
+        => ApplyWithTransformParams(data, context).data;
+
+    /// <summary>
+    /// Applies the transform and returns the scale and padding that boxes, keypoints and masks follow.
+    /// </summary>
+    protected override (ImageTensor<T> data, IDictionary<string, object> parameters) ApplyWithTransformParams(
+        ImageTensor<T> data, AugmentationContext<T> context)
     {
         int longest = Math.Max(data.Height, data.Width);
         if (longest == MaxSize)
-            return data.Clone();
+        {
+            return (data.Clone(), ResizePadTargets<T>.Parameters(
+                data.Width, data.Height, data.Width, data.Height, 0, 0, data.Width, data.Height));
+        }
 
         double scale = (double)MaxSize / longest;
         int newH = Math.Max(1, (int)Math.Round(data.Height * scale));
         int newW = Math.Max(1, (int)Math.Round(data.Width * scale));
 
         var resize = new Resize<T>(newH, newW, Interpolation);
-        return resize.Apply(data, context);
+        return (resize.Apply(data, context),
+            ResizePadTargets<T>.Parameters(data.Width, data.Height, newW, newH, 0, 0, newW, newH));
     }
+
+    /// <summary>
+    /// Scales (and offsets by the padding) a bounding box with the image.
+    /// </summary>
+    protected override BoundingBox<T> TransformBoundingBox(BoundingBox<T> box,
+        IDictionary<string, object> transformParams, AugmentationContext<T> context)
+        => ResizePadTargets<T>.TransformBoundingBox(box, transformParams);
+
+    /// <summary>
+    /// Scales (and offsets by the padding) a keypoint with the image.
+    /// </summary>
+    protected override Keypoint<T> TransformKeypoint(Keypoint<T> keypoint,
+        IDictionary<string, object> transformParams, AugmentationContext<T> context)
+        => ResizePadTargets<T>.TransformKeypoint(keypoint, transformParams);
+
+    /// <summary>
+    /// Resamples (nearest-exact, so labels are kept) and pads a segmentation mask with the image.
+    /// </summary>
+    protected override SegmentationMask<T> TransformMask(SegmentationMask<T> mask,
+        IDictionary<string, object> transformParams, AugmentationContext<T> context)
+        => ResizePadTargets<T>.TransformMask(mask, transformParams);
 
     /// <inheritdoc />
     public override IDictionary<string, object> GetParameters()

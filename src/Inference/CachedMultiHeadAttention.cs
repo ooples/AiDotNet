@@ -340,7 +340,7 @@ public partial class CachedMultiHeadAttention<T> : LayerBase<T>, IShapeContract
         // Apply RoPE with position offset for incremental decoding
         if (_ropeLayer != null)
         {
-            int startPosition = _cache.CurrentLength;
+            int startPosition = _cache.GetLayerSequenceLength(_layerIndex);
             (queries, newKeys) = _ropeLayer.ApplyRoPE(queries, newKeys, startPosition);
         }
 

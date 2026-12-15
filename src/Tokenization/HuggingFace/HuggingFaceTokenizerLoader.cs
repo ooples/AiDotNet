@@ -493,11 +493,17 @@ namespace AiDotNet.Tokenization.HuggingFace
                 return LoadBpeFromTokenizerJson(model, bpeSpecialTokens, allAddedTokens, pattern, byteLevel, addBosToken);
             }
 
+            if (modelType == "unigram")
+            {
+                // Like BPE, a Unigram (SentencePiece) tokenizer must not inherit BERT's [CLS]/[SEP] defaults: the
+                // specials added around a sequence come only from the tokenizer.json post-processor.
+                var unigramSpecialTokens = CreateBpeSpecialTokens(siblingConfig, ExtractAddedTokensList(root, decoderAddedTokens));
+                return LoadUnigramFromTokenizerJson(root, model, unigramSpecialTokens);
+            }
+
             var specialTokens = ExtractSpecialTokensFromJson(root);
             if (modelType == "wordpiece")
                 return LoadWordPieceFromTokenizerJson(model, specialTokens);
-            else if (modelType == "unigram")
-                return LoadUnigramFromTokenizerJson(model, specialTokens);
             else
                 return LoadWordPieceFromTokenizerJson(model, specialTokens);
         }
@@ -884,7 +890,7 @@ namespace AiDotNet.Tokenization.HuggingFace
             return new WordPieceTokenizer(vocabulary, specialTokens);
         }
 
-        private static UnigramTokenizer LoadUnigramFromTokenizerJson(JObject model, SpecialTokens specialTokens)
+        private static UnigramTokenizer LoadUnigramFromTokenizerJson(JObject root, JObject model, SpecialTokens specialTokens)
         {
             var vocabArray = model["vocab"] as JArray;
             if (vocabArray == null)
@@ -898,6 +904,7 @@ namespace AiDotNet.Tokenization.HuggingFace
                 .OfType<JArray>()
                 .Where(pair => pair.Count >= 2 && pair[0].Value<string>() != null);
 
+            var pieces = new List<string>();
             foreach (var pair in validPairs)
             {
                 var token = pair[0].Value<string>();
@@ -906,11 +913,111 @@ namespace AiDotNet.Tokenization.HuggingFace
                 {
                     vocabDict[token] = id++;
                     tokenScores[token] = score;
+                    pieces.Add(token);
                 }
             }
 
+            // The model's unk_id names the unknown piece (e.g. "<unk>"), which overrides any guess from added tokens.
+            var unkIdToken = model["unk_id"];
+            if (unkIdToken != null && unkIdToken.Type == JTokenType.Integer)
+            {
+                int unkId = unkIdToken.Value<int>();
+                if (unkId >= 0 && unkId < pieces.Count)
+                    specialTokens.UnkToken = pieces[unkId];
+            }
+
+            // Hugging Face matches pieces of any length, so do not cap them below the longest vocabulary piece.
+            int maxPieceLength = Math.Max(16, pieces.Count > 0 ? pieces.Max(piece => piece.Length) : 0);
+
+            ExtractMetaspaceFromJson(root, out var replacement, out var prependPrefix, out var split);
+            ExtractPostProcessorSpecials(root["post_processor"], out var prefix, out var suffix);
+
             var vocabulary = new Vocabulary.Vocabulary(vocabDict, specialTokens.UnkToken);
-            return new UnigramTokenizer(vocabulary, tokenScores, specialTokens);
+            return new UnigramTokenizer(
+                vocabulary, tokenScores, specialTokens, maxPieceLength, replacement, prependPrefix, split, prefix, suffix);
+        }
+
+        /// <summary>
+        /// Reads the Metaspace pre-tokenizer (possibly inside a Sequence): its replacement character, whether it
+        /// prepends it (prepend_scheme "always"/"first", or the legacy add_prefix_space; Hugging Face defaults to
+        /// "always") and whether it splits words. <paramref name="replacement"/> is null when there is no Metaspace.
+        /// </summary>
+        private static void ExtractMetaspaceFromJson(JObject root, out string? replacement, out bool prependPrefix, out bool split)
+        {
+            replacement = null;
+            prependPrefix = false;
+            split = false;
+
+            var preNodes = new List<JObject>();
+            CollectStageNodes(root["pre_tokenizer"], "pretokenizers", preNodes);
+            var metaspace = preNodes.FirstOrDefault(node =>
+                string.Equals(node["type"]?.Value<string>(), "Metaspace", StringComparison.OrdinalIgnoreCase));
+            if (metaspace == null)
+                return;
+
+            var configuredReplacement = metaspace["replacement"]?.Type == JTokenType.String
+                ? metaspace["replacement"]!.Value<string>()
+                : null;
+            replacement = string.IsNullOrEmpty(configuredReplacement) ? "\u2581" : configuredReplacement;
+
+            var scheme = metaspace["prepend_scheme"]?.Type == JTokenType.String
+                ? metaspace["prepend_scheme"]!.Value<string>()
+                : null;
+            if (scheme != null)
+                prependPrefix = !string.Equals(scheme, "never", StringComparison.OrdinalIgnoreCase);
+            else if (metaspace["add_prefix_space"]?.Type == JTokenType.Boolean)
+                prependPrefix = metaspace["add_prefix_space"]!.Value<bool>();
+            else
+                prependPrefix = true;
+
+            split = metaspace["split"]?.Type == JTokenType.Boolean ? metaspace["split"]!.Value<bool>() : true;
+        }
+
+        /// <summary>
+        /// Reads the specials a tokenizer.json post-processor puts around a single sequence: TemplateProcessing's
+        /// "single" template, BertProcessing / RobertaProcessing's cls and sep, or a Sequence of these. No
+        /// post-processor means no specials, as in Hugging Face.
+        /// </summary>
+        private static void ExtractPostProcessorSpecials(JToken? postProcessor, out List<string> prefix, out List<string> suffix)
+        {
+            prefix = new List<string>();
+            suffix = new List<string>();
+
+            var nodes = new List<JObject>();
+            CollectStageNodes(postProcessor, "processors", nodes);
+            foreach (var node in nodes)
+            {
+                var type = node["type"]?.Value<string>();
+                if (string.Equals(type, "TemplateProcessing", StringComparison.OrdinalIgnoreCase) &&
+                    node["single"] is JArray single)
+                {
+                    bool seenSequence = false;
+                    foreach (var item in single.OfType<JObject>())
+                    {
+                        if (item["Sequence"] != null)
+                        {
+                            seenSequence = true;
+                            continue;
+                        }
+
+                        var special = item["SpecialToken"]?["id"]?.Value<string>();
+                        if (string.IsNullOrEmpty(special))
+                            continue;
+
+                        (seenSequence ? suffix : prefix).Add(special!);
+                    }
+                }
+                else if (string.Equals(type, "BertProcessing", StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(type, "RobertaProcessing", StringComparison.OrdinalIgnoreCase))
+                {
+                    var cls = node["cls"] is JArray clsPair && clsPair.Count > 0 ? clsPair[0].Value<string>() : null;
+                    var sep = node["sep"] is JArray sepPair && sepPair.Count > 0 ? sepPair[0].Value<string>() : null;
+                    if (!string.IsNullOrEmpty(cls))
+                        prefix.Add(cls!);
+                    if (!string.IsNullOrEmpty(sep))
+                        suffix.Add(sep!);
+                }
+            }
         }
 
         /// <summary>

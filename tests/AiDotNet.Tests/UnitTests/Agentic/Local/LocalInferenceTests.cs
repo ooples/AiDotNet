@@ -60,6 +60,38 @@ namespace AiDotNetTests.UnitTests.Agentic.Local
         }
 
         [Fact(Timeout = 60000)]
+        public async Task Sampler_TopP_RenormalizesAfterTopKAndAllowedMask_MatchesTransformers()
+        {
+            await Task.Yield();
+
+            // Issue #2890 (5). Probabilities 0.35/0.30/0.20/0.15. transformers TopKLogitsWarper(2) then
+            // TopPLogitsWarper(0.5) renormalizes the two survivors to 0.538/0.462, so the nucleus is
+            // token 0 alone. Cutting on full-vocabulary probabilities (0.35 < 0.5) wrongly kept token 1.
+            var logits = new Vector<double>(new[] { Math.Log(0.35), Math.Log(0.30), Math.Log(0.20), Math.Log(0.15) });
+            var sampler = new TokenSampler<double>(seed: 1);
+            var topK = new LocalSamplingOptions { Temperature = 1.0, TopK = 2, TopP = 0.5 };
+            var counts = new int[4];
+            for (var i = 0; i < 20000; i++)
+            {
+                counts[sampler.Sample(logits, topK)]++;
+            }
+
+            Assert.Equal(new[] { 20000, 0, 0, 0 }, counts);
+
+            // The allowed mask {1,2,3} renormalizes to 0.4615/0.3077/0.2308, so top-p 0.45 keeps token 1 alone
+            // (the full-vocabulary cut 0.30 < 0.45 also kept token 2).
+            var masked = new LocalSamplingOptions { Temperature = 1.0, TopP = 0.45 };
+            var allowed = new[] { 1, 2, 3 };
+            counts = new int[4];
+            for (var i = 0; i < 20000; i++)
+            {
+                counts[sampler.Sample(logits, masked, allowed)]++;
+            }
+
+            Assert.Equal(new[] { 0, 20000, 0, 0 }, counts);
+        }
+
+        [Fact(Timeout = 60000)]
         public async Task Sampler_TinyTopP_RestrictsToMostLikely()
         {
             await Task.Yield();

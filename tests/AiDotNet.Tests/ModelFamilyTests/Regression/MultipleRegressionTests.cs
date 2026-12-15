@@ -13,6 +13,10 @@ public class MultipleRegressionTests : RegressionModelTestBase
 
     protected override string? Reference => "sklearn.linear_model.LinearRegression()";
 
+    /// <summary>
+    /// The reference is scikit-learn's estimator at its defaults, so the model is built at AiDotNet's defaults: a
+    /// default that differs from the documented one (issue #2800) fails the reference check (issue #2809).
+    /// </summary>
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(RegressionReference reference, int featureCount)
-        => new MultipleRegression<double>(new RegressionOptions<double> { UseIntercept = true });
+        => new MultipleRegression<double>();
 }

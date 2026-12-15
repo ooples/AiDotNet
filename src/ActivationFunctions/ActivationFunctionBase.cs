@@ -272,6 +272,83 @@ public abstract class ActivationFunctionBase<T> : IActivationFunction<T>, IVecto
     }
 
     /// <summary>
+    /// Normalizes exponentials of already max-shifted logits into a probability vector:
+    /// <c>exp(z) / sum(exp(z))</c>, where every <c>z</c> is at most zero.
+    /// </summary>
+    /// <remarks>
+    /// Callers shift by the maximum logit (or, for softmin, by the minimum) first, so the largest exponent is
+    /// exactly zero: <c>exp</c> cannot overflow and the sum is at least one, which keeps the vector overloads
+    /// finite for logits of any magnitude and identical to the unshifted formula for ordinary inputs.
+    /// </remarks>
+    private protected static Vector<T> NormalizeShiftedExponentials(Vector<T> shifted)
+    {
+        if (NumOps.ToDouble(NumOps.MaxValue) < float.MaxValue)
+        {
+            return NormalizeShiftedExponentialsInFloat(shifted);
+        }
+
+        var expValues = TensorPrimitivesHelper<T>.Exp(shifted);
+        T sum = TensorPrimitivesHelper<T>.Sum(expValues);
+        return TensorPrimitivesHelper<T>.Divide(expValues, Broadcast(sum, expValues.Length));
+    }
+
+    /// <summary>
+    /// Numerically stable softmax of a vector: <c>exp(x - max(x)) / sum(exp(x - max(x)))</c>.
+    /// </summary>
+    private protected static Vector<T> StableSoftmax(Vector<T> logits)
+    {
+        if (logits.Length == 0)
+        {
+            return new Vector<T>(0);
+        }
+
+        T max = TensorPrimitivesHelper<T>.Max(logits);
+        return NormalizeShiftedExponentials(TensorPrimitivesHelper<T>.Subtract(logits, Broadcast(max, logits.Length)));
+    }
+
+    /// <summary>
+    /// Numerically stable softmin of a vector, <c>softmax(-x)</c>: <c>exp(min(x) - x) / sum(exp(min(x) - x))</c>.
+    /// </summary>
+    private protected static Vector<T> StableSoftmin(Vector<T> logits)
+    {
+        if (logits.Length == 0)
+        {
+            return new Vector<T>(0);
+        }
+
+        T min = TensorPrimitivesHelper<T>.Min(logits);
+        return NormalizeShiftedExponentials(TensorPrimitivesHelper<T>.Subtract(Broadcast(min, logits.Length), logits));
+    }
+
+    /// <summary>
+    /// <see cref="NormalizeShiftedExponentials"/> for element types narrower than float (Half's largest value is
+    /// 65504). Every maximal logit contributes exp(0) = 1, so the sum of a vector with more than 65504 elements is
+    /// not representable in such a type: it overflows to infinity and every probability collapses to 1/inf = 0.
+    /// The exponentials, sum and division run in float and only the probabilities are converted back.
+    /// </summary>
+    private static Vector<T> NormalizeShiftedExponentialsInFloat(Vector<T> shifted)
+    {
+        var wide = new Vector<float>(shifted.Length);
+        NumOps.ToFloatSpan(shifted.AsSpan(), wide.AsWritableSpan());
+        var expValues = TensorPrimitivesHelper<float>.Exp(wide);
+        float sum = TensorPrimitivesHelper<float>.Sum(expValues);
+        var sums = new Vector<float>(expValues.Length);
+        sums.AsWritableSpan().Fill(sum);
+        var probabilities = TensorPrimitivesHelper<float>.Divide(expValues, sums);
+
+        var result = new Vector<T>(probabilities.Length);
+        NumOps.FromFloatSpan(probabilities.AsSpan(), result.AsWritableSpan());
+        return result;
+    }
+
+    private static Vector<T> Broadcast(T value, int length)
+    {
+        var result = new Vector<T>(length);
+        result.AsWritableSpan().Fill(value);
+        return result;
+    }
+
+    /// <summary>
     /// <c>factor * (diag(p) - p p^T)</c> in scalar arithmetic: the softmax Jacobian for factor 1, the softmin
     /// Jacobian for factor -1, a tempered softmax for factor 1/temperature.
     /// </summary>

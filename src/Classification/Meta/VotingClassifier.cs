@@ -200,7 +200,8 @@ public partial class VotingClassifier<T> : MetaClassifierBase<T>
         var samples = LeadingColumns(input, NumFeatures);
         var votes = new Tensor<T>(new[] { input.Rows, NumClasses });
 
-        // Each classifier adds its weight to the class it predicts
+        // Each classifier adds its weight to the class it predicts. Predict returns the original class labels
+        // (issue #2886), so the predictions are matched against ClassLabels directly.
         for (int e = 0; e < _estimators.Count; e++)
         {
             var pred = _estimators[e].Predict(samples);
@@ -230,7 +231,11 @@ public partial class VotingClassifier<T> : MetaClassifierBase<T>
 
             if (_estimators[e] is IProbabilisticClassifier<T> probClassifier)
             {
-                estProbs = Tensor<T>.FromMatrix(LeadingColumns(probClassifier.PredictProbabilities(input), NumClasses));
+                // Columns follow the member's own ClassLabels; put them in this model's ClassLabels order.
+                var rawProbs = probClassifier.PredictProbabilities(input);
+                estProbs = Tensor<T>.FromMatrix(_estimators[e].ClassLabels is { } memberLabels
+                    ? AlignProbabilities(rawProbs, memberLabels)
+                    : LeadingColumns(rawProbs, NumClasses));
             }
             else
             {

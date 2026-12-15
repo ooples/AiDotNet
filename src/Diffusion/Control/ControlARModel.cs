@@ -30,6 +30,14 @@ namespace AiDotNet.Diffusion.Control;
 /// <para>
 /// Reference: Li et al., "ControlAR: Controllable Image Generation with Autoregressive Models", 2024
 /// </para>
+/// <para>
+/// Control path: ControlAR (Li et al. 2024) encodes the control image alone into a grid of control tokens aligned with
+/// the image tokens and fuses each control token into the matching image token (by addition after a projection) inside
+/// the generator, rather than prefilling them as extra sequence tokens. With this model's U-Net denoiser the control
+/// tokens are computed on the latent grid, carried to each U-Net resolution by stride-2 convolutions, and fused through
+/// zero-initialized 1x1 projections into the U-Net's skip connections and middle block. With the projections at zero, an
+/// untrained control encoder leaves the base prediction unchanged.
+/// </para>
 /// </remarks>
 /// <example>
 /// <code>
@@ -65,15 +73,22 @@ public partial class ControlARModel<T> : LatentDiffusionModelBase<T>
     {
         RegisterParameterComponent(_baseUNet);
         RegisterParameterComponent(_vae);
-        RegisterParameterComponent(_controlEncoder);
+        RegisterParameterComponent(_controlNet);
     }
 
     private const int LATENT_CHANNELS = 16;
+
+    /// <summary>The VAE's spatial downsampling: the control image is this many times the latent's size.</summary>
+    private const int CONTROL_VAE_SCALE_FACTOR = 8;
     private const int AR_VOCAB_SIZE = 8192;
 
     private UNetNoisePredictor<T> _baseUNet;
     private StandardVAE<T> _vae;
-    private ControlNetEncoder<T> _controlEncoder;
+    /// <summary>
+    /// The control encoder: turns the control image into control tokens on the latent grid and, through zero-initialized
+    /// projections, into per-level additions to the U-Net's features.
+    /// </summary>
+    private ControlFeaturePyramid<T> _controlNet;
     private readonly IConditioningModule<T>? _conditioner;
     private readonly ControlType _controlType;
 
@@ -112,21 +127,66 @@ public partial class ControlARModel<T> : LatentDiffusionModelBase<T>
         InitializeLayers(baseUNet, vae, seed);
     }
 
-    [MemberNotNull(nameof(_baseUNet), nameof(_vae), nameof(_controlEncoder))]
+    [MemberNotNull(nameof(_baseUNet), nameof(_vae), nameof(_controlNet))]
     private void InitializeLayers(UNetNoisePredictor<T>? baseUNet, StandardVAE<T>? vae, int? seed)
     {
         _baseUNet = baseUNet ?? new UNetNoisePredictor<T>(
             architecture: Architecture, inputChannels: LATENT_CHANNELS, outputChannels: LATENT_CHANNELS,
-            baseChannels: 320, channelMultipliers: new[] { 1, 2, 4, 4 }, numResBlocks: 2,
-            attentionResolutions: new[] { 4, 2, 1 }, contextDim: 4096, seed: seed);
+            baseChannels: PredictorSize.BaseChannels ?? 320, channelMultipliers: new[] { 1, 2, 4, 4 }, numResBlocks: PredictorSize.NumResBlocks ?? 2,
+            attentionResolutions: new[] { 4, 2, 1 }, contextDim: 4096, seed: seed,
+            numHeads: PredictorSize.NumHeads ?? 8);
         _vae = vae ?? new StandardVAE<T>(
-            inputChannels: 3, latentChannels: LATENT_CHANNELS, baseChannels: 128,
-            channelMultipliers: new[] { 1, 2, 4, 4 }, numResBlocksPerLevel: 2, seed: seed);
-        _controlEncoder = new ControlNetEncoder<T>(
-            inputChannels: 3, baseChannels: 320, channelMultipliers: new[] { 1, 2, 4, 4 }, seed: seed);
+            inputChannels: 3, latentChannels: LATENT_CHANNELS, baseChannels: VaeSize.BaseChannels ?? 128,
+            channelMultipliers: new[] { 1, 2, 4, 4 }, numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2, seed: seed);
+        // ControlAR's control encoder reads only the control image; half the U-Net's width keeps it light.
+        _controlNet = new ControlFeaturePyramid<T>(
+            _baseUNet, ControlNetModel<T>.GetControlChannels(_controlType), readsLatent: false, widthDivisor: 2);
     }
 
 
+    /// <summary>The control encoder.</summary>
+    internal ControlFeaturePyramid<T> ControlNet => _controlNet;
+
+    /// <summary>
+    /// Generates an image whose structure follows <paramref name="controlImage"/>: the control path acts inside the
+    /// noise predictor at every denoising step.
+    /// </summary>
+    /// <param name="prompt">The text prompt.</param>
+    /// <param name="controlImage">The control image of the model's control type, [1, channels, height, width].</param>
+    /// <param name="negativePrompt">Optional negative prompt.</param>
+    /// <param name="width">Output width in pixels.</param>
+    /// <param name="height">Output height in pixels.</param>
+    /// <param name="numInferenceSteps">Number of denoising steps.</param>
+    /// <param name="guidanceScale">Classifier-free guidance scale, or null for the model's default.</param>
+    /// <param name="conditioningStrength">How strongly the control acts (the scale of its contribution; 0 turns it off).</param>
+    /// <param name="seed">Optional random seed.</param>
+    /// <returns>The generated image.</returns>
+    public virtual Tensor<T> GenerateWithControl(
+        string prompt,
+        Tensor<T> controlImage,
+        string? negativePrompt = null,
+        int width = 512,
+        int height = 512,
+        int numInferenceSteps = 50,
+        double? guidanceScale = null,
+        double conditioningStrength = 1.0,
+        int? seed = null)
+    {
+        var encoded = _controlNet.EncodeHint(controlImage);
+        return SampleWithNoisePrediction(
+            prompt, negativePrompt,
+            new[] { 1, LATENT_CHANNELS, height / CONTROL_VAE_SCALE_FACTOR, width / CONTROL_VAE_SCALE_FACTOR },
+            numInferenceSteps, guidanceScale, seed,
+            (latents, timestep, conditioning) => _controlNet.PredictNoise(_baseUNet, latents, timestep, conditioning, encoded, conditioningStrength));
+    }
+
+    /// <summary>Predicts noise for one denoising step with the control path reading <paramref name="controlImage"/>.</summary>
+    internal Tensor<T> PredictNoiseWithControl(
+        Tensor<T> noisyLatent, int timestep, Tensor<T>? conditioning, Tensor<T> controlImage, double strength = 1.0)
+    {
+        var encoded = _controlNet.EncodeHint(controlImage);
+        return _controlNet.PredictNoise(_baseUNet, noisyLatent, timestep, conditioning, encoded, strength);
+    }
 
     /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()

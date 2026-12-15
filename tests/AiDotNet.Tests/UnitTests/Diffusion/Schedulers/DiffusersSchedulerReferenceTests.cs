@@ -290,18 +290,20 @@ public class DiffusersGuidanceReferenceTests
         var built = MelFilterbank<double>(nMels, nFft, rate).ToArray();
         int numFreqs = nFft / 2 + 1;
         double melMax = AiDotNet.Diffusion.Audio.MelSpectrogram<double>.HzToMel(rate / 2.0);
-        var bins = new int[nMels + 2];
-        for (int i = 0; i < bins.Length; i++)
-            bins[i] = (int)Math.Floor((nFft + 1)
-                * AiDotNet.Diffusion.Audio.MelSpectrogram<double>.MelToHz(melMax * i / (nMels + 1)) / rate);
+        var edges = new double[nMels + 2];
+        for (int i = 0; i < edges.Length; i++)
+            edges[i] = AiDotNet.Diffusion.Audio.MelSpectrogram<double>.MelToHz(melMax * i / (nMels + 1));
 
+        // librosa filters.mel: the triangles evaluated at each bin's frequency k * rate / nFft (not at edges rounded
+        // down to bins, which emptied every band narrower than a bin), then scaled to unit sum.
         for (int mel = 0; mel < nMels; mel++)
         {
             var row = new double[numFreqs];
             for (int f = 0; f < numFreqs; f++)
             {
-                if (f >= bins[mel] && f < bins[mel + 1]) row[f] = (double)(f - bins[mel]) / (bins[mel + 1] - bins[mel]);
-                else if (f >= bins[mel + 1] && f < bins[mel + 2]) row[f] = (double)(bins[mel + 2] - f) / (bins[mel + 2] - bins[mel + 1]);
+                double hz = (double)f * rate / nFft;
+                row[f] = Math.Max(0, Math.Min((hz - edges[mel]) / (edges[mel + 1] - edges[mel]),
+                    (edges[mel + 2] - hz) / (edges[mel + 2] - edges[mel + 1])));
             }
 
             double sum = row.Sum();
