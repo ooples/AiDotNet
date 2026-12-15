@@ -179,9 +179,9 @@ public partial class HunyuanDiTModel<T> : LatentDiffusionModelBase<T>
         // Hunyuan-DiT-XL: 40 layers, 1408 hidden, 16 heads
         _dit = dit ?? new DiTNoisePredictor<T>(
             inputChannels: LATENT_CHANNELS,
-            hiddenSize: 1408,
-            numLayers: 40,
-            numHeads: 16,
+            hiddenSize: PredictorSize.HiddenSize ?? 1408,
+            numLayers: PredictorSize.NumLayers ?? 40,
+            numHeads: PredictorSize.NumHeads ?? 16,
             patchSize: 2,
             contextDim: CROSS_ATTENTION_DIM,
             seed: seed);
@@ -189,9 +189,9 @@ public partial class HunyuanDiTModel<T> : LatentDiffusionModelBase<T>
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,
             latentChannels: LATENT_CHANNELS,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: [1, 2, 4, 4],
-            numResBlocksPerLevel: 2,
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
             latentScaleFactor: 0.13025,
             seed: seed);
     }

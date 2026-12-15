@@ -246,32 +246,38 @@ public partial class PixArtModel<T> : LatentDiffusionModelBase<T>
     /// - 1152 hidden dimension
     /// - 16 attention heads
     /// - 28 transformer layers
+    ///
+    /// <see cref="DiffusionModelOptions{T}.NoisePredictor"/> overrides the variant's sizes.
     /// </remarks>
-    /// <summary>
-    /// Initializes a new instance of PixArtModel with full customization support.
-    /// </summary>
+    /// <param name="architecture">Optional architecture for custom layer configuration.</param>
+    /// <param name="options">Diffusion options (training, schedule and sizes); null uses PixArt's schedule.</param>
+    /// <param name="dit">Optional DiT noise predictor to use instead of building one.</param>
+    /// <param name="vae">Optional VAE to use instead of building one.</param>
     /// <param name="modelSize">Model variant: Alpha (1024px), Sigma (512px), Delta (256px), or XL.</param>
     /// <param name="conditioner">Optional conditioning module for text encoding.</param>
     /// <param name="scheduler">Optional custom scheduler.</param>
     /// <param name="seed">Optional random seed for reproducibility.</param>
     public PixArtModel(
         NeuralNetworkArchitecture<T>? architecture = null,
+        DiffusionModelOptions<T>? options = null,
         PixArtVariant modelSize = DefaultVariant,
         IConditioningModule<T>? conditioner = null,
         INoiseScheduler<T>? scheduler = null,
         DiTNoisePredictor<T>? dit = null,
         StandardVAE<T>? vae = null,
         int? seed = null)
-        : base(CreateDefaultOptions(), scheduler ?? CreateDefaultScheduler(seed), architecture)
+        // A caller's options carry their own schedule (timesteps, betas, prediction type); with no scheduler given, the
+        // base builds it from them. Only the no-options default uses PixArt's own scheduler.
+        : base(options ?? CreateDefaultOptions(), scheduler ?? (options is null ? CreateDefaultScheduler(seed) : null), architecture)
     {
         _modelSize = modelSize;
         _conditioner = conditioner;
 
         // Configure based on model variant
         var (hiddenDim, numHeads, numLayers, resolution) = GetModelConfiguration(_modelSize);
-        _hiddenDim = hiddenDim;
-        _numHeads = numHeads;
-        _numLayers = numLayers;
+        _hiddenDim = PredictorSize.HiddenSize ?? hiddenDim;
+        _numHeads = PredictorSize.NumHeads ?? numHeads;
+        _numLayers = PredictorSize.NumLayers ?? numLayers;
         _defaultResolution = resolution;
 
         // Initialize mutable neural network layers (reusing caller-supplied resolved sub-models when
@@ -295,9 +301,9 @@ public partial class PixArtModel<T> : LatentDiffusionModelBase<T>
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,
             latentChannels: PIXART_LATENT_CHANNELS,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: new[] { 1, 2, 4, 4 },
-            numResBlocksPerLevel: 2,
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
             seed: seed);
 
         // Create DiT noise predictor with PixArt-specific configuration (or reuse a caller-supplied one).

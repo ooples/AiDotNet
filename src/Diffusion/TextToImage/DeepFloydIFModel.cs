@@ -246,12 +246,13 @@ public partial class DeepFloydIFModel<T> : LatentDiffusionModelBase<T>
             architecture: Architecture,
             inputChannels: IF_PIXEL_CHANNELS,
             outputChannels: IF_PIXEL_CHANNELS,
-            baseChannels: 256,
+            baseChannels: PredictorSize.BaseChannels ?? 256,
             channelMultipliers: [1, 2, 3, 4],
-            numResBlocks: 3,
+            numResBlocks: PredictorSize.NumResBlocks ?? 3,
             attentionResolutions: [4, 2, 1],
             contextDim: IF_CROSS_ATTENTION_DIM,
-            seed: seed);
+            seed: seed,
+            numHeads: PredictorSize.NumHeads ?? 8);
 
         // Stage II: Super-resolution model (~450M parameters)
         // Upscales 64x64 → 256x256, takes concatenated [noisy_256, low_res_64] input
@@ -259,21 +260,22 @@ public partial class DeepFloydIFModel<T> : LatentDiffusionModelBase<T>
             architecture: Architecture,
             inputChannels: IF_STAGE2_INPUT_CHANNELS,
             outputChannels: IF_PIXEL_CHANNELS,
-            baseChannels: 128,
+            baseChannels: PredictorSize.BaseChannels ?? 128,
             channelMultipliers: [1, 2, 4, 4],
-            numResBlocks: 2,
+            numResBlocks: PredictorSize.NumResBlocks ?? 2,
             attentionResolutions: [4, 2, 1],
             contextDim: IF_CROSS_ATTENTION_DIM,
-            seed: seed);
+            seed: seed,
+            numHeads: PredictorSize.NumHeads ?? 8);
 
         // Pixel-space VAE (identity-like, 1:1 scale factor for pixel-space models)
         // DeepFloyd IF operates in pixel space, so the VAE is minimal
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,
             latentChannels: IF_PIXEL_CHANNELS,
-            baseChannels: 64,
+            baseChannels: VaeSize.BaseChannels ?? 64,
             channelMultipliers: [1, 2, 4],
-            numResBlocksPerLevel: 1,
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 1,
             latentScaleFactor: 1.0,
             seed: seed);
     }

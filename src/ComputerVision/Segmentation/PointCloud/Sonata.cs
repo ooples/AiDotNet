@@ -141,6 +141,9 @@ public partial class Sonata<T> : Common.SemanticSegmentationBase<T>
     /// <inheritdoc />
     protected override bool SupportsFusedCompiledTraining => false;
 
+    /// <summary>Per-point logits are not an image-aligned map, so Predict does not resample them.</summary>
+    private protected override bool ResamplesToInputResolution => false;
+
     /// <inheritdoc />
     public override IReadOnlyList<OutputAxisContract>? OutputAxesFor(int inputRank)
         => PointTransformerV3<T>.PointCloudContract(inputRank, _numClasses);

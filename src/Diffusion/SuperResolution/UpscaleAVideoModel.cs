@@ -120,16 +120,10 @@ public partial class UpscaleAVideoModel<T> : VideoDiffusionModelBase<T>
     protected override void RegisterComponents()
     {
         EnsureInitialized();
-        // Upscale-A-Video always executes the temporal, concatenated RGB-condition,
-        // and text-cross-attention path, including when callers inject a bounded or
-        // otherwise customized VideoUNetPredictor. Resolve that legal route before
-        // publishing parameter chunks; the predictor's generic parameter-enumeration
-        // fallback is intentionally unconditional and would otherwise size its lazy
-        // input convolution for four latent channels instead of the actual seven.
-        _videoUNet.TriggerLazyShapeResolution(
-            includeVideo: true,
-            includeTextConditioning: true,
-            includeImageConditioning: true);
+        // No dummy forward here: the predictor builds its input convolution for the seven concatenated channels and
+        // every lazy layer declares its slots from its construction shapes, so the parameter surface materializes
+        // exactly those slots when weights are read. A forward pass at registration allocated the whole paper-scale
+        // U-Net (about 3.2 GB as float) just to report ParameterCount.
         RegisterParameterComponent("denoiser/video-unet", _videoUNet);
         RegisterParameterComponent("vae/temporal", _temporalVAE);
     }
@@ -408,13 +402,13 @@ public partial class UpscaleAVideoModel<T> : VideoDiffusionModelBase<T>
         _videoUNet = videoUNet ?? new VideoUNetPredictor<T>(
             inputChannels: INPUT_CHANNELS,
             outputChannels: LATENT_CHANNELS,
-            baseChannels: BASE_CHANNELS,
+            baseChannels: PredictorSize.BaseChannels ?? BASE_CHANNELS,
             channelMultipliers: new[] { 1, 2, 2, 4 },
-            numResBlocks: 2,
+            numResBlocks: PredictorSize.NumResBlocks ?? 2,
             attentionResolutions: new[] { 1, 2, 3 },
             contextDim: CROSS_ATTENTION_DIM,
-            numHeads: NUM_HEADS,
-            numTemporalLayers: 1,
+            numHeads: PredictorSize.NumHeads ?? NUM_HEADS,
+            numTemporalLayers: PredictorSize.NumTemporalLayers ?? 1,
             supportsImageConditioning: true,
             inputHeight: 128,
             inputWidth: 128,
@@ -428,9 +422,9 @@ public partial class UpscaleAVideoModel<T> : VideoDiffusionModelBase<T>
         _temporalVAE = temporalVAE ?? new TemporalVAE<T>(
             inputChannels: 3,
             latentChannels: LATENT_CHANNELS,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: new[] { 1, 2, 4 },
-            numTemporalLayers: 1,
+            numTemporalLayers: VaeSize.NumTemporalLayers ?? 1,
             temporalKernelSize: 3,
             causalMode: false,
             latentScaleFactor: ReferenceLatentScaleFactor,

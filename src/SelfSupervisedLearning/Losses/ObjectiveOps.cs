@@ -63,6 +63,53 @@ internal static class ObjectiveOps
     }
 
     /// <summary>
+    /// Backward of row-wise L2 normalization <c>e = x / sqrt(sum(x^2) + epsilon)</c>: maps the gradient with
+    /// respect to <c>e</c> to the gradient with respect to the raw rows <paramref name="x"/>.
+    /// </summary>
+    /// <remarks>
+    /// With <c>n = sqrt(|x|^2 + epsilon)</c> the Jacobian is <c>(I - e e^T) / n</c> exactly (the epsilon only
+    /// changes <c>n</c>), so <c>dL/dx = (g - e * (g . e)) / n</c> per row. The manual-gradient APIs use this so
+    /// they return the gradient for the tensors the caller passed, not for the normalized embeddings.
+    /// </remarks>
+    internal static Tensor<T> L2NormalizeRowsBackward<T>(Tensor<T> x, Tensor<T> gradNormalized, double epsilon)
+    {
+        var engine = AiDotNetEngine.Current;
+        var sumSq = engine.ReduceSum(engine.TensorMultiply(x, x), new[] { 1 }, keepDims: true);
+        var norm = engine.TensorSqrt(engine.TensorAddScalar(sumSq, Epsilon<T>(epsilon)));
+        var e = engine.TensorDivide(x, norm);
+        var dot = engine.ReduceSum(engine.TensorMultiply(gradNormalized, e), new[] { 1 }, keepDims: true);
+        return engine.TensorDivide(engine.TensorSubtract(gradNormalized, engine.TensorMultiply(e, dot)), norm);
+    }
+
+    /// <summary>
+    /// Backward of per-feature batch standardization <c>xhat = (x - mean) / sqrt(var + epsilon)</c> (biased
+    /// variance over the batch axis 0): maps the gradient with respect to <c>xhat</c> to the gradient with
+    /// respect to <paramref name="x"/>.
+    /// </summary>
+    /// <remarks>
+    /// The standard batch-norm backward, <c>dL/dx = (g - mean_b(g) - xhat * mean_b(g * xhat)) / std</c>, which
+    /// carries the mean and variance terms the batch statistics contribute.
+    /// </remarks>
+    internal static Tensor<T> BatchStandardizeBackward<T>(Tensor<T> x, Tensor<T> gradStandardized, double epsilon)
+    {
+        var engine = AiDotNetEngine.Current;
+        var ops = MathHelper.GetNumericOperations<T>();
+        var batch = ops.FromDouble(x.Shape[0]);
+        var mean = engine.TensorDivideScalar(engine.ReduceSum(x, new[] { 0 }, keepDims: true), batch);
+        var centered = engine.TensorSubtract(x, mean);
+        var variance = engine.TensorDivideScalar(
+            engine.ReduceSum(engine.TensorMultiply(centered, centered), new[] { 0 }, keepDims: true), batch);
+        var std = engine.TensorSqrt(engine.TensorAddScalar(variance, Epsilon<T>(epsilon)));
+        var xhat = engine.TensorDivide(centered, std);
+        var meanGrad = engine.TensorDivideScalar(engine.ReduceSum(gradStandardized, new[] { 0 }, keepDims: true), batch);
+        var meanGradXhat = engine.TensorDivideScalar(
+            engine.ReduceSum(engine.TensorMultiply(gradStandardized, xhat), new[] { 0 }, keepDims: true), batch);
+        var inner = engine.TensorSubtract(
+            engine.TensorSubtract(gradStandardized, meanGrad), engine.TensorMultiply(xhat, meanGradXhat));
+        return engine.TensorDivide(inner, std);
+    }
+
+    /// <summary>
     /// Numerically stable log-softmax along <paramref name="axis"/>, differentiably.
     /// </summary>
     /// <remarks>

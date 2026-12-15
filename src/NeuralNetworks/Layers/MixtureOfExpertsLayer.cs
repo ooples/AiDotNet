@@ -434,20 +434,75 @@ public partial class MixtureOfExpertsLayer<T> : LayerBase<T>, IAuxiliaryLossLaye
     [KeepsActivation("Read after the forward by ComputeAuxiliaryLoss and the diagnostics.")]
     private Tensor<T>? _lastSequenceBalanceLoss;
 
-    /// <summary>The weighted sequence-wise balance term not yet handed to the training objective.</summary>
+    /// <summary>
+    /// The weighted auxiliary balance term not yet handed to the training objective: DeepSeek-V3's sequence-wise
+    /// balance loss under auxiliary-loss-free balancing, otherwise the Switch/GShard load-balancing loss.
+    /// </summary>
     [Scratch]
     [KeepsActivation("Handed to the training objective after the forward by the network's auxiliary tape loss.")]
     private Tensor<T>? _pendingSequenceBalanceLoss;
 
     /// <summary>
-    /// Returns the weighted sequence-wise balance loss (α · L_Bal, a tape-connected [1] tensor) produced by the
+    /// The full (pre-top-K) router softmax of the latest forward, [tokens, experts]: the <c>p_i(x)</c> whose batch
+    /// mean is the Switch/GShard <c>P_i</c>. The post-top-K renormalized weights cannot stand in for it: for top-1
+    /// they are one-hot, which makes <c>P_i == f_i</c> and leaves the loss with no gradient to the router.
+    /// </summary>
+    [Scratch]
+    [KeepsActivation("Read after the forward by ComputeAuxiliaryLoss.")]
+    private Tensor<T>? _lastRouterProbabilities;
+
+    /// <summary>
+    /// Returns the weighted auxiliary balance loss (weight · loss, a tape-connected [1] tensor) produced by the
     /// latest training forward, and clears it so it is added to exactly one objective; null when there is none.
+    /// Under auxiliary-loss-free balancing this is DeepSeek-V3's sequence-wise balance loss; otherwise, with load
+    /// balancing on, the Switch Transformer / GShard loss <c>N · Σ_i f_i · P_i</c>.
     /// </summary>
     internal Tensor<T>? TakeSequenceBalanceLoss()
     {
         var term = _pendingSequenceBalanceLoss;
         _pendingSequenceBalanceLoss = null;
         return term;
+    }
+
+    /// <summary>
+    /// The Switch Transformer (Fedus et al. 2021, eqs. 4-6) / GShard load-balancing loss
+    /// <c>N · Σ_i f_i · P_i</c>, as a tape-connected [1] tensor.
+    /// </summary>
+    /// <param name="probabilities">The full router softmax, [tokens, experts]; <c>P_i</c> is its column mean and
+    /// carries the gradient to the router.</param>
+    /// <param name="routingWeights">The routing weights used for dispatch, [tokens, experts]; with dense routing an
+    /// expert counts as dispatched where its weight exceeds 0.01.</param>
+    /// <remarks>
+    /// <c>f_i</c>, the fraction of (token, slot) assignments dispatched to expert i, is a count and is detached; with
+    /// top-K routing it comes from the selection mask, so the expression is DeepSeek-V3's balance loss over one
+    /// sequence (<c>f_i = N / (K·T) · count_i</c>), which is exactly <c>N · Σ_i (count_i / (K·T)) · P_i</c>.
+    /// </remarks>
+    private Tensor<T> SwitchLoadBalancingLoss(Tensor<T> probabilities, Tensor<T> routingWeights)
+    {
+        if (_topK > 0 && _lastTopKMask is not null)
+        {
+            return AuxiliaryLossFreeLoadBalancer.SequenceBalanceLoss(Engine, probabilities, _lastTopKMask, 1, _topK);
+        }
+
+        // Dense routing: f_i = count_i / Σ_j count_j, kept on the device (no host readback) as a [1] denominator.
+        int tokens = probabilities.Shape[0];
+        int experts = probabilities.Shape[1];
+        Tensor<T> counts;
+        Tensor<T> assignments;
+        using (new NoGradScope<T>())
+        {
+            counts = Engine.ReduceSum(
+                Engine.TensorGreaterThan(routingWeights, NumOps.FromDouble(0.01)), new[] { 0 }, keepDims: false);
+            // At least one assignment, so a batch with no weight above the threshold gives a zero loss, not 0/0.
+            assignments = Engine.TensorMax(
+                Engine.Reshape(Engine.ReduceSum(counts, new[] { 0 }, keepDims: true), new[] { 1 }), NumOps.One);
+        }
+
+        var meanProbability = Engine.TensorMultiplyScalar(
+            Engine.ReduceSum(probabilities, new[] { 0 }, keepDims: false), NumOps.FromDouble((double)experts / tokens));
+        var weighted = Engine.Reshape(
+            Engine.ReduceSum(Engine.TensorMultiply(counts, meanProbability), new[] { 0 }, keepDims: true), new[] { 1 });
+        return Engine.TensorDivide(weighted, assignments);
     }
 
     /// <summary>
@@ -809,6 +864,7 @@ public partial class MixtureOfExpertsLayer<T> : LayerBase<T>, IAuxiliaryLossLaye
 
         // Step 2: Apply softmax to get routing probabilities
         var routingWeights = ApplySoftmax(routingLogits);
+        _lastRouterProbabilities = routingWeights;
 
         bool useDevicePredicatedRouting =
             AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive
@@ -854,6 +910,15 @@ public partial class MixtureOfExpertsLayer<T> : LayerBase<T>, IAuxiliaryLossLaye
         }
 
         _lastRoutingWeights = routingWeights;
+
+        // The Switch/GShard load-balancing loss (load balancing on, no auxiliary-loss-free routing bias) joins the
+        // training objective through TakeSequenceBalanceLoss, as the sequence-wise loss above does. It must be
+        // tape-connected: a host scalar nothing differentiates never trains the router toward balance.
+        if (_routerBias is null && _useAuxiliaryLoss && IsTrainingMode && _lastRouterProbabilities is not null)
+        {
+            var balance = SwitchLoadBalancingLoss(_lastRouterProbabilities, routingWeights);
+            _pendingSequenceBalanceLoss = Engine.TensorMultiplyScalar(balance, _auxiliaryLossWeight);
+        }
 
         // Step 4: Get outputs from all experts (or only top-K if sparse on host eager CPU)
         var expertOutputs = new List<Tensor<T>>(_experts.Count);
@@ -1015,6 +1080,7 @@ public partial class MixtureOfExpertsLayer<T> : LayerBase<T>, IAuxiliaryLossLaye
         _originalInputShape = null;
         _lastSequenceBalanceLoss = null;
         _pendingSequenceBalanceLoss = null;
+        _lastRouterProbabilities = null;
 
         // Reset router state
         _router.ResetState();
@@ -1144,61 +1210,17 @@ public partial class MixtureOfExpertsLayer<T> : LayerBase<T>, IAuxiliaryLossLaye
             return _lastSequenceBalanceLoss is { Length: 1 } last ? last.GetFlat(0) : NumOps.Zero;
         }
 
-        if (_lastRoutingWeights == null || _lastInput == null)
+        if (_lastRoutingWeights == null || _lastRouterProbabilities == null)
         {
             throw new InvalidOperationException(
                 "Forward pass must be called before computing auxiliary loss.");
         }
 
-        int batchSize = _lastInput.Shape[0];
-        int numExperts = _experts.Count;
-
-        // VECTORIZED: Use Engine operations for probability mass computation
-        // Sum routing weights along batch dimension to get probability mass per expert
-        var probMassTensor = Engine.ReduceSum(_lastRoutingWeights, new[] { 0 }, keepDims: false);
-        var probMassVec = probMassTensor.ToVector();
-
-        // VECTORIZED: Compute token counts using tensor operations
-        T threshold = NumOps.FromDouble(0.01);
-
-        Tensor<T> tokenCountsTensor;
-        if (_topK > 0)
+        // P_i from the FULL router softmax (not the renormalized top-K weights), f_i from the dispatch.
+        using (new NoGradScope<T>())
         {
-            // For Top-K, sparse weights are already zero for inactive experts. Keyed on _topK alone, not on host index
-            // availability: device-predicated routing skips the host index readback, and must count the same
-            // assignments as host routing for identical routing weights.
-            // Count non-zero entries per expert (column-wise)
-            var isActive = Engine.TensorGreaterThan(_lastRoutingWeights, NumOps.Zero);
-            // Convert boolean-like comparison result to counts
-            tokenCountsTensor = Engine.ReduceSum(isActive, new[] { 0 }, keepDims: false);
+            return SwitchLoadBalancingLoss(_lastRouterProbabilities, _lastRoutingWeights).GetFlat(0);
         }
-        else
-        {
-            // For dense routing, count where weight > threshold
-            var isActive = Engine.TensorGreaterThan(_lastRoutingWeights, threshold);
-            tokenCountsTensor = Engine.ReduceSum(isActive, new[] { 0 }, keepDims: false);
-        }
-        var tokenCountVec = tokenCountsTensor.ToVector();
-
-        // VECTORIZED: Normalize to get fractions using Vector operations
-
-        T totalTokens = tokenCountVec.Sum();
-        T totalProbMass = probMassVec.Sum();
-
-        // VECTORIZED: Compute load balancing loss using vector operations
-        T safeTokenTotal = NumOps.GreaterThan(totalTokens, NumOps.Zero) ? totalTokens : NumOps.One;
-        T safeProbTotal = NumOps.GreaterThan(totalProbMass, NumOps.Zero) ? totalProbMass : NumOps.One;
-
-        var tokenFractions = (Vector<T>)Engine.Divide(tokenCountVec, safeTokenTotal);
-        var probFractions = (Vector<T>)Engine.Divide(probMassVec, safeProbTotal);
-
-        // Element-wise multiply and sum
-        var products = (Vector<T>)Engine.Multiply(tokenFractions, probFractions);
-        T loss = products.Sum();
-
-        loss = NumOps.Multiply(NumOps.FromDouble(numExperts), loss);
-
-        return loss;
     }
 
     /// <summary>
