@@ -317,17 +317,13 @@ public partial class PPOAgent<T> : DeepReinforcementLearningAgentBase<T>, IGradi
     /// <inheritdoc/>
     public override T Train()
     {
-        // PPO is on-policy: it trains on a rollout of StepsPerUpdate
-        // steps then discards it (Schulman et al. 2017 §6.1, paper
-        // default 2048 for Atari / MuJoCo). With an empty trajectory
-        // there's nothing to train on; with fewer than StepsPerUpdate
-        // but more than zero we run the same PPO update on the partial
-        // rollout rather than skipping. This matches reference
-        // implementations (Stable Baselines3, RLLib) that flush at
-        // episode end even if shorter than the configured horizon, and
-        // ensures short test runs (5 StoreExperience + Train cycles)
-        // actually exercise the policy/value update.
-        if (_trajectory.Length == 0)
+        // PPO is on-policy: it collects a rollout of StepsPerUpdate transitions (possibly spanning several
+        // episodes), runs TrainingEpochs passes over it, then discards it (Schulman et al. 2017, Algorithm 1;
+        // Stable-Baselines3 n_steps, CleanRL num_steps). Until the rollout is full, Train() is a no-op that
+        // returns zero, like A2CAgent. Updating on every call instead (the library's training loops call
+        // Train() after every environment step) would give one-step rollouts whose normalized advantage is
+        // identically zero, so the policy could never learn.
+        if (_trajectory.Length == 0 || _trajectory.Length < _ppoOptions.StepsPerUpdate)
         {
             return NumOps.Zero;
         }

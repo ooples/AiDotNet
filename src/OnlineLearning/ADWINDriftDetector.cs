@@ -67,48 +67,17 @@ namespace AiDotNet.OnlineLearning;
 [ResearchPaper("Learning from Time-Changing Data with Adaptive Windowing", "https://doi.org/10.1137/1.9781611972771.42", Year = 2007, Authors = "Albert Bifet, Ricard Gavaldà")]
 public class ADWINDriftDetector<T> : IDriftDetector<T>
 {
-    /// <summary>
-    /// Numeric operations helper for generic math.
-    /// </summary>
     private readonly INumericOperations<T> _numOps = MathHelper.GetNumericOperations<T>();
 
     /// <summary>
-    /// The confidence parameter (probability bound for false positives/negatives).
+    /// The corrected ADWIN implementation this detector delegates to, so the library has a single
+    /// ADWIN (variance-aware Bifet &amp; Gavaldà bound, minimum sub-window of 5, cuts checked every
+    /// 32 observations, as in MOA and river).
     /// </summary>
-    private readonly double _delta;
+    private readonly AiDotNet.DriftDetection.ADWIN<T> _adwin;
 
     /// <summary>
-    /// Maximum number of buckets per level.
-    /// </summary>
-    private readonly int _maxBucketsPerLevel;
-
-    /// <summary>
-    /// The bucket list representing the adaptive window.
-    /// </summary>
-    private readonly List<Bucket> _bucketList;
-
-    /// <summary>
-    /// Total sum of values in the window.
-    /// </summary>
-    private double _total;
-
-    /// <summary>
-    /// Total variance (sum of squared deviations) in the window.
-    /// </summary>
-    private double _variance;
-
-    /// <summary>
-    /// Total count of values in the window.
-    /// </summary>
-    private long _width;
-
-    /// <summary>
-    /// Count of total samples processed.
-    /// </summary>
-    private long _sampleCount;
-
-    /// <summary>
-    /// Index of the last detected change point.
+    /// Index of the sample at which the last drift was detected (-1 if none).
     /// </summary>
     private long _changePoint;
 
@@ -118,25 +87,15 @@ public class ADWINDriftDetector<T> : IDriftDetector<T>
     private bool _driftDetected;
 
     /// <summary>
-    /// Gets whether drift has been detected.
+    /// Gets whether drift was detected on the last update.
     /// </summary>
     public bool IsDriftDetected => _driftDetected;
 
     /// <summary>
-    /// Gets whether a warning has been detected.
-    /// ADWIN doesn't have explicit warnings, so this mirrors drift.
+    /// Gets whether the detector is in warning state.
+    /// ADWIN doesn't have a separate warning state, so this returns the same as IsDriftDetected.
     /// </summary>
     public bool IsWarning => _driftDetected;
-
-    /// <summary>
-    /// Represents a bucket in the exponential histogram.
-    /// </summary>
-    private class Bucket
-    {
-        public double Total { get; set; }
-        public double Variance { get; set; }
-        public long Count { get; set; }
-    }
 
     /// <summary>
     /// Initializes a new instance of the ADWINDriftDetector class.
@@ -159,9 +118,7 @@ public class ADWINDriftDetector<T> : IDriftDetector<T>
     /// </remarks>
     public ADWINDriftDetector(double delta = 0.002, int maxBucketsPerLevel = 5)
     {
-        _delta = delta;
-        _maxBucketsPerLevel = maxBucketsPerLevel;
-        _bucketList = new List<Bucket>();
+        _adwin = new AiDotNet.DriftDetection.ADWIN<T>(delta, maxBucketsPerLevel);
         Reset();
     }
 
@@ -179,232 +136,52 @@ public class ADWINDriftDetector<T> : IDriftDetector<T>
     /// </remarks>
     public DriftStatus Update(T value)
     {
-        double x = _numOps.ToDouble(value);
-        _sampleCount++;
-        _driftDetected = false;
-
-        // Add new bucket with single value
-        InsertElement(x);
-
-        // Compress buckets if needed
-        CompressBuckets();
-
-        // Check for drift using ADWIN cut detection
-        _driftDetected = DetectDrift();
+        _driftDetected = _adwin.AddObservation(value);
 
         if (_driftDetected)
         {
-            _changePoint = _sampleCount;
+            _changePoint = _adwin.ObservationCount;
         }
 
         return _driftDetected ? DriftStatus.Drift : DriftStatus.NoDrift;
     }
 
     /// <summary>
-    /// Inserts a new element into the bucket list.
-    /// </summary>
-    private void InsertElement(double x)
-    {
-        // Create new bucket with single value
-        _bucketList.Add(new Bucket
-        {
-            Total = x,
-            Variance = 0,
-            Count = 1
-        });
-
-        _total += x;
-        _width++;
-
-        // Estimate variance incrementally
-        if (_width > 1)
-        {
-            double mean = _total / _width;
-            _variance += (x - mean) * (x - mean);
-        }
-    }
-
-    /// <summary>
-    /// Compresses buckets using exponential histogram scheme.
-    /// </summary>
-    private void CompressBuckets()
-    {
-        // Group consecutive buckets of same size
-        int i = _bucketList.Count - 1;
-        while (i >= _maxBucketsPerLevel)
-        {
-            // Check if we have too many buckets of same size
-            var similarBuckets = new List<int>();
-            long targetCount = _bucketList[i].Count;
-
-            for (int j = i; j >= 0; j--)
-            {
-                if (_bucketList[j].Count == targetCount)
-                {
-                    similarBuckets.Add(j);
-                }
-                else
-                {
-                    break;
-                }
-            }
-
-            if (similarBuckets.Count > _maxBucketsPerLevel)
-            {
-                // Merge the two oldest buckets of this size
-                int idx1 = similarBuckets[^1];
-                int idx2 = similarBuckets[^2];
-
-                MergeBuckets(idx1, idx2);
-                _bucketList.RemoveAt(idx2);
-                i--;
-            }
-            else
-            {
-                break;
-            }
-        }
-    }
-
-    /// <summary>
-    /// Merges two buckets into the first one.
-    /// </summary>
-    private void MergeBuckets(int idx1, int idx2)
-    {
-        var b1 = _bucketList[idx1];
-        var b2 = _bucketList[idx2];
-
-        double newTotal = b1.Total + b2.Total;
-        long newCount = b1.Count + b2.Count;
-
-        // Combine variances using parallel algorithm
-        double mean1 = b1.Count > 0 ? b1.Total / b1.Count : 0;
-        double mean2 = b2.Count > 0 ? b2.Total / b2.Count : 0;
-        double delta = mean2 - mean1;
-
-        double newVariance = b1.Variance + b2.Variance +
-            delta * delta * (b1.Count * b2.Count) / newCount;
-
-        b1.Total = newTotal;
-        b1.Variance = newVariance;
-        b1.Count = newCount;
-    }
-
-    /// <summary>
-    /// Detects drift using ADWIN's cut-based test.
-    /// </summary>
-    private bool DetectDrift()
-    {
-        if (_width < 2) return false;
-
-        // Try different cut points
-        double sumLeft = 0;
-        double varianceLeft = 0;
-        long countLeft = 0;
-
-        for (int i = 0; i < _bucketList.Count - 1; i++)
-        {
-            // Add bucket i to left window
-            sumLeft += _bucketList[i].Total;
-            varianceLeft += _bucketList[i].Variance;
-            countLeft += _bucketList[i].Count;
-
-            // Right window is everything else
-            double sumRight = _total - sumLeft;
-            long countRight = _width - countLeft;
-
-            if (countLeft > 0 && countRight > 0)
-            {
-                double meanLeft = sumLeft / countLeft;
-                double meanRight = sumRight / countRight;
-                double absDiff = Math.Abs(meanLeft - meanRight);
-
-                // Compute ADWIN bound using Hoeffding inequality
-                double bound = ComputeADWINBound(countLeft, countRight);
-
-                if (absDiff > bound)
-                {
-                    // Drift detected - remove old (left) buckets
-                    for (int j = 0; j <= i; j++)
-                    {
-                        _total -= _bucketList[0].Total;
-                        _variance -= _bucketList[0].Variance;
-                        _width -= _bucketList[0].Count;
-                        _bucketList.RemoveAt(0);
-                    }
-                    return true;
-                }
-            }
-        }
-
-        return false;
-    }
-
-    /// <summary>
-    /// Computes the ADWIN bound for cut detection.
-    /// </summary>
-    private double ComputeADWINBound(long n1, long n2)
-    {
-        // Harmonic mean of window sizes
-        double m = 2.0 / (1.0 / n1 + 1.0 / n2);
-
-        // Compute epsilon cut using Hoeffding-style bound
-        double deltaP = _delta / Math.Log(n1 + n2);
-        double epsilon = Math.Sqrt(2.0 * m * Math.Log(2.0 / deltaP)) / (n1 + n2);
-
-        // Add variance term for tighter bound
-        if (_width > 1 && _variance > 0)
-        {
-            double estVariance = _variance / (_width - 1);
-            epsilon += Math.Sqrt(2.0 * estVariance * Math.Log(2.0 / deltaP) / m);
-        }
-
-        return epsilon;
-    }
-
-    /// <summary>
-    /// Resets the detector to its initial state.
+    /// Resets the detector to initial state.
     /// </summary>
     public void Reset()
     {
-        _bucketList.Clear();
-        _total = 0;
-        _variance = 0;
-        _width = 0;
-        _sampleCount = 0;
+        _adwin.Reset();
         _changePoint = -1;
         _driftDetected = false;
     }
 
     /// <summary>
-    /// Gets the estimated change point.
+    /// Gets the sample index where the last drift was detected.
     /// </summary>
     public long GetChangePoint() => _changePoint;
 
     /// <summary>
-    /// Gets current detection statistics.
+    /// Gets current statistics about the detector state.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> Statistics help you understand the detector's state:
-    /// - WindowSize: How much history is being used
-    /// - WindowMean: Average value in window
-    /// - SampleCount: Total samples processed
-    /// - NumBuckets: Internal structure size
+    /// <b>For Beginners:</b> Returns useful information like:
+    /// - Current window size (how much history is being used)
+    /// - Window mean (average of recent values)
+    /// - Window variance (spread of recent values)
+    /// - Number of samples processed
     /// </para>
     /// </remarks>
     public Dictionary<string, T> GetStatistics()
     {
-        double windowMean = _width > 0 ? _total / _width : 0;
-        double windowVariance = _width > 1 ? _variance / (_width - 1) : 0;
-
         return new Dictionary<string, T>
         {
-            { "WindowSize", _numOps.FromDouble(_width) },
-            { "WindowMean", _numOps.FromDouble(windowMean) },
-            { "WindowVariance", _numOps.FromDouble(windowVariance) },
-            { "SampleCount", _numOps.FromDouble(_sampleCount) },
-            { "NumBuckets", _numOps.FromDouble(_bucketList.Count) },
+            { "WindowSize", _numOps.FromDouble(_adwin.WindowSize) },
+            { "WindowMean", _numOps.FromDouble(WindowMean()) },
+            { "WindowVariance", _numOps.FromDouble(WindowVariance()) },
+            { "SampleCount", _numOps.FromDouble(_adwin.ObservationCount) },
+            { "NumBuckets", _numOps.FromDouble(_adwin.BucketCount) },
             { "ChangePoint", _numOps.FromDouble(_changePoint) }
         };
     }
@@ -412,21 +189,33 @@ public class ADWINDriftDetector<T> : IDriftDetector<T>
     /// <summary>
     /// Gets the current window size.
     /// </summary>
-    public long GetWindowSize() => _width;
+    public long GetWindowSize() => _adwin.WindowSize;
 
     /// <summary>
-    /// Gets the current mean of the window.
+    /// Gets the current window mean.
     /// </summary>
     public T GetWindowMean()
     {
-        return _numOps.FromDouble(_width > 0 ? _total / _width : 0);
+        return _numOps.FromDouble(WindowMean());
     }
 
     /// <summary>
-    /// Gets the estimation of variance in the window.
+    /// Gets the current window variance (sample variance, n - 1 denominator).
     /// </summary>
     public T GetWindowVariance()
     {
-        return _numOps.FromDouble(_width > 1 ? _variance / (_width - 1) : 0);
+        return _numOps.FromDouble(WindowVariance());
+    }
+
+    private double WindowMean()
+    {
+        int width = _adwin.WindowSize;
+        return width > 0 ? _adwin.WindowTotal / width : 0;
+    }
+
+    private double WindowVariance()
+    {
+        int width = _adwin.WindowSize;
+        return width > 1 ? _adwin.WindowSumSquaredDeviations / (width - 1) : 0;
     }
 }
