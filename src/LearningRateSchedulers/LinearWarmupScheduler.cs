@@ -124,7 +124,10 @@ public class LinearWarmupScheduler : LearningRateSchedulerBase
     public override void Reset()
     {
         base.Reset();
-        _currentLearningRate = _warmupInitLr;
+
+        // Same first rate as the constructor: without a warmup the schedule starts at its step-0 value, not at
+        // warmupInitLr (0 by default), which would make the first epoch after a reset train at rate 0
+        _currentLearningRate = _warmupSteps > 0 ? _warmupInitLr : Math.Max(_minLearningRate, ComputeLearningRate(0));
     }
 
     /// <inheritdoc/>

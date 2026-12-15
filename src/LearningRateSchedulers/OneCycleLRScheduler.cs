@@ -41,8 +41,6 @@ public class OneCycleLRScheduler : LearningRateSchedulerBase
     private readonly double _finalDivFactor;
     private readonly AnnealingStrategy _annealStrategy;
 
-    private readonly int _warmupSteps;
-    private readonly int _annealSteps;
     private readonly double _initialLr;
     private readonly double _finalLr;
 
@@ -94,8 +92,6 @@ public class OneCycleLRScheduler : LearningRateSchedulerBase
         _finalDivFactor = finalDivFactor;
         _annealStrategy = annealStrategy;
 
-        _warmupSteps = (int)(totalSteps * pctStart);
-        _annealSteps = totalSteps - _warmupSteps;
         _initialLr = maxLearningRate / divFactor;
         _finalLr = _initialLr / finalDivFactor;
     }
@@ -122,35 +118,34 @@ public class OneCycleLRScheduler : LearningRateSchedulerBase
     /// <inheritdoc/>
     protected override double ComputeLearningRate(int step)
     {
-        if (step >= _totalSteps)
+        // torch OneCycleLR: phase one ends at step pct_start * total_steps - 1 (the peak) and phase two at
+        // total_steps - 1 (the final rate, on the last step of the run); the anneal strategy shapes both phases.
+        double warmupEnd = _totalSteps * _pctStart - 1;
+        double lastStep = _totalSteps - 1;
+        if (step >= lastStep)
         {
             return _finalLr;
         }
 
-        if (step < _warmupSteps)
+        if (step <= warmupEnd)
         {
-            // Warmup phase: linear increase from initial_lr to max_lr
-            double progress = (double)step / _warmupSteps;
-            return _initialLr + (_maxLearningRate - _initialLr) * progress;
+            return Anneal(_initialLr, _maxLearningRate, warmupEnd > 0 ? step / warmupEnd : 1.0);
         }
-        else
-        {
-            // Annealing phase: decrease from max_lr to final_lr
-            int annealStep = step - _warmupSteps;
-            double progress = (double)annealStep / _annealSteps;
 
-            if (_annealStrategy == AnnealingStrategy.Cosine)
-            {
-                // Cosine annealing
-                double cosineValue = (1 + Math.Cos(Math.PI * progress)) / 2;
-                return _finalLr + (_maxLearningRate - _finalLr) * cosineValue;
-            }
-            else
-            {
-                // Linear annealing
-                return _maxLearningRate - (_maxLearningRate - _finalLr) * progress;
-            }
+        double span = lastStep - warmupEnd;
+        return Anneal(_maxLearningRate, _finalLr, span > 0 ? (step - warmupEnd) / span : 1.0);
+    }
+
+    private double Anneal(double start, double end, double pct)
+    {
+        if (_annealStrategy == AnnealingStrategy.Cosine)
+        {
+            // torch _annealing_cos: end + (start - end) / 2 * (cos(pi * pct) + 1)
+            return end + (start - end) / 2.0 * (Math.Cos(Math.PI * pct) + 1);
         }
+
+        // torch _annealing_linear
+        return (end - start) * pct + start;
     }
 
     /// <inheritdoc/>

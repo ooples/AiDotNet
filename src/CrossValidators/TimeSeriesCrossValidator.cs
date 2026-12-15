@@ -148,7 +148,7 @@ public class TimeSeriesCrossValidator<T, TInput, TOutput> : CrossValidatorBase<T
     {
         int totalSamples = InputHelper<T, TInput>.GetBatchSize(X);
 
-        for (int trainEnd = _initialTrainSize; trainEnd < totalSamples - _validationSize; trainEnd += _step)
+        for (int trainEnd = _initialTrainSize; trainEnd <= totalSamples - _validationSize; trainEnd += _step)
         {
             int[] trainIndices = [.. Enumerable.Range(0, trainEnd)];
             int[] validationIndices = [.. Enumerable.Range(trainEnd, _validationSize)];

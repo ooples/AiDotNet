@@ -86,8 +86,10 @@ public class TemperatureScaling<T>
     /// </summary>
     /// <param name="logits">The logits from the model for validation samples.</param>
     /// <param name="labels">The true labels for validation samples.</param>
-    /// <param name="learningRate">Learning rate for optimization (default: 0.01).</param>
-    /// <param name="maxIterations">Maximum number of optimization iterations (default: 100).</param>
+    /// <param name="learningRate">Not used: the temperature is found by Newton's method on the convex NLL, which needs
+    /// no step size. Kept for compatibility.</param>
+    /// <param name="maxIterations">Safety cap on the Newton iterations (default: 100); the fit stops at convergence,
+    /// normally within a few dozen.</param>
     /// <remarks>
     /// <para>
     /// <b>For Beginners:</b> This finds the best temperature value using a validation set.
@@ -106,46 +108,100 @@ public class TemperatureScaling<T>
         if (logits.Rows != labels.Length)
             throw new ArgumentException("Number of logit samples must match number of labels");
 
-        var engine = AiDotNetEngine.Current;
-        var lr = _numOps.FromDouble(learningRate);
-        var floor = _numOps.FromDouble(0.01);
-        var sampleCount = _numOps.FromDouble(logits.Rows);
+        int n = logits.Rows;
+        int k = logits.Columns;
+        if (n == 0 || k == 0)
+            return;
 
-        var z = Tensor<T>.FromMatrix(logits);
-        var labelIndex = Tensor<int>.FromVector(labels, new[] { labels.Length, 1 });
+        _ = learningRate;
 
-        // sum_i z_{i, y_i} does not depend on T, so it is gathered once.
-        var trueLogitSum = engine.ReduceSum(engine.TensorTakeAlongDim(z, labelIndex, 1), new[] { 0, 1 }, keepDims: true);
-
-        // The temperature lives in a [1, 1] tensor during the fit so every update is an engine op.
-        var temperature = Tensor<T>.CreateDefault(new[] { 1, 1 }, _temperature);
-
-        for (int iter = 0; iter < maxIterations; iter++)
+        // The fit is one-dimensional, so it runs in double on a single copy of the logits.
+        var z = Tensor<T>.FromMatrix(logits).Cast<double>().AsSpan().ToArray();
+        var y = labels.ToArray();
+        for (int i = 0; i < n; i++)
         {
-            var gradient = engine.TensorDivideScalar(ComputeGradient(z, trueLogitSum, temperature), sampleCount);
-
-            // Update temperature using gradient descent and keep it positive.
-            temperature = engine.TensorClampMin(
-                engine.TensorSubtract(temperature, engine.TensorMultiplyScalar(gradient, lr)), floor);
+            if (y[i] < 0 || y[i] >= k)
+                throw new ArgumentOutOfRangeException(nameof(labels), $"Label {y[i]} at index {i} is outside [0, {k}).");
         }
 
-        _temperature = temperature[0, 0];
+        // Minimize the mean NLL over beta = 1/T to convergence (Guo et al. 2017 use LBFGS). The NLL is convex in beta
+        // (its second derivative is the mean variance of z under softmax(beta z)), so damped Newton converges from any
+        // start; maxIterations is only a safety cap and learningRate is not needed.
+        double beta = 1.0 / Math.Max(_numOps.ToDouble(_temperature), 1e-12);
+        var (f, gradient, curvature) = NllInverseTemperature(z, y, n, k, beta);
+        int iterations = Math.Max(1, maxIterations);
+        for (int iter = 0; iter < iterations; iter++)
+        {
+            if (Math.Abs(gradient) < 1e-12)
+                break;
+
+            double direction = curvature > 1e-300 ? -gradient / curvature : -gradient;
+            double step = 1.0;
+            bool accepted = false;
+            double newBeta = beta, newF = f, newGradient = gradient, newCurvature = curvature;
+            for (int trial = 0; trial < 60; trial++)
+            {
+                newBeta = beta + step * direction;
+                if (newBeta > 0)
+                {
+                    (newF, newGradient, newCurvature) = NllInverseTemperature(z, y, n, k, newBeta);
+                    if (newF <= f + 1e-4 * step * direction * gradient)
+                    {
+                        accepted = true;
+                        break;
+                    }
+                }
+
+                step *= 0.5;
+            }
+
+            if (!accepted)
+                break;
+
+            bool converged = Math.Abs(newBeta - beta) <= 1e-12 * Math.Max(1.0, beta);
+            beta = newBeta;
+            f = newF;
+            gradient = newGradient;
+            curvature = newCurvature;
+            if (converged)
+                break;
+        }
+
+        // A temperature at or below 0.01 is clamped, as before
+        _temperature = _numOps.FromDouble(Math.Max(1.0 / beta, 0.01));
     }
 
     /// <summary>
-    /// Computes the summed gradient of the negative log-likelihood with respect to temperature.
+    /// Mean NLL of softmax(beta z) and its first and second derivatives with respect to beta = 1/T:
+    /// NLL_i = logsumexp(beta z_i) - beta z_{i, y_i}, dNLL_i/dbeta = E_p[z_i] - z_{i, y_i}, d2NLL_i/dbeta2 = Var_p[z_i].
     /// </summary>
-    /// <remarks>
-    /// NLL_i = -z_y/T + log(sum_k exp(z_k/T)), so dNLL_i/dT = (1/T^2) (z_y - sum_k p_k z_k).
-    /// Returns the sum over samples as a [1, 1] tensor.
-    /// </remarks>
-    private static Tensor<T> ComputeGradient(Tensor<T> logits, Tensor<T> trueLogitSum, Tensor<T> temperature)
+    private static (double Value, double Gradient, double Curvature) NllInverseTemperature(
+        double[] z, int[] y, int n, int k, double beta)
     {
-        var engine = AiDotNetEngine.Current;
-        var broadcastTemperature = engine.TensorBroadcastTo(temperature, logits._shape);
-        var probs = engine.TensorSoftmax(engine.TensorDivide(logits, broadcastTemperature), 1);
-        var expectedLogitSum = engine.ReduceSum(engine.TensorMultiply(probs, logits), new[] { 0, 1 }, keepDims: true);
-        var diff = engine.TensorSubtract(trueLogitSum, expectedLogitSum);
-        return engine.TensorDivide(engine.TensorDivide(diff, temperature), temperature);
+        double value = 0, gradient = 0, curvature = 0;
+        for (int i = 0; i < n; i++)
+        {
+            int row = i * k;
+            double max = double.NegativeInfinity;
+            for (int c = 0; c < k; c++)
+                max = Math.Max(max, beta * z[row + c]);
+
+            double sumExp = 0, sumZ = 0, sumZ2 = 0;
+            for (int c = 0; c < k; c++)
+            {
+                double e = Math.Exp(beta * z[row + c] - max);
+                sumExp += e;
+                sumZ += e * z[row + c];
+                sumZ2 += e * z[row + c] * z[row + c];
+            }
+
+            double meanZ = sumZ / sumExp;
+            double trueZ = z[row + y[i]];
+            value += max + Math.Log(sumExp) - beta * trueZ;
+            gradient += meanZ - trueZ;
+            curvature += Math.Max(0.0, sumZ2 / sumExp - meanZ * meanZ);
+        }
+
+        return (value / n, gradient / n, curvature / n);
     }
 }

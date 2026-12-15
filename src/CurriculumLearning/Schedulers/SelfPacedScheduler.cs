@@ -321,24 +321,31 @@ public class SelfPacedScheduler<T> : CurriculumSchedulerBase<T>, ISelfPacedSched
     }
 
     /// <summary>
-    /// Logarithmic regularizer for smoother transitions.
+    /// Logarithmic regularizer for smoother transitions (Jiang et al. 2014, "Self-Paced Learning with Diversity").
     /// </summary>
+    /// <remarks>
+    /// With <c>zeta = 1 - lambda</c>, the optimal weight is <c>v = log(loss + zeta) / log(zeta)</c> for
+    /// <c>loss &lt; lambda</c> and 0 otherwise, which lies in [0, 1] and decreases with the loss. The regularizer is
+    /// defined for <c>0 &lt; lambda &lt; 1</c>; once lambda reaches 1 it is held at its domain boundary
+    /// (<c>zeta</c> floored at 1e-6), so weights stay in [0, 1].
+    /// </remarks>
     private (bool, T) ComputeLogarithmicWeight(T loss)
     {
-        // v = max(0, log(lambda) - log(loss + epsilon)) / log(lambda)
-        var epsilon = NumOps.FromDouble(1e-10);
-        var logLambda = NumOps.Log(NumOps.Add(_currentLambda, epsilon));
-        var logLoss = NumOps.Log(NumOps.Add(loss, epsilon));
-
-        var diff = NumOps.Subtract(logLambda, logLoss);
-
-        if (NumOps.Compare(diff, NumOps.Zero) <= 0)
+        double lambda = NumOps.ToDouble(_currentLambda);
+        double l = Math.Max(0.0, NumOps.ToDouble(loss));
+        if (l >= lambda)
         {
             return (false, NumOps.Zero);
         }
 
-        var weight = NumOps.Divide(diff, logLambda);
-        return (true, weight);
+        double zeta = Math.Max(1.0 - lambda, 1e-6);
+        double weight = Math.Log(l + zeta) / Math.Log(zeta);
+        if (double.IsNaN(weight) || weight <= 0)
+        {
+            return (false, NumOps.Zero);
+        }
+
+        return (true, NumOps.FromDouble(Math.Min(1.0, weight)));
     }
 
     /// <summary>

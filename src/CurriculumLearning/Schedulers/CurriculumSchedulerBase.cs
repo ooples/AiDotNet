@@ -104,6 +104,9 @@ public abstract class CurriculumSchedulerBase<T> : ICurriculumScheduler<T>
     /// </summary>
     public virtual bool IsComplete => CurrentEpoch >= TotalEpochs;
 
+    /// <summary>Whether an optional fraction was left at its default (null, or default(T) for a value type).</summary>
+    private static bool IsUnset(T? value) => value is null || EqualityComparer<T>.Default.Equals(value, default(T));
+
     /// <summary>
     /// Initializes a new instance of the <see cref="CurriculumSchedulerBase{T}"/> class.
     /// </summary>
@@ -124,8 +127,11 @@ public abstract class CurriculumSchedulerBase<T> : ICurriculumScheduler<T>
         }
 
         TotalEpochs = totalEpochs;
-        MinFraction = minFraction ?? NumOps.FromDouble(0.1);
-        MaxFraction = maxFraction ?? NumOps.One;
+        // With an unconstrained T, "T? x = default" is plain T (0 for double), never null, so "??" never fired and
+        // both bounds became 0: every epoch of a default-built schedule trained on one sample. default(T) means
+        // "not given" here, as in SelfPacedScheduler/CompetenceBasedScheduler.
+        MinFraction = IsUnset(minFraction) ? NumOps.FromDouble(0.1) : minFraction ?? NumOps.FromDouble(0.1);
+        MaxFraction = IsUnset(maxFraction) ? NumOps.One : maxFraction ?? NumOps.One;
         _totalPhases = totalPhases ?? totalEpochs;
 
         // Validate fractions
