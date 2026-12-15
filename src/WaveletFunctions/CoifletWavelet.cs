@@ -255,6 +255,13 @@ public class CoifletWavelet<T> : WaveletFunctionBase<T>
     /// </remarks>
     public Vector<T> Reconstruct(Vector<T> approximation, Vector<T> detail)
     {
+        if (approximation.Length != detail.Length)
+        {
+            throw new ArgumentException(
+                $"Approximation ({approximation.Length}) and detail ({detail.Length}) bands must have the same length.",
+                nameof(detail));
+        }
+
         // The orthogonal inverse is the adjoint of the periodic analysis in Decompose.
         return WaveletEngineOps<T>.PeriodicSynthesis(approximation, detail, GetScalingCoefficients(), GetWaveletCoefficients());
     }

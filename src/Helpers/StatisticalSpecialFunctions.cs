@@ -50,24 +50,56 @@ internal static class StatisticalSpecialFunctions
         return HalfLogTwoPi + (x + 0.5) * Math.Log(t) - t + Math.Log(a);
     }
 
-    /// <summary>Γ(x), including negative non-integer arguments through the reflection formula.</summary>
-    public static double Gamma(double x)
+    /// <summary>log B(a, b).</summary>
+    public static double LogBeta(double a, double b)
     {
-        if (x <= 0.0 && Math.Floor(x) == x)
+        double small = Math.Min(a, b);
+        double large = Math.Max(a, b);
+        if (large > 1e6 && large > 1e6 * small)
         {
-            return double.NaN;
+            // a + b rounds toward the larger argument, so LogGamma(large) - LogGamma(small + large) is taken from
+            // Stirling's series instead: -small ln(large) - small (small - 1) / (2 large) + O(small^3 / large^2).
+            return LogGamma(small) - small * Math.Log(large) - small * (small - 1.0) / (2.0 * large);
         }
 
-        if (x < 0.5)
-        {
-            return Math.PI / (Math.Sin(Math.PI * x) * Gamma(1.0 - x));
-        }
-
-        return Math.Exp(LogGamma(x));
+        return LogGamma(a) + LogGamma(b) - LogGamma(a + b);
     }
 
-    /// <summary>log B(a, b).</summary>
-    public static double LogBeta(double a, double b) => LogGamma(a) + LogGamma(b) - LogGamma(a + b);
+    /// <summary>ln(1 + x), accurate when |x| is small.</summary>
+    public static double Log1p(double x)
+    {
+        if (Math.Abs(x) < 1e-4)
+        {
+            return x * (1.0 - x * (0.5 - x * (1.0 / 3.0 - x * 0.25)));
+        }
+
+        return Math.Log(1.0 + x);
+    }
+
+    // ln(1 + t) - t without cancellation for small |t|.
+    private static double Log1pMinus(double t)
+    {
+        if (Math.Abs(t) < 0.25)
+        {
+            double sum = 0.0;
+            double power = t * t;
+            for (int k = 2; k < 200; k++)
+            {
+                double term = (k % 2 == 0 ? -power : power) / k;
+                sum += term;
+                if (Math.Abs(term) < 1e-17 * Math.Abs(sum))
+                {
+                    break;
+                }
+
+                power *= t;
+            }
+
+            return sum;
+        }
+
+        return Math.Log(1.0 + t) - t;
+    }
 
     /// <summary>The error function, accurate to double precision.</summary>
     public static double Erf(double x)
@@ -214,6 +246,7 @@ internal static class StatisticalSpecialFunctions
     /// <summary>The regularized lower incomplete gamma function P(a, x).</summary>
     public static double RegularizedGammaP(double a, double x)
     {
+        if (double.IsNaN(a) || double.IsNaN(x)) return double.NaN;
         if (x <= 0.0) return 0.0;
         if (double.IsPositiveInfinity(x)) return 1.0;
         return x < a + 1.0 ? GammaSeries(a, x) : 1.0 - GammaContinuedFraction(a, x);
@@ -222,18 +255,44 @@ internal static class StatisticalSpecialFunctions
     /// <summary>The regularized upper incomplete gamma function Q(a, x) = 1 - P(a, x).</summary>
     public static double RegularizedGammaQ(double a, double x)
     {
+        if (double.IsNaN(a) || double.IsNaN(x)) return double.NaN;
         if (x <= 0.0) return 1.0;
         if (double.IsPositiveInfinity(x)) return 0.0;
         return x < a + 1.0 ? 1.0 - GammaSeries(a, x) : GammaContinuedFraction(a, x);
     }
 
+    // Both expansions need on the order of sqrt(a) terms near x = a, so the budget grows with a.
+    private static int GammaIterationBudget(double a) => 1000 + (int)Math.Min(1e8, 50.0 * Math.Sqrt(Math.Max(a, 1.0)));
+
+    // ln(x^a e^-x / Γ(a)). For large a the terms a ln x, x and ln Γ(a) are each far larger than their sum, so the
+    // prefix is regrouped as a (ln(1 + t) - t) + ln(a)/2 - ln(2π)/2 - stirling(a) with t = (x - a) / a.
+    private static double LogGammaPrefix(double a, double x)
+    {
+        // From a = 100 the first omitted Stirling term, 1/(1680 a^7), is below 1e-17.
+        if (a < 100.0)
+        {
+            return -x + a * Math.Log(x) - LogGamma(a);
+        }
+
+        double inv = 1.0 / a;
+        double inv2 = inv * inv;
+        double stirling = inv * (1.0 / 12.0 - inv2 * (1.0 / 360.0 - inv2 / 1260.0));
+        return a * Log1pMinus((x - a) / a) + 0.5 * Math.Log(a) - HalfLogTwoPi - stirling;
+    }
+
     private static double GammaSeries(double a, double x)
     {
+        int budget = GammaIterationBudget(a);
         double ap = a;
         double sum = 1.0 / a;
         double del = sum;
-        for (int n = 0; n < 100000; n++)
+        for (int n = 0; ; n++)
         {
+            if (n >= budget)
+            {
+                throw new InvalidOperationException("Incomplete gamma series did not converge.");
+            }
+
             ap += 1.0;
             del *= x / ap;
             sum += del;
@@ -243,18 +302,25 @@ internal static class StatisticalSpecialFunctions
             }
         }
 
-        return sum * Math.Exp(-x + a * Math.Log(x) - LogGamma(a));
+        // x^a e^-x / Γ(a + 1) * a * sum: the series is sum_n x^n / (a (a+1) ... (a+n)).
+        return sum * Math.Exp(LogGammaPrefix(a, x));
     }
 
     private static double GammaContinuedFraction(double a, double x)
     {
         const double tiny = 1e-300;
+        int budget = GammaIterationBudget(a);
         double b = x + 1.0 - a;
         double c = 1.0 / tiny;
         double d = 1.0 / b;
         double h = d;
-        for (int i = 1; i < 100000; i++)
+        for (int i = 1; ; i++)
         {
+            if (i >= budget)
+            {
+                throw new InvalidOperationException("Incomplete gamma continued fraction did not converge.");
+            }
+
             double an = -i * (i - a);
             b += 2.0;
             d = an * d + b;
@@ -270,7 +336,7 @@ internal static class StatisticalSpecialFunctions
             }
         }
 
-        return Math.Exp(-x + a * Math.Log(x) - LogGamma(a)) * h;
+        return Math.Exp(LogGammaPrefix(a, x)) * h;
     }
 
     /// <summary>The regularized incomplete beta function I_x(a, b).</summary>
@@ -283,6 +349,7 @@ internal static class StatisticalSpecialFunctions
     /// </summary>
     public static double RegularizedIncompleteBeta(double a, double b, double x, double y)
     {
+        if (double.IsNaN(a) || double.IsNaN(b) || double.IsNaN(x) || double.IsNaN(y)) return double.NaN;
         if (x <= 0.0) return 0.0;
         if (y <= 0.0) return 1.0;
         if (x < (a + 1.0) / (a + b + 2.0))
@@ -297,8 +364,13 @@ internal static class StatisticalSpecialFunctions
     public static double RegularizedIncompleteBetaComplement(double a, double b, double x, double y) =>
         RegularizedIncompleteBeta(b, a, y, x);
 
+    // x^a y^b / B(a, b), with ln x and ln y taken from whichever of x, y is the accurate small value, so
+    // y = 1 - x rounding to 1 does not drop b ln(1 - x) when b is huge.
     private static double BetaFront(double a, double b, double x, double y) =>
-        Math.Exp(a * Math.Log(x) + b * Math.Log(y) - LogBeta(a, b));
+        Math.Exp(a * LogOf(x, y) + b * LogOf(y, x) - LogBeta(a, b));
+
+    private static double LogOf(double value, double complement) =>
+        value <= 0.5 ? Math.Log(value) : Log1p(-complement);
 
     private static double BetaContinuedFraction(double a, double b, double x)
     {
@@ -375,6 +447,10 @@ internal static class StatisticalSpecialFunctions
 
         if (df == 1.0)
         {
+            // Centered form near the median; in the tails the cotangent of the tail probability itself, so p - 0.5
+            // rounding to -0.5 does not collapse distinct small probabilities.
+            if (p < 0.25) return -1.0 / Math.Tan(Math.PI * p);
+            if (p > 0.75) return 1.0 / Math.Tan(Math.PI * (1.0 - p));
             return Math.Tan(Math.PI * (p - 0.5));
         }
 
@@ -412,6 +488,7 @@ internal static class StatisticalSpecialFunctions
     /// <summary>The inverse of P(a, x) in x (the quantile of a unit-rate gamma distribution with shape a).</summary>
     public static double InverseRegularizedGammaP(double a, double p)
     {
+        if (double.IsNaN(p) || double.IsNaN(a)) return double.NaN;
         if (p <= 0.0) return 0.0;
         if (p >= 1.0) return double.PositiveInfinity;
 
@@ -441,13 +518,14 @@ internal static class StatisticalSpecialFunctions
     /// <summary>The inverse of I_x(a, b) in x (the quantile of a Beta(a, b) distribution).</summary>
     public static double InverseRegularizedIncompleteBeta(double a, double b, double p)
     {
+        if (double.IsNaN(p) || double.IsNaN(a) || double.IsNaN(b)) return double.NaN;
         if (p <= 0.0) return 0.0;
         if (p >= 1.0) return 1.0;
 
         double logBeta = LogBeta(a, b);
         Func<double, double> pdf = x => x <= 0.0 || x >= 1.0
             ? 0.0
-            : Math.Exp((a - 1.0) * Math.Log(x) + (b - 1.0) * Math.Log(1.0 - x) - logBeta);
+            : Math.Exp((a - 1.0) * Math.Log(x) + (b - 1.0) * Log1p(-x) - logBeta);
 
         double mean = a / (a + b);
         double start;
@@ -551,37 +629,71 @@ internal static class StatisticalSpecialFunctions
     }
 
     /// <summary>
-    /// The modified Bessel function of the second kind K_ν(x) for x &gt; 0 and any real ν, from the integral
-    /// K_ν(x) = ∫₀^∞ exp(-x cosh t) cosh(ν t) dt. The integrand is analytic in a strip around the real axis
-    /// and decays double-exponentially, so the trapezoidal rule converges geometrically.
+    /// ln K_ν(x), the log of the modified Bessel function of the second kind, for x &gt; 0 and any real ν, from
+    /// K_ν(x) = ∫₀^∞ exp(-x cosh t) cosh(ν t) dt. The integrand is analytic in a strip around the real axis and
+    /// decays double-exponentially, so the trapezoidal rule converges geometrically; the step is tied to the width
+    /// of the integrand's peak and halved until two estimates agree. Working relative to the peak keeps the result
+    /// finite where K_ν itself overflows (small x, large ν) or underflows (large x).
     /// </summary>
-    public static double BesselK(double nu, double x)
+    public static double LogBesselK(double nu, double x)
     {
-        if (!(x > 0.0))
+        if (double.IsNaN(nu) || double.IsNaN(x) || x < 0.0)
         {
-            return x == 0.0 ? double.PositiveInfinity : double.NaN;
+            return double.NaN;
         }
 
-        if (x > 745.0)
+        if (x == 0.0)
         {
-            return 0.0;
+            return double.PositiveInfinity;
         }
 
         nu = Math.Abs(nu);
-        const double h = 0.1;
-        double peak = nu > 0.0 ? Math.Log(nu / x + Math.Sqrt(nu * nu / (x * x) + 1.0)) : 0.0;
-        double sum = 0.5 * Math.Exp(-x);
-        for (int k = 1; k < 1000000; k++)
+
+        // Peak of -x cosh t + ν t at sinh t = ν / x; its curvature x cosh t sets the peak width.
+        double ratio = nu / x;
+        double peak = Math.Log(ratio + Math.Sqrt(ratio * ratio + 1.0));
+        double peakLog = LogBesselIntegrand(nu, x, peak);
+        double curvature = x * Math.Sqrt(1.0 + ratio * ratio);
+        double h = Math.Min(0.1, 0.5 / Math.Sqrt(curvature));
+
+        // The peak-normalized integrals are compared, not their logs: ln K can be in the thousands, where a
+        // relative test on the log would accept a large relative error in K.
+        double previous = double.NaN;
+        for (int refinement = 0; refinement < 30; refinement++)
+        {
+            double integral = TrapezoidBesselSum(nu, x, h, peak, peakLog) * h;
+            if (!double.IsNaN(previous) && Math.Abs(integral - previous) <= 1e-14 * integral)
+            {
+                return peakLog + Math.Log(integral);
+            }
+
+            previous = integral;
+            h *= 0.5;
+        }
+
+        return peakLog + Math.Log(previous);
+    }
+
+    // ln(exp(-x cosh t) cosh(ν t)).
+    private static double LogBesselIntegrand(double nu, double x, double t) =>
+        -x * Math.Cosh(t) + nu * t + Math.Log(0.5 * (1.0 + Math.Exp(-2.0 * nu * t)));
+
+    // Sum over the grid t = k h, k >= 0 (half weight at 0), of the integrand divided by its peak value. Terms after
+    // the peak stop once they fall below e^-45 of the peak; the comparison is in log space so it cannot underflow.
+    private static double TrapezoidBesselSum(double nu, double x, double h, double peak, double peakLog)
+    {
+        double sum = 0.5 * Math.Exp(LogBesselIntegrand(nu, x, 0.0) - peakLog);
+        for (long k = 1; k < 100000000; k++)
         {
             double t = k * h;
-            double term = Math.Exp(-x * Math.Cosh(t) + nu * t) * 0.5 * (1.0 + Math.Exp(-2.0 * nu * t));
-            sum += term;
-            if (t > peak && term < 1e-18 * sum)
+            double relative = LogBesselIntegrand(nu, x, t) - peakLog;
+            sum += Math.Exp(relative);
+            if (t > peak && relative < -45.0)
             {
                 break;
             }
         }
 
-        return sum * h;
+        return sum;
     }
 }

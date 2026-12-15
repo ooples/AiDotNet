@@ -28,6 +28,15 @@ public static class StatisticsHelper<T>
     /// <summary>Zero-copy rank-1 tensor view of <paramref name="values"/>.</summary>
     private static Tensor<T> AsTensor(Vector<T> values) => values.AsTensor();
 
+    // The interval methods derive their own degrees of freedom from the sample size; with too few samples the
+    // t quantile is undefined, so the interval is unavailable (NaN bounds) rather than an exception the caller
+    // did not ask for. Direct calls to CalculateTValue / CalculateInverseStudentTCDF keep their argument check.
+    private static T InverseStudentTOrNaN(int degreesOfFreedom, T probability) =>
+        degreesOfFreedom <= 0 ? _numOps.FromDouble(double.NaN) : CalculateInverseStudentTCDF(degreesOfFreedom, probability);
+
+    private static T TValueOrNaN(int degreesOfFreedom, T confidenceLevel) =>
+        degreesOfFreedom <= 0 ? _numOps.FromDouble(double.NaN) : CalculateTValue(degreesOfFreedom, confidenceLevel);
+
     private static double[] ToDoubles(Vector<T> values) => values.AsTensor().Cast<double>().ToArray();
 
     /// <summary>Sum of t^3 - t over the groups of tied values (t = group size), the usual rank-test tie term.</summary>
@@ -576,11 +585,10 @@ public static class StatisticsHelper<T>
         // s_p^2 = ((n1-1)s1^2 + (n2-1)s2^2) / (n1+n2-2) goes with df = n1+n2-2. Welch's unpooled standard
         // error must not be paired with the pooled df, which matches neither test.
         int degreesOfFreedom = leftY.Length + rightY.Length - 2;
-        T pooledVariance = _numOps.Divide(
-            _numOps.Add(
-                _numOps.Multiply(_numOps.FromDouble(leftY.Length - 1), leftVariance),
-                _numOps.Multiply(_numOps.FromDouble(rightY.Length - 1), rightVariance)),
-            _numOps.FromDouble(degreesOfFreedom));
+        // Weights applied before adding, so two variances near the type's maximum do not overflow the sum.
+        T pooledVariance = _numOps.Add(
+            _numOps.Multiply(_numOps.FromDouble((leftY.Length - 1) / (double)degreesOfFreedom), leftVariance),
+            _numOps.Multiply(_numOps.FromDouble((rightY.Length - 1) / (double)degreesOfFreedom), rightVariance));
         T pooledStandardError = _numOps.Sqrt(_numOps.Multiply(
             pooledVariance,
             _numOps.Add(
@@ -1487,24 +1495,6 @@ public static class StatisticsHelper<T>
         // Two-tailed p-value P(|T| > |t|) = 2 * P(T > |t|).
         double t = Math.Abs(_numOps.ToDouble(tStatistic));
         return _numOps.FromDouble(Math.Min(1.0, 2.0 * StatisticalSpecialFunctions.StudentTSurvival(t, degreesOfFreedom)));
-    }
-
-    /// <summary>
-    /// Calculates the p-value from a given z-score in a normal distribution.
-    /// </summary>
-    /// <param name="zScore">The z-score (standard score) to convert to a p-value.</param>
-    /// <returns>The two-tailed p-value corresponding to the given z-score.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> A p-value tells you how likely your observed data would be if there was no real effect.
-    /// Smaller p-values (typically &lt; 0.05) suggest that your observed data is unlikely to occur by chance alone.
-    /// The z-score measures how many standard deviations a data point is from the mean.
-    /// </para>
-    /// </remarks>
-    private static T CalculatePValueFromZScore(T zScore)
-    {
-        // Twice the tail area, from erfc so small p-values keep their relative accuracy.
-        return _numOps.FromDouble(StatisticalSpecialFunctions.NormalTwoSidedPValue(_numOps.ToDouble(zScore)));
     }
 
     /// <summary>
@@ -2440,8 +2430,8 @@ public static class StatisticsHelper<T>
                 CalculateInverseLaplaceCDF(median, mad, upperProbability)
             ),
             DistributionType.Student => (
-                CalculateInverseStudentTCDF(values.Length - 1, lowerProbability),
-                CalculateInverseStudentTCDF(values.Length - 1, upperProbability)
+                InverseStudentTOrNaN(values.Length - 1, lowerProbability),
+                InverseStudentTOrNaN(values.Length - 1, upperProbability)
             ),
             DistributionType.LogNormal => (
                 _numOps.Exp(CalculateInverseNormalCDF(
@@ -2748,6 +2738,9 @@ public static class StatisticsHelper<T>
     /// </remarks>
     public static T CalculateStudentPDF(T x, T mean, T stdDev, int df)
     {
+        // A nonpositive scale has no density, the same convention as CalculateNormalPDF.
+        if (_numOps.LessThanOrEquals(stdDev, _numOps.Zero)) return _numOps.Zero;
+
         T t = _numOps.Divide(_numOps.Subtract(x, mean), stdDev);
 
         T numerator = Gamma(_numOps.Divide(_numOps.Add(_numOps.FromDouble(df), _numOps.One), _numOps.FromDouble(2.0)));
@@ -2957,7 +2950,7 @@ public static class StatisticsHelper<T>
                 upperBound = laplaceValue;
                 break;
             case DistributionType.Student:
-                var tValue = CalculateInverseStudentTCDF(values.Length - 1, _numOps.Subtract(_numOps.One, _numOps.Divide(_numOps.Subtract(_numOps.One, confidenceLevel), _numOps.FromDouble(2))));
+                var tValue = InverseStudentTOrNaN(values.Length - 1, _numOps.Subtract(_numOps.One, _numOps.Divide(_numOps.Subtract(_numOps.One, confidenceLevel), _numOps.FromDouble(2))));
                 var tMarginOfError = _numOps.Multiply(tValue, _numOps.Divide(stdDev, _numOps.Sqrt(_numOps.FromDouble(values.Length))));
                 lowerBound = _numOps.Subtract(mean, tMarginOfError);
                 upperBound = _numOps.Add(mean, tMarginOfError);
@@ -3121,7 +3114,7 @@ public static class StatisticsHelper<T>
         T mse = _numOps.Divide(sumSquaredErrors, _numOps.FromDouble(n - 2));
         T standardError = _numOps.Sqrt(mse);
 
-        T tValue = CalculateTValue(n - 2, confidenceLevel);
+        T tValue = TValueOrNaN(n - 2, confidenceLevel);
         T margin = _numOps.Multiply(tValue, standardError);
 
         return (_numOps.Subtract(meanPredicted, margin), _numOps.Add(meanPredicted, margin));
@@ -3346,7 +3339,7 @@ public static class StatisticsHelper<T>
         // Adjusted Fisher-Pearson skewness (scipy.stats.skew(bias=False), Excel SKEW):
         // n / ((n-1)(n-2)) * sum(z^3) with z standardized by the sample standard deviation.
         T skewness = n > 2
-            ? _numOps.Divide(_numOps.Multiply(_numOps.FromDouble(n), skewnessSum), _numOps.Multiply(_numOps.FromDouble(n - 1), _numOps.FromDouble(n - 2)))
+            ? _numOps.Multiply(_numOps.Divide(skewnessSum, _numOps.FromDouble(n - 1)), _numOps.FromDouble(n / (double)(n - 2)))
             : _numOps.Zero;
         T kurtosis = n > 3 ?
             _numOps.Subtract(
@@ -3389,7 +3382,7 @@ public static class StatisticsHelper<T>
         T mean = predicted.Average();
         T stdDev = CalculateStandardDeviation(predicted);
         T factor = _numOps.FromDouble(Math.Sqrt(1 + 1.0 / n));
-        T tValue = CalculateTValue(n - 1, confidenceLevel);
+        T tValue = TValueOrNaN(n - 1, confidenceLevel);
         T margin = _numOps.Multiply(tValue, _numOps.Multiply(stdDev, factor));
 
         return (_numOps.Subtract(mean, margin), _numOps.Add(mean, margin));
@@ -3420,7 +3413,7 @@ public static class StatisticsHelper<T>
         T mean = predicted.Average();
         T mse = CalculateMeanSquaredError(actual, predicted);
         T factor = _numOps.FromDouble(Math.Sqrt(1 + 1.0 / n));
-        T tValue = CalculateTValue(n - 1, confidenceLevel);
+        T tValue = TValueOrNaN(n - 1, confidenceLevel);
         T margin = _numOps.Multiply(tValue, _numOps.Multiply(_numOps.Sqrt(mse), factor));
 
         return (_numOps.Subtract(mean, margin), _numOps.Add(mean, margin));
@@ -3579,7 +3572,7 @@ public static class StatisticsHelper<T>
         var moments = Engine.TensorStdMean(Engine.TensorSubtractScalar(paired, anchor), new[] { 0 }, 1, false);
         T jackknifeEstimate = _numOps.Add(anchor, moments.Item2.GetFlat(0));
         T jackknifeStdError = _numOps.Divide(moments.Item1.GetFlat(0), _numOps.Sqrt(_numOps.FromDouble(n)));
-        T tValue = CalculateTValue(n - 1, _numOps.FromDouble(0.95));
+        T tValue = TValueOrNaN(n - 1, _numOps.FromDouble(0.95));
         T margin = _numOps.Multiply(tValue, jackknifeStdError);
 
         return (_numOps.Subtract(jackknifeEstimate, margin), _numOps.Add(jackknifeEstimate, margin));

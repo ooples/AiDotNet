@@ -179,7 +179,7 @@ public class BetaDistribution<T> : DistributionBase<T>
     public override T InverseCdf(T p)
     {
         double pVal = NumOps.ToDouble(p);
-        if (pVal < 0 || pVal > 1)
+        if (double.IsNaN(pVal) || pVal < 0 || pVal > 1)
             throw new ArgumentOutOfRangeException(nameof(p), "Probability must be in [0, 1].");
 
         if (pVal == 0) return Zero;

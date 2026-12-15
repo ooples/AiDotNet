@@ -132,7 +132,7 @@ public class GammaDistribution<T> : DistributionBase<T>
     public override T InverseCdf(T p)
     {
         double pVal = NumOps.ToDouble(p);
-        if (pVal < 0 || pVal > 1)
+        if (double.IsNaN(pVal) || pVal < 0 || pVal > 1)
             throw new ArgumentOutOfRangeException(nameof(p), "Probability must be in [0, 1].");
 
         if (pVal == 0) return Zero;
@@ -143,6 +143,15 @@ public class GammaDistribution<T> : DistributionBase<T>
 
         // Newton on log P(alpha, x) (or log Q in the upper half) with a bisection bracket, so the quantile
         // converges in relative terms however small p is (scipy.stats.gamma.ppf).
+        // Far in the lower tail P(alpha, x) = x^alpha / Γ(alpha + 1) (1 + O(x)), so the unit-rate quantile is taken
+        // in log form and the rate applied before exponentiating: the unit-rate value can underflow a double while
+        // the scaled quantile is representable.
+        double logUnitQuantile = (Math.Log(pVal) + StatisticalSpecialFunctions.LogGamma(alpha + 1.0)) / alpha;
+        if (logUnitQuantile < -600.0)
+        {
+            return NumOps.FromDouble(Math.Exp(logUnitQuantile - Math.Log(beta)));
+        }
+
         return NumOps.FromDouble(StatisticalSpecialFunctions.InverseRegularizedGammaP(alpha, pVal) / beta);
     }
 

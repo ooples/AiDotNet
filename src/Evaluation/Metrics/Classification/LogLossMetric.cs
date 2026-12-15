@@ -181,6 +181,13 @@ public class LogLossMetric<T> : IProbabilisticClassificationMetric<T>
         if (confidenceLevel <= 0 || confidenceLevel >= 1)
             throw new ArgumentOutOfRangeException(nameof(confidenceLevel), "Confidence level must be between 0 and 1 (exclusive).");
 
+        // Map multiclass labels to column indices once, from the full data, so every bootstrap draw keeps the same
+        // class-to-column correspondence (a draw may miss classes and could not infer the mapping on its own).
+        if (numClasses > 2 && actuals.Length > 0)
+        {
+            actuals = EvaluationTensorOps<T>.ClassIndexLabels(EvaluationTensorOps<T>.ToTensor(actuals), numClasses).ToArray();
+        }
+
         var value = Compute(probabilities, actuals, numClasses);
         var (lower, upper) = ComputeBootstrapCI(probabilities, actuals, numClasses, bootstrapSamples, confidenceLevel, randomSeed);
 

@@ -204,12 +204,14 @@ public class MaternKernel<T> : IKernelFunction<T>
     /// <returns>The kernel value.</returns>
     private double ComputeMatern(double r)
     {
-        if (r < 1e-10)
+        // Only an exact zero distance takes the limit: for small ν the kernel is still far below the variance at
+        // distances a fixed cutoff would treat as zero.
+        if (r <= 0.0)
         {
             return _variance;
         }
 
-        // General case using Bessel function approximation
+        // General case through the log of the Bessel function
         return ComputeGeneralMatern(r / _lengthScale);
     }
 
@@ -221,21 +223,16 @@ public class MaternKernel<T> : IKernelFunction<T>
     {
         double z = Math.Sqrt(2.0 * _nu) * scaledR;
 
-        if (z < 1e-10)
+        if (z <= 0.0)
         {
             return _variance;
         }
 
-        double besselK = StatisticalSpecialFunctions.BesselK(_nu, z);
-        if (besselK == 0.0)
-        {
-            return 0.0;
-        }
-
-        // Combined in log space: z^ν and K_ν(z) can each overflow or underflow on their own.
+        // Combined in log space, signal variance included: z^ν and K_ν(z) can each overflow or underflow on
+        // their own (small z with large ν, or large z) while the kernel value is representable.
         double logValue = (1.0 - _nu) * Math.Log(2.0) - StatisticalSpecialFunctions.LogGamma(_nu)
-                          + _nu * Math.Log(z) + Math.Log(besselK);
-        return _variance * Math.Exp(logValue);
+                          + _nu * Math.Log(z) + StatisticalSpecialFunctions.LogBesselK(_nu, z);
+        return _variance > 0.0 ? Math.Exp(logValue + Math.Log(_variance)) : _variance * Math.Exp(logValue);
     }
 
     /// <summary>

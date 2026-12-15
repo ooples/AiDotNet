@@ -89,7 +89,11 @@ public class MatthewsCorrelationCoefficientMetric<T> : IClassificationMetric<T>
     }
 
     /// <inheritdoc/>
-    public T Compute(ReadOnlySpan<T> predictions, ReadOnlySpan<T> actuals)
+    public T Compute(ReadOnlySpan<T> predictions, ReadOnlySpan<T> actuals) => Compute(predictions, actuals, validatePositiveLabel: true);
+
+    // validatePositiveLabel is off for bootstrap draws: the caller's input was already checked, and a draw may
+    // legitimately miss the positive class.
+    private T Compute(ReadOnlySpan<T> predictions, ReadOnlySpan<T> actuals, bool validatePositiveLabel)
     {
         if (predictions.Length != actuals.Length)
         {
@@ -111,7 +115,7 @@ public class MatthewsCorrelationCoefficientMetric<T> : IClassificationMetric<T>
         // MCC is symmetric in which class is called positive, so for two classes Gorodkin's formula below equals
         // the binary (TP*TN - FP*FN) form whatever the labels are; tying it to the label 1 returned 0 for {0, 2}.
         // An explicit positive label that never occurs is a caller error (scikit-learn raises the same way).
-        if (classCount == 2 && _hasExplicitPositiveLabel
+        if (validatePositiveLabel && classCount == 2 && _hasExplicitPositiveLabel
             && NumOps.Compare(classes[0], _positiveLabel) != 0 && NumOps.Compare(classes[1], _positiveLabel) != 0)
         {
             throw new ArgumentException("The positive label does not occur in the predictions or the actuals.");
@@ -200,7 +204,7 @@ public class MatthewsCorrelationCoefficientMetric<T> : IClassificationMetric<T>
                 sampledActual[i] = actualArray[idx];
             }
 
-            bootstrapValues.Add(Compute(sampledPred, sampledActual));
+            bootstrapValues.Add(Compute(sampledPred, sampledActual, validatePositiveLabel: false));
         }
 
         double alpha = 1 - confidenceLevel;
