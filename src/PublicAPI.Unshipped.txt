@@ -28447,9 +28447,7 @@ AiDotNet.Diffusion.Schedulers.DPMSolverSDEScheduler<T>.ScaleModelInput(AiDotNet.
 *REMOVED*AiDotNet.Audio.Features.ChromaOptions.NumOctaves.set -> void
 override AiDotNet.ComputerVision.Segmentation.Common.SegmentationModelBase<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 *REMOVED*AiDotNet.Clustering.Options.OnlineKMeansOptions<T>.LearningRate.get -> double
-*REMOVED*AiDotNet.Clustering.Options.OnlineKMeansOptions<T>.LearningRate.set -> void
 AiDotNet.Clustering.Options.OnlineKMeansOptions<T>.LearningRate.get -> double?
-AiDotNet.Clustering.Options.OnlineKMeansOptions<T>.LearningRate.set -> void
 *REMOVED*AiDotNet.SurvivalAnalysis.CoxProportionalHazards<T>.CoxProportionalHazards(double learningRate = 0.01, int maxIterations = 1000, double tolerance = 1E-06, double l2Penalty = 0, int? seed = null) -> void
 AiDotNet.SurvivalAnalysis.CoxProportionalHazards<T>.CoxProportionalHazards(int maxIterations = 100, double tolerance = 1E-06, double l2Penalty = 0, int? seed = null, AiDotNet.Enums.CoxTieMethod ties = AiDotNet.Enums.CoxTieMethod.Efron) -> void
 AiDotNet.Enums.CoxTieMethod
