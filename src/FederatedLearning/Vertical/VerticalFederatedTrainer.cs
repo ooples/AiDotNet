@@ -212,8 +212,20 @@ public class VerticalFederatedTrainer<T> : FederatedLearningComponentBase<T>, IV
             AlignmentTime = stopwatch.Elapsed
         };
 
-        // Initialize split model
+        // Initialize split model. Every party's bottom model must emit the embedding width the top model is built
+        // for; a mismatch otherwise surfaced later as an opaque tensor slice error in TrainEpoch.
         int embDim = _options.SplitModel.EmbeddingDimension;
+        foreach (var party in _parties)
+        {
+            if (party.EmbeddingDimension != embDim)
+            {
+                throw new InvalidOperationException(
+                    $"Party '{party.PartyId}' produces {party.EmbeddingDimension}-dimensional embeddings, but " +
+                    $"SplitModelOptions.EmbeddingDimension is {embDim}. Use the same embedding dimension for every " +
+                    "party and the split model.");
+            }
+        }
+
         _splitModel = new SplitNeuralNetwork<T>(
             _parties.Count, embDim, 1, _options.SplitModel, _options.RandomSeed);
 
@@ -293,11 +305,12 @@ public class VerticalFederatedTrainer<T> : FederatedLearningComponentBase<T>, IV
                 lossGradient = _labelProtector.ProtectGradients(lossGradient);
             }
 
+            // Backward through the top model to get per-party gradients BEFORE the top model steps: the gradients
+            // the parties receive must come from the weights that produced this loss, not the already-updated ones
+            var partyGradients = _splitModel.BackwardTopModel(lossGradient, batchEmbeddings);
+
             // Update top model parameters
             _splitModel.UpdateFromGradient(lossGradient, _options.LearningRate);
-
-            // Backward through top model to get per-party gradients
-            var partyGradients = _splitModel.BackwardTopModel(lossGradient, batchEmbeddings);
 
             // Send gradients to each party (optionally encrypted)
             for (int p = 0; p < _parties.Count; p++)
