@@ -334,10 +334,18 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
     {
         int batchSize = input.Rank == 3 ? input.Shape[0] : 1;
         int instanceSize = batchSize > 0 ? input.Length / batchSize : 0;
-        if (numFeatures <= 0 || instanceSize < numFeatures || instanceSize % numFeatures != 0)
+        if (numFeatures <= 0 || instanceSize < numFeatures)
             throw new ArgumentException(
-                $"RevIN needs whole time steps for every feature: each of the {batchSize} instance(s) has {instanceSize} values for {numFeatures} features.",
+                $"RevIN needs at least one time step for every feature: each of the {batchSize} instance(s) has {instanceSize} values for {numFeatures} features.",
                 nameof(input));
+        if (instanceSize % numFeatures != 0)
+        {
+            if (batchSize != 1)
+                throw new ArgumentException(
+                    $"RevIN needs whole time steps for every feature in a batch: each of the {batchSize} instances has {instanceSize} values for {numFeatures} features.",
+                    nameof(input));
+            return NormalizePartialStepInstance(input, numFeatures, epsilon, out mean, out std);
+        }
 
         int steps = instanceSize / numFeatures;
         var series = Engine.Reshape(input.IsContiguous ? input : input.Contiguous(), new[] { batchSize, steps, numFeatures });
@@ -354,6 +362,76 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
         mean = meanT;
         std = stdT;
         return Engine.Reshape(normalized, (int[])input._shape.Clone());
+    }
+
+    /// <summary>
+    /// <see cref="NormalizePerInstanceFeatureOnTape"/> for ONE flat instance whose trailing time step is partial: element i
+    /// belongs to feature i % F, the last step reaches only some features, and each feature is normalized by its OWN
+    /// sample count (one more for the features the partial step reaches).
+    /// </summary>
+    /// <remarks>
+    /// The flat input is zero-padded to whole steps and a 0/1 mask of the same layout keeps the padding out of every
+    /// sum, so the mean is sum(x) / count and the variance sum(mask (x - mean)^2) / count per feature. When a direct sum
+    /// overflows (Half), the statistics are taken in units of c = max |x| + 1 instead, as the whole-step path does.
+    /// </remarks>
+    private Tensor<T> NormalizePartialStepInstance(
+        Tensor<T> input, int numFeatures, double epsilon, out Tensor<T> mean, out Tensor<T> std)
+    {
+        int length = input.Length;
+        int steps = (length + numFeatures - 1) / numFeatures;
+        int padding = steps * numFeatures - length;
+        var flat = Engine.Reshape(input.IsContiguous ? input : input.Contiguous(), new[] { length });
+
+        Tensor<T> mask;
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        {
+            mask = Engine.Reshape(
+                Engine.TensorConcatenate(new[]
+                {
+                    Engine.TensorFullLike(new Tensor<T>(new[] { length }), NumOps.One),
+                    new Tensor<T>(new[] { padding }),
+                }, 0),
+                new[] { 1, steps, numFeatures });
+        }
+
+        var counts = Engine.ReduceSum(mask, new[] { 1 }, true);                       // [1, 1, features]
+
+        Tensor<T> Normalize(Tensor<T> values, T eps, out Tensor<T> meanT, out Tensor<T> stdT)
+        {
+            var series = Engine.Reshape(
+                Engine.TensorConcatenate(new[] { values, new Tensor<T>(new[] { padding }) }, 0),
+                new[] { 1, steps, numFeatures });
+            meanT = Engine.TensorDivide(Engine.ReduceSum(series, new[] { 1 }, true), counts);
+            var centered = Engine.TensorMultiply(Engine.TensorSubtract(series, meanT), mask);
+            var varianceT = Engine.TensorDivide(
+                Engine.ReduceSum(Engine.TensorMultiply(centered, centered), new[] { 1 }, true), counts);
+            stdT = Engine.TensorSqrt(Engine.TensorAddScalar(varianceT, eps));
+            var normalized = Engine.Reshape(Engine.TensorDivide(centered, stdT), new[] { steps * numFeatures });
+            return Engine.TensorNarrow(normalized, 0, 0, length).Contiguous();
+        }
+
+        var result = Normalize(flat, NumOps.FromDouble(epsilon), out var directMean, out var directStd);
+        bool finite;
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        {
+            finite = (TensorReductionHelper.AllFinite(Engine, directMean) && TensorReductionHelper.AllFinite(Engine, directStd))
+                || !TensorReductionHelper.AllFinite(Engine, flat);
+        }
+
+        if (!finite)
+        {
+            T scale;
+            using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+                scale = NumOps.Add(Engine.TensorMaxValue(Engine.TensorAbs(flat)), NumOps.One);
+            T unitEpsilon = NumOps.Divide(NumOps.FromDouble(epsilon), NumOps.Multiply(scale, scale));
+            result = Normalize(Engine.TensorDivideScalar(flat, scale), unitEpsilon, out var unitMean, out var unitStd);
+            directMean = Engine.TensorMultiplyScalar(unitMean, scale);
+            directStd = Engine.TensorMultiplyScalar(unitStd, scale);
+        }
+
+        mean = directMean;
+        std = directStd;
+        return Engine.Reshape(result, (int[])input._shape.Clone());
     }
 
     /// <summary>
