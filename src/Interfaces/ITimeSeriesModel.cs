@@ -84,8 +84,12 @@ public interface ITimeSeriesModel<T> : IFullModel<T, Matrix<T>, Vector<T>>
     /// </list>
     /// <para>
     /// An input of the wrong length is rejected with an <see cref="System.ArgumentException"/>. To forecast the values
-    /// after a history in any model, use <c>Forecast(history, steps)</c>, whose input is always the observed history,
-    /// oldest first.
+    /// after a history, use <c>Forecast(history, steps)</c> (on models derived from <c>TimeSeriesModelBase</c>), whose
+    /// input is the observed history, oldest first. That needs no other input, so it is not available to every
+    /// configuration: a model fitted with exogenous regressors (BSTS with regressors, NeuralNetworkARIMA with
+    /// exogenous variables) or on several series (multivariate StateSpace, VAR) throws there, and is forecast through
+    /// its exogenous or multivariate prediction API instead (<c>Predict</c> with the future regressor rows, or the
+    /// model's multivariate <c>Forecast</c>).
     /// </para>
     /// <para><b>For Beginners:</b> This lets you get a prediction for a single point in time
     /// rather than a whole series of predictions at once. It's like asking "What's the forecast

@@ -530,6 +530,10 @@ public partial class SARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMo
             new Vector<T>(new[] { _constant }), _arCoefficients, _maCoefficients, _sarCoefficients, _smaCoefficients);
     }
 
+    // Predict(history, horizon) is Forecast(history, horizon): PredictSingle does not take a history (it takes lags newest first and recent errors),
+    // so the generic recursion, which hands PredictSingle the history, is not this model's history prediction.
+    private protected override bool LookbackPredictIsForecast => true;
+
     /// <summary>
     /// Predicts a single value based on the input vector.
     /// </summary>

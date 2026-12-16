@@ -816,7 +816,7 @@ public partial class ARModel<T> : TimeSeriesModelBase<T>
     /// <summary>
     /// Predicts a single value based on a single input vector.
     /// </summary>
-    /// <param name="input">The observed history, oldest first, at least AROrder values: the value after its last one is predicted (the history is taken to end at time <c>input.Length - 1</c>).</param>
+    /// <param name="input">The observed history, oldest first, at least AROrder values: the value after its last one is predicted. A history shorter than the training series is taken to end where training ended (its next value is at the training length), and one at least as long is taken to start at time zero (its next value is at <c>input.Length</c>); the trend and seasonal terms are evaluated at that time.</param>
     /// <returns>The predicted value for that time point.</returns>
     /// <remarks>
     /// <para>

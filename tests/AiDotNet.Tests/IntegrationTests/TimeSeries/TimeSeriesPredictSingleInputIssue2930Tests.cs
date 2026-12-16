@@ -136,4 +136,73 @@ public class TimeSeriesPredictSingleInputIssue2930Tests
         var error = Assert.Throws<ArgumentException>(() => model.PredictSingle(y));
         Assert.Contains("too long", error.Message);
     }
+
+    [Fact]
+    [Trait("category", "integration")]
+    public void Arima_WithoutArLags_RejectsANonEmptyInput()
+    {
+        var (x, y) = IssueSeries();
+        var model = new ARIMAModel<double>(new ARIMAOptions<double> { P = 0, SeasonalP = 0, Q = 1 });
+        model.Train(x, y);
+
+        // A pure MA fit used to take any history and return its constant.
+        Assert.Throws<ArgumentException>(() => model.PredictSingle(y));
+        Assert.False(double.IsNaN(model.PredictSingle(new Vector<double>(0))));
+    }
+
+    [Fact]
+    [Trait("category", "integration")]
+    public void HistoryPredict_GoesThroughForecast_ForModelsWhosePredictSingleTakesNoHistory()
+    {
+        var (x, y) = IssueSeries();
+        Vector<double> history = y.GetSubVector(100, 20);
+
+        var sarima = new SARIMAModel<double>(new SARIMAOptions<double>
+        {
+            P = 1, D = 0, Q = 0, SeasonalP = 0, SeasonalD = 0, SeasonalQ = 0, AutoDetectSeasonality = false,
+        });
+        sarima.Train(x, y);
+        // PredictSingle rejects a 20-value history; Predict(history, 1) is the history forecast.
+        Assert.Throws<ArgumentException>(() => sarima.PredictSingle(history));
+        Assert.Equal(sarima.Forecast(history, 1)[0], sarima.Predict(history, 1)[0], 9);
+
+        var tbats = new TBATSModel<double>();
+        tbats.Train(x, y);
+        Assert.Throws<ArgumentException>(() => tbats.PredictSingle(y));
+        Vector<double> viaPredict = tbats.Predict(y, 3);
+        Vector<double> viaForecast = tbats.Forecast(y, 3);
+        for (int h = 0; h < 3; h++) Assert.Equal(viaForecast[h], viaPredict[h], 9);
+    }
+
+    [Theory]
+    [InlineData("DLinear")]
+    [InlineData("NLinear")]
+    [Trait("category", "integration")]
+    public void WindowPredict_IsGuarded_LikePredictSingle(string name)
+    {
+        var x = new Matrix<double>(60, 1);
+        var y = new Vector<double>(60);
+        for (int t = 0; t < 60; t++)
+        {
+            x[t, 0] = t;
+            y[t] = 10.0;
+        }
+
+        TimeSeriesModelBase<double> model = name == "DLinear"
+            ? new DLinearModel<double>(new DLinearOptions<double>
+            {
+                LookbackWindow = 8, Epochs = 5, Seed = 1, Trend = AiDotNet.Enums.AutoRegressiveTrend.None, MaxPredictionAbsValue = 1,
+            })
+            : new NLinearModel<double>(new NLinearOptions<double>
+            {
+                LookbackWindow = 8, Epochs = 5, Seed = 1, Trend = AiDotNet.Enums.AutoRegressiveTrend.None, MaxPredictionAbsValue = 1,
+            });
+        model.Train(x, y);
+
+        Vector<double> window = y.GetSubVector(52, 8);
+        // Both paths apply the configured guard (|prediction| <= 1) the same way.
+        Assert.Equal(model.Forecast(window, 1)[0], model.PredictSingle(window), 9);
+        Assert.Equal(model.Predict(window, 1)[0], model.PredictSingle(window), 9);
+        Assert.InRange(model.PredictSingle(window), -1.0, 1.0);
+    }
 }

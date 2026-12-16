@@ -463,10 +463,14 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
         );
     }
 
+    // Predict(history, horizon) is Forecast(history, horizon): PredictSingle does not take a history (it takes lags newest first),
+    // so the generic recursion, which hands PredictSingle the history, is not this model's history prediction.
+    private protected override bool LookbackPredictIsForecast => true;
+
     /// <summary>
     /// Predicts a single value based on the input vector.
     /// </summary>
-    /// <param name="input">The most recent values of the (differenced) series, newest first: <c>input[k - 1]</c> is the value k steps back. At most as many values as the largest autoregressive lag the fit uses (p + P·s with a seasonal part); lags past the end of a shorter input are left out, and the moving-average terms contribute nothing because no innovations are passed. It is not a history oldest first: use <c>Forecast(history, steps)</c> for the values after a history.</param>
+    /// <param name="input">The most recent values of the (differenced) series, newest first: <c>input[k - 1]</c> is the value k steps back. At most as many values as the largest autoregressive lag the fit uses (p + P·s with a seasonal part; none for a fit without autoregressive terms); lags past the end of a shorter input are left out, and the moving-average terms contribute nothing because no innovations are passed. It is not a history oldest first: use <c>Forecast(history, steps)</c> for the values after a history.</param>
     /// <returns>The predicted value.</returns>
     /// <remarks>
     /// <para><b>For Beginners:</b>
@@ -500,9 +504,10 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
         if (input is null) throw new ArgumentNullException(nameof(input));
         var fit = CurrentFit();
         // A longer input has no place in the lag layout: it is a history (oldest first), which used to be read as
-        // lags newest first and gave a value on another scale (-116.5 for a series heading to 160).
+        // lags newest first and gave a value on another scale (-116.5 for a series heading to 160). With no
+        // autoregressive lag (a pure MA fit) only the empty vector fits the layout.
         int largestLag = fit.ArLags.Length == 0 ? 0 : fit.ArLags.Max();
-        if (largestLag > 0 && input.Length > largestLag)
+        if (input.Length > largestLag)
         {
             throw new ArgumentException(
                 $"Input length ({input.Length}) exceeds the largest autoregressive lag ({largestLag}): ARIMA PredictSingle takes " +

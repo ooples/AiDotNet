@@ -594,8 +594,10 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
     private double _timeAxisStep;
     private int _timeAxisLength;
 
-    // The number of columns of the feature matrix the model was trained on (zero until trained in this instance).
-    private int _trainedFeatureColumns;
+    // The number of columns of the feature matrix the model was trained on, or UnknownFeatureWidth when this instance
+    // has not been trained (or was restored from a checkpoint that does not carry it). Zero is a real width.
+    private const int UnknownFeatureWidth = -1;
+    private int _trainedFeatureColumns = UnknownFeatureWidth;
 
     /// <summary>
     /// Checks a <see cref="PredictSingle"/> input of a model that reads it as one row of the feature matrix
@@ -609,7 +611,7 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
         int columns = _trainedFeatureColumns;
-        if (columns > 0 && input.Length != columns)
+        if (columns != UnknownFeatureWidth && input.Length != columns)
         {
             throw new ArgumentException(
                 $"Input length ({input.Length}) must equal the number of feature columns the model was trained on ({columns}): " +
@@ -1456,14 +1458,17 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
         if (forecastNext is null) throw new ArgumentNullException(nameof(forecastNext));
         if (window.Length == 0) throw new ArgumentException("Input window cannot be empty.", nameof(window));
         int end = EndOf(window.Length);
-        return NumOps.Add(forecastNext(WithoutTrend(window, end)), NumOps.FromDouble(TrendOffsetAt(end)));
+        // Guarded in the model's own terms before the trend goes back, as ForecastFromWindows guards each step.
+        return NumOps.Add(GuardPrediction(forecastNext(WithoutTrend(window, end))), NumOps.FromDouble(TrendOffsetAt(end)));
     }
 
     /// <summary>
     /// True for a model whose <c>Forecast(history, steps)</c> already continues a window of recent values the way
-    /// <see cref="Predict(Vector{T}, int)"/> is meant to (with its fitted trend, or its direct multi-step head):
+    /// <see cref="Predict(Vector{T}, int)"/> is meant to (with its fitted trend, or its direct multi-step head), or
+    /// whose <see cref="PredictSingle"/> does not take a history at all (lags newest first, one feature row):
     /// <see cref="Predict(Vector{T}, int)"/> then returns that forecast rather than the generic recursion over
-    /// <see cref="PredictSingle"/>, which reads every slid window as ending where training ended.
+    /// <see cref="PredictSingle"/>, which would read every slid window as ending where training ended, or hand a
+    /// history to an input that rejects it.
     /// </summary>
     private protected virtual bool LookbackPredictIsForecast => false;
 
@@ -1916,6 +1921,9 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
         byte[] envelopedData = data;
         ModelPersistenceGuard.EnforceBeforeDeserialize();
         ClearStateBeforeRestore();
+        // A checkpoint that does not carry the feature width (one saved before it existed) leaves it unknown rather
+        // than this instance's previous fit; one that carries it restores it below.
+        _trainedFeatureColumns = UnknownFeatureWidth;
         data = AiDotNet.Models.ModelStateEnvelope.ExtractOwnedBeforeParameters(DeclaredState, data);
         if (data == null)
         {
@@ -2977,6 +2985,7 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
 
         // Reset trained flag
         IsTrained = false;
+        _trainedFeatureColumns = UnknownFeatureWidth;
 
         _baselineLevel = 0.0;
         _baselineSlope = 0.0;
