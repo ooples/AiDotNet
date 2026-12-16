@@ -50,8 +50,16 @@ public class CTCLoss<T> : LossFunctionBase<T>, ISequenceLossFunction<T>
     /// </summary>
     public bool InputsAreLogProbabilities => _inputsAreLogProbs;
 
+    /// <summary>
+    /// Gets whether a sequence whose target has no alignment with its input (the target, with a blank between
+    /// each pair of repeated labels, is longer than the input) scores zero loss and zero gradient instead of
+    /// +infinity, as <c>torch.nn.CTCLoss(zero_infinity=True)</c> does.
+    /// </summary>
+    public bool ZeroInfinity => _zeroInfinity;
+
     private readonly bool _inputsAreLogProbs;
     private readonly int _numClasses;
+    private readonly bool _zeroInfinity;
 
     /// <summary>
     /// Initializes a new instance of the CTCLoss class.
@@ -59,9 +67,11 @@ public class CTCLoss<T> : LossFunctionBase<T>, ISequenceLossFunction<T>
     /// <param name="numericOperations">The numeric operations provider for type T.</param>
     /// <param name="blankIndex">The index of the blank symbol in the vocabulary. Default is 0.</param>
     /// <param name="inputsAreLogProbs">Whether inputs are already in log space. Default is true.</param>
+    /// <param name="zeroInfinity">Whether a sequence with no feasible alignment scores zero loss and zero gradient
+    /// instead of +infinity (PyTorch's <c>zero_infinity</c>). Default is false, so an impossible target is reported.</param>
     /// <exception cref="ArgumentNullException">Thrown when numericOperations is null.</exception>
     /// <exception cref="ArgumentOutOfRangeException">Thrown when blankIndex is negative.</exception>
-    public CTCLoss(int numClasses = 29, int blankIndex = 0, bool inputsAreLogProbs = true)
+    public CTCLoss(int numClasses = 29, int blankIndex = 0, bool inputsAreLogProbs = true, bool zeroInfinity = false)
     {
         if (numClasses <= 1)
         {
@@ -82,6 +92,7 @@ public class CTCLoss<T> : LossFunctionBase<T>, ISequenceLossFunction<T>
         _numClasses = numClasses;
         _blankIndex = blankIndex;
         _inputsAreLogProbs = inputsAreLogProbs;
+        _zeroInfinity = zeroInfinity;
     }
 
     /// <summary>
@@ -106,8 +117,7 @@ public class CTCLoss<T> : LossFunctionBase<T>, ISequenceLossFunction<T>
     /// </summary>
     private Tensor<T> ComputeMeanLoss(Tensor<T> predictions, int[][] targets, int[] inputLengths, int[] targetLengths)
     {
-        var perItemLoss = ComputePerItemLoss(
-            predictions, ConcatenateTargets(targets, targetLengths), inputLengths, targetLengths);
+        var perItemLoss = ComputePerItemLoss(predictions, targets, inputLengths, targetLengths);
         return Engine.ReduceMean(perItemLoss, new[] { 0 }, keepDims: false);
     }
 
@@ -122,8 +132,30 @@ public class CTCLoss<T> : LossFunctionBase<T>, ISequenceLossFunction<T>
     /// goes through this method, so they all score a batch identically.
     /// </remarks>
     private Tensor<T> ComputePerItemLoss(
-        Tensor<T> predictions, Tensor<int> concatenatedTargets, int[] inputLengths, int[] targetLengths)
+        Tensor<T> predictions, int[][] targets, int[] inputLengths, int[] targetLengths)
     {
+        // zero_infinity: a sequence with no alignment is scored on an empty target instead (always feasible, so its
+        // loss and gradient are finite) and that entry is then multiplied by zero, so it contributes exactly zero loss
+        // and zero gradient rather than the 0 * inf = NaN a mask over the +inf entry would give.
+        double[]? keep = null;
+        if (_zeroInfinity)
+        {
+            for (int b = 0; b < targetLengths.Length; b++)
+            {
+                if (HasAlignment(targets[b], targetLengths[b], inputLengths[b])) continue;
+                if (keep is null)
+                {
+                    keep = new double[targetLengths.Length];
+                    for (int i = 0; i < keep.Length; i++) keep[i] = 1.0;
+                    targetLengths = (int[])targetLengths.Clone();
+                }
+
+                keep[b] = 0.0;
+                targetLengths[b] = 0;
+            }
+        }
+
+        var concatenatedTargets = ConcatenateTargets(targets, targetLengths);
         var logSpace = _inputsAreLogProbs
             ? predictions
             : SafeLogTensor(predictions, NumericalStabilityHelper.SmallEpsilon);
@@ -132,8 +164,27 @@ public class CTCLoss<T> : LossFunctionBase<T>, ISequenceLossFunction<T>
         // tensor engine's CTC primitive follows the conventional [time, batch, classes]
         // layout. Transpose through the engine so the operation remains tape-tracked.
         var timeMajorLogProbs = Engine.TensorPermute(logSpace, new[] { 1, 0, 2 });
-        return Engine.TensorCTCLoss(
+        var perItem = Engine.TensorCTCLoss(
             timeMajorLogProbs, concatenatedTargets, inputLengths, targetLengths, _blankIndex);
+        if (keep is null) return perItem;
+
+        var mask = new Tensor<double>(keep, new[] { keep.Length }).Cast<T>();
+        return Engine.TensorMultiply(perItem, mask);
+    }
+
+    /// <summary>
+    /// Whether the first <paramref name="length"/> labels of <paramref name="target"/> have a CTC alignment with
+    /// <paramref name="inputLength"/> frames: the labels plus one blank between each pair of equal neighbours must fit.
+    /// </summary>
+    private static bool HasAlignment(int[] target, int length, int inputLength)
+    {
+        int required = length;
+        for (int i = 1; i < length; i++)
+        {
+            if (target[i] == target[i - 1]) required++;
+        }
+
+        return required <= inputLength;
     }
 
     /// <summary>
@@ -254,7 +305,7 @@ public class CTCLoss<T> : LossFunctionBase<T>, ISequenceLossFunction<T>
             // An empty target is valid (silence or a noise-only clip): its one alignment is all blanks, so its loss is
             // -sum_t log p(blank), as torch.nn.functional.ctc_loss scores it. A target too long for its input, whether
             // by length alone or once the blanks between repeated labels are counted, has no alignment; both cases
-            // score +infinity, as PyTorch does with zero_infinity=False, rather than one throwing and the other not.
+            // score +infinity, as PyTorch does with zero_infinity=False (zero with ZeroInfinity), rather than one throwing.
             if (targetLengths[b] < 0)
                 throw new ArgumentException($"Invalid target length at index {b}: {targetLengths[b]}");
 
@@ -323,7 +374,6 @@ public class CTCLoss<T> : LossFunctionBase<T>, ISequenceLossFunction<T>
 
         var (targets, targetLengths) = DecodeTargets(target.ToVector(), batchSize, nameof(target));
         var inputLengths = Enumerable.Repeat(timeSteps, batchSize).ToArray();
-        var targetsTensor = ConcatenateTargets(targets, targetLengths);
 
         var batchFirst = predicted;
         if (predicted.Shape.Length != 3)
@@ -331,6 +381,6 @@ public class CTCLoss<T> : LossFunctionBase<T>, ISequenceLossFunction<T>
 
         // Same per-sequence computation as CalculateLoss, including the log-space conversion of
         // probability inputs when the loss was built with inputsAreLogProbs: false.
-        return ComputePerItemLoss(batchFirst, targetsTensor, inputLengths, targetLengths);
+        return ComputePerItemLoss(batchFirst, targets, inputLengths, targetLengths);
     }
 }

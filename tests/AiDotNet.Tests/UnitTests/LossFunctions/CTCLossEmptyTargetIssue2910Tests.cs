@@ -69,6 +69,39 @@ public class CTCLossEmptyTargetIssue2910Tests
     }
 
     [Fact]
+    public void ZeroInfinity_InfeasibleSequenceScoresZeroLossAndZeroGradient()
+    {
+        // torch.nn.CTCLoss(zero_infinity=True): an infeasible sequence contributes 0 loss and 0 gradient, so a batch of
+        // [feasible, infeasible] has mean loss L_feasible / 2 and the feasible item's gradient is half its own.
+        var (single, _) = LogSoftmax();
+        var flat = single.ToArray();
+        var pair = new Tensor<double>(flat.Concat(flat).ToArray(), new[] { 2, Frames, Classes });
+        var feasible = new[] { 1, 2, 3 };
+        var infeasible = new[] { 2, 2, 2, 2 };
+
+        var plain = new CTCLoss<double>(numClasses: Classes, blankIndex: 0);
+        double feasibleLoss = plain.CalculateLoss(single, new[] { feasible }, new[] { Frames }, new[] { 3 });
+        var feasibleGradient = plain.CalculateGradient(single, new[] { feasible }, new[] { Frames }, new[] { 3 }).ToArray();
+
+        var zeroInf = new CTCLoss<double>(numClasses: Classes, blankIndex: 0, zeroInfinity: true);
+        Assert.True(zeroInf.ZeroInfinity);
+        var targets = new[] { feasible, infeasible };
+        double loss = zeroInf.CalculateLoss(pair, targets, new[] { Frames, Frames }, new[] { 3, 4 });
+        Assert.Equal(feasibleLoss / 2, loss, 10);
+
+        var gradient = zeroInf.CalculateGradient(pair, targets, new[] { Frames, Frames }, new[] { 3, 4 }).ToArray();
+        int item = Frames * Classes;
+        for (int i = 0; i < item; i++)
+        {
+            Assert.Equal(feasibleGradient[i] / 2, gradient[i], 10);
+            Assert.Equal(0.0, gradient[item + i], 12);
+        }
+
+        // Without zero_infinity the same batch is +infinity.
+        Assert.True(double.IsPositiveInfinity(plain.CalculateLoss(pair, targets, new[] { Frames, Frames }, new[] { 3, 4 })));
+    }
+
+    [Fact]
     public void NegativeTargetLength_StillThrows()
     {
         var (logProbs, _) = LogSoftmax();

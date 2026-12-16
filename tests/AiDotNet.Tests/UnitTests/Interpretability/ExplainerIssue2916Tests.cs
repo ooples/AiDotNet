@@ -175,5 +175,23 @@ public class ExplainerIssue2916Tests
         Assert.True(input[0] < 0, $"x0 = {input[0]}");
         Assert.True(prediction[0] >= 0.5, $"prediction {prediction[0]} did not cross the threshold");
         Assert.True(cf.FeatureChanges.ContainsKey(0));
+        Assert.True(cf.IsValid);
+    }
+
+    [Fact]
+    public void Counterfactual_UnreachableTarget_ReturnsClosestAttemptMarkedInvalid()
+    {
+        // p = 0.4 * sigmoid(x0) never reaches 0.5, so no counterfactual exists. The explainer returns its closest
+        // attempt (a higher prediction than the original's) and marks it invalid, as DiCE/alibi report validity.
+        Func<Matrix<double>, Vector<double>> g = m =>
+            new Vector<double>(Enumerable.Range(0, m.Rows).Select(i => 0.4 / (1 + Math.Exp(-m[i, 0]))).ToArray());
+
+        var cf = new CounterfactualExplainer<double>(g, 2, maxIterations: 50, stepSize: 0.1, randomState: 0)
+            .Explain(new Vector<double>(new[] { 0.0, 0.0 }));
+
+        Assert.False(cf.IsValid);
+        var prediction = cf.CounterfactualPrediction ?? throw new InvalidOperationException("no counterfactual prediction");
+        Assert.True(prediction[0] < 0.5, $"prediction {prediction[0]}");
+        Assert.True(prediction[0] > 0.2, $"closest attempt {prediction[0]} made no progress from 0.2");
     }
 }

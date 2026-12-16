@@ -48,6 +48,13 @@ namespace AiDotNet.Interpretability
         public int MaxChanges { get; set; }
 
         /// <summary>
+        /// Gets or sets whether <see cref="CounterfactualInput"/> actually reaches the requested outcome (DiCE and
+        /// alibi call this validity). When the search finds no input that flips the prediction, the explainer still
+        /// returns its closest attempt, with this set to false, so callers can tell a counterfactual from a failed search.
+        /// </summary>
+        public bool IsValid { get; set; }
+
+        /// <summary>
         /// Initializes a new instance of the CounterfactualExplanation class.
         /// </summary>
         public CounterfactualExplanation()

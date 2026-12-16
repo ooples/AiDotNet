@@ -173,6 +173,12 @@ public class CounterfactualExplainer<T> : ILocalExplainer<T, CounterfactualExpla
         CounterfactualExplanation<T>? bestResult = null;
         double bestDistance = double.MaxValue;
 
+        // The closest failed attempt across restarts: the one whose prediction got furthest toward the target, then
+        // the nearest to the instance. It is returned, marked invalid, when no restart reaches the target.
+        T[]? bestAttempt = null;
+        double bestAttemptProgress = double.NegativeInfinity, bestAttemptDistance = double.MaxValue;
+        bool targetIsHigh = targetValue >= _targetThreshold;
+
         // Try multiple random restarts with different feature subsets
         int numRestarts = Math.Min(10, (int)Math.Pow(2, Math.Min(_numFeatures, 5)));
 
@@ -186,6 +192,7 @@ public class CounterfactualExplainer<T> : ILocalExplainer<T, CounterfactualExpla
             var mutableFeatures = SelectMutableFeatures(rand);
 
             // Optimization loop
+            bool reached = false;
             for (int iter = 0; iter < _maxIterations; iter++)
             {
                 var cfMatrix = CreateSingleRowMatrix(new Vector<T>(counterfactual));
@@ -202,8 +209,10 @@ public class CounterfactualExplainer<T> : ILocalExplainer<T, CounterfactualExpla
                     if (distance < bestDistance)
                     {
                         bestDistance = distance;
-                        bestResult = CreateExplanation(instance, new Vector<T>(counterfactual), originalPred, new Vector<T>(new[] { currentPred }));
+                        bestResult = CreateExplanation(instance, new Vector<T>(counterfactual), originalPred,
+                            new Vector<T>(new[] { currentPred }), isValid: true);
                     }
+                    reached = true;
                     break;
                 }
 
@@ -242,16 +251,27 @@ public class CounterfactualExplainer<T> : ILocalExplainer<T, CounterfactualExpla
                     currentValue = bestValue;
                 }
             }
+
+            if (!reached && bestResult is null)
+            {
+                double finalValue = PredictFirstOutput(counterfactual);
+                double progress = targetIsHigh ? finalValue : -finalValue;
+                double distance = ComputeDistance(instance, new Vector<T>(counterfactual));
+                if (progress > bestAttemptProgress || (progress == bestAttemptProgress && distance < bestAttemptDistance))
+                {
+                    bestAttemptProgress = progress;
+                    bestAttemptDistance = distance;
+                    bestAttempt = (T[])counterfactual.Clone();
+                }
+            }
         }
 
-        // If no counterfactual found, return best attempt
-        if (bestResult == null)
-        {
-            bestResult = CreateExplanation(instance, new Vector<T>(counterfactual),
-                originalPred, _predictFunction(CreateSingleRowMatrix(new Vector<T>(counterfactual))));
-        }
+        if (bestResult is not null) return bestResult;
 
-        return bestResult;
+        // No restart flipped the prediction: return the closest attempt, marked invalid.
+        var attempt = new Vector<T>(bestAttempt ?? counterfactual);
+        return CreateExplanation(instance, attempt, originalPred,
+            _predictFunction(CreateSingleRowMatrix(attempt)), isValid: false);
     }
 
     /// <inheritdoc/>
@@ -313,7 +333,8 @@ public class CounterfactualExplainer<T> : ILocalExplainer<T, CounterfactualExpla
         Vector<T> original,
         Vector<T> counterfactual,
         Vector<T> originalPred,
-        Vector<T> counterfactualPred)
+        Vector<T> counterfactualPred,
+        bool isValid)
     {
         // Features whose value moved by more than 1e-6, with the signed change.
         var engine = AiDotNetEngine.Current;
@@ -332,8 +353,16 @@ public class CounterfactualExplainer<T> : ILocalExplainer<T, CounterfactualExpla
             CounterfactualPrediction = Tensor<T>.FromVector(counterfactualPred, new[] { counterfactualPred.Length }),
             FeatureChanges = featureChanges,
             Distance = VectorHelper.EuclideanDistance(original, counterfactual),
-            MaxChanges = _maxChanges
+            MaxChanges = _maxChanges,
+            IsValid = isValid
         };
+    }
+
+    /// <summary>The first output of the model for a single input row.</summary>
+    private double PredictFirstOutput(T[] row)
+    {
+        var prediction = _predictFunction(CreateSingleRowMatrix(new Vector<T>(row)));
+        return NumOps.ToDouble(prediction[0]);
     }
 
     private Matrix<T> CreateSingleRowMatrix(Vector<T> row)
