@@ -232,7 +232,9 @@ public sealed partial class StreamingTrainingConfigurationTests
         async Task<(FeedForwardNeuralNetwork<float> Model, KeepsVaryingColumns Pipeline)> Run(long steps, bool resume, int saveFrequency)
         {
             var optimizer = CreateAdam();
-            var model = CreateLazyMlp(optimizer, InDim);
+            // The network declares the width it trains on: the pipeline's output, InDim - 1 columns (column 0 is
+            // constant and dropped), as the transformed-input test above declares its transformed width.
+            var model = CreateLazyMlp(optimizer, InDim - 1);
             var pipeline = new KeepsVaryingColumns();
             var checkpoints = new CheckpointManager<float, Tensor<float>, Tensor<float>>(directory);
             checkpoints.ConfigureAutoCheckpointing(saveFrequency: saveFrequency, keepLast: 10, saveOnImprovement: false);
