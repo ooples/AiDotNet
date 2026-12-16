@@ -179,14 +179,8 @@ public partial class AdaBoostR2Regression<T> : AsyncDecisionTreeRegressionBase<T
         var sampleWeights = Vector<T>.CreateDefault(y.Length, NumOps.One);
         int n = x.Rows;
 
-        var treeOptions = new DecisionTreeOptions
-        {
-            MaxDepth = _options.MaxDepth,
-            MinSamplesSplit = _options.MinSamplesSplit,
-            MaxFeatures = _options.MaxFeatures,
-            SplitCriterion = _options.SplitCriterion
-        };
-
+        // Every inherited tree option reaches the trees (MinSamplesLeaf, MinImpurityDecrease and UseSoftTree were dropped)
+        var treeOptions = _options.CreateMemberTreeOptions(null);
 
         for (int i = 0; i < _options.NumberOfEstimators; i++)
         {

@@ -74,11 +74,12 @@ public class PerceptronClassifier<T> : LinearClassifierBase<T>
     /// <summary>
     /// Initializes a new instance of the PerceptronClassifier class.
     /// </summary>
-    /// <param name="options">Configuration options for the classifier.</param>
+    /// <param name="options">Configuration options for the classifier. When omitted, no penalty is applied
+    /// (<see cref="LinearPenalty.None"/>), matching scikit-learn's <c>Perceptron(penalty=None)</c> default.</param>
     /// <param name="regularization">Optional regularization strategy.</param>
     public PerceptronClassifier(LinearClassifierOptions<T>? options = null,
         IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options, regularization)
+        : base(options ?? new LinearClassifierOptions<T> { Penalty = LinearPenalty.None }, regularization)
     {
     }
 
@@ -139,21 +140,17 @@ public class PerceptronClassifier<T> : LinearClassifierBase<T>
 
             foreach (int i in indices)
             {
+                // Penalty per sample, as scikit-learn's Perceptron (SGD with the perceptron loss) applies it.
+                if (hasAlpha)
+                {
+                    ApplyPenaltyStep(eta, alpha);
+                }
+
                 // Misclassification (margin <= 0) updates w = w + eta * y * x
                 if (PerceptronStep(GetSample(x, i), yBinary[i], eta))
                 {
                     numErrors++;
                 }
-            }
-
-            // Apply regularization
-            if (Options.Penalty == LinearPenalty.L2 && hasAlpha)
-            {
-                ApplyL2Gradient(eta, alpha);
-            }
-            else if (Options.Penalty == LinearPenalty.L1 && hasAlpha)
-            {
-                ApplyL1Gradient(eta, alpha);
             }
 
             // Check for convergence (no errors = perfect classification)

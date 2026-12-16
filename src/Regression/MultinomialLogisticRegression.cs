@@ -229,8 +229,8 @@ public partial class MultinomialLogisticRegression<T> : RegressionBase<T>
         Matrix<T> xWithIntercept = x.AddColumn(Vector<T>.CreateDefault(x.Rows, NumOps.One));
         var (jitterRelative, jitterFloor) = NewtonJitter();
         Matrix<T> yOneHot = CreateOneHotEncoding(y);
-        bool penalized = Regularization is not NoRegularization<T, Matrix<T>, Vector<T>>;
-        T logLikelihood = LogLikelihood(xWithIntercept, yOneHot);
+        bool penalized = Regularization is not null && Regularization is not NoRegularization<T, Matrix<T>, Vector<T>>;
+        T logLikelihood = PenalizedLogLikelihood(xWithIntercept, yOneHot, penalized);
         T half = NumOps.FromDouble(0.5);
 
         for (int iteration = 0; iteration < _options.MaxIterations; iteration++)
@@ -238,11 +238,19 @@ public partial class MultinomialLogisticRegression<T> : RegressionBase<T>
             Matrix<T> probabilities = ComputeProbabilities(xWithIntercept);
             Matrix<T> gradient = ComputeGradient(xWithIntercept, y, probabilities);
             Matrix<T> hessian = ComputeHessian(xWithIntercept, probabilities);
+            Vector<T> flattenedGradient = gradient.Flatten();
 
-            if (Regularization != null)
+            if (penalized)
             {
-                gradient = gradient.Add(Regularization.Regularize(gradient));
-                hessian = hessian.Add(Regularization.Regularize(hessian));
+                // The objective is the log-likelihood minus n times the regularizer's penalty on the non-intercept
+                // coefficients: for L2 with strength lambda, sum log p - (n lambda / 2) ||beta||^2, i.e. scikit-learn's
+                // LogisticRegression(C = 1 / (n lambda)) and the mean-loss objective LogisticRegression minimizes. The
+                // penalty enters the gradient as -n g(beta) and the Hessian as -n times its curvature. Scaling the
+                // gradient and the Hessian by the same factor (the former Regularize(matrix) calls) left the Newton
+                // step H^-1 g unchanged, so the penalty never reached the coefficients.
+                var (penaltyGradient, penaltyCurvature) = PenaltyGradientAndCurvature(x.Rows);
+                flattenedGradient = flattenedGradient.Subtract(penaltyGradient);
+                hessian = hessian.Subtract(Matrix<T>.CreateDiagonal(penaltyCurvature));
             }
 
             // The full-softmax Hessian is singular by construction: the classes' parameters are identified only up to a
@@ -253,7 +261,6 @@ public partial class MultinomialLogisticRegression<T> : RegressionBase<T>
             // restored; adding it to H directly could turn a small negative curvature positive and reverse the step.
             hessian = RegressionEngineOps2.AddRelativeDiagonalJitter(hessian.Negate(), jitterRelative, jitterFloor).Negate();
 
-            Vector<T> flattenedGradient = gradient.Flatten();
             Vector<T> update = MatrixSolutionHelper.SolveLinearSystem(hessian, flattenedGradient, _options.DecompositionType);
 
             // The gradient (X^T (Y - P), [feature, class]) and the Hessian (xx^T kron h) both order the parameters
@@ -266,15 +273,15 @@ public partial class MultinomialLogisticRegression<T> : RegressionBase<T>
 
             // A full Newton step overshoots when the classes are (nearly) separable: the likelihood has no
             // finite maximum, the curvature vanishes as the probabilities saturate, and the unguarded step
-            // grew the coefficients until the Hessian held NaN. Halve the step until it is finite and (when
-            // no penalty reshapes the objective) raises the likelihood; stop when no step does.
+            // grew the coefficients until the Hessian held NaN. Halve the step until it is finite and raises
+            // the (penalized) log-likelihood; stop when no step does.
             Matrix<T> previous = _coefficients;
             Matrix<T>? accepted = null;
             for (int halving = 0; halving < MaxStepHalvings && accepted is null; halving++)
             {
                 _coefficients = previous.Subtract(updateMatrix);
-                T candidate = LogLikelihood(xWithIntercept, yOneHot);
-                if (AcceptsStep(candidate, logLikelihood, penalized))
+                T candidate = PenalizedLogLikelihood(xWithIntercept, yOneHot, penalized);
+                if (AcceptsStep(candidate, logLikelihood))
                 {
                     accepted = updateMatrix;
                     logLikelihood = candidate;
@@ -421,8 +428,70 @@ public partial class MultinomialLogisticRegression<T> : RegressionBase<T>
     private const int MaxStepHalvings = 30;
 
     /// <summary>A step is taken when its likelihood is a number and, unpenalized, higher than before.</summary>
-    private bool AcceptsStep(T candidate, T current, bool penalized)
-        => !NumOps.IsNaN(candidate) && (penalized || NumOps.GreaterThan(candidate, current));
+    private bool AcceptsStep(T candidate, T current)
+        => !NumOps.IsNaN(candidate) && NumOps.GreaterThan(candidate, current);
+
+    /// <summary>
+    /// The non-intercept coefficients in the feature-major order of the gradient and Hessian
+    /// (index = feature * classes + class).
+    /// </summary>
+    private Vector<T> PenalizedCoefficients()
+    {
+        int features = _coefficients.Columns - 1;
+        if (features <= 0 || _coefficients.Rows == 0)
+        {
+            return new Vector<T>(0);
+        }
+
+        return _coefficients.GetSubMatrix(0, 0, _coefficients.Rows, features).Transpose().Flatten();
+    }
+
+    /// <summary>
+    /// n times the regularizer's gradient at the non-intercept coefficients, and n times its diagonal curvature, both
+    /// padded with zeros for the (unpenalized) intercept entries so they line up with the flattened gradient.
+    /// </summary>
+    /// <remarks>
+    /// The curvature is the regularizer's gradient at a vector of ones: exactly lambda for L2, and for L1 / elastic net a
+    /// diagonal damping term whose step the line search on the penalized objective still validates.
+    /// </remarks>
+    private (Vector<T> Gradient, Vector<T> Curvature) PenaltyGradientAndCurvature(int n)
+    {
+        var regularization = Regularization ?? throw new InvalidOperationException("No regularization is configured.");
+        var beta = PenalizedCoefficients();
+        var zero = new Vector<T>(beta.Length);
+        var ones = Vector<T>.CreateDefault(beta.Length, NumOps.One);
+        T scale = NumOps.FromDouble(n);
+        var interceptPad = new Vector<T>(_numClasses);
+        var gradient = Vector<T>.Concatenate(regularization.Regularize(zero, beta).Multiply(scale), interceptPad);
+        var curvature = Vector<T>.Concatenate(regularization.Regularize(zero, ones).Multiply(scale), interceptPad);
+        return (gradient, curvature);
+    }
+
+    /// <summary>
+    /// The log-likelihood minus n times the regularizer's penalty on the non-intercept coefficients.
+    /// </summary>
+    /// <remarks>
+    /// The penalty value is recovered from the regularizer's gradient g with the midpoint rule beta . g(beta / 2), which is
+    /// exact for L1, L2 and elastic net (their gradients are constant or linear along the ray from zero).
+    /// </remarks>
+    private T PenalizedLogLikelihood(Matrix<T> xWithIntercept, Matrix<T> yOneHot, bool penalized)
+    {
+        T logLikelihood = LogLikelihood(xWithIntercept, yOneHot);
+        if (!penalized || Regularization is null)
+        {
+            return logLikelihood;
+        }
+
+        var beta = PenalizedCoefficients();
+        if (beta.Length == 0)
+        {
+            return logLikelihood;
+        }
+
+        var atMiddle = Regularization.Regularize(new Vector<T>(beta.Length), beta.Multiply(NumOps.FromDouble(0.5)));
+        T penalty = Engine.DotProduct(beta, atMiddle);
+        return NumOps.Subtract(logLikelihood, NumOps.Multiply(NumOps.FromDouble(xWithIntercept.Rows), penalty));
+    }
 
     /// <summary>
     /// The training log-likelihood, sum over samples of log P(true class), at the current coefficients.
@@ -464,21 +533,70 @@ public partial class MultinomialLogisticRegression<T> : RegressionBase<T>
     {
         int n = x.Rows;
         int p = x.Columns;
-        Matrix<T> hessian = new(p * _numClasses, p * _numClasses);
-
-        for (int i = 0; i < n; i++)
+        int k = _numClasses;
+        int size = p * k;
+        if (size == 0)
         {
-            Vector<T> xi = x.GetRow(i);
-            Vector<T> probs = probabilities.GetRow(i);
-            Matrix<T> diagP = Matrix<T>.CreateDiagonal(probs);
-            Matrix<T> ppt = probs.OuterProduct(probs);
-            Matrix<T> h = diagP.Subtract(ppt);
-            Matrix<T> xxt = xi.OuterProduct(xi);
-            Matrix<T> block = xxt.KroneckerProduct(h);
-            hessian = hessian.Add(block);
+            return new Matrix<T>(size, size);
         }
 
-        return hessian.Negate();
+        // H[(j,c),(l,d)] = -sum_i x_ij x_il p_ic (delta_cd - p_id), feature-major (index = feature * classes + class).
+        // Accumulated once in double over the lower triangle; the former per-row outer products and Kronecker
+        // blocks allocated (p K)^2 matrices for every sample and dominated the fit time.
+        double[] xs = Tensor<T>.FromMatrix(x).Contiguous().Cast<double>().ToArray();
+        double[] ps = Tensor<T>.FromMatrix(probabilities).Contiguous().Cast<double>().ToArray();
+        var h = new double[size * size];
+        var w = new double[k * k];
+        for (int i = 0; i < n; i++)
+        {
+            int xRow = i * p;
+            int pRow = i * k;
+            for (int c = 0; c < k; c++)
+            {
+                double pc = ps[pRow + c];
+                for (int d = 0; d < k; d++)
+                {
+                    w[c * k + d] = (c == d ? pc : 0.0) - pc * ps[pRow + d];
+                }
+            }
+
+            for (int j = 0; j < p; j++)
+            {
+                double xj = xs[xRow + j];
+                if (xj == 0.0) continue;
+                for (int l = 0; l <= j; l++)
+                {
+                    double xjl = xj * xs[xRow + l];
+                    if (xjl == 0.0) continue;
+                    for (int c = 0; c < k; c++)
+                    {
+                        int row = (j * k + c) * size + l * k;
+                        int wRow = c * k;
+                        for (int d = 0; d < k; d++)
+                        {
+                            h[row + d] -= xjl * w[wRow + d];
+                        }
+                    }
+                }
+            }
+        }
+
+        // Mirror the lower block triangle (l < j) into the upper one.
+        for (int j = 0; j < p; j++)
+        {
+            for (int l = 0; l < j; l++)
+            {
+                for (int c = 0; c < k; c++)
+                {
+                    for (int d = 0; d < k; d++)
+                    {
+                        h[(l * k + d) * size + j * k + c] = h[(j * k + c) * size + l * k + d];
+                    }
+                }
+            }
+        }
+
+        return new Vector<double>(h).AsTensor().Cast<T>().Reshape(size, size).ToMatrix();
     }
 
     /// <summary>

@@ -180,14 +180,8 @@ public partial class RandomForestRegression<T> : AsyncDecisionTreeRegressionBase
 
         var treeTasks = Enumerable.Range(0, _options.NumberOfTrees).Select(i => Task.Run(() =>
         {
-            var treeOptions = new DecisionTreeOptions
-            {
-                MaxDepth = _options.MaxDepth,
-                MinSamplesSplit = _options.MinSamplesSplit,
-                MaxFeatures = featuresToConsider / (double)numFeatures,
-                Seed = seeds[i],
-                SplitCriterion = _options.SplitCriterion
-            };
+            var treeOptions = _options.CreateMemberTreeOptions(seeds[i]);
+            treeOptions.MaxFeatures = featuresToConsider / (double)numFeatures;
             var tree = new DecisionTreeRegression<T>(treeOptions, Regularization);
             if (columns is not null && target is not null)
             {

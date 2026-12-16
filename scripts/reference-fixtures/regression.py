@@ -966,9 +966,10 @@ def ngboost_normal(xtr, ytr, xte, seed, n_estimators=500, learning_rate=0.01, ma
     Parameters theta = (mu, log sigma), initialised at the marginal MLE (mean, population std). Each iteration takes
     the natural gradient of every row, I(theta_i)^-1 grad S = (mu - y, (1 - (y - mu)^2 / sigma^2) / 2) for the Fisher
     information diag(1 / sigma^2, 2); fits one sklearn DecisionTreeRegressor(max_depth=3) per parameter to it; finds
-    the scaling rho by the line search of the authors' implementation (double from 1 while the mean score does not
-    rise, up to 256; then halve until it is below the start or the step's mean row norm is below tol, and that norm is
-    below 5); and updates theta -= learning_rate * rho * f(x). It stops early once the fitted step's mean row norm is
+    the scaling rho by the line search of the authors' implementation, ngboost 0.6 (double from 1 while the mean score
+    does not rise, up to 256; then halve until it is below the start or the step's mean row norm is below tol; ngboost
+    0.5 also required that norm to be below 5, an absolute bound in the target's units that made the fit depend on
+    them, and 0.6 dropped it); and updates theta -= learning_rate * rho * f(x). It stops early once the fitted step's mean row norm is
     below tol. Held-out rows are routed in double precision (float64_tree_apply). Returns the predicted means mu.
     """
     from sklearn.tree import DecisionTreeRegressor
@@ -996,7 +997,7 @@ def ngboost_normal(xtr, ytr, xte, seed, n_estimators=500, learning_rate=0.01, ma
         while True:
             loss = score(theta - rho * fit, ytr)
             norm = np.mean(np.linalg.norm(rho * fit, axis=0))
-            if np.isfinite(loss) and (loss < start or norm < tol) and norm < 5.0:
+            if np.isfinite(loss) and (loss < start or norm < tol):
                 break
             rho *= 0.5
         theta = theta - learning_rate * rho * fit
@@ -1125,12 +1126,12 @@ def build_tree_ensembles(datasets):
           tol_exact("The same tests, the same split points and the same leaf means; only summation order differs."))
 
     # ---- NGBoost (Duan et al. 2019) ------------------------------------------------------------------------
-    pred = require_seed_invariant("NGBoost Normal", lambda s: ngboost_normal(d.xtr, d.ytr, d.xte, s))
-    entry("NGBoost(Dist=Normal, Score=LogScore, Base=DecisionTreeRegressor(max_depth=3), n_estimators=500, "
-          "learning_rate=0.01, minibatch_frac=1.0) per Duan et al. 2019 Algorithm 1, numpy", "NGBoostRegression", d, pred,
-          tol_iterative(1e-9, "Deterministic natural-gradient boosting of exhaustive-split trees (held-out rows routed in "
-                              "double precision); 500 rounds of parameter updates and line searches accumulate "
-                              "rounding."))
+    # Without ngboost 0.5's absolute step-norm cap (dropped in ngboost 0.6), the fit depends on the base trees'
+    # random_state (held-out predictions differ by up to 9.5 between seeds 0 and 1), so the reference is the spread of
+    # its held-out MSE over the reference seeds.
+    seed_entry("NGBoost(Dist=Normal, Score=LogScore, Base=DecisionTreeRegressor(max_depth=3), n_estimators=500, "
+               "learning_rate=0.01, minibatch_frac=1.0) per Duan et al. 2019 Algorithm 1, numpy", "NGBoostRegression", d,
+               lambda s: ngboost_normal(d.xtr, d.ytr, d.xte, s))
 
     # ---- M5 model tree (Quinlan 1992) ------------------------------------------------------------------------
     entry("M5 model tree (Quinlan 1992): SDR splits, min 4 cases per side, subtree-attribute linear models with greedy "

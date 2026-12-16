@@ -683,22 +683,43 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
         var candidateFeatures = new List<int>();
         var candidateValues = new List<T>();
         var candidateLowerValues = new List<T>();
+        var candidateIsRandom = new List<bool>();
         var candidateScores = new List<T>();
+        int minLeaf = Math.Max(1, _options.MinSamplesLeaf);
         foreach (int featureIndex in featureIndices)
         {
             var featureValues = x.GetColumn(featureIndex);
             var uniqueValues = featureValues.Distinct().OrderBy(v => v).ToList();
+
+            if (UseRandomThresholds)
+            {
+                // Extremely randomized trees: one threshold drawn uniformly between the node's minimum and maximum of
+                // the feature, as the variance-reduction builder's FindBestRandomSplit does, scored by this criterion.
+                if (uniqueValues.Count < 2) continue;
+                var randomSplit = DrawRandomThreshold(uniqueValues[0], uniqueValues[uniqueValues.Count - 1]);
+                var (randomLeft, randomRight) = PartitionStrictlyBelow(featureValues, randomSplit);
+                if (randomLeft.Count < minLeaf || randomRight.Count < minLeaf) continue;
+
+                candidateFeatures.Add(featureIndex);
+                candidateValues.Add(randomSplit);
+                candidateLowerValues.Add(randomSplit);
+                candidateIsRandom.Add(true);
+                candidateScores.Add(StatisticsHelper<T>.CalculateSplitScore(y, randomLeft, randomRight, _options.SplitCriterion));
+                continue;
+            }
 
             for (int u = 1; u < uniqueValues.Count; u++)
             {
                 var splitValue = uniqueValues[u];
                 var (leftIndices, rightIndices) = PartitionStrictlyBelow(featureValues, splitValue);
 
-                if (leftIndices.Count == 0 || rightIndices.Count == 0) continue;
+                // MinSamplesLeaf applies to every split criterion, as in the variance-reduction builder.
+                if (leftIndices.Count < minLeaf || rightIndices.Count < minLeaf) continue;
 
                 candidateFeatures.Add(featureIndex);
                 candidateValues.Add(splitValue);
                 candidateLowerValues.Add(uniqueValues[u - 1]);
+                candidateIsRandom.Add(false);
                 candidateScores.Add(StatisticsHelper<T>.CalculateSplitScore(y, leftIndices, rightIndices, _options.SplitCriterion));
             }
         }
@@ -709,8 +730,10 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
         {
             bestFeatureIndex = candidateFeatures[bestCandidate];
             bestSplitValue = candidateValues[bestCandidate];
-            bestThreshold = NumOps.FromDouble(SplitBetween(
-                NumOps.ToDouble(candidateLowerValues[bestCandidate]), NumOps.ToDouble(bestSplitValue)));
+            bestThreshold = candidateIsRandom[bestCandidate]
+                ? bestSplitValue
+                : NumOps.FromDouble(SplitBetween(
+                    NumOps.ToDouble(candidateLowerValues[bestCandidate]), NumOps.ToDouble(bestSplitValue)));
         }
 
         if (bestFeatureIndex == -1)
@@ -753,6 +776,16 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
         };
 
         return node;
+    }
+
+    /// <summary>
+    /// A threshold drawn uniformly in [<paramref name="min"/>, <paramref name="max"/>) from the tree's generator.
+    /// </summary>
+    private T DrawRandomThreshold(T min, T max)
+    {
+        double low = NumOps.ToDouble(min);
+        double high = NumOps.ToDouble(max);
+        return NumOps.FromDouble(low + (_random.NextDouble() * (high - low)));
     }
 
     /// <summary>

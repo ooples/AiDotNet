@@ -220,27 +220,59 @@ public abstract partial class LinearClassifierBase<T> : ProbabilisticClassifierB
     }
 
     /// <summary>
-    /// Applies L1 regularization gradient to the weights.
+    /// Applies one L1 (truncated-gradient) penalty step to the weights: w = sign(w) max(0, |w| - lr alpha).
     /// </summary>
+    /// <remarks>
+    /// The step is clipped at zero, as in scikit-learn's SGD, so a weight the penalty drives to zero stays
+    /// there instead of oscillating around it. Call it once per sample update so that <paramref name="alpha"/>
+    /// weighs the penalty against the mean loss, matching scikit-learn's <c>alpha</c>.
+    /// </remarks>
     protected void ApplyL1Gradient(T learningRate, T alpha)
     {
         if (Weights is null || Weights.Length == 0) return;
 
-        // L1 gradient is sign(w) * alpha
-        var penalty = Engine.Multiply(Engine.Sign(Weights), NumOps.Multiply(learningRate, alpha));
-        Weights = Engine.Subtract(Weights, penalty);
+        var shrunk = Engine.TensorClampMin(
+            Engine.TensorSubtractScalar(Engine.TensorAbs(Weights.AsTensor()), NumOps.Multiply(learningRate, alpha)),
+            NumOps.Zero);
+        Weights = Engine.TensorMultiply(Engine.Sign(Weights).AsTensor(), shrunk).ToVector();
     }
 
     /// <summary>
-    /// Applies L2 regularization gradient to the weights.
+    /// Applies one L2 penalty step to the weights: w = w (1 - lr alpha), the gradient step of (alpha / 2) ||w||^2.
     /// </summary>
+    /// <remarks>
+    /// Call it once per sample update so the objective is scikit-learn's <c>alpha / 2 ||w||^2 + mean loss</c>.
+    /// </remarks>
     protected void ApplyL2Gradient(T learningRate, T alpha)
     {
         if (Weights is null || Weights.Length == 0) return;
 
-        // L2 gradient is 2 * alpha * w
-        T scale = NumOps.Multiply(learningRate, NumOps.Multiply(NumOps.FromDouble(2.0), alpha));
-        Weights = Engine.Subtract(Weights, Engine.Multiply(Weights, scale));
+        T shrink = NumOps.Subtract(NumOps.One, NumOps.Multiply(learningRate, alpha));
+        if (NumOps.Compare(shrink, NumOps.Zero) < 0)
+        {
+            shrink = NumOps.Zero;
+        }
+
+        Weights = Engine.Multiply(Weights, shrink);
+    }
+
+    /// <summary>
+    /// Applies the configured <see cref="LinearClassifierOptions{T}.Penalty"/> for one sample update.
+    /// </summary>
+    /// <remarks>
+    /// Stochastic learners (SGD, perceptron) take one data step per sample, so the penalty is applied per
+    /// sample too. Applying it once per epoch made <c>Alpha</c> about n/2 times weaker than documented.
+    /// </remarks>
+    private protected void ApplyPenaltyStep(T learningRate, T alpha)
+    {
+        if (Options.Penalty == LinearPenalty.L2)
+        {
+            ApplyL2Gradient(learningRate, alpha);
+        }
+        else if (Options.Penalty == LinearPenalty.L1)
+        {
+            ApplyL1Gradient(learningRate, alpha);
+        }
     }
 
     /// <summary>

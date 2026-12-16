@@ -173,7 +173,17 @@ public partial class GAMLSSRegression<T> : AsyncDecisionTreeRegressionBase<T>
         _numFeatures = x.Columns;
         int n = x.Rows;
 
-        // Standardize y for scale-invariant training (SIMD-accelerated via Engine)
+        // Standardize y for scale-invariant training (SIMD-accelerated via Engine). Only a location-scale family
+        // (Normal, Laplace, Student-t) can be fitted on the standardized target and mapped back exactly; the others
+        // (gamma, log-normal, Poisson, negative binomial) are defined on the target's own support and units.
+        if (!IsLocationScaleFamily)
+        {
+            _yMean = NumOps.Zero;
+            _yStd = NumOps.One;
+            await FitAsync(x, y, n).ConfigureAwait(false);
+            return;
+        }
+
         T yMeanT = Engine.Mean(y);
         var centered = (Vector<T>)Engine.Subtract(y, Vector<T>.CreateDefault(n, yMeanT));
         T yVarT = Engine.DotProduct(centered, centered);
@@ -183,8 +193,21 @@ public partial class GAMLSSRegression<T> : AsyncDecisionTreeRegressionBase<T>
         _yMean = yMeanT;
         _yStd = yStdT;
         var yStandardized = (Vector<T>)Engine.Divide(centered, Vector<T>.CreateDefault(n, yStdT));
-        y = yStandardized;
+        await FitAsync(x, yStandardized, n).ConfigureAwait(false);
+    }
 
+    /// <summary>
+    /// True for the location-scale families, whose fit on the standardized target maps back to the caller's units
+    /// by location * yStd + yMean and scale * yStd.
+    /// </summary>
+    private bool IsLocationScaleFamily => _options.DistributionFamily is GAMLSSDistributionFamily.Normal
+        or GAMLSSDistributionFamily.Laplace or GAMLSSDistributionFamily.StudentT;
+
+    /// <summary>
+    /// Fits the location, scale and shape models to <paramref name="y"/> (standardized for a location-scale family).
+    /// </summary>
+    private async Task FitAsync(Matrix<T> x, Vector<T> y, int n)
+    {
         // Initialize parameters
         InitializeParameters(y);
 
@@ -244,10 +267,10 @@ public partial class GAMLSSRegression<T> : AsyncDecisionTreeRegressionBase<T>
             return new Vector<T>(0);
         }
 
-        // Denormalize: prediction = standardized_mean * yStd + yMean
+        // The distributions are already in the caller's units (see PredictDistributionsAsync)
         var means = new Vector<T>(distributions.Select(distribution => distribution.Mean));
         var fallback = Engine.Fill(means.Length, _yMean);
-        var predictions = Tensor<T>.FromVector(Engine.Add(Engine.Multiply(means, _yStd), fallback));
+        var predictions = Tensor<T>.FromVector(means);
 
         // Guard against NaN/Infinity from degenerate data (e.g., collinear features)
         return Engine.TensorWhere(Engine.TensorIsFinite(predictions), predictions, Tensor<T>.FromVector(fallback)).ToVector();
@@ -276,7 +299,7 @@ public partial class GAMLSSRegression<T> : AsyncDecisionTreeRegressionBase<T>
                     shape = PredictParameter(input.GetRow(i), _shapeCoefficients, _shapeIntercept, useExpLink: true);
                 }
 
-                distributions[i] = CreateDistribution(location, scale, shape);
+                distributions[i] = CreateDistributionInCallerUnits(location, scale, shape);
             }
         }).ConfigureAwait(false);
 
@@ -532,6 +555,22 @@ public partial class GAMLSSRegression<T> : AsyncDecisionTreeRegressionBase<T>
         // The convergence check works in double; the single total is converted once.
         double deviance = -NumOps.ToDouble(Engine.Sum(new Vector<T>(logPdfs)));
         return 2 * deviance;
+    }
+
+    /// <summary>
+    /// The predicted distribution of y in the caller's units. For a location-scale family the model was fitted to the
+    /// standardized target z = (y - yMean) / yStd, so y = yMean + yStd z has location yMean + yStd * location and scale
+    /// yStd * scale. Returning the standardized distribution put every interval near 0 and shrank it by 1 / std(y).
+    /// </summary>
+    private IParametricDistribution<T> CreateDistributionInCallerUnits(T location, T scale, T shape)
+    {
+        if (IsLocationScaleFamily)
+        {
+            location = NumOps.Add(NumOps.Multiply(location, _yStd), _yMean);
+            scale = NumOps.Multiply(scale, _yStd);
+        }
+
+        return CreateDistribution(location, scale, shape);
     }
 
     /// <summary>

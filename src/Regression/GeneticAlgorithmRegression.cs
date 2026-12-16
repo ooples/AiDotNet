@@ -214,17 +214,48 @@ public partial class GeneticAlgorithmRegression<T> : RegressionBase<T>
             trainSize = totalSamples - valSize - testSize;
         }
 
-        // GetSubMatrix takes (startRow, startColumn, rowCount, columnCount). These calls previously
-        // passed the split size as the START COLUMN, so every split came back with zero rows while
-        // its matching target vector kept the full length. The argument order was wrong from the
-        // day it was written and went unnoticed because the OLS short-circuit above meant this code
-        // never executed.
-        var xTrain = preprocessedX.GetSubMatrix(0, 0, trainSize, preprocessedX.Columns);
-        var yTrain = preprocessedY.SubVector(0, trainSize);
-        var xVal = preprocessedX.GetSubMatrix(trainSize, 0, valSize, preprocessedX.Columns);
-        var yVal = preprocessedY.SubVector(trainSize, valSize);
-        var xTest = preprocessedX.GetSubMatrix(trainSize + valSize, 0, testSize, preprocessedX.Columns);
-        var yTest = preprocessedY.SubVector(trainSize + valSize, testSize);
+        // The genes start in [-1, 1] and mutate by about 0.1, so the evolution runs on standardized data: every feature
+        // column and the target are centered (with an intercept) and divided by their standard deviation, and the
+        // evolved coefficients are mapped back to the caller's units afterwards. On raw data the search could not reach
+        // coefficients on the target's scale (diabetes: intercept 1.55 for a target mean of 154, R^2 -3.85), and the fit
+        // depended on the units of y. The result is equivariant to rescaling the target or any feature.
+        int columns = preprocessedX.Columns;
+        double[] xData = Tensor<T>.FromMatrix(preprocessedX).Contiguous().Cast<double>().ToArray();
+        double[] yData = preprocessedY.AsTensor().Contiguous().Cast<double>().ToArray();
+        var (xCenter, xScale) = ColumnLocationAndScale(xData, totalSamples, columns, HasIntercept);
+        var (yCenterArray, yScaleArray) = ColumnLocationAndScale(yData, totalSamples, 1, HasIntercept);
+        double yCenter = yCenterArray[0], yScale = yScaleArray[0];
+        var standardizedX = new double[xData.Length];
+        for (int i = 0; i < totalSamples; i++)
+        {
+            for (int j = 0; j < columns; j++)
+            {
+                standardizedX[i * columns + j] = (xData[i * columns + j] - xCenter[j]) / xScale[j];
+            }
+        }
+
+        var standardizedY = new double[totalSamples];
+        for (int i = 0; i < totalSamples; i++)
+        {
+            standardizedY[i] = (yData[i] - yCenter) / yScale;
+        }
+
+        // The rows are split at random (seeded by Options.Seed), not in their given order: with sorted input the
+        // first 70% never covered the last 30% of the range.
+        var order = new int[totalSamples];
+        for (int i = 0; i < totalSamples; i++) order[i] = i;
+        var random = Options.Seed.HasValue
+            ? RandomHelper.CreateSeededRandom(Options.Seed.Value)
+            : RandomHelper.CreateSecureRandom();
+        for (int i = totalSamples - 1; i > 0; i--)
+        {
+            int j = random.Next(i + 1);
+            (order[i], order[j]) = (order[j], order[i]);
+        }
+
+        var (xTrain, yTrain) = StandardizedRows(standardizedX, standardizedY, columns, order, 0, trainSize);
+        var (xVal, yVal) = StandardizedRows(standardizedX, standardizedY, columns, order, trainSize, valSize);
+        var (xTest, yTest) = StandardizedRows(standardizedX, standardizedY, columns, order, trainSize + valSize, testSize);
 
         // If HasIntercept is true, prepend a column of 1s to each matrix for the intercept term
         if (HasIntercept)
@@ -236,18 +267,97 @@ public partial class GeneticAlgorithmRegression<T> : RegressionBase<T>
 
         // Initialize optimizer with proper dimensions based on input data
         int featureCount = xTrain.Columns;
-        _bestModel = new VectorModel<T>(new Vector<T>(featureCount));
-        _optimizer = new GeneticAlgorithmOptimizer<T, Matrix<T>, Vector<T>>(_bestModel, _gaOptions);
+        var standardizedModel = new VectorModel<T>(new Vector<T>(featureCount));
+        _optimizer = new GeneticAlgorithmOptimizer<T, Matrix<T>, Vector<T>>(standardizedModel, _gaOptions);
 
         var result = _optimizer.Optimize(OptimizerHelper<T, Matrix<T>, Vector<T>>.CreateOptimizationInputData(xTrain, yTrain, xVal, yVal, xTest, yTest));
 
-        _bestModel = result.BestSolution;
+        // Back to the caller's units: y = yCenter + yScale * (b0 + sum_j b_j (x_j - c_j) / s_j), so
+        // beta_j = yScale * b_j / s_j and the intercept is yCenter + yScale * b0 - sum_j beta_j c_j.
+        var evolved = (result.BestSolution as IParameterizable<T, Matrix<T>, Vector<T>>)?.GetParameters() ?? new Vector<T>(featureCount);
+        double[] genes = evolved.AsTensor().Contiguous().Cast<double>().ToArray();
+        int offset = HasIntercept ? 1 : 0;
+        var mapped = new double[featureCount];
+        double intercept = HasIntercept && genes.Length > 0 ? yCenter + yScale * genes[0] : 0.0;
+        for (int j = 0; j < columns && offset + j < genes.Length; j++)
+        {
+            double beta = yScale * genes[offset + j] / xScale[j];
+            mapped[offset + j] = beta;
+            intercept -= beta * xCenter[j];
+        }
+
+        if (HasIntercept && featureCount > 0)
+        {
+            mapped[0] = intercept;
+        }
+
+        _bestModel = new VectorModel<T>(new Vector<double>(mapped).AsTensor().Cast<T>().ToVector());
         UpdateCoefficientsAndIntercept();
     }
 
     /// <summary>
-    /// Prepends a column of 1s to the matrix for the intercept term.
+    /// Per-column location and scale for standardizing a row-major [rows, columns] array: the mean and standard
+    /// deviation when an intercept absorbs the location, otherwise 0 and the root mean square. A constant (or zero)
+    /// column gets scale 1.
     /// </summary>
+    private static (double[] Center, double[] Scale) ColumnLocationAndScale(double[] data, int rows, int columns, bool center)
+    {
+        var mean = new double[columns];
+        var scale = new double[columns];
+        if (rows == 0)
+        {
+            for (int j = 0; j < columns; j++) scale[j] = 1.0;
+            return (mean, scale);
+        }
+
+        if (center)
+        {
+            for (int i = 0; i < rows; i++)
+            {
+                for (int j = 0; j < columns; j++) mean[j] += data[i * columns + j];
+            }
+
+            for (int j = 0; j < columns; j++) mean[j] /= rows;
+        }
+
+        for (int i = 0; i < rows; i++)
+        {
+            for (int j = 0; j < columns; j++)
+            {
+                double d = data[i * columns + j] - mean[j];
+                scale[j] += d * d;
+            }
+        }
+
+        for (int j = 0; j < columns; j++)
+        {
+            double sd = Math.Sqrt(scale[j] / rows);
+            scale[j] = sd > 1e-300 && !double.IsNaN(sd) && !double.IsInfinity(sd) ? sd : 1.0;
+        }
+
+        return (mean, scale);
+    }
+
+    /// <summary>
+    /// The rows order[start .. start + count) of the standardized data, as a feature matrix and a target vector.
+    /// </summary>
+    private static (Matrix<T> X, Vector<T> Y) StandardizedRows(double[] x, double[] y, int columns, int[] order, int start, int count)
+    {
+        var xs = new double[count * columns];
+        var ys = new double[count];
+        for (int r = 0; r < count; r++)
+        {
+            int row = order[start + r];
+            Array.Copy(x, row * columns, xs, r * columns, columns);
+            ys[r] = y[row];
+        }
+
+        var matrix = count == 0 || columns == 0
+            ? new Matrix<T>(count, columns)
+            : new Vector<double>(xs).AsTensor().Cast<T>().Reshape(count, columns).ToMatrix();
+        return (matrix, new Vector<double>(ys).AsTensor().Cast<T>().ToVector());
+    }
+
     private Matrix<T> PrependInterceptColumn(Matrix<T> matrix)
     {
         var engine = AiDotNetEngine.Current;

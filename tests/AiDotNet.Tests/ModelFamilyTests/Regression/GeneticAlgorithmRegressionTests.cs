@@ -28,9 +28,9 @@ public class GeneticAlgorithmRegressionTests : RegressionModelTestBase
     /// is the generating function, and the elitist GA minimizing squared error must converge to it.
     /// </summary>
     /// <remarks>
-    /// The tolerance is the GA's own resolution, not exactness: after 500 generations of Gaussian mutation the
-    /// coefficients sit within about 2e-3 of the optimum (measured: slopes 2.0009 and -1.0011, intercept 0.9992),
-    /// so held-out predictions on [-1, 1]^2 are within 0.01. Before the fix the evolved solution was discarded and
+    /// The tolerance is the GA's own resolution, not exactness: the search runs on standardized features and target
+    /// (issue #2970) and its Gaussian mutation settles the coefficients to within a few thousandths of the optimum, so
+    /// held-out predictions on [-1, 1]^2 are within 0.02. Before the fix the evolved solution was discarded and
     /// replaced by a least-squares refit on the first 70% of the rows, and a lower-is-better run stopped after its
     /// first generation because the default fitness threshold (double.MaxValue) was always "reached".
     /// </remarks>
@@ -67,7 +67,7 @@ public class GeneticAlgorithmRegressionTests : RegressionModelTestBase
         for (int i = 0; i < 9; i++)
         {
             double expected = 1 + 2 * probe[i, 0] - probe[i, 1];
-            Assert.True(Math.Abs(predicted[i] - expected) <= 0.01,
+            Assert.True(Math.Abs(predicted[i] - expected) <= 0.02,
                 $"Row {i}: GA predicted {predicted[i]:G10}, the closed-form optimum is {expected:G10}.");
         }
     }

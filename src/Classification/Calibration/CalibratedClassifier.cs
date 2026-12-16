@@ -383,11 +383,11 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
     /// </summary>
     private void FitPlattScaling(Vector<T> probs, Vector<T> targets)
     {
-        // Fit sigmoid: P_calibrated = 1 / (1 + exp(-(A * logit(P) + B))) by gradient descent on the
+        // Fit sigmoid: P_calibrated = 1 / (1 + exp(-(A * logit(P) + B))) by maximum likelihood (Newton) on the
         // design matrix [logit(P), 1] with parameters [A, B].
         var logit = Logit(ClampProbabilities(probs.AsTensor()));
         var design = StackColumns(new[] { logit, FilledVector(probs.Length, NumOps.One) });
-        var parameters = FitLogisticByGradientDescent(design, targets, new Vector<T>(2));
+        var parameters = FitLogisticByNewton(design, targets, new Vector<T>(2));
 
         _plattA = parameters[0];
         _plattB = parameters[1];
@@ -526,7 +526,7 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
     /// </summary>
     private void FitBetaCalibration(Vector<T> probs, Vector<T> targets)
     {
-        // Beta calibration: P_calibrated = sigmoid(a * log(P) - b * log(1-P) + c), fitted by gradient descent
+        // Beta calibration: P_calibrated = sigmoid(a * log(P) - b * log(1-P) + c), fitted by maximum likelihood (Newton)
         // on the design matrix [log(P), -log(1-P), 1] with parameters [a, b, c].
         var engine = Engine;
         var p = ClampProbabilities(probs.AsTensor());
@@ -534,7 +534,7 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
         var negLog1mP = engine.TensorNegate(engine.TensorLog(engine.ScalarMinusTensor(NumOps.One, p))).ToVector();
         var design = StackColumns(new[] { logP, negLog1mP, FilledVector(probs.Length, NumOps.One) });
         var initial = Vector<T>.Concatenate(FilledVector(2, NumOps.One), new Vector<T>(1));
-        var parameters = FitLogisticByGradientDescent(design, targets, initial);
+        var parameters = FitLogisticByNewton(design, targets, initial);
 
         _betaA = parameters[0];
         _betaB = parameters[1];
@@ -600,56 +600,173 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
     }
 
     /// <summary>
-    /// Fits sigmoid(design * w) to the 0/1 targets by full-batch gradient descent on the mean cross-entropy
-    /// (learning rate 0.01, at most 1000 iterations, stopping when the loss changes by less than 1e-8).
+    /// Fits sigmoid(design * w) to the 0/1 targets by maximum likelihood with Newton's method (IRLS) and a
+    /// step-halving line search, to convergence.
     /// </summary>
-    private Vector<T> FitLogisticByGradientDescent(Matrix<T> design, Vector<T> targets, Vector<T> initial)
+    /// <remarks>
+    /// Platt and beta calibration are 2- and 3-parameter logistic regressions, which Newton solves exactly in a
+    /// handful of iterations (scikit-learn's <c>_sigmoid_calibration</c> also minimizes this likelihood to
+    /// convergence). The former fixed-step gradient descent from zero stopped well short of the MLE (Platt
+    /// intercept 0.146 where the MLE is 0.320). The arithmetic runs in double precision because the system is
+    /// tiny and the Hessian must be accurate for the quadratic convergence.
+    /// </remarks>
+    private Vector<T> FitLogisticByNewton(Matrix<T> design, Vector<T> targets, Vector<T> initial)
     {
-        var engine = Engine;
-        var weights = initial;
-        T step = NumOps.Divide(NumOps.FromDouble(0.01), NumOps.FromDouble(targets.Length));
-        T prevLoss = NumOps.MaxValue;
-        var designT = engine.MatrixTranspose(design);
-        var targetsT = targets.AsTensor();
-        var oneMinusTargets = engine.ScalarMinusTensor(NumOps.One, targetsT);
-
-        for (int iter = 0; iter < 1000; iter++)
+        int n = design.Rows;
+        int p = design.Columns;
+        if (n == 0 || p == 0)
         {
-            var predicted = engine.Sigmoid(engine.MatrixVectorMultiply(design, weights));
-            var error = engine.Subtract(predicted, targets);
-            var gradient = engine.MatrixVectorMultiply(designT, error);
+            return initial;
+        }
 
-            // Cross-entropy loss on the clamped predictions
-            var q = ClampProbabilities(predicted.AsTensor());
-            var perSample = engine.TensorAdd(
-                engine.TensorMultiply(targetsT, engine.TensorLog(q)),
-                engine.TensorMultiply(oneMinusTargets, engine.TensorLog(engine.ScalarMinusTensor(NumOps.One, q))));
-            T loss = engine.TensorSum(engine.TensorNegate(perSample));
+        double[] x = Tensor<T>.FromMatrix(design).Contiguous().Cast<double>().ToArray();
+        double[] y = targets.AsTensor().Contiguous().Cast<double>().ToArray();
+        double[] w = initial.AsTensor().Contiguous().Cast<double>().ToArray();
+        double loss = LogisticNegativeLogLikelihood(x, y, w, n, p);
+        var gradient = new double[p];
+        var hessian = new double[p * p];
+        var candidate = new double[p];
 
-            weights = engine.Subtract(weights, engine.Multiply(gradient, step));
+        for (int iter = 0; iter < MaxNewtonIterations; iter++)
+        {
+            Array.Clear(gradient, 0, p);
+            Array.Clear(hessian, 0, p * p);
+            for (int i = 0; i < n; i++)
+            {
+                int row = i * p;
+                double z = 0.0;
+                for (int j = 0; j < p; j++) z += x[row + j] * w[j];
+                double q = 1.0 / (1.0 + Math.Exp(-z));
+                double residual = q - y[i];
+                double weight = q * (1.0 - q);
+                for (int j = 0; j < p; j++)
+                {
+                    gradient[j] += residual * x[row + j];
+                    for (int k = 0; k <= j; k++) hessian[j * p + k] += weight * x[row + j] * x[row + k];
+                }
+            }
 
-            // Check convergence
-            if (HasConverged(loss, ref prevLoss))
+            double gradientNorm = 0.0;
+            for (int j = 0; j < p; j++)
+            {
+                gradientNorm = Math.Max(gradientNorm, Math.Abs(gradient[j]));
+                for (int k = 0; k < j; k++) hessian[k * p + j] = hessian[j * p + k];
+            }
+
+            if (gradientNorm < 1e-12 * Math.Max(1.0, n))
+            {
+                break;
+            }
+
+            // Newton direction H d = g; plain gradient when H is singular (e.g. a constant design column)
+            double[] direction = SolveSymmetric(hessian, gradient, p) ?? (double[])gradient.Clone();
+
+            bool improved = false;
+            double stepSize = 1.0;
+            double candidateLoss = loss;
+            for (int halving = 0; halving < 60; halving++)
+            {
+                for (int j = 0; j < p; j++) candidate[j] = w[j] - stepSize * direction[j];
+                candidateLoss = LogisticNegativeLogLikelihood(x, y, candidate, n, p);
+                if (candidateLoss <= loss && !double.IsNaN(candidateLoss))
+                {
+                    improved = true;
+                    break;
+                }
+
+                stepSize /= 2.0;
+            }
+
+            if (!improved)
+            {
+                break;
+            }
+
+            double change = loss - candidateLoss;
+            Array.Copy(candidate, w, p);
+            loss = candidateLoss;
+            if (change <= 1e-15 * Math.Max(1.0, Math.Abs(loss)))
             {
                 break;
             }
         }
 
-        return weights;
+        return new Vector<double>(w).AsTensor().Cast<T>().ToVector();
+    }
+
+    // The most Newton iterations of a calibration fit (it converges in well under 20 on non-separable data).
+    private const int MaxNewtonIterations = 100;
+
+    /// <summary>
+    /// Sum over samples of the logistic cross-entropy -[y log q + (1 - y) log(1 - q)], q = sigmoid(x . w),
+    /// computed with the stable softplus form log(1 + e^z) - y z.
+    /// </summary>
+    private static double LogisticNegativeLogLikelihood(double[] x, double[] y, double[] w, int n, int p)
+    {
+        double total = 0.0;
+        for (int i = 0; i < n; i++)
+        {
+            int row = i * p;
+            double z = 0.0;
+            for (int j = 0; j < p; j++) z += x[row + j] * w[j];
+            double softplus = z > 0 ? z + Math.Log(1.0 + Math.Exp(-z)) : Math.Log(1.0 + Math.Exp(z));
+            total += softplus - y[i] * z;
+        }
+
+        return total;
     }
 
     /// <summary>
-    /// True when |loss - previous| &lt; 1e-8; otherwise records the loss as the new previous value.
+    /// Solves the small dense system A d = b by Gaussian elimination with partial pivoting; null when A is singular.
     /// </summary>
-    private bool HasConverged(T loss, ref T previous)
+    private static double[]? SolveSymmetric(double[] matrix, double[] rhs, int p)
     {
-        if (NumOps.LessThan(NumOps.Abs(NumOps.Subtract(loss, previous)), Tolerance(1e-8)))
+        var a = (double[])matrix.Clone();
+        var b = (double[])rhs.Clone();
+        double scale = 0.0;
+        for (int j = 0; j < p; j++) scale = Math.Max(scale, Math.Abs(a[j * p + j]));
+        if (scale <= 0.0)
         {
-            return true;
+            return null;
         }
 
-        previous = loss;
-        return false;
+        for (int col = 0; col < p; col++)
+        {
+            int pivot = col;
+            for (int r = col + 1; r < p; r++)
+            {
+                if (Math.Abs(a[r * p + col]) > Math.Abs(a[pivot * p + col])) pivot = r;
+            }
+
+            if (Math.Abs(a[pivot * p + col]) <= 1e-13 * scale)
+            {
+                return null;
+            }
+
+            if (pivot != col)
+            {
+                for (int c = 0; c < p; c++) (a[col * p + c], a[pivot * p + c]) = (a[pivot * p + c], a[col * p + c]);
+                (b[col], b[pivot]) = (b[pivot], b[col]);
+            }
+
+            for (int r = col + 1; r < p; r++)
+            {
+                double factor = a[r * p + col] / a[col * p + col];
+                if (factor == 0.0) continue;
+                for (int c = col; c < p; c++) a[r * p + c] -= factor * a[col * p + c];
+                b[r] -= factor * b[col];
+            }
+        }
+
+        var solution = new double[p];
+        for (int r = p - 1; r >= 0; r--)
+        {
+            double sum = b[r];
+            for (int c = r + 1; c < p; c++) sum -= a[r * p + c] * solution[c];
+            solution[r] = sum / a[r * p + r];
+        }
+
+        return solution;
     }
 
     /// <summary>

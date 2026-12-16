@@ -130,18 +130,9 @@ public class SGDClassifier<T> : LinearClassifierBase<T>
 
             foreach (int i in indices)
             {
+                // Penalty and data step per sample: the objective is alpha/2 ||w||^2 + mean loss, as scikit-learn's.
+                ApplyPenaltyStep(learningRate, alpha);
                 sampleLosses[sampleCount++] = SgdStep(GetSample(x, i), yBinary[i], learningRate);
-            }
-
-
-            // Apply regularization
-            if (Options.Penalty == LinearPenalty.L2)
-            {
-                ApplyL2Gradient(learningRate, alpha);
-            }
-            else if (Options.Penalty == LinearPenalty.L1)
-            {
-                ApplyL1Gradient(learningRate, alpha);
             }
 
             // Check for convergence on the mean epoch loss
