@@ -98,6 +98,13 @@ public partial class COPKMeans<T> : ClusteringBase<T>
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// COP-KMeans as Wagstaff et al. (2001) state it: every assignment pass starts with all points unassigned and
+    /// checks a point's constraints only against the points already assigned in that same pass. A point with no
+    /// allowed cluster makes the run infeasible (the paper fails it); here it joins its nearest center and counts as
+    /// a violation, so a run always yields a partition. <c>NumInitializations</c> k-means++ starts are run and the one
+    /// with the fewest violations, then the lowest inertia, is kept.
+    /// </remarks>
     public override void Train(Matrix<T> x, Vector<T> y)
     {
         int n = x.Rows;
@@ -114,26 +121,67 @@ public partial class COPKMeans<T> : ClusteringBase<T>
         // Compute transitive closures of constraints
         ComputeConstraintClosures(n);
 
-        // Initialize centers using K-Means++
-        var centers = InitializeCenters(x, k, n, d, rand, metric);
+        int restarts = Math.Max(1, Options.NumInitializations);
+        Matrix<T>? bestCenters = null;
+        int[] bestLabels = new int[n];
+        int bestViolations = int.MaxValue;
+        double bestInertia = double.PositiveInfinity;
 
-        var labels = new int[n];
-        for (int i = 0; i < n; i++) labels[i] = -1;
-
-        // Main loop
-        bool changed = true;
-        int iterations = 0;
-
-        while (changed && iterations < Options.MaxIterations)
+        for (int run = 0; run < restarts; run++)
         {
-            changed = false;
-            iterations++;
+            var (centers, labels) = RunFromStart(x, k, n, d, rand, metric);
+            int violations = CountViolations(labels);
+            double inertia = NumOps.ToDouble(Engine.TensorSum(
+                ClusteringTensorOps.AssignedSquaredDistances(x, labels, centers).AsTensor()));
+            if (bestCenters is null || violations < bestViolations
+                || (violations == bestViolations && inertia < bestInertia))
+            {
+                bestCenters = centers;
+                bestLabels = labels;
+                bestViolations = violations;
+                bestInertia = inertia;
+            }
+        }
 
+        // Count violations
+        ConstraintViolations = bestViolations == int.MaxValue ? 0 : bestViolations;
+        ConstraintsSatisfied = ConstraintViolations == 0;
+
+        // Set results
+        ClusterCenters = bestCenters ?? new Matrix<T>(0, d);
+        Labels = ClusteringTensorOps.FromIntArray<T>(bestLabels);
+
+        // The algorithm's own clusters are kept: no distance rule merges them afterwards (issue #2884).
+
+        IsTrained = true;
+    }
+
+    /// <summary>
+    /// One COP-KMeans run from a k-means++ start. Every pass assigns the points afresh, in order, so a point's
+    /// constraints are checked only against the points already placed in the current pass.
+    /// </summary>
+    private (Matrix<T> Centers, int[] Labels) RunFromStart(
+        Matrix<T> x, int k, int n, int d, Random rand, IDistanceMetric<T> metric)
+    {
+        var centers = InitializeCenters(x, k, n, d, rand, metric);
+        var labels = new int[n];
+        var previous = new int[n];
+        for (int i = 0; i < n; i++) previous[i] = -1;
+        if (k <= 0)
+        {
+            return (centers, previous);
+        }
+
+        var allowed = new List<int>(k);
+        var everyCluster = Enumerable.Range(0, k).ToList();
+        for (int iteration = 0; iteration < Options.MaxIterations; iteration++)
+        {
             // Centers are fixed during the assignment pass
             var distances = metric.ComputePairwise(x, centers);
 
-            // Assign points to clusters respecting constraints (in order: each assignment constrains later points)
-            var allowed = new List<int>(k);
+            // A fresh pass: nothing is assigned yet
+            for (int i = 0; i < n; i++) labels[i] = -1;
+
             for (int i = 0; i < n; i++)
             {
                 allowed.Clear();
@@ -145,30 +193,24 @@ public partial class COPKMeans<T> : ClusteringBase<T>
                     }
                 }
 
-                int bestCluster = NearestAllowed(distances.GetRow(i), allowed);
-                if (bestCluster != -1 && bestCluster != labels[i])
-                {
-                    labels[i] = bestCluster;
-                    changed = true;
-                }
+                var row = distances.GetRow(i);
+                int bestCluster = NearestAllowed(row, allowed);
+                labels[i] = bestCluster != -1 ? bestCluster : Math.Max(0, NearestAllowed(row, everyCluster));
             }
 
             // Update centers (empty clusters keep their previous center)
             var means = ClusteringTensorOps.ClusterMeans(x, ClusteringTensorOps.FromIntArray<T>(labels), k, out var counts);
             centers = ClusteringTensorOps.RowsWherePositive(counts, means, centers);
+
+            bool changed = !labels.SequenceEqual(previous);
+            Array.Copy(labels, previous, n);
+            if (!changed)
+            {
+                break;
+            }
         }
 
-        // Count violations
-        ConstraintViolations = CountViolations(labels);
-        ConstraintsSatisfied = ConstraintViolations == 0;
-
-        // Set results
-        ClusterCenters = centers;
-        Labels = ClusteringTensorOps.FromIntArray<T>(labels);
-
-        // The algorithm's own clusters are kept: no distance rule merges them afterwards (issue #2884).
-
-        IsTrained = true;
+        return (centers, labels);
     }
 
     /// <summary>

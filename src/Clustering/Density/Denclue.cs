@@ -74,6 +74,10 @@ public partial class Denclue<T> : ClusteringBase<T>
     [AiDotNet.Attributes.FittedParameter]
     private Vector<T>? _featureStds;
 
+    /// <summary>The standardized training rows: the kernel density estimate that Predict hill-climbs.</summary>
+    [AiDotNet.Attributes.FittedParameter]
+    private Matrix<T>? _trainingData;
+
     /// <summary>
     /// Initializes a new DENCLUE instance.
     /// </summary>
@@ -116,6 +120,7 @@ public partial class Denclue<T> : ClusteringBase<T>
         x = ClusteringTensorOps.StandardizeColumns(x, out var featureMeans, out var featureStds);
         _featureMeans = featureMeans;
         _featureStds = featureStds;
+        _trainingData = x.Clone();
 
         T minDensity = NumOps.FromDouble(_options.MinDensity);
         T mergeThreshold = NumOps.FromDouble(_options.AttractorMergeThreshold);
@@ -164,10 +169,12 @@ public partial class Denclue<T> : ClusteringBase<T>
         _attractors = attractorList.Select(a => a.ToArray()).ToArray();
         _attractorDensities = densityList.ToArray();
 
-        // Set cluster results
+        // Set cluster results. The centers are reported in the data's own units; the attractors stay in the
+        // standardized space the density lives in.
         NumClusters = attractorList.Count;
         ClusterCenters = NumClusters > 0
-            ? Matrix<T>.FromRows(attractorList.Cast<IEnumerable<T>>().ToArray())
+            ? ClusteringTensorOps.Destandardize(
+                Matrix<T>.FromRows(attractorList.Cast<IEnumerable<T>>().ToArray()), featureMeans, featureStds)
             : new Matrix<T>(0, d);
         Labels = ClusteringTensorOps.FromIntArray<T>(labels);
 
@@ -192,18 +199,23 @@ public partial class Denclue<T> : ClusteringBase<T>
 
     // Predict override is below (after the attractor computation methods)
 
-    private Matrix<T> HillClimb(Matrix<T> data, out Vector<T> densities)
+    private Matrix<T> HillClimb(Matrix<T> data, out Vector<T> densities) => HillClimb(data, data, out densities);
+
+    /// <summary>
+    /// Mean-shift hill climbing of <paramref name="start"/> on the kernel density estimate of <paramref name="data"/>.
+    /// </summary>
+    private Matrix<T> HillClimb(Matrix<T> start, Matrix<T> data, out Vector<T> densities)
     {
         // Every point climbs until its mean-shift step is shorter than the threshold; converged points stay put
         T convergenceThreshold = NumOps.FromDouble(_options.ConvergenceThreshold);
-        var current = data;
+        var current = start;
         var next = KernelPass(current, data, out densities);
-        var active = Engine.Fill(data.Rows, NumOps.One).AsTensor();
+        var active = Engine.Fill(start.Rows, NumOps.One).AsTensor();
 
         for (int iter = 0; iter < Options.MaxIterations; iter++)
         {
             var step = Engine.TensorWhere(
-                Engine.TensorBroadcastTo(Engine.Reshape(active, new[] { data.Rows, 1 }), new[] { data.Rows, data.Columns }),
+                Engine.TensorBroadcastTo(Engine.Reshape(active, new[] { start.Rows, 1 }), new[] { start.Rows, start.Columns }),
                 Tensor<T>.FromMatrix(next),
                 Tensor<T>.FromMatrix(current)).ToMatrix();
 
@@ -302,9 +314,20 @@ public partial class Denclue<T> : ClusteringBase<T>
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// The DENCLUE assignment rule (Hinneburg &amp; Keim 1998): every row hill-climbs the trained kernel density
+    /// estimate to its density attractor. A row whose attractor density is below <c>MinDensity</c> is noise (-1);
+    /// otherwise it joins the cluster whose attractor lies within <c>AttractorMergeThreshold</c> of the row's
+    /// attractor (the nearest attractor when none does). On the training rows this reproduces <c>Labels</c>.
+    /// </remarks>
     public override Vector<T> Predict(Matrix<T> x)
     {
         ValidateIsTrained();
+
+        if (x.Rows == 0)
+        {
+            return new Vector<T>(0);
+        }
 
         // Normalize input using saved parameters from training
         if (_featureMeans is not null && _featureStds is not null)
@@ -312,20 +335,40 @@ public partial class Denclue<T> : ClusteringBase<T>
             x = ClusteringTensorOps.Standardize(x, _featureMeans, _featureStds);
         }
 
-        if (ClusterCenters is null || NumClusters <= 0 || x.Rows == 0)
+        if (ClusterCenters is null || NumClusters <= 0 || _trainingData is null || _featureMeans is null || _featureStds is null)
         {
             // No attractors: every point is unassigned
-            var unassigned = new Vector<T>(x.Rows);
-            return x.Rows == 0
-                ? unassigned
-                : Engine.TensorFullLike(unassigned.AsTensor(), NumOps.FromDouble(-1)).ToVector();
+            return Engine.Fill(x.Rows, NumOps.FromDouble(-1));
         }
 
-        var metric = _options.DistanceMetric ?? new EuclideanDistance<T>();
         var centers = ClusterCenters.Rows == NumClusters
             ? ClusterCenters
             : ClusterCenters.GetSubMatrix(0, 0, NumClusters, ClusterCenters.Columns);
-        return ClusteringTensorOps.FromIntArray<T>(ClusteringTensorOps.NearestCenters(metric, x, centers));
+        var attractors = ClusteringTensorOps.Standardize(centers, _featureMeans, _featureStds);
+
+        // Climb the training density from every new row, exactly as Train climbs the training rows.
+        var climbed = HillClimb(x, _trainingData, out var densities);
+        var isNoise = ClusteringTensorOps.LessThanFlags(densities, NumOps.FromDouble(_options.MinDensity));
+        var nearest = ClusteringTensorOps.NearestCenters(new EuclideanDistance<T>(), climbed, attractors);
+        var distances = ClusteringTensorOps.Distances(climbed, attractors);
+        var within = ClusteringTensorOps.LessThanFlags(
+            ClusteringTensorOps.Flatten(distances), NumOps.FromDouble(_options.AttractorMergeThreshold));
+
+        var labels = new int[x.Rows];
+        int k = attractors.Rows;
+        for (int i = 0; i < labels.Length; i++)
+        {
+            if (isNoise[i])
+            {
+                labels[i] = -1;
+                continue;
+            }
+
+            int first = Array.IndexOf(within, true, i * k, k);
+            labels[i] = first >= 0 ? first - i * k : nearest[i];
+        }
+
+        return ClusteringTensorOps.FromIntArray<T>(labels);
     }
 
     /// <inheritdoc />
