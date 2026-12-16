@@ -4847,11 +4847,13 @@ public static partial class LayerHelper<T>
         // collapse DifferentInputs_AfterTraining_ShouldProduceDifferentOutputs reports as an
         // L2 distance of exactly 0. Identity leaves the regression head unbounded, so the
         // gradient keeps depending on the input.
-        IActivationFunction<T> outputActivation = architecture.TaskType == NeuralNetworkTaskType.MultiClassClassification
-            ? new SoftmaxActivation<T>()
-            : architecture.TaskType == NeuralNetworkTaskType.BinaryClassification
-                ? new SigmoidActivation<T>()
-                : new IdentityActivation<T>();
+        //
+        // Multi-class is left as raw logits here: a layer activation normalizes the LAST axis, which on
+        // the [B, C, D, H, W] output is W, not the class channels. UNet3D.Forward applies the softmax
+        // over the class axis (axis 1, torch.softmax(logits, dim=1) as in Cicek et al. 2016).
+        IActivationFunction<T> outputActivation = architecture.TaskType == NeuralNetworkTaskType.BinaryClassification
+            ? new SigmoidActivation<T>()
+            : new IdentityActivation<T>();
 
         yield return new Conv3DLayer<T>(
             outputChannels: numClasses,
@@ -5043,6 +5045,14 @@ public static partial class LayerHelper<T>
         convChannels ??= [32, 64, 128, 256];
         poolRatios ??= [0.5, 0.5];
         fcSizes ??= [256, 128];
+
+        // The mesh pooling between spiral blocks is not a layer: it needs the mesh hierarchy, which depends on
+        // the spiral indices of the mesh being processed. SpiralNet builds that hierarchy from poolRatios and
+        // applies Pool(x, down_transform) after spiral block p for every p < poolRatios.Length.
+        if (poolRatios.Length > convChannels.Length)
+        {
+            throw new ArgumentException("poolRatios must have at most convChannels.Length elements.", nameof(poolRatios));
+        }
 
         if (inputFeatures <= 0)
         {
