@@ -185,7 +185,8 @@ public class EvaluationTieReferenceTests
             new[] { origin + 1, origin + 2, origin }, new[] { origin, origin + 1, origin + 2 }));
         Assert.Equal(-1.0, new MatthewsCorrelationCoefficientMetric<double>(3).Compute(
             new[] { 2.0, 3 }, new[] { 3.0, 2 }));
-        Assert.Equal(0.0, new MatthewsCorrelationCoefficientMetric<double>().Compute(
+        // MCC does not depend on which of two classes is positive (scikit-learn matthews_corrcoef([3, 2], [2, 3]) = -1).
+        Assert.Equal(-1.0, new MatthewsCorrelationCoefficientMetric<double>().Compute(
             new[] { 2.0, 3 }, new[] { 3.0, 2 }));
     }
 
