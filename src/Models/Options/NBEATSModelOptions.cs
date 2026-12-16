@@ -53,6 +53,7 @@ public class NBEATSModelOptions<T> : TimeSeriesRegressionOptions<T>
         NumStacks = other.NumStacks;
         NumBlocksPerStack = other.NumBlocksPerStack;
         PolynomialDegree = other.PolynomialDegree;
+        Harmonics = other.Harmonics;
         LookbackWindow = other.LookbackWindow;
         ForecastHorizon = other.ForecastHorizon;
         HiddenLayerSize = other.HiddenLayerSize;
@@ -116,6 +117,23 @@ public class NBEATSModelOptions<T> : TimeSeriesRegressionOptions<T>
     /// </remarks>
     /// Per Oreshkin et al. 2020 Table 18: p_trend = 2
     public int PolynomialDegree { get; set; } = 2;
+
+    /// <summary>
+    /// Gets or sets the number of harmonics per unit frequency of the seasonality stack's Fourier basis.
+    /// </summary>
+    /// <value>The harmonics, defaulting to 1.</value>
+    /// <remarks>
+    /// <para>
+    /// The interpretable architecture's seasonality blocks expand their coefficients on
+    /// <c>[1, cos(2 pi f t / H), sin(2 pi f t / H)]</c> for the frequencies <c>f = 0</c> and
+    /// <c>f = 1, 1 + 1/harmonics, 1 + 2/harmonics, ...</c> below <c>H / 2</c> (the Nyquist limit of the
+    /// forecast window), as the reference <c>SeasonalityBasis</c> of Oreshkin et al. (2020) does. Its M4
+    /// configuration uses 1.
+    /// </para>
+    /// <para><b>For Beginners:</b> Higher values give the seasonal part finer frequencies between the whole
+    /// cycles per forecast window. Only used when <see cref="UseInterpretableBasis"/> is true.</para>
+    /// </remarks>
+    public int Harmonics { get; set; } = 1;
 
     /// <summary>
     /// Gets or sets the lookback window size (number of historical time steps used as input).
@@ -286,7 +304,10 @@ public class NBEATSModelOptions<T> : TimeSeriesRegressionOptions<T>
     /// <value>True to use interpretable basis, defaulting to true.</value>
     /// <remarks>
     /// <para>
-    /// When enabled, the model uses polynomial and Fourier basis functions for interpretability.
+    /// When enabled, the model is N-BEATS-I (Oreshkin et al. 2020, Sec. 3.3): the first half of the stacks (rounded
+    /// up) are trend stacks with the polynomial basis of degree <see cref="PolynomialDegree"/>, the rest are
+    /// seasonality stacks with the Fourier basis (see <see cref="Harmonics"/>), so <see cref="NumStacks"/> must be
+    /// at least 2.
     /// When disabled, uses generic basis functions that may be more flexible but less interpretable.
     /// </para>
     /// <para><b>For Beginners:</b> Interpretable basis means the model explicitly separates
