@@ -52,6 +52,10 @@ namespace AiDotNet.NeuralNetworks.Layers;
 [AutoParameters]
 public partial class DeconvolutionalLayer<T> : LayerBase<T>, IShapeContract
 {
+    /// <inheritdoc/>
+    /// <remarks>Kernels are <c>[inputDepth, outputDepth, kernel, kernel]</c>, so the output channels are axis 1.</remarks>
+    internal override int OutputChannelAxis(Tensor<T> parameter) => parameter.Shape.Length >= 2 ? 1 : -1;
+
     /// <summary>
     /// The collection of filter kernels used for the deconvolution operation.
     /// </summary>

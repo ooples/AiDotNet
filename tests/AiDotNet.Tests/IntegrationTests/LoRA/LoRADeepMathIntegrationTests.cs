@@ -621,18 +621,18 @@ public class LoRADeepMathIntegrationTests
     {
         await Task.Yield();
 
-        // 2 * rank * inputSize * outputSize (frozen)
+        // peft / LyCORIS LoHa: two rank-r factor pairs, 2 * rank * (inputSize + outputSize) (base frozen)
         var baseLayer = new DenseLayer<double>(5);
         baseLayer.ResolveFromShape(new[] { 10 });
         var adapter = new LoHaAdapter<double>(baseLayer, rank: 3, alpha: 3.0);
 
-        Assert.Equal(2 * 3 * 10 * 5, (int)adapter.ParameterCount);
+        Assert.Equal(2 * 3 * (10 + 5), (int)adapter.ParameterCount);
     }
 
     [Fact(Timeout = 120000)]
     public async Task LoHa_InitialForward_EqualsBaseOutput()
     {
-        // B matrices all zero initially → ΔW = 0 → adapter output = base output
+        // B2 is zero initially → ΔW = (A1 B1) ⊙ (A2 B2) = 0 → adapter output = base output
         var baseLayer = new DenseLayer<double>(3);
         var input = MakeTensor(1, 4, [1.0, 2.0, 3.0, 4.0]);
 

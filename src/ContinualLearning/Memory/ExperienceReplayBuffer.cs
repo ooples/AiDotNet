@@ -342,6 +342,26 @@ public partial class ExperienceReplayBuffer<T, TInput, TOutput> : ModelBase<T, T
     }
 
     /// <summary>
+    /// Appends one stored example as is, without the add strategy's sampling (restoring a saved memory).
+    /// Ignored once the buffer is full.
+    /// </summary>
+    internal void Restore(DataPoint<T, TInput, TOutput> point)
+    {
+        if (_buffer.Count >= _maxSize) return;
+        if (!_taskIndices.TryGetValue(point.TaskId, out var indices))
+        {
+            indices = new List<int>();
+            _taskIndices[point.TaskId] = indices;
+        }
+
+        int index = _buffer.Count;
+        _buffer.Add(point);
+        indices.Add(index);
+        _priorities[index] = 1.0;
+        _estimatedMemoryBytes += EstimateDataPointSize(point);
+    }
+
+    /// <summary>
     /// Removes all examples from a specific task.
     /// </summary>
     /// <param name="taskId">The task to remove.</param>

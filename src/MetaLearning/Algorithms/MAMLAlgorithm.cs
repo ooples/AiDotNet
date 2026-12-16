@@ -95,9 +95,18 @@ public partial class MAMLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
             options.InnerOptimizer)
     {
         _mamlOptions = options;
-        RequirePlainSgdInnerSteps(
-            !options.UseFirstOrderApproximation && MetaModel is ISecondOrderGradientComputable<T, TInput, TOutput>,
-            "second-order meta-gradients through the inner steps");
+        // Second-order MAML differentiates through plain SGD inner steps for every model (exactly, via
+        // Hessian-vector products), so an inner optimizer is incompatible with it rather than silently
+        // turning the run into FOMAML.
+        if (!options.UseFirstOrderApproximation && InnerOptimizer is not null)
+        {
+            throw new ArgumentException(
+                "Second-order MAML (UseFirstOrder = false, the default) differentiates the meta-gradient through " +
+                "plain SGD inner steps at InnerLearningRate, so it cannot use a custom InnerOptimizer. " +
+                "Set UseFirstOrder = true to adapt with a custom inner optimizer (first-order MAML), " +
+                "or leave InnerOptimizer null for exact second-order MAML.",
+                nameof(options));
+        }
     }
 
     /// <summary>
@@ -287,15 +296,14 @@ public partial class MAMLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
     /// </para>
     /// <para>
     /// <b>Full Second-Order MAML:</b>
-    /// When <see cref="MAMLOptions{T, TInput, TOutput}.UseFirstOrderApproximation"/> is false and the model
-    /// implements <see cref="ISecondOrderGradientComputable{T, TInput, TOutput}"/>, true second-order
-    /// gradients are computed by backpropagating through the inner loop adaptation process.
+    /// When <see cref="MAMLOptions{T, TInput, TOutput}.UseFirstOrderApproximation"/> is false, true second-order
+    /// gradients are computed by backpropagating through the inner loop adaptation process (through the
+    /// model's <see cref="ISecondOrderGradientComputable{T, TInput, TOutput}"/> implementation when it has one).
     /// This computes dL/dtheta = dL/dtheta' * dtheta'/dtheta using Hessian-vector products.
     /// </para>
     /// <para>
     /// <b>FOMAML Approximation:</b>
-    /// When UseFirstOrderApproximation is true OR the model doesn't support second-order gradients,
-    /// the gradient is computed w.r.t. adapted parameters, treating them as constants.
+    /// When UseFirstOrderApproximation is true, the gradient is computed w.r.t. adapted parameters, treating them as constants.
     /// This ignores the dependency dtheta'/dtheta but is much more efficient and
     /// performs nearly as well in practice (Finn et al., 2017).
     /// </para>
@@ -319,8 +327,9 @@ public partial class MAMLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
         InterfaceGuard.Parameterizable(model).SetParameters(initialParams);
 
         // Check if we should use full second-order MAML
-        bool useSecondOrder = !_mamlOptions.UseFirstOrderApproximation &&
-                              model is ISecondOrderGradientComputable<T, TInput, TOutput>;
+        // Full MAML whenever it is requested: models implementing ISecondOrderGradientComputable use their
+        // own implementation, every other model gets exact Hessian-vector products from the base class.
+        bool useSecondOrder = !_mamlOptions.UseFirstOrderApproximation;
 
         if (useSecondOrder)
         {

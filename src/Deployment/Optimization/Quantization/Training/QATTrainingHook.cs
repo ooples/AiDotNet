@@ -956,31 +956,19 @@ public class QATTrainingHook<T>
             maxVal = Math.Max(maxVal, val);
         }
 
-        double scale;
-        int zeroPoint;
         double qMin, qMax;
-
         if (_config.UseSymmetricQuantization)
         {
-            double absMax = Math.Max(Math.Abs(minVal), Math.Abs(maxVal));
             qMin = -(1 << (bitWidth - 1));
             qMax = (1 << (bitWidth - 1)) - 1;
-            scale = absMax / qMax;
-            zeroPoint = 0;
         }
         else
         {
             qMin = 0;
             qMax = (1 << bitWidth) - 1;
-            scale = (maxVal - minVal) / qMax;
-            scale = Math.Max(scale, _config.MinScaleFactor);
-            zeroPoint = (int)Math.Round(-minVal / scale);
         }
 
-        if (_config.UseSymmetricQuantization)
-        {
-            scale = Math.Max(scale, _config.MinScaleFactor);
-        }
+        var (scale, zeroPoint) = ComputeScaleAndZeroPoint(minVal, maxVal, qMin, qMax, _config.UseSymmetricQuantization);
 
         return new QuantizationState
         {
@@ -1019,20 +1007,36 @@ public class QATTrainingHook<T>
         state.MaxValue = state.MaxValue * (1 - momentum) + maxVal * momentum;
         state.SamplesObserved++;
 
-        // Update scale based on observed range
-        double range = state.MaxValue - state.MinValue;
-        double quantRange = state.QuantMax - state.QuantMin;
-
-        if (range > 0 && quantRange > 0)
+        // Update scale and zero point from the observed range, with the same observer math as the
+        // initial state: symmetric uses max(|min|, |max|) / qMax, asymmetric extends the range to hold 0.
+        if (state.QuantMax - state.QuantMin > 0)
         {
-            state.Scale = range / quantRange;
-            state.Scale = Math.Max(state.Scale, _config.MinScaleFactor);
-
-            if (!state.IsSymmetric)
-            {
-                state.ZeroPoint = (int)Math.Round(-state.MinValue / state.Scale);
-            }
+            var (scale, zeroPoint) = ComputeScaleAndZeroPoint(
+                state.MinValue, state.MaxValue, state.QuantMin, state.QuantMax, state.IsSymmetric);
+            state.Scale = scale;
+            state.ZeroPoint = zeroPoint;
         }
+    }
+
+    /// <summary>
+    /// MinMax-observer scale and zero point (matching <c>torch.ao.quantization.MinMaxObserver</c>):
+    /// symmetric uses <c>max(|min|, |max|) / qMax</c> with zero point 0; asymmetric first extends
+    /// [min, max] to contain 0 (so 0.0 is exactly representable, needed for padding and ReLU zeros),
+    /// uses <c>(max - min) / (qMax - qMin)</c> and clamps the zero point to [qMin, qMax].
+    /// </summary>
+    private (double Scale, int ZeroPoint) ComputeScaleAndZeroPoint(double minVal, double maxVal, double qMin, double qMax, bool symmetric)
+    {
+        if (symmetric)
+        {
+            double absMax = Math.Max(Math.Abs(minVal), Math.Abs(maxVal));
+            return (Math.Max(absMax / qMax, _config.MinScaleFactor), 0);
+        }
+
+        double low = Math.Min(minVal, 0.0);
+        double high = Math.Max(maxVal, 0.0);
+        double scale = Math.Max((high - low) / (qMax - qMin), _config.MinScaleFactor);
+        int zeroPoint = (int)MathHelper.Clamp(qMin - Math.Round(low / scale, MidpointRounding.ToEven), qMin, qMax);
+        return (scale, zeroPoint);
     }
 
     /// <summary>
