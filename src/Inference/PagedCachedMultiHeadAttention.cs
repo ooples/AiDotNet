@@ -48,7 +48,7 @@ namespace AiDotNet.Inference;
 [TensorLayout(TensorAxis.Batch, TensorAxis.Time, TensorAxis.Features,
     Direction = TensorLayoutDirection.Output)]
 [AutoParameters]
-public partial class PagedCachedMultiHeadAttention<T> : LayerBase<T>, IContextAwareInferenceLayer<T>, IShapeContract
+public partial class PagedCachedMultiHeadAttention<T> : LayerBase<T>, IContextAwareInferenceLayer<T>, IShapeContract, IRotaryScalingHost
 {
     private readonly int _headCount;
     private readonly int _kvHeadCount;
@@ -59,6 +59,12 @@ public partial class PagedCachedMultiHeadAttention<T> : LayerBase<T>, IContextAw
     // Positional encoding
     private RotaryPositionalEncodingLayer<T>? _ropeLayer;
     private ALiBiPositionalBiasLayer<T>? _alibiLayer;
+    private int _positionalMaxSequenceLength = 2048;
+
+    // The per-pair inverse frequencies and cos/sin factor the single-token span rotation uses, taken from _ropeLayer
+    // (so a Hugging Face rope_scaling rule applies there too). Null without RoPE.
+    private double[]? _spanRopeFrequencies;
+    private double _spanRopeScale = 1.0;
 
     [TrainableParameter(Role = PersistentTensorRole.Weights)]
     private Tensor<T> _queryWeights;
@@ -240,14 +246,18 @@ public partial class PagedCachedMultiHeadAttention<T> : LayerBase<T>, IContextAw
         int maxSequenceLength = 2048)
     {
         PositionalEncoding = encodingType;
+        _positionalMaxSequenceLength = maxSequenceLength;
         _ropeLayer = null;
         _alibiLayer = null;
+        _spanRopeFrequencies = null;
+        _spanRopeScale = 1.0;
 
         switch (encodingType)
         {
             case PositionalEncodingType.Rotary:
                 _ropeLayer = new RotaryPositionalEncodingLayer<T>(
                     maxSequenceLength, _headDimension, ropeTheta);
+                RefreshSpanRope();
                 break;
             case PositionalEncodingType.ALiBi:
                 _alibiLayer = new ALiBiPositionalBiasLayer<T>(_headCount, maxSequenceLength);
@@ -899,19 +909,19 @@ public partial class PagedCachedMultiHeadAttention<T> : LayerBase<T>, IContextAw
     /// </summary>
     private void ApplyRoPEToSpan(Span<float> projected, int position, int headCount)
     {
-        if (_ropeLayer == null) return;
+        var frequencies = _spanRopeFrequencies;
+        if (_ropeLayer == null || frequencies is null) return;
 
-        double theta = _ropeLayer.Theta;
+        double scale = _spanRopeScale;
 
         for (int h = 0; h < headCount; h++)
         {
             int offset = h * _headDimension;
             for (int d = 0; d < _headDimension / 2; d++)
             {
-                double freq = 1.0 / Math.Pow(theta, 2.0 * d / _headDimension);
-                double angle = position * freq;
-                float cos = (float)Math.Cos(angle);
-                float sin = (float)Math.Sin(angle);
+                double angle = position * frequencies[d];
+                float cos = (float)(scale * Math.Cos(angle));
+                float sin = (float)(scale * Math.Sin(angle));
 
                 float x0 = projected[offset + 2 * d];
                 float x1 = projected[offset + 2 * d + 1];
@@ -1125,12 +1135,50 @@ public partial class PagedCachedMultiHeadAttention<T> : LayerBase<T>, IContextAw
 
     internal override Dictionary<string, string> GetMetadata()
     {
-        return new Dictionary<string, string>
+        var metadata = new Dictionary<string, string>
         {
             ["HeadCount"] = _headCount.ToString(),
             ["UseCausalMask"] = _useCausalMask.ToString(),
             ["EnableWeightOnlyQuantization"] = EnableWeightOnlyQuantization.ToString(),
             ["PositionalEncoding"] = PositionalEncoding.ToString()
         };
+        if (_ropeLayer is not null)
+        {
+            var ci = System.Globalization.CultureInfo.InvariantCulture;
+            metadata["RoPETheta"] = _ropeLayer.Theta.ToString("R", ci);
+            metadata["PositionalMaxSequenceLength"] = _positionalMaxSequenceLength.ToString(ci);
+            if (_ropeLayer.Scaling is { } scaling) metadata[AiDotNet.NeuralNetworks.Layers.RotaryScaling.MetadataKey] = scaling.Serialize();
+        }
+        return metadata;
+    }
+
+    /// <summary>The Hugging Face <c>rope_scaling</c> rule on this layer's RoPE, or null.</summary>
+    internal RotaryScaling? RotaryScaling => _ropeLayer?.Scaling;
+
+    /// <summary>
+    /// Rebuilds the configured RoPE with <paramref name="scaling"/> (null for plain RoPE), keeping its base frequency and
+    /// table length. The paged decode rotates one position at a time with fixed frequencies, so a rule whose frequencies
+    /// depend on the sequence length (LongRoPE, dynamic NTK) is not supported here.
+    /// </summary>
+    internal void ConfigureRotaryScaling(RotaryScaling? scaling)
+    {
+        var rope = _ropeLayer;
+        if (PositionalEncoding != PositionalEncodingType.Rotary || rope is null)
+            throw new InvalidOperationException("Rotary scaling requires rotary positional encoding to be configured first.");
+        if (scaling is { IsLengthDependent: true })
+            throw new NotSupportedException(
+                $"{nameof(PagedCachedMultiHeadAttention<T>)} cannot apply the length-dependent '{scaling.RopeType}' rope scaling.");
+        _ropeLayer = new RotaryPositionalEncodingLayer<T>(_positionalMaxSequenceLength, _headDimension, rope.Theta, scaling);
+        RefreshSpanRope();
+    }
+
+    RotaryScaling? IRotaryScalingHost.RotaryScaling => RotaryScaling;
+
+    void IRotaryScalingHost.ConfigureRotaryScaling(RotaryScaling? scaling) => ConfigureRotaryScaling(scaling);
+
+    private void RefreshSpanRope()
+    {
+        _spanRopeFrequencies = _ropeLayer?.InverseFrequencies(1);
+        _spanRopeScale = _ropeLayer?.AttentionScaling ?? 1.0;
     }
 }

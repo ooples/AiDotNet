@@ -47,6 +47,10 @@ public partial class RotaryPositionalEncodingLayer<T> : LayerBase<T>, IShapeCont
     private readonly int _headDimension;
     private readonly double _theta;
 
+    // Hugging Face rope_scaling (llama3, longrope, yarn, ...): rescaled inverse frequencies and an attention factor
+    // on cos and sin. Null for plain RoPE.
+    private readonly RotaryScaling? _scaling;
+
     /// <summary>
     /// The cos and sin tables published together: cos[pos, i] = cos(pos * freq_i) and
     /// sin[pos, i] = sin(pos * freq_i), both [Length, headDimension / 2].
@@ -58,12 +62,16 @@ public partial class RotaryPositionalEncodingLayer<T> : LayerBase<T>, IShapeCont
     /// </remarks>
     private sealed class RopeCacheSnapshot
     {
-        public RopeCacheSnapshot(Tensor<T> cos, Tensor<T> sin, int length)
+        public RopeCacheSnapshot(Tensor<T> cos, Tensor<T> sin, int length, int regime = 0)
         {
             Cos = cos;
             Sin = sin;
             Length = length;
+            Regime = regime;
         }
+
+        /// <summary>The <see cref="RotaryScaling.FrequencyRegime"/> the tables were built for (0 without scaling).</summary>
+        public int Regime { get; }
 
         public Tensor<T> Cos { get; }
 
@@ -98,6 +106,15 @@ public partial class RotaryPositionalEncodingLayer<T> : LayerBase<T>, IShapeCont
     /// <param name="headDimension">Dimension of each attention head (must be even).</param>
     /// <param name="theta">Base frequency parameter (default: 10000.0, standard for Llama/Mistral).</param>
     public RotaryPositionalEncodingLayer(int maxSequenceLength, int headDimension, double theta = 10000.0)
+        : this(maxSequenceLength, headDimension, theta, scaling: null)
+    {
+    }
+
+    /// <summary>
+    /// Creates a RoPE layer whose frequencies follow a Hugging Face <c>rope_scaling</c> rule, with its attention factor
+    /// on cos and sin (transformers multiplies both by <c>attention_scaling</c>); null for plain RoPE.
+    /// </summary>
+    internal RotaryPositionalEncodingLayer(int maxSequenceLength, int headDimension, double theta, RotaryScaling? scaling)
         : base([maxSequenceLength, headDimension], [maxSequenceLength, headDimension])
     {
         if (headDimension % 2 != 0)
@@ -110,16 +127,34 @@ public partial class RotaryPositionalEncodingLayer<T> : LayerBase<T>, IShapeCont
         _maxSequenceLength = maxSequenceLength;
         _headDimension = headDimension;
         _theta = theta;
+        _scaling = scaling;
 
-        var (cos, sin) = BuildCacheRows(0, maxSequenceLength);
-        _caches = new RopeCacheSnapshot(cos, sin, Math.Max(0, _maxSequenceLength));
+        // A length-dependent scaling starts with the tables every sequence up to its short regime shares.
+        int initialLength = scaling is null ? maxSequenceLength : Math.Min(maxSequenceLength, scaling.ShortRegimeLength);
+        var (cos, sin) = BuildCacheRows(0, initialLength, initialLength);
+        _caches = new RopeCacheSnapshot(cos, sin, Math.Max(0, initialLength));
     }
+
+    /// <summary>The Hugging Face <c>rope_scaling</c> rule, or null for plain RoPE.</summary>
+    internal RotaryScaling? Scaling => _scaling;
+
+    /// <summary>The factor cos and sin are multiplied by (1 without scaling).</summary>
+    internal double AttentionScaling => _scaling?.AttentionScaling ?? 1.0;
+
+    /// <summary>The inverse frequency of each rotation pair for a sequence of <paramref name="sequenceLength"/> positions.</summary>
+    internal double[] InverseFrequencies(int sequenceLength)
+        => _scaling is null
+            ? RotaryFrequencies.Default(_theta, _headDimension)
+            : _scaling.InverseFrequencies(_theta, _headDimension, sequenceLength);
 
     /// <summary>
     /// Builds the cos/sin cache rows for positions [startPos, endPos):
     /// angle[pos, i] = pos * freq_i with freq_i = 1 / theta^(2i / headDim).
     /// </summary>
-    private (Tensor<T> Cos, Tensor<T> Sin) BuildCacheRows(int startPos, int endPos)
+    /// <param name="startPos">First position.</param>
+    /// <param name="endPos">One past the last position.</param>
+    /// <param name="sequenceLength">The sequence length the frequencies are evaluated for (length-dependent scaling).</param>
+    private (Tensor<T> Cos, Tensor<T> Sin) BuildCacheRows(int startPos, int endPos, int sequenceLength)
     {
         int halfDim = _headDimension / 2;
         int count = endPos - startPos;
@@ -135,6 +170,23 @@ public partial class RotaryPositionalEncodingLayer<T> : LayerBase<T>, IShapeCont
         using var arena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         using var scope = TensorScope.Suspend();
         using var noGrad = new NoGradScope<T>();
+        if (_scaling is not null)
+        {
+            // Scaled frequencies (computed in double, as the reference rules are) and the attention factor on both
+            // tables, exactly as transformers' rotary embedding multiplies cos and sin by attention_scaling.
+            var scaledFrequencies = new Tensor<double>(_scaling.InverseFrequencies(_theta, _headDimension, sequenceLength), new[] { halfDim });
+            var scaledAngles = Engine.TensorOuter(Engine.TensorArange<double>(startPos, endPos, 1.0), scaledFrequencies);
+            double attentionScaling = _scaling.AttentionScaling;
+            var scaledCos = Engine.TensorCos(scaledAngles);
+            var scaledSin = Engine.TensorSin(scaledAngles);
+            if (attentionScaling != 1.0)
+            {
+                scaledCos = Engine.TensorMultiplyScalar(scaledCos, attentionScaling);
+                scaledSin = Engine.TensorMultiplyScalar(scaledSin, attentionScaling);
+            }
+            return (scaledCos.Cast<T>(), scaledSin.Cast<T>());
+        }
+
         var positions = Engine.TensorArange<T>(startPos, endPos, 1.0);                                // [count]
         var frequencies = Engine.TensorLogspace<T>(0.0, -(2.0 * (halfDim - 1)) / _headDimension, halfDim, _theta);
         var angles = Engine.TensorOuter(positions, frequencies);                                      // [count, halfDim]
@@ -162,19 +214,31 @@ public partial class RotaryPositionalEncodingLayer<T> : LayerBase<T>, IShapeCont
     /// </summary>
     private RopeCacheSnapshot EnsureCacheLength(int requiredLength)
     {
+        // A length-dependent scaling (LongRoPE, dynamic NTK) evaluates its frequencies for the length being read.
+        int regime = _scaling?.FrequencyRegime(requiredLength) ?? 0;
         var caches = _caches;
-        if (requiredLength <= caches.Length)
+        if (requiredLength <= caches.Length && regime == caches.Regime)
             return caches;
 
         lock (_cacheLock)
         {
             caches = _caches;
-            if (requiredLength <= caches.Length)
+            if (requiredLength <= caches.Length && regime == caches.Regime)
                 return caches;
+
+            if (regime != caches.Regime)
+            {
+                // Other frequencies: rebuild every row rather than appending to tables of another regime.
+                var (regimeCos, regimeSin) = BuildCacheRows(0, requiredLength, requiredLength);
+                var rebuilt = new RopeCacheSnapshot(regimeCos, regimeSin, requiredLength, regime);
+                _caches = rebuilt;
+                _maxSequenceLength = requiredLength;
+                return rebuilt;
+            }
 
             // Keep the existing rows and append the new positions; both tables are complete before
             // the single reference write that publishes them.
-            var (extraCos, extraSin) = BuildCacheRows(caches.Length, requiredLength);
+            var (extraCos, extraSin) = BuildCacheRows(caches.Length, requiredLength, requiredLength);
             Tensor<T> newCos;
             Tensor<T> newSin;
             using (AiDotNet.Tensors.Helpers.TensorArena.Suspend())
@@ -185,7 +249,7 @@ public partial class RotaryPositionalEncodingLayer<T> : LayerBase<T>, IShapeCont
                 newSin = Engine.TensorConcatenate(new[] { caches.Sin, extraSin }, 0);
             }
 
-            var grown = new RopeCacheSnapshot(newCos, newSin, requiredLength);
+            var grown = new RopeCacheSnapshot(newCos, newSin, requiredLength, regime);
             _caches = grown;
             _maxSequenceLength = requiredLength;
             return grown;

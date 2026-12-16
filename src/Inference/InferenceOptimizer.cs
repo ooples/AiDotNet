@@ -789,6 +789,9 @@ internal class InferenceOptimizer<T>
         int seqLen = inputShape[inputShape.Length - 2];
         int embDim = inputShape[inputShape.Length - 1];
 
+        // The source's full geometry: its head dimension (numHeads * headDim may differ from the embedding width, e.g.
+        // Mistral-Nemo / Gemma-7B), Q/K/V projection biases (Qwen2), score scale and soft-cap (Gemma-2). Built from the
+        // embedding width alone the replacement had another parameter layout and the copy below threw.
         var cachedGqa = new CachedGroupedQueryAttention<T>(
             sequenceLength: seqLen,
             embeddingDimension: embDim,
@@ -797,13 +800,20 @@ internal class InferenceOptimizer<T>
             useFlashAttention: enableFlashAttention,
             layerIndex: 0,
             useCausalMask: useCausalMask,
-            activationFunction: gqa.ScalarActivation);
-        CopyLayerParameters(gqa, cachedGqa);
+            activationFunction: gqa.ScalarActivation,
+            headDimension: gqa.HeadDimension,
+            useProjectionBias: gqa.UsesProjectionBias,
+            attentionScale: gqa.AttentionScale,
+            attnLogitSoftcap: gqa.AttnLogitSoftcap);
+        if (!TryCopyLayerParameters(gqa, cachedGqa))
+            return null;
 
         if (gqa.PositionalEncoding != PositionalEncodingType.None)
         {
             cachedGqa.ConfigurePositionalEncoding(
                 gqa.PositionalEncoding, ropeTheta: gqa.RoPETheta, maxSequenceLength: seqLen);
+            if (gqa.PositionalEncoding == PositionalEncodingType.Rotary && gqa.RotaryScaling is { } scaling)
+                cachedGqa.ConfigureRotaryScaling(scaling);
         }
         else if (_config.PositionalEncoding == PositionalEncodingType.Rotary ||
                  _config.PositionalEncoding == PositionalEncodingType.ALiBi)
@@ -833,6 +843,21 @@ internal class InferenceOptimizer<T>
             return null;
         }
 
+        // The paged layer rotates each decoded position with fixed frequencies, so a rope scaling whose frequencies depend
+        // on the sequence length (LongRoPE, dynamic NTK) stays on the contiguous cache, which rebuilds them per length.
+        if (gqa.RotaryScaling is { IsLengthDependent: true })
+        {
+            return null;
+        }
+
+        // It also scores with 1/sqrt(headDim) and no soft-cap (Gemma-2's query_pre_attn_scalar / attn_logit_softcapping
+        // need the contiguous cache).
+        if (gqa.AttnLogitSoftcap > 0.0
+            || Math.Abs(gqa.AttentionScale - 1.0 / Math.Sqrt(gqa.HeadDimension)) > 1e-12 * gqa.AttentionScale)
+        {
+            return null;
+        }
+
         var inputShape = gqa.GetInputShape();
         if (inputShape.Length < 2)
         {
@@ -843,6 +868,13 @@ internal class InferenceOptimizer<T>
         int seqLen = inputShape[inputShape.Length - 2];
         int embDim = inputShape[inputShape.Length - 1];
 
+        // The paged layer's head dimension is embDim / heads; an explicit head dimension (numHeads * headDim != embDim,
+        // e.g. Mistral-Nemo, Gemma-7B) has another projection width, so let the caller use the contiguous cache.
+        if (gqa.HeadDimension * gqa.NumHeads != embDim)
+        {
+            return null;
+        }
+
         var paged = new PagedCachedMultiHeadAttention<T>(
             sequenceLength: seqLen,
             embeddingDimension: embDim,
@@ -852,12 +884,19 @@ internal class InferenceOptimizer<T>
             kvHeadCount: gqa.NumKVHeads);
         paged.EnableWeightOnlyQuantization = _config.EnableWeightOnlyQuantization;
         // Same [Q][K][V][O][outBias] layout (no projection bias => the source's q/k/v bias blocks are empty).
-        CopyLayerParameters(gqa, paged);
+        if (!TryCopyLayerParameters(gqa, paged))
+        {
+            return null;
+        }
 
         if (gqa.PositionalEncoding != PositionalEncodingType.None)
         {
             paged.ConfigurePositionalEncoding(
                 gqa.PositionalEncoding, ropeTheta: gqa.RoPETheta, maxSequenceLength: seqLen);
+            if (gqa.PositionalEncoding == PositionalEncodingType.Rotary && gqa.RotaryScaling is { } scaling)
+            {
+                paged.ConfigureRotaryScaling(scaling);
+            }
         }
         else if (_config.PositionalEncoding == PositionalEncodingType.Rotary ||
                  _config.PositionalEncoding == PositionalEncodingType.ALiBi)
@@ -1736,6 +1775,26 @@ internal class InferenceOptimizer<T>
     /// and then have real parameters to hand over.
     /// </para>
     /// </remarks>
+    /// <summary>
+    /// <see cref="CopyLayerParameters"/> for a KV-cache rewrite that may not represent its source: false (with a trace
+    /// warning) when the parameter layouts disagree, so the caller keeps the uncached layer instead of failing.
+    /// </summary>
+    private static bool TryCopyLayerParameters(ILayer<T> source, ILayer<T> target)
+    {
+        try
+        {
+            CopyLayerParameters(source, target);
+            return true;
+        }
+        catch (ArgumentException ex)
+        {
+            System.Diagnostics.Trace.TraceWarning(
+                $"InferenceOptimizer: {target.GetType().Name} cannot represent {source.GetType().Name} " +
+                $"({ex.Message}); keeping the uncached layer.");
+            return false;
+        }
+    }
+
     private static void CopyLayerParameters(ILayer<T> source, ILayer<T> target)
     {
         if (source is NeuralNetworks.Layers.LayerBase<T> sourceLayer)

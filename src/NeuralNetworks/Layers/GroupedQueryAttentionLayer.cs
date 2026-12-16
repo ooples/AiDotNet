@@ -42,7 +42,7 @@ namespace AiDotNet.NeuralNetworks.Layers;
 [TensorLayout(TensorAxis.Time, TensorAxis.Features, Direction = TensorLayoutDirection.Input)]
 [TensorLayout(TensorAxis.Time, TensorAxis.Features, Direction = TensorLayoutDirection.Output)]
 [AutoParameters]
-public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContract, IAttentionSinkFreeGatedLayer
+public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContract, IAttentionSinkFreeGatedLayer, IRotaryScalingHost
 {
     private readonly int _numHeads;
     private readonly int _numKVHeads;
@@ -507,6 +507,28 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
         }
     }
 
+    /// <summary>The Hugging Face <c>rope_scaling</c> rule on this layer's RoPE, or null for plain RoPE (or no RoPE).</summary>
+    internal RotaryScaling? RotaryScaling => _ropeLayer?.Scaling;
+
+    /// <summary>
+    /// Rebuilds the configured RoPE with a Hugging Face <c>rope_scaling</c> rule (null restores plain RoPE), keeping its
+    /// base frequency and table length. Requires <see cref="PositionalEncodingType.Rotary"/> to be configured.
+    /// </summary>
+    internal void ConfigureRotaryScaling(RotaryScaling? scaling)
+    {
+        var rope = _ropeLayer;
+        if (PositionalEncoding != PositionalEncodingType.Rotary || rope is null)
+            throw new InvalidOperationException("Rotary scaling requires rotary positional encoding to be configured first.");
+
+        UnregisterSubLayer(rope);
+        _ropeLayer = new RotaryPositionalEncodingLayer<T>(_positionalMaxSequenceLength, _headDimension, rope.Theta, scaling);
+        RegisterSubLayer(_ropeLayer);
+    }
+
+    RotaryScaling? IRotaryScalingHost.RotaryScaling => RotaryScaling;
+
+    void IRotaryScalingHost.ConfigureRotaryScaling(RotaryScaling? scaling) => ConfigureRotaryScaling(scaling);
+
     private void InitializeParameters()
     {
         InitializeLayerWeights(_queryWeights, _queryWeights.Shape[0], _queryWeights.Shape[1]);
@@ -965,6 +987,7 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
         metadata["QueryPreAttentionScalar"] = _queryPreAttentionScalar.ToString("R", ci);
         metadata["RoPETheta"] = RoPETheta.ToString("R", ci);
         metadata["PositionalMaxSequenceLength"] = _positionalMaxSequenceLength.ToString(ci);
+        if (RotaryScaling is { } rotaryScaling) metadata[AiDotNet.NeuralNetworks.Layers.RotaryScaling.MetadataKey] = rotaryScaling.Serialize();
         if (_useSinkFreeGate) metadata[AttentionSinkFreeOutputGate.MetadataKey] = bool.TrueString;
         return metadata;
     }
