@@ -72,13 +72,23 @@ public class ClassicalTimeSeriesIssue2969Tests
             Assert.Equal(onTraining[t], onNudged[t], 6);
         }
 
-        // A prefix is scored by its own self-join (the stumpy.stump profile): the spikes it contains keep their scores.
+        // Expected scores from stumpy 1.14.1 (P = stumpy.stump(y, 24)[:, 0], exclusion zone ceil(24 / 4) = 6 as here):
+        // max(0, max of P over the windows containing t) / (2 sqrt(24)) + 0.1 |y_t - mean(y)| / std(y), capped at 1.
+        int[] spikes = { 100, 230, 310, 399 };
+        double[] stumpyScores = { 0.354169855, 0.123074590, 0.129527557, 0.150714704 };
+        for (int s = 0; s < spikes.Length; s++)
+        {
+            Assert.Equal(stumpyScores[s], onTraining[spikes[s]], 6);
+        }
+
+        // A prefix is scored by its own self-join (stumpy.stump(y[:399], 24)): the spikes it contains keep their
+        // scores, which stumpy gives as the same three values.
         var prefix = y.Take(399).ToArray();
         var onPrefix = detector.ScoreAnomalies(Column(prefix));
-        foreach (int spike in new[] { 100, 230, 310 })
+        for (int s = 0; s < 3; s++)
         {
-            Assert.True(onTraining[spike] > 0.1, $"spike {spike} scored {onTraining[spike]} on the training series.");
-            Assert.Equal(onTraining[spike], onPrefix[spike], 9);
+            Assert.Equal(stumpyScores[s], onPrefix[spikes[s]], 6);
+            Assert.Equal(onTraining[spikes[s]], onPrefix[spikes[s]], 9);
         }
     }
 

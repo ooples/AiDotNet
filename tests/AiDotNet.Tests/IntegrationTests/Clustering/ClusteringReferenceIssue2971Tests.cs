@@ -94,7 +94,10 @@ public class ClusteringReferenceIssue2971Tests
         int n = x.Rows;
 
         // Wagstaff et al. (2001): each pass starts with every point unassigned and checks a point only against the
-        // points already assigned in that pass. A converged run must reproduce its own labels under that pass.
+        // points already assigned in that pass. (The pip package active-semi-supervised-clustering 0.0.1 is not an
+        // oracle here: its must-link check reads `labels[j] > 0`, so a must-link to cluster 0 is never enforced, and
+        // 179 of 200 seeded runs on this data end with a violated must-link.) A converged run must reproduce its own
+        // labels under that pass.
         // Keeping the previous pass's labels (the old loop) freezes must-linked groups, and its result is such a
         // fixed point in under 10% of starts, so five seeds all passing rules it out.
         foreach (int seed in new[] { 1, 2, 3, 4, 5 })
@@ -187,15 +190,22 @@ public class ClusteringReferenceIssue2971Tests
         model.Train(x);
         var centers = model.ClusterCenters ?? throw new InvalidOperationException("no centers");
 
+        // scikit-learn 1.10.0: sklearn.cluster._kmeans._mini_batch_step (MiniBatchKMeans' update) applied to each row
+        // in order as a batch of one, with zero initial counts and no reassignment. The result is the same from any
+        // start that separates the blobs (each center's first point resets it), and equals each blob's mean.
+        double[,] sklearnCenters =
+        {
+            { -0.03710808340347427, -0.07502201609377815 },
+            { 20.039141261369277, 0.11126487428896184 },
+            { 10.0624643328419, 16.934608008438566 },
+        };
         for (int blob = 0; blob < 3; blob++)
         {
-            var rows = Enumerable.Range(0, 150).Where(i => i % 3 == blob).ToArray();
-            double meanX = rows.Average(i => x[i, 0]);
-            double meanY = rows.Average(i => x[i, 1]);
             int nearest = Enumerable.Range(0, 3)
-                .OrderBy(c => Math.Pow(centers[c, 0] - meanX, 2) + Math.Pow(centers[c, 1] - meanY, 2)).First();
-            Assert.Equal(meanX, centers[nearest, 0], 9);
-            Assert.Equal(meanY, centers[nearest, 1], 9);
+                .OrderBy(c => Math.Pow(centers[c, 0] - sklearnCenters[blob, 0], 2) + Math.Pow(centers[c, 1] - sklearnCenters[blob, 1], 2))
+                .First();
+            Assert.Equal(sklearnCenters[blob, 0], centers[nearest, 0], 9);
+            Assert.Equal(sklearnCenters[blob, 1], centers[nearest, 1], 9);
         }
 
         // Train fits from scratch: a second Train on the same instance gives the same centers as a fresh model.
