@@ -28472,3 +28472,5 @@ AiDotNet.Agentic.Models.Local.LocalEngineOptions.Validate() -> void
 AiDotNet.ModelLoading.Pretrained.HuggingFaceConfig.EosTokenIds.get -> System.Collections.Generic.IReadOnlyList<int>!
 AiDotNet.Models.Options.NBEATSModelOptions<T>.Harmonics.get -> int
 AiDotNet.Models.Options.NBEATSModelOptions<T>.Harmonics.set -> void
+*REMOVED*AiDotNet.AnomalyDetection.TimeSeries.MovingAverageDetector<T>.MovingAverageDetector(int windowSize = 20, double stdThreshold = 3, double contamination = 0.1, int randomSeed = 42) -> void
+AiDotNet.AnomalyDetection.TimeSeries.MovingAverageDetector<T>.MovingAverageDetector(int windowSize = 20, double stdThreshold = 3, int randomSeed = 42) -> void

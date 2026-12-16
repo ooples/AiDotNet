@@ -8,13 +8,14 @@ the case's stored tolerance (a multiple of the series' population standard devia
 zero) and holds every detector in the namespace to a reference case or a written exemption with exact-answer tests.
 
     detector                   reference
-    MovingAverageDetector      pandas rolling(window, min_periods=1) mean and population std
+    MovingAverageDetector      pandas rolling(window).mean().shift(1) and rolling(window).std().shift(1)
     STLDetector                statsmodels STL (period, seasonal 7, trend window, the other defaults)
     SeasonalHybridESDDetector  statsmodels STL as R's stl(periodic, robust), median/MAD, scipy.stats.t ESD values
     MatrixProfileDetector      numpy brute-force z-normalised matrix profile
     ARIMADetector              ARMA(1,1) conditional sum of squares minimised by scipy least_squares
 
-Labels follow AnomalyDetectorBase's contamination rule (S-H-ESD: the generalized ESD test's anomalies).
+Labels follow AnomalyDetectorBase's contamination rule (S-H-ESD: the generalized ESD test's anomalies; moving
+average: score above the detector's standard-deviation threshold).
 
 Nothing here runs at test time. Run it with the pinned reference interpreter, isolated (-I); it refuses to run when
 the library versions differ from the pinned ones, so a regenerated fixture always records what produced it:
@@ -84,13 +85,13 @@ def case(detector, series, dataset, reference, scores, labels, tolerance, **para
 
 
 def moving_average_scores(y, window):
-    """|x_t - mean| / std over the trailing window ending at t (min(t + 1, window) points), population std floored
-    at 1e-10: pandas rolling(window, min_periods=1)."""
+    """|x_t - mean| / std over the PREVIOUS window x[t - window .. t - 1]: pandas rolling(window).mean().shift(1) and
+    rolling(window).std().shift(1) (sample std, ddof 1), std floored at 1e-10; the first `window` points, which pandas
+    leaves NaN, score 0."""
     s = pd.Series(y)
-    roll = s.rolling(window, min_periods=1)
-    mean = roll.mean().to_numpy()
-    std = np.maximum(np.nan_to_num(roll.std(ddof=0).to_numpy()), 1e-10)
-    return np.abs(y - mean) / std
+    mean = s.rolling(window).mean().shift(1).to_numpy()
+    std = np.maximum(s.rolling(window).std().shift(1).to_numpy(), 1e-10)
+    return np.nan_to_num(np.abs(y - mean) / std, nan=0.0)
 
 
 def matrix_profile_scores(y, m, zone, weight=0.1):
@@ -247,10 +248,11 @@ def build():
     cases = {}
 
     s = moving_average_scores(nile, 10)
-    cases["pandas rolling(window=10, min_periods=1) z-score"] = case(
+    cases["pandas rolling(window=10).shift(1) z-score"] = case(
         "MovingAverageDetector", nile, "Nile flow 1871-1970 (statsmodels.datasets.nile), all 100 years",
-        "|x - rolling mean| / rolling population std (pandas rolling(10, min_periods=1), std floored at 1e-10)",
-        s, contamination_labels(s), TOL_SCORE_CLOSED_FORM, window=10)
+        "|x_t - mean| / sample std of the previous 10 values (pandas rolling(10).mean().shift(1), "
+        "rolling(10).std().shift(1), std floored at 1e-10; the first 10 points score 0), anomaly when above 2.5",
+        s, np.where(s > 2.5, -1.0, 1.0), TOL_SCORE_CLOSED_FORM, window=10, std_threshold=2.5)
 
     s = stl_detector_scores(elnino, 12, 23)
     cases["statsmodels STL(period=12, seasonal=7, trend=23) residual z-score"] = case(
