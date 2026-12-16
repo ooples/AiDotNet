@@ -179,8 +179,14 @@ public class MCDropoutNeuralNetwork<T> : NeuralNetwork<T>, IUncertaintyEstimator
     /// Draws one prediction per dropout mask with Monte Carlo mode on (Gal and Ghahramani 2016).
     /// </summary>
     private List<Tensor<T>> SamplePredictions(Tensor<T> input)
+        => SamplePredictions(input, _options?.NumSamples ?? 1);
+
+    /// <summary>
+    /// Draws <paramref name="samples"/> predictions, one per dropout mask, sampling only the dropout layers past the
+    /// deterministic encoder (used by the Bayesian active-learning acquisitions).
+    /// </summary>
+    internal List<Tensor<T>> SamplePredictions(Tensor<T> input, int samples)
     {
-        int samples = _options?.NumSamples ?? 1;
         var predictions = new List<Tensor<T>>(samples);
         var dropoutLayers = SampledDropoutLayers();
         bool wasTraining = IsTrainingMode;

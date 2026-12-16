@@ -182,7 +182,7 @@ public class UncertaintyQuantificationIntegrationTests
             logits[i, 2] = 0.0;
             labels[i] = 0;
         }
-        ts.Calibrate(logits, labels, learningRate: 0.01, maxIterations: 50);
+        ts.Calibrate(logits, labels, maxIterations: 50);
         Assert.True(ts.Temperature > 0, "Temperature should remain positive after calibration");
     }
 

@@ -16,7 +16,8 @@ namespace AiDotNet.ActiveLearning;
 /// that are NOT in the modal (most likely) class. High variation ratio indicates high
 /// uncertainty because the model is not strongly predicting any single class.</para>
 ///
-/// <para><b>Formula:</b> VR(x) = 1 - max(P(y|x))</para>
+/// <para><b>Formula:</b> VR(x) = 1 - f_mode / T, where T Monte Carlo dropout forward passes are run and f_mode
+/// is the number of passes predicting the modal class. A model without dropout gives identical passes, so VR = 0.</para>
 ///
 /// <para><b>Interpretation:</b></para>
 /// <list type="bullet">
@@ -46,6 +47,9 @@ namespace AiDotNet.ActiveLearning;
 [PipelineStage(PipelineStage.Training)]
 public class VariationRatios<T> : IActiveLearningStrategy<T>
 {
+    /// <summary>Number of Monte Carlo dropout passes (Gal, Islam and Ghahramani 2017 use T = 20).</summary>
+    private const int McPasses = 20;
+
     private readonly INumericOperations<T> _numOps;
     private bool _useBatchDiversity;
     private T _lastMinScore;
@@ -100,12 +104,15 @@ public class VariationRatios<T> : IActiveLearningStrategy<T>
         Guard.NotNull(model);
         Guard.NotNull(unlabeledPool);
 
-        var predictions = model.Predict(unlabeledPool);
+        // Variation ratio over Monte Carlo dropout passes (Freeman 1965; Gal, Islam and Ghahramani 2017):
+        // VR(x) = 1 - f_mode / T, where f_mode is how many of the T passes predict the modal class. A single
+        // deterministic softmax would make this least confidence, which it is not.
         var numSamples = unlabeledPool.Shape[0];
-        var numClasses = predictions.Length / numSamples;
-        var probs = ActiveLearningEngineOps.SoftmaxRows(predictions, numSamples, numClasses);
-        var maxProbs = ActiveLearningEngineOps.MaxRows(probs);
-        var scores = AiDotNetEngine.Current.ScalarMinusTensor(_numOps.One, maxProbs).ToVector();
+        var mcPredictions = McDropoutSampler.Sample(model, unlabeledPool, McPasses, 0.5, Name);
+        var numClasses = mcPredictions[0].Length / Math.Max(1, numSamples);
+        var voteFractions = QueryByCommittee<T>.VoteFractions(mcPredictions, numSamples, numClasses, mcPredictions.Count);
+        var modeFraction = ActiveLearningEngineOps.MaxRows(voteFractions);
+        var scores = AiDotNetEngine.Current.ScalarMinusTensor(_numOps.One, modeFraction).ToVector();
 
         UpdateStatistics(scores);
         return scores;
