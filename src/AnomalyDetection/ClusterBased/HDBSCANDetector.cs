@@ -16,12 +16,24 @@ namespace AiDotNet.AnomalyDetection.ClusterBased;
 /// finds clusters of varying densities without requiring an epsilon parameter.
 /// </para>
 /// <para>
-/// The algorithm works by:
-/// 1. Compute core distances for each point
-/// 2. Build a mutual reachability graph
-/// 3. Construct a minimum spanning tree
-/// 4. Extract a cluster hierarchy
-/// 5. Points not in any cluster are anomalies
+/// The algorithm works by (Campello, Moulavi and Sander 2013; Campello et al. 2015):
+/// 1. Core distance of each point: the distance to its <c>minSamples</c>-th nearest other point
+/// 2. Mutual reachability distance between two points: max(core distance of each, their distance)
+/// 3. Minimum spanning tree of the mutual reachability graph, turned into a single-linkage tree
+/// 4. Condensed tree: splits that leave fewer than <c>minClusterSize</c> points are points falling out of
+///    their cluster, at lambda = 1 / distance
+/// 5. Flat clusters by excess-of-mass stability (the root is never selected)
+/// 6. GLOSH outlier score of each point: (lambda_max - lambda_point) / lambda_max, where lambda_point is the
+///    lambda at which the point fell out of its cluster and lambda_max the largest lambda reached by any point
+///    under that cluster. This matches <c>outlier_scores_</c> of the Python <c>hdbscan</c> package.
+/// </para>
+/// <para>
+/// The contamination parameter only sets <see cref="AnomalyDetectorBase{T}.Threshold"/> from the GLOSH scores of
+/// the training rows; it does not change the clustering. A new point is scored by the same rule
+/// (<c>approximate_predict_scores</c> of <c>hdbscan</c>): it joins the training point with the smallest mutual
+/// reachability distance to it at lambda = 1 / that distance (no later than that point itself falls out), and is
+/// scored against the cluster that point fell out of. A row identical to a training row gets that row's fit-time
+/// score. Scores lie in [0, 1].
 /// </para>
 /// <para>
 /// <b>When to use:</b>
@@ -52,10 +64,23 @@ public partial class HDBSCANDetector<T> : AnomalyDetectorBase<T>
     private readonly int _minSamples;
     [Buffer]
     private Matrix<T>? _trainingData;
+    // Flat clustering of the training rows by excess-of-mass selection, -1 for noise
     private int[]? _labels;
+    // GLOSH score of every training row
     private Vector<T>? _outlierScores;
-    private T _maxCoreDistance;
+    // Core distance of every training row
+    private Vector<T>? _coreDistances;
+    // Mutual reachability distance at which each training row fell out of its condensed-tree cluster
+    // (its lambda is 1 / this; 0 means it never fell out)
+    private Vector<T>? _exitDistances;
+    // For each training row, the smallest exit distance of any point under the cluster it fell out of
+    // (that cluster's lambda_max is 1 / this)
+    private Vector<T>? _clusterDeathDistances;
     private int _nFeatures;
+
+    // Scores are GLOSH since version 1; earlier versions scored nearest-neighbour distance over the max core
+    // distance with a threshold calibrated on a different score, so their checkpoints are refused.
+    private protected override int ScoringVersion => 1;
 
     /// <summary>
     /// Gets the minimum cluster size.
@@ -91,7 +116,6 @@ public partial class HDBSCANDetector<T> : AnomalyDetectorBase<T>
 
         _minClusterSize = minClusterSize;
         _minSamples = minSamples;
-        _maxCoreDistance = NumOps.One;
     }
 
     /// <inheritdoc/>
@@ -101,231 +125,405 @@ public partial class HDBSCANDetector<T> : AnomalyDetectorBase<T>
 
         _nFeatures = X.Columns;
         _trainingData = X;
+        int n = X.Rows;
 
-        // Run simplified HDBSCAN directly on Matrix<T>
-        RunHDBSCAN();
+        var points = AnomalyTensorOps.ToTensor(X);
+        double[] distances = ToDoubles(AnomalyTensorOps.PairwiseDistances(points, points));
+        double[] core = new double[n];
+        double[] exits = new double[n];
+        double[] deaths = new double[n];
+        double[] glosh = new double[n];
+        int[] labels = new int[n];
+        for (int i = 0; i < n; i++)
+        {
+            labels[i] = -1;
+        }
 
-        // Set the contamination threshold from the fit-time per-point outlier scores
-        // (core-distance / noise-membership based), NOT ScoreAnomaliesInternal(X).
-        // ScoreAnomaliesInternal scores each training point against the training set
-        // INCLUDING ITSELF, so its nearest neighbour is the point itself at distance 0 and
-        // every training score collapses to ~0. The contamination threshold then degenerates
-        // to 0, and every subsequent query — normal or genuine outlier — scores above it and
-        // is flagged an anomaly (Outliers_ShouldHaveHigherScores saw normal and outlier both
-        // predicted -1). The fit-time _outlierScores give a real score distribution to
-        // percentile against.
-        var outlierScores = _outlierScores
-            ?? throw new InvalidOperationException("HDBSCAN outlier scores were not computed during fit.");
+        if (n > 1)
+        {
+            int k = CoreNeighbourIndex(n);
+            double[] row = new double[n];
+            for (int i = 0; i < n; i++)
+            {
+                Array.Copy(distances, (long)i * n, row, 0, n);
+                Array.Sort(row);
+                core[i] = row[k];
+            }
+
+            var (left, right, linkDistances, sizes) = SingleLinkageTree(distances, core, n);
+            CondenseAndScore(left, right, linkDistances, sizes, n, exits, deaths, glosh, labels);
+        }
+
+        _coreDistances = FromDoubles(core);
+        _exitDistances = FromDoubles(exits);
+        _clusterDeathDistances = FromDoubles(deaths);
+        _labels = labels;
+        var outlierScores = FromDoubles(glosh);
+        _outlierScores = outlierScores;
+
+        // The threshold is a percentile of the fit-time GLOSH scores, which ScoreAnomalies reproduces exactly for
+        // the training rows; contamination plays no part in the clustering above.
         SetThresholdFromContamination(outlierScores);
 
         _isFitted = true;
     }
 
-    private void RunHDBSCAN()
+    // hdbscan's neighbour count: min(minSamples, n - 1), at least 1. The core distance is the distance at this index
+    // of a row's ascending distances, where index 0 is the point itself.
+    private int CoreNeighbourIndex(int n) => Math.Max(1, Math.Min(_minSamples, n - 1));
+
+    // Prim's algorithm on the dense mutual reachability graph (hdbscan's mst_linkage_core: starts at point 0, first
+    // index on ties), edges sorted by weight (stable), then merged with union-find into a scipy-style linkage:
+    // merge i joins clusters left[i] and right[i] at distance linkDistances[i] into node n + i of size sizes[i].
+    private static (int[] Left, int[] Right, double[] LinkDistances, int[] Sizes) SingleLinkageTree(
+        double[] distances, double[] core, int n)
     {
-        var trainingData = _trainingData;
-        if (trainingData == null)
+        var inTree = new bool[n];
+        var current = new double[n];
+        var source = new int[n];
+        for (int j = 0; j < n; j++)
         {
-            throw new InvalidOperationException("Training data not initialized.");
+            current[j] = double.PositiveInfinity;
         }
 
-        int n = trainingData.Rows;
-        var points = AnomalyTensorOps.ToTensor(trainingData);
-        var distances = AnomalyTensorOps.PairwiseDistances(points, points);
-
-        // Step 1: Compute core distances
-        var coreDistances = ComputeCoreDistances(distances);
-
-        // Step 2: Compute mutual reachability distances
-        var mutualReach = ComputeMutualReachability(distances, coreDistances);
-
-        // Step 3: Build minimum spanning tree using Prim's algorithm
-        var (from, to, weights) = BuildMST(mutualReach, n);
-
-        // Step 4: Build cluster hierarchy and extract clusters
-        ExtractClusters(from, to, weights, coreDistances, n);
-    }
-
-    // Distance to the min(minSamples, n - 1)-th nearest point (the point itself, at 0, being the 0-th).
-    private Tensor<T> ComputeCoreDistances(Tensor<T> distances)
-    {
-        var engine = Engine;
-        int n = distances.Shape[0];
-        var (sorted, _) = engine.TensorSort(distances, 1, false);
-        return engine.TensorSliceAxis(sorted, 1, Math.Min(_minSamples, n - 1));
-    }
-
-    // Mutual reachability = max(core_i, core_j, dist), 0 on the diagonal.
-    private Tensor<T> ComputeMutualReachability(Tensor<T> distances, Tensor<T> coreDistances)
-    {
-        var engine = Engine;
-        int n = distances.Shape[0];
-        var mutualReach = engine.TensorMax(engine.TensorMax(distances, AnomalyTensorOps.BroadcastColumn(coreDistances, n)),
-            AnomalyTensorOps.BroadcastRow(coreDistances, n));
-        return engine.TensorMaskedFill(mutualReach, engine.TensorEqScalar(engine.TensorEye<T>(n), NumOps.One), NumOps.Zero);
-    }
-
-    // Prim's algorithm from vertex 0: the edges (from, to) in the order they join the tree and their weights.
-    private (int[] from, int[] to, Tensor<T> weights) BuildMST(Tensor<T> distances, int n)
-    {
-        var engine = Engine;
-        T maxValue = NumOps.MaxValue;
-        T one = NumOps.One;
-        var minEdge = engine.TensorIndexFill(engine.Fill(n, maxValue).AsTensor(), 0, AnomalyTensorOps.Range(1), NumOps.Zero);
-        var inMST = Tensor<T>.CreateZeros(new[] { n });
-        var minEdgeFrom = new int[n];
-        var from = new List<int>();
-        var to = new List<int>();
-        var weights = new List<Tensor<T>>();
-        var unavailable = engine.Fill(n, maxValue).AsTensor();
-
-        for (int count = 0; count < n; count++)
+        var edgeFrom = new int[n - 1];
+        var edgeTo = new int[n - 1];
+        var edgeWeight = new double[n - 1];
+        int currentNode = 0;
+        for (int e = 0; e < n - 1; e++)
         {
-            // The vertex outside the tree with the smallest edge to it (first on ties); none below MaxValue ends
-            var candidates = engine.TensorWhere(inMST, unavailable, minEdge);
-            int u = AnomalyTensorOps.FirstArgMin(candidates);
-            var uTensor = new Tensor<int>(new[] { u }, new[] { 1 });
-            var edge = engine.TensorSlice(candidates, new[] { u }, new[] { 1 });
-            if (engine.TensorLessThan(edge, maxValue).Cast<int>().ToArray()[0] == 0) break;
-
-            inMST = engine.TensorIndexFill(inMST, 0, engine.Reshape(uTensor, new[] { 1 }), one);
-            if (count > 0)
+            inTree[currentNode] = true;
+            double newDistance = double.MaxValue;
+            int newNode = 0;
+            int sourceNode = 0;
+            long rowStart = (long)currentNode * n;
+            double coreCurrent = core[currentNode];
+            for (int j = 0; j < n; j++)
             {
-                from.Add(minEdgeFrom[u]);
-                to.Add(u);
-                weights.Add(edge);
+                if (inTree[j])
+                {
+                    continue;
+                }
+
+                double mutualReachability = Math.Max(distances[rowStart + j], Math.Max(coreCurrent, core[j]));
+                if (mutualReachability < current[j])
+                {
+                    current[j] = mutualReachability;
+                    source[j] = currentNode;
+                }
+
+                if (current[j] < newDistance)
+                {
+                    newDistance = current[j];
+                    sourceNode = source[j];
+                    newNode = j;
+                }
             }
 
-            // Edges through u that improve on the current best for vertices outside the tree
-            var row = engine.TensorSliceAxis(distances, 0, u);
-            var improves = engine.TensorMultiply(engine.ScalarMinusTensor(one, inMST), engine.TensorLessThan(row, minEdge));
-            minEdge = engine.TensorWhere(improves, row, minEdge);
-            var improved = improves.Cast<int>().ToArray();
-            for (int v = 0; v < n; v++)
+            edgeFrom[e] = sourceNode;
+            edgeTo[e] = newNode;
+            edgeWeight[e] = newDistance;
+            currentNode = newNode;
+        }
+
+        int[] order = Enumerable.Range(0, n - 1).OrderBy(e => edgeWeight[e]).ToArray();
+        var parent = new int[2 * n - 1];
+        var size = new int[2 * n - 1];
+        for (int i = 0; i < parent.Length; i++)
+        {
+            parent[i] = -1;
+            size[i] = i < n ? 1 : 0;
+        }
+
+        var left = new int[n - 1];
+        var right = new int[n - 1];
+        var linkDistances = new double[n - 1];
+        var sizes = new int[n - 1];
+        for (int i = 0; i < order.Length; i++)
+        {
+            int e = order[i];
+            int a = FindRoot(parent, edgeFrom[e]);
+            int b = FindRoot(parent, edgeTo[e]);
+            int node = n + i;
+            left[i] = a;
+            right[i] = b;
+            linkDistances[i] = edgeWeight[e];
+            sizes[i] = size[a] + size[b];
+            size[node] = sizes[i];
+            parent[a] = node;
+            parent[b] = node;
+        }
+
+        return (left, right, linkDistances, sizes);
+    }
+
+    private static int FindRoot(int[] parent, int x)
+    {
+        int root = x;
+        while (parent[root] != -1)
+        {
+            root = parent[root];
+        }
+
+        while (x != root)
+        {
+            int next = parent[x];
+            parent[x] = root;
+            x = next;
+        }
+
+        return root;
+    }
+
+    // Condenses the single-linkage tree with minClusterSize (hdbscan's condense_tree), then fills, per point, the
+    // distance at which it fell out of its cluster, that cluster's death distance (smallest exit distance anywhere
+    // below it, i.e. 1 / lambda_max), its GLOSH score and its excess-of-mass label. Distances are used instead of
+    // lambdas so a zero distance (infinite lambda) needs no special value; 1 / distance is computed exactly as
+    // hdbscan computes lambda.
+    private void CondenseAndScore(int[] left, int[] right, double[] linkDistances, int[] sizes, int n,
+        double[] exits, double[] deaths, double[] glosh, int[] labels)
+    {
+        int root = 2 * n - 2;
+        var relabel = new int[2 * n - 1];
+        var ignore = new bool[2 * n - 1];
+        relabel[root] = n;
+        int nextLabel = n + 1;
+
+        // Condensed tree rows: parent cluster, child (a point below n or a cluster from n on), distance, child size
+        var rowParent = new List<int>();
+        var rowChild = new List<int>();
+        var rowDistance = new List<double>();
+        var rowSize = new List<int>();
+        var pointCluster = new int[n];
+        var pending = new Stack<int>();
+
+        void AddRow(int parentCluster, int child, double distance, int childSize)
+        {
+            rowParent.Add(parentCluster);
+            rowChild.Add(child);
+            rowDistance.Add(distance);
+            rowSize.Add(childSize);
+        }
+
+        // Every point under a runt subtree falls out of the cluster at this merge's distance
+        void Drop(int subtree, int parentCluster, double distance)
+        {
+            pending.Push(subtree);
+            while (pending.Count > 0)
             {
-                if (improved[v] != 0)
+                int node = pending.Pop();
+                if (node < n)
                 {
-                    minEdgeFrom[v] = u;
+                    exits[node] = distance;
+                    pointCluster[node] = parentCluster;
+                    AddRow(parentCluster, node, distance, 1);
+                }
+                else
+                {
+                    ignore[node] = true;
+                    pending.Push(left[node - n]);
+                    pending.Push(right[node - n]);
                 }
             }
         }
 
-        var weightTensor = weights.Count > 0 ? engine.TensorConcatenate(weights.ToArray(), 0) : Tensor<T>.CreateZeros(new[] { 0 });
-        return (from.ToArray(), to.ToArray(), weightTensor);
-    }
-
-    private void ExtractClusters(int[] from, int[] to, Tensor<T> weights, Tensor<T> coreDistances, int n)
-    {
-        var engine = Engine;
-        var labels = new int[n];
-        for (int i = 0; i < n; i++)
+        // Merge nodes have larger ids than their children, so descending ids visit every parent before its children
+        for (int node = root; node >= n; node--)
         {
-            labels[i] = -1; // Initialize as noise
-        }
-
-        var parent = new int[n];
-        var rank = new int[n];
-        var clusterSize = new int[n];
-        for (int i = 0; i < n; i++)
-        {
-            parent[i] = i;
-            clusterSize[i] = 1;
-        }
-
-        // Cutoff = the takeCount-th largest MST edge weight; edges above it are cut
-        int edgeCount = from.Length;
-        if (edgeCount > 0)
-        {
-            int takeCount = Math.Min(Math.Max(1, (int)(edgeCount * _contamination)), edgeCount);
-            var (descending, _) = engine.TensorSort(weights, 0, true);
-            T cutoff = engine.TensorSlice(descending, new[] { takeCount - 1 }, new[] { 1 }).ToVector()[0];
-
-            // Join the kept edges in ascending weight order (stable)
-            var ascending = AnomalyTensorOps.StableOrder(weights, descending: false).ToArray();
-            var kept = engine.ScalarMinusTensor(NumOps.One, engine.TensorGreaterThan(weights, cutoff)).Cast<int>().ToArray();
-            foreach (int e in ascending)
+            if (ignore[node])
             {
-                if (kept[e] == 0) continue;
+                continue;
+            }
 
-                int root1 = Find(parent, from[e]);
-                int root2 = Find(parent, to[e]);
-
-                if (root1 != root2)
+            int merge = node - n;
+            int l = left[merge];
+            int r = right[merge];
+            double distance = linkDistances[merge];
+            int leftCount = l < n ? 1 : sizes[l - n];
+            int rightCount = r < n ? 1 : sizes[r - n];
+            int cluster = relabel[node];
+            if (leftCount >= _minClusterSize && rightCount >= _minClusterSize)
+            {
+                relabel[l] = nextLabel++;
+                AddRow(cluster, relabel[l], distance, leftCount);
+                relabel[r] = nextLabel++;
+                AddRow(cluster, relabel[r], distance, rightCount);
+            }
+            else
+            {
+                if (leftCount < _minClusterSize)
                 {
-                    Union(parent, rank, clusterSize, root1, root2);
+                    Drop(l, cluster, distance);
+                }
+                else
+                {
+                    relabel[l] = cluster;
+                }
+
+                if (rightCount < _minClusterSize)
+                {
+                    Drop(r, cluster, distance);
+                }
+                else
+                {
+                    relabel[r] = cluster;
                 }
             }
         }
 
-        var rootToLabel = new Dictionary<int, int>();
+        // Clusters are n .. nextLabel - 1 (index 0 = root). Death distance = smallest distance of any row under the
+        // cluster (hdbscan's max lambda, propagated from descendants); a later row is never an ancestor's row.
+        int clusterCount = nextLabel - n;
+        var clusterParent = new int[clusterCount];
+        var birthDistance = new double[clusterCount];
+        var deathDistance = new double[clusterCount];
+        for (int c = 0; c < clusterCount; c++)
+        {
+            clusterParent[c] = -1;
+            birthDistance[c] = double.PositiveInfinity;
+            deathDistance[c] = double.PositiveInfinity;
+        }
+
+        int rowCount = rowParent.Count;
+        for (int t = 0; t < rowCount; t++)
+        {
+            int p = rowParent[t] - n;
+            deathDistance[p] = Math.Min(deathDistance[p], rowDistance[t]);
+            if (rowChild[t] >= n)
+            {
+                clusterParent[rowChild[t] - n] = p;
+                birthDistance[rowChild[t] - n] = rowDistance[t];
+            }
+        }
+
+        for (int t = rowCount - 1; t >= 0; t--)
+        {
+            if (rowChild[t] >= n)
+            {
+                int p = rowParent[t] - n;
+                deathDistance[p] = Math.Min(deathDistance[p], deathDistance[rowChild[t] - n]);
+            }
+        }
+
+        for (int i = 0; i < n; i++)
+        {
+            deaths[i] = deathDistance[pointCluster[i] - n];
+            glosh[i] = Glosh(exits[i], deaths[i]);
+        }
+
+        SelectClusters(rowParent, rowDistance, rowSize, clusterParent, birthDistance, pointCluster, n, labels);
+    }
+
+    // Excess-of-mass selection (hdbscan's compute_stability + get_clusters with allow_single_cluster = false):
+    // stability(C) = sum over C's rows of (lambda_row - lambda_birth(C)) * child size; a cluster is kept when its
+    // stability is at least the summed stability of its selected descendants. Points are labelled by the selected
+    // cluster above them, or -1.
+    private static void SelectClusters(List<int> rowParent, List<double> rowDistance, List<int> rowSize,
+        int[] clusterParent, double[] birthDistance, int[] pointCluster, int n, int[] labels)
+    {
+        int clusterCount = clusterParent.Length;
+        var stability = new double[clusterCount];
+        for (int t = 0; t < rowParent.Count; t++)
+        {
+            int p = rowParent[t] - n;
+            double birthLambda = p == 0 ? 0.0 : Lambda(birthDistance[p]);
+            stability[p] += (Lambda(rowDistance[t]) - birthLambda) * rowSize[t];
+        }
+
+        var children = new List<int>[clusterCount];
+        for (int c = 0; c < clusterCount; c++)
+        {
+            children[c] = new List<int>();
+        }
+
+        for (int c = 1; c < clusterCount; c++)
+        {
+            children[clusterParent[c]].Add(c);
+        }
+
+        var selected = new bool[clusterCount];
+        for (int c = 1; c < clusterCount; c++)
+        {
+            selected[c] = true;
+        }
+
+        var pending = new Stack<int>();
+        for (int c = clusterCount - 1; c >= 1; c--)
+        {
+            double subtreeStability = 0.0;
+            foreach (int child in children[c])
+            {
+                subtreeStability += stability[child];
+            }
+
+            if (subtreeStability > stability[c])
+            {
+                selected[c] = false;
+                stability[c] = subtreeStability;
+            }
+            else
+            {
+                foreach (int child in children[c])
+                {
+                    pending.Push(child);
+                }
+
+                while (pending.Count > 0)
+                {
+                    int sub = pending.Pop();
+                    selected[sub] = false;
+                    foreach (int grandChild in children[sub])
+                    {
+                        pending.Push(grandChild);
+                    }
+                }
+            }
+        }
+
+        var labelOf = new int[clusterCount];
         int nextLabel = 0;
+        for (int c = 1; c < clusterCount; c++)
+        {
+            labelOf[c] = selected[c] ? nextLabel++ : -1;
+        }
 
         for (int i = 0; i < n; i++)
         {
-            int root = Find(parent, i);
-            if (clusterSize[root] >= _minClusterSize)
+            int c = pointCluster[i] - n;
+            while (c > 0 && !selected[c])
             {
-                if (!rootToLabel.ContainsKey(root))
-                {
-                    rootToLabel[root] = nextLabel++;
-                }
-                labels[i] = rootToLabel[root];
+                c = clusterParent[c];
             }
+
+            labels[i] = c > 0 ? labelOf[c] : -1;
         }
-
-        _labels = labels;
-
-        // Store max core distance for normalization
-        _maxCoreDistance = engine.TensorMaxValue(coreDistances);
-        T epsilon = NumOps.FromDouble(1e-10);
-        if (NumOps.LessThan(_maxCoreDistance, epsilon)) _maxCoreDistance = NumOps.One;
-
-        // Noise scores 1, cluster members core distance / max core distance
-        _outlierScores = engine.TensorWhere(NoiseMask(labels), Tensor<T>.CreateOnes(new[] { n }),
-            engine.TensorDivideScalar(coreDistances, _maxCoreDistance)).ToVector();
     }
 
-    // 1 for noise points (label -1), else 0.
-    private static Tensor<T> NoiseMask(int[] labels)
+    private static double Lambda(double distance) => distance > 0.0 ? 1.0 / distance : double.PositiveInfinity;
+
+    // GLOSH (Campello et al. 2015, hdbscan's outlier_scores): (lambda_max - lambda) / lambda_max with
+    // lambda = 1 / exitDistance and lambda_max = 1 / deathDistance; an infinite lambda scores 0, as in hdbscan.
+    private static double Glosh(double exitDistance, double deathDistance)
     {
-        var noise = new int[labels.Length];
-        for (int i = 0; i < labels.Length; i++)
+        if (exitDistance <= 0.0)
         {
-            noise[i] = labels[i] == -1 ? 1 : 0;
+            return 0.0;
         }
 
-        return Tensor<int>.FromVector(Vector<int>.Wrap(noise), new[] { labels.Length }).Cast<T>();
+        if (deathDistance <= 0.0)
+        {
+            return 1.0;
+        }
+
+        double lambdaMax = 1.0 / deathDistance;
+        double lambda = 1.0 / exitDistance;
+        return Math.Min(1.0, Math.Max(0.0, (lambdaMax - lambda) / lambdaMax));
     }
 
-    private int Find(int[] parent, int i)
-    {
-        if (parent[i] != i)
-            parent[i] = Find(parent, parent[i]);
-        return parent[i];
-    }
+    private static double[] ToDoubles(Tensor<T> values) => values.Contiguous().Cast<double>().ToArray();
 
-    private void Union(int[] parent, int[] rank, int[] size, int x, int y)
-    {
-        int rootX = Find(parent, x);
-        int rootY = Find(parent, y);
-
-        if (rank[rootX] < rank[rootY])
-        {
-            parent[rootX] = rootY;
-            size[rootY] += size[rootX];
-        }
-        else if (rank[rootX] > rank[rootY])
-        {
-            parent[rootY] = rootX;
-            size[rootX] += size[rootY];
-        }
-        else
-        {
-            parent[rootY] = rootX;
-            size[rootX] += size[rootY];
-            rank[rootX]++;
-        }
-    }
+    private static Vector<T> FromDoubles(double[] values)
+        => Tensor<double>.FromVector(Vector<double>.Wrap(values), new[] { values.Length }).Cast<T>().ToVector();
 
     /// <inheritdoc/>
     public override Vector<T> ScoreAnomalies(Matrix<T> X)
@@ -346,22 +544,77 @@ public partial class HDBSCANDetector<T> : AnomalyDetectorBase<T>
         }
 
         var trainingData = _trainingData;
-        var labels = _labels;
         var outlierScores = _outlierScores;
-
-        if (trainingData == null || labels == null || outlierScores == null)
+        var coreDistances = _coreDistances;
+        var exitDistances = _exitDistances;
+        var clusterDeathDistances = _clusterDeathDistances;
+        if (trainingData == null || outlierScores == null || coreDistances == null || exitDistances == null
+            || clusterDeathDistances == null)
         {
             throw new InvalidOperationException("Model not properly fitted.");
         }
 
-        // Nearest training point (first on ties): noise scores 1, otherwise distance / max core distance,
-        // clamped to at most 1
-        var engine = Engine;
-        var distances = AnomalyTensorOps.PairwiseDistances(AnomalyTensorOps.ToTensor(X), AnomalyTensorOps.ToTensor(trainingData));
-        var nearestIdx = AnomalyTensorOps.FirstArgMinRows(distances);
-        var minDist = engine.TensorAmin(distances, new[] { 1 }, false);
-        var score = engine.TensorWhere(engine.TensorGather(NoiseMask(labels), nearestIdx, 0),
-            Tensor<T>.CreateOnes(new[] { X.Rows }), engine.TensorDivideScalar(minDist, _maxCoreDistance));
-        return engine.TensorMin(score, NumOps.One).ToVector();
+        int n = trainingData.Rows;
+        int q = X.Rows;
+        double[] distances = ToDoubles(AnomalyTensorOps.PairwiseDistances(
+            AnomalyTensorOps.ToTensor(X), AnomalyTensorOps.ToTensor(trainingData)));
+        double[] core = ToDoubles(coreDistances.AsTensor());
+        double[] exits = ToDoubles(exitDistances.AsTensor());
+        double[] deaths = ToDoubles(clusterDeathDistances.AsTensor());
+        double[] glosh = ToDoubles(outlierScores.AsTensor());
+
+        // A query's core distance counts the training points as if it were one of them (hdbscan's
+        // approximate_predict: index minSamples of its ascending distances to the training rows)
+        int k = Math.Min(CoreNeighbourIndex(n), n - 1);
+        var row = new double[n];
+        var scores = new double[q];
+        for (int r = 0; r < q; r++)
+        {
+            long start = (long)r * n;
+            int nearest = 0;
+            double nearestDistance = double.PositiveInfinity;
+            for (int j = 0; j < n; j++)
+            {
+                if (distances[start + j] < nearestDistance)
+                {
+                    nearestDistance = distances[start + j];
+                    nearest = j;
+                }
+            }
+
+            // A training row (or an exact copy of one) gets its fit-time GLOSH score
+            if (nearestDistance == 0.0)
+            {
+                scores[r] = glosh[nearest];
+                continue;
+            }
+
+            Array.Copy(distances, start, row, 0, n);
+            Array.Sort(row);
+            double coreQuery = row[k];
+
+            // Training point with the smallest mutual reachability distance (closest raw distance, then first
+            // index, on ties)
+            int neighbour = 0;
+            double bestReach = double.PositiveInfinity;
+            double bestDistance = double.PositiveInfinity;
+            for (int j = 0; j < n; j++)
+            {
+                double d = distances[start + j];
+                double reach = Math.Max(d, Math.Max(core[j], coreQuery));
+                if (reach < bestReach || (reach == bestReach && d < bestDistance))
+                {
+                    bestReach = reach;
+                    bestDistance = d;
+                    neighbour = j;
+                }
+            }
+
+            // The query joins the neighbour's cluster at lambda = 1 / bestReach, but no later than the neighbour
+            // itself falls out of it (min of the two lambdas = max of the two distances)
+            scores[r] = Glosh(Math.Max(bestReach, exits[neighbour]), deaths[neighbour]);
+        }
+
+        return FromDoubles(scores);
     }
 }

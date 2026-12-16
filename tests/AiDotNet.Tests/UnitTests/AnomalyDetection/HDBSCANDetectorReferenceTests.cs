@@ -1,0 +1,164 @@
+using AiDotNet.AnomalyDetection.ClusterBased;
+using AiDotNet.LinearAlgebra;
+using Xunit;
+using System.Threading.Tasks;
+
+namespace AiDotNet.Tests.UnitTests.AnomalyDetection;
+
+/// <summary>
+/// Issue #2973 (5): HDBSCANDetector cut the largest contamination fraction of MST edges (so contamination changed the
+/// clustering), built no condensed tree, did no stability-based selection and computed no GLOSH; ScoreAnomalies on
+/// the training rows returned only 0 or 1, on a different scale from the threshold.
+/// </summary>
+/// <remarks>
+/// Expected values from the Python <c>hdbscan</c> package (0.8.x, numpy 2.5) with its defaults
+/// (min_cluster_size = 5, min_samples = 5, euclidean, EOM, allow_single_cluster = False):
+/// <code>
+/// r = np.random.default_rng(13)
+/// X = np.vstack([r.normal([0, 0], 0.6, (14, 2)), r.normal([4, 1], 1.0, (14, 2)),
+///                r.normal([1, 5], 0.4, (9, 2)), r.uniform(-4, 8, (5, 2))]).round(3)
+/// cl = hdbscan.HDBSCAN(min_cluster_size=5, min_samples=5, prediction_data=True).fit(X)
+/// cl.outlier_scores_                                   # Expected below
+/// hdbscan.prediction.approximate_predict_scores(cl, Q) # ExpectedQueries below
+/// </code>
+/// Mutual reachability distances tie whenever several edges weigh the same core distance, and the order hdbscan
+/// merges tied edges in comes from numpy's unstable argsort. This data set was chosen so that every order of the
+/// tied MST edges gives the same condensed tree (checked over 60 random tie orders), so the values do not depend on
+/// tie-breaking. The 3rd query lies in a region denser than the cluster of its nearest mutual-reachability
+/// neighbour: hdbscan returns -0.1129 there, which the detector clips (it joins no later than that neighbour falls
+/// out), giving 0.
+/// </remarks>
+public class HDBSCANDetectorReferenceTests
+{
+    private static readonly double[,] TrainingData =
+    {
+        { 1.096, -1.847 }, { 0.575, 0.042 }, { 0.791, 0.231 }, { 1.096, 0.019 }, { -0.31, 0.348 }, { 0.259, -0.214 },
+        { -0.148, 0.432 }, { 0.423, -0.296 }, { -0.221, -1.084 }, { 1.008, -0.135 }, { 0.802, 0.25 }, { 1.166, 0.922 },
+        { 0.191, 0.888 }, { -0.57, 0.755 }, { 2.52, 1.343 }, { 5.065, 1.224 }, { 3.633, 0.194 }, { 3.657, 2.051 },
+        { 4.891, 0.738 }, { 2.754, 1.674 }, { 2.55, 0.469 }, { 3.265, 1.743 }, { 4.236, 1.462 }, { 4.272, 0.322 },
+        { 4.535, 2.412 }, { 3.963, 1.634 }, { 3.874, 2.029 }, { 4.667, 1.876 }, { 1.139, 5.656 }, { 0.856, 4.866 },
+        { 0.763, 5.244 }, { 0.751, 4.742 }, { 1.291, 5.465 }, { 1.23, 3.927 }, { 0.619, 4.571 }, { 0.517, 4.837 },
+        { 1.727, 4.877 }, { 7.855, 5.711 }, { 2.084, 2.09 }, { 7.004, 0.502 }, { 5.383, 4.755 }, { 4.848, 1.468 },
+    };
+
+    private static readonly double[] Expected =
+    {
+        0.6438113466483266, 0.0, 0.0, 0.10553858953780784, 0.29021577522237935, 0.11751459772696472,
+        0.1909136930792447, 0.0, 0.5620852242545044, 0.0, 0.0, 0.372996159144215,
+        0.25299177060021655, 0.5072480621465346, 0.3686860300487525, 0.28083686810018643, 0.5501014496435566,
+        0.10926438575937815, 0.2709388512369059, 0.28029552118426654, 0.5450497729997279, 0.0,
+        0.0, 0.34072665359013293, 0.1497641465655301, 0.0, 0.0, 0.0,
+        0.09118663033781972, 0.0, 0.0, 0.0, 0.0, 0.2194144529395901,
+        0.0, 0.094632797643402, 0.12515281658624114, 0.8740733434224337, 0.5775945087780228, 0.7572437376141369,
+        0.7928096948672756, 0.060906505685048566,
+    };
+
+    private static readonly double[,] Queries =
+    {
+        { 0.25, -0.4 }, { 3.1, 2.2 }, { 1.2, 4.4 }, { 9.5, -6.0 }, { 2.0, 2.5 },
+    };
+
+    private static readonly double[] ExpectedQueries =
+    {
+        0.2003455588380485, 0.18066723199904688, 0.0, 0.9244582194737423, 0.6128464625424862,
+    };
+
+    private static void AssertClose(double expected, double actual, string what)
+    {
+        Assert.True(Math.Abs(actual - expected) <= 1e-9, $"{what}: expected {expected:R}, got {actual:R}");
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task HDBSCAN_TrainingScores_MatchHdbscanGlosh()
+    {
+        await Task.Yield();
+        var x = new Matrix<double>(TrainingData);
+        var detector = new HDBSCANDetector<double>();
+        detector.Fit(x);
+
+        var scores = detector.ScoreAnomalies(x);
+        Assert.Equal(Expected.Length, scores.Length);
+        int strictlyBetween = 0;
+        for (int i = 0; i < Expected.Length; i++)
+        {
+            AssertClose(Expected[i], scores[i], $"GLOSH of training row {i}");
+            if (scores[i] > 0.0 && scores[i] < 1.0)
+            {
+                strictlyBetween++;
+            }
+        }
+
+        // The old detector scored training rows 0 or 1 only
+        Assert.True(strictlyBetween > 20, $"only {strictlyBetween} training scores lie strictly between 0 and 1");
+
+        // Predict flags exactly the rows scoring above Threshold, which is calibrated on these same scores
+        var labels = detector.Predict(x);
+        int flagged = 0;
+        for (int i = 0; i < scores.Length; i++)
+        {
+            Assert.Equal(scores[i] > detector.Threshold ? -1.0 : 1.0, labels[i]);
+            if (labels[i] < 0)
+            {
+                flagged++;
+            }
+        }
+
+        // contamination 0.1 of 42 rows: the threshold is the 5th largest score (0.5776), so the 4 rows above it
+        // (37, 40, 39, 0) are flagged
+        Assert.Equal(4, flagged);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task HDBSCAN_NewPoints_MatchHdbscanApproximatePredictScores_AndAreBatchIndependent()
+    {
+        await Task.Yield();
+        var detector = new HDBSCANDetector<double>();
+        detector.Fit(new Matrix<double>(TrainingData));
+
+        var batch = detector.ScoreAnomalies(new Matrix<double>(Queries));
+        for (int i = 0; i < ExpectedQueries.Length; i++)
+        {
+            AssertClose(ExpectedQueries[i], batch[i], $"query {i}");
+            var alone = detector.ScoreAnomalies(new Matrix<double>(new[,] { { Queries[i, 0], Queries[i, 1] } }));
+            Assert.Equal(batch[i], alone[0]);
+        }
+
+        // A copy of a training row scored on its own gets that row's fit-time GLOSH score
+        var copyOfRow37 = detector.ScoreAnomalies(new Matrix<double>(new[,] { { 7.855, 5.711 } }));
+        AssertClose(Expected[37], copyOfRow37[0], "copy of training row 37");
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task HDBSCAN_Contamination_OnlyMovesThreshold()
+    {
+        await Task.Yield();
+        var x = new Matrix<double>(TrainingData);
+        var low = new HDBSCANDetector<double>(contamination: 0.05);
+        var high = new HDBSCANDetector<double>(contamination: 0.2);
+        low.Fit(x);
+        high.Fit(x);
+
+        Assert.Equal(low.ScoreAnomalies(x).ToArray(), high.ScoreAnomalies(x).ToArray());
+        Assert.Equal(low.ScoreAnomalies(new Matrix<double>(Queries)).ToArray(),
+            high.ScoreAnomalies(new Matrix<double>(Queries)).ToArray());
+        Assert.True(high.Threshold < low.Threshold,
+            $"threshold at contamination 0.2 ({high.Threshold:R}) should be below that at 0.05 ({low.Threshold:R})");
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task HDBSCAN_SerializationRoundTrip_ReproducesScores()
+    {
+        await Task.Yield();
+        var x = new Matrix<double>(TrainingData);
+        var detector = new HDBSCANDetector<double>();
+        detector.Fit(x);
+
+        var restored = new HDBSCANDetector<double>();
+        restored.Deserialize(detector.Serialize());
+
+        Assert.Equal(detector.Threshold, restored.Threshold);
+        Assert.Equal(detector.ScoreAnomalies(x).ToArray(), restored.ScoreAnomalies(x).ToArray());
+        var queries = new Matrix<double>(Queries);
+        Assert.Equal(detector.ScoreAnomalies(queries).ToArray(), restored.ScoreAnomalies(queries).ToArray());
+    }
+}
