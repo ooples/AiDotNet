@@ -2132,13 +2132,23 @@ public static partial class LayerHelper<T>
         // mode-collapsing the network to input-independent output (root cause of
         // issue #1380). TransformerEncoderBlock restores them; Pre-LN ordering
         // trains stably without LR warmup (the modern GPT-2/LLaMA standard).
+        //
+        // Text generation trains next-token prediction on ONE token stream, so every attention in the stack (the
+        // encoder blocks', the decoder self-attention, and the decoder cross-attention, whose memory is this same
+        // stream) must be causal: position t may only read positions <= t. Bidirectional attention lets position t
+        // read the input at t + 1, which IS its target, so training learns to copy the next input and the last
+        // position (the only one generation uses) stays at chance.
+        bool causal = taskType == NeuralNetworkTaskType.TextGeneration;
         for (int i = 0; i < numEncoderLayers; i++)
         {
-            yield return Wire(new TransformerEncoderBlock<T>(
+            var encoderBlock = new TransformerEncoderBlock<T>(
                 hiddenSize: modelDimension,
                 numHeads: numHeads,
                 ffnDim: feedForwardDimension,
-                dropoutRate: dropoutRate));
+                dropoutRate: dropoutRate);
+            if (causal && encoderBlock.AttentionLayer is MultiHeadAttentionLayer<T> encoderAttention)
+                encoderAttention.UseCausalMask = true;
+            yield return Wire(encoderBlock);
         }
 
         // Add decoder layers if needed. Each is a Pre-LN decoder block (self-attention,
@@ -2149,11 +2159,18 @@ public static partial class LayerHelper<T>
         {
             for (int i = 0; i < numDecoderLayers; i++)
             {
-                yield return Wire(new TransformerDecoderBlock<T>(
+                var decoderBlock = new TransformerDecoderBlock<T>(
                     hiddenSize: modelDimension,
                     numHeads: numHeads,
                     ffnDim: feedForwardDimension,
-                    dropoutRate: dropoutRate));
+                    dropoutRate: dropoutRate);
+                if (causal)
+                {
+                    if (decoderBlock.SelfAttentionLayer is MultiHeadAttentionLayer<T> decoderSelfAttention)
+                        decoderSelfAttention.UseCausalMask = true;
+                    decoderBlock.CrossAttentionLayer.UseCausalMask = true;
+                }
+                yield return Wire(decoderBlock);
             }
         }
 

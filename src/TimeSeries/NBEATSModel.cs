@@ -622,7 +622,7 @@ public partial class NBEATSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFunct
     /// <summary>
     /// Predicts a single value based on the provided input vector.
     /// </summary>
-    /// <param name="input">The input vector containing the lookback window of historical values.</param>
+    /// <param name="input">Exactly LookbackWindow of the most recent values, oldest first; any other length is rejected. Use <c>Forecast(history, steps)</c> to forecast after a longer history.</param>
     /// <returns>The predicted value for the next time step.</returns>
     /// <remarks>
     /// <para><b>For Beginners:</b> This method takes a window of historical values and
@@ -632,17 +632,13 @@ public partial class NBEATSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFunct
     /// </remarks>
     public override T PredictSingle(Vector<T> input)
     {
-        // If input is shorter than lookback window, construct from training series tail
-        if (input.Length < _options.LookbackWindow && _trainingSeries.Length >= _options.LookbackWindow)
-        {
-            int start = _trainingSeries.Length - _options.LookbackWindow;
-            input = _trainingSeries.GetSubVector(start, _options.LookbackWindow);
-        }
-
+        // A window of any other length is rejected: a shorter one used to be replaced, silently, by the tail of the
+        // training series, which answered for a different window than the caller's.
+        if (input is null) throw new ArgumentNullException(nameof(input));
         if (input.Length != _options.LookbackWindow)
         {
             throw new ArgumentException(
-                $"Input length ({input.Length}) must match lookback window ({_options.LookbackWindow}).",
+                $"Input length ({input.Length}) must match lookback window ({_options.LookbackWindow}): PredictSingle reads exactly one window of the most recent values, oldest first. Use Forecast(history, steps) to forecast from a longer history.",
                 nameof(input));
         }
 
@@ -693,6 +689,16 @@ public partial class NBEATSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFunct
 
         return base.Predict(lookback, horizon);
     }
+
+    // Forecast(history, steps) reads the last LookbackWindow values of the history and returns the direct horizon,
+    // continued from its own forecasts past it (the base forecast handed PredictSingle lag features, which it
+    // replaced with the training tail, so every step repeated one value whatever the history).
+    private protected override int DirectForecastLookback => _options.LookbackWindow;
+
+    private protected override Vector<T> ForecastWindowDirect(Vector<T> window) => ForecastHorizon(window);
+
+    // Predict(lookback, horizon) for any other lookback length or horizon is Forecast of the lookback.
+    private protected override bool LookbackPredictIsForecast => true;
 
     public Vector<T> ForecastHorizon(Vector<T> input)
     {
