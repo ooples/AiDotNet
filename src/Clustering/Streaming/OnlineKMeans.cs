@@ -188,7 +188,14 @@ public partial class OnlineKMeans<T> : ClusteringBase<T>
     private void Absorb(Vector<T> point, int clusterIdx)
     {
         _totalPointsSeen++;
-        _clusterCounts[clusterIdx]++;
+
+        // Saturate rather than wrap: past int.MaxValue points the rate 1/v[c] stays at about 4.7e-10 (the running
+        // mean barely moves either way), where a wrapped negative count would push the center away from the data.
+        // The counter stays an int so checkpoints written with it keep loading.
+        if (_clusterCounts[clusterIdx] < int.MaxValue)
+        {
+            _clusterCounts[clusterIdx]++;
+        }
 
         if (_options.LearningRate is double fixedRate)
         {

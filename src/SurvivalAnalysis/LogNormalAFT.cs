@@ -149,8 +149,18 @@ public partial class LogNormalAFT<T> : SurvivalModelBase<T>
             events.ToArray(), AftErrorDistribution.Normal);
         var theta = SurvivalMaximumLikelihood.Maximize(likelihood.Evaluate, likelihood.Start(), MaxIterations, Tolerance);
 
+        // Validate the scale in the model's own numeric type before storing anything: prediction divides by it.
+        var fittedScale = NumOps.FromDouble(Math.Exp(theta[p + 1]));
+        double storedScale = NumOps.ToDouble(fittedScale);
+        if (!AftLogLikelihood.IsUsableLogScale(theta[p + 1]) || !(storedScale > 0.0) || double.IsInfinity(storedScale))
+        {
+            throw new InvalidOperationException(
+                $"The fit produced a scale of {storedScale}, which is not a usable positive finite value; the data " +
+                "give no finite maximum likelihood estimate of the scale (for example, every log time fitted exactly).");
+        }
+
         Intercept = NumOps.FromDouble(theta[0]);
-        Scale = NumOps.FromDouble(Math.Exp(theta[p + 1]));
+        Scale = fittedScale;
         Coefficients = new Tensor<double>(new[] { p }, new Vector<double>(theta.Skip(1).Take(p).ToArray()))
             .Cast<T>().ToVector();
 

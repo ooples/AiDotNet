@@ -132,8 +132,9 @@ public partial class CoxProportionalHazards<T> : SurvivalModelBase<T>
     /// </summary>
     /// <param name="maxIterations">Maximum Newton-Raphson iterations. Default is 100; the fit usually converges in
     /// fewer than ten.</param>
-    /// <param name="tolerance">Convergence tolerance on the largest coefficient change of a Newton step. Default is
-    /// 1e-6.</param>
+    /// <param name="tolerance">Convergence tolerance on the largest coefficient change of a Newton step, measured in
+    /// units of the coefficient's curvature (|delta beta_j| * sqrt(|H_jj|)), so it does not depend on covariate units.
+    /// Default is 1e-6.</param>
     /// <param name="l2Penalty">L2 regularization strength. Default is 0.0.</param>
     /// <param name="seed">Random seed for reproducibility.</param>
     /// <param name="ties">How tied event times enter the partial likelihood. Default is <see cref="CoxTieMethod.Efron"/>,
@@ -243,17 +244,20 @@ public partial class CoxProportionalHazards<T> : SurvivalModelBase<T>
             groupEnds.Add(groupEnd);
         }
 
+        if (eventEnds.Count == 0)
+        {
+            // No events: the partial likelihood is constant, the coefficients stay zero and there is no baseline
+            // hazard, so skip the solve.
+            _logBaselineCumulativeHazard = Array.Empty<double>();
+            BaselineSurvivalFunction = new Vector<T>(0);
+            return;
+        }
+
         var partialLikelihood = new CoxPartialLogLikelihood(
             design.ToArray(), sortedEvents, groupEnds.ToArray(), x.Rows, p, _l2Penalty, _ties);
         var beta = SurvivalMaximumLikelihood.Maximize(partialLikelihood.Evaluate, new double[p], _maxIterations, _tolerance);
         var wideCoefficients = new Tensor<double>(new[] { p }, new Vector<double>(beta));
         _coefficients = wideCoefficients.Cast<T>().ToVector();
-        if (eventEnds.Count == 0)
-        {
-            _logBaselineCumulativeHazard = Array.Empty<double>();
-            BaselineSurvivalFunction = new Vector<T>(0);
-            return;
-        }
 
         // Use the stored coefficients for baseline estimation and all subsequent predictions.
         var (finalLogRisk, _) = CoxRiskSetMath.PrefixMoments(

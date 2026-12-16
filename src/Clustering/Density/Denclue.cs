@@ -76,6 +76,7 @@ public partial class Denclue<T> : ClusteringBase<T>
 
     /// <summary>The standardized training rows: the kernel density estimate that Predict hill-climbs.</summary>
     [AiDotNet.Attributes.FittedParameter]
+    [AiDotNet.Attributes.RequiredState]
     private Matrix<T>? _trainingData;
 
     /// <summary>
@@ -172,10 +173,19 @@ public partial class Denclue<T> : ClusteringBase<T>
         // Set cluster results. The centers are reported in the data's own units; the attractors stay in the
         // standardized space the density lives in.
         NumClusters = attractorList.Count;
-        ClusterCenters = NumClusters > 0
+        var centers = NumClusters > 0
             ? ClusteringTensorOps.Destandardize(
                 Matrix<T>.FromRows(attractorList.Cast<IEnumerable<T>>().ToArray()), featureMeans, featureStds)
             : new Matrix<T>(0, d);
+        ClusterCenters = centers;
+        // Merging can move an attractor after earlier rows were labelled against its old position. Label every row
+        // against the FINAL attractors with the rule Predict uses, so Predict reproduces Labels on the training rows.
+        if (NumClusters > 0)
+        {
+            labels = AssignToAttractors(pointAttractors, isNoise,
+                ClusteringTensorOps.Standardize(centers, featureMeans, featureStds));
+        }
+
         Labels = ClusteringTensorOps.FromIntArray<T>(labels);
 
         IsTrained = true;
@@ -349,12 +359,21 @@ public partial class Denclue<T> : ClusteringBase<T>
         // Climb the training density from every new row, exactly as Train climbs the training rows.
         var climbed = HillClimb(x, _trainingData, out var densities);
         var isNoise = ClusteringTensorOps.LessThanFlags(densities, NumOps.FromDouble(_options.MinDensity));
+        return ClusteringTensorOps.FromIntArray<T>(AssignToAttractors(climbed, isNoise, attractors));
+    }
+
+    /// <summary>
+    /// The DENCLUE assignment of climbed rows: -1 for noise, else the first attractor within
+    /// <c>AttractorMergeThreshold</c>, else the nearest attractor. Shared by Train and Predict.
+    /// </summary>
+    private int[] AssignToAttractors(Matrix<T> climbed, bool[] isNoise, Matrix<T> attractors)
+    {
         var nearest = ClusteringTensorOps.NearestCenters(new EuclideanDistance<T>(), climbed, attractors);
         var distances = ClusteringTensorOps.Distances(climbed, attractors);
         var within = ClusteringTensorOps.LessThanFlags(
             ClusteringTensorOps.Flatten(distances), NumOps.FromDouble(_options.AttractorMergeThreshold));
 
-        var labels = new int[x.Rows];
+        var labels = new int[climbed.Rows];
         int k = attractors.Rows;
         for (int i = 0; i < labels.Length; i++)
         {
@@ -368,7 +387,7 @@ public partial class Denclue<T> : ClusteringBase<T>
             labels[i] = first >= 0 ? first - i * k : nearest[i];
         }
 
-        return ClusteringTensorOps.FromIntArray<T>(labels);
+        return labels;
     }
 
     /// <inheritdoc />

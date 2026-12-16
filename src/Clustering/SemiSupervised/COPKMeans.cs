@@ -107,6 +107,12 @@ public partial class COPKMeans<T> : ClusteringBase<T>
     /// </remarks>
     public override void Train(Matrix<T> x, Vector<T> y)
     {
+        if (Options.MaxIterations <= 0)
+        {
+            throw new ArgumentOutOfRangeException("MaxIterations", Options.MaxIterations,
+                "COPKMeansOptions.MaxIterations must be greater than zero: a run needs at least one assignment pass.");
+        }
+
         int n = x.Rows;
         int d = x.Columns;
         int k = _options.NumClusters;

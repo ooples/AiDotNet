@@ -284,4 +284,23 @@ public class ClassicalTimeSeriesIssue2969Tests
         // The single Nelder-Mead start stopped at 29717 (0.991, 0, -0.0026, 0.0069).
         Assert.True(sse < 28158 * 1.005, $"One-step SSE {sse:F1} is above the minimum 28158 of the stated objective.");
     }
+
+    [Fact(Timeout = 60000)]
+    public async Task MatrixProfile_SeriesWithoutAnAdmissibleNeighbourForEveryWindow_UsesTheTrainingJoin()
+    {
+        await Task.Yield();
+
+        // Six values, windows of 4 and an exclusion zone of 1: the middle of the three windows has no other window
+        // outside its zone, so a self-join left it at the "no neighbour" sentinel and the max over windows scored
+        // points 1-4 as 1. The training join matches every window of the alternating series exactly (distance 0),
+        // leaving only the value deviation 0.1 * |y - 0.5| / 0.5 = 0.1.
+        var training = Enumerable.Range(0, 40).Select(t => (double)(t % 2)).ToArray();
+        var detector = new MatrixProfileDetector<double>(subsequenceLength: 4, exclusionZone: 1);
+        detector.Fit(Column(training));
+        var scores = detector.ScoreAnomalies(Column(new[] { 0.0, 1, 0, 1, 0, 1 }));
+        for (int t = 0; t < 6; t++)
+        {
+            Assert.True(Math.Abs(scores[t] - 0.1) < 1e-6, $"point {t} scored {scores[t]}.");
+        }
+    }
 }

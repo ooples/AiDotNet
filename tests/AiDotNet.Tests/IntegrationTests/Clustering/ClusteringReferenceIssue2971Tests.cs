@@ -277,4 +277,34 @@ public class ClusteringReferenceIssue2971Tests
             Assert.True(nearest < 0.6, $"no cluster center near ({cx}, {cy}); closest is {nearest} away.");
         }
     }
+
+    [Fact(Timeout = 60000)]
+    public async Task Denclue_LabelsFollowTheFinalAttractors_SoPredictReproducesThem()
+    {
+        await Task.Yield();
+
+        // One hill-climbing step leaves the three rows at standardized attractors about -0.76, 0.76 and 0. Row 1
+        // opens a second cluster; row 2's denser attractor then replaced cluster 0's representative, which lies
+        // within the merge threshold of row 1's attractor. Labels kept row 1 in cluster 1 while Predict, using the
+        // final attractors, put it in cluster 0.
+        var x = new Matrix<double>(new double[,] { { 0 }, { 2 }, { 1 } });
+        var model = new Denclue<double>(new DenclueOptions<double>
+        {
+            Bandwidth = 1, AttractorMergeThreshold = 1, MinDensity = 0.01, MaxIterations = 1
+        });
+        model.Train(x);
+        var labels = ToInts(model.Labels ?? throw new InvalidOperationException("no labels"));
+        Assert.Equal(labels, ToInts(model.Predict(x.Clone())));
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task COPKMeans_NonPositiveMaxIterations_IsRejected()
+    {
+        await Task.Yield();
+
+        // With no assignment pass the labels used to come back all 0 and the model marked trained.
+        var x = new Matrix<double>(new double[,] { { 0 }, { 10 } });
+        var model = new COPKMeans<double>(new COPKMeansOptions<double> { NumClusters = 2, MaxIterations = 0, Seed = 1 });
+        Assert.Throws<ArgumentOutOfRangeException>(() => model.Train(x));
+    }
 }

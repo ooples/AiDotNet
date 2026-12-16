@@ -208,19 +208,24 @@ public partial class MatrixProfileDetector<T> : AnomalyDetectorBase<T>
         // One scoring rule for every input (issue #2969): the matrix profile of the SCORED series, a self-join
         // with the exclusion zone, so a series scores the same at time t however it was obtained. An AB-join
         // against the training subsequences without trivial-match exclusion scored every point of a series that
-        // overlaps the training data at 0. Only a series too short for a self-join (no pair of its subsequences
-        // outside each other's exclusion zone) is joined against the training subsequences instead.
+        // overlaps the training data at 0. Only a series too short for a self-join (some subsequence with no other
+        // subsequence outside its exclusion zone) is joined against the training subsequences instead.
         int m = _subsequenceLength;
         int profileLength = n - m + 1;
         Tensor<T> profile;
         bool isSameData = n == trainingValues.Length && _matrixProfile is not null
             && NumOps.Equals(engine.TensorSum(engine.TensorAbs(engine.TensorSubtract(values, trainingValues.AsTensor()))), NumOps.Zero);
-        if (isSameData && _matrixProfile is not null)
+        // A self-join is usable only when EVERY subsequence has a neighbour outside its exclusion zone. Row i's
+        // farthest neighbour is max(i, P - 1 - i) away, smallest for the middle row: ceil((P - 1) / 2). Otherwise
+        // some profile rows keep the "no neighbour" sentinel, which the max over windows would spread to their
+        // points as a score of 1.
+        bool selfJoinCovers = profileLength >= 2 && profileLength / 2 > _exclusionZone;
+        if (isSameData && selfJoinCovers && _matrixProfile is not null)
         {
             // The self-join of the training series, computed once in Fit.
             profile = _matrixProfile.AsTensor();
         }
-        else if (profileLength - 1 > _exclusionZone)
+        else if (selfJoinCovers)
         {
             profile = ComputeMatrixProfile(values);
         }

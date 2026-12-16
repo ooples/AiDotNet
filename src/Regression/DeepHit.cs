@@ -797,7 +797,7 @@ public partial class DeepHit<T> : AsyncDecisionTreeRegressionBase<T>
     /// (issue #2967). The gradients with respect to the real logits keep the form
     /// dp[a]/dz[b] = p[a](delta_ab - p[b]); the padding cell has no parameter of its own.
     /// </remarks>
-    private Tensor<T> SoftmaxAcrossAll(Tensor<T> logits, int n)
+    internal Tensor<T> SoftmaxAcrossAll(Tensor<T> logits, int n)
     {
         int cells = _options.NumRisks * NumTimeBins;
         T tiny = NumOps.FromDouble(1e-10);
@@ -861,7 +861,7 @@ public partial class DeepHit<T> : AsyncDecisionTreeRegressionBase<T>
     /// logit gradient must.
     /// </para>
     /// </remarks>
-    private (T Loss, Tensor<T> Gradients) ComputeLossAndGradients(
+    internal (T Loss, Tensor<T> Gradients) ComputeLossAndGradients(
         Tensor<T> pmf, Vector<T> timeBins, Vector<T> eventCodes)
     {
         int n = timeBins.Length;
