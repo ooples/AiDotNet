@@ -256,7 +256,7 @@ public abstract class VisionTaskModelBase<T> : ModelBase<T, Tensor<T>, Tensor<T>
         var serialize = type.GetMethod(nameof(Serialize), Type.EmptyTypes);
         var deserialize = type.GetMethod(nameof(Deserialize), new[] { typeof(byte[]) });
         return serialize?.DeclaringType == typeof(VisionTaskModelBase<T>)
-            && deserialize?.DeclaringType == typeof(ModelBase<T, Tensor<T>, Tensor<T>>);
+            && deserialize?.DeclaringType == typeof(VisionTaskModelBase<T>);
     });
 
     // Which method a type inherits never changes, and WithParameters sits inside some trainers' optimizer loops.
@@ -310,6 +310,22 @@ public abstract class VisionTaskModelBase<T> : ModelBase<T, Tensor<T>, Tensor<T>
         if (_resolvedInputShape is null)
             Predict(new Tensor<T>(DeferredParameterProbeShape));
         return base.Serialize();
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// The restoring half of <see cref="Serialize"/>: a saved model's shape-deferred layers were resolved before
+    /// it was written, so a freshly constructed instance resolves them the same way, on
+    /// <see cref="DeferredParameterProbeShape"/>, before the saved values are poured in. Without this, loading
+    /// into a new detector threw <c>ParameterLayoutNotReadyException</c> unless it had already run a
+    /// <c>Predict</c> (#2988).
+    /// </remarks>
+    public override void Deserialize(byte[] data)
+    {
+        if (data is null) throw new ArgumentNullException(nameof(data));
+        if (_resolvedInputShape is null)
+            Predict(new Tensor<T>(DeferredParameterProbeShape));
+        base.Deserialize(data);
     }
 
     /// <summary>

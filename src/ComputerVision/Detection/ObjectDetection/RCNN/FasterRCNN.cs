@@ -159,6 +159,9 @@ public partial class FasterRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingMo
     /// <summary>Proposals kept after the RPN's NMS (Ren et al. 2015 with FPN; torchvision's post_nms_top_n).</summary>
     internal const int PostNmsTopK = 1000;
 
+    /// <summary>The RoI head classifies one image's proposals, so Predict runs the forward per image (#2988).</summary>
+    internal override bool ForwardHandlesOneImage => true;
+
     /// <inheritdoc/>
     /// <remarks>
     /// The per-RoI heads (logits, deltas and proposals) are padded with zero rows to <see cref="PostNmsTopK"/>, so

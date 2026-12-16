@@ -28472,3 +28472,4 @@ AiDotNet.Agentic.Models.Local.LocalEngineOptions.Validate() -> void
 AiDotNet.ModelLoading.Pretrained.HuggingFaceConfig.EosTokenIds.get -> System.Collections.Generic.IReadOnlyList<int>!
 *REMOVED*AiDotNet.ComputerVision.Detection.ObjectDetection.YOLO.YoloStagedBackboneBase<T>.YoloStagedBackboneBase(string! name, int inChannels) -> void
 AiDotNet.ComputerVision.Detection.ObjectDetection.YOLO.YoloStagedBackboneBase<T>.YoloStagedBackboneBase(string! name, AiDotNet.ComputerVision.Detection.Backbones.YoloBackboneOptions! options) -> void
+override AiDotNet.ComputerVision.VisionTaskModelBase<T>.Deserialize(byte[]! data) -> void

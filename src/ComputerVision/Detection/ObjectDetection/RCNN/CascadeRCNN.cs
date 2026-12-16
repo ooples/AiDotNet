@@ -155,6 +155,9 @@ public partial class CascadeRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingM
 
     private static readonly int[] ReceivedBoxesOutput = { 2 };
 
+    /// <summary>The RoI head classifies one image's proposals, so Predict runs the forward per image (#2988).</summary>
+    internal override bool ForwardHandlesOneImage => true;
+
     /// <inheritdoc/>
     protected override List<Tensor<T>> Forward(Tensor<T> input)
     {
