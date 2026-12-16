@@ -72,12 +72,16 @@ public abstract class CausalDiscoveryBase<T> : ICausalDiscoveryAlgorithm<T>
         // whole search -- PartitionMCMC took 196 s under a test's arena against 12 s without -- and could reissue the
         // adjacency's buffer after returning it.
         Matrix<T> adjacency;
+        EdgeEndpoint[,]? marks;
         using (AiDotNet.Tensors.Helpers.TensorArena.Suspend())
         {
+            DiscoveredEdgeMarks = null;
             adjacency = DiscoverStructureCore(data);
+            marks = DiscoveredEdgeMarks is null ? null : DropUnweightedMarks(DiscoveredEdgeMarks, adjacency);
+            DiscoveredEdgeMarks = null;
         }
 
-        return new CausalGraph<T>(adjacency, names);
+        return new CausalGraph<T>(adjacency, names, marks);
     }
 
     /// <inheritdoc/>
@@ -195,6 +199,33 @@ public abstract class CausalDiscoveryBase<T> : ICausalDiscoveryAlgorithm<T>
         var nullDistribution = new GammaDistribution<T>(shape, rate);
         return (statistic, 1.0 - NumOps.ToDouble(nullDistribution.Cdf(statistic)));
     }
+
+    /// <summary>
+    /// <paramref name="marks"/> without the marks of pairs whose weights are zero in both directions (an
+    /// adjacency whose strength estimate is exactly zero is not reported as an edge).
+    /// </summary>
+    private EdgeEndpoint[,] DropUnweightedMarks(EdgeEndpoint[,] marks, Matrix<T> adjacency)
+    {
+        int d = adjacency.Rows;
+        var weighted = new bool[d * d];
+        foreach (int position in Engine.TensorNonzero(Tensor<T>.FromMatrix(adjacency).Reshape(new[] { d * d })).ToArray())
+            weighted[position] = true;
+
+        var kept = (EdgeEndpoint[,])marks.Clone();
+        for (int i = 0; i < d; i++)
+            for (int j = 0; j < d; j++)
+                if (!weighted[i * d + j] && !weighted[j * d + i]) kept[i, j] = EdgeEndpoint.None;
+        return kept;
+    }
+
+    /// <summary>
+    /// Endpoint marks of the graph the current <see cref="DiscoverStructureCore"/> call returns, set by
+    /// algorithms whose output is a PAG (Circle or bidirected edges). When left null the marks follow from
+    /// the weights: a one-way weight is a directed edge and a two-way weight an undirected edge, which is how
+    /// DAG algorithms (directed edges only) and CPDAG algorithms (undirected edges in both directions) are
+    /// represented.
+    /// </summary>
+    private protected EdgeEndpoint[,]? DiscoveredEdgeMarks { get; set; }
 
     /// <summary>
     /// Core implementation that each algorithm must provide.

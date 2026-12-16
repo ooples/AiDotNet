@@ -230,9 +230,19 @@ public class CAMUVAlgorithm<T> : FunctionalBase<T>
             }
         }
 
+        // Ordered edges are directed (parent -> target); a confounded pair is bidirected (Arrow at both ends:
+        // a latent common cause), which makes the graph a PAG.
         var weights = new double[d * d];
+        var marks = new EdgeEndpoint[d, d];
         foreach (var edge in edges)
-            if (edge.Value >= _threshold) weights[edge.Key] = edge.Value;
+        {
+            if (edge.Value < _threshold) continue;
+            weights[edge.Key] = edge.Value;
+            int from = edge.Key / d, to = edge.Key % d;
+            marks[from, to] = EdgeEndpoint.Arrow;
+            if (marks[to, from] == EdgeEndpoint.None) marks[to, from] = EdgeEndpoint.Tail;
+        }
+        DiscoveredEdgeMarks = marks;
         return new Tensor<T>(ConversionsHelper.FromDoubles<T>(weights), new[] { d, d }).ToMatrix();
     }
 

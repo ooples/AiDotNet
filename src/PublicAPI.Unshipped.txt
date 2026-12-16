@@ -788,6 +788,15 @@ AiDotNet.Models.Checkpoint<T, TInput, TOutput>.ShouldSerializeModel() -> bool
 AiDotNet.Models.Checkpoint<T, TInput, TOutput>.OptimizerDataInSidecar.get -> bool
 AiDotNet.Models.Checkpoint<T, TInput, TOutput>.OptimizerDataInSidecar.set -> void
 AiDotNet.Models.Checkpoint<T, TInput, TOutput>.ShouldSerializeOptimizerData() -> bool
+AiDotNet.Enums.CausalGraphKind
+AiDotNet.Enums.CausalGraphKind.Cpdag = 1 -> AiDotNet.Enums.CausalGraphKind
+AiDotNet.Enums.CausalGraphKind.Dag = 0 -> AiDotNet.Enums.CausalGraphKind
+AiDotNet.Enums.CausalGraphKind.Pag = 2 -> AiDotNet.Enums.CausalGraphKind
+AiDotNet.Enums.EdgeEndpoint
+AiDotNet.Enums.EdgeEndpoint.Arrow = 2 -> AiDotNet.Enums.EdgeEndpoint
+AiDotNet.Enums.EdgeEndpoint.Circle = 3 -> AiDotNet.Enums.EdgeEndpoint
+AiDotNet.Enums.EdgeEndpoint.None = 0 -> AiDotNet.Enums.EdgeEndpoint
+AiDotNet.Enums.EdgeEndpoint.Tail = 1 -> AiDotNet.Enums.EdgeEndpoint
 AiDotNet.Enums.OptimizerMomentStorage
 AiDotNet.Enums.OptimizerMomentStorage.Float32 = 0 -> AiDotNet.Enums.OptimizerMomentStorage
 AiDotNet.Enums.OptimizerMomentStorage.BFloat16 = 1 -> AiDotNet.Enums.OptimizerMomentStorage
@@ -22568,6 +22577,14 @@ AiDotNet.Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput>.CreateLineSea
 AiDotNet.Optimizers.OptimizerBase<T, TInput, TOutput>.FitnessChangeBelow(T previous, T current, double tolerance) -> bool
 *REMOVED*AiDotNet.Regression.DeepHit<T>.PredictPMF(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input) -> T[,,]!
 AiDotNet.Regression.DeepHit<T>.PredictPMF(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.CausalDiscovery.CausalGraph<T>.CausalGraph(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! adjacencyMatrix, string![]! featureNames) -> void
+AiDotNet.CausalDiscovery.CausalGraph<T>.CausalGraph(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! adjacencyMatrix, string![]! featureNames, AiDotNet.Enums.EdgeEndpoint[,]? marks = null) -> void
+AiDotNet.CausalDiscovery.CausalGraph<T>.GetEndpoint(int from, int to) -> AiDotNet.Enums.EdgeEndpoint
+AiDotNet.CausalDiscovery.CausalGraph<T>.GetNeighbors(int variableIndex) -> int[]!
+AiDotNet.CausalDiscovery.CausalGraph<T>.IsUndirected(int i, int j) -> bool
+AiDotNet.CausalDiscovery.CausalGraph<T>.Kind.get -> AiDotNet.Enums.CausalGraphKind
+AiDotNet.CausalDiscovery.CausalGraph<T>.SetDirectedEdge(int from, int to, T weight) -> void
+AiDotNet.CausalDiscovery.CausalGraph<T>.SetUndirectedEdge(int i, int j, T weight) -> void
 *REMOVED*AiDotNet.CausalDiscovery.DeepLearning.DeepCausalBase<T>.BuildFinalAdjacency(double[,]! learnedP, AiDotNet.Tensors.LinearAlgebra.Matrix<T>! cov, int d) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
 *REMOVED*AiDotNet.CausalDiscovery.DeepLearning.DeepCausalBase<T>.BuildFinalAdjacency(double[,]! learnedP, AiDotNet.Tensors.LinearAlgebra.Matrix<T>! cov, int d, double learnedThreshold) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
 *REMOVED*static AiDotNet.CausalDiscovery.DeepLearning.DeepCausalBase<T>.ProjectToDag(double[,]! p, int d) -> double[,]!

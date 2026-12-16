@@ -287,13 +287,14 @@ public class CausalGraphTests
     [Fact]
     public void CausalGraph_InterventionalFallback_FloatLargeMeanKeepsUnitSlope()
     {
-        // A cyclic graph uses the regression fallback. Observations x = [10000, 10001], y = [0, 1]
-        // give the exact fit y = x - 10000, so do(x = 10002) yields samples of 2. In float,
+        // A directed cycle X -> Y -> Z -> X uses the regression fallback. (Two-way weights between X and Y
+        // would be an undirected edge, which interventions refuse.) Observations x = [10000, 10001],
+        // y = [0, 1] give the exact fit y = x - 10000, so do(x = 10002) yields samples of 2. In float,
         // sum(x^2) - n mean(x)^2 cancels to the 1e-10 guard and inflates the slope; the
         // centered moments keep it at 1.
-        var adj = new Matrix<float>(new float[,] { { 0f, 1f }, { 1f, 0f } });
-        var graph = new CausalGraph<float>(adj, ["X", "Y"]);
-        var data = new Matrix<float>(new float[,] { { 10000f, 0f }, { 10001f, 1f } });
+        var adj = new Matrix<float>(new float[,] { { 0f, 1f, 0f }, { 0f, 0f, 1f }, { 1f, 0f, 0f } });
+        var graph = new CausalGraph<float>(adj, ["X", "Y", "Z"]);
+        var data = new Matrix<float>(new float[,] { { 10000f, 0f, 0f }, { 10001f, 1f, 0f } });
 
         var dist = graph.ComputeInterventionalDistribution(0, 10002f, 1, data);
 
