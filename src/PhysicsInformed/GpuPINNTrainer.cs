@@ -111,7 +111,7 @@ public class GpuPINNTrainer<T>
 
                 if (_options.VerboseLogging)
                 {
-                    Console.WriteLine("[GpuPINNTrainer] GPU acceleration enabled.");
+                    Trace.TraceInformation("[GpuPINNTrainer] GPU acceleration enabled.");
                 }
 
                 return true;
@@ -123,7 +123,7 @@ public class GpuPINNTrainer<T>
 
                 if (_options.VerboseLogging)
                 {
-                    Console.WriteLine("[GpuPINNTrainer] GPU not available, using CPU.");
+                    Trace.TraceInformation("[GpuPINNTrainer] GPU not available, using CPU.");
                 }
 
                 return false;
@@ -199,7 +199,7 @@ public class GpuPINNTrainer<T>
 
         if (_options.VerboseLogging)
         {
-            Console.WriteLine($"[GpuPINNTrainer] Starting training: {epochs} epochs, GPU={onGpu}, " +
+            Trace.TraceInformation($"[GpuPINNTrainer] Starting training: {epochs} epochs, GPU={onGpu}, " +
                               $"learning rate={(learningRate.HasValue ? learningRate.Value.ToString("G6") : "optimizer default")}");
         }
 
@@ -213,6 +213,15 @@ public class GpuPINNTrainer<T>
         {
             for (int epoch = 0; epoch < epochs; epoch++)
             {
+                // The scope keeps other scopes from swapping the engine, but code outside any scope can still assign
+                // AiDotNetEngine.Current; fail rather than silently train a CPU-only run on another engine.
+                if (engineScope is not null && AiDotNetEngine.Current.GetType() != typeof(CpuEngine))
+                {
+                    throw new InvalidOperationException(
+                        "EnableGpu is false, but the process-wide engine was replaced during training; " +
+                        "training stopped so it does not run off the CPU engine.");
+                }
+
                 // Set before every step: the optimizer may otherwise restore its own schedule's rate.
                 if (rateTarget is not null && learningRate is double stepRate)
                 {
@@ -231,7 +240,7 @@ public class GpuPINNTrainer<T>
 
                 if (_options.VerboseLogging)
                 {
-                    Console.WriteLine($"[GpuPINNTrainer] Epoch {epoch + 1}/{epochs}: loss = {_numOps.ToDouble(loss):G6}");
+                    Trace.TraceInformation($"[GpuPINNTrainer] Epoch {epoch + 1}/{epochs}: loss = {_numOps.ToDouble(loss):G6}");
                 }
             }
 
@@ -253,7 +262,7 @@ public class GpuPINNTrainer<T>
 
         if (_options.VerboseLogging)
         {
-            Console.WriteLine($"[GpuPINNTrainer] Training complete in {history.TotalTrainingTimeMs}ms, peak managed memory growth: {history.PeakManagedMemoryBytes / 1024}KB");
+            Trace.TraceInformation($"[GpuPINNTrainer] Training complete in {history.TotalTrainingTimeMs}ms, peak managed memory growth: {history.PeakManagedMemoryBytes / 1024}KB");
         }
 
         return history;

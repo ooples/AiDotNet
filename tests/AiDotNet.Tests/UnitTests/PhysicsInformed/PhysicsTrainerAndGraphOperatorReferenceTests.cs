@@ -41,6 +41,7 @@ public class PhysicsTrainerAndGraphOperatorReferenceTests
     [Fact(Timeout = 120000)]
     public async Task GraphOperator_OutputHasTheArchitectureWidth_AndTrainsOnIt()
     {
+        await Task.Yield();
         // Old code: outputs had the hidden width (8), so Predict gave [5, 8] and Train rejected a [5, 3] target.
         // Li et al. (2020) end with a pointwise projection Q from the hidden width to the output width.
         var gno = SmallOperator();
@@ -57,6 +58,7 @@ public class PhysicsTrainerAndGraphOperatorReferenceTests
     [Fact(Timeout = 120000)]
     public async Task GraphOperator_SetAdjacencyMatrix_IsUsedByPredict()
     {
+        await Task.Yield();
         // Old code: Train and Predict always used the identity graph, so edges never reached the operator.
         var gno = SmallOperator();
         var x = Features();
@@ -88,6 +90,7 @@ public class PhysicsTrainerAndGraphOperatorReferenceTests
     [Fact(Timeout = 120000)]
     public async Task GpuPinnTrainer_LearningRate_ReachesTheOptimizer()
     {
+        await Task.Yield();
         // Old code: Train ignored learningRate, so 1e-9 and a large rate gave the same loss history.
         double tinyChange = RelativeLossChange(1e-9);
         double largeChange = RelativeLossChange(0.05);
@@ -100,6 +103,7 @@ public class PhysicsTrainerAndGraphOperatorReferenceTests
     [Fact(Timeout = 120000)]
     public async Task GpuPinnTrainer_EnableGpuFalse_TrainsOnTheCpuEngine()
     {
+        await Task.Yield();
         // Old code: EnableGpu = false was ignored, and training ran on whatever engine the process had installed.
         // Here the installed engine throws on every call, so training only succeeds if it runs on the CPU engine.
         var pinn = SmallPinn();

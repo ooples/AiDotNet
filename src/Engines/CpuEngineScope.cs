@@ -19,8 +19,10 @@ namespace AiDotNet.Engines;
 /// execution-context-local engine stack. The gate is a reentrant Monitor, so nested scopes on one thread work.
 /// </para>
 /// <para>
-/// When the current engine is already the CPU engine nothing is swapped: no lock is taken and a shared no-op scope is
-/// returned, so the common case stays allocation- and contention-free.
+/// When the current engine is already the CPU engine nothing is swapped, but the gate is still held until the scope is
+/// disposed, so another scope cannot install a different engine under it. Code that assigns
+/// <see cref="AiDotNetEngine.Current"/> directly (outside any scope) is not serialized by the gate; callers that must
+/// stay on the CPU check the engine as they run (see <c>GpuPINNTrainer.Train</c>).
 /// </para>
 /// </remarks>
 internal static class CpuEngineScope
@@ -35,17 +37,15 @@ internal static class CpuEngineScope
         try
         {
             var prior = AiDotNetEngine.Current;
-            // Exactly the CPU engine already: nothing to swap. An exact type test, so an engine derived from
+
+            // Already exactly the CPU engine: nothing to swap, but the gate is still held for the whole scope so no
+            // other scope can swap the engine under this one. An exact type test, so an engine derived from
             // CpuEngine (or any other engine) is swapped, and no member of the prior engine is invoked.
             if (prior is null || prior.GetType() == typeof(CpuEngine))
             {
-                if (taken)
-                {
-                    Monitor.Exit(EngineSwapGate);
-                    taken = false;
-                }
-
-                return NoOp.Instance;
+                var hold = new EngineRestore(null);
+                taken = false;
+                return hold;
             }
 
             AiDotNetEngine.Current = new CpuEngine();
@@ -67,32 +67,31 @@ internal static class CpuEngineScope
         }
     }
 
-    private sealed class NoOp : IDisposable
-    {
-        internal static readonly NoOp Instance = new();
-
-        public void Dispose()
-        {
-        }
-    }
-
     private sealed class EngineRestore : IDisposable
     {
         private IEngine? _prior;
+        private int _disposed;
 
-        internal EngineRestore(IEngine prior)
+        // prior == null: the engine was not swapped, so dispose only releases the gate.
+        internal EngineRestore(IEngine? prior)
         {
             _prior = prior;
         }
 
         public void Dispose()
         {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            {
+                return;
+            }
+
             var prior = Interlocked.Exchange(ref _prior, null);
             if (prior is not null)
             {
                 AiDotNetEngine.Current = prior;
-                Monitor.Exit(EngineSwapGate);
             }
+
+            Monitor.Exit(EngineSwapGate);
         }
     }
 }

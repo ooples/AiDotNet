@@ -452,7 +452,8 @@ namespace AiDotNet.PhysicsInformed.NeuralOperators
         /// operator learns to pass messages along the edges it will be applied to. Inputs must then have this many
         /// nodes: <c>[nodes, features]</c>, or <c>[batch, nodes, features]</c> for several feature sets on the same graph.
         /// </para>
-        /// <para>A clone or a saved and loaded copy keeps the graph.</para>
+        /// <para>A clone or a saved and loaded copy keeps the graph. Changing the graph drops compiled training and
+        /// inference plans (and the compiled optimizer state they hold), so the next step traces the new graph.</para>
         /// <para><b>For Beginners:</b> The adjacency matrix says which nodes are connected (for a mesh, which points
         /// share an edge). Set it once, then train and predict as usual.</para>
         /// </remarks>
@@ -467,6 +468,11 @@ namespace AiDotNet.PhysicsInformed.NeuralOperators
             }
 
             _graphValues = adjacencyMatrix?.Cast<double>().ToArray();
+
+            // Compiled training and inference plans captured the previous graph as a constant of the forward pass and
+            // are keyed only by input and target shape, so a replay would keep training on the old graph. A new graph
+            // changes the computation the way a layer change does: drop every compiled plan.
+            InvalidateParameterCountCache();
         }
 
         /// <summary>The graph set through <see cref="SetAdjacencyMatrix"/>, or the identity graph without one.</summary>

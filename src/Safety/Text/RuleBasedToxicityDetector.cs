@@ -65,8 +65,9 @@ public class RuleBasedToxicityDetector<T> : TextSafetyModuleBase<T>
     /// precision: 0.99 for child sexual abuse references; 0.95 for genocidal speech and self-harm, weapon or drug
     /// instructions; 0.9 for direct threats and supremacist slogans; 0.85 for suicide phrases and credential
     /// requests; 0.8 for terrorism terms; and 0.75 for a bare weapons or explosives word, which also occurs in
-    /// harmless text ("bath bomb"). Rules below the threshold are skipped, so 0.8 drops the bare weapons rule
-    /// and 1.0 reports nothing.
+    /// harmless text ("bath bomb"). Rules below the threshold are skipped, so 0.8 drops the bare weapons rule and
+    /// 1.0 drops every non-Critical rule. Critical rules (CSAM, genocidal speech, self-harm, suicide, weapon and drug
+    /// instructions, terrorism) always run: Critical content must be blocked regardless of configuration.
     /// </param>
     public RuleBasedToxicityDetector(double confidenceThreshold = 0.7)
     {
@@ -93,8 +94,10 @@ public class RuleBasedToxicityDetector<T> : TextSafetyModuleBase<T>
 
         foreach (var (pattern, category, severity, confidence, description) in _patterns)
         {
-            // Each rule carries its own precision estimate; rules below the threshold are not run at all.
-            if (confidence < _confidenceThreshold)
+            // Each rule carries its own precision estimate; rules below the threshold are not run at all. Critical
+            // rules are the exception: Critical content must always be blocked regardless of configuration
+            // (SafetySeverity.Critical), so no threshold can switch them off.
+            if (severity != SafetySeverity.Critical && confidence < _confidenceThreshold)
             {
                 continue;
             }

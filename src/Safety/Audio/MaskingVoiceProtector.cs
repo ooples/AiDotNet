@@ -267,11 +267,12 @@ public class MaskingVoiceProtector<T> : AudioSafetyModuleBase<T>
         var ratio = engine.TensorDivide(mags, SafetyTensorOps<T>.Where(counted, curve, 1.0));
         var near = SafetyTensorOps<T>.And(counted,
             SafetyTensorOps<T>.And(SafetyTensorOps<T>.Gt(ratio, 0.5), SafetyTensorOps<T>.Lt(ratio, 2.0)));
-        T nearThresholdBins = engine.TensorSum(near);
-        T totalBins = engine.TensorSum(counted);
+        // Bin counts over a whole clip exceed what a narrow T (Half) counts exactly, so count in double.
+        double nearThresholdBins = engine.TensorSum(near.Cast<double>());
+        double totalBins = engine.TensorSum(counted.Cast<double>());
 
-        return NumOps.GreaterThan(totalBins, NumOps.Zero)
-            ? SafetyTensorOps<T>.MinOne(NumOps.Multiply(NumOps.Divide(nearThresholdBins, totalBins), NumOps.FromDouble(3)))
+        return totalBins > 0
+            ? NumOps.FromDouble(Math.Min(1.0, 3.0 * nearThresholdBins / totalBins))
             : NumOps.Zero;
     }
 }

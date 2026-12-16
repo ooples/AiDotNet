@@ -273,9 +273,13 @@ public class WatermarkVoiceProtector<T> : AudioSafetyModuleBase<T>
                 SafetyTensorOps<T>.Where(SafetyTensorOps<T>.Lt(ratio, -3.0), -3.0, ratio));
             var weights = engine.TensorMultiply(clipped, engine.TensorBroadcastTo(voiced, grid));
 
+            // The weights are clipped to [-3, 3], but a batch sums up to FrameBatch * bins of them, which can exceed a
+            // narrow T (Half overflows past 65504 and would turn the energy into +Infinity and z into 0), so both
+            // reductions run in double.
             var chips = ChipValues(_watermarkKey, lowBin, bins, count, first);
-            numerator += NumOps.ToDouble(engine.TensorSum(engine.TensorMultiply(weights, chips)));
-            energy += NumOps.ToDouble(engine.TensorSum(engine.TensorSquare(weights)));
+            var weights64 = weights.Cast<double>();
+            numerator += engine.TensorSum(engine.TensorMultiply(weights64, chips.Cast<double>()));
+            energy += engine.TensorSum(engine.TensorSquare(weights64));
         }
 
         return WatermarkStatistics.CorrelationZ(numerator, energy);

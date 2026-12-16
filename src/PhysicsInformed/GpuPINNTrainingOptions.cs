@@ -12,7 +12,7 @@ namespace AiDotNet.PhysicsInformed;
 /// <para>
 /// For Beginners:
 /// - EnableGpu: whether training may use an installed GPU engine; false trains on the CPU
-/// - VerboseLogging: print the start, per-epoch progress and end of training
+/// - VerboseLogging: trace the start, per-epoch progress and end of training
 /// </para>
 /// </remarks>
 public class GpuPINNTrainingOptions
@@ -28,7 +28,7 @@ public class GpuPINNTrainingOptions
     public bool EnableGpu { get; set; } = true;
 
     /// <summary>
-    /// Gets or sets whether to print the start of training, each epoch's loss and the end of training. Default: false.
+    /// Gets or sets whether to trace (System.Diagnostics.Trace) the start of training, each epoch's loss and the end of training. Default: false.
     /// </summary>
     public bool VerboseLogging { get; set; } = false;
 }

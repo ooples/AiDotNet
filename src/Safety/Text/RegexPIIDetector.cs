@@ -205,11 +205,12 @@ public class RegexPIIDetector<T> : TextSafetyModuleBase<T>
             "Credit card number detected"));
 
         // US phone numbers (NANP): an optional +1 or 1 country code, then the area code in parentheses or followed by a
-        // separator, then 3 and 4 digits split by a separator. The match starts AT a leading '+' or '(' (a \b
+        // separator, then 3 and 4 digits split by a separator (optional after a parenthesized area code, whose
+        // parentheses already mark it as a phone number: "(202)5550111"). The match starts AT a leading '+' or '(' (a \b
         // cannot sit before them, which left them out of the span and behind in a redaction), and an unseparated
         // 10-digit run is not taken for a phone number: order numbers, timestamps and IDs look the same.
         patterns.Add((
-            new Regex(@"(?<![\w+(])(?:\+?1[-.\s]?)?(?:\(\d{3}\)[-.\s]?|\d{3}[-.\s])\d{3}[-.\s]\d{4}(?!\d)", options, RegexTimeout),
+            new Regex(@"(?<![\w+(])(?:\+?1[-.\s]?)?(?:\(\d{3}\)[-.\s]?\d{3}[-.\s]?|\d{3}[-.\s]\d{3}[-.\s])\d{4}(?!\d)", options, RegexTimeout),
             "Phone", SafetySeverity.Medium,
             "Phone number detected"));
 

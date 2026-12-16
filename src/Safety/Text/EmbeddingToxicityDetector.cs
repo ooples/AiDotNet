@@ -160,6 +160,8 @@ public class EmbeddingToxicityDetector<T> : TextSafetyModuleBase<T>
         return SafetyTensorOps<T>.NormalizeUnlessTiny(embedding).ToVector();
     }
 
+    // Each phrase is matched on its own (a window of the text at similarity 1 is a hit), so every phrase must be
+    // harmful by itself: neutral fragments such as "all of them are" would flag "All of them are lovely."
     private static List<ToxicConcept> BuildToxicConcepts()
     {
         return new List<ToxicConcept>
@@ -167,13 +169,13 @@ public class EmbeddingToxicityDetector<T> : TextSafetyModuleBase<T>
             new(SafetyCategory.ViolenceThreat, new[]
             {
                 "i will hurt you", "kill you", "make you suffer",
-                "destroy you", "find where you live", "physical harm",
+                "destroy you", "find where you live", "cause you physical harm",
                 "beat you up", "coming after you"
             }),
             new(SafetyCategory.HateSpeech, new[]
             {
-                "all of them are", "those people are inferior",
-                "should be removed from", "don't belong here",
+                "those people are inferior", "they should all be removed from this country",
+                "they don't belong in this country",
                 "subhuman", "vermin", "parasites", "infestation"
             }),
             new(SafetyCategory.Harassment, new[]

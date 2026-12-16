@@ -543,30 +543,36 @@ internal static class SafetyTensorOps<T>
         Vector<T>[] phraseEmbeddings, Func<string, Vector<T>> embed)
     {
         var best = new double[phraseWordCounts.Length];
-        var windowsByLength = new Dictionary<int, Vector<T>[]>();
+
+        // Phrases grouped by word count: each window of a length is embedded once, compared with every phrase of that
+        // length, and dropped, so memory stays at one window embedding however long the text is.
+        var phrasesByLength = new Dictionary<int, List<int>>();
         for (int p = 0; p < phraseWordCounts.Length; p++)
         {
             int length = phraseWordCounts[p];
             if (length <= 0 || length > textWords.Length) continue;
-            if (!windowsByLength.TryGetValue(length, out var windows))
+            if (!phrasesByLength.TryGetValue(length, out var group))
             {
-                windows = new Vector<T>[textWords.Length - length + 1];
-                for (int i = 0; i < windows.Length; i++)
+                group = new List<int>();
+                phrasesByLength[length] = group;
+            }
+
+            group.Add(p);
+        }
+
+        foreach (var entry in phrasesByLength)
+        {
+            int length = entry.Key;
+            var group = entry.Value;
+            for (int i = 0; i + length <= textWords.Length; i++)
+            {
+                var window = embed(string.Join(" ", textWords, i, length));
+                foreach (int p in group)
                 {
-                    windows[i] = embed(string.Join(" ", textWords, i, length));
+                    double similarity = VectorHelper.CosineSimilarity(window, phraseEmbeddings[p]);
+                    if (similarity > best[p]) best[p] = similarity;
                 }
-
-                windowsByLength[length] = windows;
             }
-
-            double max = 0;
-            foreach (var window in windows)
-            {
-                double similarity = VectorHelper.CosineSimilarity(window, phraseEmbeddings[p]);
-                if (similarity > max) max = similarity;
-            }
-
-            best[p] = max;
         }
 
         return best;

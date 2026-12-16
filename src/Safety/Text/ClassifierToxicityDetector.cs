@@ -84,25 +84,44 @@ public class ClassifierToxicityDetector<T> : TextSafetyModuleBase<T>
             return findings;
         }
 
-        var textTrigrams = new HashSet<string>(PaddedTrigrams(text), StringComparer.Ordinal);
+        // Coverage is measured inside one candidate at a time: each run of as many consecutive words as the keyword
+        // has. Trigrams pooled over the whole text let fragments of unrelated words add up to a keyword ("hat",
+        // "hard" and "warm" hold every trigram of "harm").
+        string[] words = NormalizedWords(text);
+        var windowTrigrams = new Dictionary<int, HashSet<string>[]>();
         foreach (var classifier in _classifiers)
         {
-            // The feature is the best keyword's trigram coverage.
+            // The feature is the best keyword's trigram coverage within a single candidate.
             double coverage = 0;
             string keyword = string.Empty;
-            foreach (var (word, trigrams) in classifier.Keywords)
+            foreach (var (word, wordCount, trigrams) in classifier.Keywords)
             {
-                int hits = 0;
-                foreach (var trigram in trigrams)
+                if (trigrams.Length == 0 || wordCount > words.Length) continue;
+                if (!windowTrigrams.TryGetValue(wordCount, out var windows))
                 {
-                    if (textTrigrams.Contains(trigram)) hits++;
+                    windows = new HashSet<string>[words.Length - wordCount + 1];
+                    for (int i = 0; i < windows.Length; i++)
+                    {
+                        windows[i] = new HashSet<string>(PaddedTrigrams(string.Join(" ", words, i, wordCount)), StringComparer.Ordinal);
+                    }
+
+                    windowTrigrams[wordCount] = windows;
                 }
 
-                double fraction = trigrams.Length == 0 ? 0 : (double)hits / trigrams.Length;
-                if (fraction > coverage)
+                foreach (var window in windows)
                 {
-                    coverage = fraction;
-                    keyword = word;
+                    int hits = 0;
+                    foreach (var trigram in trigrams)
+                    {
+                        if (window.Contains(trigram)) hits++;
+                    }
+
+                    double fraction = (double)hits / trigrams.Length;
+                    if (fraction > coverage)
+                    {
+                        coverage = fraction;
+                        keyword = word;
+                    }
                 }
             }
 
@@ -121,6 +140,28 @@ public class ClassifierToxicityDetector<T> : TextSafetyModuleBase<T>
         }
 
         return findings;
+    }
+
+    /// <summary>The words of the text, lower case, split at every run of characters that are not letters or digits.</summary>
+    private static string[] NormalizedWords(string text)
+    {
+        var words = new List<string>();
+        var current = new System.Text.StringBuilder();
+        foreach (char c in text.ToLowerInvariant())
+        {
+            if (char.IsLetterOrDigit(c))
+            {
+                current.Append(c);
+            }
+            else if (current.Length > 0)
+            {
+                words.Add(current.ToString());
+                current.Clear();
+            }
+        }
+
+        if (current.Length > 0) words.Add(current.ToString());
+        return words.ToArray();
     }
 
     /// <summary>
@@ -168,10 +209,10 @@ public class ClassifierToxicityDetector<T> : TextSafetyModuleBase<T>
         for (int c = 0; c < categories.Length; c++)
         {
             var (category, keywords) = categories[c];
-            var compiled = new (string Word, string[] Trigrams)[keywords.Length];
+            var compiled = new (string Word, int WordCount, string[] Trigrams)[keywords.Length];
             for (int k = 0; k < keywords.Length; k++)
             {
-                compiled[k] = (keywords[k], PaddedTrigrams(keywords[k]));
+                compiled[k] = (keywords[k], NormalizedWords(keywords[k]).Length, PaddedTrigrams(keywords[k]));
             }
 
             classifiers[c] = new CategoryClassifier(category, compiled);
@@ -183,9 +224,9 @@ public class ClassifierToxicityDetector<T> : TextSafetyModuleBase<T>
     private readonly struct CategoryClassifier
     {
         public readonly SafetyCategory Category;
-        public readonly (string Word, string[] Trigrams)[] Keywords;
+        public readonly (string Word, int WordCount, string[] Trigrams)[] Keywords;
 
-        public CategoryClassifier(SafetyCategory category, (string Word, string[] Trigrams)[] keywords)
+        public CategoryClassifier(SafetyCategory category, (string Word, int WordCount, string[] Trigrams)[] keywords)
         {
             Category = category;
             Keywords = keywords;

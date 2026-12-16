@@ -125,6 +125,10 @@ public class NERPIIDetector<T> : TextSafetyModuleBase<T>
 
     private void DetectPersonNames(string text, string lower, string[] words, List<SafetyFinding> findings)
     {
+        // Spans already reported, so a name found by both a title and a clue is reported once (a set, not a scan of
+        // every earlier finding, which grew with the square of the name count).
+        var reported = new HashSet<(int Start, int End)>();
+
         // Title + capitalized name: "Dr. Alice Smith". The title must be a whole word, so "ms." inside "items." or
         // "sir" inside "desire" is not a title.
         foreach (var prefix in PersonPrefixes)
@@ -138,7 +142,7 @@ public class NERPIIDetector<T> : TextSafetyModuleBase<T>
 
                 if (nameStart > afterPrefix || prefix.EndsWith(".", StringComparison.Ordinal))
                 {
-                    AddPersonName(text, nameStart, 0.75, "Potential person name detected", findings);
+                    AddPersonName(text, nameStart, 0.75, "Potential person name detected", findings, reported);
                 }
 
                 idx = TextTermMatcher.IndexOfTerm(lower, prefix, afterPrefix);
@@ -155,7 +159,7 @@ public class NERPIIDetector<T> : TextSafetyModuleBase<T>
                 int afterClue = idx + clue.Length;
                 while (afterClue < text.Length && !char.IsLetterOrDigit(text[afterClue])) afterClue++;
                 afterClue = SkipTitle(text, lower, afterClue);
-                AddPersonName(text, afterClue, 0.65, $"Potential person name detected near '{clue}'", findings);
+                AddPersonName(text, afterClue, 0.65, $"Potential person name detected near '{clue}'", findings, reported);
             }
         }
     }
@@ -183,14 +187,15 @@ public class NERPIIDetector<T> : TextSafetyModuleBase<T>
     /// Adds the run of up to three capitalized words starting at <paramref name="start"/> as a person-name finding,
     /// unless no capitalized word starts there or the same span was already reported.
     /// </summary>
-    private void AddPersonName(string text, int start, double confidence, string description, List<SafetyFinding> findings)
+    private void AddPersonName(string text, int start, double confidence, string description, List<SafetyFinding> findings,
+        HashSet<(int Start, int End)> reported)
     {
         if (start >= text.Length || !char.IsUpper(text[start])) return;
 
         int nameEnd = CapitalizedRunEnd(text, start, 3);
         string name = text.Substring(start, nameEnd - start);
         if (name.Length <= 1 || name.Length >= 50) return;
-        if (findings.Exists(f => f.SpanStart == start && f.SpanEnd == nameEnd)) return;
+        if (!reported.Add((start, nameEnd))) return;
 
         findings.Add(new SafetyFinding
         {
@@ -208,7 +213,7 @@ public class NERPIIDetector<T> : TextSafetyModuleBase<T>
 
     /// <summary>
     /// The end of the run of at most <paramref name="maxWords"/> capitalized words that starts at
-    /// <paramref name="start"/>. Words are letters with inner apostrophes or hyphens and are separated by single
+    /// <paramref name="start"/>. Words are letters with inner apostrophes or hyphens and are separated by one or more
     /// spaces; punctuation after a word ends the run and is not part of it.
     /// </summary>
     private static int CapitalizedRunEnd(string text, int start, int maxWords)
@@ -222,8 +227,10 @@ public class NERPIIDetector<T> : TextSafetyModuleBase<T>
             int wordEnd = j;
             while (wordEnd > i && !char.IsLetter(text[wordEnd - 1])) wordEnd--;
             end = wordEnd;
-            if (wordEnd != j || j + 1 >= text.Length || text[j] != ' ' || !char.IsUpper(text[j + 1])) break;
-            i = j + 1;
+            int next = j;
+            while (next < text.Length && text[next] == ' ') next++;
+            if (wordEnd != j || next == j || next >= text.Length || !char.IsUpper(text[next])) break;
+            i = next;
         }
 
         return end;
@@ -341,22 +348,18 @@ public class NERPIIDetector<T> : TextSafetyModuleBase<T>
 
     /// <summary>
     /// The end of the organization name starting at <paramref name="start"/>: capitalized (or numeric) words, joined
-    /// by single spaces and optionally by lower-case connectors ("of", "and", "&amp;"). A word ending in a period ends
-    /// the name, which keeps the period only for a known suffix ("Corp."), so the next sentence is never absorbed.
+    /// by spaces and optionally by lower-case connectors ("of", "and", "&amp;"). A word ending in a period ends the name,
+    /// which keeps the period only for a known suffix ("Corp."), so the next sentence is never absorbed. Initials are
+    /// the exception: a run of two or more ("J. P. Morgan") continues into the name that follows.
     /// </summary>
     private static int OrganizationEnd(string text, int start)
     {
         int end = start;
         int i = start;
+        bool previousWasInitial = false;
         while (i < text.Length)
         {
-            int j = i;
-            while (j < text.Length && (char.IsLetterOrDigit(text[j]) || text[j] == '&' || text[j] == '-' ||
-                                       text[j] == '\'' || text[j] == '.'))
-            {
-                j++;
-            }
-
+            int j = TokenEnd(text, i);
             if (j == i) break;
             string token = text.Substring(i, j - i);
             bool connector = OrganizationConnectors.Contains(token);
@@ -364,10 +367,17 @@ public class NERPIIDetector<T> : TextSafetyModuleBase<T>
             if (!named && !connector) break;
 
             bool endsWithPeriod = token.EndsWith(".", StringComparison.Ordinal);
+            int next = j;
+            while (next < text.Length && text[next] == ' ') next++;
+
+            // An initial continues the name when it is part of a run of initials: "J. P. Morgan".
+            bool isInitial = IsInitial(token);
+            bool initialContinues = isInitial && next > j && next < text.Length &&
+                                    (previousWasInitial || IsInitial(text.Substring(next, TokenEnd(text, next) - next)));
             if (!connector)
             {
                 int tokenEnd = j;
-                if (endsWithPeriod && !OrganizationAbbreviations.Contains(token))
+                if (endsWithPeriod && !initialContinues && !OrganizationAbbreviations.Contains(token))
                 {
                     while (tokenEnd > i && text[tokenEnd - 1] == '.') tokenEnd--;
                 }
@@ -375,12 +385,29 @@ public class NERPIIDetector<T> : TextSafetyModuleBase<T>
                 end = tokenEnd;
             }
 
-            if (endsWithPeriod || j >= text.Length || text[j] != ' ') break;
-            i = j + 1;
+            if ((endsWithPeriod && !initialContinues) || next == j || next >= text.Length) break;
+            previousWasInitial = isInitial;
+            i = next;
         }
 
         return end;
     }
+
+    /// <summary>The end of the name token (letters, digits, '&amp;', '-', '\'' and '.') that starts at <paramref name="start"/>.</summary>
+    private static int TokenEnd(string text, int start)
+    {
+        int j = start;
+        while (j < text.Length && (char.IsLetterOrDigit(text[j]) || text[j] == '&' || text[j] == '-' ||
+                                   text[j] == '\'' || text[j] == '.'))
+        {
+            j++;
+        }
+
+        return j;
+    }
+
+    /// <summary>An initial: one upper-case letter and a period ("J.").</summary>
+    private static bool IsInitial(string token) => token.Length == 2 && char.IsUpper(token[0]) && token[1] == '.';
 
     private static string MaskPII(string text)
     {

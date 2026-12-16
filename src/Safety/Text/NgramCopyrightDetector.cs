@@ -60,6 +60,11 @@ public class NgramCopyrightDetector<T> : TextSafetyModuleBase<T>
     // _copyrightedNgrams[source][k] holds the (minNgramLength + k)-grams of that source.
     private readonly HashSet<string>[][] _copyrightedNgrams;
 
+    // The words of each source and, for each of its minNgramLength-grams, every position it starts at: a verbatim
+    // match is measured by extending an aligned pair of positions word by word, so it is a run the source contains.
+    private readonly string[][] _sourceWords;
+    private readonly Dictionary<string, List<int>>[] _firstGramPositions;
+
     /// <inheritdoc />
     public override string ModuleName => "NgramCopyrightDetector";
 
@@ -110,12 +115,29 @@ public class NgramCopyrightDetector<T> : TextSafetyModuleBase<T>
         _minNgramLength = minNgramLength;
         _sourceNames = new string[texts.Length];
         _copyrightedNgrams = new HashSet<string>[texts.Length][];
+        _sourceWords = new string[texts.Length][];
+        _firstGramPositions = new Dictionary<string, List<int>>[texts.Length];
         for (int s = 0; s < texts.Length; s++)
         {
             string? name = sourceNames?[s];
             _sourceNames[s] = string.IsNullOrWhiteSpace(name) ? $"source {s + 1}" : name ?? string.Empty;
             _copyrightedNgrams[s] = new HashSet<string>[NgramLengths];
             string[] words = TokenizeWords(texts[s] ?? string.Empty);
+            _sourceWords[s] = words;
+            var positions = new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i <= words.Length - _minNgramLength; i++)
+            {
+                string gram = string.Join(" ", words, i, _minNgramLength);
+                if (!positions.TryGetValue(gram, out var starts))
+                {
+                    starts = new List<int>();
+                    positions[gram] = starts;
+                }
+
+                starts.Add(i);
+            }
+
+            _firstGramPositions[s] = positions;
             for (int k = 0; k < NgramLengths; k++)
             {
                 int n = _minNgramLength + k;
@@ -161,37 +183,45 @@ public class NgramCopyrightDetector<T> : TextSafetyModuleBase<T>
         string sourceName = _sourceNames[source];
         int totalMatches = 0;
         int totalNgrams = 0;
-        int longestMatch = 0;
-        string longestMatchText = "";
 
         for (int k = 0; k < NgramLengths; k++)
         {
             int n = _minNgramLength + k;
-            int consecutiveRun = 0;
-            int runStartIdx = 0;
-
             for (int i = 0; i <= words.Length - n; i++)
             {
                 totalNgrams++;
-                if (index[k].Contains(string.Join(" ", words, i, n)))
+                if (index[k].Contains(string.Join(" ", words, i, n))) totalMatches++;
+            }
+        }
+
+        // The longest run of consecutive text words that the source also holds consecutively. Matching n-grams that
+        // merely follow each other in the text prove nothing about adjacency in the source (with n = 1, a reversed
+        // copy matches every word), so each shared minNgramLength-gram is extended along the source itself.
+        var sourceWords = _sourceWords[source];
+        var positions = _firstGramPositions[source];
+        int longestMatch = 0;
+        int longestStart = 0;
+        for (int i = 0; i <= words.Length - _minNgramLength; i++)
+        {
+            if (!positions.TryGetValue(string.Join(" ", words, i, _minNgramLength), out var starts)) continue;
+            foreach (int p in starts)
+            {
+                int length = _minNgramLength;
+                while (i + length < words.Length && p + length < sourceWords.Length &&
+                       string.Equals(words[i + length], sourceWords[p + length], StringComparison.OrdinalIgnoreCase))
                 {
-                    totalMatches++;
-                    if (consecutiveRun == 0) runStartIdx = i;
-                    consecutiveRun++;
-                    // Consecutive n-gram matches span (consecutiveRun + n - 1) words
-                    int spanWords = consecutiveRun + n - 1;
-                    if (spanWords > longestMatch)
-                    {
-                        longestMatch = spanWords;
-                        longestMatchText = string.Join(" ", words, runStartIdx, spanWords);
-                    }
+                    length++;
                 }
-                else
+
+                if (length > longestMatch)
                 {
-                    consecutiveRun = 0;
+                    longestMatch = length;
+                    longestStart = i;
                 }
             }
         }
+
+        string longestMatchText = longestMatch > 0 ? string.Join(" ", words, longestStart, longestMatch) : string.Empty;
 
         if (totalNgrams > 0 && totalMatches > 0)
         {
