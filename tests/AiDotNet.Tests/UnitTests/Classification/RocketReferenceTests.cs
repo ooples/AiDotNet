@@ -113,6 +113,41 @@ public class RocketReferenceTests
 
     [Fact]
     [Trait("category", "unit")]
+    public void Rocket_honors_the_inherited_Seed()
+    {
+        // Issue #3010: RocketOptions.Seed (ModelOptions.Seed) was ignored, so two Seed = 7 models drew different
+        // kernels. RandomSeed ?? Seed: Seed = 7 must draw exactly the kernels RandomSeed = 7 draws.
+        const int samples = 4, length = 24;
+        var sequences = new Tensor<double>(new[] { samples, length });
+        for (int s = 0; s < samples; s++)
+            for (int t = 0; t < length; t++)
+                sequences[s, t] = Math.Sin(0.4 * t + s) + (0.1 * s * t);
+        var labels = new Vector<double>(new[] { 0.0, 1, 0, 1 });
+
+        RocketClassifier<double> Fit(RocketOptions<double> options)
+        {
+            var classifier = new RocketClassifier<double>(options);
+            classifier.TrainOnSequences(sequences, labels);
+            return classifier;
+        }
+
+        var a = Fit(new RocketOptions<double> { NumKernels = 50, Seed = 7 }).KernelSpecifications;
+        var b = Fit(new RocketOptions<double> { NumKernels = 50, Seed = 7 }).KernelSpecifications;
+        var c = Fit(new RocketOptions<double> { NumKernels = 50, RandomSeed = 7 }).KernelSpecifications;
+        Assert.Equal(50, a.Count);
+        for (int k = 0; k < a.Count; k++)
+        {
+            Assert.Equal(a[k].Weights, b[k].Weights);
+            Assert.Equal(a[k].Bias, b[k].Bias);
+            Assert.Equal(a[k].Dilation, b[k].Dilation);
+            Assert.Equal(a[k].Weights, c[k].Weights);
+            Assert.Equal(a[k].Bias, c[k].Bias);
+            Assert.Equal(a[k].Padding, c[k].Padding);
+        }
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
     public void Rocket_features_match_the_reference_kernel_application()
     {
         const int samples = 4, length = 24;
