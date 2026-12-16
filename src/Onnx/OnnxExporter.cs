@@ -10,16 +10,10 @@ namespace AiDotNet.Onnx;
 /// </summary>
 /// <remarks>
 /// <para>
-/// This exporter supports sequential models with common layer types:
-/// <list type="bullet">
-/// <item>Dense/Linear layers (exported as MatMul + Add)</item>
-/// <item>Activation functions (ReLU, Sigmoid, Tanh, etc.)</item>
-/// <item>Dropout (exported as Identity in inference mode)</item>
-/// </list>
-/// </para>
-/// <para><b>Limitations:</b> This is a proof-of-concept implementation that works
-/// with specific, known model structures (sequential models with supported layers).
-/// For production use, consider using framework-native export tools.
+/// This exporter writes sequential models layer by layer through each layer's <c>ConvertToOnnx</c> (Dense and
+/// fully-connected layers become <c>Gemm</c> followed by their activation; activation, dropout, batch-norm and
+/// flatten layers map to their ONNX operators). A layer or embedded activation without an ONNX mapping makes the
+/// export throw <see cref="NotSupportedException"/>; nothing is silently skipped.
 /// </para>
 /// <para><b>For Beginners:</b> Use this class to convert your trained AiDotNet
 /// models to ONNX format for deployment:
@@ -37,8 +31,7 @@ public static class OnnxExporter
             ? value
             : throw new InvalidOperationException($"{property.DeclaringType?.Name}.{property.Name} did not return an int.");
 
-    private const long OnnxOpsetVersion = 17;
-    private const long IrVersion = 8;
+    private const int OnnxOpsetVersion = 17;
     private const string ProducerName = "AiDotNet";
     private const string ProducerVersion = "1.0.0";
 
@@ -85,9 +78,6 @@ public static class OnnxExporter
     {
         if (model is null)
             throw new ArgumentNullException(nameof(model));
-
-        var numOps = MathHelper.GetNumericOperations<T>();
-        var builder = new OnnxModelBuilder();
 
         var layers = GetLayers(model);
         if (layers.Count == 0)
@@ -165,26 +155,30 @@ public static class OnnxExporter
 
         var inputAxes = BuildAxisSpec(model, effectiveInputShape, isInput: true);
 
-        var inputName = "input";
-        builder.AddInput(inputName, inputAxes);
-
-        string currentTensorName = inputName;
-        int nodeIndex = 0;
+        var typedLayers = new List<ILayer<T>>(layers.Count);
         foreach (var layer in layers)
         {
-            var outputName = ExportLayer(layer, currentTensorName, nodeIndex, builder, numOps);
-            if (outputName is not null)
-            {
-                currentTensorName = outputName;
-                nodeIndex++;
-            }
+            typedLayers.Add(layer as ILayer<T>
+                ?? throw new NotSupportedException(
+                    $"Cannot export layer '{layer.GetType().Name}' to ONNX: it is not an ILayer<{typeof(T).Name}>."));
         }
 
-        var outputShape = InferOutputShape(layers, effectiveInputShape);
-        var outputAxes = BuildAxisSpec(model, outputShape, isInput: false);
-        builder.AddOutput(currentTensorName, outputAxes);
-
-        return builder.Build();
+        // Every layer goes through its own ConvertToOnnx, the same converters the other exporters use: embedded
+        // activations are exported with their layer, an unsupported layer fails the export instead of vanishing
+        // from the graph, and the output is declared with the shape the converters report.
+        try
+        {
+            return OnnxLayerGraphExport.Export(
+                typedLayers,
+                new OnnxExportOptions { OpsetVersion = OnnxOpsetVersion, ProducerName = ProducerName, ProducerVersion = ProducerVersion },
+                inputName: "input",
+                inputAxes,
+                outputName: "output");
+        }
+        catch (OnnxExportUnsupportedException ex)
+        {
+            throw new NotSupportedException(ex.Message, ex);
+        }
     }
 
     /// <summary>
@@ -295,362 +289,6 @@ public static class OnnxExporter
                 var result = new int[inputShape.Length + 1];
                 result[0] = 1;
                 Array.Copy(inputShape, 0, result, 1, inputShape.Length);
-                return result;
-            }
-        }
-
-        return null;
-    }
-
-    private static int[] InferOutputShape(List<object> layers, int[] inputShape)
-    {
-        if (layers.Count == 0) return inputShape;
-
-        var lastLayer = layers[^1];
-        var layerType = lastLayer.GetType();
-
-        var outputSizeProp = layerType.GetProperty("OutputSize");
-        if (outputSizeProp is not null)
-        {
-            var outputSize = ReadInt(outputSizeProp, lastLayer);
-            return new[] { inputShape[0], outputSize };
-        }
-
-        return inputShape;
-    }
-
-    private static string? ExportLayer<T>(
-        object layer,
-        string inputName,
-        int nodeIndex,
-        OnnxModelBuilder builder,
-        INumericOperations<T> numOps)
-    {
-        var layerType = layer.GetType();
-        var layerTypeName = layerType.Name;
-
-        if (layerTypeName.Contains("Dense") || layerTypeName.Contains("Linear") || layerTypeName.Contains("FullyConnected"))
-        {
-            return ExportDenseLayer(layer, inputName, nodeIndex, builder, numOps);
-        }
-
-        if (layerTypeName.Contains("ReLU"))
-        {
-            var outputName = $"relu_{nodeIndex}";
-            builder.AddRelu(inputName, outputName);
-            return outputName;
-        }
-
-        if (layerTypeName.Contains("Sigmoid"))
-        {
-            var outputName = $"sigmoid_{nodeIndex}";
-            builder.AddSigmoid(inputName, outputName);
-            return outputName;
-        }
-
-        if (layerTypeName.Contains("Tanh"))
-        {
-            var outputName = $"tanh_{nodeIndex}";
-            builder.AddTanh(inputName, outputName);
-            return outputName;
-        }
-
-        if (layerTypeName.Contains("Softmax"))
-        {
-            var outputName = $"softmax_{nodeIndex}";
-            builder.AddSoftmax(inputName, outputName);
-            return outputName;
-        }
-
-        if (layerTypeName.Contains("Dropout"))
-        {
-            var outputName = $"identity_{nodeIndex}";
-            builder.AddIdentity(inputName, outputName);
-            return outputName;
-        }
-
-        if (layerTypeName.Contains("Flatten"))
-        {
-            var outputName = $"flatten_{nodeIndex}";
-            builder.AddFlatten(inputName, outputName);
-            return outputName;
-        }
-
-        // Skip unsupported layers
-        return null;
-    }
-
-    private static string ExportDenseLayer<T>(
-        object layer,
-        string inputName,
-        int nodeIndex,
-        OnnxModelBuilder builder,
-        INumericOperations<T> numOps)
-    {
-        var layerType = layer.GetType();
-
-        // Try property accessors first (older custom layers expose Weights /
-        // Bias as direct properties), then fall back to GetWeights() /
-        // GetBiases() method accessors (the LayerBase<T> standard surface
-        // — DenseLayer, FullyConnectedLayer, ConvolutionalLayer, etc. all
-        // expose weights via methods, not properties). The reflection-only
-        // probe was previously failing for the entire layer-method-based
-        // family (closes review-comment #1269.vzGT's underlying cause —
-        // the test couldn't even reach the symbolic-axis assertion path
-        // for a Dense-layer-based test model).
-        var weightsProp = layerType.GetProperty("Weights");
-        var biasProp = layerType.GetProperty("Bias") ?? layerType.GetProperty("Biases");
-
-        float[,]? weights = null;
-        float[]? bias = null;
-
-        if (weightsProp is not null)
-        {
-            weights = ConvertToFloatMatrix(weightsProp.GetValue(layer), numOps);
-        }
-        else
-        {
-            var getWeightsMethod = layerType.GetMethod("GetWeights", System.Type.EmptyTypes);
-            if (getWeightsMethod is not null)
-            {
-                weights = ConvertToFloatMatrix(getWeightsMethod.Invoke(layer, null), numOps);
-            }
-        }
-
-        if (biasProp is not null)
-        {
-            bias = ConvertToFloatArray(biasProp.GetValue(layer), numOps);
-        }
-        else
-        {
-            var getBiasesMethod = layerType.GetMethod("GetBiases", System.Type.EmptyTypes);
-            if (getBiasesMethod is not null)
-            {
-                bias = ConvertToFloatArray(getBiasesMethod.Invoke(layer, null), numOps);
-            }
-        }
-
-        if (weights is null)
-        {
-            throw new NotSupportedException($"Could not extract weights from layer at index {nodeIndex}");
-        }
-
-        var weightsName = $"dense_{nodeIndex}_weights";
-        var matmulOutput = $"dense_{nodeIndex}_matmul";
-        var finalOutput = $"dense_{nodeIndex}_output";
-
-        builder.AddInitializer(weightsName, weights);
-        builder.AddMatMul(inputName, weightsName, matmulOutput);
-
-        if (bias is not null)
-        {
-            var biasName = $"dense_{nodeIndex}_bias";
-            builder.AddInitializer(biasName, bias);
-            builder.AddAdd(matmulOutput, biasName, finalOutput);
-            return finalOutput;
-        }
-
-        return matmulOutput;
-    }
-
-    private static float[]? ConvertToFloatArray<T>(object? obj, INumericOperations<T> numOps)
-    {
-        if (obj is null) return null;
-        if (obj is float[] fa) return fa;
-        if (obj is double[] da) return da.Select(x => (float)x).ToArray();
-
-        var objType = obj.GetType();
-        if (objType.IsGenericType && objType.Name.Contains("Vector"))
-        {
-            var lengthProp = objType.GetProperty("Length");
-            var indexer = objType.GetProperty("Item");
-            if (lengthProp is not null && indexer is not null)
-            {
-                int length = ReadInt(lengthProp, obj);
-                var result = new float[length];
-                for (int i = 0; i < length; i++)
-                {
-                    var val = indexer.GetValue(obj, new object[] { i });
-                    if (val is T tval)
-                    {
-                        result[i] = (float)numOps.ToDouble(tval);
-                    }
-                }
-                return result;
-            }
-        }
-
-        // Tensor<T>: GetBiases() on LayerBase<T> returns Tensor<T>; rank-1
-        // for Dense bias. Same fast-path as the 2D weights branch — pull
-        // the underlying T[] in a single reflection call, then iterate
-        // without per-element reflection. Closes #1269.zFuH for the bias
-        // path too.
-        if (objType.IsGenericType && objType.Name.Contains("Tensor"))
-        {
-            var lengthProp = objType.GetProperty("Length");
-            if (lengthProp is not null)
-            {
-                int length = ReadInt(lengthProp, obj);
-
-                var getDataArrayMethod = objType.GetMethod("GetDataArray", System.Type.EmptyTypes);
-                if (getDataArrayMethod is not null)
-                {
-                    var raw = getDataArrayMethod.Invoke(obj, null);
-                    if (raw is T[] flat && flat.Length >= length)
-                    {
-                        var result = new float[length];
-                        for (int i = 0; i < length; i++)
-                        {
-                            result[i] = (float)numOps.ToDouble(flat[i]);
-                        }
-                        return result;
-                    }
-                }
-
-                var indexer = objType.GetProperty("Item", new[] { typeof(int) });
-                if (indexer is not null)
-                {
-                    var result = new float[length];
-                    for (int i = 0; i < length; i++)
-                    {
-                        var val = indexer.GetValue(obj, new object[] { i });
-                        if (val is T tval)
-                        {
-                            result[i] = (float)numOps.ToDouble(tval);
-                        }
-                    }
-                    return result;
-                }
-            }
-        }
-
-        return null;
-    }
-
-    private static float[,]? ConvertToFloatMatrix<T>(object? obj, INumericOperations<T> numOps)
-    {
-        if (obj is null) return null;
-        if (obj is float[,] fa) return fa;
-        if (obj is double[,] da)
-        {
-            var result = new float[da.GetLength(0), da.GetLength(1)];
-            for (int i = 0; i < da.GetLength(0); i++)
-            {
-                for (int j = 0; j < da.GetLength(1); j++)
-                {
-                    result[i, j] = (float)da[i, j];
-                }
-            }
-            return result;
-        }
-
-        var objType = obj.GetType();
-
-        // Tensor<T> path: GetWeights() on LayerBase<T> returns Tensor<T>
-        // (rank-2 [outputSize, inputSize] for Dense). Walk the Shape to
-        // confirm rank, read flat data via the int-indexed accessor (the
-        // tensor's row-major iteration order matches the float[,] layout).
-        if (objType.IsGenericType && objType.Name.Contains("Tensor"))
-        {
-            var shapeProp = objType.GetProperty("Shape");
-            if (shapeProp is not null)
-            {
-                var shapeObj = shapeProp.GetValue(obj);
-                int[]? shape = shapeObj as int[];
-                if (shape is null && shapeObj is not null)
-                {
-                    // Tensor<T>.Shape is TensorShape on net471 — pull
-                    // dim count + per-axis size via reflection so this
-                    // works on both target frameworks.
-                    var lengthProp = shapeObj.GetType().GetProperty("Length");
-                    var indexerProp = shapeObj.GetType().GetProperty("Item");
-                    if (lengthProp is not null && indexerProp is not null)
-                    {
-                        int len = ReadInt(lengthProp, shapeObj);
-                        shape = new int[len];
-                        for (int k = 0; k < len; k++)
-                            shape[k] = ReadInt(indexerProp, shapeObj, new object[] { k });
-                    }
-                }
-                if (shape is { Length: 2 })
-                {
-                    int rows = shape[0], cols = shape[1];
-                    // Fast path: pull the underlying T[] data array via a
-                    // SINGLE reflection call, then do a tight non-reflective
-                    // copy/cast loop. The previous per-element indexer
-                    // reflection (PropertyInfo.GetValue inside the nested
-                    // loop) made export O(rows × cols) reflection calls —
-                    // for a 4096×4096 attention weight that's 16M reflective
-                    // dispatches and was unusably slow on realistic models.
-                    // Closes review-comment #1269.zFuH.
-                    var getDataArrayMethod = objType.GetMethod("GetDataArray", System.Type.EmptyTypes);
-                    if (getDataArrayMethod is not null)
-                    {
-                        var raw = getDataArrayMethod.Invoke(obj, null);
-                        if (raw is T[] flat && flat.Length >= rows * cols)
-                        {
-                            var result = new float[rows, cols];
-                            int idx = 0;
-                            for (int i = 0; i < rows; i++)
-                            {
-                                for (int j = 0; j < cols; j++)
-                                {
-                                    // numOps.ToDouble already returns double;
-                                    // System.Convert.ToDouble was redundant.
-                                    result[i, j] = (float)numOps.ToDouble(flat[idx++]);
-                                }
-                            }
-                            return result;
-                        }
-                    }
-
-                    // Fallback: per-element indexer if the tensor type
-                    // doesn't expose GetDataArray() (custom Tensor<T>
-                    // implementations from a future version, etc.).
-                    // Slow but correct.
-                    var indexer = objType.GetProperty("Item", new[] { typeof(int) });
-                    if (indexer is not null)
-                    {
-                        var result = new float[rows, cols];
-                        int idx = 0;
-                        for (int i = 0; i < rows; i++)
-                        {
-                            for (int j = 0; j < cols; j++)
-                            {
-                                var val = indexer.GetValue(obj, new object[] { idx++ });
-                                if (val is T tval)
-                                {
-                                    result[i, j] = (float)numOps.ToDouble(tval);
-                                }
-                            }
-                        }
-                        return result;
-                    }
-                }
-            }
-        }
-
-        if (objType.IsGenericType && objType.Name.Contains("Matrix"))
-        {
-            var rowsProp = objType.GetProperty("Rows");
-            var colsProp = objType.GetProperty("Columns");
-            var indexer = objType.GetProperty("Item");
-            if (rowsProp is not null && colsProp is not null && indexer is not null)
-            {
-                int rows = ReadInt(rowsProp, obj);
-                int cols = ReadInt(colsProp, obj);
-                var result = new float[rows, cols];
-                for (int i = 0; i < rows; i++)
-                {
-                    for (int j = 0; j < cols; j++)
-                    {
-                        var val = indexer.GetValue(obj, new object[] { i, j });
-                        if (val is T tval)
-                        {
-                            result[i, j] = (float)numOps.ToDouble(tval);
-                        }
-                    }
-                }
                 return result;
             }
         }
@@ -809,7 +447,7 @@ public class OnnxModelBuilder
             {
                 var attrBytes = new List<byte>();
                 attrBytes.AddRange(CreateStringField(1, attrName)); // name
-                attrBytes.AddRange(CreateVarintField(2, attrValue)); // i (int64)
+                attrBytes.AddRange(CreateVarintField(3, attrValue)); // i (int64): AttributeProto field 3 (field 2 is the float f)
                 attrBytes.AddRange(CreateVarintField(20, 2)); // type = INT
                 nodeBytes.AddRange(CreateField(5, attrBytes.ToArray()));
             }

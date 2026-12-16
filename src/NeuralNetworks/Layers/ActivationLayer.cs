@@ -307,18 +307,6 @@ public partial class ActivationLayer<T> : LayerBase<T>, IShapeContract
         // No per-pass state is retained between forwards, so there is nothing to clear.
     }
 
-    /// <summary>
-    /// Gets the name of the activation function type for error messages.
-    /// </summary>
-    private string GetActivationTypeName()
-    {
-        if (_useVectorActivation && VectorActivation != null)
-            return VectorActivation.GetType().Name;
-        if (ScalarActivation != null)
-            return ScalarActivation.GetType().Name;
-        return "Unknown";
-    }
-
     #region ONNX Export
 
     /// <summary>
@@ -333,34 +321,10 @@ public partial class ActivationLayer<T> : LayerBase<T>, IShapeContract
         if (builder is null) throw new ArgumentNullException(nameof(builder));
         if (inputs is null) throw new ArgumentNullException(nameof(inputs));
 
-        var actName = GetActivationTypeName();
-        int tickIndex = actName.IndexOf('`');
-        if (tickIndex > 0) actName = actName.Substring(0, tickIndex);
-
-        // Identity is a pass-through — no op emitted; downstream layer wires
-        // straight to this layer's input tensor.
-        if (actName == "IdentityActivation")
-        {
-            return new AiDotNet.Onnx.OnnxLayerOutputs(inputs.Primary);
-        }
-
-        string opType = actName switch
-        {
-            "ReLUActivation" or "RELUActivation" => "Relu",
-            "SigmoidActivation" => "Sigmoid",
-            "TanhActivation" => "Tanh",
-            "SoftmaxActivation" => "Softmax",
-            _ => throw new AiDotNet.Onnx.OnnxExportUnsupportedException(
-                $"ActivationLayer ({actName})",
-                $"v0.1 ONNX export supports ActivationLayer with Identity, ReLU, Sigmoid, Tanh, or Softmax. " +
-                $"Got '{actName}'."),
-        };
-
-        var outputName = builder.NextTensorName(opType.ToLowerInvariant() + "_out");
-        builder.AddOp(opType,
-            inputs: new[] { inputs.Primary },
-            outputs: new[] { outputName });
-        return new AiDotNet.Onnx.OnnxLayerOutputs(outputName);
+        // Identity is a pass-through: no op is emitted and the next layer reads this layer's input tensor.
+        var activated = AiDotNet.Onnx.OnnxLayerGraphExport.EmitActivation(
+            builder, ActiveActivationForExport, inputs.Primary, "ActivationLayer");
+        return new AiDotNet.Onnx.OnnxLayerOutputs(activated);
     }
 
     #endregion

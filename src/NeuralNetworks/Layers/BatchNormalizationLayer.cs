@@ -1472,6 +1472,7 @@ public partial class BatchNormalizationLayer<T> : LayerBase<T>, ILayerSerializat
             F = (float)NumOps.ToDouble(_epsilon),
         });
 
+        builder.PropagateTensorShape(inputs.Primary, outputName);
         return new AiDotNet.Onnx.OnnxLayerOutputs(outputName);
     }
 

@@ -11678,11 +11678,32 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
         AiDotNet.Onnx.OnnxGraphBuilder builder,
         AiDotNet.Onnx.OnnxLayerInputs inputs)
     {
-        throw new AiDotNet.Onnx.OnnxExportUnsupportedException(
-            GetType().Name,
-            "Add a ConvertToOnnx override to this layer type, or use the legacy " +
-            "AiDotNet.Onnx.OnnxExporter for the subset of layers it supports.");
+        if (builder is null) throw new ArgumentNullException(nameof(builder));
+        if (inputs is null) throw new ArgumentNullException(nameof(inputs));
+
+        return ConvertToOnnxCore(builder, inputs)
+            ?? throw new AiDotNet.Onnx.OnnxExportUnsupportedException(
+                GetType().Name,
+                "Add a ConvertToOnnx override to this layer type.");
     }
+
+    /// <summary>
+    /// The library's own converters for layer types whose public <see cref="ConvertToOnnx"/> is inherited from this
+    /// class. Returns <see langword="null"/> when the layer has no ONNX mapping, which makes
+    /// <see cref="ConvertToOnnx"/> throw <see cref="AiDotNet.Onnx.OnnxExportUnsupportedException"/>.
+    /// </summary>
+    /// <param name="builder">Graph the layer writes its nodes into.</param>
+    /// <param name="inputs">Named tensors flowing into this layer.</param>
+    internal virtual AiDotNet.Onnx.OnnxLayerOutputs? ConvertToOnnxCore(
+        AiDotNet.Onnx.OnnxGraphBuilder builder,
+        AiDotNet.Onnx.OnnxLayerInputs inputs) => null;
+
+    /// <summary>
+    /// The activation the forward pass applies: the vector activation when the layer has one, otherwise the scalar
+    /// activation (the same precedence as <c>ApplyActivation</c>). ONNX converters export this one, so a layer built
+    /// with a vector activation such as Softmax does not lose it.
+    /// </summary>
+    internal object? ActiveActivationForExport => VectorActivation ?? (object?)ScalarActivation;
 
     #endregion
 

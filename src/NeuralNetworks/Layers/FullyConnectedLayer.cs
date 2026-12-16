@@ -809,4 +809,49 @@ public partial class FullyConnectedLayer<T> : LayerBase<T>, IShapeContract
         outputChannelsOrFeatures = outDim > 0 ? outDim : inputChannelsOrFeatures;
         return fIn * fOut + (UseBias ? fOut : 0L);
     }
+
+    /// <summary>
+    /// Emits ONNX <c>Gemm</c> (<c>transB = 1</c>, because the weights are stored <c>[output, input]</c>) followed by
+    /// the layer's activation.
+    /// </summary>
+    /// <param name="builder">Graph the layer writes its nodes into.</param>
+    /// <param name="inputs">The <c>[batch, input]</c> tensor flowing into this layer.</param>
+    /// <returns>The <c>[batch, output]</c> tensor after the activation.</returns>
+    /// <exception cref="AiDotNet.Onnx.OnnxExportUnsupportedException">The activation has no ONNX mapping.</exception>
+    internal override AiDotNet.Onnx.OnnxLayerOutputs? ConvertToOnnxCore(
+        AiDotNet.Onnx.OnnxGraphBuilder builder,
+        AiDotNet.Onnx.OnnxLayerInputs inputs)
+    {
+        if (_weights.Shape.Length != 2 || _weights.Shape[0] == 0 || _weights.Shape[1] == 0)
+        {
+            throw new InvalidOperationException(
+                "Cannot export FullyConnectedLayer to ONNX before its weights are allocated; run a forward pass first.");
+        }
+
+        int outputSize = _weights.Shape[0];
+        int inputSize = _weights.Shape[1];
+        var weightsFlat = _weights.Contiguous().Cast<float>().ToVector().ToArray();
+        var biasFlat = UseBias
+            ? _biases.Contiguous().Cast<float>().ToVector().GetSubVector(0, outputSize).ToArray()
+            : new float[outputSize];
+
+        var weightsName = builder.AddFloatInitializer("fc_W", weightsFlat, new[] { outputSize, inputSize });
+        var biasName = builder.AddFloatInitializer("fc_B", biasFlat, new[] { outputSize });
+
+        var gemmOut = builder.NextTensorName("fc_out");
+        var gemm = builder.AddOp("Gemm",
+            inputs: new[] { inputs.Primary, weightsName, biasName },
+            outputs: new[] { gemmOut });
+        gemm.Attribute.Add(new AiDotNet.Onnx.Protobuf.AttributeProto
+        {
+            Name = "transB",
+            Type = AiDotNet.Onnx.Protobuf.AttributeProto.Types.AttributeType.Int,
+            I = 1,
+        });
+        builder.SetFeatureTensorShape(inputs.Primary, gemmOut, outputSize);
+
+        var activated = AiDotNet.Onnx.OnnxLayerGraphExport.EmitActivation(
+            builder, ActiveActivationForExport, gemmOut, "FullyConnectedLayer");
+        return new AiDotNet.Onnx.OnnxLayerOutputs(activated);
+    }
 }

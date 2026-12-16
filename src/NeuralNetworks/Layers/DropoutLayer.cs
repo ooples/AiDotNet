@@ -445,6 +445,7 @@ public partial class DropoutLayer<T> : LayerBase<T>, IShapeContract
         builder.AddOp("Identity",
             inputs: new[] { inputs.Primary },
             outputs: new[] { outputName });
+        builder.PropagateTensorShape(inputs.Primary, outputName);
         return new AiDotNet.Onnx.OnnxLayerOutputs(outputName);
     }
 
