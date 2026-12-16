@@ -55,6 +55,10 @@ public partial class LinearSARSAAgent<T> : ReinforcementLearningAgentBase<T>
     private LinearSARSAOptions<T> _options;
 
     private Matrix<T> _weights;  // Weight matrix: [ActionSize x FeatureSize]
+
+    /// <summary>The [ActionSize x FeatureSize] weight matrix (row a holds w_a).</summary>
+    internal Matrix<T> Weights => _weights;
+
     private double _epsilon;
 
     /// <summary>
