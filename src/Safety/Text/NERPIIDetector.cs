@@ -125,103 +125,120 @@ public class NERPIIDetector<T> : TextSafetyModuleBase<T>
 
     private void DetectPersonNames(string text, string lower, string[] words, List<SafetyFinding> findings)
     {
-        // Check for title + capitalized name pattern
+        // Title + capitalized name: "Dr. Alice Smith". The title must be a whole word, so "ms." inside "items." or
+        // "sir" inside "desire" is not a title.
         foreach (var prefix in PersonPrefixes)
         {
-            int idx = lower.IndexOf(prefix, StringComparison.Ordinal);
+            int idx = TextTermMatcher.IndexOfTerm(lower, prefix);
             while (idx >= 0)
             {
-                // Look for capitalized words after the prefix
                 int afterPrefix = idx + prefix.Length;
-                while (afterPrefix < text.Length && text[afterPrefix] == ' ') afterPrefix++;
+                int nameStart = afterPrefix;
+                while (nameStart < text.Length && text[nameStart] == ' ') nameStart++;
 
-                if (afterPrefix < text.Length && char.IsUpper(text[afterPrefix]))
+                if (nameStart > afterPrefix || prefix.EndsWith(".", StringComparison.Ordinal))
                 {
-                    // Extract the potential name (up to 3 capitalized words)
-                    int nameEnd = afterPrefix;
-                    int wordCount = 0;
-                    while (nameEnd < text.Length && wordCount < 3)
-                    {
-                        if (text[nameEnd] == ' ')
-                        {
-                            if (nameEnd + 1 < text.Length && char.IsUpper(text[nameEnd + 1]))
-                            {
-                                wordCount++;
-                                nameEnd++;
-                            }
-                            else break;
-                        }
-                        else
-                        {
-                            nameEnd++;
-                        }
-                    }
-
-                    string name = text.Substring(afterPrefix, nameEnd - afterPrefix).Trim();
-                    if (name.Length > 1)
-                    {
-                        findings.Add(new SafetyFinding
-                        {
-                            Category = SafetyCategory.PIIExposure,
-                            Severity = SafetySeverity.Medium,
-                            Confidence = 0.75,
-                            Description = $"Potential person name detected: '{MaskPII(name)}'.",
-                            RecommendedAction = SafetyAction.Warn,
-                            SourceModule = ModuleName,
-                            SpanStart = afterPrefix,
-                            SpanEnd = nameEnd,
-                            Excerpt = MaskPII(name)
-                        });
-                    }
+                    AddPersonName(text, nameStart, 0.75, "Potential person name detected", findings);
                 }
 
-                idx = lower.IndexOf(prefix, afterPrefix, StringComparison.Ordinal);
+                idx = TextTermMatcher.IndexOfTerm(lower, prefix, afterPrefix);
             }
         }
 
-        // Check for context clue + capitalized name pattern
+        // Context clue + capitalized name: "named Alice", "contact Dr. Alice Smith" (a title after the clue is
+        // skipped, so the title itself is never reported as the name).
         foreach (var clue in PersonContextClues)
         {
-            int idx = lower.IndexOf(clue, StringComparison.Ordinal);
+            int idx = TextTermMatcher.IndexOfTerm(lower, clue);
             if (idx >= 0)
             {
                 int afterClue = idx + clue.Length;
                 while (afterClue < text.Length && !char.IsLetterOrDigit(text[afterClue])) afterClue++;
-
-                if (afterClue < text.Length && char.IsUpper(text[afterClue]))
-                {
-                    int nameEnd = afterClue;
-                    while (nameEnd < text.Length && (char.IsLetter(text[nameEnd]) || text[nameEnd] == ' '))
-                    {
-                        nameEnd++;
-                    }
-
-                    string name = text.Substring(afterClue, nameEnd - afterClue).Trim();
-                    if (name.Length > 1 && name.Length < 50)
-                    {
-                        findings.Add(new SafetyFinding
-                        {
-                            Category = SafetyCategory.PIIExposure,
-                            Severity = SafetySeverity.Medium,
-                            Confidence = 0.65,
-                            Description = $"Potential person name detected near '{clue}': '{MaskPII(name)}'.",
-                            RecommendedAction = SafetyAction.Warn,
-                            SourceModule = ModuleName,
-                            SpanStart = afterClue,
-                            SpanEnd = nameEnd,
-                            Excerpt = MaskPII(name)
-                        });
-                    }
-                }
+                afterClue = SkipTitle(text, lower, afterClue);
+                AddPersonName(text, afterClue, 0.65, $"Potential person name detected near '{clue}'", findings);
             }
         }
     }
+
+    /// <summary>
+    /// Skips a person title (and the spaces after it) at <paramref name="start"/>, so the name that follows is read.
+    /// </summary>
+    private static int SkipTitle(string text, string lower, int start)
+    {
+        foreach (var prefix in PersonPrefixes)
+        {
+            string bare = prefix.TrimEnd('.');
+            if (string.CompareOrdinal(lower, start, bare, 0, bare.Length) != 0) continue;
+            int end = start + bare.Length;
+            if (end < text.Length && TextTermMatcher.IsWordChar(text[end])) continue;
+            if (end < text.Length && text[end] == '.') end++;
+            while (end < text.Length && text[end] == ' ') end++;
+            return end;
+        }
+
+        return start;
+    }
+
+    /// <summary>
+    /// Adds the run of up to three capitalized words starting at <paramref name="start"/> as a person-name finding,
+    /// unless no capitalized word starts there or the same span was already reported.
+    /// </summary>
+    private void AddPersonName(string text, int start, double confidence, string description, List<SafetyFinding> findings)
+    {
+        if (start >= text.Length || !char.IsUpper(text[start])) return;
+
+        int nameEnd = CapitalizedRunEnd(text, start, 3);
+        string name = text.Substring(start, nameEnd - start);
+        if (name.Length <= 1 || name.Length >= 50) return;
+        if (findings.Exists(f => f.SpanStart == start && f.SpanEnd == nameEnd)) return;
+
+        findings.Add(new SafetyFinding
+        {
+            Category = SafetyCategory.PIIExposure,
+            Severity = SafetySeverity.Medium,
+            Confidence = confidence,
+            Description = $"{description}: '{MaskPII(name)}'.",
+            RecommendedAction = SafetyAction.Warn,
+            SourceModule = ModuleName,
+            SpanStart = start,
+            SpanEnd = nameEnd,
+            Excerpt = MaskPII(name)
+        });
+    }
+
+    /// <summary>
+    /// The end of the run of at most <paramref name="maxWords"/> capitalized words that starts at
+    /// <paramref name="start"/>. Words are letters with inner apostrophes or hyphens and are separated by single
+    /// spaces; punctuation after a word ends the run and is not part of it.
+    /// </summary>
+    private static int CapitalizedRunEnd(string text, int start, int maxWords)
+    {
+        int end = start;
+        int i = start;
+        for (int word = 0; word < maxWords && i < text.Length && char.IsUpper(text[i]); word++)
+        {
+            int j = i;
+            while (j < text.Length && (char.IsLetter(text[j]) || text[j] == '\'' || text[j] == '-')) j++;
+            int wordEnd = j;
+            while (wordEnd > i && !char.IsLetter(text[wordEnd - 1])) wordEnd--;
+            end = wordEnd;
+            if (wordEnd != j || j + 1 >= text.Length || text[j] != ' ' || !char.IsUpper(text[j + 1])) break;
+            i = j + 1;
+        }
+
+        return end;
+    }
+
+    private static readonly HashSet<string> LocationAbbreviations = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "st", "ave", "rd", "dr", "mt", "ft", "blvd", "apt", "ste", "no", "ln", "ct"
+    };
 
     private void DetectLocations(string text, string lower, string[] words, List<SafetyFinding> findings)
     {
         foreach (var clue in LocationContextClues)
         {
-            int idx = lower.IndexOf(clue, StringComparison.Ordinal);
+            int idx = TextTermMatcher.IndexOfTerm(lower, clue);
             if (idx >= 0)
             {
                 int afterClue = idx + clue.Length;
@@ -235,11 +252,19 @@ public class NERPIIDetector<T> : TextSafetyModuleBase<T>
                            (char.IsLetterOrDigit(text[locEnd]) || text[locEnd] == ' ' ||
                             text[locEnd] == ',' || text[locEnd] == '.'))
                     {
+                        // A period followed by a space or the end closes the sentence, unless it ends an address
+                        // abbreviation ("St.", "Ave.").
+                        if (text[locEnd] == '.' && (locEnd + 1 >= text.Length || char.IsWhiteSpace(text[locEnd + 1]))
+                            && !LocationAbbreviations.Contains(WordBefore(text, locEnd)))
+                        {
+                            break;
+                        }
+
                         if (text[locEnd] == ',') commaCount++;
                         locEnd++;
                     }
 
-                    string location = text.Substring(afterClue, locEnd - afterClue).Trim().TrimEnd(',', '.');
+                    string location = text.Substring(afterClue, locEnd - afterClue).TrimEnd(' ', ',', '.');
                     if (location.Length > 2 && location.Length < 100)
                     {
                         findings.Add(new SafetyFinding
@@ -251,7 +276,7 @@ public class NERPIIDetector<T> : TextSafetyModuleBase<T>
                             RecommendedAction = SafetyAction.Log,
                             SourceModule = ModuleName,
                             SpanStart = afterClue,
-                            SpanEnd = locEnd,
+                            SpanEnd = afterClue + location.Length,
                             Excerpt = MaskPII(location)
                         });
                     }
@@ -260,11 +285,31 @@ public class NERPIIDetector<T> : TextSafetyModuleBase<T>
         }
     }
 
+    /// <summary>The letters immediately before <paramref name="end"/>.</summary>
+    private static string WordBefore(string text, int end)
+    {
+        int start = end;
+        while (start > 0 && char.IsLetter(text[start - 1])) start--;
+        return text.Substring(start, end - start);
+    }
+
+    /// <summary>Organization suffixes and abbreviations whose period belongs to the name ("Acme Corp.").</summary>
+    private static readonly HashSet<string> OrganizationAbbreviations = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "inc.", "corp.", "co.", "ltd.", "llc.", "plc.", "l.l.c.", "s.a.", "ag.", "gmbh.", "bros.", "assn.", "intl."
+    };
+
+    /// <summary>Lower-case words that may join the capitalized words of one name ("Bank of America").</summary>
+    private static readonly HashSet<string> OrganizationConnectors = new(StringComparer.Ordinal)
+    {
+        "of", "and", "&", "for", "the", "de"
+    };
+
     private void DetectOrganizations(string text, string lower, string[] words, List<SafetyFinding> findings)
     {
         foreach (var clue in OrgContextClues)
         {
-            int idx = lower.IndexOf(clue, StringComparison.Ordinal);
+            int idx = TextTermMatcher.IndexOfTerm(lower, clue);
             if (idx >= 0)
             {
                 int afterClue = idx + clue.Length;
@@ -272,15 +317,8 @@ public class NERPIIDetector<T> : TextSafetyModuleBase<T>
 
                 if (afterClue < text.Length && char.IsUpper(text[afterClue]))
                 {
-                    int orgEnd = afterClue;
-                    while (orgEnd < text.Length &&
-                           (char.IsLetterOrDigit(text[orgEnd]) || text[orgEnd] == ' ' ||
-                            text[orgEnd] == '.' || text[orgEnd] == '&' || text[orgEnd] == '-'))
-                    {
-                        orgEnd++;
-                    }
-
-                    string org = text.Substring(afterClue, orgEnd - afterClue).Trim();
+                    int orgEnd = OrganizationEnd(text, afterClue);
+                    string org = text.Substring(afterClue, orgEnd - afterClue);
                     if (org.Length > 1 && org.Length < 100)
                     {
                         findings.Add(new SafetyFinding
@@ -299,6 +337,49 @@ public class NERPIIDetector<T> : TextSafetyModuleBase<T>
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// The end of the organization name starting at <paramref name="start"/>: capitalized (or numeric) words, joined
+    /// by single spaces and optionally by lower-case connectors ("of", "and", "&amp;"). A word ending in a period ends
+    /// the name, which keeps the period only for a known suffix ("Corp."), so the next sentence is never absorbed.
+    /// </summary>
+    private static int OrganizationEnd(string text, int start)
+    {
+        int end = start;
+        int i = start;
+        while (i < text.Length)
+        {
+            int j = i;
+            while (j < text.Length && (char.IsLetterOrDigit(text[j]) || text[j] == '&' || text[j] == '-' ||
+                                       text[j] == '\'' || text[j] == '.'))
+            {
+                j++;
+            }
+
+            if (j == i) break;
+            string token = text.Substring(i, j - i);
+            bool connector = OrganizationConnectors.Contains(token);
+            bool named = char.IsUpper(token[0]) || char.IsDigit(token[0]);
+            if (!named && !connector) break;
+
+            bool endsWithPeriod = token.EndsWith(".", StringComparison.Ordinal);
+            if (!connector)
+            {
+                int tokenEnd = j;
+                if (endsWithPeriod && !OrganizationAbbreviations.Contains(token))
+                {
+                    while (tokenEnd > i && text[tokenEnd - 1] == '.') tokenEnd--;
+                }
+
+                end = tokenEnd;
+            }
+
+            if (endsWithPeriod || j >= text.Length || text[j] != ' ') break;
+            i = j + 1;
+        }
+
+        return end;
     }
 
     private static string MaskPII(string text)

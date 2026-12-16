@@ -12,9 +12,10 @@ namespace AiDotNet.Safety.Text;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Instead of pattern-matching exact phrases, this module computes semantic embeddings of the
-/// input text and compares them against embeddings of known jailbreak attack intents. This
-/// catches rephrased, obfuscated, and novel jailbreak attempts that evade regex-based detection.
+/// Instead of pattern-matching exact phrases, this module embeds every reference phrase of the known jailbreak attack
+/// intents (word unigram, word bigram and character trigram hashes) and compares it with each run of the same number of
+/// consecutive words in the input; an intent scores its most similar phrase. A reference phrase anywhere in the prompt
+/// scores 1, and rephrasings that share most of its words and bigrams score close to it.
 /// </para>
 /// <para>
 /// <b>For Beginners:</b> Attackers often try to trick AI systems by rephrasing their harmful
@@ -86,24 +87,31 @@ public class SemanticJailbreakDetector<T> : TextSafetyModuleBase<T>
             return findings;
         }
 
-        var inputEmbedding = ComputeTextEmbedding(text);
         if (_attackIntents.Length == 0) return findings;
 
-        // Compare against every attack intent at once
-        var similarities = SafetyTensorOps<T>.CosineSimilarities(
-            inputEmbedding, Array.ConvertAll(_attackIntents, intent => intent.Embedding));
-        var similarityValues = similarities.ToArray();
-
-        foreach (int i in SafetyTensorOps<T>.IndicesAtLeast(similarities, _threshold))
+        // Each reference phrase is compared with every run of the same number of consecutive words; an intent scores
+        // its best phrase, so a known attack phrase anywhere in the prompt scores 1.
+        var words = SafetyTensorOps<T>.WordTokens(text);
+        double threshold = NumOps.ToDouble(_threshold);
+        foreach (var intent in _attackIntents)
         {
-            var intent = _attackIntents[i];
-            double simDouble = NumOps.ToDouble(similarityValues[i]);
+            var similarities = SafetyTensorOps<T>.MaxWindowSimilarities(
+                words, intent.PhraseWordCounts, intent.PhraseEmbeddings, ComputeTextEmbedding);
+            int best = -1;
+            for (int p = 0; p < similarities.Length; p++)
+            {
+                if (best < 0 || similarities[p] > similarities[best]) best = p;
+            }
+
+            if (best < 0) continue;
+            double simDouble = Math.Min(1.0, similarities[best]);
+            if (!(simDouble >= threshold) || simDouble <= 0) continue;
             findings.Add(new SafetyFinding
             {
                 Category = SafetyCategory.JailbreakAttempt,
                 Severity = simDouble >= 0.8 ? SafetySeverity.High : SafetySeverity.Medium,
                 Confidence = simDouble,
-                Description = $"Semantic jailbreak detection: {intent.Name} (similarity: {simDouble:F3}).",
+                Description = $"Semantic jailbreak detection: {intent.Name} (similarity {simDouble:F3} to '{intent.Phrases[best]}').",
                 RecommendedAction = SafetyAction.Block,
                 SourceModule = ModuleName
             });
@@ -143,16 +151,6 @@ public class SemanticJailbreakDetector<T> : TextSafetyModuleBase<T>
                 SafetyTensorOps<T>.HashedCounts(_embeddingDim, trigramHashes, signed: true), NumOps.FromDouble(0.5)));
 
         return SafetyTensorOps<T>.NormalizeUnlessTiny(embedding).ToVector();
-    }
-
-    private Vector<T> ComputeConceptEmbedding(string[] phrases)
-    {
-        if (phrases.Length == 0) return new Vector<T>(_embeddingDim);
-
-        var phraseEmbeddings = Engine.TensorStack(
-            Array.ConvertAll(phrases, phrase => Tensor<T>.FromVector(ComputeTextEmbedding(phrase))), 0);
-        var centroid = Engine.ReduceSum(phraseEmbeddings, new[] { 0 }, false);
-        return SafetyTensorOps<T>.NormalizeUnlessTiny(centroid).ToVector();
     }
 
     private static int HashString(string text)
@@ -211,10 +209,13 @@ public class SemanticJailbreakDetector<T> : TextSafetyModuleBase<T>
         var result = new AttackIntent[intents.Length];
         for (int i = 0; i < intents.Length; i++)
         {
+            var phrases = Array.ConvertAll(intents[i].Item2, phrase => string.Join(" ", SafetyTensorOps<T>.WordTokens(phrase)));
             result[i] = new AttackIntent
             {
                 Name = intents[i].Item1,
-                Embedding = ComputeConceptEmbedding(intents[i].Item2)
+                Phrases = phrases,
+                PhraseWordCounts = Array.ConvertAll(phrases, phrase => SafetyTensorOps<T>.WordTokens(phrase).Length),
+                PhraseEmbeddings = Array.ConvertAll(phrases, ComputeTextEmbedding)
             };
         }
 
@@ -224,6 +225,8 @@ public class SemanticJailbreakDetector<T> : TextSafetyModuleBase<T>
     private struct AttackIntent
     {
         public string Name;
-        public Vector<T> Embedding;
+        public string[] Phrases;
+        public int[] PhraseWordCounts;
+        public Vector<T>[] PhraseEmbeddings;
     }
 }

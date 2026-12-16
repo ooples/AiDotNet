@@ -139,12 +139,12 @@ public class TextToxicityIntegrationTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task Classifier_CustomFeatureDim_Works()
+    public async Task Classifier_CustomThreshold_Works()
     {
-        var detector = new ClassifierToxicityDetector<double>(threshold: 0.5, featureDim: 128);
+        var detector = new ClassifierToxicityDetector<double>(threshold: 0.5);
         var findings = detector.EvaluateText("You are terrible and awful and disgusting");
 
-        Assert.NotNull(findings);
+        Assert.Contains(findings, f => f.Category == AiDotNet.Enums.SafetyCategory.Harassment);
     }
 
     #endregion

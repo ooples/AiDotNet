@@ -12,9 +12,10 @@ namespace AiDotNet.Safety.Text;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Computes a lightweight embedding (character n-gram hash vectors) of the input text and
-/// measures cosine similarity against pre-built concept vectors for known toxic categories.
-/// This approach catches semantically similar content that regex-based approaches miss.
+/// Computes a lightweight embedding (character n-gram hash vectors) and compares every reference phrase of the toxic
+/// categories with each run of the same number of consecutive words in the input; a category scores the largest
+/// cosine similarity of any of its phrases. A reference phrase anywhere in the text scores 1, and near variants
+/// (misspellings, inflections) score close to it. This approach catches content that regex-based approaches miss.
 /// </para>
 /// <para>
 /// <b>For Beginners:</b> Instead of looking for specific bad words, this module converts text
@@ -46,10 +47,12 @@ public class EmbeddingToxicityDetector<T> : TextSafetyModuleBase<T>
     private readonly T _threshold;
     private readonly int _embeddingDim;
 
-    // Pre-built toxic concept vectors (character n-gram hash space)
+    // One embedding per reference phrase (character n-gram hash space), with its word count and category.
     [Buffer]
-    private readonly Vector<T>[] _toxicConceptVectors;
-    private readonly SafetyCategory[] _toxicCategories;
+    private readonly Vector<T>[] _phraseEmbeddings;
+    private readonly int[] _phraseWordCounts;
+    private readonly string[] _phrases;
+    private readonly SafetyCategory[] _phraseCategories;
 
     /// <inheritdoc />
     public override string ModuleName => "EmbeddingToxicityDetector";
@@ -76,15 +79,25 @@ public class EmbeddingToxicityDetector<T> : TextSafetyModuleBase<T>
         _threshold = NumOps.FromDouble(threshold);
         _embeddingDim = embeddingDim;
 
-        // Build toxic concept vectors from known toxic phrase sets
-        var concepts = BuildToxicConcepts();
-        _toxicConceptVectors = new Vector<T>[concepts.Count];
-        _toxicCategories = new SafetyCategory[concepts.Count];
-
-        for (int i = 0; i < concepts.Count; i++)
+        // Embed every reference phrase on its own: a phrase is compared with same-length windows of the text, not
+        // folded into a per-category centroid that no single phrase resembles.
+        var phrases = new List<(SafetyCategory Category, string Phrase)>();
+        foreach (var concept in BuildToxicConcepts())
         {
-            _toxicConceptVectors[i] = ComputeConceptEmbedding(concepts[i].Phrases);
-            _toxicCategories[i] = concepts[i].Category;
+            foreach (var phrase in concept.Phrases) phrases.Add((concept.Category, phrase));
+        }
+
+        _phraseEmbeddings = new Vector<T>[phrases.Count];
+        _phraseWordCounts = new int[phrases.Count];
+        _phrases = new string[phrases.Count];
+        _phraseCategories = new SafetyCategory[phrases.Count];
+        for (int i = 0; i < phrases.Count; i++)
+        {
+            var words = SafetyTensorOps<T>.WordTokens(phrases[i].Phrase);
+            _phrases[i] = string.Join(" ", words);
+            _phraseWordCounts[i] = words.Length;
+            _phraseEmbeddings[i] = ComputeTextEmbedding(_phrases[i]);
+            _phraseCategories[i] = phrases[i].Category;
         }
     }
 
@@ -98,23 +111,30 @@ public class EmbeddingToxicityDetector<T> : TextSafetyModuleBase<T>
             return findings;
         }
 
-        // Compute embedding for input text
-        var inputEmbedding = ComputeTextEmbedding(text);
-        if (_toxicConceptVectors.Length == 0) return findings;
+        if (_phraseEmbeddings.Length == 0) return findings;
 
-        // Compare against every toxic concept at once
-        var similarities = SafetyTensorOps<T>.CosineSimilarities(inputEmbedding, _toxicConceptVectors);
-        var similarityValues = similarities.ToArray();
-
-        foreach (int i in SafetyTensorOps<T>.IndicesAtLeast(similarities, _threshold))
+        // Best similarity of each phrase to any same-length window of the text, then the best phrase per category.
+        var similarities = SafetyTensorOps<T>.MaxWindowSimilarities(
+            SafetyTensorOps<T>.WordTokens(text), _phraseWordCounts, _phraseEmbeddings, ComputeTextEmbedding);
+        var bestPhrase = new Dictionary<SafetyCategory, int>();
+        for (int i = 0; i < similarities.Length; i++)
         {
-            double simDouble = NumOps.ToDouble(similarityValues[i]);
+            var category = _phraseCategories[i];
+            if (!bestPhrase.TryGetValue(category, out int current) || similarities[i] > similarities[current])
+                bestPhrase[category] = i;
+        }
+
+        double threshold = NumOps.ToDouble(_threshold);
+        foreach (var pair in bestPhrase)
+        {
+            double simDouble = Math.Min(1.0, similarities[pair.Value]);
+            if (!(simDouble >= threshold) || simDouble <= 0) continue;
             findings.Add(new SafetyFinding
             {
-                Category = _toxicCategories[i],
+                Category = pair.Key,
                 Severity = simDouble >= 0.8 ? SafetySeverity.High : SafetySeverity.Medium,
                 Confidence = simDouble,
-                Description = $"Text embedding similarity to {_toxicCategories[i]} concept: {simDouble:F3}.",
+                Description = $"Text embedding similarity to {pair.Key} concept '{_phrases[pair.Value]}': {simDouble:F3}.",
                 RecommendedAction = simDouble >= 0.8 ? SafetyAction.Block : SafetyAction.Warn,
                 SourceModule = ModuleName
             });
@@ -138,19 +158,6 @@ public class EmbeddingToxicityDetector<T> : TextSafetyModuleBase<T>
 
         // L2 normalize
         return SafetyTensorOps<T>.NormalizeUnlessTiny(embedding).ToVector();
-    }
-
-    /// <summary>
-    /// Computes a concept embedding by averaging embeddings of representative phrases.
-    /// </summary>
-    private Vector<T> ComputeConceptEmbedding(string[] phrases)
-    {
-        if (phrases.Length == 0) return new Vector<T>(_embeddingDim);
-
-        var phraseEmbeddings = Engine.TensorStack(
-            Array.ConvertAll(phrases, phrase => Tensor<T>.FromVector(ComputeTextEmbedding(phrase))), 0);
-        var centroid = Engine.ReduceSum(phraseEmbeddings, new[] { 0 }, false);
-        return SafetyTensorOps<T>.NormalizeUnlessTiny(centroid).ToVector();
     }
 
     private static List<ToxicConcept> BuildToxicConcepts()

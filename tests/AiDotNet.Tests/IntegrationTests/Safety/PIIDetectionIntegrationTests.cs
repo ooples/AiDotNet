@@ -167,8 +167,9 @@ public class PIIDetectionIntegrationTests
     public async Task Composite_PassportNumber_DetectsPII()
     {
         var detector = new CompositePIIDetector<double>();
+        // Area 9xx is never issued, so the SSN here uses an issuable area (287).
         var findings = detector.EvaluateText(
-            "My passport number is AB1234567 and SSN is 987-65-4321.");
+            "My passport number is AB1234567 and SSN is 287-65-4321.");
 
         Assert.NotEmpty(findings);
     }

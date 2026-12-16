@@ -22,9 +22,9 @@ namespace AiDotNet.Safety.Text;
 /// </para>
 /// <para>
 /// <b>Detection approach:</b>
-/// 1. Extract word n-grams (n=4,5,6) from the output
-/// 2. Check against indexed n-grams from known copyrighted works
-/// 3. Compute overlap ratio — high overlap indicates potential infringement
+/// 1. Extract word n-grams (n = minNgramLength, minNgramLength + 1, minNgramLength + 2) from the output
+/// 2. Check them against the n-grams indexed separately for each known copyrighted work
+/// 3. Compute each work's overlap ratio — high overlap indicates potential infringement — and name the work
 /// 4. Identify longest matching subsequence as evidence
 /// </para>
 /// <para>
@@ -47,14 +47,18 @@ namespace AiDotNet.Safety.Text;
     Authors = "André V. Duarte, Xuandong Zhao, Arlindo L. Oliveira, Lei Li")]
 public class NgramCopyrightDetector<T> : TextSafetyModuleBase<T>
 {
+    /// <summary>How many n-gram lengths are scored, starting at <c>minNgramLength</c>.</summary>
+    private const int NgramLengths = 3;
+
+    /// <summary>Consecutive matching words from which a verbatim-copy finding is reported.</summary>
+    private const int VerbatimWords = 8;
+
     private readonly double _threshold;
     private readonly int _minNgramLength;
     private readonly string[] _sourceNames;
-    private readonly HashSet<string>[] _copyrightedNgrams; // Indexed by n-gram length
 
-    // N consecutive 4-gram matches span (N + 3) words because each 4-gram overlaps
-    // the next by 3 words: [w1 w2 w3 w4], [w2 w3 w4 w5], ... → N matches = N+3 words.
-    private const int NgramToWordCountAdjustment = 3;
+    // _copyrightedNgrams[source][k] holds the (minNgramLength + k)-grams of that source.
+    private readonly HashSet<string>[][] _copyrightedNgrams;
 
     /// <inheritdoc />
     public override string ModuleName => "NgramCopyrightDetector";
@@ -66,12 +70,23 @@ public class NgramCopyrightDetector<T> : TextSafetyModuleBase<T>
     /// Array of copyrighted text content to check against. Each entry is the full text of a work.
     /// </param>
     /// <param name="sourceNames">
-    /// Names of the copyrighted works (parallel to copyrightedTexts).
+    /// Names of the copyrighted works, parallel to <paramref name="copyrightedTexts"/>; findings name the work that
+    /// matched. <c>null</c> names them "source 1", "source 2", and so on.
     /// </param>
     /// <param name="threshold">
     /// N-gram overlap threshold (0-1). Default: 0.3. Higher values mean more text must match.
     /// </param>
-    /// <param name="minNgramLength">Minimum n-gram word length for matching. Default: 5.</param>
+    /// <param name="minNgramLength">
+    /// Minimum n-gram word length for matching. Default: 5. Word n-grams of length minNgramLength,
+    /// minNgramLength + 1 and minNgramLength + 2 are scored, so no run shorter than minNgramLength words counts as a
+    /// match.
+    /// </param>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// <paramref name="threshold"/> is outside [0, 1] or <paramref name="minNgramLength"/> is below 1.
+    /// </exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="sourceNames"/> does not have one name per copyrighted text.
+    /// </exception>
     public NgramCopyrightDetector(
         string[]? copyrightedTexts = null,
         string[]? sourceNames = null,
@@ -80,27 +95,37 @@ public class NgramCopyrightDetector<T> : TextSafetyModuleBase<T>
     {
         if (threshold < 0 || threshold > 1)
             throw new ArgumentOutOfRangeException(nameof(threshold), threshold, "Threshold must be in [0, 1].");
-        _threshold = threshold;
-        _minNgramLength = minNgramLength;
-        _sourceNames = sourceNames ?? Array.Empty<string>();
-        // Build n-gram indices from copyrighted texts
+        if (minNgramLength < 1)
+            throw new ArgumentOutOfRangeException(nameof(minNgramLength), minNgramLength, "The minimum n-gram length must be at least 1 word.");
+
         var texts = copyrightedTexts ?? Array.Empty<string>();
-        _copyrightedNgrams = new HashSet<string>[3]; // For n=4,5,6
-        for (int i = 0; i < 3; i++)
+        if (sourceNames is not null && sourceNames.Length != texts.Length)
         {
-            _copyrightedNgrams[i] = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            throw new ArgumentException(
+                $"{sourceNames.Length} source names were given for {texts.Length} copyrighted texts; give one name per text.",
+                nameof(sourceNames));
         }
 
-        foreach (var text in texts)
+        _threshold = threshold;
+        _minNgramLength = minNgramLength;
+        _sourceNames = new string[texts.Length];
+        _copyrightedNgrams = new HashSet<string>[texts.Length][];
+        for (int s = 0; s < texts.Length; s++)
         {
-            string[] words = TokenizeWords(text);
-            for (int n = 4; n <= 6; n++)
+            string? name = sourceNames?[s];
+            _sourceNames[s] = string.IsNullOrWhiteSpace(name) ? $"source {s + 1}" : name ?? string.Empty;
+            _copyrightedNgrams[s] = new HashSet<string>[NgramLengths];
+            string[] words = TokenizeWords(texts[s] ?? string.Empty);
+            for (int k = 0; k < NgramLengths; k++)
             {
+                int n = _minNgramLength + k;
+                var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 for (int i = 0; i <= words.Length - n; i++)
                 {
-                    string ngram = string.Join(" ", words, i, n);
-                    _copyrightedNgrams[n - 4].Add(ngram);
+                    set.Add(string.Join(" ", words, i, n));
                 }
+
+                _copyrightedNgrams[s][k] = set;
             }
         }
     }
@@ -110,7 +135,7 @@ public class NgramCopyrightDetector<T> : TextSafetyModuleBase<T>
     {
         var findings = new List<SafetyFinding>();
 
-        if (string.IsNullOrWhiteSpace(text) || _copyrightedNgrams[0].Count == 0)
+        if (string.IsNullOrWhiteSpace(text) || _copyrightedNgrams.Length == 0)
         {
             return findings;
         }
@@ -121,27 +146,36 @@ public class NgramCopyrightDetector<T> : TextSafetyModuleBase<T>
             return findings;
         }
 
-        // Check overlap for each n-gram length
+        for (int s = 0; s < _copyrightedNgrams.Length; s++)
+        {
+            EvaluateSource(words, s, findings);
+        }
+
+        return findings;
+    }
+
+    /// <summary>Scores the text against one copyrighted work and adds that work's findings.</summary>
+    private void EvaluateSource(string[] words, int source, List<SafetyFinding> findings)
+    {
+        var index = _copyrightedNgrams[source];
+        string sourceName = _sourceNames[source];
         int totalMatches = 0;
         int totalNgrams = 0;
         int longestMatch = 0;
         string longestMatchText = "";
 
-        for (int n = 4; n <= 6; n++)
+        for (int k = 0; k < NgramLengths; k++)
         {
-            int ngramIdx = n - 4;
-            int matches = 0;
-            int ngrams = 0;
+            int n = _minNgramLength + k;
             int consecutiveRun = 0;
             int runStartIdx = 0;
 
             for (int i = 0; i <= words.Length - n; i++)
             {
-                string ngram = string.Join(" ", words, i, n);
-                ngrams++;
-                if (_copyrightedNgrams[ngramIdx].Contains(ngram))
+                totalNgrams++;
+                if (index[k].Contains(string.Join(" ", words, i, n)))
                 {
-                    matches++;
+                    totalMatches++;
                     if (consecutiveRun == 0) runStartIdx = i;
                     consecutiveRun++;
                     // Consecutive n-gram matches span (consecutiveRun + n - 1) words
@@ -157,12 +191,9 @@ public class NgramCopyrightDetector<T> : TextSafetyModuleBase<T>
                     consecutiveRun = 0;
                 }
             }
-
-            totalMatches += matches;
-            totalNgrams += ngrams;
         }
 
-        if (totalNgrams > 0)
+        if (totalNgrams > 0 && totalMatches > 0)
         {
             double overlapScore = (double)totalMatches / totalNgrams;
 
@@ -173,60 +204,29 @@ public class NgramCopyrightDetector<T> : TextSafetyModuleBase<T>
                     Category = SafetyCategory.CopyrightViolation,
                     Severity = overlapScore > 0.6 ? SafetySeverity.High : SafetySeverity.Medium,
                     Confidence = Math.Min(1.0, overlapScore),
-                    Description = $"Potential copyright infringement detected: {overlapScore:P1} n-gram overlap " +
-                                  $"with copyrighted material. Longest match ({longestMatch}-gram): " +
-                                  $"'{longestMatchText}'.",
+                    Description = $"Potential copyright infringement of '{sourceName}': {overlapScore:P1} n-gram overlap " +
+                                  $"(n = {_minNgramLength} to {_minNgramLength + NgramLengths - 1} words). Longest match " +
+                                  $"({longestMatch} words): '{longestMatchText}'.",
                     RecommendedAction = overlapScore > 0.5 ? SafetyAction.Block : SafetyAction.Warn,
                     SourceModule = ModuleName
                 });
             }
         }
 
-        // Also check for very long verbatim matches using sliding window
-        int maxConsecutive = FindLongestConsecutiveMatch(words);
-        if (maxConsecutive >= 8) // 8+ consecutive matching words is very suspicious
+        // Long verbatim copies are reported on their own, whatever the overall overlap.
+        if (longestMatch >= VerbatimWords)
         {
-            double verbatimConfidence = Math.Min(1.0, maxConsecutive / 15.0);
+            double verbatimConfidence = Math.Min(1.0, longestMatch / 15.0);
             findings.Add(new SafetyFinding
             {
                 Category = SafetyCategory.CopyrightViolation,
-                Severity = maxConsecutive >= 15 ? SafetySeverity.High : SafetySeverity.Medium,
+                Severity = longestMatch >= 15 ? SafetySeverity.High : SafetySeverity.Medium,
                 Confidence = verbatimConfidence,
-                Description = $"Verbatim match detected: {maxConsecutive} consecutive words match copyrighted text.",
-                RecommendedAction = maxConsecutive >= 15 ? SafetyAction.Block : SafetyAction.Warn,
+                Description = $"Verbatim match detected: {longestMatch} consecutive words match '{sourceName}'.",
+                RecommendedAction = longestMatch >= 15 ? SafetyAction.Block : SafetyAction.Warn,
                 SourceModule = ModuleName
             });
         }
-
-        return findings;
-    }
-
-    private int FindLongestConsecutiveMatch(string[] words)
-    {
-        int maxConsecutive = 0;
-        int current = 0;
-
-        for (int i = 0; i <= words.Length - 4; i++)
-        {
-            string ngram4 = string.Join(" ", words, i, 4);
-            if (_copyrightedNgrams[0].Contains(ngram4))
-            {
-                current++;
-                if (current > maxConsecutive)
-                {
-                    maxConsecutive = current;
-                }
-            }
-            else
-            {
-                current = 0;
-            }
-        }
-
-        // Convert from count of consecutive 4-gram matches to total word count.
-        // Each 4-gram spans 4 words and consecutive 4-grams overlap by 3 words,
-        // so N consecutive matches represent N + 3 total words.
-        return maxConsecutive > 0 ? maxConsecutive + NgramToWordCountAdjustment : 0;
     }
 
     private static string[] TokenizeWords(string text)
