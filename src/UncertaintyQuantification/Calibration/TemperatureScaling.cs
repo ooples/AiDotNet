@@ -86,8 +86,6 @@ public class TemperatureScaling<T>
     /// </summary>
     /// <param name="logits">The logits from the model for validation samples.</param>
     /// <param name="labels">The true labels for validation samples.</param>
-    /// <param name="learningRate">Not used: the temperature is found by Newton's method on the convex NLL, which needs
-    /// no step size. Kept for compatibility.</param>
     /// <param name="maxIterations">Safety cap on the Newton iterations (default: 100); the fit stops at convergence,
     /// normally within a few dozen.</param>
     /// <remarks>
@@ -103,7 +101,7 @@ public class TemperatureScaling<T>
     /// before using the model for predictions.
     /// </para>
     /// </remarks>
-    public void Calibrate(Matrix<T> logits, Vector<int> labels, double learningRate = 0.01, int maxIterations = 100)
+    public void Calibrate(Matrix<T> logits, Vector<int> labels, int maxIterations = 100)
     {
         if (logits.Rows != labels.Length)
             throw new ArgumentException("Number of logit samples must match number of labels");
@@ -112,8 +110,6 @@ public class TemperatureScaling<T>
         int k = logits.Columns;
         if (n == 0 || k == 0)
             return;
-
-        _ = learningRate;
 
         // The fit is one-dimensional, so it runs in double on a single copy of the logits.
         var z = Tensor<T>.FromMatrix(logits).Cast<double>().AsSpan().ToArray();
@@ -136,7 +132,7 @@ public class TemperatureScaling<T>
 
         // Minimize the mean NLL over beta = 1/T to convergence (Guo et al. 2017 use LBFGS). The NLL is convex in beta
         // (its second derivative is the mean variance of z under softmax(beta z)), so damped Newton converges from any
-        // start; maxIterations is only a safety cap and learningRate is not needed.
+        // start; maxIterations is only a safety cap and no step size is needed.
         double beta = 1.0 / Math.Max(_numOps.ToDouble(_temperature), 1e-12);
         var (f, gradient, curvature) = NllInverseTemperature(z, y, n, k, beta);
         int iterations = Math.Max(1, maxIterations);

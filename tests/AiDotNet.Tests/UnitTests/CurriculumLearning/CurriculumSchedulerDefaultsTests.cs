@@ -70,11 +70,13 @@ public class CurriculumSchedulerDefaultsTests
     }
 
     [Fact(Timeout = 60000)]
-    public async Task ExplicitZeroMinimum_WithExplicitMaximum_IsKept()
+    public async Task ExplicitZeroMinimum_IsKept()
     {
         await Task.Yield();
-        var scheduler = new LinearScheduler<double>(10, minFraction: 0.0, maxFraction: 0.05);
-        Assert.Equal(0.0, scheduler.GetDataFraction(), 10);
+        // null means the default; an explicit 0 means 0, with or without an explicit maximum
+        Assert.Equal(0.0, new LinearScheduler<double>(10, minFraction: 0.0, maxFraction: 0.05).GetDataFraction(), 10);
+        Assert.Equal(0.0, new LinearScheduler<double>(10, minFraction: 0.0).GetDataFraction(), 10);
+        Assert.Equal(0.0, new CosineScheduler<double>(10, minFraction: 0.0).GetDataFraction(), 10);
     }
 
     [Fact(Timeout = 60000)]

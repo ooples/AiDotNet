@@ -104,20 +104,17 @@ public abstract class CurriculumSchedulerBase<T> : ICurriculumScheduler<T>
     /// </summary>
     public virtual bool IsComplete => CurrentEpoch >= TotalEpochs;
 
-    /// <summary>Whether an optional fraction was left at its default (null, or default(T) for a value type).</summary>
-    private static bool IsUnset(T? value) => value is null || object.Equals(value, default(T));
-
     /// <summary>
     /// Initializes a new instance of the <see cref="CurriculumSchedulerBase{T}"/> class.
     /// </summary>
     /// <param name="totalEpochs">Total number of training epochs.</param>
-    /// <param name="minFraction">Minimum data fraction to start with (default 0.1).</param>
-    /// <param name="maxFraction">Maximum data fraction to end with (default 1.0).</param>
+    /// <param name="minFraction">Minimum data fraction to start with, in [0, 1]; null means 0.1.</param>
+    /// <param name="maxFraction">Maximum data fraction to end with, in [0, 1]; null means 1.0.</param>
     /// <param name="totalPhases">Total number of curriculum phases (default matches epochs).</param>
     protected CurriculumSchedulerBase(
         int totalEpochs,
-        T? minFraction = default,
-        T? maxFraction = default,
+        double? minFraction = null,
+        double? maxFraction = null,
         int? totalPhases = null)
     {
         if (totalEpochs <= 0)
@@ -127,14 +124,23 @@ public abstract class CurriculumSchedulerBase<T> : ICurriculumScheduler<T>
         }
 
         TotalEpochs = totalEpochs;
-        // With an unconstrained T, "T? x = default" is plain T (0 for double), never null, so "??" never fired and
-        // both bounds became 0: every epoch of a default-built schedule trained on one sample. A maximum of 0 is never
-        // valid, so default(T) there always means "not given". A minimum of 0 is valid, so it is read as "not given"
-        // only when the maximum was not given either (the all-defaults call); with an explicit maximum, an explicit
-        // minimum of 0 is kept.
-        bool maxUnset = IsUnset(maxFraction);
-        MinFraction = maxUnset && IsUnset(minFraction) ? NumOps.FromDouble(0.1) : minFraction ?? NumOps.FromDouble(0.1);
-        MaxFraction = maxUnset ? NumOps.One : maxFraction ?? NumOps.One;
+        // The fractions are double? so that "not given" (null -> 0.1 and 1.0) is distinct from an explicit 0. They were
+        // "T? x = default", which for an unconstrained T is plain T (0 for double), so the defaults never applied and a
+        // default-built schedule trained on one sample every epoch.
+        double min = minFraction ?? 0.1;
+        double max = maxFraction ?? 1.0;
+        if (double.IsNaN(min) || min < 0 || min > 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(minFraction), "Minimum fraction must be between 0 and 1.");
+        }
+
+        if (double.IsNaN(max) || max < 0 || max > 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(maxFraction), "Maximum fraction must be between 0 and 1.");
+        }
+
+        MinFraction = NumOps.FromDouble(min);
+        MaxFraction = NumOps.FromDouble(max);
         _totalPhases = totalPhases ?? totalEpochs;
 
         // Validate fractions
