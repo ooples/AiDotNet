@@ -1,18 +1,25 @@
+using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
+using Newtonsoft.Json;
 
 namespace AiDotNet.CausalDiscovery;
 
 /// <summary>
-/// Represents a causal Directed Acyclic Graph (DAG) discovered from observational data.
-/// This is both a standalone queryable model and an analysis result.
+/// Represents a causal graph discovered from observational data: a DAG, a CPDAG (Markov equivalence
+/// class), a PAG or ADMG (with latent confounders), or a directed graph with cycles (feedback). This is both a standalone queryable model and an analysis result.
 /// </summary>
 /// <remarks>
 /// <para>
-/// A causal graph encodes the causal relationships between variables as a weighted adjacency matrix.
-/// An edge from variable i to variable j with weight w means "variable i directly causes variable j
-/// with strength w." The graph is guaranteed to be a DAG (no cycles), meaning you cannot follow
-/// directed edges and return to the starting variable.
+/// A causal graph stores a weighted adjacency matrix and, for every ordered pair (i, j) with a nonzero
+/// weight at [i, j], the endpoint marks of the edge recorded there (<see cref="EdgeEndpoint"/>): the mark at
+/// i and the mark at j. A directed edge i -&gt; j (Tail at i, Arrow at j) is recorded at [i, j] only, so the
+/// two directions of a pair are independent: i -&gt; j together with j -&gt; i is an exact directed 2-cycle
+/// (feedback). Every other edge (undirected i — j with Tail at both ends, bidirected i &lt;-&gt; j for a
+/// latent common cause, and the Circle edges of a PAG) is one edge recorded at both [i, j] and [j, i] as
+/// mirror images. <see cref="Kind"/> tells which kind of graph this is. Parent, child, ancestor and
+/// descendant queries follow directed edges only; undirected neighbours are returned by
+/// <see cref="GetNeighbors(int)"/>.
 /// </para>
 /// <para>
 /// <b>For Beginners:</b> Think of this as a map of cause-and-effect relationships. Each variable
@@ -44,8 +51,21 @@ public class CausalGraph<T>
     public Matrix<T> AdjacencyMatrix { get; }
 
     /// <summary>
+    /// Endpoint marks of the edge recorded at [i, j]: the mark at i.
+    /// </summary>
+    [JsonProperty("SourceMarks")]
+    private readonly EdgeEndpoint[,] _sourceMarks;
+
+    /// <summary>
+    /// Endpoint marks of the edge recorded at [i, j]: the mark at j.
+    /// </summary>
+    [JsonProperty("TargetMarks")]
+    private readonly EdgeEndpoint[,] _targetMarks;
+
+    /// <summary>
     /// Gets the number of variables in the graph.
     /// </summary>
+    [JsonIgnore]
     public int NumVariables { get; }
 
     /// <summary>
@@ -54,12 +74,26 @@ public class CausalGraph<T>
     public string[] FeatureNames { get; }
 
     /// <summary>
-    /// Initializes a new CausalGraph from a weighted adjacency matrix.
+    /// Initializes a new CausalGraph from a weighted adjacency matrix and optional endpoint marks.
     /// </summary>
-    /// <param name="adjacencyMatrix">Weighted adjacency matrix [d x d]. Entry [i,j] = weight of edge i → j.</param>
+    /// <param name="adjacencyMatrix">Weighted adjacency matrix [d x d]. Entry [i,j] = weight of the edge recorded from i to j.</param>
     /// <param name="featureNames">Variable names. Must have length equal to the matrix dimension.</param>
-    /// <exception cref="ArgumentException">Thrown when the matrix is not square or names don't match dimensions.</exception>
-    public CausalGraph(Matrix<T> adjacencyMatrix, string[] featureNames)
+    /// <param name="sourceMarks">
+    /// [d x d] marks at i of the edge recorded at [i, j]; give it together with <paramref name="targetMarks"/>.
+    /// When both are null, every nonzero off-diagonal weight [i, j] is the directed edge i -&gt; j, so nonzero
+    /// weights in both directions are a directed 2-cycle (undirected edges must be marked explicitly).
+    /// </param>
+    /// <param name="targetMarks">[d x d] marks at j of the edge recorded at [i, j].</param>
+    /// <exception cref="ArgumentException">
+    /// Thrown when the matrix is not square, the names don't match the dimension, or the marks are invalid:
+    /// only one of the two mark matrices is given; a mark matrix is not [d x d]; a diagonal entry is marked;
+    /// an entry has a mark at only one end; an entry is (Arrow, Tail) (record that edge at [j, i] instead);
+    /// a non-directed edge at [i, j] is not mirrored at [j, i]; a directed edge has a zero weight; a nonzero
+    /// weight has no marks; or a non-directed edge has zero weight in both directions.
+    /// </exception>
+    [JsonConstructor]
+    public CausalGraph(Matrix<T> adjacencyMatrix, string[] featureNames,
+        EdgeEndpoint[,]? sourceMarks = null, EdgeEndpoint[,]? targetMarks = null)
     {
         Guard.NotNull(adjacencyMatrix);
         Guard.NotNull(featureNames);
@@ -84,18 +118,138 @@ public class CausalGraph<T>
         AdjacencyMatrix = adjacencyMatrix;
         NumVariables = adjacencyMatrix.Rows;
         FeatureNames = featureNames;
+        if (sourceMarks is null != targetMarks is null)
+            throw new ArgumentException("Give both sourceMarks and targetMarks, or neither.", nameof(targetMarks));
+        if (sourceMarks is null || targetMarks is null)
+        {
+            (_sourceMarks, _targetMarks) = DirectedMarksFromWeights();
+        }
+        else
+        {
+            ValidateMarks(sourceMarks, targetMarks);
+            _sourceMarks = (EdgeEndpoint[,])sourceMarks.Clone();
+            _targetMarks = (EdgeEndpoint[,])targetMarks.Clone();
+        }
     }
 
     /// <summary>
-    /// Gets the indices of parent variables (direct causes) of the specified variable.
+    /// Gets the kind of graph, inferred from the endpoint marks with this precedence:
+    /// <see cref="CausalGraphKind.Pag"/> when some edge has a Circle mark; otherwise
+    /// <see cref="CausalGraphKind.Admg"/> when some edge is bidirected (Arrow at both ends); otherwise
+    /// <see cref="CausalGraphKind.Cpdag"/> when some edge is undirected (Tail at both ends); otherwise
+    /// <see cref="CausalGraphKind.Cyclic"/> when the directed edges contain a cycle (a 2-cycle included);
+    /// otherwise <see cref="CausalGraphKind.Dag"/>.
+    /// </summary>
+    /// <remarks>
+    /// Mixed graphs take the first kind that applies: a graph with Circle and bidirected edges is a Pag, one
+    /// with bidirected and undirected edges an Admg, and one with undirected edges and a directed cycle a Cpdag.
+    /// Only <see cref="CausalGraphKind.Dag"/> supports <see cref="TopologicalSort"/>.
+    /// </remarks>
+    [JsonIgnore]
+    public CausalGraphKind Kind
+    {
+        get
+        {
+            bool bidirected = false, undirected = false;
+            for (int i = 0; i < NumVariables; i++)
+            {
+                for (int j = 0; j < NumVariables; j++)
+                {
+                    EdgeEndpoint atI = _sourceMarks[i, j], atJ = _targetMarks[i, j];
+                    if (atI == EdgeEndpoint.Circle || atJ == EdgeEndpoint.Circle) return CausalGraphKind.Pag;
+                    if (atI == EdgeEndpoint.Arrow && atJ == EdgeEndpoint.Arrow) bidirected = true;
+                    if (atI == EdgeEndpoint.Tail && atJ == EdgeEndpoint.Tail) undirected = true;
+                }
+            }
+
+            if (bidirected) return CausalGraphKind.Admg;
+            if (undirected) return CausalGraphKind.Cpdag;
+            return DirectedTopologicalOrder() is null ? CausalGraphKind.Cyclic : CausalGraphKind.Dag;
+        }
+    }
+
+    /// <summary>
+    /// Gets the endpoint marks of the edge recorded from <paramref name="from"/> to <paramref name="to"/>:
+    /// (Tail, Arrow) for a directed edge from -&gt; to, the two ends of a non-directed edge between them, or
+    /// (None, None) when nothing is recorded at [from, to] (for example when the only edge is to -&gt; from).
+    /// </summary>
+    public (EdgeEndpoint AtFrom, EdgeEndpoint AtTo) GetEndpoints(int from, int to)
+    {
+        ValidateIndex(from);
+        ValidateIndex(to);
+        return (_sourceMarks[from, to], _targetMarks[from, to]);
+    }
+
+    /// <summary>
+    /// Returns whether <paramref name="i"/> and <paramref name="j"/> are joined by an undirected edge
+    /// (Tail at both ends), i.e. the data do not determine its direction.
+    /// </summary>
+    public bool IsUndirected(int i, int j)
+    {
+        ValidateIndex(i);
+        ValidateIndex(j);
+        return IsUndirectedSlot(i, j);
+    }
+
+    /// <summary>
+    /// Gets the variables joined to <paramref name="variableIndex"/> by an undirected edge. They are neither
+    /// parents nor children: the direction of those edges is not identified.
+    /// </summary>
+    public int[] GetNeighbors(int variableIndex)
+    {
+        ValidateIndex(variableIndex);
+        var neighbors = new List<int>();
+        for (int j = 0; j < NumVariables; j++)
+            if (j != variableIndex && IsUndirectedSlot(variableIndex, j))
+                neighbors.Add(j);
+        return [.. neighbors];
+    }
+
+    /// <summary>
+    /// Adds or replaces the directed edge from -&gt; to with weight <paramref name="weight"/>. A non-directed
+    /// edge between the two variables is removed; a directed edge to -&gt; from is kept, which makes a 2-cycle.
+    /// </summary>
+    /// <exception cref="ArgumentException">When from equals to or the weight is zero.</exception>
+    public void SetDirectedEdge(int from, int to, T weight)
+    {
+        ValidateEdgeUpdate(from, to, weight);
+        if (!IsDirectedSlot(from, to) && _sourceMarks[from, to] != EdgeEndpoint.None)
+            ClearSlots(from, to);
+        AdjacencyMatrix[from, to] = weight;
+        _sourceMarks[from, to] = EdgeEndpoint.Tail;
+        _targetMarks[from, to] = EdgeEndpoint.Arrow;
+    }
+
+    /// <summary>
+    /// Sets the edge between <paramref name="i"/> and <paramref name="j"/> to an undirected edge with weight
+    /// <paramref name="weight"/> in both directions, replacing any edges between them.
+    /// </summary>
+    /// <exception cref="ArgumentException">When i equals j or the weight is zero.</exception>
+    public void SetUndirectedEdge(int i, int j, T weight)
+    {
+        ValidateEdgeUpdate(i, j, weight);
+        AdjacencyMatrix[i, j] = weight;
+        AdjacencyMatrix[j, i] = weight;
+        _sourceMarks[i, j] = EdgeEndpoint.Tail;
+        _targetMarks[i, j] = EdgeEndpoint.Tail;
+        _sourceMarks[j, i] = EdgeEndpoint.Tail;
+        _targetMarks[j, i] = EdgeEndpoint.Tail;
+    }
+
+    /// <summary>
+    /// Gets the indices of parent variables (direct causes) of the specified variable: the sources of
+    /// directed edges p -&gt; variable, including both members of a 2-cycle. Undirected, bidirected and PAG
+    /// edges are not included.
     /// </summary>
     /// <param name="variableIndex">The index of the variable to query.</param>
     /// <returns>Array of parent variable indices.</returns>
     public int[] GetParents(int variableIndex)
     {
         ValidateIndex(variableIndex);
-        return NonZeroIndices(Engine.GetColumn(AdjacencyMatrix, variableIndex))
-            .Where(i => i != variableIndex).ToArray();
+        var parents = new List<int>();
+        for (int p = 0; p < NumVariables; p++)
+            if (IsDirectedSlot(p, variableIndex)) parents.Add(p);
+        return [.. parents];
     }
 
     /// <summary>
@@ -110,15 +264,19 @@ public class CausalGraph<T>
     }
 
     /// <summary>
-    /// Gets the indices of child variables (direct effects) of the specified variable.
+    /// Gets the indices of child variables (direct effects) of the specified variable: the targets of
+    /// directed edges variable -&gt; c, including both members of a 2-cycle. Undirected, bidirected and PAG
+    /// edges are not included.
     /// </summary>
     /// <param name="variableIndex">The index of the variable to query.</param>
     /// <returns>Array of child variable indices.</returns>
     public int[] GetChildren(int variableIndex)
     {
         ValidateIndex(variableIndex);
-        return NonZeroIndices(Engine.GetRow(AdjacencyMatrix, variableIndex))
-            .Where(j => j != variableIndex).ToArray();
+        var children = new List<int>();
+        for (int c = 0; c < NumVariables; c++)
+            if (IsDirectedSlot(variableIndex, c)) children.Add(c);
+        return [.. children];
     }
 
     /// <summary>
@@ -243,7 +401,8 @@ public class CausalGraph<T>
     }
 
     /// <summary>
-    /// Returns whether there is a directed edge from one variable to another.
+    /// Returns whether the weight recorded from one variable to another is nonzero: a directed edge
+    /// from -&gt; to, or a non-directed (undirected, bidirected or PAG) edge between them.
     /// </summary>
     public bool HasEdge(int fromIndex, int toIndex)
     {
@@ -253,81 +412,28 @@ public class CausalGraph<T>
     }
 
     /// <summary>
-    /// Returns whether the graph is a valid DAG (no directed cycles).
+    /// Returns whether the graph is a valid DAG: every edge is directed and there is no directed cycle
+    /// (<see cref="Kind"/> is <see cref="CausalGraphKind.Dag"/>).
     /// </summary>
     /// <remarks>
     /// <para>Uses Kahn's algorithm (topological sort) to check for cycles.</para>
     /// </remarks>
-    public bool IsDAG()
-    {
-        int[] inDegree = ComputeInDegrees();
-
-        var queue = new Queue<int>();
-        for (int i = 0; i < NumVariables; i++)
-        {
-            if (inDegree[i] == 0)
-            {
-                queue.Enqueue(i);
-            }
-        }
-
-        int visited = 0;
-        while (queue.Count > 0)
-        {
-            int node = queue.Dequeue();
-            visited++;
-            foreach (int j in NonZeroIndices(Engine.GetRow(AdjacencyMatrix, node)))
-            {
-                inDegree[j]--;
-                if (inDegree[j] == 0)
-                {
-                    queue.Enqueue(j);
-                }
-            }
-        }
-
-        return visited == NumVariables;
-    }
+    public bool IsDAG() => Kind == CausalGraphKind.Dag;
 
     /// <summary>
     /// Returns a topological ordering of the variables (causes before effects).
     /// </summary>
     /// <returns>Array of variable indices in topological order.</returns>
-    /// <exception cref="InvalidOperationException">Thrown if the graph contains a cycle.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// Thrown if the graph is not a DAG: it has undirected, bidirected or PAG edges, or a directed cycle.
+    /// </exception>
     public int[] TopologicalSort()
     {
-        int[] inDegree = ComputeInDegrees();
-
-        var queue = new Queue<int>();
-        for (int i = 0; i < NumVariables; i++)
-        {
-            if (inDegree[i] == 0)
-            {
-                queue.Enqueue(i);
-            }
-        }
-
-        var order = new List<int>();
-        while (queue.Count > 0)
-        {
-            int node = queue.Dequeue();
-            order.Add(node);
-            foreach (int j in NonZeroIndices(Engine.GetRow(AdjacencyMatrix, node)))
-            {
-                inDegree[j]--;
-                if (inDegree[j] == 0)
-                {
-                    queue.Enqueue(j);
-                }
-            }
-        }
-
-        if (order.Count != NumVariables)
-        {
+        if (Kind == CausalGraphKind.Cyclic)
             throw new InvalidOperationException("Graph contains a cycle and cannot be topologically sorted.");
-        }
-
-        return [.. order];
+        RequireDagKind("topologically sorted");
+        return DirectedTopologicalOrder()
+            ?? throw new InvalidOperationException("Graph contains a cycle and cannot be topologically sorted.");
     }
 
     /// <summary>
@@ -381,8 +487,9 @@ public class CausalGraph<T>
     }
 
     /// <summary>
-    /// Gets the total number of edges in the graph.
+    /// Gets the number of nonzero weights in the adjacency matrix (an undirected edge counts in both directions).
     /// </summary>
+    [JsonIgnore]
     public int EdgeCount
     {
         get
@@ -394,6 +501,7 @@ public class CausalGraph<T>
     /// <summary>
     /// Gets the density of the graph (fraction of possible edges that exist).
     /// </summary>
+    [JsonIgnore]
     public double Density => NumVariables > 1
         ? (double)EdgeCount / (NumVariables * (NumVariables - 1))
         : 0.0;
@@ -427,12 +535,20 @@ public class CausalGraph<T>
     /// <param name="observationalData">The original observational data [n_samples x n_variables].</param>
     /// <returns>An <see cref="InterventionalDistribution{T}"/> representing P(target | do(intervention = value)).</returns>
     /// <exception cref="ArgumentException">If variable indices are out of range or the same variable is used for both.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// If the graph has undirected, bidirected or PAG edges (<see cref="Kind"/> is Cpdag, Admg or Pag): the
+    /// effect of an intervention is not determined by such a graph. Orient the edges first, for example with
+    /// <see cref="SetDirectedEdge(int, int, T)"/>. A <see cref="CausalGraphKind.Cyclic"/> graph uses a
+    /// regression fallback.
+    /// </exception>
     public InterventionalDistribution<T> ComputeInterventionalDistribution(
         int interventionVariable, T interventionValue,
         int targetVariable, Matrix<T> observationalData)
     {
         ValidateIndex(interventionVariable);
         ValidateIndex(targetVariable);
+        if (Kind != CausalGraphKind.Cyclic)
+            RequireDagKind("used to compute an interventional distribution");
 
         if (observationalData.Columns != NumVariables)
         {
@@ -445,12 +561,8 @@ public class CausalGraph<T>
         int d = NumVariables;
 
         // Get topological order for forward propagation
-        int[] topoOrder;
-        try
-        {
-            topoOrder = TopologicalSort();
-        }
-        catch (InvalidOperationException)
+        var topoOrder = DirectedTopologicalOrder();
+        if (topoOrder is null)
         {
             // Graph has cycles — fall back to simple linear regression estimate
             return ComputeInterventionalFallback(
@@ -579,15 +691,167 @@ public class CausalGraph<T>
         return _numOps.Equals(value, _numOps.Zero);
     }
 
-    /// <summary>Indices of the non-zero entries of a vector, in ascending order.</summary>
-    private static int[] NonZeroIndices(Vector<T> values)
-        => Engine.TensorNonzero(values.AsTensor()).ToArray();
+    /// <summary>Whether [from, to] records the directed edge from -&gt; to (Tail at from, Arrow at to).</summary>
+    private bool IsDirectedSlot(int from, int to)
+        => from != to && _sourceMarks[from, to] == EdgeEndpoint.Tail && _targetMarks[from, to] == EdgeEndpoint.Arrow;
 
-    /// <summary>Number of incoming edges (non-zero entries) in each column of the adjacency matrix.</summary>
-    private int[] ComputeInDegrees()
+    private bool IsUndirectedSlot(int i, int j)
+        => i != j && _sourceMarks[i, j] == EdgeEndpoint.Tail && _targetMarks[i, j] == EdgeEndpoint.Tail;
+
+    /// <summary>Removes the edge recorded at [a, b] and at [b, a] (weights and marks).</summary>
+    private void ClearSlots(int a, int b)
     {
-        var hasEdge = Engine.TensorNotEquals(Tensor<T>.FromMatrix(AdjacencyMatrix), _numOps.Zero);
-        return Engine.ReduceSum(hasEdge, new[] { 0 }, false).Cast<int>().ToArray();
+        AdjacencyMatrix[a, b] = _numOps.Zero;
+        AdjacencyMatrix[b, a] = _numOps.Zero;
+        _sourceMarks[a, b] = EdgeEndpoint.None;
+        _targetMarks[a, b] = EdgeEndpoint.None;
+        _sourceMarks[b, a] = EdgeEndpoint.None;
+        _targetMarks[b, a] = EdgeEndpoint.None;
+    }
+
+    /// <summary>Kahn's algorithm over the directed edges; null when they contain a cycle.</summary>
+    private int[]? DirectedTopologicalOrder()
+    {
+        int d = NumVariables;
+        var inDegree = new int[d];
+        for (int i = 0; i < d; i++)
+            for (int j = 0; j < d; j++)
+                if (IsDirectedSlot(i, j)) inDegree[j]++;
+
+        var queue = new Queue<int>();
+        for (int i = 0; i < d; i++)
+            if (inDegree[i] == 0) queue.Enqueue(i);
+
+        var order = new List<int>();
+        while (queue.Count > 0)
+        {
+            int node = queue.Dequeue();
+            order.Add(node);
+            for (int j = 0; j < d; j++)
+            {
+                if (!IsDirectedSlot(node, j)) continue;
+                inDegree[j]--;
+                if (inDegree[j] == 0) queue.Enqueue(j);
+            }
+        }
+
+        return order.Count == d ? [.. order] : null;
+    }
+
+    private void RequireDagKind(string operation)
+    {
+        var kind = Kind;
+        if (kind != CausalGraphKind.Dag)
+        {
+            throw new InvalidOperationException(
+                $"A {kind} graph is not a DAG and cannot be {operation}; orient its edges and remove cycles first.");
+        }
+    }
+
+    /// <summary>Row-major flags of the nonzero weights of the adjacency matrix.</summary>
+    private bool[] NonZeroWeights()
+    {
+        int d = NumVariables;
+        var flags = new bool[d * d];
+        if (d == 0) return flags;
+        foreach (int position in Engine.TensorNonzero(Tensor<T>.FromMatrix(AdjacencyMatrix).Reshape(new[] { d * d })).ToArray())
+            flags[position] = true;
+        return flags;
+    }
+
+    /// <summary>Every nonzero off-diagonal weight [i, j] as the directed edge i -&gt; j.</summary>
+    private (EdgeEndpoint[,] Source, EdgeEndpoint[,] Target) DirectedMarksFromWeights()
+    {
+        int d = NumVariables;
+        var weights = NonZeroWeights();
+        var source = new EdgeEndpoint[d, d];
+        var target = new EdgeEndpoint[d, d];
+        for (int i = 0; i < d; i++)
+        {
+            for (int j = 0; j < d; j++)
+            {
+                if (i == j || !weights[i * d + j]) continue;
+                source[i, j] = EdgeEndpoint.Tail;
+                target[i, j] = EdgeEndpoint.Arrow;
+            }
+        }
+
+        return (source, target);
+    }
+
+    /// <summary>Checks that the marks are well formed and match the weights.</summary>
+    private void ValidateMarks(EdgeEndpoint[,] source, EdgeEndpoint[,] target)
+    {
+        int d = NumVariables;
+        foreach (var (marks, name) in new[] { (source, "sourceMarks"), (target, "targetMarks") })
+        {
+            if (marks.GetLength(0) != d || marks.GetLength(1) != d)
+            {
+                throw new ArgumentException(
+                    $"Edge marks must be [{d} x {d}] like the adjacency matrix, got [{marks.GetLength(0)} x {marks.GetLength(1)}].",
+                    name);
+            }
+        }
+
+        var weights = NonZeroWeights();
+        for (int i = 0; i < d; i++)
+        {
+            for (int j = 0; j < d; j++)
+            {
+                EdgeEndpoint atI = source[i, j], atJ = target[i, j];
+                if (!Enum.IsDefined(typeof(EdgeEndpoint), atI) || !Enum.IsDefined(typeof(EdgeEndpoint), atJ))
+                    throw new ArgumentException($"The marks at [{i}, {j}] are not EdgeEndpoint values.", nameof(source));
+
+                bool marked = atI != EdgeEndpoint.None;
+                if (marked != (atJ != EdgeEndpoint.None))
+                    throw new ArgumentException($"The edge at [{i}, {j}] has a mark at only one end.", nameof(source));
+
+                if (i == j)
+                {
+                    if (marked) throw new ArgumentException($"Edge marks must be None on the diagonal (variable {i}).", nameof(source));
+                    continue;
+                }
+
+                if (!marked)
+                {
+                    if (weights[i * d + j])
+                        throw new ArgumentException($"The nonzero weight at [{i}, {j}] has no edge marks.", nameof(source));
+                    continue;
+                }
+
+                if (atI == EdgeEndpoint.Arrow && atJ == EdgeEndpoint.Tail)
+                {
+                    throw new ArgumentException(
+                        $"The marks at [{i}, {j}] are (Arrow, Tail); record the directed edge {j} -> {i} at [{j}, {i}].",
+                        nameof(source));
+                }
+
+                if (atI == EdgeEndpoint.Tail && atJ == EdgeEndpoint.Arrow)
+                {
+                    if (!weights[i * d + j])
+                        throw new ArgumentException($"The directed edge {i} -> {j} has a zero weight.", nameof(source));
+                    continue;
+                }
+
+                // A non-directed edge is one edge recorded at both [i, j] and [j, i] as mirror images.
+                if (source[j, i] != atJ || target[j, i] != atI)
+                {
+                    throw new ArgumentException(
+                        $"The non-directed edge at [{i}, {j}] must be mirrored at [{j}, {i}].", nameof(source));
+                }
+
+                if (!weights[i * d + j] && !weights[j * d + i])
+                    throw new ArgumentException($"The edge between {i} and {j} has zero weight in both directions.", nameof(source));
+            }
+        }
+    }
+
+    private void ValidateEdgeUpdate(int a, int b, T weight)
+    {
+        ValidateIndex(a);
+        ValidateIndex(b);
+        if (a == b) throw new ArgumentException("An edge needs two different variables.", nameof(b));
+        if (IsZero(weight)) throw new ArgumentException("An edge weight must be nonzero.", nameof(weight));
     }
 
     private int GetIndex(string variableName)

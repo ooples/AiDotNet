@@ -23,6 +23,9 @@ public sealed class OnnxGraphBuilder
     private int _tensorCounter;
     // Operator sets beyond the default domain, in the order they were first required.
     private readonly List<KeyValuePair<string, long>> _extraOpsets = new();
+    // Shapes of the tensors whose shape a converter reported, so the graph output can be declared with the shape
+    // the graph actually computes.
+    private readonly Dictionary<string, OnnxAxisSpec[]> _tensorShapes = new(StringComparer.Ordinal);
 
     /// <summary>
     /// The tree ensembles written into this graph, by the name of the tensor each one produces, in double precision.
@@ -236,37 +239,101 @@ public sealed class OnnxGraphBuilder
     /// </summary>
     public void AddFloatInput(string name, int[] shape)
     {
-        _graph.Input.Add(MakeFloatValueInfo(name, shape));
+        AddFloatInput(name, ToAxisSpecs(shape));
     }
 
     /// <summary>Declares a float32 graph output. See <see cref="AddFloatInput"/> for shape semantics.</summary>
     public void AddFloatOutput(string name, int[] shape)
     {
-        _graph.Output.Add(MakeFloatValueInfo(name, shape));
+        AddFloatOutput(name, ToAxisSpecs(shape));
     }
 
-    private static ValueInfoProto MakeFloatValueInfo(string name, int[] shape)
+    /// <summary>
+    /// Declares a float32 graph input whose axes are fixed or symbolic (<c>dim_param</c>) and records the shape so
+    /// layer converters can propagate it to their outputs.
+    /// </summary>
+    internal void AddFloatInput(string name, OnnxAxisSpec[] axes)
+    {
+        _graph.Input.Add(MakeFloatValueInfo(name, axes));
+        SetTensorShape(name, axes);
+    }
+
+    /// <summary>
+    /// Declares a float32 graph output. A <see langword="null"/> <paramref name="axes"/> leaves the shape unset, which
+    /// ONNX allows and which is the honest declaration when no converter reported the tensor's shape: a declared
+    /// shape that differs from the one shape inference derives fails <c>onnx.checker</c>.
+    /// </summary>
+    internal void AddFloatOutput(string name, OnnxAxisSpec[]? axes)
+    {
+        _graph.Output.Add(MakeFloatValueInfo(name, axes));
+    }
+
+    /// <summary>Records the shape of a tensor produced in the graph (graph inputs are recorded automatically).</summary>
+    internal void SetTensorShape(string tensorName, OnnxAxisSpec[] axes)
+    {
+        if (string.IsNullOrWhiteSpace(tensorName)) throw new ArgumentNullException(nameof(tensorName));
+        if (axes is null) throw new ArgumentNullException(nameof(axes));
+        _tensorShapes[tensorName] = (OnnxAxisSpec[])axes.Clone();
+    }
+
+    /// <summary>The recorded shape of a tensor, or <see langword="null"/> when no converter reported it.</summary>
+    internal OnnxAxisSpec[]? TryGetTensorShape(string tensorName)
+        => tensorName is not null && _tensorShapes.TryGetValue(tensorName, out var axes) ? (OnnxAxisSpec[])axes.Clone() : null;
+
+    /// <summary>Records that <paramref name="outputName"/> has the same shape as <paramref name="inputName"/> (element-wise ops).</summary>
+    internal void PropagateTensorShape(string inputName, string outputName)
+    {
+        var axes = TryGetTensorShape(inputName);
+        if (axes is not null) SetTensorShape(outputName, axes);
+    }
+
+    /// <summary>
+    /// Records that <paramref name="outputName"/> keeps the leading (batch) axes of <paramref name="inputName"/> and
+    /// replaces the last axis with <paramref name="features"/> (Gemm / MatMul by a [in, features] weight).
+    /// </summary>
+    internal void SetFeatureTensorShape(string inputName, string outputName, int features)
+    {
+        var axes = TryGetTensorShape(inputName);
+        if (axes is null || axes.Length == 0) return;
+        axes[axes.Length - 1] = OnnxAxisSpec.Fixed(features);
+        SetTensorShape(outputName, axes);
+    }
+
+    private static OnnxAxisSpec[] ToAxisSpecs(int[] shape)
+    {
+        if (shape is null) throw new ArgumentNullException(nameof(shape));
+        var axes = new OnnxAxisSpec[shape.Length];
+        for (int i = 0; i < shape.Length; i++)
+        {
+            axes[i] = shape[i] >= 0 ? OnnxAxisSpec.Fixed(shape[i]) : OnnxAxisSpec.Symbolic($"batch_{i}");
+        }
+        return axes;
+    }
+
+    private static ValueInfoProto MakeFloatValueInfo(string name, OnnxAxisSpec[]? axes)
     {
         if (string.IsNullOrWhiteSpace(name)) throw new ArgumentNullException(nameof(name));
-        if (shape is null) throw new ArgumentNullException(nameof(shape));
 
         var tensorType = new TypeProto.Types.Tensor
         {
             ElemType = (int)TensorProto.Types.DataType.Float,
-            Shape = new TensorShapeProto(),
         };
-        for (int i = 0; i < shape.Length; i++)
+        if (axes is not null)
         {
-            var dim = new TensorShapeProto.Types.Dimension();
-            if (shape[i] >= 0)
+            tensorType.Shape = new TensorShapeProto();
+            foreach (var axis in axes)
             {
-                dim.DimValue = shape[i];
+                var dim = new TensorShapeProto.Types.Dimension();
+                if (axis.SymbolicName is not null)
+                {
+                    dim.DimParam = axis.SymbolicName;
+                }
+                else
+                {
+                    dim.DimValue = axis.FixedDim;
+                }
+                tensorType.Shape.Dim.Add(dim);
             }
-            else
-            {
-                dim.DimParam = $"batch_{i}";
-            }
-            tensorType.Shape.Dim.Add(dim);
         }
         return new ValueInfoProto
         {
@@ -275,11 +342,6 @@ public sealed class OnnxGraphBuilder
         };
     }
 
-    /// <summary>
-    /// Adds an ONNX op node with named inputs and outputs and optional attributes.
-    /// Returns the node so callers (rare) can attach extra attributes; most layer
-    /// converters can ignore the return value.
-    /// </summary>
     public NodeProto AddOp(string opType, string[] inputs, string[] outputs, string? name = null)
     {
         if (string.IsNullOrWhiteSpace(opType)) throw new ArgumentNullException(nameof(opType));

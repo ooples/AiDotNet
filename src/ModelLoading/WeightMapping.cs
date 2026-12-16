@@ -92,106 +92,79 @@ public class WeightMapping
     /// Creates weight mapping for Stable Diffusion v1.x VAE.
     /// </summary>
     /// <returns>Weight mapping configured for SD v1.x VAE.</returns>
+    /// <remarks>
+    /// <para>
+    /// Maps the original latent-diffusion (CompVis) autoencoder names - the <c>first_stage_model.*</c> part of an SD
+    /// v1 <c>.ckpt</c>, with or without that prefix, e.g. <c>encoder.down.0.block.0.norm1.weight</c> - and the older
+    /// diffusers attention names (<c>query</c>, <c>key</c>, <c>value</c>, <c>proj_attn</c>) to the diffusers
+    /// <c>AutoencoderKL</c> state-dict names (<c>encoder.down_blocks.0.resnets.0.norm1.weight</c>), which is what
+    /// <see cref="AiDotNet.Diffusion.VAE.VAEEncoder{T}"/> registers and what every diffusers repository ships.
+    /// Diffusers names are not mapped (<see cref="Map"/> returns null), so callers use them as they are.
+    /// </para>
+    /// <para>
+    /// The decoder's up blocks are numbered in opposite directions by the two formats (latent diffusion counts from
+    /// the full-resolution block, diffusers from the bottleneck); the translation assumes SD v1's four levels.
+    /// </para>
+    /// </remarks>
     public static WeightMapping CreateStableDiffusionV1VAE()
     {
+        const int levels = 4;
         var mapping = new WeightMapping();
 
-        // Encoder mappings
-        mapping.AddMapping("encoder.conv_in.weight", "vae.inputConv.weight");
-        mapping.AddMapping("encoder.conv_in.bias", "vae.inputConv.bias");
+        // An SD v1 .ckpt nests the autoencoder under first_stage_model.
+        const string p = @"^(?:first_stage_model\.)?";
+        const string param = @"\.(weight|bias)$";
 
-        // Decoder mappings
-        mapping.AddMapping("decoder.conv_out.weight", "vae.outputConv.weight");
-        mapping.AddMapping("decoder.conv_out.bias", "vae.outputConv.bias");
+        // Latent projections and the convolutions in and out.
+        mapping.AddPatternMapping(p + @"(quant_conv|post_quant_conv)" + param, "$1.$2");
+        mapping.AddPatternMapping(p + @"(encoder|decoder)\.(conv_in|conv_out)" + param, "$1.$2.$3");
+        mapping.AddPatternMapping(p + @"(encoder|decoder)\.norm_out" + param, "$1.conv_norm_out.$2");
 
-        // Latent projections
-        mapping.AddMapping("quant_conv.weight", "vae.quantConv.weight");
-        mapping.AddMapping("quant_conv.bias", "vae.quantConv.bias");
-        mapping.AddMapping("post_quant_conv.weight", "vae.postQuantConv.weight");
-        mapping.AddMapping("post_quant_conv.bias", "vae.postQuantConv.bias");
+        // Encoder stages: residual blocks and the stride-2 downsampling convolution.
+        mapping.AddPatternMapping(
+            p + @"encoder\.down\.(\d+)\.block\.(\d+)\.(norm1|norm2|conv1|conv2)" + param,
+            "encoder.down_blocks.$1.resnets.$2.$3.$4");
+        mapping.AddPatternMapping(
+            p + @"encoder\.down\.(\d+)\.block\.(\d+)\.nin_shortcut" + param,
+            "encoder.down_blocks.$1.resnets.$2.conv_shortcut.$3");
+        mapping.AddPatternMapping(
+            p + @"encoder\.down\.(\d+)\.downsample\.conv" + param,
+            "encoder.down_blocks.$1.downsamplers.0.conv.$2");
 
-        // Pattern mappings for encoder blocks
-        // encoder.down.{level}.block.{block}.norm1.weight -> vae.encoder.down{level}.res{block}.norm1.gamma
-        mapping.AddPatternMapping(
-            @"encoder\.down\.(\d+)\.block\.(\d+)\.norm1\.weight",
-            "vae.encoder.down$1.res$2.norm1.gamma");
-        mapping.AddPatternMapping(
-            @"encoder\.down\.(\d+)\.block\.(\d+)\.norm1\.bias",
-            "vae.encoder.down$1.res$2.norm1.beta");
-        mapping.AddPatternMapping(
-            @"encoder\.down\.(\d+)\.block\.(\d+)\.norm2\.weight",
-            "vae.encoder.down$1.res$2.norm2.gamma");
-        mapping.AddPatternMapping(
-            @"encoder\.down\.(\d+)\.block\.(\d+)\.norm2\.bias",
-            "vae.encoder.down$1.res$2.norm2.beta");
-        mapping.AddPatternMapping(
-            @"encoder\.down\.(\d+)\.block\.(\d+)\.conv1\.weight",
-            "vae.encoder.down$1.res$2.conv1.weight");
-        mapping.AddPatternMapping(
-            @"encoder\.down\.(\d+)\.block\.(\d+)\.conv1\.bias",
-            "vae.encoder.down$1.res$2.conv1.bias");
-        mapping.AddPatternMapping(
-            @"encoder\.down\.(\d+)\.block\.(\d+)\.conv2\.weight",
-            "vae.encoder.down$1.res$2.conv2.weight");
-        mapping.AddPatternMapping(
-            @"encoder\.down\.(\d+)\.block\.(\d+)\.conv2\.bias",
-            "vae.encoder.down$1.res$2.conv2.bias");
+        // Decoder stages, numbered from the other end.
+        for (int level = 0; level < levels; level++)
+        {
+            int block = levels - 1 - level;
+            mapping.AddPatternMapping(
+                p + $@"decoder\.up\.{level}\.block\.(\d+)\.(norm1|norm2|conv1|conv2)" + param,
+                $"decoder.up_blocks.{block}.resnets.$1.$2.$3");
+            mapping.AddPatternMapping(
+                p + $@"decoder\.up\.{level}\.block\.(\d+)\.nin_shortcut" + param,
+                $"decoder.up_blocks.{block}.resnets.$1.conv_shortcut.$2");
+            mapping.AddPatternMapping(
+                p + $@"decoder\.up\.{level}\.upsample\.conv" + param,
+                $"decoder.up_blocks.{block}.upsamplers.0.conv.$1");
+        }
 
-        // Downsample convolutions
+        // Middle blocks: two residual blocks around a single-head self-attention.
         mapping.AddPatternMapping(
-            @"encoder\.down\.(\d+)\.downsample\.conv\.weight",
-            "vae.encoder.down$1.downsample.weight");
+            p + @"(encoder|decoder)\.mid\.block_1\.(norm1|norm2|conv1|conv2)" + param,
+            "$1.mid_block.resnets.0.$2.$3");
         mapping.AddPatternMapping(
-            @"encoder\.down\.(\d+)\.downsample\.conv\.bias",
-            "vae.encoder.down$1.downsample.bias");
+            p + @"(encoder|decoder)\.mid\.block_2\.(norm1|norm2|conv1|conv2)" + param,
+            "$1.mid_block.resnets.1.$2.$3");
+        mapping.AddPatternMapping(p + @"(encoder|decoder)\.mid\.attn_1\.norm" + param, "$1.mid_block.attentions.0.group_norm.$2");
+        mapping.AddPatternMapping(p + @"(encoder|decoder)\.mid\.attn_1\.q" + param, "$1.mid_block.attentions.0.to_q.$2");
+        mapping.AddPatternMapping(p + @"(encoder|decoder)\.mid\.attn_1\.k" + param, "$1.mid_block.attentions.0.to_k.$2");
+        mapping.AddPatternMapping(p + @"(encoder|decoder)\.mid\.attn_1\.v" + param, "$1.mid_block.attentions.0.to_v.$2");
+        mapping.AddPatternMapping(p + @"(encoder|decoder)\.mid\.attn_1\.proj_out" + param, "$1.mid_block.attentions.0.to_out.0.$2");
 
-        // Pattern mappings for decoder blocks
-        mapping.AddPatternMapping(
-            @"decoder\.up\.(\d+)\.block\.(\d+)\.norm1\.weight",
-            "vae.decoder.up$1.res$2.norm1.gamma");
-        mapping.AddPatternMapping(
-            @"decoder\.up\.(\d+)\.block\.(\d+)\.norm1\.bias",
-            "vae.decoder.up$1.res$2.norm1.beta");
-        mapping.AddPatternMapping(
-            @"decoder\.up\.(\d+)\.block\.(\d+)\.norm2\.weight",
-            "vae.decoder.up$1.res$2.norm2.gamma");
-        mapping.AddPatternMapping(
-            @"decoder\.up\.(\d+)\.block\.(\d+)\.norm2\.bias",
-            "vae.decoder.up$1.res$2.norm2.beta");
-        mapping.AddPatternMapping(
-            @"decoder\.up\.(\d+)\.block\.(\d+)\.conv1\.weight",
-            "vae.decoder.up$1.res$2.conv1.weight");
-        mapping.AddPatternMapping(
-            @"decoder\.up\.(\d+)\.block\.(\d+)\.conv1\.bias",
-            "vae.decoder.up$1.res$2.conv1.bias");
-        mapping.AddPatternMapping(
-            @"decoder\.up\.(\d+)\.block\.(\d+)\.conv2\.weight",
-            "vae.decoder.up$1.res$2.conv2.weight");
-        mapping.AddPatternMapping(
-            @"decoder\.up\.(\d+)\.block\.(\d+)\.conv2\.bias",
-            "vae.decoder.up$1.res$2.conv2.bias");
-
-        // Upsample convolutions
-        mapping.AddPatternMapping(
-            @"decoder\.up\.(\d+)\.upsample\.conv\.weight",
-            "vae.decoder.up$1.upsample.weight");
-        mapping.AddPatternMapping(
-            @"decoder\.up\.(\d+)\.upsample\.conv\.bias",
-            "vae.decoder.up$1.upsample.bias");
-
-        // Skip connection convolutions (nin_shortcut)
-        mapping.AddPatternMapping(
-            @"encoder\.down\.(\d+)\.block\.(\d+)\.nin_shortcut\.weight",
-            "vae.encoder.down$1.res$2.skip.weight");
-        mapping.AddPatternMapping(
-            @"encoder\.down\.(\d+)\.block\.(\d+)\.nin_shortcut\.bias",
-            "vae.encoder.down$1.res$2.skip.bias");
-        mapping.AddPatternMapping(
-            @"decoder\.up\.(\d+)\.block\.(\d+)\.nin_shortcut\.weight",
-            "vae.decoder.up$1.res$2.skip.weight");
-        mapping.AddPatternMapping(
-            @"decoder\.up\.(\d+)\.block\.(\d+)\.nin_shortcut\.bias",
-            "vae.decoder.up$1.res$2.skip.bias");
+        // diffusers before 0.14 named the middle attention's projections query/key/value/proj_attn.
+        const string attention = @"^(encoder|decoder)\.mid_block\.attentions\.0\.";
+        mapping.AddPatternMapping(attention + "query" + param, "$1.mid_block.attentions.0.to_q.$2");
+        mapping.AddPatternMapping(attention + "key" + param, "$1.mid_block.attentions.0.to_k.$2");
+        mapping.AddPatternMapping(attention + "value" + param, "$1.mid_block.attentions.0.to_v.$2");
+        mapping.AddPatternMapping(attention + "proj_attn" + param, "$1.mid_block.attentions.0.to_out.0.$2");
 
         return mapping;
     }

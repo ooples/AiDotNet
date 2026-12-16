@@ -233,8 +233,10 @@ public partial class VAEResBlock<T> : LayerBase<T>, IShapeContract
         _silu = new SiLUActivation<T>();
 
         // GroupNorm layers
-        _norm1 = new GroupNormalizationLayer<T>(numGroups, inChannels);
-        _norm2 = new GroupNormalizationLayer<T>(numGroups, outChannels);
+        // Epsilon 1e-6, as the latent-diffusion autoencoder's ResnetBlock2D uses (diffusers resnet_eps), so
+        // pretrained Stable Diffusion VAE weights reproduce their reference activations.
+        _norm1 = new GroupNormalizationLayer<T>(numGroups, inChannels, GroupNormEpsilon);
+        _norm2 = new GroupNormalizationLayer<T>(numGroups, outChannels, GroupNormEpsilon);
 
         // Convolutional layers (3x3 with padding=1 preserves spatial dimensions)
         _conv1 = ConvolutionalLayer<T>.WithInputDepth(
@@ -263,6 +265,28 @@ public partial class VAEResBlock<T> : LayerBase<T>, IShapeContract
                 stride: 1,
                 padding: 0,
                 activationFunction: new IdentityActivation<T>());
+        }
+    }
+
+    /// <summary>The GroupNorm epsilon of the latent-diffusion autoencoder's residual blocks.</summary>
+    internal const double GroupNormEpsilon = 1e-6;
+
+    /// <summary>
+    /// Registers this block's weights under diffusers' <c>ResnetBlock2D</c> state-dict names
+    /// (<c>norm1</c>, <c>conv1</c>, <c>norm2</c>, <c>conv2</c>, and <c>conv_shortcut</c> when the width changes),
+    /// each followed by <c>.weight</c> / <c>.bias</c>.
+    /// </summary>
+    /// <param name="registry">The registry to add the names to.</param>
+    /// <param name="prefix">The block's own name, e.g. <c>encoder.down_blocks.0.resnets.1</c>.</param>
+    internal void RegisterDiffusersParameters(AiDotNet.ModelLoading.ParameterRegistry<T> registry, string prefix)
+    {
+        registry.RegisterLayer($"{prefix}.norm1", _norm1);
+        registry.RegisterLayer($"{prefix}.conv1", _conv1);
+        registry.RegisterLayer($"{prefix}.norm2", _norm2);
+        registry.RegisterLayer($"{prefix}.conv2", _conv2);
+        if (_skipConv is not null)
+        {
+            registry.RegisterLayer($"{prefix}.conv_shortcut", _skipConv);
         }
     }
 

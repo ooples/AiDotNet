@@ -435,6 +435,20 @@ namespace AiDotNet.Tokenization.Algorithms
             return tokens;
         }
 
+        /// <inheritdoc />
+        /// <remarks>A continuation piece (<c>##llo</c>) covers only the characters after its prefix.</remarks>
+        private protected override string GetOffsetSurface(string token)
+        {
+            if (_continuingSubwordPrefix.Length > 0
+                && token.Length > _continuingSubwordPrefix.Length
+                && token.StartsWith(_continuingSubwordPrefix, StringComparison.Ordinal))
+            {
+                return token.Substring(_continuingSubwordPrefix.Length);
+            }
+
+            return base.GetOffsetSurface(token);
+        }
+
         /// <summary>
         /// Cleans up tokens and converts them back to text, as the Hugging Face WordPiece decoder does with
         /// <c>cleanup = true</c> (the BERT default): continuation prefixes are removed, other tokens are joined

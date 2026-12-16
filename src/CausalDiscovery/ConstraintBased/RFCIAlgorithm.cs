@@ -263,6 +263,22 @@ public class RFCIAlgorithm<T> : ConstraintBasedBase<T>
                 edgeMask[i * d + j] = adj[i, j] && (bidirected[i, j] || oriented[i, j] || !oriented[j, i]);
         var W = ApplyEdgeMask(edgeMask, ComputeAbsoluteCorrelationMatrix(data));
 
+        // PAG marks: bidirected i <-> j (latent confounder) is Arrow at both ends, an oriented i -> j is
+        // Tail at i and Arrow at j, and an edge left unoriented is Circle at both ends (i o-o j).
+        var marks = new EdgeEndpoint[d, d];
+        for (int i = 0; i < d; i++)
+        {
+            for (int j = 0; j < d; j++)
+            {
+                if (i == j || !adj[i, j]) continue;
+                if (bidirected[i, j] || bidirected[j, i]) marks[i, j] = EdgeEndpoint.Arrow;
+                else if (oriented[i, j] && !oriented[j, i]) marks[i, j] = EdgeEndpoint.Arrow;
+                else if (oriented[j, i] && !oriented[i, j]) marks[i, j] = EdgeEndpoint.Tail;
+                else marks[i, j] = EdgeEndpoint.Circle;
+            }
+        }
+        DiscoveredEdgeMarks = marks;
+
         return W;
     }
 

@@ -58,9 +58,26 @@ public class ParameterRegistry<T>
     /// </summary>
     /// <param name="prefix">Name prefix for the layer (e.g., "encoder.conv1").</param>
     /// <param name="layer">The layer to register.</param>
+    /// <remarks>
+    /// <para>
+    /// A layer that overrides <see cref="ILayer{T}.GetWeights"/> is registered through it. A
+    /// <see cref="LayerBase{T}"/> that does not (convolutions, normalization layers) is registered from its own
+    /// trainable tensors: the first as <c>weight</c> and the second, if any, as <c>bias</c> - PyTorch's order for
+    /// both (a convolution's kernel and bias, a normalization layer's gamma and beta). Loading writes the values
+    /// into the layer's live tensors.
+    /// </para>
+    /// </remarks>
     public void RegisterLayer(string prefix, ILayer<T> layer)
     {
+        if (layer is null)
+            throw new ArgumentNullException(nameof(layer));
+
         var weights = layer.GetWeights();
+        if (weights is null && layer is LayerBase<T> layerBase && TryRegisterOwnTensors(prefix, layerBase))
+        {
+            return;
+        }
+
         if (weights != null)
         {
             Register(
@@ -79,6 +96,123 @@ public class ParameterRegistry<T>
                 () => layer.GetBiases(),
                 tensor => SetLayerBiases(layer, tensor));
         }
+    }
+
+    /// <summary>
+    /// Registers a layer's own trainable tensors as <c>{prefix}.weight</c> and <c>{prefix}.bias</c>.
+    /// </summary>
+    /// <returns>False when the layer does not hold one or two own tensors, all materialized.</returns>
+    private bool TryRegisterOwnTensors(string prefix, LayerBase<T> layer)
+    {
+        var own = layer.GetOwnTrainableTensorsForWeightLoading();
+        if (own.Count == 0 || own.Count > 2)
+            return false;
+        for (int i = 0; i < own.Count; i++)
+        {
+            if (own[i].Length == 0)
+                return false;
+        }
+
+        RegisterLayerTensor($"{prefix}.weight", layer, 0, own[0]._shape);
+        if (own.Count == 2)
+        {
+            RegisterLayerTensor($"{prefix}.bias", layer, 1, own[1]._shape);
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Registers one of a layer's own trainable tensors under <paramref name="name"/> with the declared
+    /// <paramref name="shape"/>; the value is written into the live tensor in place.
+    /// </summary>
+    /// <param name="name">The parameter name.</param>
+    /// <param name="layer">The layer that owns the tensor.</param>
+    /// <param name="index">The tensor's position among the layer's own trainable tensors.</param>
+    /// <param name="shape">The shape the parameter is published (and its source tensors checked) with. It may differ
+    /// from the live tensor's only in layout, never in element count - e.g. a PyTorch Linear weight [out, in]
+    /// stored in a 1x1 convolution's [out, in, 1, 1] kernel.</param>
+    /// <param name="acceptTrailingUnitDims">When true, a source tensor also matches if it differs from
+    /// <paramref name="shape"/> only by trailing size-1 axes ([out, in] against [out, in, 1, 1]).</param>
+    internal void RegisterLayerTensor(string name, LayerBase<T> layer, int index, int[] shape, bool acceptTrailingUnitDims = false)
+    {
+        if (layer is null)
+            throw new ArgumentNullException(nameof(layer));
+        var declared = (int[])shape.Clone();
+        _parameters[name] = new ParameterAccessor<T>(
+            name,
+            declared,
+            () => WithShape(layer.GetOwnTrainableTensorsForWeightLoading()[index], declared),
+            tensor => layer.OverwriteOwnTrainableTensor(index, tensor.AsSpan()),
+            acceptTrailingUnitDims);
+    }
+
+    /// <summary>
+    /// Registers one parameter that is several layers' own tensors joined along the first (output-channel) axis,
+    /// e.g. a checkpoint's single convolution whose output channels this model computes with separate layers.
+    /// Loading splits the value along that axis, in <paramref name="layers"/> order.
+    /// </summary>
+    /// <param name="name">The parameter name.</param>
+    /// <param name="layers">The layers whose tensors are concatenated, first to last.</param>
+    /// <param name="index">The tensor's position among each layer's own trainable tensors (0 weight, 1 bias).</param>
+    internal void RegisterOutputAxisConcatenation(string name, IReadOnlyList<LayerBase<T>> layers, int index)
+    {
+        if (layers is null || layers.Count == 0)
+            throw new ArgumentException("At least one layer is required.", nameof(layers));
+
+        int[] shape = (int[])layers[0].GetOwnTrainableTensorsForWeightLoading()[index]._shape.Clone();
+        int leading = 0;
+        foreach (var layer in layers)
+        {
+            var part = layer.GetOwnTrainableTensorsForWeightLoading()[index]._shape;
+            if (part.Length != shape.Length)
+                throw new ArgumentException($"'{name}': the parts differ in rank.", nameof(layers));
+            for (int d = 1; d < part.Length; d++)
+            {
+                if (part[d] != shape[d])
+                    throw new ArgumentException($"'{name}': the parts differ beyond the first axis.", nameof(layers));
+            }
+            leading += part[0];
+        }
+        shape[0] = leading;
+
+        _parameters[name] = new ParameterAccessor<T>(
+            name,
+            shape,
+            () =>
+            {
+                var joined = new Tensor<T>(shape);
+                var destination = joined.AsWritableSpan();
+                int offset = 0;
+                foreach (var layer in layers)
+                {
+                    var part = layer.GetOwnTrainableTensorsForWeightLoading()[index];
+                    part.AsSpan().CopyTo(destination.Slice(offset, part.Length));
+                    offset += part.Length;
+                }
+                return joined;
+            },
+            tensor =>
+            {
+                var source = tensor.AsSpan();
+                int offset = 0;
+                foreach (var layer in layers)
+                {
+                    int length = layer.GetOwnTrainableTensorsForWeightLoading()[index].Length;
+                    layer.OverwriteOwnTrainableTensor(index, source.Slice(offset, length));
+                    offset += length;
+                }
+            });
+    }
+
+    // The live tensor when it already has the published shape; otherwise a copy in that shape.
+    private static Tensor<T> WithShape(Tensor<T> live, int[] shape)
+    {
+        if (ShapesMatch(shape, live._shape))
+            return live;
+        var copy = new Tensor<T>(shape);
+        live.AsSpan().CopyTo(copy.AsWritableSpan());
+        return copy;
     }
 
     /// <summary>
@@ -108,7 +242,8 @@ public class ParameterRegistry<T>
                 fullName,
                 kvp.Value.Shape,
                 kvp.Value.Getter,
-                kvp.Value.Setter);
+                kvp.Value.Setter,
+                kvp.Value.AcceptTrailingUnitDims);
         }
     }
 
@@ -150,7 +285,9 @@ public class ParameterRegistry<T>
         // Validate shape
         var expectedShape = accessor.Shape;
         var actualShape = value._shape;
-        if (!ShapesMatch(expectedShape, actualShape))
+        if (!ShapesMatch(expectedShape, actualShape)
+            && !(accessor.AcceptTrailingUnitDims
+                 && ShapesMatch(TrimTrailingUnitDims(expectedShape), TrimTrailingUnitDims(actualShape))))
         {
             throw new ArgumentException(
                 $"Shape mismatch for '{name}': expected [{string.Join(", ", expectedShape)}], " +
@@ -272,6 +409,18 @@ public class ParameterRegistry<T>
         return result;
     }
 
+    private static int[] TrimTrailingUnitDims(int[] shape)
+    {
+        int rank = shape.Length;
+        while (rank > 1 && shape[rank - 1] == 1)
+            rank--;
+        if (rank == shape.Length)
+            return shape;
+        var trimmed = new int[rank];
+        Array.Copy(shape, trimmed, rank);
+        return trimmed;
+    }
+
     private static bool ShapesMatch(int[] expected, int[] actual)
     {
         if (expected.Length != actual.Length)
@@ -361,11 +510,15 @@ internal class ParameterAccessor<T>
     public Func<Tensor<T>?> Getter { get; }
     public Action<Tensor<T>> Setter { get; }
 
-    public ParameterAccessor(string name, int[] shape, Func<Tensor<T>?> getter, Action<Tensor<T>> setter)
+    /// <summary>Whether a source tensor that differs from <see cref="Shape"/> only by trailing size-1 axes matches.</summary>
+    public bool AcceptTrailingUnitDims { get; }
+
+    public ParameterAccessor(string name, int[] shape, Func<Tensor<T>?> getter, Action<Tensor<T>> setter, bool acceptTrailingUnitDims = false)
     {
         Name = name;
         Shape = shape;
         Getter = getter;
         Setter = setter;
+        AcceptTrailingUnitDims = acceptTrailingUnitDims;
     }
 }

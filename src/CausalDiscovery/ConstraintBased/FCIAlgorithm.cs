@@ -210,7 +210,9 @@ public class FCIAlgorithm<T> : ConstraintBasedBase<T>
         {
             for (int j = 0; j < d; j++)
             {
-                arrowMask[i * d + j] = adj[i, j] && edgeMark[i, j] == 2;
+                // A tail at j carries no weight from i to j, except on an undirected (tail-tail) edge,
+                // which keeps |corr| in both directions.
+                arrowMask[i * d + j] = adj[i, j] && (edgeMark[i, j] == 2 || (edgeMark[i, j] == 1 && edgeMark[j, i] == 1));
                 uncertainMask[i * d + j] = adj[i, j] && edgeMark[i, j] == 3;
             }
         }
@@ -221,6 +223,19 @@ public class FCIAlgorithm<T> : ConstraintBasedBase<T>
         var W = Engine.TensorAdd(
             Tensor<T>.FromMatrix(ApplyEdgeMask(arrowMask, absCorrelation)),
             Tensor<T>.FromMatrix(ApplyEdgeMask(uncertainMask, halfCorrelation))).ToMatrix();
+
+        // The PAG's endpoint marks: edgeMark[i, j] is the mark at the j end (1 tail, 2 arrowhead, 3 circle).
+        var marks = new EdgeEndpoint[d, d];
+        for (int i = 0; i < d; i++)
+            for (int j = 0; j < d; j++)
+                if (i != j && adj[i, j])
+                    marks[i, j] = edgeMark[i, j] switch
+                    {
+                        1 => EdgeEndpoint.Tail,
+                        2 => EdgeEndpoint.Arrow,
+                        _ => EdgeEndpoint.Circle
+                    };
+        DiscoveredEdgeMarks = marks;
 
         return W;
     }

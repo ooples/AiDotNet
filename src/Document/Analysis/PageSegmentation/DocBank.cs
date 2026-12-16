@@ -408,18 +408,10 @@ public partial class DocBank<T> : DocumentNeuralNetworkBase<T>, IPageSegmenter<T
 
     private IReadOnlyList<int> ComputeReadingOrder(IReadOnlyList<DocumentRegion<T>> regions)
     {
-        // Simple reading order: top-to-bottom in ~50px rows, then left-to-right.
+        // Regions are grouped into text lines by vertical overlap, lines read top to bottom and regions left to
+        // right. Fixed 50 px row bands split any line whose centre crossed a band midpoint (issue #2949).
         if (regions.Count == 0) return Array.Empty<int>();
-        var boxes = new Tensor<T>(regions.SelectMany(r => r.BoundingBox.ToArray().Take(4)).ToArray(), new[] { regions.Count, 4 });
-        double[] Center(int lo) => Engine.TensorMultiplyScalar(Engine.TensorAdd(
-            Engine.TensorSlice(boxes, new[] { 0, lo }, new[] { regions.Count, 1 }),
-            Engine.TensorSlice(boxes, new[] { 0, lo + 2 }, new[] { regions.Count, 1 })), NumOps.FromDouble(0.5)).Cast<double>().ToArray();
-        double[] centerX = Center(0), centerY = Center(1);
-
-        return Enumerable.Range(0, regions.Count)
-            .OrderBy(i => Math.Round(centerY[i] / 50) * 50)
-            .ThenBy(i => centerX[i])
-            .ToList();
+        return DocumentTensorOps.GeometricReadingOrder(regions.Select(r => r.BoundingBox).ToList());
     }
 
     #endregion

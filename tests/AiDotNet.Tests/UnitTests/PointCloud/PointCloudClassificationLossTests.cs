@@ -24,12 +24,23 @@ public class PointCloudClassificationLossTests
     public async Task PointNet_DefaultLoss_IsCrossEntropyWithLogits_AndTrains()
     {
         await Task.Yield();
-        var pn = new PointNet<double>(3);
+        // Seeded: unseeded weights sometimes start with a confidently correct prediction (loss ~1e-11), after which
+        // any step raises the loss, so the run-to-run outcome was random.
+        var pn = new PointNet<double>(
+            new PointNetOptions { NumClasses = 3 },
+            lossFunction: null,
+            modelOptions: new AiDotNet.PointCloud.Options.PointNetOptions { Seed = 42 });
         Assert.IsType<CrossEntropyWithLogitsLoss<double>>(pn.DefaultLossFunction);
 
         var cloud = Cloud();
+        // The target is the class the untrained head scores lowest: an untrained max-pooled head can already put all of
+        // its mass on one class, where the cross-entropy of that class is exactly 0 and has no gradient to follow.
+        var logits = pn.Predict(cloud);
+        int lowest = 0;
+        for (int i = 1; i < logits.Length; i++)
+            if (logits[i] < logits[lowest]) lowest = i;
         var target = new Tensor<double>(new[] { 1, 3 });
-        target[1] = 1;
+        target[lowest] = 1;
 
         pn.Train(cloud, target);
         double first = pn.GetLastLoss();
@@ -38,7 +49,8 @@ public class PointCloudClassificationLossTests
         double last = pn.GetLastLoss();
 
         // CrossEntropyWithLogits is non-negative and moves; the old probability-input loss sat at a constant 16.118.
-        Assert.True(first >= 0 && last >= 0);
+        Assert.True(first > 0 && last >= 0, $"loss {first} -> {last}");
+        Assert.True(Math.Abs(first - 16.118) > 1e-3, $"loss is the old constant: {first}");
         Assert.True(last < first, $"loss did not decrease: {first} -> {last}");
     }
 

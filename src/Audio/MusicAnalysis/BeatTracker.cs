@@ -219,86 +219,198 @@ public class BeatTracker<T> : MusicAnalysisBase<T>
         return Math.Max(_options.MinTempo, Math.Min(tempo, _options.MaxTempo));
     }
 
+    /// <summary>
+    /// Ellis's (2007) dynamic-programming beat tracker as librosa's <c>beat_track</c> runs it: the onset envelope,
+    /// normalized by its standard deviation and smoothed by a Gaussian of the beat period, is the local score; a beat at
+    /// frame t chains to the best earlier beat in <c>[t - 2p, t - p/2]</c>, scored as its cumulative score plus the
+    /// log-domain tempo penalty <c>-tightness * log(d / p)^2</c>; the chain is read back from the last strong local
+    /// maximum of the cumulative score, and weak leading and trailing beats are trimmed.
+    /// </summary>
+    /// <remarks>
+    /// Restricting predecessors to <c>[t - 2p, t - p/2]</c> is what keeps consecutive beats at least half a period apart.
+    /// The tightness is <c>0.5 / TempoFlexibility^2</c>, so <c>-tightness * log(d / p)^2</c> is, to first order in
+    /// <c>(d - p) / p</c>, the log of the Gaussian with relative standard deviation
+    /// <see cref="BeatTrackerOptions.TempoFlexibility"/>.
+    /// </remarks>
     private List<double> TrackBeats(Tensor<T> onsetEnvelope, double tempo)
     {
         var beatTimes = new List<double>();
-
         double frameRate = _options.SampleRate / (double)_options.HopLength;
-        double beatPeriod = 60.0 / tempo; // seconds
-        double beatPeriodFrames = beatPeriod * frameRate;
+        double[] envelope = onsetEnvelope.Cast<double>().Data.Span.ToArray();
+        int numFrames = envelope.Length;
+        if (numFrames == 0 || !envelope.Any(value => value != 0.0) || !(tempo > 0))
+            return beatTimes;
 
-        // Dynamic programming beat tracking
-        int numFrames = onsetEnvelope.Length;
-        var score = new T[numFrames];
-        var predecessor = new int[numFrames];
+        // numpy's round (half to even), as Math.Round.
+        int period = Math.Max(1, (int)Math.Round(60.0 * frameRate / tempo));
+        var localScore = BeatLocalScore(envelope, period);
 
-        // Initialize
-        for (int i = 0; i < numFrames; i++)
+        int windowStart = -2 * period;
+        int windowEnd = -(int)Math.Round(period / 2.0);
+        int windowLength = Math.Max(0, windowEnd - windowStart + 1);
+        // -tightness * log(d/p)^2 with tightness = 0.5 / flexibility^2, computed as -0.5 * (log(d/p) / flexibility)^2 so a
+        // tiny flexibility cannot overflow the reciprocal. Zero flexibility is the limit: only the exact period is allowed.
+        double flexibility = _options.TempoFlexibility;
+        var transitionWeight = new double[windowLength];
+        for (int k = 0; k < windowLength; k++)
         {
-            predecessor[i] = -1;
+            double ratio = Math.Log(-(windowStart + k) / (double)period);
+            if (flexibility > 0)
+            {
+                double standardized = ratio / flexibility;
+                transitionWeight[k] = -0.5 * standardized * standardized;
+            }
+            else
+            {
+                transitionWeight[k] = ratio == 0.0 ? 0.0 : double.NegativeInfinity;
+            }
         }
 
-        // Gaussian penalty for tempo deviation by beat distance d (penalize deviation from the expected
-        // beat period), laid out for d = lookBack .. 1 so a window of previous frames lines up with it
-        int lookBack = (int)(beatPeriodFrames * 2);
-        int maxWindow = Math.Max(0, lookBack);
-        var penaltyByDistance = TempoPenaltyByDistance(Engine, maxWindow, beatPeriodFrames, _options.TempoFlexibility);
+        double maxLocalScore = double.NegativeInfinity;
+        foreach (double value in localScore) maxLocalScore = Math.Max(maxLocalScore, value);
 
-        // Forward pass: score[i] = envelope[i] + the first largest positive score[j] * penalty(i - j)
-        var noPrevious = new Tensor<T>([1]);
-        for (int i = 0; i < numFrames; i++)
+        var cumulative = new double[numFrames];
+        var backlink = new int[numFrames];
+        bool firstBeat = true;
+        for (int t = 0; t < numFrames; t++)
         {
-            var current = Engine.TensorSlice(onsetEnvelope, [i], [1]);
-            int start = Math.Max(0, i - lookBack);
-            int window = i - start;
-            if (window > 0)
+            // Predecessors before the first frame contribute only the transition weight (librosa's zero padding).
+            double best = double.NegativeInfinity;
+            int bestOffset = windowStart;
+            for (int k = 0; k < windowLength; k++)
             {
-                var previous = new T[window];
-                Array.Copy(score, start, previous, 0, window);
-                var transition = Engine.TensorMultiply(
-                    new Tensor<T>(previous, [window]), Engine.TensorSlice(penaltyByDistance, [maxWindow - window], [window]));
-                int best = AudioEngineOps.FirstArgMaxSequential(Engine, Engine.Concat(new[] { noPrevious, transition }, 0));
-                if (best > 0)
+                int j = t + windowStart + k;
+                double candidate = transitionWeight[k] + (j >= 0 ? cumulative[j] : 0.0);
+                if (candidate > best)
                 {
-                    current = Engine.TensorAdd(current, Engine.TensorSlice(transition, [best - 1], [1]));
-                    predecessor[i] = start + best - 1;
+                    best = candidate;
+                    bestOffset = j;
                 }
             }
-            score[i] = Engine.TensorSum(current);
+
+            cumulative[t] = localScore[t] + (windowLength > 0 ? best : 0.0);
+            if (windowLength == 0 || (firstBeat && localScore[t] < 0.01 * maxLocalScore))
+            {
+                backlink[t] = -1;
+            }
+            else
+            {
+                backlink[t] = bestOffset;
+                firstBeat = false;
+            }
         }
 
-        // Backtrack to find beats: start from the last frame (scanning backwards) with the largest positive score
-        int last = 0;
-        int firstScanned = Math.Max(0, numFrames - (int)beatPeriodFrames);
-        int scanned = numFrames - firstScanned;
-        if (scanned > 0)
-        {
-            var backwards = new T[scanned];
-            Array.Copy(score, firstScanned, backwards, 0, scanned);
-            Array.Reverse(backwards);
-            int best = AudioEngineOps.FirstArgMaxSequential(
-                Engine, Engine.Concat(new[] { noPrevious, new Tensor<T>(backwards, [scanned]) }, 0));
-            if (best > 0)
-                last = numFrames - best;
-        }
+        var beats = new List<int>();
+        for (int frame = LastBeat(cumulative); frame >= 0; frame = backlink[frame])
+            beats.Add(frame);
+        beats.Reverse();
 
-        var beatFrames = new List<int>();
-        int frame = last;
-        while (frame >= 0)
-        {
-            beatFrames.Add(frame);
-            frame = predecessor[frame];
-        }
-
-        beatFrames.Reverse();
-
-        // Convert to times
-        foreach (int beatFrame in beatFrames)
-        {
+        foreach (int beatFrame in TrimBeats(localScore, beats))
             beatTimes.Add(beatFrame / frameRate);
+        return beatTimes;
+    }
+
+    /// <summary>
+    /// The onset envelope divided by its sample standard deviation and convolved ("same") with
+    /// <c>exp(-0.5 * (m * 32 / p)^2)</c>, m = -p .. p.
+    /// </summary>
+    private static double[] BeatLocalScore(double[] envelope, int period)
+    {
+        int n = envelope.Length;
+        double mean = 0;
+        foreach (double value in envelope) mean += value;
+        mean /= n;
+        double squares = 0;
+        foreach (double value in envelope) squares += (value - mean) * (value - mean);
+        double std = n > 1 ? Math.Sqrt(squares / (n - 1)) : 0.0;
+        double scale = std > 0 ? 1.0 / std : 1.0;
+
+        var window = new double[2 * period + 1];
+        for (int m = -period; m <= period; m++)
+        {
+            double x = m * 32.0 / period;
+            window[m + period] = Math.Exp(-0.5 * x * x);
         }
 
-        return beatTimes;
+        var score = new double[n];
+        for (int i = 0; i < n; i++)
+        {
+            double sum = 0;
+            int lo = Math.Max(-period, -i), hi = Math.Min(period, n - 1 - i);
+            for (int m = lo; m <= hi; m++) sum += envelope[i + m] * window[m + period];
+            score[i] = sum * scale;
+        }
+
+        return score;
+    }
+
+    /// <summary>
+    /// The last local maximum of the cumulative score above half the median of all its local maxima (librosa
+    /// <c>__last_beat</c>); the global maximum when there is no local maximum.
+    /// </summary>
+    private static int LastBeat(double[] cumulative)
+    {
+        int n = cumulative.Length;
+        var isMax = new bool[n];
+        var maxima = new List<double>();
+        for (int i = 0; i < n; i++)
+        {
+            double previous = cumulative[Math.Max(0, i - 1)], next = cumulative[Math.Min(n - 1, i + 1)];
+            isMax[i] = cumulative[i] > previous && cumulative[i] >= next;
+            if (isMax[i]) maxima.Add(cumulative[i]);
+        }
+
+        if (maxima.Count > 0)
+        {
+            maxima.Sort();
+            int middle = maxima.Count / 2;
+            double median = maxima.Count % 2 == 1 ? maxima[middle] : 0.5 * (maxima[middle - 1] + maxima[middle]);
+            for (int i = n - 1; i >= 0; i--)
+                if (isMax[i] && cumulative[i] * 2 > median) return i;
+        }
+
+        int best = 0;
+        for (int i = 1; i < n; i++) if (cumulative[i] > cumulative[best]) best = i;
+        return best;
+    }
+
+    /// <summary>
+    /// Drops weak leading and trailing beats (librosa <c>__trim_beats</c> with trim): the local score at the beats,
+    /// smoothed by a 5-point Hann window, must exceed half its root mean square; the beats from the first such beat
+    /// through the last such beat are kept.
+    /// </summary>
+    private static List<int> TrimBeats(double[] localScore, List<int> beats)
+    {
+        int count = beats.Count;
+        if (count == 0) return beats;
+        var hann = new[] { 0.0, 0.5, 1.0, 0.5, 0.0 };
+        var smooth = new double[count];
+        double squares = 0;
+        for (int i = 0; i < count; i++)
+        {
+            double sum = 0;
+            for (int m = -2; m <= 2; m++)
+            {
+                int j = i + m;
+                if (j >= 0 && j < count) sum += localScore[beats[j]] * hann[2 - m];
+            }
+
+            smooth[i] = sum;
+            squares += sum * sum;
+        }
+
+        double threshold = 0.5 * Math.Sqrt(squares / count);
+        int first = -1, last = -1;
+        for (int i = 0; i < count; i++)
+        {
+            if (smooth[i] > threshold)
+            {
+                if (first < 0) first = i;
+                last = i;
+            }
+        }
+
+        return first < 0 ? new List<int>() : beats.GetRange(first, last - first + 1);
     }
 
     /// <summary>
