@@ -178,6 +178,14 @@ namespace AiDotNet.Tokenization.Core
         }
 
         /// <summary>
+        /// Encodes multiple texts into tokens.
+        /// </summary>
+        public virtual List<TokenizationResult> EncodeBatch(List<string> texts, EncodingOptions? options = null)
+        {
+            return texts.Select(text => Encode(text, options)).ToList();
+        }
+
+        /// <summary>
         /// Gets the number of positions <see cref="AddSpecialTokensToSequence"/> adds, which truncation reserves so the
         /// complete sequence fits <see cref="EncodingOptions.MaxLength"/>. The default counts the tokens
         /// <see cref="AddSpecialTokensToSequence"/> adds to an empty sequence (two for <c>[CLS]</c> and <c>[SEP]</c>,
@@ -252,7 +260,7 @@ namespace AiDotNet.Tokenization.Core
                 return position;
             }
 
-            (int Start, int End) Span(int start, int endExclusive)
+            (int Start, int End) TokenSpan(int start, int endExclusive)
             {
                 int originalEnd = origin[endExclusive - 1] + 1;
                 // Characters the folding removed (combining accents) belong to the token they follow.
@@ -270,7 +278,7 @@ namespace AiDotNet.Tokenization.Core
                 while (end < limit && end < haystack.Length && !char.IsWhiteSpace(haystack[end]))
                     end++;
                 offsets[pendingIndex] = end > pendingStart
-                    ? Span(pendingStart, end)
+                    ? TokenSpan(pendingStart, end)
                     : (pendingStart < origin.Count ? (origin[pendingStart], origin[pendingStart]) : (text.Length, text.Length));
                 cursor = Math.Max(cursor, end);
                 pendingIndex = -1;
@@ -331,7 +339,7 @@ namespace AiDotNet.Tokenization.Core
                 }
 
                 ClosePending(start);
-                offsets.Add(Span(start, start + length));
+                offsets.Add(TokenSpan(start, start + length));
                 cursor = start + length;
             }
 
