@@ -11,9 +11,9 @@ namespace AiDotNet.Tests.UnitTests.Regression;
 
 /// <summary>
 /// Issue #2970 bug 1: the L2 penalty scaled the gradient and the Hessian by the same factor, which leaves the Newton
-/// step H^-1 g unchanged, so the penalty never reached the coefficients. The reference is scikit-learn's
-/// LogisticRegression(C = 1 / (n lambda)) objective, mean cross-entropy + lambda / 2 ||W||^2 over the non-intercept
-/// weights of all classes, minimized with scipy BFGS to gradient 1e-12 on the data below (lambda = 0.1).
+/// step H^-1 g unchanged, so the penalty never reached the coefficients. The reference is scikit-learn 1.10's
+/// LogisticRegression(C = 1 / (n lambda), solver="newton-cg", tol=1e-12), whose objective is mean cross-entropy +
+/// lambda / 2 ||W||^2 over the non-intercept weights of all classes, on the data below (lambda = 0.1).
 /// </summary>
 public class MultinomialLogisticRegressionL2Tests
 {
@@ -42,11 +42,11 @@ public class MultinomialLogisticRegressionL2Tests
         // Without the penalty row 0 is [0.0207, 0.3626, 0.6167]; the penalized optimum moves it toward uniform.
         var expected = new[]
         {
-            new[] { 0.06868418275320542, 0.3709190367566941, 0.5603967804901006 },
-            new[] { 0.6567759721712635, 0.25222707164322056, 0.09099695618551598 },
-            new[] { 0.19181044631546917, 0.41707023673728044, 0.39111931694725044 },
-            new[] { 0.26793112498456007, 0.40871729745541924, 0.3233515775600207 },
-            new[] { 0.07514878129676208, 0.3922746694018921, 0.5325765493013458 }
+            new[] { 0.06868418051168307, 0.3709190334151563, 0.5603967860731607 },
+            new[] { 0.6567759762116773, 0.2522270714852598, 0.09099695230306287 },
+            new[] { 0.1918104441097266, 0.41707023742947397, 0.39111931846079934 },
+            new[] { 0.2679311232157762, 0.4087172984672091, 0.3233515783170148 },
+            new[] { 0.07514877989235468, 0.3922746711939979, 0.5325765489136474 }
         };
         var probabilities = model.PredictProbabilities(x);
         for (int i = 0; i < expected.Length; i++)

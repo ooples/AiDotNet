@@ -128,9 +128,9 @@ public class PerceptronClassifier<T> : LinearClassifierBase<T>
             throw new InvalidOperationException("Failed to initialize weights.");
         }
 
+        BeginPenalizedFit();
         T eta = NumOps.FromDouble(Options.LearningRate);
         T alpha = NumOps.FromDouble(Options.Alpha);
-        bool hasAlpha = NumOps.Compare(alpha, NumOps.Zero) > 0;
 
         // Training loop
         for (int epoch = 0; epoch < Options.MaxIterations; epoch++)
@@ -140,14 +140,9 @@ public class PerceptronClassifier<T> : LinearClassifierBase<T>
 
             foreach (int i in indices)
             {
-                // Penalty per sample, as scikit-learn's Perceptron (SGD with the perceptron loss) applies it.
-                if (hasAlpha)
-                {
-                    ApplyPenaltyStep(eta, alpha);
-                }
-
-                // Misclassification (margin <= 0) updates w = w + eta * y * x
-                if (PerceptronStep(GetSample(x, i), yBinary[i], eta))
+                // Misclassification (margin <= 0) updates w = w + eta * y * x, with the penalty applied per sample in
+                // scikit-learn's order (Perceptron is SGD with the perceptron loss)
+                if (PerceptronStep(GetSample(x, i), yBinary[i], eta, alpha))
                 {
                     numErrors++;
                 }
@@ -164,21 +159,24 @@ public class PerceptronClassifier<T> : LinearClassifierBase<T>
     /// <summary>
     /// One perceptron update on a single sample; returns true when the sample was misclassified.
     /// </summary>
-    private bool PerceptronStep(Vector<T> sample, T target, T eta)
+    private bool PerceptronStep(Vector<T> sample, T target, T eta, T alpha)
     {
         T margin = NumOps.Multiply(target, DecisionFunction(sample));
-        if (NumOps.Compare(margin, NumOps.Zero) > 0)
+        bool misclassified = NumOps.Compare(margin, NumOps.Zero) <= 0;
+
+        // scikit-learn's order: the margin at the current weights, the L2 shrink, the data step, the L1 penalty.
+        ApplyL2PenaltyPart(eta, alpha);
+        if (misclassified)
         {
-            return false;
+            T scale = NumOps.Multiply(eta, target);
+            AddScaledSample(sample, scale);
+            if (Options.FitIntercept)
+            {
+                Intercept = NumOps.Add(Intercept, scale);
+            }
         }
 
-        T scale = NumOps.Multiply(eta, target);
-        AddScaledSample(sample, scale);
-        if (Options.FitIntercept)
-        {
-            Intercept = NumOps.Add(Intercept, scale);
-        }
-
-        return true;
+        ApplyL1PenaltyPart(eta, alpha);
+        return misclassified;
     }
 }

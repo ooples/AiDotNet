@@ -223,9 +223,9 @@ public abstract partial class LinearClassifierBase<T> : ProbabilisticClassifierB
     /// Applies one L1 (truncated-gradient) penalty step to the weights: w = sign(w) max(0, |w| - lr alpha).
     /// </summary>
     /// <remarks>
-    /// The step is clipped at zero, as in scikit-learn's SGD, so a weight the penalty drives to zero stays
-    /// there instead of oscillating around it. Call it once per sample update so that <paramref name="alpha"/>
-    /// weighs the penalty against the mean loss, matching scikit-learn's <c>alpha</c>.
+    /// The step is clipped at zero, so a weight the penalty drives to zero stays there instead of oscillating
+    /// around it. The built-in stochastic learners use the cumulative form instead (<see cref="ApplyL1PenaltyPart"/>,
+    /// scikit-learn's), which also remembers how much penalty each weight has already absorbed.
     /// </remarks>
     protected void ApplyL1Gradient(T learningRate, T alpha)
     {
@@ -256,23 +256,87 @@ public abstract partial class LinearClassifierBase<T> : ProbabilisticClassifierB
         Weights = Engine.Multiply(Weights, shrink);
     }
 
+    // Cumulative L1 penalty state of the current fit (Tsuruoka, Tsujii and Ananiadou 2009, as scikit-learn's SGD):
+    // the total L1 penalty every weight could have received so far, and the penalty each weight actually received.
+    private double _totalL1Penalty;
+    private Tensor<T>? _receivedL1Penalty;
+
     /// <summary>
-    /// Applies the configured <see cref="LinearClassifierOptions{T}.Penalty"/> for one sample update.
+    /// The share of <see cref="LinearClassifierOptions{T}.Alpha"/> that goes to the L1 term: 1 for L1, 0 for L2 and
+    /// none, <see cref="LinearClassifierOptions{T}.L1Ratio"/> for the elastic net (scikit-learn's l1_ratio).
+    /// </summary>
+    private double L1Share => Options.Penalty switch
+    {
+        LinearPenalty.L1 => 1.0,
+        LinearPenalty.ElasticNet => Options.L1Ratio,
+        _ => 0.0
+    };
+
+    /// <summary>
+    /// Starts a stochastic fit: validates the penalty options and clears the cumulative L1 penalty state.
+    /// </summary>
+    private protected void BeginPenalizedFit()
+    {
+        if (Options.Penalty == LinearPenalty.ElasticNet && !(Options.L1Ratio >= 0.0 && Options.L1Ratio <= 1.0))
+        {
+            throw new ArgumentOutOfRangeException(nameof(Options.L1Ratio), Options.L1Ratio,
+                "L1Ratio must lie in [0, 1].");
+        }
+
+        _totalL1Penalty = 0.0;
+        _receivedL1Penalty = null;
+    }
+
+    /// <summary>
+    /// The L2 part of the per-sample penalty step, applied after the sample's loss gradient is computed and before
+    /// the data step: w = w max(0, 1 - (1 - l1_ratio) lr alpha), as scikit-learn's SGD.
     /// </summary>
     /// <remarks>
-    /// Stochastic learners (SGD, perceptron) take one data step per sample, so the penalty is applied per
-    /// sample too. Applying it once per epoch made <c>Alpha</c> about n/2 times weaker than documented.
+    /// Stochastic learners (SGD, perceptron) take one data step per sample, so the penalty is applied per sample
+    /// too, which makes the objective alpha (l1_ratio ||w||_1 + (1 - l1_ratio) / 2 ||w||^2) + mean loss. Applying it
+    /// once per epoch made <c>Alpha</c> about n/2 times weaker than documented.
     /// </remarks>
-    private protected void ApplyPenaltyStep(T learningRate, T alpha)
+    private protected void ApplyL2PenaltyPart(T learningRate, T alpha)
     {
-        if (Options.Penalty == LinearPenalty.L2)
+        if (Options.Penalty == LinearPenalty.L2 || Options.Penalty == LinearPenalty.ElasticNet)
         {
-            ApplyL2Gradient(learningRate, alpha);
+            ApplyL2Gradient(learningRate, NumOps.Multiply(alpha, NumOps.FromDouble(1.0 - L1Share)));
         }
-        else if (Options.Penalty == LinearPenalty.L1)
+    }
+
+    /// <summary>
+    /// The L1 part of the per-sample penalty step, applied after the data step: scikit-learn's cumulative L1
+    /// penalty. The total penalty u grows by l1_ratio lr alpha per sample, and each weight is pulled toward zero by
+    /// the part of u it has not yet received, clipped at zero.
+    /// </summary>
+    /// <remarks>
+    /// Unlike a plain truncated-gradient step, the cumulative form remembers how much penalty each weight has
+    /// absorbed, so a weight that a noisy data step pushes away from zero is pulled back by the full outstanding
+    /// penalty, and the weights of irrelevant features end at exactly zero.
+    /// </remarks>
+    private protected void ApplyL1PenaltyPart(T learningRate, T alpha)
+    {
+        double share = L1Share;
+        if (Weights is null || Weights.Length == 0 || share <= 0.0)
         {
-            ApplyL1Gradient(learningRate, alpha);
+            return;
         }
+
+        _totalL1Penalty += share * NumOps.ToDouble(learningRate) * NumOps.ToDouble(alpha);
+        T total = NumOps.FromDouble(_totalL1Penalty);
+        var engine = Engine;
+        var w = Weights.AsTensor();
+        var received = _receivedL1Penalty ?? new Tensor<T>(new[] { Weights.Length });
+
+        // w > 0: max(0, w - (u + q)); w < 0: min(0, w + (u - q)); w = 0 stays.
+        var shrunkPositive = engine.TensorClampMin(engine.TensorSubtract(w, engine.TensorAddScalar(received, total)), NumOps.Zero);
+        var raisedNegative = engine.TensorAdd(w, engine.ScalarMinusTensor(total, received));
+        var clippedNegative = engine.TensorSubtract(raisedNegative, engine.TensorClampMin(raisedNegative, NumOps.Zero));
+        var updated = engine.TensorWhere(engine.TensorGreaterThan(w, NumOps.Zero), shrunkPositive,
+            engine.TensorWhere(engine.TensorLessThan(w, NumOps.Zero), clippedNegative, w));
+
+        _receivedL1Penalty = engine.TensorAdd(received, engine.TensorSubtract(updated, w));
+        Weights = updated.ToVector();
     }
 
     /// <summary>

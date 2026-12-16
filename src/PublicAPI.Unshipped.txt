@@ -28462,3 +28462,5 @@ AiDotNet.CurriculumLearning.Schedulers.PolynomialScheduler<T>.PolynomialSchedule
 AiDotNet.CurriculumLearning.Schedulers.StepScheduler<T>.StepScheduler(int totalEpochs, int numSteps = 5, double? minFraction = null, double? maxFraction = null) -> void
 *REMOVED*AiDotNet.UncertaintyQuantification.Calibration.TemperatureScaling<T>.Calibrate(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! logits, AiDotNet.Tensors.LinearAlgebra.Vector<int>! labels, double learningRate = 0.01, int maxIterations = 100) -> void
 AiDotNet.UncertaintyQuantification.Calibration.TemperatureScaling<T>.Calibrate(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! logits, AiDotNet.Tensors.LinearAlgebra.Vector<int>! labels, int maxIterations = 100) -> void
+AiDotNet.Models.Options.LinearClassifierOptions<T>.L1Ratio.get -> double
+AiDotNet.Models.Options.LinearClassifierOptions<T>.L1Ratio.set -> void

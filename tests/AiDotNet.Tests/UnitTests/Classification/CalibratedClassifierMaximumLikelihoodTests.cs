@@ -13,7 +13,7 @@ namespace AiDotNet.Tests.UnitTests.Classification;
 /// Issue #2972 bug 3: Platt and beta calibration ran 1,000 fixed-size gradient-descent steps from zero and stopped short
 /// of the maximum-likelihood fit (Platt intercept 0.146 where the MLE is 0.320). They are 2- and 3-parameter logistic
 /// regressions, now solved by Newton's method to convergence as scikit-learn's _sigmoid_calibration does. The references
-/// are the exact MLEs (scipy BFGS to gradient 1e-11) on the designs [logit(p), 1] and [log p, -log(1 - p), 1].
+/// are statsmodels 0.15's Logit MLEs (Newton, tol 1e-14) on the designs [logit(p), 1] and [log p, -log(1 - p), 1].
 /// </summary>
 public class CalibratedClassifierMaximumLikelihoodTests
 {
@@ -46,8 +46,8 @@ public class CalibratedClassifierMaximumLikelihoodTests
             new CalibratedClassifierOptions<double> { CalibrationMethod = ProbabilityCalibrationMethod.PlattScaling, Seed = 1 });
         model.Train(x, y);
 
-        Assert.Equal(1.6264830005661042, Info(model, "PlattA"), 6);
-        Assert.Equal(0.6722553096416857, Info(model, "PlattB"), 6);
+        Assert.Equal(1.6264830005023534, Info(model, "PlattA"), 6);
+        Assert.Equal(0.6722553094773646, Info(model, "PlattB"), 6);
     }
 
     [Fact]
@@ -59,9 +59,9 @@ public class CalibratedClassifierMaximumLikelihoodTests
             new CalibratedClassifierOptions<double> { CalibrationMethod = ProbabilityCalibrationMethod.BetaCalibration, Seed = 1 });
         model.Train(x, y);
 
-        Assert.Equal(1.0608757139581724, Info(model, "BetaA"), 5);
-        Assert.Equal(2.3494395997089863, Info(model, "BetaB"), 5);
-        Assert.Equal(-0.28761846587399337, Info(model, "BetaC"), 5);
+        Assert.Equal(1.0608757139125435, Info(model, "BetaA"), 5);
+        Assert.Equal(2.349439599906088, Info(model, "BetaB"), 5);
+        Assert.Equal(-0.28761846608626973, Info(model, "BetaC"), 5);
     }
 
     /// <summary>

@@ -10,7 +10,8 @@ namespace AiDotNet.Tests.UnitTests.Regression;
 /// <summary>
 /// Issue #2970 bug 5: the model standardizes y to fit, but PredictDistributionsAsync and PredictIntervalAsync returned
 /// the standardized-scale distributions (standard deviations exactly MLE sigma / std(y)). The reference is the Normal
-/// GAMLSS maximum-likelihood fit mu = X b, log sigma = X g, computed with scipy BFGS on the data below.
+/// GAMLSS maximum-likelihood fit mu = X b, log sigma = X g, computed with statsmodels 0.15's GenericLikelihoodModel
+/// (BFGS, then Newton to tol 1e-14) on the data below.
 /// </summary>
 public class GAMLSSCallerUnitsTests
 {
@@ -37,8 +38,8 @@ public class GAMLSSCallerUnitsTests
         });
         model.Train(x, y);
 
-        var mu = new[] { -3.950302933832343, 0.8712467876154641, 5.124066120844364, 3.331534475517617, 1.2084580340175313 };
-        var sigma = new[] { 0.8914742608779964, 3.532000416421385, 1.865444473497492, 1.4509654960945966, 0.4043057662715302 };
+        var mu = new[] { -3.950302927148837, 0.8712468762248651, 5.1240662036356825, 3.331534538832278, 1.2084580329543329 };
+        var sigma = new[] { 0.8914742617066638, 3.5320004540488243, 1.8654444700280757, 1.4509654924544686, 0.4043057604352495 };
         var probe = x.GetSubMatrix(0, 0, 5, 2);
         var distributions = await model.PredictDistributionsAsync(probe);
         var (lower, upper) = await model.PredictIntervalAsync(probe, 0.95);

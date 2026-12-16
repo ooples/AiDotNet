@@ -9,8 +9,9 @@ namespace AiDotNet.Tests.UnitTests.Classification;
 /// <summary>
 /// Issue #2968 bug 2: the cumulative-link gradient used the logistic derivative c(1 - c) for every link, so probit and
 /// complementary log-log fits stopped short of the maximum-likelihood estimate (cloglog class probabilities off by up
-/// to 0.04). The reference is the exact MLE of the same cumulative-link model, P(Y &lt;= k) = F(alpha_k - x . beta),
-/// computed with scipy.optimize (Nelder-Mead then BFGS, as statsmodels' OrderedModel) on the data below.
+/// to 0.04). The reference is statsmodels 0.15's OrderedModel, the MLE of the same cumulative-link model
+/// P(Y &lt;= k) = F(alpha_k - x . beta), with distr="probit" and, for the complementary log-log link, distr=gumbel_l
+/// (F(z) = 1 - exp(-exp(z))), fitted by BFGS to gradient 1e-10 on the data below.
 /// </summary>
 public class OrdinalRegressionLinkGradientTests
 {
@@ -37,21 +38,21 @@ public class OrdinalRegressionLinkGradientTests
         {
             OrdinalLinkFunction.Probit, new[]
             {
-                new[] { 0.3613995427069126, 0.31567458269824517, 0.21060432381065264, 0.1123215507841896 },
-                new[] { 0.2591100817722066, 0.30766183186043394, 0.2551992070457779, 0.1780288793215815 },
-                new[] { 0.1383910993425655, 0.25391124350146316, 0.29258796958495026, 0.3151096875710211 },
-                new[] { 0.0812284839552157, 0.19885189964308397, 0.288255370755344, 0.4316642456463563 },
-                new[] { 0.35199840960269035, 0.31597435517485306, 0.21481992405233863, 0.11720731117011796 }
+                new[] { 0.36139954421474585, 0.31567458266978987, 0.21060432222440562, 0.11232155089105866 },
+                new[] { 0.25911008195329355, 0.3076618319371711, 0.25519920573891874, 0.1780288803706166 },
+                new[] { 0.13839110081836825, 0.2539112446309736, 0.29258796772503104, 0.3151096868256271 },
+                new[] { 0.0812284853117391, 0.1988519013557813, 0.2882553694295253, 0.4316642439029543 },
+                new[] { 0.3519984102949303, 0.31597435519461703, 0.2148199228052312, 0.11720731170522147 }
             }
         },
         {
             OrdinalLinkFunction.ComplementaryLogLog, new[]
             {
-                new[] { 0.32846354738879635, 0.338036648821996, 0.2396276439498285, 0.09387215983937913 },
-                new[] { 0.2781078299406763, 0.31479554616522265, 0.26284667393302297, 0.1442499499610781 },
-                new[] { 0.14937304037052035, 0.21054460864410096, 0.25765735781952026, 0.38242499316585843 },
-                new[] { 0.1006056153581747, 0.1529377219256084, 0.21386336301708186, 0.532593299699135 },
-                new[] { 0.3413524133949677, 0.3425037329080174, 0.23248144031262086, 0.08366241338439406 }
+                new[] { 0.328463548832122, 0.3380366452522579, 0.2396276450078575, 0.09387216090776263 },
+                new[] { 0.27810783223030666, 0.314795543337303, 0.2628466743384703, 0.14424995009392005 },
+                new[] { 0.14937304315978517, 0.21054460844344042, 0.25765735892896663, 0.3824249894678078 },
+                new[] { 0.10060561793002934, 0.15293772279471327, 0.21386336519959237, 0.532593294075665 },
+                new[] { 0.3413524148042253, 0.34250372928527584, 0.23248144147077687, 0.083662414439722 }
             }
         }
     };
@@ -76,7 +77,7 @@ public class OrdinalRegressionLinkGradientTests
             for (int k = 0; k < 4; k++)
             {
                 Assert.True(Math.Abs(probabilities[i, k] - expected[i][k]) < 2e-4,
-                    $"{link} row {i} class {k}: {probabilities[i, k]:R}, the MLE gives {expected[i][k]:R}");
+                    $"{link} row {i} class {k}: {probabilities[i, k]:R}, statsmodels gives {expected[i][k]:R}");
             }
         }
     }

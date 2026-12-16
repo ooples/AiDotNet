@@ -9,8 +9,7 @@ namespace AiDotNet.Tests.UnitTests.Regression;
 /// <summary>
 /// Issue #2970 bug 6: GetLogLikelihood returned the conditional density p(y | BLUPs), not the marginal (restricted)
 /// likelihood REML / ML maximize, and GetFixedEffects reported the intercept of the centered features. The references
-/// are statsmodels MixedLM's llf and fe_params on the data below (re-derived with scipy: maximized REML and ML
-/// log-likelihoods of the random-intercept model).
+/// are statsmodels 0.15's MixedLM(y, [1, x1, x2], groups).fit(reml=...) llf and fe_params on the data below.
 /// </summary>
 public class MixedEffectsModelLikelihoodTests
 {
@@ -39,8 +38,8 @@ public class MixedEffectsModelLikelihoodTests
 
     [Theory]
     [Trait("category", "unit")]
-    [InlineData(MixedEffectsOptimization.REML, -455.9928094269891, 0.7872669760951699, 2.0124939650667657, -0.9834476588879905)]
-    [InlineData(MixedEffectsOptimization.ML, -451.6083278118959, 0.7872510475782064, 2.012437779611025, -0.9836569577661815)]
+    [InlineData(MixedEffectsOptimization.REML, -455.9928094270207, 0.7872669768588686, 2.0124939677606655, -0.9834476488530965)]
+    [InlineData(MixedEffectsOptimization.ML, -451.60832781498686, 0.7872510553060172, 2.0124378068690607, -0.9836568562233746)]
     public void LogLikelihoodAndIntercept_MatchStatsmodels(
         MixedEffectsOptimization method, double llf, double intercept, double slope1, double slope2)
     {

@@ -105,6 +105,22 @@ public class LinearClassifierOptions<T> : ClassifierOptions<T>
     public LinearPenalty Penalty { get; set; } = LinearPenalty.L2;
 
     /// <summary>
+    /// Gets or sets the elastic-net mixing parameter, scikit-learn's <c>l1_ratio</c>: the share of
+    /// <see cref="Alpha"/> given to the L1 term when <see cref="Penalty"/> is <see cref="LinearPenalty.ElasticNet"/>.
+    /// </summary>
+    /// <value>A value in [0, 1]. Default is 0.15, scikit-learn's default.</value>
+    /// <remarks>
+    /// <para>
+    /// The penalized objective is alpha (l1_ratio ||w||_1 + (1 - l1_ratio) / 2 ||w||^2) + mean loss, so 0 is the pure
+    /// L2 penalty and 1 the pure L1 penalty. Only the elastic net reads it.
+    /// </para>
+    /// <para><b>For Beginners:</b> The elastic net mixes two penalties: L1, which can switch useless features off
+    /// entirely, and L2, which keeps every weight small. This sets the mix: 0.15 means 15% L1 and 85% L2.
+    /// </para>
+    /// </remarks>
+    public double L1Ratio { get; set; } = 0.15;
+
+    /// <summary>
     /// Gets or sets the loss function type.
     /// </summary>
     /// <value>

@@ -16,14 +16,14 @@ public class NGBoostRegressionTests : RegressionModelTestBase
     /// optimum; NGBoost takes a fixed number of shrunken natural-gradient steps, so its fit stays between the marginal
     /// mean and the optimum. Equivariance to the target's units (which the line search's former absolute step-norm cap
     /// broke) is checked by NGBoostTargetUnitsTests, and the algorithm by the reference test
-    /// (ReferenceImplementation_ReproducesHeldOutPredictions against the numpy NGBoost of the fixture generator).
+    /// (ReferenceImplementation_ReproducesHeldOutPredictions against ngboost 0.6.1 itself).
     /// </summary>
     protected override bool IdentityLinkInvariantsApplicable => false;
 
-    protected override string? Reference => "NGBoost(Dist=Normal, Score=LogScore, Base=DecisionTreeRegressor(max_depth=3), n_estimators=500, learning_rate=0.01, minibatch_frac=1.0) per Duan et al. 2019 Algorithm 1, numpy";
+    protected override string? Reference => "ngboost.NGBRegressor(Dist=Normal, Score=LogScore, Base=DecisionTreeRegressor(max_depth=3), n_estimators=500, learning_rate=0.01, minibatch_frac=1.0)";
 
-    // The reference uses the whole training set each round (minibatch_frac=1.0); AiDotNet defaults to half. It is a
-    // seed-spread reference: its fit depends on the base trees' random_state, so AiDotNet runs one fit per seed.
+    // The reference's settings, set explicitly (they are also ngboost's and AiDotNet's defaults). It is a seed-spread
+    // reference: its fit depends on the base trees' random_state, so AiDotNet runs one fit per seed.
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(RegressionReference reference, int featureCount)
         => CreateReferenceModel(reference, featureCount, 0);
 
