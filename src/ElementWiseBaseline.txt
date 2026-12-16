@@ -3946,8 +3946,6 @@
 1	ADNELEM002|AiDotNet.Onnx.OnnxEmbeddingContract.Read<T>(Microsoft.ML.OnnxRuntime.Tensors.Tensor<float>, int, AiDotNet.Onnx.OnnxEmbeddingLayouts, AiDotNet.Onnx.OnnxModelRole)
 1	ADNELEM002|AiDotNet.Onnx.OnnxEmbeddingContract.ReadSequenceTensor<T>(Microsoft.ML.OnnxRuntime.Tensors.Tensor<float>, int, AiDotNet.Onnx.OnnxModelRole)
 1	ADNELEM002|AiDotNet.Onnx.OnnxEmbeddingContract.ReadTokenFeatures<T>(Microsoft.ML.OnnxRuntime.Tensors.Tensor<float>, int, AiDotNet.Onnx.OnnxModelRole)
-3	ADNELEM002|AiDotNet.Onnx.OnnxExporter.ConvertToFloatArray<T>(object?, AiDotNet.Tensors.Interfaces.INumericOperations<T>)
-3	ADNELEM002|AiDotNet.Onnx.OnnxExporter.ConvertToFloatMatrix<T>(object?, AiDotNet.Tensors.Interfaces.INumericOperations<T>)
 1	ADNELEM002|AiDotNet.Onnx.OnnxTensorConverter.FromOnnxDouble<T>(Microsoft.ML.OnnxRuntime.Tensors.Tensor<double>)
 1	ADNELEM002|AiDotNet.Onnx.OnnxTensorConverter.FromOnnxFloat<T>(Microsoft.ML.OnnxRuntime.Tensors.Tensor<float>)
 1	ADNELEM002|AiDotNet.Onnx.OnnxTensorConverter.FromOnnxFloatRemoveBatch<T>(Microsoft.ML.OnnxRuntime.Tensors.Tensor<float>)

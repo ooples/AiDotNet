@@ -106,7 +106,14 @@ public sealed class DocumentSweepRegressionTests
             inputHeight: 4, inputWidth: 8, outputSize: 4),
             new LayoutGraphOptions { NodeDim = 8, EdgeDim = 8, GraphLayers = 1, NumClasses = 4, MaxNodes = 2 });
         var logits = new Tensor<double>(new[] { 3, 4 }, new Vector<double>(new[] { 2.0, 0, 0, 0, 0, 0, 0, 1.0, 0, 3.0, 0, 0 }));
-        Assert.Equal(new[] { 0, 1 }, model.PredictReadingOrder(logits).Select(e => e.ElementIndex).ToArray());
+        // Three nodes stacked top to bottom (normalized x1, y1, x2, y2); only the first two rows are parsed.
+        var boxes = new Tensor<double>(new[] { 3, 4 }, new Vector<double>(new[]
+        {
+            0.1, 0.1, 0.9, 0.2,
+            0.1, 0.4, 0.9, 0.5,
+            0.1, 0.7, 0.9, 0.8,
+        }));
+        Assert.Equal(new[] { 0, 1 }, model.PredictReadingOrder(logits, boxes).Select(e => e.ElementIndex).ToArray());
     }
 
     [Fact]

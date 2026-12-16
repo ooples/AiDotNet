@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
 
 namespace AiDotNet.Models.Options;
@@ -161,6 +162,7 @@ public class SVMOptions<T> : ClassifierOptions<T>
     /// Shrinking can speed up training by focusing on active support vectors.
     /// It usually helps but can sometimes slow things down.
     /// </remarks>
+    [OptionBehaviourExempt("Changes which multipliers the SMO solver considers between steps; both settings stop at the same KKT tolerance, so a fitted model at test scale cannot show it.")]
     public bool Shrinking { get; set; } = true;
 
     /// <summary>
@@ -222,5 +224,6 @@ public class SVMOptions<T> : ClassifierOptions<T>
     /// <value>
     /// The cache size in megabytes. Default is 200.
     /// </value>
+    [OptionBehaviourExempt("Bounds the kernel-row cache of the SMO solver only: every cache size gives the same multipliers, so a fit cannot show it.")]
     public double CacheSize { get; set; } = 200.0;
 }

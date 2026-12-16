@@ -71,20 +71,20 @@ public partial class DownBlock<T> : LayerBase<T>, IShapeContract
     /// than probed: <c>ForwardTraced</c> applies <c>_downsample</c> only <c>if (_hasDownsample)</c>.
     /// The res blocks are extent-preserving, so with downsampling off the block is exactly
     /// <c>Same</c> on both axes - which is the configuration the last encoder block uses. With it on,
-    /// the relation is the <c>_downsample</c> convolution's own arguments,
-    /// <c>kernelSize: 3, stride: 2, padding: 1</c>, written as a <c>Window</c> rather than as
-    /// <c>Scaled(axis, 1, 2)</c>: the two agree on even extents but the window is what the code
-    /// actually computes, and it stays right on an odd one, where the halving would refuse.
+    /// the relation is diffusers' <c>Downsample2D</c>: pad right and bottom by one, then a 3x3 stride-2
+    /// convolution without padding, i.e. <c>floor((H + 1 - 3) / 2) + 1 = floor(H / 2)</c>. That is written as
+    /// the equivalent <c>Window(kernel: 2, stride: 2, padding: 0)</c> (a <c>Window</c> pads symmetrically, so the
+    /// asymmetric pad is folded into the kernel extent) rather than as <c>Scaled(axis, 1, 2)</c>, which would
+    /// refuse an odd extent the layer in fact accepts.
     /// </para>
     /// </remarks>
     public IReadOnlyList<OutputAxisContract>? OutputAxesFor(int inputRank)
     {
         if (inputRank != 4 || _outChannels <= 0) return null;
 
-        // Mirrors the constructor's own comment on _downsample:
-        // "kernel=3, stride=2, padding=1 -> output_size = (input_size + 2*1 - 3) / 2 + 1 = input_size / 2".
+        // Pad (0, 1) then kernel 3, stride 2, padding 0: floor((H + 1 - 3) / 2) + 1 = floor((H - 2) / 2) + 1.
         AxisRelation Spatial(TensorAxis axis) => _hasDownsample
-            ? AxisRelation.Window(axis, kernel: 3, stride: 2, padding: 1)
+            ? AxisRelation.Window(axis, kernel: 2, stride: 2, padding: 0)
             : AxisRelation.Same(axis);
 
         return new[]
@@ -223,16 +223,40 @@ public partial class DownBlock<T> : LayerBase<T>, IShapeContract
             _resBlocks[i] = new VAEResBlock<T>(outChannels, outChannels, _numGroups, inputSpatialSize);
         }
 
-        // Strided convolution for 2x downsampling
-        // kernel=3, stride=2, padding=1 -> output_size = (input_size + 2*1 - 3) / 2 + 1 = input_size / 2
+        // Strided convolution for 2x downsampling, as diffusers' Downsample2D (and latent diffusion's
+        // Downsample) builds it: the forward pads the right and bottom by one, then kernel=3, stride=2, padding=0
+        // -> output_size = floor((input_size + 1 - 3) / 2) + 1 = floor(input_size / 2).
         if (hasDownsample)
         {
-            _downsample = new ConvolutionalLayer<T>(
+            _downsample = ConvolutionalLayer<T>.WithInputDepth(
+                inputDepth: outChannels,
                 outputDepth: outChannels,
                 kernelSize: 3,
                 stride: 2,
-                padding: 1,
+                padding: 0,
                 activationFunction: new IdentityActivation<T>());
+        }
+    }
+
+    // The (left, right, top, bottom) zero padding applied before the stride-2 convolution.
+    private static readonly int[] DownsamplePadding = { 0, 1, 0, 1 };
+
+    /// <summary>
+    /// Registers this block's weights under diffusers' <c>DownEncoderBlock2D</c> state-dict names:
+    /// <c>resnets.{i}.*</c> and, when it downsamples, <c>downsamplers.0.conv.weight</c> / <c>.bias</c>.
+    /// </summary>
+    /// <param name="registry">The registry to add the names to.</param>
+    /// <param name="prefix">The block's own name, e.g. <c>encoder.down_blocks.0</c>.</param>
+    internal void RegisterDiffusersParameters(AiDotNet.ModelLoading.ParameterRegistry<T> registry, string prefix)
+    {
+        for (int i = 0; i < _resBlocks.Length; i++)
+        {
+            _resBlocks[i].RegisterDiffusersParameters(registry, $"{prefix}.resnets.{i}");
+        }
+
+        if (_downsample is not null)
+        {
+            registry.RegisterLayer($"{prefix}.downsamplers.0.conv", _downsample);
         }
     }
 
@@ -275,7 +299,9 @@ public partial class DownBlock<T> : LayerBase<T>, IShapeContract
         // Apply downsampling if enabled
         if (_downsample is not null)
         {
-            x = _downsample.Forward(x);
+            // Pad right and bottom by one (torch F.pad order: W left/right, then H top/bottom), then convolve
+            // with no padding - not a symmetric padding of one, which samples a window shifted by a pixel.
+            x = _downsample.Forward(Engine.PadNd(x, DownsamplePadding, AiDotNet.Tensors.Engines.PadMode.Constant, NumOps.Zero));
         }
 
         return x;

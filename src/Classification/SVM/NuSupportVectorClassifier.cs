@@ -210,6 +210,8 @@ public partial class NuSupportVectorClassifier<T> : SVMBase<T>
                         ? 1000000
                         : (int)Math.Min(int.MaxValue, (long)Options.MaxIterations * size),
                     Tolerance = Options.Tolerance,
+                    KernelCacheMegabytes = Options.CacheSize,
+                    Shrinking = Options.Shrinking,
                     RestrictPairsToSameLabel = true,
                 });
             var (solved, bias, _) = solver.Solve(
@@ -278,6 +280,8 @@ public partial class NuSupportVectorClassifier<T> : SVMBase<T>
                     ? 1000000
                     : (int)Math.Min(int.MaxValue, (long)Options.MaxIterations * n),
                 Tolerance = Options.Tolerance,
+                KernelCacheMegabytes = Options.CacheSize,
+                Shrinking = Options.Shrinking,
                 RestrictPairsToSameLabel = true,
             });
 

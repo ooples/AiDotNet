@@ -445,6 +445,7 @@ public abstract partial class SegmentationModelBase<T> : NeuralNetworkBase<T>, I
 
     private Tensor<T> ResampleToInputResolution(Tensor<T> input, Tensor<T> output)
     {
+        if (output is null) throw new ArgumentNullException(nameof(output));
         if (!ResamplesToInputResolution || input is null) return output;
         int rank = input.Rank;
         if ((rank != 3 && rank != 4) || output.Rank != rank) return output;
