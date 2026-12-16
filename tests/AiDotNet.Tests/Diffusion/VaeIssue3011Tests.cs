@@ -182,4 +182,65 @@ public class VaeIssue3011Tests
         AssertEqual(logVar1, Row(logVarBoth, 0), 1e-12, "row 0 log-variance");
         AssertEqual(logVar2, Row(logVarBoth, 1), 1e-12, "row 1 log-variance");
     }
+
+    private static double FrameDifference(Tensor<double> a, Tensor<double> b, int frame)
+    {
+        // [batch, channels, frames, height, width]
+        int channels = a.Shape[1], frames = a.Shape[2], plane = a.Shape[3] * a.Shape[4];
+        double max = 0;
+        for (int bi = 0; bi < a.Shape[0]; bi++)
+            for (int c = 0; c < channels; c++)
+                for (int i = 0; i < plane; i++)
+                {
+                    int index = ((bi * channels + c) * frames + frame) * plane + i;
+                    max = Math.Max(max, Math.Abs(a[index] - b[index]));
+                }
+        return max;
+    }
+
+    /// <summary>
+    /// Issue #3011 bug 4: TemporalVAE ignored causalMode (causal and plain encodings were identical, and changing only
+    /// frame 3 changed latent frames 1 and 2), and the temporal convolution always padded 1, so kernel 5 threw.
+    /// Causal mode pads k - 1 frames in front and none behind: latent frame t depends only on frames up to t.
+    /// </summary>
+    [Fact(Timeout = 300000)]
+    public async Task TemporalVAE_CausalModeDependsOnlyOnPastFrames()
+    {
+        await Task.Yield();
+        var causal = new TemporalVAE<double>(3, 4, 32, new[] { 1, 2 }, 1, 3, causalMode: true, seed: 3);
+        var plain = new TemporalVAE<double>(3, 4, 32, new[] { 1, 2 }, 1, 3, causalMode: false, seed: 3);
+        Assert.True(causal.IsCausal);
+        var x = Uniform(5, 1, 3, 4, 16, 16);
+        var x2 = x.Clone();
+        var replacement = Uniform(6, 1, 3, 1, 16, 16);
+        for (int c = 0; c < 3; c++)
+            for (int i = 0; i < 256; i++)
+                x2[(c * 4 + 3) * 256 + i] = replacement[c * 256 + i];
+
+        var z = causal.Encode(x, false);
+        var z2 = causal.Encode(x2, false);
+        Assert.Equal(4, z.Shape[2]);
+        for (int f = 0; f < 3; f++)
+            Assert.Equal(0.0, FrameDifference(z, z2, f));
+        Assert.True(FrameDifference(z, z2, 3) > 1e-9, "The changed frame must change its own latent frame.");
+
+        // The centred (non-causal) kernel does read the next frame, so the two modes differ.
+        var p = plain.Encode(x, false);
+        var p2 = plain.Encode(x2, false);
+        Assert.True(FrameDifference(p, p2, 2) > 1e-9, "The centred kernel must see frame 3 from frame 2.");
+        Assert.True(FrameDifference(z, p, 0) > 1e-9, "Causal and centred encodings must differ.");
+    }
+
+    [Theory(Timeout = 300000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TemporalVAE_KernelFiveKeepsTheFrameCount(bool causalMode)
+    {
+        await Task.Yield();
+        var vae = new TemporalVAE<double>(3, 4, 32, new[] { 1, 2 }, 1, temporalKernelSize: 5, causalMode: causalMode, seed: 3);
+        var latent = vae.Encode(Uniform(8, 1, 3, 6, 16, 16), false);
+        Assert.Equal(new[] { 1, 4, 6, 8, 8 }, latent.Shape.ToArray());
+        var decoded = vae.Decode(latent);
+        Assert.Equal(new[] { 1, 3, 6, 16, 16 }, decoded.Shape.ToArray());
+    }
 }

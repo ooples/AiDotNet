@@ -28500,3 +28500,5 @@ virtual AiDotNet.Diffusion.VAE.VAEModelBase<T>.HasLearnedPosteriorVariance.get -
 override AiDotNet.Diffusion.VAE.DeepCompressionVAE<T>.HasLearnedPosteriorVariance.get -> bool
 override AiDotNet.Diffusion.VAE.EQVAEModel<T>.HasLearnedPosteriorVariance.get -> bool
 AiDotNet.Diffusion.VAE.VAEModelBase<T>.SplitPosteriorMoments(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! moments) -> (AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Mean, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! LogVariance)
+override AiDotNet.Diffusion.VAE.TemporalVAE<T>.ArchitectureRevision.get -> int
+override AiDotNet.Diffusion.VAE.TemporalVAE<T>.ArchitectureRevisionNote.get -> string!
