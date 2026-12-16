@@ -303,12 +303,14 @@ public class PopulationBasedTrainingOptimizer<T, TInput, TOutput> : Hyperparamet
 
     private int PerturbInteger(int value, IntegerDistribution dist)
     {
-        int range = dist.Max - dist.Min;
-        int perturbation = (int)Math.Ceiling(range * _perturbFactor);
+        // Move by whole grid steps so the result stays on the declared step grid (Min + k * Step)
+        int gridSteps = dist.GridSteps;
+        int perturbation = (int)Math.Ceiling(gridSteps * _perturbFactor);
         int delta = _random.Next(-perturbation, perturbation + 1);
-        int newValue = value + delta;
+        int step = Math.Max(1, dist.Step);
+        int current = dist.SnapToGrid(value);
 
-        return Math.Max(dist.Min, Math.Min(dist.Max, newValue));
+        return dist.SnapToGrid(current + (double)delta * step);
     }
 
     private object PerturbCategorical(object value, CategoricalDistribution dist)

@@ -559,8 +559,9 @@ public class BayesianOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBase
     private int DenormalizeInteger(double normalized, IntegerDistribution dist)
     {
         normalized = Math.Max(0, Math.Min(1, normalized));
-        int value = (int)Math.Round(dist.Min + normalized * (dist.Max - dist.Min));
-        return Math.Max(dist.Min, Math.Min(dist.Max, value));
+
+        // Snap to the declared step grid (optuna IntDistribution(step)), not to every integer in [Min, Max]
+        return dist.SnapToGrid(dist.Min + normalized * (dist.Max - dist.Min));
     }
 
     private double NormalizeCategorical(object value, CategoricalDistribution dist)
