@@ -84,7 +84,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // Reattach tokenizer if configured
         if (_tokenizer != null)
         {
-            result.AttachTokenizer(_tokenizer, _tokenizationConfig);
+            result.AttachTokenizer(_tokenizer, _tokenizationConfig, _generationStopTokenIds);
         }
 
         return result;

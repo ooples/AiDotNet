@@ -38,26 +38,41 @@ public static class PretrainedLoader<T>
     /// <param name="source">The pretrained-source descriptor.</param>
     /// <param name="cancellationToken">Cancellation for the download phase.</param>
     public static async Task<IFullModel<T, Tensor<T>, Tensor<T>>> LoadAsync(PretrainedSource source, CancellationToken cancellationToken = default)
+        => (await LoadWithEosTokenIdsAsync(source, cancellationToken).ConfigureAwait(false)).Model;
+
+    /// <summary>
+    /// Loads the model and also returns every end-of-sequence id its config declares
+    /// (<see cref="HuggingFaceConfig.EosTokenIds"/>), so the builder can make generation stop on any of them.
+    /// ONNX sources carry no such config and return an empty list.
+    /// </summary>
+    internal static async Task<(IFullModel<T, Tensor<T>, Tensor<T>> Model, IReadOnlyList<int> EosTokenIds)> LoadWithEosTokenIdsAsync(
+        PretrainedSource source, CancellationToken cancellationToken = default)
     {
         Guard.NotNull(source);
 
         switch (source.Kind)
         {
             case PretrainedModelKind.Safetensors:
-                return LoadFromDirectory(source.Locator, source);
+            {
+                var (model, config) = LoadFromDirectory(source.Locator, source);
+                return (model, config.EosTokenIds);
+            }
 
             case PretrainedModelKind.HuggingFace:
             {
                 using var loader = new HuggingFaceModelLoader<T>(cacheDir: source.CacheDirectory);
-                return await LoadFromHubAsync(source, loader, cancellationToken).ConfigureAwait(false);
+                return await LoadFromHubWithEosTokenIdsAsync(source, loader, cancellationToken).ConfigureAwait(false);
             }
 
             case PretrainedModelKind.Onnx:
                 // Run the ONNX graph through the runtime, adapted to the IFullModel contract.
-                return OnnxFullModelAdapter<T>.FromFile(source.Locator);
+                return (OnnxFullModelAdapter<T>.FromFile(source.Locator), Array.Empty<int>());
 
             case PretrainedModelKind.Gguf:
-                return LoadFromGguf(source.Locator, source);
+            {
+                using var gguf = GgufModelSource.Open(source.Locator);
+                return (BuildGgufModel(gguf, source), gguf.Config.EosTokenIds);
+            }
 
             default:
                 throw new NotSupportedException($"Unknown pretrained source kind '{source.Kind}'.");
@@ -66,13 +81,18 @@ public static class PretrainedLoader<T>
 
     internal static async Task<IFullModel<T, Tensor<T>, Tensor<T>>> LoadFromHubAsync(PretrainedSource source,
         HuggingFaceModelLoader<T> loader, CancellationToken cancellationToken)
+        => (await LoadFromHubWithEosTokenIdsAsync(source, loader, cancellationToken).ConfigureAwait(false)).Model;
+
+    private static async Task<(IFullModel<T, Tensor<T>, Tensor<T>> Model, IReadOnlyList<int> EosTokenIds)> LoadFromHubWithEosTokenIdsAsync(
+        PretrainedSource source, HuggingFaceModelLoader<T> loader, CancellationToken cancellationToken)
     {
         var files = await loader.DownloadModelAsync(source.Locator, source.Revision,
             new[] { "*.safetensors", "*.json", "model_weights.bin" }, cancellationToken).ConfigureAwait(false);
-        return LoadFromDirectory(loader.GetCachePath(source.Locator, source.Revision), source, files);
+        var (model, config) = LoadFromDirectory(loader.GetCachePath(source.Locator, source.Revision), source, files);
+        return (model, config.EosTokenIds);
     }
 
-    private static NeuralNetworkBase<T> LoadFromDirectory(string directory, PretrainedSource source,
+    private static (NeuralNetworkBase<T> Model, HuggingFaceConfig Config) LoadFromDirectory(string directory, PretrainedSource source,
         IReadOnlyDictionary<string, string>? verifiedFiles = null)
     {
         if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory))
@@ -115,15 +135,7 @@ public static class PretrainedLoader<T>
         // The tensor source is only needed during construction (Build copies every weight into the
         // model's own tensors), so it is safe to dispose immediately afterwards.
         using var weights = ShardedSafetensorsSource.Open(directory, verifiedFiles, packageWeights);
-        return factory(config, weights);
-    }
-
-    private static NeuralNetworkBase<T> LoadFromGguf(string path, PretrainedSource source)
-    {
-        // GGUF is self-describing: its metadata yields the config and its tensors are exposed under Hugging
-        // Face names, so the same architecture registry + builder reconstruct and weight-load the decoder.
-        using var gguf = GgufModelSource.Open(path);
-        return BuildGgufModel(gguf, source);
+        return (factory(config, weights), config);
     }
 
     /// <summary>
@@ -137,11 +149,24 @@ public static class PretrainedLoader<T>
     public static (NeuralNetworkBase<T> Model, ITokenizer Tokenizer) LoadGgufWithTokenizer(
         string path, PretrainedSource? source = null)
     {
+        var (model, tokenizer, _) = LoadGgufWithTokenizerAndEosTokenIds(path, source);
+        return (model, tokenizer);
+    }
+
+    /// <summary>
+    /// <see cref="LoadGgufWithTokenizer"/> plus every end-of-sequence id the file's metadata declares, so the
+    /// builder can make generation stop on any of them.
+    /// </summary>
+    internal static (NeuralNetworkBase<T> Model, ITokenizer Tokenizer, IReadOnlyList<int> EosTokenIds) LoadGgufWithTokenizerAndEosTokenIds(
+        string path, PretrainedSource? source = null)
+    {
         source ??= PretrainedSource.Gguf(path);
         using var gguf = GgufModelSource.Open(path);
+        // GGUF is self-describing: its metadata yields the config and its tensors are exposed under Hugging
+        // Face names, so the same architecture registry + builder reconstruct and weight-load the decoder.
         var model = BuildGgufModel(gguf, source);
         var tokenizer = gguf.BuildTokenizer();
-        return (model, tokenizer);
+        return (model, tokenizer, gguf.Config.EosTokenIds);
     }
 
     private static NeuralNetworkBase<T> BuildGgufModel(GgufModelSource gguf, PretrainedSource source)

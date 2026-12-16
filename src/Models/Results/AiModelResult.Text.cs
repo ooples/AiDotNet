@@ -82,25 +82,43 @@ public partial class AiModelResult<T, TInput, TOutput>
     /// <param name="temperature">Sampling temperature; <c>&lt;= 0</c> selects deterministic greedy argmax decoding.</param>
     /// <param name="seed">Optional RNG seed when <paramref name="temperature"/> &gt; 0.</param>
     /// <param name="stopSequences">Optional text stop sequences that terminate generation early once emitted.</param>
+    /// <param name="stopTokenIds">
+    /// Optional token ids that end generation, like Hugging Face <c>generate(eos_token_id=[...])</c>: decoding stops,
+    /// without emitting it, on the first generated token in this set. <c>null</c> (the default) stops on the
+    /// tokenizer's EOS token and on every <c>eos_token_id</c> the checkpoint loaded by
+    /// <c>ConfigureModel(PretrainedSource)</c> declares (Llama 3 lists both <c>&lt;|end_of_text|&gt;</c> and
+    /// <c>&lt;|eot_id|&gt;</c>). A non-null list replaces that default set; an empty list disables token-based stopping.
+    /// </param>
     /// <returns>The newly generated continuation decoded to text (excluding the input prompt).</returns>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="maxNewTokens"/> is not positive or
+    /// <paramref name="stopTokenIds"/> contains a negative id.</exception>
     public string GenerateText(
         string prompt,
         int maxNewTokens = 64,
         double temperature = 0.0,
         int? seed = null,
-        IReadOnlyList<string>? stopSequences = null)
+        IReadOnlyList<string>? stopSequences = null,
+        IReadOnlyList<int>? stopTokenIds = null)
     {
         if (prompt is null)
             throw new ArgumentNullException(nameof(prompt));
         if (maxNewTokens <= 0)
             throw new ArgumentOutOfRangeException(nameof(maxNewTokens), "maxNewTokens must be positive.");
+        if (stopTokenIds is not null)
+        {
+            foreach (int id in stopTokenIds)
+            {
+                if (id < 0)
+                    throw new ArgumentOutOfRangeException(nameof(stopTokenIds), id, "Stop token ids must be non-negative.");
+            }
+        }
 
         var tokenizer = RequireConfiguredTokenizer(nameof(GenerateText));
         var promptIds = EncodeCausalPrompt(tokenizer, prompt);
         if (promptIds.Count == 0)
             throw new ArgumentException("Prompt produced zero token IDs after tokenization.", nameof(prompt));
 
-        int? eosId = TryResolveEosTokenId(tokenizer);
+        var stopIds = ResolveGenerationStopTokenIds(tokenizer, stopTokenIds);
         bool greedy = temperature <= 0.0;
         var rng = greedy
             ? null
@@ -115,7 +133,7 @@ public partial class AiModelResult<T, TInput, TOutput>
                 ? ArgMaxLogits(logits)
                 : SampleTemperatureLogits(logits, temperature, rng!);
 
-            if (eosId.HasValue && nextId == eosId.Value)
+            if (stopIds.Contains(nextId))
                 return (-1, false);
 
             generatedIds.Add(nextId);
@@ -438,6 +456,21 @@ public partial class AiModelResult<T, TInput, TOutput>
         var r = new Tensor<T>(new[] { numOps.FromDouble(rng.NextDouble()) }, new[] { 1 });
         int picked = ResultEngine.TensorSearchSorted(cumulative, r).ToArray()[0];
         return Math.Min(picked, logits.Length - 1);
+    }
+
+    // The stop set GenerateText uses: the caller's list when given (it replaces the default, as an explicit
+    // eos_token_id does in Hugging Face), otherwise the tokenizer's EOS token plus every eos_token_id the loaded
+    // checkpoint's config declares.
+    internal HashSet<int> ResolveGenerationStopTokenIds(
+        AiDotNet.Tokenization.Interfaces.ITokenizer tokenizer, IReadOnlyList<int>? stopTokenIds)
+    {
+        if (stopTokenIds is not null)
+            return new HashSet<int>(stopTokenIds);
+
+        var stops = new HashSet<int>(GenerationStopTokenIds);
+        if (TryResolveEosTokenId(tokenizer) is int eosId)
+            stops.Add(eosId);
+        return stops;
     }
 
     private static int? TryResolveEosTokenId(AiDotNet.Tokenization.Interfaces.ITokenizer tokenizer)
