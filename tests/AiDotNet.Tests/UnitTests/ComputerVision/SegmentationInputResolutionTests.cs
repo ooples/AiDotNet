@@ -31,7 +31,7 @@ public class SegmentationInputResolutionTests
         using var model = new SegFormer<double>(Arch(), options: new SegFormerOptions { NumClasses = 4 });
         var logits = model.Segment(Image());
         Assert.Equal(new[] { 1, 4, 64, 64 }, logits.Shape.ToArray());
-        for (int i = 0; i < logits.Length; i++) Assert.True(double.IsFinite(logits[i]));
+        for (int i = 0; i < logits.Length; i++) Assert.False(double.IsNaN(logits[i]) || double.IsInfinity(logits[i]));
     }
 
     [Fact(Timeout = 300000)]
