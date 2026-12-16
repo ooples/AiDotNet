@@ -93,6 +93,11 @@ public static class LayerCloning
             gatedClone.UseAttentionSinkFreeSigmoidGate = gatedSource.UseAttentionSinkFreeSigmoidGate;
         }
 
+        // A transformer block's hosted attention is made causal after construction (default text-generation stacks),
+        // and the construction values the block is rebuilt from do not carry that flag: copy it, or the clone could
+        // attend to future positions while the source cannot.
+        CopyHostedCausalMasks(source, clone);
+
         // A shared stream must restart from the same deterministic seed. The default derives a
         // different, reproducible stream so two independently-trained clones do not receive the
         // same stochastic masks forever. An unseeded source remains intentionally unseeded.
@@ -120,6 +125,27 @@ public static class LayerCloning
         CopyRandomState(source, clone, settings.ShareRandomState);
 
         return clone;
+    }
+
+    private static void CopyHostedCausalMasks<T>(LayerBase<T> source, ILayer<T> clone)
+    {
+        if (source is TransformerEncoderBlock<T> sourceEncoder && clone is TransformerEncoderBlock<T> cloneEncoder)
+        {
+            CopyCausalMask(sourceEncoder.AttentionLayer, cloneEncoder.AttentionLayer);
+        }
+        else if (source is TransformerDecoderBlock<T> sourceDecoder && clone is TransformerDecoderBlock<T> cloneDecoder)
+        {
+            CopyCausalMask(sourceDecoder.SelfAttentionLayer, cloneDecoder.SelfAttentionLayer);
+            CopyCausalMask(sourceDecoder.CrossAttentionLayer, cloneDecoder.CrossAttentionLayer);
+        }
+    }
+
+    private static void CopyCausalMask<T>(LayerBase<T> source, LayerBase<T> clone)
+    {
+        if (source is MultiHeadAttentionLayer<T> sourceAttention && clone is MultiHeadAttentionLayer<T> cloneAttention)
+        {
+            cloneAttention.UseCausalMask = sourceAttention.UseCausalMask;
+        }
     }
 
     private static void CopyRandomState<T>(

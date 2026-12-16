@@ -56,11 +56,72 @@ public class ExplainerIssue2916Tests
         Assert.Equal(explanation.Prediction - explanation.BaselineValue, explanation.ShapValues.Sum(), 9);
     }
 
+    [Fact]
+    public void KernelShap_SingleSample_UsesANonTrivialCoalitionInsteadOfAnEqualSplit()
+    {
+        // f(x) = x0 with a zero background: one non-trivial coalition already identifies phi = (1, 0). An empty or
+        // full draw used to leave no evidence and return the fabricated equal split (0.5, 0.5).
+        Func<Matrix<double>, Vector<double>> f = m => new Vector<double>(Enumerable.Range(0, m.Rows).Select(i => m[i, 0]).ToArray());
+        var background = new Matrix<double>(new double[1, 2]);
+
+        for (int seed = 0; seed < 8; seed++)
+        {
+            var phi = new SHAPExplainer<double>(f, background, nSamples: 1, randomState: seed)
+                .Explain(new Vector<double>(new[] { 1.0, 1.0 })).ShapValues;
+            Assert.Equal(1.0, phi[0], 12);
+            Assert.Equal(0.0, phi[1], 12);
+        }
+    }
+
+    [Fact]
+    public void KernelShap_ManyFeatures_TinyKernelWeights_AreFiniteAndExact()
+    {
+        // With 20 features the Shapley kernel weights are ~1e-6, far below an absolute pivot cutoff; the solve must be
+        // scale-relative and still return the exact linear attributions.
+        var w = Enumerable.Range(0, 20).Select(j => (j % 5) - 2.0 + 0.25 * j).ToArray();
+        var background = Background(4, 20, 2);
+        var x = new Vector<double>(Enumerable.Range(0, 20).Select(j => 0.1 * j - 1.0).ToArray());
+
+        var phi = new SHAPExplainer<double>(Linear(w), background, nSamples: 3000, randomState: 5).Explain(x).ShapValues;
+
+        for (int j = 0; j < 20; j++)
+            Assert.Equal(w[j] * (x[j] - ColumnMean(background, j)), phi[j], 6);
+    }
+
+    [Fact]
+    public void KernelShap_TooFewSamplesToIdentifyEveryFeature_StaysFiniteAndEfficient()
+    {
+        // Three features and a single sampled coalition leave a direction the samples never constrain: the
+        // minimum-norm solution is finite and the attributions still sum to f(x) - E[f].
+        var w = new[] { 1.0, 2.0, 3.0 };
+        var background = Background(5, 3, 4);
+        var explanation = new SHAPExplainer<double>(Linear(w), background, nSamples: 1, randomState: 0)
+            .Explain(new Vector<double>(new[] { 1.0, -1.0, 0.5 }));
+
+        Assert.All(explanation.ShapValues.ToArray(), value => Assert.False(double.IsNaN(value) || double.IsInfinity(value)));
+        Assert.Equal(explanation.Prediction - explanation.BaselineValue, explanation.ShapValues.Sum(), 9);
+    }
+
     private static DecisionTreeNode<double> Leaf(double value) => new(value);
 
     private static DecisionTreeNode<double> Split(int feature, double threshold, int left, int right,
         DecisionTreeNode<double> l, DecisionTreeNode<double> r) =>
         new(feature, threshold) { LeftSampleCount = left, RightSampleCount = right, Left = l, Right = r };
+
+    [Fact]
+    public void TreeShap_ZeroCoverBranchSplittingAgainOnAPathFeature_GivesNoNaN()
+    {
+        // All training cover goes left at the root, so the right branch (which splits on x0 again) has zero cover.
+        // E[f] = 0.5 * 1 + 0.5 * 3 = 2 and f(-1, 1) = 3; knowing x0 changes nothing, so phi = (0, 1).
+        var tree = Split(0, 0.0, 10, 0,
+            Split(1, 0.0, 5, 5, Leaf(1.0), Leaf(3.0)),
+            Split(0, 1.0, 0, 0, Leaf(100.0), Leaf(200.0)));
+
+        var phi = new TreeSHAPExplainer<double>(tree, 2, 2.0).Explain(new Vector<double>(new[] { -1.0, 1.0 })).ShapValues;
+
+        Assert.Equal(0.0, phi[0], 12);
+        Assert.Equal(1.0, phi[1], 12);
+    }
 
     [Fact]
     public void TreeShap_Stump_GivesHalfToTheSplitFeature()
@@ -161,6 +222,24 @@ public class ExplainerIssue2916Tests
     }
 
     [Fact]
+    public void Lime_FirstSampleIsTheInstanceExactly_ForDecimal()
+    {
+        // The perturbations are drawn in double, but row 0 must be the instance itself: 10000000000000000.1m does not
+        // survive a double round trip.
+        const decimal value = 10000000000000000.1m;
+        decimal? firstRow = null;
+        Func<Matrix<decimal>, Vector<decimal>> g = m =>
+        {
+            if (m.Rows > 1 && firstRow is null) firstRow = m[0, 0];
+            return new Vector<decimal>(Enumerable.Range(0, m.Rows).Select(i => m[i, 0] - 10000000000000000m).ToArray());
+        };
+
+        new LIMEExplainer<decimal>(g, 1, nSamples: 10, randomState: 0).Explain(new Vector<decimal>(new[] { value }));
+
+        Assert.Equal(value, firstRow);
+    }
+
+    [Fact]
     public void Counterfactual_FeatureWithNegativeEffect_IsDecreased()
     {
         // p = sigmoid(-2 x0): at x = (1, 0), p = 0.119, and the prediction crosses 0.5 only when x0 < 0.
@@ -176,6 +255,21 @@ public class ExplainerIssue2916Tests
         Assert.True(prediction[0] >= 0.5, $"prediction {prediction[0]} did not cross the threshold");
         Assert.True(cf.FeatureChanges.ContainsKey(0));
         Assert.True(cf.IsValid);
+    }
+
+    [Fact]
+    public void Counterfactual_StopsAtTheFirstCoordinateThatReachesTheTarget()
+    {
+        // p = sigmoid(-2 (x0 + x1)) at (0.05, 0.05) is 0.45; one step down on either feature crosses 0.5, so the
+        // counterfactual changes a single feature even when two may change.
+        Func<Matrix<double>, Vector<double>> g = m =>
+            new Vector<double>(Enumerable.Range(0, m.Rows).Select(i => 1 / (1 + Math.Exp(2 * (m[i, 0] + m[i, 1])))).ToArray());
+
+        var cf = new CounterfactualExplainer<double>(g, 2, maxIterations: 100, stepSize: 0.1, maxChanges: 2, randomState: 0)
+            .Explain(new Vector<double>(new[] { 0.05, 0.05 }));
+
+        Assert.True(cf.IsValid);
+        Assert.Single(cf.FeatureChanges);
     }
 
     [Fact]

@@ -1,5 +1,6 @@
 using AiDotNet.Enums;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
@@ -46,5 +47,24 @@ public class TransformerCausalMaskIssue2908Tests
         for (int v = 0; v < Vocabulary; v++)
             lastDelta = Math.Max(lastDelta, Math.Abs(a[(Length - 1) * Vocabulary + v] - b[(Length - 1) * Vocabulary + v]));
         Assert.True(lastDelta > 1e-9, "the last position ignored its own token");
+    }
+
+    [Fact]
+    public void CloningADefaultTextGenerationBlock_KeepsItsCausalMasks()
+    {
+        var architecture = new TransformerArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.TextGeneration,
+            numEncoderLayers: 1, numDecoderLayers: 1, numHeads: 2, modelDimension: 16,
+            feedForwardDimension: 32, inputSize: Length, outputSize: Vocabulary, dropoutRate: 0.0,
+            maxSequenceLength: Length, vocabularySize: Vocabulary, randomSeed: 1);
+        var network = new Transformer<double>(architecture);
+
+        var encoder = network.Layers.OfType<TransformerEncoderBlock<double>>().Single();
+        var decoder = network.Layers.OfType<TransformerDecoderBlock<double>>().Single();
+        var encoderClone = Assert.IsType<TransformerEncoderBlock<double>>(encoder.Clone());
+        var decoderClone = Assert.IsType<TransformerDecoderBlock<double>>(decoder.Clone());
+
+        Assert.True(Assert.IsType<MultiHeadAttentionLayer<double>>(encoderClone.AttentionLayer).UseCausalMask);
+        Assert.True(Assert.IsType<MultiHeadAttentionLayer<double>>(decoderClone.SelfAttentionLayer).UseCausalMask);
+        Assert.True(decoderClone.CrossAttentionLayer.UseCausalMask);
     }
 }

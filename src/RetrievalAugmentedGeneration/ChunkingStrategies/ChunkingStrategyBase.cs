@@ -266,14 +266,18 @@ public abstract class ChunkingStrategyBase : IChunkingStrategy
     /// <remarks>
     /// Every piece is a range of <paramref name="text"/>, and a chunk is the contiguous source range from its first piece
     /// to its last, so each chunk's text is exactly <c>text.Substring(start, end - start)</c> and neighbouring chunks
-    /// report their real overlap. A chunk exceeds <see cref="ChunkSize"/> only when a piece is that long and no separator
-    /// is left to split it (a separator list without the empty separator).
+    /// report their real overlap. No chunk exceeds <see cref="ChunkSize"/>: a piece too long for every configured
+    /// separator is split into characters, and a null separator is treated as the empty (character) separator.
     /// </remarks>
     private protected List<(string Chunk, int StartPosition, int EndPosition)> SplitRecursivelyWithPositions(
         string text, IReadOnlyList<string> separators)
     {
+        // A null separator in a caller's list means the character fallback, as the empty separator does.
+        var normalized = new string[separators.Count];
+        for (int i = 0; i < normalized.Length; i++) normalized[i] = separators[i] ?? string.Empty;
+
         var ranges = new List<(int Start, int End)>();
-        SplitRange(text, 0, text.Length, separators, 0, ranges);
+        SplitRange(text, 0, text.Length, normalized, 0, ranges);
         var chunks = new List<(string, int, int)>(ranges.Count);
         foreach (var (start, end) in ranges)
             chunks.Add((text.Substring(start, end - start), start, end));
@@ -339,13 +343,24 @@ public abstract class ChunkingStrategyBase : IChunkingStrategy
                 good.Clear();
             }
 
-            if (nextSeparator >= separators.Count)
+            if (nextSeparator < separators.Count)
+                SplitRange(text, piece.Start, piece.End, separators, nextSeparator, output);
+            else if (piece.End - piece.Start <= ChunkSize)
                 AddStripped(text, piece.Start, piece.End, output);
             else
-                SplitRange(text, piece.Start, piece.End, separators, nextSeparator, output);
+                MergeCharacters(text, piece.Start, piece.End, output);
         }
 
         if (good.Count > 0) MergeRanges(text, good, output);
+    }
+
+    // ChunkSize is a maximum: when no configured separator can split a piece any further, characters are the final
+    // fallback, as the empty separator would be.
+    private void MergeCharacters(string text, int start, int end, List<(int Start, int End)> output)
+    {
+        var characters = new List<(int Start, int End)>(end - start);
+        for (int i = start; i < end; i++) characters.Add((i, i + 1));
+        MergeRanges(text, characters, output);
     }
 
     // LangChain's _merge_splits over contiguous source ranges (the separator lives inside the pieces).
@@ -375,7 +390,8 @@ public abstract class ChunkingStrategyBase : IChunkingStrategy
     {
         while (start < end && char.IsWhiteSpace(text[start])) start++;
         while (end > start && char.IsWhiteSpace(text[end - 1])) end--;
-        if (end > start && (output.Count == 0 || output[output.Count - 1] != (start, end)))
+        // A chunk must add text the previous one does not already end with: an overlap-only range is dropped.
+        if (end > start && (output.Count == 0 || end > output[output.Count - 1].End))
             output.Add((start, end));
     }
 }

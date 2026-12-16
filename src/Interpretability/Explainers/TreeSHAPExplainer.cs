@@ -299,12 +299,14 @@ public class TreeSHAPExplainer<T> : ILocalExplainer<T, TreeSHAPExplanation<T>>, 
             uniqueDepth--;
         }
 
-        if (hot is not null)
-            TreeShapRecursive(hot, x, shapValues, path, uniqueDepth + 1, hotZeroFraction * incomingZeroFraction,
-                incomingOneFraction, splitFeature);
-        if (cold is not null)
-            TreeShapRecursive(cold, x, shapValues, path, uniqueDepth + 1, coldZeroFraction * incomingZeroFraction,
-                0.0, splitFeature);
+        // A branch with zero zero-fraction and zero one-fraction contributes nothing to any attribution, and entering it
+        // would let a later UNWIND of a repeated feature divide 0 by 0: skip it. A zero-cover hot branch still carries
+        // the instance (one-fraction nonzero) and is entered.
+        double hotZero = hotZeroFraction * incomingZeroFraction, coldZero = coldZeroFraction * incomingZeroFraction;
+        if (hot is not null && (hotZero != 0.0 || incomingOneFraction != 0.0))
+            TreeShapRecursive(hot, x, shapValues, path, uniqueDepth + 1, hotZero, incomingOneFraction, splitFeature);
+        if (cold is not null && coldZero != 0.0)
+            TreeShapRecursive(cold, x, shapValues, path, uniqueDepth + 1, coldZero, 0.0, splitFeature);
     }
 
     /// <summary>EXTEND: appends a feature to the path and updates the permutation weights.</summary>

@@ -242,11 +242,6 @@ public class SHAPExplainer<T> : ILocalExplainer<T, SHAPExplanation<T>>, IGlobalE
         // weight: they are not sampled but enforced exactly (Lundberg and Lee 2017; shap's KernelExplainer), as
         // v(empty) = E[f] and sum(phi) = f(x) - E[f].
         var (coalitions, weights) = SampleCoalitions(numFeatures);
-        if (coalitions.Count == 0)
-        {
-            for (int j = 0; j < numFeatures; j++) shap[j] = (fullValue - baseline) / numFeatures;
-            return FromDoubles(shap);
-        }
 
         Vector<T> predictionsVector;
         if (_gpuHelper != null && _gpuHelper.IsGPUEnabled)
@@ -267,7 +262,8 @@ public class SHAPExplainer<T> : ILocalExplainer<T, SHAPExplanation<T>>, IGlobalE
     /// <summary>
     /// The coalitions to evaluate and their kernel weights: every non-trivial coalition (exact Shapley values) when
     /// <c>2^M - 2</c> fits in the sample budget, otherwise <c>nSamples</c> uniform draws, each weighted by its Shapley
-    /// kernel weight; draws of the empty or the full coalition are skipped (both are enforced exactly).
+    /// kernel weight. A draw of the empty or the full coalition is redrawn (both are enforced exactly), so every
+    /// sample is evidence: at least one non-trivial coalition is always evaluated.
     /// </summary>
     private (List<bool[]> Coalitions, List<double> Weights) SampleCoalitions(int numFeatures)
     {
@@ -297,15 +293,21 @@ public class SHAPExplainer<T> : ILocalExplainer<T, SHAPExplanation<T>>, IGlobalE
             : RandomHelper.CreateSecureRandom();
         for (int s = 0; s < _nSamples; s++)
         {
-            var coalition = new bool[numFeatures];
-            int size = 0;
-            for (int j = 0; j < numFeatures; j++)
+            // With M >= 2 features at most half of the uniform draws are trivial, so this terminates quickly.
+            bool[] coalition;
+            int size;
+            do
             {
-                coalition[j] = rand.NextDouble() > 0.5;
-                if (coalition[j]) size++;
+                coalition = new bool[numFeatures];
+                size = 0;
+                for (int j = 0; j < numFeatures; j++)
+                {
+                    coalition[j] = rand.NextDouble() > 0.5;
+                    if (coalition[j]) size++;
+                }
             }
+            while (size == 0 || size == numFeatures);
 
-            if (size == 0 || size == numFeatures) continue;
             coalitions.Add(coalition);
             weights.Add(ComputeShapleyKernelWeight(numFeatures, size));
         }
@@ -373,13 +375,11 @@ public class SHAPExplainer<T> : ILocalExplainer<T, SHAPExplanation<T>>, IGlobalE
             }
         }
 
-        // A ridge far below every weight, only so an unsampled direction does not make the system singular.
-        double scale = 0;
-        for (int j = 0; j < free; j++) scale = Math.Max(scale, XtWX[j, j]);
-        double ridge = scale > 0 ? scale * 1e-12 : 1e-12;
-        for (int j = 0; j < free; j++) XtWX[j, j] += ridge;
-
-        var phi = SolveLinearSystem(XtWX, XtWy);
+        // The kernel weights shrink combinatorially with M and a small budget may not sample every direction, so the
+        // normal equations are solved by their minimum-norm (pseudo-inverse) solution with an eigenvalue cutoff relative
+        // to the largest eigenvalue: exact when the coalitions identify every feature, and zero (not noise divided by a
+        // vanishing pivot) along a direction the samples never constrain.
+        var phi = SolveMinimumNorm(XtWX, XtWy);
         var shap = new double[numFeatures];
         double sum = 0;
         for (int j = 0; j < free; j++)
@@ -393,74 +393,74 @@ public class SHAPExplainer<T> : ILocalExplainer<T, SHAPExplanation<T>>, IGlobalE
     }
 
     /// <summary>
-    /// Solves a linear system Ax = b using Gaussian elimination with partial pivoting.
+    /// The minimum-norm solution of the symmetric positive semidefinite system <c>A x = b</c>: <c>x = sum over
+    /// eigenpairs with lambda_i above 1e-12 lambda_max of (v_i . b / lambda_i) v_i</c>, from a cyclic Jacobi
+    /// eigendecomposition.
     /// </summary>
-    private double[] SolveLinearSystem(double[,] A, double[] b)
+    private static double[] SolveMinimumNorm(double[,] A, double[] b)
     {
         int n = b.Length;
-        var augmented = new double[n, n + 1];
+        var a = (double[,])A.Clone();
+        var v = new double[n, n];
+        for (int i = 0; i < n; i++) v[i, i] = 1.0;
 
-        // Build augmented matrix
-        for (int i = 0; i < n; i++)
+        for (int sweep = 0; sweep < 100; sweep++)
         {
-            for (int j = 0; j < n; j++)
+            double off = 0, diag = 0;
+            for (int p = 0; p < n; p++)
             {
-                augmented[i, j] = A[i, j];
+                diag += a[p, p] * a[p, p];
+                for (int q = p + 1; q < n; q++) off += a[p, q] * a[p, q];
             }
-            augmented[i, n] = b[i];
-        }
 
-        // Forward elimination with partial pivoting
-        for (int k = 0; k < n; k++)
-        {
-            // Find pivot
-            int maxRow = k;
-            for (int i = k + 1; i < n; i++)
+            if (off <= 1e-30 * Math.Max(diag, double.Epsilon)) break;
+
+            for (int p = 0; p < n - 1; p++)
             {
-                if (Math.Abs(augmented[i, k]) > Math.Abs(augmented[maxRow, k]))
+                for (int q = p + 1; q < n; q++)
                 {
-                    maxRow = i;
-                }
-            }
-
-            // Swap rows
-            for (int j = k; j <= n; j++)
-            {
-                (augmented[k, j], augmented[maxRow, j]) = (augmented[maxRow, j], augmented[k, j]);
-            }
-
-            // Eliminate column
-            for (int i = k + 1; i < n; i++)
-            {
-                if (Math.Abs(augmented[k, k]) > 1e-10)
-                {
-                    double factor = augmented[i, k] / augmented[k, k];
-                    for (int j = k; j <= n; j++)
+                    double apq = a[p, q];
+                    if (apq == 0.0) continue;
+                    double theta = (a[q, q] - a[p, p]) / (2.0 * apq);
+                    double t = Math.Sign(theta == 0 ? 1.0 : theta) / (Math.Abs(theta) + Math.Sqrt(theta * theta + 1.0));
+                    double c = 1.0 / Math.Sqrt(t * t + 1.0), sn = t * c;
+                    for (int k = 0; k < n; k++)
                     {
-                        augmented[i, j] -= factor * augmented[k, j];
+                        double akp = a[k, p], akq = a[k, q];
+                        a[k, p] = c * akp - sn * akq;
+                        a[k, q] = sn * akp + c * akq;
+                    }
+
+                    for (int k = 0; k < n; k++)
+                    {
+                        double apk = a[p, k], aqk = a[q, k];
+                        a[p, k] = c * apk - sn * aqk;
+                        a[q, k] = sn * apk + c * aqk;
+                    }
+
+                    for (int k = 0; k < n; k++)
+                    {
+                        double vkp = v[k, p], vkq = v[k, q];
+                        v[k, p] = c * vkp - sn * vkq;
+                        v[k, q] = sn * vkp + c * vkq;
                     }
                 }
             }
         }
 
-        // Back substitution
+        double maxEigen = 0;
+        for (int i = 0; i < n; i++) maxEigen = Math.Max(maxEigen, a[i, i]);
+        double cutoff = maxEigen * 1e-12;
         var x = new double[n];
-        for (int i = n - 1; i >= 0; i--)
+        if (!(maxEigen > 0)) return x;
+        for (int i = 0; i < n; i++)
         {
-            x[i] = augmented[i, n];
-            for (int j = i + 1; j < n; j++)
-            {
-                x[i] -= augmented[i, j] * x[j];
-            }
-            if (Math.Abs(augmented[i, i]) > 1e-10)
-            {
-                x[i] /= augmented[i, i];
-            }
-            else
-            {
-                // Near-singular matrix: set to NaN to indicate unreliable result
-                x[i] = double.NaN;
-            }
+            double lambda = a[i, i];
+            if (!(lambda > cutoff)) continue;
+            double projection = 0;
+            for (int k = 0; k < n; k++) projection += v[k, i] * b[k];
+            double coefficient = projection / lambda;
+            for (int k = 0; k < n; k++) x[k] += coefficient * v[k, i];
         }
 
         return x;

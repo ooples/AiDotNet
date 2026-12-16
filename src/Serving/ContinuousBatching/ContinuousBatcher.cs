@@ -238,6 +238,14 @@ internal class ContinuousBatcher<T> : IDisposable
         if (request == null)
             throw new ArgumentNullException(nameof(request));
 
+        // Rejected here, before the request can join a batch, so an invalid value fails only this caller.
+        float repetitionPenalty = request.RepetitionPenalty;
+        if (!(repetitionPenalty > 0f) || float.IsInfinity(repetitionPenalty))
+        {
+            throw new ArgumentOutOfRangeException(nameof(request), repetitionPenalty,
+                "GenerationRequest.RepetitionPenalty must be a positive, finite number.");
+        }
+
         var sequence = new SequenceState<T>(request);
         var tcs = new TaskCompletionSource<GenerationResult<T>>(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -1553,22 +1561,19 @@ internal class ContinuousBatcher<T> : IDisposable
         // Repetition penalty (Keskar et al. 2019, CTRL; Hugging Face RepetitionPenaltyLogitsProcessor): every token
         // already in the sequence (prompt and generated) has a positive logit divided by the penalty and a negative
         // logit multiplied by it, so a penalty above 1 always makes a repeat less likely. Each token is penalized
-        // once however often it appeared.
+        // once however often it appeared. The penalty was validated when the request was submitted. The adjustment is
+        // done in double and saturated to the finite float range, so a tiny penalty cannot turn a logit into +inf
+        // (whose max subtraction in the softmax below would give NaN).
         if (request.RepetitionPenalty != 1f)
         {
-            float penalty = request.RepetitionPenalty;
-            if (!(penalty > 0f) || float.IsInfinity(penalty))
-            {
-                throw new ArgumentOutOfRangeException(
-                    nameof(GenerationRequest<T>.RepetitionPenalty), penalty, "The repetition penalty must be a positive, finite number.");
-            }
-
+            double penalty = request.RepetitionPenalty;
             var seen = new HashSet<int>();
             foreach (int t in sequence.TokenIds)
             {
                 if (t >= 0 && t < vocabSize && seen.Add(t))
                 {
-                    lastLogits[t] = lastLogits[t] < 0f ? lastLogits[t] * penalty : lastLogits[t] / penalty;
+                    double adjusted = lastLogits[t] < 0f ? lastLogits[t] * penalty : lastLogits[t] / penalty;
+                    lastLogits[t] = (float)Math.Max(-float.MaxValue, Math.Min(float.MaxValue, adjusted));
                 }
             }
         }
@@ -1644,26 +1649,26 @@ internal class ContinuousBatcher<T> : IDisposable
             return Finalize(best);
         }
 
-        // Apply temperature
-        if (request.Temperature != 1.0f)
+        // Temperature and softmax in double: a large finite logit divided by a temperature below 1 can exceed the float
+        // range, and the max subtraction must stay finite. Only the normalized probabilities are narrowed to float.
+        double inverseTemperature = 1.0 / request.Temperature;
+        double maxScaled = double.NegativeInfinity;
+        for (int i = 0; i < vocabSize; i++)
         {
-            for (int i = 0; i < vocabSize; i++)
-            {
-                lastLogits[i] /= request.Temperature;
-            }
+            maxScaled = Math.Max(maxScaled, lastLogits[i] * inverseTemperature);
         }
 
-        // Convert to probabilities (softmax)
-        float maxLogit = lastLogits.Max();
-        float sumExp = 0;
+        var probabilities = new double[vocabSize];
+        double sumExp = 0;
         for (int i = 0; i < vocabSize; i++)
         {
-            lastLogits[i] = (float)Math.Exp(lastLogits[i] - maxLogit);
-            sumExp += lastLogits[i];
+            probabilities[i] = Math.Exp(lastLogits[i] * inverseTemperature - maxScaled);
+            sumExp += probabilities[i];
         }
+
         for (int i = 0; i < vocabSize; i++)
         {
-            lastLogits[i] /= sumExp;
+            lastLogits[i] = (float)(probabilities[i] / sumExp);
         }
 
         // Apply min-p: drop tokens below minP × the top token's probability, then renormalize.

@@ -222,6 +222,9 @@ public class LIMEExplainer<T> : ILocalExplainer<T, LIMEExplanationResult<T>>, IG
         }
 
         var samples = new Tensor<double>(data, new[] { _nSamples, numFeatures }).Cast<T>().ToMatrix();
+
+        // Row 0 is the instance itself, exactly: a double round trip would round a wide T (decimal) value.
+        AiDotNetEngine.Current.SetRow(samples, 0, instance.GetSubVector(0, numFeatures));
         return (samples, offsets);
     }
 

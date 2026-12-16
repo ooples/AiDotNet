@@ -77,8 +77,72 @@ public class ChunkingPositionIssue2908Tests
         var chunks = new RecursiveCharacterChunkingStrategy(ChunkSize, ChunkOverlap).ChunkWithPositions(text).ToList();
 
         AssertWellFormed(text, chunks);
-        // Splitting inside paragraphs carries trailing words into the next chunk.
-        Assert.Contains(Enumerable.Range(1, chunks.Count - 1), k => chunks[k - 1].EndPosition > chunks[k].StartPosition);
+    }
+
+    [Fact]
+    public void RecursiveCharacterChunkingStrategy_CarriesTheTrailingWordIntoTheNextChunk()
+    {
+        // "aa bb cc dd" with size 8 and overlap 3: the first chunk is "aa bb cc" and the trailing " cc" piece (3
+        // characters) is carried, so the second chunk "cc dd" starts inside the first.
+        const string text = "aa bb cc dd";
+        var chunks = new RecursiveCharacterChunkingStrategy(8, 3).ChunkWithPositions(text).ToList();
+
+        Assert.Equal(new[] { ("aa bb cc", 0, 8), ("cc dd", 6, 11) },
+            chunks.Select(c => (c.Chunk, c.StartPosition, c.EndPosition)).ToArray());
+    }
+
+    [Fact]
+    public void RecursiveCharacterTextSplitter_PieceTooLongForEverySeparator_FallsBackToCharacters()
+    {
+        // ChunkSize is a maximum even when the configured separators cannot split a piece.
+        var chunks = new RecursiveCharacterTextSplitter(4, 1, new[] { " " }).ChunkWithPositions("abcdef").ToList();
+
+        Assert.Equal(new[] { ("abcd", 0, 4), ("def", 3, 6) },
+            chunks.Select(c => (c.Chunk, c.StartPosition, c.EndPosition)).ToArray());
+    }
+
+    [Fact]
+    public void RecursiveCharacterTextSplitter_NullSeparator_IsTheCharacterFallback()
+    {
+#pragma warning disable CS8625 // a null entry in a caller's separator list is the case under test
+        var separators = new string[] { null };
+#pragma warning restore CS8625
+        var chunks = new RecursiveCharacterTextSplitter(4, 1, separators).ChunkWithPositions("abcdef").ToList();
+
+        Assert.Equal(new[] { ("abcd", 0, 4), ("def", 3, 6) },
+            chunks.Select(c => (c.Chunk, c.StartPosition, c.EndPosition)).ToArray());
+    }
+
+    [Fact]
+    public void HeaderBasedTextSplitter_LongLineOverlapCarriesIntoTheNextLine()
+    {
+        // Size 5, overlap 2: "abcdef" is split into "abcde" and "def", and the last piece's "ef" carries into "ef\nxy".
+        var chunks = new HeaderBasedTextSplitter(5, 2, minChunkSize: 0, combineSmallChunks: false)
+            .ChunkWithPositions("abcdef\nxy").ToList();
+
+        Assert.Equal(new[] { ("abcde", 0, 5), ("def", 3, 6), ("ef\nxy", 4, 9) },
+            chunks.Select(c => (c.Chunk, c.StartPosition, c.EndPosition)).ToArray());
+    }
+
+    [Theory]
+    [InlineData(8, "abcde\nxy\n   ", "abcde\nxy")]
+    [InlineData(6, "abcdex   ", "abcdex")]
+    public void HeaderBasedTextSplitter_OverlapPlusWhitespace_IsNotAChunk(int size, string text, string only)
+    {
+        // The carried overlap followed by whitespace adds no content, for packed lines and for long-line pieces.
+        var chunks = new HeaderBasedTextSplitter(size, 2, minChunkSize: 0, combineSmallChunks: false)
+            .ChunkWithPositions(text).Select(c => c.Chunk).ToList();
+
+        Assert.Equal(new[] { only }, chunks);
+    }
+
+    [Fact]
+    public void RecursiveCharacterTextSplitter_DropsAChunkThatAddsNoNewText()
+    {
+        // Size 5, overlap 4: after "a b", the carried range strips to "b", which the first chunk already ends with.
+        var chunks = new RecursiveCharacterTextSplitter(5, 4).ChunkWithPositions("a b   ").ToList();
+
+        Assert.Equal(new[] { ("a b", 0, 3) }, chunks.Select(c => (c.Chunk, c.StartPosition, c.EndPosition)).ToArray());
     }
 
     [Fact]

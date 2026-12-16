@@ -248,12 +248,22 @@ public class BeatTracker<T> : MusicAnalysisBase<T>
         int windowStart = -2 * period;
         int windowEnd = -(int)Math.Round(period / 2.0);
         int windowLength = Math.Max(0, windowEnd - windowStart + 1);
-        double tightness = 0.5 / (_options.TempoFlexibility * _options.TempoFlexibility);
+        // -tightness * log(d/p)^2 with tightness = 0.5 / flexibility^2, computed as -0.5 * (log(d/p) / flexibility)^2 so a
+        // tiny flexibility cannot overflow the reciprocal. Zero flexibility is the limit: only the exact period is allowed.
+        double flexibility = _options.TempoFlexibility;
         var transitionWeight = new double[windowLength];
         for (int k = 0; k < windowLength; k++)
         {
             double ratio = Math.Log(-(windowStart + k) / (double)period);
-            transitionWeight[k] = -tightness * ratio * ratio;
+            if (flexibility > 0)
+            {
+                double standardized = ratio / flexibility;
+                transitionWeight[k] = -0.5 * standardized * standardized;
+            }
+            else
+            {
+                transitionWeight[k] = ratio == 0.0 ? 0.0 : double.NegativeInfinity;
+            }
         }
 
         double maxLocalScore = double.NegativeInfinity;
@@ -366,8 +376,8 @@ public class BeatTracker<T> : MusicAnalysisBase<T>
 
     /// <summary>
     /// Drops weak leading and trailing beats (librosa <c>__trim_beats</c> with trim): the local score at the beats,
-    /// smoothed by a 5-point Hann window, must exceed half its root mean square; the beats from the first such beat up
-    /// to (not including) the last are kept.
+    /// smoothed by a 5-point Hann window, must exceed half its root mean square; the beats from the first such beat
+    /// through the last such beat are kept.
     /// </summary>
     private static List<int> TrimBeats(double[] localScore, List<int> beats)
     {
@@ -400,7 +410,7 @@ public class BeatTracker<T> : MusicAnalysisBase<T>
             }
         }
 
-        return first < 0 ? new List<int>() : beats.GetRange(first, last - first);
+        return first < 0 ? new List<int>() : beats.GetRange(first, last - first + 1);
     }
 
     /// <summary>

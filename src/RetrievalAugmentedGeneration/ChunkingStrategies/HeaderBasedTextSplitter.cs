@@ -57,17 +57,19 @@ public class HeaderBasedTextSplitter : ChunkingStrategyBase
     {
         var lines = LineRanges(text);
         var ranges = new List<(int Start, int End)>();
-        var current = new List<int>();
+
+        // The source ranges of the chunk being built: carried overlap first, then the lines added since the last chunk.
+        var current = new List<(int Start, int End)>();
         int fresh = 0;
 
         void Emit()
         {
-            int start = lines[current[0]].Start, end = lines[current[current.Count - 1]].End;
+            int start = current[0].Start, end = current[current.Count - 1].End;
             AddRange(text, start, end, ranges);
 
-            // The trailing lines that fit in the overlap start the next chunk.
+            // The trailing ranges that fit in the overlap start the next chunk; the rest are dropped in one call.
             int keep = current.Count;
-            while (keep > 0 && end - lines[current[keep - 1]].Start <= ChunkOverlap) keep--;
+            while (keep > 0 && end - current[keep - 1].Start <= ChunkOverlap) keep--;
             current.RemoveRange(0, keep);
             fresh = 0;
         }
@@ -78,29 +80,34 @@ public class HeaderBasedTextSplitter : ChunkingStrategyBase
             if (IsHeader(text.Substring(lineStart, lineEnd - lineStart)) && fresh > 0)
                 Emit();
 
-            if (current.Count > 0 && lineEnd - lines[current[0]].Start > ChunkSize && fresh > 0)
+            if (current.Count > 0 && lineEnd - current[0].Start > ChunkSize && fresh > 0)
                 Emit();
 
-            // Drop carried-over lines until this line fits after them.
-            while (current.Count > 0 && lineEnd - lines[current[0]].Start > ChunkSize)
-                current.RemoveAt(0);
+            // Drop the carried ranges that do not fit before this line, all at once.
+            int drop = 0;
+            while (drop < current.Count && lineEnd - current[drop].Start > ChunkSize) drop++;
+            if (drop > 0) current.RemoveRange(0, drop);
 
             if (lineEnd - lineStart > ChunkSize)
             {
                 // A line longer than a chunk: chunk-size pieces, consecutive ones overlapping by ChunkOverlap.
+                int lastPieceEnd = lineEnd;
                 for (int pieceStart = lineStart; ; pieceStart += ChunkSize - ChunkOverlap)
                 {
                     int pieceEnd = Math.Min(lineEnd, pieceStart + ChunkSize);
                     AddRange(text, pieceStart, pieceEnd, ranges);
+                    lastPieceEnd = pieceEnd;
                     if (pieceEnd >= lineEnd) break;
                 }
 
+                // The last piece's trailing ChunkOverlap characters carry into the next chunk, like carried lines.
                 current.Clear();
+                if (ChunkOverlap > 0) current.Add((Math.Max(lineStart, lastPieceEnd - ChunkOverlap), lastPieceEnd));
                 fresh = 0;
                 continue;
             }
 
-            current.Add(i);
+            current.Add((lineStart, lineEnd));
             fresh++;
         }
 
@@ -134,10 +141,14 @@ public class HeaderBasedTextSplitter : ChunkingStrategyBase
         return lines;
     }
 
-    /// <summary>Adds a chunk range unless it holds only whitespace.</summary>
+    /// <summary>
+    /// Adds a chunk range when it has non-whitespace text past the end of the previous chunk; carried overlap alone does
+    /// not make a chunk. The whole range, overlap and line endings included, is what is added.
+    /// </summary>
     private static void AddRange(string text, int start, int end, List<(int Start, int End)> ranges)
     {
-        for (int i = start; i < end; i++)
+        int newFrom = ranges.Count > 0 ? Math.Max(start, ranges[ranges.Count - 1].End) : start;
+        for (int i = newFrom; i < end; i++)
         {
             if (!char.IsWhiteSpace(text[i]))
             {

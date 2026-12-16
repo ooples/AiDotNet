@@ -63,4 +63,44 @@ public class RepetitionPenaltyIssue2908Tests
         Assert.Equal(new[] { 5, 5, 5, 5 }, await GreedyAsync(model, 1.0f));
         Assert.Equal(new[] { 5, 6, 5, 5 }, await GreedyAsync(model, 1.5f));
     }
+
+    [Theory]
+    [InlineData(0f)]
+    [InlineData(-1f)]
+    [InlineData(float.NaN)]
+    [InlineData(float.PositiveInfinity)]
+    public void InvalidPenalty_IsRejectedWhenSubmitted(float penalty)
+    {
+        // Rejected before the request can join a batch, so it cannot stall other rows.
+        using var batcher = new ContinuousBatcher<float>(new ContinuousBatcherConfig { AutoStart = false, EosTokenId = Eos },
+            ConstantLogits(rest: 0f, five: 1f, six: 0f));
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => batcher.GenerateAsync(new GenerationRequest<float>
+        {
+            PromptTokenIds = new List<int> { 1 },
+            MaxNewTokens = 1,
+            RepetitionPenalty = penalty
+        }));
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task TinyPenalty_KeepsTheSoftmaxFinite()
+    {
+        // Prompt [5] with logit 100 for token 5 and a penalty of 1e-37: 100 / 1e-37 overflows float. The adjusted logit
+        // saturates instead of becoming +inf, so sampling at temperature 1 still picks token 5 rather than NaN fallout.
+        using var batcher = new ContinuousBatcher<float>(new ContinuousBatcherConfig { AutoStart = true, EosTokenId = Eos },
+            ConstantLogits(rest: 0f, five: 100f, six: 0f));
+
+        var result = await batcher.GenerateAsync(new GenerationRequest<float>
+        {
+            PromptTokenIds = new List<int> { 5 },
+            MaxNewTokens = 1,
+            Temperature = 1f,
+            Seed = 7,
+            EosTokenId = Eos,
+            RepetitionPenalty = 1e-37f
+        });
+
+        Assert.Equal(new[] { 5 }, result.GeneratedTokens.ToArray());
+    }
 }

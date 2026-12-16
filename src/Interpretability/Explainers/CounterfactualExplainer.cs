@@ -249,7 +249,17 @@ public class CounterfactualExplainer<T> : ILocalExplainer<T, CounterfactualExpla
                     // Keep the better step, or revert when neither direction helps.
                     counterfactual[f] = NumOps.FromDouble(bestVal);
                     currentValue = bestValue;
+
+                    // Stop as soon as this coordinate reaches the target, so no further feature is changed than needed.
+                    if (ReachesTarget(targetValue, currentValue))
+                    {
+                        RecordIfCloser(instance, counterfactual, originalPred, ref bestDistance, ref bestResult);
+                        reached = true;
+                        break;
+                    }
                 }
+
+                if (reached) break;
             }
 
             if (!reached && bestResult is null)
@@ -356,6 +366,22 @@ public class CounterfactualExplainer<T> : ILocalExplainer<T, CounterfactualExpla
             MaxChanges = _maxChanges,
             IsValid = isValid
         };
+    }
+
+    /// <summary>Whether a prediction is on the target's side of the threshold.</summary>
+    private bool ReachesTarget(double targetValue, double value)
+        => targetValue >= _targetThreshold ? value >= _targetThreshold : value < _targetThreshold;
+
+    /// <summary>Records <paramref name="counterfactual"/> as the valid result when it is nearer the instance than the best so far.</summary>
+    private void RecordIfCloser(Vector<T> instance, T[] counterfactual, Vector<T> originalPred,
+        ref double bestDistance, ref CounterfactualExplanation<T>? bestResult)
+    {
+        var candidate = new Vector<T>((T[])counterfactual.Clone());
+        double distance = ComputeDistance(instance, candidate);
+        if (distance >= bestDistance) return;
+        bestDistance = distance;
+        bestResult = CreateExplanation(instance, candidate, originalPred,
+            _predictFunction(CreateSingleRowMatrix(candidate)), isValid: true);
     }
 
     /// <summary>The first output of the model for a single input row.</summary>

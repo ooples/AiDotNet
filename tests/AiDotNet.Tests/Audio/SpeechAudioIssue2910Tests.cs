@@ -79,6 +79,30 @@ public class SpeechAudioIssue2910Tests
     }
 
     [Fact]
+    public void BeatTracker_ZeroTempoFlexibility_StillTracksTheClicks()
+    {
+        // TempoFlexibility = 0 is the documented lower bound: only the exact period is allowed, not a NaN chain.
+        var options = new AiDotNet.Audio.MusicAnalysis.BeatTrackerOptions { TempoFlexibility = 0.0 };
+        var beats = new BeatTracker<double>(options).Track(ClickTrack(120.0, 0.25)).BeatTimes;
+
+        Assert.True(beats.Count >= 16, $"only {beats.Count} beats");
+        Assert.All(beats, beat => Assert.False(double.IsNaN(beat)));
+    }
+
+    [Fact]
+    public void BeatTracker_TrimBeats_KeepsTheLastQualifyingBeat()
+    {
+        // Two equally strong beats both pass the threshold; librosa keeps both (the trimmed range is inclusive).
+        var trim = typeof(BeatTracker<double>).GetMethod("TrimBeats",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)
+            ?? throw new InvalidOperationException("TrimBeats not found");
+        var kept = (List<int>?)trim.Invoke(null, new object[] { new[] { 1.0, 1.0 }, new List<int> { 0, 1 } })
+            ?? throw new InvalidOperationException("TrimBeats returned null");
+
+        Assert.Equal(new[] { 0, 1 }, kept);
+    }
+
+    [Fact]
     public void WordErrorRate_ComputeBatch_IsTheCorpusRate()
     {
         var hyp = new[] { "a b c d e f g h i j", "y" };
