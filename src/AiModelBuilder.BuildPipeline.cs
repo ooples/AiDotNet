@@ -3132,7 +3132,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
 
             return await PeekStreamingLoRAWarmupSampleAsync(rawLoader, cancellationToken).ConfigureAwait(false);
-        }).ConfigureAwait(false);
+        }, sampleIsModelInput: true).ConfigureAwait(false);
 
         var (mixedPrecisionEngaged, mixedPrecisionStatus) = ConfigureStreamingMixedPrecision();
 
@@ -5244,7 +5244,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // LORA ADAPTATION (if configured)
         // Apply LoRA adapters to neural network layers for parameter-efficient fine-tuning. The streaming path
         // calls the same helper with a sample peeked from its loader.
-        await ApplyConfiguredLoRAAdaptersAsync(() => Task.FromResult(TrySliceFirstSampleForLoRAWarmup(x))).ConfigureAwait(false);
+        // x is the raw input: a configured preprocessing pipeline is fitted and applied only further down, so the
+        // probe is the model's input only when there is no pipeline.
+        await ApplyConfiguredLoRAAdaptersAsync(
+            () => Task.FromResult(TrySliceFirstSampleForLoRAWarmup(x)),
+            sampleIsModelInput: _preprocessingPipeline is null).ConfigureAwait(false);
 
 
         // Wrap model and optimizer for distributed training if configured
