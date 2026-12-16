@@ -90,7 +90,7 @@ public class PointCloudMedicalSegmentationIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task Concerto_Construction_Succeeds()
     {
-        var model = new Concerto<double>(Arch(), options: new ConcertoOptions { ModelSize = ConcertoModelSize.Base });
+        var model = new Concerto<double>(Arch(), options: AiDotNet.Tests.ComputerVision.PointCloud.PointCloudTestOptions.SmallConcerto());
         Assert.NotNull(model);
         Assert.True(model.SupportsTraining);
     }
@@ -98,9 +98,9 @@ public class PointCloudMedicalSegmentationIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task Concerto_Predict_ReturnsOutput()
     {
-        var model = new Concerto<double>(Arch(), options: new ConcertoOptions { ModelSize = ConcertoModelSize.Base });
-        var output = model.Predict(Rand(1, 3, 32, 32));
-        Assert.Equal(new[] { 1, 40, 1, 1 }, output.Shape.ToArray());
+        var model = new Concerto<double>(Arch(), options: AiDotNet.Tests.ComputerVision.PointCloud.PointCloudTestOptions.SmallConcerto());
+        var output = model.Predict(Rand(1, 24, 9));
+        Assert.Equal(new[] { 1, 24, 20 }, output.Shape.ToArray());
         Assert.All(output.ToArray(), v => Assert.True(!double.IsNaN(v) && !double.IsInfinity(v)));
     }
 

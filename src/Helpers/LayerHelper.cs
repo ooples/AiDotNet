@@ -27794,7 +27794,7 @@ public static partial class LayerHelper<T>
     /// the student uses the configured drop path and the EMA teacher none.
     /// </summary>
     internal static AiDotNet.ComputerVision.Segmentation.PointCloud.PointTransformerV3Encoder<T> CreateSonataEncoder(
-        AiDotNet.ComputerVision.Segmentation.PointCloud.SonataOptions o, double dropPath, int? seed,
+        AiDotNet.ComputerVision.Segmentation.PointCloud.PointTransformerV3EncoderOptions o, double dropPath, int? seed,
         IReadOnlyList<AiDotNet.ComputerVision.Segmentation.PointCloud.ISpaceFillingCurve> curves)
         => new(o.InputChannels, true, o.GridSize, o.Strides, o.EncoderDepths, o.EncoderChannels, o.EncoderNumHeads,
             o.EncoderPatchSizes, null, null, null, null, o.MlpRatio, dropPath, o.EnableConditionalPositionalEncoding,
@@ -27805,49 +27805,27 @@ public static partial class LayerHelper<T>
     #region Concerto Layers
 
     /// <summary>
-    /// Creates encoder layers for the Concerto model.
+    /// The default Concerto network: Sonata's encoder-only PTv3 m2 backbone (coordinates as features, no
+    /// mask token) whose features are up-cast to full resolution, then a linear probe
+    /// <c>Linear(sum(enc_channels), num_classes)</c> producing per-point logits.
     /// </summary>
-    public static IEnumerable<ILayer<T>> CreateConcertoEncoderLayers(
-        int inputChannels, int inputHeight, int inputWidth,
-        int[] channelDims, int[] depths, double dropRate)
+    /// <remarks>
+    /// Concerto (arXiv:2510.23607) pretrains the same backbone as Sonata, so a point cloud
+    /// <c>[..., points, InputChannels]</c> (xyz first) becomes <c>[..., points, numClasses]</c>, one row of
+    /// logits per point and equivariant to the order of the points.
+    /// </remarks>
+    internal static IEnumerable<ILayer<T>> CreateDefaultConcertoLayers(
+        AiDotNet.ComputerVision.Segmentation.PointCloud.ConcertoOptions options, int numClasses)
     {
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-        int h = inputHeight, w = inputWidth, inC = inputChannels;
-
-        for (int stage = 0; stage < channelDims.Length; stage++)
-        {
-            int outC = channelDims[stage];
-            int stride = stage == 0 ? 4 : 2;
-            int kernel = stage == 0 ? 7 : 3;
-            int pad = stage == 0 ? 3 : 1;
-
-            yield return new ConvolutionalLayer<T>(outC, kernel, stride, pad, relu);
-            h /= stride; w /= stride;
-            yield return new BatchNormalizationLayer<T>();
-
-            for (int d = 1; d < depths[stage]; d++)
-            {
-                yield return new ConvolutionalLayer<T>(outC, 3, 1, 1, relu);
-                yield return new BatchNormalizationLayer<T>();
-            }
-
-            inC = outC;
-        }
-    }
-
-    /// <summary>
-    /// Creates decoder layers for the Concerto model.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateConcertoDecoderLayers(
-        int encoderOutputChannels, int decoderDim, int numClasses,
-        int featureHeight, int featureWidth)
-    {
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-        var identity = new IdentityActivation<T>() as IActivationFunction<T>;
-
-        yield return new ConvolutionalLayer<T>(decoderDim, 1, 1, 0, relu);
-        yield return new ConvolutionalLayer<T>(decoderDim, 3, 1, 1, relu);
-        yield return new ConvolutionalLayer<T>(numClasses, 1, 1, 0, identity);
+        if (options is null) throw new ArgumentNullException(nameof(options));
+        if (numClasses <= 0) throw new ArgumentOutOfRangeException(nameof(numClasses), numClasses, "At least one class is required.");
+        var o = options;
+        var encoder = new AiDotNet.ComputerVision.Segmentation.PointCloud.PointTransformerV3Encoder<T>(
+            o.InputChannels, true, o.GridSize, o.Strides, o.EncoderDepths, o.EncoderChannels, o.EncoderNumHeads,
+            o.EncoderPatchSizes, null, null, null, null, o.MlpRatio, o.DropPathRate, o.EnableConditionalPositionalEncoding,
+            o.PreNorm, o.ShuffleOrders, new AiDotNet.ComputerVision.Segmentation.PointCloud.SpaceFillingCurveSet(o.SerializationCurves),
+            PointTransformerV3Revision.M2Sonata, true, false, o.Seed);
+        return new ILayer<T>[] { encoder, new DenseLayer<T>(numClasses, (IActivationFunction<T>?)null) };
     }
 
     #endregion

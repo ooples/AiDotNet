@@ -24,17 +24,18 @@ namespace AiDotNet.Tests.IntegrationTests.ComputerVision;
 /// </remarks>
 public class ConcertoPretrainingTests
 {
-    // The encoder downsamples 32x, so a 128x128 input yields a 4x4 decoder feature map: 16 spatial
-    // positions, hence 16 points. A 32x32 input gives exactly ONE position, which makes the
-    // cross-modal objective degenerate -- the first version of this test used it and the point
-    // count silently disagreed with the feature map by three orders of magnitude.
+    // Concerto is per point: every input point gets one up-cast feature row, so a 4x4 grid of points
+    // (one per image patch) is 16 feature rows for the cross-modal objective.
     private const int Grid = 4;
-    private const int Side = 128;
-    private const int FeatureGrid = Side / 32;
+    private const int FeatureGrid = 4;
+    private const int Width = 9;
+
+    // The small two-stage backbone up-casts 8 + 16 channels at level 1.
+    private const int UpcastWidth = 24;
 
     private static NeuralNetworkArchitecture<double> Arch()
         => new(InputType.ThreeDimensional, NeuralNetworkTaskType.Regression,
-               NetworkComplexity.Deep, 0, Side, Side, 3, 0);
+               NetworkComplexity.Deep, 0, 0, 0, Width, 0);
 
     private static Tensor<double> Rand(int seed, params int[] shape)
     {
@@ -88,9 +89,16 @@ public class ConcertoPretrainingTests
             PatchGridSize = Grid
         };
 
+        // The network's input: xyz (the same world coordinates) followed by six feature channels.
+        var input = Rand(seed, points, Width);
+        for (int p = 0; p < points; p++)
+        {
+            for (int a = 0; a < 3; a++) input[p, a] = coords[p, a];
+        }
+
         return new ConcertoPretrainingSample<double>
         {
-            Input = Rand(seed, 1, 3, Side, Side),
+            Input = input,
             PointCoordinates = coords,
             Views = new[] { view }
         };
@@ -101,10 +109,17 @@ public class ConcertoPretrainingTests
         {
             NumClasses = numClasses,
             PretrainingEpochs = epochs,
-            // The decoder head here is three convolutions, so level 3 is its final output and
-            // level 2 the layer before it.
-            IntraModalUpcastLevel = 3,
-            CrossModalUpcastLevel = 3,
+            InputChannels = Width,
+            GridSize = 0.05,
+            Strides = new[] { 2 },
+            EncoderDepths = new[] { 1, 1 },
+            EncoderChannels = new[] { 8, 16 },
+            EncoderNumHeads = new[] { 2, 2 },
+            EncoderPatchSizes = new[] { 16, 16 },
+            Seed = 7,
+            // Two stages have one pooling, so level 1 up-casts every encoder stage (8 + 16 channels).
+            IntraModalUpcastLevel = 1,
+            CrossModalUpcastLevel = 1,
             // The fixture pairs a single view per cloud (the paper's default is 4). Pretrain holds
             // a sample to the configured pairing count, so the count is stated rather than left to
             // coincide with the default.
@@ -119,7 +134,7 @@ public class ConcertoPretrainingTests
 
         int numClasses = 8;
         var model = Model(epochs: 1, numClasses: numClasses);
-        var samples = new[] { Sample(model, seed: 7, featureWidth: numClasses) };
+        var samples = new[] { Sample(model, seed: 7, featureWidth: UpcastWidth) };
 
         double first = model.Pretrain(samples);
         double later = 0.0;
@@ -146,7 +161,7 @@ public class ConcertoPretrainingTests
 
         int numClasses = 8;
         var model = Model(epochs: 2, numClasses: numClasses);
-        var samples = new[] { Sample(model, seed: 11, featureWidth: numClasses) };
+        var samples = new[] { Sample(model, seed: 11, featureWidth: UpcastWidth) };
 
         var before = model.GetParameters();
         var snapshot = new double[before.Length];
@@ -171,7 +186,7 @@ public class ConcertoPretrainingTests
 
         var model = Model(epochs: 1, numClasses: 8);
         // Paired views one channel narrower than the decoder level feeding the cross-modal loss.
-        var samples = new[] { Sample(model, seed: 13, featureWidth: 7) };
+        var samples = new[] { Sample(model, seed: 13, featureWidth: UpcastWidth - 1) };
 
         var error = Assert.Throws<ArgumentException>(() => model.Pretrain(samples));
         Assert.Contains("cosine similarity", error.Message, StringComparison.OrdinalIgnoreCase);

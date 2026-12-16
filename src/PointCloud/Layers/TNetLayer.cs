@@ -42,17 +42,16 @@ namespace AiDotNet.PointCloud.Layers;
 /// - Output: Aligned point cloud in standard orientation
 /// </remarks>
 // Rank 2 [points, features] - the form the constructor declares, base([0, numFeatures],
-// [0, numFeatures]), and the only rank ApplyTransformation can read: it indexes Shape[0] and Shape[1]
-// and walks the buffer as `n * numFeatures + f`.
+// [0, numFeatures]), and the only rank ApplyTransformation can read: it slices [points, features]
+// along axis 1 and multiplies [points, K] by the [K, K] transform.
 //
 // The point axis is Length rather than Time: the ordering of points in a cloud carries no temporal
 // meaning, and nothing here masks or recurs over it.
 //
 // SHAPE-PRESERVING despite the name "transformation network". The predicted matrix is
-// _transformDim x _transformDim and is applied to the LEADING _transformDim features only; the loop
-// that follows copies "remaining features if numFeatures > transformDim" straight across. So
-// ApplyTransformation returns `new Tensor<T>(output, [numPoints, numFeatures])` - the input's own
-// dimensions. _transformDim sizes an internal matrix, not the output, which is why it does not appear
+// _transformDim x _transformDim and is applied to the LEADING _transformDim features only; the
+// remaining features (numFeatures > transformDim) are concatenated back unchanged. So
+// ApplyTransformation returns [numPoints, numFeatures] - the input's own dimensions. _transformDim sizes an internal matrix, not the output, which is why it does not appear
 // in this contract. Matching layouts let the generator derive Same(role) for both axes.
 [TensorLayout(TensorAxis.Length, TensorAxis.Features, Direction = TensorLayoutDirection.Input,
     Note = "Point cloud as [numPoints, numFeatures]; the first _transformDim features are the transformed coordinates.")]
@@ -67,7 +66,8 @@ public partial class TNetLayer<T> : LayerBase<T>, IShapeContract
     private readonly List<ILayer<T>> _mlpLayers;
     private readonly List<ILayer<T>> _fcLayers;
     private readonly MaxPoolingLayer<T> _maxPooling;
-    private Matrix<T>? _transformMatrix;
+    private Tensor<T>? _transformMatrix;
+    private Tensor<T>? _pendingOrthogonalityLoss;
 
     /// <summary>
     /// Initializes a new instance of the TNetLayer class.
@@ -136,8 +136,14 @@ public partial class TNetLayer<T> : LayerBase<T>, IShapeContract
             fcInput = hidden;
         }
 
+        // The reference PointNet (transform_nets.py) initialises the transform regressor with zero
+        // weights and a zero output, so the predicted matrix starts EXACTLY at the identity that
+        // BuildTransformMatrix adds: the T-Net begins as a no-op and learns away from it. A randomly
+        // initialised regressor instead started the 3x3 input transform near
+        // [[2.39, 2.23, 0.10], [3.20, 0.87, 0.70], [-0.17, 0.78, 1.46]] - a random shear of the cloud.
         int outputDim = _transformDim * _transformDim;
-        _fcLayers.Add(new DenseLayer<T>(outputDim, activationFunction: new IdentityActivation<T>()));
+        _fcLayers.Add(new DenseLayer<T>(outputDim, new IdentityActivation<T>(),
+            new AiDotNet.Initialization.ZeroInitializationStrategy<T>()));
 
         Parameters = GetParameters();
     }
@@ -153,6 +159,25 @@ public partial class TNetLayer<T> : LayerBase<T>, IShapeContract
     // buffer-view save/restore walk alongside the parent that already handles them, which silently
     // breaks training. The generator registers lazily, never from a constructor.
 
+    /// <summary>
+    /// The orthogonality regularizer <c>||I - A A^T||_F^2</c> of the transform the most recent
+    /// training forward predicted, as a tape-connected one-element tensor; null outside training.
+    /// Reading it clears it, so a later step can never re-add a term from an earlier graph.
+    /// </summary>
+    /// <remarks>
+    /// PointNet (Qi et al. 2017, Sec. 4.2) adds this term, weighted by 0.001, for the feature
+    /// transform so that the high-dimensional alignment stays close to orthogonal and loses no
+    /// information. The owning model decides which T-Nets it applies to and with what weight.
+    /// </remarks>
+    internal Tensor<T>? TakeOrthogonalityRegularizer()
+    {
+        var term = _pendingOrthogonalityLoss;
+        _pendingOrthogonalityLoss = null;
+        return term;
+    }
+
+    /// <summary>The transform matrix the most recent forward applied, <c>[transformDim, transformDim]</c>.</summary>
+    internal Tensor<T>? LastTransform => _transformMatrix;
 
     /// <inheritdoc />
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
@@ -173,13 +198,24 @@ public partial class TNetLayer<T> : LayerBase<T>, IShapeContract
             transformVector = layer.Forward(transformVector);
         }
 
-        _transformMatrix = BuildTransformMatrix(transformVector);
+        var transform = BuildTransformMatrix(transformVector);
+        _transformMatrix = transform;
+        _pendingOrthogonalityLoss = IsTrainingMode ? OrthogonalityRegularizer(transform) : null;
 
         // Apply transformation to input
-        return ApplyTransformation(input, _transformMatrix);
+        return ApplyTransformation(input, transform);
     }
 
-    private Matrix<T> BuildTransformMatrix(Tensor<T> transformVector)
+    /// <summary>
+    /// <c>A = reshape(fc_out, [K, K]) + I</c>, built from engine operations so the gradient reaches the
+    /// T-Net's own MLP and FC weights.
+    /// </summary>
+    /// <remarks>
+    /// The previous version copied the FC output element by element into a <c>Matrix&lt;T&gt;</c> and
+    /// multiplied in scalar loops into a fresh array. Neither step was recorded on the tape, so after a
+    /// training step both T-Nets AND every layer in front of the feature T-Net moved by exactly 0.
+    /// </remarks>
+    private Tensor<T> BuildTransformMatrix(Tensor<T> transformVector)
     {
         int expected = _transformDim * _transformDim;
         if (transformVector.Length != expected)
@@ -187,55 +223,48 @@ public partial class TNetLayer<T> : LayerBase<T>, IShapeContract
             throw new InvalidOperationException("Transform vector has unexpected length.");
         }
 
-        var matrix = new Matrix<T>(_transformDim, _transformDim);
-        var numOps = NumOps;
-        int index = 0;
-        for (int r = 0; r < _transformDim; r++)
-        {
-            for (int c = 0; c < _transformDim; c++)
-            {
-                T value = transformVector.Data.Span[index++];
-                if (r == c)
-                {
-                    value = numOps.Add(value, numOps.One);
-                }
-                matrix[r, c] = value;
-            }
-        }
-
-        return matrix;
+        var matrix = Engine.Reshape(transformVector, [_transformDim, _transformDim]);
+        return Engine.TensorAdd(matrix, CreateIdentity(_transformDim));
     }
 
-    private Tensor<T> ApplyTransformation(Tensor<T> input, Matrix<T> transform)
+    /// <summary><c>||I - A A^T||_F^2</c> on the tape, as a one-element tensor.</summary>
+    private Tensor<T> OrthogonalityRegularizer(Tensor<T> transform)
+    {
+        var gram = Engine.TensorMatMul(transform, Engine.TensorTranspose(transform));
+        var deviation = Engine.TensorSubtract(CreateIdentity(_transformDim), gram);
+        var squared = Engine.TensorMultiply(deviation, deviation);
+        return Engine.Reshape(Engine.ReduceSum(squared, [0, 1], keepDims: false), [1]);
+    }
+
+    private static Tensor<T> CreateIdentity(int size)
+    {
+        var identity = new Tensor<T>([size, size]);
+        var span = identity.AsWritableSpan();
+        var one = MathHelper.GetNumericOperations<T>().One;
+        for (int i = 0; i < size; i++)
+        {
+            span[i * size + i] = one;
+        }
+
+        return identity;
+    }
+
+    /// <summary>
+    /// <c>out[:, :K] = x[:, :K] A</c> (each point's leading K features times the transform) with the
+    /// remaining features passed through, all on the tape.
+    /// </summary>
+    private Tensor<T> ApplyTransformation(Tensor<T> input, Tensor<T> transform)
     {
         int numPoints = input.Shape[0];
         int numFeatures = input.Shape[1];
-        var output = new T[numPoints * numFeatures];
-        var numOps = NumOps;
-
-        // Apply transformation: output = input * transform^T
-        for (int n = 0; n < numPoints; n++)
+        if (numFeatures == _transformDim)
         {
-            for (int outF = 0; outF < _transformDim; outF++)
-            {
-                T sum = numOps.Zero;
-                for (int inF = 0; inF < _transformDim; inF++)
-                {
-                    var inputVal = input.Data.Span[n * numFeatures + inF];
-                    var transformVal = transform[inF, outF];
-                    sum = numOps.Add(sum, numOps.Multiply(inputVal, transformVal));
-                }
-                output[n * numFeatures + outF] = sum;
-            }
-
-            // Copy remaining features if numFeatures > transformDim
-            for (int f = _transformDim; f < numFeatures; f++)
-            {
-                output[n * numFeatures + f] = input.Data.Span[n * numFeatures + f];
-            }
+            return Engine.TensorMatMul(input, transform);
         }
 
-        return new Tensor<T>(output, [numPoints, numFeatures]);
+        var leading = Engine.TensorSlice(input, [0, 0], [numPoints, _transformDim]);
+        var remaining = Engine.TensorSlice(input, [0, _transformDim], [numPoints, numFeatures - _transformDim]);
+        return Engine.Concat([Engine.TensorMatMul(leading, transform), remaining], 1);
     }
 
     /// <inheritdoc />
@@ -296,6 +325,7 @@ public partial class TNetLayer<T> : LayerBase<T>, IShapeContract
     public override void ResetState()
     {
         _transformMatrix = null;
+        _pendingOrthogonalityLoss = null;
 
         foreach (var layer in _mlpLayers)
         {
