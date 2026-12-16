@@ -55,6 +55,28 @@ namespace AiDotNetTests.UnitTests.RetrievalAugmentedGeneration.VectorSearch.Inde
             return s;
         }
 
+        // Review regression: candidates must be ranked by (approximate) inner product, not by L2 to a scaled query.
+        // Stored (1, 1000) and (0, 0) .. (0, 6), query (1, 0), k = 1: the target's inner product is 1 and every
+        // distractor's is 0, but ||lambda q - x||^2 ranks all seven distractors ahead of the target (its ||x||^2 is
+        // 10^6), so a scaled-L2 pool of 4 never contained it and the exact re-rank could not recover it.
+        [Theory]
+        [InlineData(AnnVectorIndexType.Pq)]
+        [InlineData(AnnVectorIndexType.IvfPq)]
+        public void InnerProductQuantizedIndexes_LargeNormDoesNotHideTheBestInnerProductMatch(AnnVectorIndexType type)
+        {
+            var index = new AnnVectorIndex<double>(
+                type, 2, AnnVectorMetric.InnerProduct, nlist: 2, nprobe: 1, m: 2, ksub: 8, seed: 42);
+            index.Add("target", new Vector<double>(new[] { 1.0, 1000.0 }));
+            for (int j = 0; j <= 6; j++)
+                index.Add("d" + j, new Vector<double>(new[] { 0.0, j }));
+
+            var results = index.Search(new Vector<double>(new[] { 1.0, 0.0 }), 1);
+
+            var hit = Assert.Single(results);
+            Assert.Equal("target", hit.Id);
+            Assert.Equal(1.0, hit.Score, 10);
+        }
+
         // faiss-cpu 1.16.1 on this exact data (float32, one thread): IndexPQ(32, M=8, nbits=8, METRIC_INNER_PRODUCT)
         // recall@10 = 0.6483; IndexIVFPQ(IndexFlatIP, 32, nlist=32, M=8, nbits=8, METRIC_INNER_PRODUCT) with
         // nprobe 8 recall@10 = 0.6200. The buggy inner-product path gave 0.22 / 0.008 on the issue's benchmark.

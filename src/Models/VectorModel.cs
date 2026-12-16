@@ -437,28 +437,36 @@ public partial class VectorModel<T> : ModelBase<T, Matrix<T>, Vector<T>>, IInter
 
         // ∂L/∂coefficients = X^T * ∂L/∂y_pred and ∂L/∂intercept = sum(∂L/∂y_pred). The loss gradient already
         // includes the loss's own 1/n (MeanSquaredErrorLoss returns 2 r / n), so dividing by input.Rows again
-        // returned a gradient n times too small (issue #2976). For a narrow type (Half) the sums are still taken
-        // over per-row gradients divided by their largest magnitude AND by n, so every partial sum is bounded by
-        // max|x| and cannot overflow where the result itself would not; the scale is restored afterwards by
-        // multiplying by the peak first and by n last, so only a result that is itself out of range overflows.
-        // Dividing by the peak before n also keeps small gradients from rounding to zero (2^-12 / 8192 is 0 in Half).
-        T peak = Engine.TensorMaxValue(Engine.TensorAbs(predictionGradient));
-        bool rescale = NumOps.GreaterThan(peak, NumOps.Zero) && !NumOps.IsInfinity(peak);
-        T rowCount = NumOps.FromDouble(input.Rows);
-        var scaledGradient = rescale
-            ? Engine.TensorDivideScalar(Engine.TensorDivideScalar(predictionGradient, peak), rowCount)
-            : predictionGradient;
+        // returned a gradient n times too small (issue #2976).
+        //
+        // For a type narrower than double (Half, float) the reduction runs in double and only the finished
+        // gradient is converted back to T. Accumulating in T overflows Half partial sums (64 rows of 1024 * 0.625
+        // already exceed 65504) and any rescaling by the row count needs n itself in T, which is +inf in Half from
+        // 65,536 rows on (0 * inf = NaN). In double every per-row product of two finite T values and every partial
+        // sum is exact enough and far inside the range, so only a gradient that is itself out of T's range
+        // overflows, and small per-row gradients (2^-15) are never flushed to zero by an intermediate division.
+        if (typeof(T) == typeof(Half) || typeof(T) == typeof(float))
+        {
+            var gradientWide = predictionGradient.Cast<double>();
+            var inputWide = Tensor<T>.FromMatrix(input).Cast<double>();
+            var weightWide = Engine.Reshape(
+                Engine.TensorMatMul(
+                    Engine.TensorTranspose(inputWide),
+                    Engine.Reshape(gradientWide, new[] { input.Rows, 1 })),
+                new[] { Coefficients.Length });
+            var interceptWide = new Tensor<double>(new[] { 1 });
+            Engine.TensorFill(interceptWide, Engine.TensorSum(gradientWide));
+            return Engine.TensorConcatenate(new[] { weightWide, interceptWide }, 0).Cast<T>().ToVector();
+        }
+
         var weightGradient = Engine.Reshape(
             Engine.TensorMatMul(
                 Engine.TensorTranspose(Tensor<T>.FromMatrix(input)),
-                Engine.Reshape(scaledGradient, new[] { input.Rows, 1 })),
+                Engine.Reshape(predictionGradient, new[] { input.Rows, 1 })),
             new[] { Coefficients.Length });
         var interceptGradient = new Tensor<T>(new[] { 1 });
-        Engine.TensorFill(interceptGradient, Engine.TensorSum(scaledGradient));
-        var gradient = Engine.TensorConcatenate(new[] { weightGradient, interceptGradient }, 0);
-        return (rescale
-            ? Engine.TensorMultiplyScalar(Engine.TensorMultiplyScalar(gradient, peak), rowCount)
-            : gradient).ToVector();
+        Engine.TensorFill(interceptGradient, Engine.TensorSum(predictionGradient));
+        return Engine.TensorConcatenate(new[] { weightGradient, interceptGradient }, 0).ToVector();
     }
 
     /// <summary>

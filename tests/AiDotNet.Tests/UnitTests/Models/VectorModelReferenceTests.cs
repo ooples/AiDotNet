@@ -1,6 +1,8 @@
 using System;
+using System.Linq;
 using System.Threading.Tasks;
 using AiDotNet.DecompositionMethods.MatrixDecomposition;
+using AiDotNet.LossFunctions;
 using AiDotNet.Models;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
@@ -145,5 +147,45 @@ public class VectorModelReferenceTests
 
         Assert.Equal(1.0, (double)model.Coefficients[0], 1e-2);
         Assert.Equal(0.0, (double)model.Coefficients[1], 1e-2);
+    }
+
+    // L = sum(predicted * 2^-15): every row's prediction gradient is 2^-15 (exact in Half), independent of n.
+    private sealed class ScaledSumLoss : LossFunctionBase<Half>
+    {
+        private static readonly Half Scale = (Half)Math.Pow(2, -15);
+
+        public override Half CalculateLoss(Vector<Half> predicted, Vector<Half> actual)
+            => Engine.TensorSum(Engine.TensorMultiplyScalar(Tensor<Half>.FromVector(predicted), Scale));
+
+        public override Tensor<Half> ComputeTapeLoss(Tensor<Half> predicted, Tensor<Half> target)
+            => Engine.ReduceSum(
+                Engine.TensorMultiplyScalar(predicted, Scale), Enumerable.Range(0, predicted.Shape.Length).ToArray(),
+                keepDims: false);
+    }
+
+    [Theory]
+    [InlineData(8192, 0.25)]   // finite-count control: n = 8192 is representable in Half
+    [InlineData(65536, 2.0)]   // n = 65,536 is +inf in Half
+    public void ComputeGradients_Half_RowCountBeyondHalfRange_IsFinite(int rows, double expected)
+    {
+        // One feature equal to 1 and finite prediction gradients 2^-15 per row, so dL/dw = dL/db = n * 2^-15
+        // (0.25 and 2, both exact in Half). Rescaling by the row count converted n to Half, which is +inf at
+        // 65,536 rows: the scaled rows became 0 and restoring the scale computed 0 * inf = NaN.
+        var x = new Matrix<Half>(rows, 1);
+        var target = new Vector<Half>(rows);
+        for (int i = 0; i < rows; i++) x[i, 0] = (Half)1;
+
+        using var model = new VectorModel<Half>(new Vector<Half>(new[] { (Half)0 }));
+
+        var gradients = model.ComputeGradients(x, target, new ScaledSumLoss());
+
+        Assert.Equal(2, gradients.Length);
+        Assert.Equal(expected, (double)gradients[0], 1e-12);
+        Assert.Equal(expected, (double)gradients[1], 1e-12);
+
+        // The gradient step keeps the parameters finite.
+        model.ApplyGradients(gradients, (Half)1);
+        Assert.Equal(-expected, (double)model.Coefficients[0], 1e-12);
+        Assert.Equal(-expected, (double)model.Intercept, 1e-12);
     }
 }
