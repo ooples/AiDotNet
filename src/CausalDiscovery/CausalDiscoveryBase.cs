@@ -1,3 +1,4 @@
+using AiDotNet.Distributions;
 using AiDotNet.Enums;
 using AiDotNet.Extensions;
 using AiDotNet.Helpers;
@@ -70,13 +71,37 @@ public abstract class CausalDiscoveryBase<T> : ICausalDiscoveryAlgorithm<T>
         // it returns outlives the call. Run outside any caller's TensorArena, which would keep every temporary for the
         // whole search -- PartitionMCMC took 196 s under a test's arena against 12 s without -- and could reissue the
         // adjacency's buffer after returning it.
-        Matrix<T> adjacency;
+        CausalGraph<T> graph;
         using (AiDotNet.Tensors.Helpers.TensorArena.Suspend())
         {
-            adjacency = DiscoverStructureCore(data);
+            ResetRunResults();
+            DiscoveredEdgeMarks = null;
+            DiscoveredEntryMarks = null;
+            var adjacency = DiscoverStructureCore(data);
+            var explicitMarks = DiscoveredEdgeMarks;
+            var entryMarks = DiscoveredEntryMarks;
+            DiscoveredEdgeMarks = null;
+            DiscoveredEntryMarks = null;
+
+            var pairMarks = explicitMarks ?? (TwoWayWeightsAreUndirected ? PairMarks(adjacency, EdgeEndpoint.Tail) : null);
+            if (entryMarks is { } entries)
+            {
+                graph = new CausalGraph<T>(adjacency, names, entries.Source, entries.Target);
+            }
+            else if (pairMarks is null)
+            {
+                graph = new CausalGraph<T>(adjacency, names);
+            }
+            else
+            {
+                var (weights, source, target) = SlotMarks(pairMarks, adjacency);
+                graph = new CausalGraph<T>(weights, names, source, target);
+            }
+
+            OnStructureDiscovered(data, graph);
         }
 
-        return new CausalGraph<T>(adjacency, names);
+        return graph;
     }
 
     /// <inheritdoc/>
@@ -98,6 +123,230 @@ public abstract class CausalDiscoveryBase<T> : ICausalDiscoveryAlgorithm<T>
 
         return DiscoverStructure(combined, allNames);
     }
+
+    /// <summary>
+    /// Gaussian kernel matrix of one series and the quantities the HSIC gamma test needs from it.
+    /// </summary>
+    internal sealed class GaussianKernel
+    {
+        public GaussianKernel(int samples, T squaredWidth, Tensor<T>? centered, T offDiagonalMean)
+        {
+            Samples = samples;
+            SquaredWidth = squaredWidth;
+            Centered = centered;
+            OffDiagonalMean = offDiagonalMean;
+        }
+
+        /// <summary>Number of samples m.</summary>
+        public int Samples { get; }
+
+        /// <summary>2σ², the median of the positive squared pairwise distances (zero for a constant series).</summary>
+        public T SquaredWidth { get; }
+
+        /// <summary>HKH with H = I - 11ᵀ/m, or null for a constant series (no positive distance).</summary>
+        public Tensor<T>? Centered { get; }
+
+        /// <summary>Mean of the off-diagonal kernel entries, (1ᵀK1 - m) / (m(m-1)).</summary>
+        public T OffDiagonalMean { get; }
+    }
+
+    /// <summary>
+    /// K[a, b] = exp(-(x_a - x_b)² / (2σ²)) with the median heuristic 2σ² = median of the positive
+    /// squared distances (Gretton et al. 2008), returned centered together with its off-diagonal mean.
+    /// </summary>
+    internal GaussianKernel BuildGaussianKernel(Tensor<T> series)
+    {
+        int m = series.Length;
+        var square = new[] { m, m };
+        var difference = Engine.TensorSubtract(
+            Engine.TensorBroadcastTo(Engine.Reshape(series, new[] { m, 1 }), square),
+            Engine.TensorBroadcastTo(Engine.Reshape(series, new[] { 1, m }), square));
+        var squaredDistance = Engine.TensorMultiply(difference, difference);
+
+        // The positive entries come in symmetric pairs, so their median equals the median over the
+        // strict lower triangle; after an ascending sort they are the last `positives` entries.
+        int positives = (int)Engine.TensorCountNonzero(Engine.TensorGreaterThan(squaredDistance, NumOps.Zero));
+        if (positives == 0) return new GaussianKernel(m, NumOps.Zero, null, NumOps.One);
+
+        var (sorted, _) = Engine.TensorSort(Engine.Reshape(squaredDistance, new[] { m * m }), 0, false);
+        int lowerMiddle = m * m - positives + positives / 2 - 1;
+        T squaredWidth = NumOps.Divide(
+            Engine.TensorSum(Engine.TensorSlice(sorted, new[] { lowerMiddle }, new[] { 2 })), NumOps.FromDouble(2));
+
+        var gram = Engine.TensorExp(Engine.TensorMultiplyScalar(squaredDistance,
+            NumOps.Negate(NumOps.Divide(NumOps.One, squaredWidth))));
+        var rowMean = Engine.TensorBroadcastTo(Engine.ReduceMean(gram, new[] { 1 }, true), square);
+        var columnMean = Engine.TensorBroadcastTo(Engine.ReduceMean(gram, new[] { 0 }, true), square);
+        var centered = Engine.TensorAddScalar(
+            Engine.TensorSubtract(Engine.TensorSubtract(gram, rowMean), columnMean), Engine.TensorMean(gram));
+
+        // The diagonal is exp(0) = 1, so the off-diagonal sum is the total minus m.
+        T offDiagonalMean = NumOps.Divide(
+            NumOps.Subtract(Engine.TensorSum(gram), NumOps.FromDouble(m)), NumOps.FromDouble((double)m * (m - 1)));
+        return new GaussianKernel(m, squaredWidth, centered, offDiagonalMean);
+    }
+
+    /// <summary>
+    /// HSIC test statistic m·HSIC_b = tr(K̃L̃)/m and its p-value under the gamma approximation of the
+    /// null distribution (Gretton et al. 2008): mean (1 + μ_K μ_L - μ_K - μ_L)/m, variance
+    /// 72(m-4)(m-5)/(m(m-1)(m-2)(m-3)) · Σ_{a≠b}((K̃∘L̃)_ab/6)² / (m(m-1)), shape mean²/variance and
+    /// scale m·variance/mean. A constant series is independent of everything (p-value 1).
+    /// </summary>
+    internal (T Statistic, double PValue) HsicGammaTest(GaussianKernel x, GaussianKernel y)
+    {
+        if (x.Centered is not Tensor<T> kx || y.Centered is not Tensor<T> ky) return (NumOps.Zero, 1.0);
+
+        int m = x.Samples;
+        var product = Engine.TensorMultiply(kx, ky);
+        T statistic = NumOps.Divide(Engine.TensorSum(product), NumOps.FromDouble(m));
+
+        var scaledSquare = Engine.TensorSquare(Engine.TensorMultiplyScalar(product, NumOps.FromDouble(1.0 / 6)));
+        T offDiagonal = NumOps.Subtract(Engine.TensorSum(scaledSquare), Engine.TensorTrace(scaledSquare));
+        double md = m;
+        double varianceFactor = 72.0 * (md - 4) * (md - 5) / (md * (md - 1) * (md - 2) * (md - 3)) / (md * (md - 1));
+        T variance = NumOps.Multiply(offDiagonal, NumOps.FromDouble(varianceFactor));
+
+        T muX = x.OffDiagonalMean;
+        T muY = y.OffDiagonalMean;
+        T mean = NumOps.Divide(
+            NumOps.Subtract(NumOps.Add(NumOps.One, NumOps.Multiply(muX, muY)), NumOps.Add(muX, muY)),
+            NumOps.FromDouble(m));
+        if (!NumOps.GreaterThan(variance, NumOps.Zero) || !NumOps.GreaterThan(mean, NumOps.Zero))
+            return (statistic, 1.0);
+
+        T shape = NumOps.Divide(NumOps.Multiply(mean, mean), variance);
+        T rate = NumOps.Divide(mean, NumOps.Multiply(variance, NumOps.FromDouble(m)));
+        var nullDistribution = new GammaDistribution<T>(shape, rate);
+        return (statistic, 1.0 - NumOps.ToDouble(nullDistribution.Cdf(statistic)));
+    }
+
+    /// <summary>
+    /// Whether this algorithm's two-way weights mean an undirected edge (the direction is not identified), as
+    /// in the CPDAGs and skeletons of constraint-based and equivalence-class searches. When true and the
+    /// algorithm sets no <see cref="DiscoveredEdgeMarks"/>, a two-way weight becomes an undirected edge (Tail at
+    /// both ends). Otherwise each nonzero weight is a directed edge, and weights in both directions are a
+    /// directed 2-cycle.
+    /// </summary>
+    private protected virtual bool TwoWayWeightsAreUndirected => false;
+
+    /// <summary>Clears results kept from the previous <c>DiscoverStructure</c> call.</summary>
+    private protected virtual void ResetRunResults()
+    {
+    }
+
+    /// <summary>
+    /// Called with the input data and the finished graph at the end of every successful
+    /// <c>DiscoverStructure</c> call, so an algorithm family can attach further results.
+    /// </summary>
+    private protected virtual void OnStructureDiscovered(Matrix<T> data, CausalGraph<T> graph)
+    {
+    }
+
+    /// <summary>
+    /// Pair-end marks implied by the weights: a one-way weight [i, j] is i -&gt; j (Tail at i, Arrow at j), and
+    /// weights in both directions get <paramref name="twoWayMark"/> at both ends.
+    /// </summary>
+    private EdgeEndpoint[,] PairMarks(Matrix<T> adjacency, EdgeEndpoint twoWayMark)
+    {
+        int d = adjacency.Rows;
+        var weighted = NonZeroFlags(adjacency);
+        var marks = new EdgeEndpoint[d, d];
+        for (int i = 0; i < d; i++)
+        {
+            for (int j = i + 1; j < d; j++)
+            {
+                bool forward = weighted[i * d + j], backward = weighted[j * d + i];
+                if (forward && backward)
+                {
+                    marks[i, j] = twoWayMark;
+                    marks[j, i] = twoWayMark;
+                }
+                else if (forward)
+                {
+                    marks[i, j] = EdgeEndpoint.Arrow;
+                    marks[j, i] = EdgeEndpoint.Tail;
+                }
+                else if (backward)
+                {
+                    marks[j, i] = EdgeEndpoint.Arrow;
+                    marks[i, j] = EdgeEndpoint.Tail;
+                }
+            }
+        }
+        return marks;
+    }
+
+    /// <summary>
+    /// Converts pair-end marks (<paramref name="pairMarks"/>[i, j] = mark at the j end of the edge between i and
+    /// j) to the per-entry marks of <see cref="CausalGraph{T}"/>: Tail at i with Arrow at j is the directed edge
+    /// i -&gt; j recorded at [i, j] only (dropped when its weight is zero), and every other edge is mirrored at
+    /// [i, j] and [j, i]. A pair whose weights are zero in both directions gets no edge, and a weight without
+    /// marks is removed from the returned weights.
+    /// </summary>
+    private (Matrix<T> Weights, EdgeEndpoint[,] Source, EdgeEndpoint[,] Target) SlotMarks(EdgeEndpoint[,] pairMarks,
+        Matrix<T> adjacency)
+    {
+        int d = adjacency.Rows;
+        var weighted = NonZeroFlags(adjacency);
+        var source = new EdgeEndpoint[d, d];
+        var target = new EdgeEndpoint[d, d];
+        for (int i = 0; i < d; i++)
+        {
+            for (int j = i + 1; j < d; j++)
+            {
+                EdgeEndpoint atJ = pairMarks[i, j], atI = pairMarks[j, i];
+                if (atJ == EdgeEndpoint.None || atI == EdgeEndpoint.None) continue;
+                bool forward = weighted[i * d + j], backward = weighted[j * d + i];
+                if (!forward && !backward) continue;
+
+                if (atI == EdgeEndpoint.Tail && atJ == EdgeEndpoint.Arrow)
+                {
+                    if (forward) { source[i, j] = EdgeEndpoint.Tail; target[i, j] = EdgeEndpoint.Arrow; }
+                }
+                else if (atJ == EdgeEndpoint.Tail && atI == EdgeEndpoint.Arrow)
+                {
+                    if (backward) { source[j, i] = EdgeEndpoint.Tail; target[j, i] = EdgeEndpoint.Arrow; }
+                }
+                else
+                {
+                    source[i, j] = atI; target[i, j] = atJ;
+                    source[j, i] = atJ; target[j, i] = atI;
+                }
+            }
+        }
+
+        // A weight left without marks (for example against the direction of a directed edge) is not an edge.
+        var kept = new List<int>();
+        for (int i = 0; i < d; i++)
+            for (int j = 0; j < d; j++)
+                if (i == j || source[i, j] != EdgeEndpoint.None) kept.Add(i * d + j);
+
+        return (CausalTensorHelpers.KeepPositions(Tensor<T>.FromMatrix(adjacency), kept), source, target);
+    }
+
+    private bool[] NonZeroFlags(Matrix<T> adjacency)
+    {
+        int d = adjacency.Rows;
+        var weighted = new bool[d * d];
+        foreach (int position in Engine.TensorNonzero(Tensor<T>.FromMatrix(adjacency).Reshape(new[] { d * d })).ToArray())
+            weighted[position] = true;
+        return weighted;
+    }
+
+    /// <summary>
+    /// Endpoint marks of the graph the current <see cref="DiscoverStructureCore"/> call returns, as pair-end
+    /// marks ([i, j] = the mark at the j end of the edge between i and j), set by algorithms whose output has
+    /// Circle, bidirected or undirected edges. Left null, the marks follow from the weights (see
+    /// <see cref="TwoWayWeightsAreUndirected"/>).
+    /// </summary>
+    private protected EdgeEndpoint[,]? DiscoveredEdgeMarks { get; set; }
+
+    /// <summary>
+    /// Per-entry endpoint marks of the graph the current <see cref="DiscoverStructureCore"/> call returns, in the
+    /// form <see cref="CausalGraph{T}"/> takes them (so directed 2-cycles can be expressed); takes precedence
+    /// over <see cref="DiscoveredEdgeMarks"/>.
+    /// </summary>
+    private protected (EdgeEndpoint[,] Source, EdgeEndpoint[,] Target)? DiscoveredEntryMarks { get; set; }
 
     /// <summary>
     /// Core implementation that each algorithm must provide.

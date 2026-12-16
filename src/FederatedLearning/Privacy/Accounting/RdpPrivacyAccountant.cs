@@ -15,7 +15,6 @@ namespace AiDotNet.FederatedLearning.Privacy.Accounting;
 [PipelineStage(PipelineStage.Training)]
 public sealed class RdpPrivacyAccountant : PrivacyAccountantBase
 {
-    private readonly double _clipNorm;
     private readonly List<double> _orders;
     private readonly double[] _rdpTotals;
     private double _deltaTotal;
@@ -27,7 +26,8 @@ public sealed class RdpPrivacyAccountant : PrivacyAccountantBase
             throw new ArgumentOutOfRangeException(nameof(clipNorm), "Clip norm must be positive.");
         }
 
-        _clipNorm = clipNorm;
+        // The clip norm is the Gaussian mechanism's L2 sensitivity. It cancels out of the RDP increment
+        // (sigma is proportional to it), so only its validation is kept.
         _orders = orders?.ToList() ?? new List<double> { 2, 3, 4, 5, 8, 16, 32, 64, 128 };
         if (_orders.Count == 0 || _orders.Any(a => a <= 1.0))
         {
@@ -58,18 +58,16 @@ public sealed class RdpPrivacyAccountant : PrivacyAccountantBase
 
         // Convert per-round (epsilon, delta) for a Gaussian mechanism with L2 sensitivity = clipNorm
         // into an equivalent noise sigma, then apply a conservative (non-subsampled) RDP bound:
-        // RDP(α) = α / (2σ^2).
+        // RDP(α) = α Δ² / (2σ²) with Δ = sensitivity (Mironov 2017, Prop. 7). Since σ is proportional to Δ,
+        // this equals α ε² / (4 ln(1.25/δ)) and does not depend on the clip norm.
         //
         // Note: This ignores privacy amplification by subsampling; using samplingRate only for validation
         // keeps the report conservative.
-        double sensitivity = _clipNorm;
-        double sigma = (sensitivity / epsilon) * Math.Sqrt(2.0 * Math.Log(1.25 / delta));
-
-        double twoSigmaSq = 2.0 * sigma * sigma;
+        // Computed directly in the clip-independent form so large clip norms cannot overflow Δ² and σ².
+        double perUnitAlpha = epsilon * epsilon / (4.0 * Math.Log(1.25 / delta));
         for (int i = 0; i < _orders.Count; i++)
         {
-            double alpha = _orders[i];
-            _rdpTotals[i] += alpha / twoSigmaSq;
+            _rdpTotals[i] += _orders[i] * perUnitAlpha;
         }
 
         _deltaTotal += delta;

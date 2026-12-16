@@ -663,7 +663,7 @@ public partial class VectorAutoRegressionModel<T> : TimeSeriesModelBase<T>, IMul
     /// <summary>
     /// Predicts a single value from one of the variables in the VAR system.
     /// </summary>
-    /// <param name="input">Vector of input features for prediction.</param>
+    /// <param name="input">The lagged values of every variable (OutputDimension × Lag values, in the layout of a training row) followed by the index of the variable to predict, a whole number in [0, OutputDimension - 1]. It is not a history of values: use <c>Forecast</c> for the values after a history.</param>
     /// <returns>The predicted value for the specified variable.</returns>
     /// <exception cref="InvalidOperationException">Thrown when the model has not been trained.</exception>
     /// <exception cref="ArgumentException">Thrown when the input vector has incorrect length or the variableIndex is out of range.</exception>
@@ -698,30 +698,32 @@ public partial class VectorAutoRegressionModel<T> : TimeSeriesModelBase<T>, IMul
             throw new InvalidOperationException("The VAR model must be trained before making predictions.");
         }
 
-        // Extract which variable to predict (last element of input)
-        int variableIndex;
-        if (input.Length > 0)
-        {
-            variableIndex = Convert.ToInt32(input[input.Length - 1]);
-        }
-        else
-        {
-            throw new ArgumentException("Input vector must contain at least one element indicating which variable to predict.", nameof(input));
-        }
+        if (input is null) throw new ArgumentNullException(nameof(input));
 
-        // Validate variable index
-        if (variableIndex < 0 || variableIndex >= _varOptions.OutputDimension)
-        {
-            throw new ArgumentException($"Variable index {variableIndex} is out of range [0, {_varOptions.OutputDimension - 1}].", nameof(input));
-        }
-
-        // Verify input length (should contain lagged values for all variables + variable index)
+        // The layout is checked before the last element is read as an index: a history of values passed here (as
+        // other models' PredictSingle takes one) used to be reported as an out-of-range variable index.
         int lagged = _varOptions.OutputDimension * _varOptions.Lag;
         int expectedLength = lagged + 1;
         if (input.Length != expectedLength)
         {
-            throw new ArgumentException($"Input vector length ({input.Length}) does not match expected length ({expectedLength}).", nameof(input));
+            throw new ArgumentException(
+                $"Input vector length ({input.Length}) does not match expected length ({expectedLength}): PredictSingle takes " +
+                $"the lagged values of all {_varOptions.OutputDimension} variables ({_varOptions.Lag} lag(s) each, {lagged} values) " +
+                "followed by the index of the variable to predict. To forecast from a history, use Forecast.",
+                nameof(input));
         }
+
+        // Which variable to predict: the last element, a whole number in range.
+        double indexValue = NumOps.ToDouble(input[input.Length - 1]);
+        if (double.IsNaN(indexValue) || indexValue != Math.Floor(indexValue)
+            || indexValue < 0 || indexValue > _varOptions.OutputDimension - 1)
+        {
+            throw new ArgumentException(
+                $"The last input element ({indexValue}) must be the index of the variable to predict, a whole number in [0, {_varOptions.OutputDimension - 1}].",
+                nameof(input));
+        }
+
+        int variableIndex = (int)indexValue;
 
         // The intercept plus the equation's coefficients times the lagged values (the input before the index).
         return NumOps.Add(_intercepts[variableIndex], Engine.DotProduct(_coefficients.GetRow(variableIndex), input.Slice(0, lagged)));

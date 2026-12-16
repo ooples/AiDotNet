@@ -118,7 +118,7 @@ public class NTSNOTEARSAlgorithm<T> : TimeSeriesCausalBase<T>
         }
 
         if (segmentGraphs.Count == 0)
-            return new Matrix<T>(d, d);
+            return ReportLagged(NewLaggedGraph(d));
 
         // Phase 3: Aggregate — take the entry with the largest |w_k| across segments (earliest segment on ties)
         var result = new Tensor<T>(new[] { d, d });
@@ -128,7 +128,17 @@ public class NTSNOTEARSAlgorithm<T> : TimeSeriesCausalBase<T>
             result = Engine.TensorWhere(larger, segmentGraph, result);
         }
 
-        return result.ToMatrix();
+        // The reported structure is the contemporaneous graph (the lagged matrices only absorb the
+        // autoregressive dynamics), so every link of the lagged graph is at lag 0.
+        var lagged = NewLaggedGraph(d);
+        var weights = CausalTensorHelpers.ToDoubles(result);
+        for (int position = 0; position < weights.Length; position++)
+        {
+            if (weights[position] != 0 && position / d != position % d)
+                lagged.SetLink(position / d, position % d, 0, weights[position]);
+        }
+
+        return ReportLagged(lagged);
     }
 
     private List<int> DetectChangePoints(Matrix<T> data, int n, int d)

@@ -381,7 +381,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.OrthogonalRegressionOptions<T>.DecompositionType",
             "AiDotNet.Models.Options.OrthogonalRegressionOptions<T>.MaxIterations",
             "AiDotNet.Models.Options.OrthogonalRegressionOptions<T>.Tolerance",
-            "AiDotNet.Models.Options.PPOOptions<T>.StepsPerUpdate",
             "AiDotNet.Models.Options.PatchTSTOptions<T>.AttentionDropout",
             "AiDotNet.Models.Options.PatchTSTOptions<T>.LossFunction",
             "AiDotNet.Models.Options.PatchTSTOptions<T>.UsePreNorm",

@@ -566,10 +566,14 @@ public partial class ARMAModel<T> : TimeSeriesModelBase<T>
         return padded;
     }
 
+    // Predict(history, horizon) is Forecast(history, horizon): PredictSingle does not take a history (it takes one feature row),
+    // so the generic recursion, which hands PredictSingle the history, is not this model's history prediction.
+    private protected override bool LookbackPredictIsForecast => true;
+
     /// <summary>
     /// Predicts a single value based on a single input vector.
     /// </summary>
-    /// <param name="input">The input vector for a single time point.</param>
+    /// <param name="input">One row of the feature matrix <c>Predict</c> takes, with as many values as the training feature matrix had columns (for a model trained on a time index, the one time to predict). It is not a history of values: use <c>Forecast(history, steps)</c> for the values after a history.</param>
     /// <returns>The predicted value for that time point.</returns>
     /// <remarks>
     /// <para>
@@ -595,13 +599,9 @@ public partial class ARMAModel<T> : TimeSeriesModelBase<T>
     public override T PredictSingle(Vector<T> input)
     {
         // Validate input
-        int minLength = Math.Max(_arOrder, _maOrder);
-        if (input.Length < minLength)
-        {
-            throw new ArgumentException(
-                $"Input vector must contain at least {minLength} elements for an ARMA({_arOrder},{_maOrder}) model.",
-                nameof(input));
-        }
+        // One row of the time index (or features) Predict takes. The former check, at least max(p, q) values, let a
+        // history through, whose first value was then read as the time to predict.
+        ValidateFeatureRow(input);
 
         // Create a matrix with a single row
         Matrix<T> singleRowMatrix = Matrix<T>.CreateFromVector(input);

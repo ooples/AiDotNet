@@ -5702,7 +5702,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     graph: causalGraph,
                     algorithmUsed: algorithmType,
                     category: category,
-                    elapsedTime: cdStopwatch.Elapsed);
+                    elapsedTime: cdStopwatch.Elapsed)
+                {
+                    LaggedGraph = algorithm is CausalDiscovery.TimeSeries.TimeSeriesCausalBase<T> timeSeries
+                        ? timeSeries.LaggedGraph
+                        : null
+                };
             }
             catch (Exception ex)
             {
