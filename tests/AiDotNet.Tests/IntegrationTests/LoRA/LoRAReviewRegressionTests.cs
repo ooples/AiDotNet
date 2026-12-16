@@ -273,22 +273,33 @@ public class LoRAReviewRegressionTests
         TiedLoRAAdapter<double>.InitializeSharedMatrices(inputs, outputs, rank, seed: 7);
         try
         {
-            var b = Shared(typeof(TiedLoRAAdapter<double>), "_sharedMatrixB");
+            var b = (Tensor<double>)(typeof(TiedLoRAAdapter<double>)
+                .GetField("_sharedMatrixB", BindingFlags.Static | BindingFlags.NonPublic)?.GetValue(null)
+                ?? throw new InvalidOperationException("_sharedMatrixB"));
             for (int r = 0; r < rank; r++)
                 for (int o = 0; o < outputs; o++) b[r, o] = 0.1 * (1 + r + o);
             var adapter = new TiedLoRAAdapter<double>(Dense(inputs, outputs), rank, alpha: 4);
-            Assert.Equal(1, adapter.GetParameters().Length);
+            // Tied A (inputs x rank) and B (rank x outputs) are trainable, then the per-layer scale.
+            int scaleIndex = inputs * rank + rank * outputs;
+            Assert.Equal(scaleIndex + 1, adapter.GetParameters().Length);
             var input = new Tensor<double>(new[] { 0.2, -0.3, 0.5, 0.7, -0.1 }, new[] { 1, inputs });
             const double initial = 0.7, step = 1e-5, rate = 0.01;
-            adapter.SetParameters(new Vector<double>(new[] { initial + step }));
+            var start = adapter.GetParameters();
+            Vector<double> WithScale(double value)
+            {
+                var p = new Vector<double>(start.ToArray());
+                p[scaleIndex] = value;
+                return p;
+            }
+            adapter.SetParameters(WithScale(initial + step));
             double upper = Loss(adapter.Forward(input));
-            adapter.SetParameters(new Vector<double>(new[] { initial - step }));
+            adapter.SetParameters(WithScale(initial - step));
             double lower = Loss(adapter.Forward(input));
             double gradient = (upper - lower) / (2 * step);
             Assert.True(Math.Abs(gradient) > 1e-8);
-            adapter.SetParameters(new Vector<double>(new[] { initial }));
+            adapter.SetParameters(WithScale(initial));
             TapeTrainingStepper<double>.EagerSgdObjectiveStep(() => adapter.GetTrainableParameters(), () => Objective(adapter, input), rate);
-            Assert.True(Math.Abs(adapter.GetParameters()[0] - (initial - rate * gradient)) < 1e-8);
+            Assert.True(Math.Abs(adapter.GetParameters()[scaleIndex] - (initial - rate * gradient)) < 1e-8);
         }
         finally { TiedLoRAAdapter<double>.ResetSharedMatrices(); }
     }

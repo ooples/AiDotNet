@@ -1003,4 +1003,146 @@ internal static class AnomalyTensorOps
         var skewRight = engine.ScalarMinusTensor(numOps.One, engine.TensorLessThan(m3, numOps.Zero));
         return (engine.TensorConcatenate(lefts, 1), engine.TensorConcatenate(rights, 1), skewLeft, skewRight);
     }
+
+    /// <summary>
+    /// Matrix size from which <see cref="LeadingSymmetricEigenDescending{T}"/> uses the truncated Krylov
+    /// eigensolver instead of a full eigendecomposition.
+    /// </summary>
+    internal const int TruncatedEigenMinSize = 256;
+
+    // Krylov blocks per restart cycle, extra block columns beyond the wanted pairs, and restart cycles before the
+    // truncated solver gives up and the full eigendecomposition is used.
+    private const int KrylovBlocksPerCycle = 4;
+    private const int KrylovExtraColumns = 10;
+    private const int KrylovMaxCycles = 60;
+
+    /// <summary>
+    /// The <paramref name="k"/> largest eigenvalues of a symmetric [n, n] matrix in descending order ([k]) and the
+    /// matching eigenvectors as the rows of a [k, n] tensor, with the sign convention of
+    /// <see cref="SymmetricEigenDescending{T}"/>. When k is small next to n (and n is at least
+    /// <paramref name="truncatedMinSize"/>) this runs a restarted block Krylov (block Lanczos) iteration with full
+    /// reorthogonalization and Rayleigh-Ritz extraction, built on engine matrix products, until every wanted pair's
+    /// residual ||A v - lambda v|| is within 1e-11 (double; 1e-4 for float) of the largest |eigenvalue|; the cost is
+    /// O(n^2 k) per cycle instead of the O(n^3) of a full eigendecomposition. Otherwise, or when the iteration does
+    /// not converge, it slices the full <see cref="SymmetricEigenDescending{T}"/>.
+    /// </summary>
+    internal static (Tensor<T> Values, Tensor<T> Vectors) LeadingSymmetricEigenDescending<T>(Tensor<T> symmetric, int k,
+        int truncatedMinSize = TruncatedEigenMinSize)
+    {
+        var engine = Engine;
+        int n = symmetric.Shape[0];
+        k = Math.Max(0, Math.Min(k, n));
+        if (k > 0 && n >= truncatedMinSize)
+        {
+            var truncated = TruncatedSymmetricEigen(symmetric, k);
+            if (truncated is { } result)
+            {
+                return result;
+            }
+        }
+
+        var (values, vectors) = SymmetricEigenDescending(symmetric);
+        return (engine.TensorSlice(values, new[] { 0 }, new[] { k }), engine.TensorSlice(vectors, new[] { 0, 0 }, new[] { k, n }));
+    }
+
+    // Restarted block Krylov eigensolver for the k largest eigenpairs (null when it does not apply or does not
+    // converge). Each cycle builds the orthonormal basis Q = [V_0, ..., V_{m-1}] of the block Krylov space
+    // span{V, A V, ..., A^{m-1} V} (every new block orthogonalized twice against the basis, then QR), keeps the
+    // products A Q, solves the small Rayleigh-Ritz problem H = Q' A Q, and restarts from the leading b Ritz vectors.
+    internal static (Tensor<T> Values, Tensor<T> Vectors)? TruncatedSymmetricEigen<T>(Tensor<T> a, int k)
+    {
+        double tolerance;
+        if (typeof(T) == typeof(double))
+        {
+            tolerance = 1e-11;
+        }
+        else if (typeof(T) == typeof(float))
+        {
+            tolerance = 1e-4;
+        }
+        else
+        {
+            return null;
+        }
+
+        var engine = Engine;
+        var numOps = MathHelper.GetNumericOperations<T>();
+        int n = a.Shape[0];
+        int b = k + KrylovExtraColumns;
+        int basisSize = b * KrylovBlocksPerCycle;
+        if (basisSize >= n)
+        {
+            return null;
+        }
+
+        // Deterministic start block
+        var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(20240917);
+        var start = new double[n * b];
+        for (int i = 0; i < start.Length; i++)
+        {
+            start[i] = random.NextDouble() - 0.5;
+        }
+
+        var block = LinalgDispatch<T>.QR(Tensor<double>.FromVector(Vector<double>.Wrap(start), new[] { n, b }).Cast<T>()).Q;
+        T half = numOps.FromDouble(0.5);
+        for (int cycle = 0; cycle < KrylovMaxCycles; cycle++)
+        {
+            var blocks = new List<Tensor<T>> { block };
+            var products = new List<Tensor<T>>();
+            for (int j = 0; j < KrylovBlocksPerCycle; j++)
+            {
+                var product = engine.TensorMatMul(a, blocks[j]);
+                products.Add(product);
+                if (j == KrylovBlocksPerCycle - 1)
+                {
+                    break;
+                }
+
+                var basis = engine.TensorConcatenate(blocks.ToArray(), 1);
+                var next = LinalgDispatch<T>.QR(OrthogonalizeAgainst(OrthogonalizeAgainst(product, basis), basis)).Q;
+                // A block that has (nearly) left the Krylov space orthogonalizes to rounding noise; one more pass
+                // keeps QR's normalized noise orthogonal to the basis.
+                blocks.Add(LinalgDispatch<T>.QR(OrthogonalizeAgainst(next, basis)).Q);
+            }
+
+            var q = engine.TensorConcatenate(blocks.ToArray(), 1);
+            var aq = engine.TensorConcatenate(products.ToArray(), 1);
+            var h = engine.TensorMatMul(engine.TensorTranspose(q), aq);
+            h = engine.TensorMultiplyScalar(engine.TensorAdd(h, engine.TensorTranspose(h)), half);
+
+            var (ritzValues, ritzVectors) = LinalgDispatch<T>.Eigh(h);
+            var order = StableOrder(ritzValues, descending: true);
+            var theta = engine.TensorSlice(engine.TensorGather(ritzValues, order, 0), new[] { 0 }, new[] { b });
+            var y = engine.TensorSlice(engine.TensorIndexSelect(ritzVectors, order, 1), new[] { 0, 0 }, new[] { basisSize, b });
+
+            // Ritz vectors X = Q Y and their exact residuals A X - X Theta = (A Q) Y - X Theta
+            var x = engine.TensorMatMul(q, y);
+            var residual = engine.TensorSubtract(engine.TensorMatMul(aq, y), MultiplyRow(x, theta));
+            var residualNorms = engine.TensorSqrt(engine.ReduceSum(engine.TensorSquare(residual), new[] { 0 }, false));
+            double worst = numOps.ToDouble(engine.TensorMaxValue(engine.TensorSlice(residualNorms, new[] { 0 }, new[] { k })));
+            double scale = numOps.ToDouble(engine.TensorMaxValue(engine.TensorAbs(theta)));
+            if (worst <= tolerance * scale)
+            {
+                var values = engine.TensorSlice(theta, new[] { 0 }, new[] { k });
+                var vectors = engine.TensorTranspose(engine.TensorSlice(x, new[] { 0, 0 }, new[] { n, k }));
+                return (values, WithLargestComponentPositive(vectors));
+            }
+
+            if (double.IsNaN(worst) || double.IsNaN(scale))
+            {
+                return null;
+            }
+
+            block = LinalgDispatch<T>.QR(x).Q;
+        }
+
+        return null;
+    }
+
+    // w - Q (Q' w): the columns of w with their components along the orthonormal columns of Q removed.
+    private static Tensor<T> OrthogonalizeAgainst<T>(Tensor<T> w, Tensor<T> q)
+    {
+        var engine = Engine;
+        return engine.TensorSubtract(w, engine.TensorMatMul(q, engine.TensorMatMul(engine.TensorTranspose(q), w)));
+    }
 }

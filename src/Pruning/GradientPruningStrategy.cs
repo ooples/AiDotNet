@@ -174,7 +174,7 @@ public class GradientPruningStrategy<T> : IPruningStrategy<T>
         if (targetSparsity < 0 || targetSparsity > 1)
             throw new ArgumentException("targetSparsity must be between 0 and 1");
 
-        int numToPrune = (int)(importanceScores.Length * targetSparsity);
+        int numToPrune = PruningCounts.ToPrune(importanceScores.Length, targetSparsity);
 
         var flatScores = new List<(int idx, T score)>();
         for (int i = 0; i < importanceScores.Length; i++)
@@ -222,7 +222,7 @@ public class GradientPruningStrategy<T> : IPruningStrategy<T>
             throw new ArgumentException("targetSparsity must be between 0 and 1");
 
         int totalElements = importanceScores.Rows * importanceScores.Columns;
-        int numToPrune = (int)(totalElements * targetSparsity);
+        int numToPrune = PruningCounts.ToPrune(totalElements, targetSparsity);
 
         var flatScores = new List<(int row, int col, T score)>();
 
@@ -265,7 +265,7 @@ public class GradientPruningStrategy<T> : IPruningStrategy<T>
             throw new ArgumentException("targetSparsity must be between 0 and 1");
 
         var flatScores = importanceScores.ToVector();
-        int numToPrune = (int)(flatScores.Length * targetSparsity);
+        int numToPrune = PruningCounts.ToPrune(flatScores.Length, targetSparsity);
 
         var scoredIndices = new List<(int idx, T score)>();
         for (int i = 0; i < flatScores.Length; i++)

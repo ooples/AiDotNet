@@ -1400,9 +1400,9 @@ public class PruningIntegrationTests
         // Apply first mask
         strategy.ApplyPruning(weights, mask1);
 
-        // Round 2: Another 25% of remaining
+        // Round 2: raise the total sparsity to 50% (the target counts the already-pruned weights)
         var scores2 = strategy.ComputeImportanceScores(weights);
-        var mask2 = strategy.CreateMask(scores2, 0.333); // ~25% of remaining 75%
+        var mask2 = strategy.CreateMask(scores2, 0.5);
 
         // Combine masks
         var combinedMask = mask1.CombineWith(mask2);

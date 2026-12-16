@@ -342,6 +342,26 @@ public partial class ExperienceReplayBuffer<T, TInput, TOutput> : ModelBase<T, T
     }
 
     /// <summary>
+    /// Appends one stored example as is, without the add strategy's sampling (restoring a saved memory).
+    /// Ignored once the buffer is full.
+    /// </summary>
+    internal void Restore(DataPoint<T, TInput, TOutput> point)
+    {
+        if (_buffer.Count >= _maxSize) return;
+        if (!_taskIndices.TryGetValue(point.TaskId, out var indices))
+        {
+            indices = new List<int>();
+            _taskIndices[point.TaskId] = indices;
+        }
+
+        int index = _buffer.Count;
+        _buffer.Add(point);
+        indices.Add(index);
+        _priorities[index] = 1.0;
+        _estimatedMemoryBytes += EstimateDataPointSize(point);
+    }
+
+    /// <summary>
     /// Removes all examples from a specific task.
     /// </summary>
     /// <param name="taskId">The task to remove.</param>
@@ -350,20 +370,8 @@ public partial class ExperienceReplayBuffer<T, TInput, TOutput> : ModelBase<T, T
         if (!_taskIndices.ContainsKey(taskId))
             return;
 
-        // Get indices to remove, sorted descending to avoid index shifting issues
-        var indicesToRemove = _taskIndices[taskId].OrderByDescending(i => i).ToList();
-
-        foreach (var index in indicesToRemove)
-        {
-            _estimatedMemoryBytes -= EstimateDataPointSize(_buffer[index]);
-            _buffer.RemoveAt(index);
-            _priorities.Remove(index);
-        }
-
-        _taskIndices.Remove(taskId);
-
-        // Rebuild index mappings after removal
-        RebuildIndices();
+        // Remove the task's points and rebuild the index mappings, keeping every surviving point's priority.
+        RemoveIndicesAndRebuild(_taskIndices[taskId]);
     }
 
     #region Private Sampling Methods
@@ -647,78 +655,128 @@ public partial class ExperienceReplayBuffer<T, TInput, TOutput> : ModelBase<T, T
     {
         if (_taskIndices.Count == 0) return new List<int>();
 
-        int samplesPerTask = Math.Max(1, count / _taskIndices.Count);
-        var indices = new List<int>();
+        // Give every task count / tasks samples and spread the remainder over tasks chosen at random, so that when the
+        // batch is smaller than the number of tasks each task has the same chance of contributing. Taking at least one
+        // sample per task in dictionary order and truncating afterwards always cut the later tasks.
+        int taskCount = _taskIndices.Count;
+        int baseQuota = count / taskCount;
+        int remainder = count % taskCount;
+        var taskOrder = _taskIndices.Values.OrderBy(_ => _random.Next()).ToList();
 
-        foreach (var taskList in _taskIndices.Values)
+        var indices = new List<int>(count);
+        var chosen = new HashSet<int>();
+        for (int t = 0; t < taskOrder.Count; t++)
         {
-            int take = Math.Min(samplesPerTask, taskList.Count);
-            indices.AddRange(taskList.OrderBy(_ => _random.Next()).Take(take));
+            var taskList = taskOrder[t];
+            int quota = baseQuota + (t < remainder ? 1 : 0);
+            int take = Math.Min(quota, taskList.Count);
+            if (take == 0) continue;
+            foreach (var idx in taskList.OrderBy(_ => _random.Next()).Take(take))
+            {
+                if (chosen.Add(idx)) indices.Add(idx);
+            }
         }
 
-        // Fill remaining quota
-        while (indices.Count < count && indices.Count < _buffer.Count)
+        // Tasks with fewer points than their quota leave a shortfall: fill it uniformly from the unselected points.
+        if (indices.Count < count)
         {
-            int idx = _random.Next(_buffer.Count);
-            if (!indices.Contains(idx)) indices.Add(idx);
+            var rest = Enumerable.Range(0, _buffer.Count)
+                .Where(i => !chosen.Contains(i))
+                .OrderBy(_ => _random.Next())
+                .Take(count - indices.Count);
+            indices.AddRange(rest);
         }
 
-        return indices.Take(count).ToList();
+        return indices;
     }
 
     private List<int> PriorityBasedReplaySample(int count)
     {
-        double totalPriority = _priorities.Values.Sum();
-        var selected = new List<int>();
-
-        while (selected.Count < count)
+        var weights = new double[_buffer.Count];
+        for (int i = 0; i < weights.Length; i++)
         {
-            double r = _random.NextDouble() * totalPriority;
-            double cumulative = 0;
-
-            foreach (var kvp in _priorities)
-            {
-                cumulative += kvp.Value;
-                if (cumulative >= r && !selected.Contains(kvp.Key))
-                {
-                    selected.Add(kvp.Key);
-                    break;
-                }
-            }
-
-            // Fallback to prevent infinite loop
-            if (selected.Count == 0)
-            {
-                selected.Add(_random.Next(_buffer.Count));
-            }
+            weights[i] = _priorities.TryGetValue(i, out double p) ? p : 1.0;
         }
 
-        return selected;
+        return WeightedSampleWithoutReplacement(weights, count);
     }
 
     private List<int> RecencyWeightedReplaySample(int count)
     {
         // Weight by index (higher index = more recent = higher weight)
-        var weights = Enumerable.Range(0, _buffer.Count)
-            .Select(i => (Index: i, Weight: (double)(i + 1)))
-            .ToList();
-
-        double totalWeight = weights.Sum(w => w.Weight);
-        var selected = new List<int>();
-
-        while (selected.Count < count)
+        var weights = new double[_buffer.Count];
+        for (int i = 0; i < weights.Length; i++)
         {
-            double r = _random.NextDouble() * totalWeight;
-            double cumulative = 0;
+            weights[i] = i + 1;
+        }
 
-            foreach (var w in weights)
+        return WeightedSampleWithoutReplacement(weights, count);
+    }
+
+    /// <summary>
+    /// Draws <paramref name="count"/> distinct indices by successive weighted draws without replacement: each draw
+    /// picks a remaining index i with probability w_i / (sum of the remaining weights).
+    /// </summary>
+    /// <remarks>The array is consumed: the weight of every selected index is set to zero.</remarks>
+    private List<int> WeightedSampleWithoutReplacement(double[] weights, int count)
+    {
+        int n = weights.Length;
+        int target = Math.Min(count, n);
+        var selected = new List<int>(target);
+        if (target <= 0) return selected;
+
+        double remaining = 0;
+        for (int i = 0; i < n; i++)
+        {
+            remaining += weights[i];
+        }
+
+        while (selected.Count < target)
+        {
+            double r = _random.NextDouble() * remaining;
+            double cumulative = 0;
+            int pick = -1;
+            int lastPositive = -1;
+
+            for (int i = 0; i < n; i++)
             {
-                cumulative += w.Weight;
-                if (cumulative >= r && !selected.Contains(w.Index))
+                double w = weights[i];
+                if (w <= 0) continue;
+                lastPositive = i;
+                cumulative += w;
+                if (r < cumulative)
                 {
-                    selected.Add(w.Index);
+                    pick = i;
                     break;
                 }
+            }
+
+            // Floating-point round-off can leave r just above the final cumulative sum: take the last
+            // remaining item. If no weight is left at all, fall back to the lowest unselected index.
+            if (pick < 0) pick = lastPositive;
+            if (pick < 0)
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    if (!selected.Contains(i))
+                    {
+                        pick = i;
+                        break;
+                    }
+                }
+            }
+
+            if (pick < 0) break;
+
+            selected.Add(pick);
+            weights[pick] = 0;
+
+            // Recompute the total from the surviving weights rather than subtracting: subtracting a dominant weight
+            // (1e16 against 1, 1, 2) loses the small ones to round-off and leaves some items no chance.
+            remaining = 0;
+            for (int i = 0; i < n; i++)
+            {
+                remaining += weights[i];
             }
         }
 
@@ -753,16 +811,38 @@ public partial class ExperienceReplayBuffer<T, TInput, TOutput> : ModelBase<T, T
                 toRemove.AddRange(kvp.Value.OrderBy(_ => _random.Next()).Take(excess));
         }
 
-        foreach (var idx in toRemove.OrderByDescending(i => i))
+        RemoveIndicesAndRebuild(toRemove);
+    }
+
+    /// <summary>
+    /// Removes the given buffer indices and rebuilds the task and priority maps, carrying every surviving point's
+    /// priority over to its new index.
+    /// </summary>
+    private void RemoveIndicesAndRebuild(IEnumerable<int> indicesToRemove)
+    {
+        var removeSet = new HashSet<int>(indicesToRemove);
+
+        var survivingPriorities = new List<double>(_buffer.Count);
+        for (int i = 0; i < _buffer.Count; i++)
+        {
+            if (removeSet.Contains(i)) continue;
+            survivingPriorities.Add(_priorities.TryGetValue(i, out double p) ? p : 1.0);
+        }
+
+        foreach (var idx in removeSet.OrderByDescending(i => i))
         {
             _estimatedMemoryBytes -= EstimateDataPointSize(_buffer[idx]);
             _buffer.RemoveAt(idx);
         }
 
-        RebuildIndices();
+        RebuildIndices(survivingPriorities);
     }
 
-    private void RebuildIndices()
+    /// <summary>
+    /// Rebuilds the task and priority maps from the buffer. <paramref name="priorities"/> holds the priority of each
+    /// buffer position in order, so priorities set through <see cref="UpdatePriority"/> survive evictions.
+    /// </summary>
+    private void RebuildIndices(IReadOnlyList<double> priorities)
     {
         _taskIndices.Clear();
         _priorities.Clear();
@@ -775,7 +855,7 @@ public partial class ExperienceReplayBuffer<T, TInput, TOutput> : ModelBase<T, T
                 _taskIndices[point.TaskId] = new List<int>();
             }
             _taskIndices[point.TaskId].Add(i);
-            _priorities[i] = 1.0;
+            _priorities[i] = i < priorities.Count ? priorities[i] : 1.0;
         }
     }
 
