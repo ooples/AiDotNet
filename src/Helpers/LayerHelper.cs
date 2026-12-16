@@ -30825,7 +30825,11 @@ public static partial class LayerHelper<T>
         // GRU update block. These convolutions produce PRE-ACTIVATIONS: RAFT applies sigmoid to
         // z/r and tanh to the candidate in GRUUpdate. They therefore remain explicitly linear;
         // applying ReLU here would restrict gates to [0.5, 1] and change the GRU equations.
-        int gruInputDim = numFeatures + numFeatures + 2;
+        // RAFT's ConvGRU feeds every gate conv the hidden state together with the input:
+        // z and r read [h, x] and the candidate reads [r * h, x]. The input x is context +
+        // correlation features + flow (numFeatures + numFeatures + 2), so each conv reads
+        // numFeatures (hidden) + 2 * numFeatures + 2 channels; the convs size their input depth from
+        // the first forward, which feeds exactly that concatenation.
         yield return new ConvolutionalLayer<T>(numFeatures, 3, 1, 1, (IActivationFunction<T>)new IdentityActivation<T>());
         yield return new ConvolutionalLayer<T>(numFeatures, 3, 1, 1, (IActivationFunction<T>)new IdentityActivation<T>());
         yield return new ConvolutionalLayer<T>(numFeatures, 3, 1, 1, (IActivationFunction<T>)new IdentityActivation<T>());
