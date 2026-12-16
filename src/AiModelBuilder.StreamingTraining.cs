@@ -339,6 +339,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (anyRankNeedsLazyInit)
         {
             int[]? rank0SampleShape = null;
+            // A rank that fails here must not leave the collective sequence alone: its peers would wait in the next
+            // collective until it times out. Each rank keeps its error, and all ranks agree on failure before any throws.
+            Exception? localInitError = null;
             if (distBackend.Rank == 0)
             {
                 if (!rawLoader.IsLoaded)
@@ -355,13 +358,20 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
                     // Transformed by a fitted pipeline, as the single-rank warm-up does: the layers train on the
                     // pipeline's output, and the raw sample can be a different width.
-                    var candidateInput = _preprocessingPipeline is { IsFitted: true } fittedPipe
-                        && fittedPipe.Transform(peekInputs[0]) is TInput transformedInput
-                            ? transformedInput
-                            : peekInputs[0];
-                    if (candidateInput is Tensor<T> sampleTensor)
+                    try
                     {
-                        rank0SampleShape = sampleTensor._shape;
+                        var candidateInput = _preprocessingPipeline is { IsFitted: true } fittedPipe
+                            && fittedPipe.Transform(peekInputs[0]) is TInput transformedInput
+                                ? transformedInput
+                                : peekInputs[0];
+                        if (candidateInput is Tensor<T> sampleTensor)
+                        {
+                            rank0SampleShape = sampleTensor._shape;
+                        }
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException)
+                    {
+                        localInitError = ex;
                     }
 
                     break;
@@ -369,10 +379,31 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
 
             int[]? sharedShape = BroadcastIntShape(distBackend, rank0SampleShape, root: 0);
-            if (sharedShape is { Length: > 0 } && localLazy == 1)
+            if (localInitError is null && sharedShape is { Length: > 0 } && localLazy == 1)
             {
-                WarmupLazyModelWithSampleShape(neuralNet, sharedShape,
-                    sampleIsModelInput: _preprocessingPipeline is not { IsFitted: false });
+                try
+                {
+                    WarmupLazyModelWithSampleShape(neuralNet, sharedShape,
+                        sampleIsModelInput: _preprocessingPipeline is not { IsFitted: false });
+                }
+                catch (InvalidOperationException ex)
+                {
+                    localInitError = ex;
+                }
+            }
+
+            var initFailedFlag = new Vector<T>(1);
+            initFailedFlag.AsWritableSpan()[0] = numOps.FromDouble(localInitError is null ? 0.0 : 1.0);
+            distBackend.AllReduce(initFailedFlag, DistributedTraining.ReductionOperation.Max);
+            if (numOps.ToDouble(initFailedFlag.AsSpan()[0]) > 0.0)
+            {
+                if (localInitError is not null)
+                {
+                    System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(localInitError).Throw();
+                }
+
+                throw new InvalidOperationException(
+                    "Streaming lazy layer initialization failed on another rank; that rank's error names the cause.");
             }
 
             var remainingLazyFlag = new Vector<T>(1);

@@ -183,7 +183,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// Supplies one input with a leading batch dimension of 1. It is called only when a LoRA target layer cannot
     /// declare its shape from its constructor arguments and needs one forward pass to size itself.
     /// </param>
-    private async Task ApplyConfiguredLoRAAdaptersAsync(Func<Task<TInput>> warmupSampleFactory)
+    /// <param name="sampleIsModelInput">
+    /// True when the warm-up sample is what training will feed the model (preprocessed, if a pipeline is configured).
+    /// Only then does a failed warm-up whose sample width disagrees with the declared input width fail the build; a
+    /// raw sample in front of a width-changing pipeline is expected to disagree.
+    /// </param>
+    private async Task ApplyConfiguredLoRAAdaptersAsync(Func<Task<TInput>> warmupSampleFactory, bool sampleIsModelInput)
     {
         if (_loraConfiguration is null || _model is not NeuralNetworks.NeuralNetworkBase<T> neuralNetForLoRA)
         {
@@ -326,7 +331,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 throw;
             }
             catch (Exception ex) when (
-                warmupProbe is Tensor<T> probeTensor
+                sampleIsModelInput
+                && warmupProbe is Tensor<T> probeTensor
                 && DeclaredInputWidthMismatch(neuralNetForLoRA, probeTensor._shape, ex) is { } widthMismatch)
             {
                 // The probe is the input training will feed, so a width the architecture does not declare is a
