@@ -11,7 +11,7 @@ namespace AiDotNetTests.UnitTests.RetrievalAugmentedGeneration.VectorSearch.Inde
     /// Regression tests for issue #2976: raw inner-product PQ / IVF-PQ recall on <see cref="AnnVectorIndex{T}"/>.
     /// Reproduces the issue's benchmark (3000 vectors, d = 32, 30 Gaussian clusters shifted by +0.5, 60 queries,
     /// nlist 32, nprobe 8, m 8, ksub 256, seed 42), where recall@10 was 0.22 (PQ) and 0.008 (IVF-PQ) against
-    /// faiss's 0.62 for both.
+    /// faiss's 0.62 for both. The expected recalls come from faiss itself on the same data.
     /// </summary>
     public class AnnVectorIndexInnerProductTests
     {
@@ -21,28 +21,23 @@ namespace AiDotNetTests.UnitTests.RetrievalAugmentedGeneration.VectorSearch.Inde
         private const int ClusterCount = 30;
         private const int K = 10;
 
-        private static double Gaussian(Random rng)
-        {
-            double u1 = 1.0 - rng.NextDouble();
-            double u2 = rng.NextDouble();
-            return Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2.0 * Math.PI * u2);
-        }
-
+        // Drawn with the shared ReferenceLcg(2976) exactly as the faiss reference script does: 30 centers 0.5 N(0, I),
+        // then each vector picks a center (floor(30 u)) and adds N(0, I) + 0.5.
         private static (double[][] data, double[][] queries) MakeData()
         {
-            var rng = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(2976);
+            var rng = new AiDotNet.Tests.IntegrationTests.AnomalyDetection.ReferenceLcg(2976);
             var centers = new double[ClusterCount][];
             for (int c = 0; c < ClusterCount; c++)
             {
                 centers[c] = new double[Dim];
-                for (int d = 0; d < Dim; d++) centers[c][d] = 0.5 * Gaussian(rng);
+                for (int d = 0; d < Dim; d++) centers[c][d] = 0.5 * rng.Normal();
             }
 
             double[] Sample()
             {
-                var center = centers[rng.Next(ClusterCount)];
+                var center = centers[Math.Min((int)(rng.Uniform() * ClusterCount), ClusterCount - 1)];
                 var v = new double[Dim];
-                for (int d = 0; d < Dim; d++) v[d] = center[d] + Gaussian(rng) + 0.5;
+                for (int d = 0; d < Dim; d++) v[d] = center[d] + rng.Normal() + 0.5;
                 return v;
             }
 
@@ -60,10 +55,14 @@ namespace AiDotNetTests.UnitTests.RetrievalAugmentedGeneration.VectorSearch.Inde
             return s;
         }
 
+        // faiss-cpu 1.16.1 on this exact data (float32, one thread): IndexPQ(32, M=8, nbits=8, METRIC_INNER_PRODUCT)
+        // recall@10 = 0.6483; IndexIVFPQ(IndexFlatIP, 32, nlist=32, M=8, nbits=8, METRIC_INNER_PRODUCT) with
+        // nprobe 8 recall@10 = 0.6200. The buggy inner-product path gave 0.22 / 0.008 on the issue's benchmark.
         [Theory]
-        [InlineData(AnnVectorIndexType.Pq)]
-        [InlineData(AnnVectorIndexType.IvfPq)]
-        public void InnerProductQuantizedIndexes_RecallMatchesFaissAndScoresAreExactInnerProducts(AnnVectorIndexType type)
+        [InlineData(AnnVectorIndexType.Pq, 0.6483)]
+        [InlineData(AnnVectorIndexType.IvfPq, 0.6200)]
+        public void InnerProductQuantizedIndexes_RecallMatchesFaissAndScoresAreExactInnerProducts(AnnVectorIndexType type,
+            double faissRecall)
         {
             var (data, queries) = MakeData();
             var index = new AnnVectorIndex<double>(
@@ -96,8 +95,9 @@ namespace AiDotNetTests.UnitTests.RetrievalAugmentedGeneration.VectorSearch.Inde
             }
 
             double recall = hits / (Queries * K);
-            // faiss IndexPQ / IndexIVFPQ reach 0.62 here; the buggy inner-product path gave 0.22 / 0.008.
-            Assert.True(recall >= 0.5, $"{type} inner-product recall@10 = {recall:F3}, expected >= 0.5 (faiss 0.62).");
+            // At least faiss's recall on the same data, less a small allowance for k-means initialisation differences.
+            Assert.True(recall >= faissRecall - 0.03,
+                $"{type} inner-product recall@10 = {recall:F3}, faiss reaches {faissRecall:F4}.");
         }
     }
 }

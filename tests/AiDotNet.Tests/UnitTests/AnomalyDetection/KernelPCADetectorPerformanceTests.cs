@@ -183,4 +183,40 @@ public class KernelPCADetectorPerformanceTests
 
         return Tensor<double>.FromVector(Vector<double>.Wrap(centered), new[] { n, n });
     }
+
+    [Fact(Timeout = 300000)]
+    public async Task Scores_MatchSklearnKernelPCAReconstructionError()
+    {
+        // Reference: scikit-learn 1.10.0. 300 x 5 rows from ReferenceLcg(7) (row 0 shifted by +4), RBF kernel with
+        // gamma = 1/5. KernelPCA(n_components=50, eigen_solver='dense').eigenvalues_ reach 95% of their total at 39
+        // components; with Z = KernelPCA(n_components=39, kernel='rbf', gamma=0.2, eigen_solver='dense').fit(X).transform(X)
+        // and K = rbf_kernel(X, X, gamma=0.2), the Hoffmann (2007) reconstruction error is
+        // sqrt(1 - 2 mean_j K[i, j] + mean(K) - ||Z_i||^2). n = 300 >= 256, so the truncated eigensolver runs.
+        await Task.Yield();
+        var random = new AiDotNet.Tests.IntegrationTests.AnomalyDetection.ReferenceLcg(7);
+        var data = new double[300, 5];
+        for (int i = 0; i < 300; i++)
+        {
+            for (int j = 0; j < 5; j++)
+            {
+                data[i, j] = random.Normal();
+            }
+        }
+
+        for (int j = 0; j < 5; j++)
+        {
+            data[0, j] += 4.0;
+        }
+
+        var x = new Matrix<double>(data);
+        var detector = new KernelPCADetector<double>();
+        detector.Fit(x);
+        var scores = detector.ScoreAnomalies(x);
+
+        Assert.Equal(0.5461145126651923, scores[0], 1e-8);
+        Assert.Equal(0.5360939299186609, scores[1], 1e-8);
+        Assert.Equal(0.19430080750836992, scores[2], 1e-8);
+        Assert.Equal(0.2057694498765608, scores[150], 1e-8);
+        Assert.Equal(0.26428154954097904, scores[299], 1e-8);
+    }
 }
