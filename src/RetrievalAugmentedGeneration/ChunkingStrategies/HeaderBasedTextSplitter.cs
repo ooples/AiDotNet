@@ -45,123 +45,117 @@ public class HeaderBasedTextSplitter : ChunkingStrategyBase
     /// <summary>
     /// Core chunking logic that splits text based on header hierarchy.
     /// </summary>
+    /// <remarks>
+    /// Every header line starts a new chunk; within a section, whole lines are packed while the chunk stays within
+    /// <see cref="ChunkingStrategyBase.ChunkSize"/>, and the next chunk starts with the trailing lines of the previous
+    /// one that fit in <see cref="ChunkingStrategyBase.ChunkOverlap"/>. A chunk is a range of the source, so its text is
+    /// exactly <c>text.Substring(start, end - start)</c> with the original line endings, and a chunk always contains
+    /// at least one line not already in the previous chunk. A single line longer than the chunk size is split into
+    /// chunk-size pieces.
+    /// </remarks>
     protected override IEnumerable<(string Chunk, int StartPosition, int EndPosition)> ChunkCore(string text)
     {
-        var chunks = new List<(string, int, int)>();
-        var lines = text.Split(new[] { "\r\n", "\r", "\n" }, StringSplitOptions.None);
-        var currentChunk = new List<string>();
-        var previousChunkLines = new List<string>();
-        var chunkStart = 0;
-        var position = 0;
+        var lines = LineRanges(text);
+        var ranges = new List<(int Start, int End)>();
 
-        foreach (var line in lines)
+        // The source ranges of the chunk being built: carried overlap first, then the lines added since the last chunk.
+        var current = new List<(int Start, int End)>();
+        int fresh = 0;
+
+        void Emit()
         {
-            var actualLineEndingLength = GetActualLineEndingLength(text, position, line.Length);
-            var lineLength = line.Length + actualLineEndingLength;
+            int start = current[0].Start, end = current[current.Count - 1].End;
+            AddRange(text, start, end, ranges);
 
-            // Check if line is a header (Markdown ## or HTML <h>)
-            if (IsHeader(line))
+            // The trailing ranges that fit in the overlap start the next chunk; the rest are dropped in one call.
+            int keep = current.Count;
+            while (keep > 0 && end - current[keep - 1].Start <= ChunkOverlap) keep--;
+            current.RemoveRange(0, keep);
+            fresh = 0;
+        }
+
+        for (int i = 0; i < lines.Count; i++)
+        {
+            var (lineStart, lineEnd) = lines[i];
+            if (IsHeader(text.Substring(lineStart, lineEnd - lineStart)) && fresh > 0)
+                Emit();
+
+            if (current.Count > 0 && lineEnd - current[0].Start > ChunkSize && fresh > 0)
+                Emit();
+
+            // Drop the carried ranges that do not fit before this line, all at once.
+            int drop = 0;
+            while (drop < current.Count && lineEnd - current[drop].Start > ChunkSize) drop++;
+            if (drop > 0) current.RemoveRange(0, drop);
+
+            if (lineEnd - lineStart > ChunkSize)
             {
-                // Save current chunk if not empty (always preserve to prevent data loss)
-                if (currentChunk.Count > 0)
+                // A line longer than a chunk: chunk-size pieces, consecutive ones overlapping by ChunkOverlap.
+                int lastPieceEnd = lineEnd;
+                for (int pieceStart = lineStart; ; pieceStart += ChunkSize - ChunkOverlap)
                 {
-                    var content = string.Join(Environment.NewLine, currentChunk);
-                    chunks.Add((content, chunkStart, position));
-
-                    // Store lines for overlap
-                    previousChunkLines = GetOverlapLines(currentChunk);
-                    currentChunk.Clear();
+                    int pieceEnd = Math.Min(lineEnd, pieceStart + ChunkSize);
+                    AddRange(text, pieceStart, pieceEnd, ranges);
+                    lastPieceEnd = pieceEnd;
+                    if (pieceEnd >= lineEnd) break;
                 }
 
-                chunkStart = position;
-
-                // Add overlap from previous chunk (after setting chunkStart)
-                if (ChunkOverlap > 0 && previousChunkLines.Count > 0)
-                {
-                    currentChunk.AddRange(previousChunkLines);
-                    // Adjust start to account for overlapped content
-                    var overlapLength = string.Join(Environment.NewLine, previousChunkLines).Length;
-                    chunkStart = Math.Max(0, position - overlapLength);
-                }
-
-                currentChunk.Add(line);
-            }
-            else
-            {
-                currentChunk.Add(line);
-
-                // Split if chunk gets too large
-                var currentSize = string.Join(Environment.NewLine, currentChunk).Length;
-                if (currentSize >= ChunkSize)
-                {
-                    var content = string.Join(Environment.NewLine, currentChunk);
-                    chunks.Add((content, chunkStart, position + lineLength));
-
-                    // Store lines for overlap
-                    previousChunkLines = GetOverlapLines(currentChunk);
-                    currentChunk.Clear();
-
-                    chunkStart = position + lineLength;
-
-                    // Add overlap from previous chunk (after setting chunkStart)
-                    if (ChunkOverlap > 0 && previousChunkLines.Count > 0)
-                    {
-                        currentChunk.AddRange(previousChunkLines);
-                        // Adjust start to account for overlapped content
-                        var overlapLength = string.Join(Environment.NewLine, previousChunkLines).Length;
-                        chunkStart = Math.Max(0, (position + lineLength) - overlapLength);
-                    }
-                }
+                // The last piece's trailing ChunkOverlap characters carry into the next chunk, like carried lines.
+                current.Clear();
+                if (ChunkOverlap > 0) current.Add((Math.Max(lineStart, lastPieceEnd - ChunkOverlap), lastPieceEnd));
+                fresh = 0;
+                continue;
             }
 
-            position += lineLength;
+            current.Add((lineStart, lineEnd));
+            fresh++;
         }
 
-        // Add remaining content
-        if (currentChunk.Count > 0)
-        {
-            var content = string.Join(Environment.NewLine, currentChunk);
-            chunks.Add((content, chunkStart, position));
-        }
+        if (fresh > 0)
+            Emit();
 
-        // Combine small chunks if enabled
-        if (_combineSmallChunks && chunks.Count > 1)
-        {
-            chunks = CombineSmallChunks(chunks);
-        }
+        if (_combineSmallChunks && ranges.Count > 1)
+            ranges = CombineSmallChunks(ranges);
 
+        var chunks = new List<(string, int, int)>(ranges.Count);
+        foreach (var (start, end) in ranges)
+            chunks.Add((text.Substring(start, end - start), start, end));
         return chunks;
     }
 
-    private int GetActualLineEndingLength(string text, int position, int lineLength)
+    /// <summary>The source range of each line, without its terminator (\r\n, \r or \n).</summary>
+    private static List<(int Start, int End)> LineRanges(string text)
     {
-        if (position + lineLength >= text.Length)
-            return 0;
-
-        var afterLine = text.Substring(position + lineLength);
-        if (afterLine.StartsWith("\r\n"))
-            return 2;
-        if (afterLine.StartsWith("\n") || afterLine.StartsWith("\r"))
-            return 1;
-
-        return 0;
-    }
-
-    private List<string> GetOverlapLines(List<string> lines)
-    {
-        if (ChunkOverlap <= 0 || lines.Count == 0)
-            return new List<string>();
-
-        var overlapLines = new List<string>();
-        var overlapSize = 0;
-
-        for (int i = lines.Count - 1; i >= 0 && overlapSize < ChunkOverlap; i--)
+        var lines = new List<(int Start, int End)>();
+        int start = 0;
+        for (int i = 0; i < text.Length; i++)
         {
-            overlapLines.Insert(0, lines[i]);
-            overlapSize += lines[i].Length + Environment.NewLine.Length;
+            char c = text[i];
+            if (c != '\n' && c != '\r') continue;
+            lines.Add((start, i));
+            if (c == '\r' && i + 1 < text.Length && text[i + 1] == '\n') i++;
+            start = i + 1;
         }
 
-        return overlapLines;
+        lines.Add((start, text.Length));
+        return lines;
+    }
+
+    /// <summary>
+    /// Adds a chunk range when it has non-whitespace text past the end of the previous chunk; carried overlap alone does
+    /// not make a chunk. The whole range, overlap and line endings included, is what is added.
+    /// </summary>
+    private static void AddRange(string text, int start, int end, List<(int Start, int End)> ranges)
+    {
+        int newFrom = ranges.Count > 0 ? Math.Max(start, ranges[ranges.Count - 1].End) : start;
+        for (int i = newFrom; i < end; i++)
+        {
+            if (!char.IsWhiteSpace(text[i]))
+            {
+                ranges.Add((start, end));
+                return;
+            }
+        }
     }
 
     private bool IsHeader(string line)
@@ -184,44 +178,26 @@ public class HeaderBasedTextSplitter : ChunkingStrategyBase
         return false;
     }
 
-    private List<(string, int, int)> CombineSmallChunks(List<(string content, int start, int end)> chunks)
+    /// <summary>
+    /// Merges a chunk shorter than the minimum chunk size with the chunks after it, as one source range, while the
+    /// merged range stays within the chunk size.
+    /// </summary>
+    private List<(int Start, int End)> CombineSmallChunks(List<(int Start, int End)> chunks)
     {
-        var result = new List<(string, int, int)>();
+        var result = new List<(int Start, int End)>();
         var i = 0;
 
         while (i < chunks.Count)
         {
-            var current = chunks[i];
-
-            // If this chunk is large enough, add it as-is
-            if (current.content.Length >= _minChunkSize || i == chunks.Count - 1)
-            {
-                result.Add(current);
-                i++;
-                continue;
-            }
-
-            // Try to combine with next chunk
-            var combined = current.content;
-            var combinedStart = current.start;
-            var combinedEnd = current.end;
+            var (start, end) = chunks[i];
             var j = i + 1;
-
-            while (j < chunks.Count && combined.Length < _minChunkSize)
+            while (end - start < _minChunkSize && j < chunks.Count && chunks[j].End - start <= ChunkSize)
             {
-                var next = chunks[j];
-
-                // Check if adding next chunk would exceed max chunk size
-                var nextLength = Environment.NewLine.Length + next.content.Length;
-                if (combined.Length + nextLength >= ChunkSize)
-                    break;
-
-                combined += Environment.NewLine + next.content;
-                combinedEnd = next.end;
+                end = chunks[j].End;
                 j++;
             }
 
-            result.Add((combined, combinedStart, combinedEnd));
+            result.Add((start, end));
             i = j;
         }
 

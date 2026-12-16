@@ -137,6 +137,26 @@ public class AudioPaLMTaskTests
     }
 
     [Fact(Timeout = 120000)]
+    public async Task SynthesisSamplingSeedChangesTheSampledAudioTokens()
+    {
+        await Task.Yield();
+        long Observe(int seed)
+        {
+            var options = AudioPaLMFixture.Options();
+            options.Temperature = .9;
+            options.SamplingSeed = seed;
+            using var model = AudioPaLMFixture.Tts<double>(options);
+            return AudioPalmAsrOptionFixture.ObserveSampledSpeech(model);
+        }
+
+        // Equal weights (the decoder seeds from TrainingSeed), so only the sampling seed differs between the builds.
+        long first = Observe(1);
+        Assert.Equal(first, Observe(1));
+        var others = new[] { 2, 3, 4 }.Select(Observe).ToArray();
+        Assert.True(others.Any(value => value != first), "every sampling seed sampled the same audio tokens");
+    }
+
+    [Fact(Timeout = 120000)]
     public async Task AsrDoesNotRequireSynthesisCodecGeometry()
     {
         await Task.Yield();

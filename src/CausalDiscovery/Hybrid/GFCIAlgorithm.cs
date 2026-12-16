@@ -229,6 +229,22 @@ public class GFCIAlgorithm<T> : HybridBase<T>
             }
         }
 
+        // PAG marks: bidirected i <-> j (Arrow at both ends), an orientation in one direction only i -> j,
+        // and an edge left unoriented (or oriented both ways) is Circle at both ends.
+        var marks = new EdgeEndpoint[d, d];
+        for (int i = 0; i < d; i++)
+        {
+            for (int j = 0; j < d; j++)
+            {
+                if (i == j || !adj[i, j]) continue;
+                if (bidirected[i, j] || bidirected[j, i]) marks[i, j] = EdgeEndpoint.Arrow;
+                else if (oriented[i, j] && !oriented[j, i]) marks[i, j] = EdgeEndpoint.Arrow;
+                else if (oriented[j, i] && !oriented[i, j]) marks[i, j] = EdgeEndpoint.Tail;
+                else marks[i, j] = EdgeEndpoint.Circle;
+            }
+        }
+        DiscoveredEdgeMarks = marks;
+
         return W;
     }
 

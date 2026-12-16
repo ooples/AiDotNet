@@ -147,14 +147,17 @@ public class ModelLoadingDeepMathIntegrationTests
     // ============================
 
     [Fact(Timeout = 120000)]
-    public async Task WeightMapping_StableDiffusionV1VAE_HasDirectMappings()
+    public async Task WeightMapping_StableDiffusionV1VAE_MapsCheckpointNamesToDiffusers()
     {
         var mapping = WeightMapping.CreateStableDiffusionV1VAE();
 
-        Assert.True(mapping.DirectMappingCount > 0);
-        Assert.Equal("vae.inputConv.weight", mapping.Map("encoder.conv_in.weight"));
-        Assert.Equal("vae.inputConv.bias", mapping.Map("encoder.conv_in.bias"));
-        Assert.Equal("vae.outputConv.weight", mapping.Map("decoder.conv_out.weight"));
+        Assert.Equal("encoder.conv_in.weight", mapping.Map("encoder.conv_in.weight"));
+        Assert.Equal("encoder.conv_in.bias", mapping.Map("first_stage_model.encoder.conv_in.bias"));
+        Assert.Equal("decoder.conv_out.weight", mapping.Map("decoder.conv_out.weight"));
+        Assert.Equal("encoder.conv_norm_out.weight", mapping.Map("encoder.norm_out.weight"));
+        Assert.Equal("quant_conv.bias", mapping.Map("quant_conv.bias"));
+        // diffusers names that need no translation are not mapped.
+        Assert.Null(mapping.Map("encoder.down_blocks.0.resnets.0.norm1.weight"));
     }
 
     [Fact(Timeout = 120000)]
@@ -165,12 +168,21 @@ public class ModelLoadingDeepMathIntegrationTests
         Assert.True(mapping.PatternMappingCount > 0);
 
         // Test encoder block pattern mapping
-        Assert.Equal("vae.encoder.down1.res2.norm1.gamma",
+        Assert.Equal("encoder.down_blocks.1.resnets.2.norm1.weight",
             mapping.Map("encoder.down.1.block.2.norm1.weight"));
+        Assert.Equal("encoder.down_blocks.1.resnets.0.conv_shortcut.bias",
+            mapping.Map("encoder.down.1.block.0.nin_shortcut.bias"));
 
-        // Test decoder block pattern mapping
-        Assert.Equal("vae.decoder.up0.res1.conv1.weight",
+        // Decoder up blocks are numbered from the other end (SD v1 has four levels).
+        Assert.Equal("decoder.up_blocks.3.resnets.1.conv1.weight",
             mapping.Map("decoder.up.0.block.1.conv1.weight"));
+
+        // Middle block, including the attention's 1x1-conv projections.
+        Assert.Equal("encoder.mid_block.resnets.1.conv2.weight", mapping.Map("encoder.mid.block_2.conv2.weight"));
+        Assert.Equal("encoder.mid_block.attentions.0.to_q.weight", mapping.Map("encoder.mid.attn_1.q.weight"));
+        Assert.Equal("encoder.mid_block.attentions.0.to_out.0.bias", mapping.Map("encoder.mid.attn_1.proj_out.bias"));
+        Assert.Equal("encoder.mid_block.attentions.0.group_norm.weight", mapping.Map("encoder.mid.attn_1.norm.weight"));
+        Assert.Equal("encoder.mid_block.attentions.0.to_v.weight", mapping.Map("encoder.mid_block.attentions.0.value.weight"));
     }
 
     [Fact(Timeout = 120000)]
@@ -178,7 +190,7 @@ public class ModelLoadingDeepMathIntegrationTests
     {
         var mapping = WeightMapping.CreateStableDiffusionV1VAE();
 
-        Assert.Equal("vae.encoder.down2.downsample.weight",
+        Assert.Equal("encoder.down_blocks.2.downsamplers.0.conv.weight",
             mapping.Map("encoder.down.2.downsample.conv.weight"));
     }
 
@@ -253,11 +265,12 @@ public class ModelLoadingDeepMathIntegrationTests
         var sdxl = WeightMapping.CreateSDXLVAE();
         var v1 = WeightMapping.CreateStableDiffusionV1VAE();
 
-        // SDXL VAE should have at least the same direct mappings as V1
+        // SDXL VAE should have at least the same mappings as V1
         Assert.True(sdxl.DirectMappingCount >= v1.DirectMappingCount);
+        Assert.True(sdxl.PatternMappingCount >= v1.PatternMappingCount);
 
         // Same core mappings should work
-        Assert.Equal("vae.inputConv.weight", sdxl.Map("encoder.conv_in.weight"));
+        Assert.Equal("encoder.conv_in.weight", sdxl.Map("encoder.conv_in.weight"));
     }
 
     // ============================

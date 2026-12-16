@@ -9,6 +9,27 @@ namespace AiDotNet.CausalDiscovery;
 internal static class CausalTensorHelpers
 {
     /// <summary>
+    /// The elements of <paramref name="tensor"/> in row-major order as doubles, for small dense
+    /// linear-algebra steps (Gram matrices, regression systems) solved in double.
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Converts a small Gram/covariance matrix once; float and double take direct loops.")]
+    internal static double[] ToDoubles<T>(Tensor<T> tensor)
+    {
+        var values = tensor.ToArray();
+        if (values is double[] doubles) return doubles;
+        var result = new double[values.Length];
+        if (values is float[] singles)
+        {
+            for (int i = 0; i < singles.Length; i++) result[i] = singles[i];
+            return result;
+        }
+
+        var numOps = MathHelper.GetNumericOperations<T>();
+        for (int i = 0; i < values.Length; i++) result[i] = numOps.ToDouble(values[i]);
+        return result;
+    }
+
+    /// <summary>
     /// A zero matrix holding <c>weights[p]</c> at the row-major position <c>p</c> of each entry.
     /// </summary>
     internal static Matrix<T> FromValues<T>(int rows, int cols, Dictionary<int, T> weights)
@@ -293,5 +314,49 @@ internal static class CausalTensorHelpers
         var index = new Tensor<int>(distinct.ToArray(), new[] { distinct.Count });
         flat = engine.TensorScatter(flat, index, engine.TensorIndexSelect(flatSource, index, 0), 0);
         return flat.Reshape(new[] { rows, cols }).ToMatrix();
+    }
+
+    /// <summary>
+    /// Solves A x = b for a symmetric positive semi-definite A by Gaussian elimination with partial
+    /// pivoting, adding a ridge of 1e-10 · trace(A)/p so collinear predictors still give a solution.
+    /// </summary>
+    internal static double[] SolveRegularized(double[,] matrix, double[] rhs)
+    {
+        int p = rhs.Length;
+        var a = new double[p, p + 1];
+        double trace = 0;
+        for (int i = 0; i < p; i++) trace += matrix[i, i];
+        double ridge = 1e-10 * Math.Max(trace / Math.Max(1, p), 1e-300);
+        for (int i = 0; i < p; i++)
+        {
+            for (int j = 0; j < p; j++) a[i, j] = matrix[i, j] + (i == j ? ridge : 0);
+            a[i, p] = rhs[i];
+        }
+
+        for (int col = 0; col < p; col++)
+        {
+            int pivot = col;
+            for (int row = col + 1; row < p; row++)
+                if (Math.Abs(a[row, col]) > Math.Abs(a[pivot, col])) pivot = row;
+            if (Math.Abs(a[pivot, col]) < 1e-300) continue;
+            if (pivot != col)
+                for (int k = 0; k <= p; k++) (a[col, k], a[pivot, k]) = (a[pivot, k], a[col, k]);
+            for (int row = col + 1; row < p; row++)
+            {
+                double factor = a[row, col] / a[col, col];
+                if (factor == 0) continue;
+                for (int k = col; k <= p; k++) a[row, k] -= factor * a[col, k];
+            }
+        }
+
+        var x = new double[p];
+        for (int row = p - 1; row >= 0; row--)
+        {
+            if (Math.Abs(a[row, row]) < 1e-300) { x[row] = 0; continue; }
+            double sum = a[row, p];
+            for (int k = row + 1; k < p; k++) sum -= a[row, k] * x[k];
+            x[row] = sum / a[row, row];
+        }
+        return x;
     }
 }

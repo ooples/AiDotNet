@@ -82,8 +82,9 @@ public class FusedLrScheduleEverySchedulerTests
     public void BuiltInSchedulers_Checkpoint_AndCustomOnesSayTheyCannot(string name, Func<ILearningRateScheduler> make)
     {
         var fused = Map(make())!;
-        // A floored schedule reads the eager formula live, so it has no checkpoint form.
-        bool formula = name is "ExponentialFloor" or "StepFloor";
+        // A floored schedule and OneCycle (whose torch phase ends the plan primitive does not express) read the eager
+        // formula live, so they have no checkpoint form; the optimizer's own scheduler state is still checkpointed.
+        bool formula = name is "ExponentialFloor" or "StepFloor" or "OneCycleCosine" or "OneCycleLinear";
         if (formula) { Assert.Null(fused.TryCaptureCheckpoint()); return; }
         var restored = fused.TryCaptureCheckpoint()!.ToSchedule();
         for (int n = 1; n <= 300; n++)

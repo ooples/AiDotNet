@@ -83,7 +83,8 @@ public class FGSMAttack<T, TInput, TOutput> : AdversarialAttackBase<T, TInput, T
 
         // Convert to vector representation for gradient-based operations
         var vectorInput = ConversionsHelper.ConvertToVector<T, TInput>(input);
-        var vectorLabel = ConversionsHelper.ConvertToVector<T, TOutput>(trueLabel);
+        // A targeted attack differentiates the loss against the one-hot target class, not the true label.
+        var vectorLabel = AttackLabel(ConversionsHelper.ConvertToVector<T, TOutput>(trueLabel));
 
         var epsilon = NumOps.FromDouble(Options.Epsilon);
 
@@ -107,7 +108,7 @@ public class FGSMAttack<T, TInput, TOutput> : AdversarialAttackBase<T, TInput, T
             ? Engine.Multiply<T>(Engine.Divide<T>(gradient, NumOps.Add(ComputeL2Norm(gradient), DivisionGuard())), epsilon)
             : Engine.Multiply<T>(SignVector(gradient), epsilon);
 
-        // For targeted attacks, negate the perturbation (move towards target class)
+        // For targeted attacks, descend the loss against the target class
         if (Options.IsTargeted)
         {
             perturbation = Engine.Negate<T>(perturbation);

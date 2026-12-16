@@ -31,7 +31,7 @@ public class SegmentationInputResolutionTests
         using var model = new SegFormer<double>(Arch(), options: new SegFormerOptions { NumClasses = 4 });
         var logits = model.Segment(Image());
         Assert.Equal(new[] { 1, 4, 64, 64 }, logits.Shape.ToArray());
-        for (int i = 0; i < logits.Length; i++) Assert.True(double.IsFinite(logits[i]));
+        for (int i = 0; i < logits.Length; i++) Assert.False(double.IsNaN(logits[i]) || double.IsInfinity(logits[i]));
     }
 
     [Fact(Timeout = 300000)]
@@ -40,5 +40,25 @@ public class SegmentationInputResolutionTests
         await Task.Yield();
         using var model = new PIDNet<double>(Arch(), options: new PIDNetOptions { NumClasses = 4 });
         Assert.Equal(new[] { 1, 4, 64, 64 }, model.Segment(Image()).Shape.ToArray());
+    }
+
+    [Fact(Timeout = 300000)]
+    public async Task SegFormer_Trains_AgainstAnInputResolutionTarget()
+    {
+        await Task.Yield();
+        using var model = new SegFormer<double>(Arch(), options: new SegFormerOptions { NumClasses = 4 });
+        var image = Image();
+        // One-hot per-pixel target at the image size, the shape Predict returns: training resamples the logits to it.
+        var target = new Tensor<double>(new[] { 1, 4, 64, 64 });
+        for (int y = 0; y < 64; y++)
+            for (int x = 0; x < 64; x++)
+                target[0, (x / 16 + y / 16) % 4, y, x] = 1;
+        var before = model.GetParameters().ToArray();
+        model.Train(image, target);
+        var after = model.GetParameters().ToArray();
+        double moved = 0;
+        for (int i = 0; i < before.Length; i++) moved += Math.Abs(after[i] - before[i]);
+        Assert.True(moved > 0, "training against an input-resolution target left every parameter unchanged");
+        Assert.Equal(new[] { 1, 4, 64, 64 }, model.Predict(image).Shape.ToArray());
     }
 }
