@@ -11591,8 +11591,8 @@ public static partial class LayerHelper<T>
     /// chaining their <c>Forward</c> calls would be meaningless. The GloVe model's
     /// <c>Forward</c> method consumes them as paper components: it returns
     /// <c>W[input] + W̃[input]</c> at inference (paper Section 4.3 footnote 5),
-    /// and a future pair-objective trainer would compute
-    /// <c>dot(W[i], W̃[j]) + b[i] + b̃[j]</c> per Eq. 8.
+    /// and its training objective computes
+    /// <c>dot(W[i], W̃[j]) + b[i] + b̃[j]</c> per Eq. 8 over the co-occurrence counts.
     /// </para>
     /// <para>
     /// <b>For Beginners:</b> GloVe creates word embeddings by learning from the co-occurrence
