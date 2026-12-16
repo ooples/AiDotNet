@@ -150,11 +150,32 @@ public class BlackLittermanPosteriorTests
     }
 
     [Fact]
+    public void WeightsMatchPyPortfolioOpt()
+    {
+        // PyPortfolioOpt 1.6.0: market_implied_prior_returns(equal caps, risk_aversion=2.5, cov, risk_free_rate=0),
+        // BlackLittermanModel(cov, pi, absolute_views=Q, omega=diag(tau * diag(cov)), tau=0.05).bl_weights(2.5),
+        // the same prior, Omega and tau OptimizeWeights uses.
+        double[] sigma =
+        {
+            0.040, 0.006, 0.010,
+            0.006, 0.090, 0.012,
+            0.010, 0.012, 0.0625,
+        };
+        double[] views = { 0.08, 0.03, 0.05 };
+        double[] expected = { 0.5275041788116979, 0.2017399052342207, 0.27075591595408144 };
+
+        var model = new BlackLittermanNeural<double>();
+        var weights = model.OptimizeWeights(
+            new Tensor<double>(views, new[] { 3 }), new Tensor<double>(sigma, new[] { 3, 3 }));
+
+        for (int i = 0; i < 3; i++) Assert.Equal(expected[i], weights[i], 12);
+    }
+
+    [Fact]
     public void LedoitWolfCovarianceMatchesSklearn()
     {
-        // sklearn LedoitWolf().fit(X).covariance_ / .shrinkage_ for X below (6 observations of 3 assets), computed by a
-        // line-for-line transcription of sklearn.covariance.ledoit_wolf_shrinkage and ledoit_wolf (assume_centered=False)
-        // in exact rational arithmetic, rounded once to double.
+        // scikit-learn 1.10.0: sklearn.covariance.LedoitWolf().fit(X).covariance_ and .shrinkage_ for X below
+        // (6 observations of 3 assets).
         double[] x =
         {
             0.010, -0.020, 0.005,
@@ -166,11 +187,11 @@ public class BlackLittermanPosteriorTests
         };
         double[] expected =
         {
-            0.0001227092033801933, -5.0747625278424246e-05, 2.1144843866010103e-06,
-            -5.0747625278424246e-05, 0.00016358923485447951, -2.3259328252611113e-05,
-            2.1144843866010103e-06, -2.3259328252611113e-05, 0.00010050711732088271,
+            0.0001227092033801933, -5.0747625278424226e-05, 2.1144843866010086e-06,
+            -5.0747625278424226e-05, 0.00016358923485447951, -2.32593282526111e-05,
+            2.1144843866010086e-06, -2.32593282526111e-05, 0.00010050711732088272,
         };
-        const double expectedShrinkage = 0.4925237472157576;
+        const double expectedShrinkage = 0.4925237472157577;
 
         double[] covariance = BlackLittermanNeural<double>.LedoitWolfCovariance(x, 6, 3, out double shrinkage);
 

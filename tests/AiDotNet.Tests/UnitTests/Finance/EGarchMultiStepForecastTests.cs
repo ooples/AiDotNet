@@ -130,6 +130,39 @@ public class EGarchMultiStepForecastTests
     }
 
     [Fact]
+    public void ForecastMatchesArchSimulation()
+    {
+        // arch 9.0.0: arch_model(r, mean="Constant", vol="EGARCH", p=1, o=1, q=1, dist="normal", rescale=False)
+        //   .fix([mu, omega, alpha, gamma, beta]).forecast(horizon=500, method="simulation", simulations=20000,
+        //   random_state=RandomState(2978)), with r_t = 1.3 sin(0.7 t) + 0.4 cos(1.9 t), t = 0..599.
+        // h = 1 is arch's deterministic one-step variance; later horizons are simulation means, compared within four
+        // of arch's own Monte Carlo standard errors (sd / sqrt(20000)).
+        var returns = new double[600];
+        for (int t = 0; t < returns.Length; t++) returns[t] = (1.3 * Math.Sin(0.7 * t)) + (0.4 * Math.Cos(1.9 * t));
+        var model = new EGarchModel<double>();
+        model.SetParameters(new Vector<double>(new[] { Mu, Omega, Alpha, Gamma, Beta }));
+        var volatility = model.ForecastVolatility(Tensor<double>.FromVector(new Vector<double>(returns)), 500);
+
+        const double archOneStep = 1.1728932157335334;
+        Assert.True(Math.Abs((volatility[0] * volatility[0]) - archOneStep) <= 1e-9 * archOneStep,
+            $"one-step {volatility[0] * volatility[0]:R} against arch {archOneStep:R}");
+
+        var arch = new (int Horizon, double Mean, double StandardError)[]
+        {
+            (5, 1.2138935007384708, 0.0017027772303973257),
+            (20, 1.343832004206648, 0.003781380005627427),
+            (100, 1.6712498080971974, 0.006893353294697406),
+            (500, 1.7507862044879527, 0.007310984701067009),
+        };
+        foreach (var (horizon, mean, standardError) in arch)
+        {
+            double variance = volatility[horizon - 1] * volatility[horizon - 1];
+            Assert.True(Math.Abs(variance - mean) <= 4.0 * standardError,
+                $"h = {horizon}: model {variance:R}, arch simulation {mean:R} (s.e. {standardError:R})");
+        }
+    }
+
+    [Fact]
     public void UnconditionalVarianceIsTheLongHorizonLimit()
     {
         var model = new EGarchModel<double>();
