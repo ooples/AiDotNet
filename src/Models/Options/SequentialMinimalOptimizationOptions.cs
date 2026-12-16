@@ -29,6 +29,7 @@ public class SequentialMinimalOptimizationOptions : ModelOptions
         StepEpsilon = other.StepEpsilon;
         RestrictPairsToSameLabel = other.RestrictPairsToSameLabel;
         KernelCacheMegabytes = other.KernelCacheMegabytes;
+        Shrinking = other.Shrinking;
     }
 
     /// <summary>
@@ -124,4 +125,20 @@ public class SequentialMinimalOptimizationOptions : ModelOptions
     /// it may use to remember them instead of recomputing them.</para>
     /// </remarks>
     internal double KernelCacheMegabytes { get; set; } = 200.0;
+
+    /// <summary>
+    /// Gets or sets whether the solver uses LIBSVM's shrinking heuristic.
+    /// </summary>
+    /// <value>True to shrink; default false (the support-vector classifiers set it from <c>SVMOptions.Shrinking</c>).</value>
+    /// <remarks>
+    /// <para>
+    /// Every min(n, 1000) iterations, multipliers that sit at a bound and that the working-set rule cannot choose are
+    /// set aside, and the working set is chosen among the rest; all are taken back once the maximal violation falls
+    /// to 10 times the tolerance, and the full problem is checked before the solver stops. The solution meets the
+    /// same stopping tolerance either way; the sequence of steps can differ, as it does in LIBSVM.
+    /// </para>
+    /// <para><b>For Beginners:</b> Once training is nearly done, most examples are clearly settled; shrinking stops
+    /// re-checking those on every step.</para>
+    /// </remarks>
+    internal bool Shrinking { get; set; }
 }

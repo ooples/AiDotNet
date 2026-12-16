@@ -158,9 +158,11 @@ public partial class KNeighborsClassifier<T> : ProbabilisticClassifierBase<T>
     }
 
     /// <summary>
-    /// Class probabilities for <c>double</c> and <c>float</c> features under every metric but cosine: an exact
-    /// brute-force search (<see cref="NeighborSearch"/>) that keeps only a block's <c>[queries, train]</c> distances,
-    /// then the same weighted vote as the general path.
+    /// Class probabilities for <c>double</c> and <c>float</c> features under every metric but cosine: an exact k-d or
+    /// ball tree search when <see cref="KNeighborsOptions{T}.Algorithm"/> asks for one (Auto: at most 15 features and
+    /// k below half the training set, scikit-learn's rule), otherwise an exact brute-force search that keeps only a
+    /// block's <c>[queries, train]</c> distances; then the same weighted vote as the general path. Every route picks
+    /// the same neighbors in the same order.
     /// </summary>
     /// <remarks>
     /// The general path subtracted every training row from every query in one <c>[queries, train, features]</c>
@@ -184,6 +186,17 @@ public partial class KNeighborsClassifier<T> : ProbabilisticClassifierBase<T>
         double[] queries = NeighborSearch.RowMajor(input);
         bool single = typeof(T) == typeof(float);
 
+        if (NeighborSearch.UseTree(Options.Algorithm, Options.Metric, n, features, k)
+            && SearchTree(xTrain, train) is { Usable: true } tree)
+        {
+            var treeIndices = new int[input.Rows * k];
+            var treeDistances = new double[input.Rows * k];
+            tree.Nearest(queries, 0, input.Rows, k, single, treeIndices, treeDistances);
+            return Vote(
+                input.Rows, k, new Tensor<int>(treeIndices, new[] { input.Rows, k }),
+                new Tensor<double>(treeDistances, new[] { input.Rows, k }).Cast<T>()).ToMatrix();
+        }
+
         // Blocks of queries whose [rows, train] distances stay within 2^21 doubles (16 MB).
         int batch = Math.Max(1, Math.Min(input.Rows, (1 << 21) / Math.Max(1, n)));
         var buffer = new double[batch * n];
@@ -202,6 +215,63 @@ public partial class KNeighborsClassifier<T> : ProbabilisticClassifierBase<T>
 
         var probabilities = blocks.Count == 1 ? blocks[0] : Engine.TensorConcatenate(blocks.ToArray(), 0);
         return probabilities.ToMatrix();
+    }
+
+    /// <summary>
+    /// The k-d or ball tree over the training rows (<see cref="KNeighborsOptions{T}.Algorithm"/>,
+    /// <see cref="KNeighborsOptions{T}.LeafSize"/>), built on first use and kept while the training data, the metric
+    /// and the tree settings are unchanged.
+    /// </summary>
+    [Scratch]
+    private TreeCache? _tree;
+
+    /// <summary>A tree and what it was built from.</summary>
+    private sealed class TreeCache
+    {
+        internal TreeCache(Matrix<T> train, KNNAlgorithm algorithm, int leafSize, DistanceMetric metric, double p, NeighborSearch.Tree tree)
+        {
+            Train = train;
+            Algorithm = algorithm;
+            LeafSize = leafSize;
+            Metric = metric;
+            P = p;
+            Tree = tree;
+        }
+
+        internal Matrix<T> Train { get; }
+
+        internal KNNAlgorithm Algorithm { get; }
+
+        internal int LeafSize { get; }
+
+        internal DistanceMetric Metric { get; }
+
+        internal double P { get; }
+
+        internal NeighborSearch.Tree Tree { get; }
+    }
+
+    private NeighborSearch.Tree SearchTree(Matrix<T> xTrain, double[] train)
+    {
+        if (Options.LeafSize < 1)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(KNeighborsOptions<T>.LeafSize), Options.LeafSize, "LeafSize must be at least 1.");
+        }
+
+        var cache = _tree;
+        if (cache is not null && ReferenceEquals(cache.Train, xTrain) && cache.Algorithm == Options.Algorithm
+            && cache.LeafSize == Options.LeafSize && cache.Metric == Options.Metric && cache.P.Equals(Options.P))
+        {
+            return cache.Tree;
+        }
+
+        // Auto picks the k-d tree, as scikit-learn does for these metrics.
+        var tree = new NeighborSearch.Tree(
+            train, xTrain.Rows, xTrain.Columns, Options.LeafSize, Options.Algorithm == KNNAlgorithm.BallTree,
+            Options.Metric, Options.P);
+        _tree = new TreeCache(xTrain, Options.Algorithm, Options.LeafSize, Options.Metric, Options.P, tree);
+        return tree;
     }
 
     /// <summary>

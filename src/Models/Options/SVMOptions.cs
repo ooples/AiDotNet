@@ -162,6 +162,7 @@ public class SVMOptions<T> : ClassifierOptions<T>
     /// Shrinking can speed up training by focusing on active support vectors.
     /// It usually helps but can sometimes slow things down.
     /// </remarks>
+    [OptionBehaviourExempt("Changes which multipliers the SMO solver considers between steps; both settings stop at the same KKT tolerance, so a fitted model at test scale cannot show it.")]
     public bool Shrinking { get; set; } = true;
 
     /// <summary>

@@ -198,17 +198,55 @@ public sealed class SequentialMinimalOptimizationSolver<T>
         for (int t = 0; t < n; t++) diagonalEntries[t] = Q(t, t);
         double[] diagonal = ToDoubles(diagonalEntries);
 
+        // LIBSVM's shrinking: every min(n, 1000) iterations the multipliers that sit at a bound and cannot be chosen
+        // by the working-set rule are set aside, and selection runs over the rest. The gradient here is kept exact
+        // for every multiplier (each step updates it in full from the cached rows), so un-shrinking needs no
+        // gradient reconstruction; it happens once the violation falls below 10 * tolerance, as in LIBSVM, and again
+        // when the shrunk problem is solved, to confirm the whole problem is.
+        bool sameLabel = _options.RestrictPairsToSameLabel;
+        bool[]? active = _options.Shrinking && n > 0 ? new bool[n] : null;
+        if (active is not null)
+        {
+            for (int t = 0; t < n; t++) active[t] = true;
+        }
+
+        int activeCount = n;
+        int counter = Math.Min(n, 1000);
+        bool unshrunk = false;
+
         while (iterations < _options.MaxIterations)
         {
+            if (active is not null && --counter == 0)
+            {
+                counter = Math.Min(n, 1000);
+                activeCount = Shrink(
+                    ToDoubles(alphas), labelDoubles, ToDoubles(gradient), upperValues, active, sameLabel,
+                    _options.Tolerance, ref unshrunk);
+            }
+
             var pair = SelectWorkingSet(
-                ToDoubles(alphas), labelDoubles, ToDoubles(gradient), upperValues, diagonal, rows, n,
-                _options.RestrictPairsToSameLabel);
+                ToDoubles(alphas), labelDoubles, ToDoubles(gradient), upperValues, diagonal, rows, n, sameLabel, active);
 
             // LIBSVM's stopping rule: stop once the maximal violation is below the tolerance, or when no
             // pair can decrease the objective at all.
             if (!pair.Found || pair.Gap < _options.Tolerance)
             {
-                break;
+                if (active is null || activeCount == n)
+                {
+                    break;
+                }
+
+                // The shrunk problem is solved; the whole one may not be.
+                for (int t = 0; t < n; t++) active[t] = true;
+                activeCount = n;
+                pair = SelectWorkingSet(
+                    ToDoubles(alphas), labelDoubles, ToDoubles(gradient), upperValues, diagonal, rows, n, sameLabel, active);
+                if (!pair.Found || pair.Gap < _options.Tolerance)
+                {
+                    break;
+                }
+
+                counter = 1;
             }
 
             int i = pair.Up;
@@ -236,6 +274,86 @@ public sealed class SequentialMinimalOptimizationSolver<T>
     }
 
     /// <summary>
+    /// LIBSVM's <c>do_shrinking</c> (and <c>Solver_NU::do_shrinking</c> when <paramref name="sameLabel"/>): marks
+    /// inactive every active multiplier at a bound whose gradient says the working-set rule cannot pick it, after
+    /// re-activating everything once the violation first falls to 10 * <paramref name="tolerance"/>.
+    /// </summary>
+    /// <returns>The number of active multipliers.</returns>
+    private static int Shrink(
+        double[] alpha, double[] y, double[] g, double[] upper, bool[] active, bool sameLabel, double tolerance,
+        ref bool unshrunk)
+    {
+        int n = alpha.Length;
+
+        // gmax1/gmax2: the largest violations that can move up / down (per label for nu: 1, 2 positive; 4, 3 negative).
+        double gmax1 = double.NegativeInfinity, gmax2 = double.NegativeInfinity;
+        double gmax3 = double.NegativeInfinity, gmax4 = double.NegativeInfinity;
+        for (int t = 0; t < n; t++)
+        {
+            if (!active[t]) continue;
+            bool atUpper = alpha[t] >= upper[t];
+            bool atLower = alpha[t] <= 0.0;
+            bool positive = y[t] > 0.0;
+            if (sameLabel)
+            {
+                if (!atUpper)
+                {
+                    if (positive) gmax1 = Math.Max(gmax1, -g[t]);
+                    else gmax4 = Math.Max(gmax4, -g[t]);
+                }
+
+                if (!atLower)
+                {
+                    if (positive) gmax2 = Math.Max(gmax2, g[t]);
+                    else gmax3 = Math.Max(gmax3, g[t]);
+                }
+            }
+            else if (positive)
+            {
+                if (!atUpper) gmax1 = Math.Max(gmax1, -g[t]);
+                if (!atLower) gmax2 = Math.Max(gmax2, g[t]);
+            }
+            else
+            {
+                if (!atUpper) gmax2 = Math.Max(gmax2, -g[t]);
+                if (!atLower) gmax1 = Math.Max(gmax1, g[t]);
+            }
+        }
+
+        double gap = sameLabel ? Math.Max(gmax1 + gmax2, gmax3 + gmax4) : gmax1 + gmax2;
+        if (!unshrunk && gap <= tolerance * 10.0)
+        {
+            unshrunk = true;
+            for (int t = 0; t < n; t++) active[t] = true;
+        }
+
+        int count = 0;
+        for (int t = 0; t < n; t++)
+        {
+            if (!active[t]) continue;
+            bool positive = y[t] > 0.0;
+            bool shrunk;
+            if (alpha[t] >= upper[t])
+            {
+                shrunk = positive ? -g[t] > gmax1 : -g[t] > (sameLabel ? gmax4 : gmax2);
+            }
+            else if (alpha[t] <= 0.0)
+            {
+                shrunk = positive ? g[t] > gmax2 : g[t] > (sameLabel ? gmax3 : gmax1);
+            }
+            else
+            {
+                shrunk = false;
+            }
+
+            if (shrunk) active[t] = false;
+            else count++;
+        }
+
+        return count;
+    }
+
+    /// <summary>
     /// LIBSVM's second-order working-set selection (Fan, Chen and Lin 2005, WSS 2), with its stopping quantity.
     /// </summary>
     /// <param name="sameLabel">
@@ -255,7 +373,7 @@ public sealed class SequentialMinimalOptimizationSolver<T>
     /// </remarks>
     private static (int Up, int Down, double Gap, bool Found) SelectWorkingSet(
         double[] alpha, double[] y, double[] g, double[] upper, double[] diagonal,
-        KernelRowCache q, int n, bool sameLabel)
+        KernelRowCache q, int n, bool sameLabel, bool[]? active)
     {
         if (n == 0) return (-1, -1, 0.0, false);
 
@@ -264,6 +382,7 @@ public sealed class SequentialMinimalOptimizationSolver<T>
         double maxPositive = double.NegativeInfinity, maxNegative = double.NegativeInfinity;
         for (int t = 0; t < n; t++)
         {
+            if (active is not null && !active[t]) continue;
             bool positive = y[t] > 0.0;
             bool canIncrease = positive ? alpha[t] < upper[t] : alpha[t] > 0.0;
             if (!canIncrease) continue;
@@ -287,6 +406,7 @@ public sealed class SequentialMinimalOptimizationSolver<T>
         double minPositive = double.NegativeInfinity, minNegative = double.NegativeInfinity;
         for (int t = 0; t < n; t++)
         {
+            if (active is not null && !active[t]) continue;
             bool positive = y[t] > 0.0;
             bool canDecrease = positive ? alpha[t] > 0.0 : alpha[t] < upper[t];
             if (!canDecrease) continue;

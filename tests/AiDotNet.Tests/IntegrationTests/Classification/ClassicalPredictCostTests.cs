@@ -145,6 +145,66 @@ public class ClassicalPredictCostTests
     }
 #endif
 
+    [Theory]
+    [InlineData(KNNAlgorithm.KDTree, DistanceMetric.Euclidean)]
+    [InlineData(KNNAlgorithm.BallTree, DistanceMetric.Euclidean)]
+    [InlineData(KNNAlgorithm.KDTree, DistanceMetric.Manhattan)]
+    [InlineData(KNNAlgorithm.BallTree, DistanceMetric.Chebyshev)]
+    [InlineData(KNNAlgorithm.Auto, DistanceMetric.Minkowski)]
+    public void Knn_tree_search_matches_brute_force_including_ties(KNNAlgorithm algorithm, DistanceMetric metric)
+    {
+        // Integer coordinates in a small range: many equal distances, so the tie order is exercised.
+        var random = new Random(21);
+        var train = new Matrix<double>(500, 3);
+        var labels = new Vector<double>(500);
+        for (int i = 0; i < 500; i++)
+        {
+            for (int j = 0; j < 3; j++) train[i, j] = random.Next(0, 5);
+            labels[i] = random.Next(0, 3);
+        }
+
+        var queries = new Matrix<double>(60, 3);
+        for (int i = 0; i < 60; i++)
+            for (int j = 0; j < 3; j++) queries[i, j] = random.Next(0, 5) + (i % 3 == 0 ? 0.5 : 0.0);
+
+        KNeighborsClassifier<double> Fit(KNNAlgorithm a, int leaf)
+        {
+            var model = new KNeighborsClassifier<double>(new KNeighborsOptions<double>
+            {
+                NNeighbors = 9, Metric = metric, P = 3.0, Algorithm = a, LeafSize = leaf, Weights = WeightingScheme.Distance,
+            });
+            model.Train(train, labels);
+            return model;
+        }
+
+        var brute = Fit(KNNAlgorithm.BruteForce, 30).PredictProbabilities(queries);
+        foreach (int leaf in new[] { 1, 7, 30 })
+        {
+            var tree = Fit(algorithm, leaf).PredictProbabilities(queries);
+            for (int q = 0; q < queries.Rows; q++)
+                for (int c = 0; c < brute.Columns; c++) Assert.Equal(brute[q, c], tree[q, c]);
+        }
+    }
+
+    [Fact]
+    public void Svm_shrinking_reaches_the_same_model()
+    {
+        // 1,200 rows: more steps than the 1,000 between shrinking passes, so the heuristic runs.
+        var (x, y) = Data(1200, 5, seed: 23);
+        var shrunk = new SupportVectorClassifier<double>(new SVMOptions<double> { Shrinking = true, Seed = 1 });
+        var full = new SupportVectorClassifier<double>(new SVMOptions<double> { Shrinking = false, Seed = 1 });
+        shrunk.Train(x, y);
+        full.Train(x, y);
+
+        // Both stop at the same KKT tolerance (1e-3): the decision values agree closely and the labels almost always.
+        var a = shrunk.DecisionFunction(x);
+        var b = full.DecisionFunction(x);
+        for (int i = 0; i < x.Rows; i++)
+            for (int c = 0; c < a.Columns; c++) Assert.True(Math.Abs(a[i, c] - b[i, c]) < 0.05, $"Row {i}: {a[i, c]} vs {b[i, c]}.");
+        double agreement = shrunk.Predict(x).ToArray().Zip(full.Predict(x).ToArray(), (u, v) => u == v ? 1.0 : 0.0).Average();
+        Assert.True(agreement >= 0.99, $"Shrinking changed {1 - agreement:P1} of the training labels.");
+    }
+
     [Fact]
     public void Svm_solution_does_not_depend_on_the_kernel_cache_size()
     {

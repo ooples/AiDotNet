@@ -119,6 +119,45 @@ public class LeastSquaresThinSolveTests
         for (int i = 0; i < 6; i++) Assert.Equal(y[i], predictions[i], 8);
     }
 
+    [Fact]
+    public void Householder_bidiagonalization_still_reconstructs_the_matrix()
+    {
+        // The reflectors are applied as rank-1 updates instead of dense (m - k) x (m - k) matrices.
+        var (x, _, _) = Problem(120, 6, seed: 13, noise: 0.0);
+        var decomposition = new AiDotNet.DecompositionMethods.MatrixDecomposition.BidiagonalDecomposition<double>(x);
+        var (u, b, v) = decomposition.GetFactors();
+
+        var rebuilt = u.Multiply(b).Multiply(v.Transpose());
+        for (int i = 0; i < x.Rows; i++)
+            for (int j = 0; j < x.Columns; j++) Assert.Equal(x[i, j], rebuilt[i, j], 10);
+
+        var identity = u.Transpose().Multiply(u);
+        for (int i = 0; i < u.Columns; i++)
+            for (int j = 0; j < u.Columns; j++) Assert.Equal(i == j ? 1.0 : 0.0, identity[i, j], 10);
+
+        // Bidiagonal: nothing below the diagonal or above the superdiagonal.
+        for (int i = 0; i < b.Rows; i++)
+            for (int j = 0; j < b.Columns; j++)
+                if (j < i || j > i + 1) Assert.Equal(0.0, b[i, j], 10);
+    }
+
+#if NET8_0_OR_GREATER
+    [Fact]
+    public void Tall_bidiagonalization_does_not_form_dense_reflectors()
+    {
+        // 1,500 x 10: the full m x m U is 18 MB and is kept; forming each (m - k) x (m - k) reflector and its product
+        // cost ~5 more of those per column (over 900 MB for this matrix).
+        var (x, _, _) = Problem(1500, 10, seed: 17, noise: 0.0);
+        _ = new AiDotNet.DecompositionMethods.MatrixDecomposition.BidiagonalDecomposition<double>(Problem(40, 10, seed: 1, noise: 0.0).X);
+
+        long before = GC.GetTotalAllocatedBytes(precise: true);
+        _ = new AiDotNet.DecompositionMethods.MatrixDecomposition.BidiagonalDecomposition<double>(x);
+        long bytes = GC.GetTotalAllocatedBytes(precise: true) - before;
+
+        Assert.True(bytes < 600L * 1024 * 1024, $"Bidiagonalizing 1,500 x 10 allocated {bytes / 1048576.0:F0} MB.");
+    }
+#endif
+
 #if NET8_0_OR_GREATER
     [Fact]
     public void Fit_memory_is_linear_in_the_rows()
