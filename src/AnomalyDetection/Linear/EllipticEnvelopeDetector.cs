@@ -19,9 +19,12 @@ namespace AiDotNet.AnomalyDetection.Linear;
 /// </para>
 /// <para>
 /// The algorithm works by:
-/// 1. Estimate robust mean and covariance using Minimum Covariance Determinant (MCD)
+/// 1. Estimate robust mean and covariance using Minimum Covariance Determinant (MCD): the same FastMCD
+///    estimate (raw, consistency-corrected and reweighted) as <see cref="MCDDetector{T}"/> and
+///    scikit-learn's MinCovDet
 /// 2. Compute Mahalanobis distance for each point
-/// 3. Points with large distances are anomalies
+/// 3. Points whose squared distance exceeds the (1 - contamination) percentile of the training squared
+///    distances are anomalies, as scikit-learn's EllipticEnvelope (offset_ = percentile(-d^2, 100 contamination))
 /// </para>
 /// <para>
 /// <b>When to use:</b>
@@ -51,13 +54,14 @@ namespace AiDotNet.AnomalyDetection.Linear;
     Authors = "Peter J. Rousseeuw, Katrien Van Driessen")]
 public partial class EllipticEnvelopeDetector<T> : AnomalyDetectorBase<T>
 {
-    // C-step limit, scikit-learn's c_step max_iter
-    private const int MaxCSteps = 30;
-
     private readonly double _supportFraction;
     private Vector<T>? _location;
     [AiDotNet.Attributes.FittedParameter]
     private Matrix<T>? _precisionMatrix;
+
+    // Version 1: the FastMCD estimate of scikit-learn's MinCovDet (raw, consistency-corrected, reweighted) and
+    // scikit-learn's percentile threshold replaced a single-start C-step estimate, so older checkpoints are refused.
+    private protected override int ScoringVersion => 1;
 
     /// <summary>
     /// Gets the support fraction (proportion of data for robust estimation).
@@ -100,16 +104,36 @@ public partial class EllipticEnvelopeDetector<T> : AnomalyDetectorBase<T>
                 nameof(X));
         }
 
-        // Compute robust location and covariance using simplified MCD
-        var (location, covariance) = ComputeRobustEstimates(AnomalyTensorOps.ToTensor(X));
+        // scikit-learn's EllipticEnvelope is MinCovDet: the shared FastMCD estimate (same random starts as
+        // MCDDetector for the same seed)
+        int h = MinimumCovarianceDeterminant.SupportSize(n, d, _supportFraction);
+        FitFromStarts(X, MinimumCovarianceDeterminant.RandomStarts(n, h, _random));
+    }
+
+    /// <summary>
+    /// Fits from the given FastMCD starting subsets instead of random ones, so a test can compare against
+    /// MCDDetector or scikit-learn from the same starts.
+    /// </summary>
+    internal void FitFromStarts(Matrix<T> X, int[][] starts)
+    {
+        var engine = Engine;
+        var data = AnomalyTensorOps.ToTensor(X);
+        var (location, covariance) = MinimumCovarianceDeterminant.Estimate(
+            data, _supportFraction, starts, nameof(EllipticEnvelopeDetector<T>));
         _location = location.ToVector();
 
         // Precision matrix: the exact inverse of the covariance (throws when it is singular)
         _precisionMatrix = AnomalyTensorOps.InvertCovariance(covariance, nameof(EllipticEnvelopeDetector<T>)).ToMatrix();
 
-        // Calculate scores for training data to set threshold
-        var trainingScores = ScoreAnomaliesInternal(X);
-        SetThresholdFromContamination(trainingScores);
+        // Threshold (scikit-learn's EllipticEnvelope.fit): offset_ = percentile(-d^2, 100 contamination) with
+        // linear interpolation, and a row is an outlier when -d^2 < offset_, i.e. d > sqrt(-offset_), which is
+        // exactly Predict's score > Threshold on the distance scale.
+        int n = X.Rows;
+        var squared = SquaredDistances(data, location, AnomalyTensorOps.ToTensor(_precisionMatrix));
+        var (sortedNegated, _) = engine.TensorSort(engine.TensorNegate(squared), 0, false);
+        var offset = AnomalyTensorOps.SortedColumnPercentile(engine.Reshape(sortedNegated, new[] { n, 1 }), 100.0 * _contamination);
+        T threshold = NumOps.Subtract(NumOps.Zero, engine.TensorSum(offset));
+        _threshold = NumOps.Sqrt(NumOps.GreaterThan(threshold, NumOps.Zero) ? threshold : NumOps.Zero);
 
         _isFitted = true;
     }
@@ -118,56 +142,25 @@ public partial class EllipticEnvelopeDetector<T> : AnomalyDetectorBase<T>
     public override Vector<T> ScoreAnomalies(Matrix<T> X)
     {
         EnsureFitted();
-        return ScoreAnomaliesInternal(X);
-    }
-
-    private Vector<T> ScoreAnomaliesInternal(Matrix<T> X)
-    {
         ValidateInput(X);
 
         var location = _location ?? throw new InvalidOperationException("_location has not been initialized.");
         var precMat = _precisionMatrix ?? throw new InvalidOperationException("_precisionMatrix has not been initialized.");
-
-        // Mahalanobis distance: sqrt((x - mu)' * Precision * (x - mu))
-        var centered = AnomalyTensorOps.SubtractRow(AnomalyTensorOps.ToTensor(X), location.AsTensor());
-        return Engine.TensorSqrt(AnomalyTensorOps.MahalanobisSquared(centered, AnomalyTensorOps.ToTensor(precMat))).ToVector();
-    }
-
-    private (Tensor<T> location, Tensor<T> covariance) ComputeRobustEstimates(Tensor<T> X)
-    {
-        var engine = Engine;
-        int n = X.Shape[0];
-        int d = X.Shape[1];
-        int h = (int)(n * _supportFraction);
-        h = Math.Max(h, d + 1);
-
-        // Start with median-based initial estimates
-        var location = AnomalyTensorOps.ColumnMedians(X);
-        var covariance = AnomalyTensorOps.Covariance(AnomalyTensorOps.SubtractRow(X, location), NumOps.FromDouble(n - 1));
-
-        // Iterative refinement (C-steps): keep the h points with the smallest Mahalanobis distances
-        // (by index on ties) and recompute location and covariance from that subset, until the subset stops
-        // changing (the covariance determinant has converged), at most 30 times: scikit-learn's c_step
-        int[]? previousSupport = null;
-        for (int iter = 0; iter < MaxCSteps; iter++)
+        if (X.Columns != location.Length)
         {
-            var precision = AnomalyTensorOps.InvertCovariance(covariance, nameof(EllipticEnvelopeDetector<T>));
-            var distances = AnomalyTensorOps.MahalanobisSquared(AnomalyTensorOps.SubtractRow(X, location), precision);
-            var order = AnomalyTensorOps.StableOrder(distances, descending: false);
-            var selected = engine.TensorSlice(order, new[] { 0 }, new[] { h });
-            var support = selected.ToArray();
-            Array.Sort(support);
-            if (previousSupport is not null && System.Linq.Enumerable.SequenceEqual(support, previousSupport))
-            {
-                break;
-            }
-
-            previousSupport = support;
-            var subset = engine.TensorGather(X, selected, 0);
-            location = engine.ReduceMean(subset, new[] { 0 }, false);
-            covariance = AnomalyTensorOps.Covariance(AnomalyTensorOps.SubtractRow(subset, location), NumOps.FromDouble(h - 1));
+            throw new ArgumentException(
+                $"Input has {X.Columns} features, but model was fitted with {location.Length} features.", nameof(X));
         }
 
-        return (location, covariance);
+        // Mahalanobis distance: sqrt((x - mu)' * Precision * (x - mu)), scikit-learn's sqrt(mahalanobis(X))
+        return Engine.TensorSqrt(SquaredDistances(AnomalyTensorOps.ToTensor(X), location.AsTensor(),
+            AnomalyTensorOps.ToTensor(precMat))).ToVector();
+    }
+
+    // max(0, (x - mu)' P (x - mu)) for every row.
+    private Tensor<T> SquaredDistances(Tensor<T> data, Tensor<T> location, Tensor<T> precision)
+    {
+        var squared = AnomalyTensorOps.MahalanobisSquared(AnomalyTensorOps.SubtractRow(data, location), precision);
+        return Engine.TensorMax(squared, NumOps.Zero);
     }
 }
