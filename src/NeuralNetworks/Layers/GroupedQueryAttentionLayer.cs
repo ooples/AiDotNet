@@ -134,6 +134,11 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
     // causal decoder while leaving single-token forwards (one position, no future) correct.
     private readonly bool _useCausalMask;
 
+    // Causal sliding-window (local) attention: when > 0, query i attends only to keys j with
+    // i - _slidingWindowSize < j <= i (the window includes the query's own position), the convention of
+    // Mistral / Samba / Griffin local attention (HF Mistral masks i - j >= sliding_window). 0 = full causal.
+    private readonly int _slidingWindowSize;
+
     /// <summary>The table length the positional encoding was configured with (its <c>maxSequenceLength</c>).</summary>
     private int _positionalMaxSequenceLength = 2048;
 
@@ -291,6 +296,11 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
     /// <param name="numHeads">Total number of query heads.</param>
     /// <param name="numKVHeads">Number of key/value heads (must divide numHeads evenly).</param>
     /// <param name="activationFunction">Optional activation function (defaults to identity).</param>
+    /// <param name="slidingWindowSize">
+    /// Causal local-attention window. When greater than zero, each query attends only to the
+    /// <paramref name="slidingWindowSize"/> most recent keys, its own position included (Mistral, Samba and
+    /// Griffin local attention). Requires <paramref name="useCausalMask"/>. 0 (default) disables the window.
+    /// </param>
     public GroupedQueryAttentionLayer(
         int sequenceLength,
         int embeddingDimension,
@@ -302,7 +312,8 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
         int? headDimension = null,
         bool useProjectionBias = false,
         double attnLogitSoftcap = 0.0,
-        bool useCausalMask = false)
+        bool useCausalMask = false,
+        int slidingWindowSize = 0)
         : base(
             [sequenceLength, embeddingDimension],
             [sequenceLength, embeddingDimension],
@@ -343,6 +354,19 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
         }
         _attnLogitSoftcap = attnLogitSoftcap;
         _useCausalMask = useCausalMask;
+        if (slidingWindowSize < 0)
+        {
+            throw new ArgumentException(
+                $"slidingWindowSize ({slidingWindowSize}) must be non-negative (0 disables the window).",
+                nameof(slidingWindowSize));
+        }
+        if (slidingWindowSize > 0 && !useCausalMask)
+        {
+            throw new ArgumentException(
+                "slidingWindowSize requires useCausalMask: the window is defined over past positions.",
+                nameof(slidingWindowSize));
+        }
+        _slidingWindowSize = slidingWindowSize;
 
         InitializationStrategy = initializationStrategy ?? Initialization.InitializationStrategies<T>.Eager;
         _weightsDeferred = deferAllocation;
@@ -662,8 +686,11 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
             new[] { 0, 2, 1, 3 });
 
         Tensor<T> context;
+        // The fused GQA / Flash kernels only know full causal masking, so a sliding window always takes the
+        // explicitly masked SDPA path (ComputeStandardAttention) below.
         if (!cacheBwd
             && _alibiLayer == null
+            && _slidingWindowSize == 0
             && AiDotNet.Tensors.Engines.Autodiff.GradientTape<T>.Current is null
             && !AiDotNet.Tensors.Engines.Autodiff.GradientRecording.IsTrainingTrace)
         {
@@ -730,7 +757,7 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
                 _lastAttentionWeights = cacheBwd ? attentionWeights : null;
                 context = ctx;
             }
-            else if (!cacheBwd && _attnLogitSoftcap <= 0.0
+            else if (!cacheBwd && _attnLogitSoftcap <= 0.0 && _slidingWindowSize == 0
                 && !AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive)
             {
                 _lastAttentionWeights = null;
@@ -824,6 +851,7 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
         // to the Engine SDPA path below, which applies an additive causal mask so the cap and mask compose.
         if (_useCausalMask
             && _attnLogitSoftcap <= 0.0
+            && _slidingWindowSize == 0
             && AiDotNet.Tensors.Engines.Autodiff.GradientTape<T>.Current is null
             && !AiDotNet.Tensors.Engines.Autodiff.GradientRecording.IsTrainingTrace)
         {
@@ -871,17 +899,20 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
     // O(seq^2) recompute). The masked attention itself stays in the fused Engine kernel (SIMD/GPU).
     private Tensor<bool> GetCausalMask(int batch, int heads, int seqQ, int seqKV)
     {
-        var plane = _causalPatternCache.GetOrAdd((seqQ, seqKV), static key =>
+        int window = _slidingWindowSize;
+        var plane = _causalPatternCache.GetOrAdd((seqQ, seqKV), key =>
         {
             var (sq, skv) = key;
             var p = new bool[sq * skv];
-            // A query at position i (over the last sq keys) attends to keys [0 .. keyOffset + i].
+            // A query at position i (over the last sq keys) attends to keys [0 .. keyOffset + i], or with a
+            // sliding window only to the last `window` of them: [keyOffset + i - window + 1 .. keyOffset + i].
             int keyOffset = skv - sq;
             for (int i = 0; i < sq; i++)
             {
                 int lastAllowed = Math.Min(keyOffset + i, skv - 1);
+                int firstAllowed = window > 0 ? Math.Max(0, keyOffset + i - window + 1) : 0;
                 int rowBase = i * skv;
-                for (int j = 0; j <= lastAllowed; j++)
+                for (int j = firstAllowed; j <= lastAllowed; j++)
                 {
                     p[rowBase + j] = true;
                 }
@@ -982,6 +1013,7 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
         // wrong outputs on the cloned model (e.g. the paged incremental-serving clone of a GGUF decoder).
         metadata["HeadDimension"] = _headDimension.ToString(ci);
         metadata["UseCausalMask"] = _useCausalMask.ToString();
+        metadata["SlidingWindowSize"] = _slidingWindowSize.ToString(ci);
         metadata["UseProjectionBias"] = _useProjectionBias.ToString();
         metadata["AttnLogitSoftcap"] = _attnLogitSoftcap.ToString(ci);
         metadata["QueryPreAttentionScalar"] = _queryPreAttentionScalar.ToString("R", ci);

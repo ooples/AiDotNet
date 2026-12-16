@@ -3050,6 +3050,7 @@ public static class DeserializationHelper
             // attention logit soft-cap (Gemma-2). Missing => the pre-metadata default, preserving old payloads.
             int? headDimG = TryGetInt(additionalParams, "HeadDimension");
             bool useCausalMaskG = TryGetBool(additionalParams, "UseCausalMask") ?? false;
+            int slidingWindowG = TryGetInt(additionalParams, "SlidingWindowSize") ?? 0;
             bool useProjBiasG = TryGetBool(additionalParams, "UseProjectionBias") ?? false;
             double softcapG = TryGetDouble(additionalParams, "AttnLogitSoftcap") ?? 0.0;
 
@@ -3068,6 +3069,7 @@ public static class DeserializationHelper
                     (Type t, _) when t == typeof(int) && n == "numkvheads" => numKVHeads,
                     (Type t, _) when t == typeof(int?) && n == "headdimension" => headDimG,
                     (Type t, _) when t == typeof(bool) && n == "usecausalmask" => useCausalMaskG,
+                    (Type t, _) when t == typeof(int) && n == "slidingwindowsize" => slidingWindowG,
                     (Type t, _) when t == typeof(bool) && n == "useprojectionbias" => useProjBiasG,
                     (Type t, _) when t == typeof(double) && n == "attnlogitsoftcap" => softcapG,
                     (Type t, _) when t == typeof(int) && n.Contains("layerindex") => 0,
@@ -3292,9 +3294,52 @@ public static class DeserializationHelper
             string ssmType = (additionalParams?.TryGetValue("SsmBlockType", out var sst) == true ? sst as string : null) ?? "Mamba1";
             string attnType = (additionalParams?.TryGetValue("AttnBlockType", out var att) == true ? att as string : null) ?? "GLA";
 
+            // Generic typed sub-blob ("AttnLayer." / "SsmLayer." prefix): softmax attention
+            // (GroupedQueryAttentionLayer) and recurrent mixers without legacy keys (GatedDeltaNetLayer).
+            ILayer<T> BuildBlobBlock(string prefix)
+            {
+                string? blobType = additionalParams != null && additionalParams.TryGetValue(prefix + "LayerType", out var ltObj)
+                    ? ltObj?.ToString() : null;
+                if (blobType is null || blobType.Length == 0)
+                    throw new InvalidOperationException(
+                        $"HybridBlockScheduler requires '{prefix}LayerType' metadata to rebuild its block.");
+                int[] blobIn = TryGetIntArray(additionalParams, prefix + "InputShape") ?? new[] { seqLen, modelDim };
+                int[] blobOut = TryGetIntArray(additionalParams, prefix + "OutputShape") ?? new[] { seqLen, modelDim };
+                var blobParams = new Dictionary<string, object>();
+                if (additionalParams != null)
+                {
+                    foreach (var kv in additionalParams)
+                    {
+                        if (kv.Key.Length > prefix.Length && kv.Key.StartsWith(prefix, StringComparison.Ordinal)
+                            && kv.Key != prefix + "LayerType" && kv.Key != prefix + "InputShape"
+                            && kv.Key != prefix + "OutputShape")
+                        {
+                            blobParams[kv.Key.Substring(prefix.Length)] = kv.Value;
+                        }
+                    }
+                }
+                return CreateLayerFromType<T>(blobType, blobIn, blobOut, blobParams);
+            }
+
+            // Zamba ties one attention block across every attention position.
+            bool sharedAttention = TryGetBool(additionalParams, "SharedAttention") ?? false;
+            ILayer<T>? sharedAttentionBlock = null;
+
             ILayer<T> BuildSchedBlock(bool isAttn)
             {
+                if (isAttn && sharedAttention && sharedAttentionBlock is not null)
+                    return sharedAttentionBlock;
+                var built = BuildSchedBlockCore(isAttn);
+                if (isAttn && sharedAttention)
+                    sharedAttentionBlock = built;
+                return built;
+            }
+
+            ILayer<T> BuildSchedBlockCore(bool isAttn)
+            {
                 string bt = isAttn ? attnType : ssmType;
+                if (bt == "Layer")
+                    return BuildBlobBlock(isAttn ? "AttnLayer." : "SsmLayer.");
                 if (bt == "Mamba2")
                     return new NeuralNetworks.Layers.SSM.Mamba2Block<T>(
                         seqLen, modelDim, m2StateDim, m2NumHeads, m2Expand, m2Conv, m2Chunk);
