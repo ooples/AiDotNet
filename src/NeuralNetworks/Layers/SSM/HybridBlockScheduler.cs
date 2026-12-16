@@ -287,7 +287,9 @@ public partial class HybridBlockScheduler<T> : LayerBase<T>, IShapeContract
 
         for (int i = 0; i < _blocks.Length; i++)
         {
-            _blocks[i].UpdateParameters(learningRate);
+            // A block shared across positions (Zamba's tied attention) is updated once.
+            if (!IsRepeatOfEarlierBlock(i))
+                _blocks[i].UpdateParameters(learningRate);
 
             var gammaUpdate = Engine.TensorMultiplyScalar(_normGammaGradients[i], negLR);
             Engine.TensorAddInPlace(_normGammas[i], gammaUpdate);
@@ -306,8 +308,42 @@ public partial class HybridBlockScheduler<T> : LayerBase<T>, IShapeContract
         _normGammaGradients = null;
         _normBetaGradients = null;
 
-        foreach (var block in _blocks)
-            block.ResetState();
+        for (int i = 0; i < _blocks.Length; i++)
+        {
+            if (!IsRepeatOfEarlierBlock(i))
+                _blocks[i].ResetState();
+        }
+    }
+
+    /// <summary>
+    /// True when the block at <paramref name="index"/> is the same instance as an earlier position, i.e. its
+    /// weights are tied to that position (Zamba's single shared attention block reused at every interval).
+    /// </summary>
+    private bool IsRepeatOfEarlierBlock(int index)
+    {
+        for (int j = 0; j < index; j++)
+        {
+            if (ReferenceEquals(_blocks[j], _blocks[index]))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Persists a block of a type the legacy metadata keys do not describe as a prefixed sub-blob (its concrete
+    /// type, its own metadata and its shapes), the same contract PreLNTransformerBlock uses for its attention,
+    /// so the deserializer rebuilds it through the generic layer factory with its full configuration.
+    /// </summary>
+    private static void PersistBlockBlob(Dictionary<string, string> metadata, string prefix, ILayer<T> block)
+    {
+        if (block is not LayerBase<T> layer)
+            throw new NotSupportedException(
+                $"HybridBlockScheduler cannot serialize block type {block.GetType().Name}: it is not a LayerBase<T>.");
+        foreach (var kv in layer.GetMetadata())
+            metadata[prefix + kv.Key] = kv.Value;
+        metadata[prefix + "LayerType"] = layer.GetType().Name;
+        metadata[prefix + "InputShape"] = string.Join(",", layer.GetInputShape());
+        metadata[prefix + "OutputShape"] = string.Join(",", layer.GetOutputShape());
     }
 
     internal override Dictionary<string, string> GetMetadata()
@@ -379,6 +415,10 @@ public partial class HybridBlockScheduler<T> : LayerBase<T>, IShapeContract
                 metadata["MambaDtRank"] = mamba.DtRank.ToString();
                 break;
             }
+            // Any other recurrent mixer (e.g. GatedDeltaNetLayer) round-trips as a typed sub-blob.
+            metadata["SsmBlockType"] = "Layer";
+            PersistBlockBlob(metadata, "SsmLayer.", _blocks[i]);
+            break;
         }
         for (int i = 0; i < _blocks.Length; i++)
         {
@@ -395,7 +435,26 @@ public partial class HybridBlockScheduler<T> : LayerBase<T>, IShapeContract
                 metadata["AttentionNumHeads"] = gla.NumHeads.ToString();
                 break;
             }
+            // Softmax attention (GroupedQueryAttentionLayer: causal full / sliding-window / MQA) and any other
+            // attention mixer round-trip as a typed sub-blob carrying the layer's own metadata.
+            metadata["AttnBlockType"] = "Layer";
+            PersistBlockBlob(metadata, "AttnLayer.", _blocks[i]);
+            break;
         }
+
+        // Tied attention (Zamba): every attention position holds the SAME instance. Persist that so the
+        // rebuilt scheduler shares one block instead of creating independent copies (which would change
+        // ParameterCount and untie the weights).
+        ILayer<T>? firstAttention = null;
+        bool sharedAttention = false;
+        for (int i = 0; i < _blocks.Length; i++)
+        {
+            if (!_isAttentionBlock[i]) continue;
+            if (firstAttention is null) { firstAttention = _blocks[i]; continue; }
+            if (!ReferenceEquals(firstAttention, _blocks[i])) { sharedAttention = false; break; }
+            sharedAttention = true;
+        }
+        metadata["SharedAttention"] = sharedAttention.ToString();
 
         return metadata;
     }
