@@ -535,8 +535,16 @@ public abstract partial class ObjectDetectorBase<T> : VisionTaskModelBase<T>
     public override Tensor<T> Predict(Tensor<T> input)
     {
         NoteResolvedInput(input);
-        return CvTensorOps<T>.ConcatenateOutputs(Forward(input));
+        return ForwardHandlesOneImage
+            ? CvTensorOps<T>.ConcatenateOutputsPerImage(input, Forward)
+            : CvTensorOps<T>.ConcatenateOutputs(Forward(input));
     }
+
+    /// <summary>
+    /// True for a detector whose <see cref="Forward"/> handles one image (a two-stage RoI head), so
+    /// <see cref="Predict"/> runs it per image and returns one row per image.
+    /// </summary>
+    internal virtual bool ForwardHandlesOneImage => false;
 
     #endregion
 

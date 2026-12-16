@@ -272,8 +272,16 @@ public abstract partial class InstanceSegmenterBase<T> : ModelBase<T, Tensor<T>,
     public override Tensor<T> Predict(Tensor<T> input)
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
-        return CvTensorOps<T>.ConcatenateOutputs(Forward(input));
+        return ForwardHandlesOneImage
+            ? CvTensorOps<T>.ConcatenateOutputsPerImage(input, Forward)
+            : CvTensorOps<T>.ConcatenateOutputs(Forward(input));
     }
+
+    /// <summary>
+    /// True for a segmenter whose <see cref="Forward"/> handles one image (a two-stage RoI head), so
+    /// <see cref="Predict"/> runs it per image and returns one row per image.
+    /// </summary>
+    internal virtual bool ForwardHandlesOneImage => false;
 
     /// <summary>Gets the step size used by <see cref="Train"/>.</summary>
     protected virtual double TrainingLearningRate => 0.001;

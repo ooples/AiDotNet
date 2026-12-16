@@ -100,6 +100,9 @@ public partial class MaskRCNN<T> : InstanceSegmenterBase<T>, IHostProposalVision
             options.TwoStageLoss ?? new TwoStageDetectionLossOptions());
     }
 
+    /// <summary>The RoI head classifies one image's proposals, so Predict runs the forward per image (#2988).</summary>
+    internal override bool ForwardHandlesOneImage => true;
+
     /// <inheritdoc/>
     /// <remarks>
     /// Heads, in order: class logits [proposals, K + 1], class-specific box deltas
