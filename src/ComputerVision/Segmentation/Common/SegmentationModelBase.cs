@@ -435,7 +435,8 @@ public abstract partial class SegmentationModelBase<T> : NeuralNetworkBase<T>, I
 
     private Tensor<T> ResampleToInputResolution(Tensor<T> input, Tensor<T> output)
     {
-        if (!ResamplesToInputResolution || input is null || output is null) return output;
+        // output comes from base.Predict, which never returns null; testing it made the compiler treat it as nullable.
+        if (!ResamplesToInputResolution || input is null) return output;
         int rank = input.Rank;
         if ((rank != 3 && rank != 4) || output.Rank != rank) return output;
 
