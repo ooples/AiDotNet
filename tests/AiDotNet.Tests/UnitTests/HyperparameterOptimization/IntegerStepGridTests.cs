@@ -1,3 +1,4 @@
+using System.Threading.Tasks;
 using System;
 using System.Collections.Generic;
 using AiDotNet.HyperparameterOptimization;
@@ -31,8 +32,9 @@ public class IntegerStepGridTests
     }
 
     [Fact(Timeout = 120000)]
-    public void BayesianOptimizer_ProposesOnlyStepGridIntegers()
+    public async Task BayesianOptimizer_ProposesOnlyStepGridIntegers()
     {
+        await Task.Yield();
         var seen = new HashSet<int>();
         new BayesianOptimizer<double, object, object>(false, AcquisitionFunctionType.ExpectedImprovement, 5, 2.0, seed: 1)
             .Optimize(p => Objective(p, seen), Space(), 40);
@@ -42,8 +44,9 @@ public class IntegerStepGridTests
     }
 
     [Fact(Timeout = 120000)]
-    public void PopulationBasedTraining_PerturbsOnlyToStepGridIntegers()
+    public async Task PopulationBasedTraining_PerturbsOnlyToStepGridIntegers()
     {
+        await Task.Yield();
         var seen = new HashSet<int>();
         new PopulationBasedTrainingOptimizer<double, object, object>(
                 maximize: false, populationSize: 4, readyInterval: 1, exploitFraction: 0.5, perturbFactor: 0.5, seed: 3)
@@ -60,15 +63,17 @@ public class IntegerStepGridTests
     [InlineData(9.0, 9)]
     [InlineData(12.0, 9)]
     [InlineData(-4.0, 3)]
-    public void SnapToGrid_RoundsToNearestGridPoint(double value, int expected)
+    public async Task SnapToGrid_RoundsToNearestGridPoint(double value, int expected)
     {
+        await Task.Yield();
         var dist = new IntegerDistribution { Min = 3, Max = 9, Step = 2 };
         Assert.Equal(expected, dist.SnapToGrid(value));
     }
 
     [Fact(Timeout = 60000)]
-    public void SnapToGrid_ClampsToLargestGridPointBelowMax()
+    public async Task SnapToGrid_ClampsToLargestGridPointBelowMax()
     {
+        await Task.Yield();
         // Min = 0, Max = 10, Step = 3: grid {0, 3, 6, 9}
         var dist = new IntegerDistribution { Min = 0, Max = 10, Step = 3 };
         Assert.Equal(9, dist.SnapToGrid(10));

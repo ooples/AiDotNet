@@ -1,3 +1,4 @@
+using System.Threading.Tasks;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -59,8 +60,9 @@ public class CrossValidatorFoldCoverageTests
     [InlineData(10, 3, new[] { 4, 3, 3 })]
     [InlineData(10, 4, new[] { 3, 3, 2, 2 })]
     [InlineData(3, 5, new[] { 1, 1, 1, 0, 0 })]
-    public void KFold_TestsRemainderRows_SklearnFoldSizes(int n, int k, int[] expectedSizes)
+    public async Task KFold_TestsRemainderRows_SklearnFoldSizes(int n, int k, int[] expectedSizes)
     {
+        await Task.Yield();
         var (x, y) = Data(n);
         var options = new CrossValidationOptions { NumberOfFolds = k, ShuffleData = false };
         foreach (object cv in new object[]
@@ -76,8 +78,9 @@ public class CrossValidatorFoldCoverageTests
     }
 
     [Fact(Timeout = 60000)]
-    public void KFold_Shuffled_StillTestsEveryRowOnce()
+    public async Task KFold_Shuffled_StillTestsEveryRowOnce()
     {
+        await Task.Yield();
         var (x, y) = Data(10);
         var cv = new KFoldCrossValidator<double, Matrix<double>, Vector<double>>(
             new CrossValidationOptions { NumberOfFolds = 3, ShuffleData = true, Seed = 1 });
@@ -87,8 +90,9 @@ public class CrossValidatorFoldCoverageTests
     [Theory(Timeout = 60000)]
     [InlineData(false)]
     [InlineData(true)]
-    public void StratifiedKFold_SpreadsRemaindersAndSmallClasses(bool shuffle)
+    public async Task StratifiedKFold_SpreadsRemaindersAndSmallClasses(bool shuffle)
     {
+        await Task.Yield();
         // n = 23, classes 14 / 6 / 3, k = 5: sklearn StratifiedKFold gives test sizes [5,5,5,4,4] and class 2 in 3 folds
         var (x, y) = Data(23, i => i < 14 ? 0 : i < 20 ? 1 : 2);
         var cv = new StratifiedKFoldCrossValidator<double, Matrix<double>, Vector<double>, double>(
@@ -108,8 +112,9 @@ public class CrossValidatorFoldCoverageTests
     }
 
     [Fact(Timeout = 60000)]
-    public void TimeSeries_IncludesLastFoldThatFitsExactly()
+    public async Task TimeSeries_IncludesLastFoldThatFitsExactly()
     {
+        await Task.Yield();
         // sklearn TimeSeriesSplit(n_splits=2, test_size=2) on 10 rows: test folds [6,7] and [8,9]
         var (x, y) = Data(10);
         var cv = new TimeSeriesCrossValidator<double, Matrix<double>, Vector<double>>(6, 2, 2, new CrossValidationOptions());

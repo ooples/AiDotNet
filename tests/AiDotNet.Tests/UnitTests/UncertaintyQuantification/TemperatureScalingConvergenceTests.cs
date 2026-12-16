@@ -1,3 +1,4 @@
+using System.Threading.Tasks;
 using System;
 using AiDotNet.UncertaintyQuantification.Calibration;
 using Xunit;
@@ -83,8 +84,9 @@ public class TemperatureScalingConvergenceTests
     }
 
     [Fact(Timeout = 120000)]
-    public void Calibrate_DefaultArguments_ReachesNllMinimizer()
+    public async Task Calibrate_DefaultArguments_ReachesNllMinimizer()
     {
+        await Task.Yield();
         var (logits, labels) = Data(3000, 4, 3.0, 11);
         double reference = GoldenSection(t => Nll(logits, labels, t), 0.05, 20.0);
 
@@ -97,8 +99,9 @@ public class TemperatureScalingConvergenceTests
     }
 
     [Fact(Timeout = 120000)]
-    public void Calibrate_OverconfidentAndUnderconfident_BothConverge()
+    public async Task Calibrate_OverconfidentAndUnderconfident_BothConverge()
     {
+        await Task.Yield();
         foreach (double trueTemperature in new[] { 0.5, 6.0 })
         {
             var (logits, labels) = Data(2000, 5, trueTemperature, 3);

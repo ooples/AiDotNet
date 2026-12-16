@@ -1,3 +1,4 @@
+using System.Threading.Tasks;
 using System;
 using System.Linq;
 using AiDotNet.Preprocessing.ImbalancedLearning;
@@ -39,24 +40,27 @@ public class ImbalancedLearningMulticlassTests
         Enumerable.Range(0, classes).Select(c => y.Count(v => v == c)).ToArray();
 
     [Fact(Timeout = 60000)]
-    public void EditedNearestNeighbors_ThreeClasses_CleansEveryNonMinorityClass()
+    public async Task EditedNearestNeighbors_ThreeClasses_CleansEveryNonMinorityClass()
     {
+        await Task.Yield();
         var (x, y) = ThreeClassData();
         var (_, ry) = new EditedNearestNeighbors<double>(3).Resample(x, y);
         Assert.Equal(new[] { 22, 8, 8 }, Counts(ry, 3));
     }
 
     [Fact(Timeout = 60000)]
-    public void TomekLinks_ThreeClasses_CleansEveryNonMinorityClass()
+    public async Task TomekLinks_ThreeClasses_CleansEveryNonMinorityClass()
     {
+        await Task.Yield();
         var (x, y) = ThreeClassData();
         var (_, ry) = new TomekLinks<double>().Resample(x, y);
         Assert.Equal(new[] { 29, 8, 13 }, Counts(ry, 3));
     }
 
     [Fact(Timeout = 60000)]
-    public void RandomUnderSampler_ThreeClasses_KeepsEveryClass()
+    public async Task RandomUnderSampler_ThreeClasses_KeepsEveryClass()
     {
+        await Task.Yield();
         var x = new Matrix<double>(9, 1);
         for (int i = 0; i < 9; i++) x[i, 0] = i;
         var y = new Vector<double>(new double[] { 0, 0, 0, 0, 0, 1, 1, 2, 2 });
@@ -69,8 +73,9 @@ public class ImbalancedLearningMulticlassTests
     }
 
     [Fact(Timeout = 60000)]
-    public void BalancedInput_DoesNotThrow()
+    public async Task BalancedInput_DoesNotThrow()
     {
+        await Task.Yield();
         var x = new Matrix<double>(8, 1);
         double[] positions = { 0, 0.1, 5, 5.1, 10, 10.1, 20, 30 };
         for (int i = 0; i < 8; i++) x[i, 0] = positions[i];
@@ -92,8 +97,9 @@ public class ImbalancedLearningMulticlassTests
     }
 
     [Fact(Timeout = 60000)]
-    public void SMOTEENN_DefaultSamplingStrategy_DoesNotThrowAndCleansAllClasses()
+    public async Task SMOTEENN_DefaultSamplingStrategy_DoesNotThrowAndCleansAllClasses()
     {
+        await Task.Yield();
         var (x3, y3) = ThreeClassData();
         // binary: classes 0 (30) and 1 (8)
         var rows = Enumerable.Range(0, y3.Length).Where(i => y3[i] != 2).ToArray();

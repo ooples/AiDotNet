@@ -1,3 +1,4 @@
+using System.Threading.Tasks;
 using System;
 using AiDotNet.Models.Options;
 using AiDotNet.Regression;
@@ -33,8 +34,9 @@ public class GaussianProcessRegressionHyperparameterTests
     });
 
     [Fact(Timeout = 300000)]
-    public void OptimizeHyperparameters_PredictsCloseToTruth()
+    public async Task OptimizeHyperparameters_PredictsCloseToTruth()
     {
+        await Task.Yield();
         var (x, y) = Data();
         var options = new GaussianProcessRegressionOptions { OptimizeHyperparameters = true };
         var gp = new GaussianProcessRegression<double>(options);
@@ -49,8 +51,9 @@ public class GaussianProcessRegressionHyperparameterTests
     }
 
     [Fact(Timeout = 300000)]
-    public void OptimizeHyperparameters_PredictsBetterThanStartingHyperparameters()
+    public async Task OptimizeHyperparameters_PredictsBetterThanStartingHyperparameters()
     {
+        await Task.Yield();
         var (x, y) = Data();
         var fixedGp = new GaussianProcessRegression<double>(new GaussianProcessRegressionOptions());
         fixedGp.Train(x, y);
@@ -71,8 +74,9 @@ public class GaussianProcessRegressionHyperparameterTests
     }
 
     [Fact(Timeout = 300000)]
-    public void FittedHyperparameters_SurviveSerializeDeserialize()
+    public async Task FittedHyperparameters_SurviveSerializeDeserialize()
     {
+        await Task.Yield();
         var (x, y) = Data();
         var gp = new GaussianProcessRegression<double>(new GaussianProcessRegressionOptions { OptimizeHyperparameters = true });
         gp.Train(x, y);

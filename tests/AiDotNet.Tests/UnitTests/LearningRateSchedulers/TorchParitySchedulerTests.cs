@@ -1,3 +1,4 @@
+using System.Threading.Tasks;
 using System.Collections.Generic;
 using System.Linq;
 using AiDotNet.LearningRateSchedulers;
@@ -12,8 +13,9 @@ namespace AiDotNet.Tests.UnitTests.LearningRateSchedulers;
 public class TorchParitySchedulerTests
 {
     [Fact(Timeout = 60000)]
-    public void ReduceOnPlateau_RecordsBestDuringCooldown()
+    public async Task ReduceOnPlateau_RecordsBestDuringCooldown()
     {
+        await Task.Yield();
         double[] metrics = { 10, 9, 20, 5, 6, 7, 8, 9 };
         var scheduler = new ReduceOnPlateauScheduler(1.0, factor: 0.5, patience: 0, threshold: 1e-4,
             thresholdMode: ReduceOnPlateauScheduler.ThresholdMode.Relative, cooldown: 3);
@@ -44,8 +46,9 @@ public class TorchParitySchedulerTests
     [InlineData(30, 0.09994965352845243)]
     [InlineData(60, 0.05892800902855288)]
     [InlineData(99, 4e-7)]
-    public void OneCycle_Cosine_MatchesTorch(int step, double expected)
+    public async Task OneCycle_Cosine_MatchesTorch(int step, double expected)
     {
+        await Task.Yield();
         Assert.Equal(expected, RunOneCycle(OneCycleLRScheduler.AnnealingStrategy.Cosine)[step], 12);
     }
 
@@ -56,14 +59,16 @@ public class TorchParitySchedulerTests
     [InlineData(30, 0.09857143428571429)]
     [InlineData(60, 0.05571446285714286)]
     [InlineData(99, 4e-7)]
-    public void OneCycle_Linear_MatchesTorch(int step, double expected)
+    public async Task OneCycle_Linear_MatchesTorch(int step, double expected)
     {
+        await Task.Yield();
         Assert.Equal(expected, RunOneCycle(OneCycleLRScheduler.AnnealingStrategy.Linear)[step], 12);
     }
 
     [Fact(Timeout = 60000)]
-    public void LinearWarmup_ResetWithoutWarmup_RestoresFirstRate()
+    public async Task LinearWarmup_ResetWithoutWarmup_RestoresFirstRate()
     {
+        await Task.Yield();
         var scheduler = new LinearWarmupScheduler(0.1, warmupSteps: 0, totalSteps: 100, warmupInitLr: 0.0,
             decayMode: LinearWarmupScheduler.DecayMode.Linear);
         double first = scheduler.CurrentLearningRate;

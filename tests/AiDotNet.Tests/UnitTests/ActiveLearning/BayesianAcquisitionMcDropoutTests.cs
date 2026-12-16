@@ -1,3 +1,4 @@
+using System.Threading.Tasks;
 using System.Collections.Generic;
 using System.Linq;
 using AiDotNet.ActiveLearning;
@@ -56,8 +57,9 @@ public class BayesianAcquisitionMcDropoutTests
     }
 
     [Fact(Timeout = 120000)]
-    public void DeterministicModel_HasZeroBaldAndVariationRatio()
+    public async Task DeterministicModel_HasZeroBaldAndVariationRatio()
     {
+        await Task.Yield();
         var model = Network(withDropout: false);
         var pool = Pool();
 
@@ -74,8 +76,9 @@ public class BayesianAcquisitionMcDropoutTests
     }
 
     [Fact(Timeout = 120000)]
-    public void DropoutModel_ProducesPositiveMutualInformation()
+    public async Task DropoutModel_ProducesPositiveMutualInformation()
     {
+        await Task.Yield();
         var model = Network(withDropout: true);
         var pool = Pool();
 

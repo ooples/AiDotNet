@@ -1,3 +1,4 @@
+using System.Threading.Tasks;
 using System;
 using System.Linq;
 using AiDotNet.CurriculumLearning.Interfaces;
@@ -16,8 +17,9 @@ public class CurriculumSchedulerDefaultsTests
     private static readonly int[] Sorted = Enumerable.Range(0, 100).ToArray();
 
     [Fact(Timeout = 60000)]
-    public void DefaultFractions_StartAtTenPercent()
+    public async Task DefaultFractions_StartAtTenPercent()
     {
+        await Task.Yield();
         ICurriculumScheduler<double>[] schedulers =
         {
             new CompetenceBasedScheduler<double>(10, totalPhases: 5),
@@ -35,8 +37,9 @@ public class CurriculumSchedulerDefaultsTests
     }
 
     [Fact(Timeout = 60000)]
-    public void LogarithmicWeights_MatchJiangFormula()
+    public async Task LogarithmicWeights_MatchJiangFormula()
     {
+        await Task.Yield();
         var scheduler = new SelfPacedScheduler<double>(10, 0.5, 0.1, 10.0, SelfPaceRegularizer.Logarithmic);
         var (indices, weights) = scheduler.SelectSamplesWithWeights(new Vector<double>(new[] { 0.05, 0.25, 0.45, 1.0, 1.9, 3.0 }));
 
@@ -52,8 +55,9 @@ public class CurriculumSchedulerDefaultsTests
     }
 
     [Fact(Timeout = 60000)]
-    public void LogarithmicWeights_StayInUnitInterval_WhenLambdaAboveOne()
+    public async Task LogarithmicWeights_StayInUnitInterval_WhenLambdaAboveOne()
     {
+        await Task.Yield();
         var scheduler = new SelfPacedScheduler<double>(10, 2.0, 0.1, 10.0, SelfPaceRegularizer.Logarithmic);
         var (_, weights) = scheduler.SelectSamplesWithWeights(new Vector<double>(new[] { 0.05, 0.25, 0.45, 1.0, 1.9, 3.0 }));
 
