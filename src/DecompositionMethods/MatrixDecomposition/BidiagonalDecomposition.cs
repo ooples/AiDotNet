@@ -147,58 +147,121 @@ public class BidiagonalDecomposition<T> : MatrixDecompositionBase<T>
     /// Performs bidiagonal decomposition using Householder reflections.
     /// </summary>
     /// <remarks>
+    /// <para>
     /// Householder reflections are a way to transform vectors by reflecting them across a plane.
     /// This method is numerically stable and commonly used for matrix decompositions.
+    /// </para>
+    /// <para>
+    /// The work is done in double on flat arrays, and each reflector <c>I - 2 h h'</c> is applied in place as a
+    /// rank-1 update (<c>X - 2 h (h' X)</c> or <c>X - 2 (X h) h'</c>): O(m^2 d) time for an m x d matrix and no memory
+    /// beyond the factors. Forming each reflector as a dense (m - k) x (m - k) matrix and multiplying by it cost
+    /// O(m^3) time and several m x m temporaries per column: 18.5 GB and 10 s for a 4,000 x 20 least-squares fit
+    /// (#2952). The factors are converted to T once at the end.
+    /// </para>
     /// </remarks>
     private void DecomposeHouseholder()
     {
         int m = A.Rows;
         int n = A.Columns;
-        B = A.Clone();
-        U = Matrix<T>.CreateIdentity(m);
-        V = Matrix<T>.CreateIdentity(n);
+        double[] b = m * n == 0 ? new double[0] : Tensor<T>.FromMatrix(A).Cast<double>().ToArray();
+        double[] u = IdentityArray(m);
+        double[] v = IdentityArray(n);
+        var h = new double[Math.Max(m, n)];
 
         int minDim = Math.Min(m, n);
-        T tiny = NumOps.FromDouble(1e-14);
-        T two = NumOps.FromDouble(2);
-
         for (int k = 0; k < minDim; k++)
         {
-            // Left reflection: zero B[k+1:, k]
-            if (k < m - 1)
+            // Left reflection: zero B[k+1:, k].
+            if (k < m - 1 && Reflector(b, k * n + k, m - k, n, h))
             {
-                Vector<T> x = B.GetColumnSegment(k, k, m - k);
-                Vector<T> v = HouseholderVector(x);
-
-                if (AnyAbove(Tensor<T>.FromScalar(v.Norm()), tiny))
+                int count = m - k;
+                for (int j = k; j < n; j++)
                 {
-                    Matrix<T> P = Matrix<T>.CreateIdentity(m - k).Subtract(v.OuterProduct(v).Multiply(two));
-                    Matrix<T> subB = B.GetSubMatrix(k, k, m - k, n - k);
-                    B.SetSubMatrix(k, k, P.Multiply(subB));
+                    double dot = 0.0;
+                    for (int i = 0; i < count; i++) dot += h[i] * b[(k + i) * n + j];
+                    dot *= 2.0;
+                    for (int i = 0; i < count; i++) b[(k + i) * n + j] -= dot * h[i];
+                }
 
-                    Matrix<T> subU = U.GetSubMatrix(0, k, m, m - k);
-                    U.SetSubMatrix(0, k, subU.Multiply(P.Transpose()));
+                for (int r = 0; r < m; r++)
+                {
+                    int row = r * m + k;
+                    double dot = 0.0;
+                    for (int i = 0; i < count; i++) dot += u[row + i] * h[i];
+                    dot *= 2.0;
+                    for (int i = 0; i < count; i++) u[row + i] -= dot * h[i];
                 }
             }
 
-            // Right reflection: zero B[k, k+2:]
-            if (k < n - 2)
+            // Right reflection: zero B[k, k+2:].
+            if (k < n - 2 && Reflector(b, k * n + k + 1, n - k - 1, 1, h))
             {
-                Vector<T> x = B.GetRowSegment(k, k + 1, n - k - 1);
-                Vector<T> v = HouseholderVector(x);
-
-                if (AnyAbove(Tensor<T>.FromScalar(v.Norm()), tiny))
+                int count = n - k - 1;
+                for (int r = k; r < m; r++)
                 {
-                    Matrix<T> P = Matrix<T>.CreateIdentity(n - k - 1).Subtract(v.OuterProduct(v).Multiply(two));
-                    Matrix<T> subB = B.GetSubMatrix(k, k + 1, m - k, n - k - 1);
-                    B.SetSubMatrix(k, k + 1, subB.Multiply(P));
+                    int row = r * n + k + 1;
+                    double dot = 0.0;
+                    for (int i = 0; i < count; i++) dot += b[row + i] * h[i];
+                    dot *= 2.0;
+                    for (int i = 0; i < count; i++) b[row + i] -= dot * h[i];
+                }
 
-                    Matrix<T> subV = V.GetSubMatrix(0, k + 1, n, n - k - 1);
-                    V.SetSubMatrix(0, k + 1, subV.Multiply(P));
+                for (int r = 0; r < n; r++)
+                {
+                    int row = r * n + k + 1;
+                    double dot = 0.0;
+                    for (int i = 0; i < count; i++) dot += v[row + i] * h[i];
+                    dot *= 2.0;
+                    for (int i = 0; i < count; i++) v[row + i] -= dot * h[i];
                 }
             }
         }
+
+        B = FromDoubles(b, m, n);
+        U = FromDoubles(u, m, m);
+        V = FromDoubles(v, n, n);
     }
+
+    /// <summary>
+    /// The unit Householder vector that maps the <paramref name="count"/> entries of <paramref name="source"/> from
+    /// <paramref name="start"/> (every <paramref name="stride"/>-th) onto the first axis (computed in double, so small
+    /// and large entries of narrow types still give an exact unit vector), written into <paramref name="h"/>; false when the entries (or the vector) are numerically zero.
+    /// </summary>
+    private static bool Reflector(double[] source, int start, int count, int stride, double[] h)
+    {
+        double sum = 0.0;
+        for (int i = 0; i < count; i++)
+        {
+            double value = source[start + i * stride];
+            h[i] = value;
+            sum += value * value;
+        }
+
+        double norm = Math.Sqrt(sum);
+        if (norm < 1e-14 || double.IsNaN(norm)) return false;
+
+        double x0 = h[0];
+        h[0] = x0 < 0.0 ? x0 - norm : x0 + norm;
+        double vSum = 0.0;
+        for (int i = 0; i < count; i++) vSum += h[i] * h[i];
+        double vNorm = Math.Sqrt(vSum);
+        if (vNorm < 1e-14 || double.IsNaN(vNorm)) return false;
+
+        for (int i = 0; i < count; i++) h[i] /= vNorm;
+        return true;
+    }
+
+    private static double[] IdentityArray(int size)
+    {
+        var identity = new double[size * size];
+        for (int i = 0; i < size; i++) identity[i * size + i] = 1.0;
+        return identity;
+    }
+
+    private static Matrix<T> FromDoubles(double[] values, int rows, int columns)
+        => rows * columns == 0
+            ? new Matrix<T>(rows, columns)
+            : new Tensor<double>(values, new[] { rows, columns }).Cast<T>().ToMatrix();
 
     /// <summary>
     /// Performs bidiagonal decomposition using Givens rotations.
@@ -358,52 +421,6 @@ public class BidiagonalDecomposition<T> : MatrixDecompositionBase<T>
 
         // A^{-1} = V B^{-1} U^T: one upper-bidiagonal solve for every column of U^T.
         return V.Multiply(SolveTriangularSystem(UpperBidiagonalBand(), U.Transpose(), upper: true));
-    }
-
-    /// <summary>
-    /// Computes a Householder reflection vector for the given input vector.
-    /// </summary>
-    /// <param name="x">The input vector.</param>
-    /// <returns>A Householder vector that can be used to create a reflection matrix.</returns>
-    /// <remarks>
-    /// <para>
-    /// A Householder reflection is a transformation that reflects a vector across a plane.
-    /// It's used to zero out specific elements in a matrix during decomposition.
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b> Think of a Householder reflection like holding up a mirror to a vector.
-    /// The reflection helps us systematically create zeros in the matrix, simplifying its structure
-    /// step by step during the decomposition process.
-    /// </para>
-    /// </remarks>
-    private Vector<T> HouseholderVector(Vector<T> x)
-    {
-        if (x.Length == 0)
-        {
-            return new Vector<T>(0);
-        }
-
-        // Computed in double so small normal Half entries (e.g. 1e-4, whose square 1e-8 underflows Half to 0) and
-        // large entries (> 256, whose square overflows Half) still produce an exact unit reflection vector, and the
-        // 1e-14 zero-norm guard does not underflow to 0 in Half.
-        var wide = TensorCopyHelper.CastLogical<T, double>(x.AsTensor()).ToVector();
-        double norm = wide.Norm();
-        if (norm < 1e-14 || double.IsNaN(norm))
-        {
-            return new Vector<T>(x.Length);
-        }
-
-        double x0 = wide[0];
-        wide[0] = x0 < 0.0 ? x0 - norm : x0 + norm;
-
-        double vNorm = wide.Norm();
-        if (vNorm < 1e-14 || double.IsNaN(vNorm))
-        {
-            return new Vector<T>(x.Length);
-        }
-
-        var normalized = Engine.TensorDivideScalar(wide.AsTensor(), vNorm);
-        return TensorCopyHelper.CastLogical<double, T>(normalized).ToVector();
     }
 
     /// <summary>

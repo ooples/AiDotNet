@@ -191,8 +191,47 @@ public partial class DecisionTreeClassifier<T> : ProbabilisticClassifierBase<T>,
         return engine.TensorArgMax(matches, 0).GetFlat(0);
     }
 
-    /// <summary>The trained tree as flat arrays for batch evaluation, or null before training.</summary>
-    internal FlatDecisionTree<T>? Flatten() => _root is null ? null : FlatDecisionTree<T>.From(_root);
+    /// <summary>
+    /// The flat form of the tree under <see cref="_root"/>, built once per tree. It is keyed by the root it was built
+    /// from, so a retrained, cloned or deserialized tree (a new root) is flattened again on first use.
+    /// </summary>
+    [Scratch]
+    private FlatTreeCache? _flatTree;
+
+    /// <summary>A flat tree and the root it was built from.</summary>
+    private sealed class FlatTreeCache
+    {
+        internal FlatTreeCache(DecisionNode<T> root, FlatDecisionTree<T> tree)
+        {
+            Root = root;
+            Tree = tree;
+        }
+
+        internal DecisionNode<T> Root { get; }
+
+        internal FlatDecisionTree<T> Tree { get; }
+    }
+
+    /// <summary>
+    /// The trained tree as flat arrays for batch evaluation, or null before training. Flattened once and reused:
+    /// flattening walks every node, so redoing it per call made a forest's one-row prediction cost as much as its
+    /// node count (54 ms for 100 trees fitted on 100,000 rows, #2952).
+    /// </summary>
+    internal FlatDecisionTree<T>? Flatten()
+    {
+        var root = _root;
+        if (root is null) return null;
+
+        var cache = _flatTree;
+        if (cache is not null && ReferenceEquals(cache.Root, root))
+        {
+            return cache.Tree;
+        }
+
+        var flat = FlatDecisionTree<T>.From(root);
+        _flatTree = new FlatTreeCache(root, flat);
+        return flat;
+    }
 
     /// <inheritdoc/>
     public override Matrix<T> PredictProbabilities(Matrix<T> input)
@@ -207,6 +246,19 @@ public partial class DecisionTreeClassifier<T> : ProbabilisticClassifierBase<T>,
         if (n == 0)
         {
             return new Matrix<T>(0, NumClasses);
+        }
+
+        if ((typeof(T) == typeof(double) || typeof(T) == typeof(float))
+            && Flatten() is { } flat && flat.LeafWidth is int width)
+        {
+            // A split may read any trained feature; a narrower row would read its neighbor's values.
+            if (input.Columns < NumFeatures)
+            {
+                throw new ArgumentException(
+                    $"The input has {input.Columns} features but the model was trained on {NumFeatures}.", nameof(input));
+            }
+
+            return flat.PredictLeaves(input, width);
         }
 
         // Route all rows down the tree at once: each node splits its rows into value <= threshold (left) and the
