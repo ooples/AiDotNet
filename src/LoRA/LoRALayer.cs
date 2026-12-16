@@ -428,6 +428,33 @@ public partial class LoRALayer<T> : LayerBase<T>, IShapeContract
     /// </summary>
     public T Scaling => _scaling;
 
+    private double _factorBLearningRateScale = 1.0;
+
+    /// <summary>
+    /// Learning-rate multiplier the optimizer applies to factor B relative to factor A (LoRA+, Hayou et al.
+    /// 2024: <c>lr_B = ratio * lr_A</c>). 1 means both factors train at the same rate.
+    /// </summary>
+    internal double FactorBLearningRateScale
+    {
+        get => _factorBLearningRateScale;
+        set
+        {
+            if (!(value > 0) || double.IsInfinity(value))
+                throw new ArgumentOutOfRangeException(nameof(value), "A learning rate scale must be positive and finite.");
+            if (_factorBLearningRateScale != value)
+            {
+                _factorBLearningRateScale = value;
+                NoteLearningRatePolicyChanged();
+            }
+        }
+    }
+
+    /// <inheritdoc/>
+    internal override IReadOnlyList<(int Offset, int Length, double Factor)>? OwnParameterLearningRateSegments =>
+        _factorBLearningRateScale == 1.0
+            ? null
+            : new[] { (_loraA.Length, _loraB.Length, _factorBLearningRateScale) };
+
     /// <summary>
     /// Gets matrix A (for inspection or advanced use cases).
     /// </summary>

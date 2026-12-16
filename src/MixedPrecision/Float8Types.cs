@@ -15,6 +15,39 @@ namespace AiDotNet.MixedPrecision;
 internal static class BitConverterHelper
 {
     /// <summary>
+    /// Encodes a finite, strictly positive float into the unsigned magnitude bits
+    /// (exponent &lt;&lt; mantissaBits | mantissa) of a small IEEE-style float format,
+    /// rounding to nearest with ties to even (IEEE 754 / OCP FP8 conversion semantics).
+    /// Subnormals round on the uniform 2^(1 - bias - mantissaBits) grid, values below half
+    /// the smallest subnormal round to zero, and a subnormal that rounds up to 2^mantissaBits
+    /// carries naturally into the first normal code. The caller handles overflow of the
+    /// returned code (saturation or infinity).
+    /// </summary>
+    internal static int EncodeMagnitudeRoundToNearestEven(float value, int mantissaBits, int exponentBias)
+    {
+        int floatBits = SingleToInt32Bits(value);
+        int floatExponent = ((floatBits >> 23) & 0xFF) - 127;
+        int floatMantissa = floatBits & 0x7FFFFF;
+        int targetExponent = floatExponent + exponentBias;
+
+        if (targetExponent <= 0)
+        {
+            // Subnormal target: code = value / 2^(1 - bias - mantissaBits), rounded half-to-even.
+            double scaled = value * Math.Pow(2.0, exponentBias - 1 + mantissaBits);
+            return (int)Math.Round(scaled, MidpointRounding.ToEven);
+        }
+
+        int shift = 23 - mantissaBits;
+        int mantissa = floatMantissa >> shift;
+        int remainder = floatMantissa & ((1 << shift) - 1);
+        int half = 1 << (shift - 1);
+        int code = (targetExponent << mantissaBits) | mantissa;
+        if (remainder > half || (remainder == half && (mantissa & 1) != 0))
+            code++; // a mantissa carry propagates into the exponent field
+        return code;
+    }
+
+    /// <summary>
     /// Converts a float to its bit representation as an int.
     /// </summary>
     public static int SingleToInt32Bits(float value)
@@ -251,62 +284,17 @@ public readonly struct Float8E4M3 : IEquatable<Float8E4M3>, IComparable<Float8E4
         int sign = value < 0 ? 1 : 0;
         value = Math.Abs(value);
 
-        // Clamp to E4M3 range
+        // E4M3 has no infinities: saturate out-of-range magnitudes to the max finite value (448).
         const float maxVal = 448f;
-        const float minVal = 0.001953125f; // 2^-9
-
         if (value > maxVal)
             value = maxVal;
-        else if (value < minVal)
-            return sign == 1 ? new Float8E4M3(0x80) : Zero; // Flush to zero
 
-        // Convert to E4M3
-        int floatBits = BitConverterHelper.SingleToInt32Bits(value);
-        int floatExponent = ((floatBits >> 23) & 0xFF) - 127; // FP32 bias
-        int floatMantissa = floatBits & 0x7FFFFF;
+        int code = BitConverterHelper.EncodeMagnitudeRoundToNearestEven(value, MantissaBits, ExponentBias);
+        // 0x7F is the NaN encoding; clamp to the largest finite code 0x7E (448).
+        if (code > 0x7E)
+            code = 0x7E;
 
-        // Convert exponent (clamp to E4M3 range)
-        int e4m3Exponent = floatExponent + ExponentBias;
-        if (e4m3Exponent <= 0)
-        {
-            // Subnormal range: value = mantissa * 2^(1-ExponentBias) = mantissa * 2^-6
-            // For E4M3, subnormal encoding has exponent=0 and denormalized mantissa
-            // Smallest subnormal = 2^-9, largest subnormal = 7 * 2^-9
-            int subMantissa = (int)(value * 512f + 0.5f); // Round to nearest, 512 = 2^9
-            if (subMantissa <= 0)
-                return sign == 1 ? new Float8E4M3(0x80) : Zero;
-            if (subMantissa > 7) subMantissa = 7;
-            byte sub = (byte)((sign << SignBit) | subMantissa);
-            return new Float8E4M3(sub);
-        }
-        else if (e4m3Exponent > 15)
-            e4m3Exponent = 15;
-
-        // Convert mantissa (keep top 3 bits)
-        int e4m3Mantissa = (floatMantissa >> 20) & MantissaMask;
-
-        // Round to nearest
-        if ((floatMantissa & 0x80000) != 0) // Check 4th bit
-        {
-            e4m3Mantissa++;
-            if (e4m3Mantissa > 7)
-            {
-                e4m3Mantissa = 0;
-                e4m3Exponent++;
-            }
-        }
-
-        // Ensure exponent does not overflow its 4-bit range after rounding.
-        // E4M3 does not support infinities, so saturate to the maximum finite value.
-        // Use mantissa = 6 (not 7) because 0x7F (exp=15, mantissa=7) is the NaN encoding.
-        if (e4m3Exponent > 15 || (e4m3Exponent == 15 && e4m3Mantissa == 7))
-        {
-            e4m3Exponent = 15;
-            e4m3Mantissa = 6; // Max finite value, avoiding NaN encoding
-        }
-
-        byte result = (byte)((sign << SignBit) | (e4m3Exponent << MantissaBits) | e4m3Mantissa);
-        return new Float8E4M3(result);
+        return new Float8E4M3((byte)((sign << SignBit) | code));
     }
 
     /// <summary>
@@ -517,59 +505,15 @@ public readonly struct Float8E5M2 : IEquatable<Float8E5M2>, IComparable<Float8E5
         int sign = value < 0 ? 1 : 0;
         value = Math.Abs(value);
 
-        // Clamp to E5M2 range
-        const float maxVal = 57344f;
-        const float minVal = 0.0000152588f; // 2^-16 (smallest subnormal)
-
-        if (value > maxVal)
+        // Round to nearest even first; anything that rounds past the largest finite
+        // code (exponent 30, mantissa 3 = 57344) overflows to infinity, as in IEEE / torch.
+        int code = value >= 65536f
+            ? 0x7C
+            : BitConverterHelper.EncodeMagnitudeRoundToNearestEven(value, MantissaBits, ExponentBias);
+        if (code >= 0x7C)
             return sign == 1 ? NegativeInfinity : PositiveInfinity;
-        else if (value < minVal)
-            return sign == 1 ? new Float8E5M2(0x80) : Zero; // Flush to zero
 
-        // Convert to E5M2
-        int floatBits = BitConverterHelper.SingleToInt32Bits(value);
-        int floatExponent = ((floatBits >> 23) & 0xFF) - 127; // FP32 bias
-        int floatMantissa = floatBits & 0x7FFFFF;
-
-        // Convert exponent (clamp to E5M2 range)
-        int e5m2Exponent = floatExponent + ExponentBias;
-        if (e5m2Exponent <= 0)
-        {
-            // Subnormal range: value = mantissa * 2^-16
-            // For E5M2, subnormal encoding has exponent=0 and denormalized mantissa (0-3)
-            int subMantissa = (int)(value * 65536f + 0.5f); // Round to nearest, 65536 = 2^16
-            if (subMantissa <= 0)
-                return sign == 1 ? new Float8E5M2(0x80) : Zero;
-            if (subMantissa > 3) subMantissa = 3;
-            byte sub = (byte)((sign << SignBit) | subMantissa);
-            return new Float8E5M2(sub);
-        }
-        else if (e5m2Exponent > 30)
-            e5m2Exponent = 30;
-
-        // Convert mantissa (keep top 2 bits)
-        int e5m2Mantissa = (floatMantissa >> 21) & MantissaMask;
-
-        // Round to nearest
-        if ((floatMantissa & 0x100000) != 0) // Check 3rd bit
-        {
-            e5m2Mantissa++;
-            if (e5m2Mantissa > 3)
-            {
-                e5m2Mantissa = 0;
-                e5m2Exponent++;
-            }
-        }
-
-        // If rounding causes the exponent to overflow past the maximum finite value,
-        // treat this as overflow to infinity rather than encoding an invalid finite value.
-        if (e5m2Exponent > 30)
-        {
-            return sign == 1 ? NegativeInfinity : PositiveInfinity;
-        }
-
-        byte result = (byte)((sign << SignBit) | (e5m2Exponent << MantissaBits) | e5m2Mantissa);
-        return new Float8E5M2(result);
+        return new Float8E5M2((byte)((sign << SignBit) | code));
     }
 
     /// <summary>

@@ -95,11 +95,9 @@ public partial class LoRAPlusAdapter<T> : LoRAAdapterBase<T>
         get => _learningRateRatio;
         set
         {
-            if (value < 1.0)
-            {
-                throw new ArgumentException("Learning rate ratio must be at least 1.0", nameof(value));
-            }
+            ValidateRatio(value, nameof(value));
             _learningRateRatio = value;
+            _loraLayer.FactorBLearningRateScale = value;
             UpdateScaledLearningRate();
         }
     }
@@ -146,14 +144,25 @@ public partial class LoRAPlusAdapter<T> : LoRAAdapterBase<T>
         bool freezeBaseLayer = true)
         : base(baseLayer, rank, alpha, freezeBaseLayer)
     {
-        if (learningRateRatio < 1.0)
-        {
-            throw new ArgumentException("Learning rate ratio must be at least 1.0", nameof(learningRateRatio));
-        }
+        ValidateRatio(learningRateRatio, nameof(learningRateRatio));
 
         _learningRateRatio = learningRateRatio;
+        // The optimizer's tape step (NeuralNetwork.Train) never calls UpdateParameters, so the ratio is
+        // declared as a per-tensor learning-rate group on the LoRA child: every GradientBasedOptimizerBase
+        // step then moves B ratio x as far as A, like peft's create_loraplus_optimizer.
+        _loraLayer.FactorBLearningRateScale = learningRateRatio;
         _baseLearningRate = NumOps.Zero;
         _scaledLearningRate = NumOps.Zero;
+    }
+
+    // Checked before any state changes: NaN passes a plain "< 1" test, and the LoRA child rejects non-finite scales,
+    // so a ratio stored first would leave the adapter and its child disagreeing.
+    private static void ValidateRatio(double ratio, string parameterName)
+    {
+        if (double.IsNaN(ratio) || double.IsInfinity(ratio) || ratio < 1.0)
+        {
+            throw new ArgumentException("Learning rate ratio must be a finite value of at least 1.0", parameterName);
+        }
     }
 
     /// <summary>

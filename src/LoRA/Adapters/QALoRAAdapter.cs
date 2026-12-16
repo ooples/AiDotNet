@@ -229,69 +229,163 @@ public partial class QALoRAAdapter<T> : LoRAAdapterBase<T>
     }
 
     /// <summary>
-    /// Performs the forward pass through both base and LoRA layers with quantization simulation.
+    /// Performs the QA-LoRA forward pass (Xu et al. 2023).
     /// </summary>
     /// <param name="input">Input tensor.</param>
-    /// <returns>Sum of base layer output and quantized LoRA output.</returns>
+    /// <returns><c>x Q(W) + b + scaling * x A_g B</c>.</returns>
     /// <remarks>
     /// <para>
-    /// The forward pass with quantization awareness:
-    /// 1. Compute base layer output (no quantization)
-    /// 2. Get LoRA layer parameters
-    /// 3. Simulate quantization: quantize → dequantize (if enabled)
-    /// 4. Compute LoRA output with quantized parameters
-    /// 5. Sum base + quantized LoRA outputs
+    /// 1. The base weights are group-quantized (asymmetric min-max, <see cref="QuantizationBits"/> bits, one
+    ///    scale and zero point per output unit and per group of <see cref="GroupSize"/> consecutive input
+    ///    features), so fine-tuning sees the weights it will be deployed with. The quantization error enters
+    ///    as a constant correction <c>x (Q(W) - W)</c> on top of the base layer's output.
+    /// 2. The LoRA branch acts on group-pooled inputs: every row of A is replaced by the mean of its group's
+    ///    rows, so <c>scaling * A_g B</c> is constant within each quantization group.
     /// </para>
-    /// <para><b>For Beginners:</b> This is where quantization-aware training happens!
-    ///
-    /// Normal LoRA forward pass:
-    /// - base_output = base_layer(input)
-    /// - lora_output = lora_layer(input)  // Uses full-precision weights
-    /// - return base_output + lora_output
-    ///
-    /// QA-LoRA forward pass:
-    /// - base_output = base_layer(input)
-    /// - lora_weights_full = get_lora_weights()  // Full precision
-    /// - lora_weights_quant = dequantize(quantize(lora_weights_full))  // Simulate quantization
-    /// - lora_output = compute_with_quantized_weights(input, lora_weights_quant)
-    /// - return base_output + lora_output
-    ///
-    /// The key difference: We temporarily quantize and dequantize the LoRA weights,
-    /// which adds noise. The gradients will learn to work despite this noise!
+    /// <para>
+    /// Because the LoRA update is constant inside each group, it folds exactly into the group zero points:
+    /// <see cref="MergeToOriginalLayer"/> returns <c>Q(W) + scaling * A_g B</c>, which computes the same function
+    /// as this forward pass and keeps the quantized group structure.
     /// </para>
     /// </remarks>
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
     {
-        // Forward through base layer (unchanged)
+        int inputSize = input.Shape.Length > 1 ? input.Shape[input.Shape.Length - 1] : input.Length;
+        int rows = inputSize > 0 ? input.Length / inputSize : 0;
+        Tensor<T> input2D = Engine.Reshape(input, new[] { rows, inputSize });
+
+        var factors = _loraLayer.GetTrainableParameters();
+        var loraOutput = _loraLayer.ForwardWithFactors(input2D, GroupPooledA(factors[0]), factors[1]);
+
+        // A dense base computes activation(x W + b). The quantization correction and the LoRA update both change
+        // W, so they belong inside the activation: activation(x Q(W) + b + scaling x A_g B), the function of the
+        // merged layer. Added after the activation they would disagree with it for any non-linear activation.
+        if (_baseLayer is DenseLayer<T> or FullyConnectedLayer<T>)
+        {
+            var baseLayer = (LayerBase<T>)_baseLayer;
+            var parameters = baseLayer.GetTrainableParameters();
+            var weights = InputMajorBaseWeights();
+            Tensor<T> preActivation = Engine.TensorMatMul(input2D, weights);
+            if (_quantizationEnabled)
+            {
+                preActivation = Engine.TensorAdd(preActivation, Engine.TensorMatMul(input2D, QuantizationCorrection(weights)));
+            }
+
+            if (parameters.Count > 1)
+            {
+                var bias = parameters[1];
+                preActivation = Engine.TensorAdd(preActivation, Engine.Reshape(bias, new[] { 1, bias.Length }));
+            }
+
+            preActivation = Engine.TensorAdd(preActivation, loraOutput);
+            Tensor<T> activated = baseLayer.VectorActivation is not null
+                ? ActivationHelper.ApplyActivation(baseLayer.VectorActivation, preActivation, Engine)
+                : ActivationHelper.ApplyActivation(baseLayer.ScalarActivation, preActivation, Engine);
+            var outputShape = input.Shape.ToArray();
+            outputShape[outputShape.Length - 1] = activated.Shape[1];
+            return Engine.Reshape(activated, outputShape);
+        }
+
         Tensor<T> baseOutput = _baseLayer.Forward(input);
-
-        // Forward through LoRA layer with optional quantization simulation
-        Tensor<T> loraOutput;
-
         if (_quantizationEnabled)
         {
-            var factors = _loraLayer.GetTrainableParameters();
-            Tensor<T>[] corrections;
-            using (var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
-            {
-                var quantized = QuantizeFactors(factors);
-                corrections = quantized.Select((value, i) => Engine.StopGradient(Engine.TensorSubtract(value, factors[i]))).ToArray();
-            }
-            // Explicit straight-through estimator: quantized forward values, identity derivative
-            // to each full-precision factor. Live weights are never temporarily overwritten.
-            loraOutput = _loraLayer.ForwardWithFactors(input,
-                Engine.TensorAdd(factors[0], corrections[0]), Engine.TensorAdd(factors[1], corrections[1]));
+            var correctionOutput = Engine.TensorMatMul(input2D, QuantizationCorrection(InputMajorBaseWeights()));
+            baseOutput = Engine.TensorAdd(baseOutput, Engine.Reshape(correctionOutput, baseOutput.Shape.ToArray()));
         }
-        else
+
+        return Engine.TensorAdd(baseOutput, Engine.Reshape(loraOutput, baseOutput.Shape.ToArray()));
+    }
+
+    /// <summary>
+    /// The constant (no-gradient) correction <c>Q(W) - W</c> from the full-precision to the quantized base weights:
+    /// added to <c>x W</c> it gives <c>x Q(W)</c> in value with the straight-through gradient of <c>x W</c>.
+    /// </summary>
+    private Tensor<T> QuantizationCorrection(Tensor<T> inputMajorWeights)
+    {
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        return Engine.TensorSubtract(QuantizeBaseWeights(inputMajorWeights), inputMajorWeights);
+    }
+
+    /// <summary>
+    /// The effective A whose rows are the means of A's rows over each group of <see cref="GroupSize"/>
+    /// consecutive input features (equivalently, A acting on group-pooled inputs). Differentiable in A. Each
+    /// group is reduced and its mean repeated over the group's rows, so the cost is linear in A's size; a final
+    /// partial group averages over its actual length.
+    /// </summary>
+    private Tensor<T> GroupPooledA(Tensor<T> a)
+    {
+        int inputSize = a.Shape[0];
+        int rank = a.Shape[1];
+        int groupSize = Math.Min(_groupSize, Math.Max(1, inputSize));
+        if (groupSize <= 1)
+            return a;
+
+        int fullGroups = inputSize / groupSize;
+        int remainder = inputSize - fullGroups * groupSize;
+        var parts = new List<Tensor<T>>(2);
+        if (fullGroups > 0)
         {
-            // Standard LoRA forward (no quantization simulation)
-            loraOutput = _loraLayer.Forward(input);
+            var full = Engine.TensorNarrow(a, 0, 0, fullGroups * groupSize);
+            var means = Engine.ReduceMean(Engine.Reshape(full, new[] { fullGroups, groupSize, rank }), new[] { 1 }, false);
+            parts.Add(Engine.TensorRepeatInterleave(means, groupSize, 0));
         }
 
-        // Sum the outputs
-        Tensor<T> result = Engine.TensorAdd(baseOutput, loraOutput);
+        if (remainder > 0)
+        {
+            var tail = Engine.TensorNarrow(a, 0, fullGroups * groupSize, remainder);
+            var mean = Engine.ReduceMean(tail, new[] { 0 }, true);
+            parts.Add(Engine.TensorRepeatInterleave(mean, remainder, 0));
+        }
 
-        return result;
+        return parts.Count == 1 ? parts[0] : Engine.TensorConcatenate(parts.ToArray(), 0);
+    }
+
+    /// <summary>The base layer's weight tensor in input-major [input, output] orientation.</summary>
+    private Tensor<T> InputMajorBaseWeights()
+    {
+        var source = (LayerBase<T>)_baseLayer;
+        var weights = source.GetTrainableParameters()[0];
+        return _baseLayer is FullyConnectedLayer<T> ? Engine.TensorTranspose(weights) : weights;
+    }
+
+    /// <summary>
+    /// Group-wise asymmetric min-max fake quantization of input-major weights [input, output]: one scale and
+    /// zero point per output unit and per group of <see cref="GroupSize"/> consecutive input rows. Runs entirely
+    /// through engine ops, so device-resident weights never leave the device.
+    /// </summary>
+    private Tensor<T> QuantizeBaseWeights(Tensor<T> inputMajorWeights)
+    {
+        int inputSize = inputMajorWeights.Shape[0];
+        int outputSize = inputMajorWeights.Shape[1];
+        int groupSize = Math.Max(1, Math.Min(_groupSize, inputSize));
+        int groups = (inputSize + groupSize - 1) / groupSize;
+        int padded = groups * groupSize;
+
+        // Pad a partial last group by repeating its last row: that changes neither its min nor its max.
+        var source = inputMajorWeights;
+        if (padded != inputSize)
+        {
+            var last = Engine.TensorNarrow(inputMajorWeights, 0, inputSize - 1, 1);
+            var parts = new Tensor<T>[1 + padded - inputSize];
+            parts[0] = inputMajorWeights;
+            for (int i = 1; i < parts.Length; i++) parts[i] = last;
+            source = Engine.TensorConcatenate(parts, 0);
+        }
+
+        var grouped = Engine.Reshape(source, new[] { groups, groupSize, outputSize });
+        var max = Engine.ReduceMax(grouped, new[] { 1 }, keepDims: true);
+        var min = Engine.TensorNegate(Engine.ReduceMax(Engine.TensorNegate(grouped), new[] { 1 }, keepDims: true));
+        double qMax = Math.Pow(2, _quantizationBits) - 1;
+        var range = Engine.TensorSubtract(max, min);
+        // A constant group (range 0) is represented exactly by its zero-point offset: scale 1 gives code 0 -> min.
+        var scale = Engine.TensorWhere(Engine.TensorEquals(range, NumOps.Zero),
+            Tensor<T>.CreateDefault(range.Shape.ToArray(), NumOps.One),
+            Engine.TensorMultiplyScalar(range, NumOps.FromDouble(1.0 / qMax)));
+        var codes = Engine.TensorClamp(
+            Engine.TensorRound(Engine.TensorDivide(Engine.TensorSubtract(grouped, min), scale)),
+            NumOps.Zero, NumOps.FromDouble(qMax));
+        var dequantized = Engine.Reshape(Engine.TensorAdd(Engine.TensorMultiply(codes, scale), min), new[] { padded, outputSize });
+        return padded == inputSize ? dequantized : Engine.TensorNarrow(dequantized, 0, 0, inputSize);
     }
 
     /// <summary>Quantizes the canonical factor stream in groups, preserving groups across tensor boundaries.</summary>
@@ -331,10 +425,9 @@ public partial class QALoRAAdapter<T> : LoRAAdapterBase<T>
     /// <remarks>
     /// <para>
     /// The merging process for QA-LoRA:
-    /// 1. Get the LoRA weight contribution (B * A * scaling)
-    /// 2. Add LoRA weights to base layer weights
-    /// 3. Apply actual quantization to the merged weights (for deployment)
-    /// 4. Return a new layer with quantized merged weights
+    /// 1. Group-quantize the base weights exactly as the forward pass does
+    /// 2. Add the group-constant LoRA update (scaling * A_g B), which only shifts each group's zero point
+    /// 3. Return a new layer with the merged weights; it computes the same function as the adapter
     /// </para>
     /// <para><b>For Beginners:</b> This is the final step - creating the deployment model!
     ///
@@ -343,9 +436,9 @@ public partial class QALoRAAdapter<T> : LoRAAdapterBase<T>
     /// - After training: Actually quantize and merge for deployment
     ///
     /// What this method does:
-    /// 1. Merge: base_weights + lora_weights → full_precision_merged
-    /// 2. Quantize: full_precision_merged → quantized_weights (actually reduced to N bits)
-    /// 3. Create new layer: DenseLayer with quantized_weights
+    /// 1. Quantize: base_weights → quantized_weights (the values the forward pass used)
+    /// 2. Merge: quantized_weights + lora_update (constant per group, so still N-bit codes with shifted zero points)
+    /// 3. Create new layer: DenseLayer with the merged weights
     ///
     /// Result: A layer that's actually using N-bit precision (smaller, faster)
     /// instead of just simulating it!
@@ -368,14 +461,17 @@ public partial class QALoRAAdapter<T> : LoRAAdapterBase<T>
 
         using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
         var factors = _loraLayer.GetTrainableParameters();
-        var delta = Engine.TensorMultiplyScalar(Engine.TensorMatMul(factors[0], factors[1]), _loraLayer.Scaling);
+        // Group-constant LoRA update (pooled A), so it folds exactly into the group zero points.
+        var delta = Engine.TensorMultiplyScalar(
+            Engine.TensorMatMul(GroupPooledA(factors[0]), factors[1]), _loraLayer.Scaling);
+        var baseWeights = InputMajorBaseWeights();
+        var mergedInputMajor = Engine.TensorAdd(
+            _quantizationEnabled ? QuantizeBaseWeights(baseWeights) : baseWeights, delta);
         // Dense uses [input, output]; FullyConnected uses [output, input].
-        if (fcBase is not null) delta = Engine.TensorTranspose(delta);
+        var mergedWeights = fcBase is not null ? Engine.TensorTranspose(mergedInputMajor) : mergedInputMajor;
         var source = (LayerBase<T>)_baseLayer;
-        var weights = source.GetTrainableParameters()[0];
-        var quantized = QuantizeFactors(new[] { Engine.TensorAdd(weights, delta) })[0];
         var merged = source.Clone();
-        AiDotNet.Training.TensorCheckpoint<T>.CopyValues(quantized, merged.GetTrainableParameters()[0]);
+        AiDotNet.Training.TensorCheckpoint<T>.CopyValues(mergedWeights, merged.GetTrainableParameters()[0]);
         return merged;
     }
 
