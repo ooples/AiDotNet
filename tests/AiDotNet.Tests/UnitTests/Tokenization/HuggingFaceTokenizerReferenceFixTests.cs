@@ -401,6 +401,35 @@ public class HuggingFaceTokenizerReferenceFixTests : IDisposable
         Assert.Equal(new List<int> { 3, 4, 5, 1 }, tokenizer.Encode("Hello world!").TokenIds);
     }
 
+    [Fact(Timeout = 60000)]
+    public async Task TokenizerJson_WithoutModelType_VocabObjectWithoutWordPieceFields_LoadsAsWordLevel()
+    {
+        await Task.Yield();
+        // tokenizers deserializes an untagged model whose vocab is an object without WordPiece fields as WordLevel:
+        // whole words map to ids (no ## subword splitting), unknown words to unk_token.
+        var json = new JObject
+        {
+            ["version"] = "1.0",
+            ["added_tokens"] = new JArray(),
+            ["normalizer"] = null,
+            ["pre_tokenizer"] = new JObject { ["type"] = "Whitespace" },
+            ["post_processor"] = null,
+            ["decoder"] = null,
+            ["model"] = new JObject
+            {
+                ["vocab"] = new JObject { ["[UNK]"] = 0, ["hello"] = 1, ["world"] = 2, ["!"] = 3, ["hell"] = 4 },
+                ["unk_token"] = "[UNK]",
+            },
+        };
+        var path = Path.Combine(NewDir("wordlevel"), "tokenizer.json");
+        File.WriteAllText(path, json.ToString());
+
+        var tokenizer = HuggingFaceTokenizerLoader.LoadFromTokenizerJson(path);
+
+        Assert.Equal(new List<int> { 1, 2, 3 }, tokenizer.Encode("hello world!").TokenIds);
+        Assert.Equal(new List<int> { 0, 2 }, tokenizer.Encode("hellos world").TokenIds);
+    }
+
     // ---------------------------------------------------------------- empty input
 
     [Fact(Timeout = 60000)]

@@ -592,11 +592,14 @@ namespace AiDotNet.Tokenization.HuggingFace
                 return LoadUnigramFromTokenizerJson(root, model, unigramSpecialTokens);
             }
 
+            if (modelType == "wordlevel")
+            {
+                var wordLevelSpecialTokens = CreateBpeSpecialTokens(siblingConfig, ExtractAddedTokensList(root, decoderAddedTokens));
+                return LoadWordLevelFromTokenizerJson(root, model, wordLevelSpecialTokens);
+            }
+
             var specialTokens = ExtractSpecialTokensFromJson(root);
-            if (modelType == "wordpiece")
-                return LoadWordPieceFromTokenizerJson(model, specialTokens);
-            else
-                return LoadWordPieceFromTokenizerJson(model, specialTokens);
+            return LoadWordPieceFromTokenizerJson(model, specialTokens);
         }
 
         /// <summary>
@@ -1199,6 +1202,45 @@ namespace AiDotNet.Tokenization.HuggingFace
             }
 
             return new BpeTokenizer(vocabulary, merges, specialTokens, pattern, byteLevel, specialTokenStrings, pipeline);
+        }
+
+        /// <summary>
+        /// Loads a WordLevel model: each pre-tokenized word is looked up whole. The word split follows the
+        /// pre-tokenizer (<c>Whitespace</c>: <c>\w+|[^\w\s]+</c>; <c>WhitespaceSplit</c>: runs of non-space;
+        /// <c>BertPreTokenizer</c>: words and single punctuation characters; <c>Split</c>: its regex matches; none:
+        /// the whole text), and the specials come from the post-processor.
+        /// </summary>
+        private static WordLevelTokenizer LoadWordLevelFromTokenizerJson(JObject root, JObject model, SpecialTokens specialTokens)
+        {
+            if (model["vocab"] is not JObject vocabObj)
+                throw new InvalidOperationException("Invalid tokenizer.json: missing 'vocab' in word-level model");
+
+            var vocabDict = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (var prop in vocabObj.Properties())
+                vocabDict[prop.Name] = prop.Value.Value<int>();
+
+            var modelUnk = model["unk_token"]?.Type == JTokenType.String ? model["unk_token"]?.Value<string>() : null;
+            if (!string.IsNullOrEmpty(modelUnk))
+                specialTokens.UnkToken = modelUnk ?? specialTokens.UnkToken;
+
+            string? wordPattern = null;
+            var preNodes = new List<JObject>();
+            CollectStageNodes(root["pre_tokenizer"], "pretokenizers", preNodes);
+            foreach (var node in preNodes)
+            {
+                if (IsType(node, "Whitespace"))
+                    wordPattern = @"\w+|[^\w\s]+";
+                else if (IsType(node, "WhitespaceSplit"))
+                    wordPattern = @"\S+";
+                else if (IsType(node, "BertPreTokenizer"))
+                    wordPattern = @"\w+|[^\w\s]";
+                else if (IsType(node, "Split") && node["pattern"]?["Regex"]?.Type == JTokenType.String)
+                    wordPattern = node["pattern"]?["Regex"]?.Value<string>();
+            }
+
+            ExtractPostProcessorSpecials(root["post_processor"], out var prefix, out var suffix);
+            var vocabulary = new Vocabulary.Vocabulary(vocabDict, specialTokens.UnkToken);
+            return new WordLevelTokenizer(vocabulary, specialTokens, wordPattern, prefix, suffix);
         }
 
         private static WordPieceTokenizer LoadWordPieceFromTokenizerJson(JObject model, SpecialTokens specialTokens)
