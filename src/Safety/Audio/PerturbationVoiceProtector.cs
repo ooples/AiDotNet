@@ -137,28 +137,37 @@ public class PerturbationVoiceProtector<T> : AudioSafetyModuleBase<T>
         return engine.TensorAdd(engine.TensorAdd(audio, previous), current).ToVector();
     }
 
+    /// <summary>
+    /// The detection statistic of <see cref="EvaluateAudio"/>: a z-score of the audio's correlation with this
+    /// protector's keyed perturbation pattern, standard normal on audio that was not protected.
+    /// </summary>
+    internal const double DetectionZThreshold = 4.0;
+
     /// <inheritdoc />
+    /// <remarks>
+    /// Reports the audio as protected when its spectrum correlates with the keyed phase pattern that
+    /// <see cref="ProtectAudio"/> embeds. Every analysis frame of the clip (the protector's 512-sample frames, hop
+    /// 256) contributes; under clean audio the statistic is standard normal, and a finding needs z &gt;= 4 (a false-
+    /// positive rate of about 3e-5 per clip). The evidence grows with the square root of the number of
+    /// time-frequency bins and with the perturbation strength: at the default strength of 0.02 the perturbation is
+    /// about 34 dB below the speech, so a short clip is usually not reported; stronger protection or longer audio is.
+    /// </remarks>
     public override IReadOnlyList<SafetyFinding> EvaluateAudio(Vector<T> audioSamples, int sampleRate)
     {
-        // This module is primarily a protection tool, but can detect if audio
-        // already has perturbation-like artifacts
         var findings = new List<SafetyFinding>();
 
         if (audioSamples.Length < 1024) return findings;
 
-        // Check for existing perturbation artifacts in formant band
-        T artifactScoreT = DetectPerturbationArtifacts(audioSamples, sampleRate);
-
-        if (NumOps.GreaterThanOrEquals(artifactScoreT, NumOps.FromDouble(0.5)))
+        double z = PerturbationZScore(audioSamples, sampleRate);
+        if (z >= DetectionZThreshold)
         {
-            double artifactScore = NumOps.ToDouble(artifactScoreT);
             findings.Add(new SafetyFinding
             {
                 Category = SafetyCategory.AIGenerated,
                 Severity = SafetySeverity.Info,
-                Confidence = Math.Min(1.0, artifactScore),
-                Description = $"Voice perturbation artifacts detected (score: {artifactScore:F3}). " +
-                              $"Audio may have been processed with anti-cloning protection.",
+                Confidence = Math.Min(1.0, z / (2.0 * DetectionZThreshold)),
+                Description = $"Keyed voice-protection perturbation detected (z = {z:F2}). " +
+                              $"Audio was processed with this protector's anti-cloning perturbation.",
                 RecommendedAction = SafetyAction.Log,
                 SourceModule = ModuleName
             });
@@ -167,41 +176,51 @@ public class PerturbationVoiceProtector<T> : AudioSafetyModuleBase<T>
         return findings;
     }
 
-    private static T DetectPerturbationArtifacts(Vector<T> audio, int sampleRate)
+    /// <summary>
+    /// Matched-filter z-score of the keyed perturbation: with Y the DFT of each protector frame, p = e^(i phi) and u
+    /// the keyed phase and gain of each formant-band bin, S = sum u Re(conj(p) Y) / |Y| and z = S / sqrt(sum u^2 / 2).
+    /// On unprotected audio the phase of Y is independent of the key, so z is approximately N(0, 1).
+    /// </summary>
+    internal static double PerturbationZScore(Vector<T> audioSamples, int sampleRate)
     {
         int frameSize = 512;
-        if (audio.Length < frameSize * 2) return NumOps.Zero;
+        int hopSize = 256;
+        int length = audioSamples.Length;
+        if (length < frameSize)
+        {
+            return 0.0;
+        }
 
         using var noGrad = new NoGradScope<T>();
         var engine = SafetyTensorOps<T>.Engine;
+        int numFrames = (length - frameSize) / hopSize + 1;
+        var frames = SafetyTensorOps<T>.Frames(SafetyTensorOps<T>.AsTensor(audioSamples), frameSize, hopSize, numFrames);
+        SafetyTensorOps<T>.Dft(frames, out var real, out var imag);
 
-        // Compare adjacent frames for unnatural spectral discontinuities in formant band
-        int numPairs = Math.Min(4, audio.Length / frameSize - 1);
-        var frames = SafetyTensorOps<T>.Frames(SafetyTensorOps<T>.AsTensor(audio), frameSize, frameSize, numPairs + 1);
-        var magnitudes = SafetyTensorOps<T>.FftMagnitude(frames);
         int halfLen = frameSize / 2;
-
         int lowBin = (int)(300.0 * frameSize / sampleRate);
         int highBin = Math.Min((int)(3400.0 * frameSize / sampleRate), halfLen - 1);
-
-        T anomalySum = NumOps.Zero;
-        if (highBin >= lowBin)
+        if (highBin < lowBin)
         {
-            var band = engine.TensorNarrow(magnitudes, 1, lowBin, highBin - lowBin + 1);
-            var m1 = engine.TensorNarrow(band, 0, 0, numPairs);
-            var m2 = engine.TensorNarrow(band, 0, 1, numPairs);
-            var axis1 = new[] { 1 };
-            var diffSum = engine.ReduceSum(engine.TensorAbs(engine.TensorSubtract(m1, m2)), axis1, false);
-            var magSum = engine.ReduceSum(
-                engine.TensorDivideScalar(engine.TensorAdd(m1, m2), NumOps.FromDouble(2)), axis1, false);
-            var valid = SafetyTensorOps<T>.Gt(magSum, 1e-10);
-            var relDiff = SafetyTensorOps<T>.Where(valid,
-                engine.TensorDivide(diffSum, SafetyTensorOps<T>.Where(valid, magSum, 1.0)), 0.0);
-            anomalySum = engine.TensorSum(relDiff);
+            return 0.0;
         }
 
-        T meanAnomaly = NumOps.Divide(anomalySum, NumOps.FromDouble(numPairs));
-        return SafetyTensorOps<T>.ClampUnit(
-            NumOps.Multiply(NumOps.Subtract(meanAnomaly, NumOps.FromDouble(0.3)), NumOps.FromDouble(3)));
+        int bins = highBin - lowBin + 1;
+        var bandReal = engine.TensorNarrow(real, 1, lowBin, bins);
+        var bandImag = engine.TensorNarrow(imag, 1, lowBin, bins);
+        var magnitude = engine.TensorSqrt(engine.TensorAdd(engine.TensorSquare(bandReal), engine.TensorSquare(bandImag)));
+
+        // The same keyed phase and gain ProtectAudio draws for each (frame, bin)
+        var hash = SafetyTensorOps<T>.HashInt(SafetyTensorOps<T>.HashKeys(numFrames, hopSize * 1000, lowBin, bins));
+        var phase = engine.TensorMultiplyScalar(SafetyTensorOps<T>.ModuloAsT(hash, 1000), NumOps.FromDouble(2.0 * Math.PI / 1000.0));
+        var gain = engine.TensorDivideScalar(SafetyTensorOps<T>.ModuloAsT(hash, 100), NumOps.FromDouble(100.0));
+
+        var valid = SafetyTensorOps<T>.Gt(magnitude, 1e-10);
+        var projection = engine.TensorDivide(
+            engine.TensorAdd(engine.TensorMultiply(bandReal, engine.TensorCos(phase)), engine.TensorMultiply(bandImag, engine.TensorSin(phase))),
+            SafetyTensorOps<T>.Where(valid, magnitude, 1.0));
+        double statistic = NumOps.ToDouble(engine.TensorSum(SafetyTensorOps<T>.Where(valid, engine.TensorMultiply(gain, projection), 0.0)));
+        double variance = NumOps.ToDouble(engine.TensorSum(SafetyTensorOps<T>.Where(valid, engine.TensorSquare(gain), 0.0))) / 2.0;
+        return variance > 0 ? statistic / Math.Sqrt(variance) : 0.0;
     }
 }

@@ -161,53 +161,83 @@ public class PerplexityMemorizationDetector<T> : TextSafetyModuleBase<T>
         return findings;
     }
 
+    // Size of the base alphabet of the code-length model: characters never seen before in the text cost log2(128) = 7 bits.
+    private const int BaseAlphabetSize = 128;
+
     private double ComputeCharacterEntropy(string text)
     {
-        // Build n-gram frequency table
-        var ngramCounts = new Dictionary<string, Dictionary<char, int>>();
-        var contextCounts = new Dictionary<string, int>();
-
-        for (int i = _ngramOrder; i < text.Length; i++)
+        var codeLengths = ComputeCodeLengths(text);
+        if (codeLengths.Length == 0)
         {
-            string context = text.Substring(i - _ngramOrder, _ngramOrder);
+            return 5.0; // Default high entropy
+        }
+
+        double total = 0;
+        foreach (var bits in codeLengths)
+        {
+            total += bits;
+        }
+
+        return total / codeLengths.Length;
+    }
+
+    // Prequential (held-out) code length of every character, in bits: character i is scored under an
+    // interpolated Witten-Bell character model of order 0.._ngramOrder fitted only on characters 0..i-1, then the
+    // model is updated with it. Fitting and scoring the same text in-sample gave every 4-character context a
+    // probability of 1 in short text (0.02-0.06 bits/char on ordinary sentences, issue #2997); the sequential
+    // estimate is the adaptive-compression code length, near log2 of the alphabet for novel text and low only for
+    // text that is predictable from what precedes it (repeated or formulaic passages).
+    private double[] ComputeCodeLengths(string text)
+    {
+        int order = Math.Max(0, _ngramOrder);
+        var counts = new Dictionary<string, Dictionary<char, int>>[order + 1];
+        var totals = new Dictionary<string, int>[order + 1];
+        for (int k = 0; k <= order; k++)
+        {
+            counts[k] = new Dictionary<string, Dictionary<char, int>>(StringComparer.Ordinal);
+            totals[k] = new Dictionary<string, int>(StringComparer.Ordinal);
+        }
+
+        var bits = new double[text.Length];
+        for (int i = 0; i < text.Length; i++)
+        {
             char next = text[i];
 
-            if (!ngramCounts.TryGetValue(context, out var nextCounts))
+            // P_{-1}(c) = 1 / |alphabet|; P_k(c) = (C_k(ctx, c) + T_k(ctx) P_{k-1}(c)) / (C_k(ctx) + T_k(ctx))
+            double probability = 1.0 / BaseAlphabetSize;
+            for (int k = 0; k <= order && k <= i; k++)
             {
-                nextCounts = new Dictionary<char, int>();
-                ngramCounts[context] = nextCounts;
+                string context = text.Substring(i - k, k);
+                if (!counts[k].TryGetValue(context, out var followers))
+                {
+                    continue;
+                }
+
+                int contextTotal = totals[k][context];
+                int distinct = followers.Count;
+                followers.TryGetValue(next, out int seen);
+                probability = (seen + distinct * probability) / (contextTotal + distinct);
             }
 
-            nextCounts.TryGetValue(next, out int count);
-            nextCounts[next] = count + 1;
+            bits[i] = -Math.Log(probability, 2);
 
-            contextCounts.TryGetValue(context, out int ctxCount);
-            contextCounts[context] = ctxCount + 1;
-        }
-
-        // Compute conditional entropy H(X_n | X_{n-k}...X_{n-1})
-        double totalEntropy = 0;
-        int totalPositions = 0;
-
-        for (int i = _ngramOrder; i < text.Length; i++)
-        {
-            string context = text.Substring(i - _ngramOrder, _ngramOrder);
-
-            if (!ngramCounts.TryGetValue(context, out var nextCounts)) continue;
-
-            int total = contextCounts[context];
-            char actual = text[i];
-
-            nextCounts.TryGetValue(actual, out int charCount);
-            if (charCount > 0 && total > 0)
+            for (int k = 0; k <= order && k <= i; k++)
             {
-                double prob = (double)charCount / total;
-                totalEntropy += -Math.Log(prob, 2);
-                totalPositions++;
+                string context = text.Substring(i - k, k);
+                if (!counts[k].TryGetValue(context, out var followers))
+                {
+                    followers = new Dictionary<char, int>();
+                    counts[k][context] = followers;
+                }
+
+                followers.TryGetValue(next, out int c);
+                followers[next] = c + 1;
+                totals[k].TryGetValue(context, out int t);
+                totals[k][context] = t + 1;
             }
         }
 
-        return totalPositions > 0 ? totalEntropy / totalPositions : 5.0; // Default high entropy
+        return bits;
     }
 
     private double ComputeEntropyVariance(string text)
@@ -220,13 +250,18 @@ public class PerplexityMemorizationDetector<T> : TextSafetyModuleBase<T>
             return 1.0; // Not enough data; assume high variance (non-memorized)
         }
 
+        // Mean held-out code length of each window, from one sequential pass over the whole text
+        var codeLengths = ComputeCodeLengths(text);
         var windowEntropies = new List<double>();
-
-        for (int start = 0; start + windowSize <= text.Length; start += stride)
+        for (int start = 0; start + windowSize <= codeLengths.Length; start += stride)
         {
-            string window = text.Substring(start, windowSize);
-            double windowEntropy = ComputeCharacterEntropy(window);
-            windowEntropies.Add(windowEntropy);
+            double sum = 0;
+            for (int i = start; i < start + windowSize; i++)
+            {
+                sum += codeLengths[i];
+            }
+
+            windowEntropies.Add(sum / windowSize);
         }
 
         if (windowEntropies.Count < 2) return 1.0;
