@@ -97,6 +97,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 : null,
             PostprocessingPipeline = _postprocessingPipeline,
             Tokenizer = _tokenizer,
+            GenerationStopTokenIds = _generationStopTokenIds,
             TokenizationConfig = _tokenizationConfig,
             InferenceOptimizationConfig = _inferenceOptimizationConfig,
             JitCompilationConfig = _jitCompilationConfig,
