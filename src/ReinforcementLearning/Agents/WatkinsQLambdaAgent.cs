@@ -105,33 +105,34 @@ public partial class WatkinsQLambdaAgent<T> : ReinforcementLearningAgentBase<T>
         string stateKey = GetStateKey(state);
         string nextStateKey = GetStateKey(nextState);
         int actionIndex = ArgMax(action);
-        int greedyCurrentAction = GetGreedyAction(stateKey);
-        int greedyNextAction = GetGreedyAction(nextStateKey);
+        var engine = AiDotNetEngine.Current;
+
+        // Watkins's Q(lambda) (Watkins 1989; Sutton & Barto 1998, Fig. 7.14): the traces are cut when the action
+        // that FOLLOWS them is exploratory. Online, that is the incoming action a_t: if it is not greedy in s_t
+        // (ties with the maximum count as greedy), every earlier trace is zeroed BEFORE this step's TD error is
+        // backed up, so the exploratory action's error reaches only (s_t, a_t).
+        var currentRow = RLTensorOps.Row(_qTable[stateKey], _options.ActionSize);
+        bool actionIsGreedy = NumOps.GreaterThanOrEquals(_qTable[stateKey][actionIndex], RLTensorOps.Max(currentRow));
+        if (!actionIsGreedy)
+        {
+            ResetEpisode();
+        }
 
         T currentQ = _qTable[stateKey][actionIndex];
-        T maxNextQ = _qTable[nextStateKey][greedyNextAction];
+        // A terminal transition does not bootstrap: its target is r alone.
+        T maxNextQ = done ? NumOps.Zero : _qTable[nextStateKey][GetGreedyAction(nextStateKey)];
         T delta = NumOps.Subtract(NumOps.Add(reward, NumOps.Multiply(DiscountFactor, maxNextQ)), currentQ);
 
         _eligibilityTraces[stateKey][actionIndex] = NumOps.Add(_eligibilityTraces[stateKey][actionIndex], NumOps.One);
 
-        // Watkins's Q(λ): Check if current action was greedy
-        bool actionWasGreedy = (actionIndex == greedyCurrentAction);
-
-        var engine = AiDotNetEngine.Current;
         T decayFactor = NumOps.Multiply(DiscountFactor, NumOps.FromDouble(_options.Lambda));
         foreach (var s in _qTable.Keys.ToList())
         {
-            // Whole-row update of this state: Q += lr * (delta * e).
+            // Whole-row update of this state: Q += lr * (delta * e), then e *= gamma * lambda.
             var traces = RLTensorOps.Row(_eligibilityTraces[s], _options.ActionSize);
             var qRow = RLTensorOps.Row(_qTable[s], _options.ActionSize);
             RLTensorOps.Fill(_qTable[s], engine.Add(qRow, engine.Multiply(engine.Multiply(traces, delta), LearningRate)));
-
-            // Watkins's Q(λ): reset ALL traces if action was non-greedy (exploratory),
-            // otherwise decay them by gamma * lambda.
-            var nextTraces = actionWasGreedy
-                ? engine.Multiply(traces, decayFactor)
-                : Vector<T>.CreateDefault(_options.ActionSize, NumOps.Zero);
-            RLTensorOps.Fill(_eligibilityTraces[s], nextTraces);
+            RLTensorOps.Fill(_eligibilityTraces[s], engine.Multiply(traces, decayFactor));
         }
 
         if (done)

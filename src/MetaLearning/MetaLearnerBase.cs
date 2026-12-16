@@ -892,6 +892,147 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
     }
 
     /// <summary>
+    /// Computes the meta-gradient of <c>Σ_i w_i · L_query(θ_i)</c> with respect to the initialisation θ₀, where
+    /// θ_{i+1} = θ_i − α_i · clip(∇L_support(θ_i)) is the inner trajectory, optionally differentiating through the
+    /// inner updates (second order).
+    /// </summary>
+    /// <param name="initParams">The initialisation θ₀.</param>
+    /// <param name="task">The task whose support set drives the inner loop and whose query set is scored.</param>
+    /// <param name="stepLearningRates">α_i for each inner step; its length is the number of inner steps K.</param>
+    /// <param name="queryLossWeights">
+    /// w_i for the query loss after inner step i (index i − 1 holds the weight of θ_i), length K. A one-hot weight on
+    /// the last step gives the MAML objective; per-step weights give the multi-step loss of Antoniou et al. (2019).
+    /// </param>
+    /// <param name="secondOrder">
+    /// <c>true</c> backpropagates through the inner updates (dθ_{i+1}/dθ_i = I − α_i H_support(θ_i)); <c>false</c>
+    /// treats each dθ_{i+1}/dθ_i as the identity (first-order MAML).
+    /// </param>
+    /// <param name="finalQueryLoss">The query loss at the fully adapted parameters θ_K.</param>
+    /// <returns>The meta-gradient with respect to θ₀.</returns>
+    /// <remarks>
+    /// <para>
+    /// The backward pass is reverse-mode accumulation of the adjoint λ: starting from λ = 0 at step K, each step adds
+    /// w_i ∇L_query(θ_i) and, in second order, multiplies by the transposed step Jacobian I − α_i H(θ_i). The
+    /// Hessian-vector products are central differences of the model's own analytic gradients, so the result matches
+    /// autograd with <c>create_graph=True</c> up to O(ε²) (exactly, up to rounding, for losses quadratic in the
+    /// parameters). Gradient clipping in the inner loop enters through its scale, which is held constant.
+    /// </para>
+    /// <para>
+    /// The model is left at <paramref name="initParams"/>. Second order requires plain SGD inner steps; a supplied
+    /// <see cref="InnerOptimizer"/> is rejected.
+    /// </para>
+    /// </remarks>
+    protected Vector<T> ComputeUnrolledMetaGradient(
+        Vector<T> initParams,
+        IMetaLearningTask<T, TInput, TOutput> task,
+        double[] stepLearningRates,
+        double[] queryLossWeights,
+        bool secondOrder,
+        out T finalQueryLoss)
+    {
+        Guard.NotNull(initParams);
+        Guard.NotNull(task);
+        Guard.NotNull(stepLearningRates);
+        Guard.NotNull(queryLossWeights);
+        int steps = stepLearningRates.Length;
+        if (queryLossWeights.Length != steps)
+            throw new ArgumentException(
+                $"Expected one query-loss weight per inner step ({steps}), got {queryLossWeights.Length}.",
+                nameof(queryLossWeights));
+        if (secondOrder && InnerOptimizer is not null)
+            throw new InvalidOperationException(
+                "Second-order meta-gradients differentiate plain SGD inner steps; leave InnerOptimizer null.");
+
+        var trajectory = new Vector<T>[steps + 1];
+        var clipScales = new double[steps];
+        trajectory[0] = initParams;
+        for (int k = 0; k < steps; k++)
+        {
+            ParamModel.SetParameters(trajectory[k]);
+            var raw = ComputeGradients(MetaModel, task.SupportInput, task.SupportOutput);
+            var clipped = ClipGradients(raw);
+            clipScales[k] = ClipScale(raw, clipped);
+            trajectory[k + 1] = ApplyInnerGradients(trajectory[k], clipped, stepLearningRates[k], k == 0);
+        }
+
+        ParamModel.SetParameters(trajectory[steps]);
+        finalQueryLoss = ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput);
+
+        var adjoint = new Vector<T>(initParams.Length);
+        for (int i = steps; i >= 1; i--)
+        {
+            if (queryLossWeights[i - 1] != 0.0)
+            {
+                ParamModel.SetParameters(trajectory[i]);
+                var queryGradient = ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput);
+                adjoint = Engine.Add(adjoint, ScaleVector(queryGradient, queryLossWeights[i - 1]));
+            }
+
+            if (secondOrder)
+            {
+                var hessianTimesAdjoint = HessianVectorProduct(
+                    MetaModel, trajectory[i - 1], adjoint, task.SupportInput, task.SupportOutput);
+                adjoint = Engine.Subtract(
+                    adjoint, ScaleVector(hessianTimesAdjoint, stepLearningRates[i - 1] * clipScales[i - 1]));
+            }
+        }
+
+        ParamModel.SetParameters(initParams);
+        return adjoint;
+    }
+
+    /// <summary>
+    /// The factor <see cref="ClipGradients"/> scaled <paramref name="raw"/> by to produce <paramref name="clipped"/>.
+    /// </summary>
+    private double ClipScale(Vector<T> raw, Vector<T> clipped)
+    {
+        if (ReferenceEquals(raw, clipped))
+            return 1.0;
+        double rawNormSquared = L2NormSquared(raw);
+        return rawNormSquared > 0 ? Math.Sqrt(L2NormSquared(clipped) / rawNormSquared) : 1.0;
+    }
+
+    /// <summary>
+    /// Computes H(θ)·v, the Hessian of the loss on (<paramref name="input"/>, <paramref name="target"/>) at
+    /// <paramref name="parameters"/> times <paramref name="direction"/>, as a central difference of the model's
+    /// gradients along <paramref name="direction"/>.
+    /// </summary>
+    /// <param name="model">The model to differentiate; its parameters are restored to <paramref name="parameters"/>.</param>
+    /// <param name="parameters">The point θ at which the Hessian is taken.</param>
+    /// <param name="direction">The vector v.</param>
+    /// <param name="input">The loss's input.</param>
+    /// <param name="target">The loss's target.</param>
+    /// <returns>H(θ)·v; zero when v is zero.</returns>
+    /// <remarks>
+    /// (∇L(θ + εv) − ∇L(θ − εv)) / (2ε) has error O(ε²) and is exact for losses quadratic in θ. The step is scaled
+    /// to the size of θ and v, with ε ≈ 1e-5 for double and 5e-3 for lower precision.
+    /// </remarks>
+    protected Vector<T> HessianVectorProduct(
+        IFullModel<T, TInput, TOutput> model,
+        Vector<T> parameters,
+        Vector<T> direction,
+        TInput input,
+        TOutput target)
+    {
+        double directionNorm = Math.Sqrt(L2NormSquared(direction));
+        if (!(directionNorm > 0) || double.IsInfinity(directionNorm))
+            return new Vector<T>(direction.Length);
+
+        double relative = typeof(T) == typeof(double) ? 1e-5 : 5e-3;
+        double epsilon = relative * (1.0 + Math.Sqrt(L2NormSquared(parameters))) / directionNorm;
+        var offset = ScaleVector(direction, epsilon);
+        var parameterizable = InterfaceGuard.Parameterizable(model);
+
+        parameterizable.SetParameters(Engine.Add(parameters, offset));
+        var gradientPlus = ComputeGradients(model, input, target);
+        parameterizable.SetParameters(Engine.Subtract(parameters, offset));
+        var gradientMinus = ComputeGradients(model, input, target);
+        parameterizable.SetParameters(parameters);
+
+        return ScaleVector(Engine.Subtract(gradientPlus, gradientMinus), 1.0 / (2.0 * epsilon));
+    }
+
+    /// <summary>
     /// Applies gradients to update model parameters using simple SGD.
     /// </summary>
     /// <param name="parameters">Current parameters.</param>

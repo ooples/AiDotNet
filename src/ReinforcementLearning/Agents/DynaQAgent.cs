@@ -45,7 +45,7 @@ public partial class DynaQAgent<T> : ReinforcementLearningAgentBase<T>
     private DynaQOptions<T> _options;
 
     private Dictionary<string, Dictionary<int, T>> _qTable;
-    private Dictionary<string, Dictionary<int, (string nextState, T reward)>> _model;
+    private Dictionary<string, Dictionary<int, (string nextState, T reward, bool done)>> _model;
     private List<(string state, int action)> _visitedStateActions;
     private double _epsilon;
     private Random _random;
@@ -58,7 +58,7 @@ public partial class DynaQAgent<T> : ReinforcementLearningAgentBase<T>
         _options = options;
         Options = _options;
         _qTable = new Dictionary<string, Dictionary<int, T>>();
-        _model = new Dictionary<string, Dictionary<int, (string, T)>>();
+        _model = new Dictionary<string, Dictionary<int, (string, T, bool)>>();
         _visitedStateActions = new List<(string, int)>();
         _epsilon = options.EpsilonStart;
         _random = Random;
@@ -115,9 +115,9 @@ public partial class DynaQAgent<T> : ReinforcementLearningAgentBase<T>
         // Model learning
         if (!_model.ContainsKey(stateKey))
         {
-            _model[stateKey] = new Dictionary<int, (string, T)>();
+            _model[stateKey] = new Dictionary<int, (string, T, bool)>();
         }
-        _model[stateKey][actionIndex] = (nextStateKey, reward);
+        _model[stateKey][actionIndex] = (nextStateKey, reward, done);
 
         // Track visited state-actions
         var stateAction = (stateKey, actionIndex);
@@ -136,11 +136,11 @@ public partial class DynaQAgent<T> : ReinforcementLearningAgentBase<T>
 
             if (_model.ContainsKey(planState) && _model[planState].ContainsKey(planAction))
             {
-                var (planNextState, planReward) = _model[planState][planAction];
+                var (planNextState, planReward, planDone) = _model[planState][planAction];
 
                 // Simulated Q-learning update of one table entry (sequential: each planning
                 // step reads the values the previous one wrote).
-                PlanningUpdate(planState, planAction, planNextState, planReward);
+                PlanningUpdate(planState, planAction, planNextState, planReward, planDone);
             }
         }
 
@@ -153,10 +153,15 @@ public partial class DynaQAgent<T> : ReinforcementLearningAgentBase<T>
     /// <inheritdoc />
     public override T Train() => NumOps.Zero;
 
-    /// <summary>One simulated Q-learning update: Q(s,a) += lr * (r + gamma * max Q(s') - Q(s,a)).</summary>
-    private void PlanningUpdate(string planState, int planAction, string planNextState, T planReward)
+    /// <summary>
+    /// One simulated Q-learning update: Q(s,a) += lr * (r + gamma * max Q(s') - Q(s,a)), with target r alone when the
+    /// modeled transition was terminal (the same backup as the direct update).
+    /// </summary>
+    private void PlanningUpdate(string planState, int planAction, string planNextState, T planReward, bool planDone)
     {
-        T planTarget = RLTensorOps.BootstrapTarget(NumOps, planReward, DiscountFactor, GetMaxQValue(planNextState));
+        T planTarget = planDone
+            ? planReward
+            : RLTensorOps.BootstrapTarget(NumOps, planReward, DiscountFactor, GetMaxQValue(planNextState));
         _qTable[planState][planAction] = RLTensorOps.TdStep(NumOps, _qTable[planState][planAction], planTarget, LearningRate);
     }
 

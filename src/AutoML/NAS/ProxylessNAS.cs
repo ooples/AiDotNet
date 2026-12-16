@@ -188,59 +188,12 @@ namespace AiDotNet.AutoML.NAS
         }
 
         /// <summary>
-        /// Derives the final discrete architecture by selecting operations with highest weights
+        /// Derives the final discrete architecture: each edge takes its most probable operation other than the zero
+        /// operation and each node keeps its two strongest incoming edges (ProxylessNAS keeps the highest-probability
+        /// path, following DARTS' cell derivation).
         /// </summary>
         public Architecture<T> DeriveArchitecture()
-        {
-            var architecture = new Architecture<T>();
-
-            for (int nodeIdx = 0; nodeIdx < _numNodes; nodeIdx++)
-            {
-                var alpha = _architectureParams[nodeIdx];
-                var weights = NasSamplingHelper.SoftmaxRowsWithTemperature(alpha, _binarizationTemperature, _ops);
-
-                // Select top-2 predecessors for each node
-                var edgeScores = new List<(int prevNode, int opIdx, T score)>();
-
-                int[] bestOps = NasSamplingHelper.ArgMaxRows(weights, out T[] bestWeights);
-
-                for (int prevNodeIdx = 0; prevNodeIdx <= nodeIdx; prevNodeIdx++)
-                {
-                    edgeScores.Add((prevNodeIdx, bestOps[prevNodeIdx], bestWeights[prevNodeIdx]));
-                }
-
-                // Sort by score and keep top-2
-                edgeScores.Sort((a, b) => CompareDescending(a.score, b.score));
-                int numEdgesToKeep = Math.Min(2, edgeScores.Count);
-
-                for (int i = 0; i < numEdgesToKeep; i++)
-                {
-                    var (prevNode, opIdx, _) = edgeScores[i];
-                    if (_nasSearchSpace.Operations != null && opIdx < _nasSearchSpace.Operations.Count)
-                    {
-                        var operation = _nasSearchSpace.Operations[opIdx];
-                        architecture.AddOperation(nodeIdx + 1, prevNode, operation);
-                    }
-                }
-            }
-
-            return architecture;
-        }
-
-        private int CompareDescending(T left, T right)
-        {
-            if (_ops.GreaterThan(left, right))
-            {
-                return -1;
-            }
-
-            if (_ops.LessThan(left, right))
-            {
-                return 1;
-            }
-
-            return 0;
-        }
+            => GatedSupernetSearch<T>.DeriveTopEdges(_nasSearchSpace, _architectureParams, edgesPerNode: 2);
 
         /// <summary>
         /// Estimates the final architecture's hardware cost
@@ -269,7 +222,26 @@ namespace AiDotNet.AutoML.NAS
             _binarizationTemperature = _ops.FromDouble(temperature);
         }
 
+        /// <summary>
+        /// Settings of the bilevel search. The architecture optimizer follows ProxylessNAS (Cai et al. 2019,
+        /// Appendix): Adam with learning rate 1e-3 and betas (0, 0.999).
+        /// </summary>
+        internal NasGateSearchSettings SearchSettings { get; } = new NasGateSearchSettings
+        {
+            ArchitectureLearningRate = 1e-3,
+            ArchitectureBeta1 = 0.0,
+            ArchitectureWeightDecay = 0.0,
+        };
+
         /// <inheritdoc />
+        /// <remarks>
+        /// ProxylessNAS (Cai et al. 2019, Sec. 3.2): binarized paths. Every step samples, for each edge, one path
+        /// from p = softmax(alpha / temperature) (by the Gumbel-max trick) and the binary gate g = one_hot(sample).
+        /// The weight step evaluates only the sampled path. The architecture step uses the BinaryConnect gradient
+        /// dL/dalpha_i = sum_j dL/dg_j p_j (delta_ij - p_i) (Eq. 4), i.e. the straight-through gate g + p - detach(p)
+        /// with every path's output available, and adds the expected-latency regularizer
+        /// latencyWeight * sum_edges sum_ops p * LAT(op) (Eq. 5 and 6). Without binarization the gates are p itself.
+        /// </remarks>
         protected override Architecture<T> SearchArchitecture(
             Tensor<T> inputs,
             Tensor<T> targets,
@@ -278,6 +250,69 @@ namespace AiDotNet.AutoML.NAS
             TimeSpan timeLimit,
             CancellationToken cancellationToken)
         {
+            var search = new GatedSupernetSearch<T>(_nasSearchSpace, _numNodes,
+                _architectureParams.Select(alpha => alpha.AsWritableMemory()).ToList(),
+                _architectureGradients.Select(gradient => gradient.AsWritableMemory()).ToList(),
+                _architectureParams.Select(alpha => new[] { alpha.Rows, alpha.Columns }).ToList(),
+                _random, SearchSettings);
+
+            var engine = AiDotNetEngine.Current;
+            int channels = inputs.Rank >= 2 ? inputs.Shape[inputs.Rank - 1] : 1;
+            var operationNames = AiDotNet.NeuralNetworks.SuperNet<T>.OperationNamesOf(_nasSearchSpace);
+            int columns = _architectureParams.Count == 0 ? operationNames.Count : _architectureParams[0].Columns;
+            var latency = new Vector<T>(Enumerable.Range(0, columns).Select(op => op < operationNames.Count
+                ? _hardwareCostModel.EstimateOperationCost(operationNames[op], channels, channels, 1).Latency
+                : _ops.Zero)).AsTensor();
+
+            Tensor<T> Probabilities(Tensor<T> view)
+                => engine.Softmax(engine.TensorDivideScalar(view, _binarizationTemperature), axis: 1);
+
+            NasGateSample<T> Sample(IReadOnlyList<Tensor<T>> views, bool architectureStep, double progress)
+            {
+                var gates = new List<Tensor<T>>(views.Count);
+                if (!_useBinarization)
+                {
+                    foreach (var view in views)
+                        gates.Add(Probabilities(view));
+                    return new NasGateSample<T>(gates, null);
+                }
+
+                var active = new List<bool[,]>(views.Count);
+                foreach (var view in views)
+                {
+                    var p = Probabilities(view);
+                    var pConstant = GatedSupernetSearch<T>.Constant(p);
+                    var noise = GatedSupernetSearch<T>.GumbelNoise(view.Shape.ToArray(), _random);
+                    var hard = GatedSupernetSearch<T>.OneHotArgMax(
+                        engine.TensorAdd(GatedSupernetSearch<T>.Constant(
+                            engine.TensorDivideScalar(view, _binarizationTemperature)), noise), out int[] chosen);
+                    gates.Add(architectureStep ? GatedSupernetSearch<T>.StraightThrough(hard, p, pConstant) : hard);
+                    active.Add(GatedSupernetSearch<T>.ChosenOnly(chosen, view.Shape[1]));
+                }
+
+                // The architecture step needs every path's output for the BinaryConnect gradient.
+                return new NasGateSample<T>(gates, architectureStep ? null : active);
+            }
+
+            Tensor<T> ArchitectureLoss(Tensor<T> taskLoss, IReadOnlyList<Tensor<T>> views, NasGateSample<T> sample)
+            {
+                var loss = engine.Reshape(taskLoss, new[] { 1 });
+                if (_ops.Equals(_latencyWeight, _ops.Zero))
+                    return loss;
+
+                foreach (var view in views)
+                {
+                    var opMass = engine.ReduceSum(Probabilities(view), new[] { 0 }, false);
+                    var expected = engine.ReduceSum(engine.TensorMultiply(opMass, latency), null, keepDims: false);
+                    loss = engine.TensorAdd(loss,
+                        engine.TensorMultiplyScalar(engine.Reshape(expected, new[] { 1 }), _latencyWeight));
+                }
+
+                return loss;
+            }
+
+            search.Run(inputs, targets, validationInputs, validationTargets, timeLimit, cancellationToken, Sample,
+                ArchitectureLoss);
             return DeriveArchitecture();
         }
     }

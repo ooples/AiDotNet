@@ -128,7 +128,8 @@ public partial class QLambdaAgent<T> : ReinforcementLearningAgentBase<T>
         EnsureStateExists(nextState);
 
         T currentQ = _qTable[stateKey][actionIndex];
-        T maxNextQ = GetMaxQValue(nextStateKey);
+        // A terminal transition has no successor value: its target is r alone (Sutton & Barto 2018, Sec. 6.5/12.10).
+        T maxNextQ = done ? NumOps.Zero : GetMaxQValue(nextStateKey);
         T delta = NumOps.Subtract(NumOps.Add(reward, NumOps.Multiply(DiscountFactor, maxNextQ)), currentQ);
 
         // Update eligibility trace for current state-action and mark as active

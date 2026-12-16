@@ -949,6 +949,59 @@ internal static class RLTensorOps
         return (a, b);
     }
 
+    /// <summary>
+    /// LSTDQ (Lagoudakis &amp; Parr 2003, Figure 5): evaluates the policy <paramref name="policy"/> on every sample with
+    /// one joint system over the state-action features,
+    /// A = sum phi(s, a) (phi(s, a) - gamma phi(s', pi(s')))^T + lambda I and b = sum phi(s, a) r, and returns
+    /// w = A^-1 b laid out as the [actionSize x featureSize] weight matrix (row a = block a of w). A terminal sample has
+    /// no successor (phi(s', .) = 0). The next-state value couples the per-action blocks, which is why a separate
+    /// solve per action (the value of repeating one action forever) is not LSTDQ.
+    /// </summary>
+    internal static Matrix<T> Lstdq<T>(
+        IReadOnlyList<(Vector<T> state, int action, T reward, Vector<T> nextState, bool done)> samples,
+        Func<Vector<T>, int, Vector<T>> stateActionFeatures,
+        Func<Vector<T>, int> policy,
+        T gamma,
+        double regularization,
+        int actionSize,
+        int featureSize)
+    {
+        if (samples is null) throw new ArgumentNullException(nameof(samples));
+        if (stateActionFeatures is null) throw new ArgumentNullException(nameof(stateActionFeatures));
+        if (policy is null) throw new ArgumentNullException(nameof(policy));
+
+        var ops = MathHelper.GetNumericOperations<T>();
+        int jointSize = actionSize * featureSize;
+        var phiRows = samples.Select(sample => stateActionFeatures(sample.state, sample.action)).ToList();
+        var diffRows = samples.Select((sample, i) => sample.done
+                ? phiRows[i]
+                : Engine.Subtract(phiRows[i], Engine.Multiply(
+                    stateActionFeatures(sample.nextState, policy(sample.nextState)), gamma)))
+            .ToList();
+        var rewards = samples.Select(sample => sample.reward).ToList();
+
+        var (a, b) = LeastSquaresTdSystem(phiRows, diffRows, rewards, jointSize);
+        a = AddToDiagonal(a, ops.FromDouble(regularization));
+
+        var solution = AiDotNet.Helpers.LinalgDispatch<T>.Solve(Tensor<T>.FromMatrix(a), new Tensor<T>(new[] { jointSize, 1 }, b));
+        var weights = new Matrix<T>(actionSize, featureSize);
+        solution.AsSpan().CopyTo(weights.AsWritableSpan());
+        return weights;
+    }
+
+    /// <summary>
+    /// The block state-action basis of LSTDQ: the first <paramref name="featureSize"/> state entries placed in
+    /// <paramref name="action"/>'s block of an actionSize * featureSize vector, zeros elsewhere.
+    /// </summary>
+    internal static Vector<T> BlockStateActionFeatures<T>(Vector<T> state, int action, int actionSize, int featureSize)
+    {
+        if (state is null) throw new ArgumentNullException(nameof(state));
+        return Concat(
+            new Vector<T>(action * featureSize),
+            Head(state, featureSize),
+            new Vector<T>((actionSize - action - 1) * featureSize));
+    }
+
     /// <summary>A + value * I (ridge regularisation of a square matrix).</summary>
     internal static Matrix<T> AddToDiagonal<T>(Matrix<T> matrix, T value)
     {
