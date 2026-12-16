@@ -94,6 +94,7 @@ namespace AiDotNet.PhysicsInformed.PDEs
         }
 
         /// <inheritdoc/>
+        [AiDotNet.Attributes.ScalarKernel("One collocation point: a loop over at most three spatial axes of a single derivative entry each.")]
         public override T ComputeResidual(Vector<T> inputs, Vector<T> outputs, PDEDerivatives<T> derivatives)
         {
             ValidateSecondDerivatives(derivatives);
@@ -121,6 +122,7 @@ namespace AiDotNet.PhysicsInformed.PDEs
         }
 
         /// <inheritdoc/>
+        [AiDotNet.Attributes.ScalarKernel("One collocation point: a loop over at most three spatial axes of a single derivative entry each.")]
         public PDEResidualGradient<T> ComputeResidualGradient(Vector<T> inputs, Vector<T> outputs, PDEDerivatives<T> derivatives)
         {
             ValidateSecondDerivatives(derivatives);
