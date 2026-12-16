@@ -247,9 +247,20 @@ public partial class RotaryPositionalEncodingLayer<T> : LayerBase<T>, IShapeCont
                 return rebuilt;
             }
 
+            // Without a length-dependent scaling the rows do not depend on the requested length, so the tables grow
+            // geometrically (at least doubling): decoding that keeps advancing the absolute position (a sliding-window
+            // KV cache) then reallocates them a logarithmic number of times, not on every token. A length-dependent
+            // scaling keeps the exact length, since its frequencies are evaluated for the length being read.
+            int newLength = requiredLength;
+            if (_scaling is null)
+            {
+                long doubled = Math.Max(1L, 2L * caches.Length);
+                newLength = (int)Math.Min(int.MaxValue, Math.Max(requiredLength, doubled));
+            }
+
             // Keep the existing rows and append the new positions; both tables are complete before
             // the single reference write that publishes them.
-            var (extraCos, extraSin) = BuildCacheRows(caches.Length, requiredLength, requiredLength);
+            var (extraCos, extraSin) = BuildCacheRows(caches.Length, newLength, requiredLength);
             Tensor<T> newCos;
             Tensor<T> newSin;
             using (AiDotNet.Tensors.Helpers.TensorArena.Suspend())
@@ -260,9 +271,9 @@ public partial class RotaryPositionalEncodingLayer<T> : LayerBase<T>, IShapeCont
                 newSin = Engine.TensorConcatenate(new[] { caches.Sin, extraSin }, 0);
             }
 
-            var grown = new RopeCacheSnapshot(newCos, newSin, requiredLength, regime);
+            var grown = new RopeCacheSnapshot(newCos, newSin, newLength, regime);
             _caches = grown;
-            _maxSequenceLength = requiredLength;
+            _maxSequenceLength = newLength;
             return grown;
         }
     }

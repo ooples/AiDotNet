@@ -1642,23 +1642,7 @@ internal class ContinuousBatcher<T> : IDisposable
             lastLogits[i] /= sumExp;
         }
 
-        // Apply min-p: drop tokens below minP × the top token's probability, then renormalize.
-        if (request.MinP > 0.0f)
-        {
-            ApplyMinP(lastLogits, request.MinP);
-        }
-
-        // Apply top-p (nucleus) sampling
-        if (request.TopP < 1.0f)
-        {
-            ApplyTopP(lastLogits, request.TopP);
-        }
-
-        // Apply top-k sampling
-        if (request.TopK > 0)
-        {
-            ApplyTopK(lastLogits, request.TopK);
-        }
+        ApplySamplingFilters(lastLogits, request.TopK, request.TopP, request.MinP);
 
         // Sample from the per-sequence deterministic RNG (seeded from the request) so identical seeded
         // requests are reproducible and concurrent sequences don't share RNG state.
@@ -1795,6 +1779,32 @@ internal class ContinuousBatcher<T> : IDisposable
         sequence.LogProbs.Add(entry);
     }
 
+    /// <summary>
+    /// Applies the top-k, top-p and min-p filters to a probability vector in place, in the transformers order.
+    /// </summary>
+    internal static void ApplySamplingFilters(float[] probs, int topK, float topP, float minP)
+    {
+        // Filters run in the Hugging Face transformers warper order: top-k, then top-p over the renormalized top-k
+        // survivors, then min-p. (Top-p before top-k would measure the nucleus over the full distribution, counting
+        // mass outside the top k, and keep more tokens than transformers, vLLM and llama.cpp.)
+        if (topK > 0)
+        {
+            ApplyTopK(probs, topK);
+        }
+
+        // Top-p (nucleus): the smallest set of most probable tokens whose mass is at least TopP.
+        if (topP < 1.0f)
+        {
+            ApplyTopP(probs, topP);
+        }
+
+        // Min-p: drop tokens below minP × the top token's probability, then renormalize.
+        if (minP > 0.0f)
+        {
+            ApplyMinP(probs, minP);
+        }
+    }
+
     private static void ApplyMinP(float[] probs, float minP)
     {
         float max = 0f;
@@ -1827,7 +1837,9 @@ internal class ContinuousBatcher<T> : IDisposable
         for (int i = 0; i < indices.Length; i++)
         {
             cumSum += probs[indices[i]];
-            if (cumSum > topP)
+            // Keep the smallest prefix whose mass is at least topP (transformers TopPLogitsWarper removes tokens
+            // whose ascending cumulative mass is <= 1 - top_p), so a head summing to exactly topP stops here.
+            if (cumSum >= topP)
             {
                 cutoff = i + 1;
                 break;
