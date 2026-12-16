@@ -1882,6 +1882,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.CustomObjectiveFailureLifecycleTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.CustomObjectiveTrainingContractTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.EchoStateNetworkAllocationTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.ClassicNetworkReferenceTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.EfficientNetTrainShapePromotionTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.FeedForwardCompiledMlpPredictTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.FlamingoOnnxContractTests.|
