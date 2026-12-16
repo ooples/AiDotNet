@@ -132,13 +132,20 @@ public class DARTOptions
     public bool OneDrop { get; set; } = false;
 
     /// <summary>
-    /// Gets or sets the probability of adding a dropped tree back to the ensemble.
+    /// Gets or sets the probability of skipping dropout for a whole boosting round.
     /// </summary>
-    /// <value>Default is 1.0 (all dropped trees are kept).</value>
+    /// <value>Default is 0.0 (dropout runs every round).</value>
     /// <remarks>
-    /// Values less than 1.0 can be used for model compression, but may hurt performance.
+    /// <para>
+    /// This is XGBoost's and LightGBM's <c>skip_drop</c>. At the start of each round (after
+    /// <see cref="SkipDropoutIterations"/>) the round skips dropout entirely with this probability: no tree is
+    /// dropped and the new tree is added with the plain learning rate, as in ordinary gradient boosting. It takes
+    /// priority over <see cref="OneDrop"/>.
+    /// </para>
+    /// <para><b>For Beginners:</b> A value of 0.5 makes half of the rounds ordinary boosting rounds and the other
+    /// half DART rounds, which sits between the two methods in both speed and regularization.</para>
     /// </remarks>
-    public double SampleDroppedTreesProbability { get; set; } = 1.0;
+    public double SkipDropRate { get; set; } = 0.0;
 }
 
 /// <summary>
@@ -168,12 +175,14 @@ public enum DARTDropoutMode
 public enum DARTNormalization
 {
     /// <summary>
-    /// Normalize by dividing by the number of dropped trees plus one.
+    /// With k trees dropped, the new tree gets weight learningRate / (k + 1) and every dropped tree is scaled by
+    /// k / (k + 1) (the DART paper and LightGBM).
     /// </summary>
     Tree,
 
     /// <summary>
-    /// Normalize by dividing by the sum of weights of dropped trees plus the new tree weight.
+    /// The new tree gets weight learningRate / (1 + learningRate) and every dropped tree is scaled by
+    /// 1 / (1 + learningRate), whatever the number dropped (XGBoost's normalize_type = "forest").
     /// </summary>
     Forest
 }
