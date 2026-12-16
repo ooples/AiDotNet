@@ -51,6 +51,10 @@ public partial class RotaryPositionalEncodingLayer<T> : LayerBase<T>, IShapeCont
     // on cos and sin. Null for plain RoPE.
     private readonly RotaryScaling? _scaling;
 
+    // The scaling's serialized text (RotaryScaling.Serialize), empty for plain RoPE: the restorable form the
+    // generated clone/rebuild path carries, so a cloned layer keeps its scaled frequencies.
+    private readonly string _serializedScaling;
+
     /// <summary>
     /// The cos and sin tables published together: cos[pos, i] = cos(pos * freq_i) and
     /// sin[pos, i] = sin(pos * freq_i), both [Length, headDimension / 2].
@@ -106,15 +110,16 @@ public partial class RotaryPositionalEncodingLayer<T> : LayerBase<T>, IShapeCont
     /// <param name="headDimension">Dimension of each attention head (must be even).</param>
     /// <param name="theta">Base frequency parameter (default: 10000.0, standard for Llama/Mistral).</param>
     public RotaryPositionalEncodingLayer(int maxSequenceLength, int headDimension, double theta = 10000.0)
-        : this(maxSequenceLength, headDimension, theta, scaling: null)
+        : this(maxSequenceLength, headDimension, theta, serializedScaling: string.Empty)
     {
     }
 
     /// <summary>
     /// Creates a RoPE layer whose frequencies follow a Hugging Face <c>rope_scaling</c> rule, with its attention factor
-    /// on cos and sin (transformers multiplies both by <c>attention_scaling</c>); null for plain RoPE.
+    /// on cos and sin (transformers multiplies both by <c>attention_scaling</c>).
     /// </summary>
-    internal RotaryPositionalEncodingLayer(int maxSequenceLength, int headDimension, double theta, RotaryScaling? scaling = null)
+    /// <param name="serializedScaling">The rule as <see cref="RotaryScaling.Serialize"/> text; empty for plain RoPE.</param>
+    internal RotaryPositionalEncodingLayer(int maxSequenceLength, int headDimension, double theta, string serializedScaling)
         : base([maxSequenceLength, headDimension], [maxSequenceLength, headDimension])
     {
         if (headDimension % 2 != 0)
@@ -127,7 +132,10 @@ public partial class RotaryPositionalEncodingLayer<T> : LayerBase<T>, IShapeCont
         _maxSequenceLength = maxSequenceLength;
         _headDimension = headDimension;
         _theta = theta;
-        _scaling = scaling;
+        if (serializedScaling is null) throw new ArgumentNullException(nameof(serializedScaling));
+        _serializedScaling = serializedScaling;
+        _scaling = serializedScaling.Length == 0 ? null : new RotaryScaling(serializedScaling);
+        var scaling = _scaling;
 
         // A length-dependent scaling starts with the tables every sequence up to its short regime shares.
         int initialLength = scaling is null ? maxSequenceLength : Math.Min(maxSequenceLength, scaling.ShortRegimeLength);
@@ -137,6 +145,9 @@ public partial class RotaryPositionalEncodingLayer<T> : LayerBase<T>, IShapeCont
 
     /// <summary>The Hugging Face <c>rope_scaling</c> rule, or null for plain RoPE.</summary>
     internal RotaryScaling? Scaling => _scaling;
+
+    /// <summary>The scaling as <see cref="RotaryScaling.Serialize"/> text; empty for plain RoPE.</summary>
+    internal string SerializedScaling => _serializedScaling;
 
     /// <summary>The factor cos and sin are multiplied by (1 without scaling).</summary>
     internal double AttentionScaling => _scaling?.AttentionScaling ?? 1.0;

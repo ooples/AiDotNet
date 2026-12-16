@@ -1168,7 +1168,7 @@ public partial class PagedCachedMultiHeadAttention<T> : LayerBase<T>, IContextAw
         if (scaling is { IsLengthDependent: true })
             throw new NotSupportedException(
                 $"{nameof(PagedCachedMultiHeadAttention<T>)} cannot apply the length-dependent '{scaling.RopeType}' rope scaling.");
-        _ropeLayer = new RotaryPositionalEncodingLayer<T>(_positionalMaxSequenceLength, _headDimension, rope.Theta, scaling);
+        _ropeLayer = new RotaryPositionalEncodingLayer<T>(_positionalMaxSequenceLength, _headDimension, rope.Theta, scaling?.Serialize() ?? string.Empty);
         RefreshSpanRope();
     }
 

@@ -473,6 +473,11 @@ internal class InferenceOptimizer<T>
             layer.InferenceMode = true;
         }
 
+        // A model can mix paged and contiguous replacements (a GQA layer the paged layer cannot represent -- explicit
+        // head_dim, Q/K/V bias, soft-cap -- falls back to CachedGroupedQueryAttention). Those need the contiguous cache
+        // too, or they would run without a cache and attend to the new token alone. No-op when there are none.
+        InitializeKVCache(model);
+
         return true;
     }
 
@@ -781,6 +786,14 @@ internal class InferenceOptimizer<T>
         if (gqa.UsesProjectionNorm || gqa.UseAttentionSinkFreeSigmoidGate)
             return null;
 
+        // A rope scaling whose frequencies depend on the sequence length (LongRoPE, dynamic NTK) cannot be cached: keys
+        // stored under one regime's rotation would be attended together with keys of another once the sequence crosses
+        // the switch. Transformers itself does not reuse the cache there (Phi-3's prepare_inputs_for_generation drops
+        // past_key_values when the input first exceeds original_max_position_embeddings and recomputes), so the
+        // uncached layer -- which re-rotates every position for the current length -- is the reference behaviour.
+        if (gqa.RotaryScaling is { IsLengthDependent: true })
+            return null;
+
         var inputShape = gqa.GetInputShape();
         if (inputShape.Length < 2)
             return null;
@@ -844,7 +857,7 @@ internal class InferenceOptimizer<T>
         }
 
         // The paged layer rotates each decoded position with fixed frequencies, so a rope scaling whose frequencies depend
-        // on the sequence length (LongRoPE, dynamic NTK) stays on the contiguous cache, which rebuilds them per length.
+        // on the sequence length (LongRoPE, dynamic NTK) is not cached at all (see BuildCachedGqaReplacement).
         if (gqa.RotaryScaling is { IsLengthDependent: true })
         {
             return null;

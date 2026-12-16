@@ -521,7 +521,7 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
             throw new InvalidOperationException("Rotary scaling requires rotary positional encoding to be configured first.");
 
         UnregisterSubLayer(rope);
-        _ropeLayer = new RotaryPositionalEncodingLayer<T>(_positionalMaxSequenceLength, _headDimension, rope.Theta, scaling);
+        _ropeLayer = new RotaryPositionalEncodingLayer<T>(_positionalMaxSequenceLength, _headDimension, rope.Theta, scaling?.Serialize() ?? string.Empty);
         RegisterSubLayer(_ropeLayer);
     }
 

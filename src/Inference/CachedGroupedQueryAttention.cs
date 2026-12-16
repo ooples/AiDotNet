@@ -260,7 +260,7 @@ public partial class CachedGroupedQueryAttention<T> : LayerBase<T>, IShapeContra
         var rope = _ropeLayer;
         if (PositionalEncoding != PositionalEncodingType.Rotary || rope is null)
             throw new InvalidOperationException("Rotary scaling requires rotary positional encoding to be configured first.");
-        _ropeLayer = new RotaryPositionalEncodingLayer<T>(_positionalMaxSequenceLength, _headDimension, rope.Theta, scaling);
+        _ropeLayer = new RotaryPositionalEncodingLayer<T>(_positionalMaxSequenceLength, _headDimension, rope.Theta, scaling?.Serialize() ?? string.Empty);
     }
 
     RotaryScaling? IRotaryScalingHost.RotaryScaling => RotaryScaling;

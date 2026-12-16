@@ -162,11 +162,19 @@ internal sealed class RotaryScaling
         if (rawType == "su" || (rawType == "yarn" && ropeScaling["long_factor"] is JArray)) rawType = "longrope";
         RopeType = rawType;
 
-        int? ropeOriginal = OptionalInt(ropeScaling, "original_max_position_embeddings");
-        double? factor = OptionalDouble(ropeScaling, "factor");
-        ExplicitAttentionFactor = OptionalDouble(ropeScaling, "attention_factor");
         if (maxPositionEmbeddings <= 0)
             throw new InvalidDataException("rope_scaling requires a positive max_position_embeddings.");
+        int? ropeOriginal = OptionalInt(ropeScaling, "original_max_position_embeddings");
+        if (ropeOriginal is int ro && ro <= 0)
+            throw new InvalidDataException($"rope_scaling original_max_position_embeddings must be positive (was {ro}).");
+        if (configOriginalMaxPositionEmbeddings is int co && co <= 0)
+            throw new InvalidDataException($"original_max_position_embeddings must be positive (was {co}).");
+        double? factor = OptionalDouble(ropeScaling, "factor");
+        if (factor is double f0 && !IsFinitePositive(f0))
+            throw new InvalidDataException($"rope_scaling factor must be finite and positive (was {f0}).");
+        ExplicitAttentionFactor = OptionalDouble(ropeScaling, "attention_factor");
+        if (ExplicitAttentionFactor is double af && !IsFinitePositive(af))
+            throw new InvalidDataException($"rope_scaling attention_factor must be finite and positive (was {af}).");
 
         switch (RopeType)
         {
@@ -185,6 +193,9 @@ internal sealed class RotaryScaling
                     ?? throw new InvalidDataException("llama3 rope_scaling requires high_freq_factor.");
                 OriginalMaxPositions = ropeOriginal
                     ?? throw new InvalidDataException("llama3 rope_scaling requires original_max_position_embeddings.");
+                if (!IsFinitePositive(LowFrequencyFactor) || !IsFinitePositive(HighFrequencyFactor))
+                    throw new InvalidDataException(
+                        $"llama3 rope_scaling low_freq_factor ({LowFrequencyFactor}) and high_freq_factor ({HighFrequencyFactor}) must be finite and positive.");
                 if (!(HighFrequencyFactor > LowFrequencyFactor))
                     throw new InvalidDataException(
                         $"llama3 rope_scaling requires high_freq_factor ({HighFrequencyFactor}) > low_freq_factor ({LowFrequencyFactor}).");
@@ -196,14 +207,19 @@ internal sealed class RotaryScaling
                 OriginalMaxPositions = ropeOriginal ?? maxPositionEmbeddings;
                 // An omitted factor is the ratio of the extended to the original context (DeepSeek-V3's convention).
                 Factor = factor ?? (double)maxPositionEmbeddings / OriginalMaxPositions;
-                if (!(Factor > 0)) throw new InvalidDataException($"yarn rope_scaling factor must be positive (was {Factor}).");
+                if (!IsFinitePositive(Factor)) throw new InvalidDataException($"yarn rope_scaling factor must be finite and positive (was {Factor}).");
                 double? mscale = OptionalDouble(ropeScaling, "mscale");
                 double? mscaleAllDim = OptionalDouble(ropeScaling, "mscale_all_dim");
+                if ((mscale is double ms && (double.IsNaN(ms) || double.IsInfinity(ms)))
+                    || (mscaleAllDim is double msa && (double.IsNaN(msa) || double.IsInfinity(msa))))
+                    throw new InvalidDataException("yarn rope_scaling mscale and mscale_all_dim must be finite.");
                 // Python's "or": an absent, null or zero beta takes the paper's default.
                 double betaFast = OptionalDouble(ropeScaling, "beta_fast") ?? 0;
                 double betaSlow = OptionalDouble(ropeScaling, "beta_slow") ?? 0;
                 BetaFast = betaFast != 0 ? betaFast : 32;
                 BetaSlow = betaSlow != 0 ? betaSlow : 1;
+                if (!IsFinitePositive(BetaFast) || !IsFinitePositive(BetaSlow))
+                    throw new InvalidDataException($"yarn rope_scaling beta_fast ({BetaFast}) and beta_slow ({BetaSlow}) must be finite and positive.");
                 Truncate = (bool?)ropeScaling["truncate"] ?? true;
                 AttentionScaling = ExplicitAttentionFactor
                     ?? (mscale is double m && m != 0 && mscaleAllDim is double mAll && mAll != 0
@@ -218,6 +234,10 @@ internal sealed class RotaryScaling
                 _longFactors = ReadFactors(ropeScaling, "long_factor");
                 OriginalMaxPositions = configOriginalMaxPositionEmbeddings ?? ropeOriginal ?? maxPositionEmbeddings;
                 Factor = factor ?? (double)maxPositionEmbeddings / OriginalMaxPositions;
+                // The default attention factor divides by ln(original): an original context of 1 has none.
+                if (ExplicitAttentionFactor is null && Factor > 1.0 && OriginalMaxPositions <= 1)
+                    throw new InvalidDataException(
+                        $"longrope rope_scaling needs an original context longer than 1 (was {OriginalMaxPositions}) to derive its attention factor.");
                 AttentionScaling = ExplicitAttentionFactor
                     ?? RotaryFrequencies.LongRopeAttentionFactor(Factor, OriginalMaxPositions);
                 break;
@@ -228,7 +248,17 @@ internal sealed class RotaryScaling
                     $"rope_scaling type '{RopeType}' is not supported (supported: linear, dynamic, yarn, llama3, longrope). " +
                     "Loading it with plain RoPE would silently disagree with the checkpoint.");
         }
+
+        // Everything a frequency table is built from must be usable before any cache is constructed.
+        if (OriginalMaxPositions <= 0)
+            throw new InvalidDataException($"rope_scaling original context must be positive (was {OriginalMaxPositions}).");
+        if (!IsFinitePositive(Factor))
+            throw new InvalidDataException($"rope_scaling factor must be finite and positive (was {Factor}).");
+        if (!IsFinitePositive(AttentionScaling))
+            throw new InvalidDataException($"rope_scaling attention factor must be finite and positive (was {AttentionScaling}).");
     }
+
+    private static bool IsFinitePositive(double value) => !double.IsNaN(value) && !double.IsInfinity(value) && value > 0;
 
     /// <summary>Restores a scaling from <see cref="Serialize"/>'s text.</summary>
     internal RotaryScaling(string serialized)
@@ -342,8 +372,8 @@ internal sealed class RotaryScaling
     {
         if (factor is not double f)
             throw new InvalidDataException("rope_scaling requires a factor.");
-        if (!(f > 0.0))
-            throw new InvalidDataException($"rope_scaling factor must be positive (was {f}).");
+        if (!IsFinitePositive(f))
+            throw new InvalidDataException($"rope_scaling factor must be finite and positive (was {f}).");
         return f;
     }
 
@@ -352,7 +382,13 @@ internal sealed class RotaryScaling
         if (ropeScaling[key] is not JArray array || array.Count == 0)
             throw new InvalidDataException($"longrope rope_scaling requires a non-empty '{key}' list.");
         var factors = new double[array.Count];
-        for (int k = 0; k < factors.Length; k++) factors[k] = (double)array[k];
+        for (int k = 0; k < factors.Length; k++)
+        {
+            double value = (double)array[k];
+            if (!IsFinitePositive(value))
+                throw new InvalidDataException($"longrope '{key}[{k}]' must be finite and positive (was {value}).");
+            factors[k] = value;
+        }
         return factors;
     }
 

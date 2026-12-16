@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Text;
 using System.Linq;
 using AiDotNet.Agentic.Models.Local;
 using AiDotNet.Configuration;
@@ -9,6 +11,7 @@ using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.LinearAlgebra;
+using Newtonsoft.Json.Linq;
 using Xunit;
 
 namespace AiDotNet.Tests.ModelLoading
@@ -246,17 +249,102 @@ namespace AiDotNet.Tests.ModelLoading
             Assert.True(MaxAbsDifference(FullForwardLogits(net), FullForwardLogits(plain)) > 1e-2 * scale);
         }
 
-        [Fact]
-        public void CachedDecode_WithLongRope_UsesTheContiguousCache_AndMatchesFullForward()
+        [Theory]
+        [InlineData(@"""rope_scaling"": { ""type"": ""longrope"", ""short_factor"": [1.0, 1.0], ""long_factor"": [2.0, 2.0] }")]
+        [InlineData(@"""rope_scaling"": { ""rope_type"": ""dynamic"", ""factor"": 2.0 }")]
+        public void LengthDependentRopeScaling_IsNotKvCached_AndDecodeAcrossTheSwitchMatchesFullForward(string scaling)
         {
-            // LongRoPE's frequencies depend on the sequence length, which the paged decode cannot follow.
+            // LongRoPE switches past original_max_position_embeddings (4), dynamic NTK past max_position_embeddings (64): a
+            // prompt of exactly that length, then decoding crosses the switch. A cache would keep the prompt's keys in the
+            // old rotation; transformers drops its cache there, so the layer must stay uncached and every step must equal
+            // a full forward of the prefix.
+            int threshold = scaling.Contains("dynamic") ? 64 : 4;
             var config = HuggingFaceConfig.Parse(LlamaConfigJson(8, 2, 1, null,
-                @"""original_max_position_embeddings"": 16, ""rope_scaling"": { ""type"": ""longrope"",
-                    ""short_factor"": [1.0, 2.0], ""long_factor"": [3.0, 5.0] }"));
+                @"""original_max_position_embeddings"": 4, " + scaling));
             var net = LlamaModelBuilder<double>.Build(config, new InMemorySource(LlamaWeights(8, 2, 1, 4, bias: false)));
 
-            AssertKvCachedDecodeMatchesFullForward<CachedGroupedQueryAttention<double>>(net, relativeTolerance: 1e-5,
-                inspect: cached => Assert.Equal("longrope", cached.RotaryScaling?.RopeType));
+            var prior = AiDotNetEngine.Current;
+            AiDotNetEngine.Current = new CpuEngine();
+            try
+            {
+                var optimizer = new InferenceOptimizer<double>(new InferenceOptimizationConfig
+                {
+                    EnableKVCache = true,
+                    EnablePagedKVCache = true,
+                    AttentionMasking = AttentionMaskingMode.Causal,
+                });
+                var (optimized, _) = optimizer.OptimizeForInference(net, cloneModel: true);
+                for (int layer = 1; layer <= 2; layer++)
+                    Assert.IsType<GroupedQueryAttentionLayer<double>>(Assert.IsType<PreLNTransformerBlock<double>>(optimized.Layers[layer]).AttentionLayer);
+
+                var prompt = Enumerable.Range(0, threshold).Select(i => (3 * i + 1) % 10).ToArray();
+                using var lm = new NeuralNetworkCausalLanguageModel<double>(net, 10);
+                var context = new List<int>(prompt);
+                var steps = new List<(double[] Decoded, double[] Full)> { (lm.StartSequence(prompt).ToArray(), LastPositionLogits(net.Predict(Tokens(context)))) };
+                foreach (var token in new[] { 9, 3, 4 })
+                {
+                    context.Add(token);
+                    steps.Add((lm.AppendToken(token).ToArray(), LastPositionLogits(net.Predict(Tokens(context)))));
+                }
+                double scale = steps.Max(st => st.Full.Max(x => Math.Abs(x)));
+                foreach (var (decoded, full) in steps)
+                    Assert.True(MaxAbsDifference(decoded, full) <= 1e-9 * scale);
+            }
+            finally
+            {
+                AiDotNetEngine.Current = prior;
+            }
+        }
+
+        [Fact]
+        public void MixedPagedAndContiguousReplacements_BothGetACache()
+        {
+            // Block 0 fits the paged layer; block 1 has a non-default score scale (query_pre_attn_scalar), which only the
+            // contiguous cached GQA carries. Both caches must be initialized or block 1 attends to the new token alone.
+            var config = HuggingFaceConfig.Parse(LlamaConfigJson(8, 2, 1, null, null));
+            var net = LlamaModelBuilder<double>.Build(config, new InMemorySource(LlamaWeights(8, 2, 1, 4, bias: false)));
+            var secondAttention = Assert.IsType<GroupedQueryAttentionLayer<double>>(
+                Assert.IsType<PreLNTransformerBlock<double>>(net.Layers[2]).AttentionLayer);
+            secondAttention.ConfigureQueryPreAttentionScalar(2.0);
+
+            AssertKvCachedDecodeMatchesFullForward<PagedCachedMultiHeadAttention<double>>(net, relativeTolerance: 1e-4,
+                inspectModel: optimized =>
+                {
+                    var contiguous = Assert.IsType<CachedGroupedQueryAttention<double>>(
+                        Assert.IsType<PreLNTransformerBlock<double>>(optimized.Layers[2]).AttentionLayer);
+                    Assert.NotNull(contiguous.Cache);
+                    Assert.True(contiguous.InferenceMode);
+                });
+        }
+
+        [Fact]
+        public void RotaryLayerClone_KeepsItsScaling()
+        {
+            var config = HuggingFaceConfig.Parse(LlamaConfigJson(16, 2, 1, null, @"""rope_scaling"": { ""type"": ""linear"", ""factor"": 4.0 }"));
+            var rope = BuildAndGetRope(config);
+            var clone = Assert.IsType<RotaryPositionalEncodingLayer<double>>(rope.Clone());
+
+            Assert.Equal(rope.SerializedScaling, clone.SerializedScaling);
+            Assert.Equal(rope.InverseFrequencies(1), clone.InverseFrequencies(1));
+            Assert.Equal(0.25, clone.InverseFrequencies(1)[0], 12);
+            var (_, sin) = rope.GetInterleavedCaches(4);
+            var (_, cloneSin) = clone.GetInterleavedCaches(4);
+            for (int k = 0; k < 4; k++) Assert.Equal(sin[3, k], cloneSin[3, k], 12);
+        }
+
+        [Theory]
+        [InlineData(@"{ ""type"": ""longrope"", ""short_factor"": [0.0, 1.0, 1.0, 1.0], ""long_factor"": [1.0, 1.0, 1.0, 1.0] }")]
+        [InlineData(@"{ ""type"": ""longrope"", ""short_factor"": [1.0, 1.0, 1.0, 1.0], ""long_factor"": [1.0, -2.0, 1.0, 1.0] }")]
+        [InlineData(@"{ ""type"": ""linear"", ""factor"": 0.0 }")]
+        [InlineData(@"{ ""type"": ""linear"", ""factor"": -2.0 }")]
+        [InlineData(@"{ ""rope_type"": ""yarn"", ""factor"": 4.0, ""attention_factor"": 0.0 }")]
+        [InlineData(@"{ ""rope_type"": ""yarn"", ""factor"": 4.0, ""original_max_position_embeddings"": 0 }")]
+        [InlineData(@"{ ""rope_type"": ""yarn"", ""factor"": 4.0, ""mscale"": -100.0, ""mscale_all_dim"": 1.0 }")]
+        [InlineData(@"{ ""rope_type"": ""llama3"", ""factor"": 8.0, ""low_freq_factor"": 0.0, ""high_freq_factor"": 4.0, ""original_max_position_embeddings"": 8192 }")]
+        [InlineData(@"{ ""rope_type"": ""llama3"", ""factor"": 8.0, ""low_freq_factor"": 1.0, ""high_freq_factor"": 4.0, ""original_max_position_embeddings"": -1 }")]
+        public void RopeScaling_InvalidValues_ThrowInvalidDataException(string ropeScaling)
+        {
+            Assert.Throws<InvalidDataException>(() => HuggingFaceConfig.Parse(LlamaConfigJson(16, 2, 1, null, $@"""rope_scaling"": {ropeScaling}")));
         }
 
         // ---------------------------------------------------------------- transformers-5 Mixtral
@@ -315,6 +403,82 @@ namespace AiDotNet.Tests.ModelLoading
             var b = Flatten(legacyNet.Predict(tokens));
             Assert.Equal(b.Length, a.Length);
             for (int i = 0; i < a.Length; i++) Assert.Equal(b[i], a[i], 12);
+        }
+
+        [Fact]
+        public void Mixtral_Transformers5FusedLayout_FromSafetensors_ReadsOneExpertWindowAtATime()
+        {
+            var config = HuggingFaceConfig.Parse(@"{ ""architectures"": [""MixtralForCausalLM""],
+                ""model_type"": ""mixtral"", ""hidden_size"": 8, ""intermediate_size"": 16,
+                ""num_hidden_layers"": 1, ""num_attention_heads"": 2, ""num_key_value_heads"": 2,
+                ""vocab_size"": 6, ""num_local_experts"": 4, ""num_experts_per_tok"": 2,
+                ""tie_word_embeddings"": false }");
+            int h = 8, ffn = 16, vocab = 6, E = 4;
+            var tensors = new Dictionary<string, (int[] Shape, float[] Data)>
+            {
+                ["model.embed_tokens.weight"] = (new[] { vocab, h }, Floats(vocab * h, 50)),
+                ["model.layers.0.input_layernorm.weight"] = (new[] { h }, Floats(h, 51)),
+                ["model.layers.0.post_attention_layernorm.weight"] = (new[] { h }, Floats(h, 52)),
+                ["model.layers.0.self_attn.q_proj.weight"] = (new[] { h, h }, Floats(h * h, 53)),
+                ["model.layers.0.self_attn.k_proj.weight"] = (new[] { h, h }, Floats(h * h, 54)),
+                ["model.layers.0.self_attn.v_proj.weight"] = (new[] { h, h }, Floats(h * h, 55)),
+                ["model.layers.0.self_attn.o_proj.weight"] = (new[] { h, h }, Floats(h * h, 56)),
+                ["model.layers.0.mlp.gate.weight"] = (new[] { E, h }, Floats(E * h, 57)),
+                ["model.layers.0.mlp.experts.gate_up_proj"] = (new[] { E, 2 * ffn, h }, Floats(E * 2 * ffn * h, 58)),
+                ["model.layers.0.mlp.experts.down_proj"] = (new[] { E, h, ffn }, Floats(E * h * ffn, 59)),
+                ["model.norm.weight"] = (new[] { h }, Floats(h, 90)),
+                ["lm_head.weight"] = (new[] { vocab, h }, Floats(vocab * h, 91)),
+            };
+            var file = SafetensorsReader.Read(SafetensorsBytes(tensors));
+
+            // The fused source reads exactly the expert's window from the file.
+            var experts = new FusedExpertSource(file, E);
+            var gateUp = tensors["model.layers.0.mlp.experts.gate_up_proj"].Data;
+            int slice = ffn * h;
+            Assert.Equal(gateUp.Skip(2 * 2 * slice + slice).Take(slice).Select(v => (double)v).ToArray(),
+                experts.ReadAsDouble("model.layers.0.mlp.experts.2.w3.weight"));
+            Assert.Equal(tensors["model.layers.0.mlp.experts.down_proj"].Data.Skip(3 * h * ffn).Take(h * ffn).Select(v => (double)v).ToArray(),
+                experts.ReadAsDouble("model.layers.0.mlp.experts.3.w2.weight"));
+
+            // And the whole decoder loads from it and matches the same weights held in memory.
+            var inMemory = tensors.ToDictionary(kv => kv.Key, kv => kv.Value.Data.Select(v => (double)v).ToArray());
+            var fromFile = MoEModelBuilder<double>.Build(config, file);
+            var fromMemory = MoEModelBuilder<double>.Build(config, new InMemorySource(inMemory));
+            var tokens = Tokens(new[] { 1, 4, 2 });
+            var a = Flatten(fromFile.Predict(tokens));
+            var b = Flatten(fromMemory.Predict(tokens));
+            for (int i = 0; i < a.Length; i++) Assert.Equal(b[i], a[i], 12);
+        }
+
+        private static float[] Floats(int n, int seed) => Fill(n, seed).Select(v => (float)v).ToArray();
+
+        // A minimal F32 safetensors image: 8-byte header length, JSON header, then the tensors back to back.
+        private static byte[] SafetensorsBytes(Dictionary<string, (int[] Shape, float[] Data)> tensors)
+        {
+            var header = new JObject();
+            long offset = 0;
+            foreach (var kv in tensors)
+            {
+                long bytes = kv.Value.Data.Length * 4L;
+                header[kv.Key] = new JObject
+                {
+                    ["dtype"] = "F32",
+                    ["shape"] = new JArray(kv.Value.Shape.Select(d => (object)d).ToArray()),
+                    ["data_offsets"] = new JArray(offset, offset + bytes),
+                };
+                offset += bytes;
+            }
+            byte[] headerBytes = Encoding.UTF8.GetBytes(header.ToString(Newtonsoft.Json.Formatting.None));
+            using var stream = new MemoryStream();
+            using (var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true))
+            {
+                writer.Write((long)headerBytes.Length);
+                writer.Write(headerBytes);
+                foreach (var kv in tensors)
+                    foreach (var v in kv.Value.Data)
+                        writer.Write(v);
+            }
+            return stream.ToArray();
         }
 
         // ---------------------------------------------------------------- helpers
@@ -388,7 +552,8 @@ namespace AiDotNet.Tests.ModelLoading
         // the cache with a prompt and appends tokens one at a time. Every step's last-position logits must equal a full
         // forward of the same prefix. Returns the logit scale.
         private static double AssertKvCachedDecodeMatchesFullForward<TLayer>(NeuralNetworkBase<double> net, double relativeTolerance,
-            Action<TLayer>? inspect = null) where TLayer : class
+            Action<TLayer>? inspect = null, Action<NeuralNetworkBase<double>>? inspectModel = null,
+            int[]? promptTokens = null, int[]? appendedTokens = null) where TLayer : class
         {
             var prior = AiDotNetEngine.Current;
             AiDotNetEngine.Current = new CpuEngine();
@@ -406,9 +571,10 @@ namespace AiDotNet.Tests.ModelLoading
                 Assert.True(applied);
                 var block = Assert.IsType<PreLNTransformerBlock<double>>(optimized.Layers[1]);
                 inspect?.Invoke(Assert.IsType<TLayer>(block.AttentionLayer));
+                inspectModel?.Invoke(optimized);
 
-                var prompt = new[] { 1, 5, 7, 2, 9, 3 };
-                var appended = new[] { 4, 8, 6, 1 };
+                var prompt = promptTokens ?? new[] { 1, 5, 7, 2, 9, 3 };
+                var appended = appendedTokens ?? new[] { 4, 8, 6, 1 };
                 optimizer.ClearCache();
                 optimized.ResetState();
 
