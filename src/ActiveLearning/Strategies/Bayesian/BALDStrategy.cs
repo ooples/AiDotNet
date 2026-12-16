@@ -46,10 +46,6 @@ namespace AiDotNet.ActiveLearning.Strategies.Bayesian;
 [PipelineStage(PipelineStage.Training)]
 public class BALDStrategy<T, TInput, TOutput> : IBayesianStrategy<T, TInput, TOutput>
 {
-    [ThreadStatic]
-    private static Random? _random;
-    private static Random ThreadRandom => _random ??= RandomHelper.CreateSecureRandom();
-
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private static readonly T EntropyEpsilon = ActiveLearningEngineOps.Tolerance<T>(1e-10);
 
@@ -183,15 +179,23 @@ public class BALDStrategy<T, TInput, TOutput> : IBayesianStrategy<T, TInput, TOu
                 predictions.Add(probabilities);
             }
         }
+        else if (model is IFullModel<T, Tensor<T>, Tensor<T>> tensorModel && input is Tensor<T> tensorInput)
+        {
+            // Monte Carlo dropout passes through the network's own dropout layers (identical passes, and so a score
+            // of 0, for a model without any) instead of noise added to a deterministic prediction
+            foreach (var sample in McDropoutSampler.Sample(tensorModel, tensorInput, _mcSamples, NumOps.ToDouble(_dropoutRate), "BALDStrategy"))
+            {
+                predictions.Add(Softmax(sample.ToVector()));
+            }
+        }
         else
         {
-            // Fallback: simulate uncertainty with noise
+            // A deterministic model: every pass is the same, so the mutual information is exactly 0
+            McDropoutSampler.WarnDeterministic("BALDStrategy");
+            var probabilities = ConvertToProbabilities(model.Predict(input));
             for (int i = 0; i < _mcSamples; i++)
             {
-                var prediction = model.Predict(input);
-                var probabilities = ConvertToProbabilities(prediction);
-                var noisyProbabilities = AddNoise(probabilities);
-                predictions.Add(noisyProbabilities);
+                predictions.Add(probabilities);
             }
         }
 
@@ -247,37 +251,6 @@ public class BALDStrategy<T, TInput, TOutput> : IBayesianStrategy<T, TInput, TOu
         var p = Sigmoid(value);
         var oneMinusP = NumOps.Subtract(NumOps.One, p);
         return new Vector<T>(new[] { oneMinusP, p });
-    }
-
-    /// <remarks>
-    /// Kept as a scalar loop until the engine can draw uniforms from a caller-supplied Random
-    /// (TensorUniformFromRng in missing-ops); the per-element clamp and renormalization follow the draws.
-    /// </remarks>
-    private Vector<T> AddNoise(Vector<T> probabilities)
-    {
-        // Add small Gaussian noise to simulate uncertainty
-        var noisy = new T[probabilities.Length];
-        T sum = NumOps.Zero;
-
-        for (int i = 0; i < probabilities.Length; i++)
-        {
-            var noise = NumOps.FromDouble((ThreadRandom.NextDouble() - 0.5) * 0.1);
-            noisy[i] = NumOps.Add(probabilities[i], noise);
-            // Ensure non-negative
-            if (NumOps.Compare(noisy[i], NumOps.Zero) < 0)
-            {
-                noisy[i] = ActiveLearningEngineOps.Tolerance<T>(1e-10);
-            }
-            sum = NumOps.Add(sum, noisy[i]);
-        }
-
-        // Renormalize
-        for (int i = 0; i < noisy.Length; i++)
-        {
-            noisy[i] = NumOps.Divide(noisy[i], sum);
-        }
-
-        return new Vector<T>(noisy);
     }
 
     private Vector<T> Softmax(Vector<T> logits)

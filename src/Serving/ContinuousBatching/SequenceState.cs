@@ -359,7 +359,9 @@ public class GenerationRequest<T>
     public IReadOnlyDictionary<int, float>? LogitBias { get; set; }
 
     /// <summary>
-    /// Repetition penalty (1.0 = no penalty).
+    /// Repetition penalty (1.0 = no penalty), as CTRL and Hugging Face <c>repetition_penalty</c> apply it: before
+    /// sampling, the logit of every token already in the sequence is divided by this value when positive and
+    /// multiplied by it when negative, so values above 1 discourage repeats. Must be positive and finite.
     /// </summary>
     public float RepetitionPenalty { get; set; } = 1.0f;
 

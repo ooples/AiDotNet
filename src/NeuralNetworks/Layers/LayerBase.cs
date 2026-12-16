@@ -10683,6 +10683,44 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
         DerivedTensorCacheGeneration.NoteMutated(tensor);
     }
 
+    /// <summary>
+    /// This layer's OWN trainable tensors (not its sub-layers'), materialized first, in registration order.
+    /// </summary>
+    /// <remarks>
+    /// Named-weight loading (<see cref="AiDotNet.ModelLoading.ParameterRegistry{T}"/>) reads these for layers whose
+    /// <see cref="GetWeights"/> is not overridden: a convolution registers [kernel, bias] and a normalization layer
+    /// [gamma, beta], which is PyTorch's (weight, bias) order for both.
+    /// </remarks>
+    internal IReadOnlyList<Tensor<T>> GetOwnTrainableTensorsForWeightLoading()
+    {
+        EnsureParametersMaterialized();
+        return _registeredTensors;
+    }
+
+    /// <summary>
+    /// Overwrites, in place, the values of the own trainable tensor at <paramref name="index"/> (in the order
+    /// <see cref="GetOwnTrainableTensorsForWeightLoading"/> returns) and tells the engine and the derived caches.
+    /// </summary>
+    /// <param name="index">Position of the tensor among this layer's own registered tensors.</param>
+    /// <param name="values">The new values, in the tensor's row-major order.</param>
+    internal void OverwriteOwnTrainableTensor(int index, ReadOnlySpan<T> values)
+    {
+        EnsureParametersMaterialized();
+        if (index < 0 || index >= _registeredTensors.Count)
+            throw new ArgumentOutOfRangeException(nameof(index), index,
+                $"{GetType().Name} has {_registeredTensors.Count} registered parameter tensors.");
+
+        var target = _registeredTensors[index];
+        if (values.Length != target.Length)
+            throw new ArgumentException(
+                $"{GetType().Name} parameter {index} holds {target.Length} values but {values.Length} were given.",
+                nameof(values));
+
+        values.CopyTo(target.AsWritableSpan());
+        InvalidateTrainableParameter(target);
+        BumpParameterEpoch();
+    }
+
     #region Derived Parameter Caching
 
     private readonly object _derivedParameterCacheLock = new();
@@ -11744,11 +11782,32 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
         AiDotNet.Onnx.OnnxGraphBuilder builder,
         AiDotNet.Onnx.OnnxLayerInputs inputs)
     {
-        throw new AiDotNet.Onnx.OnnxExportUnsupportedException(
-            GetType().Name,
-            "Add a ConvertToOnnx override to this layer type, or use the legacy " +
-            "AiDotNet.Onnx.OnnxExporter for the subset of layers it supports.");
+        if (builder is null) throw new ArgumentNullException(nameof(builder));
+        if (inputs is null) throw new ArgumentNullException(nameof(inputs));
+
+        return ConvertToOnnxCore(builder, inputs)
+            ?? throw new AiDotNet.Onnx.OnnxExportUnsupportedException(
+                GetType().Name,
+                "Add a ConvertToOnnx override to this layer type.");
     }
+
+    /// <summary>
+    /// The library's own converters for layer types whose public <see cref="ConvertToOnnx"/> is inherited from this
+    /// class. Returns <see langword="null"/> when the layer has no ONNX mapping, which makes
+    /// <see cref="ConvertToOnnx"/> throw <see cref="AiDotNet.Onnx.OnnxExportUnsupportedException"/>.
+    /// </summary>
+    /// <param name="builder">Graph the layer writes its nodes into.</param>
+    /// <param name="inputs">Named tensors flowing into this layer.</param>
+    internal virtual AiDotNet.Onnx.OnnxLayerOutputs? ConvertToOnnxCore(
+        AiDotNet.Onnx.OnnxGraphBuilder builder,
+        AiDotNet.Onnx.OnnxLayerInputs inputs) => null;
+
+    /// <summary>
+    /// The activation the forward pass applies: the vector activation when the layer has one, otherwise the scalar
+    /// activation (the same precedence as <c>ApplyActivation</c>). ONNX converters export this one, so a layer built
+    /// with a vector activation such as Softmax does not lose it.
+    /// </summary>
+    internal object? ActiveActivationForExport => VectorActivation ?? (object?)ScalarActivation;
 
     #endregion
 

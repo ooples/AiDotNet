@@ -1199,7 +1199,7 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
     /// <summary>
     /// Predicts a single value based on the input vector.
     /// </summary>
-    /// <param name="input">The input vector containing time and other regressor values.</param>
+    /// <param name="input">One row of the feature matrix <c>Predict</c> takes: the time to predict, followed by the values of the extra regressors at that time (at least 1 + RegressorCount values).</param>
     /// <returns>The predicted value for the given input.</returns>
     /// <remarks>
     /// <para>
@@ -1233,7 +1233,9 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
         int expectedLength = 1 + _prophetOptions.RegressorCount; // Time plus regressors
         if (input.Length < expectedLength)
         {
-            throw new ArgumentException($"Input vector length ({input.Length}) is too short. Expected at least {expectedLength} elements.");
+            throw new ArgumentException(
+                $"Input vector length ({input.Length}) is too short. Expected at least {expectedLength} elements: the time to predict followed by {_prophetOptions.RegressorCount} regressor value(s).",
+                nameof(input));
         }
 
         // Use the private implementation to make the actual prediction

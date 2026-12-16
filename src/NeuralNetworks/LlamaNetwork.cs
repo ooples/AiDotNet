@@ -508,30 +508,14 @@ internal sealed class LlamaNetwork<T>
     internal double[] InverseFrequencies(int sequenceLength = 0)
     {
         var c = Configuration;
-        int rd = c.RotaryDim, half = rd / 2;
-        var frequencies = new double[half];
+        int rd = c.RotaryDim;
         var factors = sequenceLength > c.RopeOriginalMaxPositions && c.LongRopeLongFactors is not null ? c.LongRopeLongFactors : c.LongRopeShortFactors;
-        for (int k = 0; k < half; k++) frequencies[k] = 1.0 / ((factors?[k] ?? 1.0) * Math.Pow(c.RopeTheta, 2.0 * k / rd));
-        if (c.RopeScalingFactor <= 0) return frequencies;
-        // Transformers 4.48.3 _compute_default_rope_parameters explicitly constructs float32 frequencies,
-        // even for a double or bfloat16 model. Retain the author's intermediate rounding through Llama-3 smoothing.
-        float lowWavelength = (float)(c.RopeOriginalMaxPositions / c.RopeLowFrequencyFactor);
-        float highWavelength = (float)(c.RopeOriginalMaxPositions / c.RopeHighFrequencyFactor);
-        for (int k = 0; k < half; k++)
-        {
-            float power = (float)Math.Pow((float)c.RopeTheta, (float)(2.0 * k / rd));
-            float f = 1f / ((float)(factors?[k] ?? 1.0) * power);
-            float wavelength = (float)(2 * Math.PI) / f;
-            float scaled = wavelength > lowWavelength ? f / (float)c.RopeScalingFactor : f;
-            if (!(wavelength < highWavelength) && !(wavelength > lowWavelength))
-            {
-                float smooth = (c.RopeOriginalMaxPositions / wavelength - (float)c.RopeLowFrequencyFactor)
-                    / (float)(c.RopeHighFrequencyFactor - c.RopeLowFrequencyFactor);
-                scaled = (1f - smooth) * scaled / (float)c.RopeScalingFactor + smooth * scaled;
-            }
-            frequencies[k] = scaled;
-        }
-        return frequencies;
+        // One implementation with the pretrained loaders' rope_scaling (RotaryFrequencies): the unscaled rule with
+        // LongRoPE's divisors, or the Llama 3 rule (float32 like transformers' _compute_default_rope_parameters).
+        return c.RopeScalingFactor <= 0
+            ? RotaryFrequencies.Default(c.RopeTheta, rd, factors)
+            : RotaryFrequencies.Llama3(c.RopeTheta, rd, c.RopeScalingFactor, c.RopeLowFrequencyFactor,
+                c.RopeHighFrequencyFactor, c.RopeOriginalMaxPositions, factors);
     }
 
     // LongRoPE's scale on cos and sin: √(1 + ln(s) / ln(original)) for the context extension s, 1 without one.
@@ -539,8 +523,7 @@ internal sealed class LlamaNetwork<T>
     {
         var c = Configuration;
         if (c.LongRopeShortFactors is null && c.LongRopeLongFactors is null) return 1.0;
-        double scale = (double)c.LongRopeMaxPositions / c.RopeOriginalMaxPositions;
-        return scale <= 1.0 ? 1.0 : Math.Sqrt(1 + Math.Log(scale) / Math.Log(c.RopeOriginalMaxPositions));
+        return RotaryFrequencies.LongRopeAttentionFactor((double)c.LongRopeMaxPositions / c.RopeOriginalMaxPositions, c.RopeOriginalMaxPositions);
     }
 
     /// <summary><see cref="Forward"/> for a decoder with a head: the hidden states and the logits, never null.</summary>
@@ -553,16 +536,7 @@ internal sealed class LlamaNetwork<T>
 
     // build_alibi_cache's slopes: 2^(−8k/n) for k = 1 … n, n the largest power of two ≤ heads, then 2^(−4(2k−1)/n) for
     // the remaining heads.
-    internal static double[] AlibiSlopes(int heads)
-    {
-        int n = 1 << (int)Math.Floor(Math.Log(heads, 2) + 1e-9);
-        var slopes = new double[heads];
-        double m0 = Math.Pow(2.0, -8.0 / n);
-        for (int k = 1; k <= n; k++) slopes[k - 1] = Math.Pow(m0, k);
-        double m1 = Math.Pow(2.0, -4.0 / n);
-        for (int k = 0; k < heads - n; k++) slopes[n + k] = Math.Pow(m1, 2.0 * k + 1);
-        return slopes;
-    }
+    internal static double[] AlibiSlopes(int heads) => AlibiSlopeHelper.ComputeSlopes(heads);
 
     private Tensor<T> Rotate(Tensor<T> x, Tensor<T> cos, Tensor<T> sin)
     {

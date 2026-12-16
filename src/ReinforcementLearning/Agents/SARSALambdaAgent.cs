@@ -64,9 +64,12 @@ public partial class SARSALambdaAgent<T> : ReinforcementLearningAgentBase<T>
     private Dictionary<string, Dictionary<int, T>> _qTable;
     private Dictionary<string, Dictionary<int, T>> _eligibilityTraces;
     private double _epsilon;
+    // The pending transition (s, a, r) of the current episode: its SARSA backup needs the next action a',
+    // which is only known at the next StoreExperience call. Null at the start of every episode.
     [Scratch]
-    private Vector<T> _lastState;
+    private Vector<T>? _lastState;
     private int _lastAction;
+    private T _lastReward;
 
     /// <summary>
     /// Initializes a new instance with default settings.
@@ -84,7 +87,8 @@ public partial class SARSALambdaAgent<T> : ReinforcementLearningAgentBase<T>
         _qTable = new Dictionary<string, Dictionary<int, T>>();
         _eligibilityTraces = new Dictionary<string, Dictionary<int, T>>();
         _epsilon = options.EpsilonStart;
-        _lastState = new Vector<T>(options.StateSize);
+        _lastState = null;
+        _lastReward = NumOps.Zero;
     }
 
     /// <inheritdoc />
@@ -110,43 +114,59 @@ public partial class SARSALambdaAgent<T> : ReinforcementLearningAgentBase<T>
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// SARSA(lambda) with accumulating traces (Sutton &amp; Barto 2018, Section 12.7): the call for step t
+    /// backs up the PREVIOUS pair (s_{t-1}, a_{t-1}) with its own reward r_{t-1}, using
+    /// delta = r_{t-1} + gamma * Q(s_t, a_t) - Q(s_{t-1}, a_{t-1}), because a_t is only known now. When
+    /// <paramref name="done"/> is true the current pair is backed up as well, toward its reward alone
+    /// (Q of a terminal state is zero), and the episode ends.
+    /// </remarks>
     public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState, bool done)
     {
-        if (_lastState != null)
+        int currentAction = ArgMax(action);
+        EnsureStateExists(state);
+        string currentKey = GetStateKey(state);
+
+        if (_lastState is not null)
         {
-            string stateKey = GetStateKey(_lastState);
-            string nextStateKey = GetStateKey(state);
-            int nextAction = ArgMax(action);
-
+            // Back up the pending pair: its successor pair (state, action) is now known.
+            string lastKey = GetStateKey(_lastState);
             EnsureStateExists(_lastState);
-            EnsureStateExists(state);
-
-            T currentQ = _qTable[stateKey][_lastAction];
-            T nextQ = _qTable[nextStateKey][nextAction];
-            T delta = NumOps.Add(reward, NumOps.Multiply(DiscountFactor, nextQ));
-            delta = NumOps.Subtract(delta, currentQ);
-
-            _eligibilityTraces[stateKey][_lastAction] = NumOps.Add(_eligibilityTraces[stateKey][_lastAction], NumOps.One);
-
-            var engine = AiDotNetEngine.Current;
-            T decayFactor = NumOps.Multiply(DiscountFactor, NumOps.FromDouble(_options.Lambda));
-            foreach (var s in _qTable.Keys.ToList())
-            {
-                // Whole-row update of this state: Q += lr * (delta * e), then e *= gamma * lambda.
-                var traces = RLTensorOps.Row(_eligibilityTraces[s], _options.ActionSize);
-                var qRow = RLTensorOps.Row(_qTable[s], _options.ActionSize);
-                RLTensorOps.Fill(_qTable[s], engine.Add(qRow, engine.Multiply(engine.Multiply(traces, delta), LearningRate)));
-                RLTensorOps.Fill(_eligibilityTraces[s], engine.Multiply(traces, decayFactor));
-            }
+            T target = NumOps.Add(_lastReward, NumOps.Multiply(DiscountFactor, _qTable[currentKey][currentAction]));
+            ApplyTdUpdate(lastKey, _lastAction, NumOps.Subtract(target, _qTable[lastKey][_lastAction]));
         }
-
-        _lastState = state;
-        _lastAction = ArgMax(action);
 
         if (done)
         {
+            // Terminal backup: Q(s', .) = 0, so the target is the reward alone.
+            ApplyTdUpdate(currentKey, currentAction, NumOps.Subtract(reward, _qTable[currentKey][currentAction]));
             ResetEpisode();
             _epsilon = Math.Max(_options.EpsilonEnd, _epsilon * _options.EpsilonDecay);
+            return;
+        }
+
+        _lastState = state;
+        _lastAction = currentAction;
+        _lastReward = reward;
+    }
+
+    /// <summary>
+    /// Accumulates the trace of (stateKey, actionIndex), then applies Q += lr * delta * e and
+    /// e *= gamma * lambda to every visited state.
+    /// </summary>
+    private void ApplyTdUpdate(string stateKey, int actionIndex, T delta)
+    {
+        _eligibilityTraces[stateKey][actionIndex] = NumOps.Add(_eligibilityTraces[stateKey][actionIndex], NumOps.One);
+
+        var engine = AiDotNetEngine.Current;
+        T decayFactor = NumOps.Multiply(DiscountFactor, NumOps.FromDouble(_options.Lambda));
+        foreach (var s in _qTable.Keys.ToList())
+        {
+            // Whole-row update of this state: Q += lr * (delta * e), then e *= gamma * lambda.
+            var traces = RLTensorOps.Row(_eligibilityTraces[s], _options.ActionSize);
+            var qRow = RLTensorOps.Row(_qTable[s], _options.ActionSize);
+            RLTensorOps.Fill(_qTable[s], engine.Add(qRow, engine.Multiply(engine.Multiply(traces, delta), LearningRate)));
+            RLTensorOps.Fill(_eligibilityTraces[s], engine.Multiply(traces, decayFactor));
         }
     }
 
@@ -178,7 +198,7 @@ public partial class SARSALambdaAgent<T> : ReinforcementLearningAgentBase<T>
     /// <inheritdoc />
     public override Dictionary<string, T> GetMetrics() => new Dictionary<string, T> { ["states_visited"] = NumOps.FromDouble(_qTable.Count), ["epsilon"] = NumOps.FromDouble(_epsilon) };
     /// <inheritdoc />
-    public override void ResetEpisode() { _lastState = new Vector<T>(_options.StateSize); foreach (var s in _eligibilityTraces.Keys.ToList()) { for (int a = 0; a < _options.ActionSize; a++) _eligibilityTraces[s][a] = NumOps.Zero; } }
+    public override void ResetEpisode() { _lastState = null; _lastReward = NumOps.Zero; foreach (var s in _eligibilityTraces.Keys.ToList()) { for (int a = 0; a < _options.ActionSize; a++) _eligibilityTraces[s][a] = NumOps.Zero; } }
     /// <inheritdoc />
     public override Vector<T> Predict(Vector<T> input) => SelectAction(input, false);
     public Task<Vector<T>> PredictAsync(Vector<T> input) => Task.FromResult(Predict(input));

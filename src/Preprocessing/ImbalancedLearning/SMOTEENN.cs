@@ -94,7 +94,9 @@ public class SMOTEENN<T> : IResamplingStrategy<T>
         int? seed = null)
     {
         _smote = new SMOTE<T>(samplingStrategy, kNeighborsSMOTE, seed);
-        _enn = new EditedNearestNeighbors<T>(kNeighborsENN);
+        // imbalanced-learn SMOTEENN cleans every class (EditedNearestNeighbours(sampling_strategy="all")), so noisy
+        // synthetic minority points are removed too, and SMOTE's balanced output is never rejected.
+        _enn = new EditedNearestNeighbors<T>(kNeighborsENN) { CleanAllClasses = true };
     }
 
     /// <summary>

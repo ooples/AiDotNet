@@ -185,7 +185,8 @@ public class EvaluationTieReferenceTests
             new[] { origin + 1, origin + 2, origin }, new[] { origin, origin + 1, origin + 2 }));
         Assert.Equal(-1.0, new MatthewsCorrelationCoefficientMetric<double>(3).Compute(
             new[] { 2.0, 3 }, new[] { 3.0, 2 }));
-        Assert.Equal(0.0, new MatthewsCorrelationCoefficientMetric<double>().Compute(
+        // sklearn.metrics.matthews_corrcoef([2, 3], [3, 2]) = -1: two labels swapped is perfect anti-correlation.
+        Assert.Equal(-1.0, new MatthewsCorrelationCoefficientMetric<double>().Compute(
             new[] { 2.0, 3 }, new[] { 3.0, 2 }));
     }
 

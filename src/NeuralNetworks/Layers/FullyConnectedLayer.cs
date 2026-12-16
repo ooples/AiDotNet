@@ -813,4 +813,38 @@ public partial class FullyConnectedLayer<T> : LayerBase<T>, IShapeContract
         outputChannelsOrFeatures = outDim > 0 ? outDim : inputChannelsOrFeatures;
         return fIn * fOut + (UseBias ? fOut : 0L);
     }
+
+    /// <summary>
+    /// Emits <c>y = x·Wᵀ + b</c> (<c>Gemm</c> for a rank-2 input, <c>MatMul</c> + <c>Add</c> otherwise) followed by
+    /// the layer's activation.
+    /// </summary>
+    /// <param name="builder">Graph the layer writes its nodes into.</param>
+    /// <param name="inputs">The <c>[..., input]</c> tensor flowing into this layer.</param>
+    /// <returns>The <c>[..., output]</c> tensor after the activation.</returns>
+    /// <exception cref="AiDotNet.Onnx.OnnxExportUnsupportedException">The activation has no ONNX mapping.</exception>
+    internal override AiDotNet.Onnx.OnnxLayerOutputs? ConvertToOnnxCore(
+        AiDotNet.Onnx.OnnxGraphBuilder builder,
+        AiDotNet.Onnx.OnnxLayerInputs inputs)
+    {
+        if (_weights.Shape.Length != 2 || _weights.Shape[0] == 0 || _weights.Shape[1] == 0)
+        {
+            throw new InvalidOperationException(
+                "Cannot export FullyConnectedLayer to ONNX before its weights are allocated; run a forward pass first.");
+        }
+
+        int outputSize = _weights.Shape[0];
+        int inputSize = _weights.Shape[1];
+        // The weights are stored [output, input]; the exported initializer is their [input, output] transpose.
+        var weightsFlat = Engine.TensorTranspose(_weights).Contiguous().Cast<float>().ToVector().ToArray();
+        var biasFlat = UseBias
+            ? _biases.Contiguous().Cast<float>().ToVector().GetSubVector(0, outputSize).ToArray()
+            : new float[outputSize];
+
+        var linearOut = AiDotNet.Onnx.OnnxLayerGraphExport.EmitLinear(
+            builder, inputs.Primary, weightsFlat, biasFlat, inputSize, outputSize, "fc");
+
+        var activated = AiDotNet.Onnx.OnnxLayerGraphExport.EmitActivation<T>(
+            builder, ActiveActivationForExport, linearOut, "FullyConnectedLayer");
+        return new AiDotNet.Onnx.OnnxLayerOutputs(activated);
+    }
 }

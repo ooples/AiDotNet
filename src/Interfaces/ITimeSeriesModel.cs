@@ -56,12 +56,40 @@ public interface ITimeSeriesModel<T> : IFullModel<T, Matrix<T>, Vector<T>>
     /// <summary>
     /// Predicts a single value based on the provided input vector.
     /// </summary>
-    /// <param name="input">The input vector containing features for prediction.</param>
+    /// <param name="input">The input vector, in the layout the implementing model documents on its own
+    /// <c>PredictSingle</c>.</param>
     /// <returns>The predicted value for the given input.</returns>
+    /// <exception cref="System.ArgumentException">Thrown when <paramref name="input"/> does not have the length or
+    /// layout the model takes.</exception>
     /// <remarks>
     /// <para>
     /// This method generates a single prediction based on the input vector, providing a 
     /// convenient way to get individual predictions without creating a matrix.
+    /// </para>
+    /// <para>
+    /// <b>The meaning of <paramref name="input"/> is model-specific</b>, and each implementation documents it. The
+    /// layouts in use are:
+    /// </para>
+    /// <list type="bullet">
+    /// <item><description>a history of observed values, oldest first, whose next value is predicted (AR);</description></item>
+    /// <item><description>a window of the most recent values, oldest first (the neural forecasters: N-BEATS, N-HiTS,
+    /// DLinear, NLinear, TiDE, TFT, Informer, Autoformer, DeepAR, Chronos, DeepANT), whose next value is predicted;
+    /// N-BEATS takes exactly LookbackWindow values and N-HiTS at least that many;</description></item>
+    /// <item><description>lagged values, newest first (ARIMA, and SARIMA followed by recent errors), or the lagged
+    /// values of every variable followed by the index of the variable to predict (VAR, VARMA);</description></item>
+    /// <item><description>one row of the feature matrix <c>Predict</c> takes: a time index, or exogenous regressors
+    /// (ARMA, ARIMAX, structural, state-space, smoothing, decomposition and transfer-function models, Prophet,
+    /// spectral analysis);</description></item>
+    /// <item><description>a window to score, for the anomaly detectors (the returned value is an anomaly score).</description></item>
+    /// </list>
+    /// <para>
+    /// An input of the wrong length is rejected with an <see cref="System.ArgumentException"/>. To forecast the values
+    /// after a history, use <c>Forecast(history, steps)</c> (on models derived from <c>TimeSeriesModelBase</c>), whose
+    /// input is the observed history, oldest first. That needs no other input, so it is not available to every
+    /// configuration: a model fitted with exogenous regressors (BSTS with regressors, NeuralNetworkARIMA with
+    /// exogenous variables) or on several series (multivariate StateSpace, VAR) throws there, and is forecast through
+    /// its exogenous or multivariate prediction API instead (<c>Predict</c> with the future regressor rows, or the
+    /// model's multivariate <c>Forecast</c>).
     /// </para>
     /// <para><b>For Beginners:</b> This lets you get a prediction for a single point in time
     /// rather than a whole series of predictions at once. It's like asking "What's the forecast

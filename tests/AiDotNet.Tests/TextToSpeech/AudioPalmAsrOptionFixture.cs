@@ -42,12 +42,32 @@ internal static class AudioPalmAsrOptionFixture
 
     internal static long? ObserveSynthesis<T>(AiDotNet.TextToSpeech.MultiModal.AudioPaLM<T> model, string option)
     {
+        if (option == "SamplingSeed") return ObserveSampledSpeech(model);
         if (option != "VoicePromptSeconds") return null;
         var prompt = (Tensor<T>)model.Core.GetType().GetMethod("VoicePrompt",
             System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
             .Invoke(model.Core, new object[] { AudioPaLMFixture.Tones<T>(.25) })!;
         var ops = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
         return TtsPaperNumerics.Fingerprint(new[] { (double)prompt.Length }.Concat(prompt.Select(ops.ToDouble)));
+    }
+
+    /// <summary>
+    /// The audio tokens the TTS task samples for a fixed text, then the waveform they render to.
+    /// </summary>
+    /// <remarks>
+    /// The sampled tokens are observed directly: the fixture's detokenizer codec is never trained, and SoundStream's
+    /// residual codebooks are all zero until k-means fits them on a first training batch (as in the reference), so its
+    /// waveform reads only how many tokens were sampled, never which. Observed through the waveform alone, the seed was
+    /// visible only when it happened to move the end token (issue #2934).
+    /// </remarks>
+    internal static long ObserveSampledSpeech<T>(AiDotNet.TextToSpeech.MultiModal.AudioPaLM<T> model)
+    {
+        var ops = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
+        var text = model.TokenizeText("hello");
+        var generated = model.Generate(model.TaskPrefix("[TTS English]", text), audioOutput: true);
+        var waveform = model.Predict(new Tensor<T>(new[] { text.Length }, new Vector<T>(text.Select(id => ops.FromDouble(id)).ToArray())));
+        return TtsPaperNumerics.Fingerprint(new[] { (double)generated.Length }.Concat(generated.Select(id => (double)id))
+            .Concat(waveform.Select(ops.ToDouble)));
     }
 
     internal static void Train<T>(AiDotNet.SpeechRecognition.LLMIntegrated.AudioPaLM<T> model)

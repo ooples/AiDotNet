@@ -70,6 +70,10 @@ namespace AiDotNet.Tokenization.Algorithms
         private readonly bool _addBosToken;
         private readonly string? _bosToken;
 
+        // The tokenizer.json stages around BPE (normalizer, pre-tokenization, byte fallback, post-processor,
+        // decoders) when the tokenizer was loaded from one; null keeps the plain behavior of the public constructor.
+        private readonly BpePipelineOptions? _pipeline;
+
         /// <summary>
         /// Creates a new BPE tokenizer with the specified vocabulary and merge rules.
         /// </summary>
@@ -131,6 +135,23 @@ namespace AiDotNet.Tokenization.Algorithms
             // Default GPT-2 pattern for pre-tokenization
             pattern ??= @"'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+";
             _patternRegex = new Regex(pattern, RegexOptions.Compiled, RegexTimeout);
+        }
+
+        /// <summary>
+        /// Creates a BPE tokenizer that runs the stages of a Hugging Face tokenizer.json around BPE.
+        /// </summary>
+        internal BpeTokenizer(
+            IVocabulary vocabulary,
+            Dictionary<(string, string), int> merges,
+            SpecialTokens specialTokens,
+            string? pattern,
+            bool byteLevel,
+            IEnumerable<string>? specialTokenStrings,
+            BpePipelineOptions pipeline)
+            : this(vocabulary, merges, specialTokens, pattern, byteLevel, specialTokenStrings)
+        {
+            Guard.NotNull(pipeline);
+            _pipeline = pipeline;
         }
 
         /// <summary>
@@ -346,12 +367,33 @@ namespace AiDotNet.Tokenization.Algorithms
                 return new List<string>();
 
             var tokens = new List<string>();
+            TokenizeCore(text, tokens, offsets: null);
+            return tokens;
+        }
 
+        /// <inheritdoc />
+        /// <remarks>
+        /// Exact offsets from the tokenization itself: byte-level pieces map their bytes back to the characters
+        /// they encode (a piece holding part of a multi-byte character covers that whole character, as Hugging Face
+        /// reports), and normalized text maps back through its alignment.
+        /// </remarks>
+        private protected override List<(int Start, int End)> ComputeTokenOffsets(string text, List<string> tokens)
+        {
+            var recomputed = new List<string>(tokens.Count);
+            var offsets = new List<(int Start, int End)>(tokens.Count);
+            TokenizeCore(text, recomputed, offsets);
+            return offsets;
+        }
+
+        // Splits on added tokens (emitted verbatim, matched on the raw text as Hugging Face does) and runs the spans
+        // between them through normalization, pre-tokenization and BPE.
+        private void TokenizeCore(string text, List<string> tokens, List<(int Start, int End)>? offsets)
+        {
             // No added tokens: run the whole text through BPE.
             if (_specialSplitRegex is null)
             {
-                TokenizeChunk(text, tokens);
-                return tokens;
+                TokenizeChunk(text, 0, text, tokens, offsets);
+                return;
             }
 
             // Split on added/control tokens, emitting each verbatim and BPE-ing only the spans between them.
@@ -360,43 +402,220 @@ namespace AiDotNet.Tokenization.Algorithms
             {
                 if (m.Index > last)
                 {
-                    TokenizeChunk(text.Substring(last, m.Index - last), tokens);
+                    TokenizeChunk(text.Substring(last, m.Index - last), last, text, tokens, offsets);
                 }
 
                 tokens.Add(m.Value);
+                offsets?.Add((m.Index, m.Index + m.Length));
                 last = m.Index + m.Length;
             }
 
             if (last < text.Length)
             {
-                TokenizeChunk(text.Substring(last), tokens);
+                TokenizeChunk(text.Substring(last), last, text, tokens, offsets);
             }
-
-            return tokens;
         }
 
-        // Runs one span of ordinary text (no added tokens) through pattern pre-tokenization and BPE.
-        private void TokenizeChunk(string text, List<string> tokens)
+        // Runs one span of ordinary text (no added tokens), which starts at chunkOffset in the input, through the
+        // normalizer, pre-tokenization and BPE.
+        private void TokenizeChunk(
+            string chunk, int chunkOffset, string fullText, List<string> tokens, List<(int Start, int End)>? offsets)
         {
-            var matches = _patternRegex.Matches(text);
-            foreach (var rawWord in matches.Cast<Match>().Select(m => m.Value))
+            // The alignment is only built when offsets are requested or a normalizer rewrites the text.
+            AlignedText? aligned = null;
+            string normalized = chunk;
+            bool normalize = _pipeline is { Normalizers.Count: > 0 };
+            if (offsets is not null || normalize)
             {
-                // Byte-level BPE maps each pre-token into the GPT-2 byte alphabet before merging, so the
-                // symbols and merges share the same space as the vocabulary. Char-level BPE merges directly.
-                var word = _byteLevel ? ToByteLevel(rawWord) : rawWord;
-
-                // Check cache
-                if (_cache.TryGetValue(word, out var cachedTokens))
+                var current = AlignedText.FromOriginal(chunk, chunkOffset);
+                if (_pipeline is not null)
                 {
-                    tokens.AddRange(cachedTokens);
+                    foreach (var step in _pipeline.Normalizers)
+                        current = step.Apply(current, chunkOffset == 0);
+                }
+
+                aligned = current;
+                normalized = current.Text;
+            }
+
+            foreach (var (index, length) in PreTokenize(normalized))
+            {
+                var rawWord = normalized.Substring(index, length);
+                if (_byteLevel)
+                    EncodeByteLevelWord(rawWord, index, aligned, fullText, tokens, offsets);
+                else
+                    EncodeCharacterWord(rawWord, index, aligned, fullText, tokens, offsets);
+            }
+        }
+
+        // The words BPE runs over: the pre-tokenizer regex matches, the whole segment when the tokenizer.json has no
+        // pre-tokenizer (Llama, Mistral), or the Metaspace words.
+        private IEnumerable<(int Index, int Length)> PreTokenize(string normalized)
+        {
+            if (normalized.Length == 0)
+                yield break;
+
+            var mode = _pipeline?.PreTokenization ?? BpePreTokenization.Regex;
+            if (mode == BpePreTokenization.WholeText)
+            {
+                yield return (0, normalized.Length);
+                yield break;
+            }
+
+            if (mode == BpePreTokenization.MetaspaceSplit)
+            {
+                string replacement = _pipeline?.MetaspaceReplacement ?? "\u2581";
+                int wordStart = 0;
+                while (wordStart < normalized.Length)
+                {
+                    int next = replacement.Length == 0
+                        ? -1
+                        : normalized.IndexOf(replacement, wordStart + 1, StringComparison.Ordinal);
+                    int wordEnd = next < 0 ? normalized.Length : next;
+                    yield return (wordStart, wordEnd - wordStart);
+                    wordStart = wordEnd;
+                }
+
+                yield break;
+            }
+
+            foreach (Match m in _patternRegex.Matches(normalized))
+            {
+                if (m.Length > 0)
+                    yield return (m.Index, m.Length);
+            }
+        }
+
+        // Byte-level BPE maps each pre-token into the GPT-2 byte alphabet before merging, so the symbols and merges
+        // share the same space as the vocabulary.
+        private void EncodeByteLevelWord(
+            string rawWord, int wordIndex, AlignedText? aligned, string fullText,
+            List<string> tokens, List<(int Start, int End)>? offsets)
+        {
+            var pieces = GetBpe(ToByteLevel(rawWord));
+            if (offsets is null || aligned is null)
+            {
+                tokens.AddRange(pieces);
+                return;
+            }
+
+            // The character range of rawWord each UTF-8 byte belongs to.
+            int byteCount = Encoding.UTF8.GetByteCount(rawWord);
+            var byteCharStart = new int[byteCount];
+            var byteCharEnd = new int[byteCount];
+            int b = 0;
+            for (int i = 0; i < rawWord.Length;)
+            {
+                int n = char.IsHighSurrogate(rawWord[i]) && i + 1 < rawWord.Length && char.IsLowSurrogate(rawWord[i + 1]) ? 2 : 1;
+                int count = Encoding.UTF8.GetByteCount(rawWord.Substring(i, n));
+                for (int k = 0; k < count && b < byteCount; k++, b++)
+                {
+                    byteCharStart[b] = i;
+                    byteCharEnd[b] = i + n;
+                }
+
+                i += n;
+            }
+
+            int pos = 0;
+            foreach (var piece in pieces)
+            {
+                tokens.Add(piece);
+                int first = Math.Min(pos, byteCount - 1);
+                int lastByte = Math.Min(pos + piece.Length - 1, byteCount - 1);
+                offsets.Add(MapOffsets(aligned, wordIndex + byteCharStart[first], wordIndex + byteCharEnd[lastByte], fullText));
+                pos += piece.Length;
+            }
+        }
+
+        // Character-level BPE merges directly. With a tokenizer.json, a piece the vocabulary lacks becomes its
+        // <0xNN> byte pieces (byte_fallback) or the unknown token, consecutive unknowns fusing (fuse_unk).
+        private void EncodeCharacterWord(
+            string rawWord, int wordIndex, AlignedText? aligned, string fullText,
+            List<string> tokens, List<(int Start, int End)>? offsets)
+        {
+            var pieces = GetBpe(rawWord);
+            var pipeline = _pipeline;
+            bool lastWasUnknown = false;
+            int pos = 0;
+            foreach (var piece in pieces)
+            {
+                int start = pos;
+                pos += piece.Length;
+                var offset = offsets is null || aligned is null
+                    ? (0, 0)
+                    : MapOffsets(aligned, wordIndex + start, wordIndex + pos, fullText);
+
+                if (pipeline is not null && !Vocabulary.ContainsToken(piece))
+                {
+                    if (pipeline.ByteFallback)
+                    {
+                        var byteTokens = Encoding.UTF8.GetBytes(piece)
+                            .Select(value => "<0x" + value.ToString("X2", System.Globalization.CultureInfo.InvariantCulture) + ">")
+                            .ToList();
+                        if (byteTokens.All(Vocabulary.ContainsToken))
+                        {
+                            foreach (var byteToken in byteTokens)
+                            {
+                                tokens.Add(byteToken);
+                                offsets?.Add(offset);
+                            }
+
+                            lastWasUnknown = false;
+                            continue;
+                        }
+                    }
+
+                    // An unknown symbol is the model's unk_token (as the tokenizers BPE model emits); with fuse_unk a
+                    // run of unknowns is one unk_token whose span grows. Its raw text is never kept, so it cannot
+                    // resolve to an unrelated vocabulary entry.
+                    if (pipeline.FuseUnknown && lastWasUnknown && tokens.Count > 0)
+                    {
+                        if (offsets is not null && offsets.Count > 0)
+                            offsets[offsets.Count - 1] = (offsets[offsets.Count - 1].Start, offset.Item2);
+                        continue;
+                    }
+
+                    tokens.Add(SpecialTokens.UnkToken);
+                    offsets?.Add(offset);
+                    lastWasUnknown = true;
                     continue;
                 }
 
-                // Apply BPE
-                var bpeTokens = BpeEncode(word);
-                _cache[word] = bpeTokens;
-                tokens.AddRange(bpeTokens);
+                tokens.Add(piece);
+                offsets?.Add(offset);
+                lastWasUnknown = false;
             }
+        }
+
+        // Maps a normalized range [start, end) back to the original text; trim_offsets drops the whitespace a token
+        // carries (RoBERTa reports "Ġworld" as the word only).
+        private (int Start, int End) MapOffsets(AlignedText aligned, int start, int end, string fullText)
+        {
+            if (aligned.Text.Length == 0 || end <= start)
+                return (0, 0);
+
+            int originalStart = aligned.Start[start];
+            int originalEnd = Math.Max(originalStart, aligned.End[end - 1]);
+            if (_pipeline?.TrimOffsets == true)
+            {
+                while (originalStart < originalEnd && char.IsWhiteSpace(fullText[originalStart]))
+                    originalStart++;
+                while (originalEnd > originalStart && char.IsWhiteSpace(fullText[originalEnd - 1]))
+                    originalEnd--;
+            }
+
+            return (originalStart, originalEnd);
+        }
+
+        private List<string> GetBpe(string word)
+        {
+            if (_cache.TryGetValue(word, out var cachedTokens))
+                return cachedTokens;
+
+            var bpeTokens = BpeEncode(word);
+            _cache[word] = bpeTokens;
+            return bpeTokens;
         }
 
         /// <summary>
@@ -407,8 +626,15 @@ namespace AiDotNet.Tokenization.Algorithms
             if (word.Length == 0)
                 return new List<string>();
 
-            // Start with character-level tokens
-            var tokens = word.Select(c => c.ToString()).ToList();
+            // Start with character-level tokens. A tokenizer.json model starts from Unicode characters, so a
+            // surrogate pair is one symbol (as in Hugging Face) and byte fallback sees the whole character.
+            var tokens = new List<string>(word.Length);
+            for (int i = 0; i < word.Length;)
+            {
+                int n = _pipeline is not null && char.IsHighSurrogate(word[i]) && i + 1 < word.Length && char.IsLowSurrogate(word[i + 1]) ? 2 : 1;
+                tokens.Add(word.Substring(i, n));
+                i += n;
+            }
 
             while (tokens.Count > 1)
             {
@@ -458,6 +684,17 @@ namespace AiDotNet.Tokenization.Algorithms
         /// </summary>
         protected override List<string> AddSpecialTokensToSequence(List<string> tokens)
         {
+            // A tokenizer.json post-processor (RobertaProcessing / BertProcessing cls + sep, or the TemplateProcessing
+            // "single" template) decides the specials around the sequence, as in Hugging Face.
+            if (_pipeline?.PostProcessorPrefix is { } prefix && _pipeline.PostProcessorSuffix is { } suffix)
+            {
+                var wrapped = new List<string>(prefix.Count + tokens.Count + suffix.Count);
+                wrapped.AddRange(prefix);
+                wrapped.AddRange(tokens);
+                wrapped.AddRange(suffix);
+                return wrapped;
+            }
+
             if (_addBosToken && !string.IsNullOrEmpty(_bosToken))
             {
                 var withBos = new List<string>(tokens.Count + 1) { (_bosToken ?? throw new InvalidOperationException("_bosToken is null where it is required.")) };
@@ -478,6 +715,16 @@ namespace AiDotNet.Tokenization.Algorithms
         {
             if (tokens == null || tokens.Count == 0)
                 return string.Empty;
+
+            // The tokenizer.json decoders run in order whenever the file has any (e.g. Llama's Replace "\u2581" -> " ",
+            // ByteFallback, Fuse, Strip; GPT-2's ByteLevel; or a ByteLevel followed by a Replace).
+            if (_pipeline?.Decoders is { Count: > 0 } decoders)
+            {
+                var decoded = new List<string>(tokens);
+                foreach (var step in decoders)
+                    decoded = step.Apply(decoded);
+                return string.Concat(decoded);
+            }
 
             if (!_byteLevel)
             {
