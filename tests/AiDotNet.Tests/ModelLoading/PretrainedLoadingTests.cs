@@ -1308,6 +1308,44 @@ namespace AiDotNet.Tests.ModelLoading
             finally { Directory.Delete(dir, recursive: true); }
         }
 
+        [Fact]
+        public void ConfigureModel_PretrainedSource_StopsGenerationOnEveryConfigEosId()
+        {
+            // Llama 3 style: eos_token_id lists <|end_of_text|> and <|eot_id|>; generation must stop on both,
+            // not just the first (#2950 follow-up).
+            string dir = Path.Combine(Path.GetTempPath(), "adn_multi_eos_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            try
+            {
+                var configJson = JObject.Parse(TinyConfigJson(tie: true));
+                configJson["eos_token_id"] = new JArray(7, 9);
+                File.WriteAllText(Path.Combine(dir, "config.json"), configJson.ToString());
+                var weights = TinyWeights(TinyConfig(tie: true), includeLmHead: false);
+                WriteSafetensors(Path.Combine(dir, "model.safetensors"), weights.TensorNames.ToDictionary(name => name, name =>
+                {
+                    var values = weights.ReadAsDouble(name).Select(value => (float)value).ToArray();
+                    return (new[] { values.Length }, values);
+                }));
+                var source = PretrainedSource.Safetensors(dir);
+
+                var (_, eosTokenIds) = PretrainedLoader<double>.LoadWithEosTokenIdsAsync(source).GetAwaiter().GetResult();
+                Assert.Equal(new[] { 7, 9 }, eosTokenIds);
+
+                var result = new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+                    .ConfigureModel(source)
+                    .BuildForInference();
+                Assert.Equal(new[] { 7, 9 }, result.GenerationStopTokenIds);
+
+                // A hand-supplied model afterwards has no config, so the earlier checkpoint's ids no longer apply.
+                var rebuilt = new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+                    .ConfigureModel(source)
+                    .ConfigureModel(PretrainedLoader<double>.Load(source))
+                    .BuildForInference();
+                Assert.Empty(rebuilt.GenerationStopTokenIds);
+            }
+            finally { Directory.Delete(dir, recursive: true); }
+        }
+
         // Minimal safetensors writer (F32) for the round-trip tests.
         private static void WriteSafetensors(string path, Dictionary<string, (int[] shape, float[] data)> tensors)
         {

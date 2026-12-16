@@ -39,6 +39,7 @@ public sealed class LocalEngineChatClient<T> : IChatClient<T>
     private readonly IGenerationTokenizer _tokenizer;
     private readonly IChatPromptTemplate _template;
     private readonly LocalEngineOptions _options;
+    private readonly HashSet<int> _stopTokenIds;
 
     /// <summary>
     /// Initializes a new local engine.
@@ -48,6 +49,7 @@ public sealed class LocalEngineChatClient<T> : IChatClient<T>
     /// <param name="template">The chat prompt template. <c>null</c> uses <see cref="ChatMlPromptTemplate"/>.</param>
     /// <param name="options">Engine settings. <c>null</c> uses defaults.</param>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="model"/> or <paramref name="tokenizer"/> is <c>null</c>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <see cref="LocalEngineOptions.StopTokenIds"/> contains a negative id.</exception>
     public LocalEngineChatClient(
         ICausalLanguageModel<T> model,
         IGenerationTokenizer tokenizer,
@@ -60,6 +62,11 @@ public sealed class LocalEngineChatClient<T> : IChatClient<T>
         _tokenizer = tokenizer;
         _template = template ?? new ChatMlPromptTemplate();
         _options = options ?? new LocalEngineOptions();
+        _options.Validate();
+
+        // The options' list (when set) replaces the tokenizer's, as an explicit generate(eos_token_id=[...]) does in
+        // Hugging Face; otherwise every end token the tokenizer reports stops generation, not just the first.
+        _stopTokenIds = new HashSet<int>(_options.StopTokenIds ?? tokenizer.StopTokenIds);
     }
 
     /// <inheritdoc/>
@@ -172,7 +179,7 @@ public sealed class LocalEngineChatClient<T> : IChatClient<T>
                 next = null;
             }
 
-            if (next is null || next.Value == _tokenizer.EosTokenId)
+            if (next is null || _stopTokenIds.Contains(next.Value))
             {
                 finishReason = ChatFinishReason.Stop;
                 break;
@@ -256,7 +263,7 @@ public sealed class LocalEngineChatClient<T> : IChatClient<T>
             cancellationToken.ThrowIfCancellationRequested();
 
             var next = NextToken(context, generated, sampler, sampling);
-            if (next is null || next.Value == _tokenizer.EosTokenId)
+            if (next is null || _stopTokenIds.Contains(next.Value))
             {
                 // null = the constraint reached a terminal state; either way generation is complete.
                 return ChatFinishReason.Stop;
@@ -293,7 +300,7 @@ public sealed class LocalEngineChatClient<T> : IChatClient<T>
             cancellationToken.ThrowIfCancellationRequested();
 
             var next = PickToken(generated, logits, sampler, sampling);
-            if (next is null || next.Value == _tokenizer.EosTokenId)
+            if (next is null || _stopTokenIds.Contains(next.Value))
             {
                 return ChatFinishReason.Stop;
             }
@@ -390,7 +397,7 @@ public sealed class LocalEngineChatClient<T> : IChatClient<T>
                 var logProbabilities = LogSoftmax(_model.NextTokenLogits(context), allowed);
                 foreach (var (tokenId, logProbability) in TopTokens(logProbabilities, beamWidth))
                 {
-                    var finished = tokenId == _tokenizer.EosTokenId;
+                    var finished = _stopTokenIds.Contains(tokenId);
                     var tokens = new List<int>(beam.Tokens);
                     if (!finished)
                     {

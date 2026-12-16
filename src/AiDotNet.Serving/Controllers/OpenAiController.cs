@@ -460,6 +460,9 @@ public sealed class OpenAiController : ControllerBase
         public int[] PromptTokenIds { get; set; } = Array.Empty<int>();
         public int PromptTokenCount => PromptTokenIds.Length;
         public int? EosTokenId { get; set; }
+
+        // Every end token the model's config declares besides the tokenizer's EOS (Llama 3 lists two).
+        public List<int> StopTokenIds { get; set; } = new();
     }
 
     /// <summary>Resolves model, tokenizer, and generation capability, or returns an OpenAI error.</summary>
@@ -505,7 +508,8 @@ public sealed class OpenAiController : ControllerBase
             ModelName = modelName,
             NumericType = info.NumericType,
             Tokenizer = tokenizer,
-            EosTokenId = eos >= 0 ? eos : null
+            EosTokenId = eos >= 0 ? eos : null,
+            StopTokenIds = new List<int>(_tokenizers.GetStopTokenIds(modelName))
         };
         return true;
     }
@@ -525,6 +529,7 @@ public sealed class OpenAiController : ControllerBase
             TopK = topK ?? 0,
             MinP = minP ?? 0.0,
             EosTokenId = ctx.EosTokenId,
+            StopTokenIds = ctx.StopTokenIds,
             Constraint = StructuredOutputFactory.Build(responseFormat, ctx.Tokenizer, ctx.EosTokenId ?? -1),
             LogitBias = ParseLogitBias(logitBias),
             FrequencyPenalty = frequencyPenalty ?? 0.0,

@@ -314,6 +314,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     {
         _trainingCore.ConfigureModel(model);
         _model = _trainingCore.Model;
+        // A hand-supplied model has no config; stop ids from an earlier ConfigureModel(PretrainedSource) don't apply.
+        _generationStopTokenIds = Array.Empty<int>();
         return this;
     }
 
@@ -1713,6 +1715,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 : null,
             PostprocessingPipeline = _postprocessingPipeline,
             Tokenizer = _tokenizer,
+            GenerationStopTokenIds = _generationStopTokenIds,
             TokenizationConfig = _tokenizationConfig,
             ProgramSynthesisModel = _programSynthesisModel,
             ProgramSynthesisServingClient = _programSynthesisServingClient,
@@ -2105,6 +2108,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             GraphStore = _graphStore,
             HybridGraphRetriever = _hybridGraphRetriever,
             Tokenizer = _tokenizer,
+            GenerationStopTokenIds = _generationStopTokenIds,
             TokenizationConfig = _tokenizationConfig,
             ProgramSynthesisModel = _programSynthesisModel,
             ProgramSynthesisServingClient = _programSynthesisServingClient,
@@ -2409,6 +2413,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             GraphStore = _graphStore,
             HybridGraphRetriever = _hybridGraphRetriever,
             Tokenizer = _tokenizer,
+            GenerationStopTokenIds = _generationStopTokenIds,
             TokenizationConfig = _tokenizationConfig,
             ProgramSynthesisModel = _programSynthesisModel,
             ProgramSynthesisServingClient = _programSynthesisServingClient,
@@ -2830,6 +2835,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             GraphStore = _graphStore,
             HybridGraphRetriever = _hybridGraphRetriever,
             Tokenizer = _tokenizer,
+            GenerationStopTokenIds = _generationStopTokenIds,
             TokenizationConfig = _tokenizationConfig,
             ProgramSynthesisModel = _programSynthesisModel,
             ProgramSynthesisServingClient = _programSynthesisServingClient,
@@ -3117,7 +3123,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             // Reattach tokenizer if configured
             if (_tokenizer != null)
             {
-                result.AttachTokenizer(_tokenizer, _tokenizationConfig);
+                result.AttachTokenizer(_tokenizer, _tokenizationConfig, _generationStopTokenIds);
             }
 
             return result;

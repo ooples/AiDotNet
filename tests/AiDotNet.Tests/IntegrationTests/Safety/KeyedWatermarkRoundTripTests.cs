@@ -80,6 +80,8 @@ internal static class WatermarkFixtures
     {
         public int EosTokenId => Vocabulary - 1;
 
+        public IReadOnlyList<int> StopTokenIds => EosTokenId >= 0 ? new[] { EosTokenId } : Array.Empty<int>();
+
         public IReadOnlyList<int> Encode(string text) =>
             text.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries)
                 .Select(w => int.Parse(w.Substring(1), CultureInfo.InvariantCulture)).ToList();
