@@ -65719,6 +65719,7 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.Safety.Text.ClassifierToxicityDetector`1.#ctor(System.Double,System.Int32)</Target>
+    <Target>M:AiDotNet.Agentic.Models.Local.TokenizerGenerationAdapter.#ctor(AiDotNet.Tokenization.Interfaces.ITokenizer)</Target>
     <Left>lib/net10.0/AiDotNet.dll</Left>
     <Right>lib/net10.0/AiDotNet.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
@@ -65733,6 +65734,7 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.Safety.Text.ClassifierToxicityDetector`1.#ctor(System.Double,System.Int32)</Target>
+    <Target>M:AiDotNet.Agentic.Models.Local.TokenizerGenerationAdapter.#ctor(AiDotNet.Tokenization.Interfaces.ITokenizer)</Target>
     <Left>lib/net8.0/AiDotNet.dll</Left>
     <Right>lib/net8.0/AiDotNet.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
@@ -65740,6 +65742,14 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainer`1.Train(AiDotNet.Tensors.LinearAlgebra.Tensor{`0},AiDotNet.Tensors.LinearAlgebra.Tensor{`0},System.Int32,System.Double,System.Boolean)</Target>
+    <Target>M:AiDotNet.Agentic.Models.Local.TokenizerGenerationAdapter.#ctor(AiDotNet.Tokenization.Interfaces.ITokenizer)</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0006</DiagnosticId>
+    <Target>P:AiDotNet.Agentic.Models.Local.IGenerationTokenizer.StopTokenIds</Target>
     <Left>lib/net10.0/AiDotNet.dll</Left>
     <Right>lib/net10.0/AiDotNet.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
@@ -65754,6 +65764,8 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainer`1.Train(AiDotNet.Tensors.LinearAlgebra.Tensor{`0},AiDotNet.Tensors.LinearAlgebra.Tensor{`0},System.Int32,System.Double,System.Boolean)</Target>
+    <DiagnosticId>CP0006</DiagnosticId>
+    <Target>P:AiDotNet.Agentic.Models.Local.IGenerationTokenizer.StopTokenIds</Target>
     <Left>lib/net8.0/AiDotNet.dll</Left>
     <Right>lib/net8.0/AiDotNet.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
@@ -65768,6 +65780,8 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.get_AsyncTransfers</Target>
+    <DiagnosticId>CP0006</DiagnosticId>
+    <Target>P:AiDotNet.Agentic.Models.Local.IGenerationTokenizer.StopTokenIds</Target>
     <Left>lib/net471/AiDotNet.dll</Left>
     <Right>lib/net471/AiDotNet.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>

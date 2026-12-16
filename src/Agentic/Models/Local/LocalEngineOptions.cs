@@ -49,4 +49,33 @@ public sealed class LocalEngineOptions
     /// <see cref="LocalEngineChatClient{T}.GetResponseAsync"/>; streaming always decodes token-by-token.
     /// </summary>
     public int? BeamWidth { get; set; }
+
+    /// <summary>
+    /// Gets or sets the token ids that end generation, like Hugging Face <c>generate(eos_token_id=[...])</c>.
+    /// Generation stops as soon as the model produces any of them. <c>null</c> (the default) uses the tokenizer's
+    /// <see cref="IGenerationTokenizer.StopTokenIds"/>, which for a Hugging Face checkpoint holds every id in its
+    /// config's <c>eos_token_id</c> list. A non-null list replaces that set entirely; an empty list disables
+    /// token-based stopping, so only the length limit and stop sequences end a reply.
+    /// </summary>
+    public IReadOnlyList<int>? StopTokenIds { get; set; }
+
+    /// <summary>
+    /// Checks that the settings are usable, throwing on the first invalid value.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// Thrown when <see cref="StopTokenIds"/> contains a negative id.
+    /// </exception>
+    public void Validate()
+    {
+        if (StopTokenIds is { } stopTokenIds)
+        {
+            foreach (var id in stopTokenIds)
+            {
+                if (id < 0)
+                {
+                    throw new ArgumentOutOfRangeException(nameof(StopTokenIds), id, "Stop token ids must be non-negative.");
+                }
+            }
+        }
+    }
 }

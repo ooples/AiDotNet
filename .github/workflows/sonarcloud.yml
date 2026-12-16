@@ -4656,6 +4656,9 @@ jobs:
     env:
       AIDOTNET_DIRECTGPU_BACKENDS: cuda
       CUDA_DEVICE_ORDER: PCI_BUS_ID
+      # The GPU runner's .env pins CUDA_VISIBLE_DEVICES to one card for single-GPU jobs;
+      # this job needs both, so clear the pin (an empty value unsets it on Windows).
+      CUDA_VISIBLE_DEVICES: ''
     defaults:
       run:
         shell: pwsh
