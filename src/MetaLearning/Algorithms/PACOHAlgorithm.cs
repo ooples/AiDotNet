@@ -1,4 +1,4 @@
-using AiDotNet.Attributes;
+﻿using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
@@ -70,6 +70,9 @@ public partial class PACOHAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
     /// <summary>Prior log-variance (meta-learned). Per-parameter log(σ²).</summary>
     [AiDotNet.Attributes.TrainableParameter]
     private Vector<T> _priorLogVar;
+
+    /// <summary>The learned prior log-variance log sigma_P^2, one entry per parameter.</summary>
+    internal Vector<T> PriorLogVariance => _priorLogVar;
 
     // Not readonly: re-derived from the meta-model when a restore installs one of another width (RebuildForMetaModel).
     private int _paramDim;
