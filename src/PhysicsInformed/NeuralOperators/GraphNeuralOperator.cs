@@ -55,6 +55,15 @@ namespace AiDotNet.PhysicsInformed.NeuralOperators
     /// - Material science (crystal structures)
     /// - Climate modeling (irregular Earth grids)
     /// - Particle systems
+    ///
+    /// Architecture (Li et al. 2020): the message-passing layers run at the hidden width (the first one also lifts
+    /// the input features to it), and a pointwise linear projection Q maps each node's hidden features to the
+    /// architecture's output width, so predictions have <c>OutputSize</c> features per node.
+    ///
+    /// The graph: <see cref="SetAdjacencyMatrix"/> sets the graph that <c>Train</c>, <c>Predict</c> and
+    /// <see cref="Forward(Tensor{T})"/> use, so the operator trains on the graph it is applied to. Without one they
+    /// use the identity graph, under which no messages pass between nodes. <see cref="Forward(Tensor{T}, Tensor{T})"/>
+    /// takes a graph per call.
     /// </remarks>
     /// <example>
     /// <code>
@@ -85,8 +94,14 @@ namespace AiDotNet.PhysicsInformed.NeuralOperators
         private readonly int _numMessagePassingLayers;
         private readonly int _hiddenDim;
         private readonly int _inputDim;
+        private readonly int _outputDim;
         private readonly bool _normalizeAdjacency;
         private readonly List<GraphConvolutionalLayer<T>> _graphLayers;
+
+        // The graph set through SetAdjacencyMatrix, row-major [nodes, nodes] and before normalization; null means the
+        // identity graph. Plain values rather than a tensor so it is persisted as model state (a clone or a saved and
+        // loaded copy keeps it) without joining the parameter vector, whose width must not depend on the graph.
+        private double[]? _graphValues;
         private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
         private readonly bool _usesDefaultOptimizer;
 
@@ -137,6 +152,8 @@ namespace AiDotNet.PhysicsInformed.NeuralOperators
                 throw new ArgumentOutOfRangeException(nameof(options), "Input dimension must be positive.");
             }
 
+            // Q projects to the architecture's output width; an architecture without one keeps the hidden width.
+            _outputDim = architecture.OutputSize > 0 ? architecture.OutputSize : _hiddenDim;
             _normalizeAdjacency = _options.NormalizeAdjacency;
             _graphLayers = new List<GraphConvolutionalLayer<T>>();
             _optimizer = optimizer
@@ -163,9 +180,11 @@ namespace AiDotNet.PhysicsInformed.NeuralOperators
                 _graphLayers.Add(layer);
             }
 
-            // Register all graph layers in the unified Layers list
+            // Register all graph layers in the unified Layers list, then the pointwise projection Q.
             foreach (var layer in _graphLayers)
                 Layers.Add(layer);
+
+            Layers.Add(new FullyConnectedLayer<T>(_hiddenDim, _outputDim, (IActivationFunction<T>?)null));
         }
 
         /// <summary>
@@ -186,8 +205,7 @@ namespace AiDotNet.PhysicsInformed.NeuralOperators
             }
 
             int numNodes = input.Rank == 2 ? input.Shape[0] : input.Shape[1];
-            var adjacency = CreateIdentityAdjacency(numNodes);
-            return Forward(input, adjacency);
+            return Forward(input, GraphFor(numNodes));
         }
 
         /// <summary>
@@ -213,8 +231,7 @@ namespace AiDotNet.PhysicsInformed.NeuralOperators
                 }
 
                 int numNodes = input.Rank == 2 ? input.Shape[0] : input.Shape[1];
-                var adjacency = CreateIdentityAdjacency(numNodes);
-                var predicted = Forward(input, adjacency);
+                var predicted = Forward(input, GraphFor(numNodes));
                 return input.Rank == 2 ? predicted.GetSlice(0) : predicted;
             }
             finally
@@ -241,8 +258,10 @@ namespace AiDotNet.PhysicsInformed.NeuralOperators
             }
 
             int numNodes = input.Rank == 2 ? input.Shape[0] : input.Shape[1];
-            var adjacency = CreateIdentityAdjacency(numNodes);
-            return Forward(input, adjacency);
+            var predicted = Forward(input, GraphFor(numNodes));
+
+            // A [nodes, features] input trains against a [nodes, outputs] target, so drop the batch axis Forward adds.
+            return input.Rank == 2 ? Engine.Reshape(predicted, new[] { numNodes, _outputDim }) : predicted;
         }
 
         /// <inheritdoc />
@@ -262,8 +281,7 @@ namespace AiDotNet.PhysicsInformed.NeuralOperators
             }
 
             int numNodes = input.Rank == 2 ? input.Shape[0] : input.Shape[1];
-            var adjacency = CreateIdentityAdjacency(numNodes);
-            var preparedAdjacency = PrepareAdjacency(adjacency, input.Rank == 2 ? 1 : input.Shape[0]);
+            var preparedAdjacency = PrepareAdjacency(GraphFor(numNodes), input.Rank == 2 ? 1 : input.Shape[0]);
 
             var activations = new Dictionary<string, Tensor<T>>();
             var features = input.Rank == 2 ? AddBatchDimension(input) : input;
@@ -273,6 +291,9 @@ namespace AiDotNet.PhysicsInformed.NeuralOperators
                 features = _graphLayers[i].Forward(features);
                 activations[$"Layer_{i}_{_graphLayers[i].GetType().Name}"] = features.Clone();
             }
+
+            features = Project(features);
+            activations[$"Layer_{_graphLayers.Count}_{nameof(FullyConnectedLayer<T>)}"] = features.Clone();
             return activations;
         }
 
@@ -288,7 +309,7 @@ namespace AiDotNet.PhysicsInformed.NeuralOperators
         public override Vector<T> GetGradients()
         {
             var gradients = new List<T>();
-            foreach (var layer in _graphLayers)
+            foreach (var layer in Layers)
             {
                 var layerGradients = layer.GetParameterGradients();
                 if (layerGradients.Length > 0)
@@ -302,7 +323,7 @@ namespace AiDotNet.PhysicsInformed.NeuralOperators
 
         private void ClearGradients()
         {
-            foreach (var layer in _graphLayers)
+            foreach (var layer in Layers)
             {
                 layer.ClearGradients();
             }
@@ -336,7 +357,7 @@ namespace AiDotNet.PhysicsInformed.NeuralOperators
             }
 
             int numNodes = input.Rank == 2 ? input.Shape[0] : input.Shape[1];
-            int outputDim = _hiddenDim;
+            int outputDim = _outputDim;
 
             if (expectedOutput.Rank == 2)
             {
@@ -379,6 +400,8 @@ namespace AiDotNet.PhysicsInformed.NeuralOperators
                 {
                     { "MessagePassingLayers", _numMessagePassingLayers },
                     { "HiddenDimension", _hiddenDim },
+                    { "OutputDimension", _outputDim },
+                    { "HasGraph", _graphValues is not null },
                     { "ParameterCount", GetParameterCount() }
                 },
                 ModelDataProvider = () => Serialize()
@@ -411,12 +434,76 @@ namespace AiDotNet.PhysicsInformed.NeuralOperators
                 features = layer.Forward(features);
             }
 
-            return features;
+            return Project(features);
         }
 
-        private Tensor<T> CreateIdentityAdjacency(int numNodes)
+        /// <summary>
+        /// Sets the graph that <c>Train</c>, <c>Predict</c> and <see cref="Forward(Tensor{T})"/> use.
+        /// </summary>
+        /// <param name="adjacencyMatrix">
+        /// A square <c>[nodes, nodes]</c> adjacency matrix, normalized as the options say
+        /// (<see cref="GraphNeuralOperatorOptions.NormalizeAdjacency"/>); <c>null</c> returns to the identity graph.
+        /// </param>
+        /// <exception cref="ArgumentException">The matrix is not square and rank 2.</exception>
+        /// <remarks>
+        /// <para>
+        /// Without a graph, Train and Predict use the identity adjacency, under which a graph layer sees only each
+        /// node's own features and the operator is a per-node network. Set the graph before training so the
+        /// operator learns to pass messages along the edges it will be applied to. Inputs must then have this many
+        /// nodes: <c>[nodes, features]</c>, or <c>[batch, nodes, features]</c> for several feature sets on the same graph.
+        /// </para>
+        /// <para>A clone or a saved and loaded copy keeps the graph.</para>
+        /// <para><b>For Beginners:</b> The adjacency matrix says which nodes are connected (for a mesh, which points
+        /// share an edge). Set it once, then train and predict as usual.</para>
+        /// </remarks>
+        public void SetAdjacencyMatrix(Tensor<T>? adjacencyMatrix)
         {
-            return Engine.TensorEye<T>(numNodes);
+            if (adjacencyMatrix is not null
+                && (adjacencyMatrix.Rank != 2 || adjacencyMatrix.Shape[0] != adjacencyMatrix.Shape[1]))
+            {
+                throw new ArgumentException(
+                    $"The adjacency matrix must be square [nodes, nodes]; got [{string.Join(", ", adjacencyMatrix.Shape.ToArray())}].",
+                    nameof(adjacencyMatrix));
+            }
+
+            _graphValues = adjacencyMatrix?.Cast<double>().ToArray();
+        }
+
+        /// <summary>The graph set through <see cref="SetAdjacencyMatrix"/>, or the identity graph without one.</summary>
+        private Tensor<T> GraphFor(int numNodes)
+        {
+            var values = _graphValues;
+            if (values is null)
+            {
+                return Engine.TensorEye<T>(numNodes);
+            }
+
+            int graphNodes = (int)Math.Round(Math.Sqrt(values.Length));
+            if (graphNodes != numNodes)
+            {
+                throw new ArgumentException(
+                    $"The input has {numNodes} nodes but the adjacency matrix set through SetAdjacencyMatrix covers {graphNodes}.");
+            }
+
+            return new Tensor<double>(values, new[] { numNodes, numNodes }).Cast<T>();
+        }
+
+        /// <summary>
+        /// The pointwise projection Q of Li et al. (2020): the same linear map from the hidden width to the output
+        /// width applied to every node of <c>[batch, nodes, hidden]</c>.
+        /// </summary>
+        private Tensor<T> Project(Tensor<T> features)
+        {
+            var projection = Layers.Count > 0 ? Layers[Layers.Count - 1] as FullyConnectedLayer<T> : null;
+            if (projection is null)
+            {
+                throw new InvalidOperationException("The output projection has not been initialized.");
+            }
+
+            int batch = features.Shape[0];
+            int nodes = features.Shape[1];
+            var flat = Engine.Reshape(features, new[] { batch * nodes, features.Shape[2] });
+            return Engine.Reshape(projection.Forward(flat), new[] { batch, nodes, _outputDim });
         }
 
         private Tensor<T> AddBatchDimension(Tensor<T> tensor)

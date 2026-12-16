@@ -22,11 +22,9 @@ namespace AiDotNet.PhysicsInformed;
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// For Beginners:
-/// This trainer provides GPU-accelerated training methods for PINNs.
-/// It can significantly speed up training by:
-/// 1. Processing large batches of collocation points in parallel
-/// 2. Performing matrix operations on the GPU
-/// 3. Using asynchronous data transfers to overlap computation
+/// This trainer runs a PINN's training loop and records its history. Every tensor operation runs on the
+/// process-wide engine (<c>AiDotNetEngine.Current</c>), so training is GPU-accelerated exactly when a GPU engine is
+/// installed; <see cref="IsUsingGpu"/> says whether that is the case.
 ///
 /// Usage:
 /// ```csharp
@@ -38,10 +36,10 @@ namespace AiDotNet.PhysicsInformed;
 ///     Array.Empty&lt;IBoundaryCondition&lt;double&gt;&gt;());
 ///
 /// var trainer = new GpuPINNTrainer&lt;double&gt;(myPinn);
-/// var history = trainer.Train(epochs: 10000, learningRate: 0.001);
+/// var history = trainer.Train(dataInputs, dataOutputs, epochs: 10000, learningRate: 0.001);
 /// ```
 ///
-/// The trainer automatically falls back to CPU if GPU is not available.
+/// Without a GPU engine the same training runs on the CPU engine.
 /// </remarks>
 public class GpuPINNTrainer<T>
 {
@@ -57,9 +55,10 @@ public class GpuPINNTrainer<T>
     public PhysicsInformedNeuralNetwork<T> Network => _pinn;
 
     /// <summary>
-    /// Gets whether GPU is currently being used for training.
+    /// Gets whether training runs on the GPU: GPU use is enabled, initialized and not released, and the process-wide
+    /// engine is a GPU engine now (the engine can change after initialization).
     /// </summary>
-    public bool IsUsingGpu => _useGpu && _gpuInitialized;
+    public bool IsUsingGpu => _useGpu && _gpuInitialized && IsGpuSupported(AiDotNetEngine.Current);
 
     /// <summary>
     /// Gets the current training options.
@@ -77,7 +76,7 @@ public class GpuPINNTrainer<T>
     {
         Guard.NotNull(pinn);
         _pinn = pinn;
-        _options = options ?? GpuPINNTrainingOptions.Default;
+        _options = options ?? new GpuPINNTrainingOptions();
         _numOps = MathHelper.GetNumericOperations<T>();
         _gpuInitialized = false;
         _useGpu = false;
@@ -145,30 +144,67 @@ public class GpuPINNTrainer<T>
     }
 
     /// <summary>
-    /// Trains the PINN with GPU acceleration.
+    /// Trains the PINN on the process-wide engine.
     /// </summary>
     /// <param name="dataInputs">Initial/boundary data inputs (required: the MSE_u term).</param>
     /// <param name="dataOutputs">Initial/boundary data outputs (required).</param>
-    /// <param name="epochs">Number of training epochs.</param>
-    /// <param name="learningRate">Learning rate for optimization.</param>
-    /// <param name="verbose">Whether to print progress.</param>
-    /// <returns>Training history with loss values per epoch.</returns>
+    /// <param name="epochs">Number of training epochs: one optimizer step of the PINN each.</param>
+    /// <param name="learningRate">
+    /// The learning rate of every step of this run, applied to the PINN's optimizer before each epoch; <c>null</c>
+    /// (the default) keeps the optimizer's own rate and schedule.
+    /// </param>
+    /// <returns>Training history with the loss of every epoch.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="dataInputs"/> or <paramref name="dataOutputs"/> is null.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="learningRate"/> is not a positive, finite number.</exception>
+    /// <exception cref="NotSupportedException">
+    /// A learning rate is given but the PINN's optimizer does not derive from
+    /// <c>GradientBasedOptimizerBase</c>, so its rate cannot be set.
+    /// </exception>
     public GpuTrainingHistory<T> Train(
         Tensor<T>? dataInputs = null,
         Tensor<T>? dataOutputs = null,
         int epochs = 10000,
-        double learningRate = 0.001,
-        bool verbose = true)
+        double? learningRate = null)
     {
+        // MSE_u of Raissi et al. (2019) runs over the initial and boundary data. Without data this trained on
+        // 64 zero inputs with zero targets, which pinned u(0) = 0 whatever the problem.
+        var trainInputs = dataInputs
+            ?? throw new ArgumentNullException(nameof(dataInputs), "PINN training needs initial/boundary data inputs.");
+        var trainOutputs = dataOutputs
+            ?? throw new ArgumentNullException(nameof(dataOutputs), "PINN training needs initial/boundary data outputs.");
+
+        GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>? rateTarget = null;
+        if (learningRate is double rate)
+        {
+            if (double.IsNaN(rate) || double.IsInfinity(rate) || rate <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(learningRate), rate, "The learning rate must be positive and finite.");
+            }
+
+            rateTarget = _pinn.TrainingOptimizer as GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>
+                ?? throw new NotSupportedException(
+                    $"The PINN's optimizer ({_pinn.TrainingOptimizer.GetType().Name}) does not expose a settable learning rate; " +
+                    "configure the rate on the optimizer and call Train without one.");
+        }
+
+        bool onGpu = IsGpuSupported(AiDotNetEngine.Current);
+        if (onGpu && !_options.EnableGpu)
+        {
+            System.Diagnostics.Trace.TraceWarning(
+                "[GpuPINNTrainer] EnableGpu is false, but the process-wide engine is a GPU engine, so training runs on the GPU. " +
+                "Switch the process to the CPU engine to train on the CPU.");
+        }
+
         var history = new GpuTrainingHistory<T>();
         var stopwatch = new Stopwatch();
 
         if (_options.VerboseLogging)
         {
-            Console.WriteLine($"[GpuPINNTrainer] Starting training: {epochs} epochs, GPU={IsUsingGpu}");
+            Console.WriteLine($"[GpuPINNTrainer] Starting training: {epochs} epochs, GPU={onGpu}, " +
+                              $"learning rate={(learningRate.HasValue ? learningRate.Value.ToString("G6") : "optimizer default")}");
         }
 
-        // Track peak memory during training
+        // Peak growth of the managed heap, sampled after every epoch while training runs.
         long initialMemory = GC.GetTotalMemory(false);
         long peakMemory = initialMemory;
 
@@ -176,30 +212,27 @@ public class GpuPINNTrainer<T>
 
         try
         {
-            // Train the PINN using tape-based training for each epoch
-            var pinnLosses = new List<T>();
-            // MSE_u of Raissi et al. (2019) runs over the initial and boundary data. Without data this trained on
-            // 64 zero inputs with zero targets, which pinned u(0) = 0 whatever the problem.
-            var trainInputs = dataInputs
-                ?? throw new ArgumentNullException(nameof(dataInputs), "PINN training needs initial/boundary data inputs.");
-            var trainOutputs = dataOutputs
-                ?? throw new ArgumentNullException(nameof(dataOutputs), "PINN training needs initial/boundary data outputs.");
             for (int epoch = 0; epoch < epochs; epoch++)
             {
-                _pinn.Train(trainInputs, trainOutputs);
-                pinnLosses.Add(_pinn.GetLastLoss());
-            }
+                // Set before every step: the optimizer may otherwise restore its own schedule's rate.
+                if (rateTarget is not null && learningRate is double stepRate)
+                {
+                    rateTarget.SetScheduledLearningRate(stepRate);
+                }
 
-            // Copy results to GPU-aware history and track memory growth
-            foreach (var loss in pinnLosses)
-            {
+                _pinn.Train(trainInputs, trainOutputs);
+                T loss = _pinn.GetLastLoss();
                 history.AddEpoch(loss);
 
-                // Track peak memory growth during training
                 long currentMemory = GC.GetTotalMemory(false);
                 if (currentMemory > peakMemory)
                 {
                     peakMemory = currentMemory;
+                }
+
+                if (_options.VerboseLogging)
+                {
+                    Console.WriteLine($"[GpuPINNTrainer] Epoch {epoch + 1}/{epochs}: loss = {_numOps.ToDouble(loss):G6}");
                 }
             }
 
@@ -210,7 +243,7 @@ public class GpuPINNTrainer<T>
                 history.KernelTimings["AverageEpochMs"] = stopwatch.ElapsedMilliseconds / epochs;
             }
 
-            history.UseGpuAcceleration = IsUsingGpu;
+            history.UseGpuAcceleration = onGpu;
             history.PeakManagedMemoryBytes = peakMemory - initialMemory;
         }
         finally

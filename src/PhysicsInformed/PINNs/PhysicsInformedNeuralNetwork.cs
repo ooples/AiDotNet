@@ -115,6 +115,9 @@ namespace AiDotNet.PhysicsInformed.PINNs
         /// </summary>
         protected PhysicsInformedLoss<T> PhysicsLoss => _physicsLoss;
         private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
+
+        /// <summary>The optimizer <c>Train</c> steps, for trainers that set its learning rate per step.</summary>
+        internal IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> TrainingOptimizer => _optimizer;
         private readonly bool _usesDefaultOptimizer;
 
         // Collocation points [numPoints, inputDim] where the PDE residual is enforced

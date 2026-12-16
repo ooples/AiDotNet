@@ -575,62 +575,7 @@ public class PhysicsInformedExtendedIntegrationTests
         var opts = new GpuPINNTrainingOptions();
 
         Assert.True(opts.EnableGpu);
-        Assert.NotNull(opts.GpuConfig);
-        Assert.Equal(1024, opts.BatchSizeGpu);
-        Assert.True(opts.ParallelDerivativeComputation);
-        Assert.Equal(1000, opts.MinPointsForGpu);
-        Assert.True(opts.AsyncTransfers);
-        Assert.False(opts.UseMixedPrecision);
-        Assert.True(opts.UsePinnedMemory);
         Assert.False(opts.VerboseLogging);
-        Assert.Equal(2, opts.NumStreams);
-    }
-
-    [Fact(Timeout = 120000)]
-    public async Task GpuPINNTrainingOptions_Default_MatchesConstructor()
-    {
-        var opts = GpuPINNTrainingOptions.Default;
-
-        Assert.True(opts.EnableGpu);
-        Assert.Equal(1024, opts.BatchSizeGpu);
-        Assert.Equal(2, opts.NumStreams);
-    }
-
-    [Fact(Timeout = 120000)]
-    public async Task GpuPINNTrainingOptions_HighEnd_LargeBatchSize()
-    {
-        var opts = GpuPINNTrainingOptions.HighEnd;
-
-        Assert.Equal(4096, opts.BatchSizeGpu);
-        Assert.True(opts.ParallelDerivativeComputation);
-        Assert.True(opts.AsyncTransfers);
-        Assert.True(opts.UseMixedPrecision);
-        Assert.True(opts.UsePinnedMemory);
-        Assert.Equal(4, opts.NumStreams);
-        Assert.Equal(GpuUsageLevel.Aggressive, opts.GpuConfig.UsageLevel);
-    }
-
-    [Fact(Timeout = 120000)]
-    public async Task GpuPINNTrainingOptions_LowMemory_SmallBatchSize()
-    {
-        var opts = GpuPINNTrainingOptions.LowMemory;
-
-        Assert.Equal(256, opts.BatchSizeGpu);
-        Assert.True(opts.ParallelDerivativeComputation);
-        Assert.False(opts.AsyncTransfers);
-        Assert.False(opts.UseMixedPrecision);
-        Assert.False(opts.UsePinnedMemory);
-        Assert.Equal(1, opts.NumStreams);
-        Assert.Equal(GpuUsageLevel.Conservative, opts.GpuConfig.UsageLevel);
-    }
-
-    [Fact(Timeout = 120000)]
-    public async Task GpuPINNTrainingOptions_CpuOnly_DisablesGpu()
-    {
-        var opts = GpuPINNTrainingOptions.CpuOnly;
-
-        Assert.False(opts.EnableGpu);
-        Assert.Equal(GpuDeviceType.CPU, opts.GpuConfig.DeviceType);
     }
 
     [Fact(Timeout = 120000)]
@@ -639,25 +584,11 @@ public class PhysicsInformedExtendedIntegrationTests
         var opts = new GpuPINNTrainingOptions
         {
             EnableGpu = false,
-            BatchSizeGpu = 512,
-            ParallelDerivativeComputation = false,
-            MinPointsForGpu = 500,
-            AsyncTransfers = false,
-            UseMixedPrecision = true,
-            UsePinnedMemory = false,
-            VerboseLogging = true,
-            NumStreams = 8
+            VerboseLogging = true
         };
 
         Assert.False(opts.EnableGpu);
-        Assert.Equal(512, opts.BatchSizeGpu);
-        Assert.False(opts.ParallelDerivativeComputation);
-        Assert.Equal(500, opts.MinPointsForGpu);
-        Assert.False(opts.AsyncTransfers);
-        Assert.True(opts.UseMixedPrecision);
-        Assert.False(opts.UsePinnedMemory);
         Assert.True(opts.VerboseLogging);
-        Assert.Equal(8, opts.NumStreams);
     }
 
     #endregion

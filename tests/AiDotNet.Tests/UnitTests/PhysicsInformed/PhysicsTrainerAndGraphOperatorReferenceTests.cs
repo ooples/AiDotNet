@@ -1,0 +1,118 @@
+using System;
+using System.Linq;
+using System.Threading.Tasks;
+using AiDotNet.Enums;
+using AiDotNet.NeuralNetworks;
+using AiDotNet.PhysicsInformed;
+using AiDotNet.PhysicsInformed.Interfaces;
+using AiDotNet.PhysicsInformed.NeuralOperators;
+using AiDotNet.PhysicsInformed.Options;
+using AiDotNet.PhysicsInformed.PDEs;
+using AiDotNet.PhysicsInformed.PINNs;
+using AiDotNet.Tensors.LinearAlgebra;
+using Xunit;
+
+namespace AiDotNet.Tests.UnitTests.PhysicsInformed;
+
+/// <summary>
+/// Regression checks for issue #2975: the graph neural operator's output width and graph, and the PINN trainer's
+/// learning rate.
+/// </summary>
+public class PhysicsTrainerAndGraphOperatorReferenceTests
+{
+    private static NeuralNetworkArchitecture<double> Architecture(int inputSize, int outputSize) =>
+        new NeuralNetworkArchitecture<double>(
+            inputType: InputType.OneDimensional,
+            taskType: NeuralNetworkTaskType.Regression,
+            inputSize: inputSize,
+            outputSize: outputSize);
+
+    private static GraphNeuralOperator<double> SmallOperator() =>
+        new GraphNeuralOperator<double>(
+            Architecture(2, 3), options: new GraphNeuralOperatorOptions { HiddenDim = 8, NumLayers = 2, InputDim = 2 });
+
+    private static Tensor<double> Features() =>
+        new Tensor<double>(new[] { 0.5, -0.2, 0.1, 0.9, -0.7, 0.3, 0.4, 0.4, -0.1, -0.6 }, new[] { 5, 2 });
+
+    [Fact(Timeout = 120000)]
+    public async Task GraphOperator_OutputHasTheArchitectureWidth_AndTrainsOnIt()
+    {
+        // Old code: outputs had the hidden width (8), so Predict gave [5, 8] and Train rejected a [5, 3] target.
+        // Li et al. (2020) end with a pointwise projection Q from the hidden width to the output width.
+        var gno = SmallOperator();
+        var x = Features();
+
+        var predicted = gno.Predict(x);
+        Assert.Equal(new[] { 5, 3 }, predicted.Shape.ToArray());
+
+        var target = new Tensor<double>(Enumerable.Range(0, 15).Select(i => 0.1 * i).ToArray(), new[] { 5, 3 });
+        gno.Train(x, target);
+        Assert.Equal(new[] { 5, 3 }, gno.Predict(x).Shape.ToArray());
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task GraphOperator_SetAdjacencyMatrix_IsUsedByPredict()
+    {
+        // Old code: Train and Predict always used the identity graph, so edges never reached the operator.
+        var gno = SmallOperator();
+        var x = Features();
+        var adjacency = new Tensor<double>(new double[]
+        {
+            0, 1, 0, 0, 1,
+            1, 0, 1, 0, 0,
+            0, 1, 0, 1, 0,
+            0, 0, 1, 0, 1,
+            1, 0, 0, 1, 0
+        }, new[] { 5, 5 });
+
+        var identityPrediction = gno.Predict(x).ToArray();
+        var expected = gno.Forward(x, adjacency).ToArray();
+
+        gno.SetAdjacencyMatrix(adjacency);
+        var graphPrediction = gno.Predict(x).ToArray();
+
+        Assert.Equal(expected.Length, graphPrediction.Length);
+        for (int i = 0; i < expected.Length; i++)
+        {
+            Assert.Equal(expected[i], graphPrediction[i], 12);
+        }
+
+        Assert.True(identityPrediction.Zip(graphPrediction, (a, b) => Math.Abs(a - b)).Max() > 1e-9,
+            "The graph must change the prediction.");
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task GpuPinnTrainer_LearningRate_ReachesTheOptimizer()
+    {
+        // Old code: Train ignored learningRate, so 1e-9 and a large rate gave the same loss history.
+        double tinyChange = RelativeLossChange(1e-9);
+        double largeChange = RelativeLossChange(0.05);
+
+        Assert.True(tinyChange < 1e-5, $"At lr 1e-9 the loss moved by {tinyChange:G4} (relative).");
+        Assert.True(largeChange > 1e-3, $"At lr 0.05 the loss moved by only {largeChange:G4} (relative).");
+    }
+
+    private static double RelativeLossChange(double learningRate)
+    {
+        var pinn = new PhysicsInformedNeuralNetwork<double>(
+            Architecture(2, 1),
+            new HeatEquation<double>(thermalDiffusivity: 0.1),
+            Array.Empty<IBoundaryCondition<double>>(),
+            options: new PhysicsInformedNeuralNetworkOptions { NumCollocationPoints = 16 });
+        var trainer = new GpuPINNTrainer<double>(pinn);
+
+        var inputs = new Tensor<double>(new[]
+        {
+            0.0, 0.0, 0.25, 0.0, 0.5, 0.0, 0.75, 0.0,
+            1.0, 0.0, 0.0, 0.5, 1.0, 0.5, 0.5, 1.0
+        }, new[] { 8, 2 });
+        var outputs = new Tensor<double>(new[] { 0.0, 0.7071, 1.0, 0.7071, 0.0, 0.0, 0.0, 0.5 }, new[] { 8, 1 });
+
+        var history = trainer.Train(inputs, outputs, epochs: 6, learningRate: learningRate);
+
+        Assert.Equal(6, history.Losses.Count);
+        double first = history.Losses[0];
+        double last = history.Losses[history.Losses.Count - 1];
+        return Math.Abs(last - first) / Math.Max(Math.Abs(first), 1e-12);
+    }
+}
