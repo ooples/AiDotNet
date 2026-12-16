@@ -115,6 +115,11 @@ public partial class StableCascadeModel<T> : LatentDiffusionModelBase<T>
 
     private const int CASCADE_LATENT_CHANNELS = 24;
     private const int CASCADE_STAGE_B_LATENT_CHANNELS = 4;
+
+    /// <summary>
+    /// Denoising steps of the Stage B decoder (diffusers' <c>StableCascadeDecoderPipeline</c> default).
+    /// </summary>
+    private const int CASCADE_STAGE_B_STEPS = 10;
     private const int CASCADE_VAE_SCALE_FACTOR = 42;
 
     /// <summary>
@@ -182,6 +187,8 @@ public partial class StableCascadeModel<T> : LatentDiffusionModelBase<T>
     /// </param>
     /// <param name="decoderUnet">
     /// Custom Stage B decoder U-Net. If null, creates the standard ~700M parameter decoder.
+    /// It takes 28 input channels (the 4-channel Stage B latent with the 24-channel Stage C latent concatenated)
+    /// and predicts 4.
     /// </param>
     /// <param name="vae">
     /// Custom Stage A VQGAN/VAE. If null, creates the standard Stable Cascade VQGAN.
@@ -248,10 +255,11 @@ public partial class StableCascadeModel<T> : LatentDiffusionModelBase<T>
             numHeads: PredictorSize.NumHeads ?? 8);
 
         // Stage B: Decoder U-Net (~700M parameters)
-        // Expands prior latent to 4-channel 256×256 latent
+        // Denoises the 4-channel Stage A latent conditioned on the Stage C latent, which is concatenated
+        // to its input channels (4 + 24 in, 4 out).
         _decoderUnet = decoderUnet ?? new UNetNoisePredictor<T>(
             architecture: Architecture,
-            inputChannels: CASCADE_STAGE_B_LATENT_CHANNELS,
+            inputChannels: CASCADE_STAGE_B_LATENT_CHANNELS + CASCADE_LATENT_CHANNELS,
             outputChannels: CASCADE_STAGE_B_LATENT_CHANNELS,
             baseChannels: PredictorSize.BaseChannels ?? 320,
             channelMultipliers: [1, 2, 4, 4],
@@ -319,6 +327,47 @@ public partial class StableCascadeModel<T> : LatentDiffusionModelBase<T>
             numInferenceSteps,
             effectiveGuidanceScale,
             seed);
+    }
+
+    /// <summary>
+    /// Decodes a latent to pixels through the cascade: a Stage C latent (24 channels) first runs through the
+    /// Stage B decoder, whose 4-channel latent the Stage A VAE decodes; a Stage B latent (4 channels) goes to
+    /// the VAE directly.
+    /// </summary>
+    /// <param name="latent">A Stage C latent [batch, 24, h, w] or a Stage B latent [batch, 4, h, w].</param>
+    /// <returns>The decoded image.</returns>
+    /// <remarks>
+    /// Stage B samples a [batch, 4, h, w] latent from noise with the model's scheduler
+    /// (<c>CASCADE_STAGE_B_STEPS</c> steps, as diffusers' <c>StableCascadeDecoderPipeline</c>), the decoder
+    /// U-Net reading the Stage C latent concatenated to its input. The Stage B noise is seeded from the Stage C
+    /// latent itself, so a seeded generation stays reproducible on every generation path.
+    /// </remarks>
+    public override Tensor<T> DecodeFromLatent(Tensor<T> latent)
+    {
+        if (latent is null) throw new ArgumentNullException(nameof(latent));
+        if (latent.Rank != 4 || latent.Shape[1] != CASCADE_LATENT_CHANNELS)
+            return base.DecodeFromLatent(latent);
+
+        var prior = latent;
+        int[] stageBShape = { prior.Shape[0], CASCADE_STAGE_B_LATENT_CHANNELS, prior.Shape[2], prior.Shape[3] };
+        var stageB = GenerateConditioned(stageBShape, CASCADE_STAGE_B_STEPS, StageBSeed(prior), standardNoise: null,
+            (sample, timestep) => _decoderUnet.PredictNoise(
+                Engine.TensorConcatenate(new[] { sample, prior }, axis: 1), timestep, null));
+        return base.DecodeFromLatent(stageB);
+    }
+
+    /// <summary>
+    /// A deterministic seed for the Stage B noise, read off the Stage C latent (its sum and sum of squares).
+    /// </summary>
+    private int StageBSeed(Tensor<T> prior)
+    {
+        double sum = NumOps.ToDouble(Engine.TensorSum(prior));
+        double sumOfSquares = NumOps.ToDouble(Engine.TensorSum(Engine.TensorSquare(prior)));
+        unchecked
+        {
+            long bits = BitConverter.DoubleToInt64Bits(sum) * 31 + BitConverter.DoubleToInt64Bits(sumOfSquares);
+            return (int)(bits ^ (bits >> 32)) & int.MaxValue;
+        }
     }
 
     #endregion

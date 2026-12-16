@@ -503,6 +503,14 @@ public partial class StandardVAE<T> : VAEModelBase<T>
     /// <inheritdoc />
     public override Tensor<T> Decode(Tensor<T> latent)
     {
+        if (latent is null) throw new ArgumentNullException(nameof(latent));
+        // The post-quant convolution reads LatentChannels channels. It is lazy, so without this check a latent of
+        // another width would silently size it to that width: the decode would not be of anything this VAE was
+        // built for, and the parameter count would change under the model (breaking Serialize/Deserialize).
+        if (latent.Rank == 4 && latent.Shape[1] != _latentChannels)
+            throw new ArgumentException(
+                $"This VAE decodes {_latentChannels}-channel latents; got {latent.Shape[1]} channels "
+                + $"(shape [{string.Join(", ", latent.Shape.ToArray())}]).", nameof(latent));
         EnsureLayersInitialized();
         if (!LayerBase<T>.IsInferringShapes) _preserveMaterializedParameters = true;
         if (_postQuantConv == null || _outputConv == null)

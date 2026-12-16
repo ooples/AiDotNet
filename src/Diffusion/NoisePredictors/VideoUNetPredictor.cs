@@ -906,6 +906,10 @@ public partial class VideoUNetPredictor<T> : NoisePredictorBase<T>
         bool isVideo = x.Shape.Length == 5;
         int numFrames = isVideo ? x.Shape[2] : 1;
 
+        // One timestep serves the whole batch, as in diffusers' UNet3DConditionModel
+        // (timesteps.expand(sample.shape[0])): every block below sees [batch, D].
+        timeEmbed = BroadcastTimeEmbeddingOverBatch(timeEmbed, x.Shape[0]);
+
         // Upscale-A-Video / SD-x4 concatenate the three-channel low-resolution
         // condition with the four-channel noisy latent before the seven-channel
         // input convolution. Other video models retain additive projection mode.
@@ -1341,6 +1345,18 @@ public partial class VideoUNetPredictor<T> : NoisePredictorBase<T>
             Tensor<T>.CreateDefault(broadcastShape, NumOps.One));
         var modulated = Engine.TensorMultiply(x, onePlusScale);
         return Engine.TensorAdd(modulated, shiftTensor);
+    }
+
+    /// <summary>
+    /// Repeats a time embedding shared by the batch ([D] or [1, D]) to one row per sample, [batch, D].
+    /// A [batch, D] embedding is returned unchanged.
+    /// </summary>
+    private Tensor<T> BroadcastTimeEmbeddingOverBatch(Tensor<T> timeEmbed, int batch)
+    {
+        if (batch <= 1) return timeEmbed;
+        var rows = timeEmbed.Rank == 1 ? Engine.Reshape(timeEmbed, [1, timeEmbed.Shape[0]]) : timeEmbed;
+        if (rows.Rank != 2 || rows.Shape[0] != 1) return timeEmbed;
+        return Engine.TensorBroadcastTo(rows, [batch, rows.Shape[1]]).Contiguous();
     }
 
     /// <summary>

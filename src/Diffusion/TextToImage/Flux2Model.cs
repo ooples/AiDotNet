@@ -191,7 +191,8 @@ public partial class Flux2Model<T> : LatentDiffusionModelBase<T>
                 BetaEnd = 1.0,
                 BetaSchedule = BetaSchedule.Linear
             },
-            scheduler ?? new DDIMScheduler<T>(SchedulerConfig<T>.CreateRectifiedFlow()),
+            // Rectified-flow Euler sampling as the reference pipeline: exp(mu) for FLUX.2's resolution-dependent shift at the default 1024x1024, 50 steps (4096 image tokens: mu = 2.0234, diffusers Flux2Pipeline compute_empirical_mu).
+            scheduler ?? new FlowMatchingScheduler<T>(SchedulerConfig<T>.CreateRectifiedFlow(), shift: 7.563629420981297),
             architecture)
     {
         _conditioner = conditioner;

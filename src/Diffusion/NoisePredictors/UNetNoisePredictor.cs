@@ -1578,7 +1578,8 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
             queryDim: channels,
             contextDim: _contextDim,
             numHeads: _numHeads,
-            spatialSize: spatialSize);
+            spatialSize: spatialSize,
+            residualLayerNorm: true);
     }
 
     private ILayer<T> CreateDownsample(int channels, int spatialSize)
