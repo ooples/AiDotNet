@@ -173,6 +173,84 @@ public class ClassicalTimeSeriesIssue2969Tests
         }
     }
 
+    private static ARIMAXModelOptions<double> ArimaxOptions(AutoRegressiveTrend trend) => new ARIMAXModelOptions<double>
+    {
+        AROrder = 1, MAOrder = 1, DifferenceOrder = 1, ExogenousVariables = 2, Trend = trend
+    };
+
+    /// <summary>Writes what ARIMAX wrote before the state format existed: nothing after the base payload.</summary>
+    private sealed class LegacyFormatArimax : ARIMAXModel<double>
+    {
+        public LegacyFormatArimax(ARIMAXModelOptions<double> options) : base(options) { }
+
+        protected override void SerializeCore(BinaryWriter writer)
+        {
+        }
+    }
+
+    /// <summary>Writes a state format newer than this version knows.</summary>
+    private sealed class FutureFormatArimax : ARIMAXModel<double>
+    {
+        public FutureFormatArimax(ARIMAXModelOptions<double> options) : base(options) { }
+
+        protected override void SerializeCore(BinaryWriter writer)
+        {
+            writer.Write(StateFormatMarker);
+            writer.Write(CurrentStateFormat + 1);
+        }
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task Arimax_LegacyCheckpoint_LoadsWithNoTrendSlope_AndParameterLayoutIsUnchanged()
+    {
+        await Task.Yield();
+        var (x, y) = ArimaxData();
+        var trainX = x.GetSubMatrix(0, 0, 230, 2);
+        var trainY = y.GetSubVector(0, 230);
+        var futureX = x.GetSubMatrix(230, 0, 20, 2);
+
+        // A checkpoint in the format-1 layout (no state-format block), as models saved before Trend was read.
+        var legacy = new LegacyFormatArimax(ArimaxOptions(AutoRegressiveTrend.Auto));
+        legacy.Train(trainX, trainY);
+        var expected = legacy.Predict(futureX);
+
+        var restored = new ARIMAXModel<double>(ArimaxOptions(AutoRegressiveTrend.Auto));
+        restored.Deserialize(legacy.Serialize());
+        var actual = restored.Predict(futureX);
+        for (int h = 0; h < 20; h++) Assert.Equal(expected[h], actual[h], 10);
+
+        // The trend slope is not a parameter, so the flat vector keeps its pre-slope layout and a vector taken from
+        // a format-1 model restores positionally, field for field.
+        var parameters = legacy.GetParameters();
+        var copy = new ARIMAXModel<double>(ArimaxOptions(AutoRegressiveTrend.Auto));
+        copy.Deserialize(legacy.Serialize());
+        copy.SetParameters(parameters);
+        Assert.Equal(parameters.ToArray(), copy.GetParameters().ToArray());
+
+        // A model with a linear trend keeps its slope through a current-format round trip.
+        var linear = new ARIMAXModel<double>(ArimaxOptions(AutoRegressiveTrend.ConstantAndLinear));
+        linear.Train(trainX, trainY);
+        var linearExpected = linear.Predict(futureX);
+        var linearRestored = new ARIMAXModel<double>(ArimaxOptions(AutoRegressiveTrend.ConstantAndLinear));
+        linearRestored.Deserialize(linear.Serialize());
+        var linearActual = linearRestored.Predict(futureX);
+        for (int h = 0; h < 20; h++) Assert.Equal(linearExpected[h], linearActual[h], 10);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task Arimax_CheckpointFromANewerStateFormat_FailsWithAVersionedError()
+    {
+        await Task.Yield();
+        var (x, y) = ArimaxData();
+        var future = new FutureFormatArimax(ArimaxOptions(AutoRegressiveTrend.Auto));
+        future.Train(x.GetSubMatrix(0, 0, 230, 2), y.GetSubVector(0, 230));
+
+        var restored = new ARIMAXModel<double>(ArimaxOptions(AutoRegressiveTrend.Auto));
+        var error = Assert.ThrowsAny<Exception>(() => restored.Deserialize(future.Serialize()));
+        string messages = error.Message + " " + (error.InnerException?.Message ?? string.Empty);
+        Assert.Contains($"state format {ARIMAXModel<double>.CurrentStateFormat + 1}", messages);
+    }
+
     [Fact(Timeout = 300000)]
     public async Task Tbats_SmoothingWeights_ReachTheMinimumOfTheOneStepError()
     {

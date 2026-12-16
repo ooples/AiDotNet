@@ -157,11 +157,25 @@ public partial class ARIMAXModel<T> : TimeSeriesModelBase<T>, IExogenousForecast
     private T _intercept;
 
     /// <summary>
-    /// The slope of the linear time trend on the differenced scale; zero unless <c>Trend</c> is
-    /// <see cref="AutoRegressiveTrend.ConstantAndLinear"/>.
+    /// The slope of the linear time trend on the differenced scale: one value when <c>Trend</c> is
+    /// <see cref="AutoRegressiveTrend.ConstantAndLinear"/>, empty (no slope) otherwise.
     /// </summary>
-    [AiDotNet.Attributes.FittedParameter]
-    private T _trendSlope;
+    /// <remarks>
+    /// A named buffer rather than a fitted parameter, so the flat parameter vector keeps the layout it had before
+    /// the slope existed: a vector or checkpoint from that layout still lines up field for field. The serialized
+    /// state format (<see cref="CurrentStateFormat"/>) records which layout a checkpoint was written in.
+    /// </remarks>
+    [Buffer]
+    private Vector<T> _trendSlope = Vector<T>.Empty();
+
+    /// <summary>Marks the start of ARIMAX's state-format block ("ARXF").</summary>
+    internal const int StateFormatMarker = 0x41525846;
+
+    /// <summary>
+    /// The state format this version writes. Format 1 (no marker) predates <c>Trend</c> and the linear trend slope;
+    /// format 2 adds the slope buffer.
+    /// </summary>
+    internal const int CurrentStateFormat = 2;
 
     /// <summary>
     /// Creates a new ARIMAX model with the specified options.
@@ -187,7 +201,6 @@ public partial class ARIMAXModel<T> : TimeSeriesModelBase<T>, IExogenousForecast
         _exogenousCoefficients = new Vector<T>(_arimaxOptions.ExogenousVariables);
         _differenced = new Vector<T>(0);
         _intercept = NumOps.Zero;
-        _trendSlope = NumOps.Zero;
     }
 
     /// <summary>
@@ -268,7 +281,7 @@ public partial class ARIMAXModel<T> : TimeSeriesModelBase<T>, IExogenousForecast
             ?? ArimaEstimation.ForecastArma(errors, history, ArimaEstimation.InnovationsOf(errors, history), horizon);
         var forecast = new double[horizon];
         double intercept = NumOps.ToDouble(_intercept);
-        double slope = NumOps.ToDouble(_trendSlope);
+        double slope = _trendSlope.Length > 0 ? ArimaEstimation.ToDoubles(_trendSlope)[0] : 0.0;
         int fittedLength = _trainingErrors.Length;
         for (int i = 0; i < horizon; i++)
         {
@@ -286,6 +299,50 @@ public partial class ARIMAXModel<T> : TimeSeriesModelBase<T>, IExogenousForecast
         MaLags = Enumerable.Range(1, _maCoefficients.Length).ToArray(),
         Ma = ArimaEstimation.ToDoubles(_maCoefficients),
     };
+    /// <summary>Writes the state-format marker after the base payload.</summary>
+    protected override void SerializeCore(BinaryWriter writer)
+    {
+        writer.Write(StateFormatMarker);
+        writer.Write(CurrentStateFormat);
+    }
+
+    /// <summary>
+    /// Reads the state format. A checkpoint without the marker is format 1, written before <c>Trend</c> was read: it
+    /// has no trend slope (its deterministic part is the intercept alone, a drift when it was differenced), so it
+    /// loads with no slope and forecasts exactly as it did. A format newer than this version is refused with a
+    /// versioned error rather than read into the wrong fields.
+    /// </summary>
+    /// <exception cref="InvalidDataException">The checkpoint was written in a newer, unknown state format.</exception>
+    protected override void DeserializeCore(BinaryReader reader)
+    {
+        int format = 1;
+        if (reader.BaseStream.Length - reader.BaseStream.Position >= 2 * sizeof(int))
+        {
+            long start = reader.BaseStream.Position;
+            if (reader.ReadInt32() == StateFormatMarker)
+            {
+                format = reader.ReadInt32();
+            }
+            else
+            {
+                reader.BaseStream.Position = start;
+            }
+        }
+
+        if (format < 1 || format > CurrentStateFormat)
+        {
+            throw new InvalidDataException(
+                $"This {GetType().Name} checkpoint is in ARIMAX state format {format}; this version reads formats 1 to " +
+                $"{CurrentStateFormat}. Load it with the version that saved it, or retrain the model and save it again.");
+        }
+
+        if (format == 1)
+        {
+            // Format 1 had no trend slope.
+            _trendSlope = Vector<T>.Empty();
+        }
+    }
+
     private void FitARIMAXModel(Matrix<T> x, Vector<T> y)
     {
         if (x == null)
@@ -365,7 +422,7 @@ public partial class ARIMAXModel<T> : TimeSeriesModelBase<T>, IExogenousForecast
         }
 
         _intercept = NumOps.FromDouble(constant ? beta[0] : 0.0);
-        _trendSlope = NumOps.FromDouble(linear ? beta[deterministic - 1] : 0.0);
+        _trendSlope = linear ? ArimaEstimation.ToVector<T>(new[] { beta[deterministic - 1] }) : Vector<T>.Empty();
         _exogenousCoefficients = ArimaEstimation.ToVector<T>(beta.Skip(deterministic).ToArray());
         _arCoefficients = ArimaEstimation.ToVector<T>(ar);
         _maCoefficients = ArimaEstimation.ToVector<T>(ma);
@@ -701,7 +758,7 @@ public partial class ARIMAXModel<T> : TimeSeriesModelBase<T>, IExogenousForecast
 
         // Reset the deterministic terms
         _intercept = NumOps.Zero;
-        _trendSlope = NumOps.Zero;
+        _trendSlope = Vector<T>.Empty();
     }
 
     /// <summary>
