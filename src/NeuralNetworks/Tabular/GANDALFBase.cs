@@ -211,19 +211,25 @@ public abstract class GANDALFBase<T> : IParameterSource<T>
 
         for (int t = 0; t < Options.NumTrees; t++)
         {
+            // The splits are a linear map numFeatures -> numInternalNodes and the leaves a linear map
+            // numLeaves -> LeafDimension, so both take the default torch.nn.Linear initialization
+            // U(-1/sqrt(fan_in), 1/sqrt(fan_in)) (weights and bias), scaled by the InitScale gain.
+            double splitBound = Options.InitScale / Math.Sqrt(Math.Max(1, numFeatures));
+            double leafBound = Options.InitScale / Math.Sqrt(Math.Max(1, numLeaves));
+
             // Split weights: each internal node has weights for all features
             var splitWeights = new Tensor<T>([numInternalNodes, numFeatures]);
-            InitializeNormal(splitWeights, Options.InitScale, random);
+            InitializeUniform(splitWeights, splitBound, random);
             _treeSplitWeights.Add(splitWeights);
 
             // Split biases
             var splitBiases = new Tensor<T>([numInternalNodes]);
-            splitBiases.Fill(NumOps.Zero);
+            InitializeUniform(splitBiases, splitBound, random);
             _treeSplitBiases.Add(splitBiases);
 
             // Leaf values
             var leafValues = new Tensor<T>([numLeaves, Options.LeafDimension]);
-            InitializeNormal(leafValues, Options.InitScale, random);
+            InitializeUniform(leafValues, leafBound, random);
             _treeLeafValues.Add(leafValues);
 
             _treeSplitWeightsGrad.Add(null);
@@ -233,12 +239,13 @@ public abstract class GANDALFBase<T> : IParameterSource<T>
     }
 
     /// <summary>
-    /// Initializes a tensor with normal distribution.
+    /// Initializes a tensor from U(-bound, bound).
     /// </summary>
-    private void InitializeNormal(Tensor<T> tensor, double scale, Random random)
+    private void InitializeUniform(Tensor<T> tensor, double bound, Random random)
     {
-        // N(0, scale^2) for every element in one engine call, seeded from the caller's (secure) Random.
-        Engine.TensorNormalInPlace(tensor, 0.0, scale, random.Next());
+        // Every element in one engine call, seeded from the caller's (secure) Random.
+        if (tensor.Length == 0) return;
+        Engine.TensorUniformInPlace(tensor, -bound, bound, random.Next());
     }
 
     /// <summary>

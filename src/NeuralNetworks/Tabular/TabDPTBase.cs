@@ -50,9 +50,11 @@ public abstract class TabDPTBase<T> : IParameterSource<T>
     protected readonly TabDPTOptions<T> Options;
     protected readonly Random _random;
 
-    // Feature embedding
-    private readonly FullyConnectedLayer<T> _featureProjection;
-    private readonly FullyConnectedLayer<T>[] _categoricalEmbeddings;
+    // Feature tokens: every numerical column becomes x_j * W_j + b_j, every categorical column a looked-up
+    // embedding row, with a [CLS] token prepended. Attention runs over these tokens WITHIN a row, so a row's
+    // prediction never depends on which other rows share its batch.
+    private readonly FeatureTokenizer<T> _tokenizer;
+    private readonly IActivationFunction<T> _inputActivation;
 
     // Transformer layers
     private readonly TransformerBlock<T>[] _transformerBlocks;
@@ -115,10 +117,7 @@ public abstract class TabDPTBase<T> : IParameterSource<T>
             if (_parameterRegistry is not null) return _parameterRegistry;
 
             var registry = new ParameterComponentRegistry<T>();
-            registry.Register("00000000/projection", _featureProjection);
-
-            for (int i = 0; i < _categoricalEmbeddings.Length; i++)
-                registry.Register($"00000001/{i:D8}", _categoricalEmbeddings[i]);
+            registry.Register("00000000/tokenizer", new TokenizerParameterSource(_tokenizer));
 
             for (int i = 0; i < _transformerBlocks.Length; i++)
                 registry.Register($"00000002/{i:D8}", _transformerBlocks[i]);
@@ -173,27 +172,21 @@ public abstract class TabDPTBase<T> : IParameterSource<T>
 
         int embDim = Options.EmbeddingDimension;
 
-        // Feature projection for numerical features
-        _featureProjection = numNumericalFeatures > 0
-            ? new FullyConnectedLayer<T>(
-                numNumericalFeatures,
-                embDim,
-                Options.InputActivation ?? new ReLUActivation<T>())
-            : new FullyConnectedLayer<T>(
-                embDim,
-                Options.InputActivation ?? new ReLUActivation<T>());
-
-        // Categorical embeddings
-        var cardinalities = Options.CategoricalCardinalities ?? [];
-        _categoricalEmbeddings = new FullyConnectedLayer<T>[cardinalities.Length];
-
-        for (int i = 0; i < cardinalities.Length; i++)
+        if (embDim % Options.NumHeads != 0)
         {
-            _categoricalEmbeddings[i] = new FullyConnectedLayer<T>(
-                cardinalities[i],
-                embDim,
-                (IActivationFunction<T>?)null);
+            throw new ArgumentException(
+                $"EmbeddingDimension ({embDim}) must be divisible by NumHeads ({Options.NumHeads}).", nameof(options));
         }
+
+        // One token per column plus [CLS]; the activation is applied to the tokens (the input projection).
+        var cardinalities = Options.CategoricalCardinalities;
+        _tokenizer = new FeatureTokenizer<T>(
+            numNumericalFeatures,
+            embDim,
+            cardinalities is { Length: > 0 } ? cardinalities : null,
+            useNumericalBias: true,
+            initScale: 1.0);
+        _inputActivation = Options.InputActivation ?? new ReLUActivation<T>();
 
         // Transformer blocks
         _transformerBlocks = new TransformerBlock<T>[Options.NumLayers];
@@ -255,33 +248,15 @@ public abstract class TabDPTBase<T> : IParameterSource<T>
         int batchSize = numericalFeatures.Shape[0];
         int embDim = Options.EmbeddingDimension;
 
-        // Project numerical features
-        var embeddings = _featureProjection.Forward(numericalFeatures);
+        // [batch, 1 + columns, embDim]: the [CLS] token, then one token per column of the row.
+        var tokens = _inputActivation.Activate(_tokenizer.Forward(numericalFeatures, categoricalIndices));
+        int sequenceLength = tokens.Shape[1];
 
-        // Add categorical embeddings if present
-        if (categoricalIndices != null && _categoricalEmbeddings.Length > 0)
-        {
-            var cardinalities = Options.CategoricalCardinalities
-                ?? throw new InvalidOperationException("TabDPTBase: CategoricalCardinalities not configured.");
-
-            for (int catIdx = 0; catIdx < _categoricalEmbeddings.Length; catIdx++)
-            {
-                var oneHot = CreateOneHotEncoding(
-                    categoricalIndices,
-                    catIdx,
-                    cardinalities[catIdx]);
-                var catEmb = _categoricalEmbeddings[catIdx].Forward(oneHot);
-
-                // Add to embeddings
-                embeddings = Engine.TensorAdd(embeddings, catEmb);
-            }
-        }
-
-        // Apply transformer blocks
-        var transformerOutput = embeddings;
+        // Transformer blocks attend over the tokens of each row; rows are carried flat as [batch * tokens, embDim].
+        var transformerOutput = Engine.Reshape(tokens, new[] { batchSize * sequenceLength, embDim });
         foreach (var block in _transformerBlocks)
         {
-            transformerOutput = block.Forward(transformerOutput);
+            transformerOutput = block.Forward(transformerOutput, batchSize, sequenceLength);
         }
 
         // Apply feature-wise attention if enabled
@@ -290,8 +265,14 @@ public abstract class TabDPTBase<T> : IParameterSource<T>
             transformerOutput = _featureAttention.Forward(transformerOutput);
         }
 
+        // The row representation is its [CLS] token (position 0), as in FT-Transformer.
+        var cls = Engine.TensorSlice(
+            Engine.Reshape(transformerOutput, new[] { batchSize, sequenceLength, embDim }),
+            new[] { 0, 0, 0 },
+            new[] { batchSize, 1, embDim });
+
         // Apply MLP head
-        var mlpOutput = transformerOutput;
+        var mlpOutput = Engine.Reshape(cls, new[] { batchSize, embDim });
         foreach (var layer in _mlpLayers)
         {
             mlpOutput = layer.Forward(mlpOutput);
@@ -304,28 +285,11 @@ public abstract class TabDPTBase<T> : IParameterSource<T>
     }
 
     /// <summary>
-    /// Creates one-hot encoding for categorical features.
-    /// </summary>
-    private Tensor<T> CreateOneHotEncoding(Matrix<int> categoricalIndices, int featureIndex, int cardinality)
-    {
-        int batchSize = categoricalIndices.Rows;
-
-        // Indices outside [0, cardinality) leave an all-zero row
-        var indices = Tensor<int>.FromVector(categoricalIndices.GetColumn(featureIndex));
-        return Engine.TensorOneHot<T>(indices, cardinality).Reshape(batchSize, cardinality);
-    }
-
-    /// <summary>
     /// Updates all trainable parameters.
     /// </summary>
     public virtual void UpdateParameters(T learningRate)
     {
-        _featureProjection.UpdateParameters(learningRate);
-
-        foreach (var emb in _categoricalEmbeddings)
-        {
-            emb.UpdateParameters(learningRate);
-        }
+        _tokenizer.UpdateParameters(learningRate);
 
         foreach (var block in _transformerBlocks)
         {
@@ -347,12 +311,10 @@ public abstract class TabDPTBase<T> : IParameterSource<T>
     /// </summary>
     protected IEnumerable<Tensor<T>> GetTrainableTensors()
     {
-        var tensors = new List<Tensor<T>>();
+        var tensors = new List<Tensor<T>>(_tokenizer.GetTrainableTensors());
         foreach (var block in _transformerBlocks) tensors.AddRange(block.TrainableTensors());
         if (_featureAttention != null) tensors.AddRange(_featureAttention.TrainableTensors());
-        var layers = new List<ILayer<T>> { _featureProjection };
-        layers.AddRange(_categoricalEmbeddings);
-        layers.AddRange(_mlpLayers);
+        var layers = new List<ILayer<T>>(_mlpLayers);
         layers.Add(_finalNorm);
         layers.AddRange(GetExtraTrainableLayers().OfType<ILayer<T>>());
         tensors.AddRange(TabularTraining.LayerTensors(layers));
@@ -380,12 +342,7 @@ public abstract class TabDPTBase<T> : IParameterSource<T>
     /// </summary>
     public virtual void ResetState()
     {
-        _featureProjection.ResetState();
-
-        foreach (var emb in _categoricalEmbeddings)
-        {
-            emb.ResetState();
-        }
+        _tokenizer.ResetGradients();
 
         foreach (var block in _transformerBlocks)
         {
@@ -400,6 +357,33 @@ public abstract class TabDPTBase<T> : IParameterSource<T>
         }
 
         _finalNorm.ResetState();
+    }
+
+    /// <summary>
+    /// Exposes the feature tokenizer's parameters (numerical weights and biases, [CLS], categorical
+    /// embeddings, in its own order) to the parameter registry.
+    /// </summary>
+    private sealed class TokenizerParameterSource : IParameterSource<T>
+    {
+        private readonly FeatureTokenizer<T> _tokenizer;
+
+        public TokenizerParameterSource(FeatureTokenizer<T> tokenizer) => _tokenizer = tokenizer;
+
+        public long ParameterCount => _tokenizer.ParameterCount;
+
+        public Vector<T> GetParameters() => _tokenizer.GetParameters();
+
+        public void SetParameters(Vector<T> parameters)
+        {
+            if (parameters is null) throw new ArgumentNullException(nameof(parameters));
+            if (parameters.Length != ParameterCount)
+            {
+                throw new ArgumentException(
+                    $"Expected {ParameterCount} parameters, got {parameters.Length}.", nameof(parameters));
+            }
+
+            _tokenizer.SetParameters(parameters);
+        }
     }
 
     /// <summary>
@@ -594,10 +578,14 @@ public abstract class TabDPTBase<T> : IParameterSource<T>
             return weights;
         }
 
-        public Tensor<TBlock> Forward(Tensor<TBlock> input)
+        /// <summary>
+        /// One block over the tokens of every row.
+        /// </summary>
+        /// <param name="input">Tokens flattened to [batchSize * sequenceLength, embeddingDim], row-major by row.</param>
+        /// <param name="batchSize">Number of rows.</param>
+        /// <param name="sequenceLength">Tokens per row.</param>
+        public Tensor<TBlock> Forward(Tensor<TBlock> input, int batchSize, int sequenceLength)
         {
-            int batchSize = input.Shape[0];
-
             Tensor<TBlock> x;
             if (_usePreNorm)
             {
@@ -613,7 +601,7 @@ public abstract class TabDPTBase<T> : IParameterSource<T>
             var key = MatMul(x, _keyWeights);
             var value = MatMul(x, _valueWeights);
 
-            var attentionOutput = ComputeAttention(query, key, value, batchSize);
+            var attentionOutput = ComputeAttention(query, key, value, batchSize, sequenceLength);
             attentionOutput = MatMul(attentionOutput, _outputWeights);
 
             // Residual connection
@@ -650,25 +638,26 @@ public abstract class TabDPTBase<T> : IParameterSource<T>
             return output;
         }
 
-        private Tensor<TBlock> ComputeAttention(Tensor<TBlock> query, Tensor<TBlock> key, Tensor<TBlock> value, int batchSize)
+        /// <summary>
+        /// Multi-head self-attention over the tokens of each row: scores have shape
+        /// [batch, heads, tokens, tokens], so no row ever attends to another row of the batch.
+        /// </summary>
+        private Tensor<TBlock> ComputeAttention(Tensor<TBlock> query, Tensor<TBlock> key, Tensor<TBlock> value,
+            int batchSize, int sequenceLength)
         {
             var eng = AiDotNetEngine.Current;
-            var scale = NumOps.FromDouble(1.0 / Math.Sqrt(_headDim));
-            int count = batchSize * _embeddingDim;
-            var q = TabularMetrics.Flat(query, count).Reshape(batchSize, _embeddingDim);
-            var k = TabularMetrics.Flat(key, count).Reshape(batchSize, _embeddingDim);
-            var v = TabularMetrics.Flat(value, count).Reshape(batchSize, _embeddingDim);
+            var headShape = new[] { batchSize, sequenceLength, _numHeads, _headDim };
+            var permutation = new[] { 0, 2, 1, 3 };
+            var q = eng.TensorPermute(eng.Reshape(query, headShape), permutation);
+            var k = eng.TensorPermute(eng.Reshape(key, headShape), permutation);
+            var v = eng.TensorPermute(eng.Reshape(value, headShape), permutation);
 
-            // Compute attention scores: Q * K^T / sqrt(d_k)
-            var scores = TensorTapeOps.TapeMultiplyScalar(eng, eng.TensorMatMul(q, eng.TensorTranspose(k)), scale);
-
-            // Apply softmax over each row
-            scores = eng.Softmax(scores, -1);
-
+            var context = eng.ScaledDotProductAttention(q, k, v, mask: null,
+                scale: 1.0 / Math.Sqrt(_headDim), out var scores);
             _attentionScoresCache = scores;
 
-            // Compute output: softmax(scores) * V
-            return eng.TensorMatMul(scores, v).Reshape(batchSize, _embeddingDim);
+            return eng.Reshape(eng.TensorPermute(context, permutation),
+                new[] { batchSize * sequenceLength, _embeddingDim });
         }
 
         private static Tensor<TBlock> MatMul(Tensor<TBlock> input, Tensor<TBlock> weights)
