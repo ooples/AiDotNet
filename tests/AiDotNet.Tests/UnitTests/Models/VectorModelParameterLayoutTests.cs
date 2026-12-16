@@ -73,4 +73,52 @@ public class VectorModelParameterLayoutTests
         Assert.Equal(-14.0 / 3.0, gradient[1], 12);
         Assert.Equal(1.0 / 3.0, gradient[2], 12);
     }
+
+    // A checkpoint as written before the parameter layout was versioned: magic, type name, count, then the
+    // parameters as doubles in the legacy [intercept, coefficients...] order, and no layout entry.
+    private static byte[] LegacyCheckpoint(double intercept, double[] coefficients)
+    {
+        using var stream = new System.IO.MemoryStream();
+        using (var writer = new System.IO.BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true))
+        {
+            writer.Write(unchecked((int)0xA1D00DE1));
+            writer.Write(typeof(VectorModel<double>).FullName ?? "");
+            writer.Write(coefficients.Length + 1);
+            writer.Write(intercept);
+            foreach (double c in coefficients) writer.Write(c);
+        }
+
+        return stream.ToArray();
+    }
+
+    [Fact]
+    public void LegacyCheckpoint_LoadsWithInterceptAndCoefficientsInPlace()
+    {
+        // Saved by the old layout [b, w...] with w = [2, -1, 0.5], b = 3: must load as that model, not as
+        // w = [3, 2, -1], b = 0.5.
+        using var model = new VectorModel<double>(new Vector<double>(0));
+        model.Deserialize(LegacyCheckpoint(3.0, new[] { 2.0, -1.0, 0.5 }));
+
+        Assert.Equal(new[] { 2.0, -1.0, 0.5 }, model.Coefficients.ToArray());
+        Assert.Equal(3.0, model.Intercept, 12);
+        Assert.Equal(5.0, model.Predict(Row(1.0, 0.0, 0.0))[0], 12);
+
+        // Re-saving writes the current layout, and that round trip is exact.
+        using var reloaded = new VectorModel<double>(new Vector<double>(0));
+        reloaded.Deserialize(model.Serialize());
+        Assert.Equal(new[] { 2.0, -1.0, 0.5 }, reloaded.Coefficients.ToArray());
+        Assert.Equal(3.0, reloaded.Intercept, 12);
+    }
+
+    [Fact]
+    public void CurrentCheckpoint_RoundTripsWithoutRemapping()
+    {
+        using var model = new VectorModel<double>(new Vector<double>(new[] { 2.0, -1.0, 0.5 }));
+        model.ApplyGradients(new Vector<double>(new[] { 0.0, 0.0, 0.0, -3.0 }), 1.0);
+
+        using var reloaded = new VectorModel<double>(new Vector<double>(0));
+        reloaded.Deserialize(model.Serialize());
+        Assert.Equal(new[] { 2.0, -1.0, 0.5 }, reloaded.Coefficients.ToArray());
+        Assert.Equal(3.0, reloaded.Intercept, 12);
+    }
 }

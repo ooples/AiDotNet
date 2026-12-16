@@ -90,6 +90,59 @@ public partial class VectorModel<T> : ModelBase<T, Matrix<T>, Vector<T>>, IInter
         RegisterParameterComponent(new CoefficientsAndInterceptSource(this));
     }
 
+    // Layout of the flat parameter vector in a checkpoint. Version 1 is [coefficients..., intercept]. Checkpoints
+    // written before the layout was recorded (no entry, version 0) stored [intercept, coefficients...], because the
+    // registry then placed the fixed-size intercept ahead of the variable-length coefficients.
+    private const int ParameterLayoutVersion = 1;
+    private const string ParameterLayoutStateName = "VectorModel.$parameterLayout";
+
+    // The layout version the checkpoint being restored declared; 0 until a version-1+ entry is read.
+    private int _restoredParameterLayout;
+
+    /// <inheritdoc />
+    /// <remarks>Records the parameter layout version so a later load can map older layouts instead of swapping
+    /// the intercept with a coefficient.</remarks>
+    protected override void RegisterState(ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.DeclareInt32(ParameterLayoutStateName, () => ParameterLayoutVersion, v => _restoredParameterLayout = v);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// A checkpoint saved before the parameter layout was versioned stored <c>[intercept, coefficients...]</c>; it is
+    /// remapped to the current <c>[coefficients..., intercept]</c> layout so it loads as the model that was saved. A
+    /// checkpoint from a newer, unknown layout is refused with an <see cref="InvalidDataException"/>.
+    /// </remarks>
+    public override void Deserialize(byte[] data)
+    {
+        _restoredParameterLayout = 0;
+        base.Deserialize(data);
+
+        int layout = _restoredParameterLayout;
+        if (layout == ParameterLayoutVersion)
+        {
+            return;
+        }
+
+        if (layout > ParameterLayoutVersion)
+        {
+            throw new InvalidDataException(
+                $"VectorModel: this checkpoint uses parameter layout version {layout}, and this version reads layout " +
+                $"versions up to {ParameterLayoutVersion}. Load it with the library version that saved it.");
+        }
+
+        // Legacy layout 0: the restored flat vector is [intercept, coefficients...] read as [coefficients..., intercept].
+        var legacy = GetParameters();
+        int featureCount = legacy.Length - 1;
+        var coefficients = new Vector<T>(featureCount);
+        legacy.AsSpan().Slice(1, featureCount).CopyTo(coefficients.AsWritableSpan());
+        Coefficients = coefficients;
+        Intercept = legacy[0];
+        _cachedFeatureImportance = null;
+        _restoredParameterLayout = ParameterLayoutVersion;
+    }
+
     /// <summary>
     /// The single parameter component of a <see cref="VectorModel{T}"/>: <c>[coefficients..., intercept]</c>.
     /// </summary>

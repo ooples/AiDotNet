@@ -209,4 +209,76 @@ public class AnomalyDetectorReferenceTests
 
         Assert.True(max - min > 0.2, $"Scores span only [{min}, {max}]: path lengths do not depend on isolation.");
     }
+
+    public static TheoryData<string> RescoredDetectors => new TheoryData<string>
+    {
+        "RobustPCA", "KMeans", "LDCOF", "FairCutForest", "HDBSCAN", "EllipticEnvelope"
+    };
+
+    private static AiDotNet.AnomalyDetection.AnomalyDetectorBase<double> CreateDetector(string name) => name switch
+    {
+        "RobustPCA" => new RobustPCADetector<double>(),
+        "KMeans" => new KMeansDetector<double>(k: 3),
+        "LDCOF" => new LDCOFDetector<double>(numClusters: 3),
+        "FairCutForest" => new FairCutForest<double>(numTrees: 10),
+        "HDBSCAN" => new HDBSCANDetector<double>(),
+        "EllipticEnvelope" => new EllipticEnvelopeDetector<double>(),
+        _ => throw new ArgumentOutOfRangeException(nameof(name))
+    };
+
+    // The checkpoint with its scoring-version state entry removed: what a detector saved before its scoring was
+    // versioned looks like (magic, type name, parameter count, parameters, then name-framed state entries).
+    private static byte[] WithoutScoringVersion(byte[] payload)
+    {
+        using var input = new System.IO.MemoryStream(payload, writable: false);
+        using var reader = new System.IO.BinaryReader(input, System.Text.Encoding.UTF8);
+        using var output = new System.IO.MemoryStream();
+        using var writer = new System.IO.BinaryWriter(output, System.Text.Encoding.UTF8);
+        writer.Write(reader.ReadInt32());
+        writer.Write(reader.ReadString());
+        int parameterCount = reader.ReadInt32();
+        writer.Write(parameterCount);
+        writer.Write(reader.ReadBytes(8 * parameterCount));
+        int entries = reader.ReadInt32();
+        var kept = new System.Collections.Generic.List<(string Name, byte[] Bytes)>();
+        for (int e = 0; e < entries; e++)
+        {
+            string name = reader.ReadString();
+            byte[] bytes = reader.ReadBytes(reader.ReadInt32());
+            if (!name.EndsWith("$scoringVersion", StringComparison.Ordinal))
+            {
+                kept.Add((name, bytes));
+            }
+        }
+
+        Assert.Equal(entries - 1, kept.Count);
+        writer.Write(kept.Count);
+        foreach (var (name, bytes) in kept)
+        {
+            writer.Write(name);
+            writer.Write(bytes.Length);
+            writer.Write(bytes);
+        }
+
+        writer.Write(reader.ReadBytes((int)(input.Length - input.Position)));
+        writer.Flush();
+        return output.ToArray();
+    }
+
+    [Theory(Timeout = 120000)]
+    [MemberData(nameof(RescoredDetectors))]
+    public void DetectorWithNewScoring_RefusesUnversionedCheckpointNamingTheVersions(string name)
+    {
+        // A checkpoint saved before the scoring changed carries a threshold calibrated on the old scores. Loading it
+        // must fail with a message that names both versions, never silently mislabel points.
+        var detector = CreateDetector(name);
+        detector.Fit(GaussianBlobs(3, 1.0));
+        var legacy = WithoutScoringVersion(detector.Serialize());
+
+        var fresh = CreateDetector(name);
+        var error = Assert.Throws<System.IO.InvalidDataException>(() => fresh.Deserialize(legacy));
+        Assert.Contains("scoring version 0", error.Message);
+        Assert.Contains("version 1", error.Message);
+        Assert.Contains("Refit", error.Message);
+    }
 }

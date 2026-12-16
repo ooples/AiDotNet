@@ -64,6 +64,10 @@ public partial class RobustPCADetector<T> : AnomalyDetectorBase<T>
     private int _nSamples;
     private int _nFeatures;
 
+    /// <inheritdoc/>
+    /// <remarks>Version 1: the residual off the low-rank subspace of L (was the distance to a shifted mean).</remarks>
+    private protected override int ScoringVersion => 1;
+
     /// <summary>
     /// Gets the lambda parameter (sparsity penalty).
     /// </summary>
