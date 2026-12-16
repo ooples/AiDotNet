@@ -28473,3 +28473,21 @@ AiDotNet.ModelLoading.Pretrained.HuggingFaceConfig.EosTokenIds.get -> System.Col
 *REMOVED*AiDotNet.ComputerVision.Detection.ObjectDetection.YOLO.YoloStagedBackboneBase<T>.YoloStagedBackboneBase(string! name, int inChannels) -> void
 AiDotNet.ComputerVision.Detection.ObjectDetection.YOLO.YoloStagedBackboneBase<T>.YoloStagedBackboneBase(string! name, AiDotNet.ComputerVision.Detection.Backbones.YoloBackboneOptions! options) -> void
 override AiDotNet.ComputerVision.VisionTaskModelBase<T>.Deserialize(byte[]! data) -> void
+AiDotNet.Video.Options.XMemOptions.MemoryTopK.get -> int
+AiDotNet.Video.Options.XMemOptions.MemoryTopK.set -> void
+*REMOVED*AiDotNet.Video.Matting.RVM<T>.ResetState() -> void
+override AiDotNet.Video.Matting.RVM<T>.ResetState() -> void
+*REMOVED*AiDotNet.ComputerVision.Segmentation.PointCloud.ConcertoOptions.ModelSize.get -> AiDotNet.Enums.ConcertoModelSize
+*REMOVED*AiDotNet.ComputerVision.Segmentation.PointCloud.ConcertoOptions.ModelSize.set -> void
+*REMOVED*AiDotNet.Enums.ConcertoModelSize
+*REMOVED*AiDotNet.Enums.ConcertoModelSize.Base = 0 -> AiDotNet.Enums.ConcertoModelSize
+*REMOVED*AiDotNet.Enums.ConcertoModelSize.Large = 1 -> AiDotNet.Enums.ConcertoModelSize
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateConcertoDecoderLayers(int encoderOutputChannels, int decoderDim, int numClasses, int featureHeight, int featureWidth) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateConcertoEncoderLayers(int inputChannels, int inputHeight, int inputWidth, int[]! channelDims, int[]! depths, double dropRate) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*AiDotNet.PointCloud.Models.PointNetPlusPlus<T>.PointNetPlusPlus(int numClasses, int[]! samplingRates, double[]! searchRadii, int[]![]! mlpDimensions, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> void
+AiDotNet.PointCloud.Models.PointNetPlusPlus<T>.PointNetPlusPlus(int numClasses, int[]! samplingRates, double[]! searchRadii, int[]![]! mlpDimensions, int[]? neighborSamples = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> void
+AiDotNet.Models.Options.PointNetOptions.FeatureTransformRegularizationWeight.get -> double
+AiDotNet.Models.Options.PointNetOptions.FeatureTransformRegularizationWeight.set -> void
+override AiDotNet.ComputerVision.Segmentation.PointCloud.Concerto<T>.GetClassMap(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.ComputerVision.Segmentation.PointCloud.Concerto<T>.GetProbabilityMap(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.ComputerVision.Segmentation.PointCloud.Concerto<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?

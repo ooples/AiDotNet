@@ -344,7 +344,7 @@ public partial class Cutie<T> : NeuralNetworkBase<T>
             Tensor<T> mask;
             if (i == 0)
             {
-                mask = ProcessFirstFrame(frame, initialMask);
+                mask = ProcessFirstFrame(initialMask);
             }
             else
             {
@@ -398,7 +398,7 @@ public partial class Cutie<T> : NeuralNetworkBase<T>
         var objectFeatures = EncodeObject(features, mask);
 
         // Store key-value pair in memory
-        _memoryBank.Add((objectFeatures, objectFeatures));
+        _memoryBank.Add(CreateMemoryEntry(features, objectFeatures));
         TrimMemory();
     }
 
@@ -488,7 +488,7 @@ public partial class Cutie<T> : NeuralNetworkBase<T>
         var objectFeatures = EncodeObject(imageFeatures, provisionalMask);
         activations["ObjectEncoder"] = objectFeatures;
 
-        _memoryBank.Add((objectFeatures, objectFeatures));
+        _memoryBank.Add(CreateMemoryEntry(imageFeatures, objectFeatures));
         Tensor<T> attended;
         try
         {
@@ -533,7 +533,7 @@ public partial class Cutie<T> : NeuralNetworkBase<T>
 
         // 3. Temporarily register the tape-connected memory entry for the attention pass, then remove it
         //    so the training forward leaves no residue in the inference-time memory bank.
-        _memoryBank.Add((objectFeatures, objectFeatures));
+        _memoryBank.Add(CreateMemoryEntry(features, objectFeatures));
         Tensor<T> attended;
         try
         {
@@ -553,18 +553,15 @@ public partial class Cutie<T> : NeuralNetworkBase<T>
 
     #region Private Methods
 
-    private Tensor<T> ProcessFirstFrame(Tensor<T> frame, Tensor<T> mask)
-    {
-        var features = EncodeImage(frame);
-
-        if (mask.Rank == 3) mask = AddBatchDimension(mask);
-        var downsampledMask = DownsampleMask(mask, features.Shape[2], features.Shape[3]);
-
-        var objectFeatures = EncodeObject(features, downsampledMask);
-        _memoryBank.Add((objectFeatures, objectFeatures));
-
-        return UpsampleMask(downsampledMask, _inputHeight, _inputWidth);
-    }
+    /// <summary>
+    /// Frame 0's result is the user's mask itself; the caller then stores frame 0 with it in memory.
+    /// </summary>
+    /// <remarks>
+    /// This used to return the mask after a nearest-neighbour round trip through the stride-16 feature grid, which
+    /// snapped it to 16-pixel blocks, and it also stored frame 0 a second time on top of the caller's update.
+    /// </remarks>
+    private Tensor<T> ProcessFirstFrame(Tensor<T> mask)
+        => (mask.Rank == 3 ? AddBatchDimension(mask) : mask).Clone();
 
     private Tensor<T> PropagateFromMemory(Tensor<T> frame)
     {
@@ -586,7 +583,7 @@ public partial class Cutie<T> : NeuralNetworkBase<T>
         var downsampledMask = DownsampleMask(mask, features.Shape[2], features.Shape[3]);
         var objectFeatures = EncodeObject(features, downsampledMask);
 
-        _memoryBank.Add((objectFeatures, objectFeatures));
+        _memoryBank.Add(CreateMemoryEntry(features, objectFeatures));
         TrimMemory();
     }
 
@@ -620,79 +617,46 @@ public partial class Cutie<T> : NeuralNetworkBase<T>
         return features;
     }
 
-    private Tensor<T> AttendToMemory(Tensor<T> query)
+    /// <summary>
+    /// The memory entry Cutie stores for a frame: a key from the image features through the key projection
+    /// (layer 8) and a value from the object (mask) encoder through the value projection (layer 9).
+    /// </summary>
+    private (Tensor<T> Key, Tensor<T> Value) CreateMemoryEntry(Tensor<T> imageFeatures, Tensor<T> objectFeatures)
     {
-        // Read-across-memory attention, expressed entirely with tape-aware Engine ops so gradients flow
-        // back into the query features AND the stored memory (key/value) tensors. The previous body read
-        // query/key/value through scalar [b,c,h,w] indexers and wrote a fresh tensor with NumOps + a final
-        // Transform — a detached graph that severed the tape, so under training the memory-attention path
-        // received no gradients. Per spatial location p the score is the channel-wise dot product
-        // sum_c query[b,c,p]*key[b,c,p]; the softmax-style weight exp(score/sqrt(C)) then scales value.
-        Tensor<T> attended = query;
+        var key = Layers.Count > 8 ? Layers[8].Forward(imageFeatures) : imageFeatures;
+        var value = Layers.Count > 9 ? Layers[9].Forward(objectFeatures) : objectFeatures;
+        return (key, value);
+    }
+
+    /// <summary>
+    /// Space-time memory attention: each query pixel reads a softmax over every pixel of every memory frame.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The query is the current frame's image features through the query projection (layer 7). For query pixel
+    /// <c>j</c> the weight of memory pixel <c>i</c> (any position, any stored frame) is
+    /// <c>softmax_i(q_j . k_i / sqrt(C))</c>, and the readout is <c>sum_i w_ij v_i</c>. The softmax is the engine's
+    /// max-subtracted one, so large scores cannot overflow.
+    /// </para>
+    /// <para>
+    /// This used to score each memory entry only at the query's own pixel and normalize over the entries, with the
+    /// key and the value being the same object-encoder tensor. With one entry the weight was exactly 1, so every
+    /// frame after the first got the same mask whatever its content, and an object that moved could never be
+    /// matched.
+    /// </para>
+    /// <para>
+    /// Every operation is a tape-recorded engine op, and the attention layers 10-13 always run (even with an
+    /// empty memory) so the training graph reaches them.
+    /// </para>
+    /// </remarks>
+    private Tensor<T> AttendToMemory(Tensor<T> imageFeatures)
+    {
+        Tensor<T> attended = imageFeatures;
         if (_memoryBank.Count > 0)
         {
-            T scale = NumOps.FromDouble(1.0 / Math.Sqrt(query.Shape[1]));
-
-            // STABLE, NORMALISED SOFTMAX OVER THE MEMORY BANK. This read-out previously did
-            //     weight = exp(score * scale)                       (no max subtraction)
-            //     attended = sum_k value_k * weight_k / memoryCount (divide by COUNT, not by the sum)
-            // which departs from the reference read-out in two independent ways.
-            //
-            // 1. NO MAX SUBTRACTION. exp() of an unshifted score overflows to +Infinity as soon as the
-            //    scaled dot product grows, and the accumulation then carries Infinity into the decoder,
-            //    where Infinity * 0 or Infinity / Infinity becomes NaN. XMem/Cutie (Cheng et al.)
-            //    computes affinity in memory_util.py as
-            //        maxes = torch.max(similarity, dim=1, keepdim=True)[0]
-            //        x_exp = torch.exp(similarity - maxes)
-            //    and labels it "softmax in a numerically stable way". Subtracting the elementwise max
-            //    over the memory entries leaves every exponent <= 0, so the largest term is exactly 1
-            //    and nothing can overflow. The shift cancels in the ratio, so the result is unchanged
-            //    in exact arithmetic -- this is a stability fix, not a behaviour change.
-            //
-            // 2. WRONG NORMALISER. A softmax divides by the SUM of the exponentials so the weights sum
-            //    to one; dividing by the number of memory entries leaves them unnormalised, so the
-            //    read-out's magnitude scales with how large the scores happen to be and grows without
-            //    bound as memory accumulates. That unbounded read-out is what turned a finite first
-            //    step (loss 0.578) into NaN a few steps later.
-            //
-            // Two passes are needed because the max must be known before any exponential is taken.
-            var scaledScores = new List<Tensor<T>>(_memoryBank.Count);
-            Tensor<T>? maxScore = null;
-            foreach (var (key, _) in _memoryBank)
-            {
-                // score[b,1,h,w] = sum_c query*key  (reduce over the channel axis, keep it for broadcast).
-                var score = ComputeFiniteMemoryAttentionScore(query, key, scale);
-                scaledScores.Add(score);
-                maxScore = maxScore is null ? score : Engine.TensorMax(maxScore, score);
-            }
-
-            // The loop above runs at least once because this branch is only entered for a
-            // non-empty bank, so maxScore is set. Assert it rather than suppress, so a change
-            // to the enclosing condition surfaces here instead of as a NullReferenceException.
-            if (maxScore is null)
-                throw new InvalidOperationException("Memory readout accumulated no terms despite a non-empty memory bank.");
-
-            Tensor<T>? accumulated = null;
-            Tensor<T>? weightSum = null;
-            for (int k = 0; k < scaledScores.Count; k++)
-            {
-                var weight = Engine.TensorExp(Engine.TensorSubtract(scaledScores[k], maxScore)); // [b,1,h,w], max term == 1
-                var term = Engine.TensorMultiply(_memoryBank[k].Value, weight);                   // [b,C,h,w]
-                accumulated = accumulated is null ? term : Engine.TensorAdd(accumulated, term);
-                weightSum = weightSum is null ? weight : Engine.TensorAdd(weightSum, weight);
-            }
-
-            if (accumulated is null || weightSum is null)
-                throw new InvalidOperationException("Memory readout accumulated no terms despite a non-empty memory bank.");
-
-            // Divide by the softmax denominator. weightSum >= 1 everywhere (the max term contributes
-            // exactly exp(0) = 1), so this division is always well defined -- no epsilon needed.
-            attended = Engine.TensorDivide(accumulated, weightSum);
+            attended = ReadMemory(imageFeatures);
         }
 
-        // ALWAYS run the memory-attention layers (indices 10-13), even when the memory bank is empty, so
-        // they are part of every forward — and therefore of the training tape — instead of being skipped
-        // by an early return that left them permanently untrained.
         for (int i = 10; i < 14 && i < Layers.Count; i++)
         {
             attended = Layers[i].Forward(attended);
@@ -702,14 +666,60 @@ public partial class Cutie<T> : NeuralNetworkBase<T>
     }
 
     /// <summary>
-    /// Computes one scaled memory-attention score and rejects non-finite results before they can
-    /// enter max-subtracted softmax. Max subtraction stabilizes exponentiation, but it cannot repair
-    /// an overflowed dot product: Infinity - Infinity is NaN.
+    /// The space-time memory readout <c>[B, Cv, h, w]</c> for the current frame's image features (see
+    /// <see cref="AttendToMemory"/>).
     /// </summary>
-    internal Tensor<T> ComputeFiniteMemoryAttentionScore(Tensor<T> query, Tensor<T> key, T scale)
+    internal Tensor<T> ReadMemory(Tensor<T> imageFeatures)
     {
-        var score = Engine.TensorMultiplyScalar(
-            Engine.ReduceSum(Engine.TensorMultiply(query, key), new[] { 1 }, keepDims: true), scale);
+        var query = Layers.Count > 7 ? Layers[7].Forward(imageFeatures) : imageFeatures;
+        int batch = query.Shape[0], channels = query.Shape[1], height = query.Shape[2], width = query.Shape[3];
+
+        var keys = new Tensor<T>[_memoryBank.Count];
+        var values = new Tensor<T>[_memoryBank.Count];
+        int valueChannels = _memoryBank[0].Value.Shape[1];
+        for (int m = 0; m < _memoryBank.Count; m++)
+        {
+            var (key, value) = _memoryBank[m];
+            keys[m] = MemoryTokens(key, batch, channels);
+            values[m] = MemoryTokens(value, batch, valueChannels);
+        }
+
+        var memoryKeys = Engine.TensorConcatenate(keys, 2);                                     // [B, C, N]
+        var memoryValues = Engine.TensorConcatenate(values, 2);                                 // [B, Cv, N]
+        T scale = NumOps.FromDouble(1.0 / Math.Sqrt(channels));
+        var scores = ComputeFiniteMemoryAttentionScore(query, memoryKeys, scale);               // [B, HW, N]
+        var weights = Engine.Softmax(scores, axis: -1);
+        var read = Engine.BatchMatMul(weights, Engine.TensorPermute(memoryValues, [0, 2, 1])); // [B, HW, Cv]
+        return Engine.Reshape(Engine.TensorPermute(read, [0, 2, 1]), [batch, valueChannels, height, width]);
+    }
+
+    /// <summary>A memory map <c>[b, C, h, w]</c> as tokens <c>[B, C, h*w]</c>; a single-sample memory serves every sample.</summary>
+    private Tensor<T> MemoryTokens(Tensor<T> map, int batch, int channels)
+    {
+        if (map.Shape[1] != channels)
+            throw new InvalidOperationException(
+                $"A memory tensor has {map.Shape[1]} channels where {channels} were expected.");
+        var tokens = Engine.Reshape(map, [map.Shape[0], channels, map.Shape[2] * map.Shape[3]]);
+        if (map.Shape[0] == batch) return tokens;
+        if (map.Shape[0] != 1)
+            throw new InvalidOperationException(
+                $"The memory holds {map.Shape[0]} samples but the query has {batch}.");
+        return Engine.TensorBroadcastTo(tokens, [batch, channels, tokens.Shape[2]]);
+    }
+
+    /// <summary>
+    /// Computes the scaled query-to-memory scores <c>[B, HW, N]</c> (query pixels by memory pixels) and rejects
+    /// non-finite results before they can enter the max-subtracted softmax. Max subtraction stabilizes
+    /// exponentiation, but it cannot repair an overflowed dot product: Infinity - Infinity is NaN.
+    /// </summary>
+    /// <param name="query">The query map <c>[B, C, h, w]</c>.</param>
+    /// <param name="keys">The memory keys as tokens <c>[B, C, N]</c>, every pixel of every memory frame.</param>
+    /// <param name="scale">The score scale, <c>1 / sqrt(C)</c>.</param>
+    internal Tensor<T> ComputeFiniteMemoryAttentionScore(Tensor<T> query, Tensor<T> keys, T scale)
+    {
+        int batch = query.Shape[0], channels = query.Shape[1], pixels = query.Shape[2] * query.Shape[3];
+        var queryTokens = Engine.TensorPermute(Engine.Reshape(query, [batch, channels, pixels]), [0, 2, 1]);
+        var score = Engine.TensorMultiplyScalar(Engine.BatchMatMul(queryTokens, keys), scale);
         // A compiled training step traces the score and does not read it on the host, so the check runs eagerly only.
         if (score.LazySource is { IsRealized: false }) return score;
         try
@@ -774,9 +784,6 @@ public partial class Cutie<T> : NeuralNetworkBase<T>
     }
 
     private Tensor<T> DownsampleMask(Tensor<T> mask, int targetH, int targetW)
-        => NearestResizeFirstChannel(mask, targetH, targetW);
-
-    private Tensor<T> UpsampleMask(Tensor<T> mask, int targetH, int targetW)
         => NearestResizeFirstChannel(mask, targetH, targetW);
 
     /// <summary>
