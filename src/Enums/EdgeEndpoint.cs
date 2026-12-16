@@ -5,7 +5,7 @@ namespace AiDotNet.Enums;
 /// </summary>
 /// <remarks>
 /// <para>
-/// An edge between variables i and j has one mark at each end. <c>GetEndpoint(i, j)</c> on a
+/// An edge between variables i and j has one mark at each end. <c>GetEndpoints(i, j)</c> on a
 /// <see cref="AiDotNet.CausalDiscovery.CausalGraph{T}"/> is the mark at the j end. A directed edge i -&gt; j is
 /// Tail at i and Arrow at j; an undirected CPDAG edge i — j is Tail at both ends; a PAG edge i o-&gt; j is
 /// Circle at i and Arrow at j; a bidirected edge i &lt;-&gt; j (a latent common cause) is Arrow at both ends.

@@ -6,21 +6,16 @@ namespace AiDotNet.Enums;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Inference order: any Circle mark gives <see cref="Pag"/>; otherwise any bidirected edge (Arrow at both
-/// ends) gives <see cref="Admg"/>, even when undirected edges are also present; otherwise any undirected edge
-/// (Tail at both ends) gives <see cref="Cpdag"/>; otherwise <see cref="Dag"/>.
-/// </para>
-/// </remarks>
-/// <remarks>
-/// <para>
-/// <b>For Beginners:</b> Some algorithms can tell the direction of every edge (a DAG). Others, from
-/// observational data alone, can only give the class of equally good DAGs (a CPDAG, where some edges are
-/// undirected), or allow for hidden common causes (a PAG, where some edge ends are uncertain).
+/// Inference order (the first that applies wins): any Circle mark gives <see cref="Pag"/>; otherwise any
+/// bidirected edge (Arrow at both ends) gives <see cref="Admg"/>, even when undirected edges are also present;
+/// otherwise any undirected edge (Tail at both ends) gives <see cref="Cpdag"/>, even when the directed edges
+/// contain a cycle; otherwise a directed cycle (a 2-cycle i -&gt; j -&gt; i included) gives
+/// <see cref="Cyclic"/>; otherwise <see cref="Dag"/>.
 /// </para>
 /// </remarks>
 public enum CausalGraphKind
 {
-    /// <summary>Every edge is directed (Tail at the cause, Arrow at the effect).</summary>
+    /// <summary>Every edge is directed (Tail at the cause, Arrow at the effect) and there is no directed cycle.</summary>
     Dag,
 
     /// <summary>
@@ -36,7 +31,13 @@ public enum CausalGraphKind
 
     /// <summary>
     /// An acyclic directed mixed graph: no Circle marks and at least one bidirected edge (Arrow at both ends),
-    /// meaning a latent common cause or, in a time-series summary graph, effects in both directions across lags.
+    /// meaning a latent common cause of the two variables.
     /// </summary>
-    Admg
+    Admg,
+
+    /// <summary>
+    /// Every edge is directed and the directed edges contain a cycle, for example the 2-cycle X -&gt; Y -&gt; X
+    /// of a time-series summary graph with feedback across lags.
+    /// </summary>
+    Cyclic
 }

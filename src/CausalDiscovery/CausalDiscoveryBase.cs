@@ -71,19 +71,37 @@ public abstract class CausalDiscoveryBase<T> : ICausalDiscoveryAlgorithm<T>
         // it returns outlives the call. Run outside any caller's TensorArena, which would keep every temporary for the
         // whole search -- PartitionMCMC took 196 s under a test's arena against 12 s without -- and could reissue the
         // adjacency's buffer after returning it.
-        Matrix<T> adjacency;
-        EdgeEndpoint[,]? marks;
+        CausalGraph<T> graph;
         using (AiDotNet.Tensors.Helpers.TensorArena.Suspend())
         {
+            ResetRunResults();
             DiscoveredEdgeMarks = null;
-            adjacency = DiscoverStructureCore(data);
-            marks = DiscoveredEdgeMarks is null
-                ? (TwoWayWeightsAreBidirected ? BidirectedWhereTwoWay(adjacency) : null)
-                : DropUnweightedMarks(DiscoveredEdgeMarks, adjacency);
+            DiscoveredEntryMarks = null;
+            var adjacency = DiscoverStructureCore(data);
+            var explicitMarks = DiscoveredEdgeMarks;
+            var entryMarks = DiscoveredEntryMarks;
             DiscoveredEdgeMarks = null;
+            DiscoveredEntryMarks = null;
+
+            var pairMarks = explicitMarks ?? (TwoWayWeightsAreUndirected ? PairMarks(adjacency, EdgeEndpoint.Tail) : null);
+            if (entryMarks is { } entries)
+            {
+                graph = new CausalGraph<T>(adjacency, names, entries.Source, entries.Target);
+            }
+            else if (pairMarks is null)
+            {
+                graph = new CausalGraph<T>(adjacency, names);
+            }
+            else
+            {
+                var (weights, source, target) = SlotMarks(pairMarks, adjacency);
+                graph = new CausalGraph<T>(weights, names, source, target);
+            }
+
+            OnStructureDiscovered(data, graph);
         }
 
-        return new CausalGraph<T>(adjacency, names, marks);
+        return graph;
     }
 
     /// <inheritdoc/>
@@ -203,62 +221,132 @@ public abstract class CausalDiscoveryBase<T> : ICausalDiscoveryAlgorithm<T>
     }
 
     /// <summary>
-    /// Whether this algorithm's two-way weights mean effects in both directions (feedback across time lags,
-    /// or a latent common cause) rather than an edge whose direction is unidentified. When true and the
-    /// algorithm sets no <see cref="DiscoveredEdgeMarks"/>, a two-way weight becomes a bidirected edge (Arrow at
-    /// both ends) instead of an undirected one.
+    /// Whether this algorithm's two-way weights mean an undirected edge (the direction is not identified), as
+    /// in the CPDAGs and skeletons of constraint-based and equivalence-class searches. When true and the
+    /// algorithm sets no <see cref="DiscoveredEdgeMarks"/>, a two-way weight becomes an undirected edge (Tail at
+    /// both ends). Otherwise each nonzero weight is a directed edge, and weights in both directions are a
+    /// directed 2-cycle.
     /// </summary>
-    private protected virtual bool TwoWayWeightsAreBidirected => false;
+    private protected virtual bool TwoWayWeightsAreUndirected => false;
+
+    /// <summary>Clears results kept from the previous <c>DiscoverStructure</c> call.</summary>
+    private protected virtual void ResetRunResults()
+    {
+    }
 
     /// <summary>
-    /// Marks with one-way weights as directed edges and two-way weights as bidirected edges.
+    /// Called with the input data and the finished graph at the end of every successful
+    /// <c>DiscoverStructure</c> call, so an algorithm family can attach further results.
     /// </summary>
-    private EdgeEndpoint[,] BidirectedWhereTwoWay(Matrix<T> adjacency)
+    private protected virtual void OnStructureDiscovered(Matrix<T> data, CausalGraph<T> graph)
+    {
+    }
+
+    /// <summary>
+    /// Pair-end marks implied by the weights: a one-way weight [i, j] is i -&gt; j (Tail at i, Arrow at j), and
+    /// weights in both directions get <paramref name="twoWayMark"/> at both ends.
+    /// </summary>
+    private EdgeEndpoint[,] PairMarks(Matrix<T> adjacency, EdgeEndpoint twoWayMark)
     {
         int d = adjacency.Rows;
-        var weighted = new bool[d * d];
-        foreach (int position in Engine.TensorNonzero(Tensor<T>.FromMatrix(adjacency).Reshape(new[] { d * d })).ToArray())
-            weighted[position] = true;
-
+        var weighted = NonZeroFlags(adjacency);
         var marks = new EdgeEndpoint[d, d];
         for (int i = 0; i < d; i++)
         {
-            for (int j = 0; j < d; j++)
+            for (int j = i + 1; j < d; j++)
             {
-                if (i == j || !weighted[i * d + j]) continue;
-                marks[i, j] = EdgeEndpoint.Arrow;
-                if (marks[j, i] == EdgeEndpoint.None) marks[j, i] = EdgeEndpoint.Tail;
+                bool forward = weighted[i * d + j], backward = weighted[j * d + i];
+                if (forward && backward)
+                {
+                    marks[i, j] = twoWayMark;
+                    marks[j, i] = twoWayMark;
+                }
+                else if (forward)
+                {
+                    marks[i, j] = EdgeEndpoint.Arrow;
+                    marks[j, i] = EdgeEndpoint.Tail;
+                }
+                else if (backward)
+                {
+                    marks[j, i] = EdgeEndpoint.Arrow;
+                    marks[i, j] = EdgeEndpoint.Tail;
+                }
             }
         }
         return marks;
     }
 
     /// <summary>
-    /// <paramref name="marks"/> without the marks of pairs whose weights are zero in both directions (an
-    /// adjacency whose strength estimate is exactly zero is not reported as an edge).
+    /// Converts pair-end marks (<paramref name="pairMarks"/>[i, j] = mark at the j end of the edge between i and
+    /// j) to the per-entry marks of <see cref="CausalGraph{T}"/>: Tail at i with Arrow at j is the directed edge
+    /// i -&gt; j recorded at [i, j] only (dropped when its weight is zero), and every other edge is mirrored at
+    /// [i, j] and [j, i]. A pair whose weights are zero in both directions gets no edge, and a weight without
+    /// marks is removed from the returned weights.
     /// </summary>
-    private EdgeEndpoint[,] DropUnweightedMarks(EdgeEndpoint[,] marks, Matrix<T> adjacency)
+    private (Matrix<T> Weights, EdgeEndpoint[,] Source, EdgeEndpoint[,] Target) SlotMarks(EdgeEndpoint[,] pairMarks,
+        Matrix<T> adjacency)
+    {
+        int d = adjacency.Rows;
+        var weighted = NonZeroFlags(adjacency);
+        var source = new EdgeEndpoint[d, d];
+        var target = new EdgeEndpoint[d, d];
+        for (int i = 0; i < d; i++)
+        {
+            for (int j = i + 1; j < d; j++)
+            {
+                EdgeEndpoint atJ = pairMarks[i, j], atI = pairMarks[j, i];
+                if (atJ == EdgeEndpoint.None || atI == EdgeEndpoint.None) continue;
+                bool forward = weighted[i * d + j], backward = weighted[j * d + i];
+                if (!forward && !backward) continue;
+
+                if (atI == EdgeEndpoint.Tail && atJ == EdgeEndpoint.Arrow)
+                {
+                    if (forward) { source[i, j] = EdgeEndpoint.Tail; target[i, j] = EdgeEndpoint.Arrow; }
+                }
+                else if (atJ == EdgeEndpoint.Tail && atI == EdgeEndpoint.Arrow)
+                {
+                    if (backward) { source[j, i] = EdgeEndpoint.Tail; target[j, i] = EdgeEndpoint.Arrow; }
+                }
+                else
+                {
+                    source[i, j] = atI; target[i, j] = atJ;
+                    source[j, i] = atJ; target[j, i] = atI;
+                }
+            }
+        }
+
+        // A weight left without marks (for example against the direction of a directed edge) is not an edge.
+        var kept = new List<int>();
+        for (int i = 0; i < d; i++)
+            for (int j = 0; j < d; j++)
+                if (i == j || source[i, j] != EdgeEndpoint.None) kept.Add(i * d + j);
+
+        return (CausalTensorHelpers.KeepPositions(Tensor<T>.FromMatrix(adjacency), kept), source, target);
+    }
+
+    private bool[] NonZeroFlags(Matrix<T> adjacency)
     {
         int d = adjacency.Rows;
         var weighted = new bool[d * d];
         foreach (int position in Engine.TensorNonzero(Tensor<T>.FromMatrix(adjacency).Reshape(new[] { d * d })).ToArray())
             weighted[position] = true;
-
-        var kept = (EdgeEndpoint[,])marks.Clone();
-        for (int i = 0; i < d; i++)
-            for (int j = 0; j < d; j++)
-                if (!weighted[i * d + j] && !weighted[j * d + i]) kept[i, j] = EdgeEndpoint.None;
-        return kept;
+        return weighted;
     }
 
     /// <summary>
-    /// Endpoint marks of the graph the current <see cref="DiscoverStructureCore"/> call returns, set by
-    /// algorithms whose output has Circle or bidirected edges (PAG or ADMG). When left null the marks follow from
-    /// the weights: a one-way weight is a directed edge and a two-way weight an undirected edge, which is how
-    /// DAG algorithms (directed edges only) and CPDAG algorithms (undirected edges in both directions) are
-    /// represented.
+    /// Endpoint marks of the graph the current <see cref="DiscoverStructureCore"/> call returns, as pair-end
+    /// marks ([i, j] = the mark at the j end of the edge between i and j), set by algorithms whose output has
+    /// Circle, bidirected or undirected edges. Left null, the marks follow from the weights (see
+    /// <see cref="TwoWayWeightsAreUndirected"/>).
     /// </summary>
     private protected EdgeEndpoint[,]? DiscoveredEdgeMarks { get; set; }
+
+    /// <summary>
+    /// Per-entry endpoint marks of the graph the current <see cref="DiscoverStructureCore"/> call returns, in the
+    /// form <see cref="CausalGraph{T}"/> takes them (so directed 2-cycles can be expressed); takes precedence
+    /// over <see cref="DiscoveredEdgeMarks"/>.
+    /// </summary>
+    private protected (EdgeEndpoint[,] Source, EdgeEndpoint[,] Target)? DiscoveredEntryMarks { get; set; }
 
     /// <summary>
     /// Core implementation that each algorithm must provide.

@@ -72,6 +72,11 @@ public class KraskovMIAlgorithm<T> : InfoTheoreticBase<T>
             throw new ArgumentException($"KNeighbors must be at least 1, got {KNeighbors}.");
     }
 
+    /// <summary>
+    /// Mutual information is symmetric, so every edge is undirected (two-way weights, Tail at both ends).
+    /// </summary>
+    private protected override bool TwoWayWeightsAreUndirected => true;
+
     /// <inheritdoc/>
     protected override Matrix<T> DiscoverStructureCore(Matrix<T> data)
     {

@@ -15,8 +15,8 @@ using System.Threading.Tasks;
 namespace AiDotNet.Tests.IntegrationTests.CausalDiscovery;
 
 /// <summary>
-/// Endpoint-marked causal graphs: DAG, CPDAG and PAG kinds, directed-only parent/child queries,
-/// mark validation and JSON round-trip of the marks.
+/// Endpoint-marked causal graphs: DAG, CPDAG, PAG, ADMG and cyclic kinds, directed-only parent/child
+/// queries, mark validation, JSON round-trip of the marks, and lag-resolved time-series graphs.
 /// </summary>
 public class CausalGraphEndpointTests
 {
@@ -62,7 +62,9 @@ public class CausalGraphEndpointTests
         Assert.Equal(CausalGraphKind.Cpdag, graph.Kind);
         Assert.True(graph.IsUndirected(0, 1));
         Assert.True(graph.IsUndirected(1, 2));
-        Assert.Equal(EdgeEndpoint.None, graph.GetEndpoint(0, 2));
+        Assert.Equal((EdgeEndpoint.Tail, EdgeEndpoint.Tail), graph.GetEndpoints(0, 1));
+        Assert.Equal((EdgeEndpoint.Tail, EdgeEndpoint.Tail), graph.GetEndpoints(1, 0));
+        Assert.Equal((EdgeEndpoint.None, EdgeEndpoint.None), graph.GetEndpoints(0, 2));
         Assert.Equal(new[] { 0, 2 }, graph.GetNeighbors(1).OrderBy(v => v).ToArray());
         for (int v = 0; v < 3; v++)
         {
@@ -88,8 +90,8 @@ public class CausalGraphEndpointTests
         Assert.Equal(new[] { 2 }, graph.GetParents(4));
         Assert.Empty(graph.GetChildren(3));
         Assert.Equal(new[] { 3, 4 }, graph.GetChildren(2).OrderBy(v => v).ToArray());
-        Assert.Equal(EdgeEndpoint.Arrow, graph.GetEndpoint(0, 2));
-        Assert.Equal(EdgeEndpoint.Tail, graph.GetEndpoint(2, 0));
+        Assert.Equal((EdgeEndpoint.Tail, EdgeEndpoint.Arrow), graph.GetEndpoints(0, 2));
+        Assert.Equal((EdgeEndpoint.None, EdgeEndpoint.None), graph.GetEndpoints(2, 0));
         Assert.DoesNotContain(3, graph.GetDescendants(3));
     }
 
@@ -108,14 +110,26 @@ public class CausalGraphEndpointTests
 
     private static CausalGraph<double> PagFixture()
     {
-        // 0 o-> 2 (Circle at 0, Arrow at 2), 1 — 2 undirected.
+        // 0 o-> 2 (Circle at 0, Arrow at 2), 1 — 2 undirected; non-directed edges are mirrored.
         var weights = new Matrix<double>(new double[,] { { 0, 0, 0.5 }, { 0, 0, 0.7 }, { 0, 0.7, 0 } });
-        var marks = new EdgeEndpoint[3, 3];
-        marks[0, 2] = EdgeEndpoint.Arrow;
-        marks[2, 0] = EdgeEndpoint.Circle;
-        marks[1, 2] = EdgeEndpoint.Tail;
-        marks[2, 1] = EdgeEndpoint.Tail;
-        return new CausalGraph<double>(weights, ["A", "B", "C"], marks);
+        var (source, target) = Marks(3,
+            (0, 2, EdgeEndpoint.Circle, EdgeEndpoint.Arrow), (2, 0, EdgeEndpoint.Arrow, EdgeEndpoint.Circle),
+            (1, 2, EdgeEndpoint.Tail, EdgeEndpoint.Tail), (2, 1, EdgeEndpoint.Tail, EdgeEndpoint.Tail));
+        return new CausalGraph<double>(weights, ["A", "B", "C"], source, target);
+    }
+
+    /// <summary>Per-entry marks: each (i, j, at i, at j) sets the marks of the edge recorded at [i, j].</summary>
+    private static (EdgeEndpoint[,] Source, EdgeEndpoint[,] Target) Marks(int d,
+        params (int I, int J, EdgeEndpoint AtI, EdgeEndpoint AtJ)[] entries)
+    {
+        var source = new EdgeEndpoint[d, d];
+        var target = new EdgeEndpoint[d, d];
+        foreach (var (i, j, atI, atJ) in entries)
+        {
+            source[i, j] = atI;
+            target[i, j] = atJ;
+        }
+        return (source, target);
     }
 
     [Fact(Timeout = 120000)]
@@ -136,7 +150,7 @@ public class CausalGraphEndpointTests
         {
             for (int j = 0; j < 3; j++)
             {
-                Assert.Equal(graph.GetEndpoint(i, j), restored.GetEndpoint(i, j));
+                Assert.Equal(graph.GetEndpoints(i, j), restored.GetEndpoints(i, j));
                 Assert.Equal(graph.AdjacencyMatrix[i, j], restored.AdjacencyMatrix[i, j]);
             }
         }
@@ -169,17 +183,30 @@ public class CausalGraphEndpointTests
         Assert.Equal(CausalGraphKind.Dag, graph.Kind);
         Assert.Equal(new[] { 1 }, graph.GetParents(0));
         Assert.Equal(0.0, graph.AdjacencyMatrix[0, 1]);
+
+        // Adding the reverse directed edge keeps 1 -> 0: a directed 2-cycle.
+        graph.SetDirectedEdge(0, 1, 0.2);
+        Assert.Equal(CausalGraphKind.Cyclic, graph.Kind);
+        Assert.Equal(new[] { 1 }, graph.GetParents(0));
+        Assert.Equal(new[] { 0 }, graph.GetParents(1));
+        Assert.Equal(0.4, graph.AdjacencyMatrix[1, 0]);
         Assert.Throws<ArgumentException>(() => graph.SetDirectedEdge(0, 2, 0.0));
         Assert.Throws<ArgumentException>(() => graph.SetUndirectedEdge(2, 2, 1.0));
     }
 
     [Fact(Timeout = 120000)]
-    public async Task Constructor_NullMarks_TwoWayWeightsAreUndirected()
+    public async Task Constructor_NullMarks_TwoWayWeightsAreDirectedTwoCycle()
     {
         await Task.Yield();
-        var graph = new CausalGraph<double>(new Matrix<double>(new double[,] { { 0, 1 }, { 1, 0 } }), ["A", "B"]);
-        Assert.Equal(CausalGraphKind.Cpdag, graph.Kind);
-        Assert.True(graph.IsUndirected(0, 1));
+        var graph = new CausalGraph<double>(new Matrix<double>(new double[,] { { 0, 1 }, { 0.5, 0 } }), ["A", "B"]);
+        Assert.Equal(CausalGraphKind.Cyclic, graph.Kind);
+        Assert.False(graph.IsUndirected(0, 1));
+        Assert.Equal((EdgeEndpoint.Tail, EdgeEndpoint.Arrow), graph.GetEndpoints(0, 1));
+        Assert.Equal((EdgeEndpoint.Tail, EdgeEndpoint.Arrow), graph.GetEndpoints(1, 0));
+        Assert.Equal(new[] { 1 }, graph.GetParents(0));
+        Assert.Equal(new[] { 1 }, graph.GetChildren(0));
+        Assert.False(graph.IsDAG());
+        Assert.Throws<InvalidOperationException>(() => graph.TopologicalSort());
     }
 
     [Fact(Timeout = 120000)]
@@ -190,42 +217,41 @@ public class CausalGraphEndpointTests
         string[] names = ["A", "B", "C"];
 
         // Wrong shape.
-        Assert.Throws<ArgumentException>(() => new CausalGraph<double>(weights, names, new EdgeEndpoint[2, 2]));
+        Assert.Throws<ArgumentException>(() =>
+            new CausalGraph<double>(weights, names, new EdgeEndpoint[2, 2], new EdgeEndpoint[2, 2]));
 
-        // Weight 0 -> 1 without marks.
+        // Only one of the two mark matrices.
         Assert.Throws<ArgumentException>(() => new CausalGraph<double>(weights, names, new EdgeEndpoint[3, 3]));
 
+        // Weight 0 -> 1 without marks.
+        Assert.Throws<ArgumentException>(() =>
+            new CausalGraph<double>(weights, names, new EdgeEndpoint[3, 3], new EdgeEndpoint[3, 3]));
+
         // Mark at only one end.
-        var oneEnd = new EdgeEndpoint[3, 3];
-        oneEnd[0, 1] = EdgeEndpoint.Arrow;
-        Assert.Throws<ArgumentException>(() => new CausalGraph<double>(weights, names, oneEnd));
+        var (oneEndSource, oneEndTarget) = Marks(3, (0, 1, EdgeEndpoint.None, EdgeEndpoint.Arrow));
+        Assert.Throws<ArgumentException>(() => new CausalGraph<double>(weights, names, oneEndSource, oneEndTarget));
 
-        // Marks without a weight.
-        var extra = new EdgeEndpoint[3, 3];
-        extra[0, 1] = EdgeEndpoint.Arrow;
-        extra[1, 0] = EdgeEndpoint.Tail;
-        extra[1, 2] = EdgeEndpoint.Tail;
-        extra[2, 1] = EdgeEndpoint.Tail;
-        Assert.Throws<ArgumentException>(() => new CausalGraph<double>(weights, names, extra));
+        // A directed edge without a weight.
+        var (extraSource, extraTarget) = Marks(3,
+            (0, 1, EdgeEndpoint.Tail, EdgeEndpoint.Arrow), (1, 2, EdgeEndpoint.Tail, EdgeEndpoint.Arrow));
+        Assert.Throws<ArgumentException>(() => new CausalGraph<double>(weights, names, extraSource, extraTarget));
 
-        // Directed 1 -> 0 while the weight is at [0, 1].
-        var against = new EdgeEndpoint[3, 3];
-        against[1, 0] = EdgeEndpoint.Arrow;
-        against[0, 1] = EdgeEndpoint.Tail;
-        Assert.Throws<ArgumentException>(() => new CausalGraph<double>(weights, names, against));
+        // (Arrow, Tail) at [0, 1]: the directed edge 1 -> 0 must be recorded at [1, 0].
+        var (againstSource, againstTarget) = Marks(3, (0, 1, EdgeEndpoint.Arrow, EdgeEndpoint.Tail));
+        Assert.Throws<ArgumentException>(() => new CausalGraph<double>(weights, names, againstSource, againstTarget));
+
+        // An undirected edge that is not mirrored.
+        var (unmirroredSource, unmirroredTarget) = Marks(3, (0, 1, EdgeEndpoint.Tail, EdgeEndpoint.Tail));
+        Assert.Throws<ArgumentException>(() => new CausalGraph<double>(weights, names, unmirroredSource, unmirroredTarget));
 
         // Diagonal mark.
-        var diagonal = new EdgeEndpoint[3, 3];
-        diagonal[0, 1] = EdgeEndpoint.Arrow;
-        diagonal[1, 0] = EdgeEndpoint.Tail;
-        diagonal[2, 2] = EdgeEndpoint.Tail;
-        Assert.Throws<ArgumentException>(() => new CausalGraph<double>(weights, names, diagonal));
+        var (diagonalSource, diagonalTarget) = Marks(3,
+            (0, 1, EdgeEndpoint.Tail, EdgeEndpoint.Arrow), (2, 2, EdgeEndpoint.Tail, EdgeEndpoint.Arrow));
+        Assert.Throws<ArgumentException>(() => new CausalGraph<double>(weights, names, diagonalSource, diagonalTarget));
 
         // The matching marks are accepted.
-        var valid = new EdgeEndpoint[3, 3];
-        valid[0, 1] = EdgeEndpoint.Arrow;
-        valid[1, 0] = EdgeEndpoint.Tail;
-        Assert.Equal(new[] { 0 }, new CausalGraph<double>(weights, names, valid).GetParents(1));
+        var (validSource, validTarget) = Marks(3, (0, 1, EdgeEndpoint.Tail, EdgeEndpoint.Arrow));
+        Assert.Equal(new[] { 0 }, new CausalGraph<double>(weights, names, validSource, validTarget).GetParents(1));
     }
 
     [Fact(Timeout = 120000)]
@@ -234,12 +260,10 @@ public class CausalGraphEndpointTests
         await Task.Yield();
         // 0 <-> 1 bidirected, 1 — 2 undirected: no Circle, so the bidirected edge makes it an ADMG.
         var weights = new Matrix<double>(new double[,] { { 0, 0.3, 0 }, { 0.3, 0, 0.6 }, { 0, 0.6, 0 } });
-        var marks = new EdgeEndpoint[3, 3];
-        marks[0, 1] = EdgeEndpoint.Arrow;
-        marks[1, 0] = EdgeEndpoint.Arrow;
-        marks[1, 2] = EdgeEndpoint.Tail;
-        marks[2, 1] = EdgeEndpoint.Tail;
-        var graph = new CausalGraph<double>(weights, ["A", "B", "C"], marks);
+        var (source, target) = Marks(3,
+            (0, 1, EdgeEndpoint.Arrow, EdgeEndpoint.Arrow), (1, 0, EdgeEndpoint.Arrow, EdgeEndpoint.Arrow),
+            (1, 2, EdgeEndpoint.Tail, EdgeEndpoint.Tail), (2, 1, EdgeEndpoint.Tail, EdgeEndpoint.Tail));
+        var graph = new CausalGraph<double>(weights, ["A", "B", "C"], source, target);
 
         Assert.Equal(CausalGraphKind.Admg, graph.Kind);
         Assert.Empty(graph.GetParents(1));
@@ -250,13 +274,9 @@ public class CausalGraphEndpointTests
             graph.ComputeInterventionalDistribution(0, 1.0, 2, new Matrix<double>(new double[,] { { 0, 0, 0 }, { 1, 1, 1 } })));
     }
 
-    [Fact(Timeout = 120000)]
-    public async Task Granger_Feedback_IsBidirectedNotUndirected()
+    /// <summary>Bivariate feedback VAR(1): X_t = 0.6 Y_{t-1} + e, Y_t = 0.6 X_{t-1} + e (n = 1000).</summary>
+    private static Matrix<double> FeedbackVar()
     {
-        await Task.Yield();
-        // X_t = 0.6 Y_{t-1} + e, Y_t = 0.6 X_{t-1} + e: each series Granger-causes the other. The summary
-        // graph has weights both ways, which for a time-series algorithm means feedback (Arrow at both ends),
-        // not an undirected edge.
         var rng = new Random(11);
         int n = 1000;
         var data = new Matrix<double>(n, 2);
@@ -265,12 +285,187 @@ public class CausalGraphEndpointTests
             data[t, 0] = 0.6 * data[t - 1, 1] + Gaussian(rng);
             data[t, 1] = 0.6 * data[t - 1, 0] + Gaussian(rng);
         }
+        return data;
+    }
 
-        var graph = new GrangerCausalityAlgorithm<double>().DiscoverStructure(data);
+    private static void AssertFeedbackRecovered(TimeSeriesCausalBase<double> algorithm, CausalGraph<double> graph)
+    {
+        // Lag-resolved: X(t-1) -> Y(t) and Y(t-1) -> X(t), directed, with p-values.
+        var lagged = algorithm.LaggedGraph;
+        Assert.NotNull(lagged);
+        if (lagged is null) return;
+        Assert.True(lagged.HasLink(0, 1, 1));
+        Assert.True(lagged.HasLink(1, 0, 1));
+        Assert.Equal((EdgeEndpoint.Tail, EdgeEndpoint.Arrow), lagged.GetEndpoints(0, 1, 1));
+        Assert.Equal((EdgeEndpoint.Tail, EdgeEndpoint.Arrow), lagged.GetEndpoints(1, 0, 1));
+        Assert.True(lagged.GetPValue(0, 1, 1) < 0.01);
+        Assert.True(lagged.GetPValue(1, 0, 1) < 0.01);
+        Assert.False(lagged.HasLink(0, 1, 0));
 
-        Assert.Equal(EdgeEndpoint.Arrow, graph.GetEndpoint(0, 1));
-        Assert.Equal(EdgeEndpoint.Arrow, graph.GetEndpoint(1, 0));
+        // Summary: the exact directed 2-cycle X -> Y -> X, not an undirected or bidirected edge.
+        Assert.Equal(CausalGraphKind.Cyclic, graph.Kind);
+        Assert.Equal((EdgeEndpoint.Tail, EdgeEndpoint.Arrow), graph.GetEndpoints(0, 1));
+        Assert.Equal((EdgeEndpoint.Tail, EdgeEndpoint.Arrow), graph.GetEndpoints(1, 0));
         Assert.False(graph.IsUndirected(0, 1));
-        Assert.Equal(CausalGraphKind.Admg, graph.Kind);
+        Assert.Equal(new[] { 1 }, graph.GetParents(0));
+        Assert.Equal(new[] { 0 }, graph.GetParents(1));
+        Assert.Throws<InvalidOperationException>(() => graph.TopologicalSort());
+
+        var summary = lagged.ToSummaryGraph();
+        Assert.Equal(CausalGraphKind.Cyclic, summary.Kind);
+        Assert.Equal(graph.AdjacencyMatrix[0, 1], summary.AdjacencyMatrix[0, 1]);
+        Assert.Equal(graph.AdjacencyMatrix[1, 0], summary.AdjacencyMatrix[1, 0]);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task Granger_Feedback_IsDirectedTwoCycle()
+    {
+        await Task.Yield();
+        var granger = new GrangerCausalityAlgorithm<double>();
+        var graph = granger.DiscoverStructure(FeedbackVar());
+        AssertFeedbackRecovered(granger, graph);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task Pcmci_Feedback_IsDirectedTwoCycle()
+    {
+        await Task.Yield();
+        var pcmci = new PCMCIAlgorithm<double>();
+        var graph = pcmci.DiscoverStructure(FeedbackVar());
+        AssertFeedbackRecovered(pcmci, graph);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task LaggedGraph_ConfoundedLink_SummaryStaysBidirected()
+    {
+        await Task.Yield();
+        // X0(t-1) <-> X1(t) (latent common cause) next to the directed X0(t-2) -> X1(t): the confounded link
+        // keeps the summary bidirected (ADMG), not a directed edge or 2-cycle.
+        var lagged = new LaggedCausalGraph<double>(2, 2, ["X", "Y"]);
+        lagged.SetLink(0, 1, 1, 0.4, null, EdgeEndpoint.Arrow, EdgeEndpoint.Arrow);
+        lagged.SetLink(0, 1, 2, 0.3, 0.001);
+
+        var summary = lagged.ToSummaryGraph();
+        Assert.Equal(CausalGraphKind.Admg, summary.Kind);
+        Assert.Equal((EdgeEndpoint.Arrow, EdgeEndpoint.Arrow), summary.GetEndpoints(0, 1));
+        Assert.Equal((EdgeEndpoint.Arrow, EdgeEndpoint.Arrow), summary.GetEndpoints(1, 0));
+        Assert.Empty(summary.GetParents(1));
+        Assert.Equal(0.4, summary.AdjacencyMatrix[0, 1]);
+        Assert.Equal(0.4, summary.AdjacencyMatrix[1, 0]);
+
+        // Without the confounded link the same pair is the directed edge X -> Y.
+        lagged.SetLink(0, 1, 1, 0.0);
+        var directed = lagged.ToSummaryGraph();
+        Assert.Equal(CausalGraphKind.Dag, directed.Kind);
+        Assert.Equal(new[] { 0 }, directed.GetParents(1));
+        Assert.Equal(0.3, directed.AdjacencyMatrix[0, 1]);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task LaggedGraph_ContemporaneousUndirectedEdge_IsMirrored()
+    {
+        await Task.Yield();
+        var lagged = new LaggedCausalGraph<double>(3, 1);
+        lagged.SetLink(0, 1, 0, 0.5, null, EdgeEndpoint.Tail, EdgeEndpoint.Tail);
+        lagged.SetLink(1, 2, 1, -0.7, 0.02);
+
+        Assert.True(lagged.HasLink(1, 0, 0));
+        Assert.Equal((EdgeEndpoint.Tail, EdgeEndpoint.Tail), lagged.GetEndpoints(1, 0, 0));
+        Assert.Throws<ArgumentException>(() => lagged.SetLink(0, 0, 0, 1.0));
+        Assert.Throws<ArgumentException>(() => lagged.SetLink(1, 2, 1, 1.0, null, EdgeEndpoint.Arrow, EdgeEndpoint.Tail));
+
+        var summary = lagged.ToSummaryGraph();
+        Assert.Equal(CausalGraphKind.Cpdag, summary.Kind);
+        Assert.True(summary.IsUndirected(0, 1));
+        Assert.Equal(new[] { 1 }, summary.GetParents(2));
+        Assert.Equal(-0.7, summary.AdjacencyMatrix[1, 2]);
+        Assert.Equal(3, lagged.GetLinks().Count);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task LaggedGraph_Serialization_RoundTrips()
+    {
+        await Task.Yield();
+        var granger = new GrangerCausalityAlgorithm<double>();
+        granger.DiscoverStructure(FeedbackVar(), ["X", "Y"]);
+        var lagged = granger.LaggedGraph;
+        Assert.NotNull(lagged);
+        if (lagged is null) return;
+        lagged.SetLink(0, 1, 0, 0.25, null, EdgeEndpoint.Arrow, EdgeEndpoint.Arrow);
+
+        var settings = new JsonSerializerSettings { Converters = JsonConverterRegistry.GetAllConverters() };
+        string json = JsonConvert.SerializeObject(lagged, settings);
+        var restored = JsonConvert.DeserializeObject<LaggedCausalGraph<double>>(json, settings);
+
+        Assert.NotNull(restored);
+        if (restored is null) return;
+        Assert.Equal(lagged.NumVariables, restored.NumVariables);
+        Assert.Equal(lagged.MaxLag, restored.MaxLag);
+        Assert.Equal(new[] { "X", "Y" }, restored.FeatureNames);
+        for (int i = 0; i < 2; i++)
+        {
+            for (int j = 0; j < 2; j++)
+            {
+                for (int lag = 0; lag <= lagged.MaxLag; lag++)
+                {
+                    Assert.Equal(lagged.GetEndpoints(i, j, lag), restored.GetEndpoints(i, j, lag));
+                    Assert.Equal(lagged.GetWeight(i, j, lag), restored.GetWeight(i, j, lag));
+                    Assert.Equal(lagged.GetPValue(i, j, lag), restored.GetPValue(i, j, lag));
+                }
+            }
+        }
+        Assert.Equal(CausalGraphKind.Admg, restored.ToSummaryGraph().Kind);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task LaggedGraph_IsResetForEachRun()
+    {
+        await Task.Yield();
+        var granger = new GrangerCausalityAlgorithm<double>();
+        Assert.Null(granger.LaggedGraph);
+        granger.DiscoverStructure(FeedbackVar());
+        var first = granger.LaggedGraph;
+        granger.DiscoverStructure(FeedbackVar());
+        Assert.NotNull(granger.LaggedGraph);
+        Assert.NotSame(first, granger.LaggedGraph);
+    }
+
+    [Fact(Timeout = 300000)]
+    public async Task Facade_TimeSeriesAlgorithm_ExposesLaggedGraph()
+    {
+        var data = FeedbackVar();
+        int n = data.Rows;
+        var x = new Matrix<double>(n, 2);
+        var y = new Vector<double>(n);
+        for (int t = 0; t < n; t++)
+        {
+            x[t, 0] = data[t, 0];
+            x[t, 1] = data[t, 1];
+            y[t] = 0.5 * data[t, 0] - 0.2 * data[t, 1] + 0.01 * t;
+        }
+
+        var result = await new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+            .ConfigureDataLoader(AiDotNet.Data.Loaders.DataLoaders.FromMatrixVector(x, y))
+            .ConfigureModel(new AiDotNet.Regression.MultipleRegression<double>())
+            .ConfigureCausalDiscovery(options => options.Algorithm = CausalDiscoveryAlgorithmType.GrangerCausality)
+            .BuildAsync();
+
+        var causal = result.CausalDiscoveryResult;
+        Assert.NotNull(causal);
+        if (causal is null) return;
+        var lagged = causal.LaggedGraph;
+        Assert.NotNull(lagged);
+        if (lagged is null) return;
+        Assert.Equal(causal.Graph.NumVariables, lagged.NumVariables);
+        Assert.Equal(causal.Graph.FeatureNames, lagged.FeatureNames);
+        var summary = lagged.ToSummaryGraph();
+        for (int i = 0; i < summary.NumVariables; i++)
+        {
+            for (int j = 0; j < summary.NumVariables; j++)
+            {
+                Assert.Equal(causal.Graph.AdjacencyMatrix[i, j], summary.AdjacencyMatrix[i, j]);
+                Assert.Equal(causal.Graph.GetEndpoints(i, j), summary.GetEndpoints(i, j));
+            }
+        }
     }
 }

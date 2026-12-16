@@ -115,7 +115,7 @@ public class TiMINoAlgorithm<T> : TimeSeriesCausalBase<T>
         int p = MaxLag;
         int m = n - p;
         ModelFitRejected = false;
-        if (d < 2 || m < Math.Max(2 * p + 3, MinimumTestSamples)) return new Matrix<T>(d, d);
+        if (d < 2 || m < Math.Max(2 * p + 3, MinimumTestSamples)) return ReportLagged(NewLaggedGraph(d));
 
         // Column h*d + v of the lag matrix is x_v[t - h], t = p..n-1, h = 0..p.
         var lagged = BuildLagMatrix(Tensor<T>.FromMatrix(data), p);
@@ -163,12 +163,18 @@ public class TiMINoAlgorithm<T> : TimeSeriesCausalBase<T>
             }
         }
 
-        var adjacency = new int[d * d];
+        // TiMINo selects whole parent series: the model of x_k[t] uses every lag 0..p of each parent, so each
+        // of those lags is a link of weight 1 in the lagged graph. Its own lags are always in the model and are
+        // not tested, so they are not reported.
+        var links = NewLaggedGraph(d);
         for (int k = 0; k < d; k++)
+        {
             foreach (int parent in parents[k])
-                adjacency[parent * d + k] = 1;
+                for (int h = 0; h <= p; h++)
+                    links.SetLink(parent, k, h, 1.0);
+        }
 
-        return new Tensor<int>(adjacency, new[] { d, d }).Cast<T>().ToMatrix();
+        return ReportLagged(links);
     }
 
     /// <summary>

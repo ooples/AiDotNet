@@ -26,6 +26,12 @@ public abstract class ScoreBasedBase<T> : CausalDiscoveryBase<T>
     public override CausalDiscoveryCategory Category => CausalDiscoveryCategory.ScoreBasedSearch;
 
     /// <summary>
+    /// Two-way weights in this family's output are undirected edges: the skeleton or CPDAG edges whose
+    /// direction the data do not identify.
+    /// </summary>
+    private protected override bool TwoWayWeightsAreUndirected => true;
+
+    /// <summary>
     /// BIC penalty discount factor. Higher values favor sparser graphs.
     /// </summary>
     protected double PenaltyDiscount { get; set; } = 1.0;
