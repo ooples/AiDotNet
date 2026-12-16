@@ -80,6 +80,13 @@ public class TomekLinks<T> : IResamplingStrategy<T>
     }
 
     /// <summary>
+    /// When true, every class is cleaned, the minority class included (imbalanced-learn
+    /// <c>sampling_strategy="all"</c>, which <see cref="SMOTETomek{T}"/> uses); otherwise every class except the
+    /// minority class is cleaned (<c>sampling_strategy="auto"</c>).
+    /// </summary>
+    internal bool CleanAllClasses { get; set; }
+
+    /// <summary>
     /// Resamples the dataset by removing Tomek links.
     /// </summary>
     /// <param name="x">The feature matrix.</param>
@@ -95,10 +102,14 @@ public class TomekLinks<T> : IResamplingStrategy<T>
     /// </remarks>
     public (Matrix<T> resampledX, Vector<T> resampledY) Resample(Matrix<T> x, Vector<T> y)
     {
+        if (x is null) throw new ArgumentNullException(nameof(x));
+        if (y is null) throw new ArgumentNullException(nameof(y));
+        if (x.Rows != y.Length)
+        {
+            throw new ArgumentException($"The features have {x.Rows} rows but there are {y.Length} labels.", nameof(y));
+        }
+
         var classCounts = GetClassCounts(y);
-        int minorityCount = classCounts.Values.Min();
-        T minorityClass = classCounts.First(kvp => kvp.Value == minorityCount).Key;
-        T majorityClass = classCounts.First(kvp => kvp.Value != minorityCount).Key;
 
         // Initialize statistics
         _lastStatistics = new ResamplingStatistics<T>
@@ -111,44 +122,85 @@ public class TomekLinks<T> : IResamplingStrategy<T>
             _lastStatistics.OriginalClassCounts[kvp.Key] = kvp.Value;
         }
 
-        // Find all Tomek links
-        var tomekLinksToRemove = new HashSet<int>();
-        var minorityIndices = GetClassIndices(y, minorityClass);
-        var majorityIndices = GetClassIndices(y, majorityClass);
-        var majoritySet = new HashSet<int>(majorityIndices);
-        var data = Tensor<T>.FromMatrix(x);
-
-        foreach (int minIdx in minorityIndices)
+        if (classCounts.Count == 0 || x.Rows < 2)
         {
-            // Find nearest neighbor of this minority sample
-            int nearestNeighbor = ResamplingTensorOps.NearestOther(data, minIdx);
-
-            // Check if it's a majority sample
-            if (majoritySet.Contains(nearestNeighbor))
+            foreach (var kvp in classCounts)
             {
-                // Check if the minority sample is also the majority sample's nearest neighbor
-                int majNearestNeighbor = ResamplingTensorOps.NearestOther(data, nearestNeighbor);
+                _lastStatistics.SamplesAddedPerClass[kvp.Key] = 0;
+                _lastStatistics.SamplesRemovedPerClass[kvp.Key] = 0;
+                _lastStatistics.ResampledClassCounts[kvp.Key] = kvp.Value;
+            }
 
-                if (majNearestNeighbor == minIdx)
+            _lastStatistics.TotalResampledSamples = x.Rows;
+            return (x, y);
+        }
+
+        // imbalanced-learn TomekLinks (is_tomek): a sample of a class being cleaned is removed when its nearest
+        // neighbor has a different label (any class) and has it as its own nearest neighbor. sampling_strategy="auto"
+        // cleans every class except the minority class (balanced input included); SMOTETomek uses "all".
+        T minorityClass = ResamplingTensorOps.MinorityClass(classCounts);
+        var data = Tensor<T>.FromMatrix(x);
+        var labels = y.ToArray();
+        // Nearest neighbours are computed on demand (ties to the lowest index, as NearestOther breaks them).
+        var nearest = new int[x.Rows];
+        for (int i = 0; i < nearest.Length; i++) nearest[i] = -2;
+        int Nearest(int i)
+        {
+            if (nearest[i] == -2) nearest[i] = ResamplingTensorOps.NearestOther(data, i);
+            return nearest[i];
+        }
+
+        var comparer = EqualityComparer<T>.Default;
+        var tomekLinksToRemove = new HashSet<int>();
+        bool binary = classCounts.Count == 2;
+        if (binary)
+        {
+            // Two classes: every link joins a minority row to a majority row, so only the minority rows and their
+            // nearest neighbours need a neighbour search (O(n_minority * n) distances instead of O(n^2)).
+            foreach (int m in GetClassIndices(y, minorityClass))
+            {
+                int nn = Nearest(m);
+                if (nn >= 0 && !comparer.Equals(labels[nn], minorityClass) && Nearest(nn) == m)
                 {
-                    // This is a Tomek link - mark majority sample for removal
-                    tomekLinksToRemove.Add(nearestNeighbor);
+                    tomekLinksToRemove.Add(nn);
+                    if (CleanAllClasses) tomekLinksToRemove.Add(m);
                 }
             }
+        }
+
+        foreach (var classEntry in classCounts)
+        {
+            T label = classEntry.Key;
+            int removedFromClass = 0;
+            if (binary)
+            {
+                foreach (int idx in tomekLinksToRemove)
+                {
+                    if (comparer.Equals(labels[idx], label)) removedFromClass++;
+                }
+            }
+            else if (CleanAllClasses || !comparer.Equals(label, minorityClass))
+            {
+                foreach (int idx in GetClassIndices(y, label))
+                {
+                    int nn = Nearest(idx);
+                    if (nn >= 0 && !comparer.Equals(labels[nn], label) && Nearest(nn) == idx)
+                    {
+                        tomekLinksToRemove.Add(idx);
+                        removedFromClass++;
+                    }
+                }
+            }
+
+            _lastStatistics.SamplesAddedPerClass[label] = 0;
+            _lastStatistics.SamplesRemovedPerClass[label] = removedFromClass;
+            _lastStatistics.ResampledClassCounts[label] = classEntry.Value - removedFromClass;
         }
 
         // Build result matrices from the rows to keep
         var (resampledX, resampledY) = ResamplingTensorOps.KeepRows(
             x, y, ResamplingTensorOps.RowsExcept(x.Rows, tomekLinksToRemove));
-
-        // Update statistics
         _lastStatistics.TotalResampledSamples = resampledX.Rows;
-        _lastStatistics.SamplesAddedPerClass[minorityClass] = 0;
-        _lastStatistics.SamplesAddedPerClass[majorityClass] = 0;
-        _lastStatistics.SamplesRemovedPerClass[minorityClass] = 0;
-        _lastStatistics.SamplesRemovedPerClass[majorityClass] = tomekLinksToRemove.Count;
-        _lastStatistics.ResampledClassCounts[minorityClass] = minorityIndices.Count;
-        _lastStatistics.ResampledClassCounts[majorityClass] = majorityIndices.Count - tomekLinksToRemove.Count;
 
         return (resampledX, resampledY);
     }
