@@ -61,4 +61,20 @@ public class SegmentationInputResolutionTests
         Assert.True(moved > 0, "training against an input-resolution target left every parameter unchanged");
         Assert.Equal(new[] { 1, 4, 64, 64 }, model.Predict(image).Shape.ToArray());
     }
+
+    [Fact(Timeout = 300000)]
+    public async Task SegFormer_EvaluatedObjective_UsesTheInputResolutionOutput()
+    {
+        await Task.Yield();
+        using var model = new SegFormer<double>(Arch(), options: new SegFormerOptions { NumClasses = 4 });
+        var image = Image();
+        var target = new Tensor<double>(new[] { 1, 4, 64, 64 });
+        for (int y = 0; y < 64; y++)
+            for (int x = 0; x < 64; x++)
+                target[0, (x / 16 + y / 16) % 4, y, x] = 1;
+        // The objective a numerical gradient check evaluates reads the same resampled output the differentiated
+        // training objective does, so an input-resolution target fits it.
+        double objective = model.EvaluateTrainingObjective(image, target);
+        Assert.False(double.IsNaN(objective) || double.IsInfinity(objective));
+    }
 }

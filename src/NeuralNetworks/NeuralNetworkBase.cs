@@ -11381,6 +11381,17 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     private protected virtual Tensor<T> AdaptTrainingOutput(Tensor<T> input, Tensor<T> output) => output;
 
     /// <summary>
+    /// <see cref="ForwardForTraining"/> followed by <see cref="AdaptTrainingOutput"/>, for the forwards that do not go
+    /// through <see cref="GuardedTrainingForward"/> (objective evaluation, detached and frozen forwards), so they see
+    /// the same output the differentiated objective does.
+    /// </summary>
+    private Tensor<T> AdaptedTrainingForward(Tensor<T> input)
+    {
+        var output = ForwardForTraining(input);
+        return AdaptsTrainingOutput ? AdaptTrainingOutput(input, output) : output;
+    }
+
+    /// <summary>
     /// Puts the model back in training mode and builds the error refusing a training step that switched it to
     /// evaluation mode.
     /// </summary>
@@ -20961,7 +20972,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             using var arena = lazyForward ? null : AiDotNet.Tensors.Helpers.TensorArena.Create(poolWhenNested: true);
             Tensor<T> produced;
             using (new NoGradScope<T>())
-                produced = ForwardForTraining(input);
+                produced = AdaptedTrainingForward(input);
             if (consume is not null)
             {
                 consume(produced);
@@ -21069,7 +21080,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         SetTrainingMode(false);
         try
         {
-            return ForwardForTraining(input);
+            return AdaptedTrainingForward(input);
         }
         finally
         {
@@ -26950,7 +26961,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         var trainingInput = ForwardForTrainingOwnsPublicInputPreparation()
             ? pair.Input
             : PrepareInputForTraining(pair.Input);
-        var prediction = ForwardForTraining(trainingInput);
+        var prediction = AdaptedTrainingForward(trainingInput);
         var objective = ComputeObjectiveFromPrediction(pair.Input, prediction, pairedTarget, lossFunction);
         return objective.Length > 0 ? objective[0] : NumOps.Zero;
     }
