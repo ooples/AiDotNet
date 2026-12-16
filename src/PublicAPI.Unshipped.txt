@@ -28470,3 +28470,47 @@ AiDotNet.Agentic.Models.Local.LocalEngineOptions.StopTokenIds.get -> System.Coll
 AiDotNet.Agentic.Models.Local.LocalEngineOptions.StopTokenIds.set -> void
 AiDotNet.Agentic.Models.Local.LocalEngineOptions.Validate() -> void
 AiDotNet.ModelLoading.Pretrained.HuggingFaceConfig.EosTokenIds.get -> System.Collections.Generic.IReadOnlyList<int>!
+AiDotNet.NeuralNetworks.Layers.SSM.RWKV5Layer<T>
+AiDotNet.NeuralNetworks.Layers.SSM.RWKV5Layer<T>.HeadDimension.get -> int
+AiDotNet.NeuralNetworks.Layers.SSM.RWKV5Layer<T>.ModelDimension.get -> int
+AiDotNet.NeuralNetworks.Layers.SSM.RWKV5Layer<T>.NumHeads.get -> int
+AiDotNet.NeuralNetworks.Layers.SSM.RWKV5Layer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
+AiDotNet.NeuralNetworks.Layers.SSM.RWKV5Layer<T>.RWKV5Layer(int sequenceLength, int modelDimension = 256, int numHeads = 8, AiDotNet.Interfaces.IActivationFunction<T>? activationFunction = null, AiDotNet.Initialization.IInitializationStrategy<T>? initializationStrategy = null) -> void
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV5Layer<T>.AppendDeclaredParameterComponents(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>.DeclaredParameterComponent>! components) -> void
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV5Layer<T>.DeclaredParameterTensors() -> System.Collections.Generic.IReadOnlyList<(AiDotNet.Tensors.LinearAlgebra.Tensor<T>? Tensor, AiDotNet.Tensors.Engines.PersistentTensorRole Role)>!
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV5Layer<T>.ForwardTraced(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV5Layer<T>.GetTrainableParameters() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV5Layer<T>.GetTrainableParametersUnmaterialized() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV5Layer<T>.HasCompleteConstructionObjectState.get -> bool
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV5Layer<T>.ParametersAreConstructionSized.get -> bool
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV5Layer<T>.ResetState() -> void
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV5Layer<T>.ReturnPooledParameters() -> void
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV5Layer<T>.SetTrainableParameters(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> void
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV5Layer<T>.SupportsTraining.get -> bool
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV5Layer<T>.WriteConstructionObjects(System.Collections.Generic.Dictionary<string!, object!>! __values) -> void
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV5Layer<T>.WriteConstructionState(System.Collections.Generic.Dictionary<string!, string!>! __metadata) -> void
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV5Layer<T>.ZeroGrad() -> void
+virtual AiDotNet.NeuralNetworks.Layers.SSM.RWKV5Layer<T>.GetParameterRoles() -> System.Collections.Generic.Dictionary<string!, string!>!
+AiDotNet.NeuralNetworks.Layers.SSM.RWKV6Layer<T>
+AiDotNet.NeuralNetworks.Layers.SSM.RWKV6Layer<T>.HeadDimension.get -> int
+AiDotNet.NeuralNetworks.Layers.SSM.RWKV6Layer<T>.ModelDimension.get -> int
+AiDotNet.NeuralNetworks.Layers.SSM.RWKV6Layer<T>.NumHeads.get -> int
+AiDotNet.NeuralNetworks.Layers.SSM.RWKV6Layer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
+AiDotNet.NeuralNetworks.Layers.SSM.RWKV6Layer<T>.RWKV6Layer(int sequenceLength, int modelDimension = 256, int numHeads = 8, int mixLoraRank = 32, int decayLoraRank = 64, AiDotNet.Interfaces.IActivationFunction<T>? activationFunction = null, AiDotNet.Initialization.IInitializationStrategy<T>? initializationStrategy = null) -> void
+AiDotNet.NeuralNetworks.Layers.SSM.RWKV6Layer<T>.DecayLoraRank.get -> int
+AiDotNet.NeuralNetworks.Layers.SSM.RWKV6Layer<T>.MixLoraRank.get -> int
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV6Layer<T>.AppendDeclaredParameterComponents(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>.DeclaredParameterComponent>! components) -> void
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV6Layer<T>.DeclaredParameterTensors() -> System.Collections.Generic.IReadOnlyList<(AiDotNet.Tensors.LinearAlgebra.Tensor<T>? Tensor, AiDotNet.Tensors.Engines.PersistentTensorRole Role)>!
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV6Layer<T>.ForwardTraced(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV6Layer<T>.GetTrainableParameters() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV6Layer<T>.GetTrainableParametersUnmaterialized() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV6Layer<T>.HasCompleteConstructionObjectState.get -> bool
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV6Layer<T>.ParametersAreConstructionSized.get -> bool
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV6Layer<T>.ResetState() -> void
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV6Layer<T>.ReturnPooledParameters() -> void
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV6Layer<T>.SetTrainableParameters(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> void
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV6Layer<T>.SupportsTraining.get -> bool
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV6Layer<T>.WriteConstructionObjects(System.Collections.Generic.Dictionary<string!, object!>! __values) -> void
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV6Layer<T>.WriteConstructionState(System.Collections.Generic.Dictionary<string!, string!>! __metadata) -> void
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV6Layer<T>.ZeroGrad() -> void
+virtual AiDotNet.NeuralNetworks.Layers.SSM.RWKV6Layer<T>.GetParameterRoles() -> System.Collections.Generic.Dictionary<string!, string!>!
