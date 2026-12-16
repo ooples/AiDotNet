@@ -146,7 +146,8 @@ namespace AiDotNet.Tokenization.CodeTokenization
         /// </summary>
         public override TokenizationResult Encode(string text, EncodingOptions? options = null)
         {
-            if (string.IsNullOrEmpty(text))
+            // Empty code still gets its [CLS] / [SEP] (and padding), as the base tokenizer and Hugging Face encode "".
+            if (text is null)
                 return new TokenizationResult();
 
             options ??= new EncodingOptions();
@@ -193,7 +194,10 @@ namespace AiDotNet.Tokenization.CodeTokenization
             // Truncate BEFORE adding special tokens to preserve them
             if (options.Truncation && options.MaxLength.HasValue)
             {
-                var reservedSpace = options.AddSpecialTokens ? 2 : 0; // [CLS] and [SEP]
+                // Reserve exactly the special tokens added below ([CLS] and [SEP] when configured).
+                var reservedSpace = options.AddSpecialTokens
+                    ? (string.IsNullOrEmpty(SpecialTokens.ClsToken) ? 0 : 1) + (string.IsNullOrEmpty(SpecialTokens.SepToken) ? 0 : 1)
+                    : 0;
                 var maxContentLength = options.MaxLength.Value - reservedSpace;
 
                 if (tokens.Count > maxContentLength)

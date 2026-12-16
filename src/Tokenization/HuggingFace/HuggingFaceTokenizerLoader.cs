@@ -6,6 +6,7 @@ using System.Net.Http;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using AiDotNet.Tokenization.Algorithms;
+using AiDotNet.Tokenization.Core;
 using AiDotNet.Tokenization.Interfaces;
 using AiDotNet.Tokenization.Models;
 using Newtonsoft.Json;
@@ -21,6 +22,9 @@ namespace AiDotNet.Tokenization.HuggingFace
         private static readonly HttpClient _httpClient = new HttpClient();
         private const string HuggingFaceHubUrl = "https://huggingface.co";
         private const string SentencePieceModelFile = "spiece.model";
+        // Llama, Llama 2, Mistral and other SentencePiece-BPE repositories name their model tokenizer.model.
+        private const string LlamaSentencePieceModelFile = "tokenizer.model";
+        private static readonly TimeSpan PipelineRegexTimeout = TimeSpan.FromSeconds(1);
         private const string EndoTextMarker = "<|" + "endoftext|>";
         private const string EndOfTextMarker = "<|" + "end_of_text|>";
         private const string BeginOfTextMarker = "<|" + "begin_of_text|>";
@@ -54,6 +58,15 @@ namespace AiDotNet.Tokenization.HuggingFace
                 return LoadSentencePieceModel(sentencePiecePath, GetSafePath(modelPath, "tokenizer_config.json"));
             }
 
+            // A tokenizer.model next to vocab.json / merges.txt is not the SentencePiece model the vocabulary is read from.
+            var llamaSentencePiecePath = GetSafePath(modelPath, LlamaSentencePieceModelFile);
+            if (File.Exists(llamaSentencePiecePath)
+                && !File.Exists(GetSafePath(modelPath, "vocab.json"))
+                && !File.Exists(GetSafePath(modelPath, "merges.txt")))
+            {
+                return LoadSentencePieceModel(llamaSentencePiecePath, GetSafePath(modelPath, "tokenizer_config.json"));
+            }
+
             var configPath = GetSafePath(modelPath, "tokenizer_config.json");
             var vocabJsonPath = GetSafePath(modelPath, "vocab.json");
             var vocabTxtPath = GetSafePath(modelPath, "vocab.txt");
@@ -71,6 +84,12 @@ namespace AiDotNet.Tokenization.HuggingFace
 
             // Determine tokenizer type and load
             var tokenizerClass = config.TokenizerClass?.ToLowerInvariant() ?? "";
+            if (tokenizerClass.Length == 0)
+            {
+                // Some repositories (roberta-base) name no tokenizer class; the model type in config.json does.
+                tokenizerClass = ReadModelTypeFromModelConfig(modelPath);
+            }
+
             bool isBpe = tokenizerClass.Contains("gpt")
                 || tokenizerClass.Contains("bpe")
                 || tokenizerClass.Contains("roberta")
@@ -82,13 +101,29 @@ namespace AiDotNet.Tokenization.HuggingFace
             if (isBpe)
             {
                 var bpeSpecialTokens = CreateBpeSpecialTokens(config, decoderAddedTokens);
+
+                // RoBERTa / BART / Longformer wrap a single sequence as <s> ... </s> (RobertaTokenizer
+                // build_inputs_with_special_tokens), with those class defaults when the config names no tokens.
+                BpePipelineOptions? pipeline = null;
+                if (IsRobertaFamily(tokenizerClass))
+                {
+                    ApplyRobertaDefaults(bpeSpecialTokens);
+                    pipeline = new BpePipelineOptions
+                    {
+                        PostProcessorPrefix = new[] { bpeSpecialTokens.ClsToken },
+                        PostProcessorSuffix = new[] { bpeSpecialTokens.SepToken },
+                        TrimOffsets = true
+                    };
+                }
+
                 return LoadBpeTokenizer(
                     vocabPath,
                     mergesPath,
                     bpeSpecialTokens,
                     tokenizerClass,
                     addBosToken ?? false,
-                    decoderAddedTokens);
+                    decoderAddedTokens,
+                    pipeline);
             }
 
             // Create special tokens with encoder defaults for WordPiece / SentencePiece
@@ -128,7 +163,8 @@ namespace AiDotNet.Tokenization.HuggingFace
             SpecialTokens specialTokens,
             string tokenizerClass = "",
             bool addBosToken = false,
-            List<(int Id, string Content, bool Special)>? addedTokens = null)
+            List<(int Id, string Content, bool Special)>? addedTokens = null,
+            BpePipelineOptions? pipeline = null)
         {
             if (!File.Exists(vocabPath))
                 throw new FileNotFoundException($"Vocabulary file not found: {vocabPath}");
@@ -191,6 +227,11 @@ namespace AiDotNet.Tokenization.HuggingFace
                 || tokenizerClass.Contains("llama")
                 || vocabDict.Keys.Any(k => k.IndexOf('\u0120') >= 0);
 
+            if (pipeline is not null)
+            {
+                return new BpeTokenizer(vocabulary, merges, specialTokens, null, byteLevel, specialTokenStrings, pipeline);
+            }
+
             return new BpeTokenizer(
                 vocabulary,
                 merges,
@@ -200,6 +241,42 @@ namespace AiDotNet.Tokenization.HuggingFace
                 specialTokenStrings: specialTokenStrings,
                 addBosToken: addBosToken,
                 bosToken: specialTokens.BosToken);
+        }
+
+        private static bool IsRobertaFamily(string tokenizerClass)
+            => tokenizerClass.Contains("roberta") || tokenizerClass.Contains("bart") || tokenizerClass.Contains("longformer");
+
+        // RobertaTokenizer's defaults for the tokens its config leaves unnamed.
+        private static void ApplyRobertaDefaults(SpecialTokens specialTokens)
+        {
+            if (string.IsNullOrEmpty(specialTokens.BosToken)) specialTokens.BosToken = "<s>";
+            if (string.IsNullOrEmpty(specialTokens.EosToken)) specialTokens.EosToken = "</s>";
+            if (string.IsNullOrEmpty(specialTokens.ClsToken)) specialTokens.ClsToken = "<s>";
+            if (string.IsNullOrEmpty(specialTokens.SepToken)) specialTokens.SepToken = "</s>";
+            if (string.IsNullOrEmpty(specialTokens.PadToken)) specialTokens.PadToken = "<pad>";
+            if (string.IsNullOrEmpty(specialTokens.MaskToken)) specialTokens.MaskToken = "<mask>";
+            if (string.IsNullOrEmpty(specialTokens.UnkToken) || specialTokens.UnkToken == specialTokens.EosToken)
+                specialTokens.UnkToken = "<unk>";
+        }
+
+        // The lower-cased model_type of the repository's config.json, or empty.
+        private static string ReadModelTypeFromModelConfig(string modelPath)
+        {
+            var configJsonPath = GetSafePath(modelPath, "config.json");
+            if (!File.Exists(configJsonPath))
+                return string.Empty;
+
+            try
+            {
+                var modelConfig = JObject.Parse(File.ReadAllText(configJsonPath));
+                return modelConfig["model_type"]?.Type == JTokenType.String
+                    ? (modelConfig["model_type"]?.Value<string>() ?? string.Empty).ToLowerInvariant()
+                    : string.Empty;
+            }
+            catch (JsonException)
+            {
+                return string.Empty;
+            }
         }
 
         /// <summary>
@@ -256,14 +333,21 @@ namespace AiDotNet.Tokenization.HuggingFace
             string tokenizerClass = config.TokenizerClass?.ToLowerInvariant() ?? string.Empty;
             // T5's tokenizer is recognised by its class or by its sentinels (the t5-v1_1 configs name no class).
             bool isT5 = tokenizerClass.Contains("t5") || extraIds > 0;
+            // Llama / Llama 2 / Mistral (LlamaTokenizer) encode with the SentencePiece model alone, after a BOS
+            // (add_bos_token defaults to true, add_eos_token to false), as the slow LlamaTokenizer does. A Llama
+            // tokenizer.model is recognised by its file name when the config names no class.
+            bool isLlama = tokenizerClass.Contains("llama")
+                || (tokenizerClass.Length == 0 && !isT5
+                    && string.Equals(Path.GetFileName(modelPath), LlamaSentencePieceModelFile, StringComparison.OrdinalIgnoreCase));
             // Other SentencePiece families need their own formatting this tokenizer does not apply: ALBERT and XLNet
             // wrap the text in [CLS]/[SEP] and lowercase it, Pegasus offsets every piece id. Their ids would be wrong,
             // so they are rejected rather than encoded as plain pieces.
-            if (!isT5 && (tokenizerClass.Length > 0 || config.ClsToken is not null || config.SepToken is not null))
+            if (!isT5 && !isLlama && (tokenizerClass.Length > 0 || config.ClsToken is not null || config.SepToken is not null))
             {
                 throw new NotSupportedException(
                     $"The SentencePiece tokenizer class '{config.TokenizerClass ?? "(none)"}' is not supported without a "
-                    + "tokenizer.json; only the T5 family (T5, T5 v1.1, mT5) is. Load a repository that ships tokenizer.json.");
+                    + "tokenizer.json; only the T5 (T5, T5 v1.1, mT5) and Llama (Llama, Llama 2, Mistral) families are. "
+                    + "Load a repository that ships tokenizer.json.");
             }
 
             var specialTokens = new SpecialTokens
@@ -279,11 +363,12 @@ namespace AiDotNet.Tokenization.HuggingFace
             };
 
             bool addEos = root["add_eos_token"] is JValue { Type: JTokenType.Boolean } eos ? eos.Value<bool>() : isT5;
+            bool prependBos = addBosToken ?? isLlama;
             var addedTokens = decoderAddedTokens
                 .Select(t => new SentencePieceAddedToken(t.Content, t.Id, t.Special))
                 .ToList();
             return new SentencePieceModelTokenizer(
-                model, specialTokens, extraIds, prependBos: addBosToken ?? false, appendEos: addEos, addedTokens: addedTokens);
+                model, specialTokens, extraIds, prependBos: prependBos, appendEos: addEos, addedTokens: addedTokens);
         }
 
         /// <summary>
@@ -400,7 +485,11 @@ namespace AiDotNet.Tokenization.HuggingFace
             if (HasCompleteTokenizer(modelCacheDir))
                 return LoadFromDirectory(modelCacheDir);
 
-            var filesToDownload = new[] { "tokenizer.json", "tokenizer_config.json", SentencePieceModelFile, "vocab.json", "vocab.txt", "merges.txt" };
+            var filesToDownload = new[]
+            {
+                "tokenizer.json", "tokenizer_config.json", SentencePieceModelFile, LlamaSentencePieceModelFile,
+                "vocab.json", "vocab.txt", "merges.txt"
+            };
 
             foreach (var fileName in filesToDownload)
             {
@@ -423,7 +512,8 @@ namespace AiDotNet.Tokenization.HuggingFace
             if (!File.Exists(Path.Combine(directory, "tokenizer_config.json")))
                 return false;
             return File.Exists(Path.Combine(directory, "tokenizer.json"))
-                || File.Exists(Path.Combine(directory, SentencePieceModelFile));
+                || File.Exists(Path.Combine(directory, SentencePieceModelFile))
+                || File.Exists(Path.Combine(directory, LlamaSentencePieceModelFile));
         }
 
         private static async Task DownloadFileAsync(string modelName, string fileName, string localPath)
@@ -482,15 +572,16 @@ namespace AiDotNet.Tokenization.HuggingFace
                 }
             }
 
-            var modelType = model["type"]?.Value<string>()?.ToLowerInvariant() ?? "";
-            bool isBpe = modelType == "bpe" || (modelType != "wordpiece" && modelType != "unigram" && model["merges"] != null);
+            var modelType = InferModelType(model);
+            bool isBpe = modelType == "bpe";
 
             if (isBpe)
             {
                 var allAddedTokens = ExtractAddedTokensList(root, decoderAddedTokens);
                 var bpeSpecialTokens = CreateBpeSpecialTokens(siblingConfig, allAddedTokens);
-                ExtractBpeOptionsFromJson(root, configAddBos, bpeSpecialTokens, out var pattern, out var byteLevel, out var addBosToken);
-                return LoadBpeFromTokenizerJson(model, bpeSpecialTokens, allAddedTokens, pattern, byteLevel, addBosToken);
+                ExtractBpeOptionsFromJson(root, configAddBos, bpeSpecialTokens, out var pattern, out var byteLevel, out _);
+                var pipeline = BuildBpePipeline(root, model, configAddBos, bpeSpecialTokens);
+                return LoadBpeFromTokenizerJson(model, bpeSpecialTokens, allAddedTokens, pattern, byteLevel, pipeline);
             }
 
             if (modelType == "unigram")
@@ -506,6 +597,243 @@ namespace AiDotNet.Tokenization.HuggingFace
                 return LoadWordPieceFromTokenizerJson(model, specialTokens);
             else
                 return LoadWordPieceFromTokenizerJson(model, specialTokens);
+        }
+
+        /// <summary>
+        /// The model type of a tokenizer.json <c>model</c> section. The <c>tokenizers</c> library reads the section as
+        /// an untagged enum when <c>type</c> is missing (the official <c>t5-small/tokenizer.json</c>), so the type is
+        /// inferred from the fields the same way: <c>merges</c> means BPE, a <c>vocab</c> list of <c>[piece, score]</c>
+        /// pairs means Unigram, a <c>vocab</c> object with WordPiece's <c>max_input_chars_per_word</c> or
+        /// <c>continuing_subword_prefix</c> means WordPiece, and any other <c>vocab</c> object means WordLevel.
+        /// </summary>
+        internal static string InferModelType(JObject model)
+        {
+            var declared = model["type"]?.Type == JTokenType.String ? model["type"]?.Value<string>() : null;
+            if (!string.IsNullOrEmpty(declared))
+                return (declared ?? string.Empty).ToLowerInvariant();
+
+            if (model["merges"] != null)
+                return "bpe";
+            if (model["vocab"] is JArray)
+                return "unigram";
+            if (model["vocab"] is JObject)
+            {
+                return model["max_input_chars_per_word"] != null || model["continuing_subword_prefix"] != null
+                    ? "wordpiece"
+                    : "wordlevel";
+            }
+
+            return string.Empty;
+        }
+
+        /// <summary>
+        /// Reads the tokenizer.json stages a BPE model runs inside: the normalizer (<c>Prepend</c>, <c>Replace</c>,
+        /// <c>Lowercase</c>, <c>NF*</c>, <c>Strip</c>, possibly in a <c>Sequence</c>), the pre-tokenizer's splitting
+        /// (none at all for Llama / Mistral, which BPE the whole normalized text), the model's <c>byte_fallback</c> and
+        /// <c>fuse_unk</c>, the decoders, and the post-processor's specials and <c>trim_offsets</c>.
+        /// </summary>
+        private static BpePipelineOptions BuildBpePipeline(
+            JObject root, JObject model, bool? configAddBos, SpecialTokens specialTokens)
+        {
+            var normalizers = new List<TextNormalizerStep>();
+            var normalizerNodes = new List<JObject>();
+            CollectStageNodes(root["normalizer"], "normalizers", normalizerNodes);
+            foreach (var node in normalizerNodes)
+            {
+                var step = CreateNormalizer(node);
+                if (step is not null)
+                    normalizers.Add(step);
+            }
+
+            var preNodes = new List<JObject>();
+            CollectStageNodes(root["pre_tokenizer"], "pretokenizers", preNodes);
+            var preTokenization = preNodes.Count == 0 ? BpePreTokenization.WholeText : BpePreTokenization.Regex;
+            string metaspaceReplacement = "\u2581";
+            bool hasSplit = preNodes.Any(node => IsType(node, "Split"));
+            foreach (var node in preNodes)
+            {
+                if (IsType(node, "Metaspace"))
+                {
+                    var configured = node["replacement"]?.Type == JTokenType.String ? node["replacement"]?.Value<string>() : null;
+                    metaspaceReplacement = string.IsNullOrEmpty(configured) ? "\u2581" : configured ?? "\u2581";
+                    var scheme = ReadPrependScheme(node);
+                    normalizers.Add(new ReplaceNormalizer(
+                        new Regex(" ", RegexOptions.CultureInvariant, PipelineRegexTimeout), metaspaceReplacement));
+                    if (!string.Equals(scheme, "never", StringComparison.OrdinalIgnoreCase))
+                    {
+                        normalizers.Add(new PrependNormalizer(
+                            metaspaceReplacement,
+                            onlyIfMissing: true,
+                            firstSegmentOnly: string.Equals(scheme, "first", StringComparison.OrdinalIgnoreCase)));
+                    }
+
+                    bool split = node["split"]?.Type == JTokenType.Boolean ? node["split"]?.Value<bool>() ?? true : true;
+                    if (!hasSplit)
+                        preTokenization = split ? BpePreTokenization.MetaspaceSplit : BpePreTokenization.WholeText;
+                }
+                else if (IsType(node, "ByteLevel"))
+                {
+                    bool useRegex = node["use_regex"]?.Type == JTokenType.Boolean ? node["use_regex"]?.Value<bool>() ?? true : true;
+                    if (!useRegex && !hasSplit)
+                        preTokenization = BpePreTokenization.WholeText;
+                    if (node["add_prefix_space"]?.Type == JTokenType.Boolean && (node["add_prefix_space"]?.Value<bool>() ?? false))
+                        normalizers.Add(new PrependNormalizer(" ", onlyIfMissing: true));
+                }
+            }
+
+            List<TokenDecoderStep>? decoders = null;
+            var decoderNodes = new List<JObject>();
+            CollectStageNodes(root["decoder"], "decoders", decoderNodes);
+            foreach (var node in decoderNodes)
+            {
+                var step = CreateDecoder(node);
+                if (step is not null)
+                    (decoders ??= new List<TokenDecoderStep>()).Add(step);
+            }
+
+            ExtractPostProcessorSpecials(root["post_processor"], out var prefix, out var suffix);
+            // An explicit add_bos_token in tokenizer_config.json overrides the BOS of the post-processor template.
+            var bos = specialTokens.BosToken;
+            if (configAddBos.HasValue && !string.IsNullOrEmpty(bos))
+            {
+                bool hasBos = prefix.Count > 0 && string.Equals(prefix[0], bos, StringComparison.Ordinal);
+                if (configAddBos.Value && !hasBos)
+                    prefix.Insert(0, bos);
+                else if (!configAddBos.Value && hasBos)
+                    prefix.RemoveAt(0);
+            }
+
+            bool trimOffsets = false;
+            var postNodes = new List<JObject>();
+            CollectStageNodes(root["post_processor"], "processors", postNodes);
+            foreach (var node in postNodes.Where(node => IsType(node, "RobertaProcessing") || IsType(node, "ByteLevel")))
+            {
+                trimOffsets = node["trim_offsets"]?.Type == JTokenType.Boolean ? node["trim_offsets"]?.Value<bool>() ?? true : true;
+            }
+
+            return new BpePipelineOptions
+            {
+                Normalizers = normalizers,
+                PreTokenization = preTokenization,
+                MetaspaceReplacement = metaspaceReplacement,
+                ByteFallback = model["byte_fallback"]?.Type == JTokenType.Boolean && (model["byte_fallback"]?.Value<bool>() ?? false),
+                FuseUnknown = model["fuse_unk"]?.Type == JTokenType.Boolean && (model["fuse_unk"]?.Value<bool>() ?? false),
+                Decoders = decoders,
+                PostProcessorPrefix = prefix,
+                PostProcessorSuffix = suffix,
+                TrimOffsets = trimOffsets
+            };
+        }
+
+        private static bool IsType(JObject node, string type)
+            => string.Equals(node["type"]?.Value<string>(), type, StringComparison.OrdinalIgnoreCase);
+
+        private static string? ReadPrependScheme(JObject node)
+        {
+            if (node["prepend_scheme"]?.Type == JTokenType.String)
+                return node["prepend_scheme"]?.Value<string>();
+            if (node["add_prefix_space"]?.Type == JTokenType.Boolean)
+                return node["add_prefix_space"]?.Value<bool>() ?? true ? "always" : "never";
+            return "always";
+        }
+
+        // A Replace stage's pattern: {"String": "..."} literally, or {"Regex": "..."}.
+        private static Regex? ReadPattern(JToken? pattern)
+        {
+            if (pattern is not JObject obj)
+                return null;
+
+            if (obj["String"]?.Type == JTokenType.String)
+            {
+                var literal = obj["String"]?.Value<string>();
+                return string.IsNullOrEmpty(literal)
+                    ? null
+                    : new Regex(Regex.Escape(literal ?? string.Empty), RegexOptions.CultureInvariant, PipelineRegexTimeout);
+            }
+
+            if (obj["Regex"]?.Type == JTokenType.String)
+            {
+                var expression = obj["Regex"]?.Value<string>();
+                if (string.IsNullOrEmpty(expression))
+                    return null;
+                try
+                {
+                    return new Regex(expression ?? string.Empty, RegexOptions.CultureInvariant, PipelineRegexTimeout);
+                }
+                catch (ArgumentException)
+                {
+                    return null;
+                }
+            }
+
+            return null;
+        }
+
+        private static TextNormalizerStep? CreateNormalizer(JObject node)
+        {
+            if (IsType(node, "Prepend"))
+            {
+                var prepend = node["prepend"]?.Type == JTokenType.String ? node["prepend"]?.Value<string>() : null;
+                return string.IsNullOrEmpty(prepend) ? null : new PrependNormalizer(prepend ?? string.Empty);
+            }
+
+            if (IsType(node, "Replace"))
+            {
+                var pattern = ReadPattern(node["pattern"]);
+                var content = node["content"]?.Type == JTokenType.String ? node["content"]?.Value<string>() ?? string.Empty : string.Empty;
+                return pattern is null ? null : new ReplaceNormalizer(pattern, content);
+            }
+
+            if (IsType(node, "Lowercase"))
+                return new LowercaseNormalizer();
+            if (IsType(node, "NFC"))
+                return new UnicodeNormalizer(System.Text.NormalizationForm.FormC);
+            if (IsType(node, "NFD"))
+                return new UnicodeNormalizer(System.Text.NormalizationForm.FormD);
+            if (IsType(node, "NFKC"))
+                return new UnicodeNormalizer(System.Text.NormalizationForm.FormKC);
+            if (IsType(node, "NFKD"))
+                return new UnicodeNormalizer(System.Text.NormalizationForm.FormKD);
+            if (IsType(node, "Strip"))
+            {
+                bool left = node["strip_left"]?.Type != JTokenType.Boolean || (node["strip_left"]?.Value<bool>() ?? true);
+                bool right = node["strip_right"]?.Type != JTokenType.Boolean || (node["strip_right"]?.Value<bool>() ?? true);
+                return new StripNormalizer(left, right);
+            }
+
+            return null;
+        }
+
+        private static TokenDecoderStep? CreateDecoder(JObject node)
+        {
+            if (IsType(node, "Replace"))
+            {
+                var pattern = ReadPattern(node["pattern"]);
+                var content = node["content"]?.Type == JTokenType.String ? node["content"]?.Value<string>() ?? string.Empty : string.Empty;
+                return pattern is null ? null : new ReplaceDecoder(pattern, content);
+            }
+
+            if (IsType(node, "ByteFallback"))
+                return new ByteFallbackDecoder();
+            if (IsType(node, "Fuse"))
+                return new FuseDecoder();
+            if (IsType(node, "Strip"))
+            {
+                var content = node["content"]?.Type == JTokenType.String ? node["content"]?.Value<string>() : null;
+                int start = node["start"]?.Type == JTokenType.Integer ? node["start"]?.Value<int>() ?? 0 : 0;
+                int stop = node["stop"]?.Type == JTokenType.Integer ? node["stop"]?.Value<int>() ?? 0 : 0;
+                return string.IsNullOrEmpty(content) ? null : new StripDecoder((content ?? " ")[0], start, stop);
+            }
+
+            if (IsType(node, "Metaspace"))
+            {
+                var configured = node["replacement"]?.Type == JTokenType.String ? node["replacement"]?.Value<string>() : null;
+                var replacement = string.IsNullOrEmpty(configured) ? "\u2581" : configured ?? "\u2581";
+                var scheme = ReadPrependScheme(node);
+                return new MetaspaceDecoder(replacement, !string.Equals(scheme, "never", StringComparison.OrdinalIgnoreCase));
+            }
+
+            return null;
         }
 
         private static TokenizerConfig ParseTokenizerConfig(
@@ -806,7 +1134,7 @@ namespace AiDotNet.Tokenization.HuggingFace
             List<(int Id, string Content, bool Special)> addedTokens,
             string? pattern,
             bool byteLevel,
-            bool addBosToken)
+            BpePipelineOptions pipeline)
         {
             var vocabObj = model["vocab"] as JObject;
             if (vocabObj == null)
@@ -831,6 +1159,11 @@ namespace AiDotNet.Tokenization.HuggingFace
                 if (!string.IsNullOrEmpty(st) && vocabDict.ContainsKey(st))
                     specialTokenStrings.Add(st);
             }
+
+            // The BPE model's own unk_token (Llama's "<unk>") is the piece unknown symbols map to.
+            var modelUnk = model["unk_token"]?.Type == JTokenType.String ? model["unk_token"]?.Value<string>() : null;
+            if (!string.IsNullOrEmpty(modelUnk) && vocabDict.ContainsKey(modelUnk ?? string.Empty))
+                specialTokens.UnkToken = modelUnk ?? specialTokens.UnkToken;
 
             var vocabulary = new Vocabulary.Vocabulary(vocabDict, specialTokens.UnkToken);
 
@@ -865,15 +1198,7 @@ namespace AiDotNet.Tokenization.HuggingFace
                 }
             }
 
-            return new BpeTokenizer(
-                vocabulary,
-                merges,
-                specialTokens,
-                pattern: pattern,
-                byteLevel: byteLevel,
-                specialTokenStrings: specialTokenStrings,
-                addBosToken: addBosToken,
-                bosToken: specialTokens.BosToken);
+            return new BpeTokenizer(vocabulary, merges, specialTokens, pattern, byteLevel, specialTokenStrings, pipeline);
         }
 
         private static WordPieceTokenizer LoadWordPieceFromTokenizerJson(JObject model, SpecialTokens specialTokens)

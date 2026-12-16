@@ -404,13 +404,7 @@ public partial class PagedCachedMultiHeadAttention<T> : LayerBase<T>, IContextAw
             float[]? alibiSlopes = null;
             if (_alibiLayer != null)
             {
-                alibiSlopes = new float[_headCount];
-                for (int h = 0; h < _headCount; h++)
-                {
-                    // ALiBi slope for head h: 2^(-8h/H) where H is total heads
-                    double exponent = -8.0 * (h + 1) / _headCount;
-                    alibiSlopes[h] = (float)Math.Pow(2.0, exponent);
-                }
+                alibiSlopes = AlibiSlopeHelper.ComputeSlopesSingle(_headCount);
             }
 
             int projDim = _headCount * _headDimension;       // query/output projection width
@@ -579,12 +573,7 @@ public partial class PagedCachedMultiHeadAttention<T> : LayerBase<T>, IContextAw
         float[]? alibiSlopes = null;
         if (_alibiLayer != null)
         {
-            alibiSlopes = new float[_headCount];
-            for (int h = 0; h < _headCount; h++)
-            {
-                double exponent = -8.0 * (h + 1) / _headCount;
-                alibiSlopes[h] = (float)Math.Pow(2.0, exponent);
-            }
+            alibiSlopes = AlibiSlopeHelper.ComputeSlopesSingle(_headCount);
         }
 
         // Attention output accumulates into a flat [rows, projDim] buffer fed to the batched output GEMM.

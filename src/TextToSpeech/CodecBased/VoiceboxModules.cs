@@ -270,19 +270,7 @@ internal sealed class VoiceboxTransformerBlock<T>
         return _engine.TensorAdd(x, _feedForwardOut.Forward(hidden));
     }
 
-    private static double[] Slopes(int heads)
-    {
-        int n = 1 << (int)Math.Floor(Math.Log(heads, 2) + 1e-9);
-        var result = new double[heads];
-        double baseSlope = Math.Pow(2.0, -8.0 / n);
-        for (int i = 0; i < n; i++) result[i] = Math.Pow(baseSlope, i + 1);
-        if (n < heads)
-        {
-            double extra = Math.Pow(2.0, -4.0 / n);
-            for (int i = n; i < heads; i++) result[i] = Math.Pow(extra, 2.0 * (i - n) + 1);
-        }
-        return result;
-    }
+    private static double[] Slopes(int heads) => AlibiSlopeHelper.ComputeSlopes(heads);
 }
 
 /// <summary>Voicebox's Transformer encoder with symmetric U-Net skip concatenations.</summary>

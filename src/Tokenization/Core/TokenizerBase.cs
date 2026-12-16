@@ -45,29 +45,49 @@ namespace AiDotNet.Tokenization.Core
         {
             options ??= new EncodingOptions();
 
-            if (text is null || (text.Length == 0 && !(EncodesEmptyText && options.AddSpecialTokens)))
+            if (text is null || (text.Length == 0 && !EncodesEmptyText))
                 return new TokenizationResult();
 
-            // Tokenize the text
-            var tokens = Tokenize(text);
+            // Tokenize the text. Empty text has no content tokens but still gets its special-token template (and
+            // padding), as Hugging Face encodes "" to [CLS] [SEP] for BERT.
+            var tokens = text.Length == 0 ? new List<string>() : Tokenize(text);
+
+            // Character offsets of the content tokens into the original text, computed before truncation so they
+            // stay paired with their tokens.
+            List<(int Start, int End)>? offsets = null;
+            if (options.ReturnOffsets)
+            {
+                offsets = text.Length == 0 ? new List<(int Start, int End)>() : ComputeTokenOffsets(text, tokens);
+                if (offsets.Count != tokens.Count)
+                    offsets = AlignTokensToText(text, tokens);
+            }
 
             // Truncate BEFORE adding special tokens to preserve them
             if (options.Truncation && options.MaxLength.HasValue)
             {
-                // Reserve space for special tokens if they will be added
+                // Reserve exactly the positions the special tokens will take
                 var reservedSpace = options.AddSpecialTokens ? SpecialTokensAddedCount : 0;
                 var maxContentLength = options.MaxLength.Value - reservedSpace;
 
                 if (tokens.Count > maxContentLength)
                 {
                     tokens = TruncateSequence(tokens, maxContentLength, options.TruncationSide);
+                    if (offsets is not null)
+                    {
+                        offsets = options.TruncationSide == "left"
+                            ? offsets.Skip(Math.Max(0, offsets.Count - tokens.Count)).ToList()
+                            : offsets.Take(tokens.Count).ToList();
+                    }
                 }
             }
 
             // Add special tokens if requested (after truncation to preserve them)
             if (options.AddSpecialTokens)
             {
-                tokens = AddSpecialTokensToSequence(tokens);
+                var content = tokens;
+                tokens = AddSpecialTokensToSequence(content);
+                if (offsets is not null)
+                    offsets = PlaceContentOffsets(text, content, offsets, tokens);
             }
 
             // Convert tokens to IDs
@@ -85,18 +105,21 @@ namespace AiDotNet.Tokenization.Core
                     var padTokenId = Vocabulary.GetTokenId(SpecialTokens.PadToken);
                     var padding = Enumerable.Repeat(padTokenId, paddingLength).ToList();
                     var paddingMask = Enumerable.Repeat(0, paddingLength).ToList();
+                    var paddingOffsets = Enumerable.Repeat((0, 0), paddingLength).ToList();
 
                     if (options.PaddingSide == "right")
                     {
                         tokenIds.AddRange(padding);
                         tokens.AddRange(Enumerable.Repeat(SpecialTokens.PadToken, paddingLength));
                         attentionMask.AddRange(paddingMask);
+                        offsets?.AddRange(paddingOffsets);
                     }
                     else
                     {
                         tokenIds.InsertRange(0, padding);
                         tokens.InsertRange(0, Enumerable.Repeat(SpecialTokens.PadToken, paddingLength));
                         attentionMask.InsertRange(0, paddingMask);
+                        offsets?.InsertRange(0, paddingOffsets);
                     }
                 }
             }
@@ -105,7 +128,8 @@ namespace AiDotNet.Tokenization.Core
             {
                 Tokens = tokens,
                 TokenIds = tokenIds,
-                AttentionMask = options.ReturnAttentionMask ? attentionMask : new List<int>()
+                AttentionMask = options.ReturnAttentionMask ? attentionMask : new List<int>(),
+                Offsets = offsets ?? new List<(int Start, int End)>()
             };
 
             if (options.ReturnTokenTypeIds)
@@ -121,6 +145,35 @@ namespace AiDotNet.Tokenization.Core
             return result;
         }
 
+        // Lays the content offsets into the special-token template: every token the template adds gets (0, 0), as
+        // Hugging Face reports for special tokens. The content run is located inside the template so prefix and
+        // suffix specials are both handled; if a subclass rewrites the content, the whole sequence is re-aligned.
+        private List<(int Start, int End)> PlaceContentOffsets(
+            string text, List<string> content, List<(int Start, int End)> contentOffsets, List<string> withSpecials)
+        {
+            int added = withSpecials.Count - content.Count;
+            if (added >= 0)
+            {
+                for (int prefix = 0; prefix <= added; prefix++)
+                {
+                    bool matches = true;
+                    for (int i = 0; i < content.Count && matches; i++)
+                        matches = string.Equals(withSpecials[prefix + i], content[i], StringComparison.Ordinal);
+
+                    if (!matches)
+                        continue;
+
+                    var placed = new List<(int Start, int End)>(withSpecials.Count);
+                    placed.AddRange(Enumerable.Repeat((0, 0), prefix));
+                    placed.AddRange(contentOffsets);
+                    placed.AddRange(Enumerable.Repeat((0, 0), added - prefix));
+                    return placed;
+                }
+            }
+
+            return AlignTokensToText(text, withSpecials);
+        }
+
         /// <summary>
         /// Encodes multiple texts into tokens.
         /// </summary>
@@ -131,17 +184,138 @@ namespace AiDotNet.Tokenization.Core
 
         /// <summary>
         /// Gets the number of positions <see cref="AddSpecialTokensToSequence"/> adds, which truncation reserves so the
-        /// complete sequence fits <see cref="EncodingOptions.MaxLength"/>. The default is two (<c>[CLS]</c> and
-        /// <c>[SEP]</c>).
+        /// complete sequence fits <see cref="EncodingOptions.MaxLength"/>. The default counts the tokens
+        /// <see cref="AddSpecialTokensToSequence"/> adds to an empty sequence (two for <c>[CLS]</c> and <c>[SEP]</c>,
+        /// none for GPT-2, one for a BOS-only Llama), as Hugging Face's <c>num_special_tokens_to_add</c> does.
         /// </summary>
-        protected virtual int SpecialTokensAddedCount => 2;
+        protected virtual int SpecialTokensAddedCount => AddSpecialTokensToSequence(new List<string>()).Count;
 
         /// <summary>
-        /// Gets whether empty text is encoded with its special tokens (and padding) when
-        /// <see cref="EncodingOptions.AddSpecialTokens"/> is set, as a tokenizer whose empty prompt is a real input
-        /// (T5's <c>&lt;/s&gt;</c>) needs. The default returns an empty result for empty text.
+        /// Gets whether empty text is encoded with its special tokens (and padding), as Hugging Face encodes
+        /// <c>""</c> to its special-token template (<c>[CLS] [SEP]</c> for BERT, <c>&lt;/s&gt;</c> for T5). The default
+        /// is <c>true</c>; a tokenizer that returns an empty result for empty text overrides it with <c>false</c>.
         /// </summary>
-        protected virtual bool EncodesEmptyText => false;
+        protected virtual bool EncodesEmptyText => true;
+
+        /// <summary>
+        /// Computes the character offsets (<c>[Start, End)</c> into <paramref name="text"/>) of the tokens
+        /// <see cref="Tokenize"/> returned for it. The default aligns each token's surface text
+        /// (<see cref="GetOffsetSurface"/>) with the text; tokenizers that know their exact alignment override it.
+        /// </summary>
+        private protected virtual List<(int Start, int End)> ComputeTokenOffsets(string text, List<string> tokens)
+            => AlignTokensToText(text, tokens);
+
+        /// <summary>
+        /// Gets the text a token stands for in the input, for offset alignment: the token itself, with the
+        /// SentencePiece word-boundary marker read as a space and an ASCII <c>&lt;0xNN&gt;</c> byte piece read as its
+        /// character.
+        /// </summary>
+        private protected virtual string GetOffsetSurface(string token)
+        {
+            if (token.Length == 6 && token.StartsWith("<0x", StringComparison.Ordinal) && token[5] == '>'
+                && int.TryParse(token.Substring(3, 2), System.Globalization.NumberStyles.HexNumber,
+                    System.Globalization.CultureInfo.InvariantCulture, out int value))
+            {
+                return value < 0x80 ? ((char)value).ToString() : string.Empty;
+            }
+
+            return token.Replace('\u2581', ' ');
+        }
+
+        /// <summary>
+        /// Aligns tokens with the text they came from, left to right: each token's surface is matched (ignoring case
+        /// and diacritics, as uncased tokenizers normalize) at the current position, after any whitespace the
+        /// tokenizer dropped, or at its next occurrence. A token that cannot be found gets an empty span.
+        /// </summary>
+        private protected List<(int Start, int End)> AlignTokensToText(string text, IReadOnlyList<string> tokens)
+        {
+            var folded = new System.Text.StringBuilder(text.Length);
+            var origin = new List<int>(text.Length);
+            for (int i = 0; i < text.Length; i++)
+            {
+                foreach (char c in FoldForOffsets(text[i]))
+                {
+                    folded.Append(c);
+                    origin.Add(i);
+                }
+            }
+
+            string haystack = folded.ToString();
+            var offsets = new List<(int Start, int End)>(tokens.Count);
+            int cursor = 0;
+            foreach (var token in tokens)
+            {
+                var surfaceBuilder = new System.Text.StringBuilder();
+                foreach (char c in GetOffsetSurface(token ?? string.Empty))
+                    surfaceBuilder.Append(FoldForOffsets(c));
+                string surface = surfaceBuilder.ToString();
+                string trimmed = surface.TrimStart();
+
+                int start = -1;
+                int length = 0;
+                if (surface.Length > 0 && MatchesAt(haystack, surface, cursor))
+                {
+                    start = cursor;
+                    length = surface.Length;
+                }
+                else if (trimmed.Length > 0)
+                {
+                    int p = cursor;
+                    while (p < haystack.Length && char.IsWhiteSpace(haystack[p]))
+                        p++;
+
+                    if (MatchesAt(haystack, trimmed, p))
+                    {
+                        start = p;
+                        length = trimmed.Length;
+                    }
+                    else
+                    {
+                        int found = haystack.IndexOf(trimmed, cursor, StringComparison.Ordinal);
+                        if (found >= 0)
+                        {
+                            start = found;
+                            length = trimmed.Length;
+                        }
+                    }
+                }
+
+                if (start < 0)
+                {
+                    int at = cursor < origin.Count ? origin[cursor] : text.Length;
+                    offsets.Add((at, at));
+                    continue;
+                }
+
+                offsets.Add((origin[start], origin[start + length - 1] + 1));
+                cursor = start + length;
+            }
+
+            return offsets;
+        }
+
+        private static bool MatchesAt(string haystack, string needle, int position)
+            => position + needle.Length <= haystack.Length
+               && string.CompareOrdinal(haystack, position, needle, 0, needle.Length) == 0;
+
+        // Lowercase with diacritics removed, so a token from an uncased / accent-stripping normalizer still matches
+        // the original text it came from.
+        private static string FoldForOffsets(char c)
+        {
+            // A lone surrogate half (one UTF-16 unit of an astral character) cannot be normalized; it folds to itself.
+            if (char.IsSurrogate(c))
+                return c.ToString();
+
+            var decomposed = char.ToLowerInvariant(c).ToString().Normalize(System.Text.NormalizationForm.FormD);
+            var result = new System.Text.StringBuilder(decomposed.Length);
+            foreach (char d in decomposed)
+            {
+                if (System.Globalization.CharUnicodeInfo.GetUnicodeCategory(d) != System.Globalization.UnicodeCategory.NonSpacingMark)
+                    result.Append(d);
+            }
+
+            return result.ToString();
+        }
 
         /// <summary>
         /// Decodes token IDs back into text.
