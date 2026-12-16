@@ -5779,32 +5779,35 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// are clipped in place and the optimizer's sparse step still runs (a dense [vocab, dim] table is never built).
     /// A parameter whose sparse rows repeat is densified first, since its gradient row is their sum.
     /// </summary>
-    private static List<Tensor<T>> ClippableGradients(TapeStepContext<T> context)
+    private static void CollectSparseClippableGradients(
+        TapeStepContext<T> context,
+        out List<Tensor<T>>? sparseValues)
     {
-        var duplicated = new List<Tensor<T>>();
-        var sparseValues = new List<Tensor<T>>();
-        foreach (var param in context.Parameters)
+        List<Tensor<T>>? duplicated = null;
+        sparseValues = null;
+        var parameters = context.Parameters;
+        for (int i = 0; i < parameters.Count; i++)
         {
+            var param = parameters[i];
             if (!SparseEmbeddingOptimizerHelpers.HasUnprocessedSparseEmbeddingGrad(context, param)) continue;
             var sparse = DifferentiableOps.GetSparseEmbeddingGradsFor(param);
             if (sparse is null) continue;
             if (SparseEmbeddingOptimizerHelpers.HasDuplicateRows(sparse))
             {
-                duplicated.Add(param);
+                (duplicated ??= new List<Tensor<T>>()).Add(param);
                 continue;
             }
 
-            foreach (var contribution in sparse)
-                if (contribution.NumIndices > 0 && contribution.Values is { Length: > 0 } values) sparseValues.Add(values);
+            for (int j = 0; j < sparse.Count; j++)
+            {
+                var contribution = sparse[j];
+                if (contribution.NumIndices > 0 && contribution.Values is { Length: > 0 } values)
+                    (sparseValues ??= new List<Tensor<T>>()).Add(values);
+            }
         }
 
-        if (duplicated.Count > 0)
+        if (duplicated is not null)
             SparseEmbeddingOptimizerHelpers.MaterializeSparseGradients(duplicated, context.Gradients, AiDotNetEngine.Current);
-        var grads = new List<Tensor<T>>(context.Gradients.Count + sparseValues.Count);
-        foreach (var kvp in context.Gradients)
-            if (kvp.Value is { Length: > 0 } grad) grads.Add(grad);
-        grads.AddRange(sparseValues);
-        return grads;
     }
 
     protected static void ApplyTapeGlobalNormGradientClipping(
@@ -5817,7 +5820,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         // overwrites every gradient element with NaN, distorting the next
         // optimizer step instead of being a no-op.
         if (maxNorm <= 0.0 || double.IsNaN(maxNorm) || double.IsInfinity(maxNorm)) return;
-        var grads = ClippableGradients(context);
+        CollectSparseClippableGradients(context, out var sparseValues);
 
         // GPU engine: when any gradient is pending on device, run clip_grad_norm_ on the device with no host read.
         // When every gradient is already host-current (!HasPendingGpuData, e.g. CPU engine or post-AllReduce host
@@ -5825,9 +5828,17 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         // sync, or waking PersistentParallelExecutor worker threads.
         if (typeof(T) == typeof(float)
             && AiDotNetEngine.Current is AiDotNet.Tensors.Engines.DirectGpuTensorEngine
-            && AnyGradientHasPendingGpuData(grads))
+            && (AnyTapeGradientHasPendingGpuData(context)
+                || (sparseValues is not null && AnyGradientHasPendingGpuData(sparseValues))))
         {
-            var deviceGrads = grads.ConvertAll(g => (Tensor<float>)(object)g);
+            var deviceGrads = new List<Tensor<float>>(context.Gradients.Count + (sparseValues?.Count ?? 0));
+            foreach (var kvp in context.Gradients)
+                if (kvp.Value is { Length: > 0 } g) deviceGrads.Add((Tensor<float>)(object)g);
+            if (sparseValues is not null)
+            {
+                for (int i = 0; i < sparseValues.Count; i++)
+                    deviceGrads.Add((Tensor<float>)(object)sparseValues[i]);
+            }
             using var deviceNorm = AiDotNet.Tensors.Engines.Gpu.GpuOptimizer.TryClipGradNorm(deviceGrads, maxNorm);
             if (deviceNorm is not null)
             {
@@ -5858,9 +5869,15 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         var numOps = MathHelper.GetNumericOperations<T>();
 
         Training.ScaledNormAccumulator normAcc = default;
-        foreach (var grad in grads)
+        foreach (var kvp in context.Gradients)
         {
-            normAcc.IncludeTensor(grad, numOps);
+            if (kvp.Value is { Length: > 0 } grad)
+                normAcc.IncludeTensor(grad, numOps);
+        }
+        if (sparseValues is not null)
+        {
+            for (int i = 0; i < sparseValues.Count; i++)
+                normAcc.IncludeTensor(sparseValues[i], numOps);
         }
         double globalNormSq = normAcc.NormSquaredOrPosInf;
         TapeClipNormThreadCache.LastPreClipNormSq = globalNormSq;
@@ -5879,7 +5896,9 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             typeof(T) == typeof(float) ? AiDotNetEngine.Current as AiDotNet.Tensors.Engines.DirectGpuTensorEngine : null;
         IDirectGpuBackend? gpuBackend = gpuEngine?.GetBackend();
         List<Tensor<float>>? syncedGpuGrads = null;
-        foreach (var grad in grads)
+        int totalGradCount = context.Gradients.Count + (sparseValues?.Count ?? 0);
+
+        void ScaleSingleGradient(Tensor<T> grad)
         {
             if (!grad.HasPendingGpuData && TryScaleHostSimd(grad, scale))
             {
@@ -5892,14 +5911,25 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
                         && syncedGpuBuf.Size >= gf.Length
                         && gf._gpuBufferVersion == gf.GpuCacheVersion)
                     {
-                        (syncedGpuGrads ??= new List<Tensor<float>>(grads.Count)).Add(gf);
+                        (syncedGpuGrads ??= new List<Tensor<float>>(totalGradCount)).Add(gf);
                     }
                 }
-                continue;
+                return;
             }
             var span = grad.Data.Span;
             for (int i = 0; i < span.Length; i++)
                 span[i] = numOps.FromDouble(numOps.ToDouble(span[i]) * scale);
+        }
+
+        foreach (var kvp in context.Gradients)
+        {
+            if (kvp.Value is { Length: > 0 } grad)
+                ScaleSingleGradient(grad);
+        }
+        if (sparseValues is not null)
+        {
+            for (int i = 0; i < sparseValues.Count; i++)
+                ScaleSingleGradient(sparseValues[i]);
         }
 
         if (syncedGpuGrads is { Count: > 0 } && gpuEngine is not null && gpuBackend is not null)
@@ -6125,6 +6155,100 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     }
 #endif
 
+    internal static bool TryClampHostSimd(Tensor<T> tensor, double minValue, double maxValue)
+    {
+        if (tensor.HasPendingGpuData || !tensor.IsContiguous)
+        {
+            return false;
+        }
+
+        if ((object)tensor is Tensor<float> tf)
+        {
+            if (tf.Length == 0)
+            {
+                return true;
+            }
+
+            Span<float> span = tf.AsWritableSpan();
+            ClampFloatSimd(span, (float)minValue, (float)maxValue);
+            tf.IncrementVersion();
+            return true;
+        }
+
+        if ((object)tensor is Tensor<double> td)
+        {
+            if (td.Length == 0)
+            {
+                return true;
+            }
+
+            Span<double> span = td.AsWritableSpan();
+            ClampDoubleSimd(span, minValue, maxValue);
+            td.IncrementVersion();
+            return true;
+        }
+
+        return false;
+    }
+
+    private static void ClampFloatSimd(Span<float> span, float minVal, float maxVal)
+    {
+        int length = span.Length;
+        int i = 0;
+        if (System.Numerics.Vector.IsHardwareAccelerated && length >= System.Numerics.Vector<float>.Count)
+        {
+            int width = System.Numerics.Vector<float>.Count;
+            int simdLen = length - (length % width);
+            var vecs = System.Runtime.InteropServices.MemoryMarshal.Cast<float, System.Numerics.Vector<float>>(span.Slice(0, simdLen));
+            var vMin = new System.Numerics.Vector<float>(minVal);
+            var vMax = new System.Numerics.Vector<float>(maxVal);
+            for (int v = 0; v < vecs.Length; v++)
+            {
+                var cur = vecs[v];
+                var clamped = System.Numerics.Vector.Min(System.Numerics.Vector.Max(cur, vMin), vMax);
+                vecs[v] = System.Numerics.Vector.ConditionalSelect(System.Numerics.Vector.Equals(cur, cur), clamped, cur);
+            }
+
+            i = simdLen;
+        }
+
+        for (; i < length; i++)
+        {
+            float val = span[i];
+            if (val < minVal) span[i] = minVal;
+            else if (val > maxVal) span[i] = maxVal;
+        }
+    }
+
+    private static void ClampDoubleSimd(Span<double> span, double minVal, double maxVal)
+    {
+        int length = span.Length;
+        int i = 0;
+        if (System.Numerics.Vector.IsHardwareAccelerated && length >= System.Numerics.Vector<double>.Count)
+        {
+            int width = System.Numerics.Vector<double>.Count;
+            int simdLen = length - (length % width);
+            var vecs = System.Runtime.InteropServices.MemoryMarshal.Cast<double, System.Numerics.Vector<double>>(span.Slice(0, simdLen));
+            var vMin = new System.Numerics.Vector<double>(minVal);
+            var vMax = new System.Numerics.Vector<double>(maxVal);
+            for (int v = 0; v < vecs.Length; v++)
+            {
+                var cur = vecs[v];
+                var clamped = System.Numerics.Vector.Min(System.Numerics.Vector.Max(cur, vMin), vMax);
+                vecs[v] = System.Numerics.Vector.ConditionalSelect(System.Numerics.Vector.Equals(cur, cur), clamped, cur);
+            }
+
+            i = simdLen;
+        }
+
+        for (; i < length; i++)
+        {
+            double val = span[i];
+            if (val < minVal) span[i] = minVal;
+            else if (val > maxVal) span[i] = maxVal;
+        }
+    }
+
     /// <summary>
     /// PyTorch <c>clip_grad_value_</c>-style element-wise clamp across
     /// every gradient in the tape step's
@@ -6138,16 +6262,49 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         TapeStepContext<T> context, double maxValue)
     {
         if (maxValue <= 0.0 || double.IsNaN(maxValue) || double.IsInfinity(maxValue)) return;
-        var grads = ClippableGradients(context);
-        var numOps = MathHelper.GetNumericOperations<T>();
+        CollectSparseClippableGradients(context, out var sparseValues);
 
-        // clip_grad_value_ as one engine clamp per gradient, written back into each gradient tensor (on the
-        // device for a GPU engine, so nothing is downloaded and re-uploaded).
-        var engine = AiDotNetEngine.Current;
-        T lo = numOps.FromDouble(-maxValue), hi = numOps.FromDouble(maxValue);
-        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        foreach (var grad in grads)
-            engine.TensorCopy(engine.TensorClamp(grad, lo, hi), grad);   // in place: callers hold the tensor
+        double minValue = -maxValue;
+        IEngine? engine = null;
+        INumericOperations<T>? numOps = null;
+        AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>? noGrad = null;
+        try
+        {
+            void ClampSingleGradient(Tensor<T> grad)
+            {
+                if (!grad.HasPendingGpuData && TryClampHostSimd(grad, minValue, maxValue))
+                {
+                    return;
+                }
+
+                // Device-resident, strided, or non-float/double fallback: one engine clamp per gradient,
+                // written back into each gradient tensor (on the device for a GPU engine).
+                if (engine is null || numOps is null)
+                {
+                    engine = AiDotNetEngine.Current;
+                    numOps = MathHelper.GetNumericOperations<T>();
+                    noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+                }
+                T lo = numOps.FromDouble(minValue);
+                T hi = numOps.FromDouble(maxValue);
+                engine.TensorCopy(engine.TensorClamp(grad, lo, hi), grad);
+            }
+
+            foreach (var kvp in context.Gradients)
+            {
+                if (kvp.Value is { Length: > 0 } grad)
+                    ClampSingleGradient(grad);
+            }
+            if (sparseValues is not null)
+            {
+                for (int i = 0; i < sparseValues.Count; i++)
+                    ClampSingleGradient(sparseValues[i]);
+            }
+        }
+        finally
+        {
+            noGrad?.Dispose();
+        }
     }
 
     /// <summary>
@@ -6160,7 +6317,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
 
     /// <summary>
     /// The squared norm of the sparse embedding gradients the step has not densified (the second gradient form the
-    /// clip also covers, see <see cref="ClippableGradients"/>), without changing the gradients the optimizer receives.
+    /// clip also covers, see <see cref="CollectSparseClippableGradients"/>), without changing the gradients the optimizer receives.
     /// Rows that occur once contribute their value rows; a parameter whose rows repeat is coalesced (summed per row)
     /// on a local dense copy before squaring, since its gradient row is the sum of its contributions.
     /// </summary>
