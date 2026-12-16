@@ -370,13 +370,26 @@ public partial class DLinearModel<T> : TimeSeriesModelBase<T>
     /// matrix of windows gets the value after each row.
     /// </remarks>
     public override Vector<T> Predict(Matrix<T> input) =>
-        TryForecastSeriesWindows(input, _l, PredictSingle, out var forecasts) ? forecasts : base.Predict(input);
+        TryForecastSeriesWindows(input, _l, PredictWindow, out var forecasts) ? forecasts : base.Predict(input);
 
     /// <inheritdoc />
-    public override Vector<T> Forecast(Vector<T> history, int steps) => ForecastFromWindows(history, steps, _l, PredictSingle);
+    public override Vector<T> Forecast(Vector<T> history, int steps) => ForecastFromWindows(history, steps, _l, PredictWindow);
 
     /// <inheritdoc />
-    public override T PredictSingle(Vector<T> input)
+    /// <param name="input">A window of the most recent values, oldest first, taken to end where training ended (the network reads its last LookbackWindow values; a shorter window is padded). It is not lag features: use <c>Forecast(history, steps)</c> for several steps after a history.</param>
+    /// <remarks>
+    /// The input is a window of the most recent values, oldest first, taken to end where training ended: the
+    /// value returned is the first step of <c>Forecast</c> of the same values. The fitted trend of the times the
+    /// window covers is taken out before the network reads it (the network was trained on windows without it), and
+    /// the trend of the next time is put back.
+    /// </remarks>
+    public override T PredictSingle(Vector<T> input) => NextAfterWindow(input, PredictWindow);
+
+    // Predict(lookback, horizon) is Forecast of the lookback: the trend advances with each step.
+    private protected override bool LookbackPredictIsForecast => true;
+
+    // The value after a window in the model's own terms (the fitted trend taken out), in the same terms.
+    private T PredictWindow(Vector<T> input)
     {
         // Scaled first and windowed second, exactly as in training: a short row is padded (and a non-finite value
         // replaced) with zero in SCALED space, which is the training mean. Windowing first padded with raw zero,

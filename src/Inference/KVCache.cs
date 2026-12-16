@@ -57,6 +57,11 @@ public class KVCache<T>
     // Current sequence length for each layer and batch item: [layer][batch]
     private readonly int[][] _sequenceLengths;
 
+    // Absolute number of tokens appended for each layer and batch item: [layer][batch]. Equals the stored length
+    // until a sliding window evicts entries; from then on it keeps counting, so it is the absolute position of the
+    // next token (the RoPE start position), which eviction must not change.
+    private readonly int[][] _positions;
+
     // Statistics
     private long _cacheHits;
     private long _cacheMisses;
@@ -173,9 +178,11 @@ public class KVCache<T>
         }
 
         _sequenceLengths = new int[config.NumLayers][];
+        _positions = new int[config.NumLayers][];
         for (int layer = 0; layer < config.NumLayers; layer++)
         {
             _sequenceLengths[layer] = new int[config.MaxBatchSize];
+            _positions[layer] = new int[config.MaxBatchSize];
         }
 
         if (config.PreAllocate)
@@ -319,6 +326,7 @@ public class KVCache<T>
             }
 
             _sequenceLengths[layerIndex][b] = newLen;
+            _positions[layerIndex][b] += newSeqLen;
             _cacheMisses += newSeqLen;
         }
 
@@ -472,7 +480,7 @@ public class KVCache<T>
             {
                 for (int b = 0; b < _sequenceLengths[layer].Length; b++)
                 {
-                    _sequenceLengths[layer][b] = Math.Min(_sequenceLengths[layer][b], newLength);
+                    TruncateEntry(layer, b, newLength);
                 }
             }
         }
@@ -485,9 +493,18 @@ public class KVCache<T>
 
             for (int layer = 0; layer < _sequenceLengths.Length; layer++)
             {
-                _sequenceLengths[layer][batchIndex] = Math.Min(_sequenceLengths[layer][batchIndex], newLength);
+                TruncateEntry(layer, batchIndex, newLength);
             }
         }
+    }
+
+    // Dropping the last (stored - newLength) tokens moves the next token's absolute position back by the same count.
+    private void TruncateEntry(int layer, int batchIndex, int newLength)
+    {
+        int stored = _sequenceLengths[layer][batchIndex];
+        int kept = Math.Min(stored, newLength);
+        _positions[layer][batchIndex] -= stored - kept;
+        _sequenceLengths[layer][batchIndex] = kept;
     }
 
     /// <summary>
@@ -500,6 +517,7 @@ public class KVCache<T>
             for (int b = 0; b < _sequenceLengths[layer].Length; b++)
             {
                 _sequenceLengths[layer][b] = 0;
+                _positions[layer][b] = 0;
             }
 
             if (_useInt8Storage)
@@ -528,6 +546,7 @@ public class KVCache<T>
         for (int layer = 0; layer < _sequenceLengths.Length; layer++)
         {
             _sequenceLengths[layer][batchIndex] = 0;
+            _positions[layer][batchIndex] = 0;
         }
     }
 
@@ -565,6 +584,30 @@ public class KVCache<T>
         }
 
         return _sequenceLengths[layerIndex][batchIndex];
+    }
+
+    /// <summary>
+    /// Gets the absolute position of the next token one layer will append for a batch item.
+    /// </summary>
+    /// <remarks>
+    /// This is the number of tokens the layer has appended so far, which equals
+    /// <see cref="GetLayerSequenceLength"/> until a sliding window evicts entries. Eviction caps the stored length
+    /// at the window size, but the next token still sits at its real position in the sequence, and the cached keys
+    /// keep the absolute positions they were rotated with, so the RoPE start position must come from here.
+    /// </remarks>
+    internal int GetLayerPosition(int layerIndex, int batchIndex = 0)
+    {
+        if (layerIndex < 0 || layerIndex >= _positions.Length)
+        {
+            throw new ArgumentOutOfRangeException(nameof(layerIndex));
+        }
+
+        if (batchIndex < 0 || batchIndex >= _positions[layerIndex].Length)
+        {
+            throw new ArgumentOutOfRangeException(nameof(batchIndex));
+        }
+
+        return _positions[layerIndex][batchIndex];
     }
 
     /// <summary>
@@ -677,6 +720,7 @@ public class KVCache<T>
             }
 
             _sequenceLengths[layer][destBatch] = seqLen;
+            _positions[layer][destBatch] = _positions[layer][sourceBatch];
         }
     }
 

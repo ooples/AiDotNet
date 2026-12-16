@@ -1625,7 +1625,7 @@ public partial class DynamicRegressionWithARIMAErrors<T> : TimeSeriesModelBase<T
     /// <summary>
     /// Predicts a single value based on a single input vector of external regressors.
     /// </summary>
-    /// <param name="input">Vector of external regressors for a single time point.</param>
+    /// <param name="input">One row of external regressors for the time to predict, one value per regression coefficient (the columns of the training regressors).</param>
     /// <returns>The predicted value for that time point.</returns>
     /// <remarks>
     /// <para>
@@ -1649,6 +1649,14 @@ public partial class DynamicRegressionWithARIMAErrors<T> : TimeSeriesModelBase<T
     /// </remarks>
     public override T PredictSingle(Vector<T> input)
     {
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        if (input.Length != _regressionCoefficients.Length)
+        {
+            throw new ArgumentException(
+                $"Input length ({input.Length}) must equal the number of regressors ({_regressionCoefficients.Length}): PredictSingle takes one row of external regressors.",
+                nameof(input));
+        }
+
         // Compute regression component: y_reg = intercept + sum(coeff[i] * x[i])
         T prediction = _intercept;
         int regLen = Math.Min(input.Length, _regressionCoefficients.Length);

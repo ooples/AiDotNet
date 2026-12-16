@@ -159,20 +159,20 @@ public class AdvancedLossFunctionsIntegrationTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task CTCLoss_InvalidInputs_ThrowsArgumentException()
+    public async Task CTCLoss_TargetLongerThanInput_IsInfinite_AndInvalidLabelsStillThrow()
     {
-        // Arrange
-        var ctcLoss = new CTCLoss<double>(blankIndex: 0);
-        var logProbs = new Tensor<double>(new[] { 1, 5, 4 });
+        // Arrange: four classes, uniform log-probabilities, five frames.
+        var ctcLoss = new CTCLoss<double>(numClasses: 4, blankIndex: 0);
+        var logProbs = new Tensor<double>(Enumerable.Repeat(Math.Log(0.25), 20).ToArray(), new[] { 1, 5, 4 });
 
-        // Target length exceeds input length
-        int[][] targets = { new[] { 1, 2, 3, 4, 5, 6 } };
-        int[] inputLengths = { 5 };
-        int[] targetLengths = { 6 };
+        // A six-label target has no alignment with five frames: +infinity, as torch.nn.functional.ctc_loss scores it
+        // (zero_infinity=False), rather than an exception (issue #2910).
+        double loss = ctcLoss.CalculateLoss(logProbs, new[] { new[] { 1, 2, 3, 1, 2, 3 } }, new[] { 5 }, new[] { 6 });
+        Assert.True(double.IsPositiveInfinity(loss), $"loss = {loss}");
 
-        // Act & Assert
-        Assert.Throws<ArgumentException>(() =>
-            ctcLoss.CalculateLoss(logProbs, targets, inputLengths, targetLengths));
+        // A label outside the vocabulary is still rejected.
+        Assert.ThrowsAny<ArgumentException>(() =>
+            ctcLoss.CalculateLoss(logProbs, new[] { new[] { 1, 7 } }, new[] { 5 }, new[] { 2 }));
     }
 
     [Fact(Timeout = 120000)]
