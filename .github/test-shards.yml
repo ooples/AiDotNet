@@ -1574,6 +1574,8 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.TextToSpeech.BarkModelTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelLoading.HuggingFaceIntegrityTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelLoading.PretrainedLoadingTests.|
+      FullyQualifiedName~AiDotNet.Tests.ModelLoading.PretrainedDecoderConfigRegressionTests.|
+      FullyQualifiedName~AiDotNet.Tests.ModelLoading.StableDiffusionVaeEncoderWeightLoadingTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelLoading.ModelHubCatalogParityTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelLoading.ModelHubTests.|
       FullyQualifiedName~AiDotNet.Tests.MssCloneVsSerializeLocalization.|

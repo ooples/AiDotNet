@@ -42,15 +42,12 @@ public class OnnxModelExporter<T, TInput, TOutput> : ModelExporterBase<T, TInput
                 config.SelectedFeatureIndices);
         }
 
-        var onnxGraph = model switch
+        if (model is not INeuralNetworkModel<T> neuralNetwork)
         {
-            INeuralNetworkModel<T> neuralNetwork => BuildNeuralNetworkGraph(neuralNetwork, config),
-            IModel<T[], T[], object> linearModel => BuildLinearModelGraph(linearModel, config),
-            _ => throw new NotSupportedException($"Model type {model.GetType().Name} is not supported for ONNX export")
-        };
+            throw new NotSupportedException($"Model type {model.GetType().Name} is not supported for ONNX export");
+        }
 
-        // Convert to ONNX proto format
-        return SerializeOnnxGraph(onnxGraph, config);
+        return ExportNeuralNetwork(neuralNetwork, config);
     }
 
     /// <inheritdoc/>
@@ -78,406 +75,146 @@ public class OnnxModelExporter<T, TInput, TOutput> : ModelExporterBase<T, TInput
             return errors;
         }
 
-        // Check supported model types
-        if (model is not INeuralNetworkModel<T> && model is not IModel<T[], T[], object>)
+        if (model is not INeuralNetworkModel<T> nn)
         {
             errors.Add($"Model type {model.GetType().Name} is not supported for ONNX export");
+            return errors;
         }
 
-        // Additional validation for neural networks
-        if (model is INeuralNetworkModel<T> nn)
+        var unsupportedLayers = GetUnsupportedLayers(nn);
+        if (unsupportedLayers.Count > 0)
         {
-            var unsupportedLayers = GetUnsupportedLayers(nn);
-            if (unsupportedLayers.Any())
-            {
-                errors.Add($"Model contains unsupported layers: {string.Join(", ", unsupportedLayers)}");
-            }
+            errors.Add($"Model contains unsupported layers: {string.Join(", ", unsupportedLayers)}");
         }
 
         return errors;
     }
 
-    private OnnxGraph BuildNeuralNetworkGraph(INeuralNetworkModel<T> model, ExportConfiguration config)
+    /// <summary>
+    /// Writes the network through the shared layer-level ONNX path: each layer's <c>ConvertToOnnx</c> emits its real
+    /// operators and weights, and a layer without an ONNX mapping fails the export.
+    /// </summary>
+    private static byte[] ExportNeuralNetwork(INeuralNetworkModel<T> model, ExportConfiguration config)
     {
-        var graph = new OnnxGraph
-        {
-            Name = config.ModelName ?? "AiDotNet_NeuralNetwork",
-            OpsetVersion = config.OpsetVersion
-        };
-
-        // Get layers from the neural network
         var layers = GetLayersFromModel(model);
-
-        // Build input node
-        var inputShape = GetInputShapeWithBatch(model, config);
-        graph.Inputs.Add(new OnnxNode
+        if (layers.Count == 0)
         {
-            Name = "input",
-            Shape = inputShape,
-            DataType = GetOnnxDataType<T>()
-        });
-
-        // Convert each layer to ONNX operations
-        string currentOutput = "input";
-        int layerIndex = 0;
-
-        foreach (var layer in layers)
-        {
-            var layerOutput = $"layer_{layerIndex}_output";
-            var onnxOps = ConvertLayerToOnnxOperations(layer, currentOutput, layerOutput, layerIndex);
-
-            foreach (var op in onnxOps)
-            {
-                graph.Operations.Add(op);
-            }
-
-            currentOutput = layerOutput;
-            layerIndex++;
+            throw new InvalidOperationException(
+                "Cannot export to ONNX: the model has no layers. Build and train the model first.");
         }
 
-        // Build output node
-        graph.Outputs.Add(new OnnxNode
+        var perSampleShape = GetPerSampleInputShape(model, layers[0], config);
+        var inputAxes = new AiDotNet.Onnx.OnnxAxisSpec[perSampleShape.Length + 1];
+        inputAxes[0] = config.UseDynamicShapes
+            ? AiDotNet.Onnx.OnnxAxisSpec.Symbolic("batch")
+            : AiDotNet.Onnx.OnnxAxisSpec.Fixed(config.BatchSize);
+        for (int i = 0; i < perSampleShape.Length; i++)
         {
-            Name = "output",
-            Shape = null, // Will be inferred
-            DataType = GetOnnxDataType<T>()
-        });
-
-        // Rename last layer output to match graph output
-        if (graph.Operations.Count > 0)
-        {
-            var lastOp = graph.Operations[graph.Operations.Count - 1];
-            lastOp.Outputs[0] = "output";
+            inputAxes[i + 1] = AiDotNet.Onnx.OnnxAxisSpec.Fixed(perSampleShape[i]);
         }
 
-        return graph;
-    }
-
-    private OnnxGraph BuildLinearModelGraph(IModel<T[], T[], object> model, ExportConfiguration config)
-    {
-        var graph = new OnnxGraph
+        // The configured opset is the target, not a floor: the layer converters write opset-13 operators (Softmax
+        // over an explicit axis, BatchNormalization without spatial), so an older target is rejected, not raised.
+        if (config.OpsetVersion < MinimumNeuralNetworkOpset)
         {
-            Name = config.ModelName ?? "AiDotNet_LinearModel",
-            OpsetVersion = config.OpsetVersion
+            throw new NotSupportedException(
+                $"ONNX export of neural networks needs opset {MinimumNeuralNetworkOpset} or later; " +
+                $"ExportConfiguration.OpsetVersion is {config.OpsetVersion}.");
+        }
+
+        var options = new AiDotNet.Onnx.OnnxExportOptions
+        {
+            OpsetVersion = config.OpsetVersion,
+            ModelDescription = config.ModelDescription,
         };
 
-        // IModel extends IFullModel which extends IParameterizable
-        // We need to cast to access GetParameters - IModel doesn't directly expose this
-        if (model is not IFullModel<T, T[], T[]> fullModel)
-        {
-            throw new InvalidOperationException("Model must implement IFullModel to be exported");
-        }
-
-        var inputShape = GetInputShapeWithBatch(fullModel, config);
-
-        graph.Inputs.Add(new OnnxNode
-        {
-            Name = "input",
-            Shape = inputShape,
-            DataType = GetOnnxDataType<T>()
-        });
-
-        // Add MatMul operation for linear model
-        var parameters = InterfaceGuard.Parameterizable(fullModel).GetParameters();
-
-        graph.Operations.Add(new OnnxOperation
-        {
-            Type = "MatMul",
-            Inputs = new List<string> { "input", "weights" },
-            Outputs = new List<string> { "matmul_output" },
-            Attributes = new Dictionary<string, object>()
-        });
-
-        // Add bias if available
-        graph.Operations.Add(new OnnxOperation
-        {
-            Type = "Add",
-            Inputs = new List<string> { "matmul_output", "bias" },
-            Outputs = new List<string> { "output" },
-            Attributes = new Dictionary<string, object>()
-        });
-
-        // Store weights as initializers
-        graph.Initializers.Add("weights", parameters);
-
-        graph.Outputs.Add(new OnnxNode
-        {
-            Name = "output",
-            Shape = null,
-            DataType = GetOnnxDataType<T>()
-        });
-
-        return graph;
+        return AiDotNet.Onnx.OnnxLayerGraphExport.Export(layers, options, "input", inputAxes, "output");
     }
 
-    private List<ILayer<T>> GetLayersFromModel(INeuralNetworkModel<T> model)
+    /// <summary>The oldest opset whose operator semantics the layer converters write.</summary>
+    private const int MinimumNeuralNetworkOpset = 13;
+
+    private static List<ILayer<T>> GetLayersFromModel(INeuralNetworkModel<T> model)
     {
         var layers = new List<ILayer<T>>();
 
         // Use reflection to get layers from the model
-        var modelType = model.GetType();
-        var layersProperty = modelType.GetProperty("Layers");
-
-        if (layersProperty != null)
+        var layersProperty = model.GetType().GetProperty("Layers");
+        if (layersProperty != null && layersProperty.GetValue(model) is IEnumerable<ILayer<T>> layerList)
         {
-            var layersValue = layersProperty.GetValue(model);
-            if (layersValue is IEnumerable<ILayer<T>> layerList)
-            {
-                layers.AddRange(layerList);
-            }
+            layers.AddRange(layerList);
         }
 
         return layers;
     }
 
-    private List<OnnxOperation> ConvertLayerToOnnxOperations(ILayer<T> layer, string input, string output, int layerIndex)
-    {
-        var operations = new List<OnnxOperation>();
-        var layerTypeName = layer.GetType().Name;
-
-        // Map common layer types to ONNX operations
-        switch (layerTypeName)
-        {
-            case "DenseLayer":
-            case "FullyConnectedLayer":
-                operations.Add(new OnnxOperation
-                {
-                    Type = "Gemm", // General Matrix Multiplication
-                    Inputs = new List<string> { input, $"layer_{layerIndex}_weights", $"layer_{layerIndex}_bias" },
-                    Outputs = new List<string> { output },
-                    Attributes = new Dictionary<string, object>
-                    {
-                        ["alpha"] = 1.0f,
-                        ["beta"] = 1.0f,
-                        ["transB"] = 1
-                    }
-                });
-                break;
-
-            case "ConvolutionLayer":
-            case "Conv2DLayer":
-                operations.Add(new OnnxOperation
-                {
-                    Type = "Conv",
-                    Inputs = new List<string> { input, $"layer_{layerIndex}_weights", $"layer_{layerIndex}_bias" },
-                    Outputs = new List<string> { output },
-                    Attributes = new Dictionary<string, object>
-                    {
-                        ["kernel_shape"] = new[] { 3, 3 }, // Default, should be extracted from layer
-                        ["pads"] = new[] { 1, 1, 1, 1 },
-                        ["strides"] = new[] { 1, 1 }
-                    }
-                });
-                break;
-
-            case "MaxPoolingLayer":
-                operations.Add(new OnnxOperation
-                {
-                    Type = "MaxPool",
-                    Inputs = new List<string> { input },
-                    Outputs = new List<string> { output },
-                    Attributes = new Dictionary<string, object>
-                    {
-                        ["kernel_shape"] = new[] { 2, 2 },
-                        ["strides"] = new[] { 2, 2 }
-                    }
-                });
-                break;
-
-            case "ReLULayer":
-                operations.Add(new OnnxOperation
-                {
-                    Type = "Relu",
-                    Inputs = new List<string> { input },
-                    Outputs = new List<string> { output },
-                    Attributes = new Dictionary<string, object>()
-                });
-                break;
-
-            case "SigmoidLayer":
-                operations.Add(new OnnxOperation
-                {
-                    Type = "Sigmoid",
-                    Inputs = new List<string> { input },
-                    Outputs = new List<string> { output },
-                    Attributes = new Dictionary<string, object>()
-                });
-                break;
-
-            case "TanhLayer":
-                operations.Add(new OnnxOperation
-                {
-                    Type = "Tanh",
-                    Inputs = new List<string> { input },
-                    Outputs = new List<string> { output },
-                    Attributes = new Dictionary<string, object>()
-                });
-                break;
-
-            case "SoftmaxLayer":
-                operations.Add(new OnnxOperation
-                {
-                    Type = "Softmax",
-                    Inputs = new List<string> { input },
-                    Outputs = new List<string> { output },
-                    Attributes = new Dictionary<string, object>
-                    {
-                        ["axis"] = -1
-                    }
-                });
-                break;
-
-            case "BatchNormalizationLayer":
-                operations.Add(new OnnxOperation
-                {
-                    Type = "BatchNormalization",
-                    Inputs = new List<string>
-                    {
-                        input,
-                        $"layer_{layerIndex}_scale",
-                        $"layer_{layerIndex}_bias",
-                        $"layer_{layerIndex}_mean",
-                        $"layer_{layerIndex}_var"
-                    },
-                    Outputs = new List<string> { output },
-                    Attributes = new Dictionary<string, object>
-                    {
-                        ["epsilon"] = 1e-5f
-                    }
-                });
-                break;
-
-            case "DropoutLayer":
-                // Dropout is typically not needed during inference
-                operations.Add(new OnnxOperation
-                {
-                    Type = "Identity",
-                    Inputs = new List<string> { input },
-                    Outputs = new List<string> { output },
-                    Attributes = new Dictionary<string, object>()
-                });
-                break;
-
-            case "LSTMLayer":
-                operations.Add(new OnnxOperation
-                {
-                    Type = "LSTM",
-                    Inputs = new List<string>
-                    {
-                        input,
-                        $"layer_{layerIndex}_W",
-                        $"layer_{layerIndex}_R",
-                        $"layer_{layerIndex}_B"
-                    },
-                    Outputs = new List<string> { output },
-                    Attributes = new Dictionary<string, object>
-                    {
-                        ["hidden_size"] = 128 // Default, should be extracted from layer
-                    }
-                });
-                break;
-
-            case "GRULayer":
-                operations.Add(new OnnxOperation
-                {
-                    Type = "GRU",
-                    Inputs = new List<string>
-                    {
-                        input,
-                        $"layer_{layerIndex}_W",
-                        $"layer_{layerIndex}_R",
-                        $"layer_{layerIndex}_B"
-                    },
-                    Outputs = new List<string> { output },
-                    Attributes = new Dictionary<string, object>
-                    {
-                        ["hidden_size"] = 128
-                    }
-                });
-                break;
-
-            default:
-                // For unsupported layers, use Identity as placeholder
-                operations.Add(new OnnxOperation
-                {
-                    Type = "Identity",
-                    Inputs = new List<string> { input },
-                    Outputs = new List<string> { output },
-                    Attributes = new Dictionary<string, object>()
-                });
-                break;
-        }
-
-        return operations;
-    }
-
-    private List<string> GetUnsupportedLayers(INeuralNetworkModel<T> model)
+    /// <summary>
+    /// Names the layers whose ONNX conversion reports <see cref="AiDotNet.Onnx.OnnxExportUnsupportedException"/>,
+    /// probing each layer's converter (embedded activations included) on a scratch graph.
+    /// </summary>
+    private static List<string> GetUnsupportedLayers(INeuralNetworkModel<T> model)
     {
         var unsupported = new List<string>();
         var layers = GetLayersFromModel(model);
-
-        var supportedLayerTypes = new HashSet<string>
+        if (layers.Count == 0)
         {
-            "DenseLayer", "FullyConnectedLayer", "ConvolutionLayer", "Conv2DLayer",
-            "MaxPoolingLayer", "ReLULayer", "SigmoidLayer", "TanhLayer",
-            "SoftmaxLayer", "BatchNormalizationLayer", "DropoutLayer",
-            "LSTMLayer", "GRULayer"
-        };
+            unsupported.Add("(the model has no layers; build and train the model first)");
+            return unsupported;
+        }
 
-        unsupported.AddRange(layers
-            .Select(layer => layer.GetType().Name)
-            .Where(layerType => !supportedLayerTypes.Contains(layerType)));
+        foreach (var layer in layers)
+        {
+            // A fresh scratch graph per layer: whatever a converter writes (weights included) is released as soon
+            // as that layer has been probed, so the probe never holds more than one layer's initializers.
+            var probe = new AiDotNet.Onnx.OnnxGraphBuilder(new AiDotNet.Onnx.OnnxExportOptions());
+            if (layer is not LayerBase<T> convertible)
+            {
+                unsupported.Add(layer.GetType().Name);
+                continue;
+            }
+
+            try
+            {
+                _ = convertible.ConvertToOnnx(probe, new AiDotNet.Onnx.OnnxLayerInputs("probe"));
+            }
+            catch (AiDotNet.Onnx.OnnxExportUnsupportedException ex)
+            {
+                unsupported.Add($"{layer.GetType().Name} ({ex.Message})");
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
+            {
+                // Other failures (for example weights not allocated yet) are not "unsupported"; the export itself
+                // reports them with their own message.
+            }
+        }
 
         return unsupported;
     }
 
-    private int[] GetInputShapeWithBatch<TModelInput, TModelOutput>(IFullModel<T, TModelInput, TModelOutput> model, ExportConfiguration config)
+    /// <summary>
+    /// The input shape of one sample: <see cref="ExportConfiguration.InputShape"/> when given, else the first layer's
+    /// resolved input shape, else the network architecture's input shape.
+    /// </summary>
+    private static int[] GetPerSampleInputShape(INeuralNetworkModel<T> model, ILayer<T> firstLayer, ExportConfiguration config)
     {
-        // Get input shape from config or infer from model
-        if (config.InputShape != null && config.InputShape.Length > 0)
+        if (config.InputShape is { Length: > 0 } configured)
         {
-            var shape = config.InputShape;
-
-            // Use -1 for dynamic batch dimension if enabled, otherwise use batch size
-            return (config.UseDynamicShapes
-                ? new[] { -1 }.Concat(shape)
-                : new[] { config.BatchSize }.Concat(shape)
-            ).ToArray();
+            return configured;
         }
 
-        // Try to infer from model parameters
-        var parameters = InterfaceGuard.Parameterizable(model).GetParameters();
-        if (parameters != null && parameters.Length > 0)
+        var layerShape = firstLayer.GetInputShape();
+        if (layerShape is { Length: > 0 } && layerShape.All(d => d > 0))
         {
-            var shape = new[] { parameters.Length };
+            return layerShape;
+        }
 
-            return (config.UseDynamicShapes
-                ? new[] { -1 }.Concat(shape)
-                : new[] { config.BatchSize }.Concat(shape)
-            ).ToArray();
+        var architectureShape = model.GetArchitecture().GetInputShape();
+        if (architectureShape is { Length: > 0 } && architectureShape.All(d => d > 0))
+        {
+            return architectureShape;
         }
 
         throw new InvalidOperationException(
-            "Could not determine input shape. Please specify InputShape in ExportConfiguration.");
-    }
-
-    private string GetOnnxDataType<TData>()
-    {
-        return typeof(TData).Name switch
-        {
-            "Single" => "float",
-            "Double" => "double",
-            "Int32" => "int32",
-            "Int64" => "int64",
-            "Int16" => "int16",
-            "Byte" => "uint8",
-            _ => "float"
-        };
-    }
-
-    private byte[] SerializeOnnxGraph(OnnxGraph graph, ExportConfiguration config)
-    {
-        // Serialize to proper ONNX protobuf format
-        return OnnxProto.CreateModelProto(graph, config);
+            "Could not determine the model's input shape. Set ExportConfiguration.InputShape (one sample, no batch axis).");
     }
 }

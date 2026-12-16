@@ -267,7 +267,7 @@ public partial class LayoutGraph<T> : DocumentNeuralNetworkBase<T>, ILayoutDetec
         var preprocessed = PreprocessDocument(documentImage);
         var output = _useNativeMode ? Forward(preprocessed) : RunOnnxInference(preprocessed);
 
-        var orderedElements = PredictReadingOrder(output);
+        var orderedElements = PredictReadingOrder(output, NodeBoxes(preprocessed));
 
         return new ReadingOrderResult<T>
         {
@@ -278,17 +278,15 @@ public partial class LayoutGraph<T> : DocumentNeuralNetworkBase<T>, ILayoutDetec
     }
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// GLAM classifies page objects and does not predict an order, so the order is read from the layout itself:
+    /// regions are grouped into lines by vertical overlap, lines top to bottom, regions left to right within a line.
+    /// <see cref="OrderedElement{T}.ElementIndex"/> is the region's <see cref="LayoutRegion{T}.Index"/>.
+    /// </remarks>
     public ReadingOrderResult<T> DetectReadingOrder(DocumentLayoutResult<T> layoutResult)
     {
-        var orderedElements = layoutResult.Regions
-            .OrderBy(r => r.Index)
-            .Select((r, idx) => new OrderedElement<T>
-            {
-                ElementIndex = r.Index,
-                ReadingOrderPosition = idx,
-                Confidence = r.Confidence
-            })
-            .ToList();
+        if (layoutResult is null) throw new ArgumentNullException(nameof(layoutResult));
+        var orderedElements = OrderRegions(layoutResult.Regions);
 
         return new ReadingOrderResult<T>
         {
@@ -298,23 +296,32 @@ public partial class LayoutGraph<T> : DocumentNeuralNetworkBase<T>, ILayoutDetec
         };
     }
 
-    internal List<OrderedElement<T>> PredictReadingOrder(Tensor<T> output)
+    /// <summary>
+    /// The reading order of the nodes the head classifies: every node row becomes a region (its confidence is its
+    /// softmax probability of the predicted class, capped at <c>MaxNodes</c> rows) and the regions are ordered by
+    /// their boxes, from the head's box columns or the input nodes' boxes.
+    /// </summary>
+    internal List<OrderedElement<T>> PredictReadingOrder(Tensor<T> output, Tensor<T>? nodeBoxes)
     {
-        // Each node row's confidence is its softmax probability of the predicted class; the order is the node order.
-        int width = output.Shape.Length > 1 ? output.Shape[output.Shape.Length - 1] : output.Length;
-        int rows = width == 0 ? 0 : output.Length / width;
-        int numNodes = Math.Min(rows, _maxNodes);
-        int classes = Math.Min(width, _numClasses);
-        if (numNodes <= 0 || classes <= 0)
-            return new List<OrderedElement<T>>();
-
-        var logits = Engine.TensorSlice(Engine.Reshape(output, new[] { rows, width }), new[] { 0, 0 }, new[] { numNodes, classes });
-        T[] confidences = DocumentTensorOps.RowMax(Engine, Engine.Softmax(logits, 1), classes).Max.ToArray();
-        return Enumerable.Range(0, numNodes).Select(i => new OrderedElement<T>
+        // The head can return [N, C] or a batched [1, ..., N, C] map: its node rows are along the last axis, so
+        // fold every leading axis into the row axis before parsing.
+        if (output.Rank > 2)
         {
-            ElementIndex = i,
-            ReadingOrderPosition = i,
-            Confidence = confidences[i]
+            int width = output.Shape[output.Rank - 1];
+            output = width == 0 ? output : Engine.Reshape(output, new[] { output.Length / width, width });
+        }
+
+        return OrderRegions(DocumentTensorOps.GraphLayoutRegions(Engine, output, _maxNodes, _numClasses, ImageSize, 0.0, nodeBoxes));
+    }
+
+    private static List<OrderedElement<T>> OrderRegions(IReadOnlyList<LayoutRegion<T>> regions)
+    {
+        int[] order = DocumentTensorOps.GeometricReadingOrder(regions.Select(r => r.BoundingBox).ToList());
+        return order.Select((regionPosition, readingPosition) => new OrderedElement<T>
+        {
+            ElementIndex = regions[regionPosition].Index,
+            ReadingOrderPosition = readingPosition,
+            Confidence = regions[regionPosition].Confidence
         }).ToList();
     }
 

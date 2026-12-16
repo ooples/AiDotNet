@@ -436,7 +436,7 @@ public class EvaluationNumericalMemoryTests
         Assert.Equal(0.0, metric.Compute(new[] { double.PositiveInfinity, double.NegativeInfinity }, new[] { 1.0, 0.0 }));
         Assert.Equal(double.PositiveInfinity, metric.Compute(new[] { double.PositiveInfinity }, new[] { 0.0 }));
         Assert.True(double.IsNaN(metric.Compute(new[] { double.NaN }, new[] { 1.0 })));
-        // scikit-learn hinge_loss: scores are margins as given, labels {0,1} map to {-1,+1}: mean(1.25, 0.25) = 0.75.
+        // sklearn.metrics.hinge_loss([0, 1], [0.25, 0.75]) = 0.75: label 0 maps to -1, so its margin is -0.25.
         Assert.Equal(0.75, metric.Compute(new[] { 0.25, 0.75 }, new[] { 0.0, 1.0 }));
     }
 

@@ -753,24 +753,27 @@ public class CurriculumLearner<T, TInput, TOutput> : ICurriculumLearner<T, TInpu
     /// </summary>
     private static ICurriculumScheduler<T> CreateSchedulerFromConfig(ICurriculumLearnerConfig<T> config)
     {
+        var numOps = MathHelper.GetNumericOperations<T>();
+        double initialFraction = numOps.ToDouble(initialFraction);
+        double finalFraction = numOps.ToDouble(finalFraction);
         return config.ScheduleType switch
         {
             CurriculumScheduleType.Linear => new LinearScheduler<T>(
                 config.TotalEpochs,
-                config.InitialDataFraction,
-                config.FinalDataFraction),
+                initialFraction,
+                finalFraction),
 
             CurriculumScheduleType.Exponential => new ExponentialScheduler<T>(
                 config.TotalEpochs,
                 growthRate: 3.0,
-                config.InitialDataFraction,
-                config.FinalDataFraction),
+                initialFraction,
+                finalFraction),
 
             CurriculumScheduleType.Step => new StepScheduler<T>(
                 config.TotalEpochs,
                 config.NumPhases,
-                config.InitialDataFraction,
-                config.FinalDataFraction),
+                initialFraction,
+                finalFraction),
 
             CurriculumScheduleType.SelfPaced => new SelfPacedScheduler<T>(
                 config.TotalEpochs),
@@ -782,18 +785,18 @@ public class CurriculumLearner<T, TInput, TOutput> : ICurriculumLearner<T, TInpu
             CurriculumScheduleType.Polynomial => new PolynomialScheduler<T>(
                 config.TotalEpochs,
                 power: 2.0,
-                config.InitialDataFraction,
-                config.FinalDataFraction),
+                initialFraction,
+                finalFraction),
 
             CurriculumScheduleType.Cosine => new CosineScheduler<T>(
                 config.TotalEpochs,
-                config.InitialDataFraction,
-                config.FinalDataFraction),
+                initialFraction,
+                finalFraction),
 
             _ => new LinearScheduler<T>(
                 config.TotalEpochs,
-                config.InitialDataFraction,
-                config.FinalDataFraction)
+                initialFraction,
+                finalFraction)
         };
     }
 
