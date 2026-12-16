@@ -323,7 +323,9 @@ public partial class PPOAgent<T> : DeepReinforcementLearningAgentBase<T>, IGradi
         // returns zero, like A2CAgent. Updating on every call instead (the library's training loops call
         // Train() after every environment step) would give one-step rollouts whose normalized advantage is
         // identically zero, so the policy could never learn.
-        if (_trajectory.Length == 0 || _trajectory.Length < _ppoOptions.StepsPerUpdate)
+        // An explicit one-shot supervised request (ReinforcementLearningAgentBase.Train(state, target)) still updates
+        // on the stored transition right away.
+        if (_trajectory.Length == 0 || (!SupervisedUpdateRequested && _trajectory.Length < _ppoOptions.StepsPerUpdate))
         {
             return NumOps.Zero;
         }

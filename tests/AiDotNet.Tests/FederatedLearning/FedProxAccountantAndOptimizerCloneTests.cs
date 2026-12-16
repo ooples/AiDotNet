@@ -28,7 +28,7 @@ public class FedProxAccountantAndOptimizerCloneTests
 
         // Mironov 2017: RDP(alpha) = alpha * Delta^2 / (2 sigma^2) = alpha * eps^2 / (4 ln(1.25/delta)) per round.
         // Reference value from the issue (same default orders): 3.34885.
-        Assert.Equal(3.34885, accountant.GetEpsilonAtDelta(1e-5), 4);
+        Assert.Equal(3.348851762, accountant.GetEpsilonAtDelta(1e-5), 1e-6);
     }
 
     private static (Matrix<double> X, Vector<double> Y) HeterogeneousData()
@@ -94,5 +94,60 @@ public class FedProxAccountantAndOptimizerCloneTests
         // GradientDescentOptimizer(model, options = null, IEngine? engine = null) could not be cloned per client.
         var predictions = await Run(FederatedAggregationStrategy.FedAvg, 0.01, gradientDescent: true);
         foreach (var v in predictions) Assert.False(double.IsNaN(v) || double.IsInfinity(v));
+    }
+
+    [Fact]
+    public void RdpEpsilon_HugeClipNorm_DoesNotOverflow()
+    {
+        var accountant = new RdpPrivacyAccountant(clipNorm: 1e154);
+        for (int r = 0; r < 10; r++) accountant.AddRound(1.0, 1e-5, 1.0);
+        Assert.Equal(3.348851762, accountant.GetEpsilonAtDelta(1e-5), 1e-6);
+    }
+
+    private static Task<double[]> RunWith(IOptimizer<double, Matrix<double>, Vector<double>> optimizer,
+        MultipleRegression<double> model, double mu)
+    {
+        var (x, y) = HeterogeneousData();
+        var fl = new FederatedLearningOptions
+        {
+            NumberOfClients = 2, MaxRounds = 1, ClientSelectionFraction = 1.0, LocalEpochs = 2,
+            AggregationStrategy = FederatedAggregationStrategy.FedProx, ProximalMu = mu, Seed = 123,
+            MinRoundsBeforeConvergence = 1, ConvergenceThreshold = 0.0,
+        };
+
+        return BuildAndPredict(x, y, model, optimizer, fl);
+    }
+
+    private static async Task<double[]> BuildAndPredict(Matrix<double> x, Vector<double> y, MultipleRegression<double> model,
+        IOptimizer<double, Matrix<double>, Vector<double>> optimizer, FederatedLearningOptions fl)
+    {
+        var result = await new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+            .ConfigureDataLoader(DataLoaders.FromMatrixVector(x, y))
+            .ConfigureModel(model)
+            .ConfigureOptimizer(optimizer)
+            .ConfigureFederatedLearning(fl)
+            .BuildAsync();
+        var p = result.Predict(x);
+        return new[] { p[0] };
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task FedProx_NonFiniteMu_IsRejected()
+    {
+        var model = new MultipleRegression<double>();
+        model.SetParameters(new Vector<double>(3));
+        var optimizer = new AdamOptimizer<double, Matrix<double>, Vector<double>>(model,
+            new AdamOptimizerOptions<double, Matrix<double>, Vector<double>> { Seed = 5 });
+        await Assert.ThrowsAnyAsync<Exception>(() => RunWith(optimizer, model, double.NaN));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task FedProx_RelativeStepAdafactor_IsRejectedInsteadOfSkippingTheProximalTerm()
+    {
+        var model = new MultipleRegression<double>();
+        model.SetParameters(new Vector<double>(3));
+        var optimizer = new AdafactorOptimizer<double, Matrix<double>, Vector<double>>(model);
+        var ex = await Assert.ThrowsAnyAsync<Exception>(() => RunWith(optimizer, model, 1.0));
+        Assert.Contains("relative step", ex.ToString());
     }
 }
