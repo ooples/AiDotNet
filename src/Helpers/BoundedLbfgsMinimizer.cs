@@ -29,6 +29,8 @@ internal sealed class BoundedLbfgsMinimizer
     private readonly double[] _z, _zTrial, _x, _g, _gTrial, _d, _pg, _q, _alphaBuffer, _rho;
     private readonly double[][] _s, _y;
     private readonly bool[] _fixed;
+    private readonly double[] _scale;
+    private double _valueScale = 1.0;
 
     /// <summary>Creates a minimizer for problems with <paramref name="dimensions"/> variables.</summary>
     internal BoundedLbfgsMinimizer(int dimensions)
@@ -53,6 +55,7 @@ internal sealed class BoundedLbfgsMinimizer
         }
 
         _fixed = new bool[dimensions];
+        _scale = new double[dimensions];
     }
 
     /// <summary>
@@ -71,10 +74,15 @@ internal sealed class BoundedLbfgsMinimizer
     /// <param name="gradientTolerance">
     /// Stop when every projected gradient component (in scaled units) is below this times <c>max(1, |f|)</c>.
     /// </param>
+    /// <param name="valueScale">
+    /// The typical size of f (positive). The search runs on f / valueScale, so its stopping rules mean the same for
+    /// a series measured in millionths as for one measured in millions; the returned value is in f's own units.
+    /// </param>
     /// <returns>f at the solution.</returns>
     internal double Minimize(
         Objective objective, double[] start, double[] lower, double[] upper, double[] scale,
-        int maxIterations = 1000, double relativeTolerance = 1e-15, double gradientTolerance = 1e-12)
+        int maxIterations = 1000, double relativeTolerance = 1e-15, double gradientTolerance = 1e-12,
+        double valueScale = 1.0)
     {
         int n = _n;
         if (start.Length != n || lower.Length != n || upper.Length != n || scale.Length != n)
@@ -82,16 +90,23 @@ internal sealed class BoundedLbfgsMinimizer
             throw new ArgumentException("The start, bounds and scales must all have the minimizer's dimension.");
         }
 
+        // A scale that is not a positive finite number (a series whose spread overflowed, say) would turn the
+        // variable into 0 * infinity; such a variable is moved in its own units instead.
         for (int i = 0; i < n; i++)
         {
-            _z[i] = Clamp(start[i], lower[i], upper[i]) / scale[i];
+            double s = scale[i];
+            _scale[i] = s > 0.0 && !double.IsInfinity(s) && !double.IsNaN(s) ? s : 1.0;
+            _z[i] = Clamp(start[i], lower[i], upper[i]) / _scale[i];
         }
+
+        scale = _scale;
+        _valueScale = valueScale > 0.0 && !double.IsInfinity(valueScale) && !double.IsNaN(valueScale) ? valueScale : 1.0;
 
         double f = Evaluate(objective, _z, _g, scale, lower, upper);
         if (!IsFinite(f))
         {
-            ToUnscaled(_z, scale, lower, upper, start);
-            return f;
+            // Nothing finite to improve on: the start is left as it was given.
+            return f * _valueScale;
         }
 
         int stored = 0, newest = -1;
@@ -146,6 +161,14 @@ internal sealed class BoundedLbfgsMinimizer
                     decrease += _g[i] * (_zTrial[i] - _z[i]);
                 }
 
+                // Projection can turn a descent direction uphill once a coordinate is clipped; such a trial is
+                // never accepted, whatever the Armijo test says.
+                if (!(decrease < 0.0))
+                {
+                    step *= 0.5;
+                    continue;
+                }
+
                 fTrial = Evaluate(objective, _zTrial, _gTrial, scale, lower, upper);
                 if (IsFinite(fTrial) && fTrial <= f + Armijo * decrease)
                 {
@@ -167,20 +190,25 @@ internal sealed class BoundedLbfgsMinimizer
             }
 
             // Curvature pair, kept only when it is positive (the BFGS update then stays positive definite).
-            int slot = (newest + 1) % Memory;
+            // It is tested before it is written, so a rejected pair never overwrites a live one.
             double sy = 0.0, yy = 0.0;
             for (int i = 0; i < n; i++)
             {
                 double s = _zTrial[i] - _z[i];
                 double yv = _gTrial[i] - _g[i];
-                _s[slot][i] = s;
-                _y[slot][i] = yv;
                 sy += s * yv;
                 yy += yv * yv;
             }
 
             if (sy > 1e-12 * yy && sy > 0.0)
             {
+                int slot = (newest + 1) % Memory;
+                for (int i = 0; i < n; i++)
+                {
+                    _s[slot][i] = _zTrial[i] - _z[i];
+                    _y[slot][i] = _gTrial[i] - _g[i];
+                }
+
                 _rho[slot] = 1.0 / sy;
                 newest = slot;
                 stored = Math.Min(stored + 1, Memory);
@@ -197,7 +225,7 @@ internal sealed class BoundedLbfgsMinimizer
         }
 
         ToUnscaled(_z, scale, lower, upper, start);
-        return f;
+        return f * _valueScale;
     }
 
     /// <summary>
@@ -251,8 +279,8 @@ internal sealed class BoundedLbfgsMinimizer
     private double Evaluate(Objective objective, double[] z, double[] gradient, double[] scale, double[] lower, double[] upper)
     {
         ToUnscaled(z, scale, lower, upper, _x);
-        double f = objective(_x, gradient);
-        for (int i = 0; i < _n; i++) gradient[i] *= scale[i];
+        double f = objective(_x, gradient) / _valueScale;
+        for (int i = 0; i < _n; i++) gradient[i] *= scale[i] / _valueScale;
         return f;
     }
 

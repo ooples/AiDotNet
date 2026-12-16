@@ -316,7 +316,9 @@ internal static class HoltWintersEstimation
 
             if (y.Length > dimensions)
             {
-                minimizer.Minimize(withGradient, start, lower, upper, scales, FitIterations, FitRelativeTolerance, FitGradientTolerance);
+                minimizer.Minimize(
+                    withGradient, start, lower, upper, scales, FitIterations, FitRelativeTolerance, FitGradientTolerance,
+                    ErrorScale(spread));
             }
 
             double score = objective.Value(start);
@@ -408,7 +410,8 @@ internal static class HoltWintersEstimation
             double[] lower = useTrend ? new[] { double.NegativeInfinity, double.NegativeInfinity } : new[] { double.NegativeInfinity };
             double[] upper = useTrend ? new[] { double.PositiveInfinity, double.PositiveInfinity } : new[] { double.PositiveInfinity };
             new BoundedLbfgsMinimizer(free).Minimize(
-                objective.Evaluate, solution, lower, upper, scales, FitIterations, FitRelativeTolerance, FitGradientTolerance);
+                objective.Evaluate, solution, lower, upper, scales, FitIterations, FitRelativeTolerance, FitGradientTolerance,
+                ErrorScale(spread));
             fit.InitialLevel = solution[0];
             fit.InitialTrend = useTrend ? solution[1] : 0.0;
         }
@@ -600,14 +603,32 @@ internal static class HoltWintersEstimation
         return count > 0 ? sum / count : 0.0;
     }
 
-    // The standard deviation of the series: the scale the simplex's first steps are taken in.
+    // The standard deviation of the series: the scale of the search's first steps. Computed relative to the largest
+    // |deviation| so a series near the top of the double range does not overflow it to infinity.
     private static double Spread(double[] values)
     {
         if (values.Length == 0) return 0.0;
-        double mean = Mean(values, 0, values.Length);
+        double mean = 0.0;
+        foreach (double value in values) mean += value / values.Length;
+        double largest = 0.0;
+        foreach (double value in values) largest = Math.Max(largest, Math.Abs(value - mean));
+        if (!(largest > 0.0) || double.IsInfinity(largest)) return largest > 0.0 ? largest : 0.0;
         double sum = 0.0;
-        foreach (double value in values) sum += (value - mean) * (value - mean);
-        return Math.Sqrt(sum / values.Length);
+        foreach (double value in values)
+        {
+            double unit = (value - mean) / largest;
+            sum += unit * unit;
+        }
+
+        return largest * Math.Sqrt(sum / values.Length);
+    }
+
+    // The size of a squared forecast error on this series: the search runs on the error divided by it, so its
+    // stopping rules do not depend on the units of the series (1 when the series is constant or not finite).
+    private static double ErrorScale(double spread)
+    {
+        double scale = spread * spread;
+        return scale > 0.0 && !double.IsInfinity(scale) ? scale : 1.0;
     }
 
     private static double[] Ones(int count)

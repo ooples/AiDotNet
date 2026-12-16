@@ -251,6 +251,13 @@ public partial class DecisionTreeClassifier<T> : ProbabilisticClassifierBase<T>,
         if ((typeof(T) == typeof(double) || typeof(T) == typeof(float))
             && Flatten() is { } flat && flat.LeafWidth is int width)
         {
+            // A split may read any trained feature; a narrower row would read its neighbor's values.
+            if (input.Columns < NumFeatures)
+            {
+                throw new ArgumentException(
+                    $"The input has {input.Columns} features but the model was trained on {NumFeatures}.", nameof(input));
+            }
+
             return flat.PredictLeaves(input, width);
         }
 

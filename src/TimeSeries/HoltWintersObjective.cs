@@ -291,6 +291,8 @@ internal sealed class HoltWintersObjective
     // value / divisor as HoltWintersEstimation computes it, and its derivative in the divisor.
     private static double Ratio(double value, double divisor) => Math.Abs(divisor) < 1e-300 ? 1.0 : value / divisor;
 
+    // -(value / divisor) / divisor rather than -value / divisor^2: the square can underflow (or overflow) where the
+    // quotient the forward pass used is finite.
     private static double RatioDivisorDerivative(double value, double divisor)
-        => Math.Abs(divisor) < 1e-300 ? 0.0 : -value / (divisor * divisor);
+        => Math.Abs(divisor) < 1e-300 ? 0.0 : -(value / divisor) / divisor;
 }

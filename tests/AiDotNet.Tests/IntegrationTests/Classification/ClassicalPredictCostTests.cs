@@ -228,7 +228,7 @@ public class ClassicalPredictCostTests
         long Cost(int n)
         {
             var (x, y) = Data(n, 10, seed: 12);
-            var forest = new RandomForestClassifier<double>(new RandomForestClassifierOptions<double> { NEstimators = 20, Seed = 0 });
+            var forest = new RandomForestClassifier<double>(new RandomForestClassifierOptions<double> { NEstimators = 40, Seed = 0 });
             forest.Train(x, y);
             var one = new Matrix<double>(1, 10);
             for (int j = 0; j < 10; j++) one[0, j] = x[0, j];
@@ -238,17 +238,24 @@ public class ClassicalPredictCostTests
         }
 
         long small = Cost(250);
-        long large = Cost(4000);
+        long large = Cost(8000);
 
-        Assert.True(large < 2 * small + 64 * 1024,
-            $"One-row predict allocated {small} bytes with 250 training rows and {large} with 4,000.");
+        // Re-flattening 40 trees grown on 8,000 rows allocates well over a megabyte per call; the slack only absorbs
+        // background allocations of the process.
+        Assert.True(large < 2 * small + 256 * 1024,
+            $"One-row predict allocated {small} bytes with 250 training rows and {large} with 8,000.");
     }
 
+    /// <summary>
+    /// Bytes allocated by every thread while <paramref name="action"/> runs: the neighbor search and the forest run
+    /// on worker threads, whose allocations a per-thread counter would miss. Test collections do not run in parallel
+    /// (xunit.runner.json), so the process-wide count is this action's.
+    /// </summary>
     private static long AllocatedBy(Action action)
     {
-        long before = GC.GetAllocatedBytesForCurrentThread();
+        long before = GC.GetTotalAllocatedBytes(precise: true);
         action();
-        return GC.GetAllocatedBytesForCurrentThread() - before;
+        return GC.GetTotalAllocatedBytes(precise: true) - before;
     }
 #endif
 }

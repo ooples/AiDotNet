@@ -121,6 +121,12 @@ internal static class RegressionEngineOps2
     {
         int rows = scaled.Rows;
         int columns = scaled.Columns;
+        if (target.Length != rows)
+        {
+            throw new ArgumentException(
+                $"The target has {target.Length} values but the design has {rows} rows.", nameof(target));
+        }
+
         if (rows <= columns)
         {
             return new AiDotNet.DecompositionMethods.MatrixDecomposition.SvdDecomposition<T>(scaled).Solve(target);
@@ -177,12 +183,13 @@ internal static class RegressionEngineOps2
             double head = a[column + k];
             double diagonal = head >= 0.0 ? -norm : norm;
 
-            // v = x - diagonal * e1; the reflector is I - 2 v v' / (v' v).
-            v[k] = head - diagonal;
+            // v = (x - diagonal * e1) / scale; the reflector I - 2 v v' / (v' v) does not depend on v's length, and
+            // the scaled entries keep v' v (and 2 / v' v) away from underflow and overflow.
+            v[k] = head / scale - diagonal / scale;
             double vv = v[k] * v[k];
             for (int i = k + 1; i < rows; i++)
             {
-                v[i] = a[column + i];
+                v[i] = a[column + i] / scale;
                 vv += v[i] * v[i];
             }
 
@@ -201,10 +208,16 @@ internal static class RegressionEngineOps2
                 for (int i = k; i < rows; i++) a[other + i] -= coefficient * v[i];
             }
 
-            double rhsDot = 0.0;
-            for (int i = k; i < rows; i++) rhsDot += v[i] * b[i];
-            double rhsCoefficient = factor * rhsDot;
-            for (int i = k; i < rows; i++) b[i] -= rhsCoefficient * v[i];
+            // The target is not column-scaled like the design, so it is reflected relative to its largest entry.
+            double rhsScale = 0.0;
+            for (int i = k; i < rows; i++) rhsScale = Math.Max(rhsScale, Math.Abs(b[i]));
+            if (rhsScale > 0.0 && !double.IsInfinity(rhsScale))
+            {
+                double rhsDot = 0.0;
+                for (int i = k; i < rows; i++) rhsDot += v[i] * (b[i] / rhsScale);
+                double rhsCoefficient = factor * rhsDot;
+                for (int i = k; i < rows; i++) b[i] = (b[i] / rhsScale - rhsCoefficient * v[i]) * rhsScale;
+            }
 
             a[column + k] = diagonal;
         }

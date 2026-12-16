@@ -74,6 +74,17 @@ public class HoltWintersGradientFitTests
     }
 
     [Fact]
+    public void Starting_level_is_fitted_on_a_series_in_tiny_units()
+    {
+        // A fixed alpha of 0 and no trend: the best starting level for [1e-6, 3e-6] is their mean, 2e-6. An absolute
+        // gradient floor stopped the search at the read-off 1e-6 (the gradient is ~1e-12 in these units).
+        var fit = HoltWintersEstimation.StateAfter(
+            new[] { 1e-6, 3e-6 }, 0.0, 0.0, 0.0, useTrend: false, period: 0, Array.Empty<double>(), horizon: 1, additive: true);
+
+        Assert.Equal(2e-6, fit.InitialLevel, 12);
+    }
+
+    [Fact]
     public void Seasonal_fit_on_the_issue_series_forecasts_within_the_reference_error()
     {
         // #2953, n = 500, additive trend and a 12-month season, scored on the next 24 points: statsmodels'
@@ -99,7 +110,12 @@ public class HoltWintersGradientFitTests
         var y = IssueSeries(500);
         var fit = HoltWintersEstimation.Estimate(y, true, 12, 0.1, 0.3, 0.1, 0.1, 1, additive: true);
 
-        Assert.True(fit.Score <= 1.2716928 + 1e-6, $"One-step MSE {fit.Score}; the simplex fit reached 1.2716928.");
+        // The reported score is the error of the returned parameters, replayed from their starting state.
+        double level = fit.InitialLevel, trend = fit.InitialTrend;
+        double replayed = HoltWintersEstimation.Run(
+            y, fit.Alpha, fit.Beta, fit.Gamma, ref level, ref trend, (double[])fit.InitialSeasonal.Clone(), true, null, 1, true);
+        Assert.Equal(replayed, fit.Score, 12);
+        Assert.True(replayed <= 1.2716928 + 1e-6, $"One-step MSE {replayed}; the simplex fit reached 1.2716928.");
         Assert.InRange(fit.Alpha, 0.0, 1.0);
         Assert.InRange(fit.Beta, 0.0, 1.0);
         Assert.InRange(fit.Gamma, 0.0, 1.0);

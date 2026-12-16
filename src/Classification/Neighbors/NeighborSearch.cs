@@ -37,7 +37,7 @@ internal static class NeighborSearch
     /// The k nearest training rows of queries <paramref name="first"/> .. <paramref name="first"/> + rows - 1:
     /// their indices and distances, <c>[rows, k]</c> row-major, nearest first.
     /// </summary>
-    /// <param name="roundToSingle">Round every distance to float first, as a float model computes and compares them.</param>
+    /// <param name="roundToSingle">Compute every distance in float arithmetic, as a float model computes and compares them.</param>
     internal static void Nearest(
         double[] queries, int first, int rows, double[] train, int trainRows, int features, int k,
         DistanceMetric metric, double p, bool roundToSingle, double[] distanceBuffer, int[] indices, double[] distances)
@@ -55,57 +55,137 @@ internal static class NeighborSearch
             for (int j = 0; j < trainRows; j++)
             {
                 int point = j * features;
-                double value;
-                if (euclidean)
-                {
-                    double sum = 0.0;
-                    int f = 0;
-                    if (simd)
-                    {
-                        var accumulator = System.Numerics.Vector<double>.Zero;
-                        for (; f <= features - width; f += width)
-                        {
-                            var diff = new System.Numerics.Vector<double>(queries, query + f)
-                                - new System.Numerics.Vector<double>(train, point + f);
-                            accumulator += diff * diff;
-                        }
-
-                        sum = System.Numerics.Vector.Dot(accumulator, System.Numerics.Vector<double>.One);
-                    }
-
-                    for (; f < features; f++)
-                    {
-                        double diff = queries[query + f] - train[point + f];
-                        sum += diff * diff;
-                    }
-
-                    value = Math.Sqrt(sum);
-                }
-                else if (metric == DistanceMetric.Manhattan)
-                {
-                    double sum = 0.0;
-                    for (int f = 0; f < features; f++) sum += Math.Abs(queries[query + f] - train[point + f]);
-                    value = sum;
-                }
-                else if (metric == DistanceMetric.Chebyshev)
-                {
-                    double max = 0.0;
-                    for (int f = 0; f < features; f++) max = Math.Max(max, Math.Abs(queries[query + f] - train[point + f]));
-                    value = max;
-                }
-                else
-                {
-                    double sum = 0.0;
-                    for (int f = 0; f < features; f++) sum += Math.Pow(Math.Abs(queries[query + f] - train[point + f]), p);
-                    value = Math.Pow(sum, 1.0 / p);
-                }
-
-                distanceBuffer[rowStart + j] = roundToSingle ? (float)value : value;
+                distanceBuffer[rowStart + j] = roundToSingle
+                    ? DistanceSingle(queries, query, train, point, features, metric, euclidean, p)
+                    : Distance(queries, query, train, point, features, metric, euclidean, p, simd, width);
             }
 
             SelectNearest(distanceBuffer, rowStart, trainRows, k, scratch, indices, distances, r * k);
             return scratch;
         }, _ => { });
+    }
+
+    /// <summary>
+    /// The distance between two rows in double. A Euclidean or Minkowski sum of powers that overflows or underflows
+    /// is recomputed scaled by the largest |difference|, as <c>ClassifierBase.ScaledNorms</c> does, so rows far
+    /// beyond the powers' range still order correctly.
+    /// </summary>
+    private static double Distance(
+        double[] queries, int query, double[] train, int point, int features, DistanceMetric metric, bool euclidean,
+        double p, bool simd, int width)
+    {
+        if (euclidean)
+        {
+            double sum = 0.0;
+            int f = 0;
+            if (simd)
+            {
+                var accumulator = System.Numerics.Vector<double>.Zero;
+                for (; f <= features - width; f += width)
+                {
+                    var diff = new System.Numerics.Vector<double>(queries, query + f)
+                        - new System.Numerics.Vector<double>(train, point + f);
+                    accumulator += diff * diff;
+                }
+
+                sum = System.Numerics.Vector.Dot(accumulator, System.Numerics.Vector<double>.One);
+            }
+
+            for (; f < features; f++)
+            {
+                double diff = queries[query + f] - train[point + f];
+                sum += diff * diff;
+            }
+
+            return sum > 0.0 && sum < double.MaxValue ? Math.Sqrt(sum) : ScaledDistance(queries, query, train, point, features, 2.0);
+        }
+
+        if (metric == DistanceMetric.Manhattan)
+        {
+            double sum = 0.0;
+            for (int f = 0; f < features; f++) sum += Math.Abs(queries[query + f] - train[point + f]);
+            return sum;
+        }
+
+        if (metric == DistanceMetric.Chebyshev)
+        {
+            double max = 0.0;
+            for (int f = 0; f < features; f++) max = Math.Max(max, Math.Abs(queries[query + f] - train[point + f]));
+            return max;
+        }
+
+        double powers = 0.0;
+        for (int f = 0; f < features; f++) powers += Math.Pow(Math.Abs(queries[query + f] - train[point + f]), p);
+        return powers > 0.0 && powers < double.MaxValue
+            ? Math.Pow(powers, 1.0 / p)
+            : ScaledDistance(queries, query, train, point, features, p);
+    }
+
+    // s * (sum (|d| / s)^p)^(1/p) with s = max |d|: no power can overflow or underflow to zero.
+    private static double ScaledDistance(double[] queries, int query, double[] train, int point, int features, double p)
+    {
+        double scale = 0.0;
+        for (int f = 0; f < features; f++) scale = Math.Max(scale, Math.Abs(queries[query + f] - train[point + f]));
+        if (scale == 0.0 || double.IsInfinity(scale) || double.IsNaN(scale)) return scale;
+
+        bool square = Math.Abs(p - 2.0) <= 1e-12;
+        double sum = 0.0;
+        for (int f = 0; f < features; f++)
+        {
+            double unit = Math.Abs(queries[query + f] - train[point + f]) / scale;
+            sum += square ? unit * unit : Math.Pow(unit, p);
+        }
+
+        return scale * (square ? Math.Sqrt(sum) : Math.Pow(sum, 1.0 / p));
+    }
+
+    /// <summary>
+    /// The distance a float model computes: every difference, power and sum rounded to float, as the element-wise
+    /// float operations round them, with the same scaled fallback. (Rounding only the final double distance could
+    /// break a tie the float arithmetic produces, and so pick a different neighbor.)
+    /// </summary>
+    private static double DistanceSingle(
+        double[] queries, int query, double[] train, int point, int features, DistanceMetric metric, bool euclidean, double p)
+    {
+        if (metric == DistanceMetric.Chebyshev)
+        {
+            float max = 0f;
+            for (int f = 0; f < features; f++) max = Math.Max(max, Math.Abs((float)queries[query + f] - (float)train[point + f]));
+            return max;
+        }
+
+        if (metric == DistanceMetric.Manhattan)
+        {
+            float sum = 0f;
+            for (int f = 0; f < features; f++) sum += Math.Abs((float)queries[query + f] - (float)train[point + f]);
+            return sum;
+        }
+
+        float order = (float)p;
+        float powers = 0f;
+        for (int f = 0; f < features; f++)
+        {
+            float diff = Math.Abs((float)queries[query + f] - (float)train[point + f]);
+            powers += euclidean ? diff * diff : (float)Math.Pow(diff, order);
+        }
+
+        if (powers > 0f && powers < float.MaxValue)
+        {
+            return euclidean ? (float)Math.Sqrt(powers) : (float)Math.Pow(powers, 1.0f / order);
+        }
+
+        float scale = 0f;
+        for (int f = 0; f < features; f++) scale = Math.Max(scale, Math.Abs((float)queries[query + f] - (float)train[point + f]));
+        if (scale == 0f || float.IsInfinity(scale) || float.IsNaN(scale)) return scale;
+
+        float scaledSum = 0f;
+        for (int f = 0; f < features; f++)
+        {
+            float unit = Math.Abs((float)queries[query + f] - (float)train[point + f]) / scale;
+            scaledSum += euclidean ? unit * unit : (float)Math.Pow(unit, order);
+        }
+
+        return scale * (euclidean ? (float)Math.Sqrt(scaledSum) : (float)Math.Pow(scaledSum, 1.0f / order));
     }
 
     /// <summary>Per-thread buffers of the selection.</summary>

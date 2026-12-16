@@ -55,6 +55,17 @@ internal sealed class FlatDecisionTree<T>
 
         var tree = new FlatDecisionTree<T>(count);
         tree.Lay(root, MathHelper.GetNumericOperations<T>());
+        int? width = tree._leaves.Count == 0 ? (int?)null : tree._leaves[0].Length;
+        foreach (var leaf in tree._leaves)
+        {
+            if (leaf.Length != width)
+            {
+                width = null;
+                break;
+            }
+        }
+
+        tree.LeafWidth = width;
         return tree;
     }
 
@@ -84,21 +95,8 @@ internal sealed class FlatDecisionTree<T>
     private static DecisionNode<T> RightOf(DecisionNode<T> node) =>
         node.Right ?? throw new InvalidOperationException("node.Right is null where it is required.");
 
-    /// <summary>The length every leaf's probabilities share, or null when the leaves differ.</summary>
-    public int? LeafWidth
-    {
-        get
-        {
-            if (_leaves.Count == 0) return null;
-            int width = _leaves[0].Length;
-            foreach (var leaf in _leaves)
-            {
-                if (leaf.Length != width) return null;
-            }
-
-            return width;
-        }
-    }
+    /// <summary>The length every leaf's probabilities share, or null when the leaves differ (fixed at flattening).</summary>
+    public int? LeafWidth { get; private set; }
 
     /// <summary>
     /// The class probabilities of every row of <paramref name="input"/>: each row walks the flat tree and copies its

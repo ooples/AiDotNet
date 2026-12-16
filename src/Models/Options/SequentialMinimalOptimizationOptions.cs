@@ -106,9 +106,22 @@ public class SequentialMinimalOptimizationOptions : ModelOptions
     public bool RestrictPairsToSameLabel { get; set; } = false;
 
     /// <summary>
-    /// The memory, in megabytes, the solver may spend keeping rows of the kernel matrix it has computed (LIBSVM's
-    /// <c>cache_size</c>, default 200). The support-vector models set it from their own <c>CacheSize</c> option.
-    /// It changes how often the kernel is evaluated, never the solution.
+    /// Gets or sets the memory, in megabytes, the solver may spend keeping rows of the kernel matrix it has computed.
     /// </summary>
+    /// <value>The kernel-row cache budget in megabytes. Default is 200 (LIBSVM's <c>cache_size</c>).</value>
+    /// <remarks>
+    /// <para>
+    /// Each cached row holds one kernel value per multiplier plus its double copy. Rows are evicted least recently
+    /// used first. The solver always keeps at least two rows (a step reads the rows of both of its multipliers),
+    /// even when those exceed the budget; zero, a negative value or NaN therefore means "two rows". The budget
+    /// changes how often the kernel is evaluated, never the solution.
+    /// </para>
+    /// <para>
+    /// The support-vector classifiers (<c>SupportVectorClassifier</c>, <c>NuSupportVectorClassifier</c>) set it from
+    /// their <c>SVMOptions.CacheSize</c>.
+    /// </para>
+    /// <para><b>For Beginners:</b> SVM training keeps asking for the same similarity values; this is how much memory
+    /// it may use to remember them instead of recomputing them.</para>
+    /// </remarks>
     internal double KernelCacheMegabytes { get; set; } = 200.0;
 }
