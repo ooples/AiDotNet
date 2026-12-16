@@ -257,7 +257,8 @@ public partial class TabLLMGenGenerator<T> : NeuralSyntheticTabularGeneratorBase
     public void Fit(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int? epochs = null)
     {
         int epochCount = epochs ?? _options.Epochs;
-        _columns = new List<ColumnMetadata>(columns);
+        // Cloned with the fitted statistics (Min/Max decode Discrete columns).
+        _columns = SyntheticTabularGeneratorBase<T>.PrepareColumns(data, columns);
 
         // Build vocabulary and tokenization
         BuildTokenization(data, columns);
@@ -309,7 +310,8 @@ public partial class TabLLMGenGenerator<T> : NeuralSyntheticTabularGeneratorBase
             }
         }
 
-        return result;
+        // Discrete columns: integers inside the training range.
+        return SyntheticTensorOps<T>.RoundAndClipDiscreteColumns(result, _columns);
     }
 
     #endregion
