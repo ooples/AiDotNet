@@ -321,9 +321,13 @@ public partial class ActivationLayer<T> : LayerBase<T>, IShapeContract
         if (builder is null) throw new ArgumentNullException(nameof(builder));
         if (inputs is null) throw new ArgumentNullException(nameof(inputs));
 
+        var activation = ActiveActivationForExport
+            ?? throw new AiDotNet.Onnx.OnnxExportUnsupportedException(
+                "ActivationLayer (no activation)", "The layer has no activation function to export.");
+
         // Identity is a pass-through: no op is emitted and the next layer reads this layer's input tensor.
-        var activated = AiDotNet.Onnx.OnnxLayerGraphExport.EmitActivation(
-            builder, ActiveActivationForExport, inputs.Primary, "ActivationLayer");
+        var activated = AiDotNet.Onnx.OnnxLayerGraphExport.EmitActivation<T>(
+            builder, activation, inputs.Primary, "ActivationLayer");
         return new AiDotNet.Onnx.OnnxLayerOutputs(activated);
     }
 

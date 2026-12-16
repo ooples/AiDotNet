@@ -302,7 +302,17 @@ public partial class LayoutGraph<T> : DocumentNeuralNetworkBase<T>, ILayoutDetec
     /// their boxes, from the head's box columns or the input nodes' boxes.
     /// </summary>
     internal List<OrderedElement<T>> PredictReadingOrder(Tensor<T> output, Tensor<T>? nodeBoxes)
-        => OrderRegions(DocumentTensorOps.GraphLayoutRegions(Engine, output, _maxNodes, _numClasses, ImageSize, 0.0, nodeBoxes));
+    {
+        // The head can return [N, C] or a batched [1, ..., N, C] map: its node rows are along the last axis, so
+        // fold every leading axis into the row axis before parsing.
+        if (output.Rank > 2)
+        {
+            int width = output.Shape[output.Rank - 1];
+            output = width == 0 ? output : Engine.Reshape(output, new[] { output.Length / width, width });
+        }
+
+        return OrderRegions(DocumentTensorOps.GraphLayoutRegions(Engine, output, _maxNodes, _numClasses, ImageSize, 0.0, nodeBoxes));
+    }
 
     private static List<OrderedElement<T>> OrderRegions(IReadOnlyList<LayoutRegion<T>> regions)
     {

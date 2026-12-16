@@ -113,14 +113,26 @@ public class OnnxModelExporter<T, TInput, TOutput> : ModelExporterBase<T, TInput
             inputAxes[i + 1] = AiDotNet.Onnx.OnnxAxisSpec.Fixed(perSampleShape[i]);
         }
 
+        // The configured opset is the target, not a floor: the layer converters write opset-13 operators (Softmax
+        // over an explicit axis, BatchNormalization without spatial), so an older target is rejected, not raised.
+        if (config.OpsetVersion < MinimumNeuralNetworkOpset)
+        {
+            throw new NotSupportedException(
+                $"ONNX export of neural networks needs opset {MinimumNeuralNetworkOpset} or later; " +
+                $"ExportConfiguration.OpsetVersion is {config.OpsetVersion}.");
+        }
+
         var options = new AiDotNet.Onnx.OnnxExportOptions
         {
-            OpsetVersion = Math.Max(config.OpsetVersion, 13),
+            OpsetVersion = config.OpsetVersion,
             ModelDescription = config.ModelDescription,
         };
 
         return AiDotNet.Onnx.OnnxLayerGraphExport.Export(layers, options, "input", inputAxes, "output");
     }
+
+    /// <summary>The oldest opset whose operator semantics the layer converters write.</summary>
+    private const int MinimumNeuralNetworkOpset = 13;
 
     private static List<ILayer<T>> GetLayersFromModel(INeuralNetworkModel<T> model)
     {
@@ -143,9 +155,18 @@ public class OnnxModelExporter<T, TInput, TOutput> : ModelExporterBase<T, TInput
     private static List<string> GetUnsupportedLayers(INeuralNetworkModel<T> model)
     {
         var unsupported = new List<string>();
-        var probe = new AiDotNet.Onnx.OnnxGraphBuilder(new AiDotNet.Onnx.OnnxExportOptions());
-        foreach (var layer in GetLayersFromModel(model))
+        var layers = GetLayersFromModel(model);
+        if (layers.Count == 0)
         {
+            unsupported.Add("(the model has no layers; build and train the model first)");
+            return unsupported;
+        }
+
+        foreach (var layer in layers)
+        {
+            // A fresh scratch graph per layer: whatever a converter writes (weights included) is released as soon
+            // as that layer has been probed, so the probe never holds more than one layer's initializers.
+            var probe = new AiDotNet.Onnx.OnnxGraphBuilder(new AiDotNet.Onnx.OnnxExportOptions());
             if (layer is not LayerBase<T> convertible)
             {
                 unsupported.Add(layer.GetType().Name);

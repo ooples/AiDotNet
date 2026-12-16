@@ -1925,31 +1925,20 @@ public partial class DenseLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, IShap
         int inputSize = _weights.Shape[0];
         int outputSize = _weights.Shape[1];
 
-        // ONNX Gemm with default attributes computes Y = A·B + C.
-        // A = [batch, inputSize], B = [inputSize, outputSize], C = [outputSize] (broadcast).
-        // AiDotNet stores weights as [inputSize, outputSize] — same layout as B,
-        // so no transpose is needed.
+        // y = x·W + b with W stored [inputSize, outputSize], the layout Gemm / MatMul read without a transpose.
         // ONNX initializers are float: bulk casts of the [inputSize, outputSize] weights and the bias.
         var weightsFlat = _weights.Contiguous().Cast<float>().ToVector().ToArray();
         var biasFlat = UseBias
             ? _biases.Contiguous().Cast<float>().ToVector().GetSubVector(0, outputSize).ToArray()
             : new float[outputSize];
 
-        var weightsName = builder.AddFloatInitializer(
-            "dense_W", weightsFlat, new[] { inputSize, outputSize });
-        var biasName = builder.AddFloatInitializer(
-            "dense_B", biasFlat, new[] { outputSize });
-
-        var gemmOut = builder.NextTensorName("dense_out");
-        builder.AddOp("Gemm",
-            inputs: new[] { inputs.Primary, weightsName, biasName },
-            outputs: new[] { gemmOut });
-        builder.SetFeatureTensorShape(inputs.Primary, gemmOut, outputSize);
+        var linearOut = AiDotNet.Onnx.OnnxLayerGraphExport.EmitLinear(
+            builder, inputs.Primary, weightsFlat, biasFlat, inputSize, outputSize, "dense");
 
         // The activation the forward pass applies, scalar or vector (a DenseLayer built with a vector Softmax keeps
         // it in VectorActivation). An activation without an exact ONNX operator fails the export.
-        var activated = AiDotNet.Onnx.OnnxLayerGraphExport.EmitActivation(
-            builder, ActiveActivationForExport, gemmOut, "DenseLayer");
+        var activated = AiDotNet.Onnx.OnnxLayerGraphExport.EmitActivation<T>(
+            builder, ActiveActivationForExport, linearOut, "DenseLayer");
         return new AiDotNet.Onnx.OnnxLayerOutputs(activated);
     }
 

@@ -71,6 +71,36 @@ internal static class OnnxLayerGraphExport
     }
 
     /// <summary>
+    /// Emits <c>y = x·W + b</c> for weights stored <c>[inputSize, outputSize]</c> and returns <c>y</c>'s name. A rank-2
+    /// input uses <c>Gemm</c>; any other or unknown rank uses <c>MatMul</c> + broadcast <c>Add</c>, which accept the
+    /// unbatched <c>[in]</c> and the higher-rank <c>[..., in]</c> inputs the layers' forward passes accept (Gemm takes
+    /// rank 2 only).
+    /// </summary>
+    internal static string EmitLinear(
+        OnnxGraphBuilder builder, string input, float[] weights, float[] bias, int inputSize, int outputSize, string prefix)
+    {
+        if (builder is null) throw new ArgumentNullException(nameof(builder));
+        var weightsName = builder.AddFloatInitializer(prefix + "_W", weights, new[] { inputSize, outputSize });
+        var biasName = builder.AddFloatInitializer(prefix + "_B", bias, new[] { outputSize });
+        var output = builder.NextTensorName(prefix + "_out");
+
+        var inputAxes = builder.TryGetTensorShape(input);
+        if (inputAxes is { Length: 2 })
+        {
+            builder.AddOp("Gemm", new[] { input, weightsName, biasName }, new[] { output });
+        }
+        else
+        {
+            var product = builder.NextTensorName(prefix + "_matmul");
+            builder.AddOp("MatMul", new[] { input, weightsName }, new[] { product });
+            builder.AddOp("Add", new[] { product, biasName }, new[] { output });
+        }
+
+        builder.SetFeatureTensorShape(input, output, outputSize);
+        return output;
+    }
+
+    /// <summary>
     /// Emits the ONNX operator for <paramref name="activation"/> applied to <paramref name="input"/> and returns the
     /// tensor that holds the activated values (<paramref name="input"/> itself for the identity or no activation).
     /// </summary>
@@ -79,27 +109,30 @@ internal static class OnnxLayerGraphExport
     /// <param name="input">Tensor the activation reads.</param>
     /// <param name="owner">Describes the layer for the error message, for example <c>"DenseLayer"</c>.</param>
     /// <exception cref="OnnxExportUnsupportedException">The activation has no exact ONNX operator here.</exception>
-    internal static string EmitActivation(OnnxGraphBuilder builder, object? activation, string input, string owner)
+    internal static string EmitActivation<T>(OnnxGraphBuilder builder, object? activation, string input, string owner)
     {
         if (builder is null) throw new ArgumentNullException(nameof(builder));
         if (activation is null) return input;
 
-        var name = activation.GetType().Name;
-        int tick = name.IndexOf('`');
-        if (tick > 0) name = name.Substring(0, tick);
-
-        string? opType = name switch
+        // Match the library's own implementations by type identity: a user type that merely shares a name (or a
+        // subclass that overrides the maths) is not known to compute the same function.
+        var type = activation.GetType();
+        string? opType;
+        if (type == typeof(AiDotNet.ActivationFunctions.IdentityActivation<T>)) opType = null;
+        else if (type == typeof(AiDotNet.ActivationFunctions.ReLUActivation<T>)) opType = "Relu";
+        else if (type == typeof(AiDotNet.ActivationFunctions.SigmoidActivation<T>)) opType = "Sigmoid";
+        else if (type == typeof(AiDotNet.ActivationFunctions.TanhActivation<T>)) opType = "Tanh";
+        else if (type == typeof(AiDotNet.ActivationFunctions.SoftmaxActivation<T>)) opType = "Softmax";
+        else
         {
-            "IdentityActivation" => null,
-            "ReLUActivation" or "RELUActivation" => "Relu",
-            "SigmoidActivation" => "Sigmoid",
-            "TanhActivation" => "Tanh",
-            "SoftmaxActivation" => "Softmax",
-            _ => throw new OnnxExportUnsupportedException(
+            var name = type.Name;
+            int tick = name.IndexOf('`');
+            if (tick > 0) name = name.Substring(0, tick);
+            throw new OnnxExportUnsupportedException(
                 $"{owner} (activation {name})",
-                "ONNX export maps the Identity, ReLU, Sigmoid, Tanh and Softmax activations. " +
-                $"Got '{name}'."),
-        };
+                "ONNX export maps AiDotNet's Identity, ReLU, Sigmoid, Tanh and Softmax activations. " +
+                $"Got '{type.FullName}'.");
+        }
 
         if (opType is null) return input;
 

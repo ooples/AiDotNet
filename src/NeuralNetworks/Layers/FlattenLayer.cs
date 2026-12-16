@@ -428,6 +428,13 @@ public partial class FlattenLayer<T> : LayerBase<T>, IBatchAwareShapeContract
         AiDotNet.Onnx.OnnxLayerInputs inputs)
     {
 
+        // An unbatched rank-1 input passes through unchanged, as in the forward pass.
+        var inputAxes = builder.TryGetTensorShape(inputs.Primary);
+        if (inputAxes is { Length: 1 })
+        {
+            return new AiDotNet.Onnx.OnnxLayerOutputs(inputs.Primary);
+        }
+
         var outputName = builder.NextTensorName("flatten_out");
         var node = builder.AddOp("Flatten",
             inputs: new[] { inputs.Primary },
@@ -439,7 +446,6 @@ public partial class FlattenLayer<T> : LayerBase<T>, IBatchAwareShapeContract
             I = 1,
         });
 
-        var inputAxes = builder.TryGetTensorShape(inputs.Primary);
         if (inputAxes is { Length: >= 2 })
         {
             long features = 1;
@@ -450,11 +456,11 @@ public partial class FlattenLayer<T> : LayerBase<T>, IBatchAwareShapeContract
                 features *= inputAxes[i].FixedDim;
             }
 
-            if (fixedFeatures && features <= int.MaxValue)
-            {
-                builder.SetTensorShape(outputName,
-                    new[] { inputAxes[0], AiDotNet.Onnx.OnnxAxisSpec.Fixed((int)features) });
-            }
+            // A feature count built from symbolic axes is itself symbolic, but the output is still rank 2.
+            var featureAxis = fixedFeatures && features <= int.MaxValue
+                ? AiDotNet.Onnx.OnnxAxisSpec.Fixed((int)features)
+                : AiDotNet.Onnx.OnnxAxisSpec.Symbolic(outputName + "_features");
+            builder.SetTensorShape(outputName, new[] { inputAxes[0], featureAxis });
         }
 
         return new AiDotNet.Onnx.OnnxLayerOutputs(outputName);

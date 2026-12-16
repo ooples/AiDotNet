@@ -183,6 +183,68 @@ public class OnnxExportPathParityTests
             () => layer.ConvertToOnnx(builder, new OnnxLayerInputs("input")));
     }
 
+    private sealed class NegatingIdentityActivation : IdentityActivation<double>
+    {
+        public override double Activate(double input) => -input;
+    }
+
+    [Fact]
+    public void Activation_IsMatchedByTypeIdentity_NotByName()
+    {
+        // A subclass of the built-in identity computes something else; the exporter must not drop it as identity.
+        var layer = new DenseLayer<double>(3, (IActivationFunction<double>)new NegatingIdentityActivation());
+        _ = layer.Forward(Input());
+
+        var builder = new OnnxGraphBuilder(new OnnxExportOptions());
+        builder.AddFloatInput("input", new[] { -1, Features });
+        Assert.Throws<OnnxExportUnsupportedException>(
+            () => layer.ConvertToOnnx(builder, new OnnxLayerInputs("input")));
+    }
+
+    [Fact]
+    public void DenseLayer_UnbatchedInput_UsesMatMulAndAdd_NotGemm()
+    {
+        // Gemm takes rank-2 inputs only; an unbatched [in] input (which Forward accepts) needs MatMul + Add.
+        var layer = new DenseLayer<double>(3, (IActivationFunction<double>)new IdentityActivation<double>());
+        _ = layer.Forward(Input());
+
+        var builder = new OnnxGraphBuilder(new OnnxExportOptions());
+        builder.AddFloatInput("input", new[] { Features });
+        _ = layer.ConvertToOnnx(builder, new OnnxLayerInputs("input"));
+        Assert.Equal(new[] { "MatMul", "Add" }, builder.GraphForTesting.Node.Select(n => n.OpType).ToArray());
+    }
+
+    [Fact]
+    public void FlattenLayer_UnbatchedInput_PassesThrough()
+    {
+        var builder = new OnnxGraphBuilder(new OnnxExportOptions());
+        builder.AddFloatInput("input", new[] { Features });
+        var outputs = new FlattenLayer<double>().ConvertToOnnx(builder, new OnnxLayerInputs("input"));
+        Assert.Equal("input", outputs.Primary);
+        Assert.Empty(builder.GraphForTesting.Node);
+    }
+
+    [Fact]
+    public void InputLayer_ExportsAsPassThrough()
+    {
+        var builder = new OnnxGraphBuilder(new OnnxExportOptions());
+        builder.AddFloatInput("input", new[] { -1, Features });
+        var outputs = new InputLayer<double>(Features).ConvertToOnnx(builder, new OnnxLayerInputs("input"));
+        Assert.Equal("input", outputs.Primary);
+    }
+
+    [Fact]
+    public void OnnxModelExporter_OpsetBelowWhatTheConvertersWrite_IsRejectedNotRaised()
+    {
+        var net = BuildNetwork(0);
+        _ = net.Predict(Input());
+        Assert.Throws<NotSupportedException>(() => new OnnxModelExporter<double, Tensor<double>, Tensor<double>>()
+            .ExportToBytes(net, new ExportConfiguration { OpsetVersion = 12 }));
+        var model = ModelProto.Parser.ParseFrom(new OnnxModelExporter<double, Tensor<double>, Tensor<double>>()
+            .ExportToBytes(net, new ExportConfiguration { OpsetVersion = 15 }));
+        Assert.Equal(15, Assert.Single(model.OpsetImport).Version);
+    }
+
 #if !NET471
     private static void AssertMatchesPredict(byte[] bytes, NeuralNetwork<double> net)
     {
