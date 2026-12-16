@@ -404,6 +404,9 @@ public sealed class ModelStateRegistry<T>
         public bool ReadOnly;
         // Every payload of the current format carries it; one without it is rejected on load.
         public bool Required;
+        // Installs the entry's meaning when a payload lacks it (a checkpoint written before it was declared). Runs in
+        // the after-parameters phase only; null for entries that simply keep their current value.
+        public Action? OnAbsent;
     }
 
     /// <summary>
@@ -726,6 +729,58 @@ public sealed class ModelStateRegistry<T>
     {
         if (restore is null) throw new ArgumentNullException(nameof(restore));
         Add(name, _ => { }, _ => new FallibleCommit(restore).Run);
+    }
+
+    /// <summary>
+    /// Declares the version of a model's persisted layout, and the migration that maps a checkpoint of an older layout
+    /// onto the current one.
+    /// </summary>
+    /// <param name="name">A stable name, unique within the model.</param>
+    /// <param name="currentVersion">The layout this version writes; at least 1.</param>
+    /// <param name="migrate">
+    /// Receives the layout the checkpoint was saved with and maps it onto the current one; a no-op when it equals
+    /// <paramref name="currentVersion"/>. Checkpoints written before the version was declared carry no entry and
+    /// report version 0.
+    /// </param>
+    /// <remarks>
+    /// The migration runs after the flat parameter vector has been restored, so it can reorder restored values. A
+    /// checkpoint from a newer, unknown layout is refused with an <see cref="InvalidDataException"/> naming both
+    /// versions, rather than being read under the wrong layout.
+    /// </remarks>
+    internal void DeclareLayoutVersion(string name, int currentVersion, Action<int> migrate)
+    {
+        if (migrate is null) throw new ArgumentNullException(nameof(migrate));
+        if (currentVersion < 1)
+            throw new ArgumentOutOfRangeException(nameof(currentVersion), "The current layout version must be at least 1.");
+
+        Add(name,
+            w => w.Write(currentVersion),
+            r =>
+            {
+                int saved = r.ReadInt32();
+                if (saved < 0 || saved > currentVersion)
+                {
+                    throw new InvalidDataException(
+                        $"State '{name}': this checkpoint uses layout version {saved}, and this version reads layout " +
+                        $"versions 0 to {currentVersion}. Load it with the library version that saved it.");
+                }
+
+                return new FallibleCommit(() => migrate(saved)).Run;
+            },
+            restoreAfterParameters: true);
+        _entries[_entries.Count - 1].OnAbsent = new FallibleCommit(() => migrate(0)).Run;
+    }
+
+    /// <summary>
+    /// Runs the absent-entry migrations of a payload that has no declared-state block at all, so a checkpoint written
+    /// before any state was declared is migrated like one whose block lacks the entry.
+    /// </summary>
+    internal void RestoreAbsentAfterParameters()
+    {
+        foreach (var entry in _entries)
+        {
+            if (entry.RestoreAfterParameters && entry.OnAbsent is not null) entry.OnAbsent();
+        }
     }
 
     /// <summary>
@@ -3188,6 +3243,17 @@ public sealed class ModelStateRegistry<T>
                 throw new InvalidDataException(
                     $"State '{entry.Name}' is required but missing from the payload: it was not written by this " +
                     "version of the model. Refit the model and save it again.");
+            }
+
+            // Entries the payload predates install their absent meaning (a layout-version migration). Only in the
+            // explicit after-parameters phase: the migration may rewrite restored parameters, which exist only then.
+            if (restoreAfterParameters == true)
+            {
+                foreach (var entry in _entries)
+                {
+                    if (entry.OnAbsent is null || !entry.RestoreAfterParameters || present.Contains(entry.Name)) continue;
+                    commits.Add(entry.OnAbsent);
+                }
             }
         }
         catch

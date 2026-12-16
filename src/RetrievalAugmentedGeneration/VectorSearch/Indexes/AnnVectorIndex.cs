@@ -319,9 +319,15 @@ namespace AiDotNet.RetrievalAugmentedGeneration.VectorSearch.Indexes
             }
 
             // Best-first by exact inner product; ties keep the compressed-index order.
-            var results = new List<(string Id, T Score)>(Math.Min(k, candidates.Count));
-            foreach (var c in candidates.OrderByDescending(c => c.Score).ThenBy(c => c.Rank).Take(k))
-                results.Add((c.Id, _numOps.FromDouble(c.Score)));
+            var top = candidates.OrderByDescending(c => c.Score).ThenBy(c => c.Rank).Take(k).ToArray();
+            var topScores = new double[top.Length];
+            for (int i = 0; i < top.Length; i++) topScores[i] = top[i].Score;
+            var scores = top.Length == 0
+                ? Array.Empty<T>()
+                : new Tensor<double>(topScores, new[] { topScores.Length }).Cast<T>().ToArray();
+
+            var results = new List<(string Id, T Score)>(top.Length);
+            for (int i = 0; i < top.Length; i++) results.Add((top[i].Id, scores[i]));
             return results;
         }
 

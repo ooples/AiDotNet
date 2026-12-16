@@ -1294,15 +1294,13 @@ public partial class ExpressionTree<T, TInput, TOutput> : ModelBase<T, TInput, T
             {
                 return typedScalar;
             }
-            else if (typeof(TOutput) == typeof(Vector<T>))
+            else if (new Vector<T>(new[] { prediction }) is TOutput typedVector)
             {
-                return (TOutput)(object)new Vector<T>(new[] { prediction });
-            }
-            else if (typeof(TOutput) == typeof(object))
-            {
-                return (TOutput)(object)prediction;
+                // TOutput is Vector<T> (or a type it converts to): the single prediction as a length-1 vector.
+                return typedVector;
             }
 
+            // A scalar that is not a TOutput (TOutput = object is covered by the first test).
             throw new InvalidOperationException($"Cannot convert prediction {typeof(T).Name} to {typeof(TOutput).Name}.");
         }
 
