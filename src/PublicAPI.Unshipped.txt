@@ -28446,6 +28446,22 @@ AiDotNet.Diffusion.Schedulers.DPMSolverSDEScheduler<T>.ScaleModelInput(AiDotNet.
 *REMOVED*AiDotNet.Audio.Features.ChromaOptions.NumOctaves.get -> int
 *REMOVED*AiDotNet.Audio.Features.ChromaOptions.NumOctaves.set -> void
 override AiDotNet.ComputerVision.Segmentation.Common.SegmentationModelBase<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.AnomalyDetection.DistanceBased.LDCOFDetector<T>.LDCOFDetector(int numClusters = 8, int numNeighbors = 10, double contamination = 0.1, int randomSeed = 42) -> void
+*REMOVED*AiDotNet.AnomalyDetection.DistanceBased.LDCOFDetector<T>.NumNeighbors.get -> int
+AiDotNet.AnomalyDetection.DistanceBased.LDCOFDetector<T>.Alpha.get -> double
+AiDotNet.AnomalyDetection.DistanceBased.LDCOFDetector<T>.Beta.get -> double
+AiDotNet.AnomalyDetection.DistanceBased.LDCOFDetector<T>.LDCOFDetector(AiDotNet.Models.Options.LDCOFDetectorOptions? options = null) -> void
+AiDotNet.Models.Options.LDCOFDetectorOptions
+AiDotNet.Models.Options.LDCOFDetectorOptions.Alpha.get -> double
+AiDotNet.Models.Options.LDCOFDetectorOptions.Alpha.set -> void
+AiDotNet.Models.Options.LDCOFDetectorOptions.Beta.get -> double
+AiDotNet.Models.Options.LDCOFDetectorOptions.Beta.set -> void
+AiDotNet.Models.Options.LDCOFDetectorOptions.Contamination.get -> double
+AiDotNet.Models.Options.LDCOFDetectorOptions.Contamination.set -> void
+AiDotNet.Models.Options.LDCOFDetectorOptions.LDCOFDetectorOptions() -> void
+AiDotNet.Models.Options.LDCOFDetectorOptions.NumClusters.get -> int
+AiDotNet.Models.Options.LDCOFDetectorOptions.NumClusters.set -> void
+AiDotNet.Models.Options.LDCOFDetectorOptions.Validate() -> void
 *REMOVED*AiDotNet.CurriculumLearning.Schedulers.CompetenceBasedScheduler<T>.CompetenceBasedScheduler(int totalEpochs, T? competenceThreshold = default(T?), AiDotNet.CurriculumLearning.Schedulers.CompetenceMetricType metricType = AiDotNet.CurriculumLearning.Schedulers.CompetenceMetricType.Combined, int patienceEpochs = 5, T? minImprovement = default(T?), T? smoothingFactor = default(T?), T? minFraction = default(T?), T? maxFraction = default(T?), int? totalPhases = null) -> void
 AiDotNet.CurriculumLearning.Schedulers.CompetenceBasedScheduler<T>.CompetenceBasedScheduler(int totalEpochs, T? competenceThreshold = default(T?), AiDotNet.CurriculumLearning.Schedulers.CompetenceMetricType metricType = AiDotNet.CurriculumLearning.Schedulers.CompetenceMetricType.Combined, int patienceEpochs = 5, T? minImprovement = default(T?), T? smoothingFactor = default(T?), double? minFraction = null, double? maxFraction = null, int? totalPhases = null) -> void
 *REMOVED*AiDotNet.CurriculumLearning.Schedulers.CosineScheduler<T>.CosineScheduler(int totalEpochs, T? minFraction = default(T?), T? maxFraction = default(T?)) -> void
@@ -28464,6 +28480,8 @@ AiDotNet.CurriculumLearning.Schedulers.StepScheduler<T>.StepScheduler(int totalE
 AiDotNet.UncertaintyQuantification.Calibration.TemperatureScaling<T>.Calibrate(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! logits, AiDotNet.Tensors.LinearAlgebra.Vector<int>! labels, int maxIterations = 100) -> void
 AiDotNet.Models.Options.LinearClassifierOptions<T>.L1Ratio.get -> double
 AiDotNet.Models.Options.LinearClassifierOptions<T>.L1Ratio.set -> void
+override AiDotNet.Models.VectorModel<T>.Deserialize(byte[]! data) -> void
+override AiDotNet.Models.VectorModel<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 *REMOVED*AiDotNet.Agentic.Models.Local.TokenizerGenerationAdapter.TokenizerGenerationAdapter(AiDotNet.Tokenization.Interfaces.ITokenizer! tokenizer) -> void
 AiDotNet.Agentic.Models.Local.TokenizerGenerationAdapter.TokenizerGenerationAdapter(AiDotNet.Tokenization.Interfaces.ITokenizer! tokenizer, System.Collections.Generic.IReadOnlyList<int>? stopTokenIds = null) -> void
 AiDotNet.Agentic.Models.Local.TokenizerGenerationAdapter.StopTokenIds.get -> System.Collections.Generic.IReadOnlyList<int>!

@@ -9706,7 +9706,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             ?? (_baseTrainOptimizerExplicitlyConfigured && _baseTrainOptimizer is not null
                 ? _baseTrainOptimizer
                 : optimizerOverride ?? TrainingOptimizer ?? _baseTrainOptimizer);
-        var resolvedOptimizer = configuredOptimizer ?? GetOrCreateBaseOptimizer();
+        var resolvedOptimizer = NoteSteppingNetwork(configuredOptimizer ?? GetOrCreateBaseOptimizer());
         bool useStreamingDefaults = configuredOptimizer is null
             && resolvedOptimizer is not Optimizers.Adam8BitOptimizer<T, Tensor<T>, Tensor<T>>
             && ReferenceEquals(resolvedOptimizer, _baseTrainOptimizer);
@@ -17648,11 +17648,23 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     // The optimizer a custom step trains with: an explicitly configured one wins over the one the model passes in.
     private protected IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> ResolveCustomStepOptimizer(
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer)
-        => _externalStepOptimizer
+        => NoteSteppingNetwork(_externalStepOptimizer
             ?? (_baseTrainOptimizerExplicitlyConfigured && _baseTrainOptimizer is not null
                 ? _baseTrainOptimizer
                 : optimizer ?? TrainingOptimizer ?? _baseTrainOptimizer)
-            ?? GetOrCreateBaseOptimizer();
+            ?? GetOrCreateBaseOptimizer());
+
+    /// <summary>
+    /// Tells a gradient-based optimizer which network it is about to step, so per-layer learning-rate policies
+    /// (LayerBase.LearningRateScale, MaxLearningRate, per-parameter segments such as LoRA+'s B factor) are found
+    /// even when the optimizer was constructed without a model and handed to the network directly.
+    /// </summary>
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> NoteSteppingNetwork(IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer)
+    {
+        if (optimizer is Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> gradientOptimizer)
+            gradientOptimizer.NoteSteppingNetwork(this);
+        return optimizer;
+    }
 
     /// <summary>
     /// <c>TrainCustomTapeStep</c>
@@ -17988,7 +18000,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             ?? (_baseTrainOptimizerExplicitlyConfigured && _baseTrainOptimizer is not null
                 ? _baseTrainOptimizer
                 : optimizer ?? TrainingOptimizer ?? _baseTrainOptimizer);
-        var resolvedOptimizer = configuredOptimizer ?? GetOrCreateBaseOptimizer();
+        var resolvedOptimizer = NoteSteppingNetwork(configuredOptimizer ?? GetOrCreateBaseOptimizer());
         bool useStreamingDefaults = configuredOptimizer is null
             && resolvedOptimizer is not Optimizers.Adam8BitOptimizer<T, Tensor<T>, Tensor<T>>
             && ReferenceEquals(resolvedOptimizer, _baseTrainOptimizer);
@@ -19939,7 +19951,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         {
             var layer = pending.Pop();
             if (!seen.Add(layer) || layer is not LayerBase<T> owner) continue;
-            if (owner.LearningRateScale != 1.0 || owner.MaxLearningRate.HasValue) { found = true; break; }
+            if (owner.DeclaresLearningRatePolicy) { found = true; break; }
             var subLayers = owner.GetSubLayers();
             if (subLayers is not null)
                 foreach (var child in subLayers) pending.Push(child);
@@ -20052,7 +20064,18 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // (LayerBase.LearningRateScale / MaxLearningRate - PyTorch's param_groups) must take the eager step,
         // where GradientBasedOptimizerBase.Step applies each group's rate.
         if (HasLayerLearningRatePolicy())
+        {
+            // A committed plan owns the optimizer moments, which cannot move to the eager optimizer: declaring a layer
+            // rate now (LearningRateScale, MaxLearningRate, LoRA+'s LearningRateRatio) would continue on fresh moments
+            // and silently change the trajectory, as the checkpointing and configuration switches above would.
+            if (FusedSession.IsCommitted)
+                throw new InvalidOperationException(
+                    $"A layer of {GetType().Name} declared its own learning rate after fused training had committed. The " +
+                    "compiled plan's optimizer moments cannot move to the eager optimizer, so the switch would change the " +
+                    "training trajectory. Set layer learning rates (LearningRateScale, MaxLearningRate, LoRA+ " +
+                    "LearningRateRatio) before the first Train call.");
             return EmitFusedMissAndFallback("a layer declares its own learning rate");
+        }
         if (EffectiveGlobalGradNormClip(resolvedOptimizer, EffectiveMaxGradNormValue) > 0.0
             && HasCustomGradientClippingGroups()
             && GradientClippingGroups(CollectModelTrainableTensors()) is { Count: > 1 })
@@ -27106,7 +27129,9 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         var trainingInput = ForwardForTrainingOwnsPublicInputPreparation()
             ? pair.Input
             : PrepareInputForTraining(pair.Input);
-        var prediction = ForwardForTraining(trainingInput);
+        // The objective the trainer differentiates scores the adapted output (GuardedTrainingForward); evaluate the same.
+        var rawPrediction = ForwardForTraining(trainingInput);
+        var prediction = AdaptsTrainingOutput ? AdaptTrainingOutput(trainingInput, rawPrediction) : rawPrediction;
         var objective = ComputeObjectiveFromPrediction(pair.Input, prediction, pairedTarget, lossFunction);
         return objective.Length > 0 ? objective[0] : NumOps.Zero;
     }

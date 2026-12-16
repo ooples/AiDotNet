@@ -279,7 +279,7 @@ public class StructuredPruningStrategy<T> : IPruningStrategy<T>
             case StructurePruningType.Channel:
                 // Prune entire columns (neurons/channels)
                 int totalColumns = importanceScores.Columns;
-                int columnsToPrune = (int)(totalColumns * targetSparsity);
+                int columnsToPrune = PruningCounts.ToPrune(totalColumns, targetSparsity);
 
                 // Get score for each column (all rows in column have same score)
                 var columnScores = new List<(int col, double score)>();
@@ -315,7 +315,7 @@ public class StructuredPruningStrategy<T> : IPruningStrategy<T>
             case StructurePruningType.Filter:
                 // Prune entire rows (filters)
                 int totalRows = importanceScores.Rows;
-                int rowsToPrune = (int)(totalRows * targetSparsity);
+                int rowsToPrune = PruningCounts.ToPrune(totalRows, targetSparsity);
 
                 // Get score for each row (all columns in row have same score)
                 var rowScores = new List<(int row, double score)>();
@@ -509,7 +509,7 @@ public class StructuredPruningStrategy<T> : IPruningStrategy<T>
             throw new ArgumentException("targetSparsity must be between 0 and 1", nameof(targetSparsity));
 
         int totalElements = importanceScores.Length;
-        int elementsToPrune = (int)(totalElements * targetSparsity);
+        int elementsToPrune = PruningCounts.ToPrune(totalElements, targetSparsity);
 
         // Sort by importance
         var indexed = importanceScores.Select((score, idx) => (idx, score: _numOps.ToDouble(score))).ToArray();
@@ -560,7 +560,7 @@ public class StructuredPruningStrategy<T> : IPruningStrategy<T>
             if (_pruningType == StructurePruningType.Filter)
             {
                 // Prune entire filters - get one score per filter (they're identical within filter)
-                int filtersToPrune = (int)(filters * targetSparsity);
+                int filtersToPrune = PruningCounts.ToPrune(filters, targetSparsity);
                 var filterScores = new List<(int filterIdx, double score)>();
 
                 for (int f = 0; f < filters; f++)
@@ -586,7 +586,7 @@ public class StructuredPruningStrategy<T> : IPruningStrategy<T>
             else // Channel pruning
             {
                 // Prune entire channels across all filters
-                int channelsToPrune = (int)(channels * targetSparsity);
+                int channelsToPrune = PruningCounts.ToPrune(channels, targetSparsity);
                 var channelScores = new List<(int channelIdx, double score)>();
 
                 for (int c = 0; c < channels; c++)

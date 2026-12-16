@@ -12,15 +12,17 @@ namespace AiDotNet.AnomalyDetection.TreeBased;
 /// <typeparam name="T">The numeric type used for calculations (e.g., float, double).</typeparam>
 /// <remarks>
 /// <para>
-/// <b>For Beginners:</b> Fair-Cut Forest improves on Isolation Forest by using balanced
-/// tree construction. Instead of random splits, it selects splits that more evenly
-/// divide the data, leading to more consistent isolation of anomalies.
+/// <b>For Beginners:</b> Fair-Cut Forest isolates points with random cuts, like Isolation Forest,
+/// but picks the feature to cut in proportion to how wide the data still is along it (the
+/// random cut of Guha et al.'s Robust Random Cut Forest). Wide, sparse directions are cut more
+/// often, so a point far from the rest is separated after few cuts and gets a high score.
 /// </para>
 /// <para>
 /// The algorithm works by:
-/// 1. Building trees with "fair" splits that balance the data more evenly
-/// 2. Using importance-weighted feature selection based on data spread
-/// 3. Computing anomaly scores based on average path length to isolation
+/// 1. At each node, choosing feature j with probability range_j / sum of ranges, the ranges taken
+///    over the points that reached the node (the node's bounding box)
+/// 2. Cutting at a value drawn uniformly between that feature's minimum and maximum
+/// 3. Computing anomaly scores from the average path length to isolation, 2^(-E[h] / c(n))
 /// </para>
 /// <para>
 /// <b>When to use:</b>
@@ -35,7 +37,8 @@ namespace AiDotNet.AnomalyDetection.TreeBased;
 /// - Contamination: 0.1 (10%)
 /// </para>
 /// <para>
-/// Reference: Inspired by improvements to Isolation Forest for fair/balanced splits.
+/// Reference: Guha, S., Mishra, N., Roy, G., Schrijvers, O. (2016). "Robust Random Cut Forest Based
+/// Anomaly Detection on Streams." ICML.
 /// </para>
 /// </remarks>
 [ModelDomain(ModelDomain.MachineLearning)]
@@ -52,6 +55,10 @@ public partial class FairCutForest<T> : AnomalyDetectorBase<T>
     private List<FCFTree>? _trees;
     private int _inputDim;
     private int _effectiveMaxSamples;
+
+    /// <inheritdoc/>
+    /// <remarks>Version 1: uniform range-weighted random cuts (was a median split).</remarks>
+    private protected override int ScoringVersion => 1;
 
     /// <summary>
     /// Gets the number of trees in the forest.
@@ -106,9 +113,6 @@ public partial class FairCutForest<T> : AnomalyDetectorBase<T>
                 nameof(X));
         }
 
-        // Compute feature importances based on spread
-        var featureImportances = ComputeFeatureImportances(X);
-
         // Build trees
         int maxDepth = (int)Math.Ceiling(Math.Log(_effectiveMaxSamples) / Math.Log(2));
         _trees = new List<FCFTree>(_numTrees);
@@ -121,7 +125,7 @@ public partial class FairCutForest<T> : AnomalyDetectorBase<T>
             var sample = AnomalyTensorOps.SelectRows(dataTensor, sampleIndices).ToMatrix();
 
             // Build tree with fair cuts
-            var tree = BuildFairCutTree(sample, featureImportances, maxDepth);
+            var tree = BuildFairCutTreeRecursive(sample, 0, maxDepth);
             _trees.Add(tree);
         }
 
@@ -130,26 +134,6 @@ public partial class FairCutForest<T> : AnomalyDetectorBase<T>
         SetThresholdFromContamination(trainingScores);
 
         _isFitted = true;
-    }
-
-    private Vector<T> ComputeFeatureImportances(Matrix<T> data)
-    {
-        int d = data.Columns;
-        var engine = Engine;
-        var values = AnomalyTensorOps.ToTensor(data);
-
-        // Spread (max - min) of each feature
-        var importances = engine.TensorSubtract(
-            engine.ReduceMax(values, new[] { 0 }, false), engine.TensorAmin(values, new[] { 0 }, false));
-
-        // Normalize importances
-        T sum = engine.TensorSum(importances);
-        if (NumOps.GreaterThan(sum, NumOps.Zero))
-        {
-            return engine.TensorDivideScalar(importances, sum).ToVector();
-        }
-
-        return engine.Fill(d, NumOps.Divide(NumOps.One, NumOps.FromDouble(d)));
     }
 
     private int[] SampleIndices(int n, int sampleSize)
@@ -166,13 +150,9 @@ public partial class FairCutForest<T> : AnomalyDetectorBase<T>
         return indices.Take(sampleSize).ToArray();
     }
 
-    private FCFTree BuildFairCutTree(Matrix<T> data, Vector<T> featureImportances, int maxDepth)
-    {
-        return BuildFairCutTreeRecursive(data, featureImportances, 0, maxDepth);
-    }
-
-    private FCFTree BuildFairCutTreeRecursive(Matrix<T> data, Vector<T> featureImportances,
-        int currentDepth, int maxDepth)
+    // Robust Random Cut Forest cut (Guha et al. 2016): feature j with probability proportional to its range
+    // over the node's points, then a cut value uniform in [min_j, max_j).
+    private FCFTree BuildFairCutTreeRecursive(Matrix<T> data, int currentDepth, int maxDepth)
     {
         var node = new FCFTree();
 
@@ -183,34 +163,44 @@ public partial class FairCutForest<T> : AnomalyDetectorBase<T>
             return node;
         }
 
-        // Select feature based on importance-weighted probability
-        int selectedFeature = SelectFeatureByImportance(featureImportances);
-
-        // Find min and max for selected feature
+        // The node's bounding box, in double: a narrow T such as Half overflows when wide ranges are summed (eight
+        // ranges of 20000 total 160000, past Half's maximum), which would turn every node into a leaf.
         var engine = Engine;
         var dataTensor = AnomalyTensorOps.ToTensor(data);
-        var column = engine.TensorSliceAxis(dataTensor, 1, selectedFeature);
-        T min = engine.TensorMinValue(column);
-        T max = engine.TensorMaxValue(column);
-
-        T range = NumOps.Subtract(max, min);
-        T eps = NumOps.FromDouble(1e-10);
-        if (NumOps.LessThan(NumOps.Abs(range), eps))
+        var wide = dataTensor.Cast<double>();
+        var minimums = engine.TensorAmin(wide, new[] { 0 }, false);
+        var ranges = engine.TensorSubtract(engine.ReduceMax(wide, new[] { 0 }, false), minimums);
+        double largestRange = engine.TensorMaxValue(ranges);
+        if (!(largestRange > 0) || double.IsInfinity(largestRange) || double.IsNaN(largestRange))
         {
+            // Every point that reached this node is identical (or the box is not finite): nothing left to separate
             node.IsLeaf = true;
             node.Size = data.Rows;
             return node;
         }
 
-        // Fair cut: use median instead of random split for more balanced trees
-        var (sortedColumn, _) = engine.TensorSort(column, 0, false);
-        T splitValue = sortedColumn[data.Rows / 2]; // Median
+        // Feature chosen in proportion to its range: the first whose running range total exceeds r. The ranges are
+        // scaled by the largest one first so their sum stays finite.
+        var weights = engine.TensorDivideScalar(ranges, largestRange);
+        var cumulative = engine.TensorCumSum(weights, 0);
+        double totalWeight = cumulative.ToArray()[data.Columns - 1];
+        double r = _random.NextDouble() * totalWeight;
+        var target = new Tensor<double>(new[] { r }, new[] { 1 });
+        int selectedFeature = Math.Min(engine.TensorSearchSorted(cumulative, target, true).ToArray()[0], data.Columns - 1);
 
-        // Add small random perturbation to avoid identical splits
-        T perturbation = NumOps.Multiply(NumOps.FromDouble((_random.NextDouble() - 0.5) * 0.1), range);
-        splitValue = NumOps.Add(splitValue, perturbation);
-        if (NumOps.LessThan(splitValue, min)) splitValue = min;
-        if (NumOps.GreaterThan(splitValue, max)) splitValue = max;
+        double minD = minimums.ToArray()[selectedFeature];
+        double rangeD = ranges.ToArray()[selectedFeature];
+        T min = NumOps.FromDouble(minD);
+
+        // Uniform cut in [min, max); values below it go left, so the minimum always goes left. A cut that rounds onto
+        // the minimum in T is moved to the midpoint so both sides are non-empty.
+        T splitValue = NumOps.FromDouble(minD + _random.NextDouble() * rangeD);
+        if (!NumOps.GreaterThan(splitValue, min))
+        {
+            splitValue = NumOps.FromDouble(minD + 0.5 * rangeD);
+        }
+
+        var column = engine.TensorSliceAxis(dataTensor, 1, selectedFeature);
 
         node.SplitFeature = selectedFeature;
         node.SplitValue = splitValue;
@@ -230,23 +220,10 @@ public partial class FairCutForest<T> : AnomalyDetectorBase<T>
         var leftData = AnomalyTensorOps.SelectRows(dataTensor, leftIndices).ToMatrix();
         var rightData = AnomalyTensorOps.SelectRows(dataTensor, rightIndices).ToMatrix();
 
-        node.Left = BuildFairCutTreeRecursive(leftData, featureImportances, currentDepth + 1, maxDepth);
-        node.Right = BuildFairCutTreeRecursive(rightData, featureImportances, currentDepth + 1, maxDepth);
+        node.Left = BuildFairCutTreeRecursive(leftData, currentDepth + 1, maxDepth);
+        node.Right = BuildFairCutTreeRecursive(rightData, currentDepth + 1, maxDepth);
 
         return node;
-    }
-
-    private int SelectFeatureByImportance(Vector<T> importances)
-    {
-        // Feature selection uses Random.NextDouble() - this is a double boundary
-        double r = _random.NextDouble();
-
-        // The first feature whose running importance total reaches r (the last one if none does)
-        var engine = Engine;
-        var cumulative = engine.TensorCumSum(importances.AsTensor(), 0);
-        var target = Vector<T>.FromArray(new[] { NumOps.FromDouble(r) }).AsTensor();
-        int position = engine.TensorSearchSorted(cumulative, target, false).ToArray()[0];
-        return Math.Min(position, importances.Length - 1);
     }
 
     /// <inheritdoc/>

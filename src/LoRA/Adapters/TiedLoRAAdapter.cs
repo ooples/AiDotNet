@@ -68,8 +68,7 @@ public partial class TiedLoRAAdapter<T> : LoRAAdapterBase<T>
     /// This matrix is shared across all Tied-LoRA layers and IS trained during fine-tuning.
     /// Unlike VeRA, this matrix is not frozen - it learns the common adaptation pattern.
     /// </remarks>
-    [AiDotNet.Attributes.TrainableParameter]
-    private static Matrix<T>? _sharedMatrixA;
+    private static Tensor<T>? _sharedMatrixA;
 
     /// <summary>
     /// Shared trainable matrix B (rank × outputSize) used by all Tied-LoRA adapters.
@@ -78,8 +77,23 @@ public partial class TiedLoRAAdapter<T> : LoRAAdapterBase<T>
     /// This matrix is shared across all Tied-LoRA layers and IS trained during fine-tuning.
     /// Unlike VeRA, this matrix is not frozen - it learns the common adaptation pattern.
     /// </remarks>
-    [AiDotNet.Attributes.TrainableParameter]
-    private static Matrix<T>? _sharedMatrixB;
+    private static Tensor<T>? _sharedMatrixB;
+
+    /// <summary>
+    /// This adapter's reference to the shared matrix A. Every adapter created after the same
+    /// <see cref="InitializeSharedMatrices"/> call holds the SAME tensor object, so registering it as a
+    /// trainable parameter puts the tied factor on the gradient tape: gradients from every layer that
+    /// uses it accumulate into one tensor, and optimizers (which de-duplicate parameters by reference)
+    /// update it once per step.
+    /// </summary>
+    [TrainableParameter]
+    private Tensor<T> _tiedA;
+
+    /// <summary>
+    /// This adapter's reference to the shared matrix B (see <see cref="_tiedA"/>).
+    /// </summary>
+    [TrainableParameter]
+    private Tensor<T> _tiedB;
 
     /// <summary>
     /// Gradients for shared matrix A accumulated from all layers.
@@ -191,19 +205,23 @@ public partial class TiedLoRAAdapter<T> : LoRAAdapterBase<T>
             }
 
             // Validate shared matrix dimensions match this layer
-            if (_sharedMatrixA.Rows != inputSize || _sharedMatrixA.Columns != rank)
+            if (_sharedMatrixA.Shape[0] != inputSize || _sharedMatrixA.Shape[1] != rank)
             {
                 throw new ArgumentException(
-                    $"Shared matrix A dimensions ({_sharedMatrixA.Rows}×{_sharedMatrixA.Columns}) " +
+                    $"Shared matrix A dimensions ({_sharedMatrixA.Shape[0]}×{_sharedMatrixA.Shape[1]}) " +
                     $"do not match required dimensions ({inputSize}×{rank})", nameof(baseLayer));
             }
 
-            if (_sharedMatrixB.Rows != rank || _sharedMatrixB.Columns != outputSize)
+            if (_sharedMatrixB.Shape[0] != rank || _sharedMatrixB.Shape[1] != outputSize)
             {
                 throw new ArgumentException(
-                    $"Shared matrix B dimensions ({_sharedMatrixB.Rows}×{_sharedMatrixB.Columns}) " +
+                    $"Shared matrix B dimensions ({_sharedMatrixB.Shape[0]}×{_sharedMatrixB.Shape[1]}) " +
                     $"do not match required dimensions ({rank}×{outputSize})", nameof(baseLayer));
             }
+
+            // Tie this adapter to the shared tensors by reference.
+            _tiedA = _sharedMatrixA;
+            _tiedB = _sharedMatrixB;
 
             // Initialize shared gradient matrices if not already done
             if (_sharedMatrixAGradient == null)
@@ -222,7 +240,8 @@ public partial class TiedLoRAAdapter<T> : LoRAAdapterBase<T>
         _layerScalingGradient = NumOps.Zero;
 
         // Shared factors replace the per-layer standard LoRA factors. The generated manifest owns
-        // the layer-specific scaling tensor (plus the base layer when it is unfrozen).
+        // the tied A/B references and the layer-specific scaling tensor (plus the base layer when
+        // it is unfrozen).
         FreezeSubLayerParameters(_loraLayer);
     }
 
@@ -261,21 +280,21 @@ public partial class TiedLoRAAdapter<T> : LoRAAdapterBase<T>
         lock (_sharedLock)
         {
             Random rng = seed.HasValue ? RandomHelper.CreateSeededRandom(seed.Value) : RandomHelper.CreateSecureRandom();
-            var ops = MathHelper.GetNumericOperations<T>();
 
-            // Initialize matrix A (inputSize × rank) with Gaussian random values
-            _sharedMatrixA = new Matrix<T>(inputSize, rank);
-            T stddevA = ops.Sqrt(ops.Divide(ops.One, ops.FromDouble(rank)));
-            for (int i = 0; i < inputSize; i++)
+            // Initialize matrix A (inputSize × rank) with Gaussian random values, std 1/sqrt(rank)
+            double stddevA = Math.Sqrt(1.0 / rank);
+            var aValues = new double[inputSize * rank];
+            for (int i = 0; i < aValues.Length; i++)
             {
-                for (int j = 0; j < rank; j++)
-                {
-                    _sharedMatrixA[i, j] = ops.Multiply(ops.FromDouble(rng.NextGaussian()), stddevA);
-                }
+                aValues[i] = rng.NextGaussian() * stddevA;
             }
 
+            _sharedMatrixA = new Tensor<T>([inputSize, rank]);
+            new Tensor<double>(new[] { inputSize, rank }, new Vector<double>(aValues)).Cast<T>()
+                .AsSpan().CopyTo(_sharedMatrixA.AsWritableSpan());
+
             // Initialize matrix B (rank × outputSize) with zeros (no initial effect)
-            _sharedMatrixB = new Matrix<T>(rank, outputSize); // zero-filled
+            _sharedMatrixB = new Tensor<T>([rank, outputSize]); // zero-filled
 
 
             // Initialize gradient matrices
@@ -333,12 +352,12 @@ public partial class TiedLoRAAdapter<T> : LoRAAdapterBase<T>
                 return;
             }
 
-            // W -= learningRate * dW for both shared matrices
+            // W -= learningRate * dW for both shared matrices, in place so every tied adapter sees it
             var engine = AiDotNetEngine.Current;
-            _sharedMatrixA = engine.MatrixSubtract(
-                _sharedMatrixA, engine.MatrixMultiplyScalar(_sharedMatrixAGradient, learningRate));
-            _sharedMatrixB = engine.MatrixSubtract(
-                _sharedMatrixB, engine.MatrixMultiplyScalar(_sharedMatrixBGradient, learningRate));
+            engine.TensorSubtractInPlace(
+                _sharedMatrixA, Tensor<T>.FromMatrix(engine.MatrixMultiplyScalar(_sharedMatrixAGradient, learningRate)));
+            engine.TensorSubtractInPlace(
+                _sharedMatrixB, Tensor<T>.FromMatrix(engine.MatrixMultiplyScalar(_sharedMatrixBGradient, learningRate)));
         }
     }
 
@@ -383,33 +402,22 @@ public partial class TiedLoRAAdapter<T> : LoRAAdapterBase<T>
         // Forward through base layer
         Tensor<T> baseOutput = _baseLayer.Forward(input);
 
-        lock (_sharedLock)
-        {
-            if (_sharedMatrixA == null || _sharedMatrixB == null)
-            {
-                throw new InvalidOperationException("Shared matrices are not initialized");
-            }
+        // Tied-LoRA forward: layerScaling * (input * A_shared * B_shared) * (alpha/rank). The tied
+        // tensors are used directly (not copied), so the tape differentiates them.
+        int batchSize = input.Shape[0];
+        int inputSize = input.Shape.Length > 1 ? input.Shape[1] : input.Length;
 
-            // Tied-LoRA forward: layerScaling * (B_shared * A_shared * input) * (alpha/rank)
-            int batchSize = input.Shape[0];
-            int inputSize = input.Shape.Length > 1 ? input.Shape[1] : input.Length;
-            int outputSize = GetOutputLayerShape().RequireConcrete("Sizing a LoRA adapter's low-rank factors")[0];
+        // Compute: input * A_shared → [batchSize, rank], then * B_shared → [batchSize, outputSize]
+        Tensor<T> afterA = Engine.TensorMatMul(Engine.Reshape(input, [batchSize, inputSize]), _tiedA);
+        Tensor<T> afterB = Engine.TensorMatMul(afterA, _tiedB);
 
-            // Compute: input * A_shared → [batchSize, rank], then * B_shared → [batchSize, outputSize]
-            Tensor<T> afterA = Engine.TensorMatMul(
-                Engine.Reshape(input, [batchSize, inputSize]), Tensor<T>.FromMatrix(_sharedMatrixA));
-            Tensor<T> afterB = Engine.TensorMatMul(afterA, Tensor<T>.FromMatrix(_sharedMatrixB));
+        // Apply layer-specific scaling and alpha/rank scaling
+        T scaling = NumOps.Divide(NumOps.FromDouble(Alpha), NumOps.FromDouble(Rank));
+        Tensor<T> tiedLoraOutput = Engine.TensorMultiply(
+            Engine.TensorMultiplyScalar(afterB, scaling), Engine.Reshape(_layerScaling, [1, 1]));
 
-            // Apply layer-specific scaling and alpha/rank scaling
-            T scaling = NumOps.Divide(NumOps.FromDouble(Alpha), NumOps.FromDouble(Rank));
-            Tensor<T> tiedLoraOutput = Engine.TensorMultiply(
-                Engine.TensorMultiplyScalar(afterB, scaling), Engine.Reshape(_layerScaling, [1, 1]));
-
-            // Sum base output and Tied-LoRA output
-            Tensor<T> result = Engine.TensorAdd(baseOutput, tiedLoraOutput);
-
-            return result;
-        }
+        // Sum base output and Tied-LoRA output
+        return Engine.TensorAdd(baseOutput, tiedLoraOutput);
     }
 
     /// <summary>
@@ -463,11 +471,6 @@ public partial class TiedLoRAAdapter<T> : LoRAAdapterBase<T>
     {
         lock (_sharedLock)
         {
-            if (_sharedMatrixA == null || _sharedMatrixB == null)
-            {
-                throw new InvalidOperationException("Shared matrices are not initialized");
-            }
-
             // Support DenseLayer and FullyConnectedLayer
             DenseLayer<T>? denseBase = _baseLayer as DenseLayer<T>;
             FullyConnectedLayer<T>? fcBase = _baseLayer as FullyConnectedLayer<T>;
@@ -485,7 +488,7 @@ public partial class TiedLoRAAdapter<T> : LoRAAdapterBase<T>
             T totalScaling = NumOps.Multiply(_layerScaling[0], scaling);
 
             // Multiply: intermediate = A_shared * B_shared
-            Matrix<T> intermediate = _sharedMatrixA.Multiply(_sharedMatrixB);
+            Matrix<T> intermediate = Engine.TensorMatMul(_tiedA, _tiedB).ToMatrix();
 
             // Apply total scaling: W_tied = intermediate * totalScaling
             Matrix<T> tiedWeights = Engine.MatrixMultiplyScalar(intermediate, totalScaling);

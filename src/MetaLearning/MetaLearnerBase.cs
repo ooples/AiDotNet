@@ -873,22 +873,104 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
                 innerLearningRate);
         }
 
-        // Fallback: First-order approximation (FOMAML)
-        // This ignores the gradient through the adaptation process but is much cheaper
-        // and performs nearly as well in practice (Finn et al., 2017)
-
-        // First, perform adaptation
-        var parameters = InterfaceGuard.Parameterizable(model).GetParameters();
-        double innerStep = NumOps.ToDouble(innerLearningRate);
+        // Exact second-order MAML for any model that exposes first-order gradients. Unroll the plain SGD
+        // inner loop theta_{k+1} = theta_k - alpha * grad L_k(theta_k), take the query gradient at the adapted
+        // parameters, then backpropagate it through every inner step: v <- (I - alpha * H_k(theta_k)) v.
+        // The Hessian-vector products come from central differences of the model's own gradients, so the
+        // Hessian term is kept (FOMAML drops it) without ever forming the P x P Hessian.
+        var parameterizable = InterfaceGuard.Parameterizable(model);
+        double alpha = NumOps.ToDouble(innerLearningRate);
+        var trajectory = new List<Vector<T>>(adaptationSteps.Count);
+        // Each inner step's random progress (dropout masks): the Hessian-vector products below must differentiate the
+        // loss that step actually evaluated, so both of their gradient evaluations replay the step's draws.
+        var randomProgress = new List<Action?>(adaptationSteps.Count);
+        var network = model as AiDotNet.NeuralNetworks.NeuralNetworkBase<T>;
+        var parameters = parameterizable.GetParameters();
         foreach (var (input, target) in adaptationSteps)
         {
+            trajectory.Add(parameters);
+            randomProgress.Add(network?.CaptureRandomProgress());
+            parameterizable.SetParameters(parameters);
             var gradients = ComputeGradients(model, input, target);
-            parameters = ApplyGradients(parameters, gradients, innerStep);
-            InterfaceGuard.Parameterizable(model).SetParameters(parameters);
+            parameters = ApplyGradients(parameters, gradients, alpha);
         }
 
-        // Compute gradients on query set (first-order approximation)
-        return ComputeGradients(model, queryInput, queryTarget);
+        parameterizable.SetParameters(parameters);
+        var metaGradient = ComputeGradients(model, queryInput, queryTarget);
+        var afterQuery = network?.CaptureRandomProgress();
+
+        for (int k = adaptationSteps.Count - 1; k >= 0; k--)
+        {
+            var (input, target) = adaptationSteps[k];
+            var hessianVector = FiniteDifferenceHessianVectorProduct(model, trajectory[k], metaGradient, input, target, randomProgress[k]);
+            metaGradient = Engine.Subtract(metaGradient, Engine.Multiply(hessianVector, NumOps.FromDouble(alpha)));
+        }
+
+        // Leave the model at its adapted parameters and its random progress where the forward pass left it.
+        afterQuery?.Invoke();
+        parameterizable.SetParameters(parameters);
+        return metaGradient;
+    }
+
+    /// <summary>
+    /// Hessian-vector product <c>H(theta) v</c> of the loss on (<paramref name="input"/>, <paramref name="target"/>)
+    /// by central differences of the model's gradients: <c>(g(theta + eps v) - g(theta - eps v)) / (2 eps)</c>.
+    /// Exact up to rounding for losses that are quadratic in the parameters; O(eps^2) otherwise.
+    /// </summary>
+    private Vector<T> FiniteDifferenceHessianVectorProduct(
+        IFullModel<T, TInput, TOutput> model,
+        Vector<T> theta,
+        Vector<T> v,
+        TInput input,
+        TOutput target,
+        Action? replayRandomDraws = null)
+    {
+        double thetaNorm = EuclideanNorm(theta);
+        double vNorm = EuclideanNorm(v);
+        if (vNorm == 0.0 || double.IsNaN(vNorm) || double.IsInfinity(vNorm))
+        {
+            return Engine.Multiply(v, NumOps.Zero);
+        }
+
+        // cbrt(machine epsilon of T) balances truncation and rounding error for a central difference. The parameters
+        // are stored as T, so the step must be resolvable in T: with double's epsilon a Half parameter of 1 plus a
+        // 1e-5 step rounds back to 1 and the product comes out zero.
+        double machineEpsilon = AiDotNet.Extensions.MatrixExtensions.MachineEpsilon<T>();
+        double eps = Math.Pow(machineEpsilon, 1.0 / 3.0) * (1.0 + thetaNorm) / vNorm;
+
+        var parameterizable = InterfaceGuard.Parameterizable(model);
+        var step = Engine.Multiply(v, NumOps.FromDouble(eps));
+        var thetaPlus = Engine.Add(theta, step);
+        var thetaMinus = Engine.Subtract(theta, step);
+        replayRandomDraws?.Invoke();
+        parameterizable.SetParameters(thetaPlus);
+        var gradPlus = ComputeGradients(model, input, target);
+        replayRandomDraws?.Invoke();
+        parameterizable.SetParameters(thetaMinus);
+        var gradMinus = ComputeGradients(model, input, target);
+        parameterizable.SetParameters(theta);
+
+        // Divide by the step actually taken (theta + step and theta - step as stored in T), in double, so the
+        // rounding of the perturbed parameters and of the difference does not bias or overflow the product.
+        var taken = Engine.Subtract(thetaPlus, thetaMinus).AsTensor().Cast<double>();
+        double takenAlongV = Engine.TensorSum(Engine.TensorMultiply(taken, v.AsTensor().Cast<double>())) / (vNorm * vNorm);
+        if (!(takenAlongV > 0) || double.IsInfinity(takenAlongV))
+        {
+            return Engine.Multiply(v, NumOps.Zero);
+        }
+
+        var difference = Engine.TensorSubtract(gradPlus.AsTensor().Cast<double>(), gradMinus.AsTensor().Cast<double>());
+        return Engine.TensorMultiplyScalar(difference, 1.0 / takenAlongV).Cast<T>().AsVector();
+    }
+
+    private static double EuclideanNorm(Vector<T> values)
+    {
+        if (values.Length == 0)
+            return 0.0;
+        double sum = 0.0;
+        foreach (double x in values.AsTensor().Cast<double>().ToArray())
+            sum += x * x;
+        return Math.Sqrt(sum);
     }
 
     /// <summary>
@@ -1776,23 +1858,22 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
     /// <summary>
     /// Clones the meta-model for task-specific adaptation.
     /// </summary>
-    /// <exception cref="InvalidOperationException">
-    /// Thrown when the model does not implement ICloneable. Meta-learning requires
-    /// model cloning to prevent parameter corruption during parallel task adaptation.
-    /// </exception>
+    /// <remarks>
+    /// Uses <see cref="System.ICloneable"/> when the model implements it, otherwise the model's
+    /// <c>DeepCopy()</c>, which every <see cref="IFullModel{T, TInput, TOutput}"/> provides. Cloning keeps
+    /// task adaptation from corrupting the meta-model's parameters.
+    /// </remarks>
     protected virtual IFullModel<T, TInput, TOutput> CloneModel()
     {
-        // Try to clone if the model supports it
+        // Models that implement System.ICloneable keep their own clone semantics.
         if (MetaModel is ICloneable cloneable)
         {
             return (IFullModel<T, TInput, TOutput>)cloneable.Clone();
         }
 
-        // If model doesn't implement ICloneable, throw to prevent silent parameter corruption
-        throw new InvalidOperationException(
-            $"Cannot clone model of type {MetaModel.GetType().Name}. " +
-            $"Meta-learning algorithms require models that implement ICloneable " +
-            $"to prevent parameter corruption during parallel task adaptation.");
+        // Every IFullModel (NeuralNetwork<T> and the rest of the library) already provides an
+        // independent deep copy, so task adaptation never touches the meta-model's parameters.
+        return MetaModel.DeepCopy();
     }
 
     #endregion
