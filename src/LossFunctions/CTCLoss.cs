@@ -62,15 +62,26 @@ public class CTCLoss<T> : LossFunctionBase<T>, ISequenceLossFunction<T>
     private readonly bool _zeroInfinity;
 
     /// <summary>
-    /// Initializes a new instance of the CTCLoss class.
+    /// Initializes a new instance of the CTCLoss class that scores a sequence with no feasible alignment as +infinity.
     /// </summary>
-    /// <param name="numericOperations">The numeric operations provider for type T.</param>
+    /// <param name="numClasses">The vocabulary size on the final prediction axis, blank included.</param>
+    /// <param name="blankIndex">The index of the blank symbol in the vocabulary.</param>
+    /// <param name="inputsAreLogProbs">Whether inputs are already in log space.</param>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when numClasses or blankIndex is out of range.</exception>
+    public CTCLoss(int numClasses, int blankIndex, bool inputsAreLogProbs)
+        : this(numClasses, blankIndex, inputsAreLogProbs, zeroInfinity: false)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the CTCLoss class, choosing how sequences with no feasible alignment are scored.
+    /// </summary>
+    /// <param name="numClasses">The vocabulary size on the final prediction axis, blank included. Default is 29.</param>
     /// <param name="blankIndex">The index of the blank symbol in the vocabulary. Default is 0.</param>
     /// <param name="inputsAreLogProbs">Whether inputs are already in log space. Default is true.</param>
     /// <param name="zeroInfinity">Whether a sequence with no feasible alignment scores zero loss and zero gradient
     /// instead of +infinity (PyTorch's <c>zero_infinity</c>). Default is false, so an impossible target is reported.</param>
-    /// <exception cref="ArgumentNullException">Thrown when numericOperations is null.</exception>
-    /// <exception cref="ArgumentOutOfRangeException">Thrown when blankIndex is negative.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when numClasses or blankIndex is out of range.</exception>
     public CTCLoss(int numClasses = 29, int blankIndex = 0, bool inputsAreLogProbs = true, bool zeroInfinity = false)
     {
         if (numClasses <= 1)

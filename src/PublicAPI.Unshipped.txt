@@ -2,6 +2,7 @@
 *REMOVED*AiDotNet.LossFunctions.CTCLoss<T>.CTCLoss(int numClasses = 29, int blankIndex = 0, bool inputsAreLogProbs = true) -> void
 AiDotNet.Interpretability.CounterfactualExplanation<T>.IsValid.get -> bool
 AiDotNet.Interpretability.CounterfactualExplanation<T>.IsValid.set -> void
+AiDotNet.LossFunctions.CTCLoss<T>.CTCLoss(int numClasses, int blankIndex, bool inputsAreLogProbs) -> void
 AiDotNet.LossFunctions.CTCLoss<T>.CTCLoss(int numClasses = 29, int blankIndex = 0, bool inputsAreLogProbs = true, bool zeroInfinity = false) -> void
 AiDotNet.LossFunctions.CTCLoss<T>.ZeroInfinity.get -> bool
 static AiDotNet.AiModelBuilder<T, TInput, TOutput>.SearchPretrainedModelsAsync(string! query, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<AiDotNet.ModelLoading.ModelInfo!>!>!
