@@ -1,4 +1,4 @@
-﻿using AiDotNet.Interfaces;
+using AiDotNet.Interfaces;
 using AiDotNet.Diffusion.TextToImage;
 using AiDotNet.Tests.ModelFamilyTests.Base;
 

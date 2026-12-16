@@ -63,6 +63,17 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
     private Vector<T> _timeValues;
 
     /// <summary>
+    /// The timestep shift: the noise level t of the linear schedule becomes shift * t / (1 + (shift - 1) * t).
+    /// </summary>
+    private readonly double _shift;
+
+    /// <summary>
+    /// The shifted noise level of each inference step, then 0 for the clean sample; null when the shift is 1,
+    /// where the noise levels are the training table's.
+    /// </summary>
+    private double[]? _scheduleTimes;
+
+    /// <summary>
     /// Initializes a new flow matching scheduler with rectified flow defaults.
     /// </summary>
     /// <param name="config">
@@ -90,8 +101,27 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
     /// </code>
     /// </example>
     public FlowMatchingScheduler(SchedulerConfig<T> config)
+        : this(config, shift: 1.0)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new flow matching scheduler with a timestep shift.
+    /// </summary>
+    /// <param name="config">Scheduler configuration (see <see cref="FlowMatchingScheduler{T}(SchedulerConfig{T})"/>).</param>
+    /// <param name="shift">
+    /// The timestep shift of diffusers' <c>FlowMatchEulerDiscreteScheduler(shift=...)</c>: each inference noise level t
+    /// becomes shift * t / (1 + (shift - 1) * t), which spends more of the steps at high noise. 1 leaves the schedule
+    /// linear; Stable Diffusion 3 and 3.5 use 3.0, Lumina-Image 2.0 6.0. Resolution-dependent shifting
+    /// (FLUX's <c>mu</c>) is the same map with shift = exp(mu).
+    /// </param>
+    /// <exception cref="ArgumentOutOfRangeException">The shift is not a positive finite number.</exception>
+    public FlowMatchingScheduler(SchedulerConfig<T> config, double shift)
         : base(config)
     {
+        if (!(shift > 0) || double.IsInfinity(shift))
+            throw new ArgumentOutOfRangeException(nameof(shift), shift, "The timestep shift must be a positive finite number.");
+        _shift = shift;
         // Pre-compute continuous time values for all training timesteps
         _timeValues = ComputeTimeValues(config.TrainTimesteps);
     }
@@ -138,6 +168,8 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
             timestepList.Add(timestep);
         }
 
+        _scheduleTimes = _shift == 1.0 ? null : ShiftSchedule(timestepList);
+
         // Install this linearly spaced schedule. The base SetTimesteps uses an integer stride
         // (TrainTimesteps / inferenceSteps), which for non-divisor step counts stops well short of
         // t = 0 (e.g. 600 of 1000 steps covered only timesteps 999..400) and would discard this list.
@@ -175,8 +207,18 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
         ValidateStepParameters(modelOutput, sample, timestep);
 
         // Get continuous time t for current and previous timestep
-        T currentT = GetContinuousTime(timestep);
-        T prevT = GetPreviousContinuousTime(timestep);
+        T currentT, prevT;
+        int scheduleIndex = _scheduleTimes is null ? -1 : IndexInSchedule(timestep);
+        if (_scheduleTimes is not null && scheduleIndex >= 0)
+        {
+            currentT = NumOps.FromDouble(_scheduleTimes[scheduleIndex]);
+            prevT = NumOps.FromDouble(_scheduleTimes[scheduleIndex + 1]);
+        }
+        else
+        {
+            currentT = GetContinuousTime(timestep);
+            prevT = GetPreviousContinuousTime(timestep);
+        }
 
         // dt = t_prev - t_current (negative because we go from t=1 to t=0)
         T dt = NumOps.Subtract(prevT, currentT);
@@ -308,7 +350,40 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
     {
         var state = base.GetState();
         state["scheduler_type"] = "FlowMatching";
+        state["shift"] = _shift;
         return state;
+    }
+
+    /// <summary>
+    /// Shifts the linear schedule (diffusers' <c>sigmas = shift * sigmas / (1 + (shift - 1) * sigmas)</c>): replaces
+    /// each timestep in <paramref name="timesteps"/> by the training timestep nearest its shifted noise level, kept
+    /// strictly decreasing, and returns the exact shifted noise levels followed by 0.
+    /// </summary>
+    private double[] ShiftSchedule(List<int> timesteps)
+    {
+        int last = Config.TrainTimesteps - 1;
+        var times = new double[timesteps.Count + 1];
+        for (int i = 0; i < timesteps.Count; i++)
+        {
+            double t = (double)timesteps[i] / last;
+            double shifted = _shift * t / (1.0 + (_shift - 1.0) * t);
+            times[i] = shifted;
+            int timestep = (int)Math.Round(shifted * last);
+            if (i > 0) timestep = Math.Min(timestep, timesteps[i - 1] - 1);
+            timesteps[i] = Math.Max(0, Math.Min(timestep, last));
+        }
+        return times;
+    }
+
+    /// <summary>
+    /// The position of <paramref name="timestep"/> in the inference schedule, or -1.
+    /// </summary>
+    private int IndexInSchedule(int timestep)
+    {
+        var timesteps = Timesteps;
+        for (int i = 0; i < timesteps.Length; i++)
+            if (timesteps[i] == timestep) return i;
+        return -1;
     }
 
     /// <summary>
@@ -333,15 +408,7 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
         var timesteps = Timesteps;
 
         // Find the current timestep in the schedule
-        int idx = -1;
-        for (int i = 0; i < timesteps.Length; i++)
-        {
-            if (timesteps[i] == currentTimestep)
-            {
-                idx = i;
-                break;
-            }
-        }
+        int idx = IndexInSchedule(currentTimestep);
 
         // If this is the last timestep or not found, return t=0
         if (idx < 0 || idx >= timesteps.Length - 1)
@@ -374,6 +441,10 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
     /// <returns>Sigma values derived from the continuous time schedule.</returns>
     private Vector<T> ComputeSigmas(int inferenceSteps)
     {
+        if (_scheduleTimes is not null)
+            return new Tensor<double>(new[] { _scheduleTimes.Length }, new Vector<double>(_scheduleTimes))
+                .Cast<T>().ToVector();
+
         var timesteps = Timesteps;
         int count = Math.Min(timesteps.Length, inferenceSteps);
         var scheduled = new int[count];

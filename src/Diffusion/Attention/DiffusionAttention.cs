@@ -380,9 +380,20 @@ public partial class DiffusionCrossAttention<T> : LayerBase<T>, IShapeContract
     private readonly int _spatialSize;
 
     /// <summary>
+    /// The LayerNorm in front of the attention when the layer is a residual block; null when it is attention alone.
+    /// </summary>
+    /// <remarks>
+    /// Declared before the attention so the parameters keep the reference order: norm2, then attn2.
+    /// </remarks>
+    private readonly LayerNormalizationLayer<T>? _norm;
+
+    /// <summary>
     /// Cross-attention layer.
     /// </summary>
     private readonly CrossAttentionLayer<T> _crossAttention;
+
+    /// <summary>Construction state: the 'residualLayerNorm' the layer was built with.</summary>
+    private readonly bool _residualLayerNorm;
 
     /// <inheritdoc />
     public override bool SupportsTraining => true;
@@ -404,11 +415,18 @@ public partial class DiffusionCrossAttention<T> : LayerBase<T>, IShapeContract
     /// <param name="contextDim">Dimension of context (text embedding).</param>
     /// <param name="numHeads">Number of attention heads.</param>
     /// <param name="spatialSize">Spatial size of input feature maps.</param>
+    /// <param name="residualLayerNorm">
+    /// Whether the layer is the whole cross-attention sub-block of diffusers' <c>BasicTransformerBlock</c>:
+    /// <c>x + attn2(norm2(x), context)</c>, a LayerNorm (eps 1e-5) before the attention and the input added back.
+    /// This is the form a U-Net needs, so its features survive the attention. Without it the layer is the
+    /// attention alone, for a caller that adds its own normalization and residual.
+    /// </param>
     public DiffusionCrossAttention(
         int queryDim,
         int contextDim,
         int numHeads = 8,
-        int spatialSize = 64)
+        int spatialSize = 64,
+        bool residualLayerNorm = false)
         : base(
             new[] { 1, spatialSize * spatialSize, queryDim },
             new[] { 1, spatialSize * spatialSize, queryDim })
@@ -424,6 +442,10 @@ public partial class DiffusionCrossAttention<T> : LayerBase<T>, IShapeContract
         _spatialSize = spatialSize;
 
         int sequenceLength = spatialSize * spatialSize;
+
+        _residualLayerNorm = residualLayerNorm;
+        if (residualLayerNorm)
+            _norm = new LayerNormalizationLayer<T>(queryDim, 1e-5);
 
         _crossAttention = new CrossAttentionLayer<T>(
             queryDim: queryDim,
@@ -475,17 +497,21 @@ public partial class DiffusionCrossAttention<T> : LayerBase<T>, IShapeContract
             x = input;
         }
 
-        // Perform cross-attention
+        // Perform cross-attention (on the LayerNorm of the tokens in residual form)
+        var query = _norm is not null ? _norm.Forward(x) : x;
         Tensor<T> output;
         if (context != null)
         {
-            output = _crossAttention.Forward(x, context);
+            output = _crossAttention.Forward(query, context);
         }
         else
         {
             // Self-attention fallback when no context
-            output = _crossAttention.Forward(x, x);
+            output = _crossAttention.Forward(query, query);
         }
+
+        if (_norm is not null)
+            output = Engine.TensorAdd(x, output);
 
         if (isImageFormat)
         {
@@ -505,6 +531,7 @@ public partial class DiffusionCrossAttention<T> : LayerBase<T>, IShapeContract
     public override void SetTrainingMode(bool isTraining)
     {
         base.SetTrainingMode(isTraining);
+        _norm?.SetTrainingMode(isTraining);
         _crossAttention.SetTrainingMode(isTraining);
     }
 
@@ -513,6 +540,7 @@ public partial class DiffusionCrossAttention<T> : LayerBase<T>, IShapeContract
     /// </summary>
     public override void UpdateParameters(T learningRate)
     {
+        _norm?.UpdateParameters(learningRate);
         _crossAttention.UpdateParameters(learningRate);
     }
 
@@ -521,6 +549,7 @@ public partial class DiffusionCrossAttention<T> : LayerBase<T>, IShapeContract
     /// </summary>
     public override void ResetState()
     {
+        _norm?.ResetState();
         _crossAttention.ResetState();
     }
 
