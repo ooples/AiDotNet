@@ -254,6 +254,102 @@ public class RocketReferenceTests
         Assert.Equal(expected.ToArray(), copy.PredictSequences(sequences).ToArray());
     }
 
+    // Issue #3010: a [samples, length, channels] panel went through channel 0 only. The panel below is the issue's:
+    // channel 0 is noise, channel 1 a sine whose frequency is the class (0.2 or 0.6). sktime 1.3.0
+    // MiniRocketMultivariate + StandardScaler(with_mean=False) + RidgeClassifierCV(logspace(-3, 3, 10)), trained on the
+    // first 60 series (num_kernels 840), classifies the last 20 with accuracy 1.0 for random_state 0..4, and MiniRocket
+    // on channel 0 alone (what the classifier used before) with 0.40 to 0.50 (scratch script mr_multi.py, same panel).
+    private static (Tensor<double> X, Vector<double> Y) TwoChannelPanel()
+    {
+        const int n = 80, length = 64;
+        static double Noise(int i, int t, int c)
+        {
+            double v = Math.Sin((12.9898 * i) + (78.233 * t) + (37.719 * c)) * 43758.5453;
+            return v - Math.Floor(v) - 0.5;
+        }
+
+        var x = new Tensor<double>(new[] { n, length, 2 });
+        var y = new Vector<double>(n);
+        for (int i = 0; i < n; i++)
+        {
+            y[i] = i % 2;
+            double f = i % 2 == 0 ? 0.2 : 0.6;
+            double phi = 2 * Math.PI * ((i * 0.6180339887498949) % 1.0);
+            for (int t = 0; t < length; t++)
+            {
+                x[i, t, 0] = 2 * Noise(i, t, 0);
+                x[i, t, 1] = Math.Sin((f * t) + phi) + (0.3 * Noise(i, t, 1));
+            }
+        }
+
+        return (x, y);
+    }
+
+    private static Tensor<double> Rows(Tensor<double> x, int start, int count)
+    {
+        var rows = new Tensor<double>(new[] { count, x.Shape[1], x.Shape[2] });
+        for (int i = 0; i < count; i++)
+            for (int t = 0; t < x.Shape[1]; t++)
+                for (int c = 0; c < x.Shape[2]; c++)
+                    rows[i, t, c] = x[start + i, t, c];
+        return rows;
+    }
+
+    [Fact]
+    public void MiniRocket_multivariate_uses_every_channel()
+    {
+        var (x, y) = TwoChannelPanel();
+        var train = Rows(x, 0, 60);
+        var test = Rows(x, 60, 20);
+        var trainY = new Vector<double>(Enumerable.Range(0, 60).Select(i => y[i]).ToArray());
+
+        var classifier = new MiniRocketClassifier<double>(new MiniRocketOptions<double> { Seed = 3, NumFeatures = 840 });
+        classifier.TrainOnSequences(train, trainY);
+        var predicted = classifier.PredictSequences(test);
+        double accuracy = Enumerable.Range(0, 20).Count(i => predicted[i] == y[60 + i]) / 20.0;
+        Assert.Equal(1.0, accuracy);
+
+        // The features depend on channel 1: changing it alone changes them (before the fix they were identical).
+        var changed = Rows(x, 60, 20);
+        for (int i = 0; i < 20; i++)
+            for (int t = 0; t < 64; t++)
+                changed[i, t, 1] = -changed[i, t, 1];
+        var a = classifier.Transform(test);
+        var b = classifier.Transform(changed);
+        Assert.Contains(Enumerable.Range(0, a.Rows), r => Enumerable.Range(0, a.Columns).Any(c => a[r, c] != b[r, c]));
+
+        // The channel subsets are fitted state: a restored model transforms identically.
+        var restored = new MiniRocketClassifier<double>(new MiniRocketOptions<double> { Seed = 3, NumFeatures = 840 });
+        restored.Deserialize(classifier.Serialize());
+        Assert.Equal(predicted.ToArray(), restored.PredictSequences(test).ToArray());
+    }
+
+    [Fact]
+    public void MiniRocket_single_channel_panel_matches_the_univariate_transform()
+    {
+        // One channel draws no channel subsets, so [n, L, 1] is MiniRocket on [n, L] exactly.
+        var (x, y) = TwoChannelPanel();
+        var oneChannel = new Tensor<double>(new[] { 40, 64, 1 });
+        var flat = new Tensor<double>(new[] { 40, 64 });
+        for (int i = 0; i < 40; i++)
+            for (int t = 0; t < 64; t++)
+            {
+                oneChannel[i, t, 0] = x[i, t, 1];
+                flat[i, t] = x[i, t, 1];
+            }
+
+        var labels = new Vector<double>(Enumerable.Range(0, 40).Select(i => y[i]).ToArray());
+        var a = new MiniRocketClassifier<double>(new MiniRocketOptions<double> { Seed = 4, NumFeatures = 168 });
+        var b = new MiniRocketClassifier<double>(new MiniRocketOptions<double> { Seed = 4, NumFeatures = 168 });
+        a.TrainOnSequences(oneChannel, labels);
+        b.TrainOnSequences(flat, labels);
+        var fa = a.Transform(oneChannel);
+        var fb = b.Transform(flat);
+        for (int r = 0; r < fa.Rows; r++)
+            for (int c = 0; c < fa.Columns; c++)
+                Assert.Equal(fb[r, c], fa[r, c]);
+    }
+
     [Fact]
     [Trait("category", "unit")]
     public void Rocket_half_ppv_counts_outputs_longer_than_half_can_count()
