@@ -122,13 +122,7 @@ public class KFoldCrossValidator<T, TInput, TOutput> : CrossValidatorBase<T, TIn
             indices = [.. indices.OrderBy(x => Random.Next())];
         }
 
-        int foldSize = batchSize / Options.NumberOfFolds;
-        for (int i = 0; i < Options.NumberOfFolds; i++)
-        {
-            int[] validationIndices = [.. indices.Skip(i * foldSize).Take(foldSize)];
-            int[] trainIndices = [.. indices.Except(validationIndices)];
-
-            yield return (trainIndices, validationIndices);
-        }
+        // scikit-learn KFold: the first n % k folds get one extra row, so every row is tested exactly once
+        return FoldPartition.Contiguous(indices, Options.NumberOfFolds);
     }
 }

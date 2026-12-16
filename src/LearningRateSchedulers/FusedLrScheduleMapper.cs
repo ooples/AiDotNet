@@ -87,8 +87,9 @@ internal static class FusedLrScheduleMapper
             case CosineAnnealingWarmRestartsScheduler sgdr when Is<CosineAnnealingWarmRestartsScheduler>(sgdr):
                 return LrSchedule.CosineWarmRestarts(sgdr.BaseLearningRate, sgdr.T0, sgdr.TMult, sgdr.EtaMin);
             case OneCycleLRScheduler one when Is<OneCycleLRScheduler>(one):
-                return LrSchedule.OneCycleWithAnneal(one.MaxLearningRate, one.TotalSteps, one.PctStart, one.DivFactor, one.FinalDivFactor,
-                    one.Strategy == OneCycleLRScheduler.AnnealingStrategy.Linear ? OneCycleAnneal.Linear : OneCycleAnneal.Cosine);
+                // Reads the eager formula: it follows torch's phase ends (pct_start * total_steps - 1 and total_steps - 1)
+                // and anneals the warmup with the chosen strategy, which LrSchedule.OneCycleWithAnneal does not.
+                return new FormulaLrSchedule(one, one.CurrentLearningRate);
             case SequentialLRScheduler sequential when Is<SequentialLRScheduler>(sequential):
             {
                 // Each child steps only while active, from its own start, so each must be unstepped and mappable.

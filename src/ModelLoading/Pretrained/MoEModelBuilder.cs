@@ -66,6 +66,13 @@ public static class MoEModelBuilder<T>
         AiDotNet.Tensors.LinearAlgebra.StreamingStoreDtype weightStore, int warmupSequenceLength = 8)
         => BuildCore(config, weights, weightStore, warmupSequenceLength);
 
+    // Whether block p keeps its Mixtral router under mlp. (the transformers-5 layout) rather than block_sparse_moe.
+    private static bool UsesMlpMoePrefix(INamedTensorSource weights, string p)
+    {
+        var names = weights.TensorNames;
+        return !names.Contains(p + "block_sparse_moe.gate.weight") && names.Contains(p + "mlp.gate.weight");
+    }
+
     private static NeuralNetwork<T> BuildCore(HuggingFaceConfig config, INamedTensorSource weights,
         AiDotNet.Tensors.LinearAlgebra.StreamingStoreDtype? weightStore, int warmupSequenceLength)
     {
@@ -110,7 +117,7 @@ public static class MoEModelBuilder<T>
             var attention = new GroupedQueryAttentionLayer<T>(
                 sequenceLength: maxPos, embeddingDimension: hidden, numHeads: numHeads, numKVHeads: numKVHeads,
                 headDimension: explicitHeadDim ? headDim : null, useCausalMask: true);
-            attention.ConfigurePositionalEncoding(PositionalEncodingType.Rotary, config.RopeTheta, maxPos);
+            LlamaModelBuilder<T>.ConfigureRotary(attention, config, maxPos);
 
             var moe = new MoEFeedForwardLayer<T>(hidden, intermediate, numExperts, topK, new SiLUActivation<T>(),
                 sharedFfnDim: 0, normalizeTopK: normalizeTopK, packedExperts: packed);
@@ -220,7 +227,9 @@ public static class MoEModelBuilder<T>
             }
 
             // Router: [numExperts, hidden]. Experts: gate and up [ffn, hidden]; down [hidden, ffn].
-            string moePrefix = p + (olmoe ? "mlp." : "block_sparse_moe.");
+            // Transformers 5 saves Mixtral under mlp. (mlp.gate.weight + fused mlp.experts.gate_up_proj / down_proj, which
+            // FusedExpertSource exposes as mlp.experts.{e}.w1 / w3 / w2); earlier versions under block_sparse_moe.
+            string moePrefix = p + (olmoe || UsesMlpMoePrefix(weights, p) ? "mlp." : "block_sparse_moe.");
             string gateName = olmoe ? "gate_proj" : "w1", upName = olmoe ? "up_proj" : "w3", downName = olmoe ? "down_proj" : "w2";
             LlamaModelBuilder<T>.LoadDense(block.Moe.Router, weights, moePrefix + "gate.weight", outDim: numExperts, inDim: hidden, scratch);
             if (block.Moe.PackedExperts)

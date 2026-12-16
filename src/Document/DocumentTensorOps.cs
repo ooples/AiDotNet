@@ -476,4 +476,85 @@ internal static class DocumentTensorOps
         var centered = engine.TensorSubtract(flat, engine.TensorBroadcastTo(mean.Cast<T>(), shape));
         return engine.Reshape(engine.TensorDivide(centered, engine.TensorBroadcastTo(std.Cast<T>(), shape)), batch.Shape.ToArray());
     }
+
+    /// <summary>
+    /// Geometric reading order of page boxes: boxes are grouped into text lines by vertical overlap (a box joins a
+    /// line when its vertical overlap with the line is at least half the smaller of the two heights), lines are read
+    /// top to bottom and boxes left to right within a line. Unlike fixed-height row bands, two boxes on one line stay
+    /// on one line wherever the line falls on the page and whatever its height.
+    /// </summary>
+    /// <param name="boxes">Row-major <c>(x1, y1, x2, y2)</c> per box, <c>4 * count</c> values.</param>
+    /// <param name="count">Number of boxes.</param>
+    /// <returns>The box indices in reading order.</returns>
+    internal static int[] GeometricReadingOrder(double[] boxes, int count)
+    {
+        if (boxes is null) throw new ArgumentNullException(nameof(boxes));
+        if (count < 0 || boxes.Length < 4 * count)
+            throw new ArgumentException($"Expected {4 * count} box values, got {boxes.Length}.", nameof(boxes));
+        if (count == 0) return Array.Empty<int>();
+
+        double X1(int i) => Math.Min(boxes[4 * i], boxes[4 * i + 2]);
+        double Y1(int i) => Math.Min(boxes[4 * i + 1], boxes[4 * i + 3]);
+        double Y2(int i) => Math.Max(boxes[4 * i + 1], boxes[4 * i + 3]);
+        double X2(int i) => Math.Max(boxes[4 * i], boxes[4 * i + 2]);
+
+        // Visit boxes top-down so each line is seeded by its highest box.
+        var visit = Enumerable.Range(0, count).OrderBy(Y1).ThenBy(X1).ThenBy(i => i).ToArray();
+        var lineTop = new List<double>();
+        var lineBottom = new List<double>();
+        var lineMembers = new List<List<int>>();
+        foreach (int i in visit)
+        {
+            double top = Y1(i), bottom = Y2(i), height = bottom - top;
+            int best = -1;
+            double bestOverlap = 0;
+            for (int l = 0; l < lineMembers.Count; l++)
+            {
+                double overlap = Math.Min(lineBottom[l], bottom) - Math.Max(lineTop[l], top);
+                double required = 0.5 * Math.Min(height, lineBottom[l] - lineTop[l]);
+                if (overlap > 0 && overlap >= required && overlap > bestOverlap)
+                {
+                    best = l;
+                    bestOverlap = overlap;
+                }
+            }
+
+            if (best < 0)
+            {
+                lineTop.Add(top);
+                lineBottom.Add(bottom);
+                lineMembers.Add(new List<int> { i });
+            }
+            else
+            {
+                lineTop[best] = Math.Min(lineTop[best], top);
+                lineBottom[best] = Math.Max(lineBottom[best], bottom);
+                lineMembers[best].Add(i);
+            }
+        }
+
+        return Enumerable.Range(0, lineMembers.Count)
+            .OrderBy(l => lineTop[l])
+            .ThenBy(l => l)
+            .SelectMany(l => lineMembers[l].OrderBy(X1).ThenBy(X2).ThenBy(i => i))
+            .ToArray();
+    }
+
+    /// <summary>
+    /// <see cref="GeometricReadingOrder(double[], int)"/> for boxes held as <c>Vector&lt;T&gt;</c>
+    /// <c>(x1, y1, x2, y2)</c>; boxes are converted in one bulk cast rather than element by element. Entries without
+    /// four box values have no position on the page and follow the placed ones in their input order.
+    /// </summary>
+    internal static int[] GeometricReadingOrder<T>(IReadOnlyList<Vector<T>> boxes)
+    {
+        if (boxes is null) throw new ArgumentNullException(nameof(boxes));
+        if (boxes.Count == 0) return Array.Empty<int>();
+        var placed = Enumerable.Range(0, boxes.Count).Where(i => boxes[i] is { Length: >= 4 }).ToArray();
+        var unplaced = Enumerable.Range(0, boxes.Count).Where(i => boxes[i] is not { Length: >= 4 });
+        if (placed.Length == 0) return unplaced.ToArray();
+
+        var flat = placed.SelectMany(i => boxes[i].ToArray().Take(4)).ToArray();
+        var asDouble = new Tensor<T>(flat, new[] { placed.Length, 4 }).Cast<double>().ToArray();
+        return GeometricReadingOrder(asDouble, placed.Length).Select(k => placed[k]).Concat(unplaced).ToArray();
+    }
 }
