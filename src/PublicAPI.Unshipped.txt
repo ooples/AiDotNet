@@ -28410,3 +28410,31 @@ AiDotNet.Diffusion.Schedulers.DPMSolverSDEScheduler<T>.ScaleModelInput(AiDotNet.
 *REMOVED*AiDotNet.Audio.Features.ChromaOptions.NumOctaves.get -> int
 *REMOVED*AiDotNet.Audio.Features.ChromaOptions.NumOctaves.set -> void
 override AiDotNet.ComputerVision.Segmentation.Common.SegmentationModelBase<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.AsyncTransfers.get -> bool
+*REMOVED*AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.AsyncTransfers.set -> void
+*REMOVED*AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.BatchSizeGpu.get -> int
+*REMOVED*AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.BatchSizeGpu.set -> void
+*REMOVED*AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.GpuConfig.get -> AiDotNet.Engines.GpuAccelerationConfig!
+*REMOVED*AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.GpuConfig.set -> void
+*REMOVED*AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.MinPointsForGpu.get -> int
+*REMOVED*AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.MinPointsForGpu.set -> void
+*REMOVED*AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.NumStreams.get -> int
+*REMOVED*AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.NumStreams.set -> void
+*REMOVED*AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.ParallelDerivativeComputation.get -> bool
+*REMOVED*AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.ParallelDerivativeComputation.set -> void
+*REMOVED*AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.UseMixedPrecision.get -> bool
+*REMOVED*AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.UseMixedPrecision.set -> void
+*REMOVED*AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.UsePinnedMemory.get -> bool
+*REMOVED*AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.UsePinnedMemory.set -> void
+*REMOVED*static AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.CpuOnly.get -> AiDotNet.PhysicsInformed.GpuPINNTrainingOptions!
+*REMOVED*static AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.Default.get -> AiDotNet.PhysicsInformed.GpuPINNTrainingOptions!
+*REMOVED*static AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.HighEnd.get -> AiDotNet.PhysicsInformed.GpuPINNTrainingOptions!
+*REMOVED*static AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.LowMemory.get -> AiDotNet.PhysicsInformed.GpuPINNTrainingOptions!
+*REMOVED*AiDotNet.PhysicsInformed.GpuPINNTrainer<T>.Train(AiDotNet.Tensors.LinearAlgebra.Tensor<T>? dataInputs = null, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? dataOutputs = null, int epochs = 10000, double learningRate = 0.001, bool verbose = true) -> AiDotNet.PhysicsInformed.GpuTrainingHistory<T>!
+*REMOVED*AiDotNet.Safety.Audio.WatermarkVoiceProtector<T>.WatermarkVoiceProtector(double watermarkStrength = 0.01, int watermarkKey = 42, int sampleRate = 16000) -> void
+*REMOVED*AiDotNet.Safety.Text.ClassifierToxicityDetector<T>.ClassifierToxicityDetector(double threshold = 0.5, int featureDim = 256) -> void
+AiDotNet.PhysicsInformed.GpuPINNTrainer<T>.Train(AiDotNet.Tensors.LinearAlgebra.Tensor<T>? dataInputs = null, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? dataOutputs = null, int epochs = 10000, double? learningRate = null) -> AiDotNet.PhysicsInformed.GpuTrainingHistory<T>!
+AiDotNet.Safety.Audio.WatermarkVoiceProtector<T>.WatermarkVoiceProtector(double watermarkStrength = 0.1, int watermarkKey = 42, int sampleRate = 16000) -> void
+AiDotNet.Safety.Text.ClassifierToxicityDetector<T>.ClassifierToxicityDetector(double threshold = 0.5) -> void
+AiDotNet.Safety.Audio.WatermarkDeepfakeDetector<T>.WatermarkDeepfakeDetector(System.Collections.Generic.IReadOnlyList<AiDotNet.Safety.Watermarking.IAudioWatermarker<T>!>! watermarkers, double threshold = 0.5, int sampleRate = 16000) -> void
+AiDotNet.PhysicsInformed.NeuralOperators.GraphNeuralOperator<T>.SetAdjacencyMatrix(AiDotNet.Tensors.LinearAlgebra.Tensor<T>? adjacencyMatrix) -> void
