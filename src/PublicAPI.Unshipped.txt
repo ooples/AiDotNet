@@ -28476,3 +28476,7 @@ AiDotNet.NeuralNetworks.Options.GloVeOptions.WindowSize.get -> int
 AiDotNet.NeuralNetworks.Options.GloVeOptions.WindowSize.set -> void
 AiDotNet.NeuralNetworks.Options.GloVeOptions.XMax.get -> double
 AiDotNet.NeuralNetworks.Options.GloVeOptions.XMax.set -> void
+*REMOVED*AiDotNet.Models.Options.DARTOptions.SampleDroppedTreesProbability.get -> double
+*REMOVED*AiDotNet.Models.Options.DARTOptions.SampleDroppedTreesProbability.set -> void
+AiDotNet.Models.Options.DARTOptions.SkipDropRate.get -> double
+AiDotNet.Models.Options.DARTOptions.SkipDropRate.set -> void
