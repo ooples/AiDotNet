@@ -159,6 +159,84 @@ public sealed class SafetensorsFile : INamedTensorSource
         }
     }
 
+    /// <summary>
+    /// Reads elements <c>[elementOffset, elementOffset + count)</c> of a float tensor (F64, F32, F16, BF16, row-major) as
+    /// <see cref="double"/>, reading only that window of the payload. A caller that needs one slice of a tensor too large
+    /// for a single array (a fused multi-gigabyte expert bank) reads just the slice.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">The window lies outside the tensor.</exception>
+    /// <exception cref="NotSupportedException">The dtype is not a supported float type.</exception>
+    /// <exception cref="InvalidDataException">The tensor's byte range is outside the payload or not whole elements.</exception>
+    internal double[] ReadAsDouble(string name, long elementOffset, int count)
+    {
+        var tensor = Require(name);
+        int size = tensor.DataType switch
+        {
+            "F64" => 8,
+            "F32" => 4,
+            "F16" => 2,
+            "BF16" => 2,
+            _ => throw new NotSupportedException(
+                $"Reading dtype '{tensor.DataType}' as double is not supported; use GetRawBytes for raw access."),
+        };
+        if (tensor.EndByte > _payloadLength)
+            throw new InvalidDataException($"Tensor '{tensor.Name}' has a byte range outside the file payload.");
+        if (tensor.ByteLength % size != 0)
+            throw new InvalidDataException(
+                $"Tensor '{tensor.Name}' has byte length {tensor.ByteLength}, which is not a whole multiple " +
+                $"of the {size}-byte '{tensor.DataType}' element size.");
+        long total = tensor.ByteLength / size;
+        if (elementOffset < 0 || count < 0 || elementOffset > total - count)
+            throw new ArgumentOutOfRangeException(nameof(elementOffset),
+                $"Elements [{elementOffset}, {elementOffset + count}) lie outside tensor '{tensor.Name}' of {total} elements.");
+
+        var bytes = ReadPayloadBytes(tensor, _dataStart + tensor.BeginByte + elementOffset * size, checked(count * size));
+        var result = new double[count];
+        switch (size)
+        {
+            case 8: for (int i = 0; i < count; i++) result[i] = BitConverter.ToDouble(bytes, i * 8); break;
+            case 4: for (int i = 0; i < count; i++) result[i] = BitConverter.ToSingle(bytes, i * 4); break;
+            default:
+                if (tensor.DataType == "F16")
+                    for (int i = 0; i < count; i++) result[i] = HalfToFloat(BitConverter.ToUInt16(bytes, i * 2));
+                else
+                    for (int i = 0; i < count; i++) result[i] = BFloat16ToFloat(BitConverter.ToUInt16(bytes, i * 2));
+                break;
+        }
+        return result;
+    }
+
+    // Reads `length` bytes at absolute position `start` of the backing data (already validated against the payload).
+    private byte[] ReadPayloadBytes(SafetensorsTensor tensor, long start, int length)
+    {
+        var result = new byte[length];
+        if (_data is { } data)
+        {
+            Array.Copy(data, checked((int)start), result, 0, length);
+            return result;
+        }
+
+        if (_stream is { } stream)
+        {
+            lock (_streamGate)
+            {
+                stream.Seek(start, SeekOrigin.Begin);
+                var read = 0;
+                while (read < length)
+                {
+                    var n = stream.Read(result, read, length - read);
+                    if (n <= 0)
+                        throw new InvalidDataException(
+                            $"safetensors stream ended before tensor '{tensor.Name}' was fully read.");
+                    read += n;
+                }
+            }
+            return result;
+        }
+
+        throw new InvalidOperationException("The safetensors file has no backing data source.");
+    }
+
     /// <summary>Receives one decoded run of a tensor's values: the index of the run's first element and the values.</summary>
     internal delegate void DecodedChunk(int offset, ReadOnlySpan<double> values);
 

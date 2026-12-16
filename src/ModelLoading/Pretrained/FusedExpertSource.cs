@@ -84,27 +84,55 @@ internal sealed class FusedExpertSource : INamedTensorSource
         if (!_slices.TryGetValue(name, out var slice))
             return _inner.ReadAsDouble(name);
 
-        // Experts are read in order, so keep the last fused tensor instead of re-reading it once per expert.
-        if (!string.Equals(_cachedName, slice.Fused, StringComparison.Ordinal))
+        int part = slice.Part / _numExperts, expert = slice.Part % _numExperts;
+
+        // A safetensors-backed fused tensor is read one expert window at a time: a whole bank can exceed the
+        // largest single array (a bf16 gate_up_proj of [8, 32768, 6144] is 3 GiB) even though one expert fits.
+        if (SafetensorsFileOf(slice.Fused) is { } file && file.Get(slice.Fused) is { } descriptor)
         {
-            _cached = _inner.ReadAsDouble(slice.Fused);
+            var (windowStart, windowCount) = ExpertWindow(slice.Fused, descriptor.ElementCount, part, expert);
+            return file.ReadAsDouble(slice.Fused, windowStart, windowCount);
+        }
+
+        // Other sources: experts are read in order, so keep the last fused tensor instead of re-reading it once per expert.
+        var full = _cached;
+        if (full is null || !string.Equals(_cachedName, slice.Fused, StringComparison.Ordinal))
+        {
+            full = _inner.ReadAsDouble(slice.Fused);
+            _cached = full;
             _cachedName = slice.Fused;
         }
-        var full = _cached!;
-        int part = slice.Part / _numExperts, expert = slice.Part % _numExperts;
-        if (full.Length % _numExperts != 0)
-            throw new InvalidDataException($"Fused tensor '{slice.Fused}' has {full.Length} elements, not a multiple of {_numExperts} experts.");
-        int perExpert = full.Length / _numExperts;
-        int start = expert * perExpert, count = perExpert;
-        if (part < 2)
-        {
-            if (perExpert % 2 != 0)
-                throw new InvalidDataException($"Fused tensor '{slice.Fused}' cannot split {perExpert} elements per expert into gate and up halves.");
-            count = perExpert / 2;
-            start += part * count;
-        }
+        var (start, count) = ExpertWindow(slice.Fused, full.LongLength, part, expert);
         var result = new double[count];
         Array.Copy(full, start, result, 0, count);
         return result;
+    }
+
+    // The safetensors file holding `name`, when the wrapped source is one (directly or as a shard set).
+    private SafetensorsFile? SafetensorsFileOf(string name) => _inner switch
+    {
+        SafetensorsFile file => file,
+        ShardedSafetensorsSource sharded => sharded.FileOf(name),
+        _ => null,
+    };
+
+    // The element window of one expert's part (0 = gate half of gate_up, 1 = up half, 2 = down) in a fused tensor of
+    // `total` elements laid out [E, ...].
+    private (long Start, int Count) ExpertWindow(string fused, long total, int part, int expert)
+    {
+        if (total % _numExperts != 0)
+            throw new InvalidDataException($"Fused tensor '{fused}' has {total} elements, not a multiple of {_numExperts} experts.");
+        long perExpert = total / _numExperts;
+        long start = expert * perExpert, count = perExpert;
+        if (part < 2)
+        {
+            if (perExpert % 2 != 0)
+                throw new InvalidDataException($"Fused tensor '{fused}' cannot split {perExpert} elements per expert into gate and up halves.");
+            count = perExpert / 2;
+            start += part * count;
+        }
+        if (count > int.MaxValue)
+            throw new InvalidDataException($"Fused tensor '{fused}' has {count} elements per expert slice, more than one array holds.");
+        return (start, (int)count);
     }
 }
