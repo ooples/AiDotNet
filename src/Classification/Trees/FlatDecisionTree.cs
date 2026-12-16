@@ -84,6 +84,42 @@ internal sealed class FlatDecisionTree<T>
     private static DecisionNode<T> RightOf(DecisionNode<T> node) =>
         node.Right ?? throw new InvalidOperationException("node.Right is null where it is required.");
 
+    /// <summary>The length every leaf's probabilities share, or null when the leaves differ.</summary>
+    public int? LeafWidth
+    {
+        get
+        {
+            if (_leaves.Count == 0) return null;
+            int width = _leaves[0].Length;
+            foreach (var leaf in _leaves)
+            {
+                if (leaf.Length != width) return null;
+            }
+
+            return width;
+        }
+    }
+
+    /// <summary>
+    /// The class probabilities of every row of <paramref name="input"/>: each row walks the flat tree and copies its
+    /// leaf's probabilities, the same leaf (and so the same values) the recursive traversal reaches. Only exact for
+    /// <c>double</c> and <c>float</c> features (see the remarks on the type).
+    /// </summary>
+    public Matrix<T> PredictLeaves(Matrix<T> input, int width)
+    {
+        int rows = input.Rows;
+        int columns = input.Columns;
+        double[] data = Tensor<T>.FromMatrix(input).Cast<double>().ToArray();
+        var result = new Matrix<T>(rows, width);
+        var target = result.AsWritableSpan();
+        for (int r = 0; r < rows; r++)
+        {
+            Leaf(data, r * columns).AsSpan().Slice(0, width).CopyTo(target.Slice(r * width, width));
+        }
+
+        return result;
+    }
+
     /// <summary>The class probabilities of the leaf reached by the row starting at <paramref name="offset"/>.</summary>
     public Vector<T> Leaf(double[] rows, int offset)
     {

@@ -137,6 +137,11 @@ public partial class KNeighborsClassifier<T> : ProbabilisticClassifierBase<T>
             return new Matrix<T>(input.Rows, NumClasses);
         }
 
+        if (NeighborSearch.Supports<T>(Options.Metric))
+        {
+            return PredictProbabilitiesDirect(input, _xTrain);
+        }
+
         // Process query rows in blocks so the [rows, train, features] distance tensor stays bounded
         int perRow = Math.Max(1, _xTrain.Rows * Math.Max(1, _xTrain.Columns));
         int batch = Math.Max(1, (1 << 22) / perRow);
@@ -153,12 +158,58 @@ public partial class KNeighborsClassifier<T> : ProbabilisticClassifierBase<T>
     }
 
     /// <summary>
+    /// Class probabilities for <c>double</c> and <c>float</c> features under every metric but cosine: an exact
+    /// brute-force search (<see cref="NeighborSearch"/>) that keeps only a block's <c>[queries, train]</c> distances,
+    /// then the same weighted vote as the general path.
+    /// </summary>
+    /// <remarks>
+    /// The general path subtracted every training row from every query in one <c>[queries, train, features]</c>
+    /// tensor and then ran k full passes over the distances to pick the neighbors: 100x to 370x scikit-learn's
+    /// predict time (#2952). Here each distance is accumulated without being stored per feature, and the neighbors
+    /// are chosen with a size-k heap; the chosen neighbors, their order and therefore the votes are the ones the
+    /// general path picks.
+    /// </remarks>
+    private Matrix<T> PredictProbabilitiesDirect(Matrix<T> input, Matrix<T> xTrain)
+    {
+        int n = xTrain.Rows;
+        int features = xTrain.Columns;
+        if (input.Columns != features)
+        {
+            throw new ArgumentException(
+                $"The input has {input.Columns} features but the model was trained on {features}.", nameof(input));
+        }
+
+        int k = Math.Min(Options.NNeighbors, n);
+        double[] train = NeighborSearch.RowMajor(xTrain);
+        double[] queries = NeighborSearch.RowMajor(input);
+        bool single = typeof(T) == typeof(float);
+
+        // Blocks of queries whose [rows, train] distances stay within 2^21 doubles (16 MB).
+        int batch = Math.Max(1, Math.Min(input.Rows, (1 << 21) / Math.Max(1, n)));
+        var buffer = new double[batch * n];
+        var blocks = new List<Tensor<T>>();
+        for (int start = 0; start < input.Rows; start += batch)
+        {
+            int rows = Math.Min(batch, input.Rows - start);
+            var indices = new int[rows * k];
+            var distances = new double[rows * k];
+            NeighborSearch.Nearest(
+                queries, start, rows, train, n, features, k, Options.Metric, Options.P, single, buffer, indices, distances);
+            blocks.Add(Vote(
+                rows, k, new Tensor<int>(indices, new[] { rows, k }),
+                new Tensor<double>(distances, new[] { rows, k }).Cast<T>()));
+        }
+
+        var probabilities = blocks.Count == 1 ? blocks[0] : Engine.TensorConcatenate(blocks.ToArray(), 0);
+        return probabilities.ToMatrix();
+    }
+
+    /// <summary>
     /// Predicts class probabilities for a block of query rows.
     /// </summary>
     private Tensor<T> PredictBlockProbabilities(Tensor<T> queries)
     {
         var xTrain = _xTrain ?? throw new InvalidOperationException("_xTrain has not been initialized.");
-        var yTrain = _yTrain ?? throw new InvalidOperationException("_yTrain has not been initialized.");
         var engine = Engine;
 
         int rows = queries.Shape[0];
@@ -169,6 +220,17 @@ public partial class KNeighborsClassifier<T> : ProbabilisticClassifierBase<T>
         int k = Math.Min(Options.NNeighbors, n);
         var nearestIndices = SelectNearest(distances, k);
         var nearestDistances = engine.TensorTakeAlongDim(distances, nearestIndices, 1);
+        return Vote(rows, k, nearestIndices, nearestDistances);
+    }
+
+    /// <summary>
+    /// The class probabilities of <paramref name="rows"/> queries from their k nearest training samples
+    /// (<c>[rows, k]</c> indices and distances): each neighbor votes for its class with its weight.
+    /// </summary>
+    private Tensor<T> Vote(int rows, int k, Tensor<int> nearestIndices, Tensor<T> nearestDistances)
+    {
+        var yTrain = _yTrain ?? throw new InvalidOperationException("_yTrain has not been initialized.");
+        var engine = Engine;
         var nearest = nearestIndices.Reshape(rows * k);
 
         // Compute weighted votes: sum of weights of the neighbors of each class

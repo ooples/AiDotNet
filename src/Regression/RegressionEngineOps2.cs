@@ -94,9 +94,130 @@ internal static class RegressionEngineOps2
             engine.TensorBroadcastTo(Tensor<T>.FromVector(scales).Reshape(new[] { 1, columns }), new[] { design.Rows, columns }))
             .ToMatrix();
 
-        var solution = engine.Divide(
-            new AiDotNet.DecompositionMethods.MatrixDecomposition.SvdDecomposition<T>(scaled).Solve(target), scales);
+        var solution = engine.Divide(SolveScaledLeastSquares(scaled, target), scales);
         return solution;
+    }
+
+    /// <summary>
+    /// The SVD pseudo-inverse solution of <c>scaled * b = target</c>, through a thin QR factorization when the
+    /// design has more rows than columns.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A full SVD of an m x d design builds an m x m left factor: O(m^2) memory and, with the dense Householder
+    /// matrices the bidiagonalization used, O(d m^3) time -- 18.5 GB and 10 s for a 4,000 x 20 fit (#2952). Least
+    /// squares never needs that factor. With <c>X = Q R</c> (Q m x d with orthonormal columns, R d x d upper
+    /// triangular), <c>X+ = R+ Q'</c>, so the minimum-norm solution is the SVD pseudo-inverse of the small R applied
+    /// to <c>Q' target</c>. R has exactly X's singular values (Q is an isometry), so the same rank cutoff decides
+    /// which directions count, and the answer is the one the full SVD gave to rounding. This is LAPACK's
+    /// <c>gelsd</c> route for tall problems (QR first, then the SVD of R): O(m d^2) time and O(m d) memory.
+    /// </para>
+    /// <para>
+    /// The reflectors are applied in place as vectors (never as matrices) in double precision, and only R and
+    /// <c>Q' target</c> are kept.
+    /// </para>
+    /// </remarks>
+    private static Vector<T> SolveScaledLeastSquares<T>(Matrix<T> scaled, Vector<T> target)
+    {
+        int rows = scaled.Rows;
+        int columns = scaled.Columns;
+        if (rows <= columns)
+        {
+            return new AiDotNet.DecompositionMethods.MatrixDecomposition.SvdDecomposition<T>(scaled).Solve(target);
+        }
+
+        double[] rowMajor = Tensor<T>.FromMatrix(scaled).Cast<double>().ToArray();
+        double[] rhs = target.AsTensor().Cast<double>().ToArray();
+        var (r, projected) = ThinHouseholderQr(rowMajor, rows, columns, rhs);
+
+        // The cutoff the full SVD of the m x d design used (max(m, d) * eps relative to the largest singular value).
+        double relativeTolerance = Math.Max(rows, columns) * 2.220446049250313e-16;
+        var rMatrix = new Tensor<double>(r, new[] { columns, columns }).Cast<T>().ToMatrix();
+        var qtb = new Tensor<double>(projected, new[] { columns }).Cast<T>().ToVector();
+        return new AiDotNet.DecompositionMethods.MatrixDecomposition.SvdDecomposition<T>(
+            rMatrix, relativeTolerance: relativeTolerance).Solve(qtb);
+    }
+
+    /// <summary>
+    /// Householder QR of a tall rows x columns matrix (row-major in <paramref name="rowMajor"/>): the columns x
+    /// columns upper-triangular R (row-major) and the first <c>columns</c> entries of <c>Q' rhs</c>.
+    /// </summary>
+    internal static (double[] R, double[] Projected) ThinHouseholderQr(double[] rowMajor, int rows, int columns, double[] rhs)
+    {
+        // Column-major working copy, so every reflector sweeps contiguous memory.
+        var a = new double[rows * columns];
+        for (int i = 0; i < rows; i++)
+        {
+            int source = i * columns;
+            for (int j = 0; j < columns; j++) a[j * rows + i] = rowMajor[source + j];
+        }
+
+        var b = (double[])rhs.Clone();
+        var v = new double[rows];
+        int steps = Math.Min(rows, columns);
+        for (int k = 0; k < steps; k++)
+        {
+            int column = k * rows;
+            double scale = 0.0;
+            for (int i = k; i < rows; i++) scale = Math.Max(scale, Math.Abs(a[column + i]));
+            if (scale == 0.0)
+            {
+                continue;
+            }
+
+            // The column's norm below the diagonal, scaled against overflow and underflow.
+            double sum = 0.0;
+            for (int i = k; i < rows; i++)
+            {
+                double value = a[column + i] / scale;
+                sum += value * value;
+            }
+
+            double norm = scale * Math.Sqrt(sum);
+            double head = a[column + k];
+            double diagonal = head >= 0.0 ? -norm : norm;
+
+            // v = x - diagonal * e1; the reflector is I - 2 v v' / (v' v).
+            v[k] = head - diagonal;
+            double vv = v[k] * v[k];
+            for (int i = k + 1; i < rows; i++)
+            {
+                v[i] = a[column + i];
+                vv += v[i] * v[i];
+            }
+
+            if (vv == 0.0)
+            {
+                continue;
+            }
+
+            double factor = 2.0 / vv;
+            for (int j = k + 1; j < columns; j++)
+            {
+                int other = j * rows;
+                double dot = 0.0;
+                for (int i = k; i < rows; i++) dot += v[i] * a[other + i];
+                double coefficient = factor * dot;
+                for (int i = k; i < rows; i++) a[other + i] -= coefficient * v[i];
+            }
+
+            double rhsDot = 0.0;
+            for (int i = k; i < rows; i++) rhsDot += v[i] * b[i];
+            double rhsCoefficient = factor * rhsDot;
+            for (int i = k; i < rows; i++) b[i] -= rhsCoefficient * v[i];
+
+            a[column + k] = diagonal;
+        }
+
+        var r = new double[columns * columns];
+        for (int i = 0; i < columns; i++)
+        {
+            for (int j = i; j < columns; j++) r[i * columns + j] = a[j * rows + i];
+        }
+
+        var projected = new double[columns];
+        Array.Copy(b, projected, columns);
+        return (r, projected);
     }
 
     /// <summary>

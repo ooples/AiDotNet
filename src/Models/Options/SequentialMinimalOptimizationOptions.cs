@@ -28,6 +28,7 @@ public class SequentialMinimalOptimizationOptions : ModelOptions
         Tolerance = other.Tolerance;
         StepEpsilon = other.StepEpsilon;
         RestrictPairsToSameLabel = other.RestrictPairsToSameLabel;
+        KernelCacheMegabytes = other.KernelCacheMegabytes;
     }
 
     /// <summary>
@@ -103,4 +104,11 @@ public class SequentialMinimalOptimizationOptions : ModelOptions
     /// </para>
     /// </remarks>
     public bool RestrictPairsToSameLabel { get; set; } = false;
+
+    /// <summary>
+    /// The memory, in megabytes, the solver may spend keeping rows of the kernel matrix it has computed (LIBSVM's
+    /// <c>cache_size</c>, default 200). The support-vector models set it from their own <c>CacheSize</c> option.
+    /// It changes how often the kernel is evaluated, never the solution.
+    /// </summary>
+    internal double KernelCacheMegabytes { get; set; } = 200.0;
 }

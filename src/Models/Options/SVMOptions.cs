@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
 
 namespace AiDotNet.Models.Options;
@@ -222,5 +223,6 @@ public class SVMOptions<T> : ClassifierOptions<T>
     /// <value>
     /// The cache size in megabytes. Default is 200.
     /// </value>
+    [OptionBehaviourExempt("Bounds the kernel-row cache of the SMO solver only: every cache size gives the same multipliers, so a fit cannot show it.")]
     public double CacheSize { get; set; } = 200.0;
 }

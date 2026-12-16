@@ -157,8 +157,15 @@ public sealed class SequentialMinimalOptimizationSolver<T>
         }
 
         // Q_ij = y_i · y_j · K(point(i), point(j)).
+        var labelArray = labels.ToArray();
         T Q(int i, int j) => NumOps.Multiply(
-            NumOps.Multiply(labels[i], labels[j]), kernel(kernelIndex(i), kernelIndex(j)));
+            NumOps.Multiply(labelArray[i], labelArray[j]), kernel(kernelIndex(i), kernelIndex(j)));
+
+        // Rows of Q are computed once and kept, up to the configured memory (LIBSVM's kernel cache): an iteration
+        // reads the rows of its two multipliers, and the same multipliers come back again and again, so without the
+        // cache every entry of Q was evaluated more than once (1.5 to 2.4 * n^2 kernel calls, #2952). Q is symmetric
+        // (K is, and the labels are +-1), so row i also serves column i.
+        var rows = new KernelRowCache(n, _options.KernelCacheMegabytes, Q);
 
         // Gradient of the dual: G_i = Σ_j Q_ij·α_j + p_i. This is the quantity every decision
         // below is made from, and it is what generalizes the classification "error" to the other
@@ -173,8 +180,7 @@ public sealed class SequentialMinimalOptimizationSolver<T>
             var startingAlphas = new Tensor<T>(new[] { n }, new Vector<T>(alphas));
             foreach (int j in Engine.TensorNonzero(Engine.TensorNotEquals(startingAlphas, NumOps.Zero)).ToArray())
             {
-                var column = new T[n];
-                for (int i = 0; i < n; i++) column[i] = Q(i, j);
+                var column = rows.Row(j);
                 gradientTensor = Engine.TensorAdd(
                     gradientTensor, Engine.TensorMultiplyScalar(new Tensor<T>(new[] { n }, new Vector<T>(column)), alphas[j]));
             }
@@ -195,7 +201,7 @@ public sealed class SequentialMinimalOptimizationSolver<T>
         while (iterations < _options.MaxIterations)
         {
             var pair = SelectWorkingSet(
-                ToDoubles(alphas), labelDoubles, ToDoubles(gradient), upperValues, diagonal, Q, n,
+                ToDoubles(alphas), labelDoubles, ToDoubles(gradient), upperValues, diagonal, rows, n,
                 _options.RestrictPairsToSameLabel);
 
             // LIBSVM's stopping rule: stop once the maximal violation is below the tolerance, or when no
@@ -208,7 +214,7 @@ public sealed class SequentialMinimalOptimizationSolver<T>
             int i = pair.Up;
             int j = pair.Down;
 
-            if (!TakeStep(i, j, Q, alphas, labels, gradient, upperBounds, epsilon, n))
+            if (!TakeStep(i, j, diagonalEntries, rows, alphas, labels, gradient, upperBounds, epsilon, n))
             {
                 break;
             }
@@ -249,7 +255,7 @@ public sealed class SequentialMinimalOptimizationSolver<T>
     /// </remarks>
     private static (int Up, int Down, double Gap, bool Found) SelectWorkingSet(
         double[] alpha, double[] y, double[] g, double[] upper, double[] diagonal,
-        Func<int, int, T> q, int n, bool sameLabel)
+        KernelRowCache q, int n, bool sameLabel)
     {
         if (n == 0) return (-1, -1, 0.0, false);
 
@@ -272,8 +278,8 @@ public sealed class SequentialMinimalOptimizationSolver<T>
             }
         }
 
-        double[]? rowPositive = upPositive >= 0 ? KernelRow(q, upPositive, n) : null;
-        double[]? rowNegative = sameLabel && upNegative >= 0 ? KernelRow(q, upNegative, n) : null;
+        double[]? rowPositive = upPositive >= 0 ? q.RowAsDoubles(upPositive) : null;
+        double[]? rowNegative = sameLabel && upNegative >= 0 ? q.RowAsDoubles(upNegative) : null;
 
         // Second multiplier: the largest objective decrease -b^2/a among those that can decrease.
         int down = -1;
@@ -321,14 +327,6 @@ public sealed class SequentialMinimalOptimizationSolver<T>
         return (up, down, gap, true);
     }
 
-    // Q_it for every t, as doubles.
-    private static double[] KernelRow(Func<int, int, T> q, int i, int n)
-    {
-        var row = new T[n];
-        for (int t = 0; t < n; t++) row[t] = q(i, t);
-        return ToDoubles(row);
-    }
-
     private static double[] ToDoubles(T[] values)
         => new Tensor<T>(new[] { values.Length }, new Vector<T>(values)).Cast<double>().ToArray();
 
@@ -350,7 +348,8 @@ public sealed class SequentialMinimalOptimizationSolver<T>
     private bool TakeStep(
         int i,
         int j,
-        Func<int, int, T> q,
+        T[] diagonal,
+        KernelRowCache rows,
         T[] alphas,
         Vector<T> labels,
         T[] gradient,
@@ -373,11 +372,14 @@ public sealed class SequentialMinimalOptimizationSolver<T>
         //
         // A non-positive value after that means the kernel is genuinely not positive definite;
         // LIBSVM substitutes a small positive number so the step stays well defined.
+        // Both rows are held for the whole step (the cache never evicts the two most recent rows).
+        T[] columnI = rows.Row(i);
+        T[] columnJ = rows.Row(j);
         T curvature = NumOps.Subtract(
-            NumOps.Add(q(i, i), q(j, j)),
+            NumOps.Add(diagonal[i], diagonal[j]),
             NumOps.Multiply(
                 NumOps.FromDouble(2.0),
-                NumOps.Multiply(NumOps.Multiply(yi, yj), q(i, j))));
+                NumOps.Multiply(NumOps.Multiply(yi, yj), columnI[j])));
 
         if (!NumOps.GreaterThan(curvature, NumOps.Zero))
         {
@@ -471,15 +473,7 @@ public sealed class SequentialMinimalOptimizationSolver<T>
         alphas[j] = newAlphaJ;
 
         // Incremental gradient update — the reason each iteration costs O(n) rather than O(n²).
-        // The kernel is read in the same order as before (column i then column j for each k).
-        var columnI = new T[n];
-        var columnJ = new T[n];
-        for (int k = 0; k < n; k++)
-        {
-            columnI[k] = q(k, i);
-            columnJ[k] = q(k, j);
-        }
-
+        // Column i of the symmetric Q is its row i.
         var change = Engine.TensorAdd(
             Engine.TensorMultiplyScalar(new Tensor<T>(new[] { n }, new Vector<T>(columnI)), changeI),
             Engine.TensorMultiplyScalar(new Tensor<T>(new[] { n }, new Vector<T>(columnJ)), changeJ));
@@ -610,4 +604,92 @@ public sealed class SequentialMinimalOptimizationSolver<T>
     private static T Max(T left, T right) => NumOps.GreaterThan(left, right) ? left : right;
 
     private static T Clamp(T value, T low, T high) => Min(Max(value, low), high);
+    /// <summary>
+    /// Rows of Q kept in least-recently-used order within a memory budget, each with its double copy for the
+    /// working-set selection. Arrays of evicted rows are reused, so a solve allocates only while the cache fills.
+    /// </summary>
+    private sealed class KernelRowCache
+    {
+        private readonly int _n;
+        private readonly int _capacity;
+        private readonly Func<int, int, T> _q;
+        private readonly Dictionary<int, LinkedListNode<Entry>> _byRow = new();
+        private readonly LinkedList<Entry> _recency = new();
+
+        private sealed class Entry
+        {
+            internal Entry(int row, T[] values, double[] doubles)
+            {
+                Row = row;
+                Values = values;
+                Doubles = doubles;
+            }
+
+            internal int Row;
+            internal readonly T[] Values;
+            internal readonly double[] Doubles;
+        }
+
+        internal KernelRowCache(int n, double megabytes, Func<int, int, T> q)
+        {
+            _n = n;
+            _q = q;
+            // Bytes per cached row: the T values and their double copy.
+            long perRow = Math.Max(1L, (long)n * (ElementBytes() + sizeof(double)));
+            double budget = double.IsNaN(megabytes) || megabytes < 0.0 ? 0.0 : megabytes * 1024.0 * 1024.0;
+            long rows = (long)Math.Min(budget / perRow, int.MaxValue);
+            // Two rows are always kept: a step reads the rows of both of its multipliers at once.
+            _capacity = (int)Math.Max(2L, Math.Min(rows, Math.Max(n, 2)));
+        }
+
+        internal T[] Row(int i) => Fetch(i).Values;
+
+        internal double[] RowAsDoubles(int i) => Fetch(i).Doubles;
+
+        private Entry Fetch(int i)
+        {
+            if (_byRow.TryGetValue(i, out var node))
+            {
+                if (!ReferenceEquals(_recency.First, node))
+                {
+                    _recency.Remove(node);
+                    _recency.AddFirst(node);
+                }
+
+                return node.Value;
+            }
+
+            Entry entry;
+            if (_byRow.Count >= _capacity && _recency.Last is { } oldest)
+            {
+                _recency.RemoveLast();
+                _byRow.Remove(oldest.Value.Row);
+                entry = oldest.Value;
+                entry.Row = i;
+                node = oldest;
+            }
+            else
+            {
+                entry = new Entry(i, new T[_n], new double[_n]);
+                node = new LinkedListNode<Entry>(entry);
+            }
+
+            var values = entry.Values;
+            for (int t = 0; t < _n; t++) values[t] = _q(i, t);
+            if (_n > 0)
+            {
+                new Tensor<T>(new[] { _n }, new Vector<T>(values)).Cast<double>().AsSpan().CopyTo(entry.Doubles);
+            }
+
+            _recency.AddFirst(node);
+            _byRow[i] = node;
+            return entry;
+        }
+
+        private static int ElementBytes()
+            => typeof(T) == typeof(float) || typeof(T) == typeof(int) ? 4
+                : typeof(T) == typeof(decimal) ? 16
+                : typeof(T) == typeof(Half) ? 2
+                : 8;
+    }
 }
