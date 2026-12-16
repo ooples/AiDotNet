@@ -106,16 +106,8 @@ public class BALD<T> : IActiveLearningStrategy<T>
 
         var numSamples = unlabeledPool.Shape[0];
 
-        // Perform multiple forward passes (simulating MC Dropout)
-        // In a real implementation, this would enable dropout during inference
-        // Here we simulate by adding noise to predictions
-        var mcPredictions = new List<Tensor<T>>();
-        for (int m = 0; m < _numMcSamples; m++)
-        {
-            var predictions = model.Predict(unlabeledPool);
-            // Simulate dropout effect by adding scaled noise
-            mcPredictions.Add(AddDropoutNoise(predictions, _dropoutRate, m));
-        }
+        // Monte Carlo dropout forward passes through the model itself (Houlsby et al. 2011; Gal et al. 2017)
+        var mcPredictions = McDropoutSampler.Sample(model, unlabeledPool, _numMcSamples, _dropoutRate, Name);
 
         var numClasses = mcPredictions[0].Length / numSamples;
         var mcProbs = ActiveLearningEngineOps.SoftmaxAll(mcPredictions, numSamples, numClasses);
@@ -123,37 +115,6 @@ public class BALD<T> : IActiveLearningStrategy<T>
 
         UpdateStatistics(scores);
         return scores;
-    }
-
-    /// <summary>
-    /// Adds simulated dropout noise to predictions.
-    /// In a full implementation, this would use actual MC Dropout in the model.
-    /// </summary>
-    private Tensor<T> AddDropoutNoise(Tensor<T> predictions, double dropoutRate, int seed)
-    {
-        var random = RandomHelper.CreateSeededRandom(seed);
-        var noisyPredictions = new Tensor<T>(predictions._shape);
-
-        for (int i = 0; i < predictions.Length; i++)
-        {
-            var value = _numOps.ToDouble(predictions[i]);
-
-            // Simulate MC Dropout: randomly zero neurons and scale survivors
-            if (random.NextDouble() < dropoutRate)
-            {
-                // Drop this neuron (set to zero)
-                value = 0.0;
-            }
-            else
-            {
-                // Scale up surviving values to maintain expected value (inverted dropout)
-                value *= 1.0 / (1.0 - dropoutRate);
-            }
-
-            noisyPredictions[i] = _numOps.FromDouble(value);
-        }
-
-        return noisyPredictions;
     }
 
     /// <inheritdoc />

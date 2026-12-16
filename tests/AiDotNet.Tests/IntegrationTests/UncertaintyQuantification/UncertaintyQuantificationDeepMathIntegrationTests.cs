@@ -312,7 +312,7 @@ public class UncertaintyQuantificationDeepMathIntegrationTests
         logits[0, 2] = 0.0;
         var labels = new Vector<int>(new int[] { 1 });
 
-        ts.Calibrate(logits, labels, learningRate: 0.01, maxIterations: 1);
+        ts.Calibrate(logits, labels, maxIterations: 1);
 
         Assert.True(ts.Temperature > 1.0,
             $"Temperature should increase for confidently wrong prediction. Got {ts.Temperature}");
@@ -337,7 +337,7 @@ public class UncertaintyQuantificationDeepMathIntegrationTests
         }
 
         var ts = new TemperatureScaling<double>(initialTemperature: 1.0);
-        ts.Calibrate(logits, labels, learningRate: 0.01, maxIterations: 200);
+        ts.Calibrate(logits, labels, maxIterations: 200);
 
         Assert.True(ts.Temperature > 1.0,
             $"Overconfident model should have T > 1 after calibration, got {ts.Temperature}");
@@ -365,7 +365,7 @@ public class UncertaintyQuantificationDeepMathIntegrationTests
         double nllBefore = ComputeNLL(logitsData, labelsData, 1.0);
 
         var ts = new TemperatureScaling<double>(initialTemperature: 1.0);
-        ts.Calibrate(logits, labels, learningRate: 0.01, maxIterations: 200);
+        ts.Calibrate(logits, labels, maxIterations: 200);
 
         double nllAfter = ComputeNLL(logitsData, labelsData, ts.Temperature);
 
@@ -390,7 +390,7 @@ public class UncertaintyQuantificationDeepMathIntegrationTests
         }
 
         var ts = new TemperatureScaling<double>(initialTemperature: 1.0);
-        ts.Calibrate(logits, labels, learningRate: 0.01, maxIterations: 100);
+        ts.Calibrate(logits, labels, maxIterations: 100);
 
         Assert.True(ts.Temperature > 0.9 && ts.Temperature < 1.1,
             $"Perfect model should have T near 1.0, got {ts.Temperature}");
@@ -408,8 +408,8 @@ public class UncertaintyQuantificationDeepMathIntegrationTests
         logits[0, 2] = 0.0;
         var labels = new Vector<int>(new int[] { 0 });
 
-        // Very high learning rate to push temperature past zero
-        ts.Calibrate(logits, labels, learningRate: 100.0, maxIterations: 10);
+        // A confident correct prediction drives T toward 0; the fit must stop at the 0.01 floor
+        ts.Calibrate(logits, labels, maxIterations: 10);
 
         Assert.True(ts.Temperature >= 0.01,
             $"Temperature should never go below 0.01, got {ts.Temperature}");
@@ -432,11 +432,11 @@ public class UncertaintyQuantificationDeepMathIntegrationTests
         }
 
         var ts1 = new TemperatureScaling<double>(initialTemperature: 1.0);
-        ts1.Calibrate(logits, labels, learningRate: 0.01, maxIterations: 100);
+        ts1.Calibrate(logits, labels, maxIterations: 100);
         double t100 = ts1.Temperature;
 
         var ts2 = new TemperatureScaling<double>(initialTemperature: 1.0);
-        ts2.Calibrate(logits, labels, learningRate: 0.01, maxIterations: 500);
+        ts2.Calibrate(logits, labels, maxIterations: 500);
         double t500 = ts2.Temperature;
 
         double diff = Math.Abs(t500 - t100);

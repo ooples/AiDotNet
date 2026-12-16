@@ -93,7 +93,7 @@ public static class LlamaModelBuilder<T>
                 sequenceLength: maxPos, embeddingDimension: hidden, numHeads: numHeads, numKVHeads: numKVHeads,
                 headDimension: explicitHeadDim ? headDim : null, useProjectionBias: opt.UseAttentionQkvBias,
                 useCausalMask: true);
-            attention.ConfigurePositionalEncoding(PositionalEncodingType.Rotary, config.RopeTheta, maxPos);
+            LlamaModelBuilder<T>.ConfigureRotary(attention, config, maxPos);
 
             // Gated FFN (bias-free): SiLU gate for LLaMA/Mistral/Qwen2/Phi-3, GELU (GeGLU) for Gemma.
             var block = new PreLNTransformerBlock<T>(
@@ -251,6 +251,18 @@ public static class LlamaModelBuilder<T>
         FusedExpertSource experts => IsGgufBacked(experts.Inner),
         _ => false,
     };
+
+    /// <summary>
+    /// Configures the checkpoint's rotary position encoding on a decoder attention layer: <c>rope_theta</c> and, when the
+    /// config declares one, its <c>rope_scaling</c> rule (llama3, longrope, yarn, linear, dynamic) with the attention
+    /// factor transformers multiplies cos and sin by. Every pretrained decoder builder configures RoPE through here.
+    /// </summary>
+    internal static void ConfigureRotary(GroupedQueryAttentionLayer<T> attention, HuggingFaceConfig config, int maxPositions)
+    {
+        attention.ConfigurePositionalEncoding(PositionalEncodingType.Rotary, config.RopeTheta, maxPositions);
+        if (config.RopeScaling is { } scaling)
+            attention.ConfigureRotaryScaling(scaling);
+    }
 
     // Loads a DenseLayer's weights ([in, out] after transposing HF's [out, in]) and a zero bias.
     /// <summary>
