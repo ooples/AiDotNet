@@ -28470,3 +28470,27 @@ AiDotNet.Agentic.Models.Local.LocalEngineOptions.StopTokenIds.get -> System.Coll
 AiDotNet.Agentic.Models.Local.LocalEngineOptions.StopTokenIds.set -> void
 AiDotNet.Agentic.Models.Local.LocalEngineOptions.Validate() -> void
 AiDotNet.ModelLoading.Pretrained.HuggingFaceConfig.EosTokenIds.get -> System.Collections.Generic.IReadOnlyList<int>!
+*REMOVED*AiDotNet.Diffusion.VAE.VAEModelBase<T>.EncodeCompiled(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, System.Func<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! eagerEncode) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.Diffusion.VAE.VAEModelBase<T>.EncodeCompiledAsync(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, System.Func<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! eagerEncode, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>
+AiDotNet.Diffusion.VAE.VAEModelBase<T>.EncodeCompiled(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, System.Func<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! eagerEncode) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Diffusion.VAE.VAEModelBase<T>.EncodeCompiledAsync(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, System.Func<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! eagerEncode, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>
+*REMOVED*AiDotNet.Diffusion.VAE.VAEModelBase<T>.DecodeCompiled(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! latent, System.Func<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! eagerDecode) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.Diffusion.VAE.VAEModelBase<T>.DecodeCompiledAsync(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! latent, System.Func<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! eagerDecode, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>
+AiDotNet.Diffusion.VAE.VAEModelBase<T>.DecodeCompiled(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! latent, System.Func<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! eagerDecode) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Diffusion.VAE.VAEModelBase<T>.DecodeCompiledAsync(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! latent, System.Func<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! eagerDecode, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>
+*REMOVED*AiDotNet.Diffusion.VAE.SDXLVAEModel<T>.SDXLVAEModel(int inputChannels = 3, int latentChannels = 4, int baseChannels = 128, int[]? channelMultipliers = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, int? seed = null) -> void
+*REMOVED*override AiDotNet.Diffusion.VAE.SDXLVAEModel<T>.BackpropagateLossGradient(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! lossGradient) -> void
+*REMOVED*override AiDotNet.Diffusion.VAE.SDXLVAEModel<T>.Decode(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! latent) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.VAE.SDXLVAEModel<T>.DownsampleFactor.get -> int
+*REMOVED*override AiDotNet.Diffusion.VAE.SDXLVAEModel<T>.Encode(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, bool sampleMode = true) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.VAE.SDXLVAEModel<T>.EncodeWithDistribution(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> (AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Mean, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! LogVariance)
+*REMOVED*override AiDotNet.Diffusion.VAE.SDXLVAEModel<T>.GetParameterGradients() -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*override AiDotNet.Diffusion.VAE.SDXLVAEModel<T>.InputChannels.get -> int
+*REMOVED*override AiDotNet.Diffusion.VAE.SDXLVAEModel<T>.LatentChannels.get -> int
+*REMOVED*override AiDotNet.Diffusion.VAE.SDXLVAEModel<T>.LatentScaleFactor.get -> double
+*REMOVED*override AiDotNet.Diffusion.VAE.SDXLVAEModel<T>.RegisterComponents() -> void
+*REMOVED*override AiDotNet.Diffusion.VAE.SDXLVAEModel<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+*REMOVED*override AiDotNet.Diffusion.VAE.SDXLVAEModel<T>.SupportsSlicing.get -> bool
+*REMOVED*override AiDotNet.Diffusion.VAE.SDXLVAEModel<T>.SupportsTiling.get -> bool
+AiDotNet.Diffusion.VAE.SDXLVAEModel<T>.SDXLVAEModel(int inputChannels = 3, int latentChannels = 4, int baseChannels = 128, int[]? channelMultipliers = null, int numResBlocks = 2, int numGroups = 32, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, int? seed = null) -> void
+override AiDotNet.Diffusion.VAE.SDXLVAEModel<T>.ArchitectureRevisionNote.get -> string!

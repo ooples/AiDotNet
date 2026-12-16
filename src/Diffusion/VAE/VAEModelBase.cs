@@ -145,10 +145,42 @@ public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape,
     /// calls replay the compiled plan. Subclasses' <see cref="Encode"/>
     /// implementations should wrap their forward body with this helper.
     /// </summary>
-    protected Tensor<T> EncodeCompiled(Tensor<T> image, Func<Tensor<T>> eagerEncode) =>
-        IsRecordingGradients
-            ? eagerEncode()
-            : DetachPlanOutput(_encoderCompileHost.Predict(image, _vaeStructureVersion, eagerEncode));
+    /// <param name="image">The caller's image. It is never written to.</param>
+    /// <param name="eagerEncode">The eager encoder body. It must read its input ONLY from its argument, never from
+    /// <paramref name="image"/>: the argument is a host-owned copy, and the compiled plan's input leaf is the tensor the
+    /// trace read.</param>
+    /// <remarks>
+    /// The plan records the tensor the trace reads as its input buffer, and every later replay copies the new input
+    /// into that buffer (<c>SetInputs</c>). Tracing against the caller's own tensor therefore made each later encode at
+    /// the same shape overwrite the first caller's image (issue #3011), so the trace and every replay run on a private
+    /// copy.
+    /// </remarks>
+    protected Tensor<T> EncodeCompiled(Tensor<T> image, Func<Tensor<T>, Tensor<T>> eagerEncode)
+        => RunCompiled(_encoderCompileHost, image, eagerEncode);
+
+    // Runs the eager body on the tape, or through the compile host on a host-owned copy of the input.
+    private Tensor<T> RunCompiled(AiDotNet.NeuralNetworks.CompiledModelHost<T> host, Tensor<T> input, Func<Tensor<T>, Tensor<T>> eager)
+    {
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        if (eager is null) throw new ArgumentNullException(nameof(eager));
+        if (IsRecordingGradients) return eager(input);
+        var owned = input.Clone();
+        return DetachPlanOutput(host.Predict(owned, _vaeStructureVersion, () => eager(owned)));
+    }
+
+    private async System.Threading.Tasks.ValueTask<Tensor<T>> RunCompiledAsync(
+        AiDotNet.NeuralNetworks.CompiledModelHost<T> host,
+        Tensor<T> input,
+        Func<Tensor<T>, Tensor<T>> eager,
+        System.Threading.CancellationToken cancellationToken)
+    {
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        if (eager is null) throw new ArgumentNullException(nameof(eager));
+        if (IsRecordingGradients) return eager(input);
+        var owned = input.Clone();
+        var output = await host.PredictAsync(owned, _vaeStructureVersion, () => eager(owned), cancellationToken).ConfigureAwait(false);
+        return DetachPlanOutput(output);
+    }
 
     /// <summary>
     /// Whether a gradient tape is recording, in which case the eager forward must run on it.
@@ -164,12 +196,12 @@ public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape,
     private static bool IsRecordingGradients => AiDotNet.Tensors.Engines.Autodiff.GradientRecording.IsRecording<T>();
 
     /// <summary>
-    /// Routes <paramref name="eagerDecode"/> through the decoder compile host.
+    /// Routes <paramref name="eagerDecode"/> through the decoder compile host. As with
+    /// <see cref="EncodeCompiled"/>, the body must read its input only from its argument (a host-owned copy), so
+    /// <paramref name="latent"/> is never written to.
     /// </summary>
-    protected Tensor<T> DecodeCompiled(Tensor<T> latent, Func<Tensor<T>> eagerDecode) =>
-        IsRecordingGradients
-            ? eagerDecode()
-            : DetachPlanOutput(_decoderCompileHost.Predict(latent, _vaeStructureVersion, eagerDecode));
+    protected Tensor<T> DecodeCompiled(Tensor<T> latent, Func<Tensor<T>, Tensor<T>> eagerDecode)
+        => RunCompiled(_decoderCompileHost, latent, eagerDecode);
 
     /// <summary>
     /// Returns a tensor the caller can safely RETAIN, copying when the compiled plan handed back its
@@ -199,22 +231,22 @@ public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape,
     private static Tensor<T> DetachPlanOutput(Tensor<T> planOutput) => planOutput.Clone();
 
     /// <summary>
-    /// Async overload of <see cref="EncodeCompiled"/>.
+    /// Async overload of <see cref="EncodeCompiled"/>: the same host-owned input copy and detached output.
     /// </summary>
     protected System.Threading.Tasks.ValueTask<Tensor<T>> EncodeCompiledAsync(
         Tensor<T> image,
-        Func<Tensor<T>> eagerEncode,
+        Func<Tensor<T>, Tensor<T>> eagerEncode,
         System.Threading.CancellationToken cancellationToken = default) =>
-        _encoderCompileHost.PredictAsync(image, _vaeStructureVersion, eagerEncode, cancellationToken);
+        RunCompiledAsync(_encoderCompileHost, image, eagerEncode, cancellationToken);
 
     /// <summary>
-    /// Async overload of <see cref="DecodeCompiled"/>.
+    /// Async overload of <see cref="DecodeCompiled"/>: the same host-owned input copy and detached output.
     /// </summary>
     protected System.Threading.Tasks.ValueTask<Tensor<T>> DecodeCompiledAsync(
         Tensor<T> latent,
-        Func<Tensor<T>> eagerDecode,
+        Func<Tensor<T>, Tensor<T>> eagerDecode,
         System.Threading.CancellationToken cancellationToken = default) =>
-        _decoderCompileHost.PredictAsync(latent, _vaeStructureVersion, eagerDecode, cancellationToken);
+        RunCompiledAsync(_decoderCompileHost, latent, eagerDecode, cancellationToken);
 
     /// <summary>
     /// Bump when the layer graph changes (tiling/slicing toggle, weight
