@@ -28472,3 +28472,5 @@ AiDotNet.Agentic.Models.Local.LocalEngineOptions.StopTokenIds.get -> System.Coll
 AiDotNet.Agentic.Models.Local.LocalEngineOptions.StopTokenIds.set -> void
 AiDotNet.Agentic.Models.Local.LocalEngineOptions.Validate() -> void
 AiDotNet.ModelLoading.Pretrained.HuggingFaceConfig.EosTokenIds.get -> System.Collections.Generic.IReadOnlyList<int>!
+AiDotNet.Models.Options.GeneticAlgorithmOptimizerOptions<T, TInput, TOutput>.MaxGenerationsWithoutImprovement.get -> int
+AiDotNet.Models.Options.GeneticAlgorithmOptimizerOptions<T, TInput, TOutput>.MaxGenerationsWithoutImprovement.set -> void

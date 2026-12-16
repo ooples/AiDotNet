@@ -54,4 +54,30 @@ public class GAMLSSCallerUnitsTests
             Assert.True(Math.Abs(upper[i] - (mu[i] + 1.959963984540054 * sigma[i])) < 1e-2, $"row {i}: upper {upper[i]:R}");
         }
     }
+
+    /// <summary>
+    /// For the log-normal family the fitted location and scale are the raw target's mean and standard deviation; the
+    /// distribution is built from them in log space (sigma^2 = ln(1 + v / m^2), mu = ln m - sigma^2 / 2), so its mean is
+    /// the fitted mean: 10 for y = (9, 11). Passing the mean as the log-space mu gave exp(10.5), about 36,000.
+    /// </summary>
+    [Fact]
+    [Trait("category", "unit")]
+    public async Task LogNormal_ConstantModel_PredictsTheTargetMean()
+    {
+        var model = new GAMLSSRegression<double>(new GAMLSSOptions
+        {
+            DistributionFamily = GAMLSSDistributionFamily.LogNormal,
+            LocationModelType = GAMLSSModelType.Constant,
+            ScaleModelType = GAMLSSModelType.Constant,
+            ShapeModelType = GAMLSSModelType.Constant
+        });
+        var x = new Matrix<double>(new double[,] { { 0.0 }, { 1.0 } });
+        model.Train(x, new Vector<double>(new double[] { 9, 11 }));
+
+        var distributions = await model.PredictDistributionsAsync(x);
+        Assert.Equal(10.0, distributions[0].Mean, 9);
+        Assert.Equal(1.0, distributions[0].StdDev, 9);
+        Assert.Equal(10.0, model.Predict(x)[0], 9);
+    }
 }
+

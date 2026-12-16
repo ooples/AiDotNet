@@ -41,7 +41,89 @@ public class EnsembleTreeOptionsTests
         var (x, y) = Data();
         var model = new AdaBoostR2Regression<double>(new AdaBoostR2RegressionOptions { MinSamplesLeaf = 61, NumberOfEstimators = 10, Seed = 7 });
         model.Train(x, y);
-        Assert.Equal(0.0, Spread(model.Predict(x)), 9);
+        var predictions = model.Predict(x);
+        Assert.Equal(0.0, Spread(predictions), 9);
+
+        // A constant first learner is too weak to boost on, but it is kept (as scikit-learn keeps it): the model
+        // predicts its bootstrap mean, not the zeros of an empty ensemble.
+        Assert.InRange(predictions[0], y.ToArray().Min(), y.ToArray().Max());
+    }
+
+    /// <summary>
+    /// Four rows with MinSamplesLeaf = 3 (no split is possible): the fit keeps the constant learner.
+    /// </summary>
+    [Fact]
+    [Trait("category", "unit")]
+    public void AdaBoostR2_UnsplittableFirstLearner_IsKept()
+    {
+        var x = new Matrix<double>(new double[,] { { 0 }, { 0 }, { 1 }, { 1 } });
+        var y = new Vector<double>(new double[] { 10, 10, 11, 11 });
+        var model = new AdaBoostR2Regression<double>(new AdaBoostR2RegressionOptions { MinSamplesLeaf = 3, NumberOfEstimators = 5, Seed = 7 });
+        model.Train(x, y);
+        foreach (double p in model.Predict(x).ToArray())
+        {
+            Assert.InRange(p, 10.0, 11.0);
+        }
+    }
+
+    /// <summary>
+    /// MinImpurityDecrease is measured in the split criterion's own impurity (scikit-learn): for targets -0.1 / +0.1
+    /// split by one binary feature the mean-absolute-error impurity drops by 0.1, the variance by only 0.01, so a 0.05
+    /// floor keeps the split under MeanAbsoluteError.
+    /// </summary>
+    [Fact]
+    [Trait("category", "unit")]
+    public void MinImpurityDecrease_IsInTheCriterionsUnits()
+    {
+        var x = new Matrix<double>(100, 1);
+        var y = new Vector<double>(100);
+        for (int i = 0; i < 100; i++)
+        {
+            x[i, 0] = i % 2;
+            y[i] = i % 2 == 0 ? -0.1 : 0.1;
+        }
+
+        var tree = new DecisionTreeRegression<double>(new DecisionTreeOptions
+        {
+            SplitCriterion = SplitCriterion.MeanAbsoluteError,
+            MinImpurityDecrease = 0.05,
+            Seed = 7
+        });
+        tree.Train(x, y);
+        var predicted = tree.Predict(x);
+        for (int i = 0; i < 100; i++) Assert.Equal(y[i], predicted[i], 12);
+
+        var forest = new RandomForestRegression<double>(new RandomForestRegressionOptions
+        {
+            SplitCriterion = SplitCriterion.MeanAbsoluteError,
+            MinImpurityDecrease = 0.05,
+            NumberOfTrees = 10,
+            Seed = 7
+        });
+        forest.Train(x, y);
+        var forestPredicted = forest.Predict(x);
+        for (int i = 0; i < 100; i++) Assert.Equal(y[i], forestPredicted[i], 9);
+    }
+
+    /// <summary>
+    /// A missing value must not become a random-threshold bound: with one NaN row the observed values still give
+    /// splits, and the forest is not constant.
+    /// </summary>
+    [Fact]
+    [Trait("category", "unit")]
+    public void ExtremelyRandomizedTrees_IgnoreNaNWhenDrawingThresholds()
+    {
+        var x = new Matrix<double>(new double[,] { { double.NaN }, { 0 }, { 1 }, { 2 }, { 3 }, { 0.5 }, { 1.5 }, { 2.5 } });
+        var y = new Vector<double>(new double[] { 5, 0, 1, 2, 3, 0.5, 1.5, 2.5 });
+        var model = new ExtremelyRandomizedTreesRegression<double>(new ExtremelyRandomizedTreesRegressionOptions
+        {
+            NumberOfTrees = 10,
+            Seed = 7,
+            SplitCriterion = SplitCriterion.MeanAbsoluteError
+        });
+        model.Train(x, y);
+        var probe = model.Predict(new Matrix<double>(new double[,] { { 0 }, { 3 } }));
+        Assert.True(probe[1] - probe[0] > 1.0, $"predictions at 0 and 3: {probe[0]:F4}, {probe[1]:F4}");
     }
 
     [Fact]

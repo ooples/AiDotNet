@@ -253,45 +253,44 @@ public partial class GeneticAlgorithmRegression<T> : RegressionBase<T>
             (order[i], order[j]) = (order[j], order[i]);
         }
 
-        var (xTrain, yTrain) = StandardizedRows(standardizedX, standardizedY, columns, order, 0, trainSize);
-        var (xVal, yVal) = StandardizedRows(standardizedX, standardizedY, columns, order, trainSize, valSize);
-        var (xTest, yTest) = StandardizedRows(standardizedX, standardizedY, columns, order, trainSize + valSize, testSize);
+        // Without an intercept every split is mirrored, (x, y) and (-x, -y): the evolved VectorModel always carries a
+        // bias of its own, and on mirrored data the squared error is 2 sum (y - x b)^2 + 2 m c^2 for bias c, so the
+        // bias's optimum is exactly 0 and every coefficient's optimum is the no-intercept least-squares one.
+        bool mirror = !HasIntercept;
+        var (xTrain, yTrain) = StandardizedRows(standardizedX, standardizedY, columns, order, 0, trainSize, mirror);
+        var (xVal, yVal) = StandardizedRows(standardizedX, standardizedY, columns, order, trainSize, valSize, mirror);
+        var (xTest, yTest) = StandardizedRows(standardizedX, standardizedY, columns, order, trainSize + valSize, testSize, mirror);
 
-        // If HasIntercept is true, prepend a column of 1s to each matrix for the intercept term
-        if (HasIntercept)
-        {
-            xTrain = PrependInterceptColumn(xTrain);
-            xVal = PrependInterceptColumn(xVal);
-            xTest = PrependInterceptColumn(xTest);
-        }
-
-        // Initialize optimizer with proper dimensions based on input data
-        int featureCount = xTrain.Columns;
-        var standardizedModel = new VectorModel<T>(new Vector<T>(featureCount));
+        // The candidate is a VectorModel over the standardized features. Its parameter vector is
+        // [b_1 .. b_p, bias]: the bias is its own Intercept, added to every prediction, so no column of ones is needed.
+        var standardizedModel = new VectorModel<T>(new Vector<T>(columns));
         _optimizer = new GeneticAlgorithmOptimizer<T, Matrix<T>, Vector<T>>(standardizedModel, _gaOptions);
 
         var result = _optimizer.Optimize(OptimizerHelper<T, Matrix<T>, Vector<T>>.CreateOptimizationInputData(xTrain, yTrain, xVal, yVal, xTest, yTest));
 
-        // Back to the caller's units: y = yCenter + yScale * (b0 + sum_j b_j (x_j - c_j) / s_j), so
-        // beta_j = yScale * b_j / s_j and the intercept is yCenter + yScale * b0 - sum_j beta_j c_j.
-        var evolved = (result.BestSolution as IParameterizable<T, Matrix<T>, Vector<T>>)?.GetParameters() ?? new Vector<T>(featureCount);
+        var evolved = (result.BestSolution as IParameterizable<T, Matrix<T>, Vector<T>>)?.GetParameters() ?? new Vector<T>(columns + 1);
         double[] genes = evolved.AsTensor().Contiguous().Cast<double>().ToArray();
-        int offset = HasIntercept ? 1 : 0;
-        var mapped = new double[featureCount];
-        double intercept = HasIntercept && genes.Length > 0 ? yCenter + yScale * genes[0] : 0.0;
-        for (int j = 0; j < columns && offset + j < genes.Length; j++)
+        if (genes.Length != columns + 1)
         {
-            double beta = yScale * genes[offset + j] / xScale[j];
-            mapped[offset + j] = beta;
+            throw new InvalidOperationException(
+                $"The evolved linear model has {genes.Length} parameters; [coefficients..., intercept] needs {columns + 1}.");
+        }
+
+        // Back to the caller's units: y = yCenter + yScale * (bias + sum_j b_j (x_j - c_j) / s_j), so
+        // beta_j = yScale * b_j / s_j and the intercept is yCenter + yScale * bias - sum_j beta_j c_j. Without an
+        // intercept the centers are 0 and the bias, whose optimum on the mirrored data is 0, is not part of the model.
+        var mapped = new double[columns + 1];
+        double intercept = HasIntercept ? yCenter + yScale * genes[columns] : 0.0;
+        for (int j = 0; j < columns; j++)
+        {
+            double beta = yScale * genes[j] / xScale[j];
+            mapped[j] = beta;
             intercept -= beta * xCenter[j];
         }
 
-        if (HasIntercept && featureCount > 0)
-        {
-            mapped[0] = intercept;
-        }
-
-        _bestModel = new VectorModel<T>(new Vector<double>(mapped).AsTensor().Cast<T>().ToVector());
+        mapped[columns] = intercept;
+        _bestModel = new VectorModel<T>(new Vector<T>(columns))
+            .WithParameters(new Vector<double>(mapped).AsTensor().Cast<T>().ToVector());
         UpdateCoefficientsAndIntercept();
     }
 
@@ -339,30 +338,32 @@ public partial class GeneticAlgorithmRegression<T> : RegressionBase<T>
     }
 
     /// <summary>
-    /// The rows order[start .. start + count) of the standardized data, as a feature matrix and a target vector.
+    /// The rows order[start .. start + selected) of the standardized data, as a feature matrix and a target vector;
+    /// with <paramref name="mirror"/> each row is followed (after the block) by its negation (-x, -y).
     /// </summary>
-    private static (Matrix<T> X, Vector<T> Y) StandardizedRows(double[] x, double[] y, int columns, int[] order, int start, int count)
+    private static (Matrix<T> X, Vector<T> Y) StandardizedRows(double[] x, double[] y, int columns, int[] order, int start,
+        int selected, bool mirror)
     {
+        int count = mirror ? 2 * selected : selected;
         var xs = new double[count * columns];
         var ys = new double[count];
-        for (int r = 0; r < count; r++)
+        for (int r = 0; r < selected; r++)
         {
             int row = order[start + r];
             Array.Copy(x, row * columns, xs, r * columns, columns);
             ys[r] = y[row];
+            if (mirror)
+            {
+                int m = selected + r;
+                for (int j = 0; j < columns; j++) xs[m * columns + j] = -x[row * columns + j];
+                ys[m] = -y[row];
+            }
         }
 
         var matrix = count == 0 || columns == 0
             ? new Matrix<T>(count, columns)
             : new Vector<double>(xs).AsTensor().Cast<T>().Reshape(count, columns).ToMatrix();
         return (matrix, new Vector<double>(ys).AsTensor().Cast<T>().ToVector());
-    }
-
-    private Matrix<T> PrependInterceptColumn(Matrix<T> matrix)
-    {
-        var engine = AiDotNetEngine.Current;
-        var ones = new Tensor<T>(new[] { matrix.Rows, 1 }, engine.Fill(matrix.Rows, NumOps.One));
-        return engine.TensorConcatenate(new[] { ones, Tensor<T>.FromMatrix(matrix) }, 1).ToMatrix();
     }
 
     /// <summary>
@@ -393,9 +394,8 @@ public partial class GeneticAlgorithmRegression<T> : RegressionBase<T>
         if (_bestModel == null)
             return Vector<T>.Empty();
 
-        // If HasIntercept is true, prepend a column of 1s to match the model's expected input
-        var input = HasIntercept ? PrependInterceptColumn(x) : x;
-        return _bestModel.Predict(input);
+        // The model holds the caller-unit coefficients and intercept (zero without one)
+        return _bestModel.Predict(x);
     }
 
     /// <summary>
@@ -408,18 +408,14 @@ public partial class GeneticAlgorithmRegression<T> : RegressionBase<T>
     /// </summary>
     private void UpdateCoefficientsAndIntercept()
     {
-        Coefficients = (_bestModel as IParameterizable<T, Matrix<T>, Vector<T>>)?.GetParameters() ?? Vector<T>.Empty();
+        if (_bestModel is VectorModel<T> linear)
+        {
+            Coefficients = linear.Coefficients;
+            Intercept = HasIntercept ? linear.Intercept : NumOps.Zero;
+            return;
+        }
 
-        if (HasIntercept && Coefficients.Length > 0)
-        {
-            Intercept = Coefficients[0];
-            Coefficients = Coefficients.Length > 1
-                ? Coefficients.Slice(1, Coefficients.Length - 1)
-                : Vector<T>.Empty();
-        }
-        else
-        {
-            Intercept = NumOps.Zero;
-        }
+        Coefficients = Vector<T>.Empty();
+        Intercept = NumOps.Zero;
     }
 }

@@ -591,11 +591,36 @@ public partial class GAMLSSRegression<T> : AsyncDecisionTreeRegressionBase<T>
             GAMLSSDistributionFamily.Laplace => new LaplaceDistribution<T>(location, NumOps.LessThanOrEquals(scale, NumOps.Zero) ? NumOps.FromDouble(1e-5) : scale),
             GAMLSSDistributionFamily.StudentT => new StudentTDistribution<T>(location, NumOps.LessThanOrEquals(scale, NumOps.Zero) ? NumOps.FromDouble(1e-5) : scale, shape),
             GAMLSSDistributionFamily.Gamma => new GammaDistribution<T>(shape, NumOps.Divide(shape, location)),
-            GAMLSSDistributionFamily.LogNormal => new LogNormalDistribution<T>(location, variance),
+            GAMLSSDistributionFamily.LogNormal => CreateLogNormal(location, variance),
             GAMLSSDistributionFamily.Poisson => new PoissonDistribution<T>(location),
             GAMLSSDistributionFamily.NegativeBinomial => new NegativeBinomialDistribution<T>(location, shape),
             _ => new NormalDistribution<T>(location, variance)
         };
+    }
+
+    /// <summary>
+    /// The log-normal distribution with mean <paramref name="mean"/> and variance <paramref name="variance"/> in the
+    /// target's units: the fitted location and scale are the raw target's mean and standard deviation, so they are
+    /// mapped to the log-space parameters, sigma^2 = ln(1 + v / m^2) and mu = ln m - sigma^2 / 2. A non-positive or
+    /// non-finite mean has no log-normal; it is clamped to a tiny positive value.
+    /// </summary>
+    private IParametricDistribution<T> CreateLogNormal(T mean, T variance)
+    {
+        double m = NumOps.ToDouble(mean);
+        double v = NumOps.ToDouble(variance);
+        if (double.IsNaN(m) || double.IsInfinity(m) || m <= 0)
+        {
+            m = 1e-10;
+        }
+
+        if (double.IsNaN(v) || double.IsInfinity(v) || v <= 0)
+        {
+            v = 1e-10;
+        }
+
+        double logVariance = Math.Log(1 + v / (m * m));
+        double logMean = Math.Log(m) - logVariance / 2;
+        return new LogNormalDistribution<T>(NumOps.FromDouble(logMean), NumOps.FromDouble(Math.Sqrt(Math.Max(logVariance, 1e-300))));
     }
 
     /// <summary>

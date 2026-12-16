@@ -39,6 +39,7 @@ public class GeneticAlgorithmRegressionScaleTests
             new GeneticAlgorithmOptimizerOptions<double, Matrix<double>, Vector<double>>
             {
                 MaxGenerations = 300,
+                MaxGenerationsWithoutImprovement = 300,
                 MaxIterations = 300,
                 Seed = 1
             });
@@ -53,5 +54,9 @@ public class GeneticAlgorithmRegressionScaleTests
 
         Assert.True(gaR2 > olsR2 - 0.05, $"GA R^2 {gaR2:F4}, least squares {olsR2:F4}");
         Assert.True(Math.Abs(predicted.Average() - y.Average()) < 5, $"mean prediction {predicted.Average():F3}, mean target {y.Average():F3}");
+
+        // The evolved candidate's own bias (the last gene) is part of the published intercept: the generating
+        // intercept is 150, and least squares recovers it to within the noise.
+        Assert.True(Math.Abs(model.Intercept - ols.Intercept) < 5, $"intercept {model.Intercept:F3}, least squares {ols.Intercept:F3}");
     }
 }

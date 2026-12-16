@@ -203,7 +203,18 @@ public partial class AdaBoostR2Regression<T> : AsyncDecisionTreeRegressionBase<T
             T averageError = CalculateAverageError(errors, sampleWeights, maxError);
 
             if (NumOps.GreaterThanOrEquals(averageError, NumOps.FromDouble(0.5)))
+            {
+                // As scikit-learn's AdaBoostRegressor: a learner this weak ends the boosting, but the first one is
+                // kept (here with unit weight), so the model always predicts with a fitted learner rather than zeros.
+                // A tree option that forbids every split (e.g. MinSamplesLeaf above half the rows) gives a constant
+                // first learner, the training mean of its bootstrap sample.
+                if (_ensemble.Count == 0)
+                {
+                    _ensemble.Add((tree, NumOps.One));
+                }
+
                 break;
+            }
 
             T effectiveError = NumOps.LessThan(averageError, NumOps.FromDouble(1e-10))
                 ? NumOps.FromDouble(1e-10)

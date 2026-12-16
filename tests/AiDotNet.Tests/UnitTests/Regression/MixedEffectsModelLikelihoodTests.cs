@@ -60,4 +60,54 @@ public class MixedEffectsModelLikelihoodTests
         Assert.Equal(slope1, fixedEffects[1], 3);
         Assert.Equal(slope2, fixedEffects[2], 3);
     }
+
+    /// <summary>
+    /// The reported intercept is the caller-scale b0 - sum_j b_j mean_j, so its standard error is sqrt(a' C a), not the
+    /// centered intercept's: statsmodels MixedLM (REML) bse_fe on the same data.
+    /// </summary>
+    [Fact]
+    [Trait("category", "unit")]
+    public void InterceptStandardError_MatchesTheReportedIntercept()
+    {
+        var (x, y, groups) = Data();
+        var model = new MixedEffectsModel<double>(new MixedEffectsModelOptions { MaxIterations = 5000, Tolerance = 1e-12 });
+        model.Train(x, y, groups);
+
+        var standardErrors = model.GetFixedEffectStandardErrors();
+        Assert.Equal(0.21261623218593564, standardErrors[0], 3);
+        Assert.Equal(0.060612791796482185, standardErrors[1], 3);
+        Assert.Equal(0.06281148674369999, standardErrors[2], 3);
+    }
+
+    /// <summary>
+    /// Evaluating one row of each fitted group keeps that group's random intercept: the marginal density of a single row
+    /// is N(x b, sigma^2 + tau^2). Reference: statsmodels ML parameters, -26.689 (it is -28.496 if the random effect is
+    /// dropped because the evaluated group has fewer than MinObservationsPerGroup rows).
+    /// </summary>
+    [Fact]
+    [Trait("category", "unit")]
+    public void LogLikelihoodOfASubset_KeepsTheFittedRandomEffects()
+    {
+        var (x, y, groups) = Data();
+        var model = new MixedEffectsModel<double>(new MixedEffectsModelOptions
+        {
+            OptimizationMethod = MixedEffectsOptimization.ML,
+            MaxIterations = 5000,
+            Tolerance = 1e-12
+        });
+        model.Train(x, y, groups);
+
+        var rows = new int[15];
+        for (int g = 0; g < 15; g++) rows[g] = 20 * g;
+        var subsetX = x.GetRows(rows);
+        var subsetY = new Vector<double>(15);
+        var subsetGroups = new int[15];
+        for (int g = 0; g < 15; g++)
+        {
+            subsetY[g] = y[rows[g]];
+            subsetGroups[g] = groups[rows[g]];
+        }
+
+        Assert.Equal(-26.688986635137077, model.GetLogLikelihood(subsetX, subsetY, subsetGroups), 1);
+    }
 }

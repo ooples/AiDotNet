@@ -36,6 +36,10 @@ public class MultiLabelNeverPositiveLabelTests
 
     private static void AssertSingleClassLabels(Matrix<double> probabilities, Matrix<double> predictions)
     {
+        Assert.Equal(Rows, probabilities.Rows);
+        Assert.Equal(3, probabilities.Columns);
+        Assert.Equal(Rows, predictions.Rows);
+        Assert.Equal(3, predictions.Columns);
         for (int i = 0; i < probabilities.Rows; i++)
         {
             Assert.Equal(0.0, probabilities[i, 1], 12);

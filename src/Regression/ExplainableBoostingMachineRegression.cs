@@ -170,7 +170,9 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
         int n = x.Rows;
         var random = RandomHelper.CreateSeededRandom(_options.Seed ?? 42);
 
-        CreateBins(x);
+        // The validation rows are held out before the bin edges are fitted, so they cannot move the edges the trees cut.
+        var (trainRows, validationRows) = SplitRows(n, random);
+        CreateBins(validationRows.Length > 0 ? x.GetRows(trainRows) : x);
 
         // Every sample's bin per feature (one searchsorted per feature)
         var bins = new int[_numFeatures][];
@@ -182,7 +184,6 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
         }
 
         double[] targets = y.AsTensor().Contiguous().Cast<double>().ToArray();
-        var (trainRows, validationRows) = SplitRows(n, random);
 
         double intercept = 0.0;
         foreach (int i in trainRows) intercept += targets[i];
@@ -198,8 +199,15 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
         _outerIterationsRun = 0;
 
         // ---- main effects -------------------------------------------------------------------------------------------
+        // The checkpoints are scored as the model will return them: with the shape smoothing applied. Round 0 (the
+        // intercept alone) is a checkpoint too, so a first round that worsens the held-out error is not kept.
         var stopper = new EarlyStopping(_options.EarlyStoppingRounds, validationRows.Length > 0);
         var bestShapes = CopyTerms(shapes);
+        if (stopper.Enabled)
+        {
+            stopper.Record(SmoothedValidationError(validationRows, targets, intercept, shapes, bins));
+        }
+
         for (int outer = 0; outer < _options.NumberOfOuterIterations && _numFeatures > 0; outer++)
         {
             if (!_options.CyclicTraining)
@@ -221,17 +229,16 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
             _outerIterationsRun++;
             if (stopper.Enabled)
             {
-                var (improved, stop) = stopper.Record(ValidationError(validationRows, targets, scores));
+                var (improved, stop) = stopper.Record(SmoothedValidationError(validationRows, targets, intercept, shapes, bins));
                 if (improved) bestShapes = CopyTerms(shapes);
                 if (stop) break;
             }
         }
 
-        if (stopper.Enabled)
-        {
-            shapes = bestShapes;
-            RecomputeScores(scores, intercept, shapes, bins);
-        }
+        // The returned main effects: the selected checkpoint, smoothed once. The pairs are fitted on top of exactly
+        // these terms and are not smoothed again.
+        shapes = SmoothShapes(stopper.Enabled ? bestShapes : shapes);
+        RecomputeScores(scores, intercept, shapes, bins);
 
         // ---- pairwise interactions ----------------------------------------------------------------------------------
         var pairs = new List<(int F1, int F2)>();
@@ -268,6 +275,12 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
 
             var pairStopper = new EarlyStopping(_options.EarlyStoppingRounds, validationRows.Length > 0);
             var bestPairTerms = CopyTerms(pairTerms.ToArray());
+            if (pairStopper.Enabled)
+            {
+                // Round 0: the main effects with every pair term zero.
+                pairStopper.Record(ValidationError(validationRows, targets, scores));
+            }
+
             for (int outer = 0; outer < _options.NumberOfOuterIterations && pairs.Count > 0; outer++)
             {
                 int[] sample = Subsample(trainRows, random);
@@ -308,9 +321,6 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
             _interactionTerms[(f1, f2)] = new Vector<double>(pairTerms[p]).AsTensor().Cast<T>()
                 .Reshape(coarseCount[f1], coarseCount[f2]).ToMatrix();
         }
-
-        if (_options.RegularizationStrength > 0)
-            SmoothShapeFunctions();
 
         await CalculateFeatureImportancesAsync(x.Columns).ConfigureAwait(false);
     }
@@ -503,6 +513,20 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
     }
 
     /// <summary>
+    /// Bin of each value for the feature: the number of edges at or below it (NaN goes past the last edge).
+    /// </summary>
+    private int[] BinIndices(int featureIndex, Vector<T> values)
+    {
+        var edges = _binEdges[featureIndex];
+        if (edges.Length == 0 || values.Length == 0)
+        {
+            return new int[values.Length];
+        }
+
+        return Engine.TensorSearchSorted(Tensor<T>.FromVector(edges), Tensor<T>.FromVector(values), right: true).ToArray();
+    }
+
+    /// <summary>
     /// The most coarse bins per feature of an interaction term's grid (InterpretML's max_interaction_bins).
     /// </summary>
     private const int InteractionBinsPerFeature = 32;
@@ -597,6 +621,12 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
 
         double minLeaf = Math.Max(1, _options.MinSamplesPerBin);
         var update = new double[numBins];
+        if (rows.Length < minLeaf)
+        {
+            // Too few rows for even one leaf: no update this round (a single row must not move the whole feature).
+            return update;
+        }
+
         var (cut, _) = BestCut(sums, counts, 0, numBins, minLeaf);
         if (cut < 0)
         {
@@ -648,7 +678,7 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
         double parent = total * total / totalCount;
         double left = 0, leftCount = 0;
         int bestCut = -1;
-        double bestGain = 1e-12 * Math.Max(1.0, Math.Abs(parent));
+        double bestGain = 0.0;
         for (int c = lo + 1; c < hi; c++)
         {
             left += sums[c - 1];
@@ -660,8 +690,11 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
             }
 
             double right = total - left;
-            double gain = left * left / leftCount + right * right / rightCount - parent;
-            if (gain > bestGain)
+            double children = left * left / leftCount + right * right / rightCount;
+            double gain = children - parent;
+
+            // A relative rounding tolerance, so the decision does not depend on the units of the target.
+            if (gain > bestGain && gain > 1e-12 * children)
             {
                 bestGain = gain;
                 bestCut = c;
@@ -776,7 +809,7 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
         }
 
         var best = none;
-        double bestGain = 1e-12 * Math.Max(1.0, Math.Abs(parent));
+        double bestGain = 0.0;
         for (int cut = 1; cut < outerCount; cut++)
         {
             for (int i = 0; i < innerCount; i++)
@@ -795,8 +828,11 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
                 continue;
             }
 
-            double gain = low.Score + high.Score - parent;
-            if (gain > bestGain)
+            double children = low.Score + high.Score;
+            double gain = children - parent;
+
+            // A relative rounding tolerance, so the decision does not depend on the units of the target.
+            if (gain > bestGain && gain > 1e-12 * children)
             {
                 bestGain = gain;
                 best = (cut, low.Cut, high.Cut, gain,
@@ -917,29 +953,56 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
     }
 
     /// <summary>
-    /// Applies smoothing to shape functions for better interpretability.
+    /// The shape functions after smoothing for interpretability: each bin becomes
+    /// (lambda left + lambda right + own) / (1 + 2 lambda), the end values repeated (no smoothing at lambda = 0).
     /// </summary>
-    private void SmoothShapeFunctions()
+    private double[][] SmoothShapes(double[][] shapes)
     {
-        T lambda = NumOps.FromDouble(_options.RegularizationStrength);
-        T divisor = NumOps.Add(NumOps.One, NumOps.Multiply(NumOps.FromDouble(2.0), lambda));
-        T inverseDivisor = NumOps.Divide(NumOps.One, divisor);
-
-        for (int f = 0; f < _numFeatures; f++)
+        double lambda = _options.RegularizationStrength;
+        if (!(lambda > 0))
         {
-            var sf = _shapeFunctions[f];
-            int len = sf.Length;
-            if (len <= 2) continue;
-
-            // Neighbours with the end values repeated: left = [sf0, sf0..sf(len-2)], right = [sf1..sf(len-1), sf(len-1)]
-            var leftNeighbor = Vector<T>.Concatenate(new[] { sf.GetSubVector(0, 1), sf.GetSubVector(0, len - 1) });
-            var rightNeighbor = Vector<T>.Concatenate(new[] { RegressionEngineOps2.Slice(sf, 1, len - 1), sf.GetSubVector(len - 1, 1) });
-
-            // (lambda * left + lambda * right + sf) / (1 + 2 lambda)
-            var smoothed = Engine.Add(Engine.Multiply(leftNeighbor, lambda), Engine.Multiply(rightNeighbor, lambda));
-            smoothed = Engine.Add(smoothed, sf);
-            _shapeFunctions[f] = Engine.Multiply(smoothed, inverseDivisor);
+            return shapes;
         }
+
+        var smoothed = new double[shapes.Length][];
+        for (int f = 0; f < shapes.Length; f++)
+        {
+            var sf = shapes[f];
+            int len = sf.Length;
+            var result = (double[])sf.Clone();
+            if (len > 2)
+            {
+                for (int b = 0; b < len; b++)
+                {
+                    double left = sf[Math.Max(0, b - 1)];
+                    double right = sf[Math.Min(len - 1, b + 1)];
+                    result[b] = (lambda * left + lambda * right + sf[b]) / (1 + 2 * lambda);
+                }
+            }
+
+            smoothed[f] = result;
+        }
+
+        return smoothed;
+    }
+
+    /// <summary>
+    /// Mean squared error of the validation rows under the intercept and the smoothed main effects, the main-effect
+    /// part of the model as it would be returned.
+    /// </summary>
+    private double SmoothedValidationError(int[] rows, double[] targets, double intercept, double[][] shapes, int[][] bins)
+    {
+        var smoothed = SmoothShapes(shapes);
+        double total = 0;
+        foreach (int i in rows)
+        {
+            double score = intercept;
+            for (int f = 0; f < smoothed.Length; f++) score += smoothed[f][bins[f][i]];
+            double r = targets[i] - score;
+            total += r * r;
+        }
+
+        return rows.Length > 0 ? total / rows.Length : 0.0;
     }
 
     /// <inheritdoc/>

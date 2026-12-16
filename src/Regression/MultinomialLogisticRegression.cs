@@ -437,13 +437,19 @@ public partial class MultinomialLogisticRegression<T> : RegressionBase<T>
     /// </summary>
     private Vector<T> PenalizedCoefficients()
     {
-        int features = _coefficients.Columns - 1;
-        if (features <= 0 || _coefficients.Rows == 0)
+        var coefficients = _coefficients;
+        if (coefficients is null)
         {
             return new Vector<T>(0);
         }
 
-        return _coefficients.GetSubMatrix(0, 0, _coefficients.Rows, features).Transpose().Flatten();
+        int features = coefficients.Columns - 1;
+        if (features <= 0 || coefficients.Rows == 0)
+        {
+            return new Vector<T>(0);
+        }
+
+        return coefficients.GetSubMatrix(0, 0, coefficients.Rows, features).Transpose().Flatten();
     }
 
     /// <summary>

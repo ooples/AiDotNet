@@ -146,4 +146,93 @@ public class ExplainableBoostingMachineRegressionFitTests
         Assert.True(train < 0.9, $"training R^2 {train:F4}: the shape functions memorize the rows");
         Assert.True(test > 0.55, $"held-out R^2 {test:F4}");
     }
+
+    /// <summary>
+    /// The checkpoint early stopping returns is chosen on the held-out error, round 0 (the intercept alone) included.
+    /// With learning rate 5 every step overshoots (a leaf's mean residual m becomes -4 m), so on a noise-free linear
+    /// target each round raises the held-out error and the best checkpoint is round 0: a constant prediction. A trainer
+    /// that only capped the rounds, or that started its best error at infinity, would return a fitted shape.
+    /// </summary>
+    [Fact]
+    [Trait("category", "unit")]
+    public void EarlyStopping_ReturnsTheBestHeldOutCheckpoint_RoundZeroIncluded()
+    {
+        var rng = new ReferenceLcg(1313);
+        var x = new Matrix<double>(400, 1);
+        var y = new double[400];
+        for (int i = 0; i < 400; i++)
+        {
+            x[i, 0] = rng.Uniform();
+            y[i] = 10 * x[i, 0];
+        }
+
+        var model = new ExplainableBoostingMachineRegression<double>(new ExplainableBoostingMachineOptions
+        {
+            NumberOfOuterIterations = 50,
+            LearningRate = 5.0,
+            SubsampleRatio = 1.0,
+            DetectInteractions = false,
+            RegularizationStrength = 0.0,
+            EarlyStoppingRounds = 5,
+            ValidationFraction = 0.25,
+            Seed = 1
+        });
+        model.Train(x, new Vector<double>(y));
+
+        var predictions = Predict(model, x);
+        Assert.Equal(predictions.Min(), predictions.Max(), 12);
+        Assert.InRange(predictions[0], 3.0, 7.0);
+    }
+
+    /// <summary>
+    /// The split search's rounding tolerance is relative, so a fit does not depend on the target's units: targets
+    /// (-1, 1) * 1e-7 on one binary feature give predictions (-1, 1) * 1e-7 (the former absolute 1e-12 gain floor
+    /// rejected the split and predicted zero for both rows).
+    /// </summary>
+    [Fact]
+    [Trait("category", "unit")]
+    public void TinyTargets_AreSplitLikeAnyOther()
+    {
+        var x = new Matrix<double>(new double[,] { { 0 }, { 1 } });
+        var model = new ExplainableBoostingMachineRegression<double>(new ExplainableBoostingMachineOptions
+        {
+            NumberOfOuterIterations = 1,
+            LearningRate = 1.0,
+            SubsampleRatio = 1.0,
+            MinSamplesPerBin = 1,
+            DetectInteractions = false,
+            RegularizationStrength = 0.0,
+            Seed = 1
+        });
+        model.Train(x, new Vector<double>(new[] { -1e-7, 1e-7 }));
+
+        var predictions = Predict(model, x);
+        Assert.Equal(-1.0, predictions[0] / 1e-7, 9);
+        Assert.Equal(1.0, predictions[1] / 1e-7, 9);
+    }
+
+    /// <summary>
+    /// A round whose subsample holds fewer rows than MinSamplesPerBin leaves the shape unchanged: a single row must not
+    /// move the whole feature (4 rows, SubsampleRatio 0.25, MinSamplesPerBin 2: every prediction stays the mean).
+    /// </summary>
+    [Fact]
+    [Trait("category", "unit")]
+    public void UndersizedSubsample_LeavesTheShapeUnchanged()
+    {
+        var x = new Matrix<double>(new double[,] { { 0 }, { 1 }, { 2 }, { 3 } });
+        var model = new ExplainableBoostingMachineRegression<double>(new ExplainableBoostingMachineOptions
+        {
+            NumberOfOuterIterations = 20,
+            LearningRate = 0.5,
+            SubsampleRatio = 0.25,
+            MinSamplesPerBin = 2,
+            DetectInteractions = false,
+            RegularizationStrength = 0.0,
+            Seed = 1
+        });
+        model.Train(x, new Vector<double>(new double[] { -1, -1, 1, 1 }));
+
+        foreach (double p in Predict(model, x)) Assert.Equal(0.0, p, 12);
+    }
 }
+
