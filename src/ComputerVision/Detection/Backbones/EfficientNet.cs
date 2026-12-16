@@ -57,7 +57,7 @@ public partial class EfficientNet<T> : NeuralNetworkBase<T>, IDetectionBackbone<
     /// pyramid from the ends of stages 2, 3, 5 and 7 (strides 4, 8, 16 and 32), as EfficientDet reads it.
     /// </summary>
     public EfficientNet(EfficientNetBackboneOptions? options = null)
-        : base(DetectionBackboneArchitecture<T>.Create((options ??= new EfficientNetBackboneOptions()).InChannels),
+        : base(DetectionBackboneArchitecture<T>.Create((options ??= new EfficientNetBackboneOptions()).InChannels, options.Seed),
               new MeanSquaredErrorLoss<T>())
     {
         _variant = options.Variant;
