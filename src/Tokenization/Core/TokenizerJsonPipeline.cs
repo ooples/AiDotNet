@@ -163,6 +163,17 @@ namespace AiDotNet.Tokenization.Core
 
         internal override AlignedText Apply(AlignedText text, bool isFirstSegment)
         {
+            // Most text is already normalized; it keeps its alignment unchanged.
+            try
+            {
+                if (text.Text.IsNormalized(_form))
+                    return text;
+            }
+            catch (ArgumentException)
+            {
+                // An unpaired surrogate: fall through to the per-element pass, which keeps it as it is.
+            }
+
             var builder = new AlignedText.Builder();
             var enumerator = StringInfo.GetTextElementEnumerator(text.Text);
             while (enumerator.MoveNext())
