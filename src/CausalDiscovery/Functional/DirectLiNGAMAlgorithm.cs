@@ -91,7 +91,14 @@ public class DirectLiNGAMAlgorithm<T> : FunctionalBase<T>
         var remaining = Enumerable.Range(0, d).ToList();
         T varianceFloor = NumOps.FromDouble(VarianceFloor);
         var causalOrder = new List<int>();
-        var currentData = Tensor<T>.FromMatrix(data);
+        // The ordering is scale invariant, so each column is divided by its largest absolute value first:
+        // large finite inputs then cannot overflow the squared deviations (a zero column stays zero).
+        var input = Tensor<T>.FromMatrix(data);
+        var columnMax = Engine.TensorBroadcastTo(
+            Engine.ReduceMax(Engine.TensorAbs(input), new[] { 0 }, true), new[] { n, d });
+        var safeMax = Engine.TensorWhere(Engine.TensorGreaterThan(columnMax, NumOps.Zero), columnMax,
+            Engine.TensorOnesLike(columnMax));
+        var currentData = Engine.TensorDivide(input, safeMax);
 
         // Iteratively find the exogenous variable and regress it out (Shimizu et al. 2011, Algorithm 1).
         while (remaining.Count > 0)
@@ -148,12 +155,10 @@ public class DirectLiNGAMAlgorithm<T> : FunctionalBase<T>
         var predecessors = new IReadOnlyList<int>[d];
         for (int position = 0; position < d; position++)
             predecessors[causalOrder[position]] = causalOrder.Take(position).ToArray();
-        var raw = EstimateDirectEffects(data, predecessors);
-
-        var rawTensor = Tensor<T>.FromMatrix(raw);
-        var keep = Engine.TensorGreaterEqual(Engine.TensorAbs(rawTensor),
-            Engine.TensorFullLike(rawTensor, NumOps.FromDouble(_threshold)));
+        // The edge threshold is compared with STANDARDIZED effects, so the graph does not depend on the
+        // units of the input; the retained edges and RawCoefficients are in the input's units.
+        var (raw, standardizedEffects) = EstimateDirectEffects(data, predecessors);
         RawCoefficients = raw;
-        return Engine.TensorWhere(keep, rawTensor, Engine.TensorZerosLike(rawTensor)).ToMatrix();
+        return KeepStandardizedEffectsAbove(raw, standardizedEffects, _threshold);
     }
 }

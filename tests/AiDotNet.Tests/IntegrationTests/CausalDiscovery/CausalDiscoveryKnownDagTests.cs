@@ -139,4 +139,59 @@ public class CausalDiscoveryKnownDagTests
         Assert.Equal(-0.83, adjacency[2, 4], 0.05);
         Assert.Equal(0.95, adjacency[3, 4], 0.05);
     }
+
+    private static Matrix<double> ScaleColumn(Matrix<double> data, int column, double factor)
+    {
+        var scaled = new Matrix<double>(data.Rows, data.Columns);
+        for (int i = 0; i < data.Rows; i++)
+            for (int j = 0; j < data.Columns; j++)
+                scaled[i, j] = j == column ? data[i, j] * factor : data[i, j];
+        return scaled;
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task DirectLiNGAM_GraphDoesNotDependOnColumnUnits()
+    {
+        await Task.Yield();
+        // The edge threshold compares standardized effects: shrinking the response 4 by 0.05 or the
+        // root 0 by 4e-7 must not drop an edge, and huge finite values must not overflow.
+        var data = Simulate(false, 2);
+        AssertExactDag(new DirectLiNGAMAlgorithm<double>().DiscoverStructure(ScaleColumn(data, 4, 0.05)).AdjacencyMatrix,
+            "DirectLiNGAM (column 4 x 0.05)");
+        AssertExactDag(new DirectLiNGAMAlgorithm<double>().DiscoverStructure(ScaleColumn(data, 0, 4e-7)).AdjacencyMatrix,
+            "DirectLiNGAM (column 0 x 4e-7)");
+
+        var huge = new Matrix<double>(data.Rows, data.Columns);
+        for (int i = 0; i < data.Rows; i++)
+            for (int j = 0; j < data.Columns; j++)
+                huge[i, j] = data[i, j] * 1e200;
+        AssertExactDag(new DirectLiNGAMAlgorithm<double>().DiscoverStructure(huge).AdjacencyMatrix, "DirectLiNGAM (x 1e200)");
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task CAMUV_RejectsFewerThanSixSamples()
+    {
+        await Task.Yield();
+        var data = new Matrix<double>(new double[,] { { 0, 0 }, { 1, 2 }, { 2, 4 }, { 3, 6 }, { 4, 9 } });
+        Assert.Throws<ArgumentException>(() => new CAMUVAlgorithm<double>().DiscoverStructure(data));
+    }
+
+    [Fact(Timeout = 300000)]
+    public async Task CAMUV_SubsampleKeepsInformativeRows()
+    {
+        await Task.Yield();
+        // Even rows are (0, 0); odd rows carry all the variation. A fixed even stride over 2000 rows
+        // kept only the (0, 0) rows, so both columns looked constant and no edge was reported.
+        var rng = new Random(7);
+        int n = 2000;
+        var data = new Matrix<double>(n, 2);
+        for (int i = 1; i < n; i += 2)
+        {
+            double z = rng.NextDouble() * 2 - 1;
+            data[i, 0] = z;
+            data[i, 1] = 2 * z + 0.1 * (rng.NextDouble() * 2 - 1);
+        }
+        var graph = new CAMUVAlgorithm<double>().DiscoverStructure(data);
+        Assert.True(graph.HasEdge(0, 1) || graph.HasEdge(1, 0), "CAM-UV: the dependent pair 0-1 has no edge");
+    }
 }

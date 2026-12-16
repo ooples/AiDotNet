@@ -145,13 +145,15 @@ public abstract class ScoreBasedBase<T> : CausalDiscoveryBase<T>
                     if (x == y || Adjacent(g, x, y)) continue;
 
                     var na = neighboursY.Where(z => Adjacent(g, z, x)).ToList();
+                    if (!IsClique(g, na)) continue;
                     var tCandidates = neighboursY.Where(z => !Adjacent(g, z, x)).ToList();
-                    foreach (var t in Subsets(tCandidates))
+                    // Every T that keeps NA ∪ T a clique and Pa(Y) ∪ NA ∪ T ∪ {X} within MaxParents.
+                    long budget = (long)MaxParents - parentsY.Count - na.Count - 1;
+                    if (budget < 0) continue;
+                    foreach (var t in CliqueExtensions(g, na, tCandidates, budget))
                     {
                         var naT = new List<int>(na);
                         naT.AddRange(t);
-                        if (parentsY.Count + naT.Count + 1 > MaxParents) continue;
-                        if (!IsClique(g, naT)) continue;
                         if (HasSemiDirectedPathAvoiding(g, d, y, x, naT)) continue;
 
                         var without = new HashSet<int>(parentsY);
@@ -194,10 +196,10 @@ public abstract class ScoreBasedBase<T> : CausalDiscoveryBase<T>
                     if (x == y || !g[x, y]) continue;
 
                     var na = neighboursY.Where(z => z != x && Adjacent(g, z, x)).ToList();
-                    foreach (var h in Subsets(na))
+                    // H = NA \ retained for every retained subset of NA that is a clique.
+                    foreach (var rest in CliqueExtensions(g, new List<int>(), na, long.MaxValue))
                     {
-                        var rest = na.Where(z => !h.Contains(z)).ToList();
-                        if (!IsClique(g, rest)) continue;
+                        var h = na.Where(z => !rest.Contains(z)).ToList();
 
                         var without = new HashSet<int>(parentsY);
                         without.UnionWith(rest);
@@ -264,18 +266,34 @@ public abstract class ScoreBasedBase<T> : CausalDiscoveryBase<T>
         return true;
     }
 
-    private static IEnumerable<List<int>> Subsets(List<int> items)
+    /// <summary>
+    /// Every subset C of <paramref name="candidates"/> with at most <paramref name="maxSize"/> elements
+    /// such that <paramref name="clique"/> ∪ C is a clique (<paramref name="clique"/> must already be
+    /// one), including the empty set. Branches that break the clique are pruned, and no candidate is
+    /// skipped because of its position in the list.
+    /// </summary>
+    private static IEnumerable<List<int>> CliqueExtensions(bool[,] g, List<int> clique, List<int> candidates, long maxSize)
     {
-        int count = items.Count;
-        // Larger neighbourhoods are capped so the enumeration stays tractable on dense graphs.
-        int limit = Math.Min(count, 20);
-        for (long mask = 0; mask < (1L << limit); mask++)
+        var chosen = new List<int>();
+        var results = new List<List<int>>();
+
+        void Extend(int start)
         {
-            var subset = new List<int>();
-            for (int bit = 0; bit < limit; bit++)
-                if ((mask & (1L << bit)) != 0) subset.Add(items[bit]);
-            yield return subset;
+            results.Add(new List<int>(chosen));
+            if (chosen.Count >= maxSize) return;
+            for (int index = start; index < candidates.Count; index++)
+            {
+                int candidate = candidates[index];
+                if (clique.Any(c => !Adjacent(g, c, candidate)) || chosen.Any(c => !Adjacent(g, c, candidate)))
+                    continue;
+                chosen.Add(candidate);
+                Extend(index + 1);
+                chosen.RemoveAt(chosen.Count - 1);
+            }
         }
+
+        Extend(0);
+        return results;
     }
 
     /// <summary>

@@ -247,7 +247,8 @@ public class RCDAlgorithm<T> : FunctionalBase<T>
         foreach (int unordered in remaining)
             predecessors[unordered] = ordering.ToArray();
 
-        return ThresholdMatrix(EstimateDirectEffects(standardized, predecessors), _threshold);
+        var (raw, standardizedEffects) = EstimateDirectEffects(standardized, predecessors);
+        return KeepStandardizedEffectsAbove(raw, standardizedEffects, _threshold);
     }
 
     /// <summary>

@@ -59,10 +59,32 @@ public class CAMUVAlgorithm<T> : FunctionalBase<T>
     private const double DefaultSignificanceLevel = 0.01;
 
     /// <summary>
-    /// Largest number of rows the HSIC tests use; longer data is subsampled at an even stride so each
+    /// Largest number of rows the HSIC tests use; longer data is subsampled without replacement so each
     /// kernel matrix stays at most 1000 x 1000. The regressions always use every row.
     /// </summary>
     private const int MaxTestSamples = 1000;
+
+    /// <summary>
+    /// Fewest rows the HSIC gamma test supports: its variance factor (m-4)(m-5) / (m(m-1)(m-2)(m-3)) is
+    /// only positive from m = 6 on (the same prerequisite TiMINo enforces).
+    /// </summary>
+    private const int MinimumTestSamples = 6;
+
+    /// <summary>Seed of the first row subsample drawn for the HSIC tests.</summary>
+    private const int SubsampleSeed = 20210727;
+
+    /// <summary>Subsamples tried before the HSIC tests fall back to every row.</summary>
+    private const int SubsampleAttempts = 5;
+
+    /// <summary>
+    /// Variance added to each spline feature before it is scaled to unit variance, so a feature that is
+    /// constant on the data (for example a hinge beyond the largest value) is divided by a positive
+    /// number instead of zero. Separate from the ridge of the least-squares solve.
+    /// </summary>
+    private const double FeatureVarianceFloor = 1e-12;
+
+    /// <summary>Mean square below which a centered column counts as constant.</summary>
+    private const double ConstantMeanSquare = 1e-24;
 
     /// <summary>Interior knots of each predictor's cubic regression spline, as quantiles.</summary>
     private static readonly double[] KnotQuantiles = [0.1, 0.3, 0.5, 0.7, 0.9];
@@ -96,25 +118,55 @@ public class CAMUVAlgorithm<T> : FunctionalBase<T>
     {
         int n = data.Rows;
         int d = data.Columns;
+        if (n < MinimumTestSamples)
+            throw new ArgumentException(
+                $"CAM-UV needs at least {MinimumTestSamples} samples for its HSIC tests, got {n}.", nameof(data));
         var standardized = Tensor<T>.FromMatrix(StandardizeData(data));
 
-        // Rows used by the HSIC tests: all of them, or an even-stride subsample of MaxTestSamples.
-        int m = Math.Min(n, MaxTestSamples);
-        var testRows = new int[m];
-        for (int k = 0; k < m; k++) testRows[k] = (int)((long)k * n / m);
-        var testIndex = new Tensor<int>(testRows, new[] { m });
-        var kernels = new GaussianKernel[d];
+        // Rows used by the HSIC tests: all of them, or MaxTestSamples drawn without replacement (fixed
+        // seeds, so the result is deterministic). A draw in which a column that varies on the full data
+        // is constant would make that column look independent of everything, so such a draw is replaced
+        // by the next seed, and after SubsampleAttempts failures every row is used.
+        var fullyVarying = new bool[d];
         for (int c = 0; c < d; c++)
-            kernels[c] = BuildGaussianKernel(Engine.TensorIndexSelect(Engine.TensorSliceAxis(standardized, 1, c), testIndex, 0));
+            fullyVarying[c] = Varies(Engine.TensorSliceAxis(standardized, 1, c));
+
+        Tensor<int>? testIndex = null;
+        GaussianKernel[]? kernels = null;
+        if (n > MaxTestSamples)
+        {
+            for (int attempt = 0; attempt < SubsampleAttempts && kernels is null; attempt++)
+            {
+                var candidateIndex = SampleRows(n, MaxTestSamples, SubsampleSeed + attempt);
+                var candidateKernels = BuildColumnKernels(standardized, candidateIndex, d);
+                if (Enumerable.Range(0, d).All(c => !fullyVarying[c] || candidateKernels[c].Centered is not null))
+                {
+                    testIndex = candidateIndex;
+                    kernels = candidateKernels;
+                }
+            }
+        }
+
+        if (testIndex is null || kernels is null)
+        {
+            testIndex = AllRows(n);
+            kernels = BuildColumnKernels(standardized, testIndex, d);
+        }
+
+        var rowsForTests = testIndex;
+        var columnKernels = kernels;
 
         double IndependencePValue(int target, IReadOnlyList<int> predictors, IReadOnlyList<int> tested)
         {
             if (tested.Count == 0) return 1.0;
             var residual = AdditiveResidual(standardized, target, predictors);
-            var residualKernel = BuildGaussianKernel(Engine.TensorIndexSelect(residual, testIndex, 0));
+            var residualKernel = BuildGaussianKernel(Engine.TensorIndexSelect(residual, rowsForTests, 0));
+            // A residual that varies on the full data but is constant on the test rows carries no
+            // evidence of independence: report dependence rather than a p-value of 1.
+            if (residualKernel.Centered is null && Varies(residual)) return 0.0;
             double smallest = 1.0;
             foreach (int c in tested)
-                smallest = Math.Min(smallest, HsicGammaTest(residualKernel, kernels[c]).PValue);
+                smallest = Math.Min(smallest, HsicGammaTest(residualKernel, columnKernels[c]).PValue);
             return Math.Min(1.0, smallest * tested.Count);
         }
 
@@ -171,7 +223,7 @@ public class CAMUVAlgorithm<T> : FunctionalBase<T>
                 for (int b = a + 1; b < unresolved.Count; b++)
                 {
                     int i = unresolved[a], j = unresolved[b];
-                    if (HsicGammaTest(kernels[i], kernels[j]).PValue >= _alpha) continue;
+                    if (HsicGammaTest(columnKernels[i], columnKernels[j]).PValue >= _alpha) continue;
                     edges[i * d + j] = correlations[i * d + j];
                     edges[j * d + i] = correlations[i * d + j];
                 }
@@ -182,6 +234,37 @@ public class CAMUVAlgorithm<T> : FunctionalBase<T>
         foreach (var edge in edges)
             if (edge.Value >= _threshold) weights[edge.Key] = edge.Value;
         return new Tensor<T>(ConversionsHelper.FromDoubles<T>(weights), new[] { d, d }).ToMatrix();
+    }
+
+    /// <summary>Whether the 1-D <paramref name="x"/> is not constant.</summary>
+    private bool Varies(Tensor<T> x)
+    {
+        var centered = Engine.TensorSubtractScalar(x, Engine.TensorMean(x));
+        return NumOps.ToDouble(Engine.TensorMean(Engine.TensorSquare(centered))) > ConstantMeanSquare;
+    }
+
+    private static Tensor<int> AllRows(int n) => new Tensor<int>(Enumerable.Range(0, n).ToArray(), new[] { n });
+
+    /// <summary><paramref name="m"/> distinct rows of <paramref name="n"/>, ascending (partial Fisher-Yates).</summary>
+    private static Tensor<int> SampleRows(int n, int m, int seed)
+    {
+        var random = new Random(seed);
+        var rows = Enumerable.Range(0, n).ToArray();
+        for (int k = 0; k < m; k++)
+        {
+            int swap = k + random.Next(n - k);
+            (rows[k], rows[swap]) = (rows[swap], rows[k]);
+        }
+        var chosen = rows.Take(m).OrderBy(r => r).ToArray();
+        return new Tensor<int>(chosen, new[] { m });
+    }
+
+    private GaussianKernel[] BuildColumnKernels(Tensor<T> data, Tensor<int> rows, int d)
+    {
+        var kernels = new GaussianKernel[d];
+        for (int c = 0; c < d; c++)
+            kernels[c] = BuildGaussianKernel(Engine.TensorIndexSelect(Engine.TensorSliceAxis(data, 1, c), rows, 0));
+        return kernels;
     }
 
     /// <summary>
@@ -219,7 +302,7 @@ public class CAMUVAlgorithm<T> : FunctionalBase<T>
         var design = Engine.TensorConcatenate(features.Select(t => t.Reshape(new[] { n, 1 })).ToArray(), 1);
         var centered = CenterColumns(design);
         var spread = Engine.TensorSqrt(Engine.TensorAddScalar(
-            Engine.ReduceMean(Engine.TensorSquare(centered), new[] { 0 }, true), NumOps.FromDouble(1e-12)));
+            Engine.ReduceMean(Engine.TensorSquare(centered), new[] { 0 }, true), NumOps.FromDouble(FeatureVarianceFloor)));
         var scaled = Engine.TensorDivide(centered, Engine.TensorBroadcastTo(spread, new[] { n, f }));
 
         var gram = CausalTensorHelpers.ToDoubles(Engine.TensorMatMul(Engine.TensorTranspose(scaled), scaled));

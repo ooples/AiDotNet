@@ -265,70 +265,138 @@ public abstract class FunctionalBase<T> : CausalDiscoveryBase<T>
     }
 
     /// <summary>
+    /// Smallest standard deviation, relative to the column's largest absolute value, at which a column
+    /// still counts as varying (below it the column is constant up to rounding).
+    /// </summary>
+    private const double RelativeConstantColumnTolerance = 1e-12;
+
+    /// <summary>
     /// Coefficients of each target on its causal predecessors, estimated as DirectLiNGAM does
     /// (Shimizu et al. 2011; the lingam / causal-learn <c>predict_adaptive_lasso</c>): the target is
     /// regressed on ALL its predecessors jointly, the support is selected by an adaptive lasso
-    /// (weights |OLS coefficient| on standardized data, penalty chosen by BIC along the lasso path),
-    /// and the selected predecessors are refitted by OLS on <paramref name="data"/>'s own scale.
+    /// (weights |OLS coefficient|, penalty chosen by BIC along the lasso path), and the selected
+    /// predecessors are refitted by OLS. Every fit is done on standardized columns.
     /// </summary>
-    /// <param name="data">The [n x d] data whose scale the coefficients are reported in.</param>
+    /// <param name="data">The [n x d] data.</param>
     /// <param name="predecessors">For each target column, the columns it may be regressed on
     /// (empty for a root).</param>
-    /// <returns>[d x d] B with B[p, j] the direct effect of p on j (0 off the selected support).</returns>
+    /// <returns>
+    /// <c>Raw</c>: [d x d] B with B[p, j] the direct effect of p on j in the units of
+    /// <paramref name="data"/> (0 off the selected support). <c>Standardized</c>: the same effects
+    /// between standardized variables, B[p, j] · sd(p) / sd(j), which is what edge thresholds compare
+    /// so that the graph does not depend on the units of the input.
+    /// </returns>
     /// <remarks>
     /// A coefficient from a simple (one-predictor) regression is the TOTAL effect of p on j, so every
     /// ancestor would become a parent; the joint regression gives direct effects, and the adaptive-lasso
-    /// step removes predecessors whose direct effect is zero.
+    /// step removes predecessors whose direct effect is zero. Each column is first divided by its
+    /// largest absolute value, so large finite inputs cannot overflow the Gram matrix, and a column is
+    /// treated as constant only when its standard deviation is negligible relative to its own scale.
     /// </remarks>
-    private protected Matrix<T> EstimateDirectEffects(Matrix<T> data, IReadOnlyList<int>[] predecessors)
+    private protected (Matrix<T> Raw, Matrix<T> Standardized) EstimateDirectEffects(Matrix<T> data,
+        IReadOnlyList<int>[] predecessors)
     {
         int n = data.Rows;
         int d = data.Columns;
-        var centered = CenterColumns(Tensor<T>.FromMatrix(data));
-        var covarianceT = Engine.TensorDivideScalar(
-            Engine.TensorMatMul(Engine.TensorTranspose(centered), centered), NumOps.FromDouble(n));
-        var flat = CausalTensorHelpers.ToDoubles(covarianceT);
-        var covariance = new double[d, d];
-        for (int i = 0; i < d; i++)
-            for (int j = 0; j < d; j++)
-                covariance[i, j] = flat[i * d + j];
+        var values = CausalTensorHelpers.ToDoubles(Tensor<T>.FromMatrix(data));
 
-        var result = new double[d * d];
-        for (int target = 0; target < d; target++)
+        // Per column: scale = max |x|, then z = x / scale, centered, with sd(z); u = centered z / sd(z).
+        var scale = new double[d];
+        var sdScaled = new double[d];
+        var varying = new bool[d];
+        var u = new double[n * d];
+        for (int j = 0; j < d; j++)
         {
-            var predictors = predecessors[target].Where(p => p != target && covariance[p, p] > 1e-12).ToArray();
-            if (predictors.Length == 0 || covariance[target, target] <= 1e-12) continue;
+            double maxAbs = 0;
+            for (int i = 0; i < n; i++) maxAbs = Math.Max(maxAbs, Math.Abs(values[i * d + j]));
+            if (double.IsNaN(maxAbs) || double.IsInfinity(maxAbs))
+                throw new ArgumentException($"Column {j} contains a non-finite value.", nameof(data));
+            if (maxAbs == 0) continue;
 
-            var coefficients = AdaptiveLassoFromCovariance(covariance, n, target, predictors);
-            for (int k = 0; k < predictors.Length; k++)
-                result[predictors[k] * d + target] = coefficients[k];
+            double mean = 0;
+            for (int i = 0; i < n; i++) mean += values[i * d + j] / maxAbs;
+            mean /= n;
+            double sumSquares = 0;
+            for (int i = 0; i < n; i++)
+            {
+                double centered = values[i * d + j] / maxAbs - mean;
+                sumSquares += centered * centered;
+            }
+            double sd = Math.Sqrt(sumSquares / n);
+            if (!(sd > RelativeConstantColumnTolerance)) continue;
+
+            scale[j] = maxAbs;
+            sdScaled[j] = sd;
+            varying[j] = true;
+            for (int i = 0; i < n; i++) u[i * d + j] = (values[i * d + j] / maxAbs - mean) / sd;
         }
 
-        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(result), new[] { d, d }).ToMatrix();
+        var correlation = new double[d, d];
+        for (int a = 0; a < d; a++)
+        {
+            if (!varying[a]) continue;
+            for (int b = a; b < d; b++)
+            {
+                if (!varying[b]) continue;
+                double sum = 0;
+                for (int i = 0; i < n; i++) sum += u[i * d + a] * u[i * d + b];
+                correlation[a, b] = sum / n;
+                correlation[b, a] = correlation[a, b];
+            }
+        }
+
+        var raw = new double[d * d];
+        var standardized = new double[d * d];
+        for (int target = 0; target < d; target++)
+        {
+            if (!varying[target]) continue;
+            var predictors = predecessors[target].Where(p => p != target && varying[p]).ToArray();
+            if (predictors.Length == 0) continue;
+
+            var coefficients = AdaptiveLassoStandardized(correlation, n, target, predictors);
+            for (int k = 0; k < predictors.Length; k++)
+            {
+                int p = predictors[k];
+                standardized[p * d + target] = coefficients[k];
+                // sd(target) / sd(p) = (sdScaled[target] / sdScaled[p]) · (scale[target] / scale[p]).
+                raw[p * d + target] = coefficients[k] * (sdScaled[target] / sdScaled[p]) * (scale[target] / scale[p]);
+            }
+        }
+
+        return (new Tensor<T>(ConversionsHelper.FromDoubles<T>(raw), new[] { d, d }).ToMatrix(),
+            new Tensor<T>(ConversionsHelper.FromDoubles<T>(standardized), new[] { d, d }).ToMatrix());
     }
 
     /// <summary>
-    /// Adaptive lasso of <paramref name="target"/> on <paramref name="predictors"/> from the population
-    /// covariance (divisor n): standardized OLS gives weights w = |beta|, a coordinate-descent lasso
-    /// path on the weighted standardized predictors is scored by BIC = RSS/sigma² + df·ln n with sigma²
-    /// the OLS residual variance RSS_OLS / (n - p - 1) (scikit-learn's LassoLarsIC), and the predictors
-    /// selected by the best BIC are refitted by OLS in the original scale.
+    /// <paramref name="raw"/> where the standardized effect has |value| &gt;= <paramref name="threshold"/>,
+    /// and 0 elsewhere.
     /// </summary>
-    private static double[] AdaptiveLassoFromCovariance(double[,] covariance, int n, int target, int[] predictors)
+    private protected Matrix<T> KeepStandardizedEffectsAbove(Matrix<T> raw, Matrix<T> standardized, double threshold)
+    {
+        var rawTensor = Tensor<T>.FromMatrix(raw);
+        var standardizedTensor = Tensor<T>.FromMatrix(standardized);
+        var keep = Engine.TensorGreaterEqual(Engine.TensorAbs(standardizedTensor),
+            Engine.TensorFullLike(standardizedTensor, NumOps.FromDouble(threshold)));
+        return Engine.TensorWhere(keep, rawTensor, Engine.TensorZerosLike(rawTensor)).ToMatrix();
+    }
+
+    /// <summary>
+    /// Adaptive lasso of <paramref name="target"/> on <paramref name="predictors"/> from the correlation
+    /// matrix of standardized columns: OLS gives weights w = |beta|, a coordinate-descent lasso path on
+    /// the weighted predictors is scored by BIC = RSS/sigma² + df·ln n with sigma² the OLS residual
+    /// variance RSS_OLS / (n - p - 1) (scikit-learn's LassoLarsIC), and the predictors selected by the
+    /// best BIC are refitted by OLS. Coefficients are between standardized variables.
+    /// </summary>
+    private static double[] AdaptiveLassoStandardized(double[,] R0, int n, int target, int[] predictors)
     {
         int p = predictors.Length;
-        var scale = new double[p];
-        for (int a = 0; a < p; a++) scale[a] = Math.Sqrt(covariance[predictors[a], predictors[a]]);
-        double targetScale = Math.Sqrt(covariance[target, target]);
-
-        // Correlations: R (p x p) among predictors, r (p) with the target.
         var r = new double[p];
         var R = new double[p, p];
         for (int a = 0; a < p; a++)
         {
-            r[a] = covariance[predictors[a], target] / (scale[a] * targetScale);
+            r[a] = R0[predictors[a], target];
             for (int b = 0; b < p; b++)
-                R[a, b] = covariance[predictors[a], predictors[b]] / (scale[a] * scale[b]);
+                R[a, b] = R0[predictors[a], predictors[b]];
         }
 
         var ols = SolveRegularized(R, r);
@@ -338,6 +406,7 @@ public abstract class FunctionalBase<T> : CausalDiscoveryBase<T>
         double noiseVariance = Math.Max(olsRss / Math.Max(1, n - p - 1), 1e-12);
 
         // Weighted problem: z_a = w_a x_a, Gram Gz = w_a w_b R_ab, cross-products cz = w_a r_a (all per n).
+        // The effective coefficient of x_a is w_a · b_a.
         var w = new double[p];
         for (int a = 0; a < p; a++) w[a] = Math.Abs(ols[a]);
         var gz = new double[p, p];
@@ -351,7 +420,7 @@ public abstract class FunctionalBase<T> : CausalDiscoveryBase<T>
         }
 
         // Path: the empty model, 100 log-spaced penalties from alphaMax down to alphaMax * 1e-4, and the
-        // unpenalized end point (b = 1, i.e. the OLS fit).
+        // unpenalized end point b = sign(OLS) (so that w_a · b_a is the signed OLS coefficient).
         var bestSupport = new bool[p];
         double bestCriterion = n / noiseVariance; // empty model: RSS = n (standardized target), df = 0
         var bvec = new double[p];
@@ -362,7 +431,7 @@ public abstract class FunctionalBase<T> : CausalDiscoveryBase<T>
             double alpha = unpenalized ? 0 : alphaMax * Math.Pow(1e-4, step / (double)(steps - 1));
             if (unpenalized)
             {
-                for (int a = 0; a < p; a++) bvec[a] = w[a] > 0 ? 1 : 0;
+                for (int a = 0; a < p; a++) bvec[a] = Math.Sign(ols[a]);
             }
             else
             {
@@ -400,7 +469,7 @@ public abstract class FunctionalBase<T> : CausalDiscoveryBase<T>
             }
         }
 
-        // OLS refit on the selected predictors, in the data's own scale.
+        // OLS refit on the selected predictors, in standardized coordinates.
         var selected = Enumerable.Range(0, p).Where(a => bestSupport[a]).ToArray();
         var coefficients = new double[p];
         if (selected.Length == 0) return coefficients;
@@ -409,9 +478,9 @@ public abstract class FunctionalBase<T> : CausalDiscoveryBase<T>
         var s = new double[selected.Length];
         for (int a = 0; a < selected.Length; a++)
         {
-            s[a] = covariance[predictors[selected[a]], target];
+            s[a] = r[selected[a]];
             for (int b = 0; b < selected.Length; b++)
-                S[a, b] = covariance[predictors[selected[a]], predictors[selected[b]]];
+                S[a, b] = R[selected[a], selected[b]];
         }
         var refit = SolveRegularized(S, s);
         for (int a = 0; a < selected.Length; a++) coefficients[selected[a]] = refit[a];
