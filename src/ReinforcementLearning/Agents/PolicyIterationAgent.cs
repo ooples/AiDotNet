@@ -51,6 +51,10 @@ public partial class PolicyIterationAgent<T> : ReinforcementLearningAgentBase<T>
     private Dictionary<string, int> _policy;
     private EmpiricalTransitionModel<T> _model;
 
+    /// <summary>The value table's estimate for a state, or zero for a state the agent has not seen.</summary>
+    internal T StateValue(Vector<T> state) => _valueTable.TryGetValue(GetStateKey(state), out var value) ? value : NumOps.Zero;
+
+
     /// <summary>
     /// Initializes a new instance with default settings.
     /// </summary>

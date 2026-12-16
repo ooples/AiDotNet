@@ -67,6 +67,11 @@ public partial class NStepSARSAAgent<T> : ReinforcementLearningAgentBase<T>, IGr
     private NStepSARSAOptions<T> _options;
 
     private Dictionary<string, Dictionary<int, T>> _qTable;
+
+    /// <summary>Q(s, a) from the table, or zero for a pair the agent has not seen.</summary>
+    internal T QValue(Vector<T> state, int action) =>
+        _qTable.TryGetValue(VectorToStateKey(state), out var row) && row.TryGetValue(action, out var value) ? value : NumOps.Zero;
+
     private List<(string state, int action, T reward)> _nStepBuffer;
 
     /// <summary>

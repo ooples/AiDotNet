@@ -63,6 +63,11 @@ public partial class WatkinsQLambdaAgent<T> : ReinforcementLearningAgentBase<T>
     private WatkinsQLambdaOptions<T> _options;
 
     private Dictionary<string, Dictionary<int, T>> _qTable;
+
+    /// <summary>Q(s, a) from the table, or zero for a pair the agent has not seen.</summary>
+    internal T QValue(Vector<T> state, int action) =>
+        _qTable.TryGetValue(GetStateKey(state), out var row) && row.TryGetValue(action, out var value) ? value : NumOps.Zero;
+
     private Dictionary<string, Dictionary<int, T>> _eligibilityTraces;
     private double _epsilon;
 

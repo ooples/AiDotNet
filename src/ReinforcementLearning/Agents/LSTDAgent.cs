@@ -57,6 +57,10 @@ public partial class LSTDAgent<T> : ReinforcementLearningAgentBase<T>
     private LSTDOptions<T> _options;
 
     private Matrix<T> _weights;  // Weight matrix: [ActionSize x FeatureSize]
+
+    /// <summary>The [ActionSize x FeatureSize] weight matrix (row a holds w_a).</summary>
+    internal Matrix<T> Weights => _weights;
+
     private List<(Vector<T> state, int action, T reward, Vector<T> nextState, bool done)> _samples;
     private int _currentAction;
 
