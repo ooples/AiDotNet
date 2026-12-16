@@ -199,95 +199,85 @@ public partial class MatrixProfileDetector<T> : AnomalyDetectorBase<T>
         var engine = Engine;
         var values = engine.Reshape(AnomalyTensorOps.ToTensor(X), new[] { n });
 
-        // For same data as training, use precomputed profile
         var trainingValues = _trainingValues;
         if (trainingValues == null)
         {
             throw new InvalidOperationException("Model not properly fitted.");
         }
 
-        // Same data as training only when every value matches exactly: a sum of |differences| is zero
-        // only if each difference is (a rounded checksum in T can collide for different series)
-        bool isSameData = n == trainingValues.Length
-            && NumOps.Equals(engine.TensorSum(engine.TensorAbs(engine.TensorSubtract(values, trainingValues.AsTensor()))), NumOps.Zero);
-
+        // One scoring rule for every input (issue #2969): the matrix profile of the SCORED series, a self-join
+        // with the exclusion zone, so a series scores the same at time t however it was obtained. An AB-join
+        // against the training subsequences without trivial-match exclusion scored every point of a series that
+        // overlaps the training data at 0. Only a series too short for a self-join (no pair of its subsequences
+        // outside each other's exclusion zone) is joined against the training subsequences instead.
         int m = _subsequenceLength;
-        T scale = NumOps.FromDouble(2 * Math.Sqrt(m));
-        T one = NumOps.One;
-        if (isSameData)
+        int profileLength = n - m + 1;
+        Tensor<T> profile;
+        bool isSameData = n == trainingValues.Length && _matrixProfile is not null
+            && NumOps.Equals(engine.TensorSum(engine.TensorAbs(engine.TensorSubtract(values, trainingValues.AsTensor()))), NumOps.Zero);
+        if (isSameData && _matrixProfile is not null)
         {
-            var matrixProfile = _matrixProfile;
-            if (matrixProfile == null)
-            {
-                throw new InvalidOperationException("Model not properly fitted.");
-            }
-
-            // Return profile-based scores.
-            // For each time point, use the MAXIMUM profile value across all
-            // subsequences that contain that point (at least 0). Also add a point-level
-            // value deviation signal to disambiguate points within the same
-            // high-discord subsequence (e.g., the spike vs. adjacent normal values).
-            var padding = Tensor<T>.CreateZeros(new[] { Math.Max(m - 1, 1) });
-            var padded = m > 1
-                ? engine.TensorConcatenate(new[] { padding, matrixProfile.AsTensor(), padding }, 0)
-                : matrixProfile.AsTensor();
-            var maxProfileValue = engine.TensorMax(
-                engine.ReduceMax(engine.TensorUnfold(padded, 0, m, 1), new[] { 1 }, false), NumOps.Zero);
-
-            // Profile component: normalized discord distance
-            var profileScore = engine.TensorDivideScalar(maxProfileValue, scale);
-
-            // Value deviation component: how extreme this specific point is (global population std,
-            // 1 when below 1e-10). This disambiguates the actual anomaly point from adjacent normal
-            // points that share the same high-discord subsequence.
-            var (globalStd, globalMean) = engine.TensorStdMean(values, new[] { 0 }, 0, true);
-            var floorMask = engine.TensorLessThan(globalStd, NumOps.FromDouble(1e-10));
-            var safeStd = engine.TensorWhere(floorMask, Tensor<T>.CreateOnes(new[] { 1 }), globalStd);
-            var valueDeviation = engine.TensorDivide(
-                engine.TensorAbs(engine.TensorSubtract(values, engine.TensorBroadcastTo(globalMean, new[] { n }))),
-                engine.TensorBroadcastTo(safeStd, new[] { n }));
-
-            // Combined score (weighted sum), at most 1
-            var score = engine.TensorAdd(profileScore,
-                engine.TensorMultiplyScalar(valueDeviation, NumOps.FromDouble(ValueDeviationWeight)));
-            return engine.TensorMin(score, one).ToVector();
+            // The self-join of the training series, computed once in Fit.
+            profile = _matrixProfile.AsTensor();
+        }
+        else if (profileLength - 1 > _exclusionZone)
+        {
+            profile = ComputeMatrixProfile(values);
+        }
+        else if (profileLength >= 1)
+        {
+            profile = TrainingJoinProfile(values, trainingValues);
+        }
+        else
+        {
+            // No subsequence fits: only the value deviation is left.
+            profile = Tensor<T>.CreateZeros(new[] { 0 });
         }
 
-        // For new data, compute distances to training subsequences
-        return ComputeNewDataScores(values);
+        // For each time point, the MAXIMUM profile value across all subsequences that contain that point (at
+        // least 0), plus a point-level value deviation that singles out the anomalous point inside a
+        // high-discord subsequence.
+        T scale = NumOps.FromDouble(2 * Math.Sqrt(m));
+        Tensor<T> maxProfileValue;
+        if (profile.Length == 0)
+        {
+            maxProfileValue = Tensor<T>.CreateZeros(new[] { n });
+        }
+        else
+        {
+            var padding = Tensor<T>.CreateZeros(new[] { Math.Max(m - 1, 1) });
+            var padded = m > 1 ? engine.TensorConcatenate(new[] { padding, profile, padding }, 0) : profile;
+            maxProfileValue = engine.TensorMax(
+                engine.ReduceMax(engine.TensorUnfold(padded, 0, m, 1), new[] { 1 }, false), NumOps.Zero);
+        }
+
+        var profileScore = engine.TensorDivideScalar(maxProfileValue, scale);
+
+        // Value deviation against the fitted series (global population std, 1 when below 1e-10), so a point's
+        // deviation does not depend on which other points were scored with it.
+        var (globalStd, globalMean) = engine.TensorStdMean(trainingValues.AsTensor(), new[] { 0 }, 0, true);
+        var floorMask = engine.TensorLessThan(globalStd, NumOps.FromDouble(1e-10));
+        var safeStd = engine.TensorWhere(floorMask, Tensor<T>.CreateOnes(new[] { 1 }), globalStd);
+        var valueDeviation = engine.TensorDivide(
+            engine.TensorAbs(engine.TensorSubtract(values, engine.TensorBroadcastTo(globalMean, new[] { n }))),
+            engine.TensorBroadcastTo(safeStd, new[] { n }));
+
+        // Combined score (weighted sum), at most 1
+        var score = engine.TensorAdd(profileScore,
+            engine.TensorMultiplyScalar(valueDeviation, NumOps.FromDouble(ValueDeviationWeight)));
+        return engine.TensorMin(score, NumOps.One).ToVector();
     }
 
-    private Vector<T> ComputeNewDataScores(Tensor<T> values)
+    /// <summary>
+    /// Nearest-neighbour distance of every subsequence of a series too short for a self-join to the training
+    /// subsequences.
+    /// </summary>
+    private Tensor<T> TrainingJoinProfile(Tensor<T> values, Vector<T> trainingValues)
     {
-        var trainingValues = _trainingValues;
-        if (trainingValues == null)
-        {
-            throw new InvalidOperationException("Model not properly fitted.");
-        }
-
         var engine = Engine;
-        int n = values.Length;
-        int m = _subsequenceLength;
-        T scale = NumOps.FromDouble(2 * Math.Sqrt(m));
-        if (n < m)
-        {
-            // No test subsequence contains any point: the distance stays MaxValue and the score saturates at 1
-            return engine.TensorMin(engine.TensorDivideScalar(engine.Fill(n, NumOps.MaxValue).AsTensor(), scale), NumOps.One).ToVector();
-        }
-
-        // Minimum distance of every test subsequence to any training subsequence
         var trainNormalized = NormalizedSubsequences(trainingValues.AsTensor());
         var testNormalized = NormalizedSubsequences(values);
-        // (bounded blocks of test subsequences; only their row minima are kept)
-        var subsequenceMin = AnomalyTensorOps.MapRowBlocks(testNormalized, trainNormalized.Shape[0],
+        return AnomalyTensorOps.MapRowBlocks(testNormalized, trainNormalized.Shape[0],
             block => engine.TensorAmin(AnomalyTensorOps.PairwiseDistances(block, trainNormalized), new[] { 1 }, false));
-
-        // For each point, the minimum over the test subsequences containing it
-        var padding = engine.Fill(Math.Max(m - 1, 1), NumOps.MaxValue).AsTensor();
-        var padded = m > 1 ? engine.TensorConcatenate(new[] { padding, subsequenceMin, padding }, 0) : subsequenceMin;
-        var minDist = engine.TensorAmin(engine.TensorUnfold(padded, 0, m, 1), new[] { 1 }, false);
-
-        // Normalize score
-        return engine.TensorMin(engine.TensorDivideScalar(minDist, scale), NumOps.One).ToVector();
     }
 }
