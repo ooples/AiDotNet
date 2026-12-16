@@ -400,9 +400,12 @@ public partial class RAFT<T> : OpticalFlowBase<T>
 
         var flowPredictions = new List<Tensor<T>>();
 
+        // The all-pairs volume depends only on the features: build it once, index it every iteration.
+        var correlationPyramid = BuildCorrelationPyramid(fmap1, fmap2);
+
         for (int iter = 0; iter < NumIterations; iter++)
         {
-            var correlation = ComputeCorrelation(fmap1, fmap2, flow);
+            var correlation = LookupCorrelation(correlationPyramid, flow);
             var corrFeatures = correlationConv.Forward(correlation);
 
             var gruInput = ConcatenateChannels(
@@ -443,49 +446,128 @@ public partial class RAFT<T> : OpticalFlowBase<T>
         return context;
     }
 
-    private Tensor<T> ComputeCorrelation(Tensor<T> fmap1, Tensor<T> fmap2, Tensor<T> flow)
+    /// <summary>
+    /// The correlation features at the current flow: the pyramid of <see cref="BuildCorrelationPyramid"/> looked up
+    /// at <c>x + flow(x)</c> by <see cref="LookupCorrelation"/>, matching torchvision's <c>CorrBlock</c>.
+    /// </summary>
+    internal Tensor<T> ComputeCorrelation(Tensor<T> fmap1, Tensor<T> fmap2, Tensor<T> flow)
+        => LookupCorrelation(BuildCorrelationPyramid(fmap1, fmap2), flow);
+
+    /// <summary>
+    /// Builds RAFT's all-pairs correlation pyramid (Teed &amp; Deng 2020, Sec. 3.2; torchvision
+    /// <c>CorrBlock.build_pyramid</c>).
+    /// </summary>
+    /// <remarks>
+    /// Level 0 is <c>corr(x, y) = &lt;fmap1(x), fmap2(y)&gt; / sqrt(C)</c> for every pixel pair, stored as one
+    /// <c>[H2, W2]</c> map per <c>fmap1</c> pixel (<c>[B*H*W, 1, H2, W2]</c>). Level <c>l</c> average-pools the
+    /// <c>fmap2</c> axes of level <c>l - 1</c> with a 2x2 window and stride 2. The volume depends only on the
+    /// features, so it is built once per frame pair and only indexed during the iterative refinement. Every
+    /// step (batched matmul, scale, pooling) is recorded, so gradients reach both feature encoders.
+    /// </remarks>
+    internal List<Tensor<T>> BuildCorrelationPyramid(Tensor<T> fmap1, Tensor<T> fmap2)
     {
         int batchSize = fmap1.Shape[0];
         int channels = fmap1.Shape[1];
         int height = fmap1.Shape[2];
         int width = fmap1.Shape[3];
+        int height2 = fmap2.Shape[2];
+        int width2 = fmap2.Shape[3];
 
-        // Flow-guided local correlation (Teed & Deng 2020, sec 3.2), tape-aware. The paper looks the flow
-        // up in a precomputed all-pairs cost volume; the mathematically-equivalent, cheap, differentiable
-        // formulation is: warp fmap2 by the CURRENT flow ONCE (a single GridSample), then take, for each
-        // (dh,dw) in the level-scaled window, the per-pixel dot product of fmap1 with the integer-shifted
-        // warped fmap2. Shifting is a pad + slice (both differentiable), so a forward costs a couple of
-        // GridSamples rather than one per window cell. The scalar loop this replaces severed the tape
-        // (starving both feature encoders of gradient); an earlier one-GridSample-per-cell version was
-        // correct but ~24 s/step. Gradients reach fmap1, fmap2 and the flow, exactly as the lookup does.
-        var warped = WarpByFlow(fmap2, flow); // [B,C,H,W] fmap2 resampled at the current flow
+        var left = Engine.TensorPermute(Engine.Reshape(fmap1, [batchSize, channels, height * width]), [0, 2, 1])
+            .Contiguous();                                                            // [B, H*W, C]
+        var right = Engine.Reshape(fmap2, [batchSize, channels, height2 * width2]);   // [B, C, H2*W2]
+        var volume = Engine.TensorMultiplyScalar(Engine.BatchMatMul(left, right),
+            NumOps.FromDouble(1.0 / Math.Sqrt(channels)));                            // [B, H*W, H2*W2]
 
-        int radius = _correlationRadius;
-        int maxScale = 1 << (_correlationLevels - 1);
-        int pad = radius * maxScale;
-        var padded = Engine.Pad(warped, pad, pad, pad, pad, NumOps.Zero); // [B,C,H+2p,W+2p]
-
-        var corrChannels = new List<Tensor<T>>();
-        for (int level = 0; level < _correlationLevels; level++)
+        var level = Engine.Reshape(volume, [batchSize * height * width, 1, height2, width2]);
+        var pyramid = new List<Tensor<T>>(_correlationLevels) { level };
+        for (int l = 1; l < _correlationLevels; l++)
         {
-            int scale = 1 << level;
-            for (int dh = -radius; dh <= radius; dh++)
-            {
-                for (int dw = -radius; dw <= radius; dw++)
-                {
-                    // Window cell (dh,dw) at this pyramid level = the warped fmap2 shifted by (dh,dw)*scale
-                    // pixels, read out of the padded tensor as a plain (differentiable) slice.
-                    var shifted = Engine.TensorSlice(
-                        padded,
-                        new[] { 0, 0, pad + dh * scale, pad + dw * scale },
-                        new[] { batchSize, channels, height, width });
-                    var prod = Engine.TensorMultiply(fmap1, shifted);                     // [B,C,H,W]
-                    corrChannels.Add(Engine.ReduceSum(prod, new[] { 1 }, keepDims: true)); // [B,1,H,W]
-                }
-            }
+            // avg_pool2d(corr, 2, stride=2). An axis already down to one cell cannot be halved again (the
+            // reference would produce an empty level and fail); it keeps its single cell, which every lookup
+            // reads, since a one-pixel axis maps every align_corners coordinate onto that pixel.
+            int poolH = Math.Min(2, level.Shape[2]);
+            int poolW = Math.Min(2, level.Shape[3]);
+            level = poolH == 2 && poolW == 2
+                ? Engine.AvgPool2D(level, 2, 2, 0)
+                : Engine.AvgPool2D(level, [poolH, poolW], [poolH, poolW]);
+            pyramid.Add(level);
         }
 
-        return Engine.TensorConcatenate(corrChannels.ToArray(), axis: 1); // [B, corrDim, H, W]
+        return pyramid;
+    }
+
+    /// <summary>
+    /// Indexes the correlation pyramid around each pixel's own flow target (torchvision
+    /// <c>CorrBlock.index_pyramid</c>).
+    /// </summary>
+    /// <remarks>
+    /// For pixel <c>x</c> and window offset <c>d</c> in <c>[-r, r]^2</c>, level <c>l</c> is sampled bilinearly at
+    /// <c>(x + flow(x)) / 2^l + d</c> with <c>grid_sample(align_corners=True)</c> and zero padding. Output channel
+    /// <c>level * (2r+1)^2 + i * (2r+1) + j</c> holds the offset <c>(dy, dx) = (i - r, j - r)</c>. The flow enters
+    /// only through the sampling grid, so its gradient is the grid gradient of the bilinear lookup.
+    /// </remarks>
+    internal Tensor<T> LookupCorrelation(List<Tensor<T>> pyramid, Tensor<T> flow)
+    {
+        int batchSize = flow.Shape[0];
+        int height = flow.Shape[2];
+        int width = flow.Shape[3];
+        int pixels = batchSize * height * width;
+        int radius = _correlationRadius;
+        int window = 2 * radius + 1;
+
+        // x + flow(x) in pixels, one coordinate pair per (b, y, x): [B*H*W, 1, 1, 1] each.
+        var (gridX, gridY) = Engine.TensorMeshgrid(
+            Engine.TensorArange<T>(0, width, 1), Engine.TensorArange<T>(0, height, 1));
+        var targetX = Engine.TensorAdd(Engine.Reshape(Engine.TensorNarrow(flow, 1, 0, 1), [batchSize, height, width]),
+            Engine.TensorBroadcastTo(gridX, [batchSize, height, width]));
+        var targetY = Engine.TensorAdd(Engine.Reshape(Engine.TensorNarrow(flow, 1, 1, 1), [batchSize, height, width]),
+            Engine.TensorBroadcastTo(gridY, [batchSize, height, width]));
+        targetX = Engine.Reshape(targetX, [pixels, 1, 1, 1]);
+        targetY = Engine.Reshape(targetY, [pixels, 1, 1, 1]);
+
+        var levels = new Tensor<T>[pyramid.Count];
+        for (int l = 0; l < pyramid.Count; l++)
+        {
+            var volume = pyramid[l];
+            int levelHeight = volume.Shape[2];
+            int levelWidth = volume.Shape[3];
+            double scale = 1.0 / (1 << l);
+            // align_corners=True maps pixel p to 2p/(extent-1) - 1; a one-pixel axis maps everything to it.
+            double unitX = levelWidth > 1 ? 2.0 / (levelWidth - 1) : 0.0;
+            double unitY = levelHeight > 1 ? 2.0 / (levelHeight - 1) : 0.0;
+
+            // Window offsets in normalized units: [1, window, window, 1], (i, j) -> dy = i - r, dx = j - r.
+            var offsetX = new Tensor<T>([1, window, window, 1]);
+            var offsetY = new Tensor<T>([1, window, window, 1]);
+            var ox = offsetX.Data.Span;
+            var oy = offsetY.Data.Span;
+            for (int i = 0; i < window; i++)
+            {
+                for (int j = 0; j < window; j++)
+                {
+                    ox[i * window + j] = NumOps.FromDouble((j - radius) * unitX);
+                    oy[i * window + j] = NumOps.FromDouble((i - radius) * unitY);
+                }
+            }
+
+            var centerX = Engine.TensorAddScalar(Engine.TensorMultiplyScalar(targetX, NumOps.FromDouble(scale * unitX)),
+                NumOps.FromDouble(levelWidth > 1 ? -1.0 : 0.0));
+            var centerY = Engine.TensorAddScalar(Engine.TensorMultiplyScalar(targetY, NumOps.FromDouble(scale * unitY)),
+                NumOps.FromDouble(levelHeight > 1 ? -1.0 : 0.0));
+            var sampleX = Engine.TensorAdd(Engine.TensorBroadcastTo(centerX, [pixels, window, window, 1]),
+                Engine.TensorBroadcastTo(offsetX, [pixels, window, window, 1]));
+            var sampleY = Engine.TensorAdd(Engine.TensorBroadcastTo(centerY, [pixels, window, window, 1]),
+                Engine.TensorBroadcastTo(offsetY, [pixels, window, window, 1]));
+            var grid = Engine.TensorConcatenate([sampleX, sampleY], axis: 3);         // [B*H*W, win, win, 2]
+
+            var sampled = Engine.GridSample(volume, grid, GridSampleMode.Bilinear, GridSamplePadding.Zeros, true);
+            // [B*H*W, 1, win, win] -> [B, H, W, win*win] -> [B, win*win, H, W]
+            levels[l] = Engine.TensorPermute(
+                Engine.Reshape(sampled, [batchSize, height, width, window * window]), [0, 3, 1, 2]).Contiguous();
+        }
+
+        return Engine.TensorConcatenate(levels, axis: 1); // [B, levels * win^2, H, W]
     }
 
     /// <summary>
@@ -501,7 +583,7 @@ public partial class RAFT<T> : OpticalFlowBase<T>
     internal Tensor<T> WarpByFlow(Tensor<T> image, Tensor<T> flow)
         => WarpByFlow(image, flow, GridSamplePadding.Zeros);
 
-    private Tensor<T> GRUUpdate(Tensor<T> hiddenState, Tensor<T> gruInput)
+    internal Tensor<T> GRUUpdate(Tensor<T> hiddenState, Tensor<T> gruInput)
     {
         ThrowIfNotInitialized();
 
@@ -509,9 +591,13 @@ public partial class RAFT<T> : OpticalFlowBase<T>
         var gruConvR = _gruConvR ?? throw new InvalidOperationException("GRU conv R not initialized.");
         var gruConvH = _gruConvH ?? throw new InvalidOperationException("GRU conv H not initialized.");
 
-        var z = Engine.Sigmoid(gruConvZ.Forward(gruInput));
-        var r = Engine.Sigmoid(gruConvR.Forward(gruInput));
-        var hNew = Engine.Tanh(gruConvH.Forward(gruInput));
+        // RAFT's ConvGRU (torchvision raft.ConvGRU): both gates see the previous state and the input,
+        // z = sigmoid(convz([h, x])), r = sigmoid(convr([h, x])), and the candidate sees the reset state,
+        // q = tanh(convq([r * h, x])); then h' = (1 - z) * h + z * q.
+        var hx = ConcatenateChannels(hiddenState, gruInput);
+        var z = Engine.Sigmoid(gruConvZ.Forward(hx));
+        var r = Engine.Sigmoid(gruConvR.Forward(hx));
+        var hNew = Engine.Tanh(gruConvH.Forward(ConcatenateChannels(Engine.TensorMultiply(r, hiddenState), gruInput)));
 
         var ones = Tensor<T>.CreateDefault(z._shape, NumOps.One);
         var oneMinusZ = Engine.TensorSubtract(ones, z);
