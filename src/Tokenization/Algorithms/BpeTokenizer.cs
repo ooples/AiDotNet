@@ -566,15 +566,17 @@ namespace AiDotNet.Tokenization.Algorithms
                         }
                     }
 
+                    // An unknown symbol is the model's unk_token (as the tokenizers BPE model emits); with fuse_unk a
+                    // run of unknowns is one unk_token whose span grows. Its raw text is never kept, so it cannot
+                    // resolve to an unrelated vocabulary entry.
                     if (pipeline.FuseUnknown && lastWasUnknown && tokens.Count > 0)
                     {
-                        tokens[tokens.Count - 1] += piece;
                         if (offsets is not null && offsets.Count > 0)
                             offsets[offsets.Count - 1] = (offsets[offsets.Count - 1].Start, offset.Item2);
                         continue;
                     }
 
-                    tokens.Add(piece);
+                    tokens.Add(SpecialTokens.UnkToken);
                     offsets?.Add(offset);
                     lastWasUnknown = true;
                     continue;
@@ -714,17 +716,18 @@ namespace AiDotNet.Tokenization.Algorithms
             if (tokens == null || tokens.Count == 0)
                 return string.Empty;
 
+            // The tokenizer.json decoders run in order whenever the file has any (e.g. Llama's Replace "\u2581" -> " ",
+            // ByteFallback, Fuse, Strip; GPT-2's ByteLevel; or a ByteLevel followed by a Replace).
+            if (_pipeline?.Decoders is { Count: > 0 } decoders)
+            {
+                var decoded = new List<string>(tokens);
+                foreach (var step in decoders)
+                    decoded = step.Apply(decoded);
+                return string.Concat(decoded);
+            }
+
             if (!_byteLevel)
             {
-                // The tokenizer.json decoders (e.g. Llama's Replace "\u2581" -> " ", ByteFallback, Fuse, Strip).
-                if (_pipeline?.Decoders is { Count: > 0 } decoders)
-                {
-                    var decoded = new List<string>(tokens);
-                    foreach (var step in decoders)
-                        decoded = step.Apply(decoded);
-                    return string.Concat(decoded);
-                }
-
                 return string.Join("", tokens);
             }
 

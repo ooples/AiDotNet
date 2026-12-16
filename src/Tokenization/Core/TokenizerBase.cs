@@ -69,6 +69,14 @@ namespace AiDotNet.Tokenization.Core
                 var reservedSpace = options.AddSpecialTokens ? SpecialTokensAddedCount : 0;
                 var maxContentLength = options.MaxLength.Value - reservedSpace;
 
+                // As the tokenizers library (TruncationError::MaxLengthTooLow): a limit that cannot hold the special
+                // tokens themselves is rejected rather than returning a sequence longer than MaxLength.
+                if (maxContentLength < 0)
+                    throw new ArgumentException(
+                        $"MaxLength {options.MaxLength.Value} is smaller than the {reservedSpace} special tokens this "
+                        + "tokenizer adds; raise MaxLength or set AddSpecialTokens = false.",
+                        nameof(options));
+
                 if (tokens.Count > maxContentLength)
                 {
                     tokens = TruncateSequence(tokens, maxContentLength, options.TruncationSide);
@@ -146,40 +154,27 @@ namespace AiDotNet.Tokenization.Core
         }
 
         // Lays the content offsets into the special-token template: every token the template adds gets (0, 0), as
-        // Hugging Face reports for special tokens. The content run is located inside the template so prefix and
-        // suffix specials are both handled; if a subclass rewrites the content, the whole sequence is re-aligned.
+        // Hugging Face reports for special tokens. Where the content sits in the template is learned from the
+        // template itself (a sentinel run through AddSpecialTokensToSequence), never by matching token strings, so
+        // input that contains a special token's text ("<s>") keeps its own span.
         private List<(int Start, int End)> PlaceContentOffsets(
             string text, List<string> content, List<(int Start, int End)> contentOffsets, List<string> withSpecials)
         {
-            int added = withSpecials.Count - content.Count;
-            if (added >= 0)
+            const string Sentinel = "\uE000\uE001offset-sentinel\uE001\uE000";
+            var probe = AddSpecialTokensToSequence(new List<string> { Sentinel });
+            int prefix = probe.IndexOf(Sentinel);
+            int added = probe.Count - 1;
+            if (prefix >= 0 && withSpecials.Count == content.Count + added)
             {
-                for (int prefix = 0; prefix <= added; prefix++)
-                {
-                    bool matches = true;
-                    for (int i = 0; i < content.Count && matches; i++)
-                        matches = string.Equals(withSpecials[prefix + i], content[i], StringComparison.Ordinal);
-
-                    if (!matches)
-                        continue;
-
-                    var placed = new List<(int Start, int End)>(withSpecials.Count);
-                    placed.AddRange(Enumerable.Repeat((0, 0), prefix));
-                    placed.AddRange(contentOffsets);
-                    placed.AddRange(Enumerable.Repeat((0, 0), added - prefix));
-                    return placed;
-                }
+                var placed = new List<(int Start, int End)>(withSpecials.Count);
+                placed.AddRange(Enumerable.Repeat((0, 0), prefix));
+                placed.AddRange(contentOffsets);
+                placed.AddRange(Enumerable.Repeat((0, 0), added - prefix));
+                return placed;
             }
 
+            // A template that rewrites the content (e.g. T5 does not append a second </s>) is re-aligned whole.
             return AlignTokensToText(text, withSpecials);
-        }
-
-        /// <summary>
-        /// Encodes multiple texts into tokens.
-        /// </summary>
-        public virtual List<TokenizationResult> EncodeBatch(List<string> texts, EncodingOptions? options = null)
-        {
-            return texts.Select(text => Encode(text, options)).ToList();
         }
 
         /// <summary>
@@ -243,35 +238,82 @@ namespace AiDotNet.Tokenization.Core
             string haystack = folded.ToString();
             var offsets = new List<(int Start, int End)>(tokens.Count);
             int cursor = 0;
+
+            // An unknown token stands for input the vocabulary could not cover, so its text cannot be matched: it
+            // spans from where it starts to where the next token is found, bounded by the end of its word.
+            int pendingIndex = -1;
+            int pendingStart = 0;
+            string unk = SpecialTokens.UnkToken ?? string.Empty;
+
+            int SkipWhitespace(int position)
+            {
+                while (position < haystack.Length && char.IsWhiteSpace(haystack[position]))
+                    position++;
+                return position;
+            }
+
+            (int Start, int End) Span(int start, int endExclusive)
+            {
+                int originalEnd = origin[endExclusive - 1] + 1;
+                // Characters the folding removed (combining accents) belong to the token they follow.
+                while (originalEnd < text.Length && FoldForOffsets(text[originalEnd]).Length == 0)
+                    originalEnd++;
+                return (origin[start], originalEnd);
+            }
+
+            void ClosePending(int limit)
+            {
+                if (pendingIndex < 0)
+                    return;
+
+                int end = pendingStart;
+                while (end < limit && end < haystack.Length && !char.IsWhiteSpace(haystack[end]))
+                    end++;
+                offsets[pendingIndex] = end > pendingStart
+                    ? Span(pendingStart, end)
+                    : (pendingStart < origin.Count ? (origin[pendingStart], origin[pendingStart]) : (text.Length, text.Length));
+                cursor = Math.Max(cursor, end);
+                pendingIndex = -1;
+            }
+
             foreach (var token in tokens)
             {
+                if (unk.Length > 0 && string.Equals(token, unk, StringComparison.Ordinal))
+                {
+                    ClosePending(haystack.Length);
+                    pendingIndex = offsets.Count;
+                    pendingStart = SkipWhitespace(cursor);
+                    cursor = pendingStart;
+                    offsets.Add((0, 0));
+                    continue;
+                }
+
                 var surfaceBuilder = new System.Text.StringBuilder();
                 foreach (char c in GetOffsetSurface(token ?? string.Empty))
                     surfaceBuilder.Append(FoldForOffsets(c));
                 string surface = surfaceBuilder.ToString();
                 string trimmed = surface.TrimStart();
 
+                // After an unknown token, this token is searched past the unknown's first character.
+                int searchFrom = pendingIndex >= 0 ? Math.Min(haystack.Length, pendingStart + 1) : cursor;
                 int start = -1;
                 int length = 0;
-                if (surface.Length > 0 && MatchesAt(haystack, surface, cursor))
+                if (pendingIndex < 0 && surface.Length > 0 && MatchesAt(haystack, surface, cursor))
                 {
                     start = cursor;
                     length = surface.Length;
                 }
                 else if (trimmed.Length > 0)
                 {
-                    int p = cursor;
-                    while (p < haystack.Length && char.IsWhiteSpace(haystack[p]))
-                        p++;
-
-                    if (MatchesAt(haystack, trimmed, p))
+                    int p = SkipWhitespace(searchFrom);
+                    if (pendingIndex < 0 && MatchesAt(haystack, trimmed, p))
                     {
                         start = p;
                         length = trimmed.Length;
                     }
                     else
                     {
-                        int found = haystack.IndexOf(trimmed, cursor, StringComparison.Ordinal);
+                        int found = haystack.IndexOf(trimmed, searchFrom, StringComparison.Ordinal);
                         if (found >= 0)
                         {
                             start = found;
@@ -282,15 +324,18 @@ namespace AiDotNet.Tokenization.Core
 
                 if (start < 0)
                 {
+                    ClosePending(haystack.Length);
                     int at = cursor < origin.Count ? origin[cursor] : text.Length;
                     offsets.Add((at, at));
                     continue;
                 }
 
-                offsets.Add((origin[start], origin[start + length - 1] + 1));
+                ClosePending(start);
+                offsets.Add(Span(start, start + length));
                 cursor = start + length;
             }
 
+            ClosePending(haystack.Length);
             return offsets;
         }
 

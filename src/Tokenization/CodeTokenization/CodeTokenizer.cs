@@ -199,6 +199,11 @@ namespace AiDotNet.Tokenization.CodeTokenization
                     ? (string.IsNullOrEmpty(SpecialTokens.ClsToken) ? 0 : 1) + (string.IsNullOrEmpty(SpecialTokens.SepToken) ? 0 : 1)
                     : 0;
                 var maxContentLength = options.MaxLength.Value - reservedSpace;
+                if (maxContentLength < 0)
+                    throw new ArgumentException(
+                        $"MaxLength {options.MaxLength.Value} is smaller than the {reservedSpace} special tokens this "
+                        + "tokenizer adds; raise MaxLength or set AddSpecialTokens = false.",
+                        nameof(options));
 
                 if (tokens.Count > maxContentLength)
                 {

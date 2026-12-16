@@ -273,8 +273,12 @@ namespace AiDotNet.Tokenization.HuggingFace
                     ? (modelConfig["model_type"]?.Value<string>() ?? string.Empty).ToLowerInvariant()
                     : string.Empty;
             }
-            catch (JsonException)
+            catch (JsonException ex)
             {
+                // The model type only refines the family defaults, so an unreadable config.json keeps the empty-family
+                // fallback (as before this file was read), but the failure is reported rather than swallowed.
+                System.Diagnostics.Trace.TraceWarning(
+                    $"HuggingFaceTokenizerLoader: could not read model_type from '{configJsonPath}': {ex.Message}");
                 return string.Empty;
             }
         }
@@ -511,9 +515,13 @@ namespace AiDotNet.Tokenization.HuggingFace
         {
             if (!File.Exists(Path.Combine(directory, "tokenizer_config.json")))
                 return false;
+            // The same rules LoadFromDirectory applies: tokenizer.model is the tokenizer only when no vocab.json /
+            // merges.txt sits next to it (otherwise the BPE files are read, and must be present).
             return File.Exists(Path.Combine(directory, "tokenizer.json"))
                 || File.Exists(Path.Combine(directory, SentencePieceModelFile))
-                || File.Exists(Path.Combine(directory, LlamaSentencePieceModelFile));
+                || (File.Exists(Path.Combine(directory, LlamaSentencePieceModelFile))
+                    && !File.Exists(Path.Combine(directory, "vocab.json"))
+                    && !File.Exists(Path.Combine(directory, "merges.txt")));
         }
 
         private static async Task DownloadFileAsync(string modelName, string fileName, string localPath)
@@ -643,9 +651,7 @@ namespace AiDotNet.Tokenization.HuggingFace
             CollectStageNodes(root["normalizer"], "normalizers", normalizerNodes);
             foreach (var node in normalizerNodes)
             {
-                var step = CreateNormalizer(node);
-                if (step is not null)
-                    normalizers.Add(step);
+                normalizers.Add(CreateNormalizer(node));
             }
 
             var preNodes = new List<JObject>();
@@ -689,9 +695,7 @@ namespace AiDotNet.Tokenization.HuggingFace
             CollectStageNodes(root["decoder"], "decoders", decoderNodes);
             foreach (var node in decoderNodes)
             {
-                var step = CreateDecoder(node);
-                if (step is not null)
-                    (decoders ??= new List<TokenDecoderStep>()).Add(step);
+                (decoders ??= new List<TokenDecoderStep>()).Add(CreateDecoder(node));
             }
 
             ExtractPostProcessorSpecials(root["post_processor"], out var prefix, out var suffix);
@@ -740,53 +744,57 @@ namespace AiDotNet.Tokenization.HuggingFace
             return "always";
         }
 
-        // A Replace stage's pattern: {"String": "..."} literally, or {"Regex": "..."}.
-        private static Regex? ReadPattern(JToken? pattern)
+        // A Replace stage's pattern: {"String": "..."} literally, or {"Regex": "..."}. A stage whose pattern cannot be
+        // read would silently do nothing, so it fails the load instead.
+        private static Regex ReadPattern(JObject node, string stage)
         {
-            if (pattern is not JObject obj)
-                return null;
-
-            if (obj["String"]?.Type == JTokenType.String)
+            if (node["pattern"] is JObject obj)
             {
-                var literal = obj["String"]?.Value<string>();
-                return string.IsNullOrEmpty(literal)
-                    ? null
-                    : new Regex(Regex.Escape(literal ?? string.Empty), RegexOptions.CultureInvariant, PipelineRegexTimeout);
-            }
-
-            if (obj["Regex"]?.Type == JTokenType.String)
-            {
-                var expression = obj["Regex"]?.Value<string>();
-                if (string.IsNullOrEmpty(expression))
-                    return null;
-                try
+                if (obj["String"]?.Type == JTokenType.String)
                 {
-                    return new Regex(expression ?? string.Empty, RegexOptions.CultureInvariant, PipelineRegexTimeout);
+                    var literal = obj["String"]?.Value<string>() ?? string.Empty;
+                    if (literal.Length > 0)
+                        return new Regex(Regex.Escape(literal), RegexOptions.CultureInvariant, PipelineRegexTimeout);
                 }
-                catch (ArgumentException)
+                else if (obj["Regex"]?.Type == JTokenType.String)
                 {
-                    return null;
+                    var expression = obj["Regex"]?.Value<string>() ?? string.Empty;
+                    try
+                    {
+                        return new Regex(expression, RegexOptions.CultureInvariant, PipelineRegexTimeout);
+                    }
+                    catch (ArgumentException ex)
+                    {
+                        throw new NotSupportedException(
+                            $"The tokenizer.json {stage} Replace pattern '{expression}' is not a supported regular expression.", ex);
+                    }
                 }
             }
 
-            return null;
+            throw new InvalidOperationException($"Invalid tokenizer.json: the {stage} Replace stage has no usable pattern.");
         }
 
-        private static TextNormalizerStep? CreateNormalizer(JObject node)
+        private static string ReadContent(JObject node)
+            => node["content"]?.Type == JTokenType.String ? node["content"]?.Value<string>() ?? string.Empty : string.Empty;
+
+        private static bool ReadBool(JObject node, string name, bool fallback)
+            => node[name]?.Type == JTokenType.Boolean ? node[name]?.Value<bool>() ?? fallback : fallback;
+
+        /// <summary>
+        /// Creates one normalizer stage. Every <c>tokenizers</c> normalizer is supported except <c>Precompiled</c>
+        /// (SentencePiece's compiled character map), which is rejected rather than skipped: a skipped stage would load
+        /// a tokenizer that silently encodes differently from Hugging Face.
+        /// </summary>
+        private static TextNormalizerStep CreateNormalizer(JObject node)
         {
             if (IsType(node, "Prepend"))
             {
-                var prepend = node["prepend"]?.Type == JTokenType.String ? node["prepend"]?.Value<string>() : null;
-                return string.IsNullOrEmpty(prepend) ? null : new PrependNormalizer(prepend ?? string.Empty);
+                var prepend = node["prepend"]?.Type == JTokenType.String ? node["prepend"]?.Value<string>() ?? string.Empty : string.Empty;
+                return new PrependNormalizer(prepend);
             }
 
             if (IsType(node, "Replace"))
-            {
-                var pattern = ReadPattern(node["pattern"]);
-                var content = node["content"]?.Type == JTokenType.String ? node["content"]?.Value<string>() ?? string.Empty : string.Empty;
-                return pattern is null ? null : new ReplaceNormalizer(pattern, content);
-            }
-
+                return new ReplaceNormalizer(ReadPattern(node, "normalizer"), ReadContent(node));
             if (IsType(node, "Lowercase"))
                 return new LowercaseNormalizer();
             if (IsType(node, "NFC"))
@@ -798,34 +806,49 @@ namespace AiDotNet.Tokenization.HuggingFace
             if (IsType(node, "NFKD"))
                 return new UnicodeNormalizer(System.Text.NormalizationForm.FormKD);
             if (IsType(node, "Strip"))
+                return new StripNormalizer(ReadBool(node, "strip_left", true), ReadBool(node, "strip_right", true));
+            if (IsType(node, "StripAccents"))
+                return new StripAccentsNormalizer();
+            if (IsType(node, "Nmt"))
+                return new NmtNormalizer();
+            if (IsType(node, "ByteLevel"))
+                return new ByteLevelNormalizer();
+            if (IsType(node, "BertNormalizer"))
             {
-                bool left = node["strip_left"]?.Type != JTokenType.Boolean || (node["strip_left"]?.Value<bool>() ?? true);
-                bool right = node["strip_right"]?.Type != JTokenType.Boolean || (node["strip_right"]?.Value<bool>() ?? true);
-                return new StripNormalizer(left, right);
+                bool? stripAccents = node["strip_accents"]?.Type == JTokenType.Boolean ? node["strip_accents"]?.Value<bool>() : null;
+                return new BertNormalizer(
+                    ReadBool(node, "clean_text", true),
+                    ReadBool(node, "handle_chinese_chars", true),
+                    stripAccents,
+                    ReadBool(node, "lowercase", true));
             }
 
-            return null;
+            throw new NotSupportedException(
+                $"The tokenizer.json normalizer '{node["type"]?.Value<string>() ?? "(no type)"}' is not supported on the "
+                + "BPE path; loading it without the stage would encode differently from Hugging Face.");
         }
 
-        private static TokenDecoderStep? CreateDecoder(JObject node)
+        /// <summary>
+        /// Creates one decoder stage: <c>ByteLevel</c>, <c>Replace</c>, <c>ByteFallback</c>, <c>Fuse</c>,
+        /// <c>Strip</c>, <c>Metaspace</c>, <c>WordPiece</c> and <c>BPEDecoder</c>. Any other type is rejected rather
+        /// than skipped.
+        /// </summary>
+        private static TokenDecoderStep CreateDecoder(JObject node)
         {
+            if (IsType(node, "ByteLevel"))
+                return new ByteLevelDecoder();
             if (IsType(node, "Replace"))
-            {
-                var pattern = ReadPattern(node["pattern"]);
-                var content = node["content"]?.Type == JTokenType.String ? node["content"]?.Value<string>() ?? string.Empty : string.Empty;
-                return pattern is null ? null : new ReplaceDecoder(pattern, content);
-            }
-
+                return new ReplaceDecoder(ReadPattern(node, "decoder"), ReadContent(node));
             if (IsType(node, "ByteFallback"))
                 return new ByteFallbackDecoder();
             if (IsType(node, "Fuse"))
                 return new FuseDecoder();
             if (IsType(node, "Strip"))
             {
-                var content = node["content"]?.Type == JTokenType.String ? node["content"]?.Value<string>() : null;
+                var content = ReadContent(node);
                 int start = node["start"]?.Type == JTokenType.Integer ? node["start"]?.Value<int>() ?? 0 : 0;
                 int stop = node["stop"]?.Type == JTokenType.Integer ? node["stop"]?.Value<int>() ?? 0 : 0;
-                return string.IsNullOrEmpty(content) ? null : new StripDecoder((content ?? " ")[0], start, stop);
+                return new StripDecoder(content.Length > 0 ? content[0] : ' ', start, stop);
             }
 
             if (IsType(node, "Metaspace"))
@@ -836,7 +859,20 @@ namespace AiDotNet.Tokenization.HuggingFace
                 return new MetaspaceDecoder(replacement, !string.Equals(scheme, "never", StringComparison.OrdinalIgnoreCase));
             }
 
-            return null;
+            if (IsType(node, "WordPiece"))
+            {
+                var prefix = node["prefix"]?.Type == JTokenType.String ? node["prefix"]?.Value<string>() ?? "##" : "##";
+                return new WordPieceDecoder(prefix, ReadBool(node, "cleanup", true));
+            }
+
+            if (IsType(node, "BPEDecoder"))
+            {
+                var suffix = node["suffix"]?.Type == JTokenType.String ? node["suffix"]?.Value<string>() ?? "</w>" : "</w>";
+                return new BpeSuffixDecoder(suffix);
+            }
+
+            throw new NotSupportedException(
+                $"The tokenizer.json decoder '{node["type"]?.Value<string>() ?? "(no type)"}' is not supported on the BPE path.");
         }
 
         private static TokenizerConfig ParseTokenizerConfig(

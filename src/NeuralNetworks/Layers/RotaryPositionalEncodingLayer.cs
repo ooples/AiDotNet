@@ -172,9 +172,15 @@ public partial class RotaryPositionalEncodingLayer<T> : LayerBase<T>, IShapeCont
             if (requiredLength <= caches.Length)
                 return caches;
 
+            // Grow geometrically (at least doubling), so decoding that keeps advancing the absolute position (a
+            // sliding-window KV cache) reallocates the tables a logarithmic number of times, not on every token.
+            // Rows are absolute positions, so the extra rows are simply positions not yet used.
+            long doubled = Math.Max(1L, 2L * caches.Length);
+            int newLength = (int)Math.Min(int.MaxValue, Math.Max(requiredLength, doubled));
+
             // Keep the existing rows and append the new positions; both tables are complete before
             // the single reference write that publishes them.
-            var (extraCos, extraSin) = BuildCacheRows(caches.Length, requiredLength);
+            var (extraCos, extraSin) = BuildCacheRows(caches.Length, newLength);
             Tensor<T> newCos;
             Tensor<T> newSin;
             using (AiDotNet.Tensors.Helpers.TensorArena.Suspend())
@@ -185,9 +191,9 @@ public partial class RotaryPositionalEncodingLayer<T> : LayerBase<T>, IShapeCont
                 newSin = Engine.TensorConcatenate(new[] { caches.Sin, extraSin }, 0);
             }
 
-            var grown = new RopeCacheSnapshot(newCos, newSin, requiredLength);
+            var grown = new RopeCacheSnapshot(newCos, newSin, newLength);
             _caches = grown;
-            _maxSequenceLength = requiredLength;
+            _maxSequenceLength = newLength;
             return grown;
         }
     }
