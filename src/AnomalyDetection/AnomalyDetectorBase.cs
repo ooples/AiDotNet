@@ -304,30 +304,46 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
     /// </summary>
     /// <param name="scores">The anomaly scores from the training data.</param>
     /// <remarks>
-    /// Sets the threshold at the (1 - contamination) percentile of scores, so that
-    /// approximately <c>contamination * 100</c>% of training samples will be
-    /// classified as anomalies (those with scores above the threshold).
+    /// Sets the threshold at the (1 - contamination) percentile of the training scores with linear
+    /// interpolation between order statistics (numpy <c>percentile</c>, as pyod's
+    /// <c>threshold_ = percentile(decision_scores_, 100 * (1 - contamination))</c>). Because
+    /// <see cref="Predict"/> labels <c>score &gt; threshold</c> strictly, so (with distinct scores) the
+    /// same training rows are flagged as pyod's <c>labels_</c>: for example 5 of 100 at contamination
+    /// 0.05 and 22 of 220 at 0.1, rather than one row fewer.
     /// </remarks>
     protected void SetThresholdFromContamination(Vector<T> scores)
     {
-        // Sort scores to find the percentile
         var sortedScores = scores.ToArray();
         Array.Sort(sortedScores, (a, b) => NumOps.LessThan(a, b) ? -1 : (NumOps.GreaterThan(a, b) ? 1 : 0));
-
-        // Find the index corresponding to the (1 - contamination) percentile
-        // Higher scores = more anomalous, so we want the top contamination% to be anomalies
-        // Use Ceiling to ensure at least one outlier can be detected on small datasets
-        int numOutliers = (int)Math.Ceiling(_contamination * sortedScores.Length);
-        // Ensure at least 1 outlier when dataset has more than 1 sample
-        if (numOutliers == 0 && sortedScores.Length > 1)
+        int n = sortedScores.Length;
+        if (n == 0)
         {
-            numOutliers = 1;
+            return;
         }
 
-        int thresholdIndex = sortedScores.Length - numOutliers;
-        thresholdIndex = Math.Max(0, Math.Min(thresholdIndex, sortedScores.Length - 1));
+        // Ensure at least one outlier can be detected when the dataset has more than one sample:
+        // the effective contamination is never below 1 / n.
+        double contamination = _contamination;
+        if (n > 1 && contamination * n < 1.0)
+        {
+            contamination = 1.0 / n;
+        }
 
-        _threshold = sortedScores[thresholdIndex];
+        // numpy.percentile(..., method="linear"): position (q / 100) * (n - 1) between order statistics.
+        double position = (1.0 - contamination) * (n - 1);
+        position = Math.Max(0.0, Math.Min(position, n - 1));
+        int lower = (int)Math.Floor(position);
+        int upper = Math.Min(lower + 1, n - 1);
+        double fraction = position - lower;
+        if (fraction <= 0.0 || upper == lower)
+        {
+            _threshold = sortedScores[lower];
+            return;
+        }
+
+        double lo = NumOps.ToDouble(sortedScores[lower]);
+        double hi = NumOps.ToDouble(sortedScores[upper]);
+        _threshold = NumOps.FromDouble(lo + fraction * (hi - lo));
     }
 
     // === ModelBase abstract implementations ===
