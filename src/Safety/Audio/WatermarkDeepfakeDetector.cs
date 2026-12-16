@@ -60,39 +60,32 @@ public class WatermarkDeepfakeDetector<T> : AudioSafetyModuleBase<T>
     public override string ModuleName => "WatermarkDeepfakeDetector";
 
     /// <summary>
-    /// Initializes a watermark-based deepfake detector that checks the library's audio watermarkers under their
-    /// published keys.
+    /// Initializes a watermark-based deepfake detector that checks keyed audio watermark detectors.
     /// </summary>
-    /// <param name="threshold">Detection threshold (0-1), compared with the watermark confidence. Default: 0.5.</param>
-    /// <param name="sampleRate">Default sample rate in Hz. Default: 16000.</param>
-    public WatermarkDeepfakeDetector(double threshold = 0.5, int sampleRate = 16000)
-        : this(new IAudioWatermarker<T>[]
-        {
-            new AudioWatermarker<T>(), new SpectralAudioWatermarker<T>(), new AudioSealWatermarker<T>()
-        }, threshold, sampleRate)
-    {
-    }
-
-    /// <summary>
-    /// Initializes a watermark-based deepfake detector that checks the given keyed watermark detectors.
-    /// </summary>
-    /// <param name="watermarkers">
-    /// The keyed watermark detectors to run, for example those of the generators whose marks should be recognised,
-    /// each constructed with that provider's key.
-    /// </param>
     /// <param name="threshold">
     /// Detection threshold (0-1), compared with the watermark confidence: the Bonferroni-corrected z-score of the
     /// strongest detector mapped by <see cref="WatermarkStatistics.Confidence"/> (0 up to z = 3, 1 from z = 6).
     /// Default: 0.5 (z = 4.5).
     /// </param>
     /// <param name="sampleRate">Default sample rate in Hz. Default: 16000.</param>
-    /// <exception cref="ArgumentNullException"><paramref name="watermarkers"/> is null.</exception>
+    /// <param name="watermarkers">
+    /// The keyed watermark detectors to run, for example those of the generators whose marks should be recognised,
+    /// each constructed with that provider's key. Null (the default) checks the library's audio watermarkers
+    /// (<see cref="AudioWatermarker{T}"/>, <see cref="SpectralAudioWatermarker{T}"/> and
+    /// <see cref="AudioSealWatermarker{T}"/>) under their default keys.
+    /// </param>
     /// <exception cref="ArgumentException"><paramref name="watermarkers"/> is empty or holds a null entry.</exception>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="threshold"/> is outside [0, 1].</exception>
-    public WatermarkDeepfakeDetector(IReadOnlyList<IAudioWatermarker<T>> watermarkers, double threshold = 0.5, int sampleRate = 16000)
+    public WatermarkDeepfakeDetector(
+        double threshold = 0.5,
+        int sampleRate = 16000,
+        IReadOnlyList<IAudioWatermarker<T>>? watermarkers = null)
         : base(sampleRate)
     {
-        if (watermarkers is null) throw new ArgumentNullException(nameof(watermarkers));
+        watermarkers ??= new IAudioWatermarker<T>[]
+        {
+            new AudioWatermarker<T>(), new SpectralAudioWatermarker<T>(), new AudioSealWatermarker<T>()
+        };
         if (watermarkers.Count == 0) throw new ArgumentException("At least one watermark detector is required.", nameof(watermarkers));
         if (double.IsNaN(threshold) || threshold < 0 || threshold > 1)
             throw new ArgumentOutOfRangeException(nameof(threshold), threshold, "Threshold must be in [0, 1].");

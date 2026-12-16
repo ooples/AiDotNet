@@ -181,9 +181,11 @@ public class GpuPINNTrainer<T>
                 throw new ArgumentOutOfRangeException(nameof(learningRate), rate, "The learning rate must be positive and finite.");
             }
 
-            rateTarget = _pinn.TrainingOptimizer as GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>
+            // TrainingOptimizer is the optimizer the PINN steps (generated from its _optimizer field).
+            var optimizer = _pinn.TrainingOptimizer;
+            rateTarget = optimizer as GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>
                 ?? throw new NotSupportedException(
-                    $"The PINN's optimizer ({_pinn.TrainingOptimizer.GetType().Name}) does not expose a settable learning rate; " +
+                    $"The PINN's optimizer ({optimizer?.GetType().Name ?? "none"}) does not expose a settable learning rate; " +
                     "configure the rate on the optimizer and call Train without one.");
         }
 

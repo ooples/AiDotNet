@@ -128,7 +128,7 @@ public class SafetyDetectorReferenceTests
     {
         // Old code: digital silence was "Watermarked" with confidence 1.000, and white noise and clean audio were too.
         var marker = new AudioWatermarker<double>();
-        var detector = new WatermarkDeepfakeDetector<double>(new IAudioWatermarker<double>[] { marker });
+        var detector = new WatermarkDeepfakeDetector<double>(watermarkers: new IAudioWatermarker<double>[] { marker });
 
         Assert.Empty(detector.EvaluateAudio(new Vector<double>(new double[SampleRate]), SampleRate));
 
