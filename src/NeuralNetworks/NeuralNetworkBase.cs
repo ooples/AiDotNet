@@ -11362,8 +11362,16 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         }
         if (training && !IsTrainingMode)
             throw TrainingLeftEvaluationMode($"{GetType().Name}.ForwardForTraining");
-        return output;
+        return AlignTrainingOutput(input, output);
     }
+
+    /// <summary>
+    /// Maps the training forward's output onto the shape <c>Predict</c> returns, so a training step scores the
+    /// same map inference produces. The default returns the output unchanged; a model family whose Predict post-processes
+    /// the forward (segmentation resamples its coarse logits to the input resolution) applies the same, tape-tracked
+    /// step here.
+    /// </summary>
+    internal virtual Tensor<T> AlignTrainingOutput(Tensor<T> input, Tensor<T> output) => output;
 
     /// <summary>
     /// Puts the model back in training mode and builds the error refusing a training step that switched it to
@@ -26935,7 +26943,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         var trainingInput = ForwardForTrainingOwnsPublicInputPreparation()
             ? pair.Input
             : PrepareInputForTraining(pair.Input);
-        var prediction = ForwardForTraining(trainingInput);
+        var prediction = AlignTrainingOutput(trainingInput, ForwardForTraining(trainingInput));
         var objective = ComputeObjectiveFromPrediction(pair.Input, prediction, pairedTarget, lossFunction);
         return objective.Length > 0 ? objective[0] : NumOps.Zero;
     }

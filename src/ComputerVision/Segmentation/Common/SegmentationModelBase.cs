@@ -433,6 +433,13 @@ public abstract partial class SegmentationModelBase<T> : NeuralNetworkBase<T>, I
     /// </summary>
     private protected virtual bool ResamplesToInputResolution => true;
 
+    /// <summary>
+    /// Resamples the training forward's logits exactly as <see cref="Predict"/> does, so a training step against a
+    /// <c>[classes, H, W]</c> target sees a <c>[classes, H, W]</c> prediction. The resampling is tape-tracked.
+    /// </summary>
+    internal override Tensor<T> AlignTrainingOutput(Tensor<T> input, Tensor<T> output)
+        => ResampleToInputResolution(input, output);
+
     private Tensor<T> ResampleToInputResolution(Tensor<T> input, Tensor<T> output)
     {
         // base.Predict never returns null (non-nullable contract); testing output for null here made the
