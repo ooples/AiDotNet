@@ -82,6 +82,7 @@ public partial class PointNet<T> : NeuralNetworkBase<T>, IPointCloudModel<T>, IP
     private bool _useFeatureTransform;
     private bool _useDropout;
     private double _dropoutRate;
+    private double _featureTransformRegularizationWeight;
     private T _learningRate;
     private int[] _inputMlpChannels;
     private int[] _featureMlpChannels;
@@ -140,8 +141,15 @@ public partial class PointNet<T> : NeuralNetworkBase<T>, IPointCloudModel<T>, IP
         {
             throw new ArgumentOutOfRangeException(nameof(options.DropoutRate), "DropoutRate must be in [0, 1).");
         }
+        // Written so NaN fails: every comparison with NaN is false.
+        if (!(options.FeatureTransformRegularizationWeight >= 0.0) || double.IsInfinity(options.FeatureTransformRegularizationWeight))
+        {
+            throw new ArgumentOutOfRangeException(nameof(options.FeatureTransformRegularizationWeight),
+                "FeatureTransformRegularizationWeight must be a finite, non-negative number.");
+        }
 
         _numClasses = options.NumClasses;
+        _featureTransformRegularizationWeight = options.FeatureTransformRegularizationWeight;
         _inputFeatureDim = options.InputFeatureDim;
         _inputTransformDim = options.InputTransformDim;
         _useInputTransform = options.UseInputTransform;
@@ -375,6 +383,33 @@ public partial class PointNet<T> : NeuralNetworkBase<T>, IPointCloudModel<T>, IP
     /// <inheritdoc />
     public override bool SupportsTraining => true;
 
+    /// <inheritdoc />
+    /// <remarks>
+    /// PointNet's training objective is the classification loss plus
+    /// <c>FeatureTransformRegularizationWeight * ||I - A A^T||_F^2</c> for the feature transform <c>A</c>
+    /// (Qi et al. 2017, Sec. 4.2; 0.001 in the reference). The term is produced on the tape by the feature
+    /// T-Net's training forward and added here, on every tape-loss path. The input (spatial) T-Net is not
+    /// regularized, as in the paper; its pending term is read and discarded so it can never go stale.
+    /// </remarks>
+    protected override Tensor<T>? ConsumeAuxiliaryTapeLoss()
+    {
+        Tensor<T>? total = null;
+        T weight = NumOps.FromDouble(_featureTransformRegularizationWeight);
+        for (int i = 0; i < Layers.Count; i++)
+        {
+            if (Layers[i] is not TNetLayer<T> tnet || tnet.TakeOrthogonalityRegularizer() is not { } term) continue;
+
+            // InitializeLayers puts the input T-Net first; any other T-Net is the feature transform.
+            bool isInputTransform = _useInputTransform && i == 0;
+            if (isInputTransform || !(_featureTransformRegularizationWeight > 0.0)) continue;
+
+            var weighted = Engine.TensorMultiplyScalar(term, weight);
+            total = total is null ? weighted : Engine.TensorAdd(total, weighted);
+        }
+
+        return total;
+    }
+
     // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
     // exactly the same enumeration, so this said nothing the base does not already say.
     /// <inheritdoc />
@@ -395,6 +430,7 @@ public partial class PointNet<T> : NeuralNetworkBase<T>, IPointCloudModel<T>, IP
                 { "ClassifierChannels", _classifierChannels },
                 { "UseDropout", _useDropout },
                 { "DropoutRate", _dropoutRate },
+                { "FeatureTransformRegularizationWeight", _featureTransformRegularizationWeight },
                 { "LearningRate", NumOps.ToDouble(_learningRate) },
                 { "TotalParameters", ParameterCount },
                 { "TotalLayers", Layers.Count },
