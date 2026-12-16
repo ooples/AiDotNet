@@ -21,25 +21,60 @@ public sealed class TokenizerGenerationAdapter : IGenerationTokenizer
     /// <see cref="AiDotNet.Tokenization.Models.SpecialTokens"/>.
     /// </summary>
     /// <param name="tokenizer">The tokenizer to wrap.</param>
+    /// <param name="stopTokenIds">
+    /// The token ids that end generation, for example every id in a Hugging Face config's <c>eos_token_id</c> list
+    /// (<see cref="AiDotNet.ModelLoading.Pretrained.HuggingFaceConfig.EosTokenIds"/>). <c>null</c> uses the
+    /// tokenizer's EOS id alone. A non-null list replaces that default, so pass the EOS id too if it should still
+    /// stop generation; an empty list disables token-based stopping.
+    /// </param>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="tokenizer"/> is <c>null</c>.</exception>
-    public TokenizerGenerationAdapter(ITokenizer tokenizer)
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="stopTokenIds"/> contains a negative id.</exception>
+    public TokenizerGenerationAdapter(ITokenizer tokenizer, IReadOnlyList<int>? stopTokenIds = null)
     {
         Guard.NotNull(tokenizer);
         _tokenizer = tokenizer;
+        EosTokenId = ResolveEosTokenId(tokenizer);
 
-        var eosToken = tokenizer.SpecialTokens.EosToken;
-        if (eosToken is null || eosToken.Trim().Length == 0)
+        if (stopTokenIds is null)
         {
-            EosTokenId = -1;
+            StopTokenIds = EosTokenId >= 0 ? new[] { EosTokenId } : Array.Empty<int>();
             return;
         }
 
+        var stops = new List<int>(stopTokenIds.Count);
+        foreach (var id in stopTokenIds)
+        {
+            if (id < 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(stopTokenIds), id, "Stop token ids must be non-negative.");
+            }
+
+            if (!stops.Contains(id))
+            {
+                stops.Add(id);
+            }
+        }
+
+        StopTokenIds = stops.AsReadOnly();
+    }
+
+    private static int ResolveEosTokenId(ITokenizer tokenizer)
+    {
+        var eosToken = tokenizer.SpecialTokens.EosToken;
+        if (eosToken is null || eosToken.Trim().Length == 0)
+        {
+            return -1;
+        }
+
         var ids = tokenizer.ConvertTokensToIds(new List<string> { eosToken });
-        EosTokenId = ids.Count > 0 ? ids[0] : -1;
+        return ids.Count > 0 ? ids[0] : -1;
     }
 
     /// <inheritdoc/>
     public int EosTokenId { get; }
+
+    /// <inheritdoc/>
+    public IReadOnlyList<int> StopTokenIds { get; }
 
     /// <inheritdoc/>
     public IReadOnlyList<int> Encode(string text)

@@ -28,21 +28,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // Resolve the descriptor to a concrete model (download + reconstruct + weight-load). Decoder
         // language models are Tensor<T> -> Tensor<T>; only then does the produced model satisfy the
         // builder's IFullModel<T, TInput, TOutput> — surface a clear error otherwise.
-        IFullModel<T, Tensor<T>, Tensor<T>> model;
-        if (source.Kind == PretrainedModelKind.Gguf && _tokenizer is null && string.IsNullOrWhiteSpace(source.TokenizerLocator))
-        {
-            var (ggufModel, ggufTokenizer) = PretrainedLoader<T>.LoadGgufWithTokenizer(source.Locator, source);
-            model = ggufModel;
-            _tokenizer = ggufTokenizer;
-        }
-        else
-        {
-            model = PretrainedLoader<T>.Load(source);
-            if (_tokenizer is null)
-            {
-                _tokenizer = PretrainedLoader<T>.TryLoadTokenizer(source);
-            }
-        }
+        var (model, eosTokenIds) = LoadPretrainedModel(source);
 
         if (model is not IFullModel<T, TInput, TOutput> typed)
             throw new InvalidOperationException(
@@ -50,7 +36,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 $"model, but this builder is configured for {typeof(TInput).Name} -> {typeof(TOutput).Name}. " +
                 "Configure the builder as AiModelBuilder<T, Tensor<T>, Tensor<T>> to load decoder models.");
 
-        return ConfigureModel(typed);
+        ConfigureModel(typed);
+        _generationStopTokenIds = eosTokenIds;
+        return this;
     }
 
     /// <inheritdoc/>
@@ -59,21 +47,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     {
         Guard.NotNull(source);
 
-        IFullModel<T, Tensor<T>, Tensor<T>> model;
-        if (source.Kind == PretrainedModelKind.Gguf && _tokenizer is null && string.IsNullOrWhiteSpace(source.TokenizerLocator))
-        {
-            var (ggufModel, ggufTokenizer) = PretrainedLoader<T>.LoadGgufWithTokenizer(source.Locator, source);
-            model = ggufModel;
-            _tokenizer = ggufTokenizer;
-        }
-        else
-        {
-            model = PretrainedLoader<T>.Load(source);
-            if (_tokenizer is null)
-            {
-                _tokenizer = PretrainedLoader<T>.TryLoadTokenizer(source);
-            }
-        }
+        var (model, eosTokenIds) = LoadPretrainedModel(source);
 
         if (model is not IFullModel<T, TInput, TOutput> typed)
             throw new InvalidOperationException(
@@ -85,7 +59,35 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (typed is AiDotNet.NeuralNetworks.NeuralNetworkBase<T> network)
             network.To(device);
 
-        return ConfigureModel(typed);
+        ConfigureModel(typed);
+        _generationStopTokenIds = eosTokenIds;
+        return this;
+    }
+
+    // Loads the checkpoint, keeps its companion tokenizer when none is configured, and returns every
+    // eos_token_id its config declares so GenerateText stops on any of them (Llama 3 lists two).
+    private (IFullModel<T, Tensor<T>, Tensor<T>> Model, IReadOnlyList<int> EosTokenIds) LoadPretrainedModel(PretrainedSource source)
+    {
+        IFullModel<T, Tensor<T>, Tensor<T>> model;
+        IReadOnlyList<int> eosTokenIds;
+        if (source.Kind == PretrainedModelKind.Gguf && _tokenizer is null && string.IsNullOrWhiteSpace(source.TokenizerLocator))
+        {
+            var (ggufModel, ggufTokenizer, ggufEosTokenIds) =
+                PretrainedLoader<T>.LoadGgufWithTokenizerAndEosTokenIds(source.Locator, source);
+            model = ggufModel;
+            eosTokenIds = ggufEosTokenIds;
+            _tokenizer = ggufTokenizer;
+        }
+        else
+        {
+            (model, eosTokenIds) = PretrainedLoader<T>.LoadWithEosTokenIdsAsync(source).GetAwaiter().GetResult();
+            if (_tokenizer is null)
+            {
+                _tokenizer = PretrainedLoader<T>.TryLoadTokenizer(source);
+            }
+        }
+
+        return (model, eosTokenIds);
     }
 
     /// <summary>Downloads a pretrained model by its Hugging Face repository ID and restores its verified weights.</summary>
