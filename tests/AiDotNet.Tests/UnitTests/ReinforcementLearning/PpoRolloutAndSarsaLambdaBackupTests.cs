@@ -74,7 +74,9 @@ public class PpoRolloutAndSarsaLambdaBackupTests
                 var a = agent.SelectAction(sv, true);
                 int s2 = ArgMax(a) == 1 ? s + 1 : Math.Max(0, s - 1);
                 bool done = s2 == 5;
-                agent.StoreExperience(sv, a, done ? 1.0 : 0.0, OneHot(6, s2), done);
+                // The 40-step cap is a time limit: mark it truncated, as the AiModelBuilder loop does.
+                bool truncated = !done && step == 39;
+                agent.StoreExperience(sv, a, done ? 1.0 : 0.0, OneHot(6, s2), terminated: done, truncated: truncated);
                 agent.Train();
                 s = s2;
                 if (done) break;
@@ -110,8 +112,18 @@ public class PpoRolloutAndSarsaLambdaBackupTests
         string Key(Vector<double> s) => (string)(keyOf.Invoke(agent, new object[] { s }) ?? string.Empty);
 
         // Sutton & Barto 6.4: Q(s1, right) -> 1, Q(s0, right) -> gamma * 1 = 0.9.
-        Assert.Equal(1.0, qTable[Key(OneHot(3, 1))][1], 6);
-        Assert.Equal(0.9, qTable[Key(OneHot(3, 0))][1], 6);
+        Assert.Equal(1.0, qTable[Key(OneHot(3, 1))][1], 1e-6);
+        Assert.Equal(0.9, qTable[Key(OneHot(3, 0))][1], 1e-6);
         Assert.False(qTable.ContainsKey(Key(new Vector<double>(3))), "The all-zero vector is not a real state.");
+    }
+
+    [Fact]
+    public void PPO_SupervisedTrain_StillUpdatesImmediately()
+    {
+        // Train(state, target) is an explicit one-shot update and must not wait for a full rollout.
+        var agent = new PPOAgent<double>(new PPOOptions<double> { StateSize = 6, ActionSize = 2, Seed = 7 });
+        var before = agent.GetParameters().ToArray();
+        agent.Train(OneHot(6, 0), OneHot(2, 1));
+        Assert.NotEqual(before, agent.GetParameters().ToArray());
     }
 }

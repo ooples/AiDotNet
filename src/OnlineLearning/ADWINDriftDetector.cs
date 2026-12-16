@@ -82,6 +82,11 @@ public class ADWINDriftDetector<T> : IDriftDetector<T>
     private long _changePoint;
 
     /// <summary>
+    /// 64-bit lifetime count of observations (one-based numbering of samples).
+    /// </summary>
+    private long _sampleCount;
+
+    /// <summary>
     /// Whether drift was detected on the last update.
     /// </summary>
     private bool _driftDetected;
@@ -118,7 +123,8 @@ public class ADWINDriftDetector<T> : IDriftDetector<T>
     /// </remarks>
     public ADWINDriftDetector(double delta = 0.002, int maxBucketsPerLevel = 5)
     {
-        _adwin = new AiDotNet.DriftDetection.ADWIN<T>(delta, maxBucketsPerLevel);
+        // The wrapper has always accepted one bucket per level; the direct ADWIN constructor requires two.
+        _adwin = new AiDotNet.DriftDetection.ADWIN<T>(delta, maxBucketsPerLevel, minimumMaxBuckets: 1);
         Reset();
     }
 
@@ -137,10 +143,11 @@ public class ADWINDriftDetector<T> : IDriftDetector<T>
     public DriftStatus Update(T value)
     {
         _driftDetected = _adwin.AddObservation(value);
+        _sampleCount++;
 
         if (_driftDetected)
         {
-            _changePoint = _adwin.ObservationCount;
+            _changePoint = _sampleCount;
         }
 
         return _driftDetected ? DriftStatus.Drift : DriftStatus.NoDrift;
@@ -153,6 +160,7 @@ public class ADWINDriftDetector<T> : IDriftDetector<T>
     {
         _adwin.Reset();
         _changePoint = -1;
+        _sampleCount = 0;
         _driftDetected = false;
     }
 
@@ -177,10 +185,10 @@ public class ADWINDriftDetector<T> : IDriftDetector<T>
     {
         return new Dictionary<string, T>
         {
-            { "WindowSize", _numOps.FromDouble(_adwin.WindowSize) },
+            { "WindowSize", _numOps.FromDouble(_adwin.LongWindowSize) },
             { "WindowMean", _numOps.FromDouble(WindowMean()) },
             { "WindowVariance", _numOps.FromDouble(WindowVariance()) },
-            { "SampleCount", _numOps.FromDouble(_adwin.ObservationCount) },
+            { "SampleCount", _numOps.FromDouble(_sampleCount) },
             { "NumBuckets", _numOps.FromDouble(_adwin.BucketCount) },
             { "ChangePoint", _numOps.FromDouble(_changePoint) }
         };
@@ -189,7 +197,7 @@ public class ADWINDriftDetector<T> : IDriftDetector<T>
     /// <summary>
     /// Gets the current window size.
     /// </summary>
-    public long GetWindowSize() => _adwin.WindowSize;
+    public long GetWindowSize() => _adwin.LongWindowSize;
 
     /// <summary>
     /// Gets the current window mean.
@@ -209,13 +217,13 @@ public class ADWINDriftDetector<T> : IDriftDetector<T>
 
     private double WindowMean()
     {
-        int width = _adwin.WindowSize;
+        long width = _adwin.LongWindowSize;
         return width > 0 ? _adwin.WindowTotal / width : 0;
     }
 
     private double WindowVariance()
     {
-        int width = _adwin.WindowSize;
+        long width = _adwin.LongWindowSize;
         return width > 1 ? _adwin.WindowSumSquaredDeviations / (width - 1) : 0;
     }
 }

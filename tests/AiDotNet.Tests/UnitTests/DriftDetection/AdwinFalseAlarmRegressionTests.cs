@@ -123,4 +123,59 @@ public class AdwinFalseAlarmRegressionTests
         Assert.Equal(mean, detector.GetWindowMean(), 12);
         Assert.Equal(ss / (values.Length - 1), detector.GetWindowVariance(), 12);
     }
+
+    [Fact]
+    public void Detector_VarianceAfterACut_IsRebuiltFromTheRetainedData()
+    {
+        // 128 zeros, then 1e9 -/+ 1 alternating: the cut drops the zeros, and downdating M2 by subtraction leaves a
+        // large rounding remainder. The retained window's sample variance must stay close to the exact value.
+        var detector = new ADWINDriftDetector<double>();
+        var stream = new System.Collections.Generic.List<double>();
+        for (int i = 0; i < 128; i++) stream.Add(0.0);
+        for (int i = 0; i < 32; i++) stream.Add(i % 2 == 0 ? 1e9 - 1 : 1e9 + 1);
+
+        bool drift = false;
+        foreach (var x in stream) drift |= detector.Update(x) == DriftStatus.Drift;
+        Assert.True(drift);
+
+        // The window is the most recent GetWindowSize() observations; compare with a two-pass sample variance.
+        int width = (int)detector.GetWindowSize();
+        Assert.InRange(width, 2, 128);
+        var window = stream.GetRange(stream.Count - width, width);
+        double mean = 0;
+        foreach (var v in window) mean += v;
+        mean /= width;
+        double ss = 0;
+        foreach (var v in window) ss += (v - mean) * (v - mean);
+        double expected = ss / (width - 1);
+
+        Assert.Equal(expected, detector.GetWindowVariance(), Math.Max(1e-3, 1e-9 * expected));
+    }
+
+    [Fact]
+    public void Detector_AcceptsOneBucketPerLevel()
+    {
+        var detector = new ADWINDriftDetector<double>(maxBucketsPerLevel: 1);
+        for (int i = 0; i < 4; i++) Assert.Equal(DriftStatus.NoDrift, detector.Update(0.0));
+        Assert.Equal(4, detector.GetWindowSize());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ADWIN<double>(maxBuckets: 1));
+    }
+
+    [Fact]
+    public void Detector_SampleCountAndChangePoint_AreOneBased()
+    {
+        var detector = new ADWINDriftDetector<double>();
+        long changePoint = -1;
+        for (int i = 0; i < 400; i++)
+        {
+            if (detector.Update(i < 200 ? 0.0 : 5.0) == DriftStatus.Drift && changePoint < 0)
+            {
+                changePoint = detector.GetChangePoint();
+                Assert.Equal(i + 1, changePoint);
+            }
+        }
+
+        Assert.True(changePoint > 200);
+        Assert.Equal(400.0, detector.GetStatistics()["SampleCount"]);
+    }
 }

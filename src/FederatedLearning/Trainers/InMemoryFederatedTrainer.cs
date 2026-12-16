@@ -386,7 +386,7 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
                         : globalBefore;
 
                     var localModel = CloneModelByParameters(clientStartModel);
-                    trainedModel = TrainLocalModel(localModel, localModel, dataset, effectiveLocalEpochs, globalBeforeParams, proximalMu);
+                    trainedModel = TrainLocalModel(localModel, dataset, effectiveLocalEpochs, globalBeforeParams, proximalMu);
                 }
 
                 double weight = Math.Max(1.0, dataset.SampleCount);
@@ -794,7 +794,6 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
                 var localModel = CloneModelByParameters(globalAtStepStart);
                 var trainedModel = TrainLocalModel(
                     localModel,
-                    globalAtStepStart,
                     dataset,
                     localEpochs,
                     InterfaceGuard.Parameterizable(globalAtStepStart).GetParameters(),
@@ -2194,9 +2193,12 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
     }
 
     /// <summary>
-    /// Runs one client's local training from <paramref name="initialSolution"/>.
+    /// Runs one client's local training, starting from the parameters <paramref name="localModel"/> holds (a copy of
+    /// the round's global or personalized start model).
     /// </summary>
     /// <remarks>
+    /// <para>The local optimizer is bound to <paramref name="localModel"/> and asked to warm-start from it, so local
+    /// training refines the weights the client received instead of reseeding them.</para>
     /// <para>With <paramref name="proximalMu"/> &gt; 0 (FedProx, Li et al. 2020, Algorithm 2) each client minimizes
     /// <c>F_k(w) + mu/2 ||w - w_t||^2</c>. The configured optimizer is opaque (any <see cref="IOptimizer{T,TInput,TOutput}"/>,
     /// not only gradient-based ones), so the proximal term is applied by operator splitting: the optimizer runs one
@@ -2204,35 +2206,40 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
     /// <c>w &lt;- w_t + (w - w_t) / (1 + eta mu)</c> (eta = the optimizer's learning rate), pulls the weights back toward
     /// the round's global weights <paramref name="proximalAnchor"/>. That step is the exact minimizer of
     /// <c>mu/2 ||w - w_t||^2 + 1/(2 eta) ||w - w_epoch||^2</c>, i.e. a backward-Euler step on the proximal gradient
-    /// <c>mu (w - w_t)</c>, stable for any mu. With <paramref name="proximalMu"/> = 0 training is exactly FedAvg's.</para>
+    /// <c>mu (w - w_t)</c>, stable for any mu. The pulled weights are written back into the bound model, so the next
+    /// epoch continues from them. With <paramref name="proximalMu"/> = 0 training is exactly FedAvg's. Optimizers
+    /// without a fixed positive step size (for example Adafactor's relative step) are rejected for FedProx.</para>
     /// </remarks>
     private IFullModel<T, TInput, TOutput> TrainLocalModel(
         IFullModel<T, TInput, TOutput> localModel,
-        IFullModel<T, TInput, TOutput> initialSolution,
         FederatedClientDataset<TInput, TOutput> dataset,
         int localEpochs,
         Vector<T> proximalAnchor,
         double proximalMu)
     {
         var localOptimizer = CreateOptimizerForModel(localModel);
+        if (localOptimizer is AiDotNet.Optimizers.OptimizerBase<T, TInput, TOutput> optimizerBase)
+        {
+            optimizerBase.WarmStartFromBoundModel = true;
+        }
 
         if (proximalMu <= 0.0 || localEpochs <= 0)
         {
             ConfigureLocalOptimizer(localOptimizer, localEpochs);
-            var inputData = CreateLocalOptimizationInputData(dataset, initialSolution);
+            var inputData = CreateLocalOptimizationInputData(dataset, localModel);
             OptimizationResult<T, TInput, TOutput> localResult = localOptimizer.Optimize(inputData);
             return localResult.BestSolution ?? localModel;
         }
 
         ConfigureLocalOptimizer(localOptimizer, 1);
-        double learningRate = localOptimizer.GetOptions().InitialLearningRate;
+        double learningRate = ResolveProximalStepSize(localOptimizer);
         var shrink = NumOps.FromDouble(1.0 / (1.0 + learningRate * proximalMu));
+        var boundParameters = InterfaceGuard.Parameterizable(localModel);
 
-        IFullModel<T, TInput, TOutput> current = initialSolution;
         for (int epoch = 0; epoch < localEpochs; epoch++)
         {
-            var epochResult = localOptimizer.Optimize(CreateLocalOptimizationInputData(dataset, current));
-            var trained = epochResult.BestSolution ?? current;
+            var epochResult = localOptimizer.Optimize(CreateLocalOptimizationInputData(dataset, localModel));
+            var trained = epochResult.BestSolution ?? localModel;
             var trainedParameters = InterfaceGuard.Parameterizable(trained).GetParameters();
             if (trainedParameters.Length != proximalAnchor.Length)
             {
@@ -2240,12 +2247,37 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
                     $"FedProx: local model has {trainedParameters.Length} parameters but the global model has {proximalAnchor.Length}.");
             }
 
-            // Closed-form proximal step toward the round's global weights.
+            // Closed-form proximal step toward the round's global weights, written into the bound model so the
+            // next local epoch continues from the pulled weights.
             var pulled = (Vector<T>)Engine.Add(proximalAnchor, Engine.Multiply(Engine.Subtract(trainedParameters, proximalAnchor), shrink));
-            current = InterfaceGuard.Parameterizable(trained).WithParameters(pulled);
+            boundParameters.SetParameters(pulled);
         }
 
-        return current;
+        return localModel;
+    }
+
+    /// <summary>
+    /// The fixed step size eta used by the FedProx proximal pull. Throws when the optimizer has no fixed positive
+    /// step size, rather than silently skipping the proximal term.
+    /// </summary>
+    private static double ResolveProximalStepSize(IOptimizer<T, TInput, TOutput> optimizer)
+    {
+        var options = optimizer.GetOptions();
+        if (options is AdafactorOptimizerOptions<T, TInput, TOutput> { UseRelativeStepSize: true })
+        {
+            throw new InvalidOperationException(
+                "FedProx needs a fixed step size for its proximal step, but the configured Adafactor optimizer uses a " +
+                "relative step size. Set UseRelativeStepSize = false and a positive InitialLearningRate, or use another optimizer.");
+        }
+
+        double learningRate = options.InitialLearningRate;
+        if (double.IsNaN(learningRate) || double.IsInfinity(learningRate) || learningRate <= 0.0)
+        {
+            throw new InvalidOperationException(
+                $"FedProx needs a positive, finite InitialLearningRate for its proximal step; the configured optimizer has {learningRate}.");
+        }
+
+        return learningRate;
     }
 
     /// <summary>
@@ -2254,14 +2286,24 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
     private double ResolveProximalMu()
     {
         var aggregator = GetAggregationStrategyOrThrow();
+        double mu;
         if (aggregator is AiDotNet.FederatedLearning.Aggregators.FedProxFullModelAggregationStrategy<T, TInput, TOutput> fedProx)
         {
-            return fedProx.GetMu();
+            mu = fedProx.GetMu();
+        }
+        else
+        {
+            mu = string.Equals(aggregator.GetStrategyName(), "FedProx", StringComparison.OrdinalIgnoreCase)
+                ? _federatedLearningOptions?.ProximalMu ?? 0.0
+                : 0.0;
         }
 
-        return string.Equals(aggregator.GetStrategyName(), "FedProx", StringComparison.OrdinalIgnoreCase)
-            ? _federatedLearningOptions?.ProximalMu ?? 0.0
-            : 0.0;
+        if (double.IsNaN(mu) || double.IsInfinity(mu) || mu < 0.0)
+        {
+            throw new InvalidOperationException($"FedProx ProximalMu must be finite and non-negative; got {mu}.");
+        }
+
+        return mu;
     }
 
     private IOptimizer<T, TInput, TOutput> CreateOptimizerForModel(IFullModel<T, TInput, TOutput> model)

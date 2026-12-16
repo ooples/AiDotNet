@@ -42,7 +42,8 @@ public class ADWIN<T> : DriftDetectorBase<T>
 {
     private readonly double _delta;
     private readonly List<Bucket> _buckets;
-    private int _windowSize;
+    // 64-bit so a long stationary stream cannot wrap the window width and disable the cut checks.
+    private long _windowSize;
     private double _total;
     // Sum of squared deviations from the window mean (M2); the window variance is M2 / W.
     private double _variance;
@@ -65,7 +66,7 @@ public class ADWIN<T> : DriftDetectorBase<T>
     /// </remarks>
     private class Bucket
     {
-        public int Count { get; set; }
+        public long Count { get; set; }
         public double Total { get; set; }
         public double Variance { get; set; }
     }
@@ -86,7 +87,13 @@ public class ADWIN<T> : DriftDetectorBase<T>
     /// <para><b>For Beginners:</b> This grows when data is stable and shrinks when drift
     /// is detected. A larger window provides better estimates but slower reaction to drift.</para>
     /// </remarks>
-    public int WindowSize => _windowSize;
+    public int WindowSize => _windowSize > int.MaxValue ? int.MaxValue : (int)_windowSize;
+
+    /// <summary>
+    /// Gets the current window width as a 64-bit count (the public <see cref="WindowSize"/> saturates at
+    /// <see cref="int.MaxValue"/>).
+    /// </summary>
+    internal long LongWindowSize => _windowSize;
 
     /// <summary>
     /// Creates a new ADWIN drift detector.
@@ -99,15 +106,24 @@ public class ADWIN<T> : DriftDetectorBase<T>
     /// false alarms.</para>
     /// </remarks>
     public ADWIN(double delta = 0.002, int maxBuckets = 5)
+        : this(delta, maxBuckets, minimumMaxBuckets: 2)
+    {
+    }
+
+    /// <summary>
+    /// Internal construction path that lets wrappers keep a wider <paramref name="maxBuckets"/> range
+    /// (the online-learning ADWIN wrapper has always accepted one bucket per level).
+    /// </summary>
+    internal ADWIN(double delta, int maxBuckets, int minimumMaxBuckets)
     {
         if (delta <= 0 || delta >= 1)
         {
             throw new ArgumentOutOfRangeException(nameof(delta), "Delta must be in range (0, 1).");
         }
 
-        if (maxBuckets < 2)
+        if (maxBuckets < minimumMaxBuckets)
         {
-            throw new ArgumentOutOfRangeException(nameof(maxBuckets), "Max buckets must be at least 2.");
+            throw new ArgumentOutOfRangeException(nameof(maxBuckets), $"Max buckets must be at least {minimumMaxBuckets}.");
         }
 
         _delta = delta;
@@ -213,7 +229,7 @@ public class ADWIN<T> : DriftDetectorBase<T>
         while (i < _buckets.Count)
         {
             // Count consecutive buckets of the same size
-            int currentCount = _buckets[i].Count;
+            long currentCount = _buckets[i].Count;
             sameCountRun = 0;
 
             while (i + sameCountRun < _buckets.Count &&
@@ -254,7 +270,7 @@ public class ADWIN<T> : DriftDetectorBase<T>
         var b2 = _buckets[idx2];
 
         // Combined statistics using Welford's method
-        int newCount = b1.Count + b2.Count;
+        long newCount = b1.Count + b2.Count;
         double newTotal = b1.Total + b2.Total;
 
         double mean1 = b1.Count > 0 ? b1.Total / b1.Count : 0;
@@ -295,6 +311,10 @@ public class ADWIN<T> : DriftDetectorBase<T>
         while (_buckets.Count > 1 && HasSignificantCut())
         {
             RemoveOldestBucket();
+
+            // The downdate subtracts nearly equal large numbers when the dropped data dominated M2, which can
+            // leave a large rounding remainder; rebuild M2 from the retained buckets before the next cut test.
+            RecomputeWindowStatistics();
             driftDetected = true;
         }
 
@@ -309,7 +329,7 @@ public class ADWIN<T> : DriftDetectorBase<T>
     private bool HasSignificantCut()
     {
         double oldTotal = 0;
-        int oldCount = 0;
+        long oldCount = 0;
 
         // Buckets are stored newest-first; walk from the oldest bucket towards the newest.
         for (int i = _buckets.Count - 1; i > 0; i--)
@@ -318,7 +338,7 @@ public class ADWIN<T> : DriftDetectorBase<T>
             oldTotal += bucket.Total;
             oldCount += bucket.Count;
 
-            int newCount = _windowSize - oldCount;
+            long newCount = _windowSize - oldCount;
             if (newCount < MinSubWindowLength)
             {
                 break;
@@ -350,7 +370,7 @@ public class ADWIN<T> : DriftDetectorBase<T>
         var bucket = _buckets[idx];
         _buckets.RemoveAt(idx);
 
-        int remaining = _windowSize - bucket.Count;
+        long remaining = _windowSize - bucket.Count;
         if (remaining <= 0)
         {
             _windowSize = 0;
@@ -376,6 +396,38 @@ public class ADWIN<T> : DriftDetectorBase<T>
     }
 
     /// <summary>
+    /// Rebuilds the window total and sum of squared deviations from the retained buckets with the
+    /// parallel-variance combination (Chan et al.), which does not suffer the cancellation of a downdate.
+    /// </summary>
+    private void RecomputeWindowStatistics()
+    {
+        long count = 0;
+        double mean = 0;
+        double m2 = 0;
+        double total = 0;
+        for (int i = _buckets.Count - 1; i >= 0; i--)
+        {
+            var bucket = _buckets[i];
+            if (bucket.Count <= 0)
+            {
+                continue;
+            }
+
+            double bucketMean = bucket.Total / bucket.Count;
+            long combined = count + bucket.Count;
+            double diff = bucketMean - mean;
+            m2 += bucket.Variance + diff * diff * ((double)count * bucket.Count / combined);
+            mean += diff * bucket.Count / combined;
+            total += bucket.Total;
+            count = combined;
+        }
+
+        _windowSize = count;
+        _total = total;
+        _variance = m2;
+    }
+
+    /// <summary>
     /// Calculates the cut threshold epsilon for sub-windows of sizes n0 and n1.
     /// </summary>
     /// <param name="n0">Size of the older sub-window.</param>
@@ -391,7 +443,7 @@ public class ADWIN<T> : DriftDetectorBase<T>
     /// we can confidently say they come from different distributions, so that a stationary stream
     /// raises a false alarm with probability at most about delta.</para>
     /// </remarks>
-    private double CalculateEpsilon(int n0, int n1)
+    private double CalculateEpsilon(long n0, long n1)
     {
         double n = _windowSize;
         double variance = n > 0 ? _variance / n : 0;
@@ -432,7 +484,7 @@ public class ADWIN<T> : DriftDetectorBase<T>
         double maxRatio = 0;
 
         double oldTotal = 0;
-        int oldCount = 0;
+        long oldCount = 0;
 
         for (int i = _buckets.Count - 1; i > 0; i--)
         {
@@ -440,7 +492,7 @@ public class ADWIN<T> : DriftDetectorBase<T>
             oldTotal += bucket.Total;
             oldCount += bucket.Count;
 
-            int newCount = _windowSize - oldCount;
+            long newCount = _windowSize - oldCount;
             if (newCount < MinSubWindowLength)
                 break;
             if (oldCount < MinSubWindowLength)
