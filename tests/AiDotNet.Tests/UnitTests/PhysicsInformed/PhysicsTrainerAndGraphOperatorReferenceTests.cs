@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Reflection;
 using System.Threading.Tasks;
 using AiDotNet.Enums;
 using AiDotNet.NeuralNetworks;
@@ -9,6 +10,7 @@ using AiDotNet.PhysicsInformed.NeuralOperators;
 using AiDotNet.PhysicsInformed.Options;
 using AiDotNet.PhysicsInformed.PDEs;
 using AiDotNet.PhysicsInformed.PINNs;
+using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
@@ -18,6 +20,8 @@ namespace AiDotNet.Tests.UnitTests.PhysicsInformed;
 /// Regression checks for issue #2975: the graph neural operator's output width and graph, and the PINN trainer's
 /// learning rate.
 /// </summary>
+// Serialized: one test swaps the process-global AiDotNetEngine.Current and restores it.
+[Collection("ConvergenceSensitive")]
 public class PhysicsTrainerAndGraphOperatorReferenceTests
 {
     private static NeuralNetworkArchitecture<double> Architecture(int inputSize, int outputSize) =>
@@ -91,6 +95,61 @@ public class PhysicsTrainerAndGraphOperatorReferenceTests
         Assert.True(tinyChange < 1e-5, $"At lr 1e-9 the loss moved by {tinyChange:G4} (relative).");
         Assert.True(largeChange > 1e-3, $"At lr 0.05 the loss moved by only {largeChange:G4} (relative).");
     }
+
+#if !NETFRAMEWORK
+    [Fact(Timeout = 120000)]
+    public async Task GpuPinnTrainer_EnableGpuFalse_TrainsOnTheCpuEngine()
+    {
+        // Old code: EnableGpu = false was ignored, and training ran on whatever engine the process had installed.
+        // Here the installed engine throws on every call, so training only succeeds if it runs on the CPU engine.
+        var pinn = SmallPinn();
+        var trainer = new GpuPINNTrainer<double>(pinn, new GpuPINNTrainingOptions { EnableGpu = false });
+        var (inputs, outputs) = PinnData();
+
+        var priorEngine = AiDotNetEngine.Current;
+        var installed = ThrowingEngineProxy.Create();
+        GpuTrainingHistory<double> history;
+        try
+        {
+            AiDotNetEngine.Current = installed;
+            history = trainer.Train(inputs, outputs, epochs: 2, learningRate: 0.01);
+            Assert.Same(installed, AiDotNetEngine.Current);
+        }
+        finally
+        {
+            AiDotNetEngine.Current = priorEngine;
+        }
+
+        Assert.False(history.UseGpuAcceleration);
+        Assert.Equal(2, history.Losses.Count);
+        Assert.All(history.Losses, loss => Assert.False(double.IsNaN(loss) || double.IsInfinity(loss)));
+    }
+
+    /// <summary>An engine that fails on any call: it stands in for an installed GPU engine training must not use.</summary>
+    public class ThrowingEngineProxy : DispatchProxy
+    {
+        public static IEngine Create() => Create<IEngine, ThrowingEngineProxy>();
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+            => throw new NotSupportedException(
+                $"'{targetMethod?.Name}' was called on the installed engine; EnableGpu = false must train on the CPU engine.");
+    }
+#endif
+
+    private static PhysicsInformedNeuralNetwork<double> SmallPinn() =>
+        new PhysicsInformedNeuralNetwork<double>(
+            Architecture(2, 1),
+            new HeatEquation<double>(thermalDiffusivity: 0.1),
+            Array.Empty<IBoundaryCondition<double>>(),
+            options: new PhysicsInformedNeuralNetworkOptions { NumCollocationPoints = 16 });
+
+    private static (Tensor<double> Inputs, Tensor<double> Outputs) PinnData() =>
+        (new Tensor<double>(new[]
+        {
+            0.0, 0.0, 0.25, 0.0, 0.5, 0.0, 0.75, 0.0,
+            1.0, 0.0, 0.0, 0.5, 1.0, 0.5, 0.5, 1.0
+        }, new[] { 8, 2 }),
+        new Tensor<double>(new[] { 0.0, 0.7071, 1.0, 0.7071, 0.0, 0.0, 0.0, 0.5 }, new[] { 8, 1 }));
 
     private static double RelativeLossChange(double learningRate)
     {

@@ -187,13 +187,10 @@ public class GpuPINNTrainer<T>
                     "configure the rate on the optimizer and call Train without one.");
         }
 
+        // EnableGpu = false trains on the CPU engine for the whole call, whatever engine the process has installed;
+        // the prior engine is restored afterwards.
+        using var engineScope = _options.EnableGpu ? null : CpuEngineScope.Enter();
         bool onGpu = IsGpuSupported(AiDotNetEngine.Current);
-        if (onGpu && !_options.EnableGpu)
-        {
-            System.Diagnostics.Trace.TraceWarning(
-                "[GpuPINNTrainer] EnableGpu is false, but the process-wide engine is a GPU engine, so training runs on the GPU. " +
-                "Switch the process to the CPU engine to train on the CPU.");
-        }
 
         var history = new GpuTrainingHistory<T>();
         var stopwatch = new Stopwatch();

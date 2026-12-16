@@ -5,13 +5,13 @@ namespace AiDotNet.PhysicsInformed;
 /// </summary>
 /// <remarks>
 /// <para>
-/// The trainer runs every tensor operation on the process-wide engine (<c>AiDotNetEngine.Current</c>), so a GPU
-/// engine accelerates training and the CPU engine does not; there is no separate GPU code path to tune. These
-/// options therefore hold only what the trainer actually reads.
+/// The trainer runs every tensor operation on the process-wide engine (<c>AiDotNetEngine.Current</c>), or on the CPU
+/// engine when <see cref="EnableGpu"/> is false; there is no separate GPU code path to tune. These options therefore
+/// hold only what the trainer actually reads.
 /// </para>
 /// <para>
 /// For Beginners:
-/// - EnableGpu: whether the trainer may report and use a GPU engine when one is installed
+/// - EnableGpu: whether training may use an installed GPU engine; false trains on the CPU
 /// - VerboseLogging: print the start, per-epoch progress and end of training
 /// </para>
 /// </remarks>
@@ -21,10 +21,9 @@ public class GpuPINNTrainingOptions
     /// Gets or sets whether the trainer uses a GPU engine when the process has one installed. Default: true.
     /// </summary>
     /// <remarks>
-    /// The device is the process-wide engine's: install a GPU engine to train on the GPU, or switch the process to
-    /// the CPU engine to train there. With this set to false, <see cref="GpuPINNTrainer{T}.IsUsingGpu"/> stays false
-    /// and a training run on a GPU engine is reported with a trace warning, since the trainer cannot move work off
-    /// the engine the network runs on.
+    /// With this true, training runs on the process-wide engine, so it uses the GPU when a GPU engine is installed.
+    /// With this false, each <see cref="GpuPINNTrainer{T}.Train"/> call runs on the CPU engine even when a GPU
+    /// engine is installed, and the process's engine is restored when the call returns.
     /// </remarks>
     public bool EnableGpu { get; set; } = true;
 
