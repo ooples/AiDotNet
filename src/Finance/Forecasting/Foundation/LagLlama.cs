@@ -509,12 +509,13 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
     /// <b>For Beginners:</b> In the LagLlama model, Predict produces predictions from input data. This is the main inference step of the LagLlama architecture.
     /// </para>
     /// </remarks>
-    // The core reads its input as ONE series, so a [B, L, F] batch is predicted row by row (#2915).
-    protected override Tensor<T> PredictCore(Tensor<T> input) => PredictEachRow(input, PredictSeries);
+    // The native core reads its input as ONE series, so a [B, L, F] batch is predicted row by row (#2915). An ONNX
+    // graph gets the whole batch, as before: it declares its own batch axis, which may be a fixed size.
+    protected override Tensor<T> PredictCore(Tensor<T> input)
+        => _useNativeMode ? PredictEachRow(input, PredictSeries) : ForecastOnnx(input);
 
     private Tensor<T> PredictSeries(Tensor<T> input)
     {
-        if (!_useNativeMode) return ForecastOnnx(input);
         // Extract mu (point prediction) so Predict's output shape matches
         // ForwardNativeForTraining — that override slices mu tape-aware via
         // TensorSliceAxis, and the test harness pairs Train(input, Predict(input))
