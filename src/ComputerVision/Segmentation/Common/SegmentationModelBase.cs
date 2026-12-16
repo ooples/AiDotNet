@@ -433,6 +433,16 @@ public abstract partial class SegmentationModelBase<T> : NeuralNetworkBase<T>, I
     /// </summary>
     private protected virtual bool ResamplesToInputResolution => true;
 
+    /// <inheritdoc/>
+    /// <remarks>Training resamples the logits to the input resolution as <see cref="Predict"/> does, so the per-pixel loss
+    /// compares them with a target at the image size, as the reference implementations upsample logits to the labels'
+    /// size before their loss.</remarks>
+    private protected override bool AdaptsTrainingOutput => ResamplesToInputResolution;
+
+    /// <inheritdoc/>
+    private protected override Tensor<T> AdaptTrainingOutput(Tensor<T> input, Tensor<T> output)
+        => ResampleToInputResolution(input, output);
+
     private Tensor<T> ResampleToInputResolution(Tensor<T> input, Tensor<T> output)
     {
         if (output is null) throw new ArgumentNullException(nameof(output));

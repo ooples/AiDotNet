@@ -11088,7 +11088,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     {
         if (Layers.Count < 2 || Layers[^1] is not IFusedReadoutLossLayer<T> head) return null;
         if (!allowUninitialized && Layers[^1] is Layers.LayerBase<T> { IsInitialized: false }) return null;
-        if (_weightLifetimeConfigured || this is ICompositeLoss<T>)
+        if (_weightLifetimeConfigured || this is ICompositeLoss<T> || AdaptsTrainingOutput)
             return null;
         if (_forwardForTrainingOverridden < 0)
         {
@@ -11362,8 +11362,23 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         }
         if (training && !IsTrainingMode)
             throw TrainingLeftEvaluationMode($"{GetType().Name}.ForwardForTraining");
-        return output;
+        return AdaptsTrainingOutput ? AdaptTrainingOutput(input, output) : output;
     }
+
+    /// <summary>
+    /// Whether <see cref="AdaptTrainingOutput"/> changes the training forward's output, so every training objective
+    /// sees the same output layout <see cref="Predict"/> returns. A model that adapts its output trains without the fused
+    /// readout loss, which reads the last layer's output directly.
+    /// </summary>
+    private protected virtual bool AdaptsTrainingOutput => false;
+
+    /// <summary>
+    /// Maps the training forward's output to the layout <see cref="Predict"/> returns for <paramref name="input"/>, with
+    /// tape-tracked ops so the gradient reaches the raw output. Only called when <see cref="AdaptsTrainingOutput"/>.
+    /// </summary>
+    /// <param name="input">The input the training forward ran on.</param>
+    /// <param name="output">The training forward's output.</param>
+    private protected virtual Tensor<T> AdaptTrainingOutput(Tensor<T> input, Tensor<T> output) => output;
 
     /// <summary>
     /// Puts the model back in training mode and builds the error refusing a training step that switched it to
