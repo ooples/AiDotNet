@@ -21518,7 +21518,7 @@ AiDotNet.ModelLoading.Pretrained.PretrainedSource.TokenizerLocator.get -> string
 AiDotNet.ModelLoading.Pretrained.PretrainedSource.WithTokenizer(string! locator) -> AiDotNet.ModelLoading.Pretrained.PretrainedSource!
 AiDotNet.Models.Options.AiModelResultOptions<T, TInput, TOutput>.BenchmarkingOptions.get -> AiDotNet.Configuration.BenchmarkingOptions?
 AiDotNet.Models.Options.AiModelResultOptions<T, TInput, TOutput>.BenchmarkingOptions.set -> void
-AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.GenerateText(string! prompt, int maxNewTokens = 64, double temperature = 0, int? seed = null, System.Collections.Generic.IReadOnlyList<string!>? stopSequences = null) -> string!
+AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.GenerateText(string! prompt, int maxNewTokens = 64, double temperature = 0, int? seed = null, System.Collections.Generic.IReadOnlyList<string!>? stopSequences = null, System.Collections.Generic.IReadOnlyList<int>? stopTokenIds = null) -> string!
 AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.PredictNextWord(string! prompt, int maxSubwordTokens = 8) -> string!
 AiDotNet.Tokenization.Configuration.TokenizationConfig.CacheDirectory.get -> string?
 AiDotNet.Tokenization.Configuration.TokenizationConfig.CacheDirectory.set -> void
@@ -28464,3 +28464,11 @@ AiDotNet.CurriculumLearning.Schedulers.StepScheduler<T>.StepScheduler(int totalE
 AiDotNet.UncertaintyQuantification.Calibration.TemperatureScaling<T>.Calibrate(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! logits, AiDotNet.Tensors.LinearAlgebra.Vector<int>! labels, int maxIterations = 100) -> void
 AiDotNet.Models.Options.LinearClassifierOptions<T>.L1Ratio.get -> double
 AiDotNet.Models.Options.LinearClassifierOptions<T>.L1Ratio.set -> void
+*REMOVED*AiDotNet.Agentic.Models.Local.TokenizerGenerationAdapter.TokenizerGenerationAdapter(AiDotNet.Tokenization.Interfaces.ITokenizer! tokenizer) -> void
+AiDotNet.Agentic.Models.Local.TokenizerGenerationAdapter.TokenizerGenerationAdapter(AiDotNet.Tokenization.Interfaces.ITokenizer! tokenizer, System.Collections.Generic.IReadOnlyList<int>? stopTokenIds = null) -> void
+AiDotNet.Agentic.Models.Local.TokenizerGenerationAdapter.StopTokenIds.get -> System.Collections.Generic.IReadOnlyList<int>!
+AiDotNet.Agentic.Models.Local.IGenerationTokenizer.StopTokenIds.get -> System.Collections.Generic.IReadOnlyList<int>!
+AiDotNet.Agentic.Models.Local.LocalEngineOptions.StopTokenIds.get -> System.Collections.Generic.IReadOnlyList<int>?
+AiDotNet.Agentic.Models.Local.LocalEngineOptions.StopTokenIds.set -> void
+AiDotNet.Agentic.Models.Local.LocalEngineOptions.Validate() -> void
+AiDotNet.ModelLoading.Pretrained.HuggingFaceConfig.EosTokenIds.get -> System.Collections.Generic.IReadOnlyList<int>!
