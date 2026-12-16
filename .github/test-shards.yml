@@ -1720,6 +1720,7 @@ shard:
       FullyQualifiedName~AiDotNetTests.IntegrationTests.NeuralNetworks.FlashAttentionFusedCompiledTrainingIssue1346Tests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.NeuralNetworks.CustomChainShapeValidatorTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.NeuralNetworks.GraphGenerativeLoRACorrectnessIssue2893Tests.|
+      FullyQualifiedName~AiDotNetTests.IntegrationTests.NeuralNetworks.GraphMemoryNetworkCorrectnessIssue3003And3005Tests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.NeuralNetworks.CustomObjectiveFusedRoutingTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.NeuralNetworks.PreActivationCacheTraceTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.NeuralNetworks.InputLayerMultiDimShapeIssue1325IntegrationTests.|

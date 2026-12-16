@@ -196,7 +196,7 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
         [LayerState] double dropoutRate = 0.0,
         IActivationFunction<T>? activationFunction = null,
         IInitializationStrategy<T>? initializationStrategy = null,
-        bool concatenateHeads = false)
+        [LayerState] bool concatenateHeads = false)
         : base(
             [inputFeatures],
             [concatenateHeads ? checked(outputFeatures * numHeads) : outputFeatures],
@@ -395,40 +395,29 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
 
         if (_useSparseAggregation && _edgeSourceIndices != null && _edgeTargetIndices != null)
         {
-            // Sparse aggregation using Engine.MultiHeadGraphAttention (production-recommended).
-            // _attentionWeights is laid out as [numHeads, 2 * outputFeatures] with the
-            // source-half occupying columns [0, outputFeatures) and the target-half
-            // [outputFeatures, 2 * outputFeatures). Engine.TensorSlice returns each half
-            // as a view-style operation in one call instead of the per-(h, f) copy loop.
-            var attnWeightsSource = Engine.TensorSlice(_attentionWeights, [0, 0], [_numHeads, _outputFeatures]);
-            var attnWeightsTarget = Engine.TensorSlice(_attentionWeights, [0, _outputFeatures], [_numHeads, _outputFeatures]);
+            // Sparse aggregation using Engine.MultiHeadGraphAttention (production-recommended). An edge
+            // (source j, target i) is the dense adjacency entry adjacency[i, j]: node i aggregates from j with
+            // e_ij = LeakyReLU(a_self . Wh_i + a_neigh . Wh_j), softmax over i's incoming edges. _attentionWeights
+            // is laid out as [numHeads, 2 * outputFeatures]: the self half [0, outputFeatures) scores the target
+            // node, the neighbour half [outputFeatures, 2 * outputFeatures) the source node, exactly as the dense
+            // path reads them, so the edge-list and dense-adjacency paths give the same output.
+            var attnWeightsSelf = Engine.TensorSlice(_attentionWeights, [0, 0], [_numHeads, _outputFeatures]);
+            var attnWeightsNeighbour = Engine.TensorSlice(_attentionWeights, [0, _outputFeatures], [_numHeads, _outputFeatures]);
 
-            output = TensorAllocator.Rent<T>([batchSize, numNodes, _combinedOutputFeatures]);
-            output.Fill(NumOps.Zero);
-            double alpha = NumOps.ToDouble(_alpha);
+            // The engine op is batched over [batch, nodes, features]: the whole batch goes in one call (a
+            // per-graph slice would drop the batch axis the op requires).
+            var aggregatedSparse = Engine.MultiHeadGraphAttention(
+                processInput,
+                _edgeSourceIndices,
+                _edgeTargetIndices,
+                effectiveWeights,
+                attnWeightsNeighbour,
+                attnWeightsSelf,
+                NumOps.ToDouble(_alpha),
+                concatenate: _concatenateHeads,
+                out _);
 
-            for (int b = 0; b < batchSize; b++)
-            {
-                // Extract batch features using Slice: [numNodes, inputFeatures]
-                var batchFeatures = processInput.Slice(b);
-
-                // Call Engine.MultiHeadGraphAttention
-                var batchOutput = Engine.MultiHeadGraphAttention(
-                    batchFeatures,
-                    _edgeSourceIndices,
-                    _edgeTargetIndices,
-                    effectiveWeights,
-                    attnWeightsSource,
-                    attnWeightsTarget,
-                    alpha,
-                    concatenate: _concatenateHeads,
-                    out var batchAttnCoeffs);
-
-                // Add bias using broadcasting and set in output
-                var biasBroadcast = Engine.Reshape(_bias, [1, _combinedOutputFeatures]);
-                var biasedOutput = Engine.TensorAdd(batchOutput, biasBroadcast);
-                output.SetSlice(b, biasedOutput);
-            }
+            output = Engine.TensorAdd(aggregatedSparse, Engine.Reshape(_bias, [1, 1, _combinedOutputFeatures]));
 
             activatedOutput = ApplyActivation(output);
 
