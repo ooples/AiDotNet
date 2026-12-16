@@ -10617,6 +10617,44 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
         DerivedTensorCacheGeneration.NoteMutated(tensor);
     }
 
+    /// <summary>
+    /// This layer's OWN trainable tensors (not its sub-layers'), materialized first, in registration order.
+    /// </summary>
+    /// <remarks>
+    /// Named-weight loading (<see cref="AiDotNet.ModelLoading.ParameterRegistry{T}"/>) reads these for layers whose
+    /// <see cref="GetWeights"/> is not overridden: a convolution registers [kernel, bias] and a normalization layer
+    /// [gamma, beta], which is PyTorch's (weight, bias) order for both.
+    /// </remarks>
+    internal IReadOnlyList<Tensor<T>> GetOwnTrainableTensorsForWeightLoading()
+    {
+        EnsureParametersMaterialized();
+        return _registeredTensors;
+    }
+
+    /// <summary>
+    /// Overwrites, in place, the values of the own trainable tensor at <paramref name="index"/> (in the order
+    /// <see cref="GetOwnTrainableTensorsForWeightLoading"/> returns) and tells the engine and the derived caches.
+    /// </summary>
+    /// <param name="index">Position of the tensor among this layer's own registered tensors.</param>
+    /// <param name="values">The new values, in the tensor's row-major order.</param>
+    internal void OverwriteOwnTrainableTensor(int index, ReadOnlySpan<T> values)
+    {
+        EnsureParametersMaterialized();
+        if (index < 0 || index >= _registeredTensors.Count)
+            throw new ArgumentOutOfRangeException(nameof(index), index,
+                $"{GetType().Name} has {_registeredTensors.Count} registered parameter tensors.");
+
+        var target = _registeredTensors[index];
+        if (values.Length != target.Length)
+            throw new ArgumentException(
+                $"{GetType().Name} parameter {index} holds {target.Length} values but {values.Length} were given.",
+                nameof(values));
+
+        values.CopyTo(target.AsWritableSpan());
+        InvalidateTrainableParameter(target);
+        BumpParameterEpoch();
+    }
+
     #region Derived Parameter Caching
 
     private readonly object _derivedParameterCacheLock = new();

@@ -114,7 +114,7 @@ public partial class RotaryPositionalEncodingLayer<T> : LayerBase<T>, IShapeCont
     /// Creates a RoPE layer whose frequencies follow a Hugging Face <c>rope_scaling</c> rule, with its attention factor
     /// on cos and sin (transformers multiplies both by <c>attention_scaling</c>); null for plain RoPE.
     /// </summary>
-    internal RotaryPositionalEncodingLayer(int maxSequenceLength, int headDimension, double theta, RotaryScaling? scaling)
+    internal RotaryPositionalEncodingLayer(int maxSequenceLength, int headDimension, double theta, RotaryScaling? scaling = null)
         : base([maxSequenceLength, headDimension], [maxSequenceLength, headDimension])
     {
         if (headDimension % 2 != 0)
