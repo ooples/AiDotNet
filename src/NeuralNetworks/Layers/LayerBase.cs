@@ -7328,7 +7328,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
                 return;
             }
 
-            _tensor.Contiguous().AsSpan().CopyTo(destination);
+            (_tensor.IsContiguous ? _tensor : _tensor.Contiguous()).AsSpan().CopyTo(destination);
         }
 
         /// <summary>
@@ -7810,6 +7810,33 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     /// number of layers rather than allocating a second model-sized checkpoint.
     /// </summary>
     internal int ParameterVectorLength => FillParameters(null, 0);
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, bool> s_usesBaseGetParameters = new();
+
+    internal bool UsesBaseGetParametersMethod()
+    {
+        return s_usesBaseGetParameters.GetOrAdd(GetType(), static runtimeType =>
+        {
+            var method = runtimeType.GetMethod(
+                nameof(GetParameters),
+                System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance,
+                binder: null,
+                types: Type.EmptyTypes,
+                modifiers: null);
+            return method?.DeclaringType == typeof(LayerBase<T>);
+        });
+    }
+
+    internal int MeasureParametersForDirectCopy()
+    {
+        EnsureParametersMaterialized();
+        return FillParameters(null, 0);
+    }
+
+    internal int CopyParametersInto(Vector<T> dest, int offset)
+    {
+        return FillParameters(dest, offset);
+    }
 
     /// <summary>
     /// Appends this layer's slice of the flat parameter vector as segments, in exactly the order
