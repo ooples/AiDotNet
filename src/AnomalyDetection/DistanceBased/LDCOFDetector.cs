@@ -2,6 +2,7 @@ using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
+using AiDotNet.Models.Options;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 
@@ -89,41 +90,29 @@ public partial class LDCOFDetector<T> : AnomalyDetectorBase<T>
     /// <summary>
     /// Creates a new LDCOF anomaly detector.
     /// </summary>
-    /// <param name="numClusters">Number of clusters. Default is 8.</param>
-    /// <param name="alpha">
-    /// Fraction of the points the large clusters hold together, in (0, 1]. Default is 0.9.
+    /// <param name="options">
+    /// The detector settings (clusters, the large/small split's alpha and beta, contamination and seed); null uses
+    /// the defaults (8 clusters, alpha 0.9, beta 5, contamination 0.1, seed 42).
     /// </param>
-    /// <param name="beta">
-    /// Size ratio |C_b| / |C_(b+1)| between consecutive clusters (sorted by size) that marks the boundary
-    /// between large and small clusters; at least 1. Default is 5.
-    /// </param>
-    /// <param name="contamination">Expected proportion of anomalies. Default is 0.1 (10%).</param>
-    /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
-    public LDCOFDetector(int numClusters = 8, double alpha = 0.9, double beta = 5,
-        double contamination = 0.1, int randomSeed = 42)
-        : base(contamination, randomSeed)
+    /// <exception cref="ArgumentOutOfRangeException">A setting is out of range (see <see cref="LDCOFDetectorOptions.Validate"/>).</exception>
+    public LDCOFDetector(LDCOFDetectorOptions? options = null)
+        : this(Validated(options ?? new LDCOFDetectorOptions()), options?.Seed ?? 42)
     {
-        if (numClusters < 1)
-        {
-            throw new ArgumentOutOfRangeException(nameof(numClusters),
-                "NumClusters must be at least 1. Recommended is 8.");
-        }
+    }
 
-        if (double.IsNaN(alpha) || alpha <= 0 || alpha > 1)
-        {
-            throw new ArgumentOutOfRangeException(nameof(alpha),
-                "Alpha must be in (0, 1]. Recommended is 0.9.");
-        }
+    // options has already passed Validate(); seed is its Seed, or 42 when it sets none.
+    private LDCOFDetector(LDCOFDetectorOptions options, int seed)
+        : base(options.Contamination, seed)
+    {
+        _numClusters = options.NumClusters;
+        _alpha = options.Alpha;
+        _beta = options.Beta;
+    }
 
-        if (double.IsNaN(beta) || beta < 1)
-        {
-            throw new ArgumentOutOfRangeException(nameof(beta),
-                "Beta must be at least 1. Recommended is 5.");
-        }
-
-        _numClusters = numClusters;
-        _alpha = alpha;
-        _beta = beta;
+    private static LDCOFDetectorOptions Validated(LDCOFDetectorOptions options)
+    {
+        options.Validate();
+        return options;
     }
 
     /// <inheritdoc/>
@@ -261,17 +250,6 @@ public partial class LDCOFDetector<T> : AnomalyDetectorBase<T>
         }
 
         return (centers.ToMatrix(), assignments);
-    }
-
-    // [k, n] 0/1 membership of point i in cluster c.
-    private Tensor<T> ClusterMembership(int[] assignments, int k)
-    {
-        var engine = Engine;
-        int n = assignments.Length;
-        var labels = Tensor<int>.FromVector(Vector<int>.Wrap(assignments), new[] { n }).Cast<T>();
-        return engine.TensorEquals(
-            AnomalyTensorOps.BroadcastColumn(engine.TensorArange<T>(0, k, 1), n),
-            AnomalyTensorOps.BroadcastRow(labels, k));
     }
 
     // [k, n] 0/1 membership of point i in cluster c.

@@ -2026,12 +2026,20 @@ public static class StatisticsHelper<T>
     /// </remarks>
     public static T CalculateChiSquarePDF(int degreesOfFreedom, T x)
     {
-        T halfDf = _numOps.Divide(_numOps.FromDouble(degreesOfFreedom), _numOps.FromDouble(2.0));
-        T term1 = _numOps.Power(x, _numOps.Subtract(halfDf, _numOps.One));
-        T term2 = _numOps.Exp(_numOps.Negate(_numOps.Divide(x, _numOps.FromDouble(2.0))));
-        T denominator = _numOps.Multiply(_numOps.Power(_numOps.FromDouble(2.0), halfDf), Gamma(halfDf));
+        // Evaluated in log space in double: x^(k/2 - 1), 2^(k/2) and Gamma(k/2) each overflow on their own once
+        // k/2 passes ~171 (344 degrees of freedom), although the density itself is finite.
+        double k = degreesOfFreedom;
+        double value = _numOps.ToDouble(x);
+        if (value < 0) return _numOps.Zero;
+        if (value == 0)
+        {
+            return k < 2 ? _numOps.FromDouble(double.PositiveInfinity) : _numOps.FromDouble(k == 2 ? 0.5 : 0.0);
+        }
 
-        return _numOps.Divide(_numOps.Multiply(term1, term2), denominator);
+        double halfDf = k / 2.0;
+        double logDensity = (halfDf - 1.0) * Math.Log(value) - value / 2.0 - halfDf * Math.Log(2.0)
+            - StatisticalSpecialFunctions.LogGamma(halfDf);
+        return _numOps.FromDouble(Math.Exp(logDensity));
     }
 
     /// <summary>

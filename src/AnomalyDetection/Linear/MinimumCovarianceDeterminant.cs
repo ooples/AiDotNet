@@ -68,7 +68,7 @@ internal static class MinimumCovarianceDeterminant
 
         // Reweighting (MinCovDet.reweight_covariance): the rows whose corrected squared distance is below the
         // chi-square(d) 97.5% quantile give the final location and maximum-likelihood covariance, times c(0.975)
-        T cutoff = numOps.FromDouble(StatisticsHelper<double>.CalculateInverseChiSquareCDF(d, 0.975));
+        T cutoff = numOps.FromDouble(FiniteQuantile(d, 0.975, owner));
         int kept = (int)Math.Round(numOps.ToDouble(engine.TensorSum(engine.TensorLessThan(corrected, cutoff))));
         var keptRows = engine.TensorSlice(AnomalyTensorOps.StableOrder(corrected, descending: false), new[] { 0 }, new[] { kept });
         var (location, reweighted) = MeanCovariance(data, keptRows);
@@ -85,8 +85,30 @@ internal static class MinimumCovarianceDeterminant
             return 1.0;
         }
 
-        double quantile = StatisticsHelper<double>.CalculateInverseChiSquareCDF(d, alpha);
-        return alpha / StatisticsHelper<double>.CalculateChiSquareCDF(d + 2, quantile);
+        double quantile = FiniteQuantile(d, alpha, nameof(ConsistencyFactor));
+        double factor = alpha / StatisticsHelper<double>.CalculateChiSquareCDF(d + 2, quantile);
+        if (double.IsNaN(factor) || double.IsInfinity(factor) || factor <= 0)
+        {
+            throw new InvalidOperationException(
+                $"The MCD consistency factor for {d} features at fraction {alpha} is not finite ({factor}).");
+        }
+
+        return factor;
+    }
+
+    // The chi-square(d) quantile at probability p, or an error naming the cause when it is not finite (rather than a
+    // NaN cutoff that silently rejects every row and later surfaces as a misleading singular covariance).
+    private static double FiniteQuantile(int d, double p, string owner)
+    {
+        double quantile = StatisticsHelper<double>.CalculateInverseChiSquareCDF(d, p);
+        if (double.IsNaN(quantile) || double.IsInfinity(quantile) || quantile <= 0)
+        {
+            throw new InvalidOperationException(
+                $"{owner}: the chi-square({d}) quantile at {p} is not finite ({quantile}), so the MCD reweighting " +
+                "cutoff cannot be computed.");
+        }
+
+        return quantile;
     }
 
     // scikit-learn's fast_mcd for n <= 500: the random h-subsets refined by two C-steps, the 10 with the smallest

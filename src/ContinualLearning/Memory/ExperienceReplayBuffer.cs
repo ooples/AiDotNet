@@ -749,17 +749,14 @@ public partial class ExperienceReplayBuffer<T, TInput, TOutput> : ModelBase<T, T
             if (pick < 0) break;
 
             selected.Add(pick);
-            remaining -= weights[pick];
             weights[pick] = 0;
 
-            // If subtraction round-off drives the total to zero or below, recompute it from the remaining weights.
-            if (remaining <= 0)
+            // Recompute the total from the surviving weights rather than subtracting: subtracting a dominant weight
+            // (1e16 against 1, 1, 2) loses the small ones to round-off and leaves some items no chance.
+            remaining = 0;
+            for (int i = 0; i < n; i++)
             {
-                remaining = 0;
-                for (int i = 0; i < n; i++)
-                {
-                    remaining += weights[i];
-                }
+                remaining += weights[i];
             }
         }
 

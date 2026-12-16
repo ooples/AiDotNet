@@ -24,9 +24,9 @@ namespace AiDotNet.Tests.UnitTests.AnomalyDetection;
 /// Mutual reachability distances tie whenever several edges weigh the same core distance, and the order hdbscan
 /// merges tied edges in comes from numpy's unstable argsort. This data set was chosen so that every order of the
 /// tied MST edges gives the same condensed tree (checked over 60 random tie orders), so the values do not depend on
-/// tie-breaking. The 3rd query lies in a region denser than the cluster of its nearest mutual-reachability
-/// neighbour: hdbscan returns -0.1129 there, which the detector clips (it joins no later than that neighbour falls
-/// out), giving 0.
+/// tie-breaking. New points are scored with their own mutual reachability distance, as approximate_predict_scores
+/// does. The 3rd query lies in a region denser than the cluster of its nearest mutual-reachability neighbour:
+/// hdbscan returns -0.11292511597140566 there, which the detector clamps to [0, 1], giving 0.
 /// </remarks>
 public class HDBSCANDetectorReferenceTests
 {
@@ -160,5 +160,109 @@ public class HDBSCANDetectorReferenceTests
         Assert.Equal(detector.ScoreAnomalies(x).ToArray(), restored.ScoreAnomalies(x).ToArray());
         var queries = new Matrix<double>(Queries);
         Assert.Equal(detector.ScoreAnomalies(queries).ToArray(), restored.ScoreAnomalies(queries).ToArray());
+    }
+
+    // Expected from the hdbscan package:
+    //   cl = hdbscan.HDBSCAN(min_cluster_size=3, min_samples=1, prediction_data=True).fit(X.reshape(-1, 1))
+    //   hdbscan.prediction.approximate_predict_scores(cl, [[12.5]])  # [0.6]
+    // 12.5 joins neighbour 11 at mutual reachability 2.5 (its own core distance); that cluster's lambda_max is 1, so
+    // (1 - 1/2.5) / 1 = 0.6. Capping at 11's own exit distance 8 would give 0.875.
+    private static readonly double[] GappedRows = { 0, 1, 2, 10, 11, 100, 101, 102 };
+
+    private static Matrix<double> Column(params double[] values)
+    {
+        var data = new double[values.Length, 1];
+        for (int i = 0; i < values.Length; i++)
+        {
+            data[i, 0] = values[i];
+        }
+
+        return new Matrix<double>(data);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task HDBSCAN_NewPoint_UsesItsOwnReachability_LikeApproximatePredictScores()
+    {
+        await Task.Yield();
+        var detector = new HDBSCANDetector<double>(minClusterSize: 3, minSamples: 1);
+        detector.Fit(Column(GappedRows));
+
+        AssertClose(0.6, detector.ScoreAnomalies(Column(12.5))[0], "query 12.5");
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task HDBSCAN_NoClusterBelowRoot_NewPointsScoreOne()
+    {
+        await Task.Yield();
+        // hdbscan: min_cluster_size=6, min_samples=1 on rows 0..9 has an empty cluster tree, and
+        // approximate_predict_scores returns 1 for every new point; its outlier_scores_ are all 0.
+        var detector = new HDBSCANDetector<double>(minClusterSize: 6, minSamples: 1);
+        var x = Column(0, 1, 2, 3, 4, 5, 6, 7, 8, 9);
+        detector.Fit(x);
+
+        Assert.Equal(1.0, detector.ScoreAnomalies(Column(0.5))[0]);
+        Assert.All(detector.ScoreAnomalies(x).ToArray(), s => Assert.Equal(0.0, s));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task HDBSCAN_IdenticalRows_ShareOneScore_AtFitAndPrediction()
+    {
+        await Task.Yield();
+        // Rows 0 and 3 are identical; the condensed tree scores them 0 and 1 depending only on tie order. Both get
+        // the larger score, before the threshold is set, and an exact-match query gets it too.
+        var x = Column(0, 1, 2, 0, 2, 2);
+        var detector = new HDBSCANDetector<double>(minClusterSize: 2, minSamples: 2, contamination: 0.2);
+        detector.Fit(x);
+
+        var scores = detector.ScoreAnomalies(x);
+        Assert.Equal(1.0, scores[0]);
+        Assert.Equal(1.0, scores[3]);
+        Assert.Equal(scores[2], scores[4]);
+        Assert.Equal(scores[2], scores[5]);
+        Assert.Equal(1.0, detector.ScoreAnomalies(Column(0))[0]);
+
+        var labels = detector.Predict(x);
+        for (int i = 0; i < scores.Length; i++)
+        {
+            Assert.Equal(scores[i] > detector.Threshold ? -1.0 : 1.0, labels[i]);
+        }
+
+        Assert.Equal(labels[0], labels[3]);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task HDBSCAN_RoundTrip_IntoInstanceWithOtherSettings_ScoresTheSame()
+    {
+        await Task.Yield();
+        var detector = new HDBSCANDetector<double>(minClusterSize: 3, minSamples: 1);
+        var x = Column(GappedRows);
+        detector.Fit(x);
+
+        // Constructed with minSamples 5: scoring with the live setting would give 0.98857 for 12.5
+        var restored = new HDBSCANDetector<double>(minClusterSize: 5, minSamples: 5);
+        restored.Deserialize(detector.Serialize());
+
+        var queries = Column(12.5, 1.5, 50, 101);
+        Assert.Equal(detector.ScoreAnomalies(queries).ToArray(), restored.ScoreAnomalies(queries).ToArray());
+        Assert.Equal(detector.ScoreAnomalies(x).ToArray(), restored.ScoreAnomalies(x).ToArray());
+        AssertClose(0.6, restored.ScoreAnomalies(Column(12.5))[0], "restored query 12.5");
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task HDBSCAN_NonfiniteDistances_AreRejected_AndPreviousFitIsKept()
+    {
+        await Task.Yield();
+        var x = new Matrix<double>(TrainingData);
+        var detector = new HDBSCANDetector<double>();
+        detector.Fit(x);
+        double threshold = detector.Threshold;
+        var before = detector.ScoreAnomalies(x).ToArray();
+
+        // The squared difference of 0 and 1e200 overflows, so the distance is not finite
+        var overflow = new Matrix<double>(new[,] { { 0.0 }, { 1e200 } });
+        Assert.Throws<ArgumentException>(() => detector.Fit(overflow));
+
+        Assert.Equal(threshold, detector.Threshold);
+        Assert.Equal(before, detector.ScoreAnomalies(x).ToArray());
     }
 }

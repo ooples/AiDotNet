@@ -163,44 +163,44 @@ public partial class FairCutForest<T> : AnomalyDetectorBase<T>
             return node;
         }
 
-        // The node's bounding box
+        // The node's bounding box, in double: a narrow T such as Half overflows when wide ranges are summed (eight
+        // ranges of 20000 total 160000, past Half's maximum), which would turn every node into a leaf.
         var engine = Engine;
         var dataTensor = AnomalyTensorOps.ToTensor(data);
-        var minimums = engine.TensorAmin(dataTensor, new[] { 0 }, false);
-        var ranges = engine.TensorSubtract(engine.ReduceMax(dataTensor, new[] { 0 }, false), minimums);
-        double totalRange = NumOps.ToDouble(engine.TensorSum(ranges));
-        if (!(totalRange > 0) || double.IsInfinity(totalRange))
+        var wide = dataTensor.Cast<double>();
+        var minimums = engine.TensorAmin(wide, new[] { 0 }, false);
+        var ranges = engine.TensorSubtract(engine.ReduceMax(wide, new[] { 0 }, false), minimums);
+        double largestRange = engine.TensorMaxValue(ranges);
+        if (!(largestRange > 0) || double.IsInfinity(largestRange) || double.IsNaN(largestRange))
         {
-            // Every point that reached this node is identical: nothing left to separate
+            // Every point that reached this node is identical (or the box is not finite): nothing left to separate
             node.IsLeaf = true;
             node.Size = data.Rows;
             return node;
         }
 
-        // Feature chosen in proportion to its range: the first whose running range total exceeds r
-        double r = _random.NextDouble() * totalRange;
-        var cumulative = engine.TensorCumSum(ranges, 0);
-        var target = Vector<T>.FromArray(new[] { NumOps.FromDouble(r) }).AsTensor();
+        // Feature chosen in proportion to its range: the first whose running range total exceeds r. The ranges are
+        // scaled by the largest one first so their sum stays finite.
+        var weights = engine.TensorDivideScalar(ranges, largestRange);
+        var cumulative = engine.TensorCumSum(weights, 0);
+        double totalWeight = cumulative.ToArray()[data.Columns - 1];
+        double r = _random.NextDouble() * totalWeight;
+        var target = new Tensor<double>(new[] { r }, new[] { 1 });
         int selectedFeature = Math.Min(engine.TensorSearchSorted(cumulative, target, true).ToArray()[0], data.Columns - 1);
 
-        var column = engine.TensorSliceAxis(dataTensor, 1, selectedFeature);
-        T min = engine.TensorMinValue(column);
-        T max = engine.TensorMaxValue(column);
-        T range = NumOps.Subtract(max, min);
-        if (!NumOps.GreaterThan(range, NumOps.Zero))
-        {
-            node.IsLeaf = true;
-            node.Size = data.Rows;
-            return node;
-        }
+        double minD = minimums.ToArray()[selectedFeature];
+        double rangeD = ranges.ToArray()[selectedFeature];
+        T min = NumOps.FromDouble(minD);
 
-        // Uniform cut in [min, max); values below it go left, so the minimum always goes left. A cut that lands on
-        // the minimum itself (possible only through rounding) is moved to the midpoint so both sides are non-empty.
-        T splitValue = NumOps.Add(min, NumOps.Multiply(NumOps.FromDouble(_random.NextDouble()), range));
+        // Uniform cut in [min, max); values below it go left, so the minimum always goes left. A cut that rounds onto
+        // the minimum in T is moved to the midpoint so both sides are non-empty.
+        T splitValue = NumOps.FromDouble(minD + _random.NextDouble() * rangeD);
         if (!NumOps.GreaterThan(splitValue, min))
         {
-            splitValue = NumOps.Add(min, NumOps.Multiply(NumOps.FromDouble(0.5), range));
+            splitValue = NumOps.FromDouble(minD + 0.5 * rangeD);
         }
+
+        var column = engine.TensorSliceAxis(dataTensor, 1, selectedFeature);
 
         node.SplitFeature = selectedFeature;
         node.SplitValue = splitValue;

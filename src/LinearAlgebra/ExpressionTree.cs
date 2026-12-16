@@ -192,11 +192,6 @@ public partial class ExpressionTree<T, TInput, TOutput> : ModelBase<T, TInput, T
     private int _featureCount;
 
     /// <summary>
-    /// Cached required feature count (max feature index + 1) for validation.
-    /// </summary>
-    private int _requiredFeatureCount;
-
-    /// <summary>
     /// The default loss function used by this model for gradient computation.
     /// </summary>
     private readonly ILossFunction<T> _defaultLossFunction;
@@ -244,19 +239,12 @@ public partial class ExpressionTree<T, TInput, TOutput> : ModelBase<T, TInput, T
     /// Note: This is different from FeatureCount which counts unique variables used.
     /// A tree using only x[5] has FeatureCount=1 but RequiredFeatureCount=6.
     /// </para>
+    /// <para>
+    /// Computed from the current tree on every read: SetValue, SetType, SetLeft, SetRight and child edits change
+    /// the variables in use and do not reach the ancestors that a cache would live on.
+    /// </para>
     /// </remarks>
-    public int RequiredFeatureCount
-    {
-        get
-        {
-            if (_requiredFeatureCount == 0)
-            {
-                _requiredFeatureCount = CalculateRequiredFeatureCount();
-            }
-
-            return _requiredFeatureCount;
-        }
-    }
+    public int RequiredFeatureCount => CalculateRequiredFeatureCount();
 
     /// <summary>
     /// Checks if a specific feature (variable) is used in this expression tree.
@@ -1101,7 +1089,6 @@ public partial class ExpressionTree<T, TInput, TOutput> : ModelBase<T, TInput, T
 
         // Clear the cached feature counts since we've modified the tree
         _featureCount = 0;
-        _requiredFeatureCount = 0;
     }
 
     /// <summary>

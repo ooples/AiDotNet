@@ -116,6 +116,28 @@ public class ExperienceReplayBufferSamplingTests
     }
 
     [Fact]
+    public void PriorityBased_DominantPriority_LeavesTheRestTheirShare()
+    {
+        // p = [1e16, 1, 1, 2], batch 2: item 0 is always drawn first, then the second draw is over [1, 1, 2], so items
+        // 1, 2, 3 are included with probability 1/4, 1/4, 1/2. Subtracting 1e16 from the running total left 2 instead of
+        // 4 and gave item 3 no chance.
+        var buffer = new ExperienceReplayBuffer<double, double[], double[]>(4,
+            MemorySamplingStrategy.Reservoir, ReplaySamplingStrategy.PriorityBased, seed: 5);
+        buffer.AddTaskExamples(new TaskDataset(0, 4), 0, 4);
+        buffer.UpdatePriority(0, 1e16);
+        buffer.UpdatePriority(1, 1);
+        buffer.UpdatePriority(2, 1);
+        buffer.UpdatePriority(3, 2);
+
+        var freq = InclusionFrequencies(buffer, 4, 2, 20000);
+
+        Assert.InRange(freq[0], 0.999, 1.0);
+        Assert.InRange(freq[1], 0.22, 0.28);
+        Assert.InRange(freq[2], 0.22, 0.28);
+        Assert.InRange(freq[3], 0.47, 0.53);
+    }
+
+    [Fact]
     public void RecencyWeighted_BatchOfTwo_MatchesSuccessiveDrawsWithoutReplacement()
     {
         // Recency weight of buffer index i is i + 1, so six items of one task carry w = 1..6.
@@ -169,5 +191,20 @@ public class ExperienceReplayBufferSamplingTests
 
         Assert.Equal(tree.Evaluate(x), tree.Predict(x));
         Assert.Equal(4.0, tree.Predict(x));
+    }
+
+    [Fact]
+    public void ExpressionTree_PredictVector_ValidatesAgainstTheCurrentTree()
+    {
+        // A tree that used x[5] required 6 features; after SetValue(0) it uses x[0] only, so a one-element vector
+        // must be accepted (the required width was cached and went stale).
+        var tree = new ExpressionTree<double, Vector<double>, double>(ExpressionNodeType.Variable, 5);
+        var wide = new Vector<double>(new[] { 0.0, 0.0, 0.0, 0.0, 0.0, 7.0 });
+        Assert.Equal(7.0, tree.Predict(wide));
+        Assert.Equal(6, tree.RequiredFeatureCount);
+
+        tree.SetValue(0);
+        Assert.Equal(1, tree.RequiredFeatureCount);
+        Assert.Equal(4.0, tree.Predict(new Vector<double>(new[] { 4.0 })));
     }
 }

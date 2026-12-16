@@ -105,7 +105,18 @@ public partial class KMeansDetector<T> : AnomalyDetectorBase<T>
         // Run K-Means clustering. A cluster with a single member is that training point itself, so it
         // would score the point 0 however isolated it is; a normal pattern needs at least two members.
         // Only those clusters score points (all of them when every cluster is a singleton).
-        var centroids = AnomalyTensorOps.ToTensor(RunKMeans(X, out int[] clusterSizes));
+        var centroids = AnomalyTensorOps.ToTensor(RunKMeans(X));
+
+        // Count members against the centroids actually returned: when maxIterations ends right after an update the
+        // last assignment step describes the previous centroids.
+        var nearest = AnomalyTensorOps.FirstArgMinRows(
+            AnomalyTensorOps.PairwiseDistances(AnomalyTensorOps.ToTensor(X), centroids)).ToArray();
+        var clusterSizes = new int[centroids.Shape[0]];
+        foreach (int c in nearest)
+        {
+            clusterSizes[c]++;
+        }
+
         var patterns = new List<int>(clusterSizes.Length);
         for (int c = 0; c < clusterSizes.Length; c++)
         {
@@ -149,7 +160,7 @@ public partial class KMeansDetector<T> : AnomalyDetectorBase<T>
         return Engine.TensorAmin(distances, new[] { 1 }, false).ToVector();
     }
 
-    private Matrix<T> RunKMeans(Matrix<T> X, out int[] clusterSizes)
+    private Matrix<T> RunKMeans(Matrix<T> X)
     {
         var random = RandomHelper.CreateSeededRandom(_randomSeed);
         int n = X.Rows;
@@ -181,13 +192,6 @@ public partial class KMeansDetector<T> : AnomalyDetectorBase<T>
 
             // Update step: recalculate centroids, re-initializing empty clusters from a random point
             centroids = AnomalyTensorOps.KMeansUpdate(points, assignments, k, random);
-        }
-
-        // Compute final cluster sizes for anomaly scoring
-        clusterSizes = new int[k];
-        foreach (int cluster in assignments)
-        {
-            clusterSizes[cluster]++;
         }
 
         return centroids.ToMatrix();

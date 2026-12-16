@@ -39,8 +39,9 @@ public class AnomalyDetectorReferenceTests
     }
 
     [Fact(Timeout = 120000)]
-    public void RobustPCA_ScoresTheResidualOffTheLowRankSubspace()
+    public async System.Threading.Tasks.Task RobustPCA_ScoresTheResidualOffTheLowRankSubspace()
     {
+        await System.Threading.Tasks.Task.Yield();
         // Reference: tensorly 0.10.0's robust_pca (inexact ALM Principal Component Pursuit, Candes et al. 2011) on the
         // centered data with reg_E = lambda = 1/sqrt(max(n, m)) and reg_J = 0.5 (tensorly sums the nuclear norms of
         // both unfoldings of a matrix, so 0.5 gives ||L||_*), tol 1e-14, learning_rate 1.01, mu_init 1e-3; the score
@@ -97,8 +98,9 @@ public class AnomalyDetectorReferenceTests
     }
 
     [Fact(Timeout = 120000)]
-    public void KMeans_ScoreIsScaleEquivariant()
+    public async System.Threading.Tasks.Task KMeans_ScoreIsScaleEquivariant()
     {
+        await System.Threading.Tasks.Task.Yield();
         // Changing units (x 10, cm to mm) must multiply every score by exactly 10 and flip no label. The old score
         // distance + (1 - size / n) mixed data units with a unitless fraction: ratios 2.99 to 7.47 on UCI Seeds.
         var x = GaussianBlobs(11, 1.0);
@@ -125,8 +127,9 @@ public class AnomalyDetectorReferenceTests
     }
 
     [Fact(Timeout = 120000)]
-    public void LDCOF_MatchesAmerGoldsteinDefinition()
+    public async System.Threading.Tasks.Task LDCOF_MatchesAmerGoldsteinDefinition()
     {
+        await System.Threading.Tasks.Task.Yield();
         // A 4 x 5 grid (20 points) and one far point. k-means with 2 clusters always ends with the grid as one
         // cluster and the far point alone (a center pulled toward the far point loses every grid point). With
         // alpha = 0.9 the grid holds 20 >= 0.9 * 21 points, so it is the only large cluster. LDCOF (Amer and
@@ -148,7 +151,7 @@ public class AnomalyDetectorReferenceTests
         double Distance(int i) => Math.Sqrt((data[i, 0] - cx) * (data[i, 0] - cx) + (data[i, 1] - cy) * (data[i, 1] - cy));
         double average = Enumerable.Range(0, 20).Average(Distance);
 
-        var detector = new LDCOFDetector<double>(numClusters: 2);
+        var detector = new LDCOFDetector<double>(new AiDotNet.Models.Options.LDCOFDetectorOptions { NumClusters = 2 });
         detector.Fit(x);
         var scores = detector.ScoreAnomalies(x);
         for (int i = 0; i < 21; i++)
@@ -243,8 +246,9 @@ public class AnomalyDetectorReferenceTests
     }
 
     [Fact(Timeout = 120000)]
-    public void FairCutForest_RandomCutsAgreeWithSklearnIsolationForest()
+    public async System.Threading.Tasks.Task FairCutForest_RandomCutsAgreeWithSklearnIsolationForest()
     {
+        await System.Threading.Tasks.Task.Yield();
         // With median splits every point reached depth ~log2(n): all scores fell in 0.54-0.60, the ROC AUC was 0.70
         // on UCI Seeds plus planted outliers, and the Spearman correlation with scikit-learn's IsolationForest was
         // 0.44. The Robust Random Cut Forest cut (feature in proportion to its range, cut uniform in the range) ranks
@@ -276,6 +280,21 @@ public class AnomalyDetectorReferenceTests
             $"Scores span only [{scores.Min()}, {scores.Max()}]: path lengths do not depend on isolation.");
     }
 
+    [Fact(Timeout = 120000)]
+    public async System.Threading.Tasks.Task ChiSquare_StaysFiniteForManyDegreesOfFreedom()
+    {
+        // EllipticEnvelope / MCD reweighting needs the chi-square(d) 97.5% quantile. From d = 344 on, x^(k/2 - 1),
+        // 2^(k/2) and Gamma(k/2) each overflowed in the density, so the quantile became NaN and every row was rejected.
+        // Reference: scipy 1.18.1 chi2.ppf(0.975, 400) and chi2.pdf(400, 400).
+        await System.Threading.Tasks.Task.Yield();
+        double quantile = AiDotNet.Helpers.StatisticsHelper<double>.CalculateInverseChiSquareCDF(400, 0.975);
+        Assert.Equal(457.305481966065, quantile, 1e-6);
+        double density = AiDotNet.Helpers.StatisticsHelper<double>.CalculateChiSquarePDF(400, 400.0);
+        Assert.Equal(0.01409886384296011, density, 1e-12);
+        Assert.Equal(343.33356350816166,
+            AiDotNet.Helpers.StatisticsHelper<double>.CalculateInverseChiSquareCDF(344, 0.5), 1e-6);
+    }
+
     public static TheoryData<string> RescoredDetectors => new TheoryData<string>
     {
         "RobustPCA", "KMeans", "LDCOF", "FairCutForest", "HDBSCAN", "EllipticEnvelope"
@@ -285,7 +304,7 @@ public class AnomalyDetectorReferenceTests
     {
         "RobustPCA" => new RobustPCADetector<double>(),
         "KMeans" => new KMeansDetector<double>(k: 3),
-        "LDCOF" => new LDCOFDetector<double>(numClusters: 3),
+        "LDCOF" => new LDCOFDetector<double>(new AiDotNet.Models.Options.LDCOFDetectorOptions { NumClusters = 3 }),
         "FairCutForest" => new FairCutForest<double>(numTrees: 10),
         "HDBSCAN" => new HDBSCANDetector<double>(),
         "EllipticEnvelope" => new EllipticEnvelopeDetector<double>(),
@@ -333,8 +352,9 @@ public class AnomalyDetectorReferenceTests
 
     [Theory(Timeout = 120000)]
     [MemberData(nameof(RescoredDetectors))]
-    public void DetectorWithNewScoring_RefusesUnversionedCheckpointNamingTheVersions(string name)
+    public async System.Threading.Tasks.Task DetectorWithNewScoring_RefusesUnversionedCheckpointNamingTheVersions(string name)
     {
+        await System.Threading.Tasks.Task.Yield();
         // A checkpoint saved before the scoring changed carries a threshold calibrated on the old scores. Loading it
         // must fail with a message that names both versions, never silently mislabel points.
         var detector = CreateDetector(name);

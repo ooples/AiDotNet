@@ -120,21 +120,23 @@ public partial class EllipticEnvelopeDetector<T> : AnomalyDetectorBase<T>
         var data = AnomalyTensorOps.ToTensor(X);
         var (location, covariance) = MinimumCovarianceDeterminant.Estimate(
             data, _supportFraction, starts, nameof(EllipticEnvelopeDetector<T>));
-        _location = location.ToVector();
-
-        // Precision matrix: the exact inverse of the covariance (throws when it is singular)
-        _precisionMatrix = AnomalyTensorOps.InvertCovariance(covariance, nameof(EllipticEnvelopeDetector<T>)).ToMatrix();
+        // Precision matrix: the exact inverse of the covariance (throws when it is singular). Everything is computed
+        // into locals and committed only once it all succeeded, so a failed refit leaves the previous fit intact.
+        var precision = AnomalyTensorOps.InvertCovariance(covariance, nameof(EllipticEnvelopeDetector<T>));
 
         // Threshold (scikit-learn's EllipticEnvelope.fit): offset_ = percentile(-d^2, 100 contamination) with
         // linear interpolation, and a row is an outlier when -d^2 < offset_, i.e. d > sqrt(-offset_), which is
         // exactly Predict's score > Threshold on the distance scale.
         int n = X.Rows;
-        var squared = SquaredDistances(data, location, AnomalyTensorOps.ToTensor(_precisionMatrix));
+        var squared = SquaredDistances(data, location, precision);
         var (sortedNegated, _) = engine.TensorSort(engine.TensorNegate(squared), 0, false);
         var offset = AnomalyTensorOps.SortedColumnPercentile(engine.Reshape(sortedNegated, new[] { n, 1 }), 100.0 * _contamination);
         T threshold = NumOps.Subtract(NumOps.Zero, engine.TensorSum(offset));
-        _threshold = NumOps.Sqrt(NumOps.GreaterThan(threshold, NumOps.Zero) ? threshold : NumOps.Zero);
+        T fittedThreshold = NumOps.Sqrt(NumOps.GreaterThan(threshold, NumOps.Zero) ? threshold : NumOps.Zero);
 
+        _location = location.ToVector();
+        _precisionMatrix = precision.ToMatrix();
+        _threshold = fittedThreshold;
         _isFitted = true;
     }
 
