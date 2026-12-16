@@ -171,6 +171,41 @@ public sealed class CausalLmFacadeAndTokenizerTests : IDisposable
     }
 
     [Fact(Timeout = 60000)]
+    public async Task AiModelResult_GenerateText_StopTokenIds_EndGenerationOnAnyListedId()
+    {
+        await Task.Yield();
+        WriteQwenStyleByteLevelTokenizer(_tempDir);
+        var tokenizer = AutoTokenizer.FromPretrained(_tempDir);
+
+        int idG_Aid = tokenizer.Encode(" Aid").TokenIds.Single();
+        int idAn = tokenizer.Encode("an").TokenIds.Single();
+        int idG_Walked = tokenizer.Encode(" walked").TokenIds.Single();
+        int idPeriod = tokenizer.Encode(".").TokenIds.Single();
+        var promptIds = tokenizer.Encode("The hero met").TokenIds;
+
+        var transitions = new Dictionary<int, int>
+        {
+            [promptIds[promptIds.Count - 1]] = idG_Aid,
+            [idG_Aid] = idAn,
+            [idAn] = idG_Walked,
+            [idG_Walked] = idPeriod,
+        };
+
+        var stubModel = new DeterministicIncrementalCausalLm(tokenizer.VocabularySize, transitions);
+        var result = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+            .ConfigureModel(stubModel)
+            .ConfigureTokenizer(new TokenizationConfig { PretrainedModelOrPath = _tempDir })
+            .BuildForInference();
+
+        // Like HF generate(eos_token_id=[a, b]): either listed id ends generation and is not emitted.
+        Assert.Equal(" Aidan", result.GenerateText("The hero met", maxNewTokens: 6,
+            stopTokenIds: new[] { idPeriod, idG_Walked }));
+        Assert.Equal(" Aidan walked", result.GenerateText("The hero met", maxNewTokens: 6,
+            stopTokenIds: new[] { idPeriod }));
+        Assert.Throws<ArgumentOutOfRangeException>(() => result.GenerateText("The hero met", stopTokenIds: new[] { -1 }));
+    }
+
+    [Fact(Timeout = 60000)]
     public async Task EvaluateBenchmarksAsync_Lambada_And_Perplexity_ReportExactMetrics_And_EnforceDisjointSlices()
     {
         WriteQwenStyleByteLevelTokenizer(_tempDir);

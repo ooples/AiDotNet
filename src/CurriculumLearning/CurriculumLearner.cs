@@ -754,8 +754,8 @@ public class CurriculumLearner<T, TInput, TOutput> : ICurriculumLearner<T, TInpu
     private static ICurriculumScheduler<T> CreateSchedulerFromConfig(ICurriculumLearnerConfig<T> config)
     {
         var numOps = MathHelper.GetNumericOperations<T>();
-        double initialFraction = numOps.ToDouble(initialFraction);
-        double finalFraction = numOps.ToDouble(finalFraction);
+        double initialFraction = numOps.ToDouble(config.InitialDataFraction);
+        double finalFraction = numOps.ToDouble(config.FinalDataFraction);
         return config.ScheduleType switch
         {
             CurriculumScheduleType.Linear => new LinearScheduler<T>(

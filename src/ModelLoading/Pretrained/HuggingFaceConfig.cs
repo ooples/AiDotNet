@@ -101,7 +101,7 @@ public sealed class HuggingFaceConfig
     /// Every end-of-sequence token id the config declares: <c>eos_token_id</c> may be a single id or a list (Llama 3.x,
     /// Gemma-2), and generation stops on any of them. Empty when none is declared.
     /// </summary>
-    internal IReadOnlyList<int> EosTokenIds { get; private init; } = Array.Empty<int>();
+    public IReadOnlyList<int> EosTokenIds { get; private init; } = Array.Empty<int>();
 
     /// <summary>
     /// The config's <c>rope_scaling</c> (or transformers-5 <c>rope_parameters</c>) rule — linear, dynamic, yarn, llama3

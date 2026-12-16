@@ -848,6 +848,12 @@ public class AiModelResultOptions<T, TInput, TOutput> : ModelOptions
     public ITokenizer? Tokenizer { get; set; }
 
     /// <summary>
+    /// The token ids that end text generation by default: every <c>eos_token_id</c> a loaded Hugging Face / GGUF
+    /// config declares. Set by the builder from <c>ConfigureModel(PretrainedSource)</c>; empty when unknown.
+    /// </summary>
+    internal IReadOnlyList<int> GenerationStopTokenIds { get; set; } = Array.Empty<int>();
+
+    /// <summary>
     /// Gets or sets the tokenization configuration.
     /// </summary>
     /// <remarks>
