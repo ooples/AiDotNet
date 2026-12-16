@@ -789,6 +789,7 @@ AiDotNet.Models.Checkpoint<T, TInput, TOutput>.OptimizerDataInSidecar.get -> boo
 AiDotNet.Models.Checkpoint<T, TInput, TOutput>.OptimizerDataInSidecar.set -> void
 AiDotNet.Models.Checkpoint<T, TInput, TOutput>.ShouldSerializeOptimizerData() -> bool
 AiDotNet.Enums.CausalGraphKind
+AiDotNet.Enums.CausalGraphKind.Admg = 3 -> AiDotNet.Enums.CausalGraphKind
 AiDotNet.Enums.CausalGraphKind.Cpdag = 1 -> AiDotNet.Enums.CausalGraphKind
 AiDotNet.Enums.CausalGraphKind.Dag = 0 -> AiDotNet.Enums.CausalGraphKind
 AiDotNet.Enums.CausalGraphKind.Pag = 2 -> AiDotNet.Enums.CausalGraphKind

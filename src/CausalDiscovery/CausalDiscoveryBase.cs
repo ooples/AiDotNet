@@ -77,7 +77,9 @@ public abstract class CausalDiscoveryBase<T> : ICausalDiscoveryAlgorithm<T>
         {
             DiscoveredEdgeMarks = null;
             adjacency = DiscoverStructureCore(data);
-            marks = DiscoveredEdgeMarks is null ? null : DropUnweightedMarks(DiscoveredEdgeMarks, adjacency);
+            marks = DiscoveredEdgeMarks is null
+                ? (TwoWayWeightsAreBidirected ? BidirectedWhereTwoWay(adjacency) : null)
+                : DropUnweightedMarks(DiscoveredEdgeMarks, adjacency);
             DiscoveredEdgeMarks = null;
         }
 
@@ -201,6 +203,37 @@ public abstract class CausalDiscoveryBase<T> : ICausalDiscoveryAlgorithm<T>
     }
 
     /// <summary>
+    /// Whether this algorithm's two-way weights mean effects in both directions (feedback across time lags,
+    /// or a latent common cause) rather than an edge whose direction is unidentified. When true and the
+    /// algorithm sets no <see cref="DiscoveredEdgeMarks"/>, a two-way weight becomes a bidirected edge (Arrow at
+    /// both ends) instead of an undirected one.
+    /// </summary>
+    private protected virtual bool TwoWayWeightsAreBidirected => false;
+
+    /// <summary>
+    /// Marks with one-way weights as directed edges and two-way weights as bidirected edges.
+    /// </summary>
+    private EdgeEndpoint[,] BidirectedWhereTwoWay(Matrix<T> adjacency)
+    {
+        int d = adjacency.Rows;
+        var weighted = new bool[d * d];
+        foreach (int position in Engine.TensorNonzero(Tensor<T>.FromMatrix(adjacency).Reshape(new[] { d * d })).ToArray())
+            weighted[position] = true;
+
+        var marks = new EdgeEndpoint[d, d];
+        for (int i = 0; i < d; i++)
+        {
+            for (int j = 0; j < d; j++)
+            {
+                if (i == j || !weighted[i * d + j]) continue;
+                marks[i, j] = EdgeEndpoint.Arrow;
+                if (marks[j, i] == EdgeEndpoint.None) marks[j, i] = EdgeEndpoint.Tail;
+            }
+        }
+        return marks;
+    }
+
+    /// <summary>
     /// <paramref name="marks"/> without the marks of pairs whose weights are zero in both directions (an
     /// adjacency whose strength estimate is exactly zero is not reported as an edge).
     /// </summary>
@@ -220,7 +253,7 @@ public abstract class CausalDiscoveryBase<T> : ICausalDiscoveryAlgorithm<T>
 
     /// <summary>
     /// Endpoint marks of the graph the current <see cref="DiscoverStructureCore"/> call returns, set by
-    /// algorithms whose output is a PAG (Circle or bidirected edges). When left null the marks follow from
+    /// algorithms whose output has Circle or bidirected edges (PAG or ADMG). When left null the marks follow from
     /// the weights: a one-way weight is a directed edge and a two-way weight an undirected edge, which is how
     /// DAG algorithms (directed edges only) and CPDAG algorithms (undirected edges in both directions) are
     /// represented.

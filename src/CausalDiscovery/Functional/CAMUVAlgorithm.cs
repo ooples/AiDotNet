@@ -231,7 +231,7 @@ public class CAMUVAlgorithm<T> : FunctionalBase<T>
         }
 
         // Ordered edges are directed (parent -> target); a confounded pair is bidirected (Arrow at both ends:
-        // a latent common cause), which makes the graph a PAG.
+        // a latent common cause), which makes the graph an ADMG.
         var weights = new double[d * d];
         var marks = new EdgeEndpoint[d, d];
         foreach (var edge in edges)

@@ -6,6 +6,13 @@ namespace AiDotNet.Enums;
 /// </summary>
 /// <remarks>
 /// <para>
+/// Inference order: any Circle mark gives <see cref="Pag"/>; otherwise any bidirected edge (Arrow at both
+/// ends) gives <see cref="Admg"/>, even when undirected edges are also present; otherwise any undirected edge
+/// (Tail at both ends) gives <see cref="Cpdag"/>; otherwise <see cref="Dag"/>.
+/// </para>
+/// </remarks>
+/// <remarks>
+/// <para>
 /// <b>For Beginners:</b> Some algorithms can tell the direction of every edge (a DAG). Others, from
 /// observational data alone, can only give the class of equally good DAGs (a CPDAG, where some edges are
 /// undirected), or allow for hidden common causes (a PAG, where some edge ends are uncertain).
@@ -23,7 +30,13 @@ public enum CausalGraphKind
     Cpdag,
 
     /// <summary>
-    /// A partial ancestral graph: at least one edge has a Circle mark or is bidirected (Arrow at both ends).
+    /// A partial ancestral graph: at least one edge has a Circle mark.
     /// </summary>
-    Pag
+    Pag,
+
+    /// <summary>
+    /// An acyclic directed mixed graph: no Circle marks and at least one bidirected edge (Arrow at both ends),
+    /// meaning a latent common cause or, in a time-series summary graph, effects in both directions across lags.
+    /// </summary>
+    Admg
 }

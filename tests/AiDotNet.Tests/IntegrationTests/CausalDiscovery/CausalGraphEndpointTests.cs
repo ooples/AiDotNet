@@ -2,6 +2,7 @@ using AiDotNet.CausalDiscovery;
 using AiDotNet.CausalDiscovery.ContinuousOptimization;
 using AiDotNet.CausalDiscovery.Functional;
 using AiDotNet.CausalDiscovery.ScoreBased;
+using AiDotNet.CausalDiscovery.TimeSeries;
 using AiDotNet.Enums;
 using AiDotNet.LinearAlgebra;
 using AiDotNet.Serialization;
@@ -225,5 +226,51 @@ public class CausalGraphEndpointTests
         valid[0, 1] = EdgeEndpoint.Arrow;
         valid[1, 0] = EdgeEndpoint.Tail;
         Assert.Equal(new[] { 0 }, new CausalGraph<double>(weights, names, valid).GetParents(1));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task BidirectedEdge_GivesAdmg_EvenWithUndirectedEdges()
+    {
+        await Task.Yield();
+        // 0 <-> 1 bidirected, 1 — 2 undirected: no Circle, so the bidirected edge makes it an ADMG.
+        var weights = new Matrix<double>(new double[,] { { 0, 0.3, 0 }, { 0.3, 0, 0.6 }, { 0, 0.6, 0 } });
+        var marks = new EdgeEndpoint[3, 3];
+        marks[0, 1] = EdgeEndpoint.Arrow;
+        marks[1, 0] = EdgeEndpoint.Arrow;
+        marks[1, 2] = EdgeEndpoint.Tail;
+        marks[2, 1] = EdgeEndpoint.Tail;
+        var graph = new CausalGraph<double>(weights, ["A", "B", "C"], marks);
+
+        Assert.Equal(CausalGraphKind.Admg, graph.Kind);
+        Assert.Empty(graph.GetParents(1));
+        Assert.Equal(new[] { 2 }, graph.GetNeighbors(1));
+        Assert.False(graph.IsDAG());
+        Assert.Throws<InvalidOperationException>(() => graph.TopologicalSort());
+        Assert.Throws<InvalidOperationException>(() =>
+            graph.ComputeInterventionalDistribution(0, 1.0, 2, new Matrix<double>(new double[,] { { 0, 0, 0 }, { 1, 1, 1 } })));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task Granger_Feedback_IsBidirectedNotUndirected()
+    {
+        await Task.Yield();
+        // X_t = 0.6 Y_{t-1} + e, Y_t = 0.6 X_{t-1} + e: each series Granger-causes the other. The summary
+        // graph has weights both ways, which for a time-series algorithm means feedback (Arrow at both ends),
+        // not an undirected edge.
+        var rng = new Random(11);
+        int n = 1000;
+        var data = new Matrix<double>(n, 2);
+        for (int t = 1; t < n; t++)
+        {
+            data[t, 0] = 0.6 * data[t - 1, 1] + Gaussian(rng);
+            data[t, 1] = 0.6 * data[t - 1, 0] + Gaussian(rng);
+        }
+
+        var graph = new GrangerCausalityAlgorithm<double>().DiscoverStructure(data);
+
+        Assert.Equal(EdgeEndpoint.Arrow, graph.GetEndpoint(0, 1));
+        Assert.Equal(EdgeEndpoint.Arrow, graph.GetEndpoint(1, 0));
+        Assert.False(graph.IsUndirected(0, 1));
+        Assert.Equal(CausalGraphKind.Admg, graph.Kind);
     }
 }

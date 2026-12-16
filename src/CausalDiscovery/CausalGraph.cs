@@ -14,7 +14,8 @@ namespace AiDotNet.CausalDiscovery;
 /// A causal graph stores a weighted adjacency matrix and an endpoint mark for each end of every edge
 /// (<see cref="EdgeEndpoint"/>). A directed edge i -&gt; j (Tail at i, Arrow at j) means "variable i directly
 /// causes variable j", with its weight at [i, j]. An undirected edge i — j (Tail at both ends, weight at
-/// [i, j] and [j, i]) means the data cannot orient it; Circle marks and bidirected edges occur in PAGs.
+/// [i, j] and [j, i]) means the data cannot orient it; Circle marks occur in PAGs and bidirected edges
+/// (Arrow at both ends) in ADMGs.
 /// <see cref="Kind"/> tells which kind of graph this is. Parent, child, ancestor and descendant queries
 /// follow directed edges only; undirected neighbours are returned by <see cref="GetNeighbors(int)"/>.
 /// </para>
@@ -72,7 +73,10 @@ public class CausalGraph<T>
     /// <param name="marks">
     /// Endpoint marks [d x d]: marks[i, j] is the mark at the j end of the edge between i and j. When null,
     /// marks are derived from the weights: a nonzero weight in one direction only is a directed edge, and
-    /// nonzero weights in both directions are an undirected edge (Tail at both ends).
+    /// nonzero weights in both directions are an undirected edge (Tail at both ends). Endpoint marks cannot
+    /// express a directed 2-cycle; to state effects in both directions (feedback, or a latent common cause),
+    /// pass Arrow at both ends, which makes the graph an <see cref="CausalGraphKind.Admg"/>. The causal
+    /// discovery algorithms do this themselves: the time-series algorithms mark two-way weights as bidirected.
     /// </param>
     /// <exception cref="ArgumentException">
     /// Thrown when the matrix is not square, the names don't match the dimension, or the marks don't match
@@ -110,9 +114,10 @@ public class CausalGraph<T>
     }
 
     /// <summary>
-    /// Gets the kind of graph, inferred from the endpoint marks: <see cref="CausalGraphKind.Pag"/> when some
-    /// edge has a Circle mark or is bidirected (Arrow at both ends), otherwise
-    /// <see cref="CausalGraphKind.Cpdag"/> when some edge is undirected (Tail at both ends), otherwise
+    /// Gets the kind of graph, inferred from the endpoint marks in this order: <see cref="CausalGraphKind.Pag"/>
+    /// when some edge has a Circle mark; otherwise <see cref="CausalGraphKind.Admg"/> when some edge is
+    /// bidirected (Arrow at both ends), even if undirected edges are also present; otherwise
+    /// <see cref="CausalGraphKind.Cpdag"/> when some edge is undirected (Tail at both ends); otherwise
     /// <see cref="CausalGraphKind.Dag"/>.
     /// </summary>
     /// <remarks>
@@ -124,18 +129,19 @@ public class CausalGraph<T>
     {
         get
         {
-            bool undirected = false;
+            bool bidirected = false, undirected = false;
             for (int i = 0; i < NumVariables; i++)
             {
                 for (int j = i + 1; j < NumVariables; j++)
                 {
                     EdgeEndpoint atJ = _marks[i, j], atI = _marks[j, i];
                     if (atJ == EdgeEndpoint.Circle || atI == EdgeEndpoint.Circle) return CausalGraphKind.Pag;
-                    if (atJ == EdgeEndpoint.Arrow && atI == EdgeEndpoint.Arrow) return CausalGraphKind.Pag;
+                    if (atJ == EdgeEndpoint.Arrow && atI == EdgeEndpoint.Arrow) bidirected = true;
                     if (atJ == EdgeEndpoint.Tail && atI == EdgeEndpoint.Tail) undirected = true;
                 }
             }
 
+            if (bidirected) return CausalGraphKind.Admg;
             return undirected ? CausalGraphKind.Cpdag : CausalGraphKind.Dag;
         }
     }

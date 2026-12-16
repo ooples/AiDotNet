@@ -33,6 +33,13 @@ public abstract class TimeSeriesCausalBase<T> : CausalDiscoveryBase<T>
     protected int MaxLag { get; set; } = 3;
 
     /// <summary>
+    /// Time-series results are summary graphs over all lags, where weights in both directions mean effects in
+    /// both directions (feedback such as X_{t-1} -&gt; Y_t and Y_{t-1} -&gt; X_t, mutual coupling, or a
+    /// latent common cause), not an undirected edge: they are reported as bidirected (Arrow at both ends).
+    /// </summary>
+    private protected override bool TwoWayWeightsAreBidirected => true;
+
+    /// <summary>
     /// Applies time-series-specific options.
     /// </summary>
     protected void ApplyTimeSeriesOptions(Models.Options.CausalDiscoveryOptions? options)
