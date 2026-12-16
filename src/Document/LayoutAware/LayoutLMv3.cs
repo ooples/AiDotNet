@@ -770,7 +770,7 @@ public partial class LayoutLMv3<T> : DocumentNeuralNetworkBase<T>, ILayoutDetect
     protected override Tensor<T> Forward(Tensor<T> input)
         => RunModalityForward(input);
 
-    // Modality-robust routing (LayoutLMv3, Huang et al. 2022): a token-ID input [Rank <= 2] runs the
+    // Modality-robust routing (LayoutLMv3, Huang et al. 2022): a token-ID input [Rank <= 2, or packed [batch, seq, 5] rows] runs the
     // word-embedding stream while a document image [Rank >= 3] runs the ViT patch-embedding stream; both
     // then flow through the shared multimodal transformer and classification head. The previous Forward
     // ALWAYS ran the image (patch) embedding regardless of modality, so a token input hit
@@ -794,9 +794,12 @@ public partial class LayoutLMv3<T> : DocumentNeuralNetworkBase<T>, ILayoutDetect
         var output = input;
 
         // Route the input through the embedding stream that matches its modality.
-        if (input.Rank <= 2)
+        if (IsTokenSequenceInput(input))
+        {
+            output = TextStreamTokens(input);
             foreach (var layer in _textEmbeddingLayers)
                 output = layer.Forward(output);
+        }
         else
             foreach (var layer in _imageEmbeddingLayers)
                 output = layer.Forward(output);
@@ -820,6 +823,27 @@ public partial class LayoutLMv3<T> : DocumentNeuralNetworkBase<T>, ILayoutDetect
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
         => _useNativeMode ? RunModalityForward(input) : base.ForwardForTraining(input);
 
+    /// <summary>
+    /// The token IDs the word-embedding stream consumes. A packed layout row
+    /// <c>(tokenId, x0, y0, x1, y1)</c> (<c>[seq, 5]</c> or <c>[batch, seq, 5]</c>, the family's
+    /// convention) contributes its token ID; the default LayoutLMv3 text stream here is a plain word
+    /// embedding with no 2D position tables, so the box columns have no consumer. Feeding the whole
+    /// row to the word embedding embedded the coordinates as if they were token IDs.
+    /// </summary>
+    private Tensor<T> TextStreamTokens(Tensor<T> input)
+    {
+        int rank = input.Rank;
+        int width = AiDotNet.NeuralNetworks.Layers.LayoutEmbeddingLayer<T>.PackedRowWidth;
+        if (rank < 2 || input.Shape[rank - 1] != width)
+            return input;
+
+        int rows = input.Length / width;
+        var leading = new int[rank - 1];
+        for (int i = 0; i < rank - 1; i++) leading[i] = input.Shape[i];
+        var packed = Engine.Reshape(input, new[] { rows, width });
+        return Engine.Reshape(Engine.TensorSlice(packed, new[] { 0, 0 }, new[] { rows, 1 }), leading);
+    }
+
     /// <inheritdoc/>
     /// <remarks>
     /// Diagnostic counterpart of <see cref="RunModalityForward"/>: the base walk sends a token-only input
@@ -841,8 +865,9 @@ public partial class LayoutLMv3<T> : DocumentNeuralNetworkBase<T>, ILayoutDetect
             return base.GetNamedLayerActivations(input);
 
         var activations = new Dictionary<string, Tensor<T>>();
-        var output = input;
-        var embeddingLayers = input.Rank <= 2 ? _textEmbeddingLayers : _imageEmbeddingLayers;
+        bool tokenInput = IsTokenSequenceInput(input);
+        var output = tokenInput ? TextStreamTokens(input) : input;
+        var embeddingLayers = tokenInput ? _textEmbeddingLayers : _imageEmbeddingLayers;
 
         var excludedLayers = new HashSet<ILayer<T>>(_imageEmbeddingLayers);
         foreach (var l in _textEmbeddingLayers) excludedLayers.Add(l);
@@ -866,6 +891,9 @@ public partial class LayoutLMv3<T> : DocumentNeuralNetworkBase<T>, ILayoutDetect
         }
         return activations;
     }
+
+    /// <inheritdoc/>
+    private protected override bool AcceptsPackedLayoutRows => true;
 
     /// <inheritdoc/>
     protected override Tensor<T> PredictCore(Tensor<T> input)
