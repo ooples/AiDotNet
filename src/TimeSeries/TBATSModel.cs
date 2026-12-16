@@ -747,6 +747,10 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
             new Vector<T>(new[] { _level[n - 1], _trend[n - 1] }), _arCoefficients, _maCoefficients);
     }
 
+    // Predict(history, horizon) is Forecast(history, horizon): PredictSingle does not take a history (it takes one feature row),
+    // so the generic recursion, which hands PredictSingle the history, is not this model's history prediction.
+    private protected override bool LookbackPredictIsForecast => true;
+
     /// <summary>
     /// Predicts a single value for the given input vector.
     /// </summary>

@@ -843,6 +843,10 @@ public partial class NeuralNetworkARIMAModel<T> : TimeSeriesModelBase<T>
         base.ApplyParameters(parameters);
     }
 
+    // Predict(history, horizon) is Forecast(history, horizon): PredictSingle does not take a history (it takes one feature row),
+    // so the generic recursion, which hands PredictSingle the history, is not this model's history prediction.
+    private protected override bool LookbackPredictIsForecast => true;
+
     // SetParameters restated a fold the base now derives from generated component registration.
     // Removed under AIDN082.
     /// <summary>

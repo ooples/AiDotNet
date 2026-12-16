@@ -496,6 +496,10 @@ public partial class StateSpaceModel<T> : TimeSeriesModelBase<T>
         ModelParameters = _transitionMatrix.ToRowVector();
     }
 
+    // Predict(history, horizon) is Forecast(history, horizon): PredictSingle does not take a history (it takes one feature row),
+    // so the generic recursion, which hands PredictSingle the history, is not this model's history prediction.
+    private protected override bool LookbackPredictIsForecast => true;
+
     /// <summary>
     /// Predicts a single value based on the input vector.
     /// </summary>
