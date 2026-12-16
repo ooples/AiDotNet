@@ -297,12 +297,7 @@ namespace AiDotNet.AutoML.NAS
                 int[] best = NasSamplingHelper.ArgMaxRows(candidateWeights, out T[] bestWeights);
 
                 var order = Enumerable.Range(0, best.Length).ToArray();
-                Array.Sort(order, (a, b) =>
-                {
-                    int byWeight = Ops.GreaterThan(bestWeights[a], bestWeights[b]) ? -1
-                        : Ops.LessThan(bestWeights[a], bestWeights[b]) ? 1 : 0;
-                    return byWeight != 0 ? byWeight : a.CompareTo(b);
-                });
+                Array.Sort(order, (a, b) => CompareEdges(bestWeights, a, b));
 
                 int keep = Math.Min(edgesPerNode, order.Length);
                 for (int i = 0; i < keep; i++)
@@ -313,6 +308,13 @@ namespace AiDotNet.AutoML.NAS
             }
 
             return architecture;
+        }
+
+        /// <summary>Orders edges by descending weight, then by source node.</summary>
+        private static int CompareEdges(T[] weights, int a, int b)
+        {
+            int byWeight = Ops.GreaterThan(weights[a], weights[b]) ? -1 : Ops.LessThan(weights[a], weights[b]) ? 1 : 0;
+            return byWeight != 0 ? byWeight : a.CompareTo(b);
         }
 
         /// <summary>An activity mask with only the chosen operation of every edge switched on.</summary>
