@@ -238,6 +238,14 @@ internal class ContinuousBatcher<T> : IDisposable
         if (request == null)
             throw new ArgumentNullException(nameof(request));
 
+        // Rejected here, before the request can join a batch, so an invalid value fails only this caller.
+        float repetitionPenalty = request.RepetitionPenalty;
+        if (!(repetitionPenalty > 0f) || float.IsInfinity(repetitionPenalty))
+        {
+            throw new ArgumentOutOfRangeException(nameof(request), repetitionPenalty,
+                "GenerationRequest.RepetitionPenalty must be a positive, finite number.");
+        }
+
         var sequence = new SequenceState<T>(request);
         var tcs = new TaskCompletionSource<GenerationResult<T>>(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -1264,7 +1272,8 @@ internal class ContinuousBatcher<T> : IDisposable
                 InferenceDiagnostics.RecordDecision("Serving.ContinuousBatching", "SpeculativeDecoding", enabled: false, reason: reason);
                 return false;
             }
-            if (seq.Request.FrequencyPenalty != 0f || seq.Request.PresencePenalty != 0f || seq.Request.LogitBias is { Count: > 0 })
+            if (seq.Request.FrequencyPenalty != 0f || seq.Request.PresencePenalty != 0f || seq.Request.RepetitionPenalty != 1f
+                || seq.Request.LogitBias is { Count: > 0 })
             {
                 reason = "PenaltyOrLogitBias";
                 InferenceDiagnostics.RecordDecision("Serving.ContinuousBatching", "SpeculativeDecoding", enabled: false, reason: reason);
@@ -1549,6 +1558,26 @@ internal class ContinuousBatcher<T> : IDisposable
             lastLogits[i] = Convert.ToSingle(logits[indices]);
         }
 
+        // Repetition penalty (Keskar et al. 2019, CTRL; Hugging Face RepetitionPenaltyLogitsProcessor): every token
+        // already in the sequence (prompt and generated) has a positive logit divided by the penalty and a negative
+        // logit multiplied by it, so a penalty above 1 always makes a repeat less likely. Each token is penalized
+        // once however often it appeared. The penalty was validated when the request was submitted. The adjustment is
+        // done in double and saturated to the finite float range, so a tiny penalty cannot turn a logit into +inf
+        // (whose max subtraction in the softmax below would give NaN).
+        if (request.RepetitionPenalty != 1f)
+        {
+            double penalty = request.RepetitionPenalty;
+            var seen = new HashSet<int>();
+            foreach (int t in sequence.TokenIds)
+            {
+                if (t >= 0 && t < vocabSize && seen.Add(t))
+                {
+                    double adjusted = lastLogits[t] < 0f ? lastLogits[t] * penalty : lastLogits[t] / penalty;
+                    lastLogits[t] = (float)Math.Max(-float.MaxValue, Math.Min(float.MaxValue, adjusted));
+                }
+            }
+        }
+
         // Repetition control (OpenAI frequency_penalty / presence_penalty): reduce a token's logit by
         // presence (once if it has appeared) + frequency × (times it has appeared) in the text so far.
         if (request.FrequencyPenalty != 0f || request.PresencePenalty != 0f)
@@ -1620,26 +1649,26 @@ internal class ContinuousBatcher<T> : IDisposable
             return Finalize(best);
         }
 
-        // Apply temperature
-        if (request.Temperature != 1.0f)
+        // Temperature and softmax in double: a large finite logit divided by a temperature below 1 can exceed the float
+        // range, and the max subtraction must stay finite. Only the normalized probabilities are narrowed to float.
+        double inverseTemperature = 1.0 / request.Temperature;
+        double maxScaled = double.NegativeInfinity;
+        for (int i = 0; i < vocabSize; i++)
         {
-            for (int i = 0; i < vocabSize; i++)
-            {
-                lastLogits[i] /= request.Temperature;
-            }
+            maxScaled = Math.Max(maxScaled, lastLogits[i] * inverseTemperature);
         }
 
-        // Convert to probabilities (softmax)
-        float maxLogit = lastLogits.Max();
-        float sumExp = 0;
+        var probabilities = new double[vocabSize];
+        double sumExp = 0;
         for (int i = 0; i < vocabSize; i++)
         {
-            lastLogits[i] = (float)Math.Exp(lastLogits[i] - maxLogit);
-            sumExp += lastLogits[i];
+            probabilities[i] = Math.Exp(lastLogits[i] * inverseTemperature - maxScaled);
+            sumExp += probabilities[i];
         }
+
         for (int i = 0; i < vocabSize; i++)
         {
-            lastLogits[i] /= sumExp;
+            lastLogits[i] = (float)(probabilities[i] / sumExp);
         }
 
         ApplySamplingFilters(lastLogits, request.TopK, request.TopP, request.MinP);
