@@ -221,17 +221,31 @@ public abstract partial class TabMBase<T>
             x = features;
         }
 
-        // Step 2: Pass through BatchEnsemble hidden layers
+        // Step 2: Pass through BatchEnsemble hidden layers. Only the first layer expands the batch to
+        // [batch * members] (member m of row b sits at row b * members + m, i.e. member = row % members);
+        // every later layer consumes the already expanded rows, as in the TabM reference. Re-tiling at
+        // each layer would multiply the batch by members again per layer.
+        bool expanded = false;
         foreach (var layer in _hiddenLayers)
         {
             _hiddenOutputsCache.Add(x);
-            var output = layer.Forward(x);
+            var output = expanded ? layer.ForwardExpanded(x) : layer.Forward(x);
+            expanded = true;
 
             // ReLU as the scalar test wrote it: anything that compares below zero (negative or NaN) becomes 0
             var zeros = Engine.TensorZerosLike(output);
             output = Engine.TensorWhere(Engine.TensorGreaterEqual(output, zeros), output, zeros);
 
             x = output;
+        }
+
+        if (!expanded)
+        {
+            // No hidden layers: expand here so the head always receives [batch * members, dim].
+            int dim = x.Shape[1];
+            x = Engine.Reshape(
+                Engine.TensorTile(Engine.Reshape(x, [batchSize, 1, dim]), [1, Options.NumEnsembleMembers, 1]),
+                [batchSize * Options.NumEnsembleMembers, dim]);
         }
 
         return x;
