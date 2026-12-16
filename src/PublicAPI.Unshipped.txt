@@ -28410,3 +28410,29 @@ AiDotNet.Diffusion.Schedulers.DPMSolverSDEScheduler<T>.ScaleModelInput(AiDotNet.
 *REMOVED*AiDotNet.Audio.Features.ChromaOptions.NumOctaves.get -> int
 *REMOVED*AiDotNet.Audio.Features.ChromaOptions.NumOctaves.set -> void
 override AiDotNet.ComputerVision.Segmentation.Common.SegmentationModelBase<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Finance.Forecasting.Neural.TCN<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.Finance.Forecasting.Neural.WaveNet<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.Finance.Forecasting.Neural.LSTNet<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultWaveNetLayers(int lookbackWindow = 128, int forecastHorizon = 24, int numFeatures = 1, int residualChannels = 32, int skipChannels = 256, int dilationDepth = 8, int numStacks = 2, double dropout = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultWaveNetLayers(int lookbackWindow = 128, int forecastHorizon = 24, int numFeatures = 1, int residualChannels = 32, int skipChannels = 256, int dilationDepth = 8, int numStacks = 2, double dropout = 0.1, int kernelSize = 2) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+override AiDotNet.Finance.Forecasting.Foundation.Chronos<T>.GetInputDomain(int[]? inputShape) -> AiDotNet.NeuralNetworks.Layers.LayerInputDomain
+virtual AiDotNet.Finance.Volatility.ClassicalVolatilityModelBase<T>.ForecastVariancePath(T nextVariance, AiDotNet.Tensors.LinearAlgebra.Vector<T>! natural, int steps) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Finance.Risk.NeuralCVaR<T>.CalculateCVaR(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! portfolioReturns, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! weights) -> T
+override AiDotNet.Finance.Risk.NeuralCVaR<T>.EstimateExceedanceProbability(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! portfolioReturns, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! weights, T lossThreshold) -> T
+override AiDotNet.Finance.Risk.NeuralCVaR<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expectedOutput) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
+override AiDotNet.Finance.Risk.NeuralCVaR<T>.ForecastNative(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, double[]? quantiles) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Finance.Risk.NeuralVaR<T>.CalculateVaR(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! portfolioReturns, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! weights) -> T
+override AiDotNet.Finance.Risk.NeuralVaR<T>.CalculateCVaR(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! portfolioReturns, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! weights) -> T
+const AiDotNet.Finance.Portfolio.BlackLittermanNeural<T>.DefaultRiskAversion = 2.5 -> double
+const AiDotNet.Finance.Portfolio.BlackLittermanNeural<T>.DefaultTau = 0.05 -> double
+AiDotNet.Finance.Portfolio.BlackLittermanNeural<T>.OptimizePortfolio(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! marketData, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! covariance, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! marketWeights, double riskAversion = 2.5, double tau = 0.05) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+override AiDotNet.Finance.Portfolio.BlackLittermanNeural<T>.OptimizeWeights(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expectedReturns, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! covariance) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultRealizedVolatilityTransformerLayers(int sequenceLength, int numAssets, int hiddenSize = 128, int numHeads = 4, int numLayers = 2, double dropoutRate = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultRealizedVolatilityTransformerLayers(int sequenceLength, int numAssets, int hiddenSize = 128, int numHeads = 4, int numLayers = 2, double dropoutRate = 0.1, int forecastHorizon = 1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*override AiDotNet.Finance.Forecasting.Transformers.TFT<T>.ForwardNativeForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Finance.Forecasting.Transformers.TFT<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Finance.Forecasting.Transformers.TimesNet<T>.ForwardNativeForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Finance.Forecasting.Transformers.TimesNet<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Finance.Forecasting.Transformers.TSMixer<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Finance.Forecasting.Transformers.TSMixer<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Finance.Forecasting.Transformers.TimesNet<T>.TryGetArchitectureInputShape() -> int[]?

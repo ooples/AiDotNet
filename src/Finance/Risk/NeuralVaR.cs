@@ -215,6 +215,31 @@ public partial class NeuralVaR<T> : RiskModelBase<T>
         return action;
     }
 
+    /// <summary>
+    /// The network's conditional VaR of the next-period portfolio loss, given the portfolio's recent returns.
+    /// </summary>
+    /// <param name="portfolioReturns">Return history, shape [samples, assets], oldest first.</param>
+    /// <param name="weights">Portfolio weights, one per asset.</param>
+    /// <returns>The learned <see cref="RiskModelBase{T}.ConfidenceLevel"/>-quantile of the next-period loss.</returns>
+    /// <remarks>
+    /// The model conditions on the trailing <see cref="FinancialModelBase{T}.NumFeatures"/> portfolio returns
+    /// Σ_i w_i·r_(t,i) (oldest first), so it must be trained on windows of past portfolio returns against the
+    /// next-period loss.
+    /// </remarks>
+    public override T CalculateVaR(Tensor<T> portfolioReturns, Tensor<T> weights)
+        => Predict(TrailingPortfolioWindow(portfolioReturns, weights)).Data.Span[0];
+
+    /// <summary>
+    /// Not available: a quantile regression learns one quantile of the loss, and the expected shortfall beyond it is
+    /// not a function of that quantile.
+    /// </summary>
+    /// <exception cref="NotSupportedException">Always. NeuralCVaR learns VaR and expected shortfall jointly.</exception>
+    public override T CalculateCVaR(Tensor<T> portfolioReturns, Tensor<T> weights)
+        => throw new NotSupportedException(
+            "NeuralVaR learns only the conditional quantile of the loss, which does not determine the expected shortfall " +
+            "beyond it. Use NeuralCVaR, which learns VaR and expected shortfall jointly, or the historical estimate of " +
+            "a model that does not override CalculateCVaR.");
+
     #endregion
 
     #region NeuralNetworkBase Overrides

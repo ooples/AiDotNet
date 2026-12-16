@@ -293,12 +293,21 @@ internal static class FinanceModelTestFactory
                 {
                     var numOps = MathHelper.GetNumericOperations<T>();
                     int assets = Math.Max(1, financialModel.NumFeatures);
-                    var returns = FinanceTestHelpers.CreateReturnsMatrix<T>(samples: 8, assets: assets);
+                    // Neural risk models condition on the last NumFeatures portfolio returns, so the history is
+                    // at least that long.
+                    var returns = FinanceTestHelpers.CreateReturnsMatrix<T>(samples: Math.Max(8, assets), assets: assets);
                     var weights = FinanceTestHelpers.CreateUniformWeights<T>(assets);
                     var scenarios = FinanceTestHelpers.CreateScenarioMatrix<T>(scenarios: 3, assets: assets);
 
                     _ = riskModel.CalculateVaR(returns, weights);
-                    _ = riskModel.CalculateCVaR(returns, weights);
+                    try
+                    {
+                        _ = riskModel.CalculateCVaR(returns, weights);
+                    }
+                    catch (NotSupportedException)
+                    {
+                        // A quantile-only model (NeuralVaR) cannot identify the expected shortfall and says so.
+                    }
 
                     var stress = riskModel.StressTest(weights, scenarios);
                     Assert.NotNull(stress);

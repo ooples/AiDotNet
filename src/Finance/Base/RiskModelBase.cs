@@ -216,8 +216,14 @@ public abstract partial class RiskModelBase<T> : FinancialModelBase<T>, IRiskMod
     /// If 95% VaR is $1000, it means you are 95% confident you won't lose more than $1000.
     /// It helps set aside enough "rainy day" money.
     /// </para>
+    /// <para>
+    /// The base estimate is historical simulation: the empirical <see cref="ConfidenceLevel"/>-quantile of the
+    /// portfolio losses L_t = −Σ_i w_i·r_(t,i), i.e. the smallest loss ℓ with at least that fraction of the sample
+    /// at or below it. A model with a learned conditional estimate overrides it.
+    /// </para>
     /// </remarks>
-    public virtual T CalculateVaR(Tensor<T> portfolioReturns, Tensor<T> weights) => NumOps.Zero;
+    public virtual T CalculateVaR(Tensor<T> portfolioReturns, Tensor<T> weights)
+        => NumOps.FromDouble(HistoricalValueAtRisk(SortedLosses(portfolioReturns, weights), _confidenceLevel));
 
     /// <summary>
     /// Calculates Conditional Value at Risk (CVaR).
@@ -231,8 +237,14 @@ public abstract partial class RiskModelBase<T> : FinancialModelBase<T>, IRiskMod
     /// While VaR is the threshold, CVaR is the average of the losses *beyond* that threshold.
     /// It measures the disaster scenario.
     /// </para>
+    /// <para>
+    /// The base estimate is historical simulation, the Rockafellar-Uryasev form evaluated on the sample:
+    /// ES = VaR + Σ_t (L_t − VaR)⁺ / (n·(1 − α)), with VaR the empirical quantile of <see cref="CalculateVaR"/>.
+    /// It is the expected shortfall of the empirical loss distribution, exact even when nα is not an integer.
+    /// </para>
     /// </remarks>
-    public virtual T CalculateCVaR(Tensor<T> portfolioReturns, Tensor<T> weights) => NumOps.Zero;
+    public virtual T CalculateCVaR(Tensor<T> portfolioReturns, Tensor<T> weights)
+        => NumOps.FromDouble(HistoricalExpectedShortfall(SortedLosses(portfolioReturns, weights), _confidenceLevel));
 
     /// <summary>
     /// Performs stress testing under specific scenarios.
@@ -246,8 +258,19 @@ public abstract partial class RiskModelBase<T> : FinancialModelBase<T>, IRiskMod
     /// What if the stock market crashes 20%? What if interest rates double?
     /// This method calculates your portfolio's value in these hypothetical disaster situations.
     /// </para>
+    /// <para>
+    /// The base result is the exact linear revaluation: each scenario row holds one return per asset, and the loss
+    /// under it is −Σ_i w_i·s_i (positive when the portfolio loses).
+    /// </para>
     /// </remarks>
-    public virtual Tensor<T> StressTest(Tensor<T> portfolioWeights, Tensor<T> stressScenarios) => new Tensor<T>(new[] { stressScenarios.Shape[0] });
+    public virtual Tensor<T> StressTest(Tensor<T> portfolioWeights, Tensor<T> stressScenarios)
+    {
+        if (portfolioWeights is null) throw new ArgumentNullException(nameof(portfolioWeights));
+        if (stressScenarios is null) throw new ArgumentNullException(nameof(stressScenarios));
+        var scenarios = AsSamplesByAssets(stressScenarios, portfolioWeights.Length, nameof(stressScenarios));
+        var pnl = Engine.TensorMatMul(scenarios, Engine.Reshape(portfolioWeights, new[] { portfolioWeights.Length, 1 }));
+        return Engine.TensorNegate(Engine.Reshape(pnl, new[] { scenarios.Shape[0] }));
+    }
 
     /// <summary>
     /// Decomposes total risk into contributions from individual assets.
@@ -261,8 +284,55 @@ public abstract partial class RiskModelBase<T> : FinancialModelBase<T>, IRiskMod
     /// It tells you which specific investments are causing the most danger in your portfolio.
     /// Useful for finding the "bad apples" to remove if you need to lower risk.
     /// </para>
+    /// <para>
+    /// The base result is the Euler decomposition of portfolio volatility under the sample covariance Σ of the
+    /// returns: RC_i = w_i·(Σw)_i / √(wᵀΣw). The contributions sum to the portfolio volatility; a portfolio with
+    /// zero sample variance has zero contributions.
+    /// </para>
     /// </remarks>
-    public virtual Tensor<T> DecomposeRisk(Tensor<T> portfolioReturns, Tensor<T> weights) => new Tensor<T>(weights._shape);
+    public virtual Tensor<T> DecomposeRisk(Tensor<T> portfolioReturns, Tensor<T> weights)
+    {
+        if (portfolioReturns is null) throw new ArgumentNullException(nameof(portfolioReturns));
+        if (weights is null) throw new ArgumentNullException(nameof(weights));
+        int assets = weights.Length;
+        var returns = AsSamplesByAssets(portfolioReturns, assets, nameof(portfolioReturns));
+        int samples = returns.Shape[0];
+        if (samples < 2)
+            throw new ArgumentException("A sample covariance needs at least two return observations.", nameof(portfolioReturns));
+
+        double[] r = returns.Contiguous().Cast<double>().ToArray();
+        double[] w = weights.Contiguous().Cast<double>().ToArray();
+
+        // Centre each asset's column, then Σw = Xᵀ(Xw) / (n − 1) with X the centred returns.
+        var means = new double[assets];
+        for (int t = 0; t < samples; t++)
+            for (int i = 0; i < assets; i++) means[i] += r[(t * assets) + i];
+        for (int i = 0; i < assets; i++) means[i] /= samples;
+
+        var covarianceTimesWeights = new double[assets];
+        for (int t = 0; t < samples; t++)
+        {
+            double portfolio = 0.0;
+            for (int i = 0; i < assets; i++) portfolio += (r[(t * assets) + i] - means[i]) * w[i];
+            for (int i = 0; i < assets; i++) covarianceTimesWeights[i] += (r[(t * assets) + i] - means[i]) * portfolio;
+        }
+
+        double variance = 0.0;
+        for (int i = 0; i < assets; i++)
+        {
+            covarianceTimesWeights[i] /= samples - 1;
+            variance += w[i] * covarianceTimesWeights[i];
+        }
+
+        double volatility = Math.Sqrt(Math.Max(variance, 0.0));
+        var contributions = new double[assets];
+        if (volatility > 0.0)
+        {
+            for (int i = 0; i < assets; i++) contributions[i] = w[i] * covarianceTimesWeights[i] / volatility;
+        }
+
+        return new Tensor<double>(contributions, new[] { assets }).Cast<T>();
+    }
 
     /// <summary>
     /// Estimates the probability of losses exceeding a threshold.
@@ -276,8 +346,106 @@ public abstract partial class RiskModelBase<T> : FinancialModelBase<T>, IRiskMod
     /// <b>For Beginners:</b> This calculates the odds of a specific bad event.
     /// For example: "What is the % chance I lose more than $10,000?"
     /// </para>
+    /// <para>
+    /// The base estimate is the empirical exceedance frequency #{t : L_t &gt; threshold} / n of the portfolio losses
+    /// L_t = −Σ_i w_i·r_(t,i).
+    /// </para>
     /// </remarks>
-    public virtual T EstimateExceedanceProbability(Tensor<T> portfolioReturns, Tensor<T> weights, T lossThreshold) => NumOps.Zero;
+    public virtual T EstimateExceedanceProbability(Tensor<T> portfolioReturns, Tensor<T> weights, T lossThreshold)
+    {
+        double[] losses = SortedLosses(portfolioReturns, weights);
+        double threshold = NumOps.ToDouble(lossThreshold);
+        int exceed = 0;
+        for (int t = 0; t < losses.Length; t++)
+        {
+            if (losses[t] > threshold) exceed++;
+        }
+
+        return NumOps.FromDouble((double)exceed / losses.Length);
+    }
+
+    /// <summary>
+    /// The portfolio returns Σ_i w_i·r_(t,i) of a [samples, assets] return history, in sample order.
+    /// </summary>
+    /// <param name="portfolioReturns">Returns, shape [samples, assets] (a rank-1 tensor is one asset).</param>
+    /// <param name="weights">Weights, one per asset.</param>
+    private protected double[] PortfolioReturnSeries(Tensor<T> portfolioReturns, Tensor<T> weights)
+    {
+        if (portfolioReturns is null) throw new ArgumentNullException(nameof(portfolioReturns));
+        if (weights is null) throw new ArgumentNullException(nameof(weights));
+        var returns = AsSamplesByAssets(portfolioReturns, weights.Length, nameof(portfolioReturns));
+        if (returns.Shape[0] == 0)
+            throw new ArgumentException("The return history is empty.", nameof(portfolioReturns));
+        var pnl = Engine.TensorMatMul(returns, Engine.Reshape(weights, new[] { weights.Length, 1 }));
+        return pnl.Contiguous().Cast<double>().ToArray();
+    }
+
+    /// <summary>
+    /// The conditioning input of a model that forecasts the next-period portfolio loss from its recent returns: the
+    /// last <see cref="FinancialModelBase{T}.NumFeatures"/> portfolio returns, oldest first, shape [1, NumFeatures].
+    /// </summary>
+    /// <exception cref="ArgumentException">The history holds fewer than NumFeatures observations.</exception>
+    private protected Tensor<T> TrailingPortfolioWindow(Tensor<T> portfolioReturns, Tensor<T> weights)
+    {
+        double[] series = PortfolioReturnSeries(portfolioReturns, weights);
+        int window = NumFeatures;
+        if (series.Length < window)
+            throw new ArgumentException(
+                $"{GetType().Name} conditions on the last {window} portfolio returns, but the history holds {series.Length}.",
+                nameof(portfolioReturns));
+        var recent = new double[window];
+        Array.Copy(series, series.Length - window, recent, 0, window);
+        return new Tensor<double>(recent, new[] { 1, window }).Cast<T>();
+    }
+
+    /// <summary>The portfolio losses −Σ_i w_i·r_(t,i), sorted ascending.</summary>
+    private protected double[] SortedLosses(Tensor<T> portfolioReturns, Tensor<T> weights)
+    {
+        double[] series = PortfolioReturnSeries(portfolioReturns, weights);
+        var losses = new double[series.Length];
+        for (int t = 0; t < series.Length; t++) losses[t] = -series[t];
+        Array.Sort(losses);
+        return losses;
+    }
+
+    /// <summary>The empirical α-quantile of ascending losses: the ⌈nα⌉-th smallest.</summary>
+    private protected static double HistoricalValueAtRisk(double[] sortedLosses, double confidenceLevel)
+    {
+        int n = sortedLosses.Length;
+        int rank = (int)Math.Ceiling((n * confidenceLevel) - 1e-12);
+        return sortedLosses[Math.Min(Math.Max(rank, 1), n) - 1];
+    }
+
+    /// <summary>Expected shortfall of the empirical distribution: VaR + Σ (L − VaR)⁺ / (n(1 − α)).</summary>
+    private protected static double HistoricalExpectedShortfall(double[] sortedLosses, double confidenceLevel)
+    {
+        double valueAtRisk = HistoricalValueAtRisk(sortedLosses, confidenceLevel);
+        double excess = 0.0;
+        for (int t = 0; t < sortedLosses.Length; t++)
+        {
+            if (sortedLosses[t] > valueAtRisk) excess += sortedLosses[t] - valueAtRisk;
+        }
+
+        return valueAtRisk + (excess / (sortedLosses.Length * (1.0 - confidenceLevel)));
+    }
+
+    /// <summary>A [samples, assets] view of a return history whose last axis must match the weights.</summary>
+    private static Tensor<T> AsSamplesByAssets(Tensor<T> returns, int assets, string parameterName)
+    {
+        if (returns.Rank == 1)
+        {
+            if (assets != 1)
+                throw new ArgumentException(
+                    $"A rank-1 return series is one asset, but {assets} weights were given.", parameterName);
+            return returns.Reshape(new[] { returns.Length, 1 });
+        }
+
+        if (returns.Rank != 2 || returns.Shape[1] != assets)
+            throw new ArgumentException(
+                $"Returns must have shape [samples, {assets}] to match the weights; got [{string.Join(", ", returns.Shape.ToArray())}].",
+                parameterName);
+        return returns;
+    }
 
     /// <summary>
     /// Gets metrics for risk model evaluation.
