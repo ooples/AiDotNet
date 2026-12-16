@@ -6,13 +6,13 @@ using AiDotNet.Memory;
 namespace AiDotNet.NeuralNetworks.Layers.SSM;
 
 /// <summary>
-/// Implements the RWKV (Receptance Weighted Key Value) layer, a linear attention RNN from Peng et al., 2024.
+/// Implements the RWKV-4 (Receptance Weighted Key Value) block, a linear attention RNN from Peng et al., 2023.
 /// </summary>
 /// <remarks>
 /// <para>
 /// RWKV combines the training parallelism of Transformers with the efficient inference of RNNs.
-/// It uses a linear attention mechanism with data-dependent decay, avoiding the quadratic complexity
-/// of standard attention while maintaining competitive quality for language modeling.
+/// RWKV-4 uses a linear attention mechanism with a learned, time-invariant per-channel decay, avoiding the
+/// quadratic complexity of standard attention while maintaining competitive quality for language modeling.
 /// </para>
 /// <para>
 /// The architecture consists of two mixing modules per layer:
@@ -21,8 +21,9 @@ namespace AiDotNet.NeuralNetworks.Layers.SSM;
 ///     r_t = W_r * (mu_r * x_t + (1-mu_r) * x_{t-1})      // Receptance (gate)
 ///     k_t = W_k * (mu_k * x_t + (1-mu_k) * x_{t-1})      // Key
 ///     v_t = W_v * (mu_v * x_t + (1-mu_v) * x_{t-1})      // Value
-///     w_t = W_w * x_t + b_w                                // Data-dependent decay (v6+)
-///     wkv_t = (sum of exp(-(t-i)*w) * exp(k_i) * v_i) / (sum of exp(-(t-i)*w) * exp(k_i))
+///     w = exp(time_decay)                                  // learned static per-channel decay rate
+///     wkv_t = (sum_{i<t} exp(-(t-1-i)*w + k_i) * v_i + exp(u + k_t) * v_t)
+///           / (sum_{i<t} exp(-(t-1-i)*w + k_i) + exp(u + k_t))
 ///     output_t = sigmoid(r_t) * wkv_t
 ///
 ///   Channel Mixing (FFN replacement):
@@ -32,8 +33,9 @@ namespace AiDotNet.NeuralNetworks.Layers.SSM;
 /// </code>
 /// </para>
 /// <para>
-/// RWKV v6 (Finch) adds data-dependent linear interpolation for the token-shift mixing coefficients,
-/// making mu_r, mu_k, mu_v input-dependent rather than fixed learned parameters.
+/// The state is one scalar numerator/denominator pair per channel, so <c>numHeads</c> only fixes the shape of
+/// the bonus tensor and does not change the computation. The multi-head matrix-valued state of RWKV-5 is
+/// <see cref="RWKV5Layer{T}"/>, and RWKV-6's data-dependent token shift and decay are <see cref="RWKV6Layer{T}"/>.
 /// </para>
 /// <para><b>For Beginners:</b> RWKV is like a clever hybrid between a Transformer and an RNN.
 ///
@@ -51,8 +53,8 @@ namespace AiDotNet.NeuralNetworks.Layers.SSM;
 /// performance with Transformers at much lower inference cost.
 /// </para>
 /// <para>
-/// <b>Reference:</b> Peng et al., "Eagle and Finch: RWKV with Matrix-Valued States and Dynamic Recurrence", 2024.
-/// https://arxiv.org/abs/2404.05892
+/// <b>Reference:</b> Peng et al., "RWKV: Reinventing RNNs for the Transformer Era", 2023.
+/// https://arxiv.org/abs/2305.13048
 /// </para>
 /// </remarks>
 /// <typeparam name="T">The numeric type used for calculations, typically float or double.</typeparam>
@@ -288,9 +290,10 @@ public partial class RWKVLayer<T> : LayerBase<T>, IShapeContract
     /// from 169M (d=768) to 14B (d=5120) parameters.</para>
     /// </param>
     /// <param name="numHeads">
-    /// Number of heads for matrix-valued states. Default: 8.
-    /// <para><b>For Beginners:</b> RWKV v5+ uses multi-headed states, similar to multi-head attention.
-    /// Must evenly divide modelDimension.</para>
+    /// Number of heads. Default: 8. Must evenly divide modelDimension.
+    /// <para><b>For Beginners:</b> RWKV-4 keeps a scalar state per channel, so this only shapes the bonus
+    /// parameter and does not change the output. Multi-headed matrix states are RWKV-5 and later
+    /// (<see cref="RWKV5Layer{T}"/>, <see cref="RWKV6Layer{T}"/>).</para>
     /// </param>
     /// <param name="activationFunction">Optional activation function applied to the final output.</param>
     /// <exception cref="ArgumentException">Thrown when parameters are invalid.</exception>

@@ -31921,7 +31921,7 @@ public static partial class LayerHelper<T>
 
     /// <summary>
     /// Creates layers for the Eagle (RWKV-5) language model architecture.
-    /// Architecture: EmbeddingLayer + N x RWKVLayer + LayerNormalization + DenseLayer (LM head).
+    /// Architecture: EmbeddingLayer + N x RWKV5Layer (multi-head matrix-valued state) + LayerNormalization + DenseLayer (LM head).
     /// </summary>
     public static IEnumerable<ILayer<T>> CreateEagleLayers(
         int vocabSize = 65536,
@@ -31932,14 +31932,14 @@ public static partial class LayerHelper<T>
     {
         yield return new EmbeddingLayer<T>(vocabSize, modelDimension);
         for (int i = 0; i < numLayers; i++)
-            yield return new RWKVLayer<T>(maxSeqLength, modelDimension, numHeads);
+            yield return new RWKV5Layer<T>(maxSeqLength, modelDimension, numHeads);
         yield return new LayerNormalizationLayer<T>();
         yield return new DenseLayer<T>(vocabSize, (IActivationFunction<T>?)null);
     }
 
     /// <summary>
     /// Creates layers for the Finch (RWKV-6) language model architecture.
-    /// Architecture: EmbeddingLayer + N x RWKVLayer + LayerNormalization + DenseLayer (LM head).
+    /// Architecture: EmbeddingLayer + N x RWKV6Layer (data-dependent token shift and decay) + LayerNormalization + DenseLayer (LM head).
     /// </summary>
     public static IEnumerable<ILayer<T>> CreateFinchLayers(
         int vocabSize = 65536,
@@ -31950,7 +31950,7 @@ public static partial class LayerHelper<T>
     {
         yield return new EmbeddingLayer<T>(vocabSize, modelDimension);
         for (int i = 0; i < numLayers; i++)
-            yield return new RWKVLayer<T>(maxSeqLength, modelDimension, numHeads);
+            yield return new RWKV6Layer<T>(maxSeqLength, modelDimension, numHeads);
         yield return new LayerNormalizationLayer<T>();
         yield return new DenseLayer<T>(vocabSize, (IActivationFunction<T>?)null);
     }
