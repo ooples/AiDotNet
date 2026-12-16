@@ -65,7 +65,7 @@ namespace AiDotNet.NeuralNetworks
                     Source = "Mikolov et al. 2013, Sec. 3: mini-batch asynchronous gradient descent with an "
                             + "adaptive learning rate procedure called Adagrad. The paper states no rate or "
                             + "batch size, so neither is declared.")]
-    public partial class Word2Vec<T> : TextEmbeddingModelLayoutBase<T>, IEmbeddingModel<T>
+    public partial class Word2Vec<T> : TextEmbeddingModelLayoutBase<T>, IEmbeddingModel<T>, ITrainingObjectiveProvider<T>
     {
         private readonly Word2VecOptions _options;
 
@@ -177,7 +177,8 @@ namespace AiDotNet.NeuralNetworks
         /// null uses the defaults.</param>
         /// <param name="tokenizer">Optional tokenizer for text processing. Defaults to a standard BERT-style tokenizer.</param>
         /// <param name="optimizer">Optional optimizer for training. Defaults to the Adam optimizer.</param>
-        /// <param name="lossFunction">Optional loss function. Defaults to Binary Cross Entropy.</param>
+        /// <param name="lossFunction">Optional loss over the vocabulary softmax. Defaults to categorical cross-entropy,
+        /// the full-softmax objective of Mikolov et al. 2013.</param>
         /// <remarks>
         /// <b>For Beginners:</b> This sets up the model's brain. You can decide how many words it should
         /// know (vocabSize), how detailed its "mental map" should be (embeddingDimension), and which
@@ -189,7 +190,7 @@ namespace AiDotNet.NeuralNetworks
         ITokenizer? tokenizer = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-            : base(architecture, lossFunction ?? new BinaryCrossEntropyLoss<T>(), options?.MaxGradNorm ?? 1.0)
+            : base(architecture, lossFunction ?? new CategoricalCrossEntropyLoss<T>(), options?.MaxGradNorm ?? 1.0)
         {
         _options = options ?? new Word2VecOptions();
         _options.Validate();
@@ -201,7 +202,7 @@ namespace AiDotNet.NeuralNetworks
             _windowSize = _options.WindowSize;
             _maxTokens = _options.MaxSequenceLength;
             _type = _options.Type;
-            _lossFunction = lossFunction ?? new BinaryCrossEntropyLoss<T>();
+            _lossFunction = lossFunction ?? new CategoricalCrossEntropyLoss<T>();
             // Mikolov et al. 2013 (the Word2Vec paper) explicitly use stochastic
             // gradient descent with an initial learning rate of 0.025 (linear
             // decay) — NOT Adam, and the paper does NOT prescribe global-norm
@@ -315,6 +316,186 @@ namespace AiDotNet.NeuralNetworks
         /// compiled-plan replay; <see cref="Forward"/> remains the eager fallback.
         /// </summary>
         protected override Tensor<T> PredictEager(Tensor<T> input) => Forward(input);
+
+        /// <summary>
+        /// The word2vec training step: (target, context) pairs drawn from the corpus with <see cref="Word2VecOptions.WindowSize"/>,
+        /// scored by the full vocabulary softmax (Mikolov et al. 2013).
+        /// </summary>
+        /// <remarks>
+        /// <para>
+        /// <paramref name="input"/> is the corpus as token ids: a rank-1 sentence or a batch of sentences (one per row of
+        /// the first axis). Every word within <c>WindowSize</c> positions of a word, inside its sentence, is a context
+        /// of it. The objective is self-supervised and reads no target.
+        /// </para>
+        /// <para>
+        /// Skip-gram predicts each context word from the center word: the loss is the mean over every
+        /// (center, context) pair of <c>-log softmax(W_out · W_in[center])[context]</c>. CBOW predicts the center word
+        /// from the mean of its context words' input vectors (gensim's <c>cbow_mean=1</c>): the mean over positions of
+        /// <c>-log softmax(W_out · mean_j W_in[context_j])[center]</c>. The window is the full <c>WindowSize</c> on both
+        /// sides rather than word2vec's per-word random shrink, so a step is deterministic.
+        /// </para>
+        /// </remarks>
+        protected override IReadOnlyList<Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> target)
+        {
+            var data = BuildObjectiveData(input);
+            return new[]
+            {
+                new Training.TrainingObjective<T>(data, ObjectiveLoss)
+                {
+                    Optimizer = _optimizer,
+                    Parameters = () => Training.TapeTrainingStep<T>.CollectParameters(Layers, LayerStructureVersion),
+                },
+            };
+        }
+
+        TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.SelfSupervised;
+
+        Tensor<T> ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
+
+        T ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
+        {
+            using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+            return ObjectiveLoss(BuildObjectiveData(input)).ToArray()[0];
+        }
+
+        /// <summary>
+        /// The step's data. Skip-gram: the distinct center ids <c>[U]</c> and their context distributions <c>[U, V]</c>,
+        /// each row the center's context counts scaled by <c>U / P</c> so the mean over rows of the cross-entropy equals
+        /// the mean over the <c>P</c> pairs. CBOW: the context ids <c>[P, 2W]</c> (padded with id 0), the averaging
+        /// weights <c>[P, 2W, E]</c> (<c>1 / count</c> on a real context word, 0 on padding) and the one-hot centers <c>[P, V]</c>.
+        /// </summary>
+        private Tensor<T>[] BuildObjectiveData(Tensor<T> input)
+        {
+            var sentences = WordEmbeddingCorpus.ReadSentences(input, _vocabSize, nameof(input));
+            int window = _windowSize;
+
+            if (_type == Word2VecType.CBOW)
+            {
+                int slots = 2 * window;
+                var contextIds = new List<int>();
+                var contextWeights = new List<double>();
+                var centers = new List<int>();
+                foreach (var sentence in sentences)
+                {
+                    for (int t = 0; t < sentence.Length; t++)
+                    {
+                        int lo = Math.Max(0, t - window), hi = Math.Min(sentence.Length - 1, t + window);
+                        int count = hi - lo;
+                        if (count == 0) continue;
+                        double weight = 1.0 / count;
+                        int written = 0;
+                        for (int c = lo; c <= hi; c++)
+                        {
+                            if (c == t) continue;
+                            contextIds.Add(sentence[c]);
+                            contextWeights.Add(weight);
+                            written++;
+                        }
+
+                        for (; written < slots; written++)
+                        {
+                            contextIds.Add(0);
+                            contextWeights.Add(0.0);
+                        }
+
+                        centers.Add(sentence[t]);
+                    }
+                }
+
+                int positions = centers.Count;
+                if (positions == 0)
+                    throw new ArgumentException("Word2Vec needs a sentence of at least two tokens to form a context window.", nameof(input));
+
+                var weights = new double[positions * slots * _embeddingDimension];
+                for (int s = 0; s < positions * slots; s++)
+                {
+                    double w = contextWeights[s];
+                    if (w != 0.0) weights.AsSpan(s * _embeddingDimension, _embeddingDimension).Fill(w);
+                }
+
+                var oneHot = new double[positions * _vocabSize];
+                for (int p = 0; p < positions; p++)
+                    oneHot[p * _vocabSize + centers[p]] = 1.0;
+
+                return new[]
+                {
+                    new Tensor<int>(contextIds.ToArray(), [positions, slots]).Cast<T>(),
+                    new Tensor<double>(weights, [positions, slots, _embeddingDimension]).Cast<T>(),
+                    new Tensor<double>(oneHot, [positions, _vocabSize]).Cast<T>(),
+                };
+            }
+
+            // Skip-gram: count every (center, context) pair, grouped by center.
+            var rowOf = new Dictionary<int, int>();
+            var rowCenters = new List<int>();
+            var counts = new List<Dictionary<int, int>>();
+            long pairs = 0;
+            foreach (var sentence in sentences)
+            {
+                for (int t = 0; t < sentence.Length; t++)
+                {
+                    int lo = Math.Max(0, t - window), hi = Math.Min(sentence.Length - 1, t + window);
+                    for (int c = lo; c <= hi; c++)
+                    {
+                        if (c == t) continue;
+                        if (!rowOf.TryGetValue(sentence[t], out int row))
+                        {
+                            row = rowCenters.Count;
+                            rowOf[sentence[t]] = row;
+                            rowCenters.Add(sentence[t]);
+                            counts.Add(new Dictionary<int, int>());
+                        }
+
+                        counts[row].TryGetValue(sentence[c], out int n);
+                        counts[row][sentence[c]] = n + 1;
+                        pairs++;
+                    }
+                }
+            }
+
+            if (pairs == 0)
+                throw new ArgumentException("Word2Vec needs a sentence of at least two tokens to form a context window.", nameof(input));
+
+            int rows = rowCenters.Count;
+            double scale = (double)rows / pairs;
+            var distribution = new double[rows * _vocabSize];
+            for (int r = 0; r < rows; r++)
+            {
+                foreach (var entry in counts[r])
+                    distribution[r * _vocabSize + entry.Key] = entry.Value * scale;
+            }
+
+            return new[]
+            {
+                new Tensor<int>(rowCenters.ToArray(), [rows]).Cast<T>(),
+                new Tensor<double>(distribution, [rows, _vocabSize]).Cast<T>(),
+            };
+        }
+
+        /// <summary>The cross-entropy of the vocabulary softmax on <see cref="BuildObjectiveData"/>'s data.</summary>
+        private Tensor<T> ObjectiveLoss(IReadOnlyList<Tensor<T>> data)
+        {
+            Tensor<T> hidden;
+            if (_type == Word2VecType.CBOW)
+            {
+                // [P, 2W, E] context vectors, weighted by 1/count (0 on padding) and summed: the mean context vector.
+                var contexts = Layers[0].Forward(data[0]);
+                hidden = Engine.ReduceSum(Engine.TensorMultiply(contexts, data[1]), new[] { 1 }, keepDims: false);
+            }
+            else
+            {
+                hidden = Layers[0].Forward(data[0]);
+            }
+
+            var probabilities = hidden;
+            for (int i = 1; i < Layers.Count; i++)
+                probabilities = Layers[i].Forward(probabilities);
+
+            if (_lossFunction is not LossFunctionBase<T> loss)
+                throw new NotSupportedException(
+                    $"Word2Vec trains through a tape loss; {_lossFunction.GetType().Name} does not derive from LossFunctionBase<T>.");
+            return loss.ComputeTapeLoss(probabilities, data[data.Count - 1]);
+        }
 
         /// <summary>
         /// Applies gradient clipping and uses the optimizer to update layer parameters.

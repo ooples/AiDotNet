@@ -787,7 +787,7 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.VisionLanguage.VideoLanguage.VideoLanguageOptions.SystemPrompt",
         };
 
-    /// <summary>ADNOPT002: options classes of paper-citing models with no [PaperDefault], 1254 entries, keyed by type.</summary>
+    /// <summary>ADNOPT002: options classes of paper-citing models with no [PaperDefault], 1253 entries, keyed by type.</summary>
     internal static readonly System.Collections.Generic.HashSet<string> OptionsWithoutPaperDefaults =
         new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal)
         {
@@ -1424,7 +1424,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.NeuralNetworks.Options.GLAOptions",
             "AiDotNet.NeuralNetworks.Options.GRUOptions",
             "AiDotNet.NeuralNetworks.Options.GenerativeAdversarialNetworkOptions",
-            "AiDotNet.NeuralNetworks.Options.GloVeOptions",
             "AiDotNet.NeuralNetworks.Options.Gpt4VisionOptions",
             "AiDotNet.NeuralNetworks.Options.GraphGenerationModelOptions",
             "AiDotNet.NeuralNetworks.Options.GraphIsomorphismNetworkOptions",

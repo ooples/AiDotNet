@@ -1962,6 +1962,8 @@ shard:
       FullyQualifiedName~AiDotNetTests.IntegrationTests.SyntheticData.AIMPaperFidelityTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.SyntheticData.PrivBayesPaperFidelityTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Elementwise03bNumericalRegressionTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.WordEmbeddingObjectiveTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.MemoryNetworkSentenceEncodingTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.EntmaxAttentionTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.GANDALFTrainingTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.Elementwise02bNumericalRegressionTests.|

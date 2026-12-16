@@ -15639,7 +15639,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     protected bool TryTrainDeclaredObjectives(Tensor<T> input, Tensor<T> target)
         => TryTrainDeclaredObjectives(input, target, runStandardStep: false);
 
-    private bool TryTrainDeclaredObjectives(Tensor<T> input, Tensor<T> target, bool runStandardStep)
+    private bool TryTrainDeclaredObjectives(Tensor<T> input, Tensor<T> target, bool runStandardStep, bool runLearningRule = true)
     {
         bool wasTraining = IsTrainingMode;
         SetTrainingMode(true);
@@ -15652,7 +15652,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 stepArena.Dispose();
                 stepArena = null;
                 if (!runStandardStep)
-                    return TryRunLearningRule(input, target);
+                    return runLearningRule && TryRunLearningRule(input, target);
 
                 RunWithOptimizerStepHooks(() =>
                 {
@@ -21622,7 +21622,11 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         _externalStepOptimizer = optimizer;
         try
         {
-            RunWithOptimizerStepHooks(() => RunTrainStep(input, expectedOutput, optimizer));
+            // A model that declares its own objectives (word2vec's window pairs, GloVe's co-occurrence regression, a
+            // graph model's adjacency step) trains on them here as in Train, with the caller's optimizer taking each
+            // step: the standard prediction-versus-target step is not that model's objective.
+            if (!TryTrainDeclaredObjectives(input, expectedOutput, runStandardStep: false, runLearningRule: false))
+                RunWithOptimizerStepHooks(() => RunTrainStep(input, expectedOutput, optimizer));
         }
         finally
         {
