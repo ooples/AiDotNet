@@ -28503,3 +28503,5 @@ AiDotNet.Models.Options.NBEATSModelOptions<T>.Harmonics.get -> int
 AiDotNet.Models.Options.NBEATSModelOptions<T>.Harmonics.set -> void
 *REMOVED*AiDotNet.AnomalyDetection.TimeSeries.MovingAverageDetector<T>.MovingAverageDetector(int windowSize = 20, double stdThreshold = 3, double contamination = 0.1, int randomSeed = 42) -> void
 AiDotNet.AnomalyDetection.TimeSeries.MovingAverageDetector<T>.MovingAverageDetector(int windowSize = 20, double stdThreshold = 3, int randomSeed = 42) -> void
+*REMOVED*AiDotNet.Models.Options.MiniRocketOptions<T>.UseBias.get -> bool
+*REMOVED*AiDotNet.Models.Options.MiniRocketOptions<T>.UseBias.set -> void
