@@ -415,4 +415,54 @@ public partial class FlattenLayer<T> : LayerBase<T>, IBatchAwareShapeContract
         // No per-pass state is retained between forwards, so there is nothing to clear.
     }
 
+
+    /// <summary>
+    /// Emits ONNX <c>Flatten</c> with <c>axis = 1</c>: the batch axis is kept and every other axis is folded into one,
+    /// as the forward pass does (<c>nn.Flatten(start_dim=1)</c>).
+    /// </summary>
+    /// <param name="builder">Graph the layer writes its nodes into.</param>
+    /// <param name="inputs">The batched tensor flowing into this layer.</param>
+    /// <returns>The <c>[batch, features]</c> tensor.</returns>
+    internal override AiDotNet.Onnx.OnnxLayerOutputs? ConvertToOnnxCore(
+        AiDotNet.Onnx.OnnxGraphBuilder builder,
+        AiDotNet.Onnx.OnnxLayerInputs inputs)
+    {
+
+        // An unbatched rank-1 input passes through unchanged, as in the forward pass.
+        var inputAxes = builder.TryGetTensorShape(inputs.Primary);
+        if (inputAxes is { Length: 1 })
+        {
+            return new AiDotNet.Onnx.OnnxLayerOutputs(inputs.Primary);
+        }
+
+        var outputName = builder.NextTensorName("flatten_out");
+        var node = builder.AddOp("Flatten",
+            inputs: new[] { inputs.Primary },
+            outputs: new[] { outputName });
+        node.Attribute.Add(new AiDotNet.Onnx.Protobuf.AttributeProto
+        {
+            Name = "axis",
+            Type = AiDotNet.Onnx.Protobuf.AttributeProto.Types.AttributeType.Int,
+            I = 1,
+        });
+
+        if (inputAxes is { Length: >= 2 })
+        {
+            long features = 1;
+            bool fixedFeatures = true;
+            for (int i = 1; i < inputAxes.Length && fixedFeatures; i++)
+            {
+                fixedFeatures = inputAxes[i].SymbolicName is null;
+                features *= inputAxes[i].FixedDim;
+            }
+
+            // A feature count built from symbolic axes is itself symbolic, but the output is still rank 2.
+            var featureAxis = fixedFeatures && features <= int.MaxValue
+                ? AiDotNet.Onnx.OnnxAxisSpec.Fixed((int)features)
+                : AiDotNet.Onnx.OnnxAxisSpec.Symbolic(outputName + "_features");
+            builder.SetTensorShape(outputName, new[] { inputAxes[0], featureAxis });
+        }
+
+        return new AiDotNet.Onnx.OnnxLayerOutputs(outputName);
+    }
 }

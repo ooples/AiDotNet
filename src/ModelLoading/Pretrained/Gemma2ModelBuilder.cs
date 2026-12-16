@@ -60,7 +60,7 @@ public static class Gemma2ModelBuilder<T>
                 sequenceLength: maxPos, embeddingDimension: hidden, numHeads: numHeads, numKVHeads: numKVHeads,
                 headDimension: explicitHeadDim ? headDim : null,
                 attnLogitSoftcap: config.AttnLogitSoftcapping ?? 0.0, useCausalMask: true);
-            attention.ConfigurePositionalEncoding(PositionalEncodingType.Rotary, config.RopeTheta, maxPos);
+            LlamaModelBuilder<T>.ConfigureRotary(attention, config, maxPos);
             if (config.QueryPreAttnScalar is { } queryScalar)
                 attention.ConfigureQueryPreAttentionScalar(queryScalar);
 
