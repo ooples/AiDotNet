@@ -122,6 +122,16 @@ public class TemperatureScaling<T>
         {
             if (y[i] < 0 || y[i] >= k)
                 throw new ArgumentOutOfRangeException(nameof(labels), $"Label {y[i]} at index {i} is outside [0, {k}).");
+
+            // softmax(beta z) and the NLL do not change when a row is shifted by a constant, so center each row: a large
+            // common offset would otherwise cancel away the spread the derivatives are computed from.
+            int row = i * k;
+            double rowMean = 0;
+            for (int c = 0; c < k; c++)
+                rowMean += z[row + c];
+            rowMean /= k;
+            for (int c = 0; c < k; c++)
+                z[row + c] -= rowMean;
         }
 
         // Minimize the mean NLL over beta = 1/T to convergence (Guo et al. 2017 use LBFGS). The NLL is convex in beta
@@ -136,7 +146,9 @@ public class TemperatureScaling<T>
                 break;
 
             double direction = curvature > 1e-300 ? -gradient / curvature : -gradient;
-            double step = 1.0;
+            // A nearly flat curvature can give a Newton step far past beta = 0; start such a step at half of beta
+            // instead, so the trial stays inside the domain and the backtracking has something to accept.
+            double step = beta + direction > 0 ? 1.0 : 0.5 * beta / -direction;
             bool accepted = false;
             double newBeta = beta, newF = f, newGradient = gradient, newCurvature = curvature;
             for (int trial = 0; trial < 60; trial++)
@@ -186,20 +198,28 @@ public class TemperatureScaling<T>
             for (int c = 0; c < k; c++)
                 max = Math.Max(max, beta * z[row + c]);
 
-            double sumExp = 0, sumZ = 0, sumZ2 = 0;
+            double sumExp = 0, sumZ = 0;
             for (int c = 0; c < k; c++)
             {
                 double e = Math.Exp(beta * z[row + c] - max);
                 sumExp += e;
                 sumZ += e * z[row + c];
-                sumZ2 += e * z[row + c] * z[row + c];
             }
 
             double meanZ = sumZ / sumExp;
+
+            // Two-pass variance: E[(z - E z)^2], not E[z^2] - (E z)^2, which cancels when the spread is small.
+            double sumSq = 0;
+            for (int c = 0; c < k; c++)
+            {
+                double d = z[row + c] - meanZ;
+                sumSq += Math.Exp(beta * z[row + c] - max) * d * d;
+            }
+
             double trueZ = z[row + y[i]];
             value += max + Math.Log(sumExp) - beta * trueZ;
             gradient += meanZ - trueZ;
-            curvature += Math.Max(0.0, sumZ2 / sumExp - meanZ * meanZ);
+            curvature += sumSq / sumExp;
         }
 
         return (value / n, gradient / n, curvature / n);

@@ -91,4 +91,21 @@ public class GaussianProcessRegressionHyperparameterTests
             Assert.Equal(expected[i], actual[i], 8);
         }
     }
+
+    [Fact(Timeout = 60000)]
+    public async Task LogLikelihood_UsesTheFullLogDeterminant()
+    {
+        await Task.Yield();
+        var gp = new GaussianProcessRegression<double>(new GaussianProcessRegressionOptions());
+        var method = typeof(GaussianProcessRegression<double>).GetMethod(
+            "ComputeLogLikelihood", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        Assert.NotNull(method);
+        var k = new Matrix<double>(new double[,] { { 2, 1 }, { 1, 2 } });
+        var y = new Vector<double>(new[] { 1.0, 0.0 });
+
+        // log N(y; 0, K) = -y^T K^-1 y / 2 - log det K / 2 - n log(2 pi) / 2, with det K = 3 and y^T K^-1 y = 2/3.
+        double expected = -1.0 / 3.0 - 0.5 * Math.Log(3.0) - Math.Log(2 * Math.PI);
+        double actual = Convert.ToDouble(method?.Invoke(gp, new object[] { k, y }));
+        Assert.Equal(expected, actual, 10);
+    }
 }

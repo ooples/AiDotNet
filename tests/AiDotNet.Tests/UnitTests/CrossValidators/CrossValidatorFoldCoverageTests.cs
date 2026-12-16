@@ -125,4 +125,13 @@ public class CrossValidatorFoldCoverageTests
         Assert.Equal(new[] { 8, 9 }, folds[1].Test);
         Assert.Equal(Enumerable.Range(0, 8).ToArray(), folds[1].Train);
     }
+
+    [Fact(Timeout = 60000)]
+    public async Task TimeSeries_NonPositiveStep_IsRejected()
+    {
+        await Task.Yield();
+        // a step of 0 would never advance the training window, so fold enumeration would never end
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new TimeSeriesCrossValidator<double, Matrix<double>, Vector<double>>(8, 2, 0, new CrossValidationOptions()));
+    }
 }

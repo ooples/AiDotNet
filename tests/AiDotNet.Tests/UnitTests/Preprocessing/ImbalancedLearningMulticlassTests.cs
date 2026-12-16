@@ -120,4 +120,82 @@ public class ImbalancedLearningMulticlassTests
         Assert.InRange(counts[0], 1, 29);
         Assert.InRange(counts[1], 1, 29);
     }
+
+    /// <summary>imbalanced-learn is_tomek over every row (lowest index wins distance ties), the reference.</summary>
+    private static int[] BruteForceTomekKept(Matrix<double> x, Vector<double> y, double minority, bool cleanAll)
+    {
+        int n = x.Rows;
+        var nearest = new int[n];
+        for (int i = 0; i < n; i++)
+        {
+            double best = double.PositiveInfinity;
+            nearest[i] = -1;
+            for (int j = 0; j < n; j++)
+            {
+                if (j == i) continue;
+                double d = 0;
+                for (int f = 0; f < x.Columns; f++) d += (x[i, f] - x[j, f]) * (x[i, f] - x[j, f]);
+                if (d < best) { best = d; nearest[i] = j; }
+            }
+        }
+
+        return Enumerable.Range(0, n)
+            .Where(i => !((cleanAll || y[i] != minority) && y[nearest[i]] != y[i] && nearest[nearest[i]] == i))
+            .ToArray();
+    }
+
+    [Theory(Timeout = 60000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TomekLinks_TwoClasses_MatchesTheAllRowsRule(bool cleanAll)
+    {
+        await Task.Yield();
+        var (x3, y3) = ThreeClassData();
+        // classes 0 (30 rows) and 2 (14 rows) only: a binary problem with overlapping clouds
+        var rows = Enumerable.Range(0, y3.Length).Where(i => y3[i] != 1).ToArray();
+        var x = new Matrix<double>(rows.Length, 2);
+        var y = new Vector<double>(rows.Length);
+        for (int r = 0; r < rows.Length; r++)
+        {
+            x[r, 0] = x3[rows[r], 0];
+            x[r, 1] = x3[rows[r], 1];
+            y[r] = y3[rows[r]];
+        }
+
+        var kept = BruteForceTomekKept(x, y, minority: 2, cleanAll);
+        var tomek = new TomekLinks<double> { CleanAllClasses = cleanAll };
+        var (_, ry) = tomek.Resample(x, y);
+
+        Assert.True(kept.Length < rows.Length, "The data must contain Tomek links, or there is nothing to compare.");
+        Assert.Equal(kept.Select(i => y[i]).ToArray(), ry.ToArray());
+        var stats = tomek.GetStatistics();
+        Assert.Equal(kept.Count(i => y[i] == 0), stats.ResampledClassCounts[0.0]);
+        Assert.Equal(kept.Count(i => y[i] == 2), stats.ResampledClassCounts[2.0]);
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task TomekLinks_SingleSample_ReportsItsClass()
+    {
+        await Task.Yield();
+        var tomek = new TomekLinks<double>();
+        var (rx, _) = tomek.Resample(new Matrix<double>(new double[,] { { 1.0 } }), new Vector<double>(new[] { 0.0 }));
+
+        Assert.Equal(1, rx.Rows);
+        var stats = tomek.GetStatistics();
+        Assert.Equal(1, stats.ResampledClassCounts[0.0]);
+        Assert.Equal(0, stats.SamplesRemovedPerClass[0.0]);
+        Assert.Equal(0, stats.SamplesAddedPerClass[0.0]);
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task Resamplers_RejectFeatureAndLabelLengthMismatch()
+    {
+        await Task.Yield();
+        var x = new Matrix<double>(new double[,] { { 1.0 }, { 2.0 } });
+        var y = new Vector<double>(0);
+
+        Assert.Throws<ArgumentException>(() => new TomekLinks<double>().Resample(x, y));
+        Assert.Throws<ArgumentException>(() => new EditedNearestNeighbors<double>(3).Resample(x, y));
+        Assert.Throws<ArgumentException>(() => new RandomUnderSampler<double>().Resample(x, y));
+    }
 }

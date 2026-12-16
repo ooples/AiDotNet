@@ -91,4 +91,17 @@ public class BayesianAcquisitionMcDropoutTests
         var second = model.Predict(pool).ToArray();
         Assert.Equal(first, second);
     }
+
+    [Fact(Timeout = 60000)]
+    public async Task DropoutInsideACompositeLayer_IsFound()
+    {
+        await Task.Yield();
+        var block = new TransformerEncoderBlock<double>(hiddenSize: 8, numHeads: 2, ffnDim: 16, dropoutRate: 0.1);
+        var found = new List<ILayer<double>>();
+        McDropoutSampler.CollectDropoutLayers(block, found, new HashSet<ILayer<double>>());
+
+        // the block's attention and feed-forward dropouts, and not the block itself (it holds layer norms)
+        Assert.Equal(2, found.Count);
+        Assert.All(found, layer => Assert.IsType<DropoutLayer<double>>(layer));
+    }
 }

@@ -562,8 +562,9 @@ public partial class GaussianProcessRegression<T> : NonLinearRegressionBase<T>
         var choleskyDecomposition = new CholeskyDecomposition<T>(K);
         Vector<T> alpha = choleskyDecomposition.Solve(y);
 
-        // The method reports a double log likelihood, so the scalar log-determinant is converted once.
-        double logDeterminant = K.Rows == 0 ? 0 : NumOps.ToDouble(Engine.Sum(Engine.Log(K.Diagonal())));
+        // log det K = 2 * sum(log diag L) for K = L L^T. The diagonal of K itself gives log det K only for a diagonal K,
+        // and the gradient (ComputeGradients) is that of the true log marginal likelihood, so the line search needs it.
+        double logDeterminant = K.Rows == 0 ? 0 : 2.0 * NumOps.ToDouble(Engine.Sum(Engine.Log(choleskyDecomposition.L.Diagonal())));
 
         return -0.5 * Convert.ToDouble(y.DotProduct(alpha)) - 0.5 * logDeterminant - 0.5 * K.Rows * Math.Log(2 * Math.PI);
     }

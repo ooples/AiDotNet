@@ -66,4 +66,25 @@ public class CurriculumSchedulerDefaultsTests
             Assert.InRange(w, 0.0, 1.0);
         }
     }
+
+    [Fact(Timeout = 60000)]
+    public async Task ExplicitZeroMinimum_WithExplicitMaximum_IsKept()
+    {
+        await Task.Yield();
+        var scheduler = new LinearScheduler<double>(10, minFraction: 0.0, maxFraction: 0.05);
+        Assert.Equal(0.0, scheduler.GetDataFraction(), 10);
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task LogarithmicWeights_TinyLambda_ZeroLossKeepsFullWeight()
+    {
+        await Task.Yield();
+        var scheduler = new SelfPacedScheduler<double>(10, 1e-17, 0.1, 10.0, SelfPaceRegularizer.Logarithmic);
+        var (indices, weights) = scheduler.SelectSamplesWithWeights(new Vector<double>(new[] { 0.0, 5e-18, 1.0 }));
+
+        Assert.Equal(new[] { 0, 1 }, indices);
+        Assert.Equal(1.0, weights[0], 12);
+        // log1p(l - lambda) / log1p(-lambda) ~ (lambda - l) / lambda = 0.5
+        Assert.Equal(0.5, weights[1], 6);
+    }
 }

@@ -102,6 +102,13 @@ public class TomekLinks<T> : IResamplingStrategy<T>
     /// </remarks>
     public (Matrix<T> resampledX, Vector<T> resampledY) Resample(Matrix<T> x, Vector<T> y)
     {
+        if (x is null) throw new ArgumentNullException(nameof(x));
+        if (y is null) throw new ArgumentNullException(nameof(y));
+        if (x.Rows != y.Length)
+        {
+            throw new ArgumentException($"The features have {x.Rows} rows but there are {y.Length} labels.", nameof(y));
+        }
+
         var classCounts = GetClassCounts(y);
 
         // Initialize statistics
@@ -117,6 +124,13 @@ public class TomekLinks<T> : IResamplingStrategy<T>
 
         if (classCounts.Count == 0 || x.Rows < 2)
         {
+            foreach (var kvp in classCounts)
+            {
+                _lastStatistics.SamplesAddedPerClass[kvp.Key] = 0;
+                _lastStatistics.SamplesRemovedPerClass[kvp.Key] = 0;
+                _lastStatistics.ResampledClassCounts[kvp.Key] = kvp.Value;
+            }
+
             _lastStatistics.TotalResampledSamples = x.Rows;
             return (x, y);
         }
@@ -127,24 +141,50 @@ public class TomekLinks<T> : IResamplingStrategy<T>
         T minorityClass = ResamplingTensorOps.MinorityClass(classCounts);
         var data = Tensor<T>.FromMatrix(x);
         var labels = y.ToArray();
+        // Nearest neighbours are computed on demand (ties to the lowest index, as NearestOther breaks them).
         var nearest = new int[x.Rows];
-        for (int i = 0; i < nearest.Length; i++)
+        for (int i = 0; i < nearest.Length; i++) nearest[i] = -2;
+        int Nearest(int i)
         {
-            nearest[i] = ResamplingTensorOps.NearestOther(data, i);
+            if (nearest[i] == -2) nearest[i] = ResamplingTensorOps.NearestOther(data, i);
+            return nearest[i];
         }
 
         var comparer = EqualityComparer<T>.Default;
         var tomekLinksToRemove = new HashSet<int>();
+        bool binary = classCounts.Count == 2;
+        if (binary)
+        {
+            // Two classes: every link joins a minority row to a majority row, so only the minority rows and their
+            // nearest neighbours need a neighbour search (O(n_minority * n) distances instead of O(n^2)).
+            foreach (int m in GetClassIndices(y, minorityClass))
+            {
+                int nn = Nearest(m);
+                if (nn >= 0 && !comparer.Equals(labels[nn], minorityClass) && Nearest(nn) == m)
+                {
+                    tomekLinksToRemove.Add(nn);
+                    if (CleanAllClasses) tomekLinksToRemove.Add(m);
+                }
+            }
+        }
+
         foreach (var classEntry in classCounts)
         {
             T label = classEntry.Key;
             int removedFromClass = 0;
-            if (CleanAllClasses || !comparer.Equals(label, minorityClass))
+            if (binary)
+            {
+                foreach (int idx in tomekLinksToRemove)
+                {
+                    if (comparer.Equals(labels[idx], label)) removedFromClass++;
+                }
+            }
+            else if (CleanAllClasses || !comparer.Equals(label, minorityClass))
             {
                 foreach (int idx in GetClassIndices(y, label))
                 {
-                    int nn = nearest[idx];
-                    if (nn >= 0 && !comparer.Equals(labels[nn], label) && nearest[nn] == idx)
+                    int nn = Nearest(idx);
+                    if (nn >= 0 && !comparer.Equals(labels[nn], label) && Nearest(nn) == idx)
                     {
                         tomekLinksToRemove.Add(idx);
                         removedFromClass++;

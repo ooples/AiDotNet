@@ -111,4 +111,24 @@ public class TemperatureScalingConvergenceTests
             Assert.Equal(reference, scaling.Temperature, 4);
         }
     }
+
+    [Theory(Timeout = 60000)]
+    [InlineData(0.0, -50.0, 45.511961)]                    // near-flat curvature: the Newton step overshoots beta = 0
+    [InlineData(100000000.125, 100000000.0, 0.11377990)]   // large common offset: moments must be centered
+    [InlineData(0.125, 0.0, 0.11377990)]
+    public async Task Calibrate_HardCases_ReachScipyMinimizer(double first, double second, double expected)
+    {
+        await Task.Yield();
+        var logits = new Matrix<double>(4, 2);
+        for (int i = 0; i < 4; i++)
+        {
+            logits[i, 0] = first;
+            logits[i, 1] = second;
+        }
+
+        // Reference: scipy.optimize.minimize_scalar on the mean NLL in log T.
+        var scaling = new TemperatureScaling<double>();
+        scaling.Calibrate(logits, new Vector<int>(new[] { 0, 0, 0, 1 }));
+        Assert.Equal(expected, scaling.Temperature, 4);
+    }
 }

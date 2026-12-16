@@ -128,10 +128,13 @@ public abstract class CurriculumSchedulerBase<T> : ICurriculumScheduler<T>
 
         TotalEpochs = totalEpochs;
         // With an unconstrained T, "T? x = default" is plain T (0 for double), never null, so "??" never fired and
-        // both bounds became 0: every epoch of a default-built schedule trained on one sample. default(T) means
-        // "not given" here, as in SelfPacedScheduler/CompetenceBasedScheduler.
-        MinFraction = IsUnset(minFraction) ? NumOps.FromDouble(0.1) : minFraction ?? NumOps.FromDouble(0.1);
-        MaxFraction = IsUnset(maxFraction) ? NumOps.One : maxFraction ?? NumOps.One;
+        // both bounds became 0: every epoch of a default-built schedule trained on one sample. A maximum of 0 is never
+        // valid, so default(T) there always means "not given". A minimum of 0 is valid, so it is read as "not given"
+        // only when the maximum was not given either (the all-defaults call); with an explicit maximum, an explicit
+        // minimum of 0 is kept.
+        bool maxUnset = IsUnset(maxFraction);
+        MinFraction = maxUnset && IsUnset(minFraction) ? NumOps.FromDouble(0.1) : minFraction ?? NumOps.FromDouble(0.1);
+        MaxFraction = maxUnset ? NumOps.One : maxFraction ?? NumOps.One;
         _totalPhases = totalPhases ?? totalEpochs;
 
         // Validate fractions

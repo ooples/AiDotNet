@@ -338,14 +338,32 @@ public class SelfPacedScheduler<T> : CurriculumSchedulerBase<T>, ISelfPacedSched
             return (false, NumOps.Zero);
         }
 
-        double zeta = Math.Max(1.0 - lambda, 1e-6);
-        double weight = Math.Log(l + zeta) / Math.Log(zeta);
+        double weight;
+        if (1.0 - lambda > 1e-6)
+        {
+            // log(l + zeta) = log1p(l - lambda) and log(zeta) = log1p(-lambda): for a tiny lambda, 1 - lambda rounds to
+            // 1 in double and both logs would be 0 (0/0), so compute them from lambda directly.
+            weight = Log1p(l - lambda) / Log1p(-lambda);
+        }
+        else
+        {
+            double zeta = 1e-6;
+            weight = Math.Log(l + zeta) / Math.Log(zeta);
+        }
+
         if (double.IsNaN(weight) || weight <= 0)
         {
             return (false, NumOps.Zero);
         }
 
         return (true, NumOps.FromDouble(Math.Min(1.0, weight)));
+    }
+
+    /// <summary>log(1 + x) without losing x when it is tiny (Goldberg 1991; no Math.Log1P on older frameworks).</summary>
+    private static double Log1p(double x)
+    {
+        double u = 1.0 + x;
+        return u == 1.0 ? x : Math.Log(u) * x / (u - 1.0);
     }
 
     /// <summary>

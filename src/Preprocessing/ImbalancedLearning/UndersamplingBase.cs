@@ -109,6 +109,13 @@ public abstract class UndersamplingBase<T> : IResamplingStrategy<T>
         // Analyze class distribution. imbalanced-learn's sampling_strategy="auto" ("not minority"): every class
         // except the minority class is undersampled, every class stays in the output, and balanced input is
         // returned unchanged (each class already has the target count) instead of failing.
+        if (x is null) throw new ArgumentNullException(nameof(x));
+        if (y is null) throw new ArgumentNullException(nameof(y));
+        if (x.Rows != y.Length)
+        {
+            throw new ArgumentException($"The features have {x.Rows} rows but there are {y.Length} labels.", nameof(y));
+        }
+
         var classCounts = GetClassCounts(y);
 
         // Initialize statistics

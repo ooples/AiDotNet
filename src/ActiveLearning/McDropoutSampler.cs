@@ -16,8 +16,9 @@ namespace AiDotNet.ActiveLearning;
 /// noise, not the model. Now:
 /// <list type="bullet">
 /// <item>An <see cref="IDropoutModel{T, TInput, TOutput}"/> samples through <c>PredictWithDropout</c>.</item>
-/// <item>A <see cref="NeuralNetworkBase{T}"/> with dropout layers runs its layers directly with the network in
-/// inference mode (so normalization uses its running statistics) and only the dropout layers sampling.</item>
+/// <item>A <see cref="NeuralNetworkBase{T}"/> with dropout layers (nested ones included) runs its own forward graph,
+/// detached, with the network in inference mode (so normalization uses its running statistics) and only the dropout
+/// layers sampling. An MC dropout network samples through its own sampler, which keeps its encoder deterministic.</item>
 /// <item>Any other model is deterministic: every pass is the same prediction, so the mutual information and the
 /// variation ratio are exactly 0 for every point. No noise is fabricated; a warning is traced instead.</item>
 /// </list>
@@ -66,19 +67,27 @@ internal static class McDropoutSampler
     }
 
     /// <summary>
-    /// Samples a network through its dropout layers; returns false (and leaves <paramref name="samples"/> empty) when
-    /// the network has none.
+    /// Samples a network through its dropout layers, including those nested inside composite layers (a transformer
+    /// block's own dropout, for example); returns false (and leaves <paramref name="samples"/> empty) when the network
+    /// has none. Each pass runs the network's own training forward graph (so models whose forward does more than chain
+    /// their layers, such as a vision transformer, keep their patch, position and class-token steps), detached and
+    /// without gradients, with the network in inference mode and only the dropout layers sampling. Normalization
+    /// statistics the forward would update are restored after each pass.
     /// </summary>
     private static bool TrySampleNetwork<T>(NeuralNetworkBase<T> network, Tensor<T> input, int count, List<Tensor<T>> samples)
     {
-        var layers = network.Layers;
-        var dropoutLayers = new List<ILayer<T>>();
-        foreach (var layer in layers)
+        if (network is UncertaintyQuantification.BayesianNeuralNetworks.MCDropoutNeuralNetwork<T> mcNetwork)
         {
-            if (layer is DropoutLayer<T> || layer is MCDropoutLayer<T>)
-            {
-                dropoutLayers.Add(layer);
-            }
+            // The network owns which of its dropout layers sample: its encoder stays deterministic.
+            samples.AddRange(mcNetwork.SamplePredictions(input, count));
+            return true;
+        }
+
+        var dropoutLayers = new List<ILayer<T>>();
+        var visited = new HashSet<ILayer<T>>();
+        foreach (var layer in network.Layers)
+        {
+            CollectDropoutLayers(layer, dropoutLayers, visited);
         }
 
         if (dropoutLayers.Count == 0)
@@ -106,14 +115,7 @@ internal static class McDropoutSampler
 
             for (int i = 0; i < count; i++)
             {
-                var current = input;
-                foreach (var layer in layers)
-                {
-                    current = layer.Forward(current);
-                }
-
-                // A layer may hand back a buffer it reuses on the next pass, so keep a copy
-                samples.Add(current.Clone());
+                samples.Add(network.ForwardForTrainingDetached(input));
             }
         }
         finally
@@ -132,6 +134,29 @@ internal static class McDropoutSampler
         }
 
         return true;
+    }
+
+    /// <summary>Collects the dropout layers of <paramref name="layer"/>, searching composite layers' sublayers.</summary>
+    internal static void CollectDropoutLayers<T>(ILayer<T> layer, List<ILayer<T>> found, HashSet<ILayer<T>> visited)
+    {
+        if (!visited.Add(layer))
+        {
+            return;
+        }
+
+        if (layer is DropoutLayer<T> || layer is MCDropoutLayer<T>)
+        {
+            found.Add(layer);
+            return;
+        }
+
+        foreach (var sub in layer.GetSubLayers())
+        {
+            if (sub is not null)
+            {
+                CollectDropoutLayers(sub, found, visited);
+            }
+        }
     }
 
     internal static void WarnDeterministic(string strategyName)
