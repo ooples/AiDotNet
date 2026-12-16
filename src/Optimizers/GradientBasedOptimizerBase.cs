@@ -4552,9 +4552,26 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     private long _lrGroupPolicyEpoch = -1;
     private bool _lrGroupHasAnyPolicy;
 
+    private WeakReference<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>>? _steppingNetwork;
+
+    /// <summary>
+    /// Records the network about to be stepped. A network that trains with an optimizer it was handed directly
+    /// (constructed with no model) calls this, so its layers' learning-rate policies are found; otherwise they are
+    /// looked up on <see cref="OptimizerBase{T, TInput, TOutput}.Model"/>.
+    /// </summary>
+    internal void NoteSteppingNetwork(AiDotNet.NeuralNetworks.NeuralNetworkBase<T> network)
+    {
+        if (_steppingNetwork is not null && _steppingNetwork.TryGetTarget(out var current) && ReferenceEquals(current, network))
+            return;
+        _steppingNetwork = new WeakReference<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>>(network);
+    }
+
     private List<(LayerBase<T> Layer, Vector<T> Before, double Factor, IReadOnlyList<(int Offset, int Length, double Factor)>? Segments)>? CaptureLearningRateGroups(TapeStepContext<T> context)
     {
-        if (Model is not AiDotNet.NeuralNetworks.NeuralNetworkBase<T> network) return null;
+        AiDotNet.NeuralNetworks.NeuralNetworkBase<T>? network = null;
+        if (_steppingNetwork is not null && _steppingNetwork.TryGetTarget(out var stepping)) network = stepping;
+        network ??= Model as AiDotNet.NeuralNetworks.NeuralNetworkBase<T>;
+        if (network is null) return null;
 
         long policyEpoch = LayerBase<T>.LearningRatePolicyEpoch;
         if (policyEpoch == 0)
@@ -4609,7 +4626,8 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
                     // the layer's tensors but the same storage. GetParameters/SetParameters read and write
                     // that live storage whichever way it is represented.
                     groups ??= new List<(LayerBase<T>, Vector<T>, double, IReadOnlyList<(int Offset, int Length, double Factor)>?)>();
-                    groups.Add((owner, owner.GetParameters(), relative, hasSegments ? segments : null));
+                    groups.Add((owner, owner.GetParameters(), relative,
+                        hasSegments && segments is not null ? CapSegments(segments, effective, owner.MaxLearningRate, baseRate) : null));
                 }
             }
 
@@ -4624,6 +4642,26 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         _lrGroupPolicyEpoch = policyEpoch;
         _lrGroupHasAnyPolicy = foundAnyDeclaringLayer;
         return groups;
+    }
+
+    /// <summary>
+    /// Applies the layer's <see cref="LayerBase{T}.MaxLearningRate"/> to each segment's final rate
+    /// (<c>baseRate * effective * segmentFactor</c>), so a segment multiplier (LoRA+'s B factor) cannot lift a
+    /// parameter past the cap that covers every trainable parameter of the layer. Uncapped segments keep their ratio.
+    /// </summary>
+    private static IReadOnlyList<(int Offset, int Length, double Factor)> CapSegments(
+        IReadOnlyList<(int Offset, int Length, double Factor)> segments, double effective, double? maxLearningRate, double baseRate)
+    {
+        if (maxLearningRate is not { } cap || baseRate <= 0 || effective <= 0) return segments;
+        double capFactor = cap / baseRate;
+        var capped = new (int Offset, int Length, double Factor)[segments.Count];
+        for (int i = 0; i < capped.Length; i++)
+        {
+            var (offset, length, factor) = segments[i];
+            capped[i] = (offset, length, Math.Min(effective * factor, capFactor) / effective);
+        }
+
+        return capped;
     }
 
     /// <summary>Rescales each group's change from the base-rate step to its own rate, outermost first.</summary>

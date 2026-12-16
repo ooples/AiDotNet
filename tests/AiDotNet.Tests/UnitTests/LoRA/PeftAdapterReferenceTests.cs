@@ -132,23 +132,31 @@ public class PeftAdapterReferenceTests
     [Fact]
     public void QaLora_ForwardUsesTheGroupQuantizedBaseWeights()
     {
+        const int group = 4;
         var dense = Dense(In, Out);
         var x = Input(In);
         var weights = dense.GetTrainableParameters()[0].ToArray(); // [in, out]
         var bias = dense.GetTrainableParameters()[1].ToArray();
-        var adapter = new QALoRAAdapter<double>(dense, rank: 2, quantizationBits: 4, groupSize: 2, alpha: 4);
+        var adapter = new QALoRAAdapter<double>(dense, rank: 2, quantizationBits: 4, groupSize: group, alpha: 4);
 
-        // Reference: asymmetric min-max 4-bit per output unit and per group of 2 input rows; B = 0 at init.
+        // Reference: asymmetric min-max 4-bit per output unit and per group of 4 input rows; B = 0 at init. A group
+        // of 4 has interior values that 16 levels cannot represent, so skipping the quantization cannot pass.
         var q = new double[weights.Length];
-        for (int start = 0; start < In; start += 2)
+        for (int start = 0; start < In; start += group)
             for (int o = 0; o < Out; o++)
             {
-                double lo = Math.Min(weights[start * Out + o], weights[(start + 1) * Out + o]);
-                double hi = Math.Max(weights[start * Out + o], weights[(start + 1) * Out + o]);
+                double lo = double.MaxValue, hi = double.MinValue;
+                for (int i = start; i < start + group; i++)
+                {
+                    lo = Math.Min(lo, weights[i * Out + o]);
+                    hi = Math.Max(hi, weights[i * Out + o]);
+                }
+
                 double scale = (hi - lo) / 15;
-                for (int i = start; i < start + 2; i++)
+                for (int i = start; i < start + group; i++)
                     q[i * Out + o] = Math.Round((weights[i * Out + o] - lo) / scale, MidpointRounding.ToEven) * scale + lo;
             }
+
         var xs = x.ToArray();
         var expected = new double[3 * Out];
         for (int r = 0; r < 3; r++)
@@ -159,7 +167,25 @@ public class PeftAdapterReferenceTests
                 expected[r * Out + o] = sum;
             }
 
-        Assert.True(MaxAbsDiff(adapter.Forward(x), new Tensor<double>(new[] { 3, Out }, new Vector<double>(expected))) < 1e-12);
+        var expectedTensor = new Tensor<double>(new[] { 3, Out }, new Vector<double>(expected));
+        Assert.True(MaxAbsDiff(dense.Forward(x), expectedTensor) > 1e-4, "The fixture's quantization error is too small to detect.");
+        Assert.True(MaxAbsDiff(adapter.Forward(x), expectedTensor) < 1e-12);
+    }
+
+    [Fact]
+    public void QaLora_AppliesTheCorrectionInsideTheBaseActivation()
+    {
+        // ReLU base, weights [0, 0.1, 1], bias -0.5, input [0, 1, 0], 2 bits, one group of 3, B = 0. Quantization
+        // maps 0.1 to 0, so the merged layer computes relu(0 - 0.5) = 0. Adding the correction -0.1 after the ReLU
+        // gave -0.1.
+        var dense = new DenseLayer<double>(1, (IActivationFunction<double>)new ReLUActivation<double>());
+        dense.ResolveFromShape(new[] { 3 });
+        dense.SetParameters(new Vector<double>(new[] { 0.0, 0.1, 1.0, -0.5 }));
+        var adapter = new QALoRAAdapter<double>(dense, rank: 1, quantizationBits: 2, groupSize: 3, alpha: 1);
+        var x = new Tensor<double>(new[] { 1, 3 }, new Vector<double>(new[] { 0.0, 1.0, 0.0 }));
+
+        Assert.Equal(0.0, adapter.Forward(x).ToArray()[0], 12);
+        Assert.Equal(0.0, adapter.MergeToOriginalLayer().Forward(x).ToArray()[0], 12);
     }
 
     [Fact]

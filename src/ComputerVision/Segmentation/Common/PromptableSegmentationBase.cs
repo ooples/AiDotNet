@@ -43,14 +43,6 @@ public abstract partial class PromptableSegmentationBase<T> : SegmentationModelB
     public virtual bool SupportsTextPrompts => false;
 
     /// <summary>
-    /// Promptable models do not resample <see cref="SegmentationModelBase{T}.Predict"/> to the input resolution:
-    /// their Predict is the image encoder (<see cref="EncodeImage"/>), whose embedding grid the prompt decoders read
-    /// as is, and their training forward produces that same grid, so a resampled Predict would no longer match the
-    /// shape training is scored on.
-    /// </summary>
-    private protected override bool ResamplesToInputResolution => false;
-
-    /// <summary>
     /// Initializes the base in native (trainable) mode.
     /// </summary>
     protected PromptableSegmentationBase(

@@ -250,57 +250,94 @@ public partial class QALoRAAdapter<T> : LoRAAdapterBase<T>
     /// </remarks>
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
     {
-        Tensor<T> baseOutput = _baseLayer.Forward(input);
-
         int inputSize = input.Shape.Length > 1 ? input.Shape[input.Shape.Length - 1] : input.Length;
         int rows = inputSize > 0 ? input.Length / inputSize : 0;
         Tensor<T> input2D = Engine.Reshape(input, new[] { rows, inputSize });
 
-        if (_quantizationEnabled)
-        {
-            // Constant (no-gradient) correction from the full-precision to the quantized base weights.
-            Tensor<T> correction;
-            using (var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
-            {
-                var weights = InputMajorBaseWeights();
-                correction = Engine.TensorSubtract(QuantizeBaseWeights(weights), weights);
-            }
-
-            var quantError = Engine.TensorMatMul(input2D, correction);
-            baseOutput = Engine.TensorAdd(baseOutput, Engine.Reshape(quantError, baseOutput.Shape.ToArray()));
-        }
-
         var factors = _loraLayer.GetTrainableParameters();
         var loraOutput = _loraLayer.ForwardWithFactors(input2D, GroupPooledA(factors[0]), factors[1]);
+
+        // A dense base computes activation(x W + b). The quantization correction and the LoRA update both change
+        // W, so they belong inside the activation: activation(x Q(W) + b + scaling x A_g B), the function of the
+        // merged layer. Added after the activation they would disagree with it for any non-linear activation.
+        if (_baseLayer is DenseLayer<T> or FullyConnectedLayer<T>)
+        {
+            var baseLayer = (LayerBase<T>)_baseLayer;
+            var parameters = baseLayer.GetTrainableParameters();
+            var weights = InputMajorBaseWeights();
+            Tensor<T> preActivation = Engine.TensorMatMul(input2D, weights);
+            if (_quantizationEnabled)
+            {
+                preActivation = Engine.TensorAdd(preActivation, Engine.TensorMatMul(input2D, QuantizationCorrection(weights)));
+            }
+
+            if (parameters.Count > 1)
+            {
+                var bias = parameters[1];
+                preActivation = Engine.TensorAdd(preActivation, Engine.Reshape(bias, new[] { 1, bias.Length }));
+            }
+
+            preActivation = Engine.TensorAdd(preActivation, loraOutput);
+            Tensor<T> activated = baseLayer.VectorActivation is not null
+                ? ActivationHelper.ApplyActivation(baseLayer.VectorActivation, preActivation, Engine)
+                : ActivationHelper.ApplyActivation(baseLayer.ScalarActivation, preActivation, Engine);
+            var outputShape = input.Shape.ToArray();
+            outputShape[outputShape.Length - 1] = activated.Shape[1];
+            return Engine.Reshape(activated, outputShape);
+        }
+
+        Tensor<T> baseOutput = _baseLayer.Forward(input);
+        if (_quantizationEnabled)
+        {
+            var correctionOutput = Engine.TensorMatMul(input2D, QuantizationCorrection(InputMajorBaseWeights()));
+            baseOutput = Engine.TensorAdd(baseOutput, Engine.Reshape(correctionOutput, baseOutput.Shape.ToArray()));
+        }
+
         return Engine.TensorAdd(baseOutput, Engine.Reshape(loraOutput, baseOutput.Shape.ToArray()));
     }
 
     /// <summary>
+    /// The constant (no-gradient) correction <c>Q(W) - W</c> from the full-precision to the quantized base weights:
+    /// added to <c>x W</c> it gives <c>x Q(W)</c> in value with the straight-through gradient of <c>x W</c>.
+    /// </summary>
+    private Tensor<T> QuantizationCorrection(Tensor<T> inputMajorWeights)
+    {
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        return Engine.TensorSubtract(QuantizeBaseWeights(inputMajorWeights), inputMajorWeights);
+    }
+
+    /// <summary>
     /// The effective A whose rows are the means of A's rows over each group of <see cref="GroupSize"/>
-    /// consecutive input features (equivalently, A acting on group-pooled inputs). Differentiable in A.
+    /// consecutive input features (equivalently, A acting on group-pooled inputs). Differentiable in A. Each
+    /// group is reduced and its mean repeated over the group's rows, so the cost is linear in A's size; a final
+    /// partial group averages over its actual length.
     /// </summary>
     private Tensor<T> GroupPooledA(Tensor<T> a)
     {
         int inputSize = a.Shape[0];
+        int rank = a.Shape[1];
         int groupSize = Math.Min(_groupSize, Math.Max(1, inputSize));
         if (groupSize <= 1)
             return a;
 
-        int groups = (inputSize + groupSize - 1) / groupSize;
-        // expand [in, G] (group indicator) and average [G, in] (indicator / group length).
-        var expand = new double[inputSize * groups];
-        var average = new double[groups * inputSize];
-        for (int i = 0; i < inputSize; i++)
+        int fullGroups = inputSize / groupSize;
+        int remainder = inputSize - fullGroups * groupSize;
+        var parts = new List<Tensor<T>>(2);
+        if (fullGroups > 0)
         {
-            int g = i / groupSize;
-            int length = Math.Min(groupSize, inputSize - g * groupSize);
-            expand[i * groups + g] = 1.0;
-            average[g * inputSize + i] = 1.0 / length;
+            var full = Engine.TensorNarrow(a, 0, 0, fullGroups * groupSize);
+            var means = Engine.ReduceMean(Engine.Reshape(full, new[] { fullGroups, groupSize, rank }), new[] { 1 }, false);
+            parts.Add(Engine.TensorRepeatInterleave(means, groupSize, 0));
         }
 
-        var expandT = new Tensor<double>(new[] { inputSize, groups }, new Vector<double>(expand)).Cast<T>();
-        var averageT = new Tensor<double>(new[] { groups, inputSize }, new Vector<double>(average)).Cast<T>();
-        return Engine.TensorMatMul(expandT, Engine.TensorMatMul(averageT, a));
+        if (remainder > 0)
+        {
+            var tail = Engine.TensorNarrow(a, 0, fullGroups * groupSize, remainder);
+            var mean = Engine.ReduceMean(tail, new[] { 0 }, true);
+            parts.Add(Engine.TensorRepeatInterleave(mean, remainder, 0));
+        }
+
+        return parts.Count == 1 ? parts[0] : Engine.TensorConcatenate(parts.ToArray(), 0);
     }
 
     /// <summary>The base layer's weight tensor in input-major [input, output] orientation.</summary>

@@ -467,7 +467,7 @@ public partial class DyLoRAAdapter<T> : LoRAAdapterBase<T>
 
         // Ensure we're in training mode
         bool wasTraining = IsTrainingMode;
-        IsTrainingMode = true;
+        SetTrainingMode(true);
 
         try
         {
@@ -492,7 +492,7 @@ public partial class DyLoRAAdapter<T> : LoRAAdapterBase<T>
         finally
         {
             // Restore original training state
-            IsTrainingMode = wasTraining;
+            SetTrainingMode(wasTraining);
         }
     }
 

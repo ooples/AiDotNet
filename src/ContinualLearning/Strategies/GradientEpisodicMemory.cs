@@ -197,6 +197,12 @@ public class GradientEpisodicMemory<T, TInput, TOutput>
         _margin = NumOps.FromDouble(options.Margin ?? 0.0);
         _useAGEM = options.UseAGEM ?? false;
         _gradientBatchSize = options.GradientBatchSize ?? 64;
+        if (_gradientBatchSize <= 0)
+            throw new ArgumentOutOfRangeException(nameof(options), _gradientBatchSize,
+                "GEMOptions.GradientBatchSize must be positive: it is the number of memory examples each reference gradient averages.");
+        if (_memorySizePerTask <= 0)
+            throw new ArgumentOutOfRangeException(nameof(options), _memorySizePerTask,
+                "GEMOptions.MemorySizePerTask must be positive.");
         _maxQPIterations = options.MaxQPIterations ?? 100;
         _qpTolerance = options.QPTolerance ?? 1e-6;
         _normalizeGradients = options.NormalizeGradients ?? true;
@@ -345,7 +351,16 @@ public class GradientEpisodicMemory<T, TInput, TOutput>
 
     /// <inheritdoc/>
     public override Vector<T> AdjustGradients(IFullModel<T, TInput, TOutput> model, Vector<T> gradients)
+        => AdjustGradients(model, gradients, out _);
+
+    /// <summary>
+    /// <see cref="AdjustGradients(IFullModel{T, TInput, TOutput}, Vector{T})"/>, also reporting whether the
+    /// gradient violated a constraint. The violation is judged against the same reference gradients the projection
+    /// uses (one evaluation, one A-GEM sample), so a trainer's violation count matches the projections applied.
+    /// </summary>
+    internal Vector<T> AdjustGradients(IFullModel<T, TInput, TOutput> model, Vector<T> gradients, out bool violated)
     {
+        violated = false;
         if (_taskGradients.Count == 0)
             return gradients;
 
@@ -354,6 +369,7 @@ public class GradientEpisodicMemory<T, TInput, TOutput>
         var references = CurrentReferenceGradients(model);
         var normalizedGradient = _normalizeGradients ? VectorHelper.Normalize(gradients) : gradients;
         bool violates = Violates(normalizedGradient, references);
+        violated = violates;
 
         if (!violates)
         {
@@ -630,14 +646,19 @@ public class GradientEpisodicMemory<T, TInput, TOutput>
             linear,
             lowerBounds: new Vector<double>(n));      // all zeros: lambda >= 0
 
-        var solver = new AiDotNet.Solvers.QuadraticProgramming.ActiveSetQuadraticProgramSolver<double>(
-            new ActiveSetQuadraticProgramSolverOptions
-            {
-                MaxIterations = _maxQPIterations,
-                Tolerance = _qpTolerance,
-            });
-
-        var solution = solver.Solve(program);
+        // Solve the KKT systems without the solver's diagonal regularization first: the Gram matrix of distinct
+        // task gradients is positive definite, and a 1e-10 tilt of it shifts the multipliers (and so the projected
+        // gradient) by about 1e-10 times its condition number. Only a singular Gram matrix (linearly dependent
+        // task gradients) needs the regularized solve.
+        AiDotNet.Solvers.QuadraticProgramming.QuadraticProgramSolution<double> solution;
+        try
+        {
+            solution = QpSolver(singularityRegularization: 0.0).Solve(program);
+        }
+        catch (InvalidOperationException)
+        {
+            solution = QpSolver(new ActiveSetQuadraticProgramSolverOptions().SingularityRegularization).Solve(program);
+        }
 
         // lambda = 0 means "apply the proposed gradient unchanged", which is the correct fallback
         // when no constraint binds and the only safe one if the solve could not complete.
@@ -651,6 +672,14 @@ public class GradientEpisodicMemory<T, TInput, TOutput>
         // flip the sign of that memory's contribution to the projected gradient.
         return Engine.TensorMax(solution.Solution.AsTensor(), 0.0);
     }
+
+    private AiDotNet.Solvers.QuadraticProgramming.ActiveSetQuadraticProgramSolver<double> QpSolver(double singularityRegularization)
+        => new(new ActiveSetQuadraticProgramSolverOptions
+        {
+            MaxIterations = _maxQPIterations,
+            Tolerance = _qpTolerance,
+            SingularityRegularization = singularityRegularization,
+        });
 
     #endregion
 
@@ -687,6 +716,28 @@ public class GradientEpisodicMemory<T, TInput, TOutput>
         // Written as double arrays, master's format: LoadStateFromSerialization reads them with GetDouble,
         // and an arbitrary T (Half, or a polyfilled numeric type) need not serialize as a JSON number.
         state["TaskGradients"] = _taskGradients.Select(g => g.AsTensor().Cast<double>().ToArray()).ToList();
+
+        // The episodic memory: the reference gradients are recomputed from it at the current parameters, so a
+        // restored strategy without it would fall back to the frozen task-gradient vectors. Examples whose input and
+        // output are tensors or vectors are written as shape + values.
+        var memory = new List<Dictionary<string, object>>();
+        foreach (var example in _memoryBuffer.GetAll())
+        {
+            if (TryFlatten(example.Input, out var inputShape, out var inputValues)
+                && TryFlatten(example.Output, out var outputShape, out var outputValues))
+            {
+                memory.Add(new Dictionary<string, object>
+                {
+                    ["TaskId"] = example.TaskId,
+                    ["InputShape"] = inputShape,
+                    ["Input"] = inputValues,
+                    ["OutputShape"] = outputShape,
+                    ["Output"] = outputValues,
+                });
+            }
+        }
+
+        state["Memory"] = memory;
 
         return state;
     }
@@ -725,6 +776,49 @@ public class GradientEpisodicMemory<T, TInput, TOutput>
                 _taskGradients.Add(grad);
             }
         }
+
+        if (state.TryGetValue("Memory", out var memoryElement) && memoryElement.ValueKind == JsonValueKind.Array)
+        {
+            _memoryBuffer.Clear();
+            foreach (var entry in memoryElement.EnumerateArray())
+            {
+                int taskId = entry.GetProperty("TaskId").GetInt32();
+                if (Rebuild(typeof(TInput), entry.GetProperty("InputShape"), entry.GetProperty("Input")) is TInput input
+                    && Rebuild(typeof(TOutput), entry.GetProperty("OutputShape"), entry.GetProperty("Output")) is TOutput output)
+                {
+                    _memoryBuffer.Restore(new DataPoint<T, TInput, TOutput>(input, output, taskId));
+                }
+            }
+        }
+    }
+
+    private static bool TryFlatten(object? value, out int[] shape, out double[] values)
+    {
+        switch (value)
+        {
+            case Tensor<T> tensor:
+                shape = tensor.Shape.ToArray();
+                values = tensor.Contiguous().Cast<double>().ToArray();
+                return true;
+            case Vector<T> vector:
+                shape = new[] { vector.Length };
+                values = vector.AsTensor().Cast<double>().ToArray();
+                return true;
+            default:
+                shape = Array.Empty<int>();
+                values = Array.Empty<double>();
+                return false;
+        }
+    }
+
+    private static object? Rebuild(Type target, JsonElement shapeElement, JsonElement valuesElement)
+    {
+        int[] shape = shapeElement.EnumerateArray().Select(e => e.GetInt32()).ToArray();
+        double[] values = valuesElement.EnumerateArray().Select(e => e.GetDouble()).ToArray();
+        var tensor = new Tensor<double>(shape, new Vector<double>(values)).Cast<T>();
+        if (target == typeof(Tensor<T>)) return tensor;
+        if (target == typeof(Vector<T>)) return tensor.AsVector();
+        return null;
     }
 
     #endregion

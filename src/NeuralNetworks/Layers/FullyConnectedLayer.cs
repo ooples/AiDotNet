@@ -57,6 +57,10 @@ namespace AiDotNet.NeuralNetworks.Layers;
 [AutoParameters]
 public partial class FullyConnectedLayer<T> : LayerBase<T>, IShapeContract
 {
+    /// <inheritdoc/>
+    /// <remarks>This layer stores its rank-2 weights as <c>[out, in]</c>, so the output channels are axis 0.</remarks>
+    internal override int OutputChannelAxis(Tensor<T> parameter) => parameter.Shape.Length >= 2 ? 0 : -1;
+
     /// <inheritdoc />
     /// <remarks>
     /// <para>

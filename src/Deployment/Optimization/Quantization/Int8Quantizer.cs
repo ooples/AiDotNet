@@ -168,8 +168,9 @@ public class Int8Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
     /// </summary>
     /// <remarks>
     /// PerTensor uses one block. PerChannel uses one block per output channel of every weight tensor
-    /// of a layered model (the last axis of a rank-2 <c>[in, out]</c> weight, axis 0 of a rank-3+
-    /// <c>[outC, ...]</c> kernel); rank-1 tensors (biases, norms) and segments without tensor layout
+    /// of a layered model, along the axis the owning layer declares (LayerBase.OutputChannelAxis: axis 1 of a
+    /// Dense <c>[in, out]</c> weight, axis 0 of <c>[out, in]</c> linear and recurrent weights and of
+    /// <c>[outC, ...]</c> kernels, axis 1 of transposed-convolution kernels); rank-1 tensors (biases, norms) and segments without tensor layout
     /// get one block each. PerGroup splits every tensor segment into contiguous groups of
     /// <see cref="QuantizationConfiguration.GroupSize"/>. Models without layer information fall back
     /// to contiguous groups of <c>GroupSize</c> for PerChannel/PerGroup.
@@ -204,28 +205,23 @@ public class Int8Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
 
         var segments = CollectSegments(model, total);
         int blockIndex = 0;
-        foreach (var (offset, length, shape) in segments)
+        foreach (var (offset, length, shape, channelAxis) in segments)
         {
-            if (config.Granularity == QuantizationGranularity.PerChannel && shape is { Length: >= 2 })
+            if (config.Granularity == QuantizationGranularity.PerChannel && shape is { Length: >= 2 }
+                && channelAxis >= 0 && channelAxis < shape.Length)
             {
-                int channelAxis = shape.Length == 2 ? 1 : 0;
+                // The owning layer names its output-channel axis (Dense [in, out] -> 1, linear / recurrent [out, in]
+                // -> 0, conv [outC, ...] -> 0, transposed conv [inC, outC, ...] -> 1). In row-major order channel c is
+                // `outer` runs of `inner` contiguous values, one run every channels * inner values.
                 int channels = shape[channelAxis];
-                if (channels > 0 && length % channels == 0)
+                long outerLong = 1, innerLong = 1;
+                for (int d = 0; d < channelAxis; d++) outerLong *= shape[d];
+                for (int d = channelAxis + 1; d < shape.Length; d++) innerLong *= shape[d];
+                if (channels > 0 && outerLong * channels * innerLong == length)
                 {
-                    if (channelAxis == 1)
-                    {
-                        // Row-major [in, out]: channel c is the strided column c, c + out, ...
-                        int rows = length / channels;
-                        for (int c = 0; c < channels; c++)
-                            Record(QuantizeBlock(values, offset + c, rows, channels, symmetric, minScale, apply), ref blockIndex);
-                    }
-                    else
-                    {
-                        // [outC, ...]: channel c is a contiguous run of length / outC values.
-                        int run = length / channels;
-                        for (int c = 0; c < channels; c++)
-                            Record(QuantizeBlock(values, offset + c * run, run, 1, symmetric, minScale, apply), ref blockIndex);
-                    }
+                    int outer = (int)outerLong, inner = (int)innerLong;
+                    for (int c = 0; c < channels; c++)
+                        Record(QuantizeBlock(values, offset + c * inner, outer, inner, channels * inner, symmetric, minScale, apply), ref blockIndex);
                     continue;
                 }
             }
@@ -251,9 +247,9 @@ public class Int8Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
     /// Returns (offset, length, shape) segments covering the flat parameter vector, in order. Shape is
     /// null where no tensor layout is known (non-layered model or non-tensor storage).
     /// </summary>
-    private static List<(int Offset, int Length, int[]? Shape)> CollectSegments(IFullModel<T, TInput, TOutput> model, int total)
+    private static List<(int Offset, int Length, int[]? Shape, int ChannelAxis)> CollectSegments(IFullModel<T, TInput, TOutput> model, int total)
     {
-        var segments = new List<(int Offset, int Length, int[]? Shape)>();
+        var segments = new List<(int Offset, int Length, int[]? Shape, int ChannelAxis)>();
         int covered = 0;
         if (model is ILayeredModel<T> layered)
         {
@@ -266,13 +262,13 @@ public class Int8Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
                 if (count <= 0 || offset < covered)
                     continue;
                 if (offset > covered)
-                    segments.Add((covered, offset - covered, null));
+                    segments.Add((covered, offset - covered, null, -1));
 
                 int cursor = offset;
                 if (info.Layer is AiDotNet.NeuralNetworks.Layers.LayerBase<T> layerBase)
                 {
-                    var layout = new List<(Tensor<T>? Tensor, int Length, bool IsBuffer)>();
-                    layerBase.AppendFlatParameterLayout(layout);
+                    var layout = new List<(Tensor<T>? Tensor, int Length, int ChannelAxis)>();
+                    layerBase.AppendFlatParameterChannelLayout(layout);
                     int layoutTotal = 0;
                     foreach (var seg in layout)
                         layoutTotal += seg.Length;
@@ -285,7 +281,7 @@ public class Int8Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
                             int[]? shape = seg.Tensor is not null && seg.Tensor.Length == seg.Length
                                 ? seg.Tensor.Shape.ToArray()
                                 : null;
-                            segments.Add((cursor, seg.Length, shape));
+                            segments.Add((cursor, seg.Length, shape, shape is null ? -1 : seg.ChannelAxis));
                             cursor += seg.Length;
                         }
                     }
@@ -293,7 +289,7 @@ public class Int8Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
 
                 if (cursor == offset)
                 {
-                    segments.Add((offset, count, null));
+                    segments.Add((offset, count, null, -1));
                     cursor = offset + count;
                 }
 
@@ -302,7 +298,7 @@ public class Int8Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
         }
 
         if (covered < total)
-            segments.Add((covered, total - covered, null));
+            segments.Add((covered, total - covered, null, -1));
         return segments;
     }
 
@@ -312,14 +308,25 @@ public class Int8Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
     /// </summary>
     private static (double Scale, int ZeroPoint) QuantizeBlock(double[] values, int start, int count, int stride,
         bool symmetric, double minScale, bool apply)
+        => QuantizeBlock(values, start, count, 1, stride, symmetric, minScale, apply);
+
+    /// <summary>
+    /// The block made of <paramref name="runCount"/> runs of <paramref name="runLength"/> contiguous values, the
+    /// first at <paramref name="start"/> and each next one <paramref name="runStride"/> values further on.
+    /// </summary>
+    private static (double Scale, int ZeroPoint) QuantizeBlock(double[] values, int start, int runCount, int runLength,
+        int runStride, bool symmetric, double minScale, bool apply)
     {
         double min = double.MaxValue;
         double max = double.MinValue;
-        for (int k = 0, i = start; k < count; k++, i += stride)
+        for (int r = 0, runStart = start; r < runCount; r++, runStart += runStride)
         {
-            double v = values[i];
-            if (v < min) min = v;
-            if (v > max) max = v;
+            for (int i = runStart; i < runStart + runLength; i++)
+            {
+                double v = values[i];
+                if (v < min) min = v;
+                if (v > max) max = v;
+            }
         }
 
         double qMin, qMax, scale;
@@ -344,10 +351,13 @@ public class Int8Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
 
         if (apply)
         {
-            for (int k = 0, i = start; k < count; k++, i += stride)
+            for (int r = 0, runStart = start; r < runCount; r++, runStart += runStride)
             {
-                double q = MathHelper.Clamp(Math.Round(values[i] / scale, MidpointRounding.ToEven) + zeroPoint, qMin, qMax);
-                values[i] = (q - zeroPoint) * scale;
+                for (int i = runStart; i < runStart + runLength; i++)
+                {
+                    double q = MathHelper.Clamp(Math.Round(values[i] / scale, MidpointRounding.ToEven) + zeroPoint, qMin, qMax);
+                    values[i] = (q - zeroPoint) * scale;
+                }
             }
         }
 
