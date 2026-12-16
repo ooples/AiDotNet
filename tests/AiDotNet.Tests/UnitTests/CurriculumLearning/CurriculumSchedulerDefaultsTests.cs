@@ -26,7 +26,6 @@ public class CurriculumSchedulerDefaultsTests
             new SelfPacedScheduler<double>(10),
             new LinearScheduler<double>(5),
             new ExponentialScheduler<double>(5),
-            new StepScheduler<double>(10, 5),
         };
 
         foreach (var scheduler in schedulers)
@@ -34,6 +33,9 @@ public class CurriculumSchedulerDefaultsTests
             Assert.Equal(0.1, scheduler.GetDataFraction(), 10);
             Assert.Equal(10, scheduler.GetCurrentIndices(Sorted, 100).Length);
         }
+
+        // A uniform step schedule starts at its first step, 1/5 of the way from 0.1 to 1.0 (was 0 with no defaults).
+        Assert.Equal(0.1 + 0.9 / 5, new StepScheduler<double>(10, 5).GetDataFraction(), 10);
     }
 
     [Fact(Timeout = 60000)]

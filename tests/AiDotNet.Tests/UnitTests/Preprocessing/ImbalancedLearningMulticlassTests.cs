@@ -150,23 +150,20 @@ public class ImbalancedLearningMulticlassTests
     public async Task TomekLinks_TwoClasses_MatchesTheAllRowsRule(bool cleanAll)
     {
         await Task.Yield();
-        var (x3, y3) = ThreeClassData();
-        // classes 0 (30 rows) and 2 (14 rows) only: a binary problem with overlapping clouds
-        var rows = Enumerable.Range(0, y3.Length).Where(i => y3[i] != 1).ToArray();
-        var x = new Matrix<double>(rows.Length, 2);
-        var y = new Vector<double>(rows.Length);
-        for (int r = 0; r < rows.Length; r++)
-        {
-            x[r, 0] = x3[rows[r], 0];
-            x[r, 1] = x3[rows[r], 1];
-            y[r] = y3[rows[r]];
-        }
+        // Class 0 (majority, 8 rows) and class 2 (minority, 4 rows) on a line. 3.0 and 3.4 are each other's nearest
+        // neighbours across the classes, and so are 11.0 and 11.3; the minority pair 20/21 links within its class.
+        double[] position = { 0, 1, 2, 3, 10, 11, 12, 30, 3.4, 11.3, 20, 21 };
+        double[] label = { 0, 0, 0, 0, 0, 0, 0, 0, 2, 2, 2, 2 };
+        var x = new Matrix<double>(position.Length, 1);
+        var y = new Vector<double>(label);
+        for (int r = 0; r < position.Length; r++) x[r, 0] = position[r];
+        int rowCount = position.Length;
 
         var kept = BruteForceTomekKept(x, y, minority: 2, cleanAll);
         var tomek = new TomekLinks<double> { CleanAllClasses = cleanAll };
         var (_, ry) = tomek.Resample(x, y);
 
-        Assert.True(kept.Length < rows.Length, "The data must contain Tomek links, or there is nothing to compare.");
+        Assert.Equal(cleanAll ? rowCount - 4 : rowCount - 2, kept.Length);
         Assert.Equal(kept.Select(i => y[i]).ToArray(), ry.ToArray());
         var stats = tomek.GetStatistics();
         Assert.Equal(kept.Count(i => y[i] == 0), stats.ResampledClassCounts[0.0]);
