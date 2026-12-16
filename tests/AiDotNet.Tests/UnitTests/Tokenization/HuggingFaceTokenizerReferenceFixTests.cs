@@ -430,6 +430,181 @@ public class HuggingFaceTokenizerReferenceFixTests : IDisposable
         Assert.Equal(new List<int> { 0, 2 }, tokenizer.Encode("hellos world").TokenIds);
     }
 
+    // ---------------------------------------------------------------- review follow-ups
+
+    private string WriteCharBpeJson(string name, JObject vocab, JArray merges, JToken normalizer, JToken decoder, bool fuseUnk)
+    {
+        var json = new JObject
+        {
+            ["version"] = "1.0",
+            ["added_tokens"] = new JArray(),
+            ["normalizer"] = normalizer,
+            ["pre_tokenizer"] = null,
+            ["post_processor"] = null,
+            ["decoder"] = decoder,
+            ["model"] = new JObject
+            {
+                ["type"] = "BPE", ["unk_token"] = "<unk>", ["fuse_unk"] = fuseUnk, ["byte_fallback"] = false,
+                ["vocab"] = vocab, ["merges"] = merges,
+            },
+        };
+        var path = Path.Combine(NewDir(name), "tokenizer.json");
+        File.WriteAllText(path, json.ToString());
+        return path;
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task FuseUnk_EmitsTheUnknownToken_NotTheFusedRawText()
+    {
+        await Task.Yield();
+        // tokenizers BPE with fuse_unk: "ab" with no merges and no "a"/"b" pieces is ONE <unk> (id 0), never "ab" (id 1).
+        var path = WriteCharBpeJson("fuse", new JObject { ["<unk>"] = 0, ["ab"] = 1, ["c"] = 2 }, new JArray(), JValue.CreateNull(), JValue.CreateNull(), true);
+        var tokenizer = HuggingFaceTokenizerLoader.LoadFromTokenizerJson(path);
+
+        var result = tokenizer.Encode("abc", new EncodingOptions { ReturnOffsets = true });
+        Assert.Equal(new List<int> { 0, 2 }, result.TokenIds);
+        Assert.Equal(new List<(int, int)> { (0, 2), (2, 3) }, result.Offsets);
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task DecoderSequence_ByteLevelThenReplace_RunsBothStages()
+    {
+        await Task.Yield();
+        var vocab = ByteLevelVocab();
+        var json = JObject.Parse(File.ReadAllText(WriteGpt2TokenizerJson()));
+        json["decoder"] = new JObject
+        {
+            ["type"] = "Sequence",
+            ["decoders"] = new JArray(
+                new JObject { ["type"] = "ByteLevel" },
+                new JObject { ["type"] = "Replace", ["pattern"] = new JObject { ["String"] = "world" }, ["content"] = "there" }),
+        };
+        var path = Path.Combine(NewDir("bytelevel-replace"), "tokenizer.json");
+        File.WriteAllText(path, json.ToString());
+
+        var tokenizer = HuggingFaceTokenizerLoader.LoadFromTokenizerJson(path);
+        Assert.Equal("Hello there!", tokenizer.Decode(new List<int> { Id(vocab, "Hello"), Id(vocab, G + "world"), Id(vocab, "!") }));
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task Truncation_MaxLengthBelowTheSpecialTokens_IsRejected()
+    {
+        await Task.Yield();
+        var vocab = new Vocabulary("[UNK]");
+        vocab.AddTokens(new[] { "[PAD]", "[CLS]", "[SEP]", "[MASK]", "hello" });
+        var bert = new WordPieceTokenizer(vocab, SpecialTokens.Bert());
+
+        // tokenizers: TruncationError::MaxLengthTooLow rather than a sequence longer than max_length.
+        Assert.Throws<ArgumentException>(() => bert.Encode("", new EncodingOptions { Truncation = true, MaxLength = 1 }));
+        Assert.Throws<ArgumentException>(() => bert.Encode("hello", new EncodingOptions { Truncation = true, MaxLength = 1 }));
+        Assert.Equal(2, bert.Encode("hello", new EncodingOptions { Truncation = true, MaxLength = 2 }).TokenIds.Count);
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task Offsets_InputContainingTheBosText_KeepItsOwnSpan()
+    {
+        await Task.Yield();
+        var tokenizer = HuggingFaceTokenizerLoader.LoadFromTokenizerJson(WriteLlamaTokenizerJson());
+
+        // HF: the template's BOS is (0,0); the literal "<s>" of the input keeps (0,3).
+        var result = tokenizer.Encode("<s>", new EncodingOptions { ReturnOffsets = true });
+        Assert.Equal(new List<string> { "<s>", "<s>" }, result.Tokens);
+        Assert.Equal(new List<(int, int)> { (0, 0), (0, 3) }, result.Offsets);
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task Offsets_UnknownWordAndStrippedAccent_CoverTheirSourceText()
+    {
+        await Task.Yield();
+        var vocab = new Vocabulary("[UNK]");
+        vocab.AddTokens(new[] { "[PAD]", "[CLS]", "[SEP]", "[MASK]", "hello", "e" });
+        var bert = new WordPieceTokenizer(vocab, SpecialTokens.Bert());
+        var options = new EncodingOptions { AddSpecialTokens = false, ReturnOffsets = true };
+
+        // HF bert-base-uncased: [UNK] covers the word it replaced, and a stripped accent stays in its letter's span.
+        var unknown = bert.Encode("xyz hello", options);
+        Assert.Equal(new List<string> { "[UNK]", "hello" }, unknown.Tokens);
+        Assert.Equal(new List<(int, int)> { (0, 3), (4, 9) }, unknown.Offsets);
+
+        var accent = bert.Encode("e\u0301", options);
+        Assert.Equal(new List<string> { "e" }, accent.Tokens);
+        Assert.Equal(new List<(int, int)> { (0, 2) }, accent.Offsets);
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task Normalizers_ZeroLengthReplace_SupplementaryLowercase_AndHangulNfc()
+    {
+        await Task.Yield();
+        var vocab = new JObject { ["<unk>"] = 0, ["x"] = 1, ["a"] = 2, ["\U00010428"] = 3, ["\uAC00"] = 4 };
+        var normalizer = new JObject
+        {
+            ["type"] = "Sequence",
+            ["normalizers"] = new JArray(
+                new JObject { ["type"] = "Replace", ["pattern"] = new JObject { ["Regex"] = "^" }, ["content"] = "x" },
+                new JObject { ["type"] = "Lowercase" },
+                new JObject { ["type"] = "NFC" }),
+        };
+        var tokenizer = HuggingFaceTokenizerLoader.LoadFromTokenizerJson(
+            WriteCharBpeJson("normalizers", vocab, new JArray(), normalizer, JValue.CreateNull(), false));
+
+        // Replace "^" -> "x" inserts at the start; U+10400 lowercases to U+10428; U+1100 U+1161 composes to U+AC00.
+        Assert.Equal(new List<int> { 1, 2 }, tokenizer.Encode("a").TokenIds);
+        Assert.Equal(new List<int> { 1, 3 }, tokenizer.Encode("\U00010400").TokenIds);
+        Assert.Equal(new List<int> { 1, 4 }, tokenizer.Encode("\u1100\u1161").TokenIds);
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task UnsupportedOrInvalidStages_AreRejected_NotSilentlyDropped()
+    {
+        await Task.Yield();
+        var vocab = new JObject { ["<unk>"] = 0, ["a"] = 1 };
+        var precompiled = new JObject { ["type"] = "Precompiled", ["precompiled_charsmap"] = "" };
+        Assert.Throws<NotSupportedException>(() => HuggingFaceTokenizerLoader.LoadFromTokenizerJson(
+            WriteCharBpeJson("precompiled", vocab, new JArray(), precompiled, JValue.CreateNull(), false)));
+
+        var badRegex = new JObject { ["type"] = "Replace", ["pattern"] = new JObject { ["Regex"] = "(" }, ["content"] = "" };
+        Assert.Throws<NotSupportedException>(() => HuggingFaceTokenizerLoader.LoadFromTokenizerJson(
+            WriteCharBpeJson("bad-regex", vocab, new JArray(), badRegex, JValue.CreateNull(), false)));
+
+        var ctc = new JObject { ["type"] = "CTC" };
+        Assert.Throws<NotSupportedException>(() => HuggingFaceTokenizerLoader.LoadFromTokenizerJson(
+            WriteCharBpeJson("ctc", vocab, new JArray(), JValue.CreateNull(), ctc, false)));
+
+        // BertNormalizer is applied (lowercase), not dropped.
+        var bertNormalizer = new JObject { ["type"] = "BertNormalizer", ["lowercase"] = true };
+        var lowered = HuggingFaceTokenizerLoader.LoadFromTokenizerJson(
+            WriteCharBpeJson("bert-normalizer", vocab, new JArray(), bertNormalizer, JValue.CreateNull(), false));
+        Assert.Equal(new List<int> { 1 }, lowered.Encode("A").TokenIds);
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task CacheCompleteness_TokenizerModelNextToMerges_IsNotComplete()
+    {
+        await Task.Yield();
+        var dir = NewDir("cache");
+        File.WriteAllText(Path.Combine(dir, "tokenizer_config.json"), "{}");
+        File.WriteAllBytes(Path.Combine(dir, "tokenizer.model"), new byte[] { 0 });
+        Assert.True(HuggingFaceTokenizerLoader.HasCompleteTokenizer(dir));
+
+        // LoadFromDirectory would read vocab.json + merges.txt here, so the vocabulary is still missing.
+        File.WriteAllText(Path.Combine(dir, "merges.txt"), "#version: 0.2");
+        Assert.False(HuggingFaceTokenizerLoader.HasCompleteTokenizer(dir));
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task MalformedModelConfig_KeepsTheEmptyFamilyFallback()
+    {
+        await Task.Yield();
+        var dir = NewDir("bad-config");
+        File.WriteAllText(Path.Combine(dir, "vocab.json"), ByteLevelVocab().ToString());
+        File.WriteAllLines(Path.Combine(dir, "merges.txt"), new[] { "#version: 0.2" }.Concat(ByteLevelMerges));
+        File.WriteAllText(Path.Combine(dir, "tokenizer_config.json"), "{}");
+        File.WriteAllText(Path.Combine(dir, "config.json"), "{ not json");
+
+        var tokenizer = HuggingFaceTokenizerLoader.LoadFromDirectory(dir);
+        Assert.NotEmpty(tokenizer.Encode("Hello").TokenIds);
+    }
+
     // ---------------------------------------------------------------- empty input
 
     [Fact(Timeout = 60000)]

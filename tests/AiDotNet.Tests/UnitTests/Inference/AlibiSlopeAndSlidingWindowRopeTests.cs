@@ -136,6 +136,25 @@ public class AlibiSlopeAndSlidingWindowRopeTests
     }
 
     [Fact(Timeout = 60000)]
+    public async Task RopeTables_GrowGeometrically_SoAdvancingPositionsDoNotReallocateEveryToken()
+    {
+        await Task.Yield();
+        // With a sliding window the absolute position keeps advancing; growing the tables one row at a time copied
+        // them on every token. They now at least double, so positions 9..16 share one reallocation.
+        var layer = new RotaryPositionalEncodingLayer<double>(8, 4);
+        var (first, _) = layer.GetInterleavedCaches(9);
+        Assert.True(first.Shape[0] >= 16, $"expected the tables to double to 16 rows, got {first.Shape[0]}.");
+        for (int length = 10; length <= 16; length++)
+        {
+            var (cos, sin) = layer.GetInterleavedCaches(length);
+            Assert.Same(first, cos);
+            for (int pos = 0; pos < length; pos++)
+                Assert.Equal(Math.Cos(pos), cos[new[] { pos, 0 }], 9);
+            Assert.Equal(cos.Shape[0], sin.Shape[0]);
+        }
+    }
+
+    [Fact(Timeout = 60000)]
     public async Task KVCache_PositionSurvivesEviction_AndFollowsTruncationAndClear()
     {
         await Task.Yield();

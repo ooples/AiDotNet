@@ -180,7 +180,29 @@ namespace AiDotNet.Tokenization.Core
         protected override string Map(string scalar)
         {
             string lower = scalar.ToLowerInvariant();
+            if (scalar.Length == 2 && string.Equals(lower, scalar, StringComparison.Ordinal))
+            {
+                // .NET Framework's invariant casing leaves supplementary-plane letters unchanged; these are all the
+                // supplementary uppercase ranges of Unicode with their constant lowercase offsets.
+                int cp = char.ConvertToUtf32(scalar, 0);
+                int offset = SupplementaryLowercaseOffset(cp);
+                if (offset != 0)
+                    return char.ConvertFromUtf32(cp + offset);
+            }
+
             return lower.Length == scalar.Length ? lower : scalar;
+        }
+
+        private static int SupplementaryLowercaseOffset(int cp)
+        {
+            if (cp >= 0x10400 && cp <= 0x10427) return 0x28;   // Deseret
+            if (cp >= 0x104B0 && cp <= 0x104D3) return 0x28;   // Osage
+            if (cp >= 0x10570 && cp <= 0x10595 && cp != 0x1057B && cp != 0x1058B && cp != 0x10593) return 0x27; // Vithkuqi
+            if (cp >= 0x10C80 && cp <= 0x10CB2) return 0x40;   // Old Hungarian
+            if (cp >= 0x118A0 && cp <= 0x118BF) return 0x20;   // Warang Citi
+            if (cp >= 0x16E40 && cp <= 0x16E5F) return 0x20;   // Medefaidrin
+            if (cp >= 0x1E900 && cp <= 0x1E921) return 0x22;   // Adlam
+            return 0;
         }
     }
 
