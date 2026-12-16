@@ -720,8 +720,8 @@ namespace AiDotNet.Tokenization.Algorithms
                 if (_pipeline?.Decoders is { Count: > 0 } decoders)
                 {
                     var decoded = new List<string>(tokens);
-                    foreach (var decoder in decoders)
-                        decoded = decoder.Apply(decoded);
+                    foreach (var step in decoders)
+                        decoded = step.Apply(decoded);
                     return string.Concat(decoded);
                 }
 
