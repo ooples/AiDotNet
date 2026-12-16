@@ -76,18 +76,74 @@ public partial class VectorModel<T> : ModelBase<T, Matrix<T>, Vector<T>>, IInter
 {
 
     /// <inheritdoc />
-    /// <remarks>The coefficient vector, which is the whole of this model. GetParameters used to hand-copy it to stop callers mutating the model through the returned vector; the source copies for the same reason.</remarks>
+    /// <remarks>
+    /// The flat parameter vector is <c>[coefficients..., intercept]</c> (scikit-learn's <c>coef_</c> then
+    /// <c>intercept_</c>), the same layout <see cref="WithParameters"/>, <see cref="ComputeGradients"/> and
+    /// <see cref="ApplyGradients"/> use, so <c>GetParameters() - lr * ComputeGradients(...)</c> is a valid step.
+    /// Coefficients and intercept are registered as ONE component: registered separately, the registry moves
+    /// the variable-length coefficient vector behind the intercept and the flat order became
+    /// <c>[intercept, coefficients...]</c>. The getter copies so callers cannot mutate the model through the
+    /// returned vector.
+    /// </remarks>
     protected override void RegisterComponents()
     {
-        RegisterParameterComponent(new VectorFieldParameterSource<T>(
-            () => Coefficients,
-            value =>
+        RegisterParameterComponent(new CoefficientsAndInterceptSource(this));
+    }
+
+    /// <summary>
+    /// The single parameter component of a <see cref="VectorModel{T}"/>: <c>[coefficients..., intercept]</c>.
+    /// </summary>
+    /// <remarks>
+    /// Variable-length like the coefficient vector it wraps: an unfitted (empty) model learns its width from the
+    /// next restore, after which the width is an exact contract. Reads copy, so callers cannot mutate the model
+    /// through the returned vector.
+    /// </remarks>
+    private sealed class CoefficientsAndInterceptSource : IVariableLengthParameterSource<T>, IParameterLayoutSource
+    {
+        private readonly VectorModel<T> _model;
+
+        public CoefficientsAndInterceptSource(VectorModel<T> model) => _model = model;
+
+        public long ParameterCount => _model.Coefficients.Length + 1L;
+
+        public bool CanResizeOnRestore => _model.Coefficients.Length == 0;
+
+        public IReadOnlyList<ParameterSlotDescriptor> GetParameterLayout()
+        {
+            int count = _model.Coefficients.Length + 1;
+            return new[]
             {
-                Coefficients = value;
-            }));
-        RegisterParameterComponent(new ScalarParameterSource<T>(
-            () => Intercept,
-            value => Intercept = value));
+                new ParameterSlotDescriptor(
+                    "$", ParameterSlotRole.Trainable, ParameterReadiness.Materialized, count,
+                    shape: new[] { count }, elementType: typeof(T).FullName)
+            };
+        }
+
+        public Vector<T> GetParameters()
+        {
+            var coefficients = _model.Coefficients;
+            var flat = new Vector<T>(coefficients.Length + 1);
+            coefficients.AsSpan().CopyTo(flat.AsWritableSpan());
+            flat[coefficients.Length] = _model.Intercept;
+            return flat;
+        }
+
+        public void SetParameters(Vector<T> parameters)
+        {
+            if (parameters is null) throw new ArgumentNullException(nameof(parameters));
+            int featureCount = _model.Coefficients.Length;
+            if (parameters.Length < 1 || (featureCount > 0 && parameters.Length != featureCount + 1))
+                throw new ArgumentException(
+                    (featureCount > 0 ? $"Expected {featureCount + 1} parameters" : "Expected at least 1 parameter") +
+                    $" (coefficients followed by the intercept), got {parameters.Length}.",
+                    nameof(parameters));
+
+            var coefficients = new Vector<T>(parameters.Length - 1);
+            parameters.AsSpan().Slice(0, parameters.Length - 1).CopyTo(coefficients.AsWritableSpan());
+            _model.Coefficients = coefficients;
+            _model.Intercept = parameters[parameters.Length - 1];
+            _model._cachedFeatureImportance = null;
+        }
     }
     /// <summary>
     /// Relative singular-value tolerance used by the rank-revealing SVD fallback.
@@ -295,7 +351,9 @@ public partial class VectorModel<T> : ModelBase<T, Matrix<T>, Vector<T>>, IInter
     /// <para>
     /// This method computes the gradient of the loss function with respect to the model's coefficients.
     /// For a linear model: y_pred = coefficients · x
-    /// The gradient is computed as: ∂L/∂coefficients = (1/n) * X^T * ∂L/∂y_pred
+    /// The gradient is computed as: ∂L/∂coefficients = X^T * ∂L/∂y_pred and ∂L/∂intercept = sum(∂L/∂y_pred),
+    /// where ∂L/∂y_pred comes from the loss function and already carries its own 1/n averaging, so the result is
+    /// the gradient of exactly the loss the loss function reports. The vector is ordered [coefficients..., intercept].
     /// </para>
     /// <para><b>For Beginners:</b>
     /// This calculates how to adjust each coefficient to reduce the prediction error,
@@ -324,15 +382,19 @@ public partial class VectorModel<T> : ModelBase<T, Matrix<T>, Vector<T>>, IInter
         // Compute loss gradient w.r.t. predictions: ∂L/∂y_pred
         var predictionGradient = Tensor<T>.FromVector(loss.ComputeGradient(predictions, target));
 
-        // ∂L/∂coefficients = (1/n) * X^T * ∂L/∂y_pred and ∂L/∂intercept = (1/n) * sum(∂L/∂y_pred). The 1/n is
-        // applied before the sums, so the gradient cannot overflow in low precision when the sums would. The
-        // per-row gradients are first divided by their largest magnitude and that scale is restored after the sums:
-        // dividing small gradients by n directly rounds them to zero in a narrow type (2^-12 / 8192 in Half), and
-        // the sum of those zeros lost the whole gradient.
+        // ∂L/∂coefficients = X^T * ∂L/∂y_pred and ∂L/∂intercept = sum(∂L/∂y_pred). The loss gradient already
+        // includes the loss's own 1/n (MeanSquaredErrorLoss returns 2 r / n), so dividing by input.Rows again
+        // returned a gradient n times too small (issue #2976). For a narrow type (Half) the sums are still taken
+        // over per-row gradients divided by their largest magnitude AND by n, so every partial sum is bounded by
+        // max|x| and cannot overflow where the result itself would not; the scale is restored afterwards by
+        // multiplying by the peak first and by n last, so only a result that is itself out of range overflows.
+        // Dividing by the peak before n also keeps small gradients from rounding to zero (2^-12 / 8192 is 0 in Half).
         T peak = Engine.TensorMaxValue(Engine.TensorAbs(predictionGradient));
         bool rescale = NumOps.GreaterThan(peak, NumOps.Zero) && !NumOps.IsInfinity(peak);
-        var normalized = rescale ? Engine.TensorDivideScalar(predictionGradient, peak) : predictionGradient;
-        var scaledGradient = Engine.TensorDivideScalar(normalized, NumOps.FromDouble(input.Rows));
+        T rowCount = NumOps.FromDouble(input.Rows);
+        var scaledGradient = rescale
+            ? Engine.TensorDivideScalar(Engine.TensorDivideScalar(predictionGradient, peak), rowCount)
+            : predictionGradient;
         var weightGradient = Engine.Reshape(
             Engine.TensorMatMul(
                 Engine.TensorTranspose(Tensor<T>.FromMatrix(input)),
@@ -341,7 +403,9 @@ public partial class VectorModel<T> : ModelBase<T, Matrix<T>, Vector<T>>, IInter
         var interceptGradient = new Tensor<T>(new[] { 1 });
         Engine.TensorFill(interceptGradient, Engine.TensorSum(scaledGradient));
         var gradient = Engine.TensorConcatenate(new[] { weightGradient, interceptGradient }, 0);
-        return (rescale ? Engine.TensorMultiplyScalar(gradient, peak) : gradient).ToVector();
+        return (rescale
+            ? Engine.TensorMultiplyScalar(Engine.TensorMultiplyScalar(gradient, peak), rowCount)
+            : gradient).ToVector();
     }
 
     /// <summary>

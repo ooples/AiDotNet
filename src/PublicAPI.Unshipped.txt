@@ -28410,3 +28410,8 @@ AiDotNet.Diffusion.Schedulers.DPMSolverSDEScheduler<T>.ScaleModelInput(AiDotNet.
 *REMOVED*AiDotNet.Audio.Features.ChromaOptions.NumOctaves.get -> int
 *REMOVED*AiDotNet.Audio.Features.ChromaOptions.NumOctaves.set -> void
 override AiDotNet.ComputerVision.Segmentation.Common.SegmentationModelBase<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.AnomalyDetection.DistanceBased.LDCOFDetector<T>.LDCOFDetector(int numClusters = 8, int numNeighbors = 10, double contamination = 0.1, int randomSeed = 42) -> void
+*REMOVED*AiDotNet.AnomalyDetection.DistanceBased.LDCOFDetector<T>.NumNeighbors.get -> int
+AiDotNet.AnomalyDetection.DistanceBased.LDCOFDetector<T>.Alpha.get -> double
+AiDotNet.AnomalyDetection.DistanceBased.LDCOFDetector<T>.Beta.get -> double
+AiDotNet.AnomalyDetection.DistanceBased.LDCOFDetector<T>.LDCOFDetector(int numClusters = 8, double alpha = 0.9, double beta = 5, double contamination = 0.1, int randomSeed = 42) -> void

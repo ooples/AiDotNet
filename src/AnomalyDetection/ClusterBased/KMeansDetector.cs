@@ -46,10 +46,13 @@ public partial class KMeansDetector<T> : AnomalyDetectorBase<T>
 {
     private readonly int _k;
     private readonly int _maxIterations;
+    // Centroids of the clusters that score points: every k-means cluster with at least two members.
     [AiDotNet.Attributes.FittedParameter]
     private Matrix<T>? _centroids;
-    private int[]? _clusterSizes;
-    private int _totalSamples;
+
+    /// <inheritdoc/>
+    /// <remarks>Version 1: the score is the distance to the nearest centroid (no unitless size penalty).</remarks>
+    private protected override int ScoringVersion => 1;
 
     /// <summary>
     /// Gets the number of clusters.
@@ -99,9 +102,22 @@ public partial class KMeansDetector<T> : AnomalyDetectorBase<T>
                 nameof(X));
         }
 
-        // Run K-Means clustering and compute cluster sizes
-        _totalSamples = X.Rows;
-        _centroids = RunKMeans(X, out _clusterSizes);
+        // Run K-Means clustering. A cluster with a single member is that training point itself, so it
+        // would score the point 0 however isolated it is; a normal pattern needs at least two members.
+        // Only those clusters score points (all of them when every cluster is a singleton).
+        var centroids = AnomalyTensorOps.ToTensor(RunKMeans(X, out int[] clusterSizes));
+        var patterns = new List<int>(clusterSizes.Length);
+        for (int c = 0; c < clusterSizes.Length; c++)
+        {
+            if (clusterSizes[c] >= 2)
+            {
+                patterns.Add(c);
+            }
+        }
+
+        _centroids = patterns.Count > 0 && patterns.Count < clusterSizes.Length
+            ? AnomalyTensorOps.SelectRows(centroids, patterns.ToArray()).ToMatrix()
+            : centroids.ToMatrix();
 
         // Calculate scores for training data to set threshold
         var trainingScores = ScoreAnomaliesInternal(X);
@@ -127,29 +143,10 @@ public partial class KMeansDetector<T> : AnomalyDetectorBase<T>
             throw new InvalidOperationException("Model not properly fitted.");
         }
 
-        var engine = Engine;
-        int k = centroids.Rows;
-
-        // Distance to the nearest centroid (first on ties) and that cluster
+        // Distance to the nearest centroid. It is in the units of the data, so rescaling every feature
+        // by c rescales every score by c and leaves the ranking and the labels unchanged.
         var distances = AnomalyTensorOps.PairwiseDistances(AnomalyTensorOps.ToTensor(X), AnomalyTensorOps.ToTensor(centroids));
-        var nearestCluster = AnomalyTensorOps.FirstArgMinRows(distances);
-        var minDist = engine.TensorAmin(distances, new[] { 1 }, false);
-
-        // Weight the distance by inverse cluster size fraction.
-        // Points in small clusters (e.g., a singleton outlier that became its own centroid)
-        // get amplified scores. A point with distance 0 in a singleton cluster gets
-        // a high score because being in a tiny cluster is itself anomalous.
-        var sizes = _clusterSizes != null
-            ? Tensor<int>.FromVector(Vector<int>.Wrap(_clusterSizes), new[] { k }).Cast<T>()
-            : Tensor<T>.CreateZeros(new[] { k });
-        var fractions = engine.TensorDivideScalar(sizes, NumOps.FromDouble(_totalSamples));
-        var clusterFraction = engine.TensorWhere(engine.TensorGreaterThan(sizes, NumOps.Zero), fractions,
-            Tensor<T>.CreateOnes(new[] { k }));
-
-        // Score = distance + penalty for small clusters
-        // The penalty term ensures singleton cluster members get high scores even with distance 0
-        var smallClusterPenalty = engine.ScalarMinusTensor(NumOps.One, engine.TensorGather(clusterFraction, nearestCluster, 0));
-        return engine.TensorAdd(minDist, smallClusterPenalty).ToVector();
+        return Engine.TensorAmin(distances, new[] { 1 }, false).ToVector();
     }
 
     private Matrix<T> RunKMeans(Matrix<T> X, out int[] clusterSizes)

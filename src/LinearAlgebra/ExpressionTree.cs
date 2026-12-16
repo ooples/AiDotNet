@@ -1297,6 +1297,27 @@ public partial class ExpressionTree<T, TInput, TOutput> : ModelBase<T, TInput, T
 
             throw new InvalidOperationException($"Cannot convert prediction vector to {typeof(TOutput).Name}.");
         }
+        else if (input is Vector<T> vector)
+        {
+            // A vector is a single example: evaluate the expression on that one row.
+            ValidateVectorFeatures(vector);
+            T prediction = Evaluate(vector);
+
+            if (prediction is TOutput typedScalar)
+            {
+                return typedScalar;
+            }
+            else if (typeof(TOutput) == typeof(Vector<T>))
+            {
+                return (TOutput)(object)new Vector<T>(new[] { prediction });
+            }
+            else if (typeof(TOutput) == typeof(object))
+            {
+                return (TOutput)(object)prediction;
+            }
+
+            throw new InvalidOperationException($"Cannot convert prediction {typeof(T).Name} to {typeof(TOutput).Name}.");
+        }
 
         throw new ArgumentException($"Unsupported input type: {input?.GetType().Name ?? "null"}. Expected Matrix<T>, Vector<T>, or Tensor<T>.");
     }

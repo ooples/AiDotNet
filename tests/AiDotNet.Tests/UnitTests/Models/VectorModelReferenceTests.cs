@@ -68,15 +68,17 @@ public class VectorModelReferenceTests
     [Fact]
     public void ComputeGradients_Half_SumsBeyondHalfRange_AreFinite()
     {
-        // 64 rows of x = 2048 predicting 2048 against a target of 2028. The MSE gradient is 2 * 20 / 64 = 0.625 per
-        // row, so X^T g = 81920 overflows Half before the 1/n; dividing first gives 1280 and 0.625.
+        // 64 rows of x = 1024 predicting 1024 against a target of 1004. The MSE gradient is 2 * 20 / 64 = 0.625 per
+        // row, so dL/dw = X^T g = 40960 and dL/db = 40, both representable in Half (max 65504). Summing the
+        // peak-normalized rows without the 1/n gives 64 * 1024 = 65536, which overflows Half, so the sums must be
+        // taken over rows divided by n and the n restored afterwards.
         const int rows = 64;
         var x = new Matrix<Half>(rows, 1);
         var target = new Vector<Half>(rows);
         for (int i = 0; i < rows; i++)
         {
-            x[i, 0] = (Half)2048;
-            target[i] = (Half)2028;
+            x[i, 0] = (Half)1024;
+            target[i] = (Half)1004;
         }
 
         using var model = new VectorModel<Half>(new Vector<Half>(new[] { (Half)1 }));
@@ -84,16 +86,16 @@ public class VectorModelReferenceTests
         var gradients = model.ComputeGradients(x, target);
 
         Assert.Equal(2, gradients.Length);
-        Assert.Equal(1280.0, (double)gradients[0], 1.0);
-        Assert.Equal(0.625, (double)gradients[1], 1e-3);
+        Assert.Equal(40960.0, (double)gradients[0], 64.0);
+        Assert.Equal(40.0, (double)gradients[1], 0.05);
     }
 
     [Fact]
     public void ComputeGradients_Half_SmallGradientsSurviveTheAverage()
     {
         // 8192 rows of x = 1 predicting 0 against a target of -1. The MSE gradient is 2 * 1 / 8192 = 2^-12 per row,
-        // and (1/n) X^T g = 2^-12 as well. Dividing each row's 2^-12 by 8192 first gives 2^-25, which is 0 in Half,
-        // so the whole gradient came back as 0.
+        // so X^T g = 8192 * 2^-12 = 2 (the gradient of mean((Xw + b - y)^2) = 2 * mean(r)). Dividing each row's
+        // 2^-12 by 8192 before normalizing gives 2^-25, which is 0 in Half, so the whole gradient came back as 0.
         const int rows = 8192;
         var x = new Matrix<Half>(rows, 1);
         var target = new Vector<Half>(rows);
@@ -107,7 +109,7 @@ public class VectorModelReferenceTests
 
         var gradients = model.ComputeGradients(x, target);
 
-        double expected = 1.0 / 4096;
+        double expected = 2.0;
         Assert.Equal(2, gradients.Length);
         Assert.Equal(expected, (double)gradients[0], expected * 0.02);
         Assert.Equal(expected, (double)gradients[1], expected * 0.02);

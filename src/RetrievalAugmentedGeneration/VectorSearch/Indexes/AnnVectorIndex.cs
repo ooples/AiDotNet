@@ -102,6 +102,9 @@ namespace AiDotNet.RetrievalAugmentedGeneration.VectorSearch.Indexes
         private readonly int _ksub;
         private readonly int _seed;
         private readonly bool _requiresTraining;
+        // Raw inner product over a PQ / IVF-PQ index: the compressed index is built under L2 and searched with a
+        // scaled query, then candidates are re-ranked by exact inner product (see the constructor comment).
+        private readonly bool _innerProductViaL2;
         private readonly INumericOperations<T> _numOps;
 
         // Live vectors are the source of truth for lazy (re)builds; insertion order gives deterministic ordinals.
@@ -117,6 +120,18 @@ namespace AiDotNet.RetrievalAugmentedGeneration.VectorSearch.Indexes
         // pure additions are appended incrementally instead.
         private bool _needsRebuild = true;
         private IDirectGpuBackend? _gpu;
+        // Largest L2 norm among the indexed vectors; sets the query scale for the inner-product-via-L2 path.
+        private double _maxNorm;
+
+        // Query scale (relative to the largest stored norm) for the inner-product-via-L2 search. With
+        // q' = lambda * q, ||q' - x||^2 = lambda^2 ||q||^2 - 2 lambda <q, x> + ||x||^2, so L2 order over the
+        // encoded vectors equals inner-product order up to a norm bias of at most ||x||^2 / (2 lambda); with
+        // lambda ||q|| = 100 * max||x|| that bias is <= 0.5% of the largest possible score, while the float32
+        // rounding of the scaled distances stays around 1e-5 relative.
+        private const double InnerProductQueryScale = 100.0;
+
+        // Candidates fetched from the compressed index per requested result before the exact inner-product re-rank.
+        private const int InnerProductRerankFactor = 4;
 
         /// <summary>Number of full (re)builds of the underlying <see cref="AnnIndex"/> performed so far. Test/telemetry hook.</summary>
         internal int RebuildCount { get; private set; }
@@ -168,9 +183,27 @@ namespace AiDotNet.RetrievalAugmentedGeneration.VectorSearch.Indexes
             // ||q-x||^2 = 2 - 2<q,x>, so L2-nearest is exactly cosine-nearest, and — critically — L2 keeps
             // the PQ/IVF Lloyd's k-means CONSISTENT (assignment metric matches the Euclidean-mean centroid
             // update). Training PQ codebooks under inner product (assign by max-IP, update by mean) produces
-            // near-useless sub-quantizers, which collapsed PQ/IVFPQ recall (benchmarked 0.04-0.45). Only a
-            // raw (un-normalized) inner-product metric actually uses the IP path.
-            _annMetric = metric == AnnVectorMetric.InnerProduct ? AnnPrimitives.MetricInnerProduct : AnnPrimitives.MetricL2;
+            // near-useless sub-quantizers, which collapsed PQ/IVFPQ recall (benchmarked 0.04-0.45).
+            //
+            // Raw inner product has the same problem for PQ and IVF-PQ (issue #2976: recall@10 0.22 / 0.008 vs
+            // faiss 0.62), because AnnIndex also ENCODES PQ codes by max inner product and scores IVF-PQ as
+            // <q - c, r> instead of <q, c> + <q, r>. faiss instead trains and encodes with L2 whatever the search
+            // metric, and only scores with the inner product. We reproduce that here without touching AnnIndex:
+            // the PQ / IVF-PQ index is built with L2 (L2 k-means, L2 encoding, L2 coarse assignment), and each
+            // query is scaled to lambda * q with lambda ||q|| = InnerProductQueryScale * max||x||. Then
+            // ||lambda q - x_hat||^2 = lambda^2 ||q||^2 - 2 lambda <q, x_hat> + ||x_hat||^2, so the L2 ADC order is
+            // the inner-product ADC order <q, x_hat> (IVF-PQ: x_hat = c + r_hat, so this is <q, c> + <q, r_hat>,
+            // comparable across lists, and the coarse probe picks the lists with the largest <q, c>) up to a norm
+            // bias of at most 0.5% of the largest score. Because the scaled L2 distance cannot be turned back into
+            // <q, x_hat> without ||x_hat||, the top InnerProductRerankFactor * k candidates are re-ranked by the
+            // exact inner product against the stored vectors (as faiss's IndexRefineFlat does), so the returned
+            // scores are true inner products, best first. Flat and IVF store raw vectors, so they keep the exact
+            // inner-product path.
+            _innerProductViaL2 = metric == AnnVectorMetric.InnerProduct
+                && (indexType == AnnVectorIndexType.Pq || indexType == AnnVectorIndexType.IvfPq);
+            _annMetric = metric == AnnVectorMetric.InnerProduct && !_innerProductViaL2
+                ? AnnPrimitives.MetricInnerProduct
+                : AnnPrimitives.MetricL2;
             _nlist = nlist;
             _nprobe = nprobe;
             _m = m;
@@ -255,6 +288,8 @@ namespace AiDotNet.RetrievalAugmentedGeneration.VectorSearch.Indexes
             if (_index == null || _ordinalToId == null) return new List<(string Id, T Score)>();
 
             var q = ToFloat(query);
+            if (_innerProductViaL2) return SearchInnerProductViaL2(q, k);
+
             var (ids, distances) = _index.Search(q, k);
 
             var results = new List<(string Id, T Score)>(ids.Length);
@@ -265,6 +300,53 @@ namespace AiDotNet.RetrievalAugmentedGeneration.VectorSearch.Indexes
                 results.Add((_ordinalToId[ordinal], ToScore(distances[i])));
             }
             return results;
+        }
+
+        /// <summary>
+        /// Inner-product search over an L2-built PQ / IVF-PQ index: scaled-query L2 ADC candidate generation,
+        /// then an exact inner-product re-rank of the candidates (see the constructor comment).
+        /// </summary>
+        private List<(string Id, T Score)> SearchInnerProductViaL2(float[] q, int k)
+        {
+            var index = _index;
+            var ordinalToId = _ordinalToId;
+            if (index == null || ordinalToId == null) return new List<(string Id, T Score)>();
+
+            double qNorm = Math.Sqrt(Dot(q, q));
+            var scaled = q;
+            if (qNorm > 0.0 && _maxNorm > 0.0)
+            {
+                double lambda = InnerProductQueryScale * _maxNorm / qNorm;
+                scaled = new float[q.Length];
+                for (int i = 0; i < q.Length; i++)
+                    scaled[i] = (float)(q[i] * lambda);
+            }
+
+            int pool = (int)Math.Min((long)k * InnerProductRerankFactor, ordinalToId.Count);
+            var (ids, _) = index.Search(scaled, pool);
+
+            var candidates = new List<(string Id, double Score, int Rank)>(ids.Length);
+            for (int i = 0; i < ids.Length; i++)
+            {
+                int ordinal = (int)ids[i];
+                if (ordinal < 0 || ordinal >= ordinalToId.Count) continue;
+                var id = ordinalToId[ordinal];
+                candidates.Add((id, Dot(q, _vectors[id]), candidates.Count));
+            }
+
+            // Best-first by exact inner product; ties keep the compressed-index order.
+            var results = new List<(string Id, T Score)>(Math.Min(k, candidates.Count));
+            foreach (var c in candidates.OrderByDescending(c => c.Score).ThenBy(c => c.Rank).Take(k))
+                results.Add((c.Id, _numOps.FromDouble(c.Score)));
+            return results;
+        }
+
+        private static double Dot(float[] a, float[] b)
+        {
+            double sum = 0.0;
+            for (int i = 0; i < a.Length; i++)
+                sum += (double)a[i] * b[i];
+            return sum;
         }
 
         /// <summary>
@@ -287,6 +369,7 @@ namespace AiDotNet.RetrievalAugmentedGeneration.VectorSearch.Indexes
                     var id = _order[i];
                     _index.Add(i, _vectors[id]);
                     _ordinalToId.Add(id);
+                    _maxNorm = Math.Max(_maxNorm, Math.Sqrt(Dot(_vectors[id], _vectors[id])));
                     IncrementalAddCount++;
                 }
                 _dirty = false;
@@ -315,11 +398,15 @@ namespace AiDotNet.RetrievalAugmentedGeneration.VectorSearch.Indexes
             }
 
             var ordinalToId = new List<string>(live.Count);
+            double maxNorm = 0.0;
             for (int i = 0; i < live.Count; i++)
             {
-                idx.Add(i, _vectors[live[i]]);
+                var vec = _vectors[live[i]];
+                idx.Add(i, vec);
                 ordinalToId.Add(live[i]);
+                maxNorm = Math.Max(maxNorm, Math.Sqrt(Dot(vec, vec)));
             }
+            _maxNorm = maxNorm;
 
             _index = idx;
             _ordinalToId = ordinalToId;
