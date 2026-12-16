@@ -428,6 +428,19 @@ public abstract partial class SegmentationModelBase<T> : NeuralNetworkBase<T>, I
     }
 
     /// <summary>
+    /// Runs the training forward and resamples its logits to the input's spatial resolution, as
+    /// <see cref="Predict"/> does.
+    /// </summary>
+    /// <remarks>
+    /// A training target is shaped like <see cref="Predict"/>'s output, <c>[classes, H, W]</c>. Without the same
+    /// resampling here, a decoder that predicts on a coarser grid trained against a target it cannot match
+    /// ("Tensor shapes must match. Got [1, 4, 128, 128] and [1, 4, 4, 4]"). The resampling is tape-tracked, and it
+    /// returns logits already at the input size unchanged.
+    /// </remarks>
+    public override Tensor<T> ForwardForTraining(Tensor<T> input)
+        => ResampleToInputResolution(input, base.ForwardForTraining(input));
+
+    /// <summary>
     /// Whether <see cref="Predict"/> resamples a <c>[B, classes, h, w]</c> output to the input's <c>H x W</c>.
     /// False for models whose output is not an image-aligned map (per-point logits of point-cloud models).
     /// </summary>
