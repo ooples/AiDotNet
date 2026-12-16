@@ -105,7 +105,7 @@ public class RiskAndPortfolioClosedFormTests
     }
 
     [Fact]
-    public void NeuralVaRReadsItsNetworkAndRefusesExpectedShortfall()
+    public void NeuralVaRReadsItsVaRAndShortfallHeads()
     {
         var model = new NeuralVaR<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(
             inputType: AiDotNet.Enums.InputType.OneDimensional,
@@ -121,6 +121,9 @@ public class RiskAndPortfolioClosedFormTests
         for (int j = 0; j < 4; j++) window[0, j] = 0.01 * (j + 2 - 3);
         Assert.Equal(model.Predict(window)[0, 0], model.CalculateVaR(returns, weights), 12);
 
-        Assert.Throws<NotSupportedException>(() => model.CalculateCVaR(returns, weights));
+        // The expected shortfall is the second (shortfall) head of the same forward pass.
+        double shortfall = model.CalculateCVaR(returns, weights);
+        Assert.False(double.IsNaN(shortfall));
+        Assert.NotEqual(model.CalculateVaR(returns, weights), shortfall);
     }
 }

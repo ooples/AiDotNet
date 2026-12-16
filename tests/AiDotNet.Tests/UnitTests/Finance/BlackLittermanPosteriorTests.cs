@@ -150,9 +150,67 @@ public class BlackLittermanPosteriorTests
     }
 
     [Fact]
-    public void WithoutACovarianceTheAllocationIsRefused()
+    public void LedoitWolfCovarianceMatchesSklearn()
+    {
+        // sklearn LedoitWolf().fit(X).covariance_ / .shrinkage_ for X below (6 observations of 3 assets), computed by a
+        // line-for-line transcription of sklearn.covariance.ledoit_wolf_shrinkage and ledoit_wolf (assume_centered=False)
+        // in exact rational arithmetic, rounded once to double.
+        double[] x =
+        {
+            0.010, -0.020, 0.005,
+            0.015, 0.010, -0.010,
+            -0.005, 0.020, 0.000,
+            0.020, -0.010, 0.015,
+            0.000, 0.005, -0.005,
+            -0.010, 0.015, 0.010,
+        };
+        double[] expected =
+        {
+            0.0001227092033801933, -5.0747625278424246e-05, 2.1144843866010103e-06,
+            -5.0747625278424246e-05, 0.00016358923485447951, -2.3259328252611113e-05,
+            2.1144843866010103e-06, -2.3259328252611113e-05, 0.00010050711732088271,
+        };
+        const double expectedShrinkage = 0.4925237472157576;
+
+        double[] covariance = BlackLittermanNeural<double>.LedoitWolfCovariance(x, 6, 3, out double shrinkage);
+
+        Assert.Equal(expectedShrinkage, shrinkage, 12);
+        for (int k = 0; k < expected.Length; k++)
+            Assert.Equal(expected[k], covariance[k], 14);
+    }
+
+    [Fact]
+    public void FromMarketDataAloneTheCovarianceIsTheLedoitWolfEstimate()
+    {
+        // Before the fix the one-argument overload threw NotSupportedException.
+        const int observations = 12;
+        var random = new Random(2978);
+        var history = new double[observations * Assets];
+        for (int k = 0; k < history.Length; k++) history[k] = 0.02 * (random.NextDouble() - 0.5);
+        var marketData = new Tensor<double>(history, new[] { observations, Assets });
+
+        var model = new BlackLittermanNeural<double>();
+        var weights = model.OptimizePortfolio(marketData);
+
+        double[] shrunk = BlackLittermanNeural<double>.LedoitWolfCovariance(history, observations, Assets, out _);
+        var equal = new double[Assets];
+        for (int i = 0; i < Assets; i++) equal[i] = 1.0 / Assets;
+        var explicitWeights = model.OptimizePortfolio(
+            marketData, new Tensor<double>(shrunk, new[] { Assets, Assets }), new Tensor<double>(equal, new[] { Assets }));
+
+        double sum = 0.0;
+        for (int i = 0; i < Assets; i++)
+        {
+            Assert.Equal(explicitWeights[i], weights[i], 12);
+            sum += weights[i];
+        }
+        Assert.Equal(1.0, sum, 12);
+    }
+
+    [Fact]
+    public void ASingleObservationCannotEstimateTheCovariance()
     {
         var model = new BlackLittermanNeural<double>();
-        Assert.Throws<NotSupportedException>(() => model.OptimizePortfolio(new Tensor<double>(new[] { 1, 10 })));
+        Assert.Throws<ArgumentException>(() => model.OptimizePortfolio(new Tensor<double>(new[] { 1, 10 })));
     }
 }

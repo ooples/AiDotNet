@@ -189,16 +189,19 @@ public static partial class LayerHelper<T>
             ? hiddenLayerSize
             : checked(inputSize * 2);
 
-        ValidateLayerParameters(hiddenLayerCount, resolvedHiddenLayerSize, 1);
+        ValidateLayerParameters(hiddenLayerCount, resolvedHiddenLayerSize, 2);
 
         // Barrera et al.'s reference implementation uses a feed-forward
-        // quantile regressor with Softplus hidden units and an affine scalar
-        // output. Its default hidden stack has three layers of width 2*input;
-        // callers can still override both values through NeuralVaROptions.
+        // quantile regressor with Softplus hidden units and an affine output.
+        // Its default hidden stack has three layers of width 2*input; callers
+        // can still override both values through NeuralVaROptions. The output
+        // holds two affine heads, [VaR, expected shortfall]: the paper's second
+        // step regresses the expected shortfall on the same features, and
+        // NeuralVaR trains both jointly (RiskModelBase.JointQuantileShortfallLoss).
         var layers = new List<ILayer<T>>(hiddenLayerCount + 1);
         for (int i = 0; i < hiddenLayerCount; i++)
             layers.Add(new DenseLayer<T>(resolvedHiddenLayerSize, new SoftPlusActivation<T>() as IActivationFunction<T>));
-        layers.Add(new DenseLayer<T>(1, new IdentityActivation<T>() as IActivationFunction<T>));
+        layers.Add(new DenseLayer<T>(2, new IdentityActivation<T>() as IActivationFunction<T>));
 
         ChainResolveLazyLayers(layers, new[] { inputSize });
         return layers;

@@ -398,6 +398,50 @@ public abstract partial class RiskModelBase<T> : FinancialModelBase<T>, IRiskMod
         return new Tensor<double>(recent, new[] { 1, window }).Cast<T>();
     }
 
+    /// <summary>Column <paramref name="head"/> of a network output whose last axis holds the [VaR, expected shortfall]
+    /// heads, keeping the other axes (an engine slice, so it is on the gradient tape).</summary>
+    private protected Tensor<T> RiskHead(Tensor<T> heads, int head)
+    {
+        int rank = heads.Rank;
+        var start = new int[rank];
+        var length = heads.Shape.ToArray();
+        start[rank - 1] = head;
+        length[rank - 1] = 1;
+        return Engine.TensorSlice(heads, start, length);
+    }
+
+    /// <summary>
+    /// The joint VaR / expected-shortfall training loss for a two-head network output [rows, 2]:
+    /// <c>quantileLoss(v, L) + shortfallLoss(e, sg[v] + (L − sg[v])⁺ / (1 − α))</c>.
+    /// </summary>
+    /// <remarks>
+    /// The VaR head v minimizes the pinball loss at α and so converges to the conditional α-quantile. The shortfall
+    /// head e regresses the Rockafellar-Uryasev variable with v held fixed (sg stops the gradient); at the true
+    /// quantile its conditional mean is the conditional expected shortfall E[L | L ≥ VaR_α, x] (Rockafellar and
+    /// Uryasev 2000; the two-step estimator of Barrera et al.). Shared by every model that learns both.
+    /// </remarks>
+    private protected Tensor<T> JointQuantileShortfallLoss(
+        Tensor<T> heads, Tensor<T> target, ILossFunction<T> quantileLoss, ILossFunction<T> shortfallLoss)
+    {
+        var valueAtRisk = RiskHead(heads, 0);
+        var shortfall = RiskHead(heads, 1);
+        if (target.Length != valueAtRisk.Length)
+            throw new ArgumentException(
+                $"{GetType().Name} trains on one loss per input row: {valueAtRisk.Length} rows, {target.Length} targets.",
+                nameof(target));
+        var loss = Engine.Reshape(target, valueAtRisk.Shape.ToArray());
+
+        var quantileTerm = quantileLoss.ComputeTapeLoss(valueAtRisk, loss);
+
+        var frozenVaR = Engine.StopGradient(valueAtRisk);
+        var excess = Engine.TensorReLU(Engine.TensorSubtract(loss, frozenVaR));
+        var shortfallTarget = Engine.StopGradient(
+            Engine.TensorAdd(frozenVaR, Engine.TensorMultiplyScalar(excess, NumOps.FromDouble(1.0 / (1.0 - _confidenceLevel)))));
+        var shortfallTerm = shortfallLoss.ComputeTapeLoss(shortfall, shortfallTarget);
+
+        return Engine.TensorAdd(quantileTerm, shortfallTerm);
+    }
+
     /// <summary>The portfolio losses −Σ_i w_i·r_(t,i), sorted ascending.</summary>
     private protected double[] SortedLosses(Tensor<T> portfolioReturns, Tensor<T> weights)
     {

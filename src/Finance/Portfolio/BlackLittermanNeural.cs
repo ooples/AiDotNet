@@ -160,17 +160,112 @@ public partial class BlackLittermanNeural<T> : PortfolioOptimizerBase<T>
     public const double DefaultTau = 0.05;
 
     /// <summary>
-    /// Not available without a covariance matrix: the Black-Litterman posterior blends the network's views with the
-    /// equilibrium returns δΣw_mkt, and both need Σ.
+    /// The Black-Litterman allocation when only the market data is at hand: the asset covariance is the Ledoit-Wolf
+    /// shrinkage estimate from the data's return history, and the equilibrium portfolio is equally weighted.
     /// </summary>
-    /// <param name="marketData">The network's input features.</param>
-    /// <exception cref="NotSupportedException">Always; call
-    /// <see cref="OptimizePortfolio(Tensor{T}, Tensor{T}, Tensor{T}, double, double)"/> with the asset covariance
-    /// and market weights.</exception>
+    /// <param name="marketData">The asset return history, [observations, features] with at least two observations;
+    /// the first <c>NumAssets</c> columns are the asset returns. It is also the network's input, whose last row gives
+    /// the views.</param>
+    /// <returns>The posterior weights, summing to 1.</returns>
+    /// <remarks>
+    /// <para>
+    /// The sample covariance of a short history is noisy and often singular, so it is shrunk toward a scaled identity
+    /// with the Ledoit-Wolf (2004) optimal intensity, exactly as sklearn's <c>LedoitWolf</c> and PyPortfolioOpt's
+    /// <c>CovarianceShrinkage.ledoit_wolf</c> do; the shrunk matrix is always positive definite. Without
+    /// market-capitalization data the equilibrium weights are 1/N. Pass both explicitly with
+    /// <see cref="OptimizePortfolio(Tensor{T}, Tensor{T}, Tensor{T}, double, double)"/> to override either.
+    /// </para>
+    /// </remarks>
     public override Vector<T> OptimizePortfolio(Tensor<T> marketData)
-        => throw new NotSupportedException(
-            "The Black-Litterman posterior needs the asset covariance and the market-capitalization weights. Call " +
-            "OptimizePortfolio(marketData, covariance, marketWeights).");
+    {
+        if (marketData is null) throw new ArgumentNullException(nameof(marketData));
+        int n = _options.NumAssets;
+        int rows = marketData.Rank >= 2 ? marketData.Length / marketData.Shape[marketData.Rank - 1] : 1;
+        int columns = marketData.Rank >= 2 ? marketData.Shape[marketData.Rank - 1] : marketData.Length;
+        if (rows < 2 || columns < n)
+            throw new ArgumentException(
+                $"Estimating the covariance needs a return history of at least 2 observations of the {n} assets " +
+                $"([observations, >= {n}]); got [{string.Join(", ", marketData.Shape.ToArray())}].",
+                nameof(marketData));
+
+        double[] data = marketData.Contiguous().Cast<double>().ToArray();
+        var returns = new double[rows * n];
+        for (int r = 0; r < rows; r++)
+            Array.Copy(data, r * columns, returns, r * n, n);
+
+        double[] covariance = LedoitWolfCovariance(returns, rows, n, out _);
+        var market = new double[n];
+        for (int i = 0; i < n; i++) market[i] = 1.0 / n;
+
+        return OptimizePortfolio(
+            marketData,
+            new Tensor<double>(covariance, new[] { n, n }).Cast<T>(),
+            new Tensor<double>(market, new[] { n }).Cast<T>());
+    }
+
+    /// <summary>
+    /// The Ledoit-Wolf shrunk covariance of <paramref name="samples"/> ([rows, features], row-major), as sklearn's
+    /// <c>LedoitWolf(assume_centered=False)</c>: <c>(1 − s)·S + s·μ·I</c>, with S the maximum-likelihood sample
+    /// covariance (divisor <c>rows</c>), μ = tr(S)/p and s the Ledoit-Wolf (2004) optimal intensity.
+    /// </summary>
+    internal static double[] LedoitWolfCovariance(double[] samples, int rows, int features, out double shrinkage)
+    {
+        int p = features;
+        var centered = new double[rows * p];
+        for (int j = 0; j < p; j++)
+        {
+            double mean = 0.0;
+            for (int r = 0; r < rows; r++) mean += samples[(r * p) + j];
+            mean /= rows;
+            for (int r = 0; r < rows; r++) centered[(r * p) + j] = samples[(r * p) + j] - mean;
+        }
+
+        // S = XᵀX / n and Σ_ij (Σ_k x_ki² x_kj²), sklearn's beta_.
+        var scatter = new double[p * p];
+        double fourthMoments = 0.0;
+        for (int i = 0; i < p; i++)
+        {
+            for (int j = 0; j < p; j++)
+            {
+                double cross = 0.0, squares = 0.0;
+                for (int r = 0; r < rows; r++)
+                {
+                    double a = centered[(r * p) + i], b = centered[(r * p) + j];
+                    cross += a * b;
+                    squares += a * a * b * b;
+                }
+                scatter[(i * p) + j] = cross;
+                fourthMoments += squares;
+            }
+        }
+
+        var empirical = new double[p * p];
+        double trace = 0.0, squaredScatter = 0.0;
+        for (int k = 0; k < empirical.Length; k++)
+        {
+            empirical[k] = scatter[k] / rows;
+            squaredScatter += scatter[k] * scatter[k];
+        }
+        for (int i = 0; i < p; i++) trace += empirical[(i * p) + i];
+        double mu = trace / p;
+
+        // sklearn.covariance.ledoit_wolf_shrinkage.
+        double delta = squaredScatter / ((double)rows * rows);
+        double beta = (1.0 / ((double)p * rows)) * ((fourthMoments / rows) - delta);
+        delta = (delta - (2.0 * mu * trace) + (p * mu * mu)) / p;
+        beta = Math.Min(beta, delta);
+        shrinkage = beta == 0.0 ? 0.0 : beta / delta;
+
+        var shrunk = new double[p * p];
+        for (int i = 0; i < p; i++)
+        {
+            for (int j = 0; j < p; j++)
+                shrunk[(i * p) + j] = (1.0 - shrinkage) * empirical[(i * p) + j];
+            shrunk[(i * p) + i] += shrinkage * mu;
+        }
+
+        return shrunk;
+    }
 
     /// <summary>
     /// The Black-Litterman allocation with the network's views: the posterior expected returns of He and Litterman

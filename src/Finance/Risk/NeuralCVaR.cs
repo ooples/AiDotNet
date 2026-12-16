@@ -300,21 +300,10 @@ public partial class NeuralCVaR<T> : RiskModelBase<T>
                 $"it produced shape [{string.Join(", ", heads.Shape.ToArray())}].");
     }
 
-    /// <summary>Column <paramref name="head"/> of the heads tensor, keeping every leading axis.</summary>
-    private Tensor<T> Head(Tensor<T> heads, int head)
-    {
-        int rank = heads.Rank;
-        var start = new int[rank];
-        var length = heads.Shape.ToArray();
-        start[rank - 1] = head;
-        length[rank - 1] = 1;
-        return Engine.TensorSlice(heads, start, length);
-    }
-
     /// <inheritdoc/>
     /// <remarks>The prediction is the expected-shortfall head; the VaR head is read by <see cref="CalculateVaR"/>.</remarks>
     protected override Tensor<T> ForecastNative(Tensor<T> input, double[]? quantiles)
-        => Head(ForwardHeads(input), 1);
+        => RiskHead(ForwardHeads(input), 1);
 
     /// <inheritdoc/>
     /// <remarks>
@@ -336,26 +325,7 @@ public partial class NeuralCVaR<T> : RiskModelBase<T>
             : null;
 
     private Tensor<T> JointLoss(Tensor<T> input, Tensor<T> target)
-    {
-        var heads = ForwardHeads(input);
-        var valueAtRisk = Head(heads, 0);
-        var shortfall = Head(heads, 1);
-        if (target.Length != valueAtRisk.Length)
-            throw new ArgumentException(
-                $"NeuralCVaR trains on one loss per input row: {valueAtRisk.Length} rows, {target.Length} targets.",
-                nameof(target));
-        var loss = Engine.Reshape(target, valueAtRisk.Shape.ToArray());
-
-        var quantileTerm = _quantileLoss.ComputeTapeLoss(valueAtRisk, loss);
-
-        var frozenVaR = Engine.StopGradient(valueAtRisk);
-        var excess = Engine.TensorReLU(Engine.TensorSubtract(loss, frozenVaR));
-        var shortfallTarget = Engine.StopGradient(
-            Engine.TensorAdd(frozenVaR, Engine.TensorMultiplyScalar(excess, NumOps.FromDouble(1.0 / (1.0 - _confidenceLevel)))));
-        var shortfallTerm = _lossFunction.ComputeTapeLoss(shortfall, shortfallTarget);
-
-        return Engine.TensorAdd(quantileTerm, shortfallTerm);
-    }
+        => JointQuantileShortfallLoss(ForwardHeads(input), target, _quantileLoss, _lossFunction);
 
     #region NeuralNetworkBase Overrides
 

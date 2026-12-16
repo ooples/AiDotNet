@@ -300,14 +300,7 @@ internal static class FinanceModelTestFactory
                     var scenarios = FinanceTestHelpers.CreateScenarioMatrix<T>(scenarios: 3, assets: assets);
 
                     _ = riskModel.CalculateVaR(returns, weights);
-                    try
-                    {
-                        _ = riskModel.CalculateCVaR(returns, weights);
-                    }
-                    catch (NotSupportedException)
-                    {
-                        // A quantile-only model (NeuralVaR) cannot identify the expected shortfall and says so.
-                    }
+                    _ = riskModel.CalculateCVaR(returns, weights);
 
                     var stress = riskModel.StressTest(weights, scenarios);
                     Assert.NotNull(stress);
