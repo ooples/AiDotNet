@@ -56,10 +56,17 @@ public partial class RobustPCADetector<T> : AnomalyDetectorBase<T>
     private Matrix<T>? _lowRank;
     [AiDotNet.Attributes.FittedParameter]
     private Matrix<T>? _sparse;
+    // Orthonormal basis (rows, [rank, features]) of the row space of the low-rank component L.
+    [AiDotNet.Attributes.FittedParameter]
+    private Matrix<T>? _components;
     [Buffer]
     private Vector<T>? _mean;
     private int _nSamples;
     private int _nFeatures;
+
+    /// <inheritdoc/>
+    /// <remarks>Version 1: the residual off the low-rank subspace of L (was the distance to a shifted mean).</remarks>
+    private protected override int ScoringVersion => 1;
 
     /// <summary>
     /// Gets the lambda parameter (sparsity penalty).
@@ -130,11 +137,9 @@ public partial class RobustPCADetector<T> : AnomalyDetectorBase<T>
         // Run Robust PCA via ADMM
         SolveADMM(data, effectiveLambda);
 
-        // Calculate scores for training data to set threshold.
-        // Use isTrainingData: false so that the threshold is calibrated on the same
-        // scoring method that ScoreAnomalies() will use for new data. This ensures
-        // consistent score distributions between Fit and Predict.
-        var trainingScores = ScoreAnomaliesInternal(X, isTrainingData: false);
+        // Score the training rows with the same rule ScoreAnomalies uses (the residual off the
+        // low-rank subspace), so Threshold and ScoreAnomalies are on one scale.
+        var trainingScores = ScoreAnomaliesInternal(X);
         SetThresholdFromContamination(trainingScores);
 
         _isFitted = true;
@@ -152,6 +157,7 @@ public partial class RobustPCADetector<T> : AnomalyDetectorBase<T>
         var Y = Tensor<T>.CreateZeros(new[] { n, m }); // Dual variable
         _lowRank = lowRank.ToMatrix();
         _sparse = sparse.ToMatrix();
+        _components = null;
 
         // Guard against zero-norm inputs to avoid NaN/Inf
         T normL1 = engine.TensorSum(engine.TensorAbs(M));
@@ -164,12 +170,14 @@ public partial class RobustPCADetector<T> : AnomalyDetectorBase<T>
         T lambdaMuInv = NumOps.Multiply(lambda, muInv);
         T toleranceT = NumOps.FromDouble(_tolerance);
         T nm = NumOps.FromDouble(n * m);
+        var components = Tensor<T>.CreateZeros(new[] { 0, m });
 
         for (int iter = 0; iter < _maxIterations; iter++)
         {
             // Update L: singular value thresholding of M - S + Y / mu
             var scaledDual = engine.TensorMultiplyScalar(Y, muInv);
-            lowRank = SingularValueThreshold(engine.TensorAdd(engine.TensorSubtract(M, sparse), scaledDual), muInv);
+            lowRank = SingularValueThreshold(engine.TensorAdd(engine.TensorSubtract(M, sparse), scaledDual), muInv,
+                out components);
 
             // Update S: soft thresholding of M - L + Y / mu
             sparse = SoftThreshold(engine.TensorAdd(engine.TensorSubtract(M, lowRank), scaledDual), lambdaMuInv);
@@ -187,14 +195,20 @@ public partial class RobustPCADetector<T> : AnomalyDetectorBase<T>
 
         _lowRank = lowRank.ToMatrix();
         _sparse = sparse.ToMatrix();
+        // Rank 0 (everything went to S): the projection is zero, so the score is ||x - mean||.
+        _components = components.Shape[0] > 0 ? components.ToMatrix() : null;
     }
 
     // Singular value thresholding: U diag(max(s - tau, 0)) V^T from the (exact) thin SVD of M.
-    private Tensor<T> SingularValueThreshold(Tensor<T> M, T tau)
+    // `components` receives the right singular vectors whose thresholded singular value is
+    // positive: an orthonormal basis of the row space of the returned low-rank matrix.
+    private Tensor<T> SingularValueThreshold(Tensor<T> M, T tau, out Tensor<T> components)
     {
         var engine = Engine;
         var (U, S, Vh) = LinalgDispatch<T>.Svd(M, false);
         var thresholded = engine.TensorMax(engine.TensorSubtractScalar(S, tau), NumOps.Zero);
+        var kept = AnomalyTensorOps.NonzeroIndices(thresholded);
+        components = AnomalyTensorOps.SelectRows(Vh, kept);
         return engine.TensorMatMul(AnomalyTensorOps.MultiplyRow(U, thresholded), Vh);
     }
 
@@ -211,10 +225,14 @@ public partial class RobustPCADetector<T> : AnomalyDetectorBase<T>
     public override Vector<T> ScoreAnomalies(Matrix<T> X)
     {
         EnsureFitted();
-        return ScoreAnomaliesInternal(X, isTrainingData: false);
+        return ScoreAnomaliesInternal(X);
     }
 
-    private Vector<T> ScoreAnomaliesInternal(Matrix<T> X, bool isTrainingData)
+    // Robust PCA residual score (Candes et al. 2011): the norm of the centered row's component
+    // orthogonal to the low-rank subspace recovered by Principal Component Pursuit,
+    // || (x - mean) - P_L (x - mean) ||, where P_L projects onto the row space of L.
+    // Training rows and new rows use the same rule, so Fit's Threshold matches ScoreAnomalies.
+    private Vector<T> ScoreAnomaliesInternal(Matrix<T> X)
     {
         ValidateInput(X);
 
@@ -232,29 +250,17 @@ public partial class RobustPCADetector<T> : AnomalyDetectorBase<T>
         }
 
         var engine = Engine;
-        int rows = X.Rows;
-
-        // For new points, center the point and subtract the average low-rank row (the sparse estimate)
         var centered = AnomalyTensorOps.SubtractRow(AnomalyTensorOps.ToTensor(X), mean.AsTensor());
-        var lowRank = _lowRank;
-        var sparseEstimate = lowRank != null && _nSamples > 0
-            ? AnomalyTensorOps.SubtractRow(centered, engine.ReduceMean(AnomalyTensorOps.ToTensor(lowRank), new[] { 0 }, false))
-            : centered;
-        var score = engine.ReduceSum(engine.TensorSquare(sparseEstimate), new[] { 1 }, false);
-
-        // For training data, use the precomputed sparse component magnitude
-        var sparse = _sparse;
-        if (isTrainingData && sparse != null)
+        var residual = centered;
+        var components = _components;
+        if (components != null && components.Rows > 0)
         {
-            int covered = Math.Min(rows, _nSamples);
-            var sparseScore = engine.ReduceSum(engine.TensorSquare(
-                engine.TensorSlice(AnomalyTensorOps.ToTensor(sparse), new[] { 0, 0 }, new[] { covered, _nFeatures })), new[] { 1 }, false);
-            score = covered == rows
-                ? sparseScore
-                : engine.TensorConcatenate(new[] { sparseScore,
-                    engine.TensorSlice(score, new[] { covered }, new[] { rows - covered }) }, 0);
+            var basis = AnomalyTensorOps.ToTensor(components);
+            var coordinates = engine.TensorMatMul(centered, engine.TensorTranspose(basis));
+            residual = engine.TensorSubtract(centered, engine.TensorMatMul(coordinates, basis));
         }
 
+        var score = engine.ReduceSum(engine.TensorSquare(residual), new[] { 1 }, false);
         return engine.TensorSqrt(score).ToVector();
     }
 }
