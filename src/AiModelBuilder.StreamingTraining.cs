@@ -313,7 +313,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                             : peekInputs[0];
                     if (candidateInput is Tensor<T> sampleTensor)
                     {
-                        WarmupLazyModelWithSampleShape(neuralNet, sampleTensor._shape);
+                        WarmupLazyModelWithSampleShape(neuralNet, sampleTensor._shape,
+                            sampleIsModelInput: _preprocessingPipeline is not { IsFitted: false });
                     }
 
                     break;
@@ -352,7 +353,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         continue;
                     }
 
-                    if (peekInputs[0] is Tensor<T> sampleTensor)
+                    // Transformed by a fitted pipeline, as the single-rank warm-up does: the layers train on the
+                    // pipeline's output, and the raw sample can be a different width.
+                    var candidateInput = _preprocessingPipeline is { IsFitted: true } fittedPipe
+                        && fittedPipe.Transform(peekInputs[0]) is TInput transformedInput
+                            ? transformedInput
+                            : peekInputs[0];
+                    if (candidateInput is Tensor<T> sampleTensor)
                     {
                         rank0SampleShape = sampleTensor._shape;
                     }
@@ -364,7 +371,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             int[]? sharedShape = BroadcastIntShape(distBackend, rank0SampleShape, root: 0);
             if (sharedShape is { Length: > 0 } && localLazy == 1)
             {
-                WarmupLazyModelWithSampleShape(neuralNet, sharedShape);
+                WarmupLazyModelWithSampleShape(neuralNet, sharedShape,
+                    sampleIsModelInput: _preprocessingPipeline is not { IsFitted: false });
             }
 
             var remainingLazyFlag = new Vector<T>(1);
@@ -388,7 +396,17 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         neuralNet.ActiveMixedPrecisionContext?.ClearFp32SnapshotPool();
     }
 
-    private void WarmupLazyModelWithSampleShape(NeuralNetworks.NeuralNetworkBase<T> neuralNet, int[] sampleShape)
+    /// <summary>
+    /// Sizes the network's lazy layers with one forward pass on a zero sample of the given shape.
+    /// </summary>
+    /// <param name="neuralNet">The network whose lazy layers are sized.</param>
+    /// <param name="sampleShape">One sample's shape, without a batch dimension.</param>
+    /// <param name="sampleIsModelInput">
+    /// True when the sample is what training will feed the model (no preprocessing pipeline, or a fitted one applied to
+    /// it); a failed warm-up then fails the build when the sample's width disagrees with the declared input width,
+    /// instead of being logged and leaving layers sized for a width no batch has.
+    /// </param>
+    private void WarmupLazyModelWithSampleShape(NeuralNetworks.NeuralNetworkBase<T> neuralNet, int[] sampleShape, bool sampleIsModelInput)
     {
         if (_model is null || !typeof(TInput).IsAssignableFrom(typeof(Tensor<T>)))
         {
@@ -409,6 +427,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         try
         {
             _model.Predict((TInput)(object)dummyInput);
+        }
+        catch (Exception ex) when (
+            sampleIsModelInput
+            && ex is not OperationCanceledException
+            && ex is not OutOfMemoryException
+            && DeclaredInputWidthMismatch(neuralNet, batchShape, ex) is { } widthMismatch)
+        {
+            throw widthMismatch;
         }
         catch (Exception ex) when (
             ex is not OperationCanceledException
