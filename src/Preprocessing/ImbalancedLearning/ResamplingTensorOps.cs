@@ -44,6 +44,31 @@ internal static class ResamplingTensorOps
         return counts;
     }
 
+    /// <summary>
+    /// The minority class: the class with the fewest samples, ties going to the smallest label (imbalanced-learn
+    /// takes the first minimum over the sorted classes of <c>np.unique</c>).
+    /// </summary>
+    public static T MinorityClass<T>(NumericDictionary<T, int> counts)
+    {
+        var comparer = Comparer<T>.Default;
+        using var e = counts.GetEnumerator();
+        if (!e.MoveNext())
+            throw new InvalidOperationException("Cannot find the minority class of an empty label vector.");
+        T best = e.Current.Key;
+        int bestCount = e.Current.Value;
+        while (e.MoveNext())
+        {
+            var kvp = e.Current;
+            if (kvp.Value < bestCount || (kvp.Value == bestCount && comparer.Compare(kvp.Key, best) < 0))
+            {
+                best = kvp.Key;
+                bestCount = kvp.Value;
+            }
+        }
+
+        return best;
+    }
+
     /// <summary>The positions of the samples labelled <paramref name="label"/>, in ascending order.</summary>
     public static List<int> ClassIndices<T>(Vector<T> y, T label)
     {

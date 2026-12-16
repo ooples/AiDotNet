@@ -196,4 +196,12 @@ public partial class InputLayer<T> : LayerBase<T>, IShapeContract
     {
         // InputLayer has no state to reset
     }
+
+    /// <summary>
+    /// The input layer passes its input through unchanged, so it adds no ONNX node: the next layer reads the
+    /// graph input directly.
+    /// </summary>
+    internal override AiDotNet.Onnx.OnnxLayerOutputs? ConvertToOnnxCore(
+        AiDotNet.Onnx.OnnxGraphBuilder builder,
+        AiDotNet.Onnx.OnnxLayerInputs inputs) => new AiDotNet.Onnx.OnnxLayerOutputs(inputs.Primary);
 }
