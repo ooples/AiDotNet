@@ -11436,7 +11436,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         int segmentSize = GetEffectiveCheckpointSegmentSize(Layers.Count);
         if (segmentSize > 0 && Layers.Count > segmentSize && CanUseGradientCheckpointingForCurrentLayerGraph())
         {
-            return RunCheckpointedForward(Layers.Count, segmentSize, input);
+            return FinishTrainingForward(input, RunCheckpointedForward(Layers.Count, segmentSize, input));
         }
 
         // Streaming-aware training forward (#1222 / #185). When weight
@@ -11491,8 +11491,18 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             TryAutoEnableWeightStreaming();
         }
 
-        return result;
+        return FinishTrainingForward(input, result);
     }
+
+    /// <summary>
+    /// Adjusts the output of the default <see cref="ForwardForTraining"/> before it is returned; the base returns it
+    /// unchanged. A model family whose prediction post-processes the layer output into the shape training targets
+    /// take (segmentation resamples coarse logits to the input's resolution) applies the same step here, so training
+    /// sees the output its targets are shaped like.
+    /// </summary>
+    /// <param name="input">The training forward's input.</param>
+    /// <param name="output">The layer chain's output.</param>
+    private protected virtual Tensor<T> FinishTrainingForward(Tensor<T> input, Tensor<T> output) => output;
 
     protected bool CanUseGradientCheckpointingForCurrentLayerGraph()
     {
