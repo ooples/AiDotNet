@@ -83,7 +83,15 @@ public partial class GaussianProcessRegression<T> : NonLinearRegressionBase<T>
     /// algorithm, such as kernel parameters, noise level, and optimization settings.
     /// </para>
     /// </remarks>
-    private new GaussianProcessRegressionOptions Options { get; }
+    /// <remarks>
+    /// The same object the base class serializes, so hyperparameters fitted during training (the auto-scaled and
+    /// optimized length scale and signal variance) are written by <c>Serialize</c> and come back on
+    /// <c>Deserialize</c> rather than reverting to the constructor's values.
+    /// </remarks>
+    private new GaussianProcessRegressionOptions Options =>
+        base.Options as GaussianProcessRegressionOptions ?? _constructionOptions;
+
+    private readonly GaussianProcessRegressionOptions _constructionOptions;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="GaussianProcessRegression{T}"/> class.
@@ -119,9 +127,9 @@ public partial class GaussianProcessRegression<T> : NonLinearRegressionBase<T>
     /// </para>
     /// </remarks>
     public GaussianProcessRegression(GaussianProcessRegressionOptions? options = null, IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options ?? new GaussianProcessRegressionOptions(), regularization)
+        : base(options ??= new GaussianProcessRegressionOptions(), regularization)
     {
-        Options = options ?? new GaussianProcessRegressionOptions();
+        _constructionOptions = options;
         _kernelMatrix = new Matrix<T>(0, 0);
         _alpha = new Vector<T>(0);
     }
@@ -198,6 +206,13 @@ public partial class GaussianProcessRegression<T> : NonLinearRegressionBase<T>
         if (Options.OptimizeHyperparameters)
         {
             OptimizeHyperparameters(x, y);
+
+            // The weights must be solved against the kernel of the optimized hyperparameters, the ones Predict uses
+            ls = Options.LengthScale;
+            sv = Options.SignalVariance;
+            Options.Gamma = 1.0 / (2.0 * ls * ls);
+            _kernelMatrix = Engine.MatrixAdd(
+                RBFKernelMatrix(x, x, ls, sv), Matrix<T>.CreateDiagonal(Engine.Fill(n, noise)));
         }
 
         // Note: GP regularization is already handled via noise level added to the diagonal.
@@ -281,57 +296,205 @@ public partial class GaussianProcessRegression<T> : NonLinearRegressionBase<T>
     }
 
     /// <summary>
-    /// Optimizes the hyperparameters of the Gaussian Process model using gradient ascent on the marginal log-likelihood.
+    /// Maximizes the log marginal likelihood over the log length scale and log signal variance with L-BFGS and a
+    /// backtracking line search (Rasmussen &amp; Williams 2006 §5.4; scikit-learn optimizes the same log-hyperparameters
+    /// with L-BFGS-B inside the bounds [1e-5, 1e5]).
     /// </summary>
     /// <param name="x">The feature matrix of training samples.</param>
     /// <param name="y">The target vector of training samples.</param>
+    /// <remarks>
+    /// Working in log space keeps both hyperparameters positive and makes the step scale-free; the line search only
+    /// accepts steps that raise the likelihood, so the result is never worse than the starting point (the previous
+    /// fixed-rate ascent on the raw values could run the length scale to its clamp, where every prediction is 0).
+    /// </remarks>
     private void OptimizeHyperparameters(Matrix<T> x, Vector<T> y)
     {
-        int maxIterations = Options.MaxIterations;
+        const int memory = 10;
+        double lowerBound = Math.Log(1e-5);
+        double upperBound = Math.Log(1e5);
+        int maxIterations = Math.Max(1, Options.MaxIterations);
         double tolerance = Options.Tolerance;
-        double learningRate = 0.01;
 
-        double lengthScale = Options.LengthScale;
-        double signalVariance = Options.SignalVariance;
-        double prevLogLikelihood = double.NegativeInfinity;
+        double[] theta =
+        {
+            Clamp(Math.Log(Options.LengthScale), lowerBound, upperBound),
+            Clamp(Math.Log(Options.SignalVariance), lowerBound, upperBound)
+        };
 
+        // Minimize the negative log likelihood f(theta)
+        var (f, grad) = NegativeLogLikelihoodAndGradient(x, y, theta);
+        if (double.IsNaN(f) || double.IsInfinity(f))
+        {
+            return;
+        }
+
+        var sHistory = new List<double[]>();
+        var yHistory = new List<double[]>();
         for (int iteration = 0; iteration < maxIterations; iteration++)
         {
-            // Compute the kernel matrix with current hyperparameters
-            Matrix<T> K = ComputeKernelMatrix(x, lengthScale, signalVariance);
-
-            // Add noise to the diagonal for numerical stability (vectorized)
-            int kSize = K.Rows;
-            T noise = NumOps.FromDouble(Options.NoiseLevel);
-            K = Engine.MatrixAdd(K, Matrix<T>.CreateDiagonal(Engine.Fill(kSize, noise)));
-
-            // Compute the log likelihood
-            double logLikelihood = ComputeLogLikelihood(K, y);
-
-            // Check for convergence
-            if (Math.Abs(logLikelihood - prevLogLikelihood) < tolerance)
+            if (Math.Sqrt(Dot(grad, grad)) < 1e-6)
             {
                 break;
             }
 
-            // Compute gradients
-            (double gradLengthScale, double gradSignalVariance) = ComputeGradients(x, y, K, lengthScale, signalVariance);
+            // L-BFGS two-loop recursion for the search direction
+            var q = (double[])grad.Clone();
+            var alphas = new double[sHistory.Count];
+            for (int k = sHistory.Count - 1; k >= 0; k--)
+            {
+                double rho = 1.0 / Dot(yHistory[k], sHistory[k]);
+                alphas[k] = rho * Dot(sHistory[k], q);
+                Axpy(-alphas[k], yHistory[k], q);
+            }
 
-            // Update hyperparameters
-            lengthScale += learningRate * gradLengthScale;
-            signalVariance += learningRate * gradSignalVariance;
+            double gamma = sHistory.Count > 0
+                ? Dot(sHistory[sHistory.Count - 1], yHistory[yHistory.Count - 1]) / Dot(yHistory[yHistory.Count - 1], yHistory[yHistory.Count - 1])
+                : 1.0 / Math.Max(1.0, Math.Sqrt(Dot(grad, grad)));
+            for (int d = 0; d < q.Length; d++)
+            {
+                q[d] *= gamma;
+            }
 
-            // Ensure hyperparameters remain positive
-            lengthScale = Math.Max(lengthScale, 1e-6);
-            signalVariance = Math.Max(signalVariance, 1e-6);
+            for (int k = 0; k < sHistory.Count; k++)
+            {
+                double rho = 1.0 / Dot(yHistory[k], sHistory[k]);
+                double beta = rho * Dot(yHistory[k], q);
+                Axpy(alphas[k] - beta, sHistory[k], q);
+            }
 
-            prevLogLikelihood = logLikelihood;
+            var direction = new double[q.Length];
+            for (int d = 0; d < q.Length; d++)
+            {
+                direction[d] = -q[d];
+            }
+
+            double slope = Dot(grad, direction);
+            if (slope >= 0)
+            {
+                // Not a descent direction: restart from steepest descent
+                sHistory.Clear();
+                yHistory.Clear();
+                for (int d = 0; d < q.Length; d++)
+                {
+                    direction[d] = -grad[d] / Math.Max(1.0, Math.Sqrt(Dot(grad, grad)));
+                }
+
+                slope = Dot(grad, direction);
+            }
+
+            // Backtracking (Armijo) line search inside the bounds
+            double step = 1.0;
+            double[] candidate = theta;
+            double fCandidate = f;
+            double[] gradCandidate = grad;
+            bool accepted = false;
+            for (int trial = 0; trial < 40; trial++)
+            {
+                candidate = new double[theta.Length];
+                for (int d = 0; d < theta.Length; d++)
+                {
+                    candidate[d] = Clamp(theta[d] + step * direction[d], lowerBound, upperBound);
+                }
+
+                (fCandidate, gradCandidate) = NegativeLogLikelihoodAndGradient(x, y, candidate);
+                if (!double.IsNaN(fCandidate) && !double.IsInfinity(fCandidate) && fCandidate <= f + 1e-4 * step * slope)
+                {
+                    accepted = true;
+                    break;
+                }
+
+                step *= 0.5;
+            }
+
+            if (!accepted)
+            {
+                break;
+            }
+
+            var sStep = new double[theta.Length];
+            var yStep = new double[theta.Length];
+            for (int d = 0; d < theta.Length; d++)
+            {
+                sStep[d] = candidate[d] - theta[d];
+                yStep[d] = gradCandidate[d] - grad[d];
+            }
+
+            double improvement = f - fCandidate;
+            theta = candidate;
+            f = fCandidate;
+            grad = gradCandidate;
+
+            if (Dot(sStep, yStep) > 1e-12)
+            {
+                sHistory.Add(sStep);
+                yHistory.Add(yStep);
+                if (sHistory.Count > memory)
+                {
+                    sHistory.RemoveAt(0);
+                    yHistory.RemoveAt(0);
+                }
+            }
+
+            if (improvement < tolerance * 1e-3 * Math.Max(1.0, Math.Abs(f)))
+            {
+                break;
+            }
         }
 
         // Update the options with optimized hyperparameters
-        Options.LengthScale = lengthScale;
-        Options.SignalVariance = signalVariance;
+        Options.LengthScale = Math.Exp(theta[0]);
+        Options.SignalVariance = Math.Exp(theta[1]);
     }
+
+    /// <summary>
+    /// The negative log marginal likelihood at log-hyperparameters <paramref name="theta"/> and its gradient with
+    /// respect to them (the chain rule through <c>exp</c> multiplies each raw gradient by the hyperparameter).
+    /// Returns infinity when the kernel matrix is not positive definite.
+    /// </summary>
+    private (double value, double[] gradient) NegativeLogLikelihoodAndGradient(Matrix<T> x, Vector<T> y, double[] theta)
+    {
+        double lengthScale = Math.Exp(theta[0]);
+        double signalVariance = Math.Exp(theta[1]);
+        Matrix<T> K = ComputeKernelMatrix(x, lengthScale, signalVariance);
+        T noise = NumOps.FromDouble(Options.NoiseLevel);
+        K = Engine.MatrixAdd(K, Matrix<T>.CreateDiagonal(Engine.Fill(K.Rows, noise)));
+
+        try
+        {
+            double logLikelihood = ComputeLogLikelihood(K, y);
+            (double gradLengthScale, double gradSignalVariance) = ComputeGradients(x, y, K, lengthScale, signalVariance);
+            return (-logLikelihood, new[] { -gradLengthScale * lengthScale, -gradSignalVariance * signalVariance });
+        }
+        catch (ArgumentException)
+        {
+            return (double.PositiveInfinity, new double[theta.Length]);
+        }
+        catch (InvalidOperationException)
+        {
+            return (double.PositiveInfinity, new double[theta.Length]);
+        }
+    }
+
+    private static double Dot(double[] a, double[] b)
+    {
+        double sum = 0;
+        for (int i = 0; i < a.Length; i++)
+        {
+            sum += a[i] * b[i];
+        }
+
+        return sum;
+    }
+
+    private static void Axpy(double a, double[] x, double[] y)
+    {
+        for (int i = 0; i < x.Length; i++)
+        {
+            y[i] += a * x[i];
+        }
+    }
+
+    private static double Clamp(double value, double min, double max) => Math.Min(Math.Max(value, min), max);
 
     /// <summary>
     /// Computes the kernel matrix for a given set of samples using the specified hyperparameters.
@@ -399,8 +562,9 @@ public partial class GaussianProcessRegression<T> : NonLinearRegressionBase<T>
         var choleskyDecomposition = new CholeskyDecomposition<T>(K);
         Vector<T> alpha = choleskyDecomposition.Solve(y);
 
-        // The method reports a double log likelihood, so the scalar log-determinant is converted once.
-        double logDeterminant = K.Rows == 0 ? 0 : NumOps.ToDouble(Engine.Sum(Engine.Log(K.Diagonal())));
+        // log det K = 2 * sum(log diag L) for K = L L^T. The diagonal of K itself gives log det K only for a diagonal K,
+        // and the gradient (ComputeGradients) is that of the true log marginal likelihood, so the line search needs it.
+        double logDeterminant = K.Rows == 0 ? 0 : 2.0 * NumOps.ToDouble(Engine.Sum(Engine.Log(choleskyDecomposition.L.Diagonal())));
 
         return -0.5 * Convert.ToDouble(y.DotProduct(alpha)) - 0.5 * logDeterminant - 0.5 * K.Rows * Math.Log(2 * Math.PI);
     }

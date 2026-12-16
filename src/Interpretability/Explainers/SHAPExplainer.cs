@@ -229,244 +229,245 @@ public class SHAPExplainer<T> : ILocalExplainer<T, SHAPExplanation<T>>, IGlobalE
     private Vector<T> ComputeKernelSHAP(Vector<T> instance)
     {
         int numFeatures = instance.Length;
-        var rand = _randomState.HasValue
-            ? RandomHelper.CreateSeededRandom(_randomState.Value)
-            : RandomHelper.CreateSecureRandom();
-
-        // Generate coalition samples
-        var coalitions = new List<bool[]>();
-        var weights = new List<double>();
-
-        // Always include empty and full coalitions
-        coalitions.Add(new bool[numFeatures]); // All false
-        // Use large but stable weight for boundary coalitions (1e10 instead of MaxValue/2)
-        weights.Add(1e10); // High weight for empty coalition
-
-        var fullCoalition = new bool[numFeatures];
-        for (int i = 0; i < numFeatures; i++)
-            fullCoalition[i] = true;
-        coalitions.Add(fullCoalition);
-        weights.Add(1e10); // High weight for full coalition
-
-        // Sample random coalitions
-        for (int s = 0; s < _nSamples; s++)
+        double baseline = NumOps.ToDouble(_baselineValue);
+        double fullValue = NumOps.ToDouble(PredictSingle(instance));
+        var shap = new double[numFeatures];
+        if (numFeatures == 1)
         {
-            var coalition = new bool[numFeatures];
-            int coalitionSize = 0;
-
-            for (int j = 0; j < numFeatures; j++)
-            {
-                coalition[j] = rand.NextDouble() > 0.5;
-                if (coalition[j]) coalitionSize++;
-            }
-
-            // True Shapley kernel weight: (M - 1) / (C(M, k) * k * (M - k))
-            // where C(M, k) is the binomial coefficient "M choose k"
-            // This ensures proper weighting per Lundberg & Lee 2017
-            double weight = ComputeShapleyKernelWeight(numFeatures, coalitionSize);
-
-            coalitions.Add(coalition);
-            weights.Add(weight);
+            shap[0] = fullValue - baseline;
+            return FromDoubles(shap);
         }
 
-        // Compute predictions for each coalition
-        // Use GPU helper if available for parallel processing
+        // Sampled coalitions with their Shapley kernel weights. The empty and the full coalition have infinite kernel
+        // weight: they are not sampled but enforced exactly (Lundberg and Lee 2017; shap's KernelExplainer), as
+        // v(empty) = E[f] and sum(phi) = f(x) - E[f].
+        var (coalitions, weights) = SampleCoalitions(numFeatures);
+
         Vector<T> predictionsVector;
         if (_gpuHelper != null && _gpuHelper.IsGPUEnabled)
         {
             predictionsVector = _gpuHelper.ComputeCoalitionPredictions(
-                _predictFunction, instance, coalitions, _backgroundData);
+                _predictFunction, instance, coalitions, _backgroundData, _backgroundData.Rows);
         }
         else
         {
-            var predictions = new List<T>();
-            foreach (var coalition in coalitions)
-            {
-                var maskedPrediction = ComputeCoalitionPrediction(instance, coalition);
-                predictions.Add(maskedPrediction);
-            }
-            predictionsVector = new Vector<T>([.. predictions]);
+            predictionsVector = ComputeCoalitionPredictions(instance, coalitions);
         }
 
-        // Solve weighted least squares to get SHAP values
-        var shapValues = SolveWeightedLeastSquaresFromVector(coalitions, predictionsVector, weights, numFeatures);
-
-        return shapValues;
+        double[] values = predictionsVector.AsTensor().Cast<double>().ToArray();
+        var solved = SolveConstrainedKernelRegression(coalitions, values, weights, numFeatures, baseline, fullValue);
+        return FromDoubles(solved);
     }
 
     /// <summary>
-    /// Solves weighted least squares from a predictions vector.
+    /// The coalitions to evaluate and their kernel weights: every non-trivial coalition (exact Shapley values) when
+    /// <c>2^M - 2</c> fits in the sample budget, otherwise <c>nSamples</c> uniform draws, each weighted by its Shapley
+    /// kernel weight. A draw of the empty or the full coalition is redrawn (both are enforced exactly), so every
+    /// sample is evidence: at least one non-trivial coalition is always evaluated.
     /// </summary>
-    private Vector<T> SolveWeightedLeastSquaresFromVector(
-        List<bool[]> coalitions,
-        Vector<T> predictions,
-        List<double> weights,
-        int numFeatures)
+    private (List<bool[]> Coalitions, List<double> Weights) SampleCoalitions(int numFeatures)
     {
-        return SolveWeightedLeastSquares(coalitions, new List<T>(predictions), weights, numFeatures);
+        var coalitions = new List<bool[]>();
+        var weights = new List<double>();
+        if (numFeatures < 31 && (1L << numFeatures) - 2 <= _nSamples)
+        {
+            for (long mask = 1; mask < (1L << numFeatures) - 1; mask++)
+            {
+                var coalition = new bool[numFeatures];
+                int size = 0;
+                for (int j = 0; j < numFeatures; j++)
+                {
+                    coalition[j] = ((mask >> j) & 1) == 1;
+                    if (coalition[j]) size++;
+                }
+
+                coalitions.Add(coalition);
+                weights.Add(ComputeShapleyKernelWeight(numFeatures, size));
+            }
+
+            return (coalitions, weights);
+        }
+
+        var rand = _randomState.HasValue
+            ? RandomHelper.CreateSeededRandom(_randomState.Value)
+            : RandomHelper.CreateSecureRandom();
+        for (int s = 0; s < _nSamples; s++)
+        {
+            // With M >= 2 features at most half of the uniform draws are trivial, so this terminates quickly.
+            bool[] coalition;
+            int size;
+            do
+            {
+                coalition = new bool[numFeatures];
+                size = 0;
+                for (int j = 0; j < numFeatures; j++)
+                {
+                    coalition[j] = rand.NextDouble() > 0.5;
+                    if (coalition[j]) size++;
+                }
+            }
+            while (size == 0 || size == numFeatures);
+
+            coalitions.Add(coalition);
+            weights.Add(ComputeShapleyKernelWeight(numFeatures, size));
+        }
+
+        return (coalitions, weights);
     }
 
     /// <summary>
-    /// Computes the expected prediction for a coalition by marginalizing over background data.
+    /// The expected prediction of each coalition, marginalizing the absent features over every background row, the
+    /// same rows <see cref="BaselineValue"/> averages, so the empty coalition predicts exactly the baseline.
     /// </summary>
-    private T ComputeCoalitionPrediction(Vector<T> instance, bool[] coalition)
+    private Vector<T> ComputeCoalitionPredictions(Vector<T> instance, List<bool[]> coalitions)
     {
-        int nBackground = Math.Min(_backgroundData.Rows, 10); // Limit for efficiency
+        int nBackground = _backgroundData.Rows;
         var engine = AiDotNetEngine.Current;
         var shape = new[] { nBackground, NumFeatures };
-
-        // If feature is in coalition, use instance value; otherwise use background value
-        var inCoalition = Enumerable.Repeat(coalition, nBackground).SelectMany(row => row.Take(NumFeatures)).ToArray();
         var instanceRows = engine.TensorBroadcastTo(instance.AsTensor().Reshape(new[] { 1, NumFeatures }), shape);
-        var backgroundRows = Tensor<T>.FromMatrix(_backgroundData.Slice(0, nBackground));
+        var backgroundRows = Tensor<T>.FromMatrix(_backgroundData);
 
-        var maskedMatrix = engine.TensorWhere(inCoalition, instanceRows, backgroundRows).ToMatrix();
-        var predictions = _predictFunction(maskedMatrix);
-        return ComputeMean(predictions);
+        var means = new T[coalitions.Count];
+        for (int c = 0; c < coalitions.Count; c++)
+        {
+            var coalition = coalitions[c];
+            var inCoalition = Enumerable.Repeat(coalition, nBackground).SelectMany(row => row.Take(NumFeatures)).ToArray();
+            var maskedMatrix = engine.TensorWhere(inCoalition, instanceRows, backgroundRows).ToMatrix();
+            means[c] = ComputeMean(_predictFunction(maskedMatrix));
+        }
+
+        return new Vector<T>(means);
     }
 
     /// <summary>
-    /// Solves weighted least squares to compute SHAP values from coalition predictions.
+    /// Kernel SHAP's weighted least squares with the efficiency constraint eliminated, as shap's KernelExplainer
+    /// solves it: with <c>y_z = v(z) - E[f]</c> and <c>delta = f(x) - E[f]</c>, the last feature's value is
+    /// <c>delta - sum of the others</c>, so <c>y_z - z_M delta = sum_{j &lt; M} (z_j - z_M) phi_j</c> is fitted with the
+    /// sampled coalitions at their true kernel weights.
     /// </summary>
-    private Vector<T> SolveWeightedLeastSquares(
+    private double[] SolveConstrainedKernelRegression(
         List<bool[]> coalitions,
-        List<T> predictions,
+        double[] values,
         List<double> weights,
-        int numFeatures)
+        int numFeatures,
+        double baseline,
+        double fullValue)
     {
-        int n = coalitions.Count;
+        int free = numFeatures - 1;
+        double delta = fullValue - baseline;
+        var XtWX = new double[free, free];
+        var XtWy = new double[free];
+        var row = new double[free];
 
-        // Build design matrix X (coalition indicators) and target vector y
-        var X = new double[n, numFeatures];
-        var y = new double[n];
-        var w = new double[n];
-
-        double maxWeight = weights.Max();
-        for (int i = 0; i < n; i++)
+        for (int i = 0; i < coalitions.Count; i++)
         {
-            for (int j = 0; j < numFeatures; j++)
+            var z = coalitions[i];
+            double last = z[free] ? 1.0 : 0.0;
+            for (int j = 0; j < free; j++) row[j] = (z[j] ? 1.0 : 0.0) - last;
+            double target = values[i] - baseline - last * delta;
+            double w = weights[i];
+            for (int j1 = 0; j1 < free; j1++)
             {
-                X[i, j] = coalitions[i][j] ? 1.0 : 0.0;
+                if (row[j1] == 0) continue;
+                double wx = w * row[j1];
+                XtWy[j1] += wx * target;
+                for (int j2 = 0; j2 < free; j2++) XtWX[j1, j2] += wx * row[j2];
             }
-            y[i] = NumOps.ToDouble(predictions[i]) - NumOps.ToDouble(_baselineValue);
-            w[i] = Math.Min(weights[i], maxWeight) / maxWeight; // Normalize weights
         }
 
-        // Weighted least squares: (X'WX)^-1 X'Wy
-        var XtWX = new double[numFeatures, numFeatures];
-        var XtWy = new double[numFeatures];
-
-        for (int j1 = 0; j1 < numFeatures; j1++)
+        // The kernel weights shrink combinatorially with M and a small budget may not sample every direction, so the
+        // normal equations are solved by their minimum-norm (pseudo-inverse) solution with an eigenvalue cutoff relative
+        // to the largest eigenvalue: exact when the coalitions identify every feature, and zero (not noise divided by a
+        // vanishing pivot) along a direction the samples never constrain.
+        var phi = SolveMinimumNorm(XtWX, XtWy);
+        var shap = new double[numFeatures];
+        double sum = 0;
+        for (int j = 0; j < free; j++)
         {
-            for (int j2 = 0; j2 < numFeatures; j2++)
-            {
-                double sum = 0;
-                for (int i = 0; i < n; i++)
-                {
-                    sum += X[i, j1] * w[i] * X[i, j2];
-                }
-                XtWX[j1, j2] = sum;
-            }
-
-            double sumY = 0;
-            for (int i = 0; i < n; i++)
-            {
-                sumY += X[i, j1] * w[i] * y[i];
-            }
-            XtWy[j1] = sumY;
+            shap[j] = phi[j];
+            sum += phi[j];
         }
 
-        // Add regularization for numerical stability
-        for (int j = 0; j < numFeatures; j++)
-        {
-            XtWX[j, j] += 1e-6;
-        }
-
-        // Solve using Gaussian elimination
-        var shapValues = SolveLinearSystem(XtWX, XtWy);
-
-        var result = new T[numFeatures];
-        for (int j = 0; j < numFeatures; j++)
-        {
-            result[j] = NumOps.FromDouble(shapValues[j]);
-        }
-
-        return new Vector<T>(result);
+        shap[free] = delta - sum;
+        return shap;
     }
 
     /// <summary>
-    /// Solves a linear system Ax = b using Gaussian elimination with partial pivoting.
+    /// The minimum-norm solution of the symmetric positive semidefinite system <c>A x = b</c>: <c>x = sum over
+    /// eigenpairs with lambda_i above 1e-12 lambda_max of (v_i . b / lambda_i) v_i</c>, from a cyclic Jacobi
+    /// eigendecomposition.
     /// </summary>
-    private double[] SolveLinearSystem(double[,] A, double[] b)
+    private static double[] SolveMinimumNorm(double[,] A, double[] b)
     {
         int n = b.Length;
-        var augmented = new double[n, n + 1];
+        var a = (double[,])A.Clone();
+        var v = new double[n, n];
+        for (int i = 0; i < n; i++) v[i, i] = 1.0;
 
-        // Build augmented matrix
-        for (int i = 0; i < n; i++)
+        for (int sweep = 0; sweep < 100; sweep++)
         {
-            for (int j = 0; j < n; j++)
+            double off = 0, diag = 0;
+            for (int p = 0; p < n; p++)
             {
-                augmented[i, j] = A[i, j];
+                diag += a[p, p] * a[p, p];
+                for (int q = p + 1; q < n; q++) off += a[p, q] * a[p, q];
             }
-            augmented[i, n] = b[i];
-        }
 
-        // Forward elimination with partial pivoting
-        for (int k = 0; k < n; k++)
-        {
-            // Find pivot
-            int maxRow = k;
-            for (int i = k + 1; i < n; i++)
+            if (off <= 1e-30 * Math.Max(diag, double.Epsilon)) break;
+
+            for (int p = 0; p < n - 1; p++)
             {
-                if (Math.Abs(augmented[i, k]) > Math.Abs(augmented[maxRow, k]))
+                for (int q = p + 1; q < n; q++)
                 {
-                    maxRow = i;
-                }
-            }
-
-            // Swap rows
-            for (int j = k; j <= n; j++)
-            {
-                (augmented[k, j], augmented[maxRow, j]) = (augmented[maxRow, j], augmented[k, j]);
-            }
-
-            // Eliminate column
-            for (int i = k + 1; i < n; i++)
-            {
-                if (Math.Abs(augmented[k, k]) > 1e-10)
-                {
-                    double factor = augmented[i, k] / augmented[k, k];
-                    for (int j = k; j <= n; j++)
+                    double apq = a[p, q];
+                    if (apq == 0.0) continue;
+                    double theta = (a[q, q] - a[p, p]) / (2.0 * apq);
+                    double t = Math.Sign(theta == 0 ? 1.0 : theta) / (Math.Abs(theta) + Math.Sqrt(theta * theta + 1.0));
+                    double c = 1.0 / Math.Sqrt(t * t + 1.0), sn = t * c;
+                    for (int k = 0; k < n; k++)
                     {
-                        augmented[i, j] -= factor * augmented[k, j];
+                        double akp = a[k, p], akq = a[k, q];
+                        a[k, p] = c * akp - sn * akq;
+                        a[k, q] = sn * akp + c * akq;
+                    }
+
+                    for (int k = 0; k < n; k++)
+                    {
+                        double apk = a[p, k], aqk = a[q, k];
+                        a[p, k] = c * apk - sn * aqk;
+                        a[q, k] = sn * apk + c * aqk;
+                    }
+
+                    for (int k = 0; k < n; k++)
+                    {
+                        double vkp = v[k, p], vkq = v[k, q];
+                        v[k, p] = c * vkp - sn * vkq;
+                        v[k, q] = sn * vkp + c * vkq;
                     }
                 }
             }
         }
 
-        // Back substitution
+        double maxEigen = 0;
+        for (int i = 0; i < n; i++) maxEigen = Math.Max(maxEigen, a[i, i]);
+        double cutoff = maxEigen * 1e-12;
         var x = new double[n];
-        for (int i = n - 1; i >= 0; i--)
+        if (!(maxEigen > 0)) return x;
+        for (int i = 0; i < n; i++)
         {
-            x[i] = augmented[i, n];
-            for (int j = i + 1; j < n; j++)
-            {
-                x[i] -= augmented[i, j] * x[j];
-            }
-            if (Math.Abs(augmented[i, i]) > 1e-10)
-            {
-                x[i] /= augmented[i, i];
-            }
-            else
-            {
-                // Near-singular matrix: set to NaN to indicate unreliable result
-                x[i] = double.NaN;
-            }
+            double lambda = a[i, i];
+            if (!(lambda > cutoff)) continue;
+            double projection = 0;
+            for (int k = 0; k < n; k++) projection += v[k, i] * b[k];
+            double coefficient = projection / lambda;
+            for (int k = 0; k < n; k++) x[k] += coefficient * v[k, i];
         }
 
         return x;
     }
+
+    private static Vector<T> FromDoubles(double[] values) =>
+        new Vector<T>(new Tensor<double>(values, new[] { values.Length }).Cast<T>().ToArray());
 
     private T PredictSingle(Vector<T> instance)
     {

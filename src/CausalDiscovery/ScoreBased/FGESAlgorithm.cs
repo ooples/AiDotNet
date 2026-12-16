@@ -5,14 +5,13 @@ using AiDotNet.Models.Options;
 namespace AiDotNet.CausalDiscovery.ScoreBased;
 
 /// <summary>
-/// FGES (Fast Greedy Equivalence Search) — greedy DAG search with BIC score caching.
+/// FGES (Fast Greedy Equivalence Search) — greedy equivalence-class search with BIC score caching.
 /// </summary>
 /// <remarks>
 /// <para>
-/// This implementation performs greedy forward (edge addition) and backward (edge removal)
-/// search over DAG structures with BIC score caching for efficiency. It uses the same
-/// forward-backward structure as GES but with cached score evaluations to avoid redundant
-/// BIC computations.
+/// This implementation runs the GES Insert (forward) and Delete (backward) operators of Chickering (2002)
+/// over CPDAGs, with cached local BIC scores so the same (node, parent set) score is never computed
+/// twice. It returns the CPDAG: edges whose direction is not identifiable appear in both directions.
 /// </para>
 /// <para>
 /// <b>For Beginners:</b> FGES searches for the best graph by first greedily adding edges
@@ -46,85 +45,17 @@ public class FGESAlgorithm<T> : ScoreBasedBase<T>
     }
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// Returns the CPDAG found by the equivalence-class search: a compelled edge i -&gt; j has a weight only
+    /// at [i, j], and an undirected edge i — j has a weight at both [i, j] and [j, i], the same convention
+    /// as the PC algorithm. Weights are max(|corr|, 1e-10).
+    /// </remarks>
     protected override Matrix<T> DiscoverStructureCore(Matrix<T> data)
     {
         int d = data.Columns;
-
-        var parentSets = new HashSet<int>[d];
-        for (int i = 0; i < d; i++) parentSets[i] = [];
-
         var scoreCache = new Dictionary<string, double>();
-        var scores = new double[d];
-        for (int i = 0; i < d; i++)
-            scores[i] = GetCachedBIC(data, i, parentSets[i], scoreCache);
-
-        // Forward phase with caching
-        bool improved = true;
-        int forwardIter = 0;
-        while (improved && forwardIter < MaxIterations)
-        {
-            improved = false;
-            forwardIter++;
-
-            var candidates = new List<(int from, int to, double improvement)>();
-
-            for (int to = 0; to < d; to++)
-            {
-                if (parentSets[to].Count >= MaxParents) continue;
-                for (int from = 0; from < d; from++)
-                {
-                    if (from == to || parentSets[to].Contains(from)) continue;
-                    if (WouldCreateCycle(parentSets, from, to)) continue;
-
-                    var testParents = new HashSet<int>(parentSets[to]) { from };
-                    double newScore = GetCachedBIC(data, to, testParents, scoreCache);
-                    double imp = newScore - scores[to];
-                    if (imp > 0)
-                        candidates.Add((from, to, imp));
-                }
-            }
-
-            if (candidates.Count > 0)
-            {
-                var best = candidates.OrderByDescending(c => c.improvement).First();
-                parentSets[best.to].Add(best.from);
-                scores[best.to] = GetCachedBIC(data, best.to, parentSets[best.to], scoreCache);
-                improved = true;
-            }
-        }
-
-        // Backward phase with caching
-        improved = true;
-        int backwardIter = 0;
-        while (improved && backwardIter < MaxIterations)
-        {
-            improved = false;
-            backwardIter++;
-
-            var candidates = new List<(int from, int to, double improvement)>();
-            for (int to = 0; to < d; to++)
-            {
-                foreach (int from in parentSets[to])
-                {
-                    var testParents = new HashSet<int>(parentSets[to]);
-                    testParents.Remove(from);
-                    double newScore = GetCachedBIC(data, to, testParents, scoreCache);
-                    double imp = newScore - scores[to];
-                    if (imp > 0)
-                        candidates.Add((from, to, imp));
-                }
-            }
-
-            if (candidates.Count > 0)
-            {
-                var best = candidates.OrderByDescending(c => c.improvement).First();
-                parentSets[best.to].Remove(best.from);
-                scores[best.to] = GetCachedBIC(data, best.to, parentSets[best.to], scoreCache);
-                improved = true;
-            }
-        }
-
-        return CorrelationWeightedAdjacency(data, parentSets, 1e-10);
+        var incoming = GreedyEquivalenceSearch(d, (node, parents) => GetCachedBIC(data, node, parents, scoreCache));
+        return CorrelationWeightedAdjacency(data, incoming, 1e-10);
     }
 
     private double GetCachedBIC(Matrix<T> data, int target, HashSet<int> parents,

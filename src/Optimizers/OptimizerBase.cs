@@ -2664,6 +2664,13 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
     }
 
     /// <summary>
+    /// When true, <see cref="InitializeWorkingSolution"/> refines the bound model's current parameters instead of
+    /// seeding parameter-vector models with data-derived random values. Set by internal callers that bind a model
+    /// which already holds meaningful weights (federated local training starts from the global model).
+    /// </summary>
+    internal bool WarmStartFromBoundModel { get; set; }
+
+    /// <summary>
     /// Initializes a random solution by computing lower and upper bounds from training data.
     /// </summary>
     /// <param name="trainingData">The training data used to compute bounds.</param>
@@ -2730,6 +2737,13 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         // they learn their structure during training, not via parameter injection.
         // Return the user's model as-is — the structural-training path mutates it.
         if (!parameterizable.SupportsParameterInitialization)
+        {
+            return model;
+        }
+
+        // Warm start requested by an internal caller (e.g. federated local training, whose bound model
+        // already holds the round's global weights): refine the bound parameters instead of reseeding them.
+        if (WarmStartFromBoundModel)
         {
             return model;
         }

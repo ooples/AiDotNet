@@ -35,9 +35,9 @@ namespace AiDotNet.Preprocessing.ImbalancedLearning;
 /// After SMOTE: M M M M M M M M M m m m m m m m
 ///                              ^         ^
 ///                              Tomek link pair
-/// After Tomek: M M M M M M M M   m m m m m m m
-///                              ^
-///                      Only the majority sample of the pair removed
+/// After Tomek: M M M M M M M M   m m m m m m
+///                              ^         ^
+///         Both samples of the pair removed (imbalanced-learn SMOTETomek cleans every class)
 /// ```
 ///
 /// When to use:
@@ -93,7 +93,8 @@ public class SMOTETomek<T> : IResamplingStrategy<T>
     public SMOTETomek(double samplingStrategy = 1.0, int kNeighbors = 5, int? seed = null)
     {
         _smote = new SMOTE<T>(samplingStrategy, kNeighbors, seed);
-        _tomek = new TomekLinks<T>();
+        // imbalanced-learn SMOTETomek removes both samples of every link (TomekLinks(sampling_strategy="all")).
+        _tomek = new TomekLinks<T>() { CleanAllClasses = true };
     }
 
     /// <summary>

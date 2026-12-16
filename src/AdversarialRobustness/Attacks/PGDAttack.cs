@@ -83,7 +83,8 @@ public class PGDAttack<T, TInput, TOutput> : AdversarialAttackBase<T, TInput, TO
 
         // Convert to vector representation for gradient-based operations
         var vectorInput = ConversionsHelper.ConvertToVector<T, TInput>(input);
-        var vectorLabel = ConversionsHelper.ConvertToVector<T, TOutput>(trueLabel);
+        // A targeted attack differentiates the loss against the one-hot target class, not the true label.
+        var vectorLabel = AttackLabel(ConversionsHelper.ConvertToVector<T, TOutput>(trueLabel));
 
         var epsilon = NumOps.FromDouble(Options.Epsilon);
         var stepSize = NumOps.FromDouble(Options.StepSize);
@@ -111,7 +112,7 @@ public class PGDAttack<T, TInput, TOutput> : AdversarialAttackBase<T, TInput, TO
 
             var perturbation = SteepestAscentStep(gradient, stepSize);
 
-            // For targeted attacks, negate the perturbation (move towards target class)
+            // For targeted attacks, descend the loss against the target class
             if (Options.IsTargeted)
             {
                 perturbation = Engine.Negate<T>(perturbation);
