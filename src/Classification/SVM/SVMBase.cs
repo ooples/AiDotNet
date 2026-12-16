@@ -149,7 +149,7 @@ public abstract partial class SVMBase<T> : ProbabilisticClassifierBase<T>, IDeci
         // The solver evaluates this O(n^2) times, so for double and float it is a plain loop over the two rows:
         // the same scale-then-square, with no vectors allocated per call (two per call made the kernel 87% of an
         // RBF fit, #2952).
-        if (x is double[] xd && y is double[] yd)
+        if ((object)x is double[] xd && (object)y is double[] yd)
         {
             double root = Math.Sqrt(NumOps.ToDouble(gamma));
             double sum = 0.0;
@@ -162,7 +162,7 @@ public abstract partial class SVMBase<T> : ProbabilisticClassifierBase<T>, IDeci
             return NumOps.FromDouble(Math.Exp(-sum));
         }
 
-        if (x is float[] xf && y is float[] yf)
+        if ((object)x is float[] xf && (object)y is float[] yf)
         {
             float root = (float)Math.Sqrt(NumOps.ToDouble(gamma));
             float sum = 0.0f;
