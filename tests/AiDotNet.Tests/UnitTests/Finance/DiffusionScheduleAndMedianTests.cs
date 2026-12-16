@@ -366,6 +366,15 @@ public class DiffusionScheduleAndMedianTests
         return output?.ToArray() ?? Array.Empty<double>();
     }
 
+    private static double[] SavedStat(object model, string field)
+    {
+        var info = model.GetType().GetField(field, Private);
+        Assert.NotNull(info);
+        var value = info?.GetValue(model) as Tensor<double>;
+        Assert.NotNull(value);
+        return value?.ToArray() ?? Array.Empty<double>();
+    }
+
     [Theory]
     [MemberData(nameof(RevinModels))]
     public void Revin_statistics_use_each_features_own_sample_count(Type modelType)
@@ -377,9 +386,12 @@ public class DiffusionScheduleAndMedianTests
         var model = RevinModel(modelType, features);
         var input = new Tensor<double>(new[] { values.Length }, new Vector<double>(values));
 
-        var mean = InvokeStat(model, "CalculateInstanceMean", input);
-        var meanTensor = new Tensor<double>(new[] { features }, new Vector<double>(mean));
-        var stdev = InvokeStat(model, "CalculateInstanceStd", input, meanTensor);
+        // The model's own RevIN forward, then the statistics it saved for the reverse step.
+        var normalized = InvokeStat(model, "ApplyRevIN", input, true);
+        var mean = SavedStat(model, "_instanceMean");
+        var stdev = SavedStat(model, "_instanceStd");
+        Assert.Equal(features, mean.Length);
+        Assert.Equal(features, stdev.Length);
 
         for (int f = 0; f < features; f++)
         {
@@ -391,7 +403,6 @@ public class DiffusionScheduleAndMedianTests
             Assert.Equal(Math.Sqrt(variance + 1e-5), stdev[f], 12);
         }
 
-        var normalized = InvokeStat(model, "ApplyRevIN", input, true);
         for (int i = 0; i < values.Length; i++)
             Assert.Equal((values[i] - mean[i % features]) / stdev[i % features], normalized[i], 12);
     }
@@ -402,9 +413,9 @@ public class DiffusionScheduleAndMedianTests
     {
         var model = RevinModel(modelType, 3);
         var input = new Tensor<double>(new[] { 2 }, new Vector<double>(new[] { 1.0, 2.0 }));
-        var method = model.GetType().GetMethod("CalculateInstanceMean", Private);
+        var method = model.GetType().GetMethod("ApplyRevIN", Private);
         Assert.NotNull(method);
-        var thrown = Assert.Throws<TargetInvocationException>(() => method?.Invoke(model, new object[] { input }));
+        var thrown = Assert.Throws<TargetInvocationException>(() => method?.Invoke(model, new object[] { input, true }));
         Assert.IsType<ArgumentException>(thrown.InnerException);
     }
 }

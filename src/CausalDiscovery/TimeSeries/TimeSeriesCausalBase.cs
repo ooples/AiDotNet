@@ -32,6 +32,48 @@ public abstract class TimeSeriesCausalBase<T> : CausalDiscoveryBase<T>
     /// </summary>
     protected int MaxLag { get; set; } = 3;
 
+    private LaggedCausalGraph<T>? _pendingLaggedGraph;
+
+    /// <summary>
+    /// Gets the lag-resolved graph of the most recent <c>DiscoverStructure</c> call: every link
+    /// X_i(t - τ) → X_j(t) with its marks, weight and p-value. The graph <c>DiscoverStructure</c> returns is
+    /// its <see cref="LaggedCausalGraph{T}.ToSummaryGraph"/>. Null before the first call and while a call runs.
+    /// </summary>
+    public LaggedCausalGraph<T>? LaggedGraph { get; private set; }
+
+    /// <inheritdoc/>
+    private protected override void ResetRunResults()
+    {
+        LaggedGraph = null;
+        _pendingLaggedGraph = null;
+    }
+
+    /// <inheritdoc/>
+    private protected override void OnStructureDiscovered(Matrix<T> data, CausalGraph<T> graph)
+    {
+        var lagged = _pendingLaggedGraph;
+        _pendingLaggedGraph = null;
+        if (lagged is null) return;
+        lagged.SetFeatureNames(graph.FeatureNames);
+        LaggedGraph = lagged;
+    }
+
+    /// <summary>An empty lagged graph over <paramref name="variableCount"/> variables and lags 0..MaxLag.</summary>
+    private protected LaggedCausalGraph<T> NewLaggedGraph(int variableCount) => new(variableCount, MaxLag);
+
+    /// <summary>
+    /// Reports <paramref name="lagged"/> as this run's <see cref="LaggedGraph"/> and returns its summary
+    /// adjacency (with the summary marks set), which <c>DiscoverStructureCore</c> returns.
+    /// </summary>
+    private protected Matrix<T> ReportLagged(LaggedCausalGraph<T> lagged)
+    {
+        _pendingLaggedGraph = lagged;
+        var (weights, source, target) = lagged.SummaryParts();
+        DiscoveredEntryMarks = (source, target);
+        return weights;
+    }
+
+
     /// <summary>
     /// Applies time-series-specific options.
     /// </summary>

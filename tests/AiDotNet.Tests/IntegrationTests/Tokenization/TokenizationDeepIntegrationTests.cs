@@ -620,13 +620,19 @@ public class TokenizationDeepIntegrationTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task Encode_EmptyString_ReturnsEmptyResult()
+    public async Task Encode_EmptyString_ReturnsSpecialTokenTemplate()
     {
+        // Hugging Face encodes "" to the special-token template ([CLS] [SEP] for BERT-style specials) when
+        // add_special_tokens is on, and to nothing when it is off.
         var tokenizer = CharacterTokenizer.CreateAscii();
         var result = tokenizer.Encode("");
 
-        Assert.Empty(result.Tokens);
-        Assert.Empty(result.TokenIds);
+        Assert.Equal(new List<string> { "[CLS]", "[SEP]" }, result.Tokens);
+        Assert.Equal(2, result.TokenIds.Count);
+
+        var bare = tokenizer.Encode("", new EncodingOptions { AddSpecialTokens = false });
+        Assert.Empty(bare.Tokens);
+        Assert.Empty(bare.TokenIds);
     }
 
     // ─── Batch Operations ────────────────────────────────────────────────────

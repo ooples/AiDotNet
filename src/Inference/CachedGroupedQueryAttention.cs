@@ -379,7 +379,9 @@ public partial class CachedGroupedQueryAttention<T> : LayerBase<T>, IShapeContra
         // managed rotation, so the whole forward can be captured/fused on GPU; the CPU path is identical.
         if (_ropeLayer != null)
         {
-            int startPosition = _cache.GetLayerSequenceLength(_layerIndex);
+            // The absolute position of the first new token: under a sliding window the stored length stops at
+            // WindowSize after eviction, but positions keep advancing (Mistral-style sliding-window attention).
+            int startPosition = _cache.GetLayerPosition(_layerIndex);
             var (cosCache, sinCache) = _ropeLayer.GetInterleavedCaches(startPosition + seqLen);
             queries = Engine.ApplyRoPEInterleaved(queries, cosCache, sinCache, startPosition);
             newKeys = Engine.ApplyRoPEInterleaved(newKeys, cosCache, sinCache, startPosition);

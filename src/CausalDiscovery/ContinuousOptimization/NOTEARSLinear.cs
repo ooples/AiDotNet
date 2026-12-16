@@ -179,11 +179,12 @@ public class NOTEARSLinear<T> : ContinuousOptimizationBase<T>
             return weights;
         }
 
-        // Standardize data for numerical stability — the NOTEARS acyclicity constraint
-        // h(W) = tr(exp(W∘W)) - d uses matrix exponential which explodes for large W entries.
-        // Without standardization, loss gradients are proportional to data magnitude,
-        // causing the L-BFGS line search to fail.
-        data = StandardizeData(data);
+        // Center the columns, as the reference implementation does (Zheng et al. 2018, notears/linear.py:
+        // X = X - X.mean(axis=0)). The data are NOT rescaled: the least-squares loss is not scale
+        // invariant, so standardizing changes which DAG minimizes it (on the v-structure 0 -> 2 <- 1 with
+        // descendants, standardized data yield a graph outside the true equivalence class while centered
+        // data recover the DAG). Weights are therefore in the units of the input data.
+        data = CenterColumns(Tensor<T>.FromMatrix(data)).ToMatrix();
         int d = data.Columns;
 
         // Initialize: W = 0, alpha = 0, rho = rho_init

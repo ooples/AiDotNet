@@ -171,7 +171,17 @@ public class CCMAlgorithm<T> : TimeSeriesCausalBase<T>
             Engine.TensorMultiply(lower, Engine.TensorSubtract(Engine.TensorOnesLike(strength), Engine.TensorGreaterThan(strength, reverse))));
         var clear = Engine.TensorMultiply(Engine.TensorMultiply(bothPositive, asymmetric), dominated);
 
-        return Engine.TensorWhere(clear, Engine.TensorZerosLike(result), result).ToMatrix();
+        // Cross-mapping compares x_i(t) with the manifold of x_j at the same time t and does not estimate the
+        // coupling delay, so each link is recorded at lag 0; mutual causation is a directed 2-cycle.
+        var weights = CausalTensorHelpers.ToDoubles(Engine.TensorWhere(clear, Engine.TensorZerosLike(result), result));
+        var lagged = NewLaggedGraph(d);
+        for (int position = 0; position < weights.Length; position++)
+        {
+            if (weights[position] != 0 && !double.IsNaN(weights[position]))
+                lagged.SetLink(position / d, position % d, 0, weights[position]);
+        }
+
+        return ReportLagged(lagged);
     }
 
     /// <summary>

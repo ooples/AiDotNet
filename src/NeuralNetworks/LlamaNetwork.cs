@@ -536,16 +536,7 @@ internal sealed class LlamaNetwork<T>
 
     // build_alibi_cache's slopes: 2^(−8k/n) for k = 1 … n, n the largest power of two ≤ heads, then 2^(−4(2k−1)/n) for
     // the remaining heads.
-    internal static double[] AlibiSlopes(int heads)
-    {
-        int n = 1 << (int)Math.Floor(Math.Log(heads, 2) + 1e-9);
-        var slopes = new double[heads];
-        double m0 = Math.Pow(2.0, -8.0 / n);
-        for (int k = 1; k <= n; k++) slopes[k - 1] = Math.Pow(m0, k);
-        double m1 = Math.Pow(2.0, -4.0 / n);
-        for (int k = 0; k < heads - n; k++) slopes[n + k] = Math.Pow(m1, 2.0 * k + 1);
-        return slopes;
-    }
+    internal static double[] AlibiSlopes(int heads) => AlibiSlopeHelper.ComputeSlopes(heads);
 
     private Tensor<T> Rotate(Tensor<T> x, Tensor<T> cos, Tensor<T> sin)
     {
