@@ -493,6 +493,36 @@ public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape,
         return Engine.TensorAdd(mean, Engine.TensorMultiply(std, epsilon));
     }
 
+    /// <summary>
+    /// Splits an encoder's posterior moments <c>[batch, 2 * latentChannels, ...]</c> into the mean (channels
+    /// <c>[0, L)</c>) and log-variance (channels <c>[L, 2L)</c>) of every item, as diffusers'
+    /// <c>DiagonalGaussianDistribution</c> does with <c>torch.chunk(parameters, 2, dim=1)</c>.
+    /// </summary>
+    /// <param name="moments">The moments: <c>[batch, 2L, ...]</c> (rank 4 or more), or an unbatched <c>[2L, H, W]</c>.</param>
+    /// <returns>The mean and the log-variance, each with <c>L</c> channels.</returns>
+    /// <remarks>
+    /// The split is per item along the channel axis. Splitting the flat buffer in half instead is the channel split
+    /// only for a batch of one: for two items, "mean" was item 0's mean and log-variance and "log-variance" was item 1.
+    /// </remarks>
+    protected (Tensor<T> Mean, Tensor<T> LogVariance) SplitPosteriorMoments(Tensor<T> moments)
+    {
+        if (moments is null) throw new ArgumentNullException(nameof(moments));
+        var shape = moments.Shape.ToArray();
+        if (shape.Length < 3)
+            throw new ArgumentException($"Posterior moments need a channel axis and spatial axes; got rank {shape.Length}.", nameof(moments));
+        int axis = shape.Length >= 4 ? 1 : 0;
+        if (shape[axis] % 2 != 0)
+            throw new ArgumentException($"Posterior moments need an even channel count (mean and log-variance); got {shape[axis]}.", nameof(moments));
+        int half = shape[axis] / 2;
+        var start = new int[shape.Length];
+        var length = (int[])shape.Clone();
+        length[axis] = half;
+        var mean = Engine.TensorSlice(moments, start, length);
+        start[axis] = half;
+        var logVariance = Engine.TensorSlice(moments, start, length);
+        return (mean, logVariance);
+    }
+
     /// <inheritdoc />
     public virtual Tensor<T> ScaleLatent(Tensor<T> latent)
     {

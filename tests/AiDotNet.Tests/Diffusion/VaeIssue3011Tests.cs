@@ -131,4 +131,55 @@ public class VaeIssue3011Tests
         Assert.Throws<ArgumentOutOfRangeException>(() => vae.KLWeight = -1.0);
         Assert.Throws<ArgumentOutOfRangeException>(() => vae.KLWeight = double.NaN);
     }
+
+    private static Tensor<double> Row(Tensor<double> batch, int row)
+    {
+        var shape = batch.Shape.ToArray();
+        int size = batch.Length / shape[0];
+        shape[0] = 1;
+        var result = new Tensor<double>(shape);
+        for (int i = 0; i < size; i++) result[i] = batch[row * size + i];
+        return result;
+    }
+
+    private static Tensor<double> Stack(Tensor<double> a, Tensor<double> b)
+    {
+        var shape = a.Shape.ToArray();
+        shape[0] = 2;
+        var result = new Tensor<double>(shape);
+        for (int i = 0; i < a.Length; i++)
+        {
+            result[i] = a[i];
+            result[a.Length + i] = b[i];
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// Issue #3011 bug 5: LiteVAEModel and ImprovedVideoVAE split the moments [B, 2L, h, w] at the middle of the flat
+    /// buffer, so for batch 2 row 1's "mean" was row 0's log-variance (row 1 vs a single encode: 1.0e-1 and 2.2e-2).
+    /// The split is per item along the channels (diffusers torch.chunk(moments, 2, dim=1)).
+    /// </summary>
+    [Theory(Timeout = 300000)]
+    [InlineData("LiteVAEModel")]
+    [InlineData("ImprovedVideoVAE")]
+    public async Task EncodeWithDistribution_SplitsEachItemsChannels(string kind)
+    {
+        await Task.Yield();
+        VAEModelBase<double> vae = kind == "LiteVAEModel"
+            ? new LiteVAEModel<double>(3, 4, 32, seed: 3)
+            : new ImprovedVideoVAE<double>(3, 4, 32, seed: 3);
+        var x1 = Uniform(1, 1, 3, 16, 16);
+        var x2 = Uniform(2, 1, 3, 16, 16);
+
+        var (mean1, logVar1) = vae.EncodeWithDistribution(x1);
+        var (mean2, logVar2) = vae.EncodeWithDistribution(x2);
+        var (meanBoth, logVarBoth) = vae.EncodeWithDistribution(Stack(x1, x2));
+
+        Assert.Equal(4, mean1.Shape[1]);
+        AssertEqual(mean1, Row(meanBoth, 0), 1e-12, "row 0 mean");
+        AssertEqual(mean2, Row(meanBoth, 1), 1e-12, "row 1 mean");
+        AssertEqual(logVar1, Row(logVarBoth, 0), 1e-12, "row 0 log-variance");
+        AssertEqual(logVar2, Row(logVarBoth, 1), 1e-12, "row 1 log-variance");
+    }
 }
