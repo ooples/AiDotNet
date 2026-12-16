@@ -1,3 +1,4 @@
+using AiDotNet.Enums;
 using AiDotNet.Models.Options;
 using AiDotNet.Regression;
 using AiDotNet.SurvivalAnalysis;
@@ -7,20 +8,48 @@ namespace AiDotNet.Tests.IntegrationTests.SurvivalAnalysis;
 
 /// <summary>
 /// Regression tests for issue #2967, on lifelines' rossi data with every model at its DEFAULT settings: the Cox
-/// fit against statsmodels 0.15.0 PHReg (ties="breslow"; lifelines' CoxPHFitter only implements Efron ties), the AFT
+/// fit against lifelines 0.30.3 CoxPHFitter (Efron ties, the default) and statsmodels 0.15.0 PHReg (ties="breslow"), the AFT
 /// fits against lifelines 0.30.3 WeibullAFTFitter and LogNormalAFTFitter, and DeepHit's survival past the last bin
 /// against pycox 0.3.0 DeepHitSingle.
 /// </summary>
 public class SurvivalReferenceIssue2967Tests
 {
     [Fact(Timeout = 120000)]
-    public async Task Cox_DefaultFit_MatchesStatsmodelsBreslow()
+    public async Task Cox_DefaultFit_IsEfron_AndMatchesLifelines()
     {
         await Task.Yield();
         var (x, weeks, arrests) = RossiRecidivismData.Load();
 
-        // The default fit used to diverge (age -7.751, paro -5.401, ...).
+        // The default fit used to diverge (age -7.751, paro -5.401, ...). The default ties are Efron's, as in
+        // lifelines and R survival::coxph; rossi has many tied weeks, so Breslow gives different coefficients.
         var cox = new CoxProportionalHazards<double>();
+        cox.FitSurvival(x, weeks, arrests);
+        var coefficients = cox.GetCoefficients();
+        Assert.NotNull(coefficients);
+
+        // lifelines 0.30.3 CoxPHFitter().fit(load_rossi(), "week", "arrest").params_ (log-likelihood
+        // -658.7476594461); statsmodels 0.15.0 PHReg(..., ties="efron") gives the same values.
+        double[] expected = { -0.379422, -0.057438, 0.313900, -0.149796, -0.433704, -0.084871, 0.091497 };
+        for (int j = 0; j < expected.Length; j++)
+        {
+            Assert.Equal(expected[j], coefficients is null ? double.NaN : coefficients[j], 5);
+        }
+
+        // lifelines predict_survival_function(rossi.iloc[[0, 1]], times=[20, 52]) (Breslow's baseline estimator).
+        var survival = cox.PredictSurvivalProbability(Rows(x, 2), new Vector<double>(new[] { 20.0, 52.0 }));
+        Assert.Equal(0.9029101670, survival[0, 0], 4);
+        Assert.Equal(0.7156993141, survival[0, 1], 4);
+        Assert.Equal(0.7629109644, survival[1, 0], 4);
+        Assert.Equal(0.4121809293, survival[1, 1], 4);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task Cox_BreslowTies_MatchesStatsmodelsPHReg()
+    {
+        await Task.Yield();
+        var (x, weeks, arrests) = RossiRecidivismData.Load();
+
+        var cox = new CoxProportionalHazards<double>(ties: CoxTieMethod.Breslow);
         cox.FitSurvival(x, weeks, arrests);
         var coefficients = cox.GetCoefficients();
         Assert.NotNull(coefficients);

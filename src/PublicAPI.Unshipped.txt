@@ -28451,7 +28451,10 @@ override AiDotNet.ComputerVision.Segmentation.Common.SegmentationModelBase<T>.Pr
 AiDotNet.Clustering.Options.OnlineKMeansOptions<T>.LearningRate.get -> double?
 AiDotNet.Clustering.Options.OnlineKMeansOptions<T>.LearningRate.set -> void
 *REMOVED*AiDotNet.SurvivalAnalysis.CoxProportionalHazards<T>.CoxProportionalHazards(double learningRate = 0.01, int maxIterations = 1000, double tolerance = 1E-06, double l2Penalty = 0, int? seed = null) -> void
-AiDotNet.SurvivalAnalysis.CoxProportionalHazards<T>.CoxProportionalHazards(int maxIterations = 100, double tolerance = 1E-06, double l2Penalty = 0, int? seed = null) -> void
+AiDotNet.SurvivalAnalysis.CoxProportionalHazards<T>.CoxProportionalHazards(int maxIterations = 100, double tolerance = 1E-06, double l2Penalty = 0, int? seed = null, AiDotNet.Enums.CoxTieMethod ties = AiDotNet.Enums.CoxTieMethod.Efron) -> void
+AiDotNet.Enums.CoxTieMethod
+AiDotNet.Enums.CoxTieMethod.Breslow = 1 -> AiDotNet.Enums.CoxTieMethod
+AiDotNet.Enums.CoxTieMethod.Efron = 0 -> AiDotNet.Enums.CoxTieMethod
 *REMOVED*AiDotNet.CurriculumLearning.Schedulers.CompetenceBasedScheduler<T>.CompetenceBasedScheduler(int totalEpochs, T? competenceThreshold = default(T?), AiDotNet.CurriculumLearning.Schedulers.CompetenceMetricType metricType = AiDotNet.CurriculumLearning.Schedulers.CompetenceMetricType.Combined, int patienceEpochs = 5, T? minImprovement = default(T?), T? smoothingFactor = default(T?), T? minFraction = default(T?), T? maxFraction = default(T?), int? totalPhases = null) -> void
 AiDotNet.CurriculumLearning.Schedulers.CompetenceBasedScheduler<T>.CompetenceBasedScheduler(int totalEpochs, T? competenceThreshold = default(T?), AiDotNet.CurriculumLearning.Schedulers.CompetenceMetricType metricType = AiDotNet.CurriculumLearning.Schedulers.CompetenceMetricType.Combined, int patienceEpochs = 5, T? minImprovement = default(T?), T? smoothingFactor = default(T?), double? minFraction = null, double? maxFraction = null, int? totalPhases = null) -> void
 *REMOVED*AiDotNet.CurriculumLearning.Schedulers.CosineScheduler<T>.CosineScheduler(int totalEpochs, T? minFraction = default(T?), T? maxFraction = default(T?)) -> void

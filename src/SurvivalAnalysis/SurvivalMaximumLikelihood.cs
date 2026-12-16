@@ -1,3 +1,5 @@
+using AiDotNet.Enums;
+
 namespace AiDotNet.SurvivalAnalysis;
 
 /// <summary>
@@ -397,10 +399,10 @@ internal sealed class AftLogLikelihood
 }
 
 /// <summary>
-/// The Breslow partial log-likelihood of the Cox model with its exact gradient and observed information, for rows
-/// sorted by descending time.
+/// The Cox partial log-likelihood with Efron or Breslow handling of tied event times, with its exact gradient and
+/// observed information, for rows sorted by descending time.
 /// </summary>
-internal sealed class CoxBreslowLogLikelihood
+internal sealed class CoxPartialLogLikelihood
 {
     private readonly double[] _design;
     private readonly int[] _events;
@@ -408,6 +410,7 @@ internal sealed class CoxBreslowLogLikelihood
     private readonly int _rows;
     private readonly int _columns;
     private readonly double _l2Penalty;
+    private readonly CoxTieMethod _ties;
 
     /// <param name="design">Row-major covariates, rows sorted by descending time.</param>
     /// <param name="events">1 for an event, in the same order.</param>
@@ -415,8 +418,11 @@ internal sealed class CoxBreslowLogLikelihood
     /// <param name="rows">Number of subjects.</param>
     /// <param name="columns">Number of covariates.</param>
     /// <param name="l2Penalty">Ridge penalty: the objective is the partial likelihood minus l2Penalty / 2 * |beta|^2.</param>
-    internal CoxBreslowLogLikelihood(double[] design, int[] events, int[] groupEnds, int rows, int columns, double l2Penalty)
+    /// <param name="ties">How tied event times share the risk set.</param>
+    internal CoxPartialLogLikelihood(double[] design, int[] events, int[] groupEnds, int rows, int columns, double l2Penalty,
+        CoxTieMethod ties)
     {
+        _ties = ties;
         _design = design;
         _events = events;
         _groupEnds = groupEnds;
@@ -485,29 +491,15 @@ internal sealed class CoxBreslowLogLikelihood
                 }
             }
 
-            double logRisk = shift + Math.Log(s0);
-            for (int r = 0; r < p; r++) mean[r] = s1[r] / s0;
-            for (int i = start; i < end; i++)
+            int tied = 0;
+            for (int i = start; i < end; i++) tied += _events[i] == 1 ? 1 : 0;
+            if (tied > 0 && (_ties == CoxTieMethod.Breslow || tied == 1))
             {
-                if (_events[i] != 1)
-                {
-                    continue;
-                }
-
-                total += eta[i] - logRisk;
-                if (gradient is null || hessian is null)
-                {
-                    continue;
-                }
-
-                for (int r = 0; r < p; r++)
-                {
-                    gradient[r] += _design[i * p + r] - mean[r];
-                    for (int c = 0; c <= r; c++)
-                    {
-                        hessian[r, c] -= s2[r, c] / s0 - mean[r] * mean[c];
-                    }
-                }
+                AddBreslowGroup(start, end, eta, shift, s0, s1, s2, mean, gradient, hessian, ref total);
+            }
+            else if (tied > 0)
+            {
+                AddEfronGroup(start, end, tied, eta, shift, s0, s1, s2, mean, gradient, hessian, ref total);
             }
 
             start = end;
@@ -527,5 +519,92 @@ internal sealed class CoxBreslowLogLikelihood
         }
 
         return total;
+    }
+
+    // Breslow: every tied event uses the whole risk set. Also the Efron term when only one event is tied.
+    private void AddBreslowGroup(int start, int end, double[] eta, double shift, double s0, double[] s1, double[,] s2,
+        double[] mean, double[]? gradient, double[,]? hessian, ref double total)
+    {
+        int p = _columns;
+        double logRisk = shift + Math.Log(s0);
+        for (int r = 0; r < p; r++) mean[r] = s1[r] / s0;
+        for (int i = start; i < end; i++)
+        {
+            if (_events[i] != 1)
+            {
+                continue;
+            }
+
+            total += eta[i] - logRisk;
+            if (gradient is null || hessian is null)
+            {
+                continue;
+            }
+
+            for (int r = 0; r < p; r++)
+            {
+                gradient[r] += _design[i * p + r] - mean[r];
+                for (int c = 0; c <= r; c++)
+                {
+                    hessian[r, c] -= s2[r, c] / s0 - mean[r] * mean[c];
+                }
+            }
+        }
+    }
+
+    // Efron (1977): the l-th of the d tied events (l = 0..d-1) uses the risk-set sums minus l/d of the tied events'
+    // sums, phi_l = S0 - (l/d) T0, psi_l = S1 - (l/d) T1, Omega_l = S2 - (l/d) T2. Its terms are
+    // log L += sum_D eta - sum_l log phi_l, gradient += sum_D x - sum_l psi_l / phi_l and
+    // Hessian -= sum_l (Omega_l / phi_l - psi_l psi_l^T / phi_l^2), the formulas of lifelines and R survival.
+    private void AddEfronGroup(int start, int end, int tied, double[] eta, double shift, double s0, double[] s1,
+        double[,] s2, double[] mean, double[]? gradient, double[,]? hessian, ref double total)
+    {
+        int p = _columns;
+        bool derivatives = gradient is not null && hessian is not null;
+        double t0 = 0.0;
+        var t1 = new double[p];
+        var t2 = derivatives ? new double[p, p] : null;
+        for (int i = start; i < end; i++)
+        {
+            if (_events[i] != 1)
+            {
+                continue;
+            }
+
+            double w = Math.Exp(eta[i] - shift);
+            total += eta[i];
+            t0 += w;
+            for (int r = 0; r < p; r++)
+            {
+                double xr = _design[i * p + r];
+                t1[r] += w * xr;
+                if (gradient is not null) gradient[r] += xr;
+                if (t2 is not null)
+                {
+                    for (int c = 0; c <= r; c++) t2[r, c] += w * xr * _design[i * p + c];
+                }
+            }
+        }
+
+        for (int l = 0; l < tied; l++)
+        {
+            double fraction = (double)l / tied;
+            double phi = s0 - fraction * t0;
+            total -= shift + Math.Log(phi);
+            if (gradient is null || hessian is null || t2 is null)
+            {
+                continue;
+            }
+
+            for (int r = 0; r < p; r++) mean[r] = (s1[r] - fraction * t1[r]) / phi;
+            for (int r = 0; r < p; r++)
+            {
+                gradient[r] -= mean[r];
+                for (int c = 0; c <= r; c++)
+                {
+                    hessian[r, c] -= (s2[r, c] - fraction * t2[r, c]) / phi - mean[r] * mean[c];
+                }
+            }
+        }
     }
 }

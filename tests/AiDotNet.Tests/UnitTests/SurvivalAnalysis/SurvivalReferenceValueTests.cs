@@ -1,3 +1,4 @@
+using AiDotNet.Enums;
 using System;
 using System.Linq;
 using AiDotNet.SurvivalAnalysis;
@@ -170,7 +171,7 @@ public class SurvivalReferenceValueTests
             e[i] = events[order[i]];
         }
 
-        var cox = new CoxProportionalHazards<double>(maxIterations: 100, tolerance: 1e-12);
+        var cox = new CoxProportionalHazards<double>(maxIterations: 100, tolerance: 1e-12, ties: CoxTieMethod.Breslow);
         cox.FitSurvival(features, t, e);
         var coefficients = cox.GetCoefficients();
         Assert.NotNull(coefficients);

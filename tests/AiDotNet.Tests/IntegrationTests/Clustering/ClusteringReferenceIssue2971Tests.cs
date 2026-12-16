@@ -61,9 +61,24 @@ public class ClusteringReferenceIssue2971Tests
         // The same values must get the same labels whether or not they are the very matrix Train saw.
         Assert.Equal(onCopy, onSame);
 
-        // Before the fix 141 of 150 rows differed from Labels on such blobs; the copy agreed on every row.
-        int agree = labels.Zip(onSame, (a, b) => a == b ? 1 : 0).Sum();
-        Assert.True(agree >= 143, $"Predict(training matrix) agrees with Labels on only {agree} / 150 rows.");
+        // ELKI 0.8.0 SUBCLU (epsilon 0.5, minpts 5) on the z-scored matrix finds exactly three clusters in the full
+        // subspace [1, 2], one per blob (rows i % 3), with no noise and nothing left in the 1-D subspaces. (ELKI's
+        // SUBCLU shares one mutable distance object across its DBSCAN calls and returned a different, fragmented
+        // result on each run; with a fresh SubspaceEuclideanDistance per subspace it gives this result every time,
+        // and plain ELKI DBSCAN on [1, 2] gives the same three clusters.)
+        Assert.Equal(3, model.NumClusters);
+        Assert.DoesNotContain(-1, labels);
+        for (int blob = 0; blob < 3; blob++)
+        {
+            var blobLabels = Enumerable.Range(0, 150).Where(i => i % 3 == blob).Select(i => labels[i]).Distinct().ToArray();
+            Assert.Single(blobLabels);
+        }
+
+        Assert.Equal(3, labels.Distinct().Count());
+
+        // Before the fix 141 of 150 rows differed from Labels; the blobs are more than epsilon apart, so every
+        // training row is within epsilon of a core point of its own cluster only.
+        Assert.Equal(labels, onSame);
     }
 
     // Overlapping blobs with disjoint must-link pairs inside a blob and cannot-link pairs across blobs. The pairs

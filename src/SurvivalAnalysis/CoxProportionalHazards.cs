@@ -108,6 +108,11 @@ public partial class CoxProportionalHazards<T> : SurvivalModelBase<T>
     /// L2 regularization strength (ridge penalty).
     /// </summary>
     private readonly double _l2Penalty;
+
+    /// <summary>
+    /// How tied event times share the risk set in the partial likelihood.
+    /// </summary>
+    private readonly CoxTieMethod _ties;
     // Keep the logarithm: exp(-H0) may round to one even when a subject's H0 * exp(eta) is material.
     [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private double[]? _logBaselineCumulativeHazard;
@@ -131,6 +136,9 @@ public partial class CoxProportionalHazards<T> : SurvivalModelBase<T>
     /// 1e-6.</param>
     /// <param name="l2Penalty">L2 regularization strength. Default is 0.0.</param>
     /// <param name="seed">Random seed for reproducibility.</param>
+    /// <param name="ties">How tied event times enter the partial likelihood. Default is <see cref="CoxTieMethod.Efron"/>,
+    /// as in R <c>survival::coxph</c> and lifelines <c>CoxPHFitter</c>; <see cref="CoxTieMethod.Breslow"/> matches
+    /// statsmodels <c>PHReg</c>'s default. The baseline hazard is Breslow's estimator either way, as in lifelines.</param>
     /// <remarks>
     /// <para>
     /// <b>For Beginners:</b> The Cox model is fitted by Newton-Raphson
@@ -139,6 +147,7 @@ public partial class CoxProportionalHazards<T> : SurvivalModelBase<T>
     /// - maxIterations: When to stop if not converged
     /// - tolerance: How small the improvement must be to declare convergence
     /// - l2Penalty: Regularization to prevent overfitting (higher = more regularization)
+    /// - ties: How to handle subjects whose events are recorded at the same time
     ///
     /// Usage:
     /// <code>
@@ -154,8 +163,15 @@ public partial class CoxProportionalHazards<T> : SurvivalModelBase<T>
         int maxIterations = 100,
         double tolerance = 1e-6,
         double l2Penalty = 0.0,
-        int? seed = null)
+        int? seed = null,
+        CoxTieMethod ties = CoxTieMethod.Efron)
     {
+        if (!Enum.IsDefined(typeof(CoxTieMethod), ties))
+        {
+            throw new ArgumentOutOfRangeException(nameof(ties), ties, "Unknown tie method.");
+        }
+
+        _ties = ties;
         _maxIterations = maxIterations;
         _tolerance = tolerance;
         _l2Penalty = l2Penalty;
@@ -214,7 +230,7 @@ public partial class CoxProportionalHazards<T> : SurvivalModelBase<T>
         var indices = new Tensor<int>(new[] { order.Length }, new Vector<int>(order));
         var design = engine.TensorIndexSelect(Tensor<T>.FromMatrix(x).Cast<double>(), indices, 0);
 
-        // Newton-Raphson on the Breslow partial likelihood (lifelines, statsmodels PHReg): the partial likelihood
+        // Newton-Raphson on the partial likelihood with Efron or Breslow ties (lifelines, statsmodels PHReg): the partial likelihood
         // is concave, so a few Newton steps reach the MLE whatever the covariate scale. The fixed-step gradient
         // ascent this replaces summed the gradient over subjects, so its step grew with n and the covariate scale
         // and the default fit diverged (issue #2967).
@@ -227,8 +243,8 @@ public partial class CoxProportionalHazards<T> : SurvivalModelBase<T>
             groupEnds.Add(groupEnd);
         }
 
-        var partialLikelihood = new CoxBreslowLogLikelihood(
-            design.ToArray(), sortedEvents, groupEnds.ToArray(), x.Rows, p, _l2Penalty);
+        var partialLikelihood = new CoxPartialLogLikelihood(
+            design.ToArray(), sortedEvents, groupEnds.ToArray(), x.Rows, p, _l2Penalty, _ties);
         var beta = SurvivalMaximumLikelihood.Maximize(partialLikelihood.Evaluate, new double[p], _maxIterations, _tolerance);
         var wideCoefficients = new Tensor<double>(new[] { p }, new Vector<double>(beta));
         _coefficients = wideCoefficients.Cast<T>().ToVector();
@@ -400,7 +416,7 @@ public partial class CoxProportionalHazards<T> : SurvivalModelBase<T>
     /// </remarks>
     public override IFullModel<T, Matrix<T>, Vector<T>> WithParameters(Vector<T> parameters)
     {
-        var newModel = new CoxProportionalHazards<T>(_maxIterations, _tolerance, _l2Penalty);
+        var newModel = new CoxProportionalHazards<T>(_maxIterations, _tolerance, _l2Penalty, ties: _ties);
         newModel.SetParameters(parameters);
         return newModel;
     }
