@@ -75,12 +75,16 @@ public class RepetitionPenaltyIssue2908Tests
         using var batcher = new ContinuousBatcher<float>(new ContinuousBatcherConfig { AutoStart = false, EosTokenId = Eos },
             ConstantLogits(rest: 0f, five: 1f, six: 0f));
 
-        Assert.Throws<ArgumentOutOfRangeException>(() => batcher.GenerateAsync(new GenerationRequest<float>
+        // Thrown synchronously by GenerateAsync itself, not through the returned task.
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
         {
-            PromptTokenIds = new List<int> { 1 },
-            MaxNewTokens = 1,
-            RepetitionPenalty = penalty
-        }));
+            _ = batcher.GenerateAsync(new GenerationRequest<float>
+            {
+                PromptTokenIds = new List<int> { 1 },
+                MaxNewTokens = 1,
+                RepetitionPenalty = penalty
+            });
+        });
     }
 
     [Fact(Timeout = 60000)]
