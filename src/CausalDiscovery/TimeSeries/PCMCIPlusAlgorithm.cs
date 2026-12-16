@@ -58,26 +58,37 @@ public class PCMCIPlusAlgorithm<T> : TimeSeriesCausalBase<T>
         int d = data.Columns;
 
         int effectiveN = n - MaxLag;
-        if (effectiveN < 2 * d) return new Matrix<T>(d, d);
+        if (effectiveN < 2 * d) return ReportLagged(NewLaggedGraph(d));
 
         // Step 1: Run PCMCI to get lagged causal structure
         var pcmci = new PCMCIAlgorithm<T>(new CausalDiscoveryOptions
         {
             SignificanceLevel = _alpha,
-            MaxIterations = MaxLag
+            MaxIterations = MaxLag,
+            MaxLag = MaxLag
         });
-        var laggedGraph = pcmci.DiscoverStructure(data);
+        pcmci.DiscoverStructure(data);
 
-        // Lagged edges start the result; parentsOf[v] lists (ascending) every k with a nonzero lagged edge k -> v
-        var lagged = Tensor<T>.FromMatrix(laggedGraph.AdjacencyMatrix);
-        var hasLaggedEdge = Engine.TensorGreaterThan(Engine.TensorAbs(lagged), NumOps.Zero);
-        var parentsOf = new List<int>[d];
-        for (int v = 0; v < d; v++) parentsOf[v] = new List<int>();
-        foreach (int position in Engine.TensorNonzero(Engine.TensorTranspose(hasLaggedEdge).Reshape(new[] { d * d })).ToArray())
-            parentsOf[position / d].Add(position % d);
-
-        // Lagged edges start the result; contemporaneous strengths replace them where larger.
-        var W = lagged.ToMatrix();
+        // The lagged links start the result; parentsOf[v] lists (ascending) every k with a lagged link k -> v
+        var lagged = NewLaggedGraph(d);
+        var parentSets = new SortedSet<int>[d];
+        for (int v = 0; v < d; v++) parentSets[v] = new SortedSet<int>();
+        if (pcmci.LaggedGraph is { } pcmciLinks)
+        {
+            var links = pcmciLinks.GetLinks();
+            var weights = links.Select(link => link.Weight).ToArray();
+            var magnitudes = weights.Length == 0
+                ? Array.Empty<double>()
+                : CausalTensorHelpers.ToDoubles(new Tensor<T>(weights, new[] { weights.Length }));
+            for (int k = 0; k < links.Count; k++)
+            {
+                var link = links[k];
+                if (link.Lag == 0) continue;
+                lagged.SetLink(link.Source, link.Target, link.Lag, magnitudes[k], link.PValue);
+                parentSets[link.Target].Add(link.Source);
+            }
+        }
+        var parentsOf = parentSets.Select(set => set.ToList()).ToArray();
 
         // Step 2: Contemporaneous discovery via conditional independence testing
         // Condition on the lagged parents of both variables (discovered from PCMCI)
@@ -109,25 +120,16 @@ public class PCMCIPlusAlgorithm<T> : TimeSeriesCausalBase<T>
                 {
                     // Significant contemporaneous link — orient using causal ordering heuristic
                     int parentsOfI = parentsOf[i].Count, parentsOfJ = parentsOf[j].Count;
-
-                    T strength = NumOps.FromDouble(Math.Abs(partCorr));
                     if (parentsOfI <= parentsOfJ)
-                    {
-                        double current = NumOps.ToDouble(W[i, j]);
-                        if (Math.Abs(partCorr) > current)
-                            W[i, j] = strength;
-                    }
+                        lagged.SetLink(i, j, 0, Math.Abs(partCorr), pValue);
                     else
-                    {
-                        double current = NumOps.ToDouble(W[j, i]);
-                        if (Math.Abs(partCorr) > current)
-                            W[j, i] = strength;
-                    }
+                        lagged.SetLink(j, i, 0, Math.Abs(partCorr), pValue);
                 }
             }
         }
 
-        return W;
+        // The summary keeps the strongest link per direction across lags 0..MaxLag.
+        return ReportLagged(lagged);
     }
 
     /// <summary>

@@ -100,14 +100,13 @@ public class NeuralGrangerAlgorithm<T> : TimeSeriesCausalBase<T>
         T scale = NumOps.FromDouble(Math.Sqrt(2.0 / inputDim));
         T lr = NumOps.FromDouble(_learningRate);
 
-        var columns = new Tensor<T>[d];
+        var lagged = NewLaggedGraph(d);
         T one = NumOps.One;
         T saturateHigh = NumOps.FromDouble(20);
         T saturateLow = NumOps.FromDouble(-20);
         T edgeThreshold = NumOps.FromDouble(_edgeThreshold);
         T half = NumOps.FromDouble(0.5);
         T invN = NumOps.FromDouble(1.0 / effectiveN);
-        var offDiagonal = OffDiagonalMask(d);
 
         // Train a separate MLP for each target variable
         for (int target = 0; target < d; target++)
@@ -162,15 +161,25 @@ public class NeuralGrangerAlgorithm<T> : TimeSeriesCausalBase<T>
                 W1 = ApplyGroupLassoProximal(W1, d, h, _learningRate * _sparsityPenalty);
             }
 
-            // Extract causal strengths: ||W1[i_lags, :]||_2 for each input variable i
+            // Input series i Granger-causes the target when its group norm ||W1[i_lags, :]||_2 exceeds the
+            // threshold; its link at lag τ has the norm of the first-layer weights of x_i(t - τ) as weight.
             var norm = Engine.TensorSqrt(GroupSquaredNorms(W1, d, h));
-            var keep = Engine.TensorGreaterThan(norm, edgeThreshold);
-            columns[target] = Engine.TensorWhere(keep, norm, Engine.TensorZerosLike(norm));
+            var keep = CausalTensorHelpers.ToDoubles(Engine.TensorGreaterThan(norm, edgeThreshold));
+            var grouped = W1.Reshape(new[] { MaxLag, d, h });
+            var lagNorms = CausalTensorHelpers.ToDoubles(
+                Engine.TensorSqrt(Engine.ReduceSum(Engine.TensorMultiply(grouped, grouped), new[] { 2 }, false)));
+            for (int lagIndex = 0; lagIndex < MaxLag; lagIndex++)
+            {
+                for (int source = 0; source < d; source++)
+                {
+                    double weight = lagNorms[lagIndex * d + source];
+                    if (source == target || keep[source] == 0 || weight == 0 || double.IsNaN(weight)) continue;
+                    lagged.SetLink(source, target, lagIndex + 1, weight);
+                }
+            }
         }
 
-        // result[i, target] = strength of input series i for that target (never i == target)
-        var strengths = Engine.TensorStack(columns, 1);
-        return Engine.TensorWhere(offDiagonal, strengths, Engine.TensorZerosLike(strengths)).ToMatrix();
+        return ReportLagged(lagged);
     }
 
     /// <summary>

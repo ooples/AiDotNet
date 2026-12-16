@@ -124,6 +124,39 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     }
 
     /// <summary>
+    /// The error a failed warm-up forward reports when the cause is that the warm-up sample - the input training will
+    /// feed, after preprocessing - is not as wide as the flat input the network's architecture declares; null when the
+    /// architecture declares no flat input width or the widths agree.
+    /// </summary>
+    /// <param name="neuralNet">The network being warmed up.</param>
+    /// <param name="sampleShape">The warm-up sample's shape, with its leading batch dimension.</param>
+    /// <param name="warmupError">The error the warm-up forward threw.</param>
+    private static InvalidOperationException? DeclaredInputWidthMismatch(
+        NeuralNetworks.NeuralNetworkBase<T> neuralNet,
+        int[] sampleShape,
+        Exception warmupError)
+    {
+        var architecture = neuralNet.Architecture;
+        if (architecture is null
+            || architecture.InputType != Enums.InputType.OneDimensional
+            || architecture.InputSize <= 0
+            || sampleShape.Length != 2
+            || sampleShape[1] == architecture.InputSize)
+        {
+            return null;
+        }
+
+        int sampleWidth = sampleShape[1];
+        return new InvalidOperationException(
+            $"{neuralNet.GetType().Name} declares an input width of {architecture.InputSize} (the architecture's " +
+            $"inputSize), but the samples it trains on are {sampleWidth} wide after preprocessing. Its layers would be " +
+            $"sized for {architecture.InputSize} inputs, so no training batch would fit them. Declare inputSize: " +
+            $"{sampleWidth} (the width the preprocessing pipeline outputs), or change the preprocessing so that it " +
+            $"outputs {architecture.InputSize} columns.",
+            warmupError);
+    }
+
+    /// <summary>
     /// The fit seed and batch size the latest checkpoint saved, read the way the streaming resume reads them; both are
     /// null when there is no checkpoint (a fresh run with resume enabled) or no checkpoint manager.
     /// </summary>
@@ -150,7 +183,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// Supplies one input with a leading batch dimension of 1. It is called only when a LoRA target layer cannot
     /// declare its shape from its constructor arguments and needs one forward pass to size itself.
     /// </param>
-    private async Task ApplyConfiguredLoRAAdaptersAsync(Func<Task<TInput>> warmupSampleFactory)
+    /// <param name="sampleIsModelInput">
+    /// True when the warm-up sample is what training will feed the model (preprocessed, if a pipeline is configured).
+    /// Only then does a failed warm-up whose sample width disagrees with the declared input width fail the build; a
+    /// raw sample in front of a width-changing pipeline is expected to disagree.
+    /// </param>
+    private async Task ApplyConfiguredLoRAAdaptersAsync(Func<Task<TInput>> warmupSampleFactory, bool sampleIsModelInput)
     {
         if (_loraConfiguration is null || _model is not NeuralNetworks.NeuralNetworkBase<T> neuralNetForLoRA)
         {
@@ -291,6 +329,16 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 // letting it propagate, so a catch clause for it is
                 // unreachable (review #1368 C7mpq).
                 throw;
+            }
+            catch (Exception ex) when (
+                sampleIsModelInput
+                && warmupProbe is Tensor<T> probeTensor
+                && DeclaredInputWidthMismatch(neuralNetForLoRA, probeTensor._shape, ex) is { } widthMismatch)
+            {
+                // The probe is the input training will feed, so a width the architecture does not declare is a
+                // misconfiguration, not warm-up variance: the target layers would be sized (and wrapped) for the
+                // declared width and the first training batch would fail inside an adapter.
+                throw widthMismatch;
             }
             catch (Exception ex)
             {

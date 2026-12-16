@@ -1,4 +1,9 @@
 #nullable enable
+*REMOVED*AiDotNet.LossFunctions.CTCLoss<T>.CTCLoss(int numClasses = 29, int blankIndex = 0, bool inputsAreLogProbs = true) -> void
+AiDotNet.Interpretability.CounterfactualExplanation<T>.IsValid.get -> bool
+AiDotNet.Interpretability.CounterfactualExplanation<T>.IsValid.set -> void
+AiDotNet.LossFunctions.CTCLoss<T>.CTCLoss(int numClasses = 29, int blankIndex = 0, bool inputsAreLogProbs = true, bool zeroInfinity = false) -> void
+AiDotNet.LossFunctions.CTCLoss<T>.ZeroInfinity.get -> bool
 static AiDotNet.AiModelBuilder<T, TInput, TOutput>.SearchPretrainedModelsAsync(string! query, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<AiDotNet.ModelLoading.ModelInfo!>!>!
 AiDotNet.ModelLoading.ModelInfo
 AiDotNet.ModelLoading.ModelInfo.Description.get -> string!
@@ -788,6 +793,17 @@ AiDotNet.Models.Checkpoint<T, TInput, TOutput>.ShouldSerializeModel() -> bool
 AiDotNet.Models.Checkpoint<T, TInput, TOutput>.OptimizerDataInSidecar.get -> bool
 AiDotNet.Models.Checkpoint<T, TInput, TOutput>.OptimizerDataInSidecar.set -> void
 AiDotNet.Models.Checkpoint<T, TInput, TOutput>.ShouldSerializeOptimizerData() -> bool
+AiDotNet.Enums.CausalGraphKind
+AiDotNet.Enums.CausalGraphKind.Admg = 3 -> AiDotNet.Enums.CausalGraphKind
+AiDotNet.Enums.CausalGraphKind.Cpdag = 1 -> AiDotNet.Enums.CausalGraphKind
+AiDotNet.Enums.CausalGraphKind.Cyclic = 4 -> AiDotNet.Enums.CausalGraphKind
+AiDotNet.Enums.CausalGraphKind.Dag = 0 -> AiDotNet.Enums.CausalGraphKind
+AiDotNet.Enums.CausalGraphKind.Pag = 2 -> AiDotNet.Enums.CausalGraphKind
+AiDotNet.Enums.EdgeEndpoint
+AiDotNet.Enums.EdgeEndpoint.Arrow = 2 -> AiDotNet.Enums.EdgeEndpoint
+AiDotNet.Enums.EdgeEndpoint.Circle = 3 -> AiDotNet.Enums.EdgeEndpoint
+AiDotNet.Enums.EdgeEndpoint.None = 0 -> AiDotNet.Enums.EdgeEndpoint
+AiDotNet.Enums.EdgeEndpoint.Tail = 1 -> AiDotNet.Enums.EdgeEndpoint
 AiDotNet.Enums.OptimizerMomentStorage
 AiDotNet.Enums.OptimizerMomentStorage.Float32 = 0 -> AiDotNet.Enums.OptimizerMomentStorage
 AiDotNet.Enums.OptimizerMomentStorage.BFloat16 = 1 -> AiDotNet.Enums.OptimizerMomentStorage
@@ -22568,6 +22584,26 @@ AiDotNet.Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput>.CreateLineSea
 AiDotNet.Optimizers.OptimizerBase<T, TInput, TOutput>.FitnessChangeBelow(T previous, T current, double tolerance) -> bool
 *REMOVED*AiDotNet.Regression.DeepHit<T>.PredictPMF(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input) -> T[,,]!
 AiDotNet.Regression.DeepHit<T>.PredictPMF(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.CausalDiscovery.CausalGraph<T>.CausalGraph(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! adjacencyMatrix, string![]! featureNames) -> void
+AiDotNet.CausalDiscovery.CausalGraph<T>.CausalGraph(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! adjacencyMatrix, string![]! featureNames, AiDotNet.Enums.EdgeEndpoint[,]? sourceMarks = null, AiDotNet.Enums.EdgeEndpoint[,]? targetMarks = null) -> void
+AiDotNet.CausalDiscovery.CausalGraph<T>.GetEndpoints(int from, int to) -> (AiDotNet.Enums.EdgeEndpoint AtFrom, AiDotNet.Enums.EdgeEndpoint AtTo)
+AiDotNet.CausalDiscovery.CausalGraph<T>.GetNeighbors(int variableIndex) -> int[]!
+AiDotNet.CausalDiscovery.CausalGraph<T>.IsUndirected(int i, int j) -> bool
+AiDotNet.CausalDiscovery.CausalGraph<T>.Kind.get -> AiDotNet.Enums.CausalGraphKind
+AiDotNet.CausalDiscovery.CausalGraph<T>.SetDirectedEdge(int from, int to, T weight) -> void
+AiDotNet.CausalDiscovery.CausalGraph<T>.SetUndirectedEdge(int i, int j, T weight) -> void
+AiDotNet.CausalDiscovery.CausalDiscoveryResult<T>.LaggedGraph.get -> AiDotNet.CausalDiscovery.LaggedCausalGraph<T>?
+AiDotNet.CausalDiscovery.LaggedCausalGraph<T>
+AiDotNet.CausalDiscovery.LaggedCausalGraph<T>.FeatureNames.get -> string![]!
+AiDotNet.CausalDiscovery.LaggedCausalGraph<T>.GetEndpoints(int source, int target, int lag) -> (AiDotNet.Enums.EdgeEndpoint AtSource, AiDotNet.Enums.EdgeEndpoint AtTarget)
+AiDotNet.CausalDiscovery.LaggedCausalGraph<T>.GetLinks() -> System.Collections.Generic.List<(int Source, int Target, int Lag, T Weight, double? PValue)>!
+AiDotNet.CausalDiscovery.LaggedCausalGraph<T>.GetPValue(int source, int target, int lag) -> double?
+AiDotNet.CausalDiscovery.LaggedCausalGraph<T>.GetWeight(int source, int target, int lag) -> T
+AiDotNet.CausalDiscovery.LaggedCausalGraph<T>.HasLink(int source, int target, int lag) -> bool
+AiDotNet.CausalDiscovery.LaggedCausalGraph<T>.MaxLag.get -> int
+AiDotNet.CausalDiscovery.LaggedCausalGraph<T>.NumVariables.get -> int
+AiDotNet.CausalDiscovery.LaggedCausalGraph<T>.ToSummaryGraph() -> AiDotNet.CausalDiscovery.CausalGraph<T>!
+AiDotNet.CausalDiscovery.TimeSeries.TimeSeriesCausalBase<T>.LaggedGraph.get -> AiDotNet.CausalDiscovery.LaggedCausalGraph<T>?
 *REMOVED*AiDotNet.CausalDiscovery.DeepLearning.DeepCausalBase<T>.BuildFinalAdjacency(double[,]! learnedP, AiDotNet.Tensors.LinearAlgebra.Matrix<T>! cov, int d) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
 *REMOVED*AiDotNet.CausalDiscovery.DeepLearning.DeepCausalBase<T>.BuildFinalAdjacency(double[,]! learnedP, AiDotNet.Tensors.LinearAlgebra.Matrix<T>! cov, int d, double learnedThreshold) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
 *REMOVED*static AiDotNet.CausalDiscovery.DeepLearning.DeepCausalBase<T>.ProjectToDag(double[,]! p, int d) -> double[,]!
@@ -28416,3 +28452,19 @@ AiDotNet.Clustering.Options.OnlineKMeansOptions<T>.LearningRate.get -> double?
 AiDotNet.Clustering.Options.OnlineKMeansOptions<T>.LearningRate.set -> void
 *REMOVED*AiDotNet.SurvivalAnalysis.CoxProportionalHazards<T>.CoxProportionalHazards(double learningRate = 0.01, int maxIterations = 1000, double tolerance = 1E-06, double l2Penalty = 0, int? seed = null) -> void
 AiDotNet.SurvivalAnalysis.CoxProportionalHazards<T>.CoxProportionalHazards(int maxIterations = 100, double tolerance = 1E-06, double l2Penalty = 0, int? seed = null) -> void
+*REMOVED*AiDotNet.CurriculumLearning.Schedulers.CompetenceBasedScheduler<T>.CompetenceBasedScheduler(int totalEpochs, T? competenceThreshold = default(T?), AiDotNet.CurriculumLearning.Schedulers.CompetenceMetricType metricType = AiDotNet.CurriculumLearning.Schedulers.CompetenceMetricType.Combined, int patienceEpochs = 5, T? minImprovement = default(T?), T? smoothingFactor = default(T?), T? minFraction = default(T?), T? maxFraction = default(T?), int? totalPhases = null) -> void
+AiDotNet.CurriculumLearning.Schedulers.CompetenceBasedScheduler<T>.CompetenceBasedScheduler(int totalEpochs, T? competenceThreshold = default(T?), AiDotNet.CurriculumLearning.Schedulers.CompetenceMetricType metricType = AiDotNet.CurriculumLearning.Schedulers.CompetenceMetricType.Combined, int patienceEpochs = 5, T? minImprovement = default(T?), T? smoothingFactor = default(T?), double? minFraction = null, double? maxFraction = null, int? totalPhases = null) -> void
+*REMOVED*AiDotNet.CurriculumLearning.Schedulers.CosineScheduler<T>.CosineScheduler(int totalEpochs, T? minFraction = default(T?), T? maxFraction = default(T?)) -> void
+AiDotNet.CurriculumLearning.Schedulers.CosineScheduler<T>.CosineScheduler(int totalEpochs, double? minFraction = null, double? maxFraction = null) -> void
+*REMOVED*AiDotNet.CurriculumLearning.Schedulers.CurriculumSchedulerBase<T>.CurriculumSchedulerBase(int totalEpochs, T? minFraction = default(T?), T? maxFraction = default(T?), int? totalPhases = null) -> void
+AiDotNet.CurriculumLearning.Schedulers.CurriculumSchedulerBase<T>.CurriculumSchedulerBase(int totalEpochs, double? minFraction = null, double? maxFraction = null, int? totalPhases = null) -> void
+*REMOVED*AiDotNet.CurriculumLearning.Schedulers.ExponentialScheduler<T>.ExponentialScheduler(int totalEpochs, double growthRate = 3, T? minFraction = default(T?), T? maxFraction = default(T?)) -> void
+AiDotNet.CurriculumLearning.Schedulers.ExponentialScheduler<T>.ExponentialScheduler(int totalEpochs, double growthRate = 3, double? minFraction = null, double? maxFraction = null) -> void
+*REMOVED*AiDotNet.CurriculumLearning.Schedulers.LinearScheduler<T>.LinearScheduler(int totalEpochs, T? minFraction = default(T?), T? maxFraction = default(T?)) -> void
+AiDotNet.CurriculumLearning.Schedulers.LinearScheduler<T>.LinearScheduler(int totalEpochs, double? minFraction = null, double? maxFraction = null) -> void
+*REMOVED*AiDotNet.CurriculumLearning.Schedulers.PolynomialScheduler<T>.PolynomialScheduler(int totalEpochs, double power = 2, T? minFraction = default(T?), T? maxFraction = default(T?)) -> void
+AiDotNet.CurriculumLearning.Schedulers.PolynomialScheduler<T>.PolynomialScheduler(int totalEpochs, double power = 2, double? minFraction = null, double? maxFraction = null) -> void
+*REMOVED*AiDotNet.CurriculumLearning.Schedulers.StepScheduler<T>.StepScheduler(int totalEpochs, int numSteps = 5, T? minFraction = default(T?), T? maxFraction = default(T?)) -> void
+AiDotNet.CurriculumLearning.Schedulers.StepScheduler<T>.StepScheduler(int totalEpochs, int numSteps = 5, double? minFraction = null, double? maxFraction = null) -> void
+*REMOVED*AiDotNet.UncertaintyQuantification.Calibration.TemperatureScaling<T>.Calibrate(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! logits, AiDotNet.Tensors.LinearAlgebra.Vector<int>! labels, double learningRate = 0.01, int maxIterations = 100) -> void
+AiDotNet.UncertaintyQuantification.Calibration.TemperatureScaling<T>.Calibrate(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! logits, AiDotNet.Tensors.LinearAlgebra.Vector<int>! labels, int maxIterations = 100) -> void

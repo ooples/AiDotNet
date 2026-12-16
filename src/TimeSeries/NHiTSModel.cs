@@ -479,16 +479,15 @@ public partial class NHiTSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFuncti
         // Forecast every row from its own lookback window (see DeepARModel.Predict: the prior
         // i < _trainingSeries.Length shortcut returned memorized training values for OOS rows).
         //
-        // Rows that reach the stacks as a full lookback window (a row of exactly LookbackWindow values, or a shorter
-        // row that PredictSingle replaces with the training-series tail) run as one batched forward per chunk instead
-        // of one per row: AiModelBuilder predicts the whole dataset after fitting, so per-row inference was a large
-        // share of a production fit. Same values as PredictSingle (NHiTSBatchedPredictTests): ForecastHorizon runs the
-        // same batched forward on a one-row batch. Any other row length keeps the per-row path.
+        // Rows of exactly LookbackWindow values run as one batched forward per chunk instead of one per row:
+        // AiModelBuilder predicts the whole dataset after fitting, so per-row inference was a large share of a
+        // production fit. Same values as PredictSingle (NHiTSBatchedPredictTests): ForecastHorizon runs the same
+        // batched forward on a one-row batch. Any other row length keeps the per-row path, which reads a longer row's
+        // last LookbackWindow values and rejects a shorter one (it used to be replaced by the training-series tail).
         int lookback = _lookback;
-        bool tailFill = _trainingSeries.Length >= lookback;
 
         // The batching condition depends only on the column count, so either every row is batched or none is.
-        if (!(input.Columns == lookback || (input.Columns < lookback && tailFill)))
+        if (input.Columns != lookback)
         {
             return TimeSeriesEngineOps<T>.PredictRows(input, PredictSingle);
         }
@@ -499,12 +498,8 @@ public partial class NHiTSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFuncti
             // A nested arena per chunk: its scratch is recycled when the chunk ends without touching any arena the
             // caller has open (whose tensors may still be live).
             using var chunkArena = AiDotNet.Tensors.Helpers.TensorArena.Create();
-            // Each row's own window, or (shorter rows) the training-series tail for every row
-            var windows = input.Columns == lookback
-                ? Tensor<T>.FromMatrix(input.GetSubMatrix(c0, 0, rows, lookback))
-                : Engine.TensorBroadcastTo(
-                    Engine.Reshape(Tensor<T>.FromVector(_trainingSeries.GetSubVector(_trainingSeries.Length - lookback, lookback)), new[] { 1, lookback }),
-                    new[] { rows, lookback });
+            // Each row's own window
+            var windows = Tensor<T>.FromMatrix(input.GetSubMatrix(c0, 0, rows, lookback));
             var normalized = Engine.TensorDivideScalar(Engine.TensorSubtractScalar(windows, _normMean), _normStd);
             var outNorm = RunForwardBatched(normalized)
                 ?? throw new InvalidOperationException("N-HiTS has no stacks to run; the model was not initialized.");
@@ -520,13 +515,17 @@ public partial class NHiTSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFuncti
     private const int PredictChunkRows = 1024;
 
     /// <inheritdoc />
+    /// <param name="input">A window of the most recent values, oldest first, at least LookbackWindow long (a longer one contributes its last LookbackWindow values). A shorter input is rejected. Use <c>Forecast(history, steps)</c> to forecast after a history.</param>
     public override T PredictSingle(Vector<T> input)
     {
-        // If input is shorter than lookback window, construct from training series tail
-        if (input.Length < _lookback && _trainingSeries.Length >= _lookback)
+        // A shorter window is rejected: it used to be replaced, silently, by the tail of the training series, which
+        // answered for a different window than the caller's. A longer one contributes its last LookbackWindow values.
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        if (input.Length < _lookback)
         {
-            int start = _trainingSeries.Length - _lookback;
-            input = _trainingSeries.GetSubVector(start, _lookback);
+            throw new ArgumentException(
+                $"Input length ({input.Length}) is shorter than the lookback window ({_lookback}): PredictSingle reads a window of the most recent values, oldest first. Use Forecast(history, steps) to forecast from a history.",
+                nameof(input));
         }
 
         var forecast = ForecastHorizon(input);
@@ -540,6 +539,16 @@ public partial class NHiTSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFuncti
     /// most recent ones); a shorter one is stretched onto the lookback by nearest-lower resampling.</param>
     /// <returns>The <c>ForecastHorizon</c> forecasts, in the original scale. The lookback and horizon are the ones the
     /// model was constructed with; later edits of the options object do not change them.</returns>
+    // Forecast(history, steps) reads the last LookbackWindow values of the history and returns the direct horizon,
+    // continued from its own forecasts past it (the base forecast handed PredictSingle lag features, which it
+    // replaced with the training tail, so every step repeated one value whatever the history).
+    private protected override int DirectForecastLookback => _lookback;
+
+    private protected override Vector<T> ForecastWindowDirect(Vector<T> window) => ForecastHorizon(window);
+
+    // Predict(lookback, horizon) is Forecast of the lookback: the direct horizon rather than one step at a time.
+    private protected override bool LookbackPredictIsForecast => true;
+
     public Vector<T> ForecastHorizon(Vector<T> input)
     {
         int lookback = _lookback;

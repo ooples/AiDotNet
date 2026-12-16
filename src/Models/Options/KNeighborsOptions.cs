@@ -1,3 +1,5 @@
+using AiDotNet.Attributes;
+
 namespace AiDotNet.Models.Options;
 
 /// <summary>
@@ -131,6 +133,7 @@ public class KNeighborsOptions<T> : ClassifierOptions<T>
     /// - BallTree: Better for many dimensions
     /// </para>
     /// </remarks>
+    [OptionBehaviourExempt("Chooses how the neighbors are searched for; every algorithm returns the same neighbors, so predictions cannot show it.")]
     public KNNAlgorithm Algorithm { get; set; } = KNNAlgorithm.Auto;
 
     /// <summary>
@@ -145,6 +148,7 @@ public class KNeighborsOptions<T> : ClassifierOptions<T>
     /// memory requirements. Larger values create shallower trees.
     /// </para>
     /// </remarks>
+    [OptionBehaviourExempt("Sets the leaf size of the k-d or ball tree; every leaf size returns the same neighbors, so predictions cannot show it.")]
     public int LeafSize { get; set; } = 30;
 }
 

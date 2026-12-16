@@ -65,7 +65,7 @@ public class PCMCIAlgorithm<T> : TimeSeriesCausalBase<T>
         int d = data.Columns;
 
         int effectiveN = n - MaxLag;
-        if (effectiveN < 2 * d) return new Matrix<T>(d, d);
+        if (effectiveN < 2 * d) return ReportLagged(NewLaggedGraph(d));
 
         // One tensor copy of the data shared by every partial-correlation test.
         var x = Tensor<T>.FromMatrix(data);
@@ -121,7 +121,8 @@ public class PCMCIAlgorithm<T> : TimeSeriesCausalBase<T>
         }
 
         // Step 2: MCI tests — test with conditioning on parents of BOTH source and target
-        var W = new Matrix<T>(d, d);
+        var lagged = NewLaggedGraph(d);
+        bool hasEdges = false;
         for (int j = 0; j < d; j++)
         {
             foreach (var (pVar, pLag) in candidateParents[j])
@@ -139,13 +140,11 @@ public class PCMCIAlgorithm<T> : TimeSeriesCausalBase<T>
 
                 double pValue = FisherZTestPValue(partCorr, effectiveN, mciCondSet.Count);
 
-                if (pValue <= _alpha) // significant causal link
+                if (pValue <= _alpha && partCorr != 0) // significant causal link X_pVar(t - pLag) -> X_j(t)
                 {
-                    // Aggregate across lags: take maximum absolute partial correlation
-                    double absPartCorr = Math.Abs(partCorr);
-                    double current = NumOps.ToDouble(W[pVar, j]);
-                    if (absPartCorr > current)
-                        W[pVar, j] = NumOps.FromDouble(absPartCorr);
+                    // The summary graph aggregates across lags with the maximum |partial correlation|.
+                    lagged.SetLink(pVar, j, pLag, Math.Abs(partCorr), pValue);
+                    hasEdges |= pVar != j;
                 }
             }
         }
@@ -153,9 +152,6 @@ public class PCMCIAlgorithm<T> : TimeSeriesCausalBase<T>
         // Fallback: With deterministic or near-deterministic data, conditioning on
         // correlated parents makes all partial correlations zero, removing all edges.
         // In this case, use unconditional lagged cross-correlation to detect relationships.
-        bool hasEdges = CausalTensorHelpers.AnyAbove(
-            Engine.TensorMultiply(Engine.TensorAbs(Tensor<T>.FromMatrix(W)), OffDiagonalMask(d)), NumOps.Zero);
-
         if (!hasEdges)
         {
             int offset = n - effectiveN;
@@ -164,28 +160,28 @@ public class PCMCIAlgorithm<T> : TimeSeriesCausalBase<T>
                 for (int j = i + 1; j < d; j++)
                 {
                     double maxCorr = 0;
-                    int bestSource = i, bestTarget = j;
+                    int bestSource = i, bestTarget = j, bestLag = 1;
 
                     for (int lag = 1; lag <= MaxLag; lag++)
                     {
                         // Build source(t-lag) and target(t) vectors
                         double corr = Math.Abs(SeriesCorrelation(
                             LaggedSeries(x, i, lag, offset, effectiveN), LaggedSeries(x, j, 0, offset, effectiveN)));
-                        if (corr > maxCorr) { maxCorr = corr; bestSource = i; bestTarget = j; }
+                        if (corr > maxCorr) { maxCorr = corr; bestSource = i; bestTarget = j; bestLag = lag; }
 
                         // Also check reverse direction
                         corr = Math.Abs(SeriesCorrelation(
                             LaggedSeries(x, j, lag, offset, effectiveN), LaggedSeries(x, i, 0, offset, effectiveN)));
-                        if (corr > maxCorr) { maxCorr = corr; bestSource = j; bestTarget = i; }
+                        if (corr > maxCorr) { maxCorr = corr; bestSource = j; bestTarget = i; bestLag = lag; }
                     }
 
                     if (maxCorr >= 0.1)
-                        W[bestSource, bestTarget] = NumOps.FromDouble(maxCorr);
+                        lagged.SetLink(bestSource, bestTarget, bestLag, maxCorr);
                 }
             }
         }
 
-        return W;
+        return ReportLagged(lagged);
     }
 
     /// <summary>

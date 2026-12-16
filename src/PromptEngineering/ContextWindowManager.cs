@@ -296,6 +296,11 @@ public class ContextWindowManager
 
             chunks.Add(chunk);
 
+            // The chunk reached the end of the text: stepping back by the overlap would only emit ever shorter
+            // suffixes of this chunk, each wholly contained in it.
+            if (startIndex + chunk.Length >= text.Length)
+                break;
+
             // Calculate overlap in characters (approximate)
             int overlapChars = 0;
             if (overlapTokens > 0 && chunk.Length > 0)

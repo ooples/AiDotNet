@@ -117,7 +117,7 @@ public class UncertaintyQuantificationPaperReferenceTests
         double p0 = e5 / (e5 + 2.0);
         double gradient = 0.0 - p0 * 5.0;
 
-        ts.Calibrate(logits, labels, learningRate: 0.01, maxIterations: 1);
+        ts.Calibrate(logits, labels, maxIterations: 1);
         Assert.Equal(1.0 - 0.01 * gradient, ts.Temperature, 10);
     }
 
