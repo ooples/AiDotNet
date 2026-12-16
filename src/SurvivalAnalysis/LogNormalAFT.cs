@@ -130,49 +130,29 @@ public partial class LogNormalAFT<T> : SurvivalModelBase<T>
     /// <summary>
     /// Fits the Log-Normal AFT model using maximum likelihood estimation.
     /// </summary>
+    /// <remarks>
+    /// Newton-Raphson with step halving (see <see cref="SurvivalMaximumLikelihood"/>), as lifelines'
+    /// LogNormalAFTFitter does. The fixed 0.1 gradient step this replaces never checked that the likelihood rose,
+    /// and diverged on ordinary data (issue #2967).
+    /// </remarks>
     protected override void FitSurvivalCore(Matrix<T> x, Vector<T> times, Vector<int> events)
     {
         int n = x.Rows;
         int p = x.Columns;
         var engine = AiDotNetEngine.Current;
 
-        // Initialize parameters
-        Coefficients = new Vector<T>(p);
-        Intercept = NumOps.Zero;
-        Scale = NumOps.One;
+        // Exact censored log-likelihood over [intercept, coefficients, log sigma], with log(1 - Phi) and the
+        // inverse Mills ratio evaluated to double precision.
+        var logTimes = engine.TensorLog(engine.TensorClampMin(times.AsTensor(), NumOps.FromDouble(1e-10)))
+            .Cast<double>().ToArray();
+        var likelihood = new AftLogLikelihood(Tensor<T>.FromMatrix(x).Cast<double>().ToArray(), n, p, logTimes,
+            events.ToArray(), AftErrorDistribution.Normal);
+        var theta = SurvivalMaximumLikelihood.Maximize(likelihood.Evaluate, likelihood.Start(), MaxIterations, Tolerance);
 
-        // Convert times to log scale
-        var logTimes = engine.TensorLog(engine.TensorClampMin(times.AsTensor(), NumOps.FromDouble(1e-10)));
-
-        // Initialize intercept as mean of log times
-        T meanLogTime = engine.TensorMean(logTimes);
-        var centered = engine.TensorAddScalar(logTimes, NumOps.Negate(meanLogTime));
-        T varLogTime = NumOps.Divide(engine.TensorSum(engine.TensorMultiply(centered, centered)),
-            NumOps.FromDouble(Math.Max(1, n - 1)));
-        Intercept = meanLogTime;
-        Scale = NumOps.Sqrt(MathHelper.Max(NumOps.FromDouble(0.01), varLogTime));
-
-        var design = Tensor<T>.FromMatrix(x);
-        var eventMask = engine.TensorEquals(events.AsTensor().Cast<T>(), NumOps.One);
-
-        // Gradient descent optimization
-        T prevLogLik = NumOps.Zero;
-        bool hasPrevious = false;
-
-        for (int iter = 0; iter < MaxIterations; iter++)
-        {
-            // Compute log-likelihood and gradients
-            var (logLik, gradIntercept, gradScale, gradBeta) = ComputeLogLikelihoodAndGradient(design, logTimes, eventMask);
-
-            // Check convergence
-            if (hasPrevious && HasConverged(logLik, prevLogLik))
-                break;
-            prevLogLik = logLik;
-            hasPrevious = true;
-
-            // Update parameters
-            ApplyGradientStep(gradIntercept, gradScale, gradBeta, n);
-        }
+        Intercept = NumOps.FromDouble(theta[0]);
+        Scale = NumOps.FromDouble(Math.Exp(theta[p + 1]));
+        Coefficients = new Tensor<double>(new[] { p }, new Vector<double>(theta.Skip(1).Take(p).ToArray()))
+            .Cast<T>().ToVector();
 
         // Store event times for prediction
         TrainedEventTimes = GetUniqueEventTimes(times, events);
@@ -187,79 +167,12 @@ public partial class LogNormalAFT<T> : SurvivalModelBase<T>
     }
 
     /// <summary>
-    /// Standard normal PDF.
-    /// </summary>
-    /// <summary>
-    /// True when the log-likelihood moved by less than the tolerance.
-    /// </summary>
-    private bool HasConverged(T logLik, T prevLogLik)
-    {
-        return NumOps.LessThan(NumOps.Abs(NumOps.Subtract(logLik, prevLogLik)), NumOps.FromDouble(Tolerance));
-    }
-
-    /// <summary>
-    /// Takes one gradient-ascent step of size 0.1 / n, keeping the scale at or above 0.01.
-    /// </summary>
-    private void ApplyGradientStep(T gradIntercept, T gradScale, Vector<T> gradBeta, int n)
-    {
-        T learningRate = NumOps.FromDouble(0.1);
-        T count = NumOps.FromDouble(n);
-        Intercept = NumOps.Add(Intercept, NumOps.Divide(NumOps.Multiply(learningRate, gradIntercept), count));
-        Scale = MathHelper.Max(NumOps.FromDouble(0.01),
-            NumOps.Add(Scale, NumOps.Divide(NumOps.Multiply(learningRate, gradScale), count)));
-
-        var engine = AiDotNetEngine.Current;
-        var coefficients = Coefficients ?? new Vector<T>(gradBeta.Length);
-        Coefficients = engine.Add(coefficients, engine.Divide(engine.Multiply(gradBeta, learningRate), count));
-    }
-
-    /// <summary>
     /// Computes z = (log t - mu) / sigma.
     /// </summary>
     private Tensor<T> StandardizedLogTimes(Tensor<T> logTimes, Tensor<T> mu)
     {
         var engine = AiDotNetEngine.Current;
         return engine.TensorDivideScalar(engine.TensorSubtract(logTimes, mu), Scale);
-    }
-
-    /// <summary>
-    /// Computes the log-normal log-likelihood and its gradients with respect to the intercept, the scale
-    /// and the coefficients.
-    /// </summary>
-    private (T LogLik, T GradIntercept, T GradScale, Vector<T> GradBeta) ComputeLogLikelihoodAndGradient(
-        Tensor<T> design, Tensor<T> logTimes, Tensor<T> eventMask)
-    {
-        var engine = AiDotNetEngine.Current;
-        int n = design.Shape[0];
-        var coefficients = Coefficients ?? new Vector<T>(design.Shape[1]);
-
-        // Standardized residual
-        var z = StandardizedLogTimes(logTimes, LinearPredictor(design, coefficients, Intercept));
-        var zSquared = engine.TensorMultiply(z, z);
-        var (_, logSurvival, millsRatio) = NormalUpperTail(z);
-
-        // Event: log density of log T, log f(t) = log phi(z) - log(sigma) - log(t)
-        var logDensity = engine.TensorSubtract(
-            engine.TensorAddScalar(engine.TensorMultiplyScalar(zSquared, NumOps.FromDouble(-0.5)),
-                NumOps.Subtract(NumOps.FromDouble(-0.5 * Math.Log(2 * Math.PI)), NumOps.Log(Scale))),
-            logTimes);
-
-        // Censored: log survival, log S(t) = log(1 - Phi(z))
-        T logLik = engine.TensorSum(engine.TensorWhere(eventMask, logDensity, logSurvival));
-
-        // Gradients: events contribute z and z^2 - 1, censored subjects the inverse Mills ratio
-        // phi/(1-Phi) and z times it (dz/dmu = -1/sigma, d log(1-Phi)/dz = -phi/(1-Phi)).
-        var muTerms = engine.TensorWhere(eventMask, z, millsRatio);
-        var scaleTerms = engine.TensorWhere(eventMask,
-            engine.TensorAddScalar(zSquared, NumOps.Negate(NumOps.One)),
-            engine.TensorMultiply(z, millsRatio));
-
-        T gradIntercept = NumOps.Divide(engine.TensorSum(muTerms), Scale);
-        T gradScale = NumOps.Divide(engine.TensorSum(scaleTerms), Scale);
-        var gradBeta = engine.TensorDivideScalar(
-            engine.TensorMatMul(muTerms.Reshape(new[] { 1, n }), design), Scale).ToVector();
-
-        return (logLik, gradIntercept, gradScale, gradBeta);
     }
 
     /// <summary>

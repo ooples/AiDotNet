@@ -59,7 +59,7 @@ namespace AiDotNet.SurvivalAnalysis;
 /// var events = new Vector&lt;int&gt;(new int[] { 1, 0, 1, 0, 1, 1 });
 ///
 /// var result = new AiModelBuilder&lt;double, Matrix&lt;double&gt;, Vector&lt;double&gt;&gt;()
-///     .ConfigureModel(new CoxProportionalHazards&lt;double&gt;(learningRate: 0.01, maxIterations: 1000))
+///     .ConfigureModel(new CoxProportionalHazards&lt;double&gt;(maxIterations: 100))
 ///     .Build(features, times, events);
 ///
 /// var risk = result.Predict(features);
@@ -95,11 +95,6 @@ public partial class CoxProportionalHazards<T> : SurvivalModelBase<T>
     private Vector<T> _coefficients = new Vector<T>(0);
 
     /// <summary>
-    /// The learning rate for gradient descent.
-    /// </summary>
-    private readonly double _learningRate;
-
-    /// <summary>
     /// Maximum number of iterations for optimization.
     /// </summary>
     private readonly int _maxIterations;
@@ -130,17 +125,17 @@ public partial class CoxProportionalHazards<T> : SurvivalModelBase<T>
     /// <summary>
     /// Initializes a new instance of the CoxProportionalHazards class.
     /// </summary>
-    /// <param name="learningRate">Learning rate for gradient descent. Default is 0.01.</param>
-    /// <param name="maxIterations">Maximum iterations. Default is 1000.</param>
-    /// <param name="tolerance">Convergence tolerance. Default is 1e-6.</param>
+    /// <param name="maxIterations">Maximum Newton-Raphson iterations. Default is 100; the fit usually converges in
+    /// fewer than ten.</param>
+    /// <param name="tolerance">Convergence tolerance on the largest coefficient change of a Newton step. Default is
+    /// 1e-6.</param>
     /// <param name="l2Penalty">L2 regularization strength. Default is 0.0.</param>
     /// <param name="seed">Random seed for reproducibility.</param>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> The Cox model is fitted using Newton-Raphson or gradient descent
-    /// to maximize the partial likelihood. Parameters:
+    /// <b>For Beginners:</b> The Cox model is fitted by Newton-Raphson
+    /// to maximize the partial likelihood, as lifelines and statsmodels do. Parameters:
     ///
-    /// - learningRate: Step size for optimization (smaller = slower but more stable)
     /// - maxIterations: When to stop if not converged
     /// - tolerance: How small the improvement must be to declare convergence
     /// - l2Penalty: Regularization to prevent overfitting (higher = more regularization)
@@ -156,13 +151,11 @@ public partial class CoxProportionalHazards<T> : SurvivalModelBase<T>
     /// </para>
     /// </remarks>
     public CoxProportionalHazards(
-        double learningRate = 0.01,
-        int maxIterations = 1000,
+        int maxIterations = 100,
         double tolerance = 1e-6,
         double l2Penalty = 0.0,
         int? seed = null)
     {
-        _learningRate = learningRate;
         _maxIterations = maxIterations;
         _tolerance = tolerance;
         _l2Penalty = l2Penalty;
@@ -206,13 +199,11 @@ public partial class CoxProportionalHazards<T> : SurvivalModelBase<T>
             .GroupBy(i => timeValues[i]).Select(group => group.ToArray()).ToArray();
         var order = groups.SelectMany(group => group).ToArray();
         int position = 0;
-        var ends = new List<int>();
         var eventEnds = new List<int>();
         var eventCounts = new List<double>();
         foreach (var group in groups)
         {
             position += group.Length;
-            ends.AddRange(Enumerable.Repeat(position - 1, group.Length));
             int count = group.Count(i => flags[i] == 1);
             if (count > 0)
             {
@@ -221,27 +212,25 @@ public partial class CoxProportionalHazards<T> : SurvivalModelBase<T>
             }
         }
         var indices = new Tensor<int>(new[] { order.Length }, new Vector<int>(order));
-        var riskEnds = new Tensor<int>(new[] { ends.Count }, new Vector<int>(ends));
         var design = engine.TensorIndexSelect(Tensor<T>.FromMatrix(x).Cast<double>(), indices, 0);
-        var eventMask = engine.TensorIndexSelect(events.AsTensor().Cast<double>(), indices, 0);
-        var wideCoefficients = new Tensor<double>(new[] { p });
-        double previous = double.NaN;
-        for (int iter = 0; iter < _maxIterations; iter++)
+
+        // Newton-Raphson on the Breslow partial likelihood (lifelines, statsmodels PHReg): the partial likelihood
+        // is concave, so a few Newton steps reach the MLE whatever the covariate scale. The fixed-step gradient
+        // ascent this replaces summed the gradient over subjects, so its step grew with n and the covariate scale
+        // and the default fit diverged (issue #2967).
+        var sortedEvents = order.Select(i => flags[i] == 1 ? 1 : 0).ToArray();
+        var groupEnds = new List<int>();
+        int groupEnd = 0;
+        foreach (var group in groups)
         {
-            var eta = WideLinearPredictor(design, wideCoefficients);
-            var (prefixLogRisk, prefixMean) = CoxRiskSetMath.PrefixMoments(eta, design);
-            var logRisk = engine.TensorIndexSelect(prefixLogRisk, riskEnds, 0);
-            var mean = engine.TensorIndexSelect(prefixMean, riskEnds, 0);
-            var likelihoodTerms = engine.TensorSubtract(eta, logRisk);
-            double likelihood = engine.TensorSum(engine.TensorMultiply(eventMask, likelihoodTerms));
-            if (iter > 0 && Math.Abs(likelihood - previous) < _tolerance) break;
-            previous = likelihood;
-            var eventRows = engine.TensorBroadcastTo(eventMask.Reshape(new[] { x.Rows, 1 }), new[] { x.Rows, p });
-            var gradient = engine.ReduceSum(engine.TensorMultiply(eventRows,
-                engine.TensorSubtract(design, mean)), new[] { 0 });
-            wideCoefficients = engine.TensorAdd(wideCoefficients, engine.TensorMultiplyScalar(
-                engine.TensorSubtract(gradient, engine.TensorMultiplyScalar(wideCoefficients, _l2Penalty)), _learningRate));
+            groupEnd += group.Length;
+            groupEnds.Add(groupEnd);
         }
+
+        var partialLikelihood = new CoxBreslowLogLikelihood(
+            design.ToArray(), sortedEvents, groupEnds.ToArray(), x.Rows, p, _l2Penalty);
+        var beta = SurvivalMaximumLikelihood.Maximize(partialLikelihood.Evaluate, new double[p], _maxIterations, _tolerance);
+        var wideCoefficients = new Tensor<double>(new[] { p }, new Vector<double>(beta));
         _coefficients = wideCoefficients.Cast<T>().ToVector();
         if (eventEnds.Count == 0)
         {
@@ -411,7 +400,7 @@ public partial class CoxProportionalHazards<T> : SurvivalModelBase<T>
     /// </remarks>
     public override IFullModel<T, Matrix<T>, Vector<T>> WithParameters(Vector<T> parameters)
     {
-        var newModel = new CoxProportionalHazards<T>(_learningRate, _maxIterations, _tolerance, _l2Penalty);
+        var newModel = new CoxProportionalHazards<T>(_maxIterations, _tolerance, _l2Penalty);
         newModel.SetParameters(parameters);
         return newModel;
     }

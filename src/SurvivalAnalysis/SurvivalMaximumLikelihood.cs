@@ -1,0 +1,531 @@
+namespace AiDotNet.SurvivalAnalysis;
+
+/// <summary>
+/// Evaluates a log-likelihood at <paramref name="theta"/>. When <paramref name="gradient"/> and
+/// <paramref name="hessian"/> are given they are overwritten with the first and second derivatives.
+/// </summary>
+internal delegate double SurvivalLogLikelihood(double[] theta, double[]? gradient, double[,]? hessian);
+
+/// <summary>
+/// Newton-Raphson maximum likelihood shared by the survival models (Cox partial likelihood, parametric AFT
+/// likelihoods), in double precision.
+/// </summary>
+/// <remarks>
+/// <para>
+/// This is the fit lifelines and statsmodels use: a Newton step on the observed information, damped by step
+/// halving whenever it would lower the likelihood, with a Levenberg shift of the information matrix when it is
+/// not positive definite (far from the optimum of a likelihood that is not globally concave). Newton is
+/// affine-invariant, so unscaled covariates (ages in years, counts) converge as fast as standardized ones, in a
+/// handful of iterations, where fixed-step gradient ascent either diverged or stopped far from the MLE.
+/// </para>
+/// <para>
+/// Iteration stops when the largest accepted parameter change is below the tolerance (the error is then of the
+/// order of its square), when no step along the Newton direction improves the likelihood, or after the
+/// iteration budget.
+/// </para>
+/// </remarks>
+internal static class SurvivalMaximumLikelihood
+{
+    internal static double[] Maximize(SurvivalLogLikelihood logLikelihood, double[] start, int maxIterations, double tolerance)
+    {
+        int k = start.Length;
+        var theta = (double[])start.Clone();
+        var gradient = new double[k];
+        var hessian = new double[k, k];
+        double value = logLikelihood(theta, gradient, hessian);
+        if (k == 0 || !IsFinite(value))
+        {
+            return theta;
+        }
+
+        var candidate = new double[k];
+        for (int iteration = 0; iteration < maxIterations; iteration++)
+        {
+            var direction = NewtonDirection(gradient, hessian);
+            if (direction is null)
+            {
+                break;
+            }
+
+            double step = 1.0;
+            bool accepted = false;
+            double candidateValue = double.NegativeInfinity;
+            for (int halving = 0; halving < 60; halving++)
+            {
+                for (int j = 0; j < k; j++) candidate[j] = theta[j] + step * direction[j];
+                candidateValue = logLikelihood(candidate, null, null);
+                if (IsFinite(candidateValue) && candidateValue >= value - 1e-12 * (1.0 + Math.Abs(value)))
+                {
+                    accepted = true;
+                    break;
+                }
+
+                step *= 0.5;
+            }
+
+            if (!accepted)
+            {
+                break;
+            }
+
+            double largestChange = 0.0;
+            for (int j = 0; j < k; j++)
+            {
+                largestChange = Math.Max(largestChange, Math.Abs(candidate[j] - theta[j]));
+                theta[j] = candidate[j];
+            }
+
+            value = logLikelihood(theta, gradient, hessian);
+            if (!IsFinite(value) || largestChange < tolerance)
+            {
+                break;
+            }
+        }
+
+        return theta;
+    }
+
+    /// <summary>
+    /// Solves (-H + lambda I) d = g for the smallest lambda in {0, 1e-8 s, 1e-7 s, ...} (s the largest diagonal
+    /// magnitude) that makes the shifted information positive definite; null when the gradient is not finite.
+    /// </summary>
+    private static double[]? NewtonDirection(double[] gradient, double[,] hessian)
+    {
+        int k = gradient.Length;
+        double scale = 1.0;
+        for (int j = 0; j < k; j++)
+        {
+            if (!IsFinite(gradient[j]))
+            {
+                return null;
+            }
+
+            scale = Math.Max(scale, Math.Abs(hessian[j, j]));
+        }
+
+        var information = new double[k, k];
+        double shift = 0.0;
+        for (int attempt = 0; attempt < 40; attempt++)
+        {
+            for (int r = 0; r < k; r++)
+            {
+                for (int c = 0; c < k; c++)
+                {
+                    information[r, c] = -hessian[r, c] + (r == c ? shift : 0.0);
+                }
+            }
+
+            var solution = CholeskySolve(information, gradient);
+            if (solution is not null)
+            {
+                return solution;
+            }
+
+            shift = shift == 0.0 ? 1e-8 * scale : shift * 10.0;
+        }
+
+        return (double[])gradient.Clone();
+    }
+
+    /// <summary>Solves A x = b for symmetric positive definite A; null when A is not positive definite.</summary>
+    private static double[]? CholeskySolve(double[,] a, double[] b)
+    {
+        int k = b.Length;
+        var lower = new double[k, k];
+        for (int r = 0; r < k; r++)
+        {
+            for (int c = 0; c <= r; c++)
+            {
+                double sum = a[r, c];
+                for (int m = 0; m < c; m++) sum -= lower[r, m] * lower[c, m];
+                if (r == c)
+                {
+                    if (!(sum > 0.0) || !IsFinite(sum))
+                    {
+                        return null;
+                    }
+
+                    lower[r, r] = Math.Sqrt(sum);
+                }
+                else
+                {
+                    lower[r, c] = sum / lower[c, c];
+                }
+            }
+        }
+
+        var y = new double[k];
+        for (int r = 0; r < k; r++)
+        {
+            double sum = b[r];
+            for (int m = 0; m < r; m++) sum -= lower[r, m] * y[m];
+            y[r] = sum / lower[r, r];
+        }
+
+        var x = new double[k];
+        for (int r = k - 1; r >= 0; r--)
+        {
+            double sum = y[r];
+            for (int m = r + 1; m < k; m++) sum -= lower[m, r] * x[m];
+            x[r] = sum / lower[r, r];
+        }
+
+        return x;
+    }
+
+    internal static bool IsFinite(double value) => !double.IsNaN(value) && !double.IsInfinity(value);
+
+    /// <summary>
+    /// log(1 - Phi(z)) and the inverse Mills ratio phi(z) / (1 - Phi(z)) to double precision: the erf power series
+    /// for |z| &lt; 3, the Laplace continued fraction (modified Lentz) for z &gt;= 3, and the complement of the
+    /// upper tail for z &lt;= -3.
+    /// </summary>
+    internal static void NormalUpperTail(double z, out double logSurvival, out double millsRatio)
+    {
+        const double LogSqrtTwoPi = 0.91893853320467274178;
+        if (z >= 3.0)
+        {
+            // Q(z) / phi(z) = 1 / (z + 1 / (z + 2 / (z + 3 / (z + ...))))
+            const double Tiny = 1e-300;
+            double f = z, c = z, d = 0.0;
+            for (int m = 1; m < 500; m++)
+            {
+                d = z + m * d;
+                d = d == 0.0 ? Tiny : d;
+                d = 1.0 / d;
+                c = z + m / c;
+                c = c == 0.0 ? Tiny : c;
+                double delta = c * d;
+                f *= delta;
+                if (Math.Abs(delta - 1.0) < 1e-16)
+                {
+                    break;
+                }
+            }
+
+            millsRatio = f;
+            logSurvival = -0.5 * z * z - LogSqrtTwoPi - Math.Log(f);
+            return;
+        }
+
+        double phi = Math.Exp(-0.5 * z * z - LogSqrtTwoPi);
+        if (z <= -3.0)
+        {
+            NormalUpperTail(-z, out double logLower, out _);
+            double lower = Math.Exp(logLower);
+            logSurvival = Log1p(-lower);
+            millsRatio = phi / (1.0 - lower);
+            return;
+        }
+
+        // erf(x) = 2 / sqrt(pi) * sum_n (-1)^n x^(2n+1) / (n! (2n+1)), x = z / sqrt(2), |x| < 2.13
+        double x = z / Math.Sqrt(2.0);
+        double term = x, series = 0.0;
+        for (int n = 0; n < 200; n++)
+        {
+            double add = term / (2 * n + 1);
+            series += add;
+            if (Math.Abs(add) < 1e-17 * Math.Abs(series))
+            {
+                break;
+            }
+
+            term *= -x * x / (n + 1);
+        }
+
+        double survival = 0.5 * (1.0 - 2.0 / Math.Sqrt(Math.PI) * series);
+        logSurvival = Math.Log(survival);
+        millsRatio = phi / survival;
+    }
+
+    private static double Log1p(double x) => Math.Abs(x) < 1e-4 ? x - 0.5 * x * x + x * x * x / 3.0 : Math.Log(1.0 + x);
+}
+
+/// <summary>The error distribution of a parametric accelerated failure time model, log T = eta + sigma * W.</summary>
+internal enum AftErrorDistribution
+{
+    /// <summary>W is standard minimum extreme value: T is Weibull.</summary>
+    ExtremeValue,
+
+    /// <summary>W is standard normal: T is log-normal.</summary>
+    Normal
+}
+
+/// <summary>
+/// The censored log-likelihood of an accelerated failure time model with its exact gradient and Hessian, over
+/// theta = [intercept, coefficients..., log sigma].
+/// </summary>
+/// <remarks>
+/// With z = (log t - eta) / sigma, every subject adds -delta log sigma + g(z), where g is the log density (event,
+/// delta = 1) or log survival (censored) of the error distribution. The chain rule through dz/d eta = -1/sigma and
+/// dz/d log sigma = -z gives the derivatives used here. The constant -delta log t is left out; it does not move
+/// the maximum.
+/// </remarks>
+internal sealed class AftLogLikelihood
+{
+    private readonly double[] _design;
+    private readonly double[] _logTimes;
+    private readonly int[] _events;
+    private readonly int _rows;
+    private readonly int _columns;
+    private readonly AftErrorDistribution _distribution;
+
+    internal AftLogLikelihood(double[] design, int rows, int columns, double[] logTimes, int[] events,
+        AftErrorDistribution distribution)
+    {
+        _design = design;
+        _rows = rows;
+        _columns = columns;
+        _logTimes = logTimes;
+        _events = events;
+        _distribution = distribution;
+    }
+
+    /// <summary>
+    /// The starting point: the mean log time as the intercept, zero coefficients, and the scale that matches the
+    /// standard deviation of the log times (sqrt(6) / pi of it for the extreme-value error).
+    /// </summary>
+    internal double[] Start()
+    {
+        int n = _rows;
+        double mean = 0.0;
+        for (int i = 0; i < n; i++) mean += _logTimes[i];
+        mean /= Math.Max(1, n);
+        double squares = 0.0;
+        for (int i = 0; i < n; i++) squares += (_logTimes[i] - mean) * (_logTimes[i] - mean);
+        double sd = Math.Sqrt(squares / Math.Max(1, n - 1));
+        double factor = _distribution == AftErrorDistribution.ExtremeValue ? Math.Sqrt(6.0) / Math.PI : 1.0;
+
+        var start = new double[_columns + 2];
+        start[0] = mean;
+        start[_columns + 1] = Math.Log(Math.Max(1e-3, sd * factor));
+        return start;
+    }
+
+    internal double Evaluate(double[] theta, double[]? gradient, double[,]? hessian)
+    {
+        int k = _columns + 2;
+        int last = k - 1;
+        double logScale = theta[last];
+        double scale = Math.Exp(logScale);
+        bool derivatives = gradient is not null && hessian is not null;
+        if (gradient is not null && hessian is not null)
+        {
+            Array.Clear(gradient, 0, k);
+            Array.Clear(hessian, 0, hessian.Length);
+        }
+
+        var row = new double[k - 1];
+        row[0] = 1.0;
+        double total = 0.0;
+        for (int i = 0; i < _rows; i++)
+        {
+            double eta = theta[0];
+            for (int j = 0; j < _columns; j++)
+            {
+                double value = _design[i * _columns + j];
+                row[j + 1] = value;
+                eta += theta[j + 1] * value;
+            }
+
+            double z = (_logTimes[i] - eta) / scale;
+            int delta = _events[i] == 1 ? 1 : 0;
+            double g, g1, g2;
+            if (_distribution == AftErrorDistribution.ExtremeValue)
+            {
+                // Event: z - exp(z); censored: -exp(z). exp(700) still fits a double.
+                double w = Math.Exp(Math.Min(z, 700.0));
+                g = delta * z - w;
+                g1 = delta - w;
+                g2 = -w;
+            }
+            else if (delta == 1)
+            {
+                g = -0.5 * z * z;
+                g1 = -z;
+                g2 = -1.0;
+            }
+            else
+            {
+                SurvivalMaximumLikelihood.NormalUpperTail(z, out double logSurvival, out double mills);
+                g = logSurvival;
+                g1 = -mills;
+                g2 = -mills * (mills - z);
+            }
+
+            total += g - delta * logScale;
+            if (!derivatives || gradient is null || hessian is null)
+            {
+                continue;
+            }
+
+            double dEta = -g1 / scale;
+            double dLogScale = -delta - g1 * z;
+            double dEtaEta = g2 / (scale * scale);
+            double dEtaLogScale = (g2 * z + g1) / scale;
+            double dLogScaleLogScale = g2 * z * z + g1 * z;
+            for (int r = 0; r < k - 1; r++)
+            {
+                gradient[r] += dEta * row[r];
+                hessian[r, last] += dEtaLogScale * row[r];
+                for (int c = 0; c <= r; c++)
+                {
+                    hessian[r, c] += dEtaEta * row[r] * row[c];
+                }
+            }
+
+            gradient[last] += dLogScale;
+            hessian[last, last] += dLogScaleLogScale;
+        }
+
+        if (derivatives && hessian is not null)
+        {
+            // The loop filled the lower triangle of the coefficient block and the log-sigma column; mirror both.
+            for (int r = 0; r < last; r++)
+            {
+                for (int c = r + 1; c < last; c++)
+                {
+                    hessian[r, c] = hessian[c, r];
+                }
+
+                hessian[last, r] = hessian[r, last];
+            }
+        }
+
+        return total;
+    }
+}
+
+/// <summary>
+/// The Breslow partial log-likelihood of the Cox model with its exact gradient and observed information, for rows
+/// sorted by descending time.
+/// </summary>
+internal sealed class CoxBreslowLogLikelihood
+{
+    private readonly double[] _design;
+    private readonly int[] _events;
+    private readonly int[] _groupEnds;
+    private readonly int _rows;
+    private readonly int _columns;
+    private readonly double _l2Penalty;
+
+    /// <param name="design">Row-major covariates, rows sorted by descending time.</param>
+    /// <param name="events">1 for an event, in the same order.</param>
+    /// <param name="groupEnds">Exclusive end of every run of tied times, ascending.</param>
+    /// <param name="rows">Number of subjects.</param>
+    /// <param name="columns">Number of covariates.</param>
+    /// <param name="l2Penalty">Ridge penalty: the objective is the partial likelihood minus l2Penalty / 2 * |beta|^2.</param>
+    internal CoxBreslowLogLikelihood(double[] design, int[] events, int[] groupEnds, int rows, int columns, double l2Penalty)
+    {
+        _design = design;
+        _events = events;
+        _groupEnds = groupEnds;
+        _rows = rows;
+        _columns = columns;
+        _l2Penalty = l2Penalty;
+    }
+
+    internal double Evaluate(double[] beta, double[]? gradient, double[,]? hessian)
+    {
+        int p = _columns;
+        bool derivatives = gradient is not null && hessian is not null;
+        if (gradient is not null && hessian is not null)
+        {
+            Array.Clear(gradient, 0, p);
+            Array.Clear(hessian, 0, hessian.Length);
+        }
+
+        var eta = new double[_rows];
+        for (int i = 0; i < _rows; i++)
+        {
+            double sum = 0.0;
+            for (int j = 0; j < p; j++) sum += _design[i * p + j] * beta[j];
+            eta[i] = sum;
+        }
+
+        // Risk-set sums S0 = sum w, S1 = sum w x, S2 = sum w x x^T with w = exp(eta - shift); the shift follows the
+        // largest eta seen so far, so no weight overflows and the largest is exactly one.
+        double shift = double.NegativeInfinity;
+        double s0 = 0.0;
+        var s1 = new double[p];
+        var s2 = new double[p, p];
+        var mean = new double[p];
+        double total = 0.0;
+        int start = 0;
+        foreach (int end in _groupEnds)
+        {
+            for (int i = start; i < end; i++)
+            {
+                if (eta[i] > shift)
+                {
+                    double factor = double.IsNegativeInfinity(shift) ? 0.0 : Math.Exp(shift - eta[i]);
+                    s0 *= factor;
+                    for (int r = 0; r < p; r++)
+                    {
+                        s1[r] *= factor;
+                        if (derivatives)
+                        {
+                            for (int c = 0; c <= r; c++) s2[r, c] *= factor;
+                        }
+                    }
+
+                    shift = eta[i];
+                }
+
+                double w = Math.Exp(eta[i] - shift);
+                s0 += w;
+                for (int r = 0; r < p; r++)
+                {
+                    double xr = _design[i * p + r];
+                    s1[r] += w * xr;
+                    if (derivatives)
+                    {
+                        for (int c = 0; c <= r; c++) s2[r, c] += w * xr * _design[i * p + c];
+                    }
+                }
+            }
+
+            double logRisk = shift + Math.Log(s0);
+            for (int r = 0; r < p; r++) mean[r] = s1[r] / s0;
+            for (int i = start; i < end; i++)
+            {
+                if (_events[i] != 1)
+                {
+                    continue;
+                }
+
+                total += eta[i] - logRisk;
+                if (gradient is null || hessian is null)
+                {
+                    continue;
+                }
+
+                for (int r = 0; r < p; r++)
+                {
+                    gradient[r] += _design[i * p + r] - mean[r];
+                    for (int c = 0; c <= r; c++)
+                    {
+                        hessian[r, c] -= s2[r, c] / s0 - mean[r] * mean[c];
+                    }
+                }
+            }
+
+            start = end;
+        }
+
+        double squaredNorm = 0.0;
+        for (int j = 0; j < p; j++) squaredNorm += beta[j] * beta[j];
+        total -= 0.5 * _l2Penalty * squaredNorm;
+        if (gradient is not null && hessian is not null)
+        {
+            for (int r = 0; r < p; r++)
+            {
+                gradient[r] -= _l2Penalty * beta[r];
+                hessian[r, r] -= _l2Penalty;
+                for (int c = r + 1; c < p; c++) hessian[r, c] = hessian[c, r];
+            }
+        }
+
+        return total;
+    }
+}
