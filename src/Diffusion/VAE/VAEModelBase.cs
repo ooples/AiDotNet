@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Engines;
 using AiDotNet.Extensions;
 using AiDotNet.Interfaces;
@@ -107,6 +108,49 @@ public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape,
     /// </summary>
     /// <remarks>1e-4 is the rate the previous training path hard-coded.</remarks>
     public double TrainingLearningRate { get; set; } = 1e-4;
+
+    private double _klWeight = 1e-6;
+
+    /// <summary>
+    /// Gets or sets the weight of the KL term <c>KL(q(z|x) || N(0, I))</c> in the <see cref="Train"/> objective.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <see cref="Train"/> minimizes the reconstruction loss of a decoded posterior SAMPLE plus this weight times the
+    /// KL divergence of the posterior from the standard normal prior, summed over the latent and averaged over the
+    /// batch: latent diffusion's autoencoder objective (Rombach et al. 2022, <c>LPIPSWithDiscriminator</c>, whose Stable
+    /// Diffusion configs use <c>kl_weight</c> 1e-6, the default here).
+    /// </para>
+    /// <para>
+    /// A deterministic autoencoder (<see cref="HasLearnedPosteriorVariance"/> false) has no posterior to sample or
+    /// regularize, so it trains on the reconstruction of its encoding alone.
+    /// </para>
+    /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException">The value is negative, NaN or infinite.</exception>
+    public double KLWeight
+    {
+        get => _klWeight;
+        set
+        {
+            if (double.IsNaN(value) || double.IsInfinity(value) || value < 0.0)
+                throw new ArgumentOutOfRangeException(nameof(value), value, "The KL weight must be a finite non-negative number.");
+            _klWeight = value;
+        }
+    }
+
+    /// <summary>
+    /// Whether <see cref="EncodeWithDistribution"/> returns a learned posterior log-variance. True for variational
+    /// autoencoders (the default); a deterministic autoencoder that returns a constant zero log-variance overrides it to
+    /// false, and <see cref="Train"/> then neither samples its latent nor adds a KL term.
+    /// </summary>
+    protected virtual bool HasLearnedPosteriorVariance => true;
+
+    // The posterior of the last training forward, read by the training loss for its KL term.
+    [Scratch]
+    private Tensor<T>? _trainingPosteriorMean;
+
+    [Scratch]
+    private Tensor<T>? _trainingPosteriorLogVariance;
 
     /// <summary>The optimizer <see cref="Train"/> steps, built on first use; its moments are keyed by weight tensor.</summary>
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _trainingOptimizer;
@@ -550,7 +594,7 @@ public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape,
             Input = input,
             Target = expectedOutput,
             Forward = ForwardForTraining,
-            ComputeLoss = lossFunction.ComputeTapeLoss,
+            ComputeLoss = TrainingLoss,
             Optimizer = _trainingOptimizer,
             ExtraParameters = parameters,
         });
@@ -588,7 +632,7 @@ public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape,
         ILossFunction<T> lossFunction)
     {
         using var tape = new GradientTape<T>();
-        var loss = lossFunction.ComputeTapeLoss(ForwardForTraining(input), target);
+        var loss = TrainingLoss(ForwardForTraining(input), target, lossFunction);
 
         EnsureComponentsRegistered();
         var parameters = _parameterRegistry.GetParameterStateChunks()
@@ -1065,10 +1109,49 @@ public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape,
     /// </summary>
     /// <param name="input">The input tensor.</param>
     /// <returns>The reconstructed output.</returns>
+    /// <remarks>
+    /// A variational autoencoder decodes a reparameterized posterior sample <c>z = mu + exp(logVar / 2) * eps</c>
+    /// (Kingma and Welling 2014; diffusers <c>AutoencoderKL.forward(sample_posterior=True)</c>), with <c>eps</c> drawn from
+    /// the model's generator through <see cref="AiDotNet.Training.CompiledStepRandom{T}"/>, so a compiled training plan
+    /// redraws it on every step. The posterior is kept for the KL term of the training loss. Decoding the posterior mean
+    /// instead, as this did before, left the log-variance out of the objective entirely.
+    /// </remarks>
     protected virtual Tensor<T> ForwardForTraining(Tensor<T> input)
     {
-        var latent = Encode(input, sampleMode: false);
-        return Decode(latent);
+        if (!HasLearnedPosteriorVariance)
+        {
+            _trainingPosteriorMean = null;
+            _trainingPosteriorLogVariance = null;
+            return Decode(Encode(input, sampleMode: false));
+        }
+
+        var (mean, logVariance) = EncodeWithDistribution(input);
+        _trainingPosteriorMean = mean;
+        _trainingPosteriorLogVariance = logVariance;
+        var epsilon = AiDotNet.Training.CompiledStepRandom<T>.StandardNormal(mean.Shape.ToArray(), RandomGenerator);
+        var std = Engine.TensorExp(Engine.TensorMultiplyScalar(logVariance, NumOps.FromDouble(0.5)));
+        return Decode(Engine.TensorAdd(mean, Engine.TensorMultiply(std, epsilon)));
+    }
+
+    // The training objective: reconstruction loss plus KLWeight times the posterior's KL divergence from N(0, I),
+    // summed over each item's latent and averaged over the batch (LDM's kl_loss = sum(kl) / batch).
+    private Tensor<T> TrainingLoss(Tensor<T> predicted, Tensor<T> target) => TrainingLoss(predicted, target, LossFunction);
+
+    private Tensor<T> TrainingLoss(Tensor<T> predicted, Tensor<T> target, ILossFunction<T> lossFunction)
+    {
+        var reconstruction = lossFunction.ComputeTapeLoss(predicted, target);
+        var mean = _trainingPosteriorMean;
+        var logVariance = _trainingPosteriorLogVariance;
+        if (mean is null || logVariance is null || _klWeight == 0.0) return reconstruction;
+
+        // KL(N(mu, sigma^2) || N(0, 1)) = 0.5 * sum(mu^2 + exp(logVar) - 1 - logVar).
+        var term = Engine.TensorSubtract(
+            Engine.TensorAdd(Engine.TensorMultiply(mean, mean), Engine.TensorExp(logVariance)),
+            Engine.TensorAddScalar(logVariance, NumOps.One));
+        var allAxes = Enumerable.Range(0, term.Shape.Length).ToArray();
+        int batch = mean.Shape.Length > 0 ? Math.Max(1, mean.Shape[0]) : 1;
+        var kl = Engine.TensorMultiplyScalar(Engine.ReduceSum(term, allAxes, keepDims: false), NumOps.FromDouble(0.5 * _klWeight / batch));
+        return Engine.TensorAdd(reconstruction, Engine.Reshape(kl, reconstruction.Shape.ToArray()));
     }
 
     /// <summary>
