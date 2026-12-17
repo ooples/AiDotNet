@@ -10,81 +10,44 @@ using AiDotNet.Models.Results;
 using AiDotNet.Tensors;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Data.Structures;
+using AiDotNet.Tensors.Engines.Autodiff;
 
 namespace AiDotNet.MetaLearning.Algorithms;
 
 /// <summary>
-/// Implementation of NPBML (Neural Process-Based Meta-Learning).
+/// Implementation of NPBML (Neural Process-Based Meta-Learning): a latent-variable neural process (Garnelo et al.
+/// 2018) over the embeddings of a shared backbone.
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <typeparam name="TInput">The input data type.</typeparam>
 /// <typeparam name="TOutput">The output data type.</typeparam>
 /// <remarks>
 /// <para>
-/// NPBML combines neural processes with meta-learning for probabilistic few-shot prediction.
-/// It encodes the support set into a latent distribution and samples from it to capture
-/// task-level uncertainty.
+/// NPBML encodes the labelled support set into a distribution over a task latent z and predicts each query from its
+/// embedding and z. Sampling z gives a predictive distribution, so the model reports how uncertain it is about the
+/// task as well as its prediction.
 /// </para>
 /// <para><b>For Beginners:</b> NPBML is a probabilistic meta-learner that knows when it's uncertain:
-///
-/// **Standard meta-learners:**
-/// Given a support set, produce ONE adapted model that gives ONE prediction per query.
-/// You don't know how confident the model is.
-///
-/// **NPBML's probabilistic approach:**
-/// 1. Encode support examples into a DISTRIBUTION (mean + variance), not a single point
-/// 2. Sample from this distribution multiple times
-/// 3. Each sample gives a slightly different prediction
-/// 4. If samples agree: model is confident
-/// 5. If samples disagree: model is uncertain about this task
-///
-/// **Why this matters:**
-/// - Few support examples = high uncertainty (wide distribution)
-/// - Many similar support examples = low uncertainty (narrow distribution)
-/// - Ambiguous task = high uncertainty (can't determine the right adaptation)
-///
-/// **Analogy:**
-/// It's like asking 5 experts (sampled from the distribution). If all 5 agree, you're confident.
-/// If they give different answers, you know the task is ambiguous.
+/// few or ambiguous support examples give a wide latent distribution, and the predictions sampled from it disagree.
 /// </para>
-/// <para><b>Algorithm - NPBML:</b>
+/// <para><b>Algorithm</b> (the latent path of Neural Processes, as in the authors' reference implementation):
 /// <code>
-/// # Components
-/// f_theta = feature_extractor      # Shared backbone
-/// e_phi = encoder                  # Maps support set to latent distribution (mu, sigma)
-/// d_psi = decoder                  # Maps latent + query features to predictions
+/// z_i = f_theta(x_i)                                       # shared embedding network
+/// s   = mean_i tanh([z_i, y_i] W_s + b_s)                  # permutation-invariant set encoding
+/// q(z | set) = N(mu, sigma^2), mu = s W_mu + b_mu, sigma = 0.1 + 0.9 sigmoid(s W_sigma + b_sigma)
+/// p(y | x, z) = N(mean, std^2), [mean, raw] = [f_theta(x), z] W_d + b_d, std = 0.1 + 0.9 softplus(raw)
 ///
-/// # Meta-training
-/// for each meta-iteration:
-///     for each task T_i in batch:
-///         # 1. Extract features
-///         z_s = f_theta(support_x)
-///         z_q = f_theta(query_x)
+/// Meta-training (ELBO), context C = support, targets T = query:
+///   z ~ q(z | C u T)  (reparameterized)
+///   loss = -mean_t sum_y log p(y_t | x_t, z) + KLWeight * KL(q(z | C u T) || q(z | C)) / |T|
 ///
-///         # 2. Encode support set to latent distribution
-///         mu, log_sigma = e_phi(aggregate(z_s, support_y))
-///
-///         # 3. Sample from latent distribution (reparameterization trick)
-///         epsilon ~ N(0, 1)
-///         z_task = mu + exp(log_sigma) * epsilon
-///
-///         # 4. Decode predictions
-///         predictions = d_psi(z_q, z_task)
-///
-///         # 5. Loss = reconstruction + KL divergence
-///         recon_loss = cross_entropy(predictions, query_y)
-///         kl_loss = KL(N(mu, sigma) || N(0, 1))
-///         loss = recon_loss + beta * kl_loss
-///
-///     theta, phi, psi = theta, phi, psi - lr * grad(loss)
-///
-/// # At test time (multiple samples for uncertainty)
-/// for sample in range(num_samples):
-///     z_task ~ N(mu, sigma)
-///     pred_i = d_psi(z_q, z_task)
-/// final_pred = mean(pred_1, ..., pred_S)
-/// uncertainty = variance(pred_1, ..., pred_S)
+/// Prediction: z_s = mu_C + sigma_C eps_s for NumSamples fixed draws eps_s; the predictive mean is the average decoder
+/// mean and the variance follows the law of total variance.
 /// </code>
+/// </para>
+/// <para>
+/// Before this rewrite the encoder ignored the support labels and the adapted model only rescaled the backbone's
+/// parameters by one factor, so <c>Predict</c> returned <c>c * f_theta(x)</c> (#2979).
 /// </para>
 /// </remarks>
 [ModelDomain(ModelDomain.MachineLearning)]
@@ -92,6 +55,7 @@ namespace AiDotNet.MetaLearning.Algorithms;
 [ModelCategory(ModelCategory.NeuralNetwork)]
 [ModelCategory(ModelCategory.Bayesian)]
 [ModelTask(ModelTask.Classification)]
+[ModelTask(ModelTask.Regression)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("Neural Processes",
@@ -102,14 +66,16 @@ namespace AiDotNet.MetaLearning.Algorithms;
 [PipelineStage(PipelineStage.Training)]
 public partial class NPBMLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInput, TOutput>
 {
-
     private readonly NPBMLOptions<T, TInput, TOutput> _npbmlOptions;
+    private readonly int _latentDim;
+    private readonly int _numSamples;
+    private readonly double _klWeight;
 
-    /// <summary>Parameters for the encoder (support set -> latent distribution).</summary>
+    /// <summary>Latent encoder: W_s [(d + dy), L], b_s [L], W_mu [L, L], b_mu [L], W_sigma [L, L], b_sigma [L].</summary>
     [AiDotNet.Attributes.TrainableParameter]
     private Vector<T> _encoderParams = new Vector<T>(0);
 
-    /// <summary>Parameters for the decoder (latent + query -> predictions).</summary>
+    /// <summary>Decoder: W_d [(d + L), 2 dy], b_d [2 dy].</summary>
     [AiDotNet.Attributes.TrainableParameter]
     private Vector<T> _decoderParams = new Vector<T>(0);
 
@@ -118,379 +84,383 @@ public partial class NPBMLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
 
     /// <summary>Initializes a new NPBML meta-learner.</summary>
     /// <param name="options">Configuration options for NPBML.</param>
+    /// <remarks>
+    /// The negative ELBO is the training objective (Garnelo et al. 2018, eq. 4); the configured loss function, mean
+    /// squared error unless set, only scores the adapted model's predictions.
+    /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// <c>LatentDim</c> or <c>NumSamples</c> is not positive, or <c>KLWeight</c> is negative or not finite.
+    /// </exception>
     public NPBMLAlgorithm(NPBMLOptions<T, TInput, TOutput> options)
         : base(
-            options.MetaModel,
-            options.LossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(NeuralNetworkTaskType.MultiClassClassification),
+            (options ?? throw new ArgumentNullException(nameof(options))).MetaModel,
+            options.LossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(NeuralNetworkTaskType.Regression),
             options, options.DataLoader, options.MetaOptimizer, options.InnerOptimizer,
             optimizerUse: MetaLearnerOptimizerUse.Outer)
     {
+        if (options.LatentDim <= 0)
+            throw new ArgumentOutOfRangeException(nameof(options), "LatentDim must be positive.");
+        if (options.NumSamples <= 0)
+            throw new ArgumentOutOfRangeException(nameof(options), "NumSamples must be positive.");
+        if (double.IsNaN(options.KLWeight) || double.IsInfinity(options.KLWeight) || options.KLWeight < 0)
+            throw new ArgumentOutOfRangeException(nameof(options), "KLWeight must be finite and not negative.");
         _npbmlOptions = options;
-        InitializeEncoderDecoder();
-    }
-
-    /// <summary>Initializes encoder and decoder parameters.</summary>
-    private void InitializeEncoderDecoder()
-    {
-        int latentDim = Math.Max(_npbmlOptions.LatentDim, 1);
-        int hiddenDim = latentDim * 2;
-
-        // Encoder: features -> hidden -> (mu, log_sigma)
-        int encoderSize = hiddenDim * hiddenDim + hiddenDim + hiddenDim * latentDim * 2 + latentDim * 2;
-        _encoderParams = new Vector<T>(encoderSize);
-
-        // Decoder: (latent + query) -> hidden -> prediction
-        int decoderSize = (latentDim + hiddenDim) * hiddenDim + hiddenDim + hiddenDim * hiddenDim + hiddenDim;
-        _decoderParams = new Vector<T>(decoderSize);
-
-        double scale = Math.Sqrt(2.0 / latentDim);
-        for (int i = 0; i < encoderSize; i++)
-            _encoderParams[i] = NumOps.FromDouble((RandomGenerator.NextDouble() - 0.5) * 2.0 * scale);
-        for (int i = 0; i < decoderSize; i++)
-            _decoderParams[i] = NumOps.FromDouble((RandomGenerator.NextDouble() - 0.5) * 2.0 * scale);
-    }
-
-    /// <summary>
-    /// Computes the KL divergence between a diagonal Gaussian and the standard normal.
-    /// </summary>
-    /// <param name="mu">Mean of the approximate posterior.</param>
-    /// <param name="logSigma">Log standard deviation of the approximate posterior.</param>
-    /// <returns>KL divergence value.</returns>
-    private double ComputeKLDivergence(double[] mu, double[] logSigma)
-    {
-        // KL(N(mu, sigma^2) || N(0, 1)) = -0.5 * sum(1 + 2*log_sigma - mu^2 - sigma^2)
-        double kl = 0;
-        for (int i = 0; i < mu.Length; i++)
-        {
-            double sigma2 = Math.Exp(2.0 * logSigma[i]);
-            kl += -0.5 * (1.0 + 2.0 * logSigma[i] - mu[i] * mu[i] - sigma2);
-        }
-        return kl;
+        _latentDim = options.LatentDim;
+        _numSamples = options.NumSamples;
+        _klWeight = options.KLWeight;
     }
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// For each task, the negative ELBO of the query targets with the support set as context. Support and query are
+    /// embedded together in one training forward, and the loss over those embeddings is differentiated with respect
+    /// to the latent encoder, the decoder and the embedding network. One outer step on the batch-mean gradients.
+    /// Every task must have the embedding and target widths of the first (and of a trained head); a batch that does
+    /// not is rejected before anything changes.
+    /// </remarks>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)
     {
-        var metaGradients = new List<Vector<T>>();
+        if (taskBatch is null) throw new ArgumentNullException(nameof(taskBatch));
+        if (taskBatch.Tasks.Length == 0) throw new ArgumentException("The task batch is empty.", nameof(taskBatch));
+        PreflightHeadLayout(taskBatch, Widths);
+        EnsureHeadLayout(Widths(taskBatch.Tasks[0]));
+
         var losses = new List<T>();
+        var backboneGradients = new List<Vector<T>>();
+        var encoderGradients = new List<Vector<T>>();
+        var decoderGradients = new List<Vector<T>>();
         var initParams = ParamModel.GetParameters();
+        int latent = _latentDim;
+        double klWeight = _klWeight;
+        var encoder = Tensor<T>.FromVector(_encoderParams);
+        var decoder = Tensor<T>.FromVector(_decoderParams);
 
         foreach (var task in taskBatch.Tasks)
         {
             ParamModel.SetParameters(initParams);
+            var contextY = NeuralProcessHead<T>.Rows(task.SupportOutput);
+            var targetY = NeuralProcessHead<T>.Rows(task.QueryOutput);
+            int n = contextY.Shape[0];
+            int m = targetY.Shape[0];
+            if (n == 0 || m == 0) throw new ArgumentException("Every task needs support and query examples.", nameof(taskBatch));
+            var epsilon = StandardNormalRows(1, latent);
 
-            // Classification loss (backbone)
-            var queryLoss = ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput);
-
-            // KL divergence: encode support features into latent distribution, then compute KL(q||p)
-            var supportFeatures = ConvertToVector(MetaModel.Predict(task.SupportInput));
-            var dist = EncodeToDistribution(supportFeatures);
-            double klLoss = 0;
-            if (dist != null)
-                klLoss = ComputeKLDivergence(dist.Value.mu, dist.Value.logSigma);
-
-            // Combined loss
-            double totalLoss = NumOps.ToDouble(queryLoss) + _npbmlOptions.KLWeight * klLoss;
-            losses.Add(NumOps.FromDouble(totalLoss));
-
-            metaGradients.Add(ClipGradients(ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput)));
-        }
-
-        // Update backbone
-        ApplyOuterUpdate(initParams, metaGradients, _npbmlOptions.OuterLearningRate);
-
-        // Update encoder/decoder via multi-sample SPSA
-        UpdateAuxiliaryParamsSPSA(taskBatch, ref _encoderParams, _npbmlOptions.OuterLearningRate, ComputeAuxLoss);
-        UpdateAuxiliaryParamsSPSA(taskBatch, ref _decoderParams, _npbmlOptions.OuterLearningRate, ComputeAuxLoss);
-
-        return ComputeMean(losses);
-    }
-
-    /// <summary>
-    /// Computes the average loss over a task batch using encoder/decoder + KL divergence.
-    /// Called by SPSA to measure how perturbed encoder/decoder params affect loss.
-    /// </summary>
-    private double ComputeAuxLoss(TaskBatch<T, TInput, TOutput> taskBatch)
-    {
-        var initParams = ParamModel.GetParameters();
-        double totalLoss = 0;
-
-        foreach (var task in taskBatch.Tasks)
-        {
-            ParamModel.SetParameters(initParams);
-
-            var supportFeatures = ConvertToVector(MetaModel.Predict(task.SupportInput));
-            var queryFeatures = ConvertToVector(MetaModel.Predict(task.QueryInput));
-
-            // Encode support features and compute KL divergence (uses _encoderParams)
-            var dist = EncodeToDistribution(supportFeatures);
-            double klLoss = 0;
-            if (dist != null)
-                klLoss = ComputeKLDivergence(dist.Value.mu, dist.Value.logSigma);
-
-            // Encode and sample latent from support features (uses _encoderParams)
-            var sampledLatent = EncodeAndSample(supportFeatures);
-
-            // Decode: latent + query -> decoded features (uses _decoderParams)
-            var decodedQuery = DecodeLatent(sampledLatent, queryFeatures);
-
-            if (decodedQuery != null && queryFeatures != null && queryFeatures.Length > 0)
-            {
-                double sumRatio = 0;
-                int count = 0;
-                for (int i = 0; i < Math.Min(queryFeatures.Length, decodedQuery.Length); i++)
-                {
-                    double rawVal = NumOps.ToDouble(queryFeatures[i]);
-                    double decodedVal = NumOps.ToDouble(decodedQuery[i]);
-                    if (Math.Abs(rawVal) > 1e-10)
-                    {
-                        sumRatio += Math.Max(0.5, Math.Min(2.0, decodedVal / rawVal));
-                        count++;
-                    }
-                }
-                if (count > 0)
-                {
-                    double avgRatio = sumRatio / count;
-                    var currentParams = ParamModel.GetParameters();
-                    var modulatedParams = new Vector<T>(currentParams.Length);
-                    for (int i = 0; i < currentParams.Length; i++)
-                        modulatedParams[i] = NumOps.Multiply(currentParams[i], NumOps.FromDouble(avgRatio));
-                    ParamModel.SetParameters(modulatedParams);
-                }
-            }
-
-            double queryLoss = NumOps.ToDouble(ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput));
-            totalLoss += queryLoss + _npbmlOptions.KLWeight * klLoss;
+            var episode = EmbeddingObjectiveEpisode(
+                ClassifierOutputs<T>.StackRows(task.SupportInput, task.QueryInput),
+                n + m,
+                new[] { encoder, decoder },
+                embeddings => LatentNeuralProcess<T>.Loss(
+                    encoder, decoder, HeadOps<T>.Rows(embeddings, 0, n), contextY, HeadOps<T>.Rows(embeddings, n, m), targetY,
+                    latent, epsilon, klWeight));
+            losses.Add(episode.Loss);
+            backboneGradients.Add(ClipGradients(episode.Gradient));
+            encoderGradients.Add(episode.HeadGradients[0]);
+            decoderGradients.Add(episode.HeadGradients[1]);
         }
 
         ParamModel.SetParameters(initParams);
-        return totalLoss / Math.Max(taskBatch.Tasks.Length, 1);
-    }
-
-    /// <summary>
-    /// Encodes support features into a latent distribution (mu, log_sigma) using the encoder network.
-    /// Aggregates all support features, then passes through a per-latent-dim encoder.
-    /// </summary>
-    /// <param name="supportFeatures">Support set features.</param>
-    /// <returns>Tuple of (mu, logSigma) arrays, or null if input is empty.</returns>
-    private (double[] mu, double[] logSigma)? EncodeToDistribution(Vector<T>? supportFeatures)
-    {
-        if (supportFeatures == null || supportFeatures.Length == 0)
-            return null;
-
-        int latentDim = _npbmlOptions.LatentDim;
-
-        // Aggregate support features (cross-element: mean over all support examples)
-        T supportMean = NumOps.Zero;
-        for (int i = 0; i < supportFeatures.Length; i++)
-            supportMean = NumOps.Add(supportMean, supportFeatures[i]);
-        supportMean = NumOps.Divide(supportMean, NumOps.FromDouble(Math.Max(supportFeatures.Length, 1)));
-        double aggregated = NumOps.ToDouble(supportMean);
-
-        // Run through encoder to get mu and log_sigma
-        var mu = new double[latentDim];
-        var logSigma = new double[latentDim];
-        int paramIdx = 0;
-
-        for (int i = 0; i < latentDim; i++)
-        {
-            // Hidden layer
-            double wh = NumOps.ToDouble(_encoderParams[paramIdx++ % _encoderParams.Length]);
-            double bh = NumOps.ToDouble(_encoderParams[paramIdx++ % _encoderParams.Length]);
-            double hidden = Math.Tanh(wh * aggregated + bh);
-
-            // Mu output
-            double wMu = NumOps.ToDouble(_encoderParams[paramIdx++ % _encoderParams.Length]);
-            double bMu = NumOps.ToDouble(_encoderParams[paramIdx++ % _encoderParams.Length]);
-            mu[i] = wMu * hidden + bMu;
-
-            // Log-sigma output (clamped for numerical stability)
-            double wSig = NumOps.ToDouble(_encoderParams[paramIdx++ % _encoderParams.Length]);
-            double bSig = NumOps.ToDouble(_encoderParams[paramIdx++ % _encoderParams.Length]);
-            logSigma[i] = Math.Max(-10.0, Math.Min(10.0, wSig * hidden + bSig));
-        }
-
-        return (mu, logSigma);
-    }
-
-    /// <summary>
-    /// Encodes the support set into a latent distribution and samples from it using
-    /// the reparameterization trick. The sampled latent modulates support features
-    /// via a sigmoid gate.
-    /// </summary>
-    /// <param name="supportFeatures">Support set features.</param>
-    /// <returns>Sampled latent-modulated feature vector.</returns>
-    private Vector<T>? EncodeAndSample(Vector<T>? supportFeatures)
-    {
-        var dist = EncodeToDistribution(supportFeatures);
-        if (dist == null || supportFeatures == null)
-            return supportFeatures;
-
-        var (mu, logSigma) = dist.Value;
-        int latentDim = _npbmlOptions.LatentDim;
-
-        // Reparameterization trick: z = mu + sigma * epsilon, epsilon ~ N(0,1)
-        var sampled = new Vector<T>(supportFeatures.Length);
-        for (int i = 0; i < supportFeatures.Length; i++)
-        {
-            int latIdx = i % latentDim;
-            double sigma = Math.Exp(logSigma[latIdx]);
-            double z = mu[latIdx] + sigma * SampleNormal();
-
-            // Modulate support features with sampled latent
-            double modulation = 1.0 / (1.0 + Math.Exp(-z)); // Sigmoid gate
-            sampled[i] = NumOps.Multiply(supportFeatures[i], NumOps.FromDouble(modulation));
-        }
-
-        return sampled;
-    }
-
-    /// <summary>
-    /// Decodes the sampled latent combined with query features through the decoder network.
-    /// Maps (latent, query) -> decoded features using _decoderParams (2-layer MLP with tanh activation).
-    /// </summary>
-    /// <param name="sampledLatent">Sampled latent vector from the encoder.</param>
-    /// <param name="queryFeatures">Query set features.</param>
-    /// <returns>Decoded feature vector, or raw queryFeatures if inputs are null.</returns>
-    private Vector<T>? DecodeLatent(Vector<T>? sampledLatent, Vector<T>? queryFeatures)
-    {
-        if (sampledLatent == null || queryFeatures == null || queryFeatures.Length == 0)
-            return queryFeatures;
-
-        var decoded = new Vector<T>(queryFeatures.Length);
-        int paramIdx = 0;
-
-        for (int i = 0; i < queryFeatures.Length; i++)
-        {
-            double latentVal = NumOps.ToDouble(sampledLatent[i % sampledLatent.Length]);
-            double queryVal = NumOps.ToDouble(queryFeatures[i]);
-
-            // Layer 1: hidden = tanh(w1 * latent + w2 * query + b1)
-            double w1 = NumOps.ToDouble(_decoderParams[paramIdx++ % _decoderParams.Length]);
-            double w2 = NumOps.ToDouble(_decoderParams[paramIdx++ % _decoderParams.Length]);
-            double b1 = NumOps.ToDouble(_decoderParams[paramIdx++ % _decoderParams.Length]);
-            double hidden = Math.Tanh(w1 * latentVal + w2 * queryVal + b1);
-
-            // Layer 2: output = w3 * hidden + b2
-            double w3 = NumOps.ToDouble(_decoderParams[paramIdx++ % _decoderParams.Length]);
-            double b2 = NumOps.ToDouble(_decoderParams[paramIdx++ % _decoderParams.Length]);
-            double output = w3 * hidden + b2;
-
-            // Residual connection: query + scaled decoder output
-            decoded[i] = NumOps.FromDouble(queryVal + output * 0.1);
-        }
-
-        return decoded;
+        var updated = ApplyOuterGradients(
+            _npbmlOptions.OuterLearningRate,
+            (initParams, AverageVectors(backboneGradients)),
+            (_encoderParams, AverageVectors(encoderGradients)),
+            (_decoderParams, AverageVectors(decoderGradients)));
+        ParamModel.SetParameters(updated[0]);
+        _encoderParams = updated[1];
+        _decoderParams = updated[2];
+        return ComputeMean(losses);
     }
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// The adapted model keeps a copy of the support set as its context and predicts with the latent drawn from
+    /// q(z | context): the mixture over <c>NumSamples</c> fixed draws. A task whose widths differ from the trained
+    /// head's is rejected.
+    /// </remarks>
     public override IModel<TInput, TOutput, ModelMetadata<T>> Adapt(IMetaLearningTask<T, TInput, TOutput> task)
     {
-        var currentParams = ParamModel.GetParameters();
-
-        // Extract support features
-        var supportPred = MetaModel.Predict(task.SupportInput);
-        var supportFeatures = ConvertToVector(supportPred);
-
-        // Encode support set into latent distribution and sample (uses _encoderParams)
-        var sampledLatent = EncodeAndSample(supportFeatures);
-
-        // Decode: latent + support features -> decoded features (uses _decoderParams)
-        var decodedFeatures = DecodeLatent(sampledLatent, supportFeatures);
-
-        // Compute modulation factors from decoded vs raw support features
-        Vector<T>? modulationFactors = null;
-        if (decodedFeatures != null && supportFeatures != null && supportFeatures.Length > 0)
-        {
-            modulationFactors = ParameterModulation.MeanClampedRatio(Engine, supportFeatures, decodedFeatures, 0.5, 2.0, 1e-10);
-        }
-
+        if (task == null) throw new ArgumentNullException(nameof(task));
+        EnsureHeadLayout(Widths(task));
         return new NPBMLModel<T, TInput, TOutput>(
-            MetaModel, currentParams, decodedFeatures, _npbmlOptions.NumSamples, modulationFactors);
+            MetaModel, ParamModel.GetParameters(), _encoderParams, _decoderParams, task.SupportInput, task.SupportOutput,
+            _latentDim, StandardNormalRows(_numSamples, _latentDim));
     }
 
+    /// <summary>The embedding and target widths of <paramref name="task"/>.</summary>
+    private int[] Widths(IMetaLearningTask<T, TInput, TOutput> task)
+        => new[] { EmbeddingWidth(task.SupportInput), NeuralProcessHead<T>.Rows(task.SupportOutput).Shape[1] };
+
+    /// <summary>[rows, cols] standard normal draws (Box-Muller) from this learner's random generator.</summary>
+    private Tensor<T> StandardNormalRows(int rows, int cols)
+    {
+        var values = new double[rows * cols];
+        for (int i = 0; i < values.Length; i++)
+        {
+            double u1 = 1.0 - RandomGenerator.NextDouble();
+            double u2 = RandomGenerator.NextDouble();
+            values[i] = Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2.0 * Math.PI * u2);
+        }
+
+        return new Tensor<double>(values, new[] { rows, cols }).Cast<T>();
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The layout is <c>{ embeddingWidth d, targetWidth dy }</c>: the encoder and decoder are sized once
+    /// (Glorot-uniform weights, zero biases). It also runs when a saved learner is loaded, before its saved values.
+    /// </remarks>
+    private protected override void AllocateHead(int[] layout)
+    {
+        int inputDim = layout[0];
+        int outputDim = layout[1];
+        int l = _latentDim;
+        _encoderParams = Vector<T>.Concatenate(
+            Vector<T>.Concatenate(Glorot(inputDim + outputDim, l), Glorot(l, l)), Glorot(l, l));
+        _decoderParams = Glorot(inputDim + l, 2 * outputDim);
+    }
+
+    private Vector<T> Glorot(int fanIn, int fanOut)
+    {
+        var weights = UniformSymmetricVector(fanIn * fanOut, Math.Sqrt(6.0 / (fanIn + fanOut)));
+        return Vector<T>.Concatenate(weights, new Vector<T>(fanOut));
+    }
 }
 
-/// <summary>Adapted model wrapper for NPBML with probabilistic prediction.</summary>
+/// <summary>
+/// The latent-variable neural process computation of <see cref="NPBMLAlgorithm{T, TInput, TOutput}"/> (Garnelo et al.
+/// 2018), shared by meta-training and the adapted model.
+/// </summary>
+internal static class LatentNeuralProcess<T>
+{
+    private static readonly INumericOperations<T> Ops = MathHelper.GetNumericOperations<T>();
+
+    internal static int EncoderParameterCount(int inputDim, int outputDim, int latent)
+        => (inputDim + outputDim) * latent + latent + 2 * (latent * latent + latent);
+
+    internal static int DecoderParameterCount(int inputDim, int outputDim, int latent)
+        => (inputDim + latent) * 2 * outputDim + 2 * outputDim;
+
+    private static (Tensor<T> Weights, Tensor<T> Bias) Linear(Tensor<T> packed, ref int offset, int fanIn, int fanOut)
+    {
+        var engine = AiDotNetEngine.Current;
+        var weights = engine.Reshape(engine.TensorSlice(packed, new[] { offset }, new[] { fanIn * fanOut }), new[] { fanIn, fanOut });
+        offset += fanIn * fanOut;
+        var bias = engine.Reshape(engine.TensorSlice(packed, new[] { offset }, new[] { fanOut }), new[] { 1, fanOut });
+        offset += fanOut;
+        return (weights, bias);
+    }
+
+    private static Tensor<T> Affine(Tensor<T> rows, (Tensor<T> Weights, Tensor<T> Bias) layer)
+    {
+        var engine = AiDotNetEngine.Current;
+        return engine.TensorAdd(engine.TensorMatMul(rows, layer.Weights),
+            engine.TensorBroadcastTo(layer.Bias, new[] { rows.Shape[0], layer.Bias.Shape[1] }));
+    }
+
+    /// <summary>q(z | set): the mean <c>[1, L]</c> and standard deviation <c>0.1 + 0.9 sigmoid(.)</c>, <c>[1, L]</c>.</summary>
+    internal static (Tensor<T> Mean, Tensor<T> Std) Latent(Tensor<T> encoder, Tensor<T> z, Tensor<T> y, int latent)
+    {
+        var engine = AiDotNetEngine.Current;
+        int offset = 0;
+        var set = Linear(encoder, ref offset, z.Shape[1] + y.Shape[1], latent);
+        var meanLayer = Linear(encoder, ref offset, latent, latent);
+        var stdLayer = Linear(encoder, ref offset, latent, latent);
+        var perExample = engine.TensorTanh(Affine(engine.TensorConcatenate(new[] { z, y }, 1), set));
+        // The mean over the set: invariant to its order.
+        var summary = engine.ReduceMean(perExample, new[] { 0 }, keepDims: true);
+        var mean = Affine(summary, meanLayer);
+        var std = engine.TensorAddScalar(
+            engine.TensorMultiplyScalar(engine.TensorSigmoid(Affine(summary, stdLayer)), Ops.FromDouble(0.9)), Ops.FromDouble(0.1));
+        return (mean, std);
+    }
+
+    /// <summary>p(y | x, z): the mean and standard deviation <c>0.1 + 0.9 softplus(.)</c>, each <c>[m, dy]</c>.</summary>
+    internal static (Tensor<T> Mean, Tensor<T> Std) Decode(Tensor<T> decoder, Tensor<T> targetZ, Tensor<T> latentSample, int outputDim)
+    {
+        var engine = AiDotNetEngine.Current;
+        int m = targetZ.Shape[0];
+        int latent = latentSample.Shape[1];
+        int offset = 0;
+        var layer = Linear(decoder, ref offset, targetZ.Shape[1] + latent, 2 * outputDim);
+        var hidden = engine.TensorConcatenate(new[] { targetZ, engine.TensorBroadcastTo(latentSample, new[] { m, latent }) }, 1);
+        var output = Affine(hidden, layer);
+        var mean = engine.TensorSlice(output, new[] { 0, 0 }, new[] { m, outputDim });
+        var raw = engine.TensorClamp(engine.TensorSlice(output, new[] { 0, outputDim }, new[] { m, outputDim }), Ops.FromDouble(-20), Ops.FromDouble(20));
+        var softplus = engine.TensorLog(engine.TensorAddScalar(engine.TensorExp(raw), Ops.One));
+        var std = engine.TensorAddScalar(engine.TensorMultiplyScalar(softplus, Ops.FromDouble(0.9)), Ops.FromDouble(0.1));
+        return (mean, std);
+    }
+
+    /// <summary>
+    /// The negative ELBO, <c>[1]</c>: <c>-mean_t sum_y log N(y_t; mean_t, std_t^2) + klWeight * KL(q(z|C u T) || q(z|C)) / |T|</c>
+    /// with <c>z = mu_post + sigma_post * epsilon</c> (the reference implementation's loss).
+    /// </summary>
+    internal static Tensor<T> Loss(
+        Tensor<T> encoder, Tensor<T> decoder, Tensor<T> contextZ, Tensor<T> contextY, Tensor<T> targetZ, Tensor<T> targetY,
+        int latent, Tensor<T> epsilon, double klWeight)
+    {
+        var engine = AiDotNetEngine.Current;
+        int m = targetY.Shape[0];
+        int dy = targetY.Shape[1];
+        var (priorMean, priorStd) = Latent(encoder, contextZ, contextY, latent);
+        var (postMean, postStd) = Latent(encoder,
+            engine.TensorConcatenate(new[] { contextZ, targetZ }, 0), engine.TensorConcatenate(new[] { contextY, targetY }, 0), latent);
+        var sample = engine.TensorAdd(postMean, engine.TensorMultiply(postStd, epsilon));
+        var (mean, std) = Decode(decoder, targetZ, sample, dy);
+
+        // -log N(y; mean, std^2) = log std + (y - mean)^2 / (2 std^2) + log(2 pi) / 2, summed over y, averaged over T.
+        var error = engine.TensorSubtract(targetY, mean);
+        var squared = engine.TensorDivide(engine.TensorMultiply(error, error),
+            engine.TensorMultiplyScalar(engine.TensorMultiply(std, std), Ops.FromDouble(2.0)));
+        var negLogLik = engine.TensorAddScalar(engine.TensorAdd(engine.TensorLog(std), squared), Ops.FromDouble(0.5 * Math.Log(2.0 * Math.PI)));
+        var reconstruction = engine.TensorMultiplyScalar(
+            engine.Reshape(engine.ReduceSum(engine.Reshape(negLogLik, new[] { 1, m * dy }), new[] { 1 }, keepDims: false), new[] { 1 }),
+            Ops.FromDouble(1.0 / m));
+
+        // KL(N(mu_q, s_q^2) || N(mu_p, s_p^2)) = sum log(s_p / s_q) + (s_q^2 + (mu_q - mu_p)^2) / (2 s_p^2) - 1/2.
+        var meanGap = engine.TensorSubtract(postMean, priorMean);
+        var klTerms = engine.TensorAddScalar(engine.TensorAdd(
+            engine.TensorSubtract(engine.TensorLog(priorStd), engine.TensorLog(postStd)),
+            engine.TensorDivide(engine.TensorAdd(engine.TensorMultiply(postStd, postStd), engine.TensorMultiply(meanGap, meanGap)),
+                engine.TensorMultiplyScalar(engine.TensorMultiply(priorStd, priorStd), Ops.FromDouble(2.0)))), Ops.FromDouble(-0.5));
+        var kl = engine.Reshape(engine.ReduceSum(klTerms, new[] { 1 }, keepDims: false), new[] { 1 });
+        return engine.TensorAdd(reconstruction, engine.TensorMultiplyScalar(kl, Ops.FromDouble(klWeight / m)));
+    }
+
+    /// <summary>
+    /// The predictive mean and standard deviation, each <c>[m, dy]</c>, under z = mu_C + sigma_C * eps_s for each row of
+    /// <paramref name="epsilons"/>: the average decoder mean, and the total variance mean(std^2) + mean((mean_s - mean)^2).
+    /// </summary>
+    internal static (Tensor<T> Mean, Tensor<T> Std) Predict(
+        Tensor<T> encoder, Tensor<T> decoder, Tensor<T> contextZ, Tensor<T> contextY, Tensor<T> targetZ, int latent, Tensor<T> epsilons)
+    {
+        var engine = AiDotNetEngine.Current;
+        int dy = contextY.Shape[1];
+        int samples = epsilons.Shape[0];
+        var (priorMean, priorStd) = Latent(encoder, contextZ, contextY, latent);
+        var means = new Tensor<T>[samples];
+        var variances = new Tensor<T>[samples];
+        for (int s = 0; s < samples; s++)
+        {
+            var eps = engine.TensorSlice(epsilons, new[] { s, 0 }, new[] { 1, latent });
+            var sample = engine.TensorAdd(priorMean, engine.TensorMultiply(priorStd, eps));
+            var (mean, std) = Decode(decoder, targetZ, sample, dy);
+            means[s] = mean;
+            variances[s] = engine.TensorMultiply(std, std);
+        }
+
+        if (means.Length == 0)
+            throw new ArgumentException("At least one latent sample is needed.", nameof(epsilons));
+        var scale = Ops.FromDouble(1.0 / samples);
+        var predictiveMean = engine.TensorMultiplyScalar(Sum(means), scale);
+
+        // Law of total variance with the spread of the draws' means taken about the predictive mean: subtracting the
+        // squared mean from the averaged second moment cancels catastrophically when the means are large.
+        var spread = new Tensor<T>[samples];
+        for (int s = 0; s < samples; s++)
+        {
+            var gap = engine.TensorSubtract(means[s], predictiveMean);
+            spread[s] = engine.TensorMultiply(gap, gap);
+        }
+
+        var variance = engine.TensorMultiplyScalar(engine.TensorAdd(Sum(variances), Sum(spread)), scale);
+        var predictiveStd = engine.TensorSqrt(engine.TensorClamp(variance, Ops.FromDouble(1e-12), Ops.FromDouble(1e30)));
+        return (predictiveMean, predictiveStd);
+    }
+
+    private static Tensor<T> Sum(Tensor<T>[] terms)
+    {
+        var engine = AiDotNetEngine.Current;
+        var total = terms[0];
+        for (int i = 1; i < terms.Length; i++) total = engine.TensorAdd(total, terms[i]);
+        return total;
+    }
+}
+
+/// <summary>Adapted NPBML model: a latent neural process conditioned on the support set.</summary>
 /// <remarks>
-/// <para><b>For Beginners:</b> This model uses a latent variable sampled from the support
-/// set's encoded distribution to modulate backbone parameters. The modulation makes
-/// the backbone's predictions task-specific: different tasks get different parameter
-/// scalings based on their support set characteristics.
+/// <para><b>For Beginners:</b> This model remembers the support set. For new inputs it embeds them with the backbone,
+/// draws a few task latents from the distribution the support set implies, and averages the predictions.
 /// </para>
 /// </remarks>
-internal class NPBMLModel<T, TInput, TOutput> : IModel<TInput, TOutput, ModelMetadata<T>>, IAdaptedMetaModel<T>
+internal class NPBMLModel<T, TInput, TOutput> : IModel<TInput, TOutput, ModelMetadata<T>>, IAdaptedMetaModel<T>,
+    IPredictiveDistributionModel<T, TInput>
 {
-    private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private readonly IFullModel<T, TInput, TOutput> _model;
     private readonly Vector<T> _backboneParams;
-    private readonly Vector<T>? _sampledLatent;
-    private readonly int _numSamples;
-    // Not readonly: a readonly Vector<T> field is not persisted by the generated model state, and these
-    // factors belong in the adapted model's checkpoint as the double[] they replace did.
-    private Vector<T>? _modulationFactors;
+    private readonly Tensor<T> _encoder;
+    private readonly Tensor<T> _decoder;
+    private readonly Tensor<T> _contextZ;
+    private readonly Tensor<T> _contextY;
+    private readonly int[] _targetShape;
+    private readonly int _latentDim;
+    private readonly Tensor<T> _epsilons;
 
     /// <inheritdoc/>
     public ModelMetadata<T> Metadata { get; } = new ModelMetadata<T>();
 
     /// <inheritdoc/>
-    public Vector<T>? AdaptedSupportFeatures => _sampledLatent;
+    public Vector<T>? AdaptedSupportFeatures => _contextZ.ToVector();
 
     /// <inheritdoc/>
-    public Vector<T>? ParameterModulationFactors => _modulationFactors;
+    public Vector<T>? ParameterModulationFactors => null;
 
-    public NPBMLModel(
+    /// <summary>
+    /// An adapted model conditioned on <paramref name="supportInput"/> and <paramref name="supportOutput"/>. The
+    /// model, the parameters and the support set are copied, so later changes by the caller or the meta-learner do not
+    /// reach it.
+    /// </summary>
+    internal NPBMLModel(
         IFullModel<T, TInput, TOutput> model,
         Vector<T> backboneParams,
-        Vector<T>? sampledLatent,
-        int numSamples,
-        Vector<T>? modulationFactors)
+        Vector<T> encoder,
+        Vector<T> decoder,
+        TInput supportInput,
+        TOutput supportOutput,
+        int latentDim,
+        Tensor<T> epsilons)
     {
-        // Predict pushes the adapted parameters into this model, so it is a copy: holding the meta-learner's
+        // Predict pushes the backbone parameters into this model, so it is a copy: holding the meta-learner's
         // MetaModel would let every prediction overwrite the meta-model.
         _model = (model ?? throw new ArgumentNullException(nameof(model))).Clone();
-        _backboneParams = backboneParams;
-        _sampledLatent = sampledLatent;
-        _numSamples = numSamples;
-        _modulationFactors = modulationFactors;
+        _backboneParams = (backboneParams ?? throw new ArgumentNullException(nameof(backboneParams))).Clone();
+        _encoder = Tensor<T>.FromVector((encoder ?? throw new ArgumentNullException(nameof(encoder))).Clone());
+        _decoder = Tensor<T>.FromVector((decoder ?? throw new ArgumentNullException(nameof(decoder))).Clone());
+        _contextY = NeuralProcessHead<T>.Rows(supportOutput);
+        _targetShape = NeuralProcessHead<T>.TargetShape(supportOutput);
+        using (new NoGradScope<T>())
+        {
+            InterfaceGuard.Parameterizable(_model).SetParameters(_backboneParams);
+            _contextZ = FewShotEpisodeObjective<T>.Snapshot(ClassifierOutputs<T>.AsRows(_model.Predict(supportInput)));
+        }
+
+        if (_contextZ.Shape[0] != _contextY.Shape[0])
+            throw new ArgumentException(
+                $"The support set has {_contextY.Shape[0]} targets but the embedding network produced {_contextZ.Shape[0]} rows.",
+                nameof(supportOutput));
+        _latentDim = latentDim;
+        _epsilons = Tensor<T>.FromVector((epsilons ?? throw new ArgumentNullException(nameof(epsilons))).ToVector().Clone(),
+            epsilons.Shape.ToArray());
+    }
+
+    /// <summary>The predictive mean and standard deviation for each input row, each <c>[rows, targetWidth]</c>.</summary>
+    internal (Tensor<T> Mean, Tensor<T> Std) PredictDistribution(TInput input)
+    {
+        using var noGrad = new NoGradScope<T>();
+        InterfaceGuard.Parameterizable(_model).SetParameters(_backboneParams);
+        var targetZ = ClassifierOutputs<T>.AsRows(_model.Predict(input));
+        return LatentNeuralProcess<T>.Predict(_encoder, _decoder, _contextZ, _contextY, targetZ, _latentDim, _epsilons);
     }
 
     /// <inheritdoc/>
+    (Tensor<T> Mean, Tensor<T> Std) IPredictiveDistributionModel<T, TInput>.PredictDistribution(TInput input)
+        => PredictDistribution(input);
+
+    /// <inheritdoc/>
+    /// <remarks>The predictive mean, shaped like the support targets.</remarks>
     public TOutput Predict(TInput input)
-    {
-        if (_modulationFactors != null && _modulationFactors.Length > 0 && _numSamples > 1)
-        {
-            // Bayesian prediction: average over multiple latent samples
-            // Each sample applies a slightly different modulation to the backbone
-            TOutput? bestPred = default;
-            var engine = AiDotNetEngine.Current;
-            var baseModulated = ParameterModulation.Apply(engine, _backboneParams, _modulationFactors);
-            for (int s = 0; s < _numSamples; s++)
-            {
-                // Vary modulation per sample using the sample index
-                double sampleScale = 1.0 + (s - _numSamples / 2.0) * 0.01;
-                var modulatedParams = engine.Multiply(baseModulated, NumOps.FromDouble(sampleScale));
-                InterfaceGuard.Parameterizable(_model).SetParameters(modulatedParams);
-                bestPred = _model.Predict(input);
-            }
-            // Return prediction from last sample (best approximates posterior mean
-            // since the center sample has sampleScale closest to 1.0)
-            return bestPred ?? _model.Predict(input);
-        }
+        => NeuralProcessHead<T>.ToOutput<TOutput>(PredictDistribution(input).Mean, _targetShape);
 
-        if (_modulationFactors != null && _modulationFactors.Length > 0)
-        {
-            var modulatedParams = ParameterModulation.Apply(AiDotNetEngine.Current, _backboneParams, _modulationFactors);
-            InterfaceGuard.Parameterizable(_model).SetParameters(modulatedParams);
-        }
-        else
-        {
-            InterfaceGuard.Parameterizable(_model).SetParameters(_backboneParams);
-        }
-        return _model.Predict(input);
-    }
-
-    /// <summary>Training not supported on adapted models.</summary>
+    /// <inheritdoc/>
     public void Train(TInput inputs, TOutput targets) =>
         throw new NotSupportedException("Adapted meta-learning models do not support direct training. Use the meta-learning algorithm's MetaTrain method instead.");
 
