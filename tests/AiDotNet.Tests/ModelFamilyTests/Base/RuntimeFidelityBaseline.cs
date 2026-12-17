@@ -3278,8 +3278,6 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.ReinforcementLearning.Agents.NStepSARSA.NStepSARSAAgent`1::UsePrioritizedReplay", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.ReinforcementLearning.Agents.NStepSARSA.NStepSARSAAgent`1::WarmupSteps", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.ReinforcementLearning.Agents.PPO.PPOAgent`1::ClipEpsilon", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.ReinforcementLearning.Agents.PPO.PPOAgent`1::GaeLambda", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.ReinforcementLearning.Agents.PPO.PPOAgent`1::MiniBatchSize", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.ReinforcementLearning.Agents.PPO.PPOAgent`1::ValueLossCoefficient", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.ReinforcementLearning.Agents.Planning.DynaQAgent`1::BatchSize", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.ReinforcementLearning.Agents.Planning.DynaQAgent`1::EpsilonEnd", OptionSensitivityOutcome.Insensitive },

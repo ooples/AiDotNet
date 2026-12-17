@@ -56,8 +56,6 @@ public class TemporalFusionTransformerOptions<T> : TimeSeriesRegressionOptions<T
         QuantileLevels = other.QuantileLevels != null ? (double[])other.QuantileLevels.Clone() : new double[] { 0.1, 0.5, 0.9 };
         UseVariableSelection = other.UseVariableSelection;
         StaticCovariateSize = other.StaticCovariateSize;
-        TimeVaryingKnownSize = other.TimeVaryingKnownSize;
-        TimeVaryingUnknownSize = other.TimeVaryingUnknownSize;
     }
 
     /// <summary>
@@ -98,6 +96,11 @@ public class TemporalFusionTransformerOptions<T> : TimeSeriesRegressionOptions<T
     /// Gets or sets the number of transformer layers.
     /// </summary>
     /// <value>The number of layers, defaulting to 2.</value>
+    /// <remarks>
+    /// <para>Each layer is an interpretable multi-head attention block followed by its gated residual network.</para>
+    /// <para><b>For Beginners:</b> Each layer adds one attention block and one gated residual network, so the model
+    /// gets deeper. More layers increase capacity, computation and memory use; too many can overfit small series.</para>
+    /// </remarks>
     public int NumLayers { get; set; } = 2;
 
     /// <summary>
@@ -157,17 +160,13 @@ public class TemporalFusionTransformerOptions<T> : TimeSeriesRegressionOptions<T
     /// Gets or sets the number of static covariates (features that don't change over time).
     /// </summary>
     /// <value>The number of static covariates, defaulting to 0.</value>
+    /// <remarks>
+    /// Read by the finance TFT (<c>AiDotNet.Finance.Forecasting.Transformers.TFT</c>). The univariate
+    /// <c>AiDotNet.TimeSeries.TemporalFusionTransformer</c> forecasts from the series alone and rejects a non-zero
+    /// value rather than ignoring it.
+    /// <para><b>For Beginners:</b> Static covariates describe a series with values that never change over time,
+    /// such as a store's region. The univariate model has no input for them, so leave this at 0 there; a non-zero
+    /// value would be silently unused, which is why it is rejected.</para>
+    /// </remarks>
     public int StaticCovariateSize { get; set; } = 0;
-
-    /// <summary>
-    /// Gets or sets the number of time-varying known inputs (future values that are known).
-    /// </summary>
-    /// <value>The number of time-varying known inputs, defaulting to 0.</value>
-    public int TimeVaryingKnownSize { get; set; } = 0;
-
-    /// <summary>
-    /// Gets or sets the number of time-varying unknown inputs (past observations only).
-    /// </summary>
-    /// <value>The number of time-varying unknown inputs, defaulting to 1.</value>
-    public int TimeVaryingUnknownSize { get; set; } = 1;
 }
