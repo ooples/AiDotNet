@@ -36,6 +36,60 @@ public class MusicGenPaperTests
         return codes;
     }
 
+#if NET8_0_OR_GREATER
+    /// <summary>
+    /// Issue #3075: the paper-size constructor committed every weight (over 7 GB; 0.235.0 returned at 570 MB). The
+    /// networks are built on first use, so constructing and configuring the model stays cheap.
+    /// </summary>
+    [Fact]
+    public void Constructor_WithPaperSizeDefaults_DoesNotAllocateTheWeights()
+    {
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var model = new MusicGenModel<double>(new NeuralNetworkArchitecture<double>(InputType.OneDimensional,
+            NeuralNetworkTaskType.MultiClassClassification, inputSize: 256, outputSize: 2048), new MusicGenOptions());
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.False(model.IsBuiltForTests);
+        Assert.True(allocated < 64L * 1024 * 1024, $"the constructor allocated {allocated / (1024 * 1024)} MB");
+        Assert.Equal(32000, model.SampleRate);
+    }
+#endif
+
+    /// <summary>A build that fails leaves no layers behind, so retrying fails the same way instead of on a duplicate set.</summary>
+    [Fact]
+    public void FailedLazyBuild_RollsBack_SoARetryFailsTheSameWay()
+    {
+        var model = Create(o => o.Delays = new[] { 0, 1, 2 }); // 3 delayed codebooks against the codec's 4
+        var first = Assert.Throws<ArgumentException>(() => model.GetParameterCount());
+        Assert.False(model.IsBuiltForTests);
+        Assert.Empty(model.Layers);
+        var second = Assert.Throws<ArgumentException>(() => model.GetParameterCount());
+        Assert.Equal(first.Message, second.Message);
+        Assert.Empty(model.Layers);
+    }
+
+    /// <summary>A model built on first use draws the same weights as one built by an earlier parameter read.</summary>
+    [Fact]
+    public void LazyBuild_DrawsTheSameWeights_WhicheverSurfaceBuildsIt()
+    {
+        var counted = Create();
+        Assert.False(counted.IsBuiltForTests);
+        long count = counted.GetParameterCount();
+        Assert.True(counted.IsBuiltForTests);
+
+        var conditioned = Create();
+        conditioned.ConditionForTests(conditioned.TextToTokens("lofi piano"));
+        Assert.True(conditioned.IsBuiltForTests);
+
+        Assert.True(count > 0);
+        Assert.Equal(count, conditioned.GetParameterCount());
+        var countedWeights = counted.GetParameters().ToArray();
+        var conditionedWeights = conditioned.GetParameters().ToArray();
+        Assert.Equal(count, countedWeights.Length);
+        Assert.Equal(count, conditionedWeights.Length);
+        Assert.Equal(countedWeights, conditionedWeights);
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(1)]

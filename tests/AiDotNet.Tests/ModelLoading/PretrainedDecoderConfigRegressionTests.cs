@@ -177,6 +177,29 @@ namespace AiDotNet.Tests.ModelLoading
         // ---------------------------------------------------------------- eos_token_id
 
         [Fact]
+        public void PretrainedDecoder_TrainingLoss_IsSoftmaxCrossEntropyOnLogits_LikeHuggingFaceLabelsLoss()
+        {
+            // Issue #3076: the LM head emits raw logits, so the default loss must be cross-entropy on logits. Reference:
+            // transformers 5.27.1 LlamaForCausalLM in float64 with these weights (by HF name),
+            // torch.nn.functional.cross_entropy(logits[0], [1, 4, 1, 5, 9, 2]) = 2.4462671462649785.
+            // CategoricalCrossEntropyLoss on the same logits, -mean(log(clamp(logit[target], 1e-7))), gives 6.0222.
+            var config = HuggingFaceConfig.Parse(LlamaConfigJson(8, 2, 1, null, null));
+            var net = LlamaModelBuilder<double>.Build(config, new InMemorySource(LlamaWeights(8, 2, 1, 4, bias: false)));
+
+            int[] ids = { 3, 1, 4, 1, 5, 9 }, next = { 1, 4, 1, 5, 9, 2 };
+            var x = new Tensor<double>(new[] { 1, ids.Length });
+            var y = new Tensor<double>(new[] { 1, ids.Length, 10 });
+            for (int i = 0; i < ids.Length; i++)
+            {
+                x[0, i] = ids[i];
+                y[0, i, next[i]] = 1.0;
+            }
+
+            net.Train(x, y);
+            Assert.Equal(2.4462671462649785, net.GetLastLoss(), 6);
+        }
+
+        [Fact]
         public void EosTokenId_AcceptsAListOrAnInt()
         {
             var list = HuggingFaceConfig.Parse(LlamaConfigJson(16, 2, 1, null,
