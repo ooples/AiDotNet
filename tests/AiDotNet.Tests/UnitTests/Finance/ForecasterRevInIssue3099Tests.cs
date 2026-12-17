@@ -94,4 +94,26 @@ public class ForecasterRevInIssue3099Tests
             for (int h = 0; h < 4; h++) Assert.Equal(p4[b, h], p6[b, h], 12);
         }
     }
+
+    /// <summary>Issue #3099 item 4: LSTNet's GRUs read every convolution filter, not the series' feature count.</summary>
+    [Fact]
+    public void LSTNet_RecurrentComponents_ReadEveryConvolutionFilter()
+    {
+        var model = new AiDotNet.Finance.Forecasting.Neural.LSTNet<double>(Arch(), new LSTNetOptions<double>
+        {
+            LookbackWindow = 16, ForecastHorizon = 2, ConvolutionFilters = 5, ConvolutionKernelSize = 3, HiddenRecurrentSize = 4,
+            HiddenSkipSize = 2, SkipPeriod = 4, DropoutRate = 0, Seed = 3,
+        });
+        model.SetTrainingMode(false);
+        model.Predict(Window(S));
+        foreach (var name in new[] { "_gruLayer", "_skipGruLayer" })
+        {
+            var gru = typeof(AiDotNet.Finance.Forecasting.Neural.LSTNet<double>)
+                .GetField(name, System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)?.GetValue(model)
+                ?? throw new InvalidOperationException(name);
+            var inputSize = gru.GetType().GetField("_inputSize", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+                ?? throw new InvalidOperationException("_inputSize");
+            Assert.Equal(5, (int)(inputSize.GetValue(gru) ?? 0));
+        }
+    }
 }
