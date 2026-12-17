@@ -38,6 +38,11 @@ namespace AiDotNet.Finance.Forecasting.Foundation;
 /// <b>Reference:</b> "Kronos: A Foundation Model for the Language of Financial Markets", 2025.
 /// https://arxiv.org/abs/2508.02739
 /// </para>
+/// <para>
+/// <b>Scope of the native mode.</b> The native (trainable) model is a patch transformer over the normalized OHLCV
+/// window; it does not include the paper's hierarchical discrete K-line tokenizer. A tokenized Kronos checkpoint
+/// runs through the ONNX constructor.
+/// </para>
 /// </remarks>
 /// <example>
 /// <code>

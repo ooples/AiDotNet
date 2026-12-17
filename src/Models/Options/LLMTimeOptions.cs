@@ -28,7 +28,7 @@ namespace AiDotNet.Models.Options;
 ///
 /// <b>Trade-offs:</b>
 /// - Requires access to a large language model API
-/// - Limited precision (controlled by decimal places)
+/// - Limited precision (the digits kept per value)
 /// - Slower than specialized time series models
 /// </para>
 /// <para>
@@ -60,9 +60,6 @@ public class LLMTimeOptions<T> : TimeSeriesRegressionOptions<T>
         NumHeads = other.NumHeads;
         DropoutRate = other.DropoutRate;
         ModelSize = other.ModelSize;
-        NumDecimalPlaces = other.NumDecimalPlaces;
-        NumSamples = other.NumSamples;
-        Temperature = other.Temperature;
     }
 
     /// <summary>
@@ -131,38 +128,4 @@ public class LLMTimeOptions<T> : TimeSeriesRegressionOptions<T>
     /// Larger models give better forecasts but cost more to run.</para>
     /// </remarks>
     public FoundationModelSize ModelSize { get; set; } = FoundationModelSize.Base;
-
-    /// <summary>
-    /// Gets or sets the number of decimal places for numeric-to-text conversion.
-    /// </summary>
-    /// <value>Defaults to 3.</value>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Controls precision of the text representation.
-    /// More decimals = more precision but more tokens per number (slower, uses more
-    /// context window). 3 decimal places works well for most applications.</para>
-    /// </remarks>
-    public int NumDecimalPlaces { get; set; } = 3;
-
-    /// <summary>
-    /// Gets or sets the number of samples for probabilistic forecasting.
-    /// </summary>
-    /// <value>Defaults to 20.</value>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> LLM-Time generates multiple forecast samples by
-    /// running the LLM multiple times with different random seeds. More samples give
-    /// better uncertainty estimates but increase inference time linearly.</para>
-    /// </remarks>
-    public int NumSamples { get; set; } = 20;
-
-    /// <summary>
-    /// Gets or sets the LLM sampling temperature.
-    /// </summary>
-    /// <value>Defaults to 0.7.</value>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Controls randomness in the LLM's predictions.
-    /// Lower values (e.g., 0.1) make predictions more deterministic;
-    /// higher values (e.g., 1.0) produce more diverse samples.
-    /// 0.7 is a good balance between diversity and quality.</para>
-    /// </remarks>
-    public double Temperature { get; set; } = 0.7;
 }

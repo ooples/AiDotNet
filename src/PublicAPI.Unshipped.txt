@@ -28540,3 +28540,9 @@ AiDotNet.Models.Options.GeneticAlgorithmOptimizerOptions<T, TInput, TOutput>.Max
 AiDotNet.Models.Options.GeneticAlgorithmOptimizerOptions<T, TInput, TOutput>.MaxGenerationsWithoutImprovement.set -> void
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultMQCNNLayers(int lookbackWindow = 168, int forecastHorizon = 24, int numFeatures = 1, int numQuantiles = 3, int encoderChannels = 64, int decoderChannels = 32, int numEncoderLayers = 4, int numDecoderLayers = 2, double dropout = 0.2) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultMQCNNLayers(int lookbackWindow = 168, int forecastHorizon = 24, int numFeatures = 1, int numQuantiles = 3, int encoderChannels = 64, int decoderChannels = 32, int numEncoderLayers = 4, int numDecoderLayers = 2, double dropout = 0.2, int kernelSize = 3) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*AiDotNet.Models.Options.LLMTimeOptions<T>.NumDecimalPlaces.get -> int
+*REMOVED*AiDotNet.Models.Options.LLMTimeOptions<T>.NumDecimalPlaces.set -> void
+*REMOVED*AiDotNet.Models.Options.LLMTimeOptions<T>.NumSamples.get -> int
+*REMOVED*AiDotNet.Models.Options.LLMTimeOptions<T>.NumSamples.set -> void
+*REMOVED*AiDotNet.Models.Options.LLMTimeOptions<T>.Temperature.get -> double
+*REMOVED*AiDotNet.Models.Options.LLMTimeOptions<T>.Temperature.set -> void

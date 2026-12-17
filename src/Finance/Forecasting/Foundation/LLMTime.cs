@@ -33,6 +33,12 @@ namespace AiDotNet.Finance.Forecasting.Foundation;
 /// this works without any training on time series data at all. The LLM already understands
 /// number patterns from its language training.</para>
 /// <para>
+/// <b>Scope of the native mode.</b> The native (trainable) model is a RevIN-normalized transformer regression head
+/// on the numeric values: it does not serialize digits or sample continuations, so it has no decimal-place,
+/// sample-count or temperature settings (options that described them were never read and were removed, #3004).
+/// The digit-tokenized LLM pipeline of the paper runs through the ONNX constructor.
+/// </para>
+/// <para>
 /// <b>Reference:</b> Gruver et al., "Large Language Models Are Zero-Shot Time Series Forecasters", NeurIPS 2023.
 /// </para>
 /// </remarks>
@@ -78,9 +84,6 @@ public partial class LLMTime<T> : TimeSeriesFoundationModelBase<T>
     private int _numHeads;
     private double _dropout;
     private FoundationModelSize _modelSize;
-    private int _numDecimalPlaces;
-    private int _numSamples;
-    private double _temperature;
 
     #endregion
 
@@ -196,9 +199,6 @@ public partial class LLMTime<T> : TimeSeriesFoundationModelBase<T>
         // LLM-specific options: stored for serialization and future external LLM API integration.
         // In native mode, the model uses a transformer approximation. In production, these
         // control the external LLM call (decimal precision, sampling count, temperature).
-        _numDecimalPlaces = options.NumDecimalPlaces;
-        _numSamples = options.NumSamples;
-        _temperature = options.Temperature;
     }
 
     #endregion
@@ -268,9 +268,6 @@ public partial class LLMTime<T> : TimeSeriesFoundationModelBase<T>
                 { "ForecastHorizon", _forecastHorizon },
                 { "HiddenDimension", _hiddenDimension },
                 { "NumLayers", _numLayers },
-                { "NumDecimalPlaces", _numDecimalPlaces },
-                { "NumSamples", _numSamples },
-                { "Temperature", _temperature },
                 { "ModelSize", _modelSize.ToString() },
                 { "UseNativeMode", _useNativeMode },
                 { "ParameterCount", GetParameterCount() }
@@ -348,7 +345,6 @@ public partial class LLMTime<T> : TimeSeriesFoundationModelBase<T>
             ["ForecastHorizon"] = NumOps.FromDouble(_forecastHorizon),
             ["HiddenDimension"] = NumOps.FromDouble(_hiddenDimension),
             ["NumLayers"] = NumOps.FromDouble(_numLayers),
-            ["Temperature"] = NumOps.FromDouble(_temperature),
             ["LastLoss"] = lastLoss
         };
     }
