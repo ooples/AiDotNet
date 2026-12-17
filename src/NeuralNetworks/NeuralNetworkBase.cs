@@ -6496,6 +6496,103 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 + "to train, restore or otherwise mutate parameters. Reading them -- ParameterCount "
                 + "and GetParameters -- is still supported.");
         }
+
+        EnsureStreamedWeightsWritable();
+    }
+
+    /// <summary>
+    /// Moves this network's streamed weights out of a read-only reduced-precision inference store
+    /// (bf16, int8 or int4) into a full-precision, writable store before its parameters are written.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Automatic weight streaming keeps a foundation-scale model's weights resident in a reduced-precision
+    /// encoding during inference. That encoding is a read-only snapshot: the tensor store refuses
+    /// writes so a mutation is never silently re-encoded on the next eviction. Before this, any
+    /// parameter write after the first <c>Predict</c> of such a model -- <c>SetParameters</c>,
+    /// <c>UpdateParameters</c>, a checkpoint load, a perturb-and-restore probe -- threw (#3005).
+    /// </para>
+    /// <para>
+    /// PyTorch's <c>load_state_dict</c> copies the supplied values into the parameters and later reads
+    /// return exactly those values. To keep that contract, each weight is decoded while the store still
+    /// owns it, every weight of this network leaves the store, the store is re-created with
+    /// <see cref="StreamingStoreDtype.FullPrecision"/> (keeping its resident budget and eviction
+    /// policy), and the weights are registered again. The write that follows then lands on writable
+    /// full-precision storage, and the values written are the values read back. A network whose
+    /// weights have been written is no longer a frozen inference snapshot, so it stays full precision.
+    /// </para>
+    /// </remarks>
+    private void EnsureStreamedWeightsWritable()
+    {
+        if (!_weightLifetimeConfigured || _registrationLifetime != WeightLifetime.Streaming) return;
+
+        var registered = new List<Tensor<T>>();
+        bool anyReadOnly = false;
+        var visited = new HashSet<LayerBase<T>>(TensorReferenceComparer<LayerBase<T>>.Instance);
+        for (int i = 0; i < Layers.Count; i++)
+            if (Layers[i] is LayerBase<T> layer) CollectRegisteredLayerTensors(layer, visited, registered, ref anyReadOnly);
+        foreach (var extra in GetExtraTrainableLayers())
+            if (extra is not null) CollectRegisteredLayerTensors(extra, visited, registered, ref anyReadOnly);
+        foreach (var tensor in GetExtraTrainableTensors())
+            if (tensor is not null) NoteRegisteredTensor(tensor, registered, ref anyReadOnly);
+        if (!anyReadOnly) return;
+
+        lock (WeightStreamingAutoDetectGate.Sync)
+        {
+            foreach (var tensor in registered)
+            {
+                // Decode (page in, widen) while the store still owns the bytes, then leave the store.
+                // Unregistering first would free the encoded entry of a paged-out weight.
+                _ = tensor.AsSpan();
+                WeightRegistry.UnregisterWeight(tensor);
+            }
+
+            if (WeightRegistry.GetStreamingReport().RegisteredEntryCount > 0)
+                WeightRegistry.PruneDeadEntries();
+
+            if (WeightRegistry.GetStreamingReport().RegisteredEntryCount > 0)
+            {
+                // Another live model owns the process-wide store, so it cannot be re-created. The
+                // decoded weights are now ordinary in-memory tensors, which are writable.
+                _weightLifetimeConfigured = false;
+                _registrationLifetime = WeightLifetime.Default;
+                foreach (var tensor in registered) tensor.Lifetime = WeightLifetime.Default;
+                return;
+            }
+
+            var current = WeightRegistry.CurrentOptions;
+            ConfigureWeightLifetime(new GpuOffloadOptions
+            {
+                TransparentAutoEviction = current.TransparentAutoEviction,
+                StreamingPoolMaxResidentBytes = current.StreamingPoolMaxResidentBytes,
+                StreamingStoreDtype = StreamingStoreDtype.FullPrecision,
+            });
+            SetStreamingExecutionTrainingIfSupported(IsTrainingMode);
+        }
+    }
+
+    private static void CollectRegisteredLayerTensors(
+        LayerBase<T> layer, HashSet<LayerBase<T>> visited, List<Tensor<T>> registered, ref bool anyReadOnly)
+    {
+        if (!visited.Add(layer)) return;
+        foreach (var tensor in layer.GetTrainableParametersWithoutMaterialization())
+            if (tensor is not null) NoteRegisteredTensor(tensor, registered, ref anyReadOnly);
+        foreach (var sub in layer.GetSubLayers())
+            if (sub is LayerBase<T> child) CollectRegisteredLayerTensors(child, visited, registered, ref anyReadOnly);
+    }
+
+    private static void NoteRegisteredTensor(Tensor<T> tensor, List<Tensor<T>> registered, ref bool anyReadOnly)
+    {
+        if (tensor.StreamingPoolHandle < 0) return;
+        registered.Add(tensor);
+        // Native and lossless entries are written back exactly on eviction; every other encoding
+        // (bf16, int8, int4) is a read-only reduced-precision snapshot the store refuses to mutate.
+        byte encoding = tensor.StreamingStoreEncoding;
+        if (encoding != AiDotNet.Tensors.LinearAlgebra.StreamingEncoding.Native
+            && encoding != AiDotNet.Tensors.LinearAlgebra.StreamingEncoding.Lossless)
+        {
+            anyReadOnly = true;
+        }
     }
 
 
@@ -7454,32 +7551,48 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// Sets <see cref="TrainingSetExamples"/> until the returned scope is disposed. <paramref name="fit"/> identifies
     /// the fit (the same object for every batch of one fit), so the data-parallel total is summed once per fit.
     /// </summary>
-    internal static IDisposable ScopeTrainingSetExamples(int? examples, object? fit = null)
+    internal static IDisposable ScopeTrainingSetExamples(int? examples, object? fit = null, object? input = null)
     {
-        var previous = (s_trainingSetExamples, s_trainingSetFit);
+        var previous = (s_trainingSetExamples, s_trainingSetFit, s_trainingSetInput);
         if (examples is > 0)
         {
             s_trainingSetExamples = examples;
             s_trainingSetFit = fit;
+            s_trainingSetInput = input;
         }
 
-        return new TrainingSetExamplesScope(previous.s_trainingSetExamples, previous.s_trainingSetFit);
+        return new TrainingSetExamplesScope(previous.s_trainingSetExamples, previous.s_trainingSetFit, previous.s_trainingSetInput);
     }
+
+    // The inputs of the training set the current fit draws its batches from; see TrainingSetInput.
+    [ThreadStatic]
+    private static object? s_trainingSetInput;
+
+    /// <summary>
+    /// The inputs of the training set the current fit draws its batches from (the optimizer's or the facade loop's
+    /// whole <c>X</c>), set around each batch step; null outside such a fit. A model whose objective is defined over
+    /// the whole training set rather than over a batch -- GloVe's corpus co-occurrence counts, a Hopfield network's
+    /// Hebbian sums over every stored pattern -- reads it so its result does not depend on the batch size.
+    /// </summary>
+    internal static object? TrainingSetInput => s_trainingSetInput;
 
     private sealed class TrainingSetExamplesScope : IDisposable
     {
         private readonly int? _previous;
         private readonly object? _previousFit;
-        public TrainingSetExamplesScope(int? previous, object? previousFit)
+        private readonly object? _previousInput;
+        public TrainingSetExamplesScope(int? previous, object? previousFit, object? previousInput)
         {
             _previous = previous;
             _previousFit = previousFit;
+            _previousInput = previousInput;
         }
 
         public void Dispose()
         {
             s_trainingSetExamples = _previous;
             s_trainingSetFit = _previousFit;
+            s_trainingSetInput = _previousInput;
         }
     }
 
@@ -14234,9 +14347,16 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// </list>
     /// Inference-only: training keeps the Auto policy so fp/bf16 masters are preserved.
     /// </summary>
-    internal static StreamingStoreDtype ResolveInferenceStoreDtype(long paramCount, long residentBudgetBytes)
+    internal static StreamingStoreDtype ResolveInferenceStoreDtype(
+        long paramCount, long residentBudgetBytes, int nativeElementBytes = sizeof(float))
     {
         if (paramCount <= 0 || residentBudgetBytes <= 0) return StreamingStoreDtype.Auto;
+        // A model wider than fp32 (a double model) asked for its own precision: keep it exactly while
+        // its native weights fit the budget. bf16 keeps 8 of fp64's 53 significand bits, so choosing
+        // it here silently ran a double model's inference on bf16-rounded weights (#3005). Only when
+        // the native weights do not fit does it fall through to the reduced-precision tiers below.
+        if (nativeElementBytes > sizeof(float) && paramCount <= residentBudgetBytes / nativeElementBytes)
+            return StreamingStoreDtype.FullPrecision;
         // Use division rather than multiplication so hostile/estimated parameter counts cannot
         // overflow. Although the backing store is bf16, the CPU GEMM consumes a decoded fp32
         // owner; require that native execution footprint to fit before choosing the bf16 tier.
@@ -14751,7 +14871,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             // via SafeEstimateStructuralParameterCount() while ParameterCount is still 0 pre-first-
             // forward. Passing paramCount=0 would make ResolveInferenceStoreDtype fall back to Auto,
             // so the int8-resident tier would never engage before the first forward.
-            options.StreamingStoreDtype = ResolveInferenceStoreDtype(effectiveCount, storeBudget);
+            options.StreamingStoreDtype = ResolveInferenceStoreDtype(
+                effectiveCount, storeBudget, typeof(T) == typeof(double) ? sizeof(double) : sizeof(float));
         // L3b (#1622): a foundation-scale model auto-enables the verify-then-trust
         // compiled forward path (PredictAccelerated) too, composing the compiled plan
         // with the quant-resident streamed weights configured just above (L1 + L3
@@ -15668,7 +15789,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     protected bool TryTrainDeclaredObjectives(Tensor<T> input, Tensor<T> target)
         => TryTrainDeclaredObjectives(input, target, runStandardStep: false);
 
-    private bool TryTrainDeclaredObjectives(Tensor<T> input, Tensor<T> target, bool runStandardStep)
+    private bool TryTrainDeclaredObjectives(Tensor<T> input, Tensor<T> target, bool runStandardStep, bool runLearningRule = true)
     {
         bool wasTraining = IsTrainingMode;
         SetTrainingMode(true);
@@ -15681,7 +15802,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 stepArena.Dispose();
                 stepArena = null;
                 if (!runStandardStep)
-                    return TryRunLearningRule(input, target);
+                    return runLearningRule && TryRunLearningRule(input, target);
 
                 RunWithOptimizerStepHooks(() =>
                 {
@@ -15696,12 +15817,19 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 Guard.NotNull(objective);
                 var owner = objective.Network ?? this;
                 T loss = default!;
+                // The caller's optimizer (TryTrainStepWithOptimizer) outranks every configured one on this network; an
+                // objective another network owns (a GAN's generator and discriminator) resolves its optimizer on that
+                // owner, so the override is scoped there too for the objective's step, and restored after it.
+                var ownerPrevious = owner._externalStepOptimizer;
+                bool scopeOwner = !ReferenceEquals(owner, this) && _externalStepOptimizer is not null;
+                if (scopeOwner) owner._externalStepOptimizer = _externalStepOptimizer;
                 try
                 {
                     owner.RunWithOptimizerStepHooks(() => loss = owner.TrainDeclaredObjective(objective));
                 }
                 finally
                 {
+                    if (scopeOwner) owner._externalStepOptimizer = ownerPrevious;
                     objective.AfterStep?.Invoke();
                 }
 
@@ -21770,7 +21898,11 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         _externalStepOptimizer = optimizer;
         try
         {
-            RunWithOptimizerStepHooks(() => RunTrainStep(input, expectedOutput, optimizer));
+            // A model that declares its own objectives (word2vec's window pairs, GloVe's co-occurrence regression, a
+            // graph model's adjacency step) trains on them here as in Train, with the caller's optimizer taking each
+            // step: the standard prediction-versus-target step is not that model's objective.
+            if (!TryTrainDeclaredObjectives(input, expectedOutput, runStandardStep: false, runLearningRule: false))
+                RunWithOptimizerStepHooks(() => RunTrainStep(input, expectedOutput, optimizer));
         }
         finally
         {

@@ -404,9 +404,10 @@ public partial class EchoStateNetwork<T> : SequenceModelLayoutBase<T>
     private T _regularization;
 
     /// <summary>
-    /// Random number generator for initialization.
+    /// Random number generator for initialization: seeded from the options' <c>Seed</c>, else from the
+    /// architecture's <c>RandomSeed</c>, else nondeterministic.
     /// </summary>
-    private Random _random = RandomHelper.CreateSecureRandom();
+    private readonly Random _random;
 
     /// <summary>
     /// Input dimension size.
@@ -497,6 +498,7 @@ public partial class EchoStateNetwork<T> : SequenceModelLayoutBase<T>
         options ??= _options;
         _options.Validate();
         Options = _options;
+        _random = CreateInitializationRandom(_options, architecture);
         _reservoirSize = reservoirSize;
         _spectralRadius = NumOps.FromDouble(options.SpectralRadius);
         _sparsity = NumOps.FromDouble(options.Sparsity);
@@ -578,6 +580,7 @@ public partial class EchoStateNetwork<T> : SequenceModelLayoutBase<T>
         options ??= _options;
         _options.Validate();
         Options = _options;
+        _random = CreateInitializationRandom(_options, architecture);
         _reservoirSize = reservoirSize;
         _spectralRadius = NumOps.FromDouble(options.SpectralRadius);
         _sparsity = NumOps.FromDouble(options.Sparsity);
@@ -693,54 +696,36 @@ public partial class EchoStateNetwork<T> : SequenceModelLayoutBase<T>
     }
 
     /// <summary>
-    /// Scales a matrix to achieve the desired spectral radius.
+    /// The random source for the reservoir draw: the options' <c>Seed</c> first, then the architecture's
+    /// <c>RandomSeed</c>, so a seeded network draws the same reservoir every time.
     /// </summary>
-    /// <param name="matrix">The matrix to scale.</param>
-    /// <param name="targetRadius">The target spectral radius.</param>
-    /// <returns>The scaled matrix.</returns>
-    private Matrix<T> ScaleToSpectralRadius(Matrix<T> matrix, double targetRadius)
+    private static Random CreateInitializationRandom(EchoStateNetworkOptions options, NeuralNetworkArchitecture<T> architecture)
     {
-        // Calculate the current spectral radius using the power method
-        double currentRadius = NumOps.ToDouble(CalculateSpectralRadius(matrix));
-
-        // Scale the matrix to achieve the target radius
-        double scaleFactor = targetRadius / currentRadius;
-
-        // Create a new scaled matrix
-        return Engine.MatrixMultiplyScalar(matrix, NumOps.FromDouble(scaleFactor));
+        int? seed = options.Seed ?? architecture.RandomSeed;
+        return seed.HasValue ? RandomHelper.CreateSeededRandom(seed.Value) : RandomHelper.CreateSecureRandom();
     }
 
     /// <summary>
-    /// Calculates the spectral radius of a matrix using the power method.
+    /// Scales a matrix so its spectral radius (largest eigenvalue modulus) equals <paramref name="targetRadius"/>.
     /// </summary>
-    /// <param name="matrix">The matrix to calculate the spectral radius for.</param>
-    /// <returns>The spectral radius.</returns>
-    private T CalculateSpectralRadius(Matrix<T> matrix)
+    /// <param name="matrix">The matrix to scale.</param>
+    /// <param name="targetRadius">The target spectral radius.</param>
+    /// <returns>The scaled matrix; an all-zero matrix is returned unchanged.</returns>
+    /// <remarks>
+    /// The radius is max_i |lambda_i| over the complex eigenvalues of the non-symmetric reservoir (Jaeger 2001;
+    /// numpy.linalg.eigvals), computed exactly by the shared Hessenberg / Francis QR routine of
+    /// <see cref="AiDotNet.NeuralNetworks.Layers.ReservoirLayer{T}"/>. A power-iteration Rayleigh quotient misses a dominant complex pair
+    /// and left reservoirs with radius 4.6 for a 0.9 target, breaking the echo state property.
+    /// </remarks>
+    private Matrix<T> ScaleToSpectralRadius(Matrix<T> matrix, double targetRadius)
     {
-        int n = matrix.Rows;
-        Vector<T> x = new Vector<T>(n);
+        double currentRadius = AiDotNet.NeuralNetworks.Layers.ReservoirLayer<T>.SpectralRadius(Engine, Tensor<T>.FromMatrix(matrix).Cast<double>());
 
-        // Initialize with a random vector
-        for (int i = 0; i < n; i++)
-        {
-            x[i] = NumOps.FromDouble(_random.NextDouble());
-        }
+        // A sparse reservoir can come out all zero; there is nothing to scale then.
+        if (!(currentRadius > 0) || double.IsInfinity(currentRadius))
+            return matrix;
 
-        // Normalize
-        x = VectorHelper.Normalize(x);
-
-        // Iterate using power method (typically 100 iterations is sufficient)
-        for (int iter = 0; iter < 100; iter++)
-        {
-            Vector<T> y = matrix.Multiply(x);
-            x = VectorHelper.Normalize(y);
-        }
-
-        // Calculate Rayleigh quotient
-        Vector<T> Ax = matrix.Multiply(x);
-        T rayleighQuotient = Engine.DotProduct(Ax, x);
-
-        return NumOps.Abs(rayleighQuotient);
+        return Engine.MatrixMultiplyScalar(matrix, NumOps.FromDouble(targetRadius / currentRadius));
     }
 
     /// <summary>

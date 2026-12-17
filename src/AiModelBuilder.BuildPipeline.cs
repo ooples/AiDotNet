@@ -4588,6 +4588,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         int batchSize = Math.Min(Math.Max(1, configuredBatchSize), Math.Max(1, rows));
         int iterations = 0;
         var varianceReductionOptimizer = effectiveOpt as Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>;
+        // The batches come from xTrain: a model whose objective is defined over the whole training set (GloVe's
+        // corpus counts, Hopfield's Hebbian sums) reads it there, so its fit does not depend on the batch size.
+        using var trainingSetScope = NeuralNetworks.NeuralNetworkBase<T>.ScopeTrainingSetExamples(rows, new object(), xTrain);
         for (int epoch = 0; epoch < epochs; epoch++)
         {
             if (varianceReductionOptimizer is { VarianceReductionConfigured: true }

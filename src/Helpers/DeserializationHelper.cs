@@ -360,6 +360,14 @@ public static class DeserializationHelper
             if (genericDefForValidation.Name == "NHiTSStackTensor`1")
                 ReadNHiTSDropoutRate(additionalParams);
 
+            // The same for grouped-query attention's optional integers: a malformed sliding-window size must not
+            // become the default 0 (full attention), nor a malformed head dimension the derived one.
+            if (genericDefForValidation.Name == "GroupedQueryAttentionLayer`1")
+            {
+                _ = OptionalInt(additionalParams, "SlidingWindowSize", genericDefForValidation.Name);
+                _ = OptionalInt(additionalParams, "HeadDimension", genericDefForValidation.Name);
+            }
+
             if (AiDotNet.Serialization.LayerFactoryRegistry<T>.TryCreate(
                     closedLayerType,
                     genericDefForValidation,
@@ -3054,8 +3062,11 @@ public static class DeserializationHelper
             // Restore the remaining shape/behaviour ctor arguments (added so clones stay functionally
             // identical): custom head dimension (Gemma), causal mask, Q/K/V projection bias (Qwen2), and the
             // attention logit soft-cap (Gemma-2). Missing => the pre-metadata default, preserving old payloads.
-            int? headDimG = TryGetInt(additionalParams, "HeadDimension");
+            int? headDimG = OptionalInt(additionalParams, "HeadDimension", genericDef.Name);
             bool useCausalMaskG = TryGetBool(additionalParams, "UseCausalMask") ?? false;
+            // Absent => 0 (pre-window payloads); present but malformed => corrupt metadata, never 0,
+            // which would silently turn a local-attention layer into full attention.
+            int slidingWindowG = OptionalInt(additionalParams, "SlidingWindowSize", genericDef.Name) ?? 0;
             bool useProjBiasG = TryGetBool(additionalParams, "UseProjectionBias") ?? false;
             // Payloads written before the output bias became optional always had one.
             bool useOutputBiasG = TryGetBool(additionalParams, "UseOutputBias") ?? true;
@@ -3076,6 +3087,7 @@ public static class DeserializationHelper
                     (Type t, _) when t == typeof(int) && n == "numkvheads" => numKVHeads,
                     (Type t, _) when t == typeof(int?) && n == "headdimension" => headDimG,
                     (Type t, _) when t == typeof(bool) && n == "usecausalmask" => useCausalMaskG,
+                    (Type t, _) when t == typeof(int) && n == "slidingwindowsize" => slidingWindowG,
                     (Type t, _) when t == typeof(bool) && n == "useprojectionbias" => useProjBiasG,
                     (Type t, _) when t == typeof(bool) && n == "useoutputbias" => useOutputBiasG,
                     (Type t, _) when t == typeof(double) && n == "attnlogitsoftcap" => softcapG,
@@ -3303,9 +3315,52 @@ public static class DeserializationHelper
             string ssmType = (additionalParams?.TryGetValue("SsmBlockType", out var sst) == true ? sst as string : null) ?? "Mamba1";
             string attnType = (additionalParams?.TryGetValue("AttnBlockType", out var att) == true ? att as string : null) ?? "GLA";
 
+            // Generic typed sub-blob ("AttnLayer." / "SsmLayer." prefix): softmax attention
+            // (GroupedQueryAttentionLayer) and recurrent mixers without legacy keys (GatedDeltaNetLayer).
+            ILayer<T> BuildBlobBlock(string prefix)
+            {
+                string? blobType = additionalParams != null && additionalParams.TryGetValue(prefix + "LayerType", out var ltObj)
+                    ? ltObj?.ToString() : null;
+                if (blobType is null || blobType.Length == 0)
+                    throw new InvalidOperationException(
+                        $"HybridBlockScheduler requires '{prefix}LayerType' metadata to rebuild its block.");
+                int[] blobIn = TryGetIntArray(additionalParams, prefix + "InputShape") ?? new[] { seqLen, modelDim };
+                int[] blobOut = TryGetIntArray(additionalParams, prefix + "OutputShape") ?? new[] { seqLen, modelDim };
+                var blobParams = new Dictionary<string, object>();
+                if (additionalParams != null)
+                {
+                    foreach (var kv in additionalParams)
+                    {
+                        if (kv.Key.Length > prefix.Length && kv.Key.StartsWith(prefix, StringComparison.Ordinal)
+                            && kv.Key != prefix + "LayerType" && kv.Key != prefix + "InputShape"
+                            && kv.Key != prefix + "OutputShape")
+                        {
+                            blobParams[kv.Key.Substring(prefix.Length)] = kv.Value;
+                        }
+                    }
+                }
+                return CreateLayerFromType<T>(blobType, blobIn, blobOut, blobParams);
+            }
+
+            // Zamba ties one attention block across every attention position.
+            bool sharedAttention = TryGetBool(additionalParams, "SharedAttention") ?? false;
+            ILayer<T>? sharedAttentionBlock = null;
+
             ILayer<T> BuildSchedBlock(bool isAttn)
             {
+                if (isAttn && sharedAttention && sharedAttentionBlock is not null)
+                    return sharedAttentionBlock;
+                var built = BuildSchedBlockCore(isAttn);
+                if (isAttn && sharedAttention)
+                    sharedAttentionBlock = built;
+                return built;
+            }
+
+            ILayer<T> BuildSchedBlockCore(bool isAttn)
+            {
                 string bt = isAttn ? attnType : ssmType;
+                if (bt == "Layer")
+                    return BuildBlobBlock(isAttn ? "AttnLayer." : "SsmLayer.");
                 if (bt == "Mamba2")
                     return new NeuralNetworks.Layers.SSM.Mamba2Block<T>(
                         seqLen, modelDim, m2StateDim, m2NumHeads, m2Expand, m2Conv, m2Chunk);
@@ -4268,6 +4323,19 @@ public static class DeserializationHelper
             RequireInt(additionalParams, "FlowPyramidLevels", layerName),
             // HFShuttleWeight is a true behavioural default: it changes nothing about tensor shapes.
             TryGetDouble(additionalParams, "HFShuttleWeight") ?? 0.5);
+    }
+
+    /// <summary>
+    /// Reads an optional integer: <c>null</c> when the key is absent, the value when it parses, and an
+    /// exception when it is present but malformed (a corrupt payload must not fall back to a default).
+    /// </summary>
+    private static int? OptionalInt(Dictionary<string, object>? additionalParams, string key, string layerName)
+    {
+        if (additionalParams is null || !additionalParams.TryGetValue(key, out var raw) || raw is null)
+            return null;
+        return TryGetInt(additionalParams, key)
+            ?? throw new InvalidOperationException(
+                $"{layerName} deserialization found malformed '{key}' metadata ('{raw}'); expected an integer.");
     }
 
     /// <summary>

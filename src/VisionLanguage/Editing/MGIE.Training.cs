@@ -83,7 +83,7 @@ public partial class MGIE<T>
         }
         var noise = new Tensor<T>(targetLatent.Shape.ToArray());
         var noiseSpan = noise.AsWritableSpan();
-        for (int i = 0; i < noiseSpan.Length; i++) noiseSpan[i] = NumOps.FromDouble(RandomGenerator.NextGaussian());
+        AiDotNet.Helpers.SeededNoiseTensors.WriteNextGaussian(noiseSpan, RandomGenerator);
         var noisyTarget = AddTrainingNoise(targetLatent, noise, timesteps);
         var sourceBranches = SelectRows(sourceLatent, new Tensor<T>(sourceLatent.Shape.ToArray()), dropSource);
 

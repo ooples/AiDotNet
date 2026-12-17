@@ -100,7 +100,8 @@ public partial class JambaLanguageModel<T> : TokenLanguageModelLayoutBase<T>
         else
         {
             Layers.AddRange(LayerHelper<T>.CreateJambaLayers(
-                _vocabSize, _modelDimension, _numLayers, _stateDimension, _attentionInterval, _maxSeqLength));
+                _vocabSize, _modelDimension, _numLayers, _stateDimension, _attentionInterval, _maxSeqLength,
+                _options.NumHeads));
         }
     }
 

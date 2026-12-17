@@ -1670,6 +1670,12 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     private WeakReference<object>? _fitInputData;
     private object? _fitToken;
 
+    // The current fit's training inputs (weakly held: the caller owns the data), handed to the model with the
+    // training-set size so an objective defined over the whole training set can read it.
+    private WeakReference<object>? _fitTrainingInput;
+
+    private object? FitTrainingInput => _fitTrainingInput is not null && _fitTrainingInput.TryGetTarget(out var input) ? input : null;
+
     /// <summary>
     /// Creates a data batcher for the given optimization input data using configured sampling options.
     /// </summary>
@@ -1720,6 +1726,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         }
 
         _fitTrainingSetExamples = batcher.DataSize;
+        _fitTrainingInput = inputData.XTrain is { } xTrain ? new WeakReference<object>(xTrain) : null;
         return batcher;
     }
 
@@ -2178,7 +2185,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         TInput X,
         TOutput y)
     {
-        using var __trainingSet = NeuralNetworks.NeuralNetworkBase<T>.ScopeTrainingSetExamples(_fitTrainingSetExamples, _fitToken);
+        using var __trainingSet = NeuralNetworks.NeuralNetworkBase<T>.ScopeTrainingSetExamples(_fitTrainingSetExamples, _fitToken, FitTrainingInput);
         // A neural network trains with only the regularization its caller chose, on every path: its own step, the
         // fused step and the streaming loop never apply the options' implicit L2 default, so this path does not either.
         bool applyRegularization = RegularizationExplicitlyConfigured
@@ -2965,7 +2972,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         {
             GradientOptions.EnableGradientClipping = effectiveClip > 0.0;
             if (effectiveClip > 0.0) GradientOptions.MaxGradientNorm = effectiveClip;
-            using var __trainingSet = NeuralNetworks.NeuralNetworkBase<T>.ScopeTrainingSetExamples(_fitTrainingSetExamples, _fitToken);
+            using var __trainingSet = NeuralNetworks.NeuralNetworkBase<T>.ScopeTrainingSetExamples(_fitTrainingSetExamples, _fitToken, FitTrainingInput);
             if (!network.TryTrainStepWithOptimizer(xTensor, yTensor, self, out string? networkDeclineReason))
                 return Decline(networkDeclineReason ?? "network " + network.GetType().Name + " declined the model step");
         }

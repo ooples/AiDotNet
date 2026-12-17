@@ -1501,6 +1501,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.ModelLoading.MoELoadStagingTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelLoading.SafetensorsFloatDecodeTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.MoEPackedExpertsTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.HybridSequenceModelCorrectnessIssue3003Tests.|
       FullyQualifiedName~AiDotNet.Tests.ModelLoading.PretrainedBf16StreamingTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.CheckpointedAuxiliaryLossTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.BuilderDefaultCheckpointingTests.|
@@ -1689,6 +1690,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.SSM.RealGatedLinearRecurrenceLayerTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.SSM.RWKV7LanguageModelTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.SSM.RWKVLayerTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.SSM.RWKVEagleFinchReferenceTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.SSM.S4DLayerTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.SSM.ScanPatternsTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.SSM.SSMQuantizationHelperTests.|
@@ -1706,8 +1708,10 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.TransitivelyOwnedOptimizerResetTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.VisionLanguageNativeConstructionTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.VisionLanguageNativeConstructorValidationTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.VisionLanguageIssue3005Tests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.VisionTransformerHeadContractTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.WeightStreaming.AutoDetectWeightStreamingTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.WeightStreaming.ParameterWriteAfterAutoStreamingTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.WeightStreaming.ResolveInferenceStoreDtypeTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.CurriculumLearning.CurriculumLearningIntegrationTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.Helpers.DeserializationScoredCtorMatcherIssue1239Tests.|
@@ -1719,6 +1723,7 @@ shard:
       FullyQualifiedName~AiDotNetTests.IntegrationTests.NeuralNetworks.FlashAttentionFusedCompiledTrainingIssue1346Tests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.NeuralNetworks.CustomChainShapeValidatorTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.NeuralNetworks.GraphGenerativeLoRACorrectnessIssue2893Tests.|
+      FullyQualifiedName~AiDotNetTests.IntegrationTests.NeuralNetworks.GraphMemoryNetworkCorrectnessIssue3003And3005Tests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.NeuralNetworks.CustomObjectiveFusedRoutingTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.NeuralNetworks.PreActivationCacheTraceTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.NeuralNetworks.InputLayerMultiDimShapeIssue1325IntegrationTests.|
@@ -1881,6 +1886,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.CustomObjectiveFailureLifecycleTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.CustomObjectiveTrainingContractTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.EchoStateNetworkAllocationTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.ClassicNetworkReferenceTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.EfficientNetTrainShapePromotionTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.FeedForwardCompiledMlpPredictTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.FlamingoOnnxContractTests.|
@@ -1961,6 +1967,8 @@ shard:
       FullyQualifiedName~AiDotNetTests.IntegrationTests.SyntheticData.AIMPaperFidelityTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.SyntheticData.PrivBayesPaperFidelityTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Elementwise03bNumericalRegressionTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.WordEmbeddingObjectiveTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.MemoryNetworkSentenceEncodingTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.EntmaxAttentionTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.GANDALFTrainingTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.Elementwise02bNumericalRegressionTests.|

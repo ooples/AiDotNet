@@ -65,13 +65,14 @@ internal sealed class HubertLinearQuantizer<T>
         var logits = Logits(features);
         int frames = logits.Shape[0], classes = logits.Shape[1];
         var code = new int[frames];
+        var values = ConversionsHelper.ToDoubles<T>(logits.ToArray());
         for (int f = 0; f < frames; f++)
         {
             int best = 0;
-            double bestValue = NumOps.ToDouble(logits[f, 0]);
+            double bestValue = values[f * classes];
             for (int c = 1; c < classes; c++)
             {
-                double v = NumOps.ToDouble(logits[f, c]);
+                double v = values[f * classes + c];
                 if (v > bestValue) { bestValue = v; best = c; }
             }
             code[f] = best;

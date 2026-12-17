@@ -8,7 +8,7 @@ using AiDotNet.NeuralNetworks.Options;
 namespace AiDotNet.NeuralNetworks;
 
 /// <summary>
-/// Implements a full RWKV-5 "Eagle" language model: token embedding + N RWKVLayer blocks + RMS normalization + LM head.
+/// Implements a full RWKV-5 "Eagle" language model: token embedding + N <see cref="Layers.SSM.RWKV5Layer{T}"/> blocks + layer normalization + LM head.
 /// </summary>
 /// <remarks>
 /// <para>

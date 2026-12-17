@@ -60,6 +60,11 @@ public partial class ContinuumMemorySystemLayer<T> : LayerBase<T>, IShapeContrac
     /// <summary>Construction state: kept so the generated clone factory can rebuild this layer.</summary>
     private readonly int _hiddenDim;
 
+    // The constructor's numFrequencyLevels, kept so the generated layer factory restores it on
+    // deserialization (it reads construction state back from a member of the parameter's name). Without
+    // it the rebuild fell back to the default of 3 while restoring a longer updateFrequencies array.
+    private readonly int _numFrequencyLevels;
+
     public ContinuumMemorySystemLayer(
         int[] inputShape,
         int hiddenDim,
@@ -70,6 +75,7 @@ public partial class ContinuumMemorySystemLayer<T> : LayerBase<T>, IShapeContrac
         : base(inputShape, new[] { hiddenDim })
     {
         _hiddenDim = hiddenDim;
+        _numFrequencyLevels = numFrequencyLevels;
 
         // Validate inputs
         if (inputShape == null || inputShape.Length == 0)

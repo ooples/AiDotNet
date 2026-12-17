@@ -574,8 +574,9 @@ internal sealed class ConformerAsrNetwork<T> : ILayerAliasOwner<T>
         if (embeddingLayer is null || norm is null || output is null)
             throw new InvalidOperationException(reverse ? "This network has no right-to-left decoder." : "This network has no attention decoder.");
         int n = tokens.Count, d = _o.EncoderDim;
-        var ids = new Tensor<T>(new[] { 1, n });
-        for (int i = 0; i < n; i++) ids[0, i] = NumOps.FromDouble(tokens[i]);
+        var tokenValues = new double[n];
+        for (int i = 0; i < n; i++) tokenValues[i] = tokens[i];
+        var ids = new Tensor<T>(ConversionsHelper.FromDoubles<T>(tokenValues), new[] { 1, n });
         int embedding = _o.DecoderEmbeddingDim > 0 ? _o.DecoderEmbeddingDim : d;
         var x = _engine.Reshape(embeddingLayer.Forward(ids), new[] { n, embedding });
         for (int i = 0; i < DecoderContextConvs.Count; i++)
@@ -614,13 +615,14 @@ internal sealed class ConformerAsrNetwork<T> : ILayerAliasOwner<T>
         var logits = DecoderLogits(input, encoded, reverse);
         int n = input.Count, v = _o.VocabSize;
         double smooth = _o.LabelSmoothing;
-        var weights = new Tensor<T>(new[] { n, v });
+        var weightValues = new double[n * v];
         for (int i = 0; i < n; i++)
         {
             int target = i < labels.Count ? labels[i] : EndToken;
             for (int k = 0; k < v; k++)
-                weights[i, k] = NumOps.FromDouble(-((k == target ? 1 - smooth : 0) + smooth / v) / n);
+                weightValues[i * v + k] = -((k == target ? 1 - smooth : 0) + smooth / v) / n;
         }
+        var weights = new Tensor<T>(ConversionsHelper.FromDoubles<T>(weightValues), new[] { n, v });
         return _engine.ReduceSum(_engine.TensorMultiply(_engine.TensorLogSoftmax(logits, axis: -1), weights), new[] { 0, 1 }, keepDims: false);
     }
 
@@ -632,9 +634,8 @@ internal sealed class ConformerAsrNetwork<T> : ILayerAliasOwner<T>
         for (int step = 0; step < maxLength; step++)
         {
             var logits = DecoderLogits(tokens, encoded);
-            int last = tokens.Count - 1, best = 0;
-            for (int k = 1; k < _o.VocabSize; k++)
-                if (NumOps.GreaterThan(logits[last, k], logits[last, best])) best = k;
+            int last = tokens.Count - 1;
+            int best = AudioEngineOps.FirstArgMaxSequential(_engine, _engine.TensorSlice(logits, new[] { last, 0 }, new[] { 1, _o.VocabSize }));
             if (best == EndToken) break;
             tokens.Add(best);
         }
@@ -700,25 +701,27 @@ internal sealed class ConformerAsrNetwork<T> : ILayerAliasOwner<T>
             for (int i = 0; i < waveform.Count; i++) raw[i, 0] = waveform[i];
             return raw;
         }
-        var samples = new Tensor<T>(new[] { waveform.Count });
-        for (int i = 0; i < waveform.Count; i++) samples[i] = NumOps.FromDouble(waveform[i]);
+        var waveformValues = new double[waveform.Count];
+        for (int i = 0; i < waveformValues.Length; i++) waveformValues[i] = waveform[i];
+        var samples = new Tensor<T>(ConversionsHelper.FromDoubles<T>(waveformValues), new[] { waveform.Count });
         var mel = _mel.Forward(samples);
         int frames = mel.Shape[0], bins = mel.Shape[1];
         var features = new double[frames, bins];
+        // mel is row-major [frames, bins], the layout of features.
+        var melValues = ConversionsHelper.ToDoubles<T>(mel.ToArray().AsSpan(0, frames * bins));
         if (_o.FeatureNormalization == ConformerAsrFeatureNormalization.None)
         {
-            for (int t = 0; t < frames; t++)
-                for (int b = 0; b < bins; b++) features[t, b] = NumOps.ToDouble(mel[t, b]);
+            Buffer.BlockCopy(melValues, 0, features, 0, melValues.Length * sizeof(double));
             return features;
         }
         for (int b = 0; b < bins; b++)
         {
             double mean = 0, square = 0;
-            for (int t = 0; t < frames; t++) mean += NumOps.ToDouble(mel[t, b]);
+            for (int t = 0; t < frames; t++) mean += melValues[t * bins + b];
             mean /= frames;
-            for (int t = 0; t < frames; t++) { double v = NumOps.ToDouble(mel[t, b]) - mean; square += v * v; }
+            for (int t = 0; t < frames; t++) { double v = melValues[t * bins + b] - mean; square += v * v; }
             double std = Math.Sqrt(square / frames);
-            for (int t = 0; t < frames; t++) features[t, b] = std > 1e-8 ? (NumOps.ToDouble(mel[t, b]) - mean) / std : 0.0;
+            for (int t = 0; t < frames; t++) features[t, b] = std > 1e-8 ? (melValues[t * bins + b] - mean) / std : 0.0;
         }
         return features;
     }
@@ -827,9 +830,9 @@ internal sealed class ConformerAsrNetwork<T> : ILayerAliasOwner<T>
     public (Tensor<T> Output, List<Tensor<T>> IntermediateLogits) EncodeWithIntermediates(double[,] features, bool training)
     {
         int frames = features.GetLength(0), bins = features.GetLength(1);
-        var tensor = new Tensor<T>(new[] { frames, bins });
-        for (int t = 0; t < frames; t++)
-            for (int b = 0; b < bins; b++) tensor[t, b] = NumOps.FromDouble(features[t, b]);
+        var flat = new double[frames * bins];
+        Buffer.BlockCopy(features, 0, flat, 0, flat.Length * sizeof(double));
+        var tensor = new Tensor<T>(ConversionsHelper.FromDoubles<T>(flat), new[] { frames, bins });
         return EncodeWithIntermediates(tensor, training);
     }
 
@@ -899,15 +902,15 @@ internal sealed class ConformerAsrNetwork<T> : ILayerAliasOwner<T>
     // Absolute sinusoidal positions [L, D] (Vaswani et al. 2017).
     private Tensor<T> Positions(int length, int d)
     {
-        var positions = new Tensor<T>(new[] { length, d });
+        var values = new double[length * d];
         for (int t = 0; t < length; t++)
             for (int i = 0; i < d; i += 2)
             {
                 double angle = t / Math.Pow(10000.0, (double)i / d);
-                positions[t, i] = NumOps.FromDouble(Math.Sin(angle));
-                if (i + 1 < d) positions[t, i + 1] = NumOps.FromDouble(Math.Cos(angle));
+                values[t * d + i] = Math.Sin(angle);
+                if (i + 1 < d) values[t * d + i + 1] = Math.Cos(angle);
             }
-        return positions;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), new[] { length, d });
     }
 
     private Tensor<T> CtcLogitsOfNormed(Tensor<T> normed) =>
@@ -968,7 +971,9 @@ internal sealed class ConformerAsrNetwork<T> : ILayerAliasOwner<T>
     {
         var embedding = Embedding ?? throw new InvalidOperationException("This network decodes with CTC.");
         var history = new Tensor<T>(new[] { 1, labels.Count + 1 });
-        for (int u = 0; u < labels.Count; u++) history[0, u + 1] = NumOps.FromDouble(labels[u]);
+        var historyValues = new double[labels.Count + 1];
+        for (int u = 0; u < labels.Count; u++) historyValues[u + 1] = labels[u];
+        ConversionsHelper.FromDoubles<T>(historyValues, history.AsWritableSpan());
         var g = embedding.Forward(history);                                                                // [1, U+1, P]
         foreach (var lstm in PredictionLstms) g = lstm.Forward(g);
         return _engine.Reshape(g, new[] { labels.Count + 1, _o.PredictionDim });
@@ -1012,9 +1017,7 @@ internal sealed class ConformerAsrNetwork<T> : ILayerAliasOwner<T>
                 var g = Predict(labels);
                 var last = _engine.TensorSlice(g, new[] { labels.Count, 0 }, new[] { 1, _o.PredictionDim });
                 var logProbs = Joint(frame, last);
-                int best = 0;
-                for (int k = 1; k < _o.VocabSize; k++)
-                    if (NumOps.GreaterThan(logProbs[0, 0, k], logProbs[0, 0, best])) best = k;
+                int best = AudioEngineOps.FirstArgMaxSequential(_engine, _engine.TensorSlice(logProbs, new[] { 0, 0, 0 }, new[] { 1, 1, _o.VocabSize }));
                 if (best == 0) break;
                 labels.Add(best);
             }
@@ -1033,11 +1036,8 @@ internal sealed class ConformerAsrNetwork<T> : ILayerAliasOwner<T>
             var g = Predict(labels);
             var last = _engine.TensorSlice(g, new[] { labels.Count, 0 }, new[] { 1, _o.PredictionDim });
             var logProbs = Joint(_engine.TensorSlice(encoded, new[] { t, 0 }, new[] { 1, d }), last);
-            int token = 0, duration = 0;
-            for (int k = 1; k < v; k++)
-                if (NumOps.GreaterThan(logProbs[0, 0, k], logProbs[0, 0, token])) token = k;
-            for (int i = 1; i < _o.Durations.Length; i++)
-                if (NumOps.GreaterThan(logProbs[0, 0, v + i], logProbs[0, 0, v + duration])) duration = i;
+            int token = AudioEngineOps.FirstArgMaxSequential(_engine, _engine.TensorSlice(logProbs, new[] { 0, 0, 0 }, new[] { 1, 1, v }));
+            int duration = AudioEngineOps.FirstArgMaxSequential(_engine, _engine.TensorSlice(logProbs, new[] { 0, 0, v }, new[] { 1, 1, _o.Durations.Length }));
             int step = _o.Durations[duration];
             if (token != 0) { labels.Add(token); symbols++; }
             if (token == 0 || step > 0 || symbols >= maxSymbolsPerFrame) { t += Math.Max(step, 1); symbols = 0; }

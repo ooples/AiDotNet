@@ -165,16 +165,13 @@ internal sealed class WhisperSpeechVq<T>
 
     private double[] Values(BiasFreeLinearLayer<T> holder)
     {
-        var w = holder.Weights;
-        var values = new double[w.Length];
-        for (int i = 0; i < values.Length; i++) values[i] = NumOps.ToDouble(w[i]);
-        return values;
+        return ConversionsHelper.ToDoubles<T>(holder.Weights.ToArray());
     }
 
     private void Store(BiasFreeLinearLayer<T> holder, double[] values)
     {
         var w = holder.Weights;
-        for (int i = 0; i < values.Length; i++) w[i] = NumOps.FromDouble(values[i]);
+        ConversionsHelper.FromDoubles<T>(values, w.AsWritableSpan().Slice(0, values.Length));
         _engine.InvalidatePersistentTensor(w);
     }
 
@@ -205,11 +202,12 @@ internal sealed class WhisperSpeechVq<T>
         var scores = _engine.TensorMatMul(normalized, _engine.TensorTranspose(Codebook(q)));
         int n = scores.Shape[0], size = scores.Shape[1];
         var codes = new int[n];
+        var values = ConversionsHelper.ToDoubles<T>(scores.ToArray());
         for (int i = 0; i < n; i++)
         {
             int best = 0;
             for (int k = 1; k < size; k++)
-                if (NumOps.ToDouble(scores[i, k]) > NumOps.ToDouble(scores[i, best])) best = k;
+                if (values[i * size + k] > values[i * size + best]) best = k;
             codes[i] = best;
         }
         return codes;
@@ -244,10 +242,16 @@ internal sealed class WhisperSpeechVq<T>
     public int[] EncodeMel(Tensor<T> mel)
     {
         int mels = Whisper.Dimensions.Mels, window = 2 * Whisper.Dimensions.AudioContext, n = mel.Shape[^1];
-        var padded = new Tensor<T>(new[] { mels, window });
         var fill = NumOps.FromDouble(-1.5);
+        var source = mel.ToArray();
+        var paddedValues = new T[mels * window];
+        int kept = Math.Min(n, window);
         for (int m = 0; m < mels; m++)
-            for (int t = 0; t < window; t++) padded[m, t] = t < n ? mel[m, t] : fill;
+        {
+            Array.Copy(source, m * n, paddedValues, m * window, kept);
+            paddedValues.AsSpan(m * window + kept, window - kept).Fill(fill);
+        }
+        var padded = new Tensor<T>(paddedValues, new[] { mels, window });
         Tensor<T> states;
         using (new NoGradScope<T>()) states = Whisper.Encode(padded);
         var codes = Quantize(states)[0];
@@ -403,10 +407,12 @@ internal sealed class WhisperSpeechVq<T>
         var sums = Values(EmbedAverage[q]);
         var counts = new double[size];
         var batch = new double[size * d];
+        int stride = normalized.Shape[1];
+        var vectors = ConversionsHelper.ToDoubles<T>(normalized.ToArray());
         for (int i = 0; i < codes.Length; i++)
         {
             counts[codes[i]] += 1;
-            for (int j = 0; j < d; j++) batch[codes[i] * d + j] += NumOps.ToDouble(normalized[i, j]);
+            for (int j = 0; j < d; j++) batch[codes[i] * d + j] += vectors[i * stride + j];
         }
         static double Lerp(double from, double to, double weight) => weight < 0.5 ? from + weight * (to - from) : to - (to - from) * (1 - weight);
         for (int k = 0; k < size; k++) usage[k] = Lerp(usage[k], counts[k], rate);
@@ -442,7 +448,7 @@ internal sealed class WhisperSpeechVq<T>
                 for (int e = 0; e < expired.Length; e++)
                 {
                     var row = new double[d];
-                    for (int j = 0; j < d; j++) row[j] = NumOps.ToDouble(normalized[picks[e], j]);
+                    for (int j = 0; j < d; j++) row[j] = vectors[picks[e] * stride + j];
                     Normalize(row, d);
                     for (int j = 0; j < d; j++)
                     {
