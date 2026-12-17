@@ -384,6 +384,9 @@ public partial class FinancialDQNAgent<T> : TradingAgentBase<T>, IGradientComput
             engine.TensorStack(batch.Select(exp => Tensor<T>.FromVector(exp.Action)).ToArray(), 0),
             gamma);
         _qNetwork.Train(states, expected);
+        // The Q-network's TD-regression loss for this minibatch, as the A2C, SAC and market-making agents
+        // return their critics' losses: a constant zero read as an already-converged value function.
+        T loss = _qNetwork.GetLastLoss();
 
         CompleteGradientUpdate();
 
@@ -392,7 +395,7 @@ public partial class FinancialDQNAgent<T> : TradingAgentBase<T>, IGradientComput
         // replay buffer has not filled a minibatch yet, so nothing was learned and exploration has not
         // earned a reduction. Same schedule and floor as DQNAgent.
 
-        return NumOps.Zero;
+        return loss;
     }
 
     /// <summary>

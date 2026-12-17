@@ -258,7 +258,11 @@ public partial class TOTEM<T> : TimeSeriesFoundationModelBase<T>
         // draws train fine — TOTEM passes on its own — but some send the parameter L2 to NaN on the
         // very first step, which made it fail only when it shared a worker with other classes.
         // Falls back to the secure generator in production, where no scope is active.
-        int? initSeed = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.NextSeedOrNull();
+        // options.Seed comes first: the scope alone left two models built with the same Seed with different
+        // codebooks whenever no scope was armed (#3004).
+        int? initSeed = _options.Seed.HasValue
+            ? unchecked(_options.Seed.Value * 31 + 7919)
+            : AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.NextSeedOrNull();
         var rand = initSeed.HasValue
             ? RandomHelper.CreateSeededRandom(initSeed.Value)
             : RandomHelper.CreateSecureRandom();
@@ -454,6 +458,11 @@ public partial class TOTEM<T> : TimeSeriesFoundationModelBase<T>
     /// <inheritdoc/>
     protected override Tensor<T> ForecastCore(Tensor<T> historicalData, double[]? quantiles)
     {
+        // The native core treats its input as ONE series, so a [B, L, F] batch is forecast row by row: one forecast
+        // per row, each equal to that row's forecast alone (#3004 item 5).
+        if (_useNativeMode && historicalData is not null && historicalData.Rank == 3 && historicalData.Shape[0] > 1)
+            return PredictEachRow(historicalData, row => ForecastCore(row, quantiles));
+
         if (quantiles is not null && quantiles.Length > 0)
             throw new NotSupportedException("TOTEM does not support quantile forecasting. Pass null for point forecasts.");
 

@@ -151,7 +151,9 @@ public class VerticalPartyClient<T> : FederatedLearningComponentBase<T>, IVertic
         var gradBiasHidden = VerticalEngineOps.SumOverBatch(gradHidden, batchSize, hiddenDim);
 
         // Update parameters with SGD
-        double lr = learningRate / batchSize;
+        // The loss gradient is already that of the batch MEAN loss (2/n (pred - y)), so the step is lr * gradient;
+        // dividing by the batch size again made the effective rate lr / B.
+        double lr = learningRate;
         VerticalEngineOps.UpdateInPlace(_weightsEmbed, gradWeightsEmbed, lr);
         VerticalEngineOps.UpdateInPlace(_biasEmbed, gradBiasEmbed, lr);
         VerticalEngineOps.UpdateInPlace(_weightsHidden, gradWeightsHidden, lr);

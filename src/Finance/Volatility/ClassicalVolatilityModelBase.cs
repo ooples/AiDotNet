@@ -268,26 +268,44 @@ public abstract class ClassicalVolatilityModelBase<T> :
     /// <inheritdoc/>
     public Tensor<T> ForecastVolatility(Tensor<T> historicalReturns, int horizon)
     {
-        var engine = AiDotNetEngine.Current;
         T var1 = ForecastNextVariance(ReturnsVector(historicalReturns));
         var p = Parameters ?? throw new InvalidOperationException("The model has no fitted parameters.");
-        var volatility = VolatilityParameters(p);
-        T uncond = UnconditionalVariance(volatility);
-        int steps = Math.Max(1, horizon);
+        var variance = ForecastVariancePath(var1, VolatilityParameters(p), Math.Max(1, horizon));
+        var engine = AiDotNetEngine.Current;
+        return engine.TensorSqrt(engine.TensorClampMin(variance, NumOps.Zero));
+    }
 
-        // Multi-step variance mean-reverts toward the unconditional variance:
-        // v_h = uncond + (v_1 - uncond) * persistence^h, evaluated as v_1 + (1 - persistence^h) * (uncond - v_1) so
-        // the first horizon is v_1 exactly: subtracting and re-adding a large uncond rounded v_1 away in float.
+    /// <summary>
+    /// The expected conditional variances E[σ²_(T+h)] for h = 1..<paramref name="steps"/>, given the one-step
+    /// variance σ²_(T+1).
+    /// </summary>
+    /// <param name="nextVariance">The one-step-ahead variance σ²_(T+1); the first entry of the path.</param>
+    /// <param name="natural">The volatility parameters (without the mean).</param>
+    /// <param name="steps">The number of horizons, at least 1.</param>
+    /// <returns>The variance path, shape [steps].</returns>
+    /// <remarks>
+    /// The default is the GARCH-family recursion, in which the expected variance reverts geometrically to the
+    /// unconditional variance at the rate <see cref="MeanReversionSpeed"/>:
+    /// v_h = uncond + (v_1 − uncond)·persistence^(h−1). A model whose variance does not revert linearly (EGARCH's
+    /// log-variance does, its variance does not) overrides this with its own closed form.
+    /// </remarks>
+    protected virtual Tensor<T> ForecastVariancePath(T nextVariance, Vector<T> natural, int steps)
+    {
+        var engine = AiDotNetEngine.Current;
+        T uncond = UnconditionalVariance(natural);
+
+        // Evaluated as v_1 + (1 - persistence^(h-1)) * (uncond - v_1) so the first horizon is v_1 exactly:
+        // subtracting and re-adding a large uncond rounded v_1 away in float.
         var persistence = new Tensor<T>(new[] { steps });
-        engine.TensorFill(persistence, MeanReversionSpeed(volatility));
+        engine.TensorFill(persistence, MeanReversionSpeed(natural));
         var decay = engine.TensorConcatenate(new[]
         {
             new Tensor<T>(new[] { NumOps.One }, new[] { 1 }),
             engine.TensorSlice(engine.TensorCumProd(persistence, 0), new[] { 0 }, new[] { steps - 1 })
         }, 0);
-        var variance = engine.TensorAddScalar(
-            engine.TensorMultiplyScalar(engine.ScalarMinusTensor(NumOps.One, decay), NumOps.Subtract(uncond, var1)), var1);
-        return engine.TensorSqrt(engine.TensorClampMin(variance, NumOps.Zero));
+        return engine.TensorAddScalar(
+            engine.TensorMultiplyScalar(engine.ScalarMinusTensor(NumOps.One, decay), NumOps.Subtract(uncond, nextVariance)),
+            nextVariance);
     }
 
     /// <inheritdoc/>
