@@ -87,6 +87,13 @@ public partial class LayoutLMv2<T> : DocumentNeuralNetworkBase<T>, ILayoutDetect
     private readonly List<ILayer<T>> _transformerLayers = [];
     private readonly List<ILayer<T>> _outputLayers = [];
 
+    // The spatial-aware attention's 1-D, x and y bucket tables (empty for a custom stack without them).
+    private readonly List<EmbeddingLayer<T>> _spatialBiasTables = [];
+
+    // The visual token grid of the last visual stream, for the visual tokens' boxes in the spatial bias.
+    private int _visualGridH;
+    private int _visualGridW;
+
     // Learnable embeddings
 
     #endregion
@@ -301,6 +308,7 @@ public partial class LayoutLMv2<T> : DocumentNeuralNetworkBase<T>, ILayoutDetect
         _visualBackboneLayers.Clear();
         _textEmbeddingLayers.Clear();
         _transformerLayers.Clear();
+        _spatialBiasTables.Clear();
         // Fail loudly if the factory's emission order/count drifts below the hardcoded split, rather
         // than silently misclassifying layers into the wrong role list (which would corrupt fusion).
         if (Layers.Count < VisualBackboneLayerCount + TextEmbeddingLayerCount)
@@ -315,6 +323,8 @@ public partial class LayoutLMv2<T> : DocumentNeuralNetworkBase<T>, ILayoutDetect
                 _visualBackboneLayers.Add(Layers[i]);
             else if (i < VisualBackboneLayerCount + TextEmbeddingLayerCount)
                 _textEmbeddingLayers.Add(Layers[i]);
+            else if (_transformerLayers.Count == 0 && _spatialBiasTables.Count < 3 && Layers[i] is EmbeddingLayer<T> table)
+                _spatialBiasTables.Add(table);
             else
                 _transformerLayers.Add(Layers[i]);
         }
@@ -338,8 +348,8 @@ public partial class LayoutLMv2<T> : DocumentNeuralNetworkBase<T>, ILayoutDetect
         Tensor<T> seq;
         if (textSeq is not null && visualSeq is not null)
         {
-            // Fuse the way LayoutLMv2 (Xu et al. 2021, §3.1) does: stack the visual and text token
-            // sequences along the SEQUENCE axis (visual first, then text) into one joint sequence for
+            // Fuse the way LayoutLMv2 (Xu et al. 2021, §3.1; transformers LayoutLMv2Model) does: stack the text and
+            // visual token sequences along the SEQUENCE axis (text first, then visual) into one joint sequence for
             // the shared multimodal transformer. Normalize both streams to a batched [B, L, D] first —
             // the visual backbone emits [B, Lvis, D] while the text stream can emit an unbatched
             // [Ltext, D] (and a continuous-valued token tensor projects to [1, D]) — so the
@@ -348,7 +358,7 @@ public partial class LayoutLMv2<T> : DocumentNeuralNetworkBase<T>, ILayoutDetect
             // the output buffer's unwritten tail happened to be zero.
             var vis = AlignToBatchedSequence(visualSeq);
             var txt = AlignToBatchedSequence(textSeq);
-            seq = Engine.TensorConcatenate([vis, txt], axis: 1);
+            seq = Engine.TensorConcatenate([txt, vis], axis: 1);
         }
         else
         {
@@ -357,9 +367,27 @@ public partial class LayoutLMv2<T> : DocumentNeuralNetworkBase<T>, ILayoutDetect
                     "LayoutLMv2 requires at least one modality: text token IDs (rank <= 2) or a document image (rank >= 3).");
         }
 
-        foreach (var layer in _transformerLayers)
-            seq = layer.Forward(seq);
-        return seq;
+        // Spatial-aware self-attention (Xu et al. 2021, Sec. 2.1): one bias over the joint sequence, text tokens
+        // first, shared by every encoder layer; and the text's pad tokens (id 0) kept out of every token's attention.
+        var (bias, keyMask) = SpatialBiasAndMask(textTokens, textSeq, visualSeq, seq);
+        return LayoutSpatialAttentionBias.RunLayers(_transformerLayers, seq, bias, keyMask);
+    }
+
+    /// <summary>
+    /// The spatial-aware attention bias <c>[batch, heads, seq, seq]</c> of the joint sequence (text tokens, then
+    /// visual tokens, as transformers' <c>final_bbox</c> and <c>final_position_ids</c>) and its key-padding mask (null when nothing is padded). The 1-D positions run 0.. within each
+    /// modality and the 2-D terms read each token's left and bottom edges (transformers: <c>bbox[..., 0]</c> and
+    /// <c>bbox[..., 3]</c>); visual tokens take their grid cell's box on the 0-1000 page. Null bias without tables.
+    /// </summary>
+    private (Tensor<T>? Bias, Tensor<T>? KeyMask) SpatialBiasAndMask(Tensor<T>? textTokens, Tensor<T>? textSeq,
+        Tensor<T>? visualSeq, Tensor<T> seq)
+    {
+        if (_spatialBiasTables.Count != 3) return (null, null);
+        int visualLength = visualSeq is null ? 0 : visualSeq.Shape[visualSeq.Rank - 2];
+        int textLength = textSeq is null ? 0 : textSeq.Shape[textSeq.Rank - 2];
+        var (bias, keyMask) = LayoutSpatialAttentionBias.ForJointSequence(Engine, _spatialBiasTables.ToArray(), textTokens,
+            seq.Rank == 3 ? seq.Shape[0] : 1, textLength, visualLength, _visualGridH, _visualGridW, padTokenId: 0, scale: 1.0);
+        return (bias, keyMask);
     }
 
     // Normalizes a token sequence to a batched [B, L, D] layout so the two fusion streams concatenate
@@ -391,6 +419,12 @@ public partial class LayoutLMv2<T> : DocumentNeuralNetworkBase<T>, ILayoutDetect
         int projIndex = _visualBackboneLayers.Count - 1;
         for (int i = 0; i < projIndex; i++)
             x = _visualBackboneLayers[i].Forward(x);
+
+        if (x.Rank >= 3)
+        {
+            _visualGridH = x.Shape[x.Rank - 2];
+            _visualGridW = x.Shape[x.Rank - 1];
+        }
 
         x = FlattenSpatialToTokens(x);
         if (projIndex >= 0 && projIndex < _visualBackboneLayers.Count)

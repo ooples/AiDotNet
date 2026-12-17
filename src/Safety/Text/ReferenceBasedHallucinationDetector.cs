@@ -142,9 +142,14 @@ public class ReferenceBasedHallucinationDetector<T> : TextSafetyModuleBase<T>
         var claimNgrams = ExtractNgrams(claimLower, 3);
         if (claimNgrams.Count == 0) return 1.0; // Trivial claim
 
+        // A document that does not state the claim's names and numbers does not support it, however much of the
+        // surrounding wording it shares ("located in Rome" against "located in Paris"; RefChecker's rule).
+        var claimEntities = ClaimEntities.Extract(claim, skipFirstWord: true);
+
         foreach (var doc in _referenceDocuments)
         {
             string docLower = doc.ToLowerInvariant();
+            if (!ClaimEntities.AllPresent(claimEntities, ClaimEntities.Words(doc))) continue;
 
             // N-gram overlap score
             var docNgrams = ExtractNgrams(docLower, 3);
