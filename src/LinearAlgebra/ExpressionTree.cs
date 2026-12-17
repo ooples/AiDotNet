@@ -686,13 +686,13 @@ public partial class ExpressionTree<T, TInput, TOutput> : ModelBase<T, TInput, T
             throw new ArgumentException($"Input matrix has {input.Columns} columns, but the model expects at least {RequiredFeatureCount} features.");
         }
 
-        Vector<T> predictions = new(input.Rows);
+        var predictions = new T[input.Rows];
         for (int i = 0; i < input.Rows; i++)
         {
             predictions[i] = Evaluate(input.GetRow(i));
         }
 
-        return predictions;
+        return new Vector<T>(predictions);
     }
 
     /// <summary>
@@ -893,16 +893,17 @@ public partial class ExpressionTree<T, TInput, TOutput> : ModelBase<T, TInput, T
             () =>
             {
                 var nodes = CollectConstantNodes();
-                var values = new Vector<T>(nodes.Count);
+                var values = new T[nodes.Count];
                 for (int i = 0; i < nodes.Count; i++) values[i] = nodes[i].Value;
-                return values;
+                return new Vector<T>(values);
             },
             values =>
             {
                 var nodes = CollectConstantNodes();
-                for (int i = 0; i < nodes.Count && i < values.Length; i++)
+                var source = values.AsSpan();
+                for (int i = 0; i < nodes.Count && i < source.Length; i++)
                 {
-                    nodes[i].SetValue(values[i]);
+                    nodes[i].SetValue(source[i]);
                 }
             }));
     }
@@ -1029,11 +1030,19 @@ public partial class ExpressionTree<T, TInput, TOutput> : ModelBase<T, TInput, T
         Dictionary<string, T> importance = new();
         if (totalCount > 0)
         {
+            // Each feature's share of the variable occurrences, converted to T in one pass.
+            var names = new List<string>(featureCounts.Count);
+            var shares = new double[featureCounts.Count];
             foreach (var kvp in featureCounts)
             {
-                string featureName = $"x[{kvp.Key}]";
-                double normalizedImportance = (double)kvp.Value / totalCount;
-                importance[featureName] = NumOps.FromDouble(normalizedImportance);
+                shares[names.Count] = (double)kvp.Value / totalCount;
+                names.Add($"x[{kvp.Key}]");
+            }
+
+            var converted = ConversionsHelper.FromDoubles<T>(shares);
+            for (int i = 0; i < names.Count; i++)
+            {
+                importance[names[i]] = converted[i];
             }
         }
 
@@ -1150,7 +1159,6 @@ public partial class ExpressionTree<T, TInput, TOutput> : ModelBase<T, TInput, T
 
         var loss = lossFunction ?? DefaultLossFunction;
         var parameters = Coefficients;
-        var gradients = new Vector<T>(parameters.Length);
 
         // Small epsilon for finite differences
         T epsilon = NumOps.FromDouble(1e-7);
@@ -1162,27 +1170,31 @@ public partial class ExpressionTree<T, TInput, TOutput> : ModelBase<T, TInput, T
         T currentLoss = loss.CalculateLoss(currentPredVec, targetVec);
 
         // Compute gradient for each parameter using finite differences
-        for (int i = 0; i < parameters.Length; i++)
+        // Forward differences: perturb one coefficient at a time by epsilon (the perturbed values come from one
+        // engine add), then (loss+ − loss) / epsilon for every coefficient as engine ops.
+        var engine = AiDotNetEngine.Current;
+        var baseValues = parameters.AsSpan().ToArray();
+        var perturbedValues = engine.Add(parameters, Vector<T>.CreateDefault(parameters.Length, epsilon)).AsSpan().ToArray();
+        var forwardLosses = new T[baseValues.Length];
+        for (int i = 0; i < baseValues.Length; i++)
         {
-            // Save original value
-            T originalValue = parameters[i];
+            var work = (T[])baseValues.Clone();
+            work[i] = perturbedValues[i];
+            SetParameters(new Vector<T>(work));  // Use SetParameters, NOT UpdateCoefficients
 
-            // Perturb parameter forward
-            parameters[i] = NumOps.Add(originalValue, epsilon);
-            SetParameters(parameters);  // ✅ CRITICAL: Use SetParameters, NOT UpdateCoefficients
             var forwardPrediction = Predict(input);
             Vector<T> forwardPredVec = ConvertOutputToVector(forwardPrediction);
-            T forwardLoss = loss.CalculateLoss(forwardPredVec, targetVec);
-
-            // Compute gradient: (f(x+ε) - f(x)) / ε
-            T gradient = NumOps.Divide(NumOps.Subtract(forwardLoss, currentLoss), epsilon);
-            gradients[i] = gradient;
-
-            // Restore original value
-            parameters[i] = originalValue;
-            SetParameters(parameters);  // ✅ Restore original
+            forwardLosses[i] = loss.CalculateLoss(forwardPredVec, targetVec);
         }
 
+        if (baseValues.Length == 0)
+        {
+            return new Vector<T>(0);
+        }
+
+        SetParameters(new Vector<T>(baseValues));  // Restore the original coefficients
+
+        var gradients = engine.Divide(engine.Subtract(new Vector<T>(forwardLosses), Vector<T>.CreateDefault(baseValues.Length, currentLoss)), epsilon);
         return gradients;
     }
 
@@ -1351,12 +1363,12 @@ public partial class ExpressionTree<T, TInput, TOutput> : ModelBase<T, TInput, T
     /// <returns>A vector containing predictions for each row.</returns>
     private Vector<T> PredictMatrix(Matrix<T> matrix)
     {
-        Vector<T> predictions = new Vector<T>(matrix.Rows);
+        var predictions = new T[matrix.Rows];
         for (int i = 0; i < matrix.Rows; i++)
         {
             predictions[i] = Evaluate(matrix.GetRow(i));
         }
-        return predictions;
+        return new Vector<T>(predictions);
     }
 
     /// <summary>
@@ -1373,26 +1385,16 @@ public partial class ExpressionTree<T, TInput, TOutput> : ModelBase<T, TInput, T
             batchSize *= tensor.Shape[i];
         }
 
-        Vector<T> predictions = new Vector<T>(batchSize);
+        // Each batch item is one contiguous row of the last dimension.
+        var flat = tensor.ToArray();
+        int featureSize = tensor.Shape[tensor.Shape.Length - 1];
+        var predictions = new T[batchSize];
         for (int i = 0; i < batchSize; i++)
         {
-            // Extract vector for this batch item using the Flatten and Slice methods
-            // First, flatten the tensor then extract the appropriate slice
-            Vector<T> flatTensor = tensor.ToVector();
-            int featureSize = tensor.Shape[tensor.Shape.Length - 1];
-            int startIndex = i * featureSize;
-
-            // Create a vector from the slice
-            Vector<T> inputVector = new Vector<T>(featureSize);
-            for (int j = 0; j < featureSize; j++)
-            {
-                inputVector[j] = flatTensor[startIndex + j];
-            }
-
-            predictions[i] = Evaluate(inputVector);
+            predictions[i] = Evaluate(new Vector<T>(flat.AsSpan(i * featureSize, featureSize).ToArray()));
         }
 
-        return predictions;
+        return new Vector<T>(predictions);
     }
 
     /// <summary>
