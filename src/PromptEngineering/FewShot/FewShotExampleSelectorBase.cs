@@ -165,16 +165,16 @@ public abstract class FewShotExampleSelectorBase<T> : IFewShotExampleSelector<T>
             throw new ArgumentException("Vectors must have the same length.");
         }
 
-        T dotProduct = NumOps.Zero;
-        T magnitudeA = NumOps.Zero;
-        T magnitudeB = NumOps.Zero;
-
-        for (int i = 0; i < a.Length; i++)
+        if (a.Length == 0)
         {
-            dotProduct = NumOps.Add(dotProduct, NumOps.Multiply(a[i], b[i]));
-            magnitudeA = NumOps.Add(magnitudeA, NumOps.Multiply(a[i], a[i]));
-            magnitudeB = NumOps.Add(magnitudeB, NumOps.Multiply(b[i], b[i]));
+            return NumOps.Zero;
         }
+
+        // a·b, a·a and b·b as engine dot products.
+        var engine = AiDotNetEngine.Current;
+        T dotProduct = engine.DotProduct(a, b);
+        T magnitudeA = engine.DotProduct(a, a);
+        T magnitudeB = engine.DotProduct(b, b);
 
         var denom = NumOps.Multiply(NumOps.Sqrt(magnitudeA), NumOps.Sqrt(magnitudeB));
         return NumOps.GreaterThan(denom, NumOps.Zero) ? NumOps.Divide(dotProduct, denom) : NumOps.Zero;
@@ -190,14 +190,15 @@ public abstract class FewShotExampleSelectorBase<T> : IFewShotExampleSelector<T>
             throw new ArgumentException("Vectors must have the same length.");
         }
 
-        T sum = NumOps.Zero;
-        for (int i = 0; i < a.Length; i++)
+        if (a.Length == 0)
         {
-            var diff = NumOps.Subtract(a[i], b[i]);
-            sum = NumOps.Add(sum, NumOps.Multiply(diff, diff));
+            return NumOps.Zero;
         }
 
-        return sum;
+        // ‖a − b‖² as an engine subtract and dot product.
+        var engine = AiDotNetEngine.Current;
+        var diff = engine.Subtract(a, b);
+        return engine.DotProduct(diff, diff);
     }
 
     /// <summary>

@@ -291,53 +291,56 @@ public class NSGAII<T, TInput, TOutput> :
             _crowdingDistances[individual] = 0;
         }
 
+        if (n == 0)
+        {
+            return;
+        }
+
+        var numOps = MathHelper.GetNumericOperations<T>();
+        var engine = AiDotNetEngine.Current;
+
         // Calculate distance for each objective
         for (int objectiveIndex = 0; objectiveIndex < _objectives.Count; objectiveIndex++)
         {
-            // Sort by objective value
-            front.Sort((a, b) =>
+            // Each individual's objective value, read once and compared in double (equal, less, else greater).
+            var keyed = new List<(ModelIndividual<T, TInput, TOutput, ModelParameterGene<T>> Individual, T Fitness)>(n);
+            foreach (var individual in front)
             {
-                T fitnessA = GetObjectiveFitness(a, objectiveIndex);
-                T fitnessB = GetObjectiveFitness(b, objectiveIndex);
+                keyed.Add((individual, GetObjectiveFitness(individual, objectiveIndex)));
+            }
 
-                var numOps = MathHelper.GetNumericOperations<T>();
+            var order = ConversionsHelper.ToDoubles<T>(keyed.Select(k => k.Fitness).ToArray());
+            var positions = Enumerable.Range(0, n).ToList();
+            positions.Sort((a, b) => order[a] == order[b] ? 0 : order[a] < order[b] ? -1 : 1);
 
-                // Implement comparison using existing methods
-                if (numOps.Equals(fitnessA, fitnessB))
-                    return 0;
-                else if (numOps.LessThan(fitnessA, fitnessB))
-                    return -1;
-                else
-                    return 1;
-            });
+            front.Clear();
+            var fitness = new T[n];
+            for (int k = 0; k < n; k++)
+            {
+                front.Add(keyed[positions[k]].Individual);
+                fitness[k] = keyed[positions[k]].Fitness;
+            }
 
             // Boundary points get infinite distance
             _crowdingDistances[front[0]] = double.PositiveInfinity;
             _crowdingDistances[front[n - 1]] = double.PositiveInfinity;
 
-            // Get min and max fitness for normalization
-            T minFitness = GetObjectiveFitness(front[0], objectiveIndex);
-            T maxFitness = GetObjectiveFitness(front[n - 1], objectiveIndex);
-
-            var numOps = MathHelper.GetNumericOperations<T>();
-
             // Skip if all values are the same (avoid division by zero)
-            if (numOps.Equals(minFitness, maxFitness))
+            T minFitness = fitness[0];
+            T maxFitness = fitness[n - 1];
+            if (numOps.Equals(minFitness, maxFitness) || n < 3)
             {
                 continue;
             }
 
-            // Calculate crowding distance for each point except boundaries
+            // (next − prev) / (max − min) for every interior point; the differences are one engine subtract in T.
+            double fitnessRange = Convert.ToDouble(numOps.Subtract(maxFitness, minFitness));
+            var next = new Vector<T>(fitness.AsSpan(2, n - 2).ToArray());
+            var prev = new Vector<T>(fitness.AsSpan(0, n - 2).ToArray());
+            var gaps = ConversionsHelper.ToDoubles<T>(engine.Subtract(next, prev).AsSpan());
             for (int i = 1; i < n - 1; i++)
             {
-                T prevFitness = GetObjectiveFitness(front[i - 1], objectiveIndex);
-                T nextFitness = GetObjectiveFitness(front[i + 1], objectiveIndex);
-
-                // Add normalized distance to crowding distance
-                double fitnessRange = Convert.ToDouble(numOps.Subtract(maxFitness, minFitness));
-                double distance = Convert.ToDouble(numOps.Subtract(nextFitness, prevFitness)) / fitnessRange;
-
-                _crowdingDistances[front[i]] += distance;
+                _crowdingDistances[front[i]] += gaps[i - 1] / fitnessRange;
             }
         }
     }

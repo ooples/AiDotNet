@@ -118,6 +118,36 @@ public class MMRExampleSelector<T> : FewShotExampleSelectorBase<T>
         _exampleEmbeddings.Remove(example);
     }
 
+    // The largest cosine similarity between an embedding and the selected ones, or zero if none is larger
+    // (the first of equal maxima, compared in double).
+    private static T MaxSimilarity(Vector<T> embedding, List<Vector<T>> selectedEmbeddings)
+    {
+        if (selectedEmbeddings.Count == 0)
+        {
+            return NumOps.Zero;
+        }
+
+        var similarities = new T[selectedEmbeddings.Count];
+        for (int s = 0; s < similarities.Length; s++)
+        {
+            similarities[s] = CosineSimilarity(embedding, selectedEmbeddings[s]);
+        }
+
+        var values = ConversionsHelper.ToDoubles<T>(similarities);
+        int best = -1;
+        double bestValue = 0.0;
+        for (int s = 0; s < values.Length; s++)
+        {
+            if (values[s] > bestValue)
+            {
+                bestValue = values[s];
+                best = s;
+            }
+        }
+
+        return best < 0 ? NumOps.Zero : similarities[best];
+    }
+
     /// <summary>
     /// Selects examples using the MMR algorithm.
     /// </summary>
@@ -140,36 +170,32 @@ public class MMRExampleSelector<T> : FewShotExampleSelectorBase<T>
         while (selected.Count < count && remaining.Count > 0)
         {
             FewShotExample? bestCandidate = null;
-            T bestScore = NumOps.Zero;
-            bool hasBestScore = false;
-
-            foreach (var candidate in remaining)
+            // Every remaining candidate's relevance and largest similarity to the selected set (floored at
+            // zero), then MMR = lambda * relevance - (1 - lambda) * maxSimilarity for all of them as engine ops in T;
+            // the first highest score wins.
+            var candidates = remaining.ToList();
+            var relevances = new T[candidates.Count];
+            var maxSimilarities = new T[candidates.Count];
+            for (int c = 0; c < candidates.Count; c++)
             {
-                var candidateEmbedding = _exampleEmbeddings[candidate];
-                var relevance = relevanceScores[candidate];
+                relevances[c] = relevanceScores[candidates[c]];
+                maxSimilarities[c] = MaxSimilarity(_exampleEmbeddings[candidates[c]], selectedEmbeddings);
+            }
 
-                // Calculate max similarity to already-selected examples
-                T maxSimilarityToSelected = NumOps.Zero;
-                foreach (var selectedEmbedding in selectedEmbeddings)
+            if (candidates.Count > 0)
+            {
+                var engine = AiDotNetEngine.Current;
+                var mmr = engine.Subtract(
+                    engine.Multiply(new Vector<T>(relevances), _lambda),
+                    engine.Multiply(new Vector<T>(maxSimilarities), oneMinusLambda));
+                var scores = ConversionsHelper.ToDoubles<T>(mmr.AsSpan());
+                int best = 0;
+                for (int c = 1; c < scores.Length; c++)
                 {
-                    var similarity = CosineSimilarity(candidateEmbedding, selectedEmbedding);
-                    if (NumOps.GreaterThan(similarity, maxSimilarityToSelected))
-                    {
-                        maxSimilarityToSelected = similarity;
-                    }
+                    if (scores[c] > scores[best]) best = c;
                 }
 
-                // MMR score: lambda * relevance - (1 - lambda) * maxSimilarityToSelected
-                var mmrScore = NumOps.Subtract(
-                    NumOps.Multiply(_lambda, relevance),
-                    NumOps.Multiply(oneMinusLambda, maxSimilarityToSelected));
-
-                if (!hasBestScore || NumOps.GreaterThan(mmrScore, bestScore))
-                {
-                    bestScore = mmrScore;
-                    bestCandidate = candidate;
-                    hasBestScore = true;
-                }
+                bestCandidate = candidates[best];
             }
 
             if (bestCandidate is not null)

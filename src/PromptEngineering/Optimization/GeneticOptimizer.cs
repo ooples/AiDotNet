@@ -123,6 +123,7 @@ public class GeneticOptimizer<T> : PromptOptimizerBase<T>
     /// <summary>
     /// Optimizes using genetic algorithm.
     /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("one score comparison per evaluated prompt; the prompt evaluation itself dominates, and there is no buffer to vectorize")]
     protected override IPromptTemplate OptimizeCore(
         string initialPrompt,
         Func<string, T> evaluationFunction,
@@ -167,6 +168,7 @@ public class GeneticOptimizer<T> : PromptOptimizerBase<T>
     /// <summary>
     /// Optimizes using genetic algorithm asynchronously.
     /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("one score comparison per evaluated prompt; the prompt evaluation itself dominates, and there is no buffer to vectorize")]
     protected override async Task<IPromptTemplate> OptimizeCoreAsync(
         string initialPrompt,
         Func<string, Task<T>> evaluationFunction,
@@ -246,14 +248,17 @@ public class GeneticOptimizer<T> : PromptOptimizerBase<T>
 
     private int FindBestIndex(T[] fitness)
     {
+        // First index of the largest fitness (strictly greater wins), on one bulk conversion.
+        var values = ConversionsHelper.ToDoubles<T>(fitness);
         int bestIndex = 0;
-        for (int i = 1; i < fitness.Length; i++)
+        for (int i = 1; i < values.Length; i++)
         {
-            if (NumOps.GreaterThan(fitness[i], fitness[bestIndex]))
+            if (values[i] > values[bestIndex])
             {
                 bestIndex = i;
             }
         }
+
         return bestIndex;
     }
 
@@ -300,6 +305,7 @@ public class GeneticOptimizer<T> : PromptOptimizerBase<T>
         return newPopulation;
     }
 
+    [AiDotNet.Attributes.ScalarKernel("a handful of random draws compared per tournament; converting the whole fitness array per draw would cost more")]
     private string TournamentSelect(List<string> population, T[] fitness, int tournamentSize = 3)
     {
         // Select by index to avoid IndexOf bug when duplicates exist in population
