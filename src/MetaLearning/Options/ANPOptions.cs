@@ -57,8 +57,6 @@ public class ANPOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOptions<
     public int LatentDim { get; set; } = 64;
     /// <summary>Gets or sets the number of attention heads.</summary>
     public int NumAttentionHeads { get; set; } = 4;
-    /// <summary>Gets or sets the KL divergence weight.</summary>
-    public double KLWeight { get; set; } = 1.0;
 
     /// <summary>Creates options for meta-learning <paramref name="metaModel"/>, with the default settings.</summary>
     /// <param name="metaModel">The model whose parameters are meta-learned.</param>
@@ -71,8 +69,7 @@ public class ANPOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOptions<
         OuterLearningRate > 0 &&
         MetaBatchSize > 0 &&
         LatentDim > 0 &&
-        NumAttentionHeads > 0 &&
-        KLWeight >= 0;
+        NumAttentionHeads > 0;
     /// <inheritdoc/>
     public IMetaLearnerOptions<T> Clone() => new ANPOptions<T, TInput, TOutput>(MetaModel)
     {
@@ -83,6 +80,6 @@ public class ANPOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOptions<
         EvaluationFrequency = EvaluationFrequency, EnableCheckpointing = EnableCheckpointing,
         CheckpointFrequency = CheckpointFrequency, UseFirstOrder = UseFirstOrder,
         RepresentationDim = RepresentationDim, LatentDim = LatentDim,
-        NumAttentionHeads = NumAttentionHeads, KLWeight = KLWeight
+        NumAttentionHeads = NumAttentionHeads
     };
 }

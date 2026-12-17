@@ -1,3 +1,5 @@
+﻿using System.Linq;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
@@ -131,264 +133,79 @@ public partial class SimpleShotAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T
     }
 
     /// <summary>
-    /// Performs one meta-training step for SimpleShot.
+    /// Trains the embedding network through the nearest-centroid head: each episode's query embeddings are scored
+    /// against its support centroids and cross-entropy on the query labels is backpropagated into the network.
+    /// The CL2N centring mean is then refreshed from the batch's support embeddings.
     /// </summary>
-    /// <param name="taskBatch">Batch of meta-learning tasks.</param>
-    /// <returns>The average meta-loss across the batch.</returns>
-    /// <remarks>
-    /// <para>
-    /// SimpleShot trains the backbone with standard classification loss.
-    /// No episodic training is needed, but we use the meta-learning framework
-    /// for consistency. The backbone learns to produce good features that enable
-    /// nearest-centroid classification.
-    /// </para>
-    /// <para><b>For Beginners:</b> Training is straightforward:
-    /// 1. For each task, predict on support and query examples
-    /// 2. Compute classification loss
-    /// 3. Update the feature extractor with gradient descent
-    /// No inner-loop adaptation is needed - just standard training.
-    /// </para>
-    /// </remarks>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)
     {
-        var metaGradients = new List<Vector<T>>();
-        var losses = new List<T>();
-
-        var initParams = ParamModel.GetParameters();
-
-        foreach (var task in taskBatch.Tasks)
-        {
-            ParamModel.SetParameters(initParams);
-
-            // Standard forward pass and loss computation
-            var queryLoss = ComputeLossFromOutput(
-                MetaModel.Predict(task.QueryInput), task.QueryOutput);
-            losses.Add(queryLoss);
-
-            // Compute gradients for the backbone
-            var metaGrad = ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput);
-            metaGradients.Add(ClipGradients(metaGrad));
-        }
-
-        // Update backbone
-        ApplyOuterUpdate(initParams, metaGradients, _simpleShotOptions.OuterLearningRate);
-
-        // Update feature mean for CL2N normalization
+        string normalization = _simpleShotOptions.NormalizationType;
+        string metric = _simpleShotOptions.DistanceMetric;
+        var mean = _featureMean.Clone();
+        var (loss, _) = MetaTrainThroughHead(
+            taskBatch, _simpleShotOptions.OuterLearningRate, Array.Empty<Vector<T>>(),
+            _ => (support, query) => Head(support, query, metric),
+            embed: rows => Normalize(rows, normalization, mean));
         UpdateFeatureMean(taskBatch);
-
-        return ComputeMean(losses);
+        return loss;
     }
 
     /// <summary>
-    /// Adapts to a new task using nearest-centroid classification with normalized features.
+    /// Adapts by storing the normalized support embeddings: the adapted model scores each query by its distance to
+    /// the class centroids (Wang et al. 2019), one column per support class. The normalization, the distance and the
+    /// CL2N mean are captured now, so later meta-training does not change this adapted model.
     /// </summary>
-    /// <param name="task">The task to adapt to.</param>
-    /// <returns>An adapted model that classifies by nearest centroid.</returns>
-    /// <remarks>
-    /// <para>
-    /// Adaptation in SimpleShot is simply:
-    /// 1. Extract and normalize support features
-    /// 2. Compute class centroids
-    /// 3. Store centroids for query-time classification
-    ///
-    /// No gradient descent or optimization is needed.
-    /// </para>
-    /// <para><b>For Beginners:</b> Adaptation is instant and simple:
-    /// 1. Run support examples through the feature extractor
-    /// 2. Normalize the features (center and scale)
-    /// 3. Average features per class to get centroids
-    /// 4. Done - queries are classified by finding the nearest centroid
-    ///
-    /// This is why SimpleShot is so fast - adaptation is just feature extraction
-    /// and averaging, no gradient computation needed.
-    /// </para>
-    /// </remarks>
     public override IModel<TInput, TOutput, ModelMetadata<T>> Adapt(IMetaLearningTask<T, TInput, TOutput> task)
     {
-        var currentParams = ParamModel.GetParameters();
-
-        // Extract support features
-        var supportPred = MetaModel.Predict(task.SupportInput);
-        var supportFeatures = ConvertToVector(supportPred);
-
-        // Normalize features
-        var normalizedFeatures = NormalizeFeatures(supportFeatures);
-
-        // Compute modulation from normalized vs raw support features
-        Vector<T>? modulationFactors = null;
-        if (supportFeatures != null && normalizedFeatures != null)
-        {
-            modulationFactors = ParameterModulation.MeanClampedRatio(Engine, supportFeatures, normalizedFeatures, 0.5, 2.0, 1e-10);
-        }
-
-        return new SimpleShotModel<T, TInput, TOutput>(
-            MetaModel, currentParams, normalizedFeatures, modulationFactors);
+        if (task == null) throw new ArgumentNullException(nameof(task));
+        string normalization = _simpleShotOptions.NormalizationType;
+        string metric = _simpleShotOptions.DistanceMetric;
+        var mean = _featureMean.Clone();
+        return new FewShotHeadModel<T, TInput, TOutput>(
+            MetaModel, task.SupportInput, task.SupportOutput,
+            (support, query) => Head(support, query, metric),
+            rows => Normalize(rows, normalization, mean));
     }
 
-    /// <summary>
-    /// Normalizes features using the configured normalization method.
-    /// </summary>
-    /// <param name="features">Raw feature vector to normalize.</param>
-    /// <returns>Normalized feature vector.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Normalization makes features comparable:
-    /// - L2: Scales features to unit length (direction matters, not magnitude)
-    /// - CL2N: Centers features first (removes bias), then scales to unit length
-    /// Without normalization, some features could dominate the distance computation
-    /// simply because they have larger magnitudes.
-    /// </para>
-    /// </remarks>
-    private Vector<T>? NormalizeFeatures(Vector<T>? features)
+    /// <summary>Nearest-centroid logits: negative squared Euclidean distance, or cosine similarity.</summary>
+    private static Tensor<T> Head(FewShotSupport<T> support, Tensor<T> query, string metric)
     {
-        if (features == null || features.Length == 0)
-        {
-            return features;
-        }
-
-        string normType = _simpleShotOptions.NormalizationType.ToUpperInvariant();
-
-        if (normType == "CL2N" && _featureMean.Length > 0)
-        {
-            // Center: subtract mean
-            var centered = new Vector<T>(features.Length);
-            for (int i = 0; i < features.Length; i++)
-            {
-                int meanIdx = i % _featureMean.Length;
-                centered[i] = NumOps.Subtract(features[i], _featureMean[meanIdx]);
-            }
-            features = centered;
-        }
-
-        if (normType == "L2" || normType == "CL2N")
-        {
-            // L2 normalize
-            T normSq = NumOps.Zero;
-            normSq = NumOps.Add(normSq, Engine.DotProduct(features, features));
-            double norm = Math.Sqrt(NumOps.ToDouble(normSq));
-            if (norm > 1e-10)
-            {
-                var normalized = new Vector<T>(features.Length);
-                for (int i = 0; i < features.Length; i++)
-                {
-                    normalized[i] = NumOps.Divide(features[i], NumOps.FromDouble(norm));
-                }
-                return normalized;
-            }
-        }
-
-        return features;
+        var centroids = support.Prototypes();
+        return string.Equals(metric, "cosine", StringComparison.OrdinalIgnoreCase)
+            ? FewShotHeads<T>.Cosine(query, centroids, 1.0)
+            : FewShotHeads<T>.NegativeSquaredDistance(query, centroids);
     }
 
     /// <summary>
-    /// Updates the cached feature mean from the current task batch.
+    /// The feature transform: L2 normalization ("L2"), centring on <paramref name="mean"/> and then L2 normalization
+    /// ("CL2N"; plain L2 until a mean of the right width has been learned), or none ("UN").
     /// </summary>
-    /// <param name="taskBatch">The current task batch.</param>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> For CL2N normalization, we need to know the "average"
-    /// feature vector so we can center all features around zero. This method computes
-    /// that average from the training data and stores it for use during adaptation.
-    /// </para>
-    /// </remarks>
+    private static Tensor<T> Normalize(Tensor<T> rows, string normalization, Vector<T> mean)
+    {
+        string type = normalization.ToUpperInvariant();
+        if (type == "CL2N" && mean.Length == rows.Shape[1])
+        {
+            return FewShotHeads<T>.CenteredL2Normalize(rows, Tensor<T>.FromVector(mean));
+        }
+
+        return type == "L2" || type == "CL2N" ? FewShotHeads<T>.L2Normalize(rows) : rows;
+    }
+
+    /// <summary>The mean support embedding over the batch, per feature, used to centre features under CL2N.</summary>
     private void UpdateFeatureMean(TaskBatch<T, TInput, TOutput> taskBatch)
     {
-        if (_simpleShotOptions.NormalizationType.ToUpperInvariant() != "CL2N")
+        if (_simpleShotOptions.NormalizationType.ToUpperInvariant() != "CL2N" || taskBatch.Tasks.Length == 0)
         {
             return;
         }
 
-        var allFeatures = new List<Vector<T>>();
-        foreach (var task in taskBatch.Tasks)
-        {
-            var features = ConvertToVector(MetaModel.Predict(task.SupportInput));
-            if (features != null)
-            {
-                allFeatures.Add(features);
-            }
-        }
-
-        if (allFeatures.Count > 0)
-        {
-            int dim = allFeatures[0].Length;
-            _featureMean = new Vector<T>(dim);
-            foreach (var feat in allFeatures)
-            {
-                for (int i = 0; i < dim && i < feat.Length; i++)
-                {
-                    _featureMean[i] = NumOps.Add(_featureMean[i], feat[i]);
-                }
-            }
-            var scale = NumOps.FromDouble(1.0 / allFeatures.Count);
-            for (int i = 0; i < dim; i++)
-            {
-                _featureMean[i] = NumOps.Multiply(_featureMean[i], scale);
-            }
-        }
+        using var noGrad = new NoGradScope<T>();
+        var rows = taskBatch.Tasks
+            .Select(task => ClassifierOutputs<T>.AsRows(MetaModel.Predict(task.SupportInput)))
+            .ToArray();
+        int width = rows[0].Shape[1];
+        if (rows.Any(r => r.Shape[1] != width)) return;
+        var all = Engine.TensorConcatenate(rows, 0);
+        _featureMean = Engine.ReduceMean(all, new[] { 0 }, keepDims: false).ToVector();
     }
-
-}
-
-/// <summary>
-/// Adapted model wrapper for SimpleShot using nearest-centroid classification.
-/// </summary>
-/// <remarks>
-/// <para><b>For Beginners:</b> This model classifies new examples by:
-/// 1. Extracting features using the trained backbone
-/// 2. Normalizing the features
-/// 3. Finding the nearest class centroid (stored from support set)
-/// It's fast and simple - just one forward pass plus a distance computation.
-/// </para>
-/// </remarks>
-internal class SimpleShotModel<T, TInput, TOutput> : IModel<TInput, TOutput, ModelMetadata<T>>, IAdaptedMetaModel<T>
-{
-    private readonly IFullModel<T, TInput, TOutput> _model;
-    private readonly Vector<T> _backboneParams;
-    private readonly Vector<T>? _supportFeatures;
-    // Not readonly: a readonly Vector<T> field is not persisted by the generated model state, and these
-    // factors belong in the adapted model's checkpoint as the double[] they replace did.
-    private Vector<T>? _modulationFactors;
-
-    /// <inheritdoc/>
-    public Vector<T>? AdaptedSupportFeatures => _supportFeatures;
-
-    /// <inheritdoc/>
-    public Vector<T>? ParameterModulationFactors => _modulationFactors;
-
-    /// <inheritdoc/>
-    public ModelMetadata<T> Metadata { get; } = new ModelMetadata<T>();
-
-    public SimpleShotModel(
-        IFullModel<T, TInput, TOutput> model,
-        Vector<T> backboneParams,
-        Vector<T>? supportFeatures,
-        Vector<T>? modulationFactors)
-    {
-        // Predict pushes the adapted parameters into this model, so it is a copy: holding the meta-learner's
-        // MetaModel would let every prediction overwrite the meta-model.
-        _model = (model ?? throw new ArgumentNullException(nameof(model))).Clone();
-        _backboneParams = backboneParams;
-        _supportFeatures = supportFeatures;
-        _modulationFactors = modulationFactors;
-    }
-
-    /// <inheritdoc/>
-    public TOutput Predict(TInput input)
-    {
-        if (_modulationFactors != null && _modulationFactors.Length > 0)
-        {
-            var modulated = ParameterModulation.Apply(AiDotNetEngine.Current, _backboneParams, _modulationFactors);
-            InterfaceGuard.Parameterizable(_model).SetParameters(modulated);
-        }
-        else
-        {
-            InterfaceGuard.Parameterizable(_model).SetParameters(_backboneParams);
-        }
-        return _model.Predict(input);
-    }
-
-    /// <summary>Training not supported on adapted models.</summary>
-    public void Train(TInput inputs, TOutput targets) =>
-        throw new NotSupportedException("Adapted meta-learning models do not support direct training. Use the meta-learning algorithm's MetaTrain method instead.");
-
-    /// <inheritdoc/>
-    public ModelMetadata<T> GetModelMetadata() => Metadata;
 }
