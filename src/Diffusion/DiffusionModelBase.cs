@@ -1120,6 +1120,15 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
         if (_scheduler is IImageSequenceLengthAware sequenceAware && sampleShape.Length >= 2)
             sequenceAware.SetImageSequenceLength(LatentTokenCount(sampleShape));
         _scheduler.SetTimesteps(numInferenceSteps);
+        OnSchedulerTimestepsSet();
+    }
+
+    /// <summary>
+    /// Runs after <see cref="SetSchedulerTimesteps"/> installs a schedule; a latent model hands the denoiser the
+    /// scheduler's continuous model timesteps (EDM's c_noise) here.
+    /// </summary>
+    private protected virtual void OnSchedulerTimestepsSet()
+    {
     }
 
     /// <summary>

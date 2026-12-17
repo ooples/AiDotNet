@@ -28901,3 +28901,14 @@ override AiDotNet.Diffusion.Schedulers.UniPCMultistepScheduler<T>.AddNoise(AiDot
 override AiDotNet.Diffusion.Schedulers.UniPCMultistepScheduler<T>.GetState() -> System.Collections.Generic.Dictionary<string!, object!>!
 override AiDotNet.Diffusion.Schedulers.UniPCMultistepScheduler<T>.SetTimesteps(int inferenceSteps) -> void
 override AiDotNet.Diffusion.Schedulers.UniPCMultistepScheduler<T>.Step(AiDotNet.Tensors.LinearAlgebra.Vector<T>! modelOutput, int timestep, AiDotNet.Tensors.LinearAlgebra.Vector<T>! sample, T eta, AiDotNet.Tensors.LinearAlgebra.Vector<T>? noise = null) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+virtual AiDotNet.Diffusion.NoisePredictors.NoisePredictorBase<T>.PredictNoiseAtContinuousTimestep(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! noisySample, double timestep, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? conditioning = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+virtual AiDotNet.Diffusion.NoisePredictors.NoisePredictorBase<T>.GetTimestepEmbedding(double timestep) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Diffusion.Schedulers.EDMDPMSolverMultistepScheduler<T>
+AiDotNet.Diffusion.Schedulers.EDMDPMSolverMultistepScheduler<T>.EDMDPMSolverMultistepScheduler(AiDotNet.Diffusion.Schedulers.SchedulerConfig<T>! config, double sigmaMin = 0.002, double sigmaMax = 80, double sigmaData = 0.5, double rho = 7, int solverOrder = 2) -> void
+AiDotNet.Diffusion.Schedulers.EDMDPMSolverMultistepScheduler<T>.InitialNoiseSigma.get -> T
+AiDotNet.Diffusion.Schedulers.EDMDPMSolverMultistepScheduler<T>.ScaleModelInput(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! sample, int timestep) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.Schedulers.EDMDPMSolverMultistepScheduler<T>.AddNoise(AiDotNet.Tensors.LinearAlgebra.Vector<T>! originalSample, AiDotNet.Tensors.LinearAlgebra.Vector<T>! noise, int timestep) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+override AiDotNet.Diffusion.Schedulers.EDMDPMSolverMultistepScheduler<T>.GetAlphaCumulativeProduct(int timestep) -> T
+override AiDotNet.Diffusion.Schedulers.EDMDPMSolverMultistepScheduler<T>.GetState() -> System.Collections.Generic.Dictionary<string!, object!>!
+override AiDotNet.Diffusion.Schedulers.EDMDPMSolverMultistepScheduler<T>.SetTimesteps(int inferenceSteps) -> void
+override AiDotNet.Diffusion.Schedulers.EDMDPMSolverMultistepScheduler<T>.Step(AiDotNet.Tensors.LinearAlgebra.Vector<T>! modelOutput, int timestep, AiDotNet.Tensors.LinearAlgebra.Vector<T>! sample, T eta, AiDotNet.Tensors.LinearAlgebra.Vector<T>? noise = null) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!

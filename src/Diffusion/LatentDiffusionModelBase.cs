@@ -36,6 +36,19 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
     /// <inheritdoc />
     public abstract INoisePredictor<T> NoisePredictor { get; }
 
+    /// <inheritdoc />
+    /// <remarks>
+    /// A scheduler whose model timesteps are continuous (<see cref="Schedulers.IContinuousModelTimesteps"/>, EDM) maps
+    /// each integer timestep to the value the denoiser embeds; any other scheduler removes a map a previous one left.
+    /// </remarks>
+    private protected override void OnSchedulerTimestepsSet()
+    {
+        if (NoisePredictor is NoisePredictors.NoisePredictorBase<T> predictor)
+            predictor.SetContinuousTimestepMap(Scheduler is Schedulers.IContinuousModelTimesteps continuous
+                ? continuous.ModelTimestep
+                : null);
+    }
+
     /// <summary>
     /// Streams the network's trainable weight tensors per-tensor without
     /// materialising a flat aggregate, mirroring PyTorch's

@@ -682,13 +682,14 @@ public partial class UpscaleAVideoModel<T> : VideoDiffusionModelBase<T>
             ? GetCachedTextConditioning(negativePrompt, negativeSlot: true)
             : null;
 
-        Scheduler.SetTimesteps(numInferenceSteps);
+        var latentShape = new[] { batch, LATENT_CHANNELS, frames, height, width };
+        SetSchedulerTimesteps(numInferenceSteps, latentShape);
         var rng = CreateInferenceRng(seed);
         var conditionNoise = DiffusionNoiseHelper<T>.SampleGaussian(cleanCondition.Shape.ToArray(), rng);
         var noisedCondition = new Tensor<T>(cleanCondition._shape,
             Scheduler.AddNoise(cleanCondition.ToVector(), conditionNoise.ToVector(), noiseLevel));
-        var latents = DiffusionNoiseHelper<T>.SampleGaussian(
-            [batch, LATENT_CHANNELS, frames, height, width], rng);
+        // Initial noise at the scheduler's init_noise_sigma (1 for DDIM, sqrt(sigma_max^2 + 1) in sigma space).
+        var latents = ScaleInitialNoise(DiffusionNoiseHelper<T>.SampleGaussian(latentShape, rng));
         var propagationSet = propagationSteps is null
             ? null
             : new HashSet<int>(propagationSteps);
@@ -696,14 +697,16 @@ public partial class UpscaleAVideoModel<T> : VideoDiffusionModelBase<T>
         for (int stepIndex = 0; stepIndex < Scheduler.Timesteps.Length; stepIndex++)
         {
             int timestep = Scheduler.Timesteps[stepIndex];
+            // The U-Net sees scheduler.scale_model_input(latents, t), as the released pipeline.
+            var modelInput = ScaleModelInputForStep(latents, timestep);
             var conditionalPrediction = PredictWindowedNoise(
-                latents, timestep, noisedCondition, textConditioning, noiseLevel,
+                modelInput, timestep, noisedCondition, textConditioning, noiseLevel,
                 temporalWindowSize, temporalWindowOverlap);
             Tensor<T> prediction = conditionalPrediction;
             if (useGuidance && unconditional is not null)
             {
                 var unconditionalPrediction = PredictWindowedNoise(
-                    latents, timestep, noisedCondition, unconditional, noiseLevel,
+                    modelInput, timestep, noisedCondition, unconditional, noiseLevel,
                     temporalWindowSize, temporalWindowOverlap);
                 prediction = ApplyGuidanceVideo(
                     unconditionalPrediction, conditionalPrediction, guidanceScale);
@@ -713,9 +716,9 @@ public partial class UpscaleAVideoModel<T> : VideoDiffusionModelBase<T>
                 propagationSet?.Contains(stepIndex) == true;
             if (propagate)
             {
-                var x0 = PredictOriginalSample(latents, prediction, timestep);
+                var (x0, epsilon) = PredictOriginalSample(latents, prediction, timestep);
                 x0 = PropagateBidirectionally(x0, (forwardFlows ?? throw new InvalidOperationException("forwardFlows is null where it is required.")), (backwardFlows ?? throw new InvalidOperationException("backwardFlows is null where it is required.")));
-                latents = StepFromOriginalSample(x0, prediction, stepIndex);
+                latents = StepFromOriginalSample(x0, epsilon, stepIndex);
             }
             else
             {
@@ -839,40 +842,74 @@ public partial class UpscaleAVideoModel<T> : VideoDiffusionModelBase<T>
             axis: 2);
     }
 
-    private Tensor<T> PredictOriginalSample(
+    /// <summary>
+    /// The released scheduler's <c>step_v0</c>: the clean estimate x0 and noise estimate epsilon of the model output at
+    /// <paramref name="timestep"/> for the configured prediction type (epsilon, sample or v-prediction). The sample is
+    /// in the scheduler's sampling coordinates: a sigma-space sample x0 + sigma eps is first brought to the
+    /// variance-preserving sqrt(a) x0 + sqrt(1 - a) eps the formulas take.
+    /// </summary>
+    private (Tensor<T> Original, Tensor<T> Epsilon) PredictOriginalSample(
         Tensor<T> latents,
-        Tensor<T> noisePrediction,
+        Tensor<T> modelOutput,
         int timestep)
     {
         double alpha = NumOps.ToDouble(Scheduler.GetAlphaCumulativeProduct(timestep));
-        T sqrtAlpha = NumOps.FromDouble(System.Math.Sqrt(alpha));
-        T sqrtOneMinusAlpha = NumOps.FromDouble(System.Math.Sqrt(System.Math.Max(0.0, 1.0 - alpha)));
-        return Engine.TensorDivideScalar(
-            Engine.TensorSubtract(
-                latents,
-                Engine.TensorMultiplyScalar(noisePrediction, sqrtOneMinusAlpha)),
-            sqrtAlpha);
+        double sqrtAlpha = System.Math.Sqrt(alpha);
+        double sqrtOneMinusAlpha = System.Math.Sqrt(System.Math.Max(0.0, 1.0 - alpha));
+        var sample = Scheduler is INoiseSchedulerInputScaling<T>
+            ? Engine.TensorMultiplyScalar(latents, NumOps.FromDouble(sqrtAlpha))
+            : latents;
+        switch (Scheduler.Config.PredictionType)
+        {
+            case DiffusionPredictionType.Sample:
+            {
+                var original = modelOutput;
+                var epsilon = Engine.TensorDivideScalar(
+                    Engine.TensorSubtract(sample, Engine.TensorMultiplyScalar(original, NumOps.FromDouble(sqrtAlpha))),
+                    NumOps.FromDouble(sqrtOneMinusAlpha));
+                return (original, epsilon);
+            }
+            case DiffusionPredictionType.VPrediction:
+                return (
+                    Engine.TensorSubtract(
+                        Engine.TensorMultiplyScalar(sample, NumOps.FromDouble(sqrtAlpha)),
+                        Engine.TensorMultiplyScalar(modelOutput, NumOps.FromDouble(sqrtOneMinusAlpha))),
+                    Engine.TensorAdd(
+                        Engine.TensorMultiplyScalar(modelOutput, NumOps.FromDouble(sqrtAlpha)),
+                        Engine.TensorMultiplyScalar(sample, NumOps.FromDouble(sqrtOneMinusAlpha))));
+            default:
+                return (
+                    Engine.TensorDivideScalar(
+                        Engine.TensorSubtract(sample, Engine.TensorMultiplyScalar(modelOutput, NumOps.FromDouble(sqrtOneMinusAlpha))),
+                        NumOps.FromDouble(sqrtAlpha)),
+                    modelOutput);
+        }
     }
 
     /// <summary>
-    /// Reconstructs x(t-1) from a possibly propagated x0 and the original epsilon,
-    /// which is the released scheduler's split step_v0 / step_vt contract at eta=0.
+    /// The released scheduler's <c>step_vt</c> at eta = 0: x(t-1) = sqrt(a') x0 + sqrt(1 - a') eps from a possibly
+    /// propagated x0 and the step's noise estimate, returned in the scheduler's sampling coordinates (divided by
+    /// sqrt(a') for a sigma-space scheduler, i.e. x0 + sigma' eps).
     /// </summary>
     private Tensor<T> StepFromOriginalSample(
         Tensor<T> originalSample,
-        Tensor<T> noisePrediction,
+        Tensor<T> epsilon,
         int stepIndex)
     {
-        int previousTimestep = stepIndex + 1 < Scheduler.Timesteps.Length
-            ? Scheduler.Timesteps[stepIndex + 1]
-            : 0;
-        double alphaPrevious = NumOps.ToDouble(
-            Scheduler.GetAlphaCumulativeProduct(previousTimestep));
-        return Engine.TensorAdd(
+        bool last = stepIndex + 1 >= Scheduler.Timesteps.Length;
+        double alphaPrevious = last
+            ? 1.0
+            : NumOps.ToDouble(Scheduler.GetAlphaCumulativeProduct(Scheduler.Timesteps[stepIndex + 1]));
+        if (last && Scheduler is not INoiseSchedulerInputScaling<T>)
+            alphaPrevious = NumOps.ToDouble(Scheduler.GetAlphaCumulativeProduct(0));
+        var previous = Engine.TensorAdd(
             Engine.TensorMultiplyScalar(originalSample,
                 NumOps.FromDouble(System.Math.Sqrt(alphaPrevious))),
-            Engine.TensorMultiplyScalar(noisePrediction,
+            Engine.TensorMultiplyScalar(epsilon,
                 NumOps.FromDouble(System.Math.Sqrt(System.Math.Max(0.0, 1.0 - alphaPrevious)))));
+        return Scheduler is INoiseSchedulerInputScaling<T>
+            ? Engine.TensorDivideScalar(previous, NumOps.FromDouble(System.Math.Sqrt(alphaPrevious)))
+            : previous;
     }
 
     /// <summary>
