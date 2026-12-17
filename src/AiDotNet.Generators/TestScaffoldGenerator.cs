@@ -23861,13 +23861,10 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         sb.AppendLine();
         sb.AppendLine("namespace AiDotNet.Tests.ModelFamilyTests.Generated;");
         sb.AppendLine();
-        // DECI has exhausted the generated-shard mitigation ladder: its fixture is FP32,
-        // capped through public options, and narrowed to 16 hidden units. It passes all
-        // invariants alone, but still holds a shard worker beyond the 60-second gate and
-        // starves otherwise-trivial sibling tests on the 4-core runner. Keep the measured
-        // fixture for the heavy/nightly lane and exclude it from the default shard.
-        if (category == AlgorithmCategory.CausalDiscovery && testClassName == "DECIAlgorithmTests")
-            sb.AppendLine("[Xunit.Trait(\"Category\", \"HeavyTimeout\")]");
+        // DECI was tagged HeavyTimeout here after its FP32, option-capped, 16-hidden-unit fixture
+        // still held a shard worker past the 60-second gate. It runs in the default shard again
+        // (#1622): on the nightly heavy lane's green runs of 2026-12-14 and 2026-12-15 all 14 of its
+        // tests passed in about 2 s in total, the slowest in 1 s, with the fixture unchanged.
         sb.AppendLine($"public class {testClassName} : {baseClass}");
         sb.AppendLine("{");
         sb.AppendLine($"    public {testClassName}() => global::AiDotNet.Tests.Helpers.GeneratedTestContext.Enter(typeof({testClassName}));");

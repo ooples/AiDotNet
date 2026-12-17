@@ -76,7 +76,7 @@ public class HeavyTimeoutScalingExecutorTests
     {
         "KimiVL", "KimiVLThinking", "TrOCR", "MiniGPTv2", "MiniGPT4", "LLaVANeuralNetwork", "MPLUGOwl2", "MPLUGOwl3",
         "Llama32Vision", "MemFlow", "LegalBERTNER", "DocPedia", "MedSAM", "MetaCLIP", "InternViT", "IDEFICS",
-        "InternVideo2", "MelBandRoFormer", "OMGSeg", "MaskDINO",
+        "InternVideo2", "MelBandRoFormer", "OMGSeg", "MaskDINO", "DECIAlgorithm",
     }.Select(name => new object[] { name });
 
     [Theory]
