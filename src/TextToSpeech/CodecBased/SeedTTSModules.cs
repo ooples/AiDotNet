@@ -50,7 +50,8 @@ internal sealed class SeedTTSSpeechTokenizer<T>
     public Tensor<T> Embed(Tensor<T> tokens)
     {
         var codes = new int[1, tokens.Length];
-        for (int i = 0; i < tokens.Length; i++) codes[0, i] = (int)Math.Round(NumOps.ToDouble(tokens[i]));
+        var values = ConversionsHelper.ToDoubles<T>(tokens.ToArray());
+        for (int i = 0; i < values.Length; i++) codes[0, i] = (int)Math.Round(values[i]);
         return Rows(Quantizer.Decode(codes));
     }
 
@@ -60,14 +61,11 @@ internal sealed class SeedTTSSpeechTokenizer<T>
         if (audio.Length == 0) throw new ArgumentException("Audio must contain at least one sample.", nameof(audio));
         int samples = _options.SamplesPerCodecFrame;
         int frames = Math.Max(1, (audio.Length + samples - 1) / samples);
-        var framed = new Tensor<T>(new[] { frames, samples });
-        for (int frame = 0; frame < frames; frame++)
-            for (int sample = 0; sample < samples; sample++)
-            {
-                int index = frame * samples + sample;
-                framed[frame, sample] = index < audio.Length ? audio[index] : NumOps.Zero;
-            }
-        return framed;
+        // The recording in frame-major order, zero-padded to whole frames.
+        var framed = new T[frames * samples];
+        audio.ToArray().AsSpan().CopyTo(framed);
+        framed.AsSpan(audio.Length).Fill(NumOps.Zero);
+        return new Tensor<T>(framed, new[] { frames, samples });
     }
 
     private static TLayer Own<TLayer>(List<LayerBase<T>> layers, TLayer layer) where TLayer : LayerBase<T>

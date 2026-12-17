@@ -501,15 +501,17 @@ internal sealed class TortoiseDiffusion<T>
 
     private Tensor<T> Gaussian(int[] shape, Random random)
     {
-        var tensor = new Tensor<T>(shape);
-        for (int i = 0; i < tensor.Length; i += 2)
+        int count = 1;
+        foreach (int extent in shape) count *= extent;
+        var draws = new double[count];
+        for (int i = 0; i < count; i += 2)
         {
             double radius = Math.Sqrt(-2 * Math.Log(Math.Max(1e-12, 1 - random.NextDouble())));
             double angle = 2 * Math.PI * random.NextDouble();
-            tensor[i] = TortoiseOps<T>.NumOps.FromDouble(radius * Math.Cos(angle));
-            if (i + 1 < tensor.Length) tensor[i + 1] = TortoiseOps<T>.NumOps.FromDouble(radius * Math.Sin(angle));
+            draws[i] = radius * Math.Cos(angle);
+            if (i + 1 < count) draws[i + 1] = radius * Math.Sin(angle);
         }
-        return tensor;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(draws), shape);
     }
 }
 

@@ -17,17 +17,17 @@ internal sealed class UniAudioCriticSpectrogram<T>
     {
         if (sampleRate <= 0 || hop <= 0) throw new ArgumentOutOfRangeException(nameof(hop));
         _engine = engine; _hop = hop; _fft = 4 * hop; _bins = _fft / 2 + 1;
-        _cos = new Tensor<T>(new[] { _fft, _bins });
-        _sin = new Tensor<T>(new[] { _fft, _bins });
-        _mel = new Tensor<T>(new[] { _bins, _bins });
+        var cos = new double[_fft * _bins];
+        var sin = new double[_fft * _bins];
+        var mel = new double[_bins * _bins];
         for (int n = 0; n < _fft; n++)
         {
             double window = (.5 - .5 * Math.Cos(2 * Math.PI * n / _fft)) / Math.Sqrt(_fft);
             for (int k = 0; k < _bins; k++)
             {
                 double angle = 2 * Math.PI * n * k / _fft;
-                _cos[n, k] = N(window * Math.Cos(angle));
-                _sin[n, k] = N(-window * Math.Sin(angle));
+                cos[n * _bins + k] = window * Math.Cos(angle);
+                sin[n * _bins + k] = -window * Math.Sin(angle);
             }
         }
         double maximumMel = 2595 * Math.Log10(1 + (sampleRate / 2.0) / 700.0);
@@ -40,20 +40,22 @@ internal sealed class UniAudioCriticSpectrogram<T>
                 double down = (frequency - points[m]) / (points[m + 1] - points[m]);
                 double up = (points[m + 2] - frequency) / (points[m + 2] - points[m + 1]);
                 // The author's create_fb_matrix deliberately clamps every coefficient, including its floor.
-                _mel[k, m] = N(Math.Min(1, Math.Max(1e-6, Math.Min(down, up))));
+                mel[k * _bins + m] = Math.Min(1, Math.Max(1e-6, Math.Min(down, up)));
             }
+        _cos = new Tensor<T>(ConversionsHelper.FromDoubles<T>(cos), new[] { _fft, _bins });
+        _sin = new Tensor<T>(ConversionsHelper.FromDoubles<T>(sin), new[] { _fft, _bins });
+        _mel = new Tensor<T>(ConversionsHelper.FromDoubles<T>(mel), new[] { _bins, _bins });
     }
-
-    private static T N(double value) => UniAudioOps<T>.NumOps.FromDouble(value);
 
     internal Tensor<T> Forward(Tensor<T> audio)
     {
         int length = audio.Length;
         if (length <= _fft / 2) throw new ArgumentException("The critic's centered reflection padding requires a longer recording.", nameof(audio));
         int frames = 1 + length / _hop;
-        var indices = new Tensor<int>(new[] { frames * _fft });
+        var reflected = new int[frames * _fft];
         for (int f = 0; f < frames; f++)
-            for (int n = 0; n < _fft; n++) indices[f * _fft + n] = DifferentiableMel<T>.Reflect(f * _hop + n - _fft / 2, length);
+            for (int n = 0; n < _fft; n++) reflected[f * _fft + n] = DifferentiableMel<T>.Reflect(f * _hop + n - _fft / 2, length);
+        var indices = new Tensor<int>(reflected, new[] { frames * _fft });
         var framed = _engine.Reshape(_engine.TensorIndexSelect(_engine.Reshape(audio, new[] { length, 1 }), indices, 0),
             new[] { frames, _fft });
         var real = _engine.TensorMatMul(framed, _cos);
