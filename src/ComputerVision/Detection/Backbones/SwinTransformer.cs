@@ -494,6 +494,7 @@ internal class SwinTransformerBlock<T>
     private readonly int _headDim;
     private readonly int _windowSize;
     private readonly int _shiftSize;
+    private readonly Dictionary<(int H, int W), Tensor<T>> _shiftMaskCache = new();
     private readonly double _scale;
 
     private readonly SwinLayerNorm<T> _norm1;
@@ -618,7 +619,8 @@ internal class SwinTransformerBlock<T>
         if (_shiftSize > 0) spatial = CyclicShift(spatial, -_shiftSize);
 
         var (windows, numWindowsH, numWindowsW) = WindowPartition(spatial);
-        var attnOut = WindowedSelfAttention(windows);
+        var shiftMask = _shiftSize > 0 ? ShiftedWindowMask(h, w, numWindowsH, numWindowsW, batch) : null;
+        var attnOut = WindowedSelfAttention(windows, shiftMask);
         var merged = WindowReverse(attnOut, numWindowsH, numWindowsW, batch, h, w);
 
         if (_shiftSize > 0) merged = CyclicShift(merged, _shiftSize);
@@ -640,7 +642,55 @@ internal class SwinTransformerBlock<T>
     private Tensor<T> WindowReverse(Tensor<T> windows, int numWindowsH, int numWindowsW, int batch, int h, int w)
         => CvTensorOps<T>.WindowReverse(windows, numWindowsH, numWindowsW, batch, h, w, _windowSize);
 
-    private Tensor<T> WindowedSelfAttention(Tensor<T> windows)
+    /// <summary>
+    /// Swin's shifted-window attention mask (Liu et al. 2021, Sec. 3.2, "efficient batch computation for shifted
+    /// configuration"; <c>SwinTransformerBlock.attn_mask</c> in microsoft/Swin-Transformer): after the cyclic shift a
+    /// window can hold tokens from up to four sub-regions that were not adjacent in the image. Tokens of different
+    /// sub-regions get -100 added to their score, so the wrapped-around bottom/right tokens never attend to the
+    /// top/left ones. Returned as <c>[batch * nW, 1, N, N]</c> (built once per map size).
+    /// </summary>
+    private Tensor<T> ShiftedWindowMask(int h, int w, int numWindowsH, int numWindowsW, int batch)
+    {
+        if (!_shiftMaskCache.TryGetValue((h, w), out var perImage))
+        {
+            int ws = _windowSize, n = ws * ws, nW = numWindowsH * numWindowsW;
+            int hp = numWindowsH * ws, wp = numWindowsW * ws;
+
+            // Region ids on the shifted map: slices [0, H - ws), [H - ws, H - shift), [H - shift, ...) per axis.
+            // Zero-padded rows/columns past the map continue the last slice.
+            int Region(int i, int size) => i < size - ws ? 0 : i < size - _shiftSize ? 1 : 2;
+            var region = new int[hp * wp];
+            for (int y = 0; y < hp; y++)
+                for (int x = 0; x < wp; x++)
+                    region[y * wp + x] = Region(y, h) * 3 + Region(x, w);
+
+            var values = new double[nW * n * n];
+            for (int wy = 0; wy < numWindowsH; wy++)
+                for (int wx = 0; wx < numWindowsW; wx++)
+                {
+                    int win = wy * numWindowsW + wx;
+                    for (int a = 0; a < n; a++)
+                    {
+                        int ra = region[(wy * ws + a / ws) * wp + wx * ws + a % ws];
+                        for (int b = 0; b < n; b++)
+                        {
+                            int rb = region[(wy * ws + b / ws) * wp + wx * ws + b % ws];
+                            values[(win * n + a) * n + b] = ra == rb ? 0.0 : -100.0;
+                        }
+                    }
+                }
+
+            perImage = new Tensor<double>(new[] { 1, nW, 1, n, n }, new Vector<double>(values)).Cast<T>();
+            _shiftMaskCache[(h, w)] = perImage;
+        }
+
+        var engine = AiDotNetEngine.Current;
+        int windowsPerImage = perImage.Shape[1], tokens = perImage.Shape[3];
+        var tiled = engine.TensorBroadcastTo(perImage, new[] { batch, windowsPerImage, 1, tokens, tokens });
+        return engine.Reshape(tiled, new[] { batch * windowsPerImage, 1, tokens, tokens });
+    }
+
+    private Tensor<T> WindowedSelfAttention(Tensor<T> windows, Tensor<T>? shiftMask = null)
     {
         var engine = AiDotNetEngine.Current;
         int c = windows.Shape[2];
@@ -654,6 +704,14 @@ internal class SwinTransformerBlock<T>
         // The learnable relative-position bias table is gathered by the fixed index map, so it now
         // receives a gradient; the scalar loop read it out as doubles and it never trained.
         var bias = CvTensorOps<T>.RelativePositionBias(_relativePositionBiasTable, _relativePositionIndex);
+        if (shiftMask is not null)
+        {
+            // [1, heads, N, N] position bias + [nWindows, 1, N, N] region mask -> [nWindows, heads, N, N].
+            int heads = bias.Shape[1], tokens = bias.Shape[2], count = shiftMask.Shape[0];
+            var target = new[] { count, heads, tokens, tokens };
+            bias = engine.TensorAdd(engine.TensorBroadcastTo(bias, target), engine.TensorBroadcastTo(shiftMask, target));
+        }
+
         var attended = CvTensorOps<T>.MultiHeadAttention(q, k, v, _numHeads, _scale, scoreBias: bias);
         return CvTensorOps<T>.Tokenwise(attended, _outProj.Forward);
     }
