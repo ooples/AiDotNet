@@ -13,9 +13,8 @@ namespace AiDotNet.NeuralNetworks.Tabular;
 /// </summary>
 /// <remarks>
 /// <para>
-/// GANDALFRegression uses gated feature selection with neural decision trees
-/// for predicting continuous values. The additive ensemble of trees directly
-/// produces the regression output.
+/// GANDALFRegression runs the stack of Gated Feature Learning Units (Joseph and Raj 2022) and
+/// maps the final representation to the continuous outputs with a linear head.
 /// </para>
 /// <para>
 /// <b>For Beginners:</b> Use GANDALF for regression when you want:
@@ -25,7 +24,7 @@ namespace AiDotNet.NeuralNetworks.Tabular;
 ///
 /// Example:
 /// <code>
-/// var options = new GANDALFOptions&lt;double&gt; { NumTrees = 20, TreeDepth = 6 };
+/// var options = new GANDALFOptions&lt;double&gt; { TreeDepth = 6 }; // 6 GFLU stages
 /// var regressor = new GANDALFRegression&lt;double&gt;(10, 1, options);
 ///
 /// // Train
@@ -83,9 +82,9 @@ public class GANDALFRegression<T> : GANDALFBase<T>
 
         _outputDimension = outputDimension;
 
-        // Regression head maps from leaf dimension to output dimension
+        // Regression head: a linear map of the GFLU representation (its bias is GANDALF's T0)
         _regressionHead = new FullyConnectedLayer<T>(
-            Options.LeafDimension,
+            NumFeatures,
             outputDimension,
             // Identity, stated rather than left to the default: FullyConnectedLayer resolves a null
             // activation to ReLU, which would clamp this regression head to non-negative outputs.
@@ -157,8 +156,8 @@ public class GANDALFRegression<T> : GANDALFBase<T>
     /// <returns>The training loss.</returns>
     public T TrainStep(Tensor<T> features, Tensor<T> targets, T learningRate)
     {
-        // Mean squared error differentiated on the tape through the head, the trees and the gating
-        // network. (This step used to compute the loss and call UpdateParameters with no gradients,
+        // Mean squared error differentiated on the tape through the head and the GFLU stages.
+        // (This step used to compute the loss and call UpdateParameters with no gradients,
         // so nothing ever trained.)
         return TrainWithTape(() =>
         {
