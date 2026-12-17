@@ -28870,7 +28870,7 @@ static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultGANDALFLayers(AiDotNet.Neura
 *REMOVED*override AiDotNet.MetaLearning.Algorithms.TETNPAlgorithm<T, TInput, TOutput>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
 override AiDotNet.MetaLearning.Algorithms.NeuralProcessBase<T, TInput, TOutput>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
 *REMOVED*AiDotNet.Diffusion.Audio.MelSpectrogram<T>.MelSpectrogram(int sampleRate = 22050, int nMels = 128, int nFft = 2048, int? hopLength = null, double fMin = 0, double? fMax = null, AiDotNet.Interfaces.IWindowFunction<T>? windowFunction = null, bool logMel = true, double refDb = 1, double minDb = -80, double? logOffset = null) -> void
-AiDotNet.Diffusion.Audio.MelSpectrogram<T>.MelSpectrogram(int sampleRate = 22050, int nMels = 128, int nFft = 2048, int? hopLength = null, double fMin = 0, double? fMax = null, AiDotNet.Interfaces.IWindowFunction<T>? windowFunction = null, bool logMel = true, double refDb = 1, double minDb = -80, double? logOffset = null, int? windowLength = null, bool center = true) -> void
+AiDotNet.Diffusion.Audio.MelSpectrogram<T>.MelSpectrogram(int sampleRate = 22050, int nMels = 128, int nFft = 2048, int? hopLength = null, double fMin = 0, double? fMax = null, AiDotNet.Interfaces.IWindowFunction<T>? windowFunction = null, bool logMel = true, double refDb = 1, double minDb = -80, double? logOffset = null, int? windowLength = null, bool center = true, AiDotNet.Diffusion.Audio.MelFilterNormalization normalization = AiDotNet.Diffusion.Audio.MelFilterNormalization.Slaney) -> void
 AiDotNet.Models.Options.TiDEOptions<T>.DecoderOutputDim.get -> int
 AiDotNet.Models.Options.TiDEOptions<T>.DecoderOutputDim.set -> void
 AiDotNet.Models.Options.TiDEOptions<T>.TemporalDecoderHiddenSize.get -> int
@@ -28880,3 +28880,7 @@ AiDotNet.Models.Options.TiDEOptions<T>.DropoutRate.set -> void
 override AiDotNet.Audio.MusicGen.MusicGenModel<T>.EnsureParametersReady() -> void
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultNHiTSLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int lookbackWindow = 48, int forecastHorizon = 24, int numStacks = 3, int numBlocksPerStack = 1, int hiddenSize = 512, int numHiddenLayers = 2, double dropout = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultNHiTSLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int lookbackWindow = 48, int forecastHorizon = 24, int numStacks = 3, int numBlocksPerStack = 1, int hiddenSize = 512, int numHiddenLayers = 2, double dropout = 0.1, int[]? poolingKernelSizes = null) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+AiDotNet.Diffusion.Audio.MelFilterNormalization
+AiDotNet.Diffusion.Audio.MelFilterNormalization.None = 2 -> AiDotNet.Diffusion.Audio.MelFilterNormalization
+AiDotNet.Diffusion.Audio.MelFilterNormalization.Slaney = 0 -> AiDotNet.Diffusion.Audio.MelFilterNormalization
+AiDotNet.Diffusion.Audio.MelFilterNormalization.UnitSum = 1 -> AiDotNet.Diffusion.Audio.MelFilterNormalization
