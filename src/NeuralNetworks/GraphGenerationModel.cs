@@ -373,6 +373,7 @@ public partial class GraphGenerationModel<T> : GraphModelLayoutBase<T>
     /// <returns>Tuple of (mean, log_variance) tensors for the latent distribution.</returns>
     public (Tensor<T> mean, Tensor<T> logVar) Encode(Tensor<T> nodeFeatures, Tensor<T> adjacencyMatrix)
     {
+        ValidateAdjacency(adjacencyMatrix, nameof(adjacencyMatrix));
         _cachedAdjacencyMatrix = adjacencyMatrix;
         return EncodePropagated(nodeFeatures, NormalizedPropagationMatrix(adjacencyMatrix));
     }
@@ -387,6 +388,8 @@ public partial class GraphGenerationModel<T> : GraphModelLayoutBase<T>
     /// </remarks>
     internal Tensor<T> NormalizedPropagationMatrix(Tensor<T> adjacencyMatrix)
     {
+        // Validated by the callers that receive an adjacency from outside (Encode, the training objective), not here:
+        // the training objective's step also calls this on the tape, where a host read would break replay.
         int numNodes = adjacencyMatrix.Shape[0];
         var withSelfLoops = Engine.TensorAdd(adjacencyMatrix, Engine.TensorEye<T>(numNodes));
         var degree = Engine.ReduceSum(withSelfLoops, new[] { 1 }, keepDims: true);              // [n, 1]
@@ -394,6 +397,27 @@ public partial class GraphGenerationModel<T> : GraphModelLayoutBase<T>
         // D^-1/2 Ã D^-1/2 = (d d^T) ⊙ Ã with d the inverse square-root degrees.
         var outer = Engine.TensorMatMul(inverseSqrtDegree, Engine.Reshape(inverseSqrtDegree, new[] { 1, numNodes }));
         return Engine.TensorMultiply(withSelfLoops, outer);
+    }
+
+    /// <summary>
+    /// Requires a square, finite, nonnegative (possibly weighted) adjacency: a negative weight can make a degree of
+    /// A + I zero or negative, and D̃^-1/2 is then undefined.
+    /// </summary>
+    internal void ValidateAdjacency(Tensor<T> adjacencyMatrix, string parameterName)
+    {
+        if (adjacencyMatrix is null) throw new ArgumentNullException(parameterName);
+        if (adjacencyMatrix.Rank != 2 || adjacencyMatrix.Shape[0] != adjacencyMatrix.Shape[1])
+            throw new ArgumentException(
+                $"The adjacency must be a square matrix; got shape [{string.Join(", ", adjacencyMatrix.Shape.ToArray())}].",
+                parameterName);
+        if (adjacencyMatrix.Length == 0) return;
+
+        bool hasNaN = Engine.TensorCountNonzero(Engine.TensorIsNan(adjacencyMatrix)) > 0;
+        double min = NumOps.ToDouble(Engine.TensorMinValue(adjacencyMatrix));
+        double max = NumOps.ToDouble(Engine.TensorMaxValue(adjacencyMatrix));
+        if (hasNaN || double.IsInfinity(min) || double.IsInfinity(max) || min < 0)
+            throw new ArgumentException(
+                "The adjacency must be finite and nonnegative; D^-1/2 (A + I) D^-1/2 is undefined otherwise.", parameterName);
     }
 
     /// <summary>
@@ -927,6 +951,7 @@ public partial class GraphGenerationModel<T> : GraphModelLayoutBase<T>
         }
 
         var adjacencyMatrix = expectedOutput;
+        ValidateAdjacency(adjacencyMatrix, nameof(expectedOutput));
         int latentDim = _meanWeights.Shape[1];
         var epsilon = DrawEpsilon(new[] { numNodes, latentDim });
         return new[]
@@ -945,7 +970,11 @@ public partial class GraphGenerationModel<T> : GraphModelLayoutBase<T>
                 AfterStep = () =>
                 {
                     _cachedAdjacencyMatrix = adjacencyMatrix;
-                    var restored = NormalizedPropagationMatrix(adjacencyMatrix);
+                    // The layers keep this matrix after the step, so it is allocated outside the step's arena, whose
+                    // storage is recycled when the step ends.
+                    Tensor<T> restored;
+                    using (AiDotNet.Tensors.Helpers.TensorArena.Suspend())
+                        restored = NormalizedPropagationMatrix(adjacencyMatrix);
                     foreach (var layer in Layers)
                     {
                         if (layer is IGraphConvolutionLayer<T> graphLayer)

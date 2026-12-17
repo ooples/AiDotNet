@@ -580,11 +580,20 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
         // The GAN's optimizers are the ones both updates step with: the discriminator's Train and the generator's
         // adversarial tape step both resolve each network's configured train optimizer. Without this they fell back
         // to each network's generic Adam (lr 1e-3, beta1 0.9), and a passed optimizer, or the GAN Adam default
-        // (lr 2e-4, beta1 0.5), was never used.
-        Generator.SetBaseTrainOptimizer(_generatorOptimizer);
-        Discriminator.SetBaseTrainOptimizer(_discriminatorOptimizer);
+        // (lr 2e-4, beta1 0.5), was never used. Only a caller's optimizer is installed as explicitly configured; the
+        // library default is adopted as a lazily defaulted optimizer, so an out-of-memory retry may still rebuild it
+        // as 8-bit, as for any defaulted optimizer.
+        InstallTrainOptimizer(Generator, _generatorOptimizer, explicitlyConfigured: generatorOptimizer is not null);
+        InstallTrainOptimizer(Discriminator, _discriminatorOptimizer, explicitlyConfigured: discriminatorOptimizer is not null);
 
         InitializeLayers();
+    }
+
+    private static void InstallTrainOptimizer(NeuralNetworkBase<T> network,
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer, bool explicitlyConfigured)
+    {
+        if (explicitlyConfigured) network.SetBaseTrainOptimizer(optimizer);
+        else network.AdoptConfiguredOptimizer(optimizer);
     }
 
     /// <summary>

@@ -42,10 +42,11 @@ public class AudioIssue3030Tests
         var v = Probe(6000, 16);
 
         // From sigma 0.5 on the 10-step schedule sigmas = 1 - i/10.
-        var next = StableAudioModel<double>.EulerStep(AiDotNetEngine.Current, x, v, 0.5, 10);
+        var next = AiDotNet.Audio.StableAudio.StableAudioModel<double>.EulerStep(AiDotNetEngine.Current, x, v, 0.5, 10);
 
         // diffusers 0.43 FlowMatchEulerDiscreteScheduler(sigmas=[1 - i/10]).step(v, t_5, x).prev_sample
-        // (its sigmas are float32, so the step is 0.4000000059604645 - 0.5).
+        // diffusers runs the step in float32 (it upcasts the sample to float32 and its sigmas are float32), so the
+        // reference carries float32 rounding (about 2e-8 here) and is compared to 6 places.
         double[] expected =
         {
             -0.9405672948324572, -0.6968644797156256, -0.07456265077787835, 0.5882482412974499, 0.9314701720725099,
@@ -53,7 +54,7 @@ public class AudioIssue3030Tests
             -0.2990513347183955, 0.3933315010542642, 0.8720215392172601, 0.8769516820951032, 0.40544337113491635,
             -0.2863379653952613,
         };
-        for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], next[i], 8);
+        for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], next[i], 6);
     }
 
     private static Tensor<double> ProbeSignal(int length, int sampleRate)
@@ -104,8 +105,9 @@ public class AudioIssue3030Tests
     }
 
     [Fact(Timeout = 60000)]
-    public void Mfcc_RejectsMoreCoefficientsThanMelBands()
+    public async Task Mfcc_RejectsMoreCoefficientsThanMelBands()
     {
+        await Task.Yield();
         // A DCT-II over 40 bands has 40 independent coefficients: c40 = 0 and c(80 - k) = -c(k).
         Assert.Throws<ArgumentOutOfRangeException>(() => new MfccExtractor<double>(new MfccOptions { NumCoefficients = 80, NumMels = 40 }));
     }
@@ -221,6 +223,8 @@ public class AudioIssue3030Tests
         await Task.Yield();
         var model = TinyAudioGen();
         var composite = Assert.IsAssignableFrom<AutoregressiveEncoderDecoderLayer<double>>(model.Layers[0]);
+        // Inference mode: the decoder's dropout would otherwise draw a different mask for each of the two decodes.
+        composite.SetTrainingMode(false);
         var embedding = composite.GetSubLayers().OfType<EmbeddingLayer<double>>().Last();
         var memory = composite.Encode(new Tensor<double>(new[] { 1, 5 }, new Vector<double>(new double[] { 3, 1, 4, 1, 5 })));
 

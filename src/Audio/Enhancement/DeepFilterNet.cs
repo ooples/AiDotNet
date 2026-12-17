@@ -1038,11 +1038,13 @@ public partial class DeepFilterNet<T> : AudioNeuralNetworkBase<T>, IAudioEnhance
         int availableBands = Math.Max(0, Math.Min(_numErbBands, enhanced.Shape[^1] - dfCoeffSize));
         if (coveredFrames > 0 && numBins > 0 && availableBands > 0)
         {
-            var bandOfBin = new int[numBins];
+            // The gains are indexed by the ERB bands the features were pooled over (ErbBandOfBin), so each bin takes
+            // its own band's gain, as on the native path.
+            var bandOfBin = ErbBandOfBin(numBins, _numErbBands);
             var hasGain = new int[coveredFrames * numBins];
             for (int bin = 0; bin < numBins; bin++)
             {
-                int erbBand = Math.Min(bin * _numErbBands / numBins, _numErbBands - 1);
+                int erbBand = bandOfBin[bin];
                 bandOfBin[bin] = Math.Min(erbBand, availableBands - 1);
                 if (erbBand < availableBands)
                 {
