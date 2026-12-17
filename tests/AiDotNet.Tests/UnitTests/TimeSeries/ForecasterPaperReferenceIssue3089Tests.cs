@@ -1,0 +1,90 @@
+using System;
+using System.Linq;
+using System.Reflection;
+using AiDotNet.Enums;
+using AiDotNet.Finance.Forecasting.Transformers;
+using AiDotNet.Models.Options;
+using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.TimeSeries;
+using Xunit;
+
+namespace AiDotNet.Tests.UnitTests.TimeSeries;
+
+/// <summary>
+/// Issue #3089. PatchTST (Nie et al. 2023, Sec. 3.1; PatchTST_backbone in yuqinie98/PatchTST) adds a learnable position
+/// encoding W_pos to the linear patch embedding and maps the flattened [N, d_model] encoding to the horizon with one
+/// Linear(N * d_model, H). The TFT's variable selection (Lim et al. 2021, Eqs. 6-8) is a softmax over the input
+/// variables, so with one variable its weight is exactly 1 and the selection network cannot move the forecast.
+/// </summary>
+public class ForecasterPaperReferenceIssue3089Tests
+{
+    private static PatchTST<double> CreatePatchTst()
+    {
+        var arch = new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression,
+            NetworkComplexity.Simple, inputSize: 1, outputSize: 2);
+        return new PatchTST<double>(arch, options: new PatchTSTOptions<double>
+        {
+            SequenceLength = 8, PredictionHorizon = 2, NumFeatures = 1, PatchSize = 4, Stride = 2,
+            NumLayers = 1, NumHeads = 2, ModelDimension = 4, FeedForwardDimension = 6, Dropout = 0,
+        });
+    }
+
+    private static Tensor<double> Series() => new(new[] { 3, 8, 1 },
+        new Vector<double>(Enumerable.Range(0, 24).Select(i => Math.Sin(0.3 + (0.75 * i))).ToArray()));
+
+    [Fact]
+    public void PatchTST_HeadIsTheFlattenHead()
+    {
+        var model = CreatePatchTst();
+        model.SetTrainingMode(false);
+        model.Predict(Series());
+
+        // N = (8 - 4) / 2 + 1 = 3 patches: Linear(3 * 4, 2) has 3 * 4 * 2 + 2 = 26 parameters (the per-patch head had 10).
+        Assert.Equal(26, model.Layers[^1].ParameterCount);
+        Assert.IsType<FlattenLayer<double>>(model.Layers[^2]);
+    }
+
+    [Fact]
+    public void PatchTST_PositionEncodingReachesTheForecast()
+    {
+        var model = CreatePatchTst();
+        model.SetTrainingMode(false);
+        var x = Series();
+        var before = model.Predict(x).ToArray();
+
+        var position = Assert.IsType<LearnedPositionalEmbeddingLayer<double>>(model.Layers[1]);
+        int n = (int)position.ParameterCount;
+        position.SetParameters(new Vector<double>(Enumerable.Range(0, n).Select(i => 0.5 * Math.Cos(i)).ToArray()));
+        var after = model.Predict(x).ToArray();
+
+        Assert.True(before.Zip(after, (a, b) => Math.Abs(a - b)).Max() > 1e-6);
+    }
+
+    [Fact]
+    public void TFT_SelectionWeightOfTheSingleVariableIsOne()
+    {
+        var model = new TemporalFusionTransformer<double>(new TemporalFusionTransformerOptions<double>
+        {
+            LookbackWindow = 6, ForecastHorizon = 2, HiddenSize = 4, NumAttentionHeads = 2, NumLayers = 1,
+            DropoutRate = 0, UseVariableSelection = true,
+        });
+        var flags = BindingFlags.NonPublic | BindingFlags.Instance;
+        var forward = model.GetType().GetMethod("ForwardBatch", flags) ?? throw new MissingMethodException("ForwardBatch");
+        var x = new Tensor<double>(new[] { 2, 6 },
+            new Vector<double>(Enumerable.Range(0, 12).Select(i => Math.Sin(0.3 + (0.75 * i))).ToArray()));
+        var before = ((Tensor<double>)(forward.Invoke(model, new object[] { x, 2, 6 }) ?? throw new InvalidOperationException())).ToArray();
+
+        object select = model.GetType().GetField("_vsnSelectGrn", flags)?.GetValue(model)
+            ?? throw new MissingFieldException("_vsnSelectGrn");
+        var countProperty = select.GetType().GetProperty("ParameterCount") ?? throw new MissingMemberException("ParameterCount");
+        int n = Convert.ToInt32(countProperty.GetValue(select));
+        var setParameters = select.GetType().GetMethod("SetParameters") ?? throw new MissingMethodException("SetParameters");
+        setParameters.Invoke(select, new object[] { new Vector<double>(Enumerable.Range(0, n).Select(i => 0.2 * Math.Sin(i)).ToArray()) });
+        var after = ((Tensor<double>)(forward.Invoke(model, new object[] { x, 2, 6 }) ?? throw new InvalidOperationException())).ToArray();
+
+        // The forecast moved by 0.37 at HiddenSize 4 when the selection was a softmax over hidden units.
+        Assert.True(before.Zip(after, (a, b) => Math.Abs(a - b)).Max() < 1e-12);
+    }
+}
