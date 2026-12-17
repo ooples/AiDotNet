@@ -3204,14 +3204,15 @@ public static partial class LayerHelper<T>
         // Input layer
         yield return new InputLayer<T>(inputSize);
 
-        // Quantum layers with measurement. QuantumLayer outputs quantumDim values regardless of its
-        // outputSize parameter, so a dense layer projects each measurement back to hiddenSize before
-        // the next quantum layer.
+        // Quantum layers. QuantumLayer outputs quantumDim values regardless of its outputSize parameter, so a
+        // dense layer projects each measurement back to hiddenSize before the next quantum layer.
+        // QuantumLayer already measures: its output is the Born distribution |U psi|^2. A MeasurementLayer
+        // after it (as this stack used to have) treats those probabilities as amplitudes and squares them
+        // again, p_i^2 / sum_j p_j^2, which is not the circuit's distribution.
         int quantumInput = inputSize;
         for (int block = 0; block < numQuantumLayers; block++)
         {
             yield return new QuantumLayer<T>(quantumInput, quantumDim, numQubits);
-            yield return new MeasurementLayer<T>(quantumDim);
             if (block < numQuantumLayers - 1)
             {
                 yield return new DenseLayer<T>(
@@ -11901,19 +11902,28 @@ public static partial class LayerHelper<T>
         => CreateDefaultSPLADELayers(vocabSize: vocabSize, embeddingDimension: embeddingDimension, maxSequenceLength: maxSequenceLength, numLayers: numLayers, numHeads: numHeads, feedForwardDim: feedForwardDim);
 
     /// <summary>
-    /// Creates default layers for a Matryoshka Representation Learning (MRL) model.
+    /// Creates default layers for a Matryoshka Representation Learning (MRL) model whose encoder is
+    /// <paramref name="hiddenDimension"/> wide.
     /// </summary>
+    /// <param name="vocabSize">Vocabulary size.</param>
+    /// <param name="maxEmbeddingDimension">The widest nested embedding; the final projection's output width.</param>
+    /// <param name="maxSequenceLength">Maximum sequence length.</param>
+    /// <param name="numLayers">Number of transformer encoder layers.</param>
+    /// <param name="numHeads">Attention heads per encoder layer.</param>
+    /// <param name="feedForwardDim">Feed-forward width of each encoder layer.</param>
+    /// <param name="hiddenDimension">Encoder width.</param>
     public static IEnumerable<ILayer<T>> CreateDefaultMRLLayers(
         int vocabSize = 30522,
         int maxEmbeddingDimension = 1536,
         int maxSequenceLength = 512,
         int numLayers = 12,
         int numHeads = 12,
-        int feedForwardDim = 3072)
+        int feedForwardDim = 3072,
+        int hiddenDimension = 768)
     {
-        // 1. Base Encoder
-        yield return new EmbeddingLayer<T>(vocabSize, 768);
-        yield return new PositionalEncodingLayer<T>(maxSequenceLength, 768);
+        // 1. Base Encoder. hiddenDimension is the encoder width; it was hard-coded to BERT-base's 768.
+        yield return new EmbeddingLayer<T>(vocabSize, hiddenDimension);
+        yield return new PositionalEncodingLayer<T>(maxSequenceLength, hiddenDimension);
         for (int i = 0; i < numLayers; i++)
         {
             yield return new TransformerEncoderLayer<T>( numHeads, feedForwardDim);
@@ -31964,8 +31974,11 @@ public static partial class LayerHelper<T>
         int maxSeqLength = 512)
     {
         yield return new EmbeddingLayer<T>(vocabSize, modelDimension);
+        // Falcon Mamba RMS-normalizes B, C and the time-step input inside the mixer (HF mixer_rms_eps = 1e-6); it
+        // used to build plain Mamba blocks, so its logits equalled Mamba's (#3020).
         for (int i = 0; i < numLayers; i++)
-            yield return new MambaBlock<T>(maxSeqLength, modelDimension, stateDimension, expandFactor);
+            yield return new MambaBlock<T>(maxSeqLength, modelDimension, stateDimension, expandFactor,
+                selectionNormEpsilon: 1e-6);
         yield return new LayerNormalizationLayer<T>();
         yield return new DenseLayer<T>(vocabSize, (IActivationFunction<T>?)null);
     }
@@ -32286,8 +32299,16 @@ public static partial class LayerHelper<T>
             blocks[i] = new Mamba2Block<T>(maxSeqLength, modelDimension, stateDimension, numHeads);
             isAttn[i] = attentionInterval > 0 && (i + 1) % attentionInterval == 0;
         }
-        yield return new HybridBlockScheduler<T>(maxSeqLength, blocks, isAttn,
+        var scheduler = new HybridBlockScheduler<T>(maxSeqLength, blocks, isAttn,
             HybridSchedulePattern.ZambaStyle, modelDimension);
+
+        // Zamba2's shared attention + MLP block at the flagged positions, with per-invocation LoRA adapters
+        // (HF Zamba2Config defaults: adapter rank 128, MLP width 4D). It used to be missing: the flags did nothing.
+        // Only when some position uses it: with no flagged position (attentionInterval > numLayers, or 0) the shared
+        // block's tensors would be allocated and never read.
+        if (Array.IndexOf(isAttn, true) >= 0)
+            scheduler.EnableSharedAttention(numHeads, Math.Min(128, modelDimension), 4 * modelDimension);
+        yield return scheduler;
 
         yield return new LayerNormalizationLayer<T>();
         yield return new DenseLayer<T>(vocabSize, (IActivationFunction<T>?)null);

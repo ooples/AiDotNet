@@ -263,11 +263,25 @@ namespace AiDotNet.NeuralNetworks
             if (string.IsNullOrWhiteSpace(text))
                 return new Vector<T>(_embeddingDimension);
 
-            var tokenizer = _tokenizer ?? (_fallbackTokenizer ??= Tokenization.LanguageModelTokenizerFactory.CreateForBackbone(LanguageModelBackbone.OPT));
-            var tokenResult = tokenizer.Encode(text);
-            var tokens = tokenResult.TokenIds.Take(_maxSequenceLength).ToList();
-
+            var tokens = EncodeTokenIds(text, addSpecialTokens: true).Take(_maxSequenceLength).ToList();
             if (tokens.Count == 0) tokens.Add(0);
+
+            return EmbedTokenIds(tokens, 0, tokens.Count);
+        }
+
+        /// <summary>
+        /// The tokenizer's ids for <paramref name="text"/>, with out-of-vocabulary ids mapped to 0 (the unknown id).
+        /// Not truncated: the caller fits the ids to <see cref="MaxTokens"/>.
+        /// </summary>
+        /// <param name="text">The text to encode.</param>
+        /// <param name="addSpecialTokens">Whether the tokenizer wraps the ids in its special-token template (BERT's
+        /// <c>[CLS] ... [SEP]</c>); false returns the content ids alone, for a caller that builds one template around
+        /// several parts.</param>
+        protected List<int> EncodeTokenIds(string text, bool addSpecialTokens)
+        {
+            var tokenizer = _tokenizer ?? (_fallbackTokenizer ??= Tokenization.LanguageModelTokenizerFactory.CreateForBackbone(LanguageModelBackbone.OPT));
+            var tokens = tokenizer.Encode(text, new Tokenization.Models.EncodingOptions { AddSpecialTokens = addSpecialTokens })
+                .TokenIds.ToList();
 
             // OOV protection: ensure token IDs are within vocabulary bounds
             for (int i = 0; i < tokens.Count; i++)
@@ -278,10 +292,43 @@ namespace AiDotNet.NeuralNetworks
                 }
             }
 
-            var inputTensor = new Tensor<int>(tokens.ToArray(), new[] { 1, tokens.Count }).Cast<T>();
+            return tokens;
+        }
 
+        /// <summary>
+        /// Encodes one token sequence and pools the token states from position <paramref name="poolStart"/> on, so a
+        /// prefix (an instruction, say) conditions the pooled tokens through attention without being pooled itself.
+        /// </summary>
+        /// <param name="tokenIds">The token ids, at most <see cref="MaxTokens"/> of them.</param>
+        /// <param name="poolStart">The first position the pooling covers; earlier positions are excluded.</param>
+        /// <param name="poolCount">How many positions from <paramref name="poolStart"/> on are pooled; later positions
+        /// (a template's closing <c>[SEP]</c>, say) are excluded too.</param>
+        protected Vector<T> EmbedTokenIds(IReadOnlyList<int> tokenIds, int poolStart, int poolCount)
+        {
+            if (tokenIds is null) throw new ArgumentNullException(nameof(tokenIds));
+            int count = tokenIds.Count;
+            if (poolStart < 0 || poolStart >= count)
+                throw new ArgumentOutOfRangeException(nameof(poolStart), "At least one token must be pooled.");
+            if (poolCount < 1 || poolCount > count - poolStart)
+                throw new ArgumentOutOfRangeException(nameof(poolCount), poolCount,
+                    $"Pool between 1 and {count - poolStart} positions from position {poolStart}.");
+
+            var inputTensor = new Tensor<int>(tokenIds.ToArray(), new[] { 1, count }).Cast<T>();
             var output = Predict(inputTensor);
-            return PoolOutput(output);
+            if (poolStart == 0 && poolCount == count)
+                return PoolOutput(output);
+
+            int dim = output.Shape[output.Shape.Length - 1];
+            // Excluding the prefix needs one state per token. A graph that pools its own output (a global pooling layer
+            // at the end) has already mixed the prefix states into its single vector, which cannot be undone here.
+            if (output.Length != (long)count * dim)
+                throw new NotSupportedException(
+                    $"{GetType().Name} cannot pool positions {poolStart}..{poolStart + poolCount - 1} alone: its model returns an output of shape " +
+                    $"[{string.Join(", ", output._shape)}] for {count} tokens, not one {dim}-wide state per token. A model " +
+                    "that pools inside its own layers already includes the prefix (the instruction) in the pool; give it " +
+                    "per-token outputs, or embed without an instruction.");
+            var states = Engine.Reshape(output, new[] { count, dim });
+            return PoolOutput(Engine.TensorNarrow(states, 0, poolStart, poolCount).Contiguous());
         }
 
         /// <inheritdoc/>
