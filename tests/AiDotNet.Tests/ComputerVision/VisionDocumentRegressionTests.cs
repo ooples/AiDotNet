@@ -193,4 +193,60 @@ public class VisionDocumentRegressionTests
         for (int i = 0; i < x.Length; i++)
             Assert.True(Math.Abs(x[i] - y[i]) < 1e-12, $"element {i}: {x[i]} vs {y[i]}");
     }
+
+    [Theory]
+    [InlineData(false, new[] { 16, 72, 88, 96, 240, 240, 120, 144, 288, 576, 576 }, new[] { 3, 3, 3, 5, 5, 5, 5, 5, 5, 5, 5 })]
+    [InlineData(true, new[] { 16, 64, 72, 72, 120, 120, 240, 200, 184, 184, 480, 672, 672, 960, 960 },
+        new[] { 3, 3, 3, 5, 5, 5, 3, 3, 3, 3, 3, 3, 5, 5, 5 })]
+    public void MobileNetV3_DepthwiseWidthsAndKernels_MatchTorchvision(bool large, int[] expanded, int[] kernels)
+    {
+        // Expected: the depthwise convolution of every InvertedResidual in torchvision's mobilenet_v3_small / _large
+        // (Howard et al. 2019, Tables 1 and 2): out_channels and kernel_size.
+        var arch = new NeuralNetworkArchitecture<double>(InputType.ThreeDimensional, NeuralNetworkTaskType.MultiClassClassification,
+            inputHeight: 224, inputWidth: 224, inputDepth: 3, outputSize: 10);
+        var net = new MobileNetV3Network<double>(arch, large ? MobileNetV3Configuration.CreateLarge(10) : MobileNetV3Configuration.CreateSmall(10));
+        net.Predict(new Tensor<double>(new[] { 1, 3, 224, 224 }));
+        var blocks = net.Layers.OfType<InvertedResidualBlock<double>>().ToList();
+        Assert.Equal(expanded.Length, blocks.Count);
+        for (int i = 0; i < blocks.Count; i++)
+        {
+            var dw = (ConvolutionalLayer<double>)(typeof(InvertedResidualBlock<double>).GetField("_dwConv", BindingFlags.NonPublic | BindingFlags.Instance)
+                ?.GetValue(blocks[i]) ?? throw new InvalidOperationException("_dwConv not found"));
+            Assert.Equal(expanded[i], dw.OutputDepth);
+            Assert.Equal(kernels[i], blocks[i].KernelSize);
+            Assert.Equal(kernels[i], dw.GetFilters().Shape[2]);
+        }
+    }
+
+    [Fact(Timeout = 300000)]
+    public async System.Threading.Tasks.Task CapsuleNetwork_Predict_DecoderReadsOnlyTheLongestDigitCapsule()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        // Sabour et al. 2017, Sec. 4.1: the reconstruction network reads the digit capsules with every capsule but the
+        // selected one (the longest, at inference) masked to zero.
+        var net = new CapsuleNetwork<double>();
+        net.SetTrainingMode(false);
+        var rng = new Random(9);
+        var x = new Tensor<double>(new[] { 1, 1, 28, 28 });
+        for (int i = 0; i < x.Length; i++) x[i] = rng.NextDouble();
+        var predicted = net.Predict(x);
+
+        Tensor<double> h = x;
+        for (int k = 0; k < 3; k++) h = net.Layers[k].Forward(h);
+        var capsules = h.ToArray();
+        Assert.Equal(160, capsules.Length);
+        int best = Enumerable.Range(0, 10).OrderByDescending(c => Enumerable.Range(0, 16).Sum(d => capsules[c * 16 + d] * capsules[c * 16 + d])).First();
+        var masked = capsules.Select((v, i) => i / 16 == best ? v : 0.0).ToArray();
+        var expected = net.Layers[3].Forward(new Tensor<double>(h.Shape.ToArray(), new Vector<double>(masked)));
+        var unmasked = net.Layers[3].Forward(h);
+
+        Assert.Equal(expected.Length, predicted.Length);
+        double gapToUnmasked = 0;
+        for (int i = 0; i < expected.Length; i++)
+        {
+            Assert.True(Math.Abs(expected[i] - predicted[i]) < 1e-10, $"pixel {i}: {expected[i]} vs {predicted[i]}");
+            gapToUnmasked = Math.Max(gapToUnmasked, Math.Abs(unmasked[i] - predicted[i]));
+        }
+        Assert.True(gapToUnmasked > 0, "the masked reconstruction should differ from the unmasked one");
+    }
 }

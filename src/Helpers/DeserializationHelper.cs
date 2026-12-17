@@ -2493,24 +2493,25 @@ public static class DeserializationHelper
         else if (genericDef == typeof(AiDotNet.NeuralNetworks.Layers.InvertedResidualBlock<>) ||
                  (openGenericType.FullName != null && openGenericType.FullName.EndsWith(".NeuralNetworks.Layers.InvertedResidualBlock`1")))
         {
-            // InvertedResidualBlock(int inChannels, int outChannels, int inputHeight, int inputWidth, int expansionRatio, int stride, bool useSE, int seRatio, IActivationFunction<T>?)
-            int inChannels = TryGetInt(additionalParams, "InChannels") ?? (inputShape.Length > 1 ? inputShape[1] : inputShape[0]);
+            // InvertedResidualBlock(int outChannels, int expansionRatio, int stride, bool useSE, int seRatio,
+            // IActivationFunction<T>? activationFunction, int kernelSize, int expandedChannels) — lazy ctor; the input
+            // width and spatial dims are resolved on first Forward.
             int outChannels = TryGetInt(additionalParams, "OutChannels") ?? (outputShape.Length > 1 ? outputShape[1] : outputShape[0]);
-            int inputHeight = inputShape.Length > 2 ? inputShape[2] : 1;
-            int inputWidth = inputShape.Length > 3 ? inputShape[3] : 1;
             int expansionRatio = TryGetInt(additionalParams, "ExpansionRatio") ?? 6;
             int stride = TryGetInt(additionalParams, "Stride") ?? 1;
             bool useSE = TryGetBool(additionalParams, "UseSE") ?? false;
             int seRatio = TryGetInt(additionalParams, "SERatio") ?? 4;
+            int kernelSize = TryGetInt(additionalParams, "KernelSize") ?? 3;
+            int expandedChannels = TryGetInt(additionalParams, "ExpandedChannels") ?? 0;
 
             var activationFuncType = typeof(IActivationFunction<>).MakeGenericType(typeof(T));
-            var ctor = type.GetConstructor(new Type[] { typeof(int), typeof(int), typeof(int), typeof(int), typeof(int), typeof(int), typeof(bool), typeof(int), activationFuncType });
+            var ctor = type.GetConstructor(new Type[] { typeof(int), typeof(int), typeof(int), typeof(bool), typeof(int), activationFuncType, typeof(int), typeof(int) });
             if (ctor is null)
             {
                 throw new MissingLayerCtorException($"Cannot find InvertedResidualBlock constructor.");
             }
             object? activation = TryCreateActivationInstance(additionalParams, "ScalarActivationType", activationFuncType);
-            instance = ctor.Invoke(new object?[] { inChannels, outChannels, inputHeight, inputWidth, expansionRatio, stride, useSE, seRatio, activation });
+            instance = ctor.Invoke(new object?[] { outChannels, expansionRatio, stride, useSE, seRatio, activation, kernelSize, expandedChannels });
         }
         else if (genericDef == typeof(AiDotNet.NeuralNetworks.Layers.BottleneckBlock<>) ||
                  (openGenericType.FullName != null && openGenericType.FullName.EndsWith(".NeuralNetworks.Layers.BottleneckBlock`1")))

@@ -28543,3 +28543,7 @@ static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultMQCNNLayers(int lookbackWind
 *REMOVED*AiDotNet.NeuralNetworks.Layers.MaxPoolingLayer<T>.MaxPoolingLayer(int poolSize, int stride) -> void
 AiDotNet.NeuralNetworks.Layers.MaxPoolingLayer<T>.MaxPoolingLayer(int poolSize, int stride, int padding = 0) -> void
 AiDotNet.NeuralNetworks.Layers.MaxPoolingLayer<T>.Padding.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Layers.InvertedResidualBlock<T>.InvertedResidualBlock(int outChannels, int expansionRatio = 6, int stride = 1, bool useSE = false, int seRatio = 4, AiDotNet.Interfaces.IActivationFunction<T>? activationFunction = null) -> void
+AiDotNet.NeuralNetworks.Layers.InvertedResidualBlock<T>.InvertedResidualBlock(int outChannels, int expansionRatio = 6, int stride = 1, bool useSE = false, int seRatio = 4, AiDotNet.Interfaces.IActivationFunction<T>? activationFunction = null, int kernelSize = 3, int expandedChannels = 0) -> void
+AiDotNet.NeuralNetworks.Layers.InvertedResidualBlock<T>.KernelSize.get -> int
+AiDotNet.NeuralNetworks.Layers.InvertedResidualBlock<T>.ExpandedChannels.get -> int

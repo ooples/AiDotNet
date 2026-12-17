@@ -5453,11 +5453,12 @@ public static partial class LayerHelper<T>
         {
             yield return new InvertedResidualBlock<T>(
                 outChannels: block.outChannels,
-                expansionRatio: block.expansion,
                 stride: block.stride,
                 useSE: block.useSE,
                 seRatio: 4,
-                activationFunction: block.useHardSwish ? new HardSwishActivation<T>() : new ReLUActivation<T>());
+                activationFunction: block.useHardSwish ? new HardSwishActivation<T>() : new ReLUActivation<T>(),
+                kernelSize: block.kernelSize,
+                expandedChannels: block.expandedChannels);
 
             // Update dimensions after block
             currentHeight = (currentHeight + block.stride - 1) / block.stride;
@@ -5511,48 +5512,52 @@ public static partial class LayerHelper<T>
     /// <summary>
     /// Gets MobileNetV3-Large block configurations.
     /// </summary>
-    private static IEnumerable<(int outChannels, int expansion, int stride, bool useSE, bool useHardSwish)> GetMobileNetV3LargeBlocks(double alpha)
+    private static IEnumerable<(int outChannels, int expandedChannels, int kernelSize, int stride, bool useSE, bool useHardSwish)> GetMobileNetV3LargeBlocks(double alpha)
     {
-        // MobileNetV3-Large inverted residual block configuration
+        // MobileNetV3-Large, Howard et al. 2019 Table 1 (torchvision mobilenet_v3_large's InvertedResidualConfig):
+        // out, exp size, kernel, stride, SE, hard-swish. The exp size is stored as a width, not a ratio of the input.
+        int S(int channels) => MakeScaledChannels(channels, alpha);
         return new[]
         {
-            (MakeScaledChannels(16, alpha), 1, 1, false, false),
-            (MakeScaledChannels(24, alpha), 4, 2, false, false),
-            (MakeScaledChannels(24, alpha), 3, 1, false, false),
-            (MakeScaledChannels(40, alpha), 3, 2, true, false),
-            (MakeScaledChannels(40, alpha), 3, 1, true, false),
-            (MakeScaledChannels(40, alpha), 3, 1, true, false),
-            (MakeScaledChannels(80, alpha), 6, 2, false, true),
-            (MakeScaledChannels(80, alpha), 2, 1, false, true),
-            (MakeScaledChannels(80, alpha), 2, 1, false, true),
-            (MakeScaledChannels(80, alpha), 2, 1, false, true),
-            (MakeScaledChannels(112, alpha), 6, 1, true, true),
-            (MakeScaledChannels(112, alpha), 6, 1, true, true),
-            (MakeScaledChannels(160, alpha), 6, 2, true, true),
-            (MakeScaledChannels(160, alpha), 6, 1, true, true),
-            (MakeScaledChannels(160, alpha), 6, 1, true, true)
+            (S(16), S(16), 3, 1, false, false),
+            (S(24), S(64), 3, 2, false, false),
+            (S(24), S(72), 3, 1, false, false),
+            (S(40), S(72), 5, 2, true, false),
+            (S(40), S(120), 5, 1, true, false),
+            (S(40), S(120), 5, 1, true, false),
+            (S(80), S(240), 3, 2, false, true),
+            (S(80), S(200), 3, 1, false, true),
+            (S(80), S(184), 3, 1, false, true),
+            (S(80), S(184), 3, 1, false, true),
+            (S(112), S(480), 3, 1, true, true),
+            (S(112), S(672), 3, 1, true, true),
+            (S(160), S(672), 5, 2, true, true),
+            (S(160), S(960), 5, 1, true, true),
+            (S(160), S(960), 5, 1, true, true)
         };
     }
 
     /// <summary>
     /// Gets MobileNetV3-Small block configurations.
     /// </summary>
-    private static IEnumerable<(int outChannels, int expansion, int stride, bool useSE, bool useHardSwish)> GetMobileNetV3SmallBlocks(double alpha)
+    private static IEnumerable<(int outChannels, int expandedChannels, int kernelSize, int stride, bool useSE, bool useHardSwish)> GetMobileNetV3SmallBlocks(double alpha)
     {
-        // MobileNetV3-Small inverted residual block configuration
+        // MobileNetV3-Small, Howard et al. 2019 Table 2 (torchvision mobilenet_v3_small's InvertedResidualConfig):
+        // out, exp size, kernel, stride, SE, hard-swish. Blocks 4-11 use 5x5 depthwise kernels.
+        int S(int channels) => MakeScaledChannels(channels, alpha);
         return new[]
         {
-            (MakeScaledChannels(16, alpha), 1, 2, true, false),
-            (MakeScaledChannels(24, alpha), 4, 2, false, false),
-            (MakeScaledChannels(24, alpha), 11, 1, false, false),
-            (MakeScaledChannels(40, alpha), 4, 2, true, true),
-            (MakeScaledChannels(40, alpha), 6, 1, true, true),
-            (MakeScaledChannels(40, alpha), 6, 1, true, true),
-            (MakeScaledChannels(48, alpha), 3, 1, true, true),
-            (MakeScaledChannels(48, alpha), 3, 1, true, true),
-            (MakeScaledChannels(96, alpha), 6, 2, true, true),
-            (MakeScaledChannels(96, alpha), 6, 1, true, true),
-            (MakeScaledChannels(96, alpha), 6, 1, true, true)
+            (S(16), S(16), 3, 2, true, false),
+            (S(24), S(72), 3, 2, false, false),
+            (S(24), S(88), 3, 1, false, false),
+            (S(40), S(96), 5, 2, true, true),
+            (S(40), S(240), 5, 1, true, true),
+            (S(40), S(240), 5, 1, true, true),
+            (S(48), S(120), 5, 1, true, true),
+            (S(48), S(144), 5, 1, true, true),
+            (S(96), S(288), 5, 2, true, true),
+            (S(96), S(576), 5, 1, true, true),
+            (S(96), S(576), 5, 1, true, true)
         };
     }
 
@@ -9737,11 +9742,12 @@ public static partial class LayerHelper<T>
             var block = blocks[i];
             yield return new InvertedResidualBlock<T>(
                 outChannels: block.outChannels,
-                expansionRatio: block.expansion,
                 stride: i >= RvmDilatedBlockStart ? 1 : block.stride,
                 useSE: block.useSE,
                 seRatio: 4,
-                activationFunction: block.useHardSwish ? new HardSwishActivation<T>() : new ReLUActivation<T>());
+                activationFunction: block.useHardSwish ? new HardSwishActivation<T>() : new ReLUActivation<T>(),
+                kernelSize: block.kernelSize,
+                expandedChannels: block.expandedChannels);
         }
 
         int encoderDepth = MakeScaledChannels(960, alpha);
