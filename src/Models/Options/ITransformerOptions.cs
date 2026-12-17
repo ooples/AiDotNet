@@ -172,6 +172,11 @@ public class ITransformerOptions<T> : ModelOptions
     /// Gets or sets the learning rate.
     /// Default: 5e-4, the middle of the rates Liu et al. 2024 search (1e-3, 5e-4, 1e-4).
     /// </summary>
+    /// <value>The optimizer's initial step size; must be finite and positive. Default is 5e-4.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> How big a step training takes when it adjusts the weights. Too large and training
+    /// can diverge; too small and it learns slowly. The default is from the range the iTransformer paper searched.</para>
+    /// </remarks>
     public double LearningRate { get; set; } = 5e-4;
 
     #endregion

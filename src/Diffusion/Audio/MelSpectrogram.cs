@@ -260,6 +260,11 @@ public partial class MelSpectrogram<T>
     /// </remarks>
     public Tensor<T> Forward(Tensor<T> signal)
     {
+        // Uncentered framing needs one whole nFft frame (librosa stft(center=False) raises otherwise); the STFT would
+        // otherwise reflect-fill the missing samples and return coefficients for a frame that does not exist.
+        if (!_center && signal is not null && signal.Shape[signal.Rank - 1] < _nFft)
+            throw new ArgumentException(
+                $"An uncentered spectrogram needs at least nFft = {_nFft} samples; got {signal.Shape[signal.Rank - 1]}.", nameof(signal));
         // Try GPU-accelerated path using IEngine.MelSpectrogram. The fused kernel always centers its frames, so
         // uncentered framing (center = false) takes the STFT path, which honors it.
         if (Engine.SupportsGpu && _center)

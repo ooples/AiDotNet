@@ -71,6 +71,11 @@ public class TiDEOptions<T> : TimeSeriesRegressionOptions<T>
 
     /// <summary>Hidden width of the temporal decoder, the residual block applied to every horizon step.</summary>
     /// <value>Default is 32 (Darts <c>temporal_decoder_hidden</c>).</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> After the decoder produces a small vector for each future step, one shared network
+    /// turns each vector into that step's forecast. This is the width of its hidden layer: wider can model more
+    /// complex step-to-forecast mappings, at the cost of more weights. The same network is reused for every step.</para>
+    /// </remarks>
     public int TemporalDecoderHiddenSize { get; set; } = 32;
 
     /// <summary>Dropout probability after the second dense layer of each residual block, during training.</summary>
