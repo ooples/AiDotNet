@@ -287,4 +287,25 @@ public class VisionDocumentRegressionTests
         Assert.Equal(expected.Length, scores.Length);
         for (int i = 0; i < expected.Length; i++) Assert.True(Math.Abs(expected[i] - scores[i]) < 1e-6, $"{i}: {scores[i]} vs {expected[i]}");
     }
+
+    [Fact(Timeout = 600000)]
+    public async System.Threading.Tasks.Task SwinTinyBackbone_LayoutMatchesTransformersSwinModel()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        // transformers SwinModel(SwinConfig()) (Swin-T: embed 96, depths 2/2/6/2, heads 3/6/12/24, window 7) has
+        // 27,519,354 parameters, 1,536 of them in the final LayerNorm this backbone leaves to its neck: 27,517,818.
+        // The count pins the stage widths (blocks at 96/192/384/768), the patch-embedding and merge LayerNorms and the
+        // bias-free merge reductions.
+        var swin = new AiDotNet.ComputerVision.Detection.Backbones.SwinTransformer<double>(
+            new AiDotNet.ComputerVision.Detection.Backbones.SwinTransformerOptions());
+        var x = new Tensor<double>(new[] { 1, 3, 224, 224 });
+        var rng = new Random(5);
+        for (int i = 0; i < x.Length; i++) x[i] = rng.NextDouble();
+        var features = swin.ExtractFeatures(x);
+        Assert.Equal(new[] { 1, 96, 56, 56 }, features[0].Shape.ToArray());
+        Assert.Equal(new[] { 1, 192, 28, 28 }, features[1].Shape.ToArray());
+        Assert.Equal(new[] { 1, 384, 14, 14 }, features[2].Shape.ToArray());
+        Assert.Equal(new[] { 1, 768, 7, 7 }, features[3].Shape.ToArray());
+        Assert.Equal(27517818, swin.GetParameters().Length);
+    }
 }
