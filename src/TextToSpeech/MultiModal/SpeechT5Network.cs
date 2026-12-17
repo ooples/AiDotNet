@@ -110,10 +110,12 @@ internal sealed class SpeechT5SpeechEncoderPrenet<T>
         if (mask is not null)
         {
             if (mask.Length != count) throw new ArgumentException($"The mask covers {mask.Length} frames, the features {count}.", nameof(mask));
-            var unmasked = new Tensor<T>(new[] { count, d });
-            var put = new Tensor<T>(new[] { count, d });
-            for (int t = 0; t < count; t++)
-                for (int k = 0; k < d; k++) (mask[t] ? put : unmasked)[t, k] = NumOps.One;
+            var unmaskedValues = new T[count * d];
+            var putValues = new T[count * d];
+            T one = NumOps.One;
+            for (int t = 0; t < count; t++) (mask[t] ? putValues : unmaskedValues).AsSpan(t * d, d).Fill(one);
+            var unmasked = new Tensor<T>(unmaskedValues, new[] { count, d });
+            var put = new Tensor<T>(putValues, new[] { count, d });
             var emb = _engine.TensorBroadcastTo(_engine.Reshape(IndexTtsOps.Value(MaskEmbedding), new[] { 1, d }), new[] { count, d });
             x = _engine.TensorAdd(_engine.TensorMultiply(x, unmasked), _engine.TensorMultiply(emb, put));
         }

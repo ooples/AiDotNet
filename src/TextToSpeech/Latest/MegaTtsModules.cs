@@ -44,13 +44,14 @@ internal sealed class MegaTtsAttention<T>
         var scores = _engine.BatchMatMul(q, _engine.TensorPermute(Part(1), new[] { 0, 2, 1 }));
         if (causal || keyPadding is not null)
         {
-            var bias = new Tensor<T>(new[] { b * Heads, t, t });
+            var biasValues = new T[b * Heads * t * t];
             var negative = NumOps.FromDouble(double.NegativeInfinity);
             for (int i = 0; i < b; i++)
                 for (int n = 0; n < Heads; n++)
                     for (int r = 0; r < t; r++)
                         for (int c = 0; c < t; c++)
-                            if ((causal && c > r) || (keyPadding is not null && keyPadding[i, c])) bias[i * Heads + n, r, c] = negative;
+                            if ((causal && c > r) || (keyPadding is not null && keyPadding[i, c])) biasValues[((i * Heads + n) * t + r) * t + c] = negative;
+            var bias = new Tensor<T>(biasValues, new[] { b * Heads, t, t });
             scores = _engine.TensorAdd(scores, bias);
         }
         var context = _engine.BatchMatMul(_engine.Softmax(scores, axis: 2), Part(2));
@@ -249,10 +250,12 @@ internal sealed class MegaTtsDurationPredictor<T>
     {
         var ops = MathHelper.GetNumericOperations<T>();
         int b = x.Shape[0], l = x.Shape[1];
-        var keep = new Tensor<T>(new[] { b, l, 1 });
+        var keepValues = new T[b * l];
+        T one = ops.One;
         for (int i = 0; i < b; i++)
             for (int j = 0; j < l; j++)
-                if (!padding[i, j]) keep[i, j, 0] = ops.One;
+                if (!padding[i, j]) keepValues[i * l + j] = one;
+        var keep = new Tensor<T>(keepValues, new[] { b, l, 1 });
         foreach (var (conv, norm) in Layers)
             x = _engine.TensorMultiply(norm.Forward(_engine.ReLU(MegaTts3Ops.OverTime(_engine, conv, x))), _engine.TensorBroadcastTo(keep, new[] { b, l, Channels }));
         var y = _engine.TensorMultiply(_engine.Softplus(MegaTts3Ops.Rows(_engine, Output, x)), keep);

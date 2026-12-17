@@ -1674,12 +1674,6 @@
 1	ADNELEM001|AiDotNet.TextToSpeech.FrontEnd.SpacyTok2Vec.Encode(System.Collections.Generic.IReadOnlyList<ulong[]>)
 1	ADNELEM001|AiDotNet.TextToSpeech.Latest.IndexTtsLengthRegulator<T>.Forward(AiDotNet.Tensors.LinearAlgebra.Tensor<T>, int)
 1	ADNELEM001|AiDotNet.TextToSpeech.Latest.MegaTts3RelEncoder<T>.Buckets(int, int)
-1	ADNELEM001|AiDotNet.TextToSpeech.Latest.MegaTtsAttention<T>.Forward(AiDotNet.Tensors.LinearAlgebra.Tensor<T>, bool[*,*]?, bool)
-1	ADNELEM001|AiDotNet.TextToSpeech.Latest.MegaTtsDurationPredictor<T>.Forward(AiDotNet.Tensors.LinearAlgebra.Tensor<T>, bool[*,*])
-1	ADNELEM001|AiDotNet.TextToSpeech.LengthRegulator.Expand<T>(AiDotNet.Tensors.LinearAlgebra.Tensor<T>, int[])
-1	ADNELEM001|AiDotNet.TextToSpeech.MultiModal.SpeechGPT<T>.TrainVocoder(AiDotNet.Tensors.LinearAlgebra.Tensor<T>, int)
-1	ADNELEM001|AiDotNet.TextToSpeech.MultiModal.SpeechT5Attention<T>.Forward(AiDotNet.Tensors.LinearAlgebra.Tensor<T>, AiDotNet.Tensors.LinearAlgebra.Tensor<T>, AiDotNet.Tensors.LinearAlgebra.Tensor<T>?, bool, (AiDotNet.Tensors.LinearAlgebra.Tensor<T> K, AiDotNet.Tensors.LinearAlgebra.Tensor<T> V)?, System.Collections.Generic.List<(AiDotNet.Tensors.LinearAlgebra.Tensor<T> K, AiDotNet.Tensors.LinearAlgebra.Tensor<T> V)>?, int, double, bool, System.Random?)
-1	ADNELEM001|AiDotNet.TextToSpeech.MultiModal.SpeechT5SpeechEncoderPrenet<T>.Forward(AiDotNet.Tensors.LinearAlgebra.Tensor<T>, bool[]?, bool, System.Random?, int?)
 =======
 1	ADNELEM001|AiDotNet.TextToSpeech.MultiModal.SpiritLmStyleEncoder<T>.Logits(System.Collections.Generic.IReadOnlyList<double>)
 2	ADNELEM001|AiDotNet.TextToSpeech.MultiModal.SpiritLmStyleEncoder<T>.Tokens(System.Collections.Generic.IReadOnlyList<double>)
@@ -3651,11 +3645,6 @@
 1	ADNELEM002|AiDotNet.TextToSpeech.EndToEnd.Kokoro<T>.LoadVoice(string)
 1	ADNELEM002|AiDotNet.TextToSpeech.FrontEnd.TtsTokenIds.Read<T>(AiDotNet.Tensors.LinearAlgebra.Tensor<T>, int, int, string)
 1	ADNELEM002|AiDotNet.TextToSpeech.Latest.IndexTtsTextToEmotion<T>.ArgMax(AiDotNet.Tensors.LinearAlgebra.Tensor<T>)
-1	ADNELEM002|AiDotNet.TextToSpeech.MultiModal.GLM4Voice<T>.Samples(AiDotNet.Tensors.LinearAlgebra.Tensor<T>)
-1	ADNELEM002|AiDotNet.TextToSpeech.MultiModal.LlamaOmni<T>.UnitsOf(AiDotNet.Tensors.LinearAlgebra.Tensor<T>)
-1	ADNELEM002|AiDotNet.TextToSpeech.MultiModal.MoshiStreamer<T>.Row(AiDotNet.Tensors.LinearAlgebra.Tensor<T>)
-1	ADNELEM002|AiDotNet.TextToSpeech.MultiModal.SpeechGptCore<T>.UnitsOf(AiDotNet.Tensors.LinearAlgebra.Tensor<T>, bool)
-1	ADNELEM002|AiDotNet.TextToSpeech.MultiModal.WhisperSpeech<T>.Optimizer(AiDotNet.TextToSpeech.MultiModal.WhisperSpeechTrainingStage)
 =======
 2	ADNELEM002|AiDotNet.TextToSpeech.MultiModal.WhisperSpeechAttention<T>.Heads(AiDotNet.Tensors.LinearAlgebra.Tensor<T>, int[], bool, int)
 1	ADNELEM002|AiDotNet.TextToSpeech.MultiModal.WhisperSpeechCore<T>.DefaultSpeakerEmbedding()
@@ -3672,7 +3661,6 @@
 1	ADNELEM002|AiDotNet.TextToSpeech.VoiceCloning.MetaVoiceBandFilters<T>.LoadFilters(double[])
 1	ADNELEM002|AiDotNet.TextToSpeech.VoiceCloning.MetaVoiceBandFilters<T>.MetaVoiceBandFilters(AiDotNet.Tensors.Engines.IEngine, int, int)
 >>>>>>> origin/perf/elementwise-sweep-2490-part3
-1	ADNELEM002|AiDotNet.TextToSpeech.VoiceCloning.MetaVoiceBandProcessor<T>.LoadTorch(System.Func<string, int[], double[]>)
 1	ADNELEM002|AiDotNet.TimeSeries.AnomalyDetection.DeepANT<T>.DeserializeCore(System.IO.BinaryReader)
 1	ADNELEM002|AiDotNet.TimeSeries.AnomalyDetection.DeepANT<T>.SerializeCore(System.IO.BinaryWriter)
 2	ADNELEM002|AiDotNet.TimeSeries.AnomalyDetection.TimeSeriesIsolationForest<T>.BuildTree(AiDotNet.Tensors.LinearAlgebra.Matrix<T>, int)
