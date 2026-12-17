@@ -193,9 +193,10 @@ internal static class Mars5Ops
     {
         if (!masked.Any(m => m)) return null;
         var ops = MathHelper.GetNumericOperations<T>();
-        var bias = new Tensor<T>(new[] { 1, masked.Length });
-        for (int i = 0; i < masked.Length; i++) bias[0, i] = masked[i] ? ops.FromDouble(-1e30) : ops.Zero;
-        return bias;
+        var bias = new T[masked.Length];
+        T blocked = ops.FromDouble(-1e30), open = ops.Zero;
+        for (int i = 0; i < masked.Length; i++) bias[i] = masked[i] ? blocked : open;
+        return new Tensor<T>(bias, new[] { 1, masked.Length });
     }
 
     /// <summary>The speaker encoders' implicit embedding <c>[1, dim]</c>: a learned identity token before the chunked

@@ -287,9 +287,7 @@ internal static class FishSpeechGenerator<T>
     private static double[] Row(Tensor<T> logits, int row)
     {
         int v = logits.Shape[1];
-        var r = new double[v];
-        for (int i = 0; i < v; i++) r[i] = NumOps.ToDouble(logits[row, i]);
-        return r;
+        return ConversionsHelper.ToDoubles<T>(logits.ToArray().AsSpan(row * v, v));
     }
 
     // Constrained decoding keeps only speech: the semantic tokens and (1.4) the codes a frame can store, 1 and up.

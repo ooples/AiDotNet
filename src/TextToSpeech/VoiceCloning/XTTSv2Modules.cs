@@ -526,8 +526,9 @@ internal sealed class XttsDiscreteVae<T>
 
     private Tensor<T> Nearest(Tensor<T> input, int factor)
     {
-        var indices = new Tensor<int>(new[] { input.Shape[2] * factor });
-        for (int t = 0; t < indices.Length; t++) indices[t] = t / factor;
+        var sources = new int[input.Shape[2] * factor];
+        for (int t = 0; t < sources.Length; t++) sources[t] = t / factor;
+        var indices = new Tensor<int>(sources, new[] { sources.Length });
         return _engine.Reshape(_engine.TensorIndexSelect(_engine.Reshape(input,
             new[] { input.Shape[0] * input.Shape[1], input.Shape[2] }), indices, 1),
             new[] { input.Shape[0], input.Shape[1], indices.Length });
