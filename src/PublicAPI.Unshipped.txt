@@ -28487,7 +28487,6 @@ AiDotNet.CurriculumLearning.Schedulers.StepScheduler<T>.StepScheduler(int totalE
 AiDotNet.UncertaintyQuantification.Calibration.TemperatureScaling<T>.Calibrate(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! logits, AiDotNet.Tensors.LinearAlgebra.Vector<int>! labels, int maxIterations = 100) -> void
 AiDotNet.Models.Options.LinearClassifierOptions<T>.L1Ratio.get -> double
 AiDotNet.Models.Options.LinearClassifierOptions<T>.L1Ratio.set -> void
-override AiDotNet.Models.VectorModel<T>.Deserialize(byte[]! data) -> void
 override AiDotNet.Models.VectorModel<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 *REMOVED*AiDotNet.Agentic.Models.Local.TokenizerGenerationAdapter.TokenizerGenerationAdapter(AiDotNet.Tokenization.Interfaces.ITokenizer! tokenizer) -> void
 AiDotNet.Agentic.Models.Local.TokenizerGenerationAdapter.TokenizerGenerationAdapter(AiDotNet.Tokenization.Interfaces.ITokenizer! tokenizer, System.Collections.Generic.IReadOnlyList<int>? stopTokenIds = null) -> void
