@@ -27,13 +27,16 @@ public abstract partial class YoloStagedBackboneBase<T> : NeuralNetworkBase<T>, 
 
     /// <summary>Creates the network shell; the derived constructor then adds its stages.</summary>
     /// <param name="name">The backbone name.</param>
-    /// <param name="inChannels">The number of input image channels.</param>
+    /// <param name="options">The backbone options: input channels and, for a standalone backbone, the seed.</param>
     /// <remarks>
     /// Stages are added from the derived constructor BODY, after this constructor has armed the layer-initialization
-    /// seed scope, so they draw their seeds from it (#2201). Building them before the base call would not.
+    /// seed scope, so they draw their seeds from it (#2201). Building them before the base call would not. A backbone
+    /// built outside a detector seeds from <c>options.Seed</c> (#2988).
     /// </remarks>
-    protected YoloStagedBackboneBase(string name, int inChannels)
-        : base(DetectionBackboneArchitecture<T>.Create(inChannels), new MeanSquaredErrorLoss<T>())
+    protected YoloStagedBackboneBase(string name, YoloBackboneOptions options)
+        : base(DetectionBackboneArchitecture<T>.Create(
+                  (options ?? throw new ArgumentNullException(nameof(options))).InChannels, options.Seed),
+              new MeanSquaredErrorLoss<T>())
     {
         Name = name;
     }

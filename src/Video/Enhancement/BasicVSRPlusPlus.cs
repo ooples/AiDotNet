@@ -964,9 +964,14 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
     #region Base Class Abstract Methods
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// Runs the model's own bidirectional propagation graph (<see cref="EnhanceVideo"/>), between the base's
+    /// pre- and post-processing. The generic sequential <c>Forward</c> fed SPyNet a single frame and threw.
+    /// </remarks>
     public override Tensor<T> Upscale(Tensor<T> lowResFrames)
     {
-        return Forward(lowResFrames);
+        if (lowResFrames is null) throw new ArgumentNullException(nameof(lowResFrames));
+        return PostprocessOutput(EnhanceVideo(PreprocessFrames(lowResFrames)));
     }
 
     /// <inheritdoc/>
