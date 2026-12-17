@@ -79,7 +79,8 @@ public partial class VGG16BNBackbone<T> : NeuralNetworkBase<T>, IDetectionBackbo
     /// <summary>Creates the backbone.</summary>
     /// <param name="options">Input channels; defaults to three.</param>
     public VGG16BNBackbone(VGG16BNBackboneOptions? options = null)
-        : base(DetectionBackboneArchitecture<T>.Create(VGG16BNBackboneOptions.OrDefault(options).InChannels),
+        : base(DetectionBackboneArchitecture<T>.Create(VGG16BNBackboneOptions.OrDefault(options).InChannels,
+                  VGG16BNBackboneOptions.OrDefault(options).Seed),
               new MeanSquaredErrorLoss<T>())
     {
         VGG16BNBackboneOptions.OrDefault(options).Validate();

@@ -379,6 +379,89 @@ internal static class CvTensorOps<T>
     }
 
     /// <summary>
+    /// <see cref="ConcatenateOutputs"/> of a forward pass that handles one image, run on each image of
+    /// <paramref name="input"/> in turn: row <c>b</c> of the result is exactly the single-image prediction of image
+    /// <c>b</c>.
+    /// </summary>
+    /// <remarks>
+    /// A two-stage detector's RoI head classifies one image's proposals per pass. Running it on a batch used to pool
+    /// and classify only image 0's RoIs and return a single row, so every later image's detections were lost
+    /// (#2988). A batch of one is passed straight through.
+    /// </remarks>
+    internal static Tensor<T> ConcatenateOutputsPerImage(Tensor<T> input, Func<Tensor<T>, IReadOnlyList<Tensor<T>>> forward)
+    {
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        if (forward is null) throw new ArgumentNullException(nameof(forward));
+        int batch = input.Shape[0];
+        if (input.Shape.Length != 4 || batch <= 1)
+            return ConcatenateOutputs(forward(input));
+
+        var imageShape = input.Shape.ToArray();
+        imageShape[0] = 1;
+        var rows = new Tensor<T>[batch];
+        for (int b = 0; b < batch; b++)
+        {
+            var start = new int[imageShape.Length];
+            start[0] = b;
+            var image = Engine.TensorSlice(input, start, imageShape);
+            var row = ConcatenateOutputs(forward(image));
+            rows[b] = Engine.Reshape(row, new[] { 1, row.Length });
+        }
+
+        return Engine.TensorConcatenate(rows, 0);
+    }
+
+    /// <summary>
+    /// <see cref="ConcatenateTrainableOutputs(IReadOnlyList{Tensor{T}}, IReadOnlyCollection{int}, Tensor{T}?, out int)"/>
+    /// of a forward pass that handles one image, run on each image in turn, so a raw training step sees exactly the
+    /// <c>[batch, perImage]</c> layout <see cref="ConcatenateOutputsPerImage"/> gives <c>Predict</c>.
+    /// </summary>
+    /// <remarks>
+    /// Running a one-image forward on the whole batch trained image 0's RoI heads beside every image's RPN maps, a
+    /// <c>[1, C + batch * R]</c> layout no <c>Predict</c> output has. Each image keeps its own data-output masking and
+    /// padding exclusion; <paramref name="predictionCount"/> sums the images' prediction positions. A batch of one is
+    /// passed straight through.
+    /// </remarks>
+    internal static Tensor<T> ConcatenateTrainableOutputsPerImage(Tensor<T> input,
+        Func<Tensor<T>, IReadOnlyList<Tensor<T>>> forward, IReadOnlyCollection<int> dataOutputs, Tensor<T>? target,
+        out int predictionCount)
+    {
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        if (forward is null) throw new ArgumentNullException(nameof(forward));
+        int batch = input.Shape[0];
+        if (input.Shape.Length != 4 || batch <= 1)
+            return ConcatenateTrainableOutputs(forward(input), dataOutputs, target, out predictionCount);
+
+        // A target in Predict's layout has one row per image; any other target leaves the masked positions at zero.
+        bool rowTargets = target is not null && target.Rank == 2 && target.Shape[0] == batch;
+        var imageShape = input.Shape.ToArray();
+        imageShape[0] = 1;
+        var rows = new Tensor<T>[batch];
+        predictionCount = 0;
+        for (int b = 0; b < batch; b++)
+        {
+            var start = new int[imageShape.Length];
+            start[0] = b;
+            var outputs = forward(Engine.TensorSlice(input, start, imageShape));
+
+            Tensor<T>? imageTarget = null;
+            if (rowTargets && target is not null)
+            {
+                var targetRow = Engine.TensorSlice(target, new[] { b, 0 }, new[] { 1, target.Shape[1] });
+                var layout = ConcatenateOutputs(outputs).Shape.ToArray();
+                if (targetRow.Length == layout.Aggregate(1, (a, d) => a * d))
+                    imageTarget = Engine.Reshape(targetRow, layout);
+            }
+
+            var row = ConcatenateTrainableOutputs(outputs, dataOutputs, imageTarget, out int imagePredictions);
+            predictionCount += imagePredictions;
+            rows[b] = Engine.Reshape(row, new[] { 1, row.Length });
+        }
+
+        return Engine.TensorConcatenate(rows, 0);
+    }
+
+    /// <summary>
     /// <see cref="ConcatenateOutputs"/> for a raw regression step, with the outputs listed in
     /// <paramref name="dataOutputs"/> taken out of the loss. Those outputs are data the step cannot change,
     /// such as the boxes a two-stage detector's head received, so their positions carry the target's own

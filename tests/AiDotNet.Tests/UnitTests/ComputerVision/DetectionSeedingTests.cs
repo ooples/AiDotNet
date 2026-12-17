@@ -85,19 +85,19 @@ public sealed class DetectionSeedingTests
             LayerInitializationSeedScope.ResetForModelConstruction(null);
             Assert.Null(LayerInitializationSeedScope.NextSeedOrNull());
             Assert.False(AiDotNet.ComputerVision.Detection.Backbones.DetectionBackboneArchitecture<double>
-                .Create(3).HasExplicitRandomSeed);
+                .Create(3, optionsSeed: null).HasExplicitRandomSeed);
 
             // Inside a seeded detector's construction (the scope armed AND offered, as the detector bases do),
             // the backbone derives its seed from it.
             LayerInitializationSeedScope.ResetForModelConstruction(7);
             LayerInitializationSeedScope.OfferSeedToNestedBackbone();
             Assert.True(AiDotNet.ComputerVision.Detection.Backbones.DetectionBackboneArchitecture<double>
-                .Create(3).HasExplicitRandomSeed);
+                .Create(3, optionsSeed: null).HasExplicitRandomSeed);
 
             // The offer is spent on that one backbone: a scope left armed after the detector finished must not
             // seed a standalone backbone built afterwards (#2269 review).
             Assert.False(AiDotNet.ComputerVision.Detection.Backbones.DetectionBackboneArchitecture<double>
-                .Create(3).HasExplicitRandomSeed);
+                .Create(3, optionsSeed: null).HasExplicitRandomSeed);
         }
         finally
         {
@@ -117,7 +117,7 @@ public sealed class DetectionSeedingTests
         {
             using var recognizer = (IDisposable)Build("CRNN", 7).Model;
             Assert.False(AiDotNet.ComputerVision.Detection.Backbones.DetectionBackboneArchitecture<double>
-                .Create(3).HasExplicitRandomSeed);
+                .Create(3, optionsSeed: null).HasExplicitRandomSeed);
         }
         finally
         {

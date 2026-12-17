@@ -78,7 +78,7 @@ public partial class CSPDarknet<T> : NeuralNetworkBase<T>, IDetectionBackbone<T>
     /// </param>
     public CSPDarknet(IActivationFunction<T>? activation = null,
         CSPDarknetOptions? options = null)
-        : base(DetectionBackboneArchitecture<T>.Create((options ??= new CSPDarknetOptions()).InChannels),
+        : base(DetectionBackboneArchitecture<T>.Create((options ??= new CSPDarknetOptions()).InChannels, options.Seed),
               new MeanSquaredErrorLoss<T>())
     {
         _depthOriginal = options.Depth;

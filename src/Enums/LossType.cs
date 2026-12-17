@@ -411,4 +411,17 @@ public enum LossType
     /// </para>
     /// </remarks>
     RotationPrediction,
+
+    /// <summary>
+    /// Scale-and-Shift-Invariant Loss - the MiDaS depth loss: least-squares scale and shift alignment per image, then
+    /// mean squared error plus multi-scale gradient matching.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>For Beginners:</b> Some depth datasets only know depth up to an unknown scale and offset. This loss first
+    /// stretches and shifts the prediction to fit the target as well as possible, then measures what is left, so the
+    /// model is only judged on the relative depth structure.
+    /// </para>
+    /// </remarks>
+    ScaleAndShiftInvariantDepth,
 }
