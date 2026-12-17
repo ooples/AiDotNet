@@ -2983,8 +2983,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         using (ModelPersistenceGuard.InternalOperation())
         {
-            ModelLoader.SaveEncrypted(serializer, filePath, resolvedKey, inputShape, outputShape,
-                decryptionToken: decryptionToken);
+            ModelLoader.SaveEncryptedWithMetadata(serializer, filePath, resolvedKey, inputShape, outputShape,
+                SerializationFormat.Binary, dynamicShapeInfo: null, decryptionToken,
+                ModelFileMetadata.FromExportConfig(_exportConfig, typeof(T)));
         }
 
         // Record trial operation only after save succeeded

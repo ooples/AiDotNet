@@ -16,6 +16,30 @@ public class StripeOptions
     public string WebhookSigningSecret { get; set; } = string.Empty;
 
     /// <summary>
+    /// Gets or sets webhook signing secrets that are still accepted during a rotation (Stripe lets an endpoint have
+    /// an old and a new secret for a while). Events are verified against <see cref="WebhookSigningSecret"/> first.
+    /// Remove a secret once Stripe stops signing with it.
+    /// </summary>
+    public List<string> PreviousWebhookSigningSecrets { get; set; } = new();
+
+    /// <summary>The non-empty webhook secrets in the order they are tried: current first, then previous.</summary>
+    internal IEnumerable<string> WebhookSecrets()
+    {
+        if (!string.IsNullOrWhiteSpace(WebhookSigningSecret))
+        {
+            yield return WebhookSigningSecret;
+        }
+
+        foreach (string previous in PreviousWebhookSigningSecrets ?? new List<string>())
+        {
+            if (!string.IsNullOrWhiteSpace(previous))
+            {
+                yield return previous;
+            }
+        }
+    }
+
+    /// <summary>
     /// Gets or sets the Stripe Price ID for Pro tier monthly subscription.
     /// </summary>
     public string ProPriceId { get; set; } = string.Empty;

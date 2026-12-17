@@ -28718,6 +28718,36 @@ AiDotNet.Audio.Multimodal.Qwen2Audio<T>.Qwen2Audio(AiDotNet.NeuralNetworks.Neura
 AiDotNet.Audio.Multimodal.Qwen2Audio<T>.Qwen2Audio(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! modelPath, AiDotNet.Audio.Multimodal.Qwen2AudioOptions? options, AiDotNet.Interfaces.IConditioningModule<T>? textConditioner) -> void
 AiDotNet.Audio.Multimodal.SALMONN<T>.SALMONN(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Audio.Multimodal.SALMONNOptions? options, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer, AiDotNet.Interfaces.IConditioningModule<T>? textConditioner) -> void
 AiDotNet.Audio.Multimodal.SALMONN<T>.SALMONN(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! modelPath, AiDotNet.Audio.Multimodal.SALMONNOptions? options, AiDotNet.Interfaces.IConditioningModule<T>? textConditioner) -> void
+*REMOVED*const AiDotNet.Helpers.ModelFileHeader.CurrentEnvelopeVersion = 1 -> int
+const AiDotNet.Helpers.ModelFileHeader.CurrentEnvelopeVersion = 2 -> int
+AiDotNet.Helpers.ModelFileInfo.Metadata.get -> AiDotNet.Helpers.ModelFileMetadata!
+AiDotNet.Helpers.ModelFileInfo.PayloadSha256.get -> byte[]?
+AiDotNet.Helpers.ModelFileMetadata
+AiDotNet.Helpers.ModelFileMetadata.Authors.get -> System.Collections.Generic.IReadOnlyList<string!>!
+AiDotNet.Helpers.ModelFileMetadata.Description.get -> string?
+AiDotNet.Helpers.ModelFileMetadata.ElementType.get -> string?
+AiDotNet.Helpers.ModelFileMetadata.License.get -> string?
+AiDotNet.Helpers.ModelFileMetadata.Name.get -> string?
+AiDotNet.Helpers.ModelFileMetadata.ProducerName.get -> string!
+AiDotNet.Helpers.ModelFileMetadata.ProducerVersion.get -> string!
+AiDotNet.Helpers.ModelFileMetadata.Properties.get -> System.Collections.Generic.IReadOnlyDictionary<string!, string!>!
+AiDotNet.Helpers.ModelFileMetadata.Tags.get -> System.Collections.Generic.IReadOnlyList<string!>!
+AiDotNet.Helpers.ModelFileMetadata.Version.get -> string?
+AiDotNet.Deployment.Configuration.ExportConfig.Authors.get -> System.Collections.Generic.List<string!>!
+AiDotNet.Deployment.Configuration.ExportConfig.Authors.set -> void
+AiDotNet.Deployment.Configuration.ExportConfig.License.get -> string?
+AiDotNet.Deployment.Configuration.ExportConfig.License.set -> void
+AiDotNet.Deployment.Configuration.ExportConfig.Properties.get -> System.Collections.Generic.Dictionary<string!, string!>!
+AiDotNet.Deployment.Configuration.ExportConfig.Properties.set -> void
+AiDotNet.Deployment.Configuration.ExportConfig.Tags.get -> System.Collections.Generic.List<string!>!
+AiDotNet.Deployment.Configuration.ExportConfig.Tags.set -> void
+AiDotNet.Deployment.Configuration.ExportConfig.Validate() -> void
+AiDotNet.Onnx.OnnxExportOptions.MetadataProps.get -> System.Collections.Generic.IReadOnlyDictionary<string!, string!>?
+AiDotNet.Onnx.OnnxExportOptions.MetadataProps.init -> void
+AiDotNet.Onnx.OnnxExportOptions.ModelVersion.get -> long
+AiDotNet.Onnx.OnnxExportOptions.ModelVersion.init -> void
+AiDotNet.Onnx.OnnxModelMetadata.ModelCard.get -> AiDotNet.Helpers.ModelFileMetadata!
+AiDotNet.Onnx.OnnxModelMetadata.ModelCard.init -> void
 *REMOVED*AiDotNet.MetaLearning.Options.ANPOptions<T, TInput, TOutput>.KLWeight.get -> double
 *REMOVED*AiDotNet.MetaLearning.Options.ANPOptions<T, TInput, TOutput>.KLWeight.set -> void
 *REMOVED*AiDotNet.MetaLearning.Options.BayProNetOptions<T, TInput, TOutput>.Temperature.get -> double
