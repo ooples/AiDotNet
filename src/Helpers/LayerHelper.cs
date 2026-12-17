@@ -3204,14 +3204,15 @@ public static partial class LayerHelper<T>
         // Input layer
         yield return new InputLayer<T>(inputSize);
 
-        // Quantum layers with measurement. QuantumLayer outputs quantumDim values regardless of its
-        // outputSize parameter, so a dense layer projects each measurement back to hiddenSize before
-        // the next quantum layer.
+        // Quantum layers. QuantumLayer outputs quantumDim values regardless of its outputSize parameter, so a
+        // dense layer projects each measurement back to hiddenSize before the next quantum layer.
+        // QuantumLayer already measures: its output is the Born distribution |U psi|^2. A MeasurementLayer
+        // after it (as this stack used to have) treats those probabilities as amplitudes and squares them
+        // again, p_i^2 / sum_j p_j^2, which is not the circuit's distribution.
         int quantumInput = inputSize;
         for (int block = 0; block < numQuantumLayers; block++)
         {
             yield return new QuantumLayer<T>(quantumInput, quantumDim, numQubits);
-            yield return new MeasurementLayer<T>(quantumDim);
             if (block < numQuantumLayers - 1)
             {
                 yield return new DenseLayer<T>(

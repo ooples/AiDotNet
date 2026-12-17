@@ -378,14 +378,12 @@ public partial class SpatialPoolerLayer<T> : LayerBase<T>, IShapeContract
         var activations = Engine.TensorMatMul(connectionsT, inputTensor);
         var activationsFlat = Engine.Reshape(activations, [ColumnCount]);
 
-        // Normalize activations to [0,1] range for meaningful thresholding.
-        // Raw activations scale with input magnitude, making a fixed threshold useless.
-        var normalizedActivations = NormalizeActivations(Engine, activationsFlat);
-
-        // Apply sparsity threshold on normalized activations
-        // SparsityThreshold (default 0.02) means keep top ~2% of columns active
-        T threshold = NumOps.FromDouble(1.0 - SparsityThreshold);
-        var outputMask = Engine.TensorGreaterThan(normalizedActivations, threshold);
+        // Global inhibition (k-winners-take-all): the numActiveColumns = round(SparsityThreshold * ColumnCount)
+        // columns with the largest overlap become active (Hawkins et al., BAMI "Spatial Pooling"; Cui, Ahmad and
+        // Hawkins 2017; htm.core inhibitColumnsGlobal_), so every SDR has the target density. This used to
+        // min-max normalize the overlaps and keep every column above 1 - SparsityThreshold, so the number of active
+        // columns followed the overlap distribution instead of the density.
+        var outputMask = GlobalInhibition(activationsFlat);
 
         // Store binary mask for Hebbian learning (per Hawkins 2004, learning uses binary SDR)
         _lastBinaryOutput = Engine.Reshape(outputMask, [ColumnCount]);
@@ -406,54 +404,34 @@ public partial class SpatialPoolerLayer<T> : LayerBase<T>, IShapeContract
         return output;
     }
 
-    // Four units of T's machine epsilon: the largest range rounding alone gives activations that are equal in exact
-    // arithmetic, relative to their magnitude. Derived in double from T's own rounding of 1 + e (2^-52 for double,
-    // 2^-23 for float, 2^-10 for Half); 0 for an integral T, whose ranges are exact.
-    private static readonly double RelativeSpreadTolerance = 4.0 * MachineEpsilon();
-
-    [AiDotNet.Attributes.ScalarKernel("Probes the rounding precision of one scalar in T; this is not an element-wise tensor operation.")]
-    private static double MachineEpsilon()
-    {
-        var ops = MathHelper.GetNumericOperations<T>();
-        if (ops.ToDouble(ops.FromDouble(0.5)) != 0.5) return 0.0;
-        double epsilon = 1.0;
-        while (epsilon > double.Epsilon && ops.ToDouble(ops.FromDouble(1.0 + epsilon / 2)) != 1.0) epsilon /= 2;
-        return epsilon;
-    }
-
     /// <summary>
-    /// Min-max normalizes the column activations to [0, 1], or returns them unchanged when they are identical.
+    /// The k-winners-take-all mask of the column overlaps: 1 for the <c>round(SparsityThreshold * ColumnCount)</c>
+    /// columns with the largest overlap, 0 elsewhere. Ties at the k-th overlap go to the lower column index (a stable
+    /// order), and a column with no positive overlap never wins (htm.core's stimulus threshold), so a zero input gives
+    /// an empty SDR.
     /// </summary>
     /// <remarks>
-    /// <para>
-    /// Activations count as identical when their range is at most <see cref="RelativeSpreadTolerance"/> times the
-    /// largest magnitude, so the test is relative to the activations and to T's precision. An absolute 1e-10 let a
-    /// one-ulp difference through (2^-29 at 1e7 in double; any nonzero range in Half, where 1e-10 rounds to 0), and
-    /// the normalization stretched that rounding noise to the full [0, 1] and into the SDR. A zero range, and all-zero
-    /// activations, keep the activations as before.
-    /// </para>
-    /// <para>
-    /// The extremes and the tolerance stay one-element tensors and every branch is a selection, so a compiled plan
-    /// recomputes them per input and an inference trace does not cross to the host.
-    /// </para>
+    /// Everything is an engine op (top-k, comparisons, a cumulative sum), so a compiled inference plan recomputes the
+    /// winners for every input rather than freezing the traced input's.
     /// </remarks>
-    /// <param name="engine">The engine that runs the ops.</param>
-    /// <param name="activations">The column activations, <c>[columns]</c>.</param>
-    internal static Tensor<T> NormalizeActivations(IEngine engine, Tensor<T> activations)
+    private Tensor<T> GlobalInhibition(Tensor<T> overlaps)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
-        var maxVal = engine.ReduceMax(activations, new[] { 0 }, keepDims: true);
-        var minVal = engine.TensorNegate(engine.ReduceMax(engine.TensorNegate(activations), new[] { 0 }, keepDims: true));
-        var range = engine.TensorSubtract(maxVal, minVal);
-        var largest = engine.ReduceMax(engine.TensorAbs(activations), new[] { 0 }, keepDims: true);
-        var tolerance = engine.TensorMultiplyScalar(largest, ops.FromDouble(RelativeSpreadTolerance));
-        var spread = engine.TensorGreaterThan(engine.TensorSubtract(range, tolerance), ops.Zero);
-        var safeRange = engine.TensorWhere(spread, range, Tensor<T>.CreateDefault(new[] { 1 }, ops.One));
-        // Identical activations: produce uniform output (the activations themselves).
-        return engine.TensorWhere(
-            engine.TensorBroadcastTo(spread, new[] { activations.Length }),
-            engine.TensorDivide(engine.TensorSubtract(activations, minVal), safeRange),
-            activations);
+        int columns = overlaps.Length;
+        int k = (int)Math.Round(SparsityThreshold * columns, MidpointRounding.AwayFromZero);
+        k = Math.Max(1, Math.Min(columns, k));
+
+        var top = Engine.TensorTopK(overlaps, k, 0, out _);
+        var kth = Engine.TensorBroadcastTo(Engine.Reshape(Engine.TensorSlice(top, [k - 1], [1]), [1]), [columns]);
+        var above = Engine.TensorGreaterThan(overlaps, kth);
+        var tied = Engine.TensorEquals(overlaps, kth);
+
+        // Slots left for the tied columns, filled in index order: tied column j is taken while its rank among the
+        // tied columns (1-based cumulative count) is at most k - |above|.
+        var openSlots = Engine.ScalarMinusTensor(NumOps.FromDouble(k + 1), Engine.ReduceSum(above, [0], keepDims: true));
+        var tieRank = Engine.TensorCumSum(tied, 0);
+        var tiedTaken = Engine.TensorMultiply(tied, Engine.TensorGreaterThan(Engine.TensorBroadcastTo(openSlots, [columns]), tieRank));
+        var winners = Engine.TensorAdd(above, tiedTaken);
+        return Engine.TensorMultiply(winners, Engine.TensorGreaterThan(overlaps, NumOps.Zero));
     }
 
     /// <summary>
