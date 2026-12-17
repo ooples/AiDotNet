@@ -53,6 +53,8 @@ namespace AiDotNet.ComputerVision.Segmentation.Efficient;
 [ModelComplexity(ModelComplexity.Low)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("EdgeSAM: Prompt-In-the-Loop Distillation for On-Device Deployment of SAM", "https://arxiv.org/abs/2312.06660", Year = 2024, Authors = "Chong Zhou, Xiangtai Li, Chen Change Loy, Bo Dai")]
+[ArchitectureFromPaper("https://arxiv.org/abs/2304.02643",
+    "EdgeSAM replaces SAM's image encoder with RepViT and keeps SAM's prompt encoder and mask decoder, so it runs SAM's network with its own encoder.")]
 public partial class EdgeSAM<T> : Common.PromptableSegmentationBase<T>
 {
     private readonly EdgeSAMOptions _options;

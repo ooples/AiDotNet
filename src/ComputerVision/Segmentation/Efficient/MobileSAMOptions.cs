@@ -90,17 +90,19 @@ public class MobileSAMOptions : SegmentationModelOptions
         if (NumClasses != 1)
             throw new ArgumentException("MobileSAM predicts class-agnostic masks for a prompt: NumClasses must be 1.", nameof(NumClasses));
         ValidateSegmentationCore();
-        int stages = EmbedDims?.Length ?? 0;
-        if (stages < 2 || Depths?.Length != stages || NumHeads?.Length != stages || WindowSizes?.Length != stages)
+        if (EmbedDims is not { } embedDims || Depths is not { } depths || NumHeads is not { } numHeads || WindowSizes is not { } windowSizes)
+            throw new ArgumentException("EmbedDims, Depths, NumHeads and WindowSizes must be set.");
+        int stages = embedDims.Length;
+        if (stages < 2 || depths.Length != stages || numHeads.Length != stages || windowSizes.Length != stages)
             throw new ArgumentException("EmbedDims, Depths, NumHeads and WindowSizes need one entry per stage, and at least two stages.");
         for (int s = 0; s < stages; s++)
         {
-            if (EmbedDims[s] <= 0 || Depths[s] <= 0 || WindowSizes[s] <= 0 || NumHeads[s] <= 0)
+            if (embedDims[s] <= 0 || depths[s] <= 0 || windowSizes[s] <= 0 || numHeads[s] <= 0)
                 throw new ArgumentException("Every stage width, depth, head count and window must be positive.");
-            if (s > 0 && EmbedDims[s] % NumHeads[s] != 0)
-                throw new ArgumentException($"Stage {s}'s width {EmbedDims[s]} must divide by its {NumHeads[s]} heads.");
+            if (s > 0 && embedDims[s] % numHeads[s] != 0)
+                throw new ArgumentException($"Stage {s}'s width {embedDims[s]} must divide by its {numHeads[s]} heads.");
         }
-        if (EmbedDims[0] % 2 != 0) throw new ArgumentException("The first stage width must be even (the stem halves it).", nameof(EmbedDims));
+        if (embedDims[0] % 2 != 0) throw new ArgumentException("The first stage width must be even (the stem halves it).", nameof(EmbedDims));
         if (MlpRatio <= 0 || MbConvExpandRatio <= 0) throw new ArgumentException("MlpRatio and MbConvExpandRatio must be positive.");
         if (LocalConvSize <= 0 || LocalConvSize % 2 == 0) throw new ArgumentException("LocalConvSize must be a positive odd kernel.", nameof(LocalConvSize));
         if (MaskFocalWeight < 0 || MaskDiceWeight < 0 || MaskFocalWeight + MaskDiceWeight <= 0)

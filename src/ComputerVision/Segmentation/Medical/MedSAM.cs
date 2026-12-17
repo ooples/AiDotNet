@@ -61,6 +61,8 @@ namespace AiDotNet.ComputerVision.Segmentation.Medical;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("Segment Anything in Medical Images", "https://doi.org/10.1038/s41467-024-44824-z", Year = 2024, Authors = "Jun Ma, Yuting He, Feifei Li, Lin Han, Chenyu You, Bo Wang")]
+[ArchitectureFromPaper("https://arxiv.org/abs/2304.02643",
+    "MedSAM fine-tunes SAM ViT-B unchanged on medical images, so it runs SAM's network with MedSAM's preprocessing and training.")]
 [PaperOptimizer(OptimizerKind.AdamW, LearningRate = 1e-4, Beta1 = 0.9, Beta2 = 0.999,
                 WeightDecay = 0.01,
                 Source = "Ma et al. 2024, Sec. 4: the network is optimized by AdamW with beta1 0.9 and "
@@ -178,13 +180,13 @@ public partial class MedSAM<T> : Common.MedicalSegmentationBase<T>
     /// <summary>The whole-image box <c>[B, 4]</c> of a batch.</summary>
     private Tensor<T> WholeImageBoxes(int batch, int height, int width)
     {
-        var boxes = new Tensor<T>(new[] { batch, 4 });
+        var corners = new double[batch * 4];
         for (int b = 0; b < batch; b++)
         {
-            boxes[b, 2] = NumOps.FromDouble(width);
-            boxes[b, 3] = NumOps.FromDouble(height);
+            corners[4 * b + 2] = width;
+            corners[4 * b + 3] = height;
         }
-        return boxes;
+        return new Tensor<double>(corners, new[] { batch, 4 }).Cast<T>();
     }
 
     /// <summary>The mask logits <c>[B, 1, H, W]</c> (or <c>[1, H, W]</c>) of images prompted by their whole extent.</summary>
@@ -317,19 +319,19 @@ public partial class MedSAM<T> : Common.MedicalSegmentationBase<T>
     {
         int h = map.Shape[^2], w = map.Shape[^1];
         var probabilities = Engine.Reshape(map, new[] { 1, h, w });
-        var labels = new Tensor<T>(new[] { h, w });
+        var values = probabilities.Contiguous().Cast<double>().ToArray();
+        var foreground = new double[h * w];
         var structures = new List<SegmentedStructure>();
         int area = 0;
         double confidence = 0;
-        for (int y = 0; y < h; y++)
-            for (int x = 0; x < w; x++)
-            {
-                double p = NumOps.ToDouble(probabilities[0, y, x]);
-                if (p <= 0.5) continue;
-                labels[y, x] = NumOps.One;
-                area++;
-                confidence += p;
-            }
+        for (int i = 0; i < foreground.Length; i++)
+        {
+            if (values[i] <= 0.5) continue;
+            foreground[i] = 1.0;
+            area++;
+            confidence += values[i];
+        }
+        var labels = new Tensor<double>(foreground, new[] { h, w }).Cast<T>();
         if (area > 0)
             structures.Add(new SegmentedStructure { ClassId = 1, Name = "Structure", VolumeOrArea = area, MeanConfidence = confidence / area });
         return new MedicalSegmentationResult<T> { Labels = labels, Probabilities = probabilities, Structures = structures };
@@ -377,12 +379,11 @@ internal static class MedSAMTraining
     /// </summary>
     internal static Tensor<T> Loss<T>(IEngine engine, SamNetwork<T> network, SamPredictor<T> predictor, Tensor<T> image, Tensor<T> box, Tensor<T> target)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
         int h = image.Shape[2], w = image.Shape[3];
         var (rh, rw) = predictor.ResizedSize(h, w);
-        var scaled = new Tensor<T>(new[] { 1, 4 });
-        for (int k = 0; k < 4; k++)
-            scaled[0, k] = ops.FromDouble(ops.ToDouble(box[0, k]) * (k % 2 == 0 ? (double)rw / w : (double)rh / h));
+        var corners = box.Contiguous().Cast<double>().ToArray();
+        for (int k = 0; k < 4; k++) corners[k] *= k % 2 == 0 ? (double)rw / w : (double)rh / h;
+        var scaled = new Tensor<double>(corners, new[] { 1, 4 }).Cast<T>();
         var embedding = network.EncodeImage(predictor.PrepareTraining(image));
         var (sparse, dense) = network.EncodePrompts(null, null, scaled, null);
         var (low, _) = network.DecodeMasks(embedding, engine.StopGradient(network.DensePositional()),

@@ -53,6 +53,8 @@ namespace AiDotNet.ComputerVision.Segmentation.Efficient;
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("SlimSAM: 0.1% Data Frees Slim Segment Anything Model", "https://arxiv.org/abs/2312.05284", Year = 2023, Authors = "Zigeng Chen, Gongfan Fang, Xinyin Ma, Xinchao Wang")]
+[ArchitectureFromPaper("https://arxiv.org/abs/2304.02643",
+    "SlimSAM is SAM ViT-B pruned to narrower widths; its prompt encoder and mask decoder are SAM's, so it runs SAM's network at the pruned sizes.")]
 public partial class SlimSAM<T> : Common.PromptableSegmentationBase<T>
 {
     private readonly SlimSAMOptions _options;

@@ -216,18 +216,13 @@ internal static class SpatialResampling
     public static Tensor<T> ResizeSkimageCubic<T>(IEngine engine, Tensor<T> x, int height, int width)
     {
         var y = Apply(engine, x, SkimageCubic(x.Shape[2], height), SkimageCubic(x.Shape[3], width));
-        int b = x.Shape[0];
+        // Clipped per image to [min, max] of its input: max(min(y, high), low) with each image's bounds broadcast.
         var axes = new[] { 1, 2, 3 };
-        var clipped = new Tensor<T>[b];
-        for (int i = 0; i < b; i++)
-        {
-            var image = engine.TensorSlice(x, new[] { i, 0, 0, 0 }, new[] { 1, x.Shape[1], x.Shape[2], x.Shape[3] });
-            var resized = engine.TensorSlice(y, new[] { i, 0, 0, 0 }, new[] { 1, y.Shape[1], height, width });
-            T high = engine.ReduceMax(image, axes, false)[0];
-            T low = engine.TensorNegate(engine.ReduceMax(engine.TensorNegate(image), axes, false))[0];
-            clipped[i] = engine.TensorClamp(resized, low, high);
-        }
-        return b == 1 ? clipped[0] : engine.TensorConcatenate(clipped, 0);
+        var high = engine.ReduceMax(x, axes, true);
+        var low = engine.TensorNegate(engine.ReduceMax(engine.TensorNegate(x), axes, true));
+        var highs = engine.TensorBroadcastTo(high, y.Shape.ToArray());
+        var lows = engine.TensorBroadcastTo(low, y.Shape.ToArray());
+        return engine.TensorMax(engine.TensorMin(y, highs), lows);
     }
 
     /// <summary><c>F.interpolate(x, size, mode="bicubic", align_corners=False)</c>.</summary>

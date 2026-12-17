@@ -115,6 +115,20 @@ internal sealed class SamPredictor<T>
     private double Scale(double coordinate, bool horizontal)
         => coordinate * (horizontal ? (double)_inputWidth / _originalWidth : (double)_inputHeight / _originalHeight);
 
+    /// <summary>A tensor's values as doubles, read once.</summary>
+    private static double[] Doubles(Tensor<T> t) => t.Contiguous().Cast<double>().ToArray();
+
+    /// <summary>A tensor of <paramref name="shape"/> holding <paramref name="values"/>.</summary>
+    private static Tensor<T> FromDoubles(double[] values, int[] shape) => new Tensor<double>(values, shape).Cast<T>();
+
+    /// <summary>Image coordinates <c>[..., 2·k]</c> (x, y pairs, flattened) scaled to the encoder frame.</summary>
+    private double[] ScaledCoordinates(Tensor<T> coordinates)
+    {
+        var values = Doubles(coordinates);
+        for (int i = 0; i < values.Length; i++) values[i] = Scale(values[i], i % 2 == 0);
+        return values;
+    }
+
     /// <summary>Low-resolution logits brought to an image of the given size and its encoder input size.</summary>
     public Tensor<T> Postprocess(Tensor<T> logits, int inputHeight, int inputWidth, int originalHeight, int originalWidth)
         => _transform switch
@@ -152,21 +166,20 @@ internal sealed class SamPredictor<T>
     private PromptedSegmentationResult<T> Result(Tensor<T> logits, Tensor<T> iou, Tensor<T> low)
     {
         int count = logits.Shape[1], h = logits.Shape[2], w = logits.Shape[3];
-        var masks = new Tensor<T>(new[] { count, h, w });
+        var values = Doubles(logits);
+        var binary = new double[values.Length];
+        for (int i = 0; i < values.Length; i++) binary[i] = values[i] > 0 ? 1.0 : 0.0;
+        var ious = Doubles(iou);
         var scores = new double[count];
         var stability = new double[count];
-        var values = logits.ToArray();
         for (int m = 0; m < count; m++)
         {
             var plane = new double[h * w];
-            for (int i = 0; i < h * w; i++)
-            {
-                plane[i] = NumOps.ToDouble(values[m * h * w + i]);
-                masks[m * h * w + i] = plane[i] > 0 ? NumOps.One : NumOps.Zero;
-            }
-            scores[m] = NumOps.ToDouble(iou[0, m]);
+            Array.Copy(values, m * h * w, plane, 0, h * w);
+            scores[m] = ious[m];
             stability[m] = StabilityScore(plane, 1.0);
         }
+        var masks = FromDoubles(binary, new[] { count, h, w });
         return new PromptedSegmentationResult<T> { Masks = masks, Scores = scores, StabilityScores = stability, LowResLogits = low };
     }
 
@@ -176,14 +189,8 @@ internal sealed class SamPredictor<T>
     {
         EnsureEmbedding();
         int k = points.Shape[0];
-        var p = new Tensor<T>(new[] { 1, k, 2 });
-        var l = new Tensor<T>(new[] { 1, k });
-        for (int i = 0; i < k; i++)
-        {
-            p[0, i, 0] = NumOps.FromDouble(Scale(NumOps.ToDouble(points[i, 0]), true));
-            p[0, i, 1] = NumOps.FromDouble(Scale(NumOps.ToDouble(points[i, 1]), false));
-            l[0, i] = labels[i];
-        }
+        var p = FromDoubles(ScaledCoordinates(points), new[] { 1, k, 2 });
+        var l = _engine.Reshape(labels, new[] { 1, k });
         var (logits, iou, low) = Predict(p, l, null, null, multimask: true);
         return Result(logits, iou, low);
     }
@@ -192,8 +199,7 @@ internal sealed class SamPredictor<T>
     public PromptedSegmentationResult<T> SegmentFromBox(Tensor<T> box)
     {
         EnsureEmbedding();
-        var b = new Tensor<T>(new[] { 1, 4 });
-        for (int i = 0; i < 4; i++) b[0, i] = NumOps.FromDouble(Scale(NumOps.ToDouble(box[i]), i % 2 == 0));
+        var b = FromDoubles(ScaledCoordinates(box), new[] { 1, 4 });
         var (logits, iou, low) = Predict(null, null, b, null, multimask: false);
         return Result(logits, iou, low);
     }
@@ -254,35 +260,39 @@ internal sealed class SamPredictor<T>
         for (int start = 0; start < grid.Count; start += perBatch)
         {
             int n = Math.Min(perBatch, grid.Count - start);
-            var points = new Tensor<T>(new[] { n, 1, 2 });
-            var labels = new Tensor<T>(new[] { n, 1 });
+            var coordinates = new double[2 * n];
+            var ones = new double[n];
             for (int i = 0; i < n; i++)
             {
-                points[i, 0, 0] = NumOps.FromDouble(Scale(grid[start + i].X, true));
-                points[i, 0, 1] = NumOps.FromDouble(Scale(grid[start + i].Y, false));
-                labels[i, 0] = NumOps.One;
+                coordinates[2 * i] = Scale(grid[start + i].X, true);
+                coordinates[2 * i + 1] = Scale(grid[start + i].Y, false);
+                ones[i] = 1.0;
             }
+            var points = FromDoubles(coordinates, new[] { n, 1, 2 });
+            var labels = FromDoubles(ones, new[] { n, 1 });
             var (logits, iou, low) = Predict(points, labels, null, null, multimask: true);
             int masks = logits.Shape[1], h = logits.Shape[2], w = logits.Shape[3];
-            var values = logits.ToArray();
+            var values = Doubles(logits);
+            var ious = Doubles(iou);
             for (int b = 0; b < n; b++)
                 for (int m = 0; m < masks; m++)
                 {
-                    double predicted = NumOps.ToDouble(iou[b, m]);
+                    double predicted = ious[b * masks + m];
                     if (predicted <= iouThreshold) continue;
                     var plane = new double[h * w];
-                    Array.Copy(values.Select(v => NumOps.ToDouble(v)).Skip((b * masks + m) * h * w).Take(h * w).ToArray(), plane, h * w);
+                    Array.Copy(values, (b * masks + m) * h * w, plane, 0, h * w);
                     double stability = StabilityScore(plane, 1.0);
                     if (stability < stabilityThreshold) continue;
-                    var mask = new Tensor<T>(new[] { 1, h, w });
+                    var binary = new double[h * w];
                     int x0 = int.MaxValue, y0 = int.MaxValue, x1 = -1, y1 = -1;
                     for (int y = 0; y < h; y++)
                         for (int x = 0; x < w; x++)
                         {
                             if (plane[y * w + x] <= 0) continue;
-                            mask[0, y, x] = NumOps.One;
+                            binary[y * w + x] = 1.0;
                             x0 = Math.Min(x0, x); y0 = Math.Min(y0, y); x1 = Math.Max(x1, x); y1 = Math.Max(y1, y);
                         }
+                    var mask = FromDoubles(binary, new[] { 1, h, w });
                     // An empty mask's box is [0, 0, 0, 0], as batched_mask_to_box gives it.
                     var box = x1 < 0 ? new double[4] : new double[] { x0, y0, x1, y1 };
                     var lowPlane = _engine.Reshape(_engine.TensorSlice(low, new[] { b, m, 0, 0 }, new[] { 1, 1, low.Shape[2], low.Shape[3] }),
@@ -341,17 +351,18 @@ internal sealed class SamPredictor<T>
         int rh = Square ? net.Configuration.ImageSize : h, rw = Square ? net.Configuration.ImageSize : w;
         var embedding = net.EncodeImage(PrepareTraining(input));
         var positional = net.DensePositional();
+        Tensor<T>? scaledBoxes = null;
+        if (boxes is not null)
+        {
+            var corners = Doubles(boxes);
+            for (int k = 0; k < corners.Length; k++) corners[k] *= k % 2 == 0 ? (double)rw / w : (double)rh / h;
+            scaledBoxes = FromDoubles(corners, new[] { b, 4 });
+        }
         var outputs = new Tensor<T>[b];
         for (int i = 0; i < b; i++)
         {
             var one = _engine.TensorSlice(embedding, new[] { i, 0, 0, 0 }, new[] { 1, embedding.Shape[1], embedding.Shape[2], embedding.Shape[3] });
-            Tensor<T>? box = null;
-            if (boxes is not null)
-            {
-                box = new Tensor<T>(new[] { 1, 4 });
-                for (int k = 0; k < 4; k++)
-                    box[0, k] = NumOps.FromDouble(NumOps.ToDouble(boxes[i, k]) * (k % 2 == 0 ? (double)rw / w : (double)rh / h));
-            }
+            var box = scaledBoxes is null ? null : _engine.TensorSlice(scaledBoxes, new[] { i, 0 }, new[] { 1, 4 });
             var (sparse, dense) = net.EncodePrompts(null, null, box, null);
             var low = net.DecodeMasks(one, positional, sparse, dense, multimask: false).Logits;
             outputs[i] = PostprocessTraining(probabilities ? _engine.TensorSigmoid(low) : low, h, w);

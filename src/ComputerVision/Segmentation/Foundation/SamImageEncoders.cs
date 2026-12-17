@@ -347,9 +347,11 @@ internal sealed class SamViTImageEncoder<T> : SamImageEncoder<T>
     private Tensor<T> RelativeTable(BiasFreeLinearLayer<T> holder, int s, int hd)
     {
         var table = Engine.Reshape(Value(holder), new[] { 2 * s - 1, hd });
-        var select = new Tensor<T>(new[] { s * s, 2 * s - 1 });
+        int rows = 2 * s - 1;
+        var ones = new double[s * s * rows];
         for (int q = 0; q < s; q++)
-            for (int k = 0; k < s; k++) select[q * s + k, q - k + s - 1] = NumOps.One;
+            for (int k = 0; k < s; k++) ones[(q * s + k) * rows + q - k + s - 1] = 1.0;
+        var select = new Tensor<double>(ones, new[] { s * s, rows }).Cast<T>();
         return Engine.Reshape(Engine.TensorMatMul(select, table), new[] { s, s, hd });
     }
 

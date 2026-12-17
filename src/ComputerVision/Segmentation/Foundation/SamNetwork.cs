@@ -442,13 +442,14 @@ internal sealed class SamNetwork<T>
         if (boxes is not null)
         {
             coordinateParts.Add(_engine.Reshape(boxes, new[] { n, 2, 2 }));
-            var corners = new Tensor<T>(new[] { n, 2 });
+            // EfficientSAM labels a box's corners 2 (top-left) and 3 (bottom-right).
+            var cornerLabels = new double[2 * n];
             for (int i = 0; i < n; i++)
             {
-                corners[i, 0] = NumOps.FromDouble(2);
-                corners[i, 1] = NumOps.FromDouble(3);
+                cornerLabels[2 * i] = 2.0;
+                cornerLabels[2 * i + 1] = 3.0;
             }
-            labelParts.Add(corners);
+            labelParts.Add(new Tensor<double>(cornerLabels, new[] { n, 2 }).Cast<T>());
         }
         int count = coordinateParts.Sum(t => t.Shape[1]);
         if (count < max)

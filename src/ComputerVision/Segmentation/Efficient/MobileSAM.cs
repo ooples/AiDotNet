@@ -53,6 +53,8 @@ namespace AiDotNet.ComputerVision.Segmentation.Efficient;
 [ModelComplexity(ModelComplexity.Low)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("Faster Segment Anything: Towards Lightweight SAM for Mobile Applications", "https://arxiv.org/abs/2306.14289", Year = 2023, Authors = "Chaoning Zhang, Dongshen Han, Yu Qiao, Jung Uk Kim, Sung-Ho Bae, Seungkyu Lee, Choong Seon Hong")]
+[ArchitectureFromPaper("https://arxiv.org/abs/2304.02643",
+    "MobileSAM replaces only SAM's image encoder (with TinyViT) and keeps SAM's prompt encoder and mask decoder unchanged, so it runs SAM's network with its own encoder.")]
 public partial class MobileSAM<T> : Common.PromptableSegmentationBase<T>
 {
     private readonly MobileSAMOptions _options;
