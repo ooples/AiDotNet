@@ -661,7 +661,34 @@ public partial class TransformerDecoderLayer<T> : LayerBase<T>, IAuxiliaryLossLa
     /// what it has generated so far and the information from the source sequence.
     /// </para>
     /// </remarks>
-    public Tensor<T> Forward(Tensor<T> input, Tensor<T> encoderOutput)
+    public Tensor<T> Forward(Tensor<T> input, Tensor<T> encoderOutput) => ForwardCore(input, encoderOutput, null, null);
+
+    /// <summary>
+    /// Positional form: <c>(input)</c>, <c>(input, encoderOutput)</c>, <c>(input, encoderOutput, encoderKeyMask)</c> or
+    /// <c>(input, encoderOutput, encoderKeyMask, selfKeyMask)</c>. A key mask is <c>[batch, seq]</c> (or <c>[seq]</c>),
+    /// 1 for a real token and 0 for padding; cross-attention ignores padded encoder positions (torch's
+    /// <c>memory_key_padding_mask</c>) and self-attention ignores padded decoder positions
+    /// (<c>tgt_key_padding_mask</c>). A null entry means unmasked.
+    /// </summary>
+    protected override Tensor<T> ForwardTracedMany(params Tensor<T>[] inputs)
+    {
+        if (inputs is null || inputs.Length == 0 || inputs.Length > 4)
+            throw new ArgumentException(
+                "TransformerDecoderLayer takes (input[, encoderOutput[, encoderKeyMask[, selfKeyMask]]]).", nameof(inputs));
+        var encoderOutput = inputs.Length > 1 ? inputs[1] : null;
+        var encoderKeyMask = inputs.Length > 2 ? inputs[2] : null;
+        var selfKeyMask = inputs.Length > 3 ? inputs[3] : null;
+        if (encoderOutput is null)
+        {
+            if (encoderKeyMask is not null)
+                throw new ArgumentException("An encoder key mask needs an encoder output.", nameof(inputs));
+            return ForwardWithoutCrossAttention(inputs[0], selfKeyMask);
+        }
+
+        return ForwardCore(inputs[0], encoderOutput, encoderKeyMask, selfKeyMask);
+    }
+
+    private Tensor<T> ForwardCore(Tensor<T> input, Tensor<T> encoderOutput, Tensor<T>? encoderKeyMask, Tensor<T>? selfKeyMask)
     {
         // Lazy ctor path: resolve _embeddingSize from input.Shape[^1] and construct
         // sublayers on first call.
@@ -684,14 +711,18 @@ public partial class TransformerDecoderLayer<T> : LayerBase<T>, IAuxiliaryLossLa
                 nameof(encoderOutput));
         }
 
-        var selfAttentionOutput = _selfAttention.Forward(input);
+        var selfAttentionOutput = selfKeyMask is null
+            ? _selfAttention.Forward(input)
+            : _selfAttention.Forward(input, input, input, selfKeyMask);
         if (_selfDropout is not null) selfAttentionOutput = _selfDropout.Forward(selfAttentionOutput);
 
         // residual1 = input + selfAttentionOutput
         var residual1 = Engine.TensorAdd(input, selfAttentionOutput);
         var normalized1 = _norm1.Forward(residual1);
 
-        var crossAttentionOutput = _crossAttention.Forward(normalized1, encoderOutput);
+        var crossAttentionOutput = encoderKeyMask is null
+            ? _crossAttention.Forward(normalized1, encoderOutput)
+            : _crossAttention.Forward(normalized1, encoderOutput, encoderOutput, encoderKeyMask);
         if (_crossDropout is not null) crossAttentionOutput = _crossDropout.Forward(crossAttentionOutput);
 
         // residual2 = normalized1 + crossAttentionOutput
@@ -727,7 +758,7 @@ public partial class TransformerDecoderLayer<T> : LayerBase<T>, IAuxiliaryLossLa
     /// <para><b>For Beginners:</b> The same layer can read text on its own, or read text while looking at another
     /// input (an image). This is the "text on its own" version; the weights used are the same either way.</para>
     /// </remarks>
-    internal Tensor<T> ForwardWithoutCrossAttention(Tensor<T> input)
+    internal Tensor<T> ForwardWithoutCrossAttention(Tensor<T> input, Tensor<T>? selfKeyMask = null)
     {
         if (input is null)
         {
@@ -736,7 +767,9 @@ public partial class TransformerDecoderLayer<T> : LayerBase<T>, IAuxiliaryLossLa
 
         EnsureInitializedFromInput(input);
 
-        var selfAttentionOutput = _selfAttention.Forward(input);
+        var selfAttentionOutput = selfKeyMask is null
+            ? _selfAttention.Forward(input)
+            : _selfAttention.Forward(input, input, input, selfKeyMask);
 
         // residual1 = input + selfAttentionOutput
         var residual1 = Engine.TensorAdd(input, selfAttentionOutput);

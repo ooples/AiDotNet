@@ -28555,3 +28555,7 @@ AiDotNet.NeuralNetworks.Layers.SwinPatchMergingLayer<T>.InputWidth.get -> int
 AiDotNet.NeuralNetworks.Layers.SwinTransformerBlockLayer<T>.SwinTransformerBlockLayer(int dim, int numHeads, int windowSize = 7, int shiftSize = 0, int mlpRatio = 4, double dropPathRate = 0, bool exactGelu = false, int inputHeight = 0, int inputWidth = 0) -> void
 AiDotNet.NeuralNetworks.Layers.SwinTransformerBlockLayer<T>.InputHeight.get -> int
 AiDotNet.NeuralNetworks.Layers.SwinTransformerBlockLayer<T>.InputWidth.get -> int
+override AiDotNet.NeuralNetworks.Layers.TransformerEncoderLayer<T>.ForwardTracedMany(params AiDotNet.Tensors.LinearAlgebra.Tensor<T>![]! inputs) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.Layers.TransformerEncoderBlock<T>.ForwardTracedMany(params AiDotNet.Tensors.LinearAlgebra.Tensor<T>![]! inputs) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.Layers.TransformerDecoderLayer<T>.ForwardTracedMany(params AiDotNet.Tensors.LinearAlgebra.Tensor<T>![]! inputs) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Document.DocumentNeuralNetworkBase<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
