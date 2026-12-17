@@ -542,8 +542,9 @@ internal sealed class GptSoVitsSynthesizer<T>
     {
         if (!Configuration.SemanticRate25Hz) return quantized;
         int t = quantized.Shape[2];
-        var index = new Tensor<int>(new[] { 2 * t });
-        for (int i = 0; i < 2 * t; i++) index[i] = i / 2;
+        var sources = new int[2 * t];
+        for (int i = 0; i < sources.Length; i++) sources[i] = i / 2;
+        var index = new Tensor<int>(sources, new[] { 2 * t });
         return GptSoVitsTextEncoder<T>.TimeSelect(_engine, quantized, index);
     }
 

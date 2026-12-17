@@ -458,7 +458,7 @@ internal sealed class FireRedTtsSpeechTokenizer<T>
         int frames = (int)Math.Ceiling(wave.Length / (double)c.SslHop);
         var mask = new bool[frames + 9];
         for (int i = frames; i < mask.Length; i++) mask[i] = true;
-        var audio = new Tensor<T>(new[] { padded.Length }, new Vector<T>(padded.Select(v => NumOps.FromDouble(v)).ToArray()));
+        var audio = new Tensor<T>(ConversionsHelper.FromDoubles<T>(padded), new[] { padded.Length });
         var states = Hubert.Forward(audio, Hubert.EncoderLayers.Count, mask);
         var last = Hubert.EncoderNorm.Forward(states[states.Count - 1]);
         return _engine.TensorNarrow(last, 0, 0, Math.Min(frames, last.Shape[0]));

@@ -445,13 +445,15 @@ internal static class FishSpeechObjective<T>
             int length = tokens.GetLength(1);
             var (_, codebookLogits) = net.Forward(tokens, format.IsSemantic, training, random);
             var logProbabilities = engine.TensorLogSoftmax(engine.Reshape(codebookLogits, new[] { length * n, v }), axis: 1);
-            var mask = new Tensor<T>(new[] { length * n, v });
+            var maskValues = new T[length * n * v];
+            T one = NumOps.One;
             for (int t = 0; t < length; t++)
                 for (int b = 0; b < n; b++)
                 {
                     int label = labels[b + 1, t];
-                    if (label != -100) mask[t * n + b, label] = NumOps.One;
+                    if (label != -100) maskValues[(t * n + b) * v + label] = one;
                 }
+            var mask = new Tensor<T>(maskValues, new[] { length * n, v });
             var summed = engine.ReduceSum(engine.TensorMultiply(logProbabilities, mask), new[] { 1 }, keepDims: false);
             var positions = engine.ReduceSum(engine.Reshape(summed, new[] { length, n }), new[] { 1 }, keepDims: false);
             return length == l ? positions : engine.TensorConcatenate(new[] { positions, new Tensor<T>(new[] { l - length }) }, 0);

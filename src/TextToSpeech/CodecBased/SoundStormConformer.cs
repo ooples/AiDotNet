@@ -34,7 +34,7 @@ internal sealed partial class ChannelLayerNormLayer<T> : LayerBase<T>
         _channels = channels;
         _epsilon = epsilon;
         _gamma = new Tensor<T>(new[] { channels });
-        for (int c = 0; c < channels; c++) _gamma[c] = NumOps.One;
+        _gamma.Fill(NumOps.One);
         RegisterTrainableParameter(_gamma, PersistentTensorRole.NormalizationParams);
     }
 
