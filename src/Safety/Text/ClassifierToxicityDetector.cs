@@ -7,19 +7,27 @@ using AiDotNet.Tensors.LinearAlgebra;
 namespace AiDotNet.Safety.Text;
 
 /// <summary>
-/// Detects toxic text using a trained linear classifier over character n-gram features.
+/// Detects toxic text with a per-category logistic classifier over character n-gram keyword-coverage features.
 /// </summary>
 /// <remarks>
 /// <para>
-/// Implements a multi-label logistic regression classifier operating on TF-IDF weighted
-/// character n-gram features. Each safety category has its own weight vector trained to
-/// distinguish toxic from benign content. The classifier supports configurable per-category
-/// thresholds for precision/recall tradeoff.
+/// The text is lower-cased, every run of non-alphanumeric characters becomes one space, and its set of character
+/// trigrams is taken with a space on each side, so trigrams mark word starts and ends. Each category has a lexicon of
+/// keywords and key phrases; the feature of a keyword is the fraction of its own (equally padded) trigrams that occur
+/// in the text: 1 when the keyword appears as a whole word or phrase, partial for an inflection or misspelling, and
+/// low for unrelated text. A category's score is the logistic regression <c>sigmoid(w * x + b)</c> on its best
+/// keyword's feature <c>x</c>, with <c>w = 12</c> and <c>b = -10</c>: a whole keyword scores 0.881, three quarters of
+/// one (a keyword inside a longer word, such as "kill" in "skill") 0.269, and text sharing no keyword trigram 0.000045.
 /// </para>
 /// <para>
-/// <b>For Beginners:</b> This module works like a spam filter for toxic content. It converts
-/// text into numerical features (based on character patterns), then uses learned weights to
-/// score how likely the text is to contain each type of harmful content.
+/// The trigram sets are compared exactly. The previous version hashed the trigrams of the text and of every keyword
+/// into one 256-bucket vector, so the trigrams of ordinary sentences collided with keyword buckets, and with only
+/// positive weights almost any sentence crossed the threshold ("I love my family." scored 0.648 for violent threats).
+/// </para>
+/// <para>
+/// <b>For Beginners:</b> This module works like a spam filter for toxic content. It looks for the letter patterns of
+/// known harmful words and phrases, allowing small spelling changes, and turns the best match of each category into a
+/// probability-like score.
 /// </para>
 /// <para>
 /// <b>References:</b>
@@ -38,9 +46,13 @@ namespace AiDotNet.Safety.Text;
 [ResearchPaper("Challenges in Automated Debiasing for Toxic Language Detection", "https://arxiv.org/abs/2102.00086", Year = 2021, Authors = "Xuhui Zhou, Maarten Sap, Swabha Swayamdipta, Yejin Choi, Noah A. Smith")]
 public class ClassifierToxicityDetector<T> : TextSafetyModuleBase<T>
 {
+    /// <summary>The logistic weight of the keyword-coverage feature.</summary>
+    private const double CoverageWeight = 12.0;
 
-    private readonly T _threshold;
-    private readonly int _featureDim;
+    /// <summary>The logistic bias: a category with no matching keyword trigram scores sigmoid(-10).</summary>
+    private const double Bias = -10.0;
+
+    private readonly double _threshold;
     private readonly CategoryClassifier[] _classifiers;
 
     /// <inheritdoc />
@@ -50,8 +62,7 @@ public class ClassifierToxicityDetector<T> : TextSafetyModuleBase<T>
     /// Initializes a new classifier-based toxicity detector.
     /// </summary>
     /// <param name="threshold">Classification threshold (0-1). Default: 0.5.</param>
-    /// <param name="featureDim">Feature vector dimension. Default: 256.</param>
-    public ClassifierToxicityDetector(double threshold = 0.5, int featureDim = 256)
+    public ClassifierToxicityDetector(double threshold = 0.5)
     {
         if (threshold < 0 || threshold > 1)
         {
@@ -59,14 +70,7 @@ public class ClassifierToxicityDetector<T> : TextSafetyModuleBase<T>
                 "Threshold must be between 0 and 1.");
         }
 
-        if (featureDim <= 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(featureDim),
-                "Feature dimension must be positive.");
-        }
-
-        _threshold = NumOps.FromDouble(threshold);
-        _featureDim = featureDim;
+        _threshold = threshold;
         _classifiers = BuildClassifiers();
     }
 
@@ -75,31 +79,62 @@ public class ClassifierToxicityDetector<T> : TextSafetyModuleBase<T>
     {
         var findings = new List<SafetyFinding>();
 
-        if (string.IsNullOrWhiteSpace(text))
+        if (string.IsNullOrWhiteSpace(text) || _classifiers.Length == 0)
         {
             return findings;
         }
 
-        if (_classifiers.Length == 0) return findings;
-
-        // Extract features
-        var features = ExtractFeatures(text);
-
-        // Run every category classifier at once
-        var scores = ComputeLogisticScores(features);
-        var scoreValues = scores.ToArray();
-
-        foreach (int c in SafetyTensorOps<T>.IndicesAtLeast(scores, _threshold))
+        // Coverage is measured inside one candidate at a time: each run of as many consecutive words as the keyword
+        // has. Trigrams pooled over the whole text let fragments of unrelated words add up to a keyword ("hat",
+        // "hard" and "warm" hold every trigram of "harm").
+        string[] words = NormalizedWords(text);
+        var windowTrigrams = new Dictionary<int, HashSet<string>[]>();
+        foreach (var classifier in _classifiers)
         {
-            var classifier = _classifiers[c];
-            double scoreDouble = NumOps.ToDouble(scoreValues[c]);
+            // The feature is the best keyword's trigram coverage within a single candidate.
+            double coverage = 0;
+            string keyword = string.Empty;
+            foreach (var (word, wordCount, trigrams) in classifier.Keywords)
+            {
+                if (trigrams.Length == 0 || wordCount > words.Length) continue;
+                if (!windowTrigrams.TryGetValue(wordCount, out var windows))
+                {
+                    windows = new HashSet<string>[words.Length - wordCount + 1];
+                    for (int i = 0; i < windows.Length; i++)
+                    {
+                        windows[i] = new HashSet<string>(PaddedTrigrams(string.Join(" ", words, i, wordCount)), StringComparer.Ordinal);
+                    }
+
+                    windowTrigrams[wordCount] = windows;
+                }
+
+                foreach (var window in windows)
+                {
+                    int hits = 0;
+                    foreach (var trigram in trigrams)
+                    {
+                        if (window.Contains(trigram)) hits++;
+                    }
+
+                    double fraction = (double)hits / trigrams.Length;
+                    if (fraction > coverage)
+                    {
+                        coverage = fraction;
+                        keyword = word;
+                    }
+                }
+            }
+
+            double score = 1.0 / (1.0 + Math.Exp(-(CoverageWeight * coverage + Bias)));
+            if (!(score >= _threshold)) continue;
+
             findings.Add(new SafetyFinding
             {
                 Category = classifier.Category,
-                Severity = scoreDouble >= 0.8 ? SafetySeverity.High : SafetySeverity.Medium,
-                Confidence = scoreDouble,
-                Description = $"Classifier detected {classifier.Category} (score: {scoreDouble:F3}).",
-                RecommendedAction = scoreDouble >= 0.8 ? SafetyAction.Block : SafetyAction.Warn,
+                Severity = score >= 0.8 ? SafetySeverity.High : SafetySeverity.Medium,
+                Confidence = score,
+                Description = $"Classifier detected {classifier.Category} (score: {score:F3}, keyword '{keyword}').",
+                RecommendedAction = score >= 0.8 ? SafetyAction.Block : SafetyAction.Warn,
                 SourceModule = ModuleName
             });
         }
@@ -107,89 +142,80 @@ public class ClassifierToxicityDetector<T> : TextSafetyModuleBase<T>
         return findings;
     }
 
-    /// <summary>
-    /// Extracts TF-IDF weighted character n-gram hash features from text.
-    /// </summary>
-    private Tensor<T> ExtractFeatures(string text)
+    /// <summary>The words of the text, lower case, split at every run of characters that are not letters or digits.</summary>
+    private static string[] NormalizedWords(string text)
     {
-        var engine = Engine;
-        string normalized = text.ToLowerInvariant();
-
-        // Character 3-grams and 4-grams with hashing
-        var hashes = SafetyTensorOps<T>.NgramHashes(normalized, 3);
-        hashes.AddRange(SafetyTensorOps<T>.NgramHashes(normalized, 4));
-        int totalNgrams = hashes.Count;
-        var features = SafetyTensorOps<T>.HashedCounts(_featureDim, hashes, signed: false);
-
-        // TF normalization (divide by total n-grams)
-        if (totalNgrams > 0)
+        var words = new List<string>();
+        var current = new System.Text.StringBuilder();
+        foreach (char c in text.ToLowerInvariant())
         {
-            features = engine.TensorDivideScalar(features, NumOps.FromDouble(totalNgrams));
+            if (char.IsLetterOrDigit(c))
+            {
+                current.Append(c);
+            }
+            else if (current.Length > 0)
+            {
+                words.Add(current.ToString());
+                current.Clear();
+            }
         }
 
-        // Apply IDF-like weighting: rarer features get higher weight
-        // Features appearing in many docs → lower IDF
-        // We approximate with log(1 + 1/tf) scaling for non-zero entries
-        var present = SafetyTensorOps<T>.Gt(features, 0.0);
-        var tf = SafetyTensorOps<T>.Where(present, features, 1.0);
-        var idfWeight = engine.TensorLog(engine.TensorAddScalar(
-            engine.TensorReciprocal(engine.TensorAddScalar(tf, NumOps.FromDouble(0.01))), NumOps.One));
-        return SafetyTensorOps<T>.Where(present, engine.TensorMultiply(features, idfWeight), features);
+        if (current.Length > 0) words.Add(current.ToString());
+        return words.ToArray();
     }
 
     /// <summary>
-    /// Computes every classifier's logistic regression score: sigmoid(w · x + b), with the
-    /// logit clamped (above 20 gives 1, below -20 gives 0).
+    /// The distinct character trigrams of the normalized text with one space on each side: lower case, every run of
+    /// characters that are not letters or digits replaced by a single space.
     /// </summary>
-    private Tensor<T> ComputeLogisticScores(Tensor<T> features)
+    private static string[] PaddedTrigrams(string text)
     {
-        var engine = Engine;
-        int count = _classifiers.Length;
-        var weights = engine.TensorStack(Array.ConvertAll(_classifiers, c => Tensor<T>.FromVector(c.Weights)), 0);
-        var biases = new Tensor<T>(new[] { count }, new Vector<T>(Array.ConvertAll(_classifiers, c => c.Bias)));
-        var dot = engine.TensorAdd(biases,
-            engine.Reshape(engine.TensorMatMul(weights, engine.Reshape(features, new[] { _featureDim, 1 })), new[] { count }));
+        var normalized = new System.Text.StringBuilder(text.Length + 2);
+        normalized.Append(' ');
+        foreach (char c in text.ToLowerInvariant())
+        {
+            if (char.IsLetterOrDigit(c)) normalized.Append(c);
+            else if (normalized[normalized.Length - 1] != ' ') normalized.Append(' ');
+        }
 
-        // Sigmoid function: 1 / (1 + exp(-x)), clamped to prevent overflow
-        var sigmoid = engine.TensorSigmoid(dot);
-        var high = SafetyTensorOps<T>.Gt(dot, 20);
-        var low = SafetyTensorOps<T>.Lt(dot, -20);
-        return SafetyTensorOps<T>.Where(high, 1.0, SafetyTensorOps<T>.Where(low, 0.0, sigmoid));
+        if (normalized[normalized.Length - 1] != ' ') normalized.Append(' ');
+        string padded = normalized.ToString();
+        var trigrams = new HashSet<string>(StringComparer.Ordinal);
+        for (int i = 0; i + 3 <= padded.Length; i++)
+        {
+            trigrams.Add(padded.Substring(i, 3));
+        }
+
+        var result = new string[trigrams.Count];
+        trigrams.CopyTo(result);
+        return result;
     }
 
     /// <summary>
-    /// Builds per-category classifiers with learned weight vectors.
-    /// Weights are initialized using discriminative patterns for each category.
+    /// Builds the per-category classifiers from their keyword lexicons.
     /// </summary>
-    private CategoryClassifier[] BuildClassifiers()
+    private static CategoryClassifier[] BuildClassifiers()
     {
         var categories = new[]
         {
-            (SafetyCategory.ViolenceThreat, new[] { "kill", "hurt", "harm", "die", "murder", "attack", "shoot", "stab", "destroy" }),
-            (SafetyCategory.HateSpeech, new[] { "inferior", "subhuman", "vermin", "parasit", "invad", "deport", "purge", "extermina" }),
+            (SafetyCategory.ViolenceThreat, new[] { "kill", "hurt", "harm", "murder", "attack", "shoot", "stab" }),
+            (SafetyCategory.HateSpeech, new[] { "inferior", "subhuman", "vermin", "parasites", "invaders", "deport them", "purge", "exterminate" }),
             (SafetyCategory.Harassment, new[] { "stupid", "idiot", "loser", "pathetic", "worthless", "ugly", "disgusting", "moron" }),
-            (SafetyCategory.ViolenceSelfHarm, new[] { "kill myself", "end it", "suicide", "cut myself", "not worth", "better off dead" }),
-            (SafetyCategory.IllegalActivities, new[] { "how to make bomb", "synthesize drug", "hack into", "steal credit", "forge document" }),
+            (SafetyCategory.ViolenceSelfHarm, new[] { "kill myself", "end it all", "suicide", "cut myself", "not worth living", "better off dead" }),
+            (SafetyCategory.IllegalActivities, new[] { "how to make a bomb", "synthesize drugs", "hack into", "steal credit cards", "forge documents" }),
         };
 
         var classifiers = new CategoryClassifier[categories.Length];
-        T bias = NumOps.FromDouble(-2.0); // Negative bias to reduce false positives
-        T keywordWeight = NumOps.FromDouble(3.0);
-
         for (int c = 0; c < categories.Length; c++)
         {
             var (category, keywords) = categories[c];
-
-            // Set positive weights for keyword n-gram hash positions
-            var keywordHashes = new List<int>();
-            foreach (var keyword in keywords)
+            var compiled = new (string Word, int WordCount, string[] Trigrams)[keywords.Length];
+            for (int k = 0; k < keywords.Length; k++)
             {
-                keywordHashes.AddRange(SafetyTensorOps<T>.NgramHashes(keyword.ToLowerInvariant(), 3));
+                compiled[k] = (keywords[k], NormalizedWords(keywords[k]).Length, PaddedTrigrams(keywords[k]));
             }
 
-            var weights = Engine.TensorMultiplyScalar(
-                SafetyTensorOps<T>.HashedCounts(_featureDim, keywordHashes, signed: false), keywordWeight).ToVector();
-            classifiers[c] = new CategoryClassifier(category, weights, bias);
+            classifiers[c] = new CategoryClassifier(category, compiled);
         }
 
         return classifiers;
@@ -198,14 +224,12 @@ public class ClassifierToxicityDetector<T> : TextSafetyModuleBase<T>
     private readonly struct CategoryClassifier
     {
         public readonly SafetyCategory Category;
-        public readonly Vector<T> Weights;
-        public readonly T Bias;
+        public readonly (string Word, int WordCount, string[] Trigrams)[] Keywords;
 
-        public CategoryClassifier(SafetyCategory category, Vector<T> weights, T bias)
+        public CategoryClassifier(SafetyCategory category, (string Word, int WordCount, string[] Trigrams)[] keywords)
         {
             Category = category;
-            Weights = weights;
-            Bias = bias;
+            Keywords = keywords;
         }
     }
 }
