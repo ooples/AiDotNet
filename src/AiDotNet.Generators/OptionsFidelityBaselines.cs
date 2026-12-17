@@ -193,7 +193,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Audio.MusicAnalysis.CREPEOptions.UseViterbiDecoding",
             "AiDotNet.Audio.MusicAnalysis.MT3Options.FftSize",
             "AiDotNet.Audio.MusicAnalysis.MelodyExtractorOptions.HopLength",
-            "AiDotNet.Audio.MusicAnalysis.MusicStructureAnalyzerOptions.FftSize",
             "AiDotNet.Audio.MusicAnalysis.MusicTaggingTransformerOptions.FftSize",
             "AiDotNet.Audio.MusicAnalysis.MusicTaggingTransformerOptions.HopLength",
             "AiDotNet.Audio.MusicAnalysis.TempogramOptions.TempoWindowFrames",
