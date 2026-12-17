@@ -38,28 +38,30 @@ namespace AiDotNet.ComputerVision.Segmentation.Medical;
 /// <b>Reference:</b> Hatamizadeh et al., "Swin UNETR: Swin Transformers for Semantic Segmentation of Brain Tumors in MRI Images", BrainLes 2022.
 /// </para>
 /// <para>
-/// <b>Implementation status:</b> this class does not build the architecture described above. This note describes its
-/// default native layers; layers supplied through <c>Architecture.Layers</c>, or an ONNX model, run in their place
-/// and are whatever the caller provides. The default layers are the library's shared convolutional segmentation
-/// baseline: strided convolution stages with normalization and
-/// ReLU, followed by a small convolutional head that predicts per-pixel class logits. Several segmentation
-/// classes use this same network, so it trains and predicts as a dense segmentation CNN but has none of this
-/// paper's specific components (such as transformer attention, mask queries, state-space blocks or prompt
-/// encoders), its receptive field is bounded by its convolutions, and the paper's published checkpoints do not
-/// load into it.
+/// <b>Architecture:</b> MONAI's <c>SwinUNETR</c> (1.5.1, the implementation the authors trained; see
+/// <see cref="SwinUNETRNetwork{T}"/>): a 2x stride convolutional patch embedding, four shifted-window Swin Transformer
+/// stages (2 blocks each, 3/6/12/24 heads, windows of 7 with relative position bias, patch merging), and a UNETR decoder of
+/// residual instance-norm convolution blocks joined to the five normalized hidden states and to the input. It runs on
+/// volumes by default (<see cref="SwinUNETROptions.SpatialDimensions"/> 3) or on images; sides that are not multiples
+/// of 32 are zero-padded at their end and the logits cropped back.
+/// </para>
+/// <para>
+/// <b>Training defaults:</b> MONAI's <c>DiceCELoss</c> as research-contributions' BTCV script configures it (softmax,
+/// squared denominators, smooth_nr 0, smooth_dr 1e-6) when there are at least two classes, and AdamW at 8e-4 with weight
+/// decay 1e-5 and a warmup-cosine schedule. A loss or optimizer passed to the constructor replaces them.
 /// </para>
 /// </remarks>
 /// <example>
 /// <code>
-/// // Create a SwinUNETR model for 3D brain tumor segmentation
+/// // A Swin UNETR for one-channel CT volumes [1, D, H, W] (96^3 crops in the paper) and 14 classes.
 /// var architecture = new NeuralNetworkArchitecture&lt;double&gt;(
 ///     inputType: InputType.ThreeDimensional,
 ///     taskType: NeuralNetworkTaskType.MultiClassClassification,
-///     inputHeight: 256, inputWidth: 256, inputDepth: 1, outputSize: 14);
+///     inputHeight: 96, inputWidth: 96, inputDepth: 1, outputSize: 14);
 /// var model = new SwinUNETR&lt;double&gt;(architecture);
-/// // Every tunable is now set through the options object; these are the defaults:
+/// // Every tunable is set through the options object; these are the defaults:
 /// var custom = new SwinUNETR&lt;double&gt;(architecture,
-///     options: new SwinUNETROptions { NumClasses = 14, DropRate = 0.1, ModelSize = SwinUNETRModelSize.Tiny });
+///     options: new SwinUNETROptions { NumClasses = 14, DropRate = 0.0, ModelSize = SwinUNETRModelSize.Base, SpatialDimensions = 3 });
 ///
 /// // Or load a pre-trained ONNX model for brain MRI segmentation
 /// var onnxModel = new SwinUNETR&lt;double&gt;(architecture, "swinunetr.onnx");
@@ -79,11 +81,13 @@ public partial class SwinUNETR<T> : Common.MedicalSegmentationBase<T>
 {
     /// <inheritdoc />
     /// <remarks>
-    /// Does NOT downsample: measured [1,3,64,64] -> [1,C,64,64]. A UNETR decoder upsamples back to the
-    /// input grid, which is the point of the architecture.
+    /// The logits have the input's resolution. In 3D a rank-4 input is one volume <c>[C, D, H, W]</c> and gives
+    /// <c>[classes, D, H, W]</c>.
     /// </remarks>
     public override IReadOnlyList<OutputAxisContract>? OutputAxesFor(int inputRank)
-        => SpatialStrideContract(inputRank, 1);
+        => _options is not null && _options.SpatialDimensions == 3
+            ? MedicalUNetIO<T>.VolumeOutputAxes(inputRank, _numClasses)
+            : SpatialStrideContract(inputRank, 1);
 
     private readonly SwinUNETROptions _options;
 
@@ -93,10 +97,7 @@ public partial class SwinUNETR<T> : Common.MedicalSegmentationBase<T>
     // come from MedicalSegmentationBase -> SegmentationModelBase.
     private static readonly string[] ModalitiesSupported = ["MRI_T1", "MRI_T2", "MRI_FLAIR", "CT"];
     private readonly SwinUNETRModelSize _modelSize;
-    private readonly int[] _channelDims;
-    private readonly int _decoderDim;
-    private readonly int[] _depths;
-    private readonly double _dropRate;
+    private SwinUNETRNetwork<T>? _network;
     #endregion
 
     #region Properties
@@ -104,6 +105,11 @@ public partial class SwinUNETR<T> : Common.MedicalSegmentationBase<T>
     // Supports3D, Supports2D and SupportsFewShot are all supplied identically by the base.
     internal bool UseNativeMode => _useNativeMode;
     internal SwinUNETRModelSize ModelSize => _modelSize;
+
+    /// <summary>The native network.</summary>
+    internal SwinUNETRNetwork<T> Network => _network ?? throw new InvalidOperationException("SwinUNETR has no native network in ONNX mode.");
+
+    private int SpatialDims => _options.SpatialDimensions;
     #endregion
 
     #region Constructors
@@ -112,7 +118,8 @@ public partial class SwinUNETR<T> : Common.MedicalSegmentationBase<T>
     /// </summary>
     /// <param name="architecture">Neural network architecture defining input dimensions.</param>
     /// <param name="optimizer">Gradient-based optimizer (default: AdamW).</param>
-    /// <param name="lossFunction">Loss function (default: CrossEntropyWithLogitsLoss).</param>
+    /// <param name="lossFunction">Loss function (default: MONAI's DiceCELoss as the BTCV script configures it, for two or
+    /// more classes).</param>
     /// <param name="options">Optional model options.</param>
     /// <remarks>
     /// <para>
@@ -125,16 +132,21 @@ public partial class SwinUNETR<T> : Common.MedicalSegmentationBase<T>
         SwinUNETROptions? options = null)
         // `optimizer` is passed straight through - INCLUDING null. The base resolves the default
         // lazily via CreateDefaultOptimizer(), overridden below to keep the paper's AdamW recipe.
-        : base(architecture, optimizer, lossFunction, (options ??= new SwinUNETROptions()).NumClasses, ModalitiesSupported)
+        : base(architecture, optimizer, lossFunction ?? DefaultTrainingLoss(options ??= new SwinUNETROptions()),
+            (options ??= new SwinUNETROptions()).NumClasses, ModalitiesSupported)
     {
+        options.Validate();
         _options = options; Options = _options;
         // Swin UNETR defaults to 96x96 crops, not the base's 512x512, so the fallback stays here.
         _height = architecture.InputHeight > 0 ? architecture.InputHeight : 96;
         _width = architecture.InputWidth > 0 ? architecture.InputWidth : 96;
-        _modelSize = _options.ModelSize; _dropRate = _options.DropRate;
-        (_channelDims, _depths, _decoderDim) = GetModelConfig(_options.ModelSize);
+        _modelSize = _options.ModelSize;
         InitializeLayers();
     }
+
+    // DiceCELoss needs a softmax over at least two classes; a single class keeps the family default.
+    private static ILossFunction<T>? DefaultTrainingLoss(SwinUNETROptions options)
+        => options.NumClasses >= 2 ? new SwinUNETRDiceCrossEntropyLoss<T>(options.SpatialDimensions, options.NumClasses) : null;
 
     /// <summary>
     /// Per Hatamizadeh 2022 §4.2 ("Training Setup"): AdamW with peak learning rate 8e-4, cosine
@@ -179,11 +191,11 @@ public partial class SwinUNETR<T> : Common.MedicalSegmentationBase<T>
         // The base validates the path, sets ONNX mode and opens the InferenceSession.
         : base(architecture, onnxModelPath, (options ??= new SwinUNETROptions()).NumClasses, ModalitiesSupported)
     {
+        options.Validate();
         _options = options; Options = _options;
         _height = architecture.InputHeight > 0 ? architecture.InputHeight : 96;
         _width = architecture.InputWidth > 0 ? architecture.InputWidth : 96;
-        _modelSize = _options.ModelSize; _dropRate = _options.DropRate;
-        (_channelDims, _depths, _decoderDim) = GetModelConfig(_options.ModelSize);
+        _modelSize = _options.ModelSize;
         InitializeLayers();
     }
     #endregion
@@ -192,7 +204,8 @@ public partial class SwinUNETR<T> : Common.MedicalSegmentationBase<T>
     /// <summary>
     /// Runs a forward pass to produce segmentation logits.
     /// </summary>
-    /// <param name="input">The input tensor [C, H, W] or [B, C, H, W].</param>
+    /// <param name="input">An image <c>[C, H, W]</c> / <c>[B, C, H, W]</c> or, in 3D, a volume <c>[C, D, H, W]</c> /
+    /// <c>[B, C, D, H, W]</c>.</param>
     /// <returns>Segmentation logits tensor.</returns>
     /// <remarks>
     /// <para>
@@ -208,39 +221,81 @@ public partial class SwinUNETR<T> : Common.MedicalSegmentationBase<T>
     /// </remarks>
     protected override (Tensor<T> Input, Tensor<T>? Target) PrepareTrainingPair(Tensor<T> input, Tensor<T>? target, long draw)
     {
-        bool inputWasUnbatched = input.Shape.Length == 3;
+        bool inputWasUnbatched = input.Shape.Length == SpatialDims + 1;
         if (inputWasUnbatched) input = AddLeadingBatchDimension(input);
-        else if (input.Shape.Length != 4 && input.Shape.Length != 5)
+        else if (input.Shape.Length != SpatialDims + 2)
             throw new ArgumentException(
-                $"SwinUNETR supports 2D [C,H,W]/[B,C,H,W] and 3D [C,D,H,W]/[B,C,D,H,W]. Got rank {input.Shape.Length}.", nameof(input));
+                $"This {SpatialDims}D SwinUNETR takes rank {SpatialDims + 1} or {SpatialDims + 2} (batched) inputs. Got rank {input.Shape.Length}.", nameof(input));
         return (input, target is null ? null : NormalizeTrainingTarget(target, inputWasUnbatched));
     }
     #endregion
 
     #region Private Methods
-    private static (int[] ChannelDims, int[] Depths, int DecoderDim) GetModelConfig(SwinUNETRModelSize modelSize) => modelSize switch
+    // MONAI feature_size per model size (Tang et al. 2022's Swin UNETR-T/S/B).
+    private static int FeatureSize(SwinUNETRModelSize size) => size switch
     {
-        SwinUNETRModelSize.Tiny => ([48, 96, 192, 384], [2, 2, 6, 2], 256),
-        SwinUNETRModelSize.Small => ([96, 192, 384, 768], [2, 2, 6, 2], 256),
-        SwinUNETRModelSize.Base => ([128, 256, 512, 1024], [2, 2, 6, 2], 256),
-        _ => ([48, 96, 192, 384], [2, 2, 6, 2], 256)
+        SwinUNETRModelSize.Tiny => 12,
+        SwinUNETRModelSize.Small => 24,
+        _ => 48,
     };
+
+    internal SwinUNETRConfiguration BuildConfiguration() => new()
+    {
+        SpatialDims = SpatialDims,
+        InputChannels = Math.Max(1, _channels),
+        Classes = _numClasses,
+        FeatureSize = FeatureSize(_modelSize),
+        DropRate = _options.DropRate,
+    };
+
+    /// <summary>Loads a MONAI <c>SwinUNETR.state_dict()</c>.</summary>
+    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source) => Network.LoadTorchWeights(source);
 
     /// <inheritdoc />
     protected override Tensor<T> Forward(Tensor<T> input)
+        => MedicalUNetIO<T>.RunBatched(input, SpatialDims, PaddedForward);
+
+    // Pads every spatial side at its end to a multiple of 32 (MONAI's network requires it) and crops the logits back.
+    private Tensor<T> PaddedForward(Tensor<T> input)
     {
-        bool hasBatch = input.Rank == 4 || input.Rank == 5; if (!hasBatch) input = AddLeadingBatchDimension(input);
-        var features = input;
-        for (int i = 0; i < _encoderLayerEnd; i++) features = Layers[i].Forward(features);
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++) features = Layers[i].Forward(features);
-        if (!hasBatch) features = RemoveBatchDimension(features); return features;
+        var shape = input.Shape.ToArray();
+        var x = input;
+        for (int a = 2; a < shape.Length; a++)
+        {
+            int side = x.Shape[a], target = (side + SwinUNETRConfiguration.Divisor - 1) / SwinUNETRConfiguration.Divisor * SwinUNETRConfiguration.Divisor;
+            if (target == side) continue;
+            var zeros = x.Shape.ToArray();
+            zeros[a] = target - side;
+            x = Engine.TensorConcatenate(new[] { x, new Tensor<T>(zeros) }, a);
+        }
+        var output = Network.Forward(x);
+        if (ReferenceEquals(x, input)) return output;
+        var length = output.Shape.ToArray();
+        for (int a = 2; a < shape.Length; a++) length[a] = shape[a];
+        return Engine.TensorSlice(output, new int[shape.Length], length);
     }
+
+    /// <summary>The logits already have the input's resolution.</summary>
+    private protected override bool ResamplesToInputResolution => false;
+
+    /// <inheritdoc />
+    public override Tensor<T> ForwardForTraining(Tensor<T> input) => Forward(input);
+
+    /// <inheritdoc />
+    /// <remarks>Every layer is sized when the network is built.</remarks>
+    protected override void ResolveLazyLayerShapes()
+    {
+    }
+
+    /// <inheritdoc />
+    /// <remarks>The network is not a chain of its layers, so the activations are those a forward pass records.</remarks>
+    public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input) => ObservedLayerActivations(input);
 
     /// <inheritdoc />
     protected override Tensor<T> PredictOnnx(Tensor<T> input)
     {
         if (_onnxSession is null) throw new InvalidOperationException("ONNX session is not initialized.");
-        bool hasBatch = input.Rank == 4 || input.Rank == 5; if (!hasBatch) input = AddLeadingBatchDimension(input);
+        bool hasBatch = input.Rank == SpatialDims + 2; if (!hasBatch) input = AddLeadingBatchDimension(input);
         var inputData = new float[input.Length];
         NumOps.ToFloatSpan(input.Data.Span.Slice(0, input.Length), inputData);
         var onnxInput = new OnnxTensors.DenseTensor<float>(inputData, input._shape);
@@ -262,22 +317,13 @@ public partial class SwinUNETR<T> : Common.MedicalSegmentationBase<T>
 
     private Tensor<T> NormalizeTrainingTarget(Tensor<T> target, bool inputWasUnbatched)
     {
-        // PyTorch-style dense segmentation targets are class-index masks:
-        //   logits [B, C, H, W] + target [B, H, W]
-        // Also keep backward compatibility with one-hot/probability masks:
-        //   logits [B, C, H, W] + target [B, C, H, W]
-        if (target.Shape.Length == 2)
-            return AddLeadingBatchDimension(target);
-
-        if (inputWasUnbatched && target.Shape.Length == 3 && target.Shape[0] == _numClasses)
-            return AddLeadingBatchDimension(target);
-
-        if (target.Shape.Length == 3 || target.Shape.Length == 4 || target.Shape.Length == 5)
-            return target;
-
-        throw new ArgumentException(
-            $"SwinUNETR target must be a class-index mask [H,W]/[B,H,W] or a one-hot/probability mask [C,H,W]/[B,C,H,W]. Got rank {target.Shape.Length}.",
-            nameof(target));
+        // Class-index masks [(B,) spatial...] or one-hot / probability masks [(B,) C, spatial...]; an unbatched input's
+        // target gains the batch axis with it.
+        int rank = target.Shape.Length;
+        if (rank < SpatialDims || rank > SpatialDims + 2)
+            throw new ArgumentException(
+                $"SwinUNETR targets are class-index masks or one-hot masks over {SpatialDims} spatial axes. Got rank {rank}.", nameof(target));
+        return inputWasUnbatched ? AddLeadingBatchDimension(target) : target;
     }
     #endregion
 
@@ -293,17 +339,16 @@ public partial class SwinUNETR<T> : Common.MedicalSegmentationBase<T>
     /// </remarks>
     protected override void InitializeLayers()
     {
+        // The base constructor calls this before the options exist; the constructors call it again.
+        if (_options is null || _network is not null) return;
         if (!_useNativeMode) { ClearLayers(); return; }
-        if (Architecture.Layers != null && Architecture.Layers.Count > 0)
-        { Layers.AddRange(Architecture.Layers); _encoderLayerEnd = Architecture.Layers.Count / 2; }
-        else
-        {
-            var encoderLayers = LayerHelper<T>.CreateSwinUNETREncoderLayers(_channels, _height, _width, _channelDims, _depths, _dropRate).ToList();
-            _encoderLayerEnd = encoderLayers.Count; Layers.AddRange(encoderLayers);
-            int fH = _height / 32, fW = _width / 32;
-            var decoderLayers = LayerHelper<T>.CreateSwinUNETRDecoderLayers(_channelDims[^1], _decoderDim, _numClasses, fH, fW);
-            Layers.AddRange(decoderLayers);
-        }
+        if (Architecture.Layers is { Count: > 0 })
+            throw new NotSupportedException("SwinUNETR builds the paper's network; custom layers are not supported.");
+        var layers = new List<LayerBase<T>>();
+        _network = new SwinUNETRNetwork<T>(Engine, layers, BuildConfiguration());
+        _network.Initialize(Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42));
+        Layers.AddRange(layers);
+        _encoderLayerEnd = _network.EncoderLayerCount;
     }
 
     /// <summary>
@@ -335,7 +380,7 @@ public partial class SwinUNETR<T> : Common.MedicalSegmentationBase<T>
     /// </remarks>
     public override ModelMetadata<T> GetModelMetadata() => new()
     {
-        AdditionalInfo = new Dictionary<string, object> { { "ModelName", "SwinUNETR" }, { "InputHeight", _height }, { "InputWidth", _width }, { "NumClasses", _numClasses }, { "ModelSize", _modelSize.ToString() }, { "UseNativeMode", _useNativeMode }, { "NumLayers", Layers.Count } },
+        AdditionalInfo = new Dictionary<string, object> { { "ModelName", "SwinUNETR" }, { "InputHeight", _height }, { "InputWidth", _width }, { "NumClasses", _numClasses }, { "ModelSize", _modelSize.ToString() }, { "SpatialDimensions", _options.SpatialDimensions }, { "UseNativeMode", _useNativeMode }, { "NumLayers", Layers.Count } },
         ModelDataProvider = () => SerializeForMetadata()
     };
 
@@ -344,18 +389,21 @@ public partial class SwinUNETR<T> : Common.MedicalSegmentationBase<T>
     #endregion
 
     #region IMedicalSegmentation Implementation
-    /// <summary>Segments a single 2D medical slice.</summary>
+    /// <summary>Segments a single 2D medical slice (2D models).</summary>
     public override MedicalSegmentationResult<T> SegmentSlice(Tensor<T> slice)
     {
+        if (SpatialDims == 3)
+            throw new NotSupportedException("The 3D Swin UNETR segments volumes; use SegmentVolume.");
         var output = Predict(slice);
         var labels = Common.SegmentationTensorOps.ArgmaxAlongClassDim(output);
         var probs = Common.SegmentationTensorOps.SoftmaxAlongClassDim(output);
         var structures = Common.SegmentationStructureStatistics.Summarize(labels, probs);
         return new MedicalSegmentationResult<T> { Labels = labels, Probabilities = probs, Structures = structures };
     }
-    /// <summary>Segments a 3D volume slice-by-slice and aggregates the per-structure statistics.</summary>
+    /// <summary>Segments a 3D volume <c>[C, D, H, W]</c>: in one pass in 3D, slice by slice in 2D.</summary>
     public override MedicalSegmentationResult<T> SegmentVolume(Tensor<T> volume)
     {
+        if (SpatialDims == 3) return MedicalUNetIO<T>.VolumeResult(Predict(volume));
         if (volume.Rank <= 3)
             return SegmentSlice(volume);
         int inChannels = volume.Shape[0], depth = volume.Shape[1], h = volume.Shape[2], w = volume.Shape[3];

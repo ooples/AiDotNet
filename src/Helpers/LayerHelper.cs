@@ -27130,19 +27130,7 @@ public static partial class LayerHelper<T>
 
     #endregion
 
-    #region YOLOv9Seg Layers
 
-    #endregion
-
-    #region YOLO11Seg Layers
-
-    #endregion
-    #region YOLOv12Seg Layers
-
-    #endregion
-    #region YOLO26Seg Layers
-
-    #endregion
     #region KMaXDeepLab Layers
 
     /// <summary>
@@ -27694,98 +27682,6 @@ public static partial class LayerHelper<T>
 
         // === Head: linear probe Linear(sum(enc_channels), num_classes), per-point logits ===
         yield return new DenseLayer<T>(numClasses, (IActivationFunction<T>?)null);
-    }
-
-    #endregion
-    #region SwinUNETR Layers
-
-    /// <summary>
-    /// Creates encoder layers for the SwinUNETR model.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateSwinUNETREncoderLayers(
-        int inputChannels, int inputHeight, int inputWidth,
-        int[] channelDims, int[] depths, double dropRate)
-    {
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-        int h = inputHeight, w = inputWidth, inC = inputChannels;
-
-        for (int stage = 0; stage < channelDims.Length; stage++)
-        {
-            int outC = channelDims[stage];
-            int stride = stage == 0 ? 4 : 2;
-            int kernel = stage == 0 ? 7 : 3;
-            int pad = stage == 0 ? 3 : 1;
-
-            yield return new ConvolutionalLayer<T>(outC, kernel, stride, pad, relu);
-            h /= stride; w /= stride;
-            yield return new BatchNormalizationLayer<T>();
-
-            for (int d = 1; d < depths[stage]; d++)
-            {
-                yield return new ConvolutionalLayer<T>(outC, 3, 1, 1, relu);
-                yield return new BatchNormalizationLayer<T>();
-            }
-
-            inC = outC;
-        }
-    }
-
-    /// <summary>
-    /// Creates decoder layers for the SwinUNETR model.
-    /// </summary>
-    /// <remarks>
-    /// Per Hatamizadeh et al. 2022 ("Swin UNETR: Swin Transformers for Semantic
-    /// Segmentation of Brain Tumors in MRI Images"), the decoder mirrors the
-    /// encoder's hierarchical downsampling (4× then 2× three more times = 32×)
-    /// with five 2× upsampling stages that restore the input resolution.
-    /// Each stage applies upsampling followed by 3×3 conv → ReLU → 3×3 conv → ReLU
-    /// (the residual block specified in the paper). The final 1×1 conv projects
-    /// to <paramref name="numClasses"/> with identity activation (logits).
-    /// Skip connections from encoder stages are described in the paper but
-    /// require Forward to consume saved intermediate features, which the
-    /// current sequential SwinUNETR forward path does not support; the
-    /// decoder produces the paper-correct output shape <c>[B, numClasses, H, W]</c>
-    /// without them so the segmentation loss receives a per-pixel logit map.
-    /// </remarks>
-    public static IEnumerable<ILayer<T>> CreateSwinUNETRDecoderLayers(
-        int encoderOutputChannels, int decoderDim, int numClasses,
-        int featureHeight, int featureWidth)
-    {
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-        var identity = new IdentityActivation<T>() as IActivationFunction<T>;
-
-        // Bottleneck refinement at H/32, W/32: project encoder output to decoderDim.
-        yield return new ConvolutionalLayer<T>(decoderDim, 1, 1, 0, relu);
-        yield return new ConvolutionalLayer<T>(decoderDim, 3, 1, 1, relu);
-
-        // Five 2× upsampling stages: H/32 → H/16 → H/8 → H/4 → H/2 → H.
-        // Channel halving each stage (decoderDim → decoderDim/2 → ... → decoderDim/16),
-        // mirroring the encoder pyramid per Hatamizadeh et al. 2022 Figure 1.
-        int curC = decoderDim;
-        int curH = featureHeight;
-        int curW = featureWidth;
-        for (int stage = 0; stage < 5; stage++)
-        {
-            yield return new UpsamplingLayer<T>(2);
-            int nextC = stage < 4 ? Math.Max(curC / 2, 16) : curC;
-            yield return new ConvolutionalLayer<T>(nextC, 3, 1, 1, relu);
-            yield return new ConvolutionalLayer<T>(nextC, 3, 1, 1, relu);
-            curC = nextC;
-            curH *= 2;
-            curW *= 2;
-        }
-
-        // Final 1×1 segmentation head: project to per-pixel class logits at full resolution.
-        // A small random classifier plus background-prior bias keeps untrained
-        // logits input-sensitive while avoiding arbitrary class flicker on
-        // constant inputs.
-        yield return new ConvolutionalLayer<T>(
-            numClasses,
-            1,
-            1,
-            0,
-            identity,
-            initializationStrategy: new SegmentationHeadInitializationStrategy());
     }
 
     #endregion
@@ -32081,9 +31977,6 @@ public static partial class LayerHelper<T>
 
     #endregion
 
-    #region YOLOv8Seg Layers
-
-    #endregion
 
     #region RWKV Forecasting Layers
 

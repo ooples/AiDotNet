@@ -260,7 +260,7 @@ public class PointCloudMedicalSegmentationIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task SwinUNETR_Construction_Succeeds()
     {
-        var model = new SwinUNETR<double>(Arch(), options: new SwinUNETROptions { ModelSize = SwinUNETRModelSize.Tiny });
+        var model = new SwinUNETR<double>(Arch(), options: new SwinUNETROptions { ModelSize = SwinUNETRModelSize.Tiny, SpatialDimensions = 2 });
         Assert.NotNull(model);
         Assert.True(model.SupportsTraining);
     }
@@ -268,7 +268,7 @@ public class PointCloudMedicalSegmentationIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task SwinUNETR_Predict_ReturnsOutput()
     {
-        var model = new SwinUNETR<double>(Arch(), options: new SwinUNETROptions { ModelSize = SwinUNETRModelSize.Tiny });
+        var model = new SwinUNETR<double>(Arch(), options: new SwinUNETROptions { ModelSize = SwinUNETRModelSize.Tiny, SpatialDimensions = 2 });
         var output = model.Predict(Rand(1, 3, 32, 32));
         Assert.Equal(new[] { 1, 14, 32, 32 }, output.Shape.ToArray());
         Assert.All(output.ToArray(), v => Assert.True(!double.IsNaN(v) && !double.IsInfinity(v)));
@@ -277,7 +277,7 @@ public class PointCloudMedicalSegmentationIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task SwinUNETR_Dispose_DoesNotThrow()
     {
-        var model = new SwinUNETR<double>(Arch());
+        var model = new SwinUNETR<double>(Arch(), options: new SwinUNETROptions { ModelSize = SwinUNETRModelSize.Tiny, SpatialDimensions = 2 });
         Assert.Null(Record.Exception(() => model.Dispose()));
     }
 

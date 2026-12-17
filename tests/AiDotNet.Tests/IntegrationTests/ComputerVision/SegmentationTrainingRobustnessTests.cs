@@ -369,7 +369,7 @@ public class SegmentationTrainingRobustnessTests : IDisposable
     [Fact(Timeout = 120000)]
     public async Task SwinUNETR_MultiStepTrain_DoesNotThrow()
     {
-        using var model = new SwinUNETR<float>(Arch(), options: new SwinUNETROptions { NumClasses = 5, ModelSize = SwinUNETRModelSize.Tiny });
+        using var model = new SwinUNETR<float>(Arch(), options: new SwinUNETROptions { NumClasses = 5, ModelSize = SwinUNETRModelSize.Tiny, SpatialDimensions = 2 });
         var input = Rand(42, 1, 3, 32, 32);
         var predicted = model.Predict(input);
 
