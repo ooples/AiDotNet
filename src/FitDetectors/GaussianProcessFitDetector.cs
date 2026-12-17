@@ -350,11 +350,14 @@ public partial class GaussianProcessFitDetector<T, TInput, TOutput> : FitDetecto
         // Implement a simple grid search for hyperparameter optimization
         double bestLengthScale = 1.0;
         double bestNoiseVariance = 0.1;
-        T bestLogLikelihood = NumOps.MinValue;
 
         var lengthScales = new[] { 0.1, 0.5, 1.0, 2.0, 5.0 };
         var noiseVariances = new[] { 0.01, 0.1, 0.5, 1.0 };
 
+        // Score every grid point first, then pick the first strictly best one in grid order. The comparison runs
+        // in double, which orders float and double values exactly as T does (NaN never wins).
+        var logLikelihoods = new T[lengthScales.Length * noiseVariances.Length];
+        int index = 0;
         foreach (var ls in lengthScales)
         {
             foreach (var nv in noiseVariances)
@@ -363,15 +366,19 @@ public partial class GaussianProcessFitDetector<T, TInput, TOutput> : FitDetecto
                 _options.NoiseVariance = nv;
 
                 var K = AddToDiagonal(CalculateKernelMatrix(X, X), nv);
+                logLikelihoods[index++] = CalculateLogLikelihood(K, y);
+            }
+        }
 
-                var logLikelihood = CalculateLogLikelihood(K, y);
-
-                if (NumOps.GreaterThan(logLikelihood, bestLogLikelihood))
-                {
-                    bestLogLikelihood = logLikelihood;
-                    bestLengthScale = ls;
-                    bestNoiseVariance = nv;
-                }
+        var scores = ConversionsHelper.ToDoubles<T>(logLikelihoods);
+        double bestLogLikelihood = NumOps.ToDouble(NumOps.MinValue);
+        for (int i = 0; i < scores.Length; i++)
+        {
+            if (scores[i] > bestLogLikelihood)
+            {
+                bestLogLikelihood = scores[i];
+                bestLengthScale = lengthScales[i / noiseVariances.Length];
+                bestNoiseVariance = noiseVariances[i % noiseVariances.Length];
             }
         }
 
