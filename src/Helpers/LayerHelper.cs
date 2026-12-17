@@ -9859,12 +9859,20 @@ public static partial class LayerHelper<T>
     {
         IActivationFunction<T> geluActivation = new GELUActivation<T>();
 
-        // Text embedding layer (converts token IDs to embeddings)
-        yield return new EmbeddingLayer<T>(vocabSize, hiddenDim);
+        // Text embedding (Huang et al. 2022, Sec. 2.1; transformers LayoutLMv3TextEmbeddings): word + 1-D position +
+        // the concatenated 2-D layout [x(x0) | y(y0) | x(x1) | y(y1) | h | w] of packed (id, x0, y0, x1, y1) rows,
+        // then LayerNorm. A bare word table gave the encoder neither the token's place on the page nor its place
+        // in the reading order.
+        yield return new LayoutEmbeddingLayer<T>(vocabSize, hiddenDim, 512, 1024,
+            coordinateSize: LayoutCoordinateSize(hiddenDim));
+        yield return new LayerNormalizationLayer<T>();
 
         // Image patch embedding layer (ViT-style)
-        int numPatches = (imageSize / patchSize) * (imageSize / patchSize);
         yield return new PatchEmbeddingLayer<T>(patchSize, hiddenDim);
+
+        // Spatial-aware self-attention: the 1-D relative-position, x and y bucket tables shared by every layer.
+        foreach (var table in AiDotNet.Document.LayoutAware.LayoutSpatialAttentionBias.CreateTables<T>(numHeads))
+            yield return table;
 
         // Transformer encoder layers (unified for text and image)
         for (int i = 0; i < numLayers; i++)
@@ -10265,6 +10273,17 @@ public static partial class LayerHelper<T>
     }
 
     /// <summary>
+    /// LayoutLMv2/v3's coordinate slice width: <c>hiddenDim / 6</c>, leaving two equal shape slices (128 and 128 at
+    /// hidden 768, transformers' defaults); 0 (LayoutLM v1's summed layout) when no even split exists.
+    /// </summary>
+    internal static int LayoutCoordinateSize(int hiddenDim)
+    {
+        int coordinate = hiddenDim / 6;
+        int rest = hiddenDim - 4 * coordinate;
+        return coordinate > 0 && rest > 0 && rest % 2 == 0 ? coordinate : 0;
+    }
+
+    /// <summary>
     /// Creates default LayoutLMv2 layers for document understanding with visual features.
     /// </summary>
     /// <param name="hiddenDim">Hidden dimension (default: 768 for BERT-base).</param>
@@ -10337,11 +10356,17 @@ public static partial class LayerHelper<T>
         // nothing read, and PositionalEncodingLayer is SupportsTraining => false (fixed sinusoids)
         // where these BERT/XLM-R derived models use LEARNED positions. Token-only input is unchanged.
         yield return LayerGraphContract.FromExternalInput(
-            new LayoutEmbeddingLayer<T>(vocabSize, hiddenDim, maxSequenceLength, maxPosition2D));
+            new LayoutEmbeddingLayer<T>(vocabSize, hiddenDim, maxSequenceLength, maxPosition2D,
+                coordinateSize: LayoutCoordinateSize(hiddenDim)));
 
         // LayerNorm after embeddings
         yield return new LayerNormalizationLayer<T>();
         yield return new DropoutLayer<T>(0.1);
+
+        // Spatial-aware self-attention (Xu et al. 2021, Sec. 2.1): the 1-D relative-position, x and y bucket tables,
+        // shared by every encoder layer. LayoutLMv2 runs them; a sequential walk never reaches them.
+        foreach (var table in AiDotNet.Document.LayoutAware.LayoutSpatialAttentionBias.CreateTables<T>(numHeads))
+            yield return table;
 
         // === MULTI-MODAL TRANSFORMER ENCODER ===
 
@@ -10591,7 +10616,8 @@ public static partial class LayerHelper<T>
         // nothing read, and PositionalEncodingLayer is SupportsTraining => false (fixed sinusoids)
         // where these BERT/XLM-R derived models use LEARNED positions. Token-only input is unchanged.
         yield return LayerGraphContract.FromExternalInput(
-            new LayoutEmbeddingLayer<T>(vocabSize, hiddenDim, maxSequenceLength, maxPosition2D));
+            new LayoutEmbeddingLayer<T>(vocabSize, hiddenDim, maxSequenceLength, maxPosition2D,
+                coordinateSize: LayoutCoordinateSize(hiddenDim)));
         yield return new LayerNormalizationLayer<T>();
         yield return new DropoutLayer<T>(0.1);
 

@@ -87,6 +87,13 @@ public partial class LayoutLMv2<T> : DocumentNeuralNetworkBase<T>, ILayoutDetect
     private readonly List<ILayer<T>> _transformerLayers = [];
     private readonly List<ILayer<T>> _outputLayers = [];
 
+    // The spatial-aware attention's 1-D, x and y bucket tables (empty for a custom stack without them).
+    private readonly List<EmbeddingLayer<T>> _spatialBiasTables = [];
+
+    // The visual token grid of the last visual stream, for the visual tokens' boxes in the spatial bias.
+    private int _visualGridH;
+    private int _visualGridW;
+
     // Learnable embeddings
 
     #endregion
@@ -301,6 +308,7 @@ public partial class LayoutLMv2<T> : DocumentNeuralNetworkBase<T>, ILayoutDetect
         _visualBackboneLayers.Clear();
         _textEmbeddingLayers.Clear();
         _transformerLayers.Clear();
+        _spatialBiasTables.Clear();
         // Fail loudly if the factory's emission order/count drifts below the hardcoded split, rather
         // than silently misclassifying layers into the wrong role list (which would corrupt fusion).
         if (Layers.Count < VisualBackboneLayerCount + TextEmbeddingLayerCount)
@@ -315,6 +323,8 @@ public partial class LayoutLMv2<T> : DocumentNeuralNetworkBase<T>, ILayoutDetect
                 _visualBackboneLayers.Add(Layers[i]);
             else if (i < VisualBackboneLayerCount + TextEmbeddingLayerCount)
                 _textEmbeddingLayers.Add(Layers[i]);
+            else if (_transformerLayers.Count == 0 && _spatialBiasTables.Count < 3 && Layers[i] is EmbeddingLayer<T> table)
+                _spatialBiasTables.Add(table);
             else
                 _transformerLayers.Add(Layers[i]);
         }
@@ -357,9 +367,84 @@ public partial class LayoutLMv2<T> : DocumentNeuralNetworkBase<T>, ILayoutDetect
                     "LayoutLMv2 requires at least one modality: text token IDs (rank <= 2) or a document image (rank >= 3).");
         }
 
+        // Spatial-aware self-attention (Xu et al. 2021, Sec. 2.1): one bias over the joint sequence, visual tokens
+        // first, shared by every encoder layer; and the text's pad tokens (id 0) kept out of every token's attention.
+        var (bias, keyMask) = SpatialBiasAndMask(textTokens, textSeq, visualSeq, seq);
         foreach (var layer in _transformerLayers)
-            seq = layer.Forward(seq);
+        {
+            if (layer is TransformerEncoderLayer<T> encoder && bias is not null)
+                seq = encoder.Forward(seq, keyMask ?? Tensor<T>.CreateDefault([bias.Shape[0], bias.Shape[2]], NumOps.One), bias);
+            else if (layer is TransformerEncoderLayer<T> maskedEncoder && keyMask is not null)
+                seq = maskedEncoder.Forward(seq, keyMask);
+            else
+                seq = layer.Forward(seq);
+        }
+
         return seq;
+    }
+
+    /// <summary>
+    /// The spatial-aware attention bias <c>[batch, heads, seq, seq]</c> of the joint sequence (visual tokens, then
+    /// text tokens) and its key-padding mask (null when nothing is padded). The 1-D positions run 0.. within each
+    /// modality and the 2-D terms read each token's left and bottom edges (transformers: <c>bbox[..., 0]</c> and
+    /// <c>bbox[..., 3]</c>); visual tokens take their grid cell's box on the 0-1000 page. Null bias without tables.
+    /// </summary>
+    private (Tensor<T>? Bias, Tensor<T>? KeyMask) SpatialBiasAndMask(Tensor<T>? textTokens, Tensor<T>? textSeq,
+        Tensor<T>? visualSeq, Tensor<T> seq)
+    {
+        if (_spatialBiasTables.Count != 3) return (null, null);
+        int batch = seq.Rank == 3 ? seq.Shape[0] : 1;
+        int length = seq.Shape[seq.Rank - 2];
+        int visualLength = visualSeq is null ? 0 : visualSeq.Shape[visualSeq.Rank - 2];
+        int textLength = length - visualLength;
+
+        var positions = new int[batch * length];
+        var left = new int[batch * length];
+        var bottom = new int[batch * length];
+        var mask = new double[batch * length];
+        bool haveBoxes = true, anyPadding = false;
+        (int Batch, int Seq, int[] Ids, int[]? Left, int[]? Bottom) text = default;
+        if (textTokens is not null && textSeq is not null)
+        {
+            text = LayoutSpatialAttentionBias.ReadRows(textTokens);
+            haveBoxes = text.Left is not null;
+        }
+
+        var (visualLeft, visualBottom) = visualLength > 0 && _visualGridH * _visualGridW == visualLength
+            ? LayoutSpatialAttentionBias.VisualBoxes(_visualGridH, _visualGridW)
+            : (new int[visualLength], new int[visualLength]);
+        for (int b = 0; b < batch; b++)
+        {
+            for (int v = 0; v < visualLength; v++)
+            {
+                int at = b * length + v;
+                positions[at] = v;
+                left[at] = visualLeft[v];
+                bottom[at] = visualBottom[v];
+                mask[at] = 1.0;
+            }
+
+            for (int t = 0; t < textLength; t++)
+            {
+                int at = b * length + visualLength + t;
+                int source = (b % Math.Max(1, text.Batch)) * textLength + t;
+                positions[at] = t;
+                if (text.Left is not null && text.Bottom is not null)
+                {
+                    left[at] = text.Left[source];
+                    bottom[at] = text.Bottom[source];
+                }
+
+                bool real = text.Ids is null || text.Ids[source] != 0;
+                mask[at] = real ? 1.0 : 0.0;
+                anyPadding |= !real;
+            }
+        }
+
+        var bias = LayoutSpatialAttentionBias.Compute(Engine, _spatialBiasTables.ToArray(), batch, length, positions,
+            haveBoxes ? left : null, haveBoxes ? bottom : null, scale: 1.0);
+        var keyMask = anyPadding ? new Tensor<double>(mask, new[] { batch, length }).Cast<T>() : null;
+        return (bias, keyMask);
     }
 
     // Normalizes a token sequence to a batched [B, L, D] layout so the two fusion streams concatenate
@@ -391,6 +476,12 @@ public partial class LayoutLMv2<T> : DocumentNeuralNetworkBase<T>, ILayoutDetect
         int projIndex = _visualBackboneLayers.Count - 1;
         for (int i = 0; i < projIndex; i++)
             x = _visualBackboneLayers[i].Forward(x);
+
+        if (x.Rank >= 3)
+        {
+            _visualGridH = x.Shape[x.Rank - 2];
+            _visualGridW = x.Shape[x.Rank - 1];
+        }
 
         x = FlattenSpatialToTokens(x);
         if (projIndex >= 0 && projIndex < _visualBackboneLayers.Count)

@@ -1311,7 +1311,10 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
         // padding. A masked key gets a -1e9 logit, so no query attends to it (torch's key_padding_mask, HF's
         // attention_mask); a null mask is the unmasked forward.
         if (inputs.Length == 4) return ForwardInternal(inputs[0], inputs[1], inputs[2], inputs[3]);
-        throw new ArgumentException("MultiHeadAttentionLayer supports 1, 2, 3 or 4 (Q, K, V, key mask) inputs.");
+        // ... and an additive attention-score bias [batch, heads, seqQ, seqKv], added to the scaled scores before the
+        // softmax (LayoutLMv2/v3's relative-position and spatial biases, T5's position bias). Either may be null.
+        if (inputs.Length == 5) return ForwardInternal(inputs[0], inputs[1], inputs[2], inputs[3], inputs[4]);
+        throw new ArgumentException("MultiHeadAttentionLayer supports 1, 2, 3, 4 (Q, K, V, key mask) or 5 (and a score bias) inputs.");
     }
 
     /// <summary>
@@ -1552,7 +1555,8 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
         }
     }
 
-    private Tensor<T> ForwardInternal(Tensor<T> query, Tensor<T> key, Tensor<T> value, Tensor<T>? keyMask = null)
+    private Tensor<T> ForwardInternal(Tensor<T> query, Tensor<T> key, Tensor<T> value, Tensor<T>? keyMask = null,
+        Tensor<T>? scoreBias = null)
     {
         // Enter the common lazy-initialization gate rather than calling the private allocator
         // directly. Besides resolving and allocating Q/K/V/O, the gate commits streaming
@@ -1569,7 +1573,7 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
         // 50x scaling cliff is the decomposed per-op walk, not SDPA itself).
         // Inference-only (the forward kernel throws under a GradientTape); falls
         // back to the decomposed walk for anything it can't represent.
-        if (keyMask is null && TryFusedAttentionInference(query, key, value, out var fusedResult))
+        if (keyMask is null && scoreBias is null && TryFusedAttentionInference(query, key, value, out var fusedResult))
             return fusedResult;
 
         // Industry standard: Support any-rank tensors (like PyTorch's MultiheadAttention)
@@ -1761,6 +1765,19 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
             if (_attentionGroupSize > 1)
                 throw new NotSupportedException("A key-padding mask is not supported with grouped attention.");
             keyMaskBias = KeyPaddingBias(keyMask, batchSize, seqLengthKV, seqLengthQ);
+        }
+
+        if (scoreBias is not null)
+        {
+            if (_attentionGroupSize > 1)
+                throw new NotSupportedException("An attention-score bias is not supported with grouped attention.");
+            if (scoreBias.Length != batchSize * _headCount * seqLengthQ * seqLengthKV)
+                throw new ArgumentException(
+                    $"The score bias has {scoreBias.Length} values; [batch, heads, seqQ, seqKv] = " +
+                    $"[{batchSize}, {_headCount}, {seqLengthQ}, {seqLengthKV}] needs {batchSize * _headCount * seqLengthQ * seqLengthKV}.",
+                    nameof(scoreBias));
+            var reshaped = Engine.Reshape(scoreBias, [batchSize * _headCount, seqLengthQ, seqLengthKV]);
+            keyMaskBias = keyMaskBias is null ? reshaped : Engine.TensorAdd(keyMaskBias, reshaped);
         }
 
         if (keyMaskBias is null && typeof(T) == typeof(float) && !attentionDropoutActive

@@ -28559,3 +28559,7 @@ override AiDotNet.NeuralNetworks.Layers.TransformerEncoderLayer<T>.ForwardTraced
 override AiDotNet.NeuralNetworks.Layers.TransformerEncoderBlock<T>.ForwardTracedMany(params AiDotNet.Tensors.LinearAlgebra.Tensor<T>![]! inputs) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.NeuralNetworks.Layers.TransformerDecoderLayer<T>.ForwardTracedMany(params AiDotNet.Tensors.LinearAlgebra.Tensor<T>![]! inputs) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.Document.DocumentNeuralNetworkBase<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Layers.LayoutEmbeddingLayer<T>.LayoutEmbeddingLayer(int vocabSize = 30522, int hiddenDim = 768, int maxSequenceLength = 512, int maxPosition2D = 1024, bool includeTokens = true) -> void
+AiDotNet.NeuralNetworks.Layers.LayoutEmbeddingLayer<T>.LayoutEmbeddingLayer(int vocabSize = 30522, int hiddenDim = 768, int maxSequenceLength = 512, int maxPosition2D = 1024, bool includeTokens = true, int coordinateSize = 0) -> void
+AiDotNet.NeuralNetworks.Layers.LayoutEmbeddingLayer<T>.CoordinateSize.get -> int
+AiDotNet.Document.LayoutAware.LayoutLMv3<T>.EncodeMultimodal(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! textRows, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! documentImage) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!

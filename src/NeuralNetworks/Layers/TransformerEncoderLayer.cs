@@ -634,21 +634,24 @@ public partial class TransformerEncoderLayer<T> : LayerBase<T>, IAuxiliaryLossLa
     /// that capture both the content of each element and its relationships to other elements.
     /// </para>
     /// </remarks>
-    protected override Tensor<T> ForwardTraced(Tensor<T> input) => ForwardCore(input, null);
+    protected override Tensor<T> ForwardTraced(Tensor<T> input) => ForwardCore(input, null, null);
 
     /// <summary>
     /// <c>Forward(input)</c>, or <c>Forward(input, keyPaddingMask)</c> with a <c>[batch, seq]</c> (or <c>[seq]</c>)
     /// mask that is 1 for a real token and 0 for padding: no token attends to a padding token, so padding a
-    /// sequence leaves its real tokens' outputs unchanged (torch's <c>src_key_padding_mask</c>).
+    /// sequence leaves its real tokens' outputs unchanged (torch's <c>src_key_padding_mask</c>). A third input is an
+    /// additive attention-score bias <c>[batch, heads, seq, seq]</c> (LayoutLMv2/v3's spatial-aware attention); either
+    /// the mask or the bias may be null.
     /// </summary>
     protected override Tensor<T> ForwardTracedMany(params Tensor<T>[] inputs)
     {
-        if (inputs is null || inputs.Length == 0 || inputs.Length > 2)
-            throw new ArgumentException("TransformerEncoderLayer takes the input and an optional key-padding mask.", nameof(inputs));
-        return ForwardCore(inputs[0], inputs.Length == 2 ? inputs[1] : null);
+        if (inputs is null || inputs.Length == 0 || inputs.Length > 3)
+            throw new ArgumentException(
+                "TransformerEncoderLayer takes the input, an optional key-padding mask and an optional score bias.", nameof(inputs));
+        return ForwardCore(inputs[0], inputs.Length >= 2 ? inputs[1] : null, inputs.Length == 3 ? inputs[2] : null);
     }
 
-    private Tensor<T> ForwardCore(Tensor<T> input, Tensor<T>? keyPaddingMask)
+    private Tensor<T> ForwardCore(Tensor<T> input, Tensor<T>? keyPaddingMask, Tensor<T>? scoreBias)
     {
         // Lazy ctor path: resolve _embeddingSize from input.Shape[^1] and construct
         // the inner attention / FFN / norm sublayers on first call.
@@ -682,9 +685,14 @@ public partial class TransformerEncoderLayer<T> : LayerBase<T>, IAuxiliaryLossLa
             input3D = Engine.Reshape(input, [flatBatch, input.Shape[rank - 2], input.Shape[rank - 1]]);
         }
 
-        var attention = keyPaddingMask is null
-            ? _selfAttention.Forward(input3D)
-            : _selfAttention.Forward(input3D, input3D, input3D, keyPaddingMask);
+        Tensor<T> attention;
+        if (scoreBias is not null)
+            attention = _selfAttention.Forward(input3D, input3D, input3D,
+                keyPaddingMask ?? Tensor<T>.CreateDefault([input3D.Shape[0], input3D.Shape[1]], NumOps.One), scoreBias);
+        else if (keyPaddingMask is not null)
+            attention = _selfAttention.Forward(input3D, input3D, input3D, keyPaddingMask);
+        else
+            attention = _selfAttention.Forward(input3D);
         // Residual connection: input + attention
         var residual1 = Engine.TensorAdd(input3D, attention);
 
