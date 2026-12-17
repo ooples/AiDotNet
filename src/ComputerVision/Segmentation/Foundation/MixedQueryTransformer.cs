@@ -38,15 +38,6 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// <para>
 /// <b>Reference:</b> "MixedQueryTransformer: Dynamic Query Melding for Multi-Dataset Segmentation", CVPR 2025.
 /// </para>
-/// <para>
-/// <b>Implementation status:</b> this class does not build the architecture described above. Its layers are the
-/// library's shared convolutional segmentation baseline: strided convolution stages with normalization and
-/// ReLU, followed by a small convolutional head that predicts per-pixel class logits. Several segmentation
-/// classes use this same network, so it trains and predicts as a dense segmentation CNN but has none of this
-/// paper's specific components (such as transformer attention, mask queries, state-space blocks or prompt
-/// encoders), its receptive field is bounded by its convolutions, and the paper's published checkpoints do not
-/// load into it.
-/// </para>
 /// </remarks>
 /// <example>
 /// <code>

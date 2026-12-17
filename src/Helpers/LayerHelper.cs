@@ -25874,10 +25874,8 @@ public static partial class LayerHelper<T>
         int[] patchStrides = [4, 2, 2, 2];
         int[] patchPaddings = [3, 1, 1, 1];
 
-        // Spatial reduction ratios R = [8, 4, 2, 1] of the efficient self-attention (Xie et al. 2021, Sec. 3.1 and
-        // the released mit_b0..b5 configs: sr_ratios=[8, 4, 2, 1]); the K/V sequence is shortened by R^2, which is
-        // where the old [64, 16, 4, 1] came from. Only R > 1 matters to this convolutional approximation.
-        int[] srRatios = [8, 4, 2, 1];
+        // Spatial reduction ratios for efficient self-attention
+        int[] srRatios = [64, 16, 4, 1];
 
         var relu = new ReLUActivation<T>() as IActivationFunction<T>;
 
