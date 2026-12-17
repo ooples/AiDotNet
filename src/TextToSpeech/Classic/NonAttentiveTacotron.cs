@@ -265,15 +265,17 @@ public partial class NonAttentiveTacotron<T> : TtsModelBase<T>, IAcousticModel<T
     private Tensor<T> GaussianUpsample(Tensor<T> encoded, int[] durations, Tensor<T> sigma, int? frameLimit = null)
     {
         int tokens = durations.Length, frames = Math.Min(frameLimit ?? int.MaxValue, Math.Max(1, durations.Sum()));
-        var centres = new Tensor<T>(new[] { 1, tokens });
+        var centreValues = new double[tokens];
         double cumulative = 0;
         for (int i = 0; i < tokens; i++)
         {
-            centres[0, i] = NumOps.FromDouble(durations[i] / 2.0 + cumulative);
+            centreValues[i] = durations[i] / 2.0 + cumulative;
             cumulative += durations[i];
         }
-        var t = new Tensor<T>(new[] { frames, 1 });
-        for (int f = 0; f < frames; f++) t[f, 0] = NumOps.FromDouble(f);
+        var centres = new Tensor<T>(ConversionsHelper.FromDoubles<T>(centreValues), new[] { 1, tokens });
+        var frameIndices = new double[frames];
+        for (int f = 0; f < frames; f++) frameIndices[f] = f;
+        var t = new Tensor<T>(ConversionsHelper.FromDoubles<T>(frameIndices), new[] { frames, 1 });
         var diff = Engine.TensorSubtract(Engine.TensorTile(t, new[] { 1, tokens }), Engine.TensorTile(centres, new[] { frames, 1 }));
         var sig = Engine.TensorTile(Engine.Reshape(sigma, new[] { 1, tokens }), new[] { frames, 1 });
         // log N(t; c, σ²) = −(t − c)² / (2σ²) − log σ − ½ log 2π; normalizing over tokens is a softmax of the log densities.
@@ -284,15 +286,16 @@ public partial class NonAttentiveTacotron<T> : TtsModelBase<T>, IAcousticModel<T
         var upsampled = Engine.TensorMatMul(weights, encoded);
 
         int dim = _options.PositionalEmbeddingDim;
-        var positions = new Tensor<T>(new[] { frames, dim });
+        var positionValues = new double[frames * dim];
         int frame = 0;
         foreach (int d in durations)
             for (int k = 1; k <= d && frame < frames; k++, frame++)
                 for (int c = 0; c < dim; c++)
                 {
                     double angle = k / Math.Pow(10000.0, (c - c % 2) / (double)dim);
-                    positions[frame, c] = NumOps.FromDouble(c % 2 == 0 ? Math.Sin(angle) : Math.Cos(angle));
+                    positionValues[frame * dim + c] = c % 2 == 0 ? Math.Sin(angle) : Math.Cos(angle);
                 }
+        var positions = new Tensor<T>(ConversionsHelper.FromDoubles<T>(positionValues), new[] { frames, dim });
         return Engine.TensorConcatenate(new[] { upsampled, positions }, 1);
     }
 
@@ -352,8 +355,9 @@ public partial class NonAttentiveTacotron<T> : TtsModelBase<T>, IAcousticModel<T
     {
         var durations = new int[seconds.Length];
         double framesPerSecond = (double)_options.SampleRate / _options.HopSize;
+        var values = ConversionsHelper.ToDoubles<T>(seconds.ToArray());
         for (int i = 0; i < durations.Length; i++)
-            durations[i] = (int)Math.Max(0, Math.Round(NumOps.ToDouble(seconds[i]) * framesPerSecond * _options.DurationScale));
+            durations[i] = (int)Math.Max(0, Math.Round(values[i] * framesPerSecond * _options.DurationScale));
         if (durations.Sum() == 0) durations[durations.Length - 1] = 1;
         return durations;
     }
@@ -377,18 +381,20 @@ public partial class NonAttentiveTacotron<T> : TtsModelBase<T>, IAcousticModel<T
             throw new ArgumentException($"Expected phonemes [phonemes] or [batch, phonemes], got [{string.Join(", ", input.Shape)}].", nameof(input));
         int batch = input.Shape[0], tokens = input.Shape[1];
         var outputs = new List<Tensor<T>>(batch);
+        var ids = input.ToArray();
+        for (int b = 0; b < batch; b++)
+            outputs.Add(SynthesizeOne(new Tensor<T>(ids.AsSpan(b * tokens, tokens).ToArray(), new[] { tokens })));
+        int longest = outputs.Max(o => o.Shape[0]), mels = _options.MelChannels;
+        var resultValues = new T[batch * longest * mels];
         for (int b = 0; b < batch; b++)
         {
-            var row = new Tensor<T>(new[] { tokens });
-            for (int i = 0; i < tokens; i++) row[i] = input[b, i];
-            outputs.Add(SynthesizeOne(row));
-        }
-        int longest = outputs.Max(o => o.Shape[0]);
-        var result = new Tensor<T>(new[] { batch, longest, _options.MelChannels });
-        for (int b = 0; b < batch; b++)
+            // Each output is [frames, columns]; its first MelChannels columns fill the batch row's first frames.
+            var mel = outputs[b].ToArray();
+            int columns = outputs[b].Shape[1];
             for (int f = 0; f < outputs[b].Shape[0]; f++)
-                for (int m = 0; m < _options.MelChannels; m++) result[b, f, m] = outputs[b][f, m];
-        return result;
+                Array.Copy(mel, f * columns, resultValues, (b * longest + f) * mels, mels);
+        }
+        return new Tensor<T>(resultValues, new[] { batch, longest, mels });
     }
 
     private Tensor<T> SynthesizeOne(Tensor<T> tokens)
@@ -458,12 +464,15 @@ public partial class NonAttentiveTacotron<T> : TtsModelBase<T>, IAcousticModel<T
         if (durations.Sum() != frames)
             throw new ArgumentException($"The durations sum to {durations.Sum()} frames but the mel spectrogram has {frames}.", nameof(sample));
         int steps = (frames + r - 1) / r;
-        var padded = new Tensor<T>(new[] { steps * r, _options.MelChannels });
-        for (int f = 0; f < frames; f++)
-            for (int c = 0; c < _options.MelChannels; c++) padded[f, c] = targets.Mel[f, c];
+        int melChannels = _options.MelChannels, melStride = targets.Mel.Shape[1];
+        var melSource = targets.Mel.ToArray();
+        var paddedValues = new T[steps * r * melChannels];
+        for (int f = 0; f < frames; f++) Array.Copy(melSource, f * melStride, paddedValues, f * melChannels, melChannels);
+        var padded = new Tensor<T>(paddedValues, new[] { steps * r, melChannels });
         double secondsPerFrame = (double)_options.HopSize / _options.SampleRate;
-        var targetSeconds = new Tensor<T>(new[] { durations.Length });
-        for (int i = 0; i < durations.Length; i++) targetSeconds[i] = NumOps.FromDouble(durations[i] * secondsPerFrame);
+        var secondValues = new double[durations.Length];
+        for (int i = 0; i < durations.Length; i++) secondValues[i] = durations[i] * secondsPerFrame;
+        var targetSeconds = new Tensor<T>(ConversionsHelper.FromDoubles<T>(secondValues), new[] { durations.Length });
         // Upsampling uses the target durations; the target frame count is padded to whole decoder steps.
         var upsamplingDurations = (int[])durations.Clone();
         upsamplingDurations[^1] += steps * r - frames;

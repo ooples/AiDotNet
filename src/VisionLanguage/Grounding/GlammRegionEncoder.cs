@@ -123,16 +123,17 @@ internal sealed class GlammRegionEncoder<T>
     /// <summary>The bilinear interpolation matrix <c>[outSize, inSize]</c> with align_corners=True.</summary>
     private static Tensor<T> Interpolation(int outSize, int inSize)
     {
-        var m = new Tensor<T>(new[] { outSize, inSize });
+        // Each row gets weight in at most two columns; low == high only where frac = 0.
+        var values = new double[outSize * inSize];
         for (int i = 0; i < outSize; i++)
         {
             double source = outSize > 1 ? i * (inSize - 1.0) / (outSize - 1.0) : 0.0;
             int low = Math.Min((int)Math.Floor(source), inSize - 1), high = Math.Min(low + 1, inSize - 1);
             double frac = source - low;
-            m[i, low] = NumOps.Add(m[i, low], NumOps.FromDouble(1 - frac));
-            m[i, high] = NumOps.Add(m[i, high], NumOps.FromDouble(frac));
+            values[i * inSize + low] += 1 - frac;
+            values[i * inSize + high] += frac;
         }
-        return m;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), new[] { outSize, inSize });
     }
 
     /// <summary><c>F.interpolate(x, size, mode="bilinear", align_corners=True)</c> on <c>[B, C, H, W]</c>, as two matrix products.</summary>
@@ -173,14 +174,15 @@ internal sealed class GlammRegionEncoder<T>
         for (int l = 0; l < c.Levels; l++)
         {
             int h = maps[l].Shape[2], w = maps[l].Shape[3];
-            var coord = new Tensor<T>(new[] { b, 2, h, w });
+            var coordValues = new double[b * 2 * h * w];
             for (int i = 0; i < b; i++)
                 for (int y = 0; y < h; y++)
                     for (int x = 0; x < w; x++)
                     {
-                        coord[i, 0, y, x] = NumOps.FromDouble(Linspace(x, w));
-                        coord[i, 1, y, x] = NumOps.FromDouble(Linspace(y, h));
+                        coordValues[((i * 2) * h + y) * w + x] = Linspace(x, w);
+                        coordValues[((i * 2 + 1) * h + y) * w + x] = Linspace(y, h);
                     }
+            var coord = new Tensor<T>(ConversionsHelper.FromDoubles<T>(coordValues), new[] { b, 2, h, w });
             maps[l] = Convolve(InputConvs[l], _engine.TensorConcatenate(new[] { maps[l], coord }, 1), 1);
         }
 
@@ -209,13 +211,13 @@ internal sealed class GlammRegionEncoder<T>
         // Every box pooled from every level, merged by the per-level convolutions, flattened and projected.
         var flatBoxes = new List<double>();
         var owners = new List<int>();
-        var normalized = new List<T>();
+        var normalized = new List<double>();
         for (int i = 0; i < b; i++)
             foreach (var box in boxes[i])
             {
                 if (box.Length != 4) throw new ArgumentException("Boxes are (x1, y1, x2, y2).", nameof(boxes));
                 flatBoxes.AddRange(box.Select(v => v * c.BoxScale));
-                normalized.AddRange(box.Select(v => NumOps.FromDouble(v)));
+                normalized.AddRange(box);
                 owners.Add(i);
             }
         int count = owners.Count;
@@ -228,7 +230,7 @@ internal sealed class GlammRegionEncoder<T>
             merged = merged is null ? conv : _engine.TensorAdd(merged, conv);
         }
         var region = Rows(Flatten, _engine.Reshape(_engine.ReLU(merged!), new[] { count, c.Embed * c.RoiSize * c.RoiSize }));
-        var boxTensor = new Tensor<T>(new[] { count, 4 }, new Vector<T>(normalized.ToArray()));
+        var boxTensor = new Tensor<T>(new[] { count, 4 }, Vector<T>.Wrap(ConversionsHelper.FromDoubles<T>(normalized.ToArray())));
         var position = Rows(PositionNorm2, _engine.ReLU(Rows(PositionOut, Rows(PositionNorm1, _engine.ReLU(Rows(PositionIn, boxTensor))))));
         return Rows(UpDims, _engine.TensorAdd(region, position));
     }

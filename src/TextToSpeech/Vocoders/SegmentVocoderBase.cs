@@ -170,8 +170,11 @@ public abstract partial class SegmentVocoderBase<T> : VocoderBase<T>, ITrainingO
     /// <summary>The mean cross-entropy of logits <c>[1, classes, T]</c> against class indices.</summary>
     protected Tensor<T> ClassCrossEntropy(Tensor<T> logits, int[] targets)
     {
-        var oneHot = new Tensor<T>(logits._shape);
-        for (int t = 0; t < targets.Length; t++) oneHot[0, targets[t], t] = NumOps.One;
+        int steps = logits.Shape[2];
+        var oneHotValues = new T[logits.Length];
+        T one = NumOps.One;
+        for (int t = 0; t < targets.Length; t++) oneHotValues[targets[t] * steps + t] = one;
+        var oneHot = new Tensor<T>(oneHotValues, logits._shape);
         return Engine.TensorMultiplyScalar(Engine.ReduceSum(Engine.TensorMultiply(oneHot, LogSoftmaxOverClasses(logits)), new[] { 0, 1, 2 }, keepDims: false),
             NumOps.FromDouble(-1.0 / targets.Length));
     }
@@ -182,8 +185,11 @@ public abstract partial class SegmentVocoderBase<T> : VocoderBase<T>, ITrainingO
         int classes = logits.Shape[1];
         var p = new double[classes];
         double max = double.NegativeInfinity, sum = 0;
-        for (int c = 0; c < classes; c++) max = Math.Max(max, NumOps.ToDouble(logits[0, c, 0]));
-        for (int c = 0; c < classes; c++) sum += p[c] = Math.Exp(NumOps.ToDouble(logits[0, c, 0]) - max);
+        // Column 0 of [1, classes, T]: class c sits at c · T.
+        int stride = logits.Shape[2];
+        var values = ConversionsHelper.ToDoubles<T>(logits.ToArray());
+        for (int c = 0; c < classes; c++) max = Math.Max(max, values[c * stride]);
+        for (int c = 0; c < classes; c++) sum += p[c] = Math.Exp(values[c * stride] - max);
         double u = random.NextDouble() * sum;
         for (int c = 0; c < classes; c++)
         {
@@ -355,8 +361,10 @@ public abstract partial class SegmentVocoderBase<T> : VocoderBase<T>, ITrainingO
             using var _ = new NoGradScope<T>();
             var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_samplingSeed + 11);
             int draws = Math.Max(1, EvaluationDraws);
+            var losses = new T[draws];
+            for (int i = 0; i < draws; i++) losses[i] = TrainingObjective(mel, audio, random).ToArray()[0];
             double total = 0;
-            for (int i = 0; i < draws; i++) total += NumOps.ToDouble(TrainingObjective(mel, audio, random)[0]);
+            foreach (double loss in ConversionsHelper.ToDoubles<T>(losses)) total += loss;
             return NumOps.FromDouble(total / draws);
         }
         finally

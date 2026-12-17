@@ -63,17 +63,20 @@ public partial class StyleTTS2<T>
     private double StandardDeviation(Tensor<T> x)
     {
         int n = x.Length;
+        var values = ConversionsHelper.ToDoubles<T>(x.ToArray());
         double mean = 0, sum = 0;
-        for (int i = 0; i < n; i++) mean += NumOps.ToDouble(x[i]) / n;
-        for (int i = 0; i < n; i++) sum += Math.Pow(NumOps.ToDouble(x[i]) - mean, 2);
+        for (int i = 0; i < n; i++) mean += values[i] / n;
+        for (int i = 0; i < n; i++) sum += Math.Pow(values[i] - mean, 2);
         return Math.Sqrt(sum / (n - 1));
     }
 
     private Tensor<T> Gaussian(int[] shape, Random random)
     {
-        var t = new Tensor<T>(shape);
-        for (int i = 0; i < t.Length; i++) t[i] = NumOps.FromDouble(StyleTts2StyleDiffusion<T>.Gaussian(random));
-        return t;
+        int count = 1;
+        foreach (int size in shape) count *= size;
+        var values = new double[count];
+        for (int i = 0; i < count; i++) values[i] = StyleTts2StyleDiffusion<T>.Gaussian(random);
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), shape);
     }
 
     private Tensor<T> SmoothL1(Tensor<T> a, Tensor<T> b)
@@ -149,17 +152,20 @@ public partial class StyleTTS2<T>
         // Duration bins: bin k of phoneme i is 1 for k < its frames; BCE with logits over all bins, L1 between the sum of
         // the sigmoids and the frames over the phonemes between the pad symbols.
         int length = p.Ids.Length, bins = o.DurationBins;
-        var target = new Tensor<T>(new[] { length, bins });
+        var targetValues = new T[length * bins];
+        T one = NumOps.One;
         for (int i = 0; i < length; i++)
-            for (int k = 0; k < Math.Min(bins, p.Durations[i]); k++) target[i, k] = NumOps.One;
+            for (int k = 0; k < Math.Min(bins, p.Durations[i]); k++) targetValues[i * bins + k] = one;
+        var target = new Tensor<T>(targetValues, new[] { length, bins });
         var logits = pass.DurationLogits;
         var bce = Engine.ReduceMean(Engine.TensorSubtract(Engine.Softplus(logits), Engine.TensorMultiply(logits, target)), new[] { 0, 1 }, keepDims: false);
         Tensor<T>? duration = null;
         if (length > 2)
         {
             var predicted = Engine.ReduceSum(Engine.Sigmoid(Engine.TensorSlice(logits, new[] { 1, 0 }, new[] { length - 2, bins })), new[] { 1 }, keepDims: false);
-            var frames = new Tensor<T>(new[] { length - 2 });
-            for (int i = 1; i < length - 1; i++) frames[i - 1] = NumOps.FromDouble(p.Durations[i]);
+            var frameValues = new double[length - 2];
+            for (int i = 1; i < length - 1; i++) frameValues[i - 1] = p.Durations[i];
+            var frames = new Tensor<T>(ConversionsHelper.FromDoubles<T>(frameValues), new[] { length - 2 });
             duration = Losses.L1(predicted, frames);
         }
         Tensor<T>? style = pass.Sampled is null ? null : Losses.L1(pass.Sampled, p.Target);
@@ -205,7 +211,8 @@ public partial class StyleTTS2<T>
     private int PredictedFrames(Tensor<T> logits)
     {
         double sum = 0;
-        for (int i = 0; i < logits.Length; i++) sum += 1.0 / (1.0 + Math.Exp(-NumOps.ToDouble(logits[i])));
+        var values = ConversionsHelper.ToDoubles<T>(logits.ToArray());
+        for (int i = 0; i < values.Length; i++) sum += 1.0 / (1.0 + Math.Exp(-values[i]));
         return (int)Math.Round(sum, MidpointRounding.ToEven);
     }
 
@@ -283,15 +290,27 @@ public partial class StyleTTS2<T>
             double norm = 0;
             foreach (var entry in gradients)
                 if (predictorParameters.Contains(entry.Key))
-                    for (int i = 0; i < entry.Value.Length; i++) norm += Math.Pow(NumOps.ToDouble(entry.Value[i]), 2);
+                {
+                    var values = ConversionsHelper.ToDoubles<T>(entry.Value.ToArray());
+                    for (int i = 0; i < values.Length; i++) norm += Math.Pow(values[i], 2);
+                }
             norm = Math.Sqrt(norm);
+            List<KeyValuePair<Tensor<T>, Tensor<T>>>? replaced = null;
             foreach (var entry in gradients)
             {
                 var gradient = entry.Value;
                 double factor = (norm > o.SlmGradientThreshold ? 1.0 / norm : 1.0) * (damped.Contains(entry.Key) ? o.SlmGradientScale : 1.0);
                 if (factor == 1.0) continue;
-                for (int i = 0; i < gradient.Length; i++) gradient[i] = NumOps.FromDouble(NumOps.ToDouble(gradient[i]) * factor);
+                var values = ConversionsHelper.ToDoubles<T>(gradient.ToArray());
+                for (int i = 0; i < values.Length; i++) values[i] *= factor;
+                var scaled = ConversionsHelper.FromDoubles<T>(values);
+                // In place, as before; a strided view (no flat span to write) gets a scaled copy in its slot instead.
+                if (gradient.IsContiguous) scaled.AsSpan().CopyTo(gradient.AsWritableSpan());
+                else (replaced ??= new List<KeyValuePair<Tensor<T>, Tensor<T>>>()).Add(
+                    new KeyValuePair<Tensor<T>, Tensor<T>>(entry.Key, new Tensor<T>(scaled, gradient._shape)));
             }
+            if (replaced is not null)
+                foreach (var entry in replaced) gradients[entry.Key] = entry.Value;
         }
         RunStep(tokens, new[] { "bert_encoder", "bert", "predictor", "diffusion" }, discriminator: false,
             () => Losses.SlmGenerator(SlmNetwork, SlmDiscriminator, SlmForward(p, s, step, s.Frames)!.Value.Wave), Transform);
