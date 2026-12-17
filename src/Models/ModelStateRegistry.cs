@@ -407,6 +407,10 @@ public sealed class ModelStateRegistry<T>
         // Installs the entry's meaning when a payload lacks it (a checkpoint written before it was declared). Runs in
         // the after-parameters phase only; null for entries that simply keep their current value.
         public Action? OnAbsent;
+        // An after-parameters entry whose bytes are also staged (validated, then discarded) in the before-parameters
+        // phase, so a malformed entry rejects the load before the flat parameter vector is installed. Only the commit
+        // (for example a layout migration) waits for the parameters.
+        public bool ValidateBeforeParameters;
     }
 
     /// <summary>
@@ -769,6 +773,9 @@ public sealed class ModelStateRegistry<T>
             },
             restoreAfterParameters: true);
         _entries[_entries.Count - 1].OnAbsent = new FallibleCommit(() => migrate(0)).Run;
+        // The version bytes are checked before the parameters are replaced, so a malformed or unknown-version entry
+        // leaves the model untouched; only the migration itself runs after the parameters.
+        _entries[_entries.Count - 1].ValidateBeforeParameters = true;
     }
 
     /// <summary>
@@ -3224,10 +3231,28 @@ public sealed class ModelStateRegistry<T>
                     throw new InvalidDataException($"State '{name}' is truncated: expected {length} bytes, got {bytes.Length}.");
                 present.Add(name);
 
-                if (!byName.TryGetValue(name, out var entry)
-                    || (restoreAfterParameters.HasValue
-                        && entry.RestoreAfterParameters != restoreAfterParameters.Value))
+                if (!byName.TryGetValue(name, out var entry)) continue;
+                if (restoreAfterParameters.HasValue && entry.RestoreAfterParameters != restoreAfterParameters.Value)
                 {
+                    if (restoreAfterParameters.Value == false && entry.ValidateBeforeParameters)
+                    {
+                        // Validate now, install later: the staged commit is discarded, and the after-parameters
+                        // phase stages the same bytes again.
+                        using var validationBuffer = new MemoryStream(bytes);
+                        using var validationReader = new BinaryReader(validationBuffer, System.Text.Encoding.UTF8, leaveOpen: true);
+                        Action validated;
+                        try
+                        {
+                            validated = entry.Stage(validationReader);
+                        }
+                        catch (EndOfStreamException ex)
+                        {
+                            throw new InvalidDataException($"State '{name}' is truncated: {length} bytes cannot hold its value.", ex);
+                        }
+
+                        (validated.Target as IDisposable)?.Dispose();
+                    }
+
                     continue;
                 }
 

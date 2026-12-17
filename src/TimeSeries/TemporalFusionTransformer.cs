@@ -83,6 +83,13 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
     private List<InterpretableMultiHeadAttention<T>> _attentionLayers;
     private List<GatedResidualNetwork<T>> _postAttentionGrns;
 
+    /// <summary>
+    /// Every parameter slot must come from the checkpoint. A checkpoint saved before the attention stack became
+    /// NumLayers list members stores its attention and post-attention weights under the earlier single fields, so
+    /// it is refused with the unmatched slots named rather than loaded with those blocks at their initialization.
+    /// </summary>
+    private protected override bool RequiresEveryParameterSlotOnRestore => true;
+
     // True while TrainCore runs: dropout applies only then.
     private bool _training;
     private long _dropoutCalls;

@@ -95,7 +95,11 @@ public partial class MiniRocketClassifier<T> : ClassifierBase<T>, ITimeSeriesCla
     private Vector<T>? _weights;
     // Multivariate input only (MiniRocketMultivariate, Dempster et al. 2021 Sec. 3.4): one [channels, kernels] 0/1
     // table per dilation marking the random channel subset each kernel sums its convolution over. Null for one channel.
+    // Required in every payload (a univariate model writes it as null): a checkpoint saved before the channel subsets
+    // existed cannot say which channels its kernels read, so it is rejected on load with a request to refit rather
+    // than restored as a model that refuses every multichannel input, or silently reads channel 0 only.
     [FittedParameter]
+    [AiDotNet.Attributes.RequiredState]
     private List<Tensor<T>>? _channelMasks;
     private bool _isFitted;
 

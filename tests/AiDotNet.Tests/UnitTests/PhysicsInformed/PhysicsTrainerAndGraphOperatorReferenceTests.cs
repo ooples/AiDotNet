@@ -4,6 +4,7 @@ using System.Reflection;
 using System.Threading.Tasks;
 using AiDotNet.Enums;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.PhysicsInformed;
 using AiDotNet.PhysicsInformed.Interfaces;
 using AiDotNet.PhysicsInformed.NeuralOperators;
@@ -177,5 +178,55 @@ public class PhysicsTrainerAndGraphOperatorReferenceTests
         double first = history.Losses[0];
         double last = history.Losses[history.Losses.Count - 1];
         return Math.Abs(last - first) / Math.Max(Math.Abs(first), 1e-12);
+    }
+
+    private static GraphNeuralOperator<double> Operator(int outputSize, int hiddenDim) =>
+        new GraphNeuralOperator<double>(
+            Architecture(2, outputSize), options: new GraphNeuralOperatorOptions { HiddenDim = hiddenDim, NumLayers = 2, InputDim = 2 });
+
+    // A checkpoint as saved before the output projection existed: the same graph layers, with no projection after
+    // them, so the last graph layer's output was the model's output.
+    private static byte[] CheckpointWithoutProjection(GraphNeuralOperator<double> model)
+    {
+        model.Layers.RemoveAt(model.Layers.Count - 1);
+        Assert.All(model.Layers, layer => Assert.IsType<GraphConvolutionalLayer<double>>(layer));
+        return model.Serialize();
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task GraphOperator_CheckpointWithoutProjection_LoadsAndPredictsAsSaved()
+    {
+        await Task.Yield();
+        var saved = Operator(outputSize: 8, hiddenDim: 8);
+        var x = Features();
+        // With an identity projection the current model predicts the graph layers' output, which is what the saved
+        // model (no projection) predicted.
+        var projection = Assert.IsType<FullyConnectedLayer<double>>(saved.Layers[saved.Layers.Count - 1]);
+        var identity = new double[projection.ParameterCount];
+        for (int i = 0; i < 8; i++) identity[(i * 8) + i] = 1.0;
+        projection.SetParameters(new Vector<double>(identity));
+        var expected = saved.Predict(x).ToArray();
+
+        var restored = Operator(outputSize: 8, hiddenDim: 8);
+        restored.Deserialize(CheckpointWithoutProjection(saved));
+
+        Assert.IsType<FullyConnectedLayer<double>>(restored.Layers[restored.Layers.Count - 1]);
+        var actual = restored.Predict(x).ToArray();
+        Assert.Equal(expected.Length, actual.Length);
+        for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], actual[i], 12);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task GraphOperator_CheckpointWithoutProjection_OfAnotherWidth_IsRejected()
+    {
+        await Task.Yield();
+        // Saved with output width 3 != hidden width 8: the projection-less checkpoint produced width 8, so no
+        // identity projection can reproduce a width-3 model; the load must fail instead of the first Predict.
+        var payload = CheckpointWithoutProjection(Operator(outputSize: 3, hiddenDim: 8));
+
+        Exception? ex = Assert.ThrowsAny<Exception>(() => Operator(outputSize: 3, hiddenDim: 8).Deserialize(payload));
+        while (ex is not null && ex is not System.IO.InvalidDataException) ex = ex.InnerException;
+        Assert.NotNull(ex);
+        Assert.Contains("Refit", ex?.Message ?? string.Empty);
     }
 }

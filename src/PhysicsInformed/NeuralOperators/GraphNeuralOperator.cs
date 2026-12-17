@@ -188,6 +188,45 @@ namespace AiDotNet.PhysicsInformed.NeuralOperators
         }
 
         /// <summary>
+        /// Migrates a checkpoint saved before the pointwise output projection existed (its layer list holds only the
+        /// graph layers, whose last output was the model's output) onto the current layout.
+        /// </summary>
+        /// <remarks>
+        /// Such a model's output width was the hidden width, so when this model's output width equals it the projection
+        /// is appended as the identity map: the restored model predicts exactly what the saved one did. Any other width
+        /// has no faithful projection and is rejected with an <see cref="System.IO.InvalidDataException"/> that asks for
+        /// a refit, instead of restoring a model whose first Predict throws.
+        /// </remarks>
+        protected override void DeserializeNetworkSpecificData(System.IO.BinaryReader reader)
+        {
+            base.DeserializeNetworkSpecificData(reader);
+
+            if (Layers.Count > 0 && Layers[Layers.Count - 1] is FullyConnectedLayer<T>) return;
+
+            if (Layers.Count != _numMessagePassingLayers || !Layers.TrueForAll(layer => layer is GraphConvolutionalLayer<T>))
+            {
+                throw new System.IO.InvalidDataException(
+                    $"The checkpoint's {Layers.Count} layer(s) are neither the current layout ({_numMessagePassingLayers} " +
+                    "graph layers and an output projection) nor the earlier one (graph layers only).");
+            }
+
+            if (_outputDim != _hiddenDim)
+            {
+                throw new System.IO.InvalidDataException(
+                    $"The checkpoint predates the output projection, so its output width was the hidden width {_hiddenDim}; " +
+                    $"this model's output width is {_outputDim}, which no identity projection can reproduce. Refit the " +
+                    "model and save it again.");
+            }
+
+            var projection = new FullyConnectedLayer<T>(_hiddenDim, _outputDim, (IActivationFunction<T>?)null);
+            // FullyConnectedLayer's parameters are its [out, in] weights, then its biases (zero here).
+            var identity = new Vector<T>(projection.ParameterCount);
+            Engine.TensorEye<T>(_hiddenDim).ToArray().AsSpan().CopyTo(identity.AsWritableSpan());
+            projection.SetParameters(identity);
+            AddLayerToCollection(projection);
+        }
+
+        /// <summary>
         /// Forward pass using an identity adjacency matrix.
         /// </summary>
         /// <param name="input">Node feature tensor.</param>
