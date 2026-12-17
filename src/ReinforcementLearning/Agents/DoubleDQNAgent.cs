@@ -231,8 +231,7 @@ public partial class DoubleDQNAgent<T> : DeepReinforcementLearningAgentBase<T>, 
         // Build batched state tensor
         var batchStates = RLTensorOps.Batch(batch.Select(experience => experience.State), stateSize);
 
-        // Compute Double DQN targets outside tape
-        var currentQBatch = _qNetwork.Predict(batchStates);
+        // Double DQN targets, computed outside the tape from the weights at the start of the update.
         // Next states for the bootstrap, batched; a terminal row's value is discarded, so its own state stands in.
         int count = batch.Count;
         var nextStates = RLTensorOps.Batch(batch.Select(experience => experience.Done ? experience.State : experience.NextState), stateSize);
@@ -247,11 +246,9 @@ public partial class DoubleDQNAgent<T> : DeepReinforcementLearningAgentBase<T>, 
         int targetWidth = count == 0 ? 0 : nextQTarget.ToVector().Length / count;
         var evaluated = RLTensorOps.PickPerRow(nextQTarget, count, targetWidth, bestActions);
         var tdTargets = RLTensorOps.TdTargets(rewards, evaluated, done, DiscountFactor);
-        var targetQBatch = RLTensorOps.ReplaceTakenActionValues(currentQBatch, count, actionSize, takenActions, tdTargets);
 
-        // Single batched training step
-        _qNetwork.Train(batchStates, targetQBatch);
-        var avgLoss = _qNetwork.GetLastLoss();
+        // One minibatch step on the loss of Q(s, a) for the action taken (van Hasselt et al. 2016), averaged over the batch.
+        var avgLoss = TrainOnTakenActions(_qNetwork, batchStates, takenActions, tdTargets, actionSize, _options.LossFunction);
         LossHistory.Add(avgLoss);
 
         if (_steps % _options.TargetUpdateFrequency == 0)

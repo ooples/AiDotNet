@@ -132,35 +132,7 @@ public partial class Stockformer<T> : CrossSectionalGraphModelBase<T>
     /// </para>
     /// </remarks>
     protected internal override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? TrainingOptimizer =>
-        _trainingOptimizer ??= PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-            ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(
-            this,
-            new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
-            {
-                InitialLearningRate = _options.LearningRate,
-                Beta1 = 0.9,
-                Beta2 = 0.999,
-                // Transformers are trained with a learning-rate warm-up essentially without
-                // exception — it is in the original "Attention Is All You Need" schedule and every
-                // descendant since, because the first updates land while the attention softmax is
-                // still near-uniform and the resulting steps are larger than the loss surface
-                // supports. This model took the full rate from step one.
-                //
-                // The instability was hidden rather than absent: BuildArchitecture applied no seed,
-                // so the initialisation differed on every construction and Training_ShouldReduceLoss
-                // sampled a fresh starting point each run. Seeding construction made the model
-                // reproducible and turned that into a deterministic failure (loss rising
-                // 0.0167 -> 0.1763). The warm-up removes the cause instead of re-hiding it behind an
-                // unseeded RNG.
-                LearningRateScheduler = new LinearWarmupScheduler(
-                    baseLearningRate: _options.LearningRate,
-                    warmupSteps: WarmupSteps,
-                    totalSteps: 0,
-                    // One step's worth rather than 0, so the first update is not a no-op.
-                    warmupInitLr: _options.LearningRate / WarmupSteps,
-                    decayMode: LinearWarmupScheduler.DecayMode.Constant),
-                SchedulerStepMode = SchedulerStepMode.StepPerBatch,
-            });
+        _trainingOptimizer ??= CreateRecipeOptimizer(_options.LearningRate);
 
     /// <summary>Linear warm-up length, in optimizer steps, before the full learning rate applies.</summary>
     private const int WarmupSteps = 5;

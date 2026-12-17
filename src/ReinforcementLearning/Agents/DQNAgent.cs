@@ -251,10 +251,6 @@ public partial class DQNAgent<T> : DeepReinforcementLearningAgentBase<T>, IActio
         // Build batched state tensor [batchSize, stateSize]
         var batchStates = RLTensorOps.Batch(batch.Select(experience => experience.State), stateSize);
 
-        // Compute TD targets outside tape (target network should NOT be tape-tracked)
-        // First get current Q-values for constructing targets
-        var currentQBatch = _qNetwork.Predict(batchStates);
-
         // Next states for the bootstrap, batched; a terminal row's value is discarded, so its own state stands in.
         int count = batch.Count;
         var nextStates = RLTensorOps.Batch(batch.Select(experience => experience.Done ? experience.State : experience.NextState), stateSize);
@@ -262,16 +258,14 @@ public partial class DQNAgent<T> : DeepReinforcementLearningAgentBase<T>, IActio
         var done = batch.Select(experience => experience.Done).ToArray();
         var takenActions = batch.Select(experience => ArgMax(experience.Action)).ToList();
 
-        // TD target r + gamma * max_a' Q_target(s', a') (r alone at a terminal transition), written over the taken
-        // action's current Q-value; the other actions regress onto themselves.
+        // TD target r + gamma * max_a' Q_target(s', a') (r alone at a terminal transition), computed outside the tape:
+        // the target network is not trained.
         var nextQ = RLTensorOps.Rows(_targetNetwork.Predict(nextStates), count);
         var maxNextQ = Vector<T>.FromEnumerable(nextQ.Select(Max));
         var tdTargets = RLTensorOps.TdTargets(rewards, maxNextQ, done, DiscountFactor);
-        var targetQBatch = RLTensorOps.ReplaceTakenActionValues(currentQBatch, count, actionSize, takenActions, tdTargets);
 
-        // Single batched training step — tape-based forward + loss + optimizer update
-        _qNetwork.Train(batchStates, targetQBatch);
-        var avgLoss = _qNetwork.GetLastLoss();
+        // One minibatch step on the loss of Q(s, a) for the action taken (Mnih et al. 2015), averaged over the batch.
+        var avgLoss = TrainOnTakenActions(_qNetwork, batchStates, takenActions, tdTargets, actionSize, _dqnOptions.LossFunction);
         LossHistory.Add(avgLoss);
 
         // Update target network periodically
