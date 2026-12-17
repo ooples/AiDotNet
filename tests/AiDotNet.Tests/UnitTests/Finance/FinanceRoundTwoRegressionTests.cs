@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using AiDotNet.Enums;
+using AiDotNet.Finance.Forecasting.Foundation;
 using AiDotNet.Finance.Forecasting.Neural;
 using AiDotNet.Finance.Probabilistic;
 using AiDotNet.Finance.Risk;
@@ -200,5 +201,31 @@ public sealed class FinanceRoundTwoRegressionTests
         var afterDone = carried.SelectAction(s, explore: false);
         var firstAction = fresh.SelectAction(s, explore: false);
         Assert.Equal(firstAction[0], afterDone[0], 12);
+    }
+
+    private static TOTEMOptions<double> SmallTotem() => new()
+    {
+        ContextLength = 16, ForecastHorizon = 4, HiddenDimension = 8, NumLayers = 1, NumHeads = 2,
+        CodebookSize = 8, CodebookDimension = 4, NumCodebooks = 1, Seed = 42,
+    };
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void TOTEM_seed_reproduces_the_model_and_batches_are_forecast_per_row()
+    {
+        // #3004 items 5 and 6: the codebook ignored options.Seed, and a batch was tokenized as one series.
+        var a = new TOTEM<double>(Arch(16, 4), SmallTotem());
+        var b = new TOTEM<double>(Arch(16, 4), SmallTotem());
+        var batch = Windows(2, 16);
+        var single = FirstWindow(batch);
+        var fa = a.Forecast(single).ToArray();
+        var fb = b.Forecast(single).ToArray();
+        for (int i = 0; i < fa.Length; i++) Assert.Equal(fa[i], fb[i], 12);
+
+        var both = a.Forecast(batch);
+        Assert.Equal(2, both.Shape[0]);
+        var row = Row(both, 0);
+        Assert.Equal(fa.Length, row.Length);
+        for (int i = 0; i < fa.Length; i++) Assert.Equal(fa[i], row[i], 10);
     }
 }
