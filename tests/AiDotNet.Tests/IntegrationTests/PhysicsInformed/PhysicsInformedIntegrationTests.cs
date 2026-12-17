@@ -562,8 +562,8 @@ public class PhysicsInformedIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task AdvectionDiffusionEquation_Constructor_Valid1D()
     {
-        // 1D constructor: (diffusionCoeff, velocityX, sourceTerm)
-        var pde = new AdvectionDiffusionEquation<double>(diffusionCoeff: 0.1, velocityX: 1.0);
+        // 1D: one velocity component
+        var pde = new AdvectionDiffusionEquation<double>(new AdvectionDiffusionOptions<double> { DiffusionCoefficient = 0.1, Velocity = new[] { 1.0 } });
 
         Assert.Equal(2, pde.InputDimension); // x + time
         Assert.Equal(1, pde.OutputDimension);
@@ -573,8 +573,8 @@ public class PhysicsInformedIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task AdvectionDiffusionEquation_Constructor_Valid2D()
     {
-        // 2D constructor: (diffusionCoeff, velocityX, velocityY, sourceTerm)
-        var pde = new AdvectionDiffusionEquation<double>(diffusionCoeff: 0.1, velocityX: 1.0, velocityY: 0.5);
+        // 2D: two velocity components
+        var pde = new AdvectionDiffusionEquation<double>(new AdvectionDiffusionOptions<double> { DiffusionCoefficient = 0.1, Velocity = new[] { 1.0, 0.5 } });
 
         Assert.Equal(3, pde.InputDimension); // x + y + time
         Assert.Equal(1, pde.OutputDimension);
@@ -584,8 +584,8 @@ public class PhysicsInformedIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task AdvectionDiffusionEquation_Constructor_NegativeDiffusion_ThrowsArgument()
     {
-        Assert.Throws<ArgumentException>(() =>
-            new AdvectionDiffusionEquation<double>(diffusionCoeff: -0.1, velocityX: 1.0));
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new AdvectionDiffusionEquation<double>(new AdvectionDiffusionOptions<double> { DiffusionCoefficient = -0.1, Velocity = new[] { 1.0 } }));
     }
 
     #endregion

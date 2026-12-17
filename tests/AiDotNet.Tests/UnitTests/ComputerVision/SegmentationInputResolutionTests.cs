@@ -1,6 +1,7 @@
 using AiDotNet.ComputerVision.Segmentation.Efficient;
 using AiDotNet.ComputerVision.Segmentation.Semantic;
 using AiDotNet.Enums;
+using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
@@ -60,5 +61,35 @@ public class SegmentationInputResolutionTests
         for (int i = 0; i < before.Length; i++) moved += Math.Abs(after[i] - before[i]);
         Assert.True(moved > 0, "training against an input-resolution target left every parameter unchanged");
         Assert.Equal(new[] { 1, 4, 64, 64 }, model.Predict(image).Shape.ToArray());
+    }
+
+    [Fact(Timeout = 300000)]
+    public async Task SegFormer_EvaluatedObjective_UsesTheInputResolutionOutput()
+    {
+        await Task.Yield();
+        using var model = new SegFormer<double>(Arch(), options: new SegFormerOptions { NumClasses = 4 });
+        var image = Image();
+        var target = new Tensor<double>(new[] { 1, 4, 64, 64 });
+        for (int y = 0; y < 64; y++)
+            for (int x = 0; x < 64; x++)
+                target[0, (x / 16 + y / 16) % 4, y, x] = 1;
+        // The objective a numerical gradient check evaluates reads the same resampled output the differentiated
+        // training objective does, so an input-resolution target fits it.
+        // The training-mode output, resampled to the input resolution, and its MSE against the target computed here:
+        // the objective must be exactly that value (a constant, a coarse-grid or a target-free objective is not).
+        var prediction = model.ForwardPreparedForTraining(image);
+        Assert.Equal(new[] { 1, 4, 64, 64 }, prediction.Shape.ToArray());
+        double expected = 0;
+        for (int i = 0; i < prediction.Length; i++)
+        {
+            double residual = prediction[i] - target[i];
+            expected += residual * residual;
+        }
+
+        expected /= prediction.Length;
+        double objective = model.EvaluateTrainingObjective(image, target, new MeanSquaredErrorLoss<double>());
+        Assert.False(double.IsNaN(objective) || double.IsInfinity(objective));
+        Assert.True(expected > 0, "the expected objective is zero, so the comparison would not discriminate");
+        Assert.Equal(expected, objective, 1e-9 * Math.Max(1.0, Math.Abs(expected)));
     }
 }

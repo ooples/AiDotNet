@@ -1311,11 +1311,9 @@ public partial class ExpressionTree<T, TInput, TOutput> : ModelBase<T, TInput, T
             {
                 return (TOutput)(object)new Vector<T>(new[] { prediction });
             }
-            else if (typeof(TOutput) == typeof(object))
-            {
-                return (TOutput)(object)prediction;
-            }
 
+            // TOutput == object needs no branch of its own: `prediction is TOutput` above already returns every
+            // non-null prediction, so a separate object cast could only ever return null.
             throw new InvalidOperationException($"Cannot convert prediction {typeof(T).Name} to {typeof(TOutput).Name}.");
         }
 

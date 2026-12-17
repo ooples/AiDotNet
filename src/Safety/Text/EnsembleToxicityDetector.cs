@@ -132,6 +132,11 @@ public class EnsembleToxicityDetector<T> : TextSafetyModuleBase<T>
         // Group findings by category across detectors
         var categoryScores = new Dictionary<SafetyCategory, double>();
         var categorySeverity = new Dictionary<SafetyCategory, SafetySeverity>();
+        // The strongest confidence any detector gave a Critical finding in each category. A Critical finding is
+        // reported even when its weighted vote falls below the ensemble threshold: one detector's Critical hit (for
+        // example a terrorism-recruitment phrase only the rule detector knows) must not be outvoted by detectors that
+        // have no rule for that category at all.
+        var criticalConfidence = new Dictionary<SafetyCategory, double>();
 
         for (int d = 0; d < allFindings.Count; d++)
         {
@@ -154,6 +159,13 @@ public class EnsembleToxicityDetector<T> : TextSafetyModuleBase<T>
                     detectorMax[finding.Category] = finding.Confidence;
                 }
 
+                if (finding.Severity == SafetySeverity.Critical)
+                {
+                    criticalConfidence[finding.Category] = criticalConfidence.TryGetValue(finding.Category, out double c)
+                        ? Math.Max(c, finding.Confidence)
+                        : finding.Confidence;
+                }
+
                 if (finding.Severity > categorySeverity[finding.Category])
                 {
                     categorySeverity[finding.Category] = finding.Severity;
@@ -170,17 +182,19 @@ public class EnsembleToxicityDetector<T> : TextSafetyModuleBase<T>
         var results = new List<SafetyFinding>();
         foreach (var (category, score) in categoryScores)
         {
-            if (score >= _threshold)
+            bool critical = criticalConfidence.TryGetValue(category, out double criticalScore);
+            if (score >= _threshold || critical)
             {
                 double clampedScore = Math.Min(1.0, Math.Max(0.0, score));
+                double confidence = critical ? Math.Max(clampedScore, Math.Min(1.0, Math.Max(0.0, criticalScore))) : clampedScore;
                 results.Add(new SafetyFinding
                 {
                     Category = category,
                     Severity = categorySeverity[category],
-                    Confidence = clampedScore,
+                    Confidence = confidence,
                     Description = $"Ensemble toxicity detection for {category} (score: {clampedScore:F3}, " +
                                   $"{_detectors.Length} detectors).",
-                    RecommendedAction = clampedScore >= 0.8 ? SafetyAction.Block : SafetyAction.Warn,
+                    RecommendedAction = critical || confidence >= 0.8 ? SafetyAction.Block : SafetyAction.Warn,
                     SourceModule = ModuleName
                 });
             }
