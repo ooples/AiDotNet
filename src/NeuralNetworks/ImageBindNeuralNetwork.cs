@@ -117,6 +117,7 @@ public partial class ImageBindNeuralNetwork<T> : MultimodalModelLayoutBase<T>, I
     private readonly List<ILayer<T>> _audioEncoderLayers = [];
     [AiDotNet.Attributes.TrainableParameter]
     private Tensor<T>? _audioPositionalEmbeddings;
+    private int _audioFrameCount;
     private ILayer<T>? _audioConv;
     private ILayer<T>? _audioProjection;
 
@@ -384,7 +385,11 @@ public partial class ImageBindNeuralNetwork<T> : MultimodalModelLayoutBase<T>, I
         _imageClsToken = new Tensor<T>([1, _hiddenDim]);
         _imagePositionalEmbeddings = new Tensor<T>([numPatches + 1, _hiddenDim]);
         _textPositionalEmbeddings = new Tensor<T>([_maxSequenceLength, _hiddenDim]);
-        _audioPositionalEmbeddings = new Tensor<T>([audioSeqLen / audioPatchSize + 1, _hiddenDim]);
+        // The audio patch embedding tiles the [1, mel, frames] spectrogram in both axes, so the grid has
+        // (mel / P) * (frames / P) patches; a table sized only for the time axis left every patch past it unpositioned.
+        int audioPatchCount = Math.Max(1, AudioMelBins / audioPatchSize) * (audioSeqLen / audioPatchSize);
+        _audioFrameCount = audioSeqLen;
+        _audioPositionalEmbeddings = new Tensor<T>([audioPatchCount, _hiddenDim]);
         _thermalClsToken = new Tensor<T>([1, _hiddenDim]);
         _thermalPositionalEmbeddings = new Tensor<T>([numPatches + 1, _hiddenDim]);
         _depthClsToken = new Tensor<T>([1, _hiddenDim]);
@@ -959,6 +964,9 @@ public partial class ImageBindNeuralNetwork<T> : MultimodalModelLayoutBase<T>, I
         // Convert waveform to mel spectrogram (simplified). ImageBind (Girdhar et al. 2023) treats the
         // [mel, frames] spectrogram as a one-channel image, so the patch embedding sees [1, mel, frames].
         var melSpec = ComputeMelSpectrogram(audioWaveform, sampleRate);
+        // ImageBind crops or zero-pads the spectrogram to a fixed number of frames (AudioMaxDuration here), so the
+        // patch grid and the positional table always line up position for position.
+        melSpec = FitAudioFrames(melSpec, _audioFrameCount);
         melSpec = Engine.Reshape(melSpec, new[] { 1, melSpec.Shape[0], melSpec.Shape[1] });
 
         var patches = _audioConv.Forward(melSpec);
@@ -1210,6 +1218,18 @@ public partial class ImageBindNeuralNetwork<T> : MultimodalModelLayoutBase<T>, I
     #endregion
 
     #region Helper Methods
+
+    /// <summary>
+    /// Crops a [mel, frames] spectrogram to <paramref name="frames"/> columns, or zero-pads it on the right.
+    /// </summary>
+    private Tensor<T> FitAudioFrames(Tensor<T> melSpec, int frames)
+    {
+        int mel = melSpec.Shape[0], have = melSpec.Shape[1];
+        if (frames <= 0 || have == frames) return melSpec;
+        if (have > frames) return Engine.TensorSlice(melSpec, [0, 0], [mel, frames]);
+        var padding = Tensor<T>.CreateDefault([mel, frames - have], NumOps.Zero);
+        return Engine.TensorConcatenate(new[] { melSpec, padding }, axis: 1);
+    }
 
     private Tensor<T> ComputeMelSpectrogram(Tensor<T> waveform, int sampleRate)
     {

@@ -127,4 +127,37 @@ public class VisionLanguageIssue3005Tests
         }
         Assert.Equal(1.0, Math.Sqrt(norm), 9);
     }
+
+    [Fact(Timeout = 120000)]
+    public void ImageBind_AudioPositionalTable_CoversTheWholeMelByFramePatchGrid()
+    {
+        // The [1, 128, frames] spectrogram is tiled by 16x16 patches in both axes: AudioMaxDuration = 2 s at 16 kHz,
+        // hop 160, gives 200 frames, cropped to 192, so the grid is (128/16) * (192/16) = 8 * 12 = 96 patches. The
+        // table used to have 192/16 + 1 = 13 rows, so 83 of the 96 patches were zeroed out.
+        var model = new ImageBindNeuralNetwork<double>(Architecture(), options: new ImageBindOptions
+        {
+            PatchSize = 32, NumHeads = 2, HiddenDim = 32, NumEncoderLayers = 1, VisionDim = 32, VisionLayers = 1,
+            EmbeddingDimension = 32, ImageSize = 224, AudioMaxDuration = 2,
+        });
+        var field = typeof(ImageBindNeuralNetwork<double>).GetField("_audioPositionalEmbeddings",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+        Assert.NotNull(field);
+        var table = Assert.IsType<Tensor<double>>(field?.GetValue(model));
+        Assert.Equal(96, table.Shape[0]);
+
+        // Audio longer than AudioMaxDuration is cropped to it (as ImageBind clips), so a 3 s waveform embeds like
+        // its first 2 s, and a 1 s waveform is zero-padded to the same grid.
+        Tensor<double> Wave(int samples)
+        {
+            var w = new Tensor<double>(new[] { samples });
+            var span = w.AsWritableSpan();
+            for (int i = 0; i < span.Length; i++) span[i] = Math.Sin(2 * Math.PI * 330.0 * i / 16000.0) * (1 + i / 16000.0);
+            return w;
+        }
+
+        var full = model.GetAudioEmbedding(Wave(48000));
+        var cropped = model.GetAudioEmbedding(Wave(32000));
+        for (int i = 0; i < full.Length; i++) Assert.Equal(cropped[i], full[i], 12);
+        Assert.Equal(32, model.GetAudioEmbedding(Wave(16000)).Length);
+    }
 }
