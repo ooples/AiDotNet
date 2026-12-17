@@ -18036,8 +18036,11 @@ public static partial class LayerHelper<T>
 
         yield return new DropoutLayer<T>(dropoutRate: dropoutRate);
 
-        // SoftPlus keeps outputs positive for volatility
-        yield return new DenseLayer<T>(numAssets, (IActivationFunction<T>)new SoftPlusActivation<T>());
+        // GARCH(1,1) coefficient head: three unconstrained values per asset (omega, persistence, ARCH share) that
+        // NeuralGARCH maps to omega > 0, alpha, beta >= 0 with alpha + beta < 1 and runs through the variance
+        // recursion over the window (Yin and Barucca 2022, neural network-generated GARCH coefficients). The
+        // input is the flattened window, so the coefficients see every return in it.
+        yield return new DenseLayer<T>(3 * numAssets, (IActivationFunction<T>?)null);
     }
 
     /// <summary>

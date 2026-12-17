@@ -228,4 +228,36 @@ public sealed class FinanceRoundTwoRegressionTests
         Assert.Equal(fa.Length, row.Length);
         for (int i = 0; i < fa.Length; i++) Assert.Equal(fa[i], row[i], 10);
     }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void NeuralGARCH_forecast_follows_the_latest_return_and_the_variance_recursion()
+    {
+        // #2999 item 1: the forecast read the OLDEST return and ignored a shock on the latest one.
+        var model = new AiDotNet.Finance.Volatility.NeuralGARCH<double>(Arch(1, 1),
+            new NeuralGARCHOptions<double> { Seed = 42, LookbackWindow = 60, NumAssets = 1, DropoutRate = 0.0 });
+        var rng = new Random(5);
+        var r = Enumerable.Range(0, 60).Select(_ => 0.01 * (rng.NextDouble() * 2 - 1)).ToArray();
+        Tensor<double> T(double[] a) => new(a, new[] { 60, 1 });
+        double First(Tensor<double> f) => f.GetFlat(0);
+
+        double baseline = First(model.ForecastVolatility(T(r), 5));
+        var latest = (double[])r.Clone(); latest[59] = 0.2;
+        var oldest = (double[])r.Clone(); oldest[0] = 0.2;
+        double latestMove = Math.Abs(First(model.ForecastVolatility(T(latest), 5)) - baseline);
+        double oldestMove = Math.Abs(First(model.ForecastVolatility(T(oldest), 5)) - baseline);
+        Assert.True(latestMove > oldestMove, $"latest-return shock moved the forecast by {latestMove}, oldest by {oldestMove}.");
+
+        // After a large shock the multi-step forecast decays monotonically toward the unconditional level.
+        var path = model.ForecastVolatility(T(latest), 5);
+        Assert.Equal(new[] { 5, 1 }, path.Shape.ToArray());
+        for (int k = 1; k < 5; k++) Assert.True(path[k, 0] <= path[k - 1, 0] + 1e-15);
+
+        // One forecast per batch row, each equal to the row alone.
+        var batch = new Tensor<double>(r.Concat(latest).ToArray(), new[] { 2, 60, 1 });
+        var both = model.ForecastVolatility(batch, 5);
+        Assert.Equal(new[] { 2, 5, 1 }, both.Shape.ToArray());
+        var alone = model.ForecastVolatility(T(r), 5);
+        for (int k = 0; k < 5; k++) Assert.Equal(alone[k, 0], both[0, k, 0], 12);
+    }
 }
