@@ -65,7 +65,9 @@ public partial class MaxPoolingLayer<T> : LayerBase<T>, IShapeContract
         return new[]
         {
             new OutputAxisContract(TensorAxis.Length, AxisRelation.Fixed(1)),
-            new OutputAxisContract(TensorAxis.Features, AxisRelation.Same(TensorAxis.Features)),
+            _leadingChannelsDropped == 0
+                ? new OutputAxisContract(TensorAxis.Features, AxisRelation.Same(TensorAxis.Features))
+                : new OutputAxisContract(TensorAxis.Features, AxisRelation.Fixed(_numFeatures)),
         };
     }
 
@@ -87,16 +89,58 @@ public partial class MaxPoolingLayer<T> : LayerBase<T>, IShapeContract
     /// selects the maximum value for each feature across all points.
     /// </remarks>
     public MaxPoolingLayer(int numFeatures)
-        : base([0, numFeatures], [1, numFeatures])
+        : this(numFeatures, 0)
     {
+    }
+
+    /// <summary>
+    /// Creates a global max pooling layer that first drops the leading <paramref name="leadingChannelsDropped"/>
+    /// channels of every point - the centroid xyz a PointNet++ set-abstraction level carries in front of its
+    /// features - and pools the <paramref name="numFeatures"/> channels after them.
+    /// </summary>
+    /// <param name="numFeatures">Number of feature channels to pool (the output width).</param>
+    /// <param name="leadingChannelsDropped">Channels at the start of each input row that are not pooled.</param>
+    /// <remarks>
+    /// <b>For Beginners:</b> PointNet++ passes every level's point positions along with its features. The positions
+    /// must not reach the classifier (it would then depend on where the cloud sits in space), so this layer removes
+    /// them before taking the per-feature maximum. Doing it inside the layer keeps the whole classifier one plain
+    /// chain of layers, which is what training features such as gradient checkpointing walk.
+    /// </remarks>
+    public MaxPoolingLayer(int numFeatures, int leadingChannelsDropped)
+        : base([0, leadingChannelsDropped + numFeatures], [1, numFeatures])
+    {
+        if (leadingChannelsDropped < 0)
+            throw new ArgumentOutOfRangeException(nameof(leadingChannelsDropped), leadingChannelsDropped,
+                "The number of dropped leading channels cannot be negative.");
         _numFeatures = numFeatures;
+        _leadingChannelsDropped = leadingChannelsDropped;
         Parameters = Vector<T>.Empty(); // No trainable parameters
+    }
+
+    private readonly int _leadingChannelsDropped;
+
+    /// <summary>The leading input channels this layer drops before pooling (0 for a plain global max pool).</summary>
+    internal int LeadingChannelsDropped => _leadingChannelsDropped;
+
+    /// <summary>The number of channels pooled, which is the output width.</summary>
+    internal int PooledFeatures => _numFeatures;
+
+    /// <summary>Records the dropped leading channels, which the input/output shapes alone cannot express.</summary>
+    internal override Dictionary<string, string> GetMetadata()
+    {
+        var metadata = base.GetMetadata();
+        metadata["PC_LeadingChannelsDropped"] =
+            _leadingChannelsDropped.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return metadata;
     }
 
     /// <inheritdoc />
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
     {
         _numPoints = input.Shape[0];
+        if (_leadingChannelsDropped > 0)
+            input = Engine.TensorSlice(input, [0, _leadingChannelsDropped],
+                [input.Shape[0], input.Shape[1] - _leadingChannelsDropped]);
 
         // Select the discrete winning point per feature (the first of equal maxima, as ReduceMax's index does), then
         // express the exact selected value as detached-mask * input followed by a tape-tracked sum. This preserves

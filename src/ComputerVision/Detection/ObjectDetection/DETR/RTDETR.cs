@@ -53,7 +53,6 @@ public partial class RTDETR<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<
     private readonly RtdetrHybridEncoder<T> _encoder;
     private readonly RtdetrDecoderTransformer<T> _decoder;
     private readonly RTDETROptions<T> _rtdetr;
-    private readonly NMS<T> _nms;
     private readonly AiDotNet.ComputerVision.Detection.Losses.DETRSetLoss<T> _detectionLoss;
 
     /// <summary>
@@ -93,7 +92,6 @@ public partial class RTDETR<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<
         _trainingClassCount = options.NumClasses;
         _detectionLoss = new AiDotNet.ComputerVision.Detection.Losses.DETRSetLoss<T>(options.NumClasses, lossOptions);
         _denoisingRandom = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.NextRandom();
-        _nms = new NMS<T>();
 
         // BatchNorm layers start in training mode. A detector starts in inference mode, as YOLO's blocks do,
         // so Predict and Detect normalize with the running statistics rather than with the batch's.
@@ -255,7 +253,7 @@ public partial class RTDETR<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<
     {
         // RTDETRPostProcessor: sigmoid scores over every (query, class) pair, top-K, no NMS.
         var detections = DetrHeads<T>.TopKSigmoid(outputs[0], outputs[1], imageWidth, imageHeight, confidenceThreshold, ClassNames);
-        var kept = _nms.Apply(detections, EffectiveNmsThreshold(nmsThreshold));
+        var kept = ApplyNms(detections, EffectiveNmsThreshold(nmsThreshold));
         return kept.Count > Options.MaxDetections ? kept.Take(Options.MaxDetections).ToList() : kept;
     }
 
@@ -270,6 +268,9 @@ public partial class RTDETR<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<
     public override Task LoadWeightsAsync(string pathOrUrl, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        // A fresh instance sizes its shape-deferred head/neck weights on the probe first, as Deserialize does,
+        // so the values read below land in the layers the first prediction uses.
+        EnsureDeferredShapesResolved();
         using var stream = File.OpenRead(pathOrUrl);
         using var reader = new BinaryReader(stream);
         if (reader.ReadInt32() != 0x52544452) // "RTDR"

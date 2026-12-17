@@ -32,6 +32,7 @@ public class XMemOptions : VideoHyperparameterOptions
         SensoryMemorySize = other.SensoryMemorySize;
         WorkingMemorySize = other.WorkingMemorySize;
         LongTermMemorySize = other.LongTermMemorySize;
+        MemoryTopK = other.MemoryTopK;
     }
 
     /// <summary>
@@ -60,13 +61,22 @@ public class XMemOptions : VideoHyperparameterOptions
     public int LongTermMemorySize { get; set; }
 
     /// <summary>
+    /// Gets or sets how many memory pixels each query pixel reads. XMem's memory readout keeps the
+    /// <c>top_k</c> highest key affinities per query pixel (30 in the released configuration) and
+    /// normalizes them with a softmax.
+    /// </summary>
+    public int MemoryTopK { get; set; } = 30;
+
+    /// <summary>
     /// Throws if a value this model requires has been left unset or is not positive.
     /// </summary>
     /// <exception cref="ArgumentException">
-    /// Thrown when a required dimension is zero or negative.
+    /// Thrown when a required dimension is zero or negative, or when <see cref="MemoryTopK"/> is below one.
     /// </exception>
     public void Validate()
     {
         ValidateCore();
+        if (MemoryTopK < 1)
+            throw new ArgumentOutOfRangeException(nameof(MemoryTopK), MemoryTopK, "At least one memory pixel must be read.");
     }
 }

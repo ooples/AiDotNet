@@ -339,7 +339,7 @@ public partial class YOLOv11Backbone<T> : YoloStagedBackboneBase<T>
     /// <summary>Creates the backbone.</summary>
     /// <param name="options">Model size and input channels; defaults to Nano over three channels.</param>
     public YOLOv11Backbone(YoloBackboneOptions? options = null)
-        : base($"YOLOv11Backbone-{YoloBackboneOptions.OrDefault(options).Size}", YoloBackboneOptions.OrDefault(options).InChannels)
+        : base($"YOLOv11Backbone-{YoloBackboneOptions.OrDefault(options).Size}", YoloBackboneOptions.OrDefault(options))
     {
         var resolved = YoloBackboneOptions.OrDefault(options);
         resolved.Validate();
