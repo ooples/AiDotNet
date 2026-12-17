@@ -38,7 +38,7 @@ public class LayoutSpatialAttentionTests
 
     /// <summary>The fixture's table(): 2u - 1, row-major [rows, dim].</summary>
     private static void Fill(EmbeddingLayer<double> layer, string name) =>
-        layer.SetParameters(new Vector<double>(EastReferenceTests.Uniforms(name, layer.ParameterCount).Select(u => 2 * u - 1).ToArray()));
+        layer.SetParameters(new Vector<double>(EastReferenceTests.Uniforms(name, checked((int)layer.ParameterCount)).Select(u => 2 * u - 1).ToArray()));
 
     private static Tensor<double> Rows(JsonElement fixture)
     {
