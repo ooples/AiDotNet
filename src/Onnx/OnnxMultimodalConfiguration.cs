@@ -271,8 +271,10 @@ internal static class OnnxEmbeddingContract
             rank == 3 ? dimensions[1] : (int?)null, rank > 0 ? dimensions[rank - 1] : (int?)null, width, layouts);
         if (mismatch is not null) throw new InvalidOperationException($"ONNX {role} output {mismatch}.");
         var operations = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
+        var values = new float[width];
+        for (int index = 0; index < width; index++) values[index] = output.GetValue(index);
         var embedding = new T[width];
-        for (int index = 0; index < width; index++) embedding[index] = operations.FromDouble(output.GetValue(index));
+        operations.FromFloatSpan(values, embedding);
         return new AiDotNet.Tensors.LinearAlgebra.Vector<T>(embedding);
     }
 
@@ -287,9 +289,11 @@ internal static class OnnxEmbeddingContract
         if (mismatch is not null) throw new InvalidOperationException($"ONNX {role} output {mismatch}.");
         var operations = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
         var features = new AiDotNet.Tensors.LinearAlgebra.Matrix<T>(dimensions[1], width);
+        var values = new float[features.Rows * width];
         for (int token = 0; token < features.Rows; token++)
             for (int column = 0; column < width; column++)
-                features[token, column] = operations.FromDouble(output[0, token, column]);
+                values[(token * width) + column] = output[0, token, column];
+        operations.FromFloatSpan(values, features.AsWritableSpan());
         return features;
     }
 
@@ -301,9 +305,11 @@ internal static class OnnxEmbeddingContract
         int rank = dimensions.Length;
         var operations = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
         int tokens = rank == 3 ? dimensions[1] : 1;
-        var features = new AiDotNet.Tensors.LinearAlgebra.Tensor<T>(new[] { tokens, width });
-        for (int index = 0; index < features.Length; index++)
-            features[index] = operations.FromDouble(output.GetValue(index));
-        return features;
+        var values = new float[tokens * width];
+        for (int index = 0; index < values.Length; index++)
+            values[index] = output.GetValue(index);
+        var data = new T[values.Length];
+        operations.FromFloatSpan(values, data);
+        return new AiDotNet.Tensors.LinearAlgebra.Tensor<T>(data, new[] { tokens, width });
     }
 }
