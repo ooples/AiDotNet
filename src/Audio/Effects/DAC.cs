@@ -102,8 +102,11 @@ public partial class DAC<T> : NeuralAudioCodecBase<T>
             var stft = new CenteredComplexStft<T>(Engine, w, w / 4, w);
             var basis = new TacotronSpectrogram(o.SampleRate, w, w / 4, w, o.MelBins[i], 0.0, o.SampleRate / 2.0).MelBasis;   // [mels, bins]
             var fb = new Tensor<T>(new[] { stft.Bins, o.MelBins[i] });
-            for (int m = 0; m < o.MelBins[i]; m++)
-                for (int k = 0; k < stft.Bins; k++) fb[k, m] = NumOps.FromDouble(basis[m, k]);
+            int melBins = o.MelBins[i];
+            var weights = new double[stft.Bins * melBins];
+            for (int m = 0; m < melBins; m++)
+                for (int k = 0; k < stft.Bins; k++) weights[k * melBins + m] = basis[m, k];
+            ConversionsHelper.FromDoubles<T>(weights, fb.AsWritableSpan());
             _melScales.Add((stft, fb));
         }
         return _quantizer;

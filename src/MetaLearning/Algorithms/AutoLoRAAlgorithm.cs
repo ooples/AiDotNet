@@ -154,20 +154,22 @@ public partial class AutoLoRAAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
 
         foreach (var task in taskBatch.Tasks)
         {
-            // Inner loop: update rank components on support data
-            // Compose adapted params using current selection weights
-            var adaptedParams = ComposeAdaptedParams(baseParams, selectionWeights);
+            // Inner loop: fine-tune this task's own copy of the rank components on its support data. The shared
+            // components are the meta state, changed only by the outer update, so one task's inner steps never
+            // carry into the next task.
+            var taskComponents = _rankComponents;
+            var adaptedParams = ComposeAdaptedParams(baseParams, selectionWeights, taskComponents);
             ParamModel.SetParameters(adaptedParams);
 
             for (int step = 0; step < _algoOptions.AdaptationSteps; step++)
             {
                 var grad = ClipGradients(ComputeGradients(MetaModel, task.SupportInput, task.SupportOutput));
 
-                // Update rank components (inner loop) by projecting gradient onto each component
-                UpdateRankComponents(grad, selectionWeights);
+                // Step the task's rank components along the gradient projected onto each component
+                taskComponents = StepRankComponents(taskComponents, grad, selectionWeights);
 
                 // Recompose with updated components
-                adaptedParams = ComposeAdaptedParams(baseParams, selectionWeights);
+                adaptedParams = ComposeAdaptedParams(baseParams, selectionWeights, taskComponents);
                 ParamModel.SetParameters(adaptedParams);
             }
 
@@ -206,15 +208,17 @@ public partial class AutoLoRAAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
         // Apply thresholding: only use components with α ≥ threshold (rank determination)
         var thresholdedWeights = ApplyThreshold(selectionWeights);
 
-        var adaptedParams = ComposeAdaptedParams(baseParams, thresholdedWeights);
+        // Fine-tune a copy of the rank components on the support set. Adapt never writes the learner's state, so
+        // adapting twice to the same task gives the same model (#3034).
+        var taskComponents = _rankComponents;
+        var adaptedParams = ComposeAdaptedParams(baseParams, thresholdedWeights, taskComponents);
         ParamModel.SetParameters(adaptedParams);
 
-        // Fine-tune rank components on support set
         for (int step = 0; step < _algoOptions.AdaptationSteps; step++)
         {
             var grad = ClipGradients(ComputeGradients(MetaModel, task.SupportInput, task.SupportOutput));
-            UpdateRankComponents(grad, thresholdedWeights);
-            adaptedParams = ComposeAdaptedParams(baseParams, thresholdedWeights);
+            taskComponents = StepRankComponents(taskComponents, grad, thresholdedWeights);
+            adaptedParams = ComposeAdaptedParams(baseParams, thresholdedWeights, taskComponents);
             ParamModel.SetParameters(adaptedParams);
         }
 
@@ -238,9 +242,9 @@ public partial class AutoLoRAAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
             Engine.TensorOnesLike(selectionWeights),
             Engine.TensorLessThan(selectionWeights, NumOps.FromDouble(ActiveWeightEpsilon))));
 
-    /// <summary>The rank components as a [group, rank, paramsPerGroup] tensor.</summary>
-    private Tensor<T> ComponentTensor()
-        => Engine.Reshape(Tensor<T>.FromVector(_rankComponents), new[] { _numGroups, _maxRank, _paramsPerGroup });
+    /// <summary>Rank components as a [group, rank, paramsPerGroup] tensor.</summary>
+    private Tensor<T> ComponentTensor(Vector<T> components)
+        => Engine.Reshape(Tensor<T>.FromVector(components), new[] { _numGroups, _maxRank, _paramsPerGroup });
 
     /// <summary>A parameter-space vector zero-padded to numGroups * paramsPerGroup and shaped [group, 1, paramsPerGroup].</summary>
     private Tensor<T> GroupedParameters(Vector<T> values)
@@ -253,21 +257,22 @@ public partial class AutoLoRAAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
     /// <summary>
     /// Composes adapted parameters by adding weighted rank-1 components to base params.
     /// </summary>
-    private Vector<T> ComposeAdaptedParams(Vector<T> baseParams, Tensor<T> selectionWeights)
+    private Vector<T> ComposeAdaptedParams(Vector<T> baseParams, Tensor<T> selectionWeights, Vector<T> components)
     {
         // delta[g, p] = sum_j w[g, j] C[g, j, p]; group g covers parameters [g P, g P + P), so the flattened
         // delta lines up with the parameter vector and its padded tail is dropped.
         var shape = new[] { _numGroups, _maxRank, _paramsPerGroup };
         var weights = Engine.TensorBroadcastTo(
             Engine.Reshape(ActiveWeights(selectionWeights), new[] { _numGroups, _maxRank, 1 }), shape);
-        var delta = Engine.ReduceSum(Engine.TensorMultiply(weights, ComponentTensor()), new[] { 1 }, false).ToVector();
+        var delta = Engine.ReduceSum(Engine.TensorMultiply(weights, ComponentTensor(components)), new[] { 1 }, false).ToVector();
         return Engine.Add(baseParams.GetSubVector(0, _paramDim), delta.GetSubVector(0, _paramDim));
     }
 
     /// <summary>
-    /// Updates rank-1 components using projected gradients from the full parameter gradient.
+    /// One inner step of rank-1 components along the projected full-parameter gradient; returns new components and
+    /// leaves <paramref name="components"/> unchanged.
     /// </summary>
-    private void UpdateRankComponents(Vector<T> fullGrad, Tensor<T> selectionWeights)
+    private Vector<T> StepRankComponents(Vector<T> components, Vector<T> fullGrad, Tensor<T> selectionWeights)
     {
         // C[g, j, p] -= lr * w[g, j] * grad[g P + p]; the zero-padded tail of the gradient leaves its slots unchanged.
         var shape = new[] { _numGroups, _maxRank, _paramsPerGroup };
@@ -276,7 +281,7 @@ public partial class AutoLoRAAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
         var gradient = Engine.TensorBroadcastTo(GroupedParameters(fullGrad.GetSubVector(0, _paramDim)), shape);
         var step = Engine.TensorMultiplyScalar(
             Engine.TensorMultiply(weights, gradient), NumOps.FromDouble(_algoOptions.InnerLearningRate));
-        _rankComponents = Engine.TensorSubtract(ComponentTensor(), step).ToVector();
+        return Engine.TensorSubtract(ComponentTensor(components), step).ToVector();
     }
 
     /// <summary>
@@ -308,7 +313,7 @@ public partial class AutoLoRAAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
 
         foreach (var task in taskBatch.Tasks)
         {
-            var adaptedParams = ComposeAdaptedParams(baseParams, selectionWeights);
+            var adaptedParams = ComposeAdaptedParams(baseParams, selectionWeights, _rankComponents);
             ParamModel.SetParameters(adaptedParams);
             totalLoss += NumOps.ToDouble(ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput));
         }

@@ -848,6 +848,35 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
     }
 
     /// <summary>
+    /// The symmetrically normalized adjacency D^-1/2 A D^-1/2 of an [n, n] adjacency, with D the row sums (degrees) of
+    /// <paramref name="adjacency"/>. A node whose degree is not positive keeps a zero row and column instead of a
+    /// division by zero. Detached and owned by the caller, for graphs kept for the model's lifetime.
+    /// </summary>
+    /// <remarks>
+    /// With A + I this is the renormalized propagation matrix of the first-order graph convolution
+    /// (Kipf and Welling 2017; STGCN, Yu et al. 2018, eq. 7); its negation is the scaled Laplacian
+    /// 2 L / lambda_max - I with lambda_max = 2 that Chebyshev convolutions use.
+    /// </remarks>
+    private protected Tensor<T> SymmetricNormalizedAdjacency(Tensor<T> adjacency)
+    {
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        int n = adjacency.Shape[0];
+        var square = new[] { n, n };
+        var matrix = Engine.Reshape(adjacency.Contiguous(), square);
+        var degree = Engine.ReduceSum(matrix, new[] { 1 }, false);
+        var positive = Engine.TensorGreaterThan(degree, NumOps.Zero);
+        var safeDegree = Engine.TensorWhere(positive, degree, Engine.TensorFullLike(degree, NumOps.One));
+        var invSqrt = Engine.TensorWhere(
+            positive,
+            Engine.TensorDivide(Engine.TensorFullLike(degree, NumOps.One), Engine.TensorSqrt(safeDegree)),
+            Engine.TensorZerosLike(degree));
+        var rowScale = Engine.TensorBroadcastTo(Engine.Reshape(invSqrt, new[] { n, 1 }), square);
+        var columnScale = Engine.TensorBroadcastTo(Engine.Reshape(invSqrt, new[] { 1, n }), square);
+        return ArenaOwnership.Owned(Engine.TensorMultiply(Engine.TensorMultiply(matrix, rowScale), columnScale));
+    }
+
+    /// <summary>
     /// The graph models' default adjacency when none is given: weight 1 on the diagonal, exp(-|i - j| / range)
     /// for nodes within range = max(1, n / 10) of each other, 0 elsewhere; optionally divided by each row's sum.
     /// </summary>
