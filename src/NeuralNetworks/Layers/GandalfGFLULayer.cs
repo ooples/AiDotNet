@@ -234,7 +234,10 @@ public partial class GandalfGFLULayer<T> : LayerBase<T>, IShapeContract
             // Candidate from [r * h, x], then h <- (1 - z) * h + z * h_out = h + z * (h_out - h).
             var candidate = Engine.Tanh(outTransform[s].Forward(
                 Engine.TensorConcatenate(new[] { Engine.TensorMultiply(r, h), x }, 1)));   // [batch, F]
-            h = Engine.TensorAdd(h, Engine.TensorMultiply(z, Engine.TensorSubtract(candidate, h)));
+            // The explicit blend (1 - z) * h + z * candidate keeps the candidate exact when z saturates at 1, which
+            // h + z * (candidate - h) loses to cancellation for large h.
+            var keep = Engine.TensorAddScalar(Engine.TensorNegate(z), NumOps.One);
+            h = Engine.TensorAdd(Engine.TensorMultiply(keep, h), Engine.TensorMultiply(z, candidate));
         }
 
         return h;

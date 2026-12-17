@@ -444,15 +444,24 @@ public partial class TVAEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, 
 
         // ctgan TVAE.sample: decode z ~ N(0, I), tanh / softmax per span, then draw each continuous normalized value
         // from N(tanh(output), sigma) before the inverse transform.
-        var z = new Tensor<T>(new[] { numSamples, _options.LatentDimension });
-        FillStandardNormal(z);
-        var activated = ApplyOutputActivations(DecoderForward(z));
-        var noise = new Tensor<T>(activated._shape);
-        FillStandardNormal(noise);
+        // Decoded in batches of BatchSize rows, as ctgan samples, so the decoder's activations stay bounded.
         var noiseScale = Engine.Reshape(
             Engine.TensorMultiply(ClampedSigma(), ContinuousValueMask(_dataWidth)), new[] { 1, _dataWidth });
-        var sampled = Engine.TensorAdd(activated, Engine.TensorMultiply(noise, noiseScale));
+        int chunk = Math.Max(1, _options.BatchSize);
+        var chunks = new List<Tensor<T>>((numSamples + chunk - 1) / chunk);
+        for (int start = 0; start < numSamples; start += chunk)
+        {
+            int count = Math.Min(chunk, numSamples - start);
+            var z = new Tensor<T>(new[] { count, _options.LatentDimension });
+            FillStandardNormal(z);
+            var activated = ApplyOutputActivations(DecoderForward(z));
+            var noise = new Tensor<T>(activated._shape);
+            FillStandardNormal(noise);
+            chunks.Add(Engine.TensorAdd(activated, Engine.TensorMultiply(noise, noiseScale)));
+        }
 
+        if (chunks.Count == 0) return _transformer.InverseTransform(new Matrix<T>(0, _dataWidth));
+        var sampled = chunks.Count == 1 ? chunks[0] : Engine.TensorConcatenate(chunks.ToArray(), 0);
         return _transformer.InverseTransform(sampled.ToMatrix());
     }
 
