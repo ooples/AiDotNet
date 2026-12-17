@@ -426,6 +426,50 @@ public abstract partial class FinancialModelBase<T> : NeuralNetworkBase<T>, IFin
     #region Forecast Head
 
     /// <summary>
+    /// Runs a <see cref="Conv1DLayer{T}"/> (built with zero padding) as a causal convolution over a
+    /// <c>[batch, steps, channels]</c> sequence and returns <c>[batch, steps, outChannels]</c>.
+    /// </summary>
+    /// <param name="convolution">The convolution, constructed with <c>padding: 0</c>.</param>
+    /// <param name="perStep">The sequence, <c>[batch, steps, channels]</c> or an unbatched <c>[steps, channels]</c>.</param>
+    /// <param name="leftPadding">Zeros prepended on the time axis: <c>(kernelSize - 1) * dilation</c>.</param>
+    /// <remarks>
+    /// <para>
+    /// A causal convolution (van den Oord et al. 2016, WaveNet; Bai et al. 2018, TCN) lets output step <c>t</c> see only
+    /// inputs <c>t, t - d, ..., t - (k - 1)d</c>. The reference TCN pads <c>(k - 1)d</c> on both sides and chomps the
+    /// trailing <c>(k - 1)d</c> outputs; padding only the left side gives the same outputs without computing the ones
+    /// that are thrown away. The permutes, the padding and the convolution are engine ops, so the training forward
+    /// records them on the gradient tape.
+    /// </para>
+    /// </remarks>
+    private protected Tensor<T> CausalConv1D(ILayer<T> convolution, Tensor<T> perStep, int leftPadding)
+    {
+        if (convolution is null) throw new ArgumentNullException(nameof(convolution));
+        if (perStep is null) throw new ArgumentNullException(nameof(perStep));
+        if (leftPadding < 0) throw new ArgumentOutOfRangeException(nameof(leftPadding));
+
+        bool unbatched = perStep.Rank == 2;
+        var sequence = unbatched ? Engine.Reshape(perStep, new[] { 1, perStep.Shape[0], perStep.Shape[1] }) : perStep;
+        if (sequence.Rank != 3)
+            throw new ArgumentException(
+                $"A causal convolution needs [batch, steps, channels] input; got [{string.Join(", ", perStep.Shape)}].",
+                nameof(perStep));
+
+        int batch = sequence.Shape[0], channels = sequence.Shape[2];
+        var channelsFirst = Engine.TensorPermute(sequence, new[] { 0, 2, 1 });          // [B, C, T]
+        if (leftPadding > 0)
+        {
+            var zeros = new Tensor<T>(new[] { batch, channels, leftPadding });
+            channelsFirst = Engine.TensorConcatenate(new[] { zeros, channelsFirst.Contiguous() }, 2);
+        }
+
+        var convolved = convolution.Forward(channelsFirst.Contiguous());               // [B, C_out, T]
+        var stepsLast = Engine.TensorPermute(convolved, new[] { 0, 2, 1 }).Contiguous(); // [B, T, C_out]
+        return unbatched
+            ? Engine.Reshape(stepsLast, new[] { stepsLast.Shape[1], stepsLast.Shape[2] })
+            : stepsLast;
+    }
+
+    /// <summary>
     /// The forecast a per-step head made at the last input step: [..., steps, horizon] becomes [..., horizon].
     /// </summary>
     /// <remarks>

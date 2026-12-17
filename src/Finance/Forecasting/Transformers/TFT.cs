@@ -51,7 +51,7 @@ namespace AiDotNet.Finance.Forecasting.Transformers;
 /// var architecture = new NeuralNetworkArchitecture&lt;double&gt;(
 ///     inputType: InputType.OneDimensional,
 ///     taskType: NeuralNetworkTaskType.Regression,
-///     inputHeight: 96, inputWidth: 7, inputDepth: 1, outputSize: 24);
+///     inputSize: 7, outputSize: 7); // 7 series in, the same 7 series forecast PredictionHorizon steps ahead
 ///
 /// // Training mode with variable selection and interpretable attention
 /// var model = new TFT&lt;double&gt;(architecture);
@@ -474,16 +474,10 @@ public partial class TFT<T> : ForecastingModelBase<T>
     /// <inheritdoc/>
     public override bool SupportsTraining => _useNativeMode;
 
-    /// <inheritdoc/>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> In the TFT model, Predict produces predictions from input data. This is the main inference step of the TFT architecture.
-    /// </para>
-    /// </remarks>
-    protected override Tensor<T> PredictCore(Tensor<T> input)
-    {
-        return _useNativeMode ? InInferenceMode(() => ForecastNative(input)) : ForecastOnnx(input);
-    }
+    // Predict and the training forward are deliberately NOT overridden. The base routes Predict through Forecast and the
+    // training forward through ForecastChecked, so all three reach ForecastCore and share its RevIN normalization: the
+    // network always sees normalized input and its output is always compared and returned in the de-normalized space.
+    // The previous overrides skipped RevIN, so the network trained on raw-scale input and Forecast fed it normalized input.
 
     // UpdateParameters was an empty override, silently dropping every restore. The base
     // distributes the vector over the declared enumeration.
@@ -550,12 +544,25 @@ public partial class TFT<T> : ForecastingModelBase<T>
     /// </remarks>
     protected override Tensor<T> ForecastCore(Tensor<T> historicalData, double[]? quantiles)
     {
-        if (_useInstanceNormalization)
+        // The single normalization path: Predict (through Forecast), Forecast and the training forward (through
+        // ForecastChecked) all arrive here, so the network always sees RevIN-normalized input and returns, and is
+        // trained in, the de-normalized output space. RevIN's statistics are per (instance, feature) over the time
+        // axis, so they need [batch, time, features] input; any other rank runs un-normalized, and the statistics of
+        // an earlier call are dropped so they cannot de-normalize this forecast.
+        bool normalize = _useInstanceNormalization && historicalData.Rank == 3;
+        if (normalize)
+        {
             historicalData = ApplyInstanceNormalization(historicalData);
+        }
+        else
+        {
+            _instanceMean = null;
+            _instanceStd = null;
+        }
 
         var forecast = _useNativeMode ? ForecastNative(historicalData) : ForecastOnnx(historicalData);
 
-        if (_useInstanceNormalization)
+        if (normalize)
             forecast = ApplyRevIN(forecast, normalize: false);
 
         return forecast;
@@ -732,21 +739,6 @@ public partial class TFT<T> : ForecastingModelBase<T>
     {
         // No training-mode switch here: Forecast, PredictCore and the sampling loops run this in inference mode,
         // and a training forward that reaches it must keep dropout and batch normalization in training mode.
-        return Forward(input);
-    }
-
-    /// <summary>
-    /// Tape-aware training forward. <see cref="Forecast"/> (the inference path
-    /// the base <c>ForwardNativeForTraining</c> would call) flips the network to
-    /// eval mode via <see cref="ForecastNative"/> and wraps the network in manual
-    /// per-element RevIN loops that detach the autograd graph, so gradients never
-    /// reach the layers and training leaves every parameter unchanged. Route
-    /// training through <see cref="Forward"/> directly — the genuine tape-connected
-    /// forward pass, run under training mode — exactly as the other custom-forward
-    /// finance transformers (Autoformer, FEDformer, iTransformer) do.
-    /// </summary>
-    protected override Tensor<T> ForwardNativeForTraining(Tensor<T> input)
-    {
         return Forward(input);
     }
 

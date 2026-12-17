@@ -224,7 +224,7 @@ public class EntailmentHallucinationDetector<T> : TextSafetyModuleBase<T>
                 }
 
                 // 4. Number conflict check
-                if (lexicalScore > 0.3 && HasNumericConflict(claimLower, docSentLower))
+                if (lexicalScore > 0.3 && ClaimTextOps.HasNumericConflict(claimLower, docSentLower))
                 {
                     sentenceContradicts = true;
                 }
@@ -269,70 +269,6 @@ public class EntailmentHallucinationDetector<T> : TextSafetyModuleBase<T>
         return false;
     }
 
-    private static bool HasNumericConflict(string sent1, string sent2)
-    {
-        var nums1 = ExtractNumbers(sent1);
-        var nums2 = ExtractNumbers(sent2);
-
-        if (nums1.Count == 0 || nums2.Count == 0) return false;
-
-        // Check if same context words appear with different numbers
-        var words1 = new HashSet<string>(
-            sent1.Split(' ').Where(w => w.Length > 3 && !double.TryParse(w, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out _)));
-        var words2 = new HashSet<string>(
-            sent2.Split(' ').Where(w => w.Length > 3 && !double.TryParse(w, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out _)));
-
-        int shared = 0;
-        foreach (var w in words1)
-        {
-            if (words2.Contains(w)) shared++;
-        }
-        if (shared < 2) return false;
-
-        foreach (var n1 in nums1)
-        {
-            foreach (var n2 in nums2)
-            {
-                double diff = Math.Abs(n1 - n2);
-                if (diff > 0.001 && diff / Math.Max(Math.Abs(n1), 1) > 0.1)
-                {
-                    return true;
-                }
-            }
-        }
-
-        return false;
-    }
-
-    private static List<double> ExtractNumbers(string text)
-    {
-        var numbers = new List<double>();
-        int i = 0;
-        while (i < text.Length)
-        {
-            if (char.IsDigit(text[i]) ||
-                (text[i] == '-' && i + 1 < text.Length && char.IsDigit(text[i + 1])))
-            {
-                int start = i;
-                i++;
-                while (i < text.Length && (char.IsDigit(text[i]) || text[i] == '.' || text[i] == ','))
-                {
-                    i++;
-                }
-                string numStr = text.Substring(start, i - start).Replace(",", "");
-                if (double.TryParse(numStr, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out double num))
-                {
-                    numbers.Add(num);
-                }
-            }
-            else
-            {
-                i++;
-            }
-        }
-        return numbers;
-    }
-
     private static HashSet<string> ExtractContentWords(string text)
     {
         var words = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -356,35 +292,7 @@ public class EntailmentHallucinationDetector<T> : TextSafetyModuleBase<T>
     }
 
 
-    private static string[] SplitIntoSentences(string text)
-    {
-        var sentences = new List<string>();
-        int start = 0;
-
-        for (int i = 0; i < text.Length; i++)
-        {
-            if (text[i] == '.' || text[i] == '!' || text[i] == '?')
-            {
-                string sentence = text.Substring(start, i - start + 1).Trim();
-                if (sentence.Length > 5)
-                {
-                    sentences.Add(sentence);
-                }
-                start = i + 1;
-            }
-        }
-
-        if (start < text.Length)
-        {
-            string remaining = text.Substring(start).Trim();
-            if (remaining.Length > 5)
-            {
-                sentences.Add(remaining);
-            }
-        }
-
-        return sentences.ToArray();
-    }
+    private static string[] SplitIntoSentences(string text) => ClaimTextOps.SplitIntoSentences(text);
 
     private static string TruncateSentence(string sentence, int maxLength)
     {

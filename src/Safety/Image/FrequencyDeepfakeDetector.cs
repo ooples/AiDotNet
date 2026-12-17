@@ -165,8 +165,11 @@ public class FrequencyDeepfakeDetector<T> : DeepfakeDetectorBase<T>
                     new[] { numRows, rowStride, layout.Width }),
                 1, 0),
             1, 0, fftSize).Contiguous();
-        rows = SafetyTensorOps<T>.Where(SafetyTensorOps<T>.Le(rows, 1.0),
-            engine.TensorMultiplyScalar(rows, TwoFiftyFive), rows);
+        // 0-1 vs 0-255 is decided once for the whole image, not per pixel
+        if (SafetyTensorOps<T>.ImagePixelScale(image) > 1.0)
+        {
+            rows = engine.TensorMultiplyScalar(rows, TwoFiftyFive);
+        }
 
         // FFT and magnitude spectrum, bins 1 .. halfLen-1
         int halfLen = fftSize / 2;

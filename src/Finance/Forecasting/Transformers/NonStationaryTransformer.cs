@@ -716,6 +716,10 @@ public partial class NonStationaryTransformer<T> : ForecastingModelBase<T>
     /// </remarks>
     protected override Tensor<T> ForecastCore(Tensor<T> historicalData, double[]? quantiles)
     {
+        // The native forward applies the per-row, per-variable stationarization and its reverse itself.
+        if (_useNativeMode)
+            return ForecastNative(historicalData, _predictionHorizon);
+
         // Apply Series Stationarization if enabled
         if (_useSeriesStationarization)
             historicalData = ApplySeriesStationarization(historicalData, normalize: true);
@@ -870,68 +874,86 @@ public partial class NonStationaryTransformer<T> : ForecastingModelBase<T>
     /// </remarks>
     private Tensor<T> Forward(Tensor<T> input)
     {
-        // Apply Series Stationarization if enabled
-        var normalized = _useSeriesStationarization
-            ? ApplySeriesStationarization(input, normalize: true)
-            : input;
+        // A [steps, features] window or a [batch, steps, features] batch: Series Stationarization (Liu et al. 2022,
+        // Sec. 3.1) normalizes each row and each variable over its own time axis, and the forecast is the output
+        // head's prediction at the last input step, [batch, horizon, features]. The statistics used to be pooled over
+        // the whole batch and every variable (scaling one variable moved the others' forecasts), and the forecast
+        // copied the first values of the per-step output, i.e. the prediction made at the FIRST step, for row 0 only.
+        bool sequence = input.Rank == 3 || (input.Rank == 2 && input.Shape[1] == _numFeatures);
+        if (!sequence)
+        {
+            return ForwardFlat(input);
+        }
 
-        // Input projection
-        var current = _inputProjection?.Forward(normalized) ?? normalized;
+        var x = input.Rank == 2 ? Engine.Reshape(input, new[] { 1, input.Shape[0], input.Shape[1] }) : input;
+        Tensor<T>? mean = null;
+        Tensor<T>? std = null;
+        var current = _useSeriesStationarization
+            ? NormalizePerInstanceFeatureOnTape(x, _numFeatures, DefaultRevInEpsilon, out mean, out std)
+            : x;
 
-        // Encoder layers
+        current = _inputProjection?.Forward(current) ?? current;
         foreach (var layer in _encoderLayers)
         {
             current = layer.Forward(current);
         }
 
-        var encoderOutput = current;
-
-        // Decoder layers (simplified - using encoder output directly)
         foreach (var layer in _decoderLayers)
         {
             current = layer.Forward(current);
         }
 
-        // Output projection
         var output = _outputProjection?.Forward(current) ?? current;
-
-        // Apply De-stationarization if enabled
-        if (_useSeriesStationarization)
+        int width = _predictionHorizon * _numFeatures;
+        if (output.Rank == 3 && output.Shape[2] == width)
         {
-            output = ApplySeriesStationarization(output, normalize: false);
+            var last = Engine.TensorSliceAxis(output, 1, output.Shape[1] - 1);           // [batch, horizon * features]
+            output = Engine.Reshape(last, new[] { x.Shape[0], _predictionHorizon, _numFeatures });
+        }
+
+        if (mean is not null && std is not null && output.Length % (x.Shape[0] * _numFeatures) == 0)
+        {
+            output = DenormalizePerInstanceFeature(output, mean, std);
         }
 
         return output;
     }
 
-    /// <summary>
-    /// Performs native forecasting using the built-in layers.
-    /// </summary>
-    /// <param name="historicalData">Historical data for context.</param>
-    /// <param name="horizon">Number of steps to forecast.</param>
-    /// <returns>Forecast tensor.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This method handles the actual prediction when running
-    /// in native mode. It processes the input through all layers and formats the output.
-    /// </para>
-    /// </remarks>
+    // Inputs that are not laid out as [steps, features] (a flat vector): the stack runs on them as given, normalized
+    // with whole-input statistics.
+    private Tensor<T> ForwardFlat(Tensor<T> input)
+    {
+        var normalized = _useSeriesStationarization
+            ? ApplySeriesStationarization(input, normalize: true)
+            : input;
+
+        var current = _inputProjection?.Forward(normalized) ?? normalized;
+        foreach (var layer in _encoderLayers)
+        {
+            current = layer.Forward(current);
+        }
+
+        foreach (var layer in _decoderLayers)
+        {
+            current = layer.Forward(current);
+        }
+
+        var output = _outputProjection?.Forward(current) ?? current;
+        return _useSeriesStationarization ? ApplySeriesStationarization(output, normalize: false) : output;
+    }
+
     private Tensor<T> ForecastNative(Tensor<T> historicalData, int horizon)
     {
         // No training-mode switch here: Forecast, PredictCore and the sampling loops run this in inference mode,
         // and a training forward that reaches it must keep dropout and batch normalization in training mode.
         var output = Forward(historicalData);
-
-        // Reshape output if needed
         int totalSteps = Math.Min(horizon, _predictionHorizon);
-        var result = new Tensor<T>(new[] { 1, totalSteps, _numFeatures });
-
-        for (int i = 0; i < totalSteps * _numFeatures && i < output.Length; i++)
+        if (output.Rank == 3 && output.Shape[1] > totalSteps)
         {
-            result.Data.Span[i] = output.Data.Span[i];
+            output = Engine.TensorNarrow(output.Contiguous(), 1, 0, totalSteps);
         }
 
-        return result;
+        return output;
     }
 
     /// <summary>
