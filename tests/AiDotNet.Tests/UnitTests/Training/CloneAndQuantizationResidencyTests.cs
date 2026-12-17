@@ -226,23 +226,15 @@ public class CloneAndQuantizationResidencyTests
             foreach (var factor in factors) for (int i = 0; i < factor.Length; i++, cursor++)
                 factor[i] = cursor < 4 ? 0 : MathF.Sin(cursor + .1f) * .3f;
             var originals = factors.Select(t => t.ToArray()).ToArray();
-            var values = originals.SelectMany(x => x).ToArray(); var quantized = new float[values.Length];
-            double high = Math.Pow(2, bits - 1) - 1, low = -Math.Pow(2, bits - 1);
-            for (int start = 0; start < values.Length; start += 4)
-            {
-                int end = Math.Min(start + 4, values.Length);
-                float maximum = values.Skip(start).Take(end - start).Max(MathF.Abs);
-                float scale = (maximum == 0 ? 1e-8f : maximum) / (float)Math.Max(1, high);
-                for (int i = start; i < end; i++) quantized[i] = (float)Math.Max(low, Math.Min(high, Math.Round(values[i] / scale))) * scale;
-            }
-            var qa = new Tensor<float>(quantized.Take(factors[0].Length).ToArray(), factors[0].Shape.ToArray());
-            var qb = new Tensor<float>(quantized.Skip(factors[0].Length).ToArray(), factors[1].Shape.ToArray());
+            // CPU reference of the QA-LoRA forward (group-quantized base + group-pooled LoRA, issue #2941) and its
+            // straight-through gradients; the device run must match it without downloading anything.
             Tensor<float> expected; Dictionary<Tensor<float>, Tensor<float>> reference;
             using (var tape = new GradientTape<float>())
             {
-                expected = cpu.TensorAdd(baseLayer.Forward(input), adapter.LoRALayer.ForwardWithFactors(input, qa, qb));
-                reference = tape.ComputeGradients(cpu.ReduceSum(expected, null), new[] { input, qa, qb });
+                expected = adapter.Forward(input);
+                reference = tape.ComputeGradients(cpu.ReduceSum(expected, null), new[] { input, factors[0], factors[1] });
             }
+            var mergedOnCpu = adapter.MergeToOriginalLayer().Forward(input);
             AiDotNetEngine.Current = gpu;
             Tensor<float> actual; Dictionary<Tensor<float>, Tensor<float>> gradients;
             using (var scope = GpuResidencyScope.Begin(captureOperations: true))
@@ -254,7 +246,7 @@ public class CloneAndQuantizationResidencyTests
             void Near(Tensor<float> a, Tensor<float> b)
             { for (int i = 0; i < a.Length; i++) Assert.InRange(MathF.Abs(a[i] - b[i]), 0, 5e-5f); }
             Near(expected, actual); Near(reference[input], gradients[input]);
-            Near(reference[qa], gradients[factors[0]]); Near(reference[qb], gradients[factors[1]]);
+            Near(reference[factors[0]], gradients[factors[0]]); Near(reference[factors[1]], gradients[factors[1]]);
             for (int i = 0; i < factors.Count; i++) Assert.Equal(originals[i], factors[i].ToArray());
             var stats = adapter.GetQuantizationStats();
             Assert.Equal(3, stats.numGroups); Assert.True(!double.IsNaN(stats.averageError) && !double.IsInfinity(stats.averageError));
@@ -264,25 +256,12 @@ public class CloneAndQuantizationResidencyTests
                 merged = adapter.MergeToOriginalLayer();
                 Assert.True(scope.Downloads == 0, string.Join("\n", scope.Events));
             }
-            var baseWeights = baseLayer.GetTrainableParameters()[0].ToArray();
-            var mergedValues = new float[baseWeights.Length];
-            for (int row = 0; row < 3; row++) for (int col = 0; col < 2; col++)
-            {
-                float delta = 0;
-                for (int rank = 0; rank < 2; rank++) delta += originals[0][row * 2 + rank] * originals[1][rank * 2 + col];
-                int index = fullyConnected ? col * 3 + row : row * 2 + col;
-                mergedValues[index] = baseWeights[index] + delta * adapter.LoRALayer.Scaling;
-            }
-            for (int start = 0; start < mergedValues.Length; start += 4)
-            {
-                int end = Math.Min(start + 4, mergedValues.Length);
-                float maximum = mergedValues.Skip(start).Take(end - start).Max(MathF.Abs);
-                float scale = (maximum == 0 ? 1e-8f : maximum) / (float)Math.Max(1, high);
-                for (int i = start; i < end; i++) mergedValues[i] = (float)Math.Max(low, Math.Min(high, Math.Round(mergedValues[i] / scale))) * scale;
-            }
-            var mergedParameters = ((LayerBase<float>)merged).GetTrainableParameters();
-            Near(new Tensor<float>(mergedValues, mergedParameters[0].Shape.ToArray()), mergedParameters[0]);
-            Assert.Equal(baseLayer.GetTrainableParameters()[1].ToArray(), mergedParameters[1].ToArray());
+            // The merged layer computes the adapter's function (the old merge quantized W + delta and did not).
+            AiDotNetEngine.Current = cpu;
+            Near(expected, merged.Forward(input));
+            Near(mergedOnCpu, merged.Forward(input));
+            Assert.Equal(baseLayer.GetTrainableParameters()[1].ToArray(),
+                ((LayerBase<float>)merged).GetTrainableParameters()[1].ToArray());
         }
         finally { AiDotNetEngine.Current = prior; }
     }

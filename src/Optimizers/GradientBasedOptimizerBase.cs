@@ -4552,9 +4552,26 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     private long _lrGroupPolicyEpoch = -1;
     private bool _lrGroupHasAnyPolicy;
 
-    private List<(LayerBase<T> Layer, Vector<T> Before, double Factor)>? CaptureLearningRateGroups(TapeStepContext<T> context)
+    private WeakReference<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>>? _steppingNetwork;
+
+    /// <summary>
+    /// Records the network about to be stepped. A network that trains with an optimizer it was handed directly
+    /// (constructed with no model) calls this, so its layers' learning-rate policies are found; otherwise they are
+    /// looked up on <see cref="OptimizerBase{T, TInput, TOutput}.Model"/>.
+    /// </summary>
+    internal void NoteSteppingNetwork(AiDotNet.NeuralNetworks.NeuralNetworkBase<T> network)
     {
-        if (Model is not AiDotNet.NeuralNetworks.NeuralNetworkBase<T> network) return null;
+        if (_steppingNetwork is not null && _steppingNetwork.TryGetTarget(out var current) && ReferenceEquals(current, network))
+            return;
+        _steppingNetwork = new WeakReference<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>>(network);
+    }
+
+    private List<(LayerBase<T> Layer, Vector<T> Before, double Factor, IReadOnlyList<(int Offset, int Length, double Factor)>? Segments)>? CaptureLearningRateGroups(TapeStepContext<T> context)
+    {
+        AiDotNet.NeuralNetworks.NeuralNetworkBase<T>? network = null;
+        if (_steppingNetwork is not null && _steppingNetwork.TryGetTarget(out var stepping)) network = stepping;
+        network ??= Model as AiDotNet.NeuralNetworks.NeuralNetworkBase<T>;
+        if (network is null) return null;
 
         long policyEpoch = LayerBase<T>.LearningRatePolicyEpoch;
         if (policyEpoch == 0)
@@ -4576,7 +4593,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         }
 
         double baseRate = GetCurrentLearningRate();
-        List<(LayerBase<T>, Vector<T>, double)>? groups = null;
+        List<(LayerBase<T>, Vector<T>, double, IReadOnlyList<(int Offset, int Length, double Factor)>?)>? groups = null;
         bool foundAnyDeclaringLayer = false;
         // Each entry carries the factor already applied by its nearest declaring ancestor, so a nested
         // declaration is applied relative to it and the nearest declaration wins.
@@ -4589,21 +4606,28 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             if (!seen.Add(layer) || layer is not LayerBase<T> owner) continue;
 
             double effective = inherited;
-            if (owner.LearningRateScale != 1.0 || owner.MaxLearningRate.HasValue)
+            var segments = owner.OwnParameterLearningRateSegments;
+            bool hasSegments = segments is { Count: > 0 };
+            if (owner.LearningRateScale != 1.0 || owner.MaxLearningRate.HasValue || hasSegments)
             {
                 foundAnyDeclaringLayer = true;
-                effective = owner.LearningRateScale;
-                if (owner.MaxLearningRate is { } cap && baseRate > 0)
-                    effective = Math.Min(effective, cap / baseRate);
+                if (owner.LearningRateScale != 1.0 || owner.MaxLearningRate.HasValue)
+                {
+                    effective = owner.LearningRateScale;
+                    if (owner.MaxLearningRate is { } cap && baseRate > 0)
+                        effective = Math.Min(effective, cap / baseRate);
+                }
+
                 double relative = effective / inherited;
-                if (relative != 1.0 && owner.ParameterCount > 0)
+                if ((relative != 1.0 || hasSegments) && owner.ParameterCount > 0)
                 {
                     // Through the layer's own parameter surface rather than tensor identity: the trainer may
                     // hand the optimizer views over a flat parameter buffer, which are different objects from
                     // the layer's tensors but the same storage. GetParameters/SetParameters read and write
                     // that live storage whichever way it is represented.
-                    groups ??= new List<(LayerBase<T>, Vector<T>, double)>();
-                    groups.Add((owner, owner.GetParameters(), relative));
+                    groups ??= new List<(LayerBase<T>, Vector<T>, double, IReadOnlyList<(int Offset, int Length, double Factor)>?)>();
+                    groups.Add((owner, owner.GetParameters(), relative,
+                        hasSegments && segments is not null ? CapSegments(segments, effective, owner.MaxLearningRate, baseRate) : null));
                 }
             }
 
@@ -4620,14 +4644,58 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         return groups;
     }
 
+    /// <summary>
+    /// Applies the layer's <see cref="LayerBase{T}.MaxLearningRate"/> to each segment's final rate
+    /// (<c>baseRate * effective * segmentFactor</c>), so a segment multiplier (LoRA+'s B factor) cannot lift a
+    /// parameter past the cap that covers every trainable parameter of the layer. Uncapped segments keep their ratio.
+    /// </summary>
+    private static IReadOnlyList<(int Offset, int Length, double Factor)> CapSegments(
+        IReadOnlyList<(int Offset, int Length, double Factor)> segments, double effective, double? maxLearningRate, double baseRate)
+    {
+        if (maxLearningRate is not { } cap || baseRate <= 0 || effective <= 0) return segments;
+        double capFactor = cap / baseRate;
+        var capped = new (int Offset, int Length, double Factor)[segments.Count];
+        for (int i = 0; i < capped.Length; i++)
+        {
+            var (offset, length, factor) = segments[i];
+            capped[i] = (offset, length, Math.Min(effective * factor, capFactor) / effective);
+        }
+
+        return capped;
+    }
+
     /// <summary>Rescales each group's change from the base-rate step to its own rate, outermost first.</summary>
-    private void ApplyLearningRateGroups(List<(LayerBase<T> Layer, Vector<T> Before, double Factor)>? groups)
+    private void ApplyLearningRateGroups(List<(LayerBase<T> Layer, Vector<T> Before, double Factor, IReadOnlyList<(int Offset, int Length, double Factor)>? Segments)>? groups)
     {
         if (groups is null) return;
-        foreach (var (layer, before, factor) in groups)
+        foreach (var (layer, before, factor, segments) in groups)
         {
-            layer.SetParameters(RescaleChange(before, layer.GetParameters(), factor));
+            var after = layer.GetParameters();
+            layer.SetParameters(segments is null
+                ? RescaleChange(before, after, factor)
+                : RescaleChange(before, after, factor, segments));
         }
+    }
+
+    /// <summary>
+    /// Returns before + f * (after - before) with f = factor, multiplied by each segment's own factor inside it.
+    /// </summary>
+    private Vector<T> RescaleChange(Vector<T> before, Vector<T> after, double factor,
+        IReadOnlyList<(int Offset, int Length, double Factor)> segments)
+    {
+        var factors = new double[after.Length];
+        for (int i = 0; i < factors.Length; i++)
+            factors[i] = factor;
+        foreach (var (offset, length, segmentFactor) in segments)
+        {
+            int end = Math.Min(factors.Length, offset + length);
+            for (int i = Math.Max(0, offset); i < end; i++)
+                factors[i] = factor * segmentFactor;
+        }
+
+        var factorTensor = new Tensor<double>(new[] { factors.Length }, new Vector<double>(factors)).Cast<T>();
+        var change = Engine.TensorSubtract(after.AsTensor(), before.AsTensor());
+        return Engine.TensorAdd(before.AsTensor(), Engine.TensorMultiply(change, factorTensor)).ToVector();
     }
 
     /// <summary>Returns before + factor * (after - before).</summary>

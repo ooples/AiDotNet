@@ -173,7 +173,17 @@ public partial class GAMLSSRegression<T> : AsyncDecisionTreeRegressionBase<T>
         _numFeatures = x.Columns;
         int n = x.Rows;
 
-        // Standardize y for scale-invariant training (SIMD-accelerated via Engine)
+        // Standardize y for scale-invariant training (SIMD-accelerated via Engine). Only a location-scale family
+        // (Normal, Laplace, Student-t) can be fitted on the standardized target and mapped back exactly; the others
+        // (gamma, log-normal, Poisson, negative binomial) are defined on the target's own support and units.
+        if (!IsLocationScaleFamily)
+        {
+            _yMean = NumOps.Zero;
+            _yStd = NumOps.One;
+            await FitAsync(x, y, n).ConfigureAwait(false);
+            return;
+        }
+
         T yMeanT = Engine.Mean(y);
         var centered = (Vector<T>)Engine.Subtract(y, Vector<T>.CreateDefault(n, yMeanT));
         T yVarT = Engine.DotProduct(centered, centered);
@@ -183,8 +193,21 @@ public partial class GAMLSSRegression<T> : AsyncDecisionTreeRegressionBase<T>
         _yMean = yMeanT;
         _yStd = yStdT;
         var yStandardized = (Vector<T>)Engine.Divide(centered, Vector<T>.CreateDefault(n, yStdT));
-        y = yStandardized;
+        await FitAsync(x, yStandardized, n).ConfigureAwait(false);
+    }
 
+    /// <summary>
+    /// True for the location-scale families, whose fit on the standardized target maps back to the caller's units
+    /// by location * yStd + yMean and scale * yStd.
+    /// </summary>
+    private bool IsLocationScaleFamily => _options.DistributionFamily is GAMLSSDistributionFamily.Normal
+        or GAMLSSDistributionFamily.Laplace or GAMLSSDistributionFamily.StudentT;
+
+    /// <summary>
+    /// Fits the location, scale and shape models to <paramref name="y"/> (standardized for a location-scale family).
+    /// </summary>
+    private async Task FitAsync(Matrix<T> x, Vector<T> y, int n)
+    {
         // Initialize parameters
         InitializeParameters(y);
 
@@ -244,10 +267,10 @@ public partial class GAMLSSRegression<T> : AsyncDecisionTreeRegressionBase<T>
             return new Vector<T>(0);
         }
 
-        // Denormalize: prediction = standardized_mean * yStd + yMean
+        // The distributions are already in the caller's units (see PredictDistributionsAsync)
         var means = new Vector<T>(distributions.Select(distribution => distribution.Mean));
         var fallback = Engine.Fill(means.Length, _yMean);
-        var predictions = Tensor<T>.FromVector(Engine.Add(Engine.Multiply(means, _yStd), fallback));
+        var predictions = Tensor<T>.FromVector(means);
 
         // Guard against NaN/Infinity from degenerate data (e.g., collinear features)
         return Engine.TensorWhere(Engine.TensorIsFinite(predictions), predictions, Tensor<T>.FromVector(fallback)).ToVector();
@@ -276,7 +299,7 @@ public partial class GAMLSSRegression<T> : AsyncDecisionTreeRegressionBase<T>
                     shape = PredictParameter(input.GetRow(i), _shapeCoefficients, _shapeIntercept, useExpLink: true);
                 }
 
-                distributions[i] = CreateDistribution(location, scale, shape);
+                distributions[i] = CreateDistributionInCallerUnits(location, scale, shape);
             }
         }).ConfigureAwait(false);
 
@@ -535,6 +558,22 @@ public partial class GAMLSSRegression<T> : AsyncDecisionTreeRegressionBase<T>
     }
 
     /// <summary>
+    /// The predicted distribution of y in the caller's units. For a location-scale family the model was fitted to the
+    /// standardized target z = (y - yMean) / yStd, so y = yMean + yStd z has location yMean + yStd * location and scale
+    /// yStd * scale. Returning the standardized distribution put every interval near 0 and shrank it by 1 / std(y).
+    /// </summary>
+    private IParametricDistribution<T> CreateDistributionInCallerUnits(T location, T scale, T shape)
+    {
+        if (IsLocationScaleFamily)
+        {
+            location = NumOps.Add(NumOps.Multiply(location, _yStd), _yMean);
+            scale = NumOps.Multiply(scale, _yStd);
+        }
+
+        return CreateDistribution(location, scale, shape);
+    }
+
+    /// <summary>
     /// Creates a distribution with the specified parameters.
     /// </summary>
     private IParametricDistribution<T> CreateDistribution(T location, T scale, T shape)
@@ -552,11 +591,36 @@ public partial class GAMLSSRegression<T> : AsyncDecisionTreeRegressionBase<T>
             GAMLSSDistributionFamily.Laplace => new LaplaceDistribution<T>(location, NumOps.LessThanOrEquals(scale, NumOps.Zero) ? NumOps.FromDouble(1e-5) : scale),
             GAMLSSDistributionFamily.StudentT => new StudentTDistribution<T>(location, NumOps.LessThanOrEquals(scale, NumOps.Zero) ? NumOps.FromDouble(1e-5) : scale, shape),
             GAMLSSDistributionFamily.Gamma => new GammaDistribution<T>(shape, NumOps.Divide(shape, location)),
-            GAMLSSDistributionFamily.LogNormal => new LogNormalDistribution<T>(location, variance),
+            GAMLSSDistributionFamily.LogNormal => CreateLogNormal(location, variance),
             GAMLSSDistributionFamily.Poisson => new PoissonDistribution<T>(location),
             GAMLSSDistributionFamily.NegativeBinomial => new NegativeBinomialDistribution<T>(location, shape),
             _ => new NormalDistribution<T>(location, variance)
         };
+    }
+
+    /// <summary>
+    /// The log-normal distribution with mean <paramref name="mean"/> and variance <paramref name="variance"/> in the
+    /// target's units: the fitted location and scale are the raw target's mean and standard deviation, so they are
+    /// mapped to the log-space parameters, sigma^2 = ln(1 + v / m^2) and mu = ln m - sigma^2 / 2. A non-positive or
+    /// non-finite mean has no log-normal; it is clamped to a tiny positive value.
+    /// </summary>
+    private IParametricDistribution<T> CreateLogNormal(T mean, T variance)
+    {
+        double m = NumOps.ToDouble(mean);
+        double v = NumOps.ToDouble(variance);
+        if (double.IsNaN(m) || double.IsInfinity(m) || m <= 0)
+        {
+            m = 1e-10;
+        }
+
+        if (double.IsNaN(v) || double.IsInfinity(v) || v <= 0)
+        {
+            v = 1e-10;
+        }
+
+        double logVariance = Math.Log(1 + v / (m * m));
+        double logMean = Math.Log(m) - logVariance / 2;
+        return new LogNormalDistribution<T>(NumOps.FromDouble(logMean), NumOps.FromDouble(Math.Sqrt(Math.Max(logVariance, 1e-300))));
     }
 
     /// <summary>
