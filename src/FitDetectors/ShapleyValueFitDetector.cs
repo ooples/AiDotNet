@@ -118,23 +118,7 @@ public class ShapleyValueFitDetector<T, TInput, TOutput> : FitDetectorBase<T, TI
     /// </remarks>
     private FitType DetermineFitType(Dictionary<string, T> shapleyValues)
     {
-        var sortedValues = shapleyValues.OrderByDescending(kv => kv.Value).ToList();
-        var totalImportance = sortedValues.Aggregate(NumOps.Zero, (acc, kv) => NumOps.Add(acc, kv.Value));
-        var cumulativeImportance = NumOps.Zero;
-        var featureCount = 0;
-
-        foreach (var kv in sortedValues)
-        {
-            cumulativeImportance = NumOps.Add(cumulativeImportance, kv.Value);
-            featureCount++;
-
-            if (NumOps.GreaterThanOrEquals(
-                NumOps.Divide(cumulativeImportance, totalImportance),
-                NumOps.FromDouble(_options.ImportanceThreshold)))
-            {
-                break;
-            }
-        }
+        var featureCount = CountFeaturesToThreshold(shapleyValues.Values);
 
         var importantFeatureRatio = NumOps.Divide(NumOps.FromDouble(featureCount), NumOps.FromDouble(shapleyValues.Count));
 
@@ -171,23 +155,7 @@ public class ShapleyValueFitDetector<T, TInput, TOutput> : FitDetectorBase<T, TI
     {
         var features = GetFeatures(evaluationData);
         var shapleyValues = CalculateShapleyValues(evaluationData, features);
-        var sortedValues = shapleyValues.Values.OrderByDescending(v => v).ToList();
-        var totalImportance = sortedValues.Aggregate(NumOps.Zero, (acc, v) => NumOps.Add(acc, v));
-        var cumulativeImportance = NumOps.Zero;
-        var featureCount = 0;
-
-        foreach (var value in sortedValues)
-        {
-            cumulativeImportance = NumOps.Add(cumulativeImportance, value);
-            featureCount++;
-
-            if (NumOps.GreaterThanOrEquals(
-                NumOps.Divide(cumulativeImportance, totalImportance),
-                NumOps.FromDouble(_options.ImportanceThreshold)))
-            {
-                break;
-            }
-        }
+        var featureCount = CountFeaturesToThreshold(shapleyValues.Values);
 
         return NumOps.Subtract(
             NumOps.One,
@@ -224,7 +192,7 @@ public class ShapleyValueFitDetector<T, TInput, TOutput> : FitDetectorBase<T, TI
 
         foreach (var feature in features)
         {
-            T shapleyValue = NumOps.Zero;
+            var contributions = new T[_options.MonteCarloSamples];
 
             for (int i = 0; i < _options.MonteCarloSamples; i++)
             {
@@ -237,9 +205,11 @@ public class ShapleyValueFitDetector<T, TInput, TOutput> : FitDetectorBase<T, TI
                     CalculatePerformance(evaluationData, withFeature),
                     CalculatePerformance(evaluationData, withoutFeature));
 
-                shapleyValue = NumOps.Add(shapleyValue, marginalContribution);
+                contributions[i] = marginalContribution;
             }
 
+            // The mean marginal contribution, summed by the engine.
+            var shapleyValue = contributions.Length == 0 ? NumOps.Zero : AiDotNetEngine.Current.Sum(new Vector<T>(contributions));
             shapleyValues[feature] = NumOps.Divide(shapleyValue, NumOps.FromDouble(_options.MonteCarloSamples));
         }
 
@@ -334,14 +304,35 @@ public class ShapleyValueFitDetector<T, TInput, TOutput> : FitDetectorBase<T, TI
         int colIndex = 0;
         foreach (var feature in features.Values)
         {
-            for (int i = 0; i < rowCount; i++)
-            {
-                matrix[i, colIndex] = feature[i];
-            }
+            matrix.SetColumn(colIndex, feature);
             colIndex++;
         }
 
         return matrix;
+    }
+
+    // How many of the largest values it takes for their running share of the total to reach the
+    // importance threshold. The values are sorted descending in T, then summed in double.
+    private int CountFeaturesToThreshold(IEnumerable<T> values)
+    {
+        var sorted = ConversionsHelper.ToDoubles<T>(values.OrderByDescending(v => v).ToArray());
+        double total = 0.0;
+        foreach (double value in sorted) total += value;
+        double threshold = NumOps.ToDouble(NumOps.FromDouble(_options.ImportanceThreshold));
+
+        double cumulative = 0.0;
+        int featureCount = 0;
+        foreach (double value in sorted)
+        {
+            cumulative += value;
+            featureCount++;
+            if (cumulative / total >= threshold)
+            {
+                break;
+            }
+        }
+
+        return featureCount;
     }
 
     /// <summary>

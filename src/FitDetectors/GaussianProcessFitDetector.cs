@@ -289,13 +289,8 @@ public partial class GaussianProcessFitDetector<T, TInput, TOutput> : FitDetecto
         _options.NoiseVariance = optimizedHyperparameters.NoiseVariance;
 
         // Calculate kernel matrix with optimized hyperparameters
-        var K = CalculateKernelMatrix(X, X);
-
         // Add noise to the diagonal for numerical stability
-        for (int i = 0; i < K.Rows; i++)
-        {
-            K[i, i] = NumOps.Add(K[i, i], NumOps.FromDouble(_options.NoiseVariance));
-        }
+        var K = AddToDiagonal(CalculateKernelMatrix(X, X), _options.NoiseVariance);
 
         // Perform Cholesky decomposition
         var choleskyDecomposition = new CholeskyDecomposition<T>(K);
@@ -311,13 +306,18 @@ public partial class GaussianProcessFitDetector<T, TInput, TOutput> : FitDetecto
         var meanPrediction = KStar.Transpose().Multiply(alpha);
 
         // Calculate variance predictions
-        var variancePrediction = new Vector<T>(XStar.Rows);
+        var kStarStar = new T[XStar.Rows];
+        var explained = new T[XStar.Rows];
         for (int i = 0; i < XStar.Rows; i++)
         {
-            var kStarStar = CalculateRBFKernel(XStar.GetRow(i), XStar.GetRow(i));
+            var row = XStar.GetRow(i);
+            kStarStar[i] = CalculateRBFKernel(row, row);
             var v = choleskyDecomposition.Solve(KStar.GetColumn(i));
-            variancePrediction[i] = NumOps.Subtract(kStarStar, v.DotProduct(v));
+            explained[i] = v.DotProduct(v);
         }
+
+        // Var = k(x*, x*) − vᵀv for every point at once.
+        var variancePrediction = AiDotNetEngine.Current.Subtract(new Vector<T>(kStarStar), new Vector<T>(explained));
 
         return (meanPrediction, variancePrediction);
     }
@@ -362,11 +362,7 @@ public partial class GaussianProcessFitDetector<T, TInput, TOutput> : FitDetecto
                 _options.LengthScale = ls;
                 _options.NoiseVariance = nv;
 
-                var K = CalculateKernelMatrix(X, X);
-                for (int i = 0; i < K.Rows; i++)
-                {
-                    K[i, i] = NumOps.Add(K[i, i], NumOps.FromDouble(nv));
-                }
+                var K = AddToDiagonal(CalculateKernelMatrix(X, X), nv);
 
                 var logLikelihood = CalculateLogLikelihood(K, y);
 
@@ -443,11 +439,15 @@ public partial class GaussianProcessFitDetector<T, TInput, TOutput> : FitDetecto
     private Matrix<T> CalculateKernelMatrix(Matrix<T> X1, Matrix<T> X2)
     {
         var K = new Matrix<T>(X1.Rows, X2.Rows);
+        var values = K.AsWritableSpan();
+        var rows2 = new Vector<T>[X2.Rows];
+        for (int j = 0; j < X2.Rows; j++) rows2[j] = X2.GetRow(j);
         for (int i = 0; i < X1.Rows; i++)
         {
+            var row1 = X1.GetRow(i);
             for (int j = 0; j < X2.Rows; j++)
             {
-                K[i, j] = CalculateRBFKernel(X1.GetRow(i), X2.GetRow(j));
+                values[i * X2.Rows + j] = CalculateRBFKernel(row1, rows2[j]);
             }
         }
 
@@ -485,6 +485,17 @@ public partial class GaussianProcessFitDetector<T, TInput, TOutput> : FitDetecto
     /// </list>
     /// </para>
     /// </remarks>
+    // K + noise·I, as one matrix add.
+    private Matrix<T> AddToDiagonal(Matrix<T> kernel, double noise)
+    {
+        var noiseMatrix = new Matrix<T>(kernel.Rows, kernel.Columns);
+        var values = noiseMatrix.AsWritableSpan();
+        values.Fill(NumOps.Zero);
+        T noiseValue = NumOps.FromDouble(noise);
+        for (int i = 0; i < Math.Min(kernel.Rows, kernel.Columns); i++) values[i * kernel.Columns + i] = noiseValue;
+        return AiDotNetEngine.Current.MatrixAdd(kernel, noiseMatrix);
+    }
+
     private T CalculateRBFKernel(Vector<T> x1, Vector<T> x2)
     {
         // RBF Kernel
