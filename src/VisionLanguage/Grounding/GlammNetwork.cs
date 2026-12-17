@@ -208,16 +208,20 @@ internal sealed class GlammNetwork<T>
             int used = Math.Min(positions.Length, regions.Shape[0]);
             if (used > 0)
             {
-                var keep = new Tensor<T>(new[] { fullIds.Length, 1 });
-                for (int i = 0; i < fullIds.Length; i++) keep[i, 0] = NumOps.One;
-                var index = new Tensor<int>(new[] { fullIds.Length });
-                var scatter = new Tensor<T>(new[] { fullIds.Length, 1 });
+                T one = NumOps.One, zero = NumOps.Zero;
+                var keepValues = new T[fullIds.Length];
+                keepValues.AsSpan().Fill(one);
+                var indexValues = new int[fullIds.Length];
+                var scatterValues = new T[fullIds.Length];
                 for (int k = 0; k < used; k++)
                 {
-                    keep[positions[k], 0] = NumOps.Zero;
-                    scatter[positions[k], 0] = NumOps.One;
-                    index[positions[k]] = k;
+                    keepValues[positions[k]] = zero;
+                    scatterValues[positions[k]] = one;
+                    indexValues[positions[k]] = k;
                 }
+                var keep = new Tensor<T>(keepValues, new[] { fullIds.Length, 1 });
+                var index = new Tensor<int>(indexValues, new[] { fullIds.Length });
+                var scatter = new Tensor<T>(scatterValues, new[] { fullIds.Length, 1 });
                 var spread = _engine.TensorMultiply(_engine.TensorIndexSelect(regions, index, 0),
                     _engine.TensorBroadcastTo(scatter, new[] { fullIds.Length, regions.Shape[1] }));
                 sequence = _engine.TensorAdd(_engine.TensorMultiply(sequence, _engine.TensorBroadcastTo(keep, sequence._shape)), spread);

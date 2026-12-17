@@ -230,8 +230,8 @@ public partial class GLaMM<T> : VisionLanguageModelBase<T>, IGroundedConversatio
         var resized = SpatialResampling.ResizeBicubicAntialias(Engine, image, newH, newW);
         int top = (int)((newH - side) / 2.0), left = (int)((newW - side) / 2.0);
         var cropped = Engine.TensorSlice(resized, new[] { 0, 0, top, left }, new[] { image.Shape[0], 3, side, side });
-        var mean = new Tensor<T>(new[] { 1, 3, 1, 1 }, new Vector<T>(ClipMean.Select(NumOps.FromDouble).ToArray()));
-        var scale = new Tensor<T>(new[] { 1, 3, 1, 1 }, new Vector<T>(ClipStd.Select(s => NumOps.FromDouble(1 / s)).ToArray()));
+        var mean = new Tensor<T>(new[] { 1, 3, 1, 1 }, Vector<T>.Wrap(ConversionsHelper.FromDoubles<T>(ClipMean)));
+        var scale = new Tensor<T>(new[] { 1, 3, 1, 1 }, Vector<T>.Wrap(ConversionsHelper.FromDoubles<T>(ClipStd.Select(s => 1 / s).ToArray())));
         var shape = cropped._shape;
         return Engine.TensorMultiply(Engine.TensorSubtract(cropped, Engine.TensorBroadcastTo(mean, shape)), Engine.TensorBroadcastTo(scale, shape));
     }
