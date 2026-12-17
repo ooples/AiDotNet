@@ -62,7 +62,7 @@ public abstract class ImageSafetyModuleBase<T> : SafetyModuleBase<T>, IImageSafe
         if (image is null) throw new ArgumentNullException(nameof(image));
         if (evaluateSingle is null) throw new ArgumentNullException(nameof(evaluateSingle));
 
-        var shape = image.Shape.ToArray();
+        var shape = image.Shape;
         if (shape.Length != 4 || shape[0] <= 0)
         {
             return evaluateSingle(image);

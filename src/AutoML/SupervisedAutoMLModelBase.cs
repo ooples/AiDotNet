@@ -1,4 +1,4 @@
-using AiDotNet.AutoML.Policies;
+﻿using AiDotNet.AutoML.Policies;
 using AiDotNet.Configuration;
 using AiDotNet.CrossValidators;
 using AiDotNet.Enums;
@@ -489,7 +489,12 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
                 Vector<T> validationPrediction;
                 try
                 {
-                    validationPrediction = (Vector<T>)(object)NeuralBatchHelper.PredictMaybeBatched(model, validationInputs);
+                    if (NeuralBatchHelper.PredictMaybeBatched(model, validationInputs) is not Vector<T> prediction)
+                    {
+                        continue;
+                    }
+
+                    validationPrediction = prediction;
                 }
                 catch (Exception ex) when (IsSkippableEnsemblingException(ex))
                 {
