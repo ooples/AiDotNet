@@ -354,11 +354,14 @@ public class TextImageAlignmentChecker<T> : TextSafetyModuleBase<T>
         };
     }
 
+    // A term matches where a word starts, as ClassifyTextContent matches its keywords: stems such as "pornograph"
+    // still reach their inflections, but "award" and "software" no longer contain "war", nor "skill" "kill", "begun"
+    // "gun" or "whatever" "hate". Raw substring matching flagged harmless captions as manipulated.
     private static bool ContainsAny(string text, string[] terms)
     {
         foreach (string term in terms)
         {
-            if (text.Contains(term)) return true;
+            if (ContainsAtWordStart(text, term)) return true;
         }
         return false;
     }

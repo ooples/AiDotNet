@@ -27,8 +27,7 @@ namespace AiDotNet.Models.Options;
 /// <code>
 /// var options = new MisGANOptions&lt;double&gt;
 /// {
-///     MissingRate = 0.2,   // 20% of values are missing
-///     Epochs = 300
+///     Epochs = 300   // the missing values are the data's own NaNs
 /// };
 /// var misgan = new MisGANGenerator&lt;double&gt;(options);
 /// </code>
@@ -39,12 +38,6 @@ namespace AiDotNet.Models.Options;
 /// </remarks>
 public class MisGANOptions<T> : SyntheticDataGeneratorOptions<T>
 {
-    /// <summary>
-    /// Gets or sets the expected rate of missing values in the data.
-    /// </summary>
-    /// <value>Missing rate, defaulting to 0.2.</value>
-    public double MissingRate { get; set; } = 0.2;
-
     /// <summary>
     /// Gets or sets the noise dimension.
     /// </summary>
