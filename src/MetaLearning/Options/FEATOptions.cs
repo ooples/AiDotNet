@@ -120,24 +120,6 @@ public class FEATOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOptions
     public int NumTransformerLayers { get; set; } = 1;
 
     /// <summary>
-    /// Gets or sets the balance weight between contrastive loss and classification loss.
-    /// </summary>
-    /// <value>Default is 0.5.</value>
-    /// <remarks>
-    /// <para>
-    /// The total loss is: alpha * contrastive_loss + (1 - alpha) * classification_loss.
-    /// The contrastive loss encourages adapted prototypes to be close to their original
-    /// prototypes while being far from other classes.
-    /// </para>
-    /// <para><b>For Beginners:</b> Balances two training goals:
-    /// - Classification: Be accurate on query examples
-    /// - Contrastive: Don't change prototypes too much from their original positions
-    /// 0.5 gives equal weight to both.
-    /// </para>
-    /// </remarks>
-    public double ContrastiveWeight { get; set; } = 0.5;
-
-    /// <summary>
     /// Gets or sets the feature dimension for the set-to-set transformer.
     /// </summary>
     /// <value>Default is 64.</value>
@@ -177,8 +159,7 @@ public class FEATOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOptions
                NumTransformerHeads > 0 &&
                NumTransformerLayers > 0 &&
                TransformerDim > 0 &&
-               Temperature > 0 &&
-               ContrastiveWeight >= 0 && ContrastiveWeight <= 1;
+               Temperature > 0;
     }
 
     /// <inheritdoc/>
@@ -195,8 +176,7 @@ public class FEATOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOptions
             EvaluationFrequency = EvaluationFrequency, EnableCheckpointing = EnableCheckpointing,
             CheckpointFrequency = CheckpointFrequency, UseFirstOrder = UseFirstOrder,
             NumTransformerHeads = NumTransformerHeads, NumTransformerLayers = NumTransformerLayers,
-            TransformerDim = TransformerDim,
-            ContrastiveWeight = ContrastiveWeight, Temperature = Temperature
+            TransformerDim = TransformerDim, Temperature = Temperature
         };
     }
 

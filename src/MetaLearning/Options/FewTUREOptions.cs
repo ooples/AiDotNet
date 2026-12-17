@@ -98,9 +98,6 @@ public class FewTUREOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOpti
     /// <summary>Gets or sets the uncertainty estimation method.</summary>
     /// <value>Default is <see cref="FewTUREUncertaintyMethod.Entropy"/> (prediction entropy).</value>
     public FewTUREUncertaintyMethod UncertaintyMethod { get; set; } = FewTUREUncertaintyMethod.Entropy;
-    /// <summary>Gets or sets the uncertainty threshold for reliable estimation.</summary>
-    /// <value>Default is 0.5.</value>
-    public double UncertaintyThreshold { get; set; } = 0.5;
     #endregion
 
     #region Constructors
@@ -111,7 +108,7 @@ public class FewTUREOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOpti
 
     #region IMetaLearnerOptions Implementation
     /// <inheritdoc/>
-    public bool IsValid() => MetaModel != null && OuterLearningRate > 0 && MetaBatchSize > 0 && NumMetaIterations > 0 && NumTokens > 0 && UncertaintyThreshold > 0;
+    public bool IsValid() => MetaModel != null && OuterLearningRate > 0 && MetaBatchSize > 0 && NumMetaIterations > 0 && NumTokens > 0;
     /// <inheritdoc/>
     public IMetaLearnerOptions<T> Clone() => new FewTUREOptions<T, TInput, TOutput>(MetaModel)
     {
@@ -121,7 +118,7 @@ public class FewTUREOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOpti
         GradientClipThreshold = GradientClipThreshold, RandomSeed = RandomSeed, EvaluationTasks = EvaluationTasks,
         EvaluationFrequency = EvaluationFrequency, EnableCheckpointing = EnableCheckpointing,
         CheckpointFrequency = CheckpointFrequency, UseFirstOrder = UseFirstOrder,
-        NumTokens = NumTokens, UncertaintyMethod = UncertaintyMethod, UncertaintyThreshold = UncertaintyThreshold
+        NumTokens = NumTokens, UncertaintyMethod = UncertaintyMethod
     };
     #endregion
 }

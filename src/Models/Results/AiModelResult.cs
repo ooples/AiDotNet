@@ -549,6 +549,13 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     internal IMetaLearner<T, TInput, TOutput>? MetaLearner { get; private set; }
 
     /// <summary>
+    /// The model the last <see cref="Adapt"/> call produced with a meta-learner, which serves predictions until the
+    /// next <see cref="Adapt"/>; null before any adaptation. It is session state and is not saved with the result.
+    /// </summary>
+    [JsonIgnore]
+    private IModel<TInput, TOutput, ModelMetadata<T>>? _adaptedMetaModel;
+
+    /// <summary>
     /// Gets or sets the results from meta-training.
     /// </summary>
     /// <value>Meta-training results containing performance history and statistics, or null if this is a standard supervised model.</value>
@@ -2943,6 +2950,13 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </summary>
     private TOutput DispatchModelInference(TInput normalizedNewData)
     {
+        // A support-conditioned model from Adapt serves every prediction until the next Adapt: a meta-learner's
+        // adapted model (a neural process, a few-shot head) carries its support set, which the base model does not.
+        if (_adaptedMetaModel is { } adaptedMetaModel)
+        {
+            return adaptedMetaModel.Predict(normalizedNewData);
+        }
+
         // COMPILED FIRST. A caller-supplied JitCompiledFunction (AiModelResultOptions) wins outright. Otherwise a
         // neural model goes through the compiled predictor whenever compilation is on (the default), which itself
         // runs the inference-optimized network when there is one -- so compilation composes with the
@@ -3969,25 +3983,28 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         // Meta-learning path: Use fast adaptation
         if (MetaLearner != null)
         {
-            // Create task from support data
+            // The support set in the units Predict feeds the model: features through the fitted preprocessing and
+            // feature selection, targets through the fitted target preprocessing (Predict inverts it).
+            var features = PreprocessingInfo?.IsFitted == true ? PreprocessingInfo.TransformFeatures(supportX) : supportX;
+            features = ApplySelectedFeaturesForPrediction(features);
+            var targets = PreprocessingInfo is { IsTargetFitted: true, TargetPipeline: { } targetPipeline }
+                ? targetPipeline.Transform(supportY)
+                : supportY;
             var task = new MetaLearningTask<T, TInput, TOutput>
             {
-                SupportSetX = supportX,
-                SupportSetY = supportY,
-                QuerySetX = supportX,  // Use support as query for adaptation
-                QuerySetY = supportY
+                SupportSetX = features,
+                SupportSetY = targets,
+                QuerySetX = features,  // Use support as query for adaptation
+                QuerySetY = targets
             };
 
-            // Perform fast adaptation using meta-learner
-            var adaptResult = MetaLearner.AdaptAndEvaluate(task);
-
-            // Apply adapted parameters to this model
-            // The meta-learner adapts its BaseModel, so we need to copy those parameters
-            var adaptedParameters = InterfaceGuard.Parameterizable(MetaLearner.BaseModel).GetParameters();
-            InterfaceGuard.Parameterizable(Model).SetParameters(adaptedParameters);
+            // The adapted model is conditioned on the support set (its labels, its context, its adapted weights), so
+            // it - not the meta-model's parameters - serves the predictions that follow.
+            _adaptedMetaModel = MetaLearner.Adapt(task);
         }
         else
         {
+            _adaptedMetaModel = null;
             // Supervised learning path: Quick fine-tuning
             // LoRA Integration Note: Parameter-efficient fine-tuning with LoRA requires:
             // 1. For neural networks: Access to model layers to apply LoRAConfiguration.ApplyLoRA()
