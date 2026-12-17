@@ -257,10 +257,42 @@ public partial class RWKV6Layer<T> : LayerBase<T>, IShapeContract
         _channelValueWeights = new Tensor<T>([_ffnDimension, modelDimension]);
         _channelReceptanceWeights = new Tensor<T>([modelDimension, modelDimension]);
 
-        InitializeParameters();
+        InitializeParameters(Random);
+        NoteConstructorInitialization(ParameterTensors());
     }
 
-    private void InitializeParameters()
+    // Every tensor the constructor fills, so a fingerprint mismatch detects any later training, loading or
+    // SetParameters write and the seeded redraw never overwrites it.
+    private Tensor<T>[] ParameterTensors() => new[]
+    {
+        _normGamma1, _normBeta1, _maaX, _maaW, _maaK, _maaV, _maaR, _maaG, _maaLoraA, _maaLoraB, _timeDecay, _decayLoraA, _decayLoraB, _timeFirst, _receptanceWeights, _keyWeights, _valueWeights, _gateWeights, _outputWeights, _groupNormGamma, _groupNormBeta, _normGamma2, _normBeta2, _channelMixK, _channelMixR, _channelKeyWeights, _channelValueWeights, _channelReceptanceWeights,
+    };
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// A layer built into an explicit architecture list is constructed before its model assigns the seed; redo the
+    /// constructor draw from that seed so equal seeds give equal initial weights (unless the weights were since
+    /// trained, loaded or assigned).
+    /// </remarks>
+    protected override void OnRandomSeedAssigned()
+    {
+        // Runs from the base constructor too, before these fields exist.
+        if (_receptanceWeights is null || _channelReceptanceWeights is null) return;
+        // A strategy that loads external weights, or a custom one outside InitializationStrategyBase, does not
+        // draw from the seed, so a redraw cannot honour it.
+        if (InitializationStrategy is { IsLazy: false } configured
+            && (configured.LoadFromExternal || configured is not Initialization.InitializationStrategyBase<T>))
+            return;
+        var drawn = ParameterTensors();
+        if (TryBeginSeededReinitialization(drawn, out var seededStream))
+        {
+            RestartSeededInitializationSequence();
+            InitializeParameters(seededStream);
+            CompleteSeededReinitialization(drawn);
+        }
+    }
+
+    private void InitializeParameters(Random random)
     {
         // The reference initialization (RWKV-LM x060) at ratio_0_to_1 = 0, i.e. its first-layer schedule: the block
         // does not receive a layer index. ddd[i] = i / C.
@@ -277,10 +309,10 @@ public partial class RWKV6Layer<T> : LayerBase<T>, IShapeContract
         CopyInto(ramps.OneMinusDddSqrt, _maaR);
         CopyInto(ramps.OneMinusDddSqrt, _maaG);
         _maaLoraA.Fill(NumOps.Zero);
-        CopyInto(RwkvInitialization.Uniform(_maaLoraB.Shape.ToArray(), 0.01, Random), _maaLoraB);
+        CopyInto(RwkvInitialization.Uniform(_maaLoraB.Shape.ToArray(), 0.01, random), _maaLoraB);
         CopyInto(ramps.DecaySpeed, _timeDecay);
         _decayLoraA.Fill(NumOps.Zero);
-        CopyInto(RwkvInitialization.Uniform(_decayLoraB.Shape.ToArray(), 0.01, Random), _decayLoraB);
+        CopyInto(RwkvInitialization.Uniform(_decayLoraB.Shape.ToArray(), 0.01, random), _decayLoraB);
         CopyInto(ramps.Bonus, _timeFirst);
         CopyInto(ramps.OneMinusDdd, _channelMixK);
         CopyInto(ramps.OneMinusDdd, _channelMixR);

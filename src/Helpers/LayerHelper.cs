@@ -32275,15 +32275,17 @@ public static partial class LayerHelper<T>
         // softmax attention block whose weights are shared: the same instance
         // is placed at every attention position (each position keeps its own
         // pre-norm). The gradient tape accumulates the gradient from every use.
-        var sharedAttention = new GroupedQueryAttentionLayer<T>(maxSeqLength, modelDimension,
-            numHeads, numHeads, useCausalMask: true);
+        // Created at the first attention position (and reused after), so a schedule with no
+        // attention position allocates no attention weights.
+        GroupedQueryAttentionLayer<T>? sharedAttention = null;
         var blocks = new ILayer<T>[numLayers];
         var isAttn = new bool[numLayers];
         for (int i = 0; i < numLayers; i++)
         {
             bool attnHere = attentionInterval > 0 && (i + 1) % attentionInterval == 0;
             blocks[i] = attnHere
-                ? sharedAttention
+                ? sharedAttention ??= new GroupedQueryAttentionLayer<T>(maxSeqLength, modelDimension,
+                    numHeads, numHeads, useCausalMask: true)
                 : new MambaBlock<T>(maxSeqLength, modelDimension, stateDimension);
             isAttn[i] = attnHere;
         }

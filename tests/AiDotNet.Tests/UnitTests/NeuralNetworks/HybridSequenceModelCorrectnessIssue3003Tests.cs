@@ -1,4 +1,7 @@
+using AiDotNet.Configuration;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
+using AiDotNet.Inference;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.NeuralNetworks.Options;
@@ -92,6 +95,52 @@ public class HybridSequenceModelCorrectnessIssue3003Tests
         Assert.Equal(expected.Length, output.Length);
         for (int i = 0; i < expected.Length; i++)
             Assert.True(Math.Abs(output[i] - expected[i]) < 1e-9, $"element {i}: {output[i]:R} vs torch {expected[i]:R}");
+    }
+
+    [Fact]
+    public void SlidingWindow_AppliesToALiBiAttention()
+    {
+        // Window 1: each query sees only its own key, where the ALiBi bias is 0, so configuring ALiBi must not
+        // change the output. Before the fix the ALiBi path ignored the window and attended the whole prefix.
+        var plain = CopiedWeightsMqa(1);
+        var alibi = CopiedWeightsMqa(1);
+        alibi.ConfigurePositionalEncoding(PositionalEncodingType.ALiBi, maxSequenceLength: 6);
+        var expected = plain.Forward(ReferenceInput());
+        var actual = alibi.Forward(ReferenceInput());
+        Assert.Equal(expected.Length, actual.Length);
+        for (int i = 0; i < expected.Length; i++)
+            Assert.True(Math.Abs(actual[i] - expected[i]) < 1e-9, $"element {i}: {actual[i]:R} vs {expected[i]:R}");
+    }
+
+    [Fact]
+    public void Deserialization_RejectsMalformedSlidingWindowSize()
+    {
+        var metadata = CopiedWeightsMqa(3).GetMetadata().ToDictionary(kv => kv.Key, kv => (object)kv.Value);
+        Assert.Equal("3", metadata["SlidingWindowSize"]);
+        metadata["SlidingWindowSize"] = "broken";
+        Assert.Throws<InvalidOperationException>(() => DeserializationHelper.CreateLayerFromType<double>(
+            "GroupedQueryAttentionLayer`1", new[] { 6, 8 }, new[] { 6, 8 }, metadata));
+    }
+
+    [Fact]
+    public void InferenceOptimizer_KeepsSlidingWindowLayer()
+    {
+        var model = new NeuralNetwork<double>(new NeuralNetworkArchitecture<double>(
+            inputType: InputType.ThreeDimensional,
+            taskType: NeuralNetworkTaskType.SequenceToSequence,
+            inputSize: 8,
+            outputSize: 8,
+            layers: new List<AiDotNet.Interfaces.ILayer<double>> { CopiedWeightsMqa(3) }));
+        var input = ReferenceInput();
+        var expected = model.Predict(input);
+
+        var (optimized, _) = new InferenceOptimizer<double>(InferenceOptimizationConfig.Default).OptimizeForInference(model);
+
+        // The cached / paged GQA replacements have no per-layer local-attention mask.
+        Assert.All(optimized.Layers, layer => Assert.IsType<GroupedQueryAttentionLayer<double>>(layer));
+        var actual = optimized.Predict(input);
+        for (int i = 0; i < expected.Length; i++)
+            Assert.True(Math.Abs(actual[i] - expected[i]) < 1e-9, $"element {i}: {actual[i]:R} vs {expected[i]:R}");
     }
 
     [Fact]

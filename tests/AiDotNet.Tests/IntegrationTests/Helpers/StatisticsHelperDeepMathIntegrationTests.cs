@@ -1067,10 +1067,14 @@ public class ElementwiseSweepRegressionTests
         const int vocab = 5000;
         using var model = CreateHalfREaLTabFormer();
         var sample = Required(typeof(REaLTabFormerGenerator<Half>).GetMethod("SampleTokens", PrivateInstance));
-        var logits = new Tensor<Half>(new[] { 40, vocab });
-        // Equal logits make every draw uniform over all 5000 tokens; 40 draws all below 2100 has chance 0.42^40.
-        int highest = ((int[])Required(sample.Invoke(model, new object[] { logits }))).Max();
-        Assert.True(highest > 2100, $"highest sampled token {highest}");
+        // Two rows, each dominated by a different odd index past 2048. Half spaces integers 2 apart above 2048 and
+        // 4 apart above 4096, so neither index survives a round trip through Half: a sampler that routed the
+        // argmax through T would return 2048/2050 and 4096/4100, and one that mixed rows up would swap them.
+        var logits = new Tensor<Half>(new[] { 2, vocab });
+        logits[0, 2049] = (Half)1000;
+        logits[1, 4097] = (Half)1000;
+        var sampled = (int[])Required(sample.Invoke(model, new object[] { logits }));
+        Assert.Equal(new[] { 2049, 4097 }, sampled);
     }
 
     [Fact]

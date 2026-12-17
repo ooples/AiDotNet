@@ -534,6 +534,9 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
     /// <summary>The Hugging Face <c>rope_scaling</c> rule on this layer's RoPE, or null for plain RoPE (or no RoPE).</summary>
     internal RotaryScaling? RotaryScaling => _ropeLayer?.Scaling;
 
+    /// <summary>The causal sliding-window width (0 = full causal attention).</summary>
+    internal int SlidingWindowSize => _slidingWindowSize;
+
     /// <summary>
     /// Rebuilds the configured RoPE with a Hugging Face <c>rope_scaling</c> rule (null restores plain RoPE), keeping its
     /// base frequency and table length. Requires <see cref="PositionalEncodingType.Rotary"/> to be configured.
@@ -832,6 +835,10 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
         Tensor<T> queries, Tensor<T> keys, Tensor<T> values, int seqLen, int batchSize)
     {
         var aliBiBias = _alibiLayer?.ComputeBias(seqLen, seqLen);
+        // The ALiBi bias masks only future keys; a sliding window must also hide keys older than the window,
+        // otherwise a local-attention layer configured with ALiBi silently attends to the whole prefix.
+        if (aliBiBias is not null && _slidingWindowSize > 0)
+            aliBiBias = MaskKeysOutsideWindow(aliBiBias, seqLen, seqLen);
         var flashConfig = new FlashAttentionConfig { ReturnAttentionWeights = true };
         var (flashOutput, flashWeights) = FlashAttention<T>.Forward(queries, keys, values, flashConfig, attentionBias: aliBiBias);
         if (flashWeights is null)
@@ -841,6 +848,24 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
                 "This would corrupt the backward pass. Ensure FlashAttention.Forward returns weights when requested.");
         }
         return (flashOutput, flashWeights);
+    }
+
+    // Sets bias entries to -infinity for keys at least `window` positions behind the query (by selection, so
+    // allowed entries are never multiplied by an infinity). Bias shape: [heads, seqQ, seqKV].
+    private Tensor<T> MaskKeysOutsideWindow(Tensor<T> bias, int seqQ, int seqKV)
+    {
+        int keyOffset = seqKV - seqQ;
+        var queryPos = Engine.Reshape(
+            Engine.TensorAddScalar(Engine.TensorArange<int>(0, seqQ), keyOffset), new[] { seqQ, 1 });
+        var keyPos = Engine.Reshape(Engine.TensorArange<int>(0, seqKV), new[] { 1, seqKV });
+        var age = Engine.TensorSubtract(
+            Engine.TensorBroadcastTo(queryPos, new[] { seqQ, seqKV }),
+            Engine.TensorBroadcastTo(keyPos, new[] { seqQ, seqKV }));
+        var tooOld = Engine.TensorBroadcastTo(
+            Engine.Reshape(Engine.TensorGreaterThan(age, _slidingWindowSize - 1).Cast<T>(), new[] { 1, seqQ, seqKV }),
+            new[] { bias.Shape[0], seqQ, seqKV });
+        var blocked = Engine.TensorFullLike(bias, NumOps.FromDouble(double.NegativeInfinity));
+        return Engine.TensorWhere(tooOld, blocked, bias);
     }
 
     private (Tensor<T> Context, Tensor<T> AttentionWeights) ComputeStandardAttentionWithWeights(

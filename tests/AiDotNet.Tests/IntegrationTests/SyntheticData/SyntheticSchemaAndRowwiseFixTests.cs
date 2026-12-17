@@ -111,6 +111,14 @@ public class SyntheticSchemaAndRowwiseFixTests
         restored.Deserialize(discrete.Serialize());
         var restoredDecoded = restored.InverseTransform(transformed);
         for (int i = 0; i < transformed.Rows; i++) Assert.Equal(decoded[i, 2], restoredDecoded[i, 2]);
+
+        // Fit keeps the caller's metadata reference; editing its type afterwards must not change what a save/load
+        // cycle restores -- decoding follows the fitted Discrete flag.
+        columns[2].DataType = ColumnDataType.Continuous;
+        var edited = new TabularDataTransformer<double>();
+        edited.Deserialize(discrete.Serialize());
+        var editedDecoded = edited.InverseTransform(transformed);
+        for (int i = 0; i < transformed.Rows; i++) Assert.Equal(decoded[i, 2], editedDecoded[i, 2]);
     }
 
     [Fact(Timeout = 300000)]
@@ -235,6 +243,44 @@ public class SyntheticSchemaAndRowwiseFixTests
         for (int i = 0; i < a.Rows; i++)
             for (int j = 0; j < a.Columns; j++)
                 Assert.Equal(a[i, j], b[i, j]);
+    }
+
+    [Fact(Timeout = 300000)]
+    public async System.Threading.Tasks.Task REaLTabFormer_ParameterApi_CoversTheEmbeddingsAndHeads()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var (data, columns) = CopyTable();
+        var generator = SmallRealTabFormer();
+        generator.Fit(data, columns, 1);
+
+        // The fitted embeddings, attention projections and heads live outside Layers; the flat parameter vector
+        // must still carry them, or exporting and re-applying it cannot restore the trained generator.
+        int layerParameters = generator.Layers.Sum(layer => layer.ParameterCount);
+        var parameters = generator.GetParameters();
+        Assert.Equal(generator.ParameterCount, parameters.Length);
+        Assert.True(parameters.Length > layerParameters,
+            $"flat parameters ({parameters.Length}) hold only the feed-forward Layers ({layerParameters})");
+
+        generator.SetParameters(new Vector<double>(parameters.Length));
+        var tokenEmbedding = (AiDotNet.NeuralNetworks.Layers.EmbeddingLayer<double>)(typeof(REaLTabFormerGenerator<double>)
+            .GetField("_tokenEmbedding", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+            ?.GetValue(generator) ?? throw new InvalidOperationException("token embedding not found"));
+        Assert.All(tokenEmbedding.GetParameters().ToArray(), value => Assert.Equal(0.0, value));
+    }
+
+    [Fact(Timeout = 300000)]
+    public async System.Threading.Tasks.Task REaLTabFormer_Half_SingleColumnCausalMaskHasNoNaN()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        // One column: BOS attends only to itself. The allowed mask entry used to be 0 * (-1e9 -> -inf in Half) = NaN.
+        var data = new Matrix<Half>(30, 1);
+        for (int i = 0; i < 30; i++) data[i, 0] = (Half)(i % 3);
+        var generator = new REaLTabFormerGenerator<Half>(
+            new NeuralNetworkArchitecture<Half>(InputType.OneDimensional, NeuralNetworkTaskType.Generative, inputSize: 1, outputSize: 1),
+            new REaLTabFormerOptions<Half> { Seed = 3, EmbeddingDimension = 8, NumHeads = 2, NumLayers = 1, FeedForwardDimension = 16, DropoutRate = 0.0 });
+        generator.Fit(data, new List<ColumnMetadata> { new("a", ColumnDataType.Categorical, columnIndex: 0) }, 1);
+
+        Assert.False(Half.IsNaN(generator.GetLastLoss()), "the training loss is NaN");
     }
 
     private static TabLLMGenGenerator<double> SmallTabLLMGen() =>

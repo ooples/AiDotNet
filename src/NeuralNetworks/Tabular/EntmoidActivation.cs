@@ -101,6 +101,14 @@ public class EntmoidActivation<T> : ActivationFunctionBase<T>
     private static double EntmoidValue(double x, double alpha)
     {
         if (double.IsNaN(x)) return 0.0;
+
+        // Saturation, checked before (alpha - 1) * x can overflow: the threshold lies in [-1, 0] for the shifted
+        // scores, so once the smaller score is at least 1 below the larger its probability is exactly 0. That is
+        // |x| >= 1 / (alpha - 1): 2 for alpha = 1.5, 1 for alpha = 2.
+        double saturation = 1.0 / (alpha - 1.0);
+        if (x >= saturation) return 1.0;
+        if (x <= -saturation) return 0.0;
+
         if (alpha == 1.5)
         {
             // entmoid15 (Popov et al., NODE): tau = (|x| + sqrt(max(0, 8 - x^2))) / 2, y = (tau - |x|)_+^2 / 4.
@@ -174,6 +182,10 @@ public class EntmoidActivation<T> : ActivationFunctionBase<T>
                 engine.TensorAdd(engine.TensorGreaterThan(input, NumOps.Zero), engine.TensorLessThan(input, NumOps.One)),
                 NumOps.FromDouble(0.5));
             var safe = engine.TensorWhere(finite, input, new Tensor<T>(input._shape));
+            // Entmoid is constant (0 or 1) beyond |x| = 1 / (alpha - 1), so clamping there is exact and keeps
+            // (alpha - 1) * x from overflowing for huge inputs.
+            T saturation = NumOps.FromDouble(1.0 / (_alpha - 1.0));
+            safe = engine.TensorClamp(safe, NumOps.Negate(saturation), saturation);
             Tensor<T> result;
             if (_alpha == 1.5)
             {

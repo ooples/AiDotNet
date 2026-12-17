@@ -117,8 +117,8 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
     private int _totalVocab;
 
     // Learned token and position embeddings (GPT-2's wte / wpe), applied to one-hot ids.
-    private FullyConnectedLayer<T>? _tokenEmbedding;
-    private FullyConnectedLayer<T>? _positionEmbedding;
+    private EmbeddingLayer<T>? _tokenEmbedding;
+    private EmbeddingLayer<T>? _positionEmbedding;
 
     // Whether custom layers are being used
     private bool _usingCustomLayers;
@@ -258,17 +258,95 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
         }
     }
 
-    /// <summary>Builds the learned token and position embeddings.</summary>
+    /// <summary>
+    /// Builds the learned token and position embeddings (GPT-2's wte / wpe): tables looked up by id, so no
+    /// vocabulary-wide one-hot input is ever materialized.
+    /// </summary>
     private void BuildEmbeddings()
     {
-        var identity = new IdentityActivation<T>() as IActivationFunction<T>;
-        _tokenEmbedding = new FullyConnectedLayer<T>(_embDim, identity);
-        _positionEmbedding = new FullyConnectedLayer<T>(_embDim, identity);
+        _tokenEmbedding = new EmbeddingLayer<T>(_totalVocab, _embDim);
+        _positionEmbedding = new EmbeddingLayer<T>(_seqLength, _embDim);
+    }
+
+    /// <summary>
+    /// The trainable layers this generator owns outside <see cref="NeuralNetworkBase{T}.Layers"/>: embeddings,
+    /// attention projections, feed-forward pairs not held in Layers, and the per-column heads.
+    /// </summary>
+    private IEnumerable<LayerBase<T>> AuxiliaryParameterLayers()
+    {
+        if (_tokenEmbedding is not null) yield return _tokenEmbedding;
+        if (_positionEmbedding is not null) yield return _positionEmbedding;
+        for (int l = 0; l < _attentionQueryLayers.Count; l++)
+        {
+            yield return _attentionQueryLayers[l];
+            yield return _attentionKeyLayers[l];
+            yield return _attentionValueLayers[l];
+            yield return _attentionOutputLayers[l];
+            if (l < _ffnLayer1s.Count && !ContainsReference(Layers, _ffnLayer1s[l])) yield return _ffnLayer1s[l];
+            if (l < _ffnLayer2s.Count && !ContainsReference(Layers, _ffnLayer2s[l])) yield return _ffnLayer2s[l];
+        }
+
+        foreach (var head in _outputHeads) yield return head;
+    }
+
+    private static bool ContainsReference(IEnumerable<ILayer<T>> layers, ILayer<T> candidate)
+    {
+        foreach (var layer in layers)
+        {
+            if (ReferenceEquals(layer, candidate)) return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>Folds the fitted embeddings, attention projections and heads into the flat parameter API.</summary>
+    protected override IEnumerable<LayerBase<T>?> GetExtraTrainableLayers()
+    {
+        foreach (var layer in base.GetExtraTrainableLayers()) yield return layer;
+        foreach (var layer in AuxiliaryParameterLayers()) yield return layer;
+    }
+
+    /// <summary>Disposes and forgets every auxiliary layer (and dropout block) this generator owns.</summary>
+    private void ReleaseAuxiliaryLayers()
+    {
+        foreach (var layer in AuxiliaryParameterLayers().ToList())
+        {
+            if (layer is IDisposable disposable) AiDotNet.Helpers.DisposeOnceGuard.TryDispose(disposable);
+        }
+
+        foreach (var dropout in _ffnDropouts)
+        {
+            if (dropout is IDisposable disposable) AiDotNet.Helpers.DisposeOnceGuard.TryDispose(disposable);
+        }
+
+        _tokenEmbedding = null;
+        _positionEmbedding = null;
+        _attentionQueryLayers.Clear();
+        _attentionKeyLayers.Clear();
+        _attentionValueLayers.Clear();
+        _attentionOutputLayers.Clear();
+        _ffnLayer1s.Clear();
+        _ffnLayer2s.Clear();
+        _ffnDropouts.Clear();
+        _outputHeads.Clear();
+    }
+
+    /// <inheritdoc />
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) ReleaseAuxiliaryLayers();
+        base.Dispose(disposing);
     }
 
     /// <summary>Rebuilds the default feed-forward pairs held in <see cref="NeuralNetworkBase{T}.Layers"/>.</summary>
     private void RebuildFeedForwardLayers()
     {
+        // The previous fit's pairs register their weights with the engine; release them before replacing them.
+        foreach (var layer in Layers)
+        {
+            if (layer is IDisposable disposable) AiDotNet.Helpers.DisposeOnceGuard.TryDispose(disposable);
+        }
+
         Layers.Clear();
         var identity = new IdentityActivation<T>() as IActivationFunction<T>;
         var relu = new ReLUActivation<T>() as IActivationFunction<T>;
@@ -328,6 +406,10 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
             throw new ArgumentException(
                 $"Column metadata count ({columns.Count}) must match data column count ({data.Columns}).", nameof(columns));
 
+        // From here on the previous model is being replaced: a refit that fails part-way must not leave Generate
+        // sampling an untrained or half-trained network.
+        IsFitted = false;
+
         // Cloned with the fitted statistics (Min/Max decode Discrete columns).
         _columns = SyntheticTabularGeneratorBase<T>.PrepareColumns(data, columns);
         _seqLength = columns.Count;
@@ -343,6 +425,7 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
         int[] tokens = TokenizeData(data);
 
         // Step 2: Build the embeddings, transformer blocks and output heads for this table.
+        ReleaseAuxiliaryLayers();
         BuildSeeded("REaLTabFormer.Network", () =>
         {
             if (!_usingCustomLayers) RebuildFeedForwardLayers();
@@ -350,6 +433,7 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
             BuildEmbeddings();
             BuildOutputHeads();
         });
+        InvalidateParameterCountCache();
         _optimizer.Reset();
 
         // Step 3: Teacher-forced next-token training over shuffled mini-batches.
@@ -420,11 +504,12 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
         int columnCount = _seqLength;
         int d = _embDim;
         var tokens = new int[numSamples * columnCount];
+        int blockRows = GenerationBlockRows();
         using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
         {
-            for (int start = 0; start < numSamples; start += SyntheticTensorOps<T>.GenerationBlockRows)
+            for (int start = 0; start < numSamples; start += blockRows)
             {
-                int n = Math.Min(SyntheticTensorOps<T>.GenerationBlockRows, numSamples - start);
+                int n = Math.Min(blockRows, numSamples - start);
                 for (int col = 0; col < columnCount; col++)
                 {
                     int length = col + 1;
@@ -442,6 +527,20 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
 
         // Discrete columns: integers inside the training range.
         return SyntheticTensorOps<T>.RoundAndClipDiscreteColumns(Detokenize(tokens, numSamples), _columns);
+    }
+
+    /// <summary>
+    /// Rows sampled per block, bounded by the per-row workspace of the longest prefix (the [heads, C, C] attention
+    /// scores, the [C, max(d, ffn)] hidden states and the widest head's logits), not by row count alone.
+    /// </summary>
+    private int GenerationBlockRows()
+    {
+        const long elementBudget = 1L << 24;
+        long perRow = Math.Max((long)NumHeads * _seqLength * _seqLength,
+            (long)_seqLength * Math.Max(_embDim, _options.FeedForwardDimension));
+        foreach (int vocab in _vocabSizes) perRow = Math.Max(perRow, vocab);
+        long rows = elementBudget / Math.Max(1L, perRow);
+        return (int)Math.Max(1L, Math.Min(SyntheticTensorOps<T>.GenerationBlockRows, rows));
     }
 
     #endregion
@@ -604,9 +703,12 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
         var tokenEmbedding = _tokenEmbedding ?? throw new InvalidOperationException("Generator is not fitted. Call Fit() first.");
         var positionEmbedding = _positionEmbedding ?? throw new InvalidOperationException("Generator is not fitted. Call Fit() first.");
 
-        var tokenRows = tokenEmbedding.Forward(Engine.TensorOneHot<T>(ids.Reshape(new[] { n * length }), _totalVocab));
-        var positionRows = positionEmbedding.Forward(Engine.TensorOneHot<T>(
-            new Tensor<int>(Enumerable.Range(0, length).ToArray(), new[] { length }), _seqLength));
+        // Row gathers from the embedding tables (tape-tracked: the gradient scatters back into the looked-up rows).
+        var tokenRows = Engine.TensorEmbeddingLookup<T, int>(
+            tokenEmbedding.GetMaterializedEmbeddingTable(), ids.Reshape(new[] { n * length }));
+        var positionRows = Engine.TensorEmbeddingLookup<T, int>(
+            positionEmbedding.GetMaterializedEmbeddingTable(),
+            new Tensor<int>(Enumerable.Range(0, length).ToArray(), new[] { length }));
         var x = Engine.TensorAdd(
             Engine.Reshape(tokenRows, new[] { n * length, d }),
             Engine.TensorTile(Engine.Reshape(positionRows, new[] { length, d }), new[] { n, 1 }));
@@ -618,8 +720,11 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
                 Engine.Reshape(Engine.TensorArange<int>(0, length, 1), new[] { 1, length }),
                 Engine.Reshape(Engine.TensorArange<int>(0, length, 1), new[] { length, 1 })),
             0).Cast<T>();
+        // Selected, not multiplied: in Half the blocked value is -infinity and 0 * -infinity would be NaN.
+        var additive = Engine.TensorWhere(
+            future, Engine.TensorFullLike(future, NumOps.FromDouble(-1e9)), Engine.TensorZerosLike(future));
         var mask = Engine.TensorBroadcastTo(
-            Engine.Reshape(Engine.TensorMultiplyScalar(future, NumOps.FromDouble(-1e9)), new[] { 1, length, length }),
+            Engine.Reshape(additive, new[] { 1, length, length }),
             new[] { n * heads, length, length }).Contiguous();
 
         for (int l = 0; l < _options.NumLayers; l++)

@@ -51,6 +51,29 @@ public class RWKVEagleFinchReferenceTests
     }
 
     [Fact(Timeout = 120000)]
+    public async Task A_seed_assigned_after_construction_redraws_unmodified_weights()
+    {
+        await Task.Yield();
+        // Layers built for an explicit architecture list get their model's seed only after construction.
+        var eagleA = new RWKV5Layer<double>(SeqLen, ModelDim, Heads);
+        var eagleB = new RWKV5Layer<double>(SeqLen, ModelDim, Heads);
+        var finchA = new RWKV6Layer<double>(SeqLen, ModelDim, Heads, mixLoraRank: 2, decayLoraRank: 3);
+        var finchB = new RWKV6Layer<double>(SeqLen, ModelDim, Heads, mixLoraRank: 2, decayLoraRank: 3);
+        // A layer whose weights were assigned keeps them when a seed arrives.
+        var assigned = new RWKV5Layer<double>(SeqLen, ModelDim, Heads);
+        var values = new double[assigned.ParameterCount];
+        for (int i = 0; i < values.Length; i++) values[i] = 0.01 * (i % 17);
+        assigned.SetParameters(new Vector<double>(values));
+
+        foreach (var layer in new LayerBase<double>[] { eagleA, eagleB, finchA, finchB, assigned })
+            layer.RandomSeed = 1234;
+
+        Assert.Equal(eagleA.GetParameters().ToArray(), eagleB.GetParameters().ToArray());
+        Assert.Equal(finchA.GetParameters().ToArray(), finchB.GetParameters().ToArray());
+        Assert.Equal(values, assigned.GetParameters().ToArray());
+    }
+
+    [Fact(Timeout = 120000)]
     public async Task Eagle_and_Finch_are_not_RWKV4_and_NumHeads_changes_their_logits()
     {
         await Task.Yield();

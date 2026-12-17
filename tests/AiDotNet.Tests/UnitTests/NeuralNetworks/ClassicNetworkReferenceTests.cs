@@ -168,6 +168,21 @@ public class ClassicNetworkReferenceTests
         }
     }
 
+    [Theory]
+    [InlineData(1.5)]
+    [InlineData(2.0)]
+    [InlineData(3.0)]
+    public void Entmoid_SaturatesForHugeInputs(double alpha)
+    {
+        // (alpha - 1) * 1e308 overflows to infinity for alpha = 3; entmax([x, 0]) is exactly [1, 0] for x >= 1/(alpha-1).
+        var activation = new EntmoidActivation<double>(alpha);
+        Assert.Equal(1.0, activation.Activate(1e308));
+        Assert.Equal(0.0, activation.Activate(-1e308));
+        var tensor = Values(activation.Activate(new Tensor<double>(new[] { 1e308, -1e308 }, new[] { 2 })));
+        Assert.Equal(1.0, tensor[0], 12);
+        Assert.Equal(0.0, tensor[1], 12);
+    }
+
     // Item 14: two NEAT models with the same NEATOptions.Seed differed by up to 2.8e-2 after identical training.
     [Fact]
     public void Neat_HonorsOptionsSeed()

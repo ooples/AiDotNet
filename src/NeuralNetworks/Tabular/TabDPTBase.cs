@@ -178,6 +178,20 @@ public abstract class TabDPTBase<T> : IParameterSource<T>
                 $"EmbeddingDimension ({embDim}) must be divisible by NumHeads ({Options.NumHeads}).", nameof(options));
         }
 
+        if (Options.NumLayers < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(options), Options.NumLayers, "NumLayers must be non-negative.");
+        }
+
+        // The readout is the [CLS] token, which carries the row's features only after some block mixes the tokens.
+        // With neither a transformer block nor feature attention every row would get the same representation.
+        if (Options.NumLayers == 0 && !Options.UseFeatureAttention)
+        {
+            throw new ArgumentException(
+                "TabDPT needs at least one token-mixing block: set NumLayers > 0 or UseFeatureAttention = true; " +
+                "otherwise the [CLS] readout is identical for every row.", nameof(options));
+        }
+
         // One token per column plus [CLS]; the activation is applied to the tokens (the input projection).
         var cardinalities = Options.CategoricalCardinalities;
         _tokenizer = new FeatureTokenizer<T>(

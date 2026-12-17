@@ -217,6 +217,38 @@ public partial class RWKV5Layer<T> : LayerBase<T>, IShapeContract
         _channelReceptanceWeights = new Tensor<T>([modelDimension, modelDimension]);
 
         InitializeParameters();
+        NoteConstructorInitialization(ParameterTensors());
+    }
+
+    // Every tensor the constructor fills, so a fingerprint mismatch detects any later training, loading or
+    // SetParameters write and the seeded redraw never overwrites it.
+    private Tensor<T>[] ParameterTensors() => new[]
+    {
+        _normGamma1, _normBeta1, _timeMixK, _timeMixV, _timeMixR, _timeMixG, _timeDecay, _timeFirst, _receptanceWeights, _keyWeights, _valueWeights, _gateWeights, _outputWeights, _groupNormGamma, _groupNormBeta, _normGamma2, _normBeta2, _channelMixK, _channelMixR, _channelKeyWeights, _channelValueWeights, _channelReceptanceWeights,
+    };
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// A layer built into an explicit architecture list is constructed before its model assigns the seed; redo the
+    /// constructor draw from that seed so equal seeds give equal initial weights (unless the weights were since
+    /// trained, loaded or assigned).
+    /// </remarks>
+    protected override void OnRandomSeedAssigned()
+    {
+        // Runs from the base constructor too, before these fields exist.
+        if (_receptanceWeights is null || _channelReceptanceWeights is null) return;
+        // A strategy that loads external weights, or a custom one outside InitializationStrategyBase, does not
+        // draw from the seed, so a redraw cannot honour it.
+        if (InitializationStrategy is { IsLazy: false } configured
+            && (configured.LoadFromExternal || configured is not Initialization.InitializationStrategyBase<T>))
+            return;
+        var drawn = ParameterTensors();
+        if (TryBeginSeededReinitialization(drawn, out _))
+        {
+            RestartSeededInitializationSequence();
+            InitializeParameters();
+            CompleteSeededReinitialization(drawn);
+        }
     }
 
     private void InitializeParameters()

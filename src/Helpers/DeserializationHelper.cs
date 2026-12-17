@@ -3054,9 +3054,11 @@ public static class DeserializationHelper
             // Restore the remaining shape/behaviour ctor arguments (added so clones stay functionally
             // identical): custom head dimension (Gemma), causal mask, Q/K/V projection bias (Qwen2), and the
             // attention logit soft-cap (Gemma-2). Missing => the pre-metadata default, preserving old payloads.
-            int? headDimG = TryGetInt(additionalParams, "HeadDimension");
+            int? headDimG = OptionalInt(additionalParams, "HeadDimension", genericDef.Name);
             bool useCausalMaskG = TryGetBool(additionalParams, "UseCausalMask") ?? false;
-            int slidingWindowG = TryGetInt(additionalParams, "SlidingWindowSize") ?? 0;
+            // Absent => 0 (pre-window payloads); present but malformed => corrupt metadata, never 0,
+            // which would silently turn a local-attention layer into full attention.
+            int slidingWindowG = OptionalInt(additionalParams, "SlidingWindowSize", genericDef.Name) ?? 0;
             bool useProjBiasG = TryGetBool(additionalParams, "UseProjectionBias") ?? false;
             double softcapG = TryGetDouble(additionalParams, "AttnLogitSoftcap") ?? 0.0;
 
@@ -4319,6 +4321,19 @@ public static class DeserializationHelper
     /// -- defaulting it produces a layer of a different size, and the failure then arrives later as
     /// an opaque parameter-count mismatch, or not at all if the counts happen to line up.
     /// </remarks>
+    /// <summary>
+    /// Reads an optional integer: <c>null</c> when the key is absent, the value when it parses, and an
+    /// exception when it is present but malformed (a corrupt payload must not fall back to a default).
+    /// </summary>
+    private static int? OptionalInt(Dictionary<string, object>? additionalParams, string key, string layerName)
+    {
+        if (additionalParams is null || !additionalParams.TryGetValue(key, out var raw) || raw is null)
+            return null;
+        return TryGetInt(additionalParams, key)
+            ?? throw new InvalidOperationException(
+                $"{layerName} deserialization found malformed '{key}' metadata ('{raw}'); expected an integer.");
+    }
+
     private static int RequireInt(Dictionary<string, object>? additionalParams, string key, string layerName)
         => TryGetInt(additionalParams, key)
             ?? throw new InvalidOperationException(
