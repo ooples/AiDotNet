@@ -194,10 +194,10 @@ public partial class Flux2Model<T> : LatentDiffusionModelBase<T>
                 BetaEnd = 1.0,
                 BetaSchedule = BetaSchedule.Linear
             },
-            // Rectified-flow Euler sampling with FLUX.2's resolution-dependent shift (diffusers use_dynamic_shifting:
-            // mu = calculate_shift(image_seq_len, 256, 4096, 0.5, 1.15), image_seq_len the packed 2x2 latent tokens).
+            // Rectified-flow Euler sampling with FLUX.2's resolution-dependent shift (diffusers Flux2Pipeline:
+            // mu = compute_empirical_mu(image_seq_len, num_steps), image_seq_len the packed 2x2 latent tokens).
             scheduler ?? new FlowMatchingScheduler<T>(SchedulerConfig<T>.CreateRectifiedFlow(), useDynamicShifting: true,
-                baseShift: 0.5, maxShift: 1.15, baseImageSequenceLength: 256, maxImageSequenceLength: 4096),
+                dynamicShiftRule: FlowMatchingDynamicShiftRule.Flux2Empirical),
             architecture)
     {
         _conditioner = conditioner;

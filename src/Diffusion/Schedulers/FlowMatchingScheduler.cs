@@ -83,6 +83,9 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
     /// <summary>diffusers' <c>max_image_seq_len</c>.</summary>
     private readonly int _maxImageSequenceLength;
 
+    /// <summary>How mu follows from the token count (and step count) with dynamic shifting.</summary>
+    private readonly FlowMatchingDynamicShiftRule _dynamicShiftRule;
+
     /// <summary>The token count of the sample being generated, set by the model before each schedule.</summary>
     private int? _imageSequenceLength;
 
@@ -145,6 +148,11 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
     /// <param name="maxShift">The mu at <paramref name="maxImageSequenceLength"/> tokens (<c>max_shift</c>).</param>
     /// <param name="baseImageSequenceLength">The token count of <paramref name="baseShift"/> (<c>base_image_seq_len</c>).</param>
     /// <param name="maxImageSequenceLength">The token count of <paramref name="maxShift"/> (<c>max_image_seq_len</c>).</param>
+    /// <param name="dynamicShiftRule">
+    /// How mu follows from the sample with dynamic shifting: <see cref="FlowMatchingDynamicShiftRule.Linear"/> is
+    /// <c>calculate_shift</c> above (FLUX.1); <see cref="FlowMatchingDynamicShiftRule.Flux2Empirical"/> is diffusers'
+    /// <c>compute_empirical_mu(image_seq_len, num_steps)</c> (FLUX.2), which ignores the four interpolation settings.
+    /// </param>
     /// <exception cref="ArgumentOutOfRangeException">
     /// The shift is not a positive finite number, the shifts are not finite, or the sequence lengths are not positive
     /// and increasing.
@@ -156,7 +164,8 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
         double baseShift = 0.5,
         double maxShift = 1.15,
         int baseImageSequenceLength = 256,
-        int maxImageSequenceLength = 4096)
+        int maxImageSequenceLength = 4096,
+        FlowMatchingDynamicShiftRule dynamicShiftRule = FlowMatchingDynamicShiftRule.Linear)
         : base(config)
     {
         if (!(shift > 0) || double.IsInfinity(shift))
@@ -172,6 +181,7 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
             throw new ArgumentOutOfRangeException(nameof(maxImageSequenceLength), maxImageSequenceLength,
                 "The max image sequence length must exceed the base image sequence length.");
         _useDynamicShifting = useDynamicShifting;
+        _dynamicShiftRule = dynamicShiftRule;
         _baseShift = baseShift;
         _maxShift = maxShift;
         _baseImageSequenceLength = baseImageSequenceLength;
@@ -223,7 +233,7 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
             timestepList.Add(timestep);
         }
 
-        double shift = EffectiveShift();
+        double shift = EffectiveShift(inferenceSteps);
         _scheduleTimes = shift == 1.0 ? null : ShiftSchedule(timestepList, shift);
 
         // Install this linearly spaced schedule. The base SetTimesteps uses an integer stride
@@ -412,6 +422,7 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
         state["max_shift"] = _maxShift;
         state["base_image_seq_len"] = _baseImageSequenceLength;
         state["max_image_seq_len"] = _maxImageSequenceLength;
+        state["dynamic_shift_rule"] = _dynamicShiftRule.ToString();
         return state;
     }
 
@@ -449,17 +460,35 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
     /// The shift of this schedule: the fixed shift, or with dynamic shifting e^mu for the current token count
     /// (time_shift(mu, 1, t) is the fixed-shift map with shift = e^mu).
     /// </summary>
-    private double EffectiveShift()
+    private double EffectiveShift(int inferenceSteps)
     {
         if (!_useDynamicShifting) return _shift;
         if (_imageSequenceLength is not int sequenceLength)
             throw new InvalidOperationException(
                 "This scheduler shifts its timesteps by resolution (useDynamicShifting) and needs the token count of the "
                 + "sample first; generate through the diffusion model, which sets it from the latent size.");
+        if (_dynamicShiftRule == FlowMatchingDynamicShiftRule.Flux2Empirical)
+            return Math.Exp(EmpiricalMu(sequenceLength, inferenceSteps));
         // diffusers' calculate_shift: mu = n * m + b, the line through (base_seq_len, base_shift) and (max_seq_len, max_shift).
         double slope = (_maxShift - _baseShift) / (_maxImageSequenceLength - _baseImageSequenceLength);
         double mu = sequenceLength * slope + (_baseShift - slope * _baseImageSequenceLength);
         return Math.Exp(mu);
+    }
+
+    /// <summary>
+    /// diffusers' FLUX.2 <c>compute_empirical_mu(image_seq_len, num_steps)</c>.
+    /// </summary>
+    internal static double EmpiricalMu(int imageSequenceLength, int numSteps)
+    {
+        const double a1 = 8.73809524e-05, b1 = 1.89833333;
+        const double a2 = 0.00016927, b2 = 0.45666666;
+        if (imageSequenceLength > 4300)
+            return a2 * imageSequenceLength + b2;
+        double m200 = a2 * imageSequenceLength + b2;
+        double m10 = a1 * imageSequenceLength + b1;
+        double a = (m200 - m10) / 190.0;
+        double b = m200 - 200.0 * a;
+        return a * numSteps + b;
     }
 
     /// <summary>
