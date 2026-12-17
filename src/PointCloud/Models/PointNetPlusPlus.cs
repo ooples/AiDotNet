@@ -435,7 +435,9 @@ public partial class PointNetPlusPlus<T> : NeuralNetworkBase<T>, IPointCloudMode
         return base.ForwardForTraining(input);
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Rejects a restored layer list from before set-abstraction levels carried their centroid xyz.
+    /// </summary>
     /// <remarks>
     /// <para>
     /// Set-abstraction levels now pass their centroid xyz in front of their features, so a level reads
@@ -444,33 +446,17 @@ public partial class PointNetPlusPlus<T> : NeuralNetworkBase<T>, IPointCloudMode
     /// grouped on learned activations rather than coordinates), so no mapping onto the new graph exists.
     /// </para>
     /// <para>
-    /// Such a checkpoint is rejected with <see cref="InvalidDataException"/>, and the model is put back to the state
-    /// it had before the call. To recover, retrain (or fine-tune from scratch) on this version and save again.
-    /// Single-level checkpoints and checkpoints from this version load unchanged.
+    /// This hook runs once deserialization (or a clone) has restored the layers, so loading such a checkpoint throws
+    /// <see cref="InvalidDataException"/> naming the mismatched levels, instead of failing later inside a forward
+    /// pass. The instance that attempted the load holds the rejected layers and should be discarded. To recover,
+    /// retrain on this version and save again. Single-level checkpoints and checkpoints from this version load
+    /// unchanged.
     /// </para>
     /// </remarks>
-    public override void Deserialize(Stream source)
+    protected override void OnMutableConstructorConfigurationRestored()
     {
-        byte[]? live = null;
-        try
-        {
-            live = Serialize();
-        }
-        catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException or ArgumentException)
-        {
-            // A model that cannot serialize yet (nothing resolved) has no live state worth restoring.
-        }
-
-        base.Deserialize(source);
-        if (LegacySetAbstractionLayout() is not { } problem) return;
-
-        if (live is not null)
-        {
-            using var restore = new MemoryStream(live, writable: false);
-            base.Deserialize(restore);
-        }
-
-        throw new InvalidDataException(problem);
+        base.OnMutableConstructorConfigurationRestored();
+        if (LegacySetAbstractionLayout() is { } problem) throw new InvalidDataException(problem);
     }
 
     /// <summary>
