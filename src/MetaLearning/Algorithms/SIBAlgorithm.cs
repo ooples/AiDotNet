@@ -1,3 +1,5 @@
+﻿using AiDotNet.Tensors.Engines.Autodiff;
+using System.Linq;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
@@ -120,16 +122,9 @@ public partial class SIBAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInpu
     }
 
     /// <summary>
-    /// Performs one meta-training step for SIB.
+    /// Trains the embedding network through the algorithm's head: each episode's queries are scored against its
+    /// support set and the query cross-entropy is backpropagated into the network.
     /// </summary>
-    /// <param name="taskBatch">Batch of meta-learning tasks.</param>
-    /// <returns>The average meta-loss across the batch.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Training updates the backbone network to produce
-    /// features that are amenable to SIB clustering. The SIB optimization itself
-    /// is only applied during adaptation.
-    /// </para>
-    /// </remarks>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)
     {
         var metaGradients = new List<Vector<T>>();
@@ -139,246 +134,29 @@ public partial class SIBAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInpu
         foreach (var task in taskBatch.Tasks)
         {
             ParamModel.SetParameters(initParams);
-
-            var queryLoss = ComputeLossFromOutput(
-                MetaModel.Predict(task.QueryInput), task.QueryOutput);
-            losses.Add(queryLoss);
-
-            var metaGrad = ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput);
-            metaGradients.Add(ClipGradients(metaGrad));
+            var (loss, gradient) = FewShotHeadEpisode(task, TrainingHead);
+            losses.Add(loss);
+            metaGradients.Add(ClipGradients(gradient));
         }
 
         ApplyOuterUpdate(initParams, metaGradients, _sibOptions.OuterLearningRate);
-
         return ComputeMean(losses);
     }
 
     /// <summary>
-    /// Adapts to a new task using the Sequential Information Bottleneck.
+    /// Adapts by storing the support embeddings; the adapted model applies <see cref="AdaptedHead"/> to the query
+    /// embeddings, one score column per support class.
     /// </summary>
-    /// <param name="task">The task to adapt to.</param>
-    /// <returns>An adapted model with SIB-optimized cluster assignments.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Adaptation is where SIB shines:
-    /// 1. Extract features from all examples (support + query)
-    /// 2. Run SIB clustering multiple times from different starting points
-    /// 3. Pick the clustering with the highest information score
-    /// 4. Query labels come from their cluster assignments
-    ///
-    /// This transductive approach uses ALL query examples to improve each individual
-    /// prediction - a major advantage over inductive methods.
-    /// </para>
-    /// </remarks>
     public override IModel<TInput, TOutput, ModelMetadata<T>> Adapt(IMetaLearningTask<T, TInput, TOutput> task)
     {
-        var currentParams = ParamModel.GetParameters();
-        var supportPred = MetaModel.Predict(task.SupportInput);
-        var supportFeatures = ConvertToVector(supportPred);
-
-        var queryPred = MetaModel.Predict(task.QueryInput);
-        var queryFeatures = ConvertToVector(queryPred);
-
-        // Run SIB with multiple restarts
-        var bestCentroids = RunSIB(supportFeatures, queryFeatures);
-
-        // Compute modulation factors from centroids vs raw support features
-        Vector<T>? modulationFactors = null;
-        if (supportFeatures != null && bestCentroids != null)
-        {
-            modulationFactors = ParameterModulation.MeanClampedRatio(Engine, supportFeatures, bestCentroids, 0.5, 2.0, 1e-10);
-        }
-
-        return new SIBModel<T, TInput, TOutput>(MetaModel, currentParams, bestCentroids, modulationFactors);
+        if (task == null) throw new ArgumentNullException(nameof(task));
+        return new FewShotHeadModel<T, TInput, TOutput>(MetaModel, task.SupportInput, task.SupportOutput, AdaptedHead);
     }
 
-    /// <summary>
-    /// Runs the SIB optimization with multiple random restarts.
-    /// </summary>
-    /// <param name="supportFeatures">Support set features for initializing centroids.</param>
-    /// <param name="queryFeatures">Query set features for transductive clustering.</param>
-    /// <returns>The best centroid set found across all restarts.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Runs SIB multiple times with different random noise
-    /// added to the initial centroids. Each run may find a different solution, and
-    /// we keep the best one (highest mutual information score).
-    /// </para>
-    /// </remarks>
-    private Vector<T>? RunSIB(Vector<T>? supportFeatures, Vector<T>? queryFeatures)
-    {
-        if (supportFeatures == null || supportFeatures.Length == 0)
-        {
-            return supportFeatures;
-        }
+    /// <summary>Training uses the centroid distances; adaptation refines the class centres transductively on the queries (soft k-means).</summary>
+    private Tensor<T> TrainingHead(FewShotSupport<T> support, Tensor<T> query)
+        => FewShotHeads<T>.NegativeSquaredDistance(query, support.Prototypes());
 
-        Vector<T>? bestCentroids = null;
-        double bestScore = double.MinValue;
-
-        for (int restart = 0; restart < _sibOptions.NumRestarts; restart++)
-        {
-            // Initialize centroids from support with random perturbation
-            var centroids = new Vector<T>(supportFeatures.Length);
-            double perturbScale = 0.01 * (restart + 1);
-            for (int i = 0; i < supportFeatures.Length; i++)
-            {
-                double perturbation = (RandomGenerator.NextDouble() - 0.5) * 2.0 * perturbScale;
-                centroids[i] = NumOps.Add(supportFeatures[i], NumOps.FromDouble(perturbation));
-            }
-
-            // SIB optimization loop
-            var assignments = new int[queryFeatures != null ? queryFeatures.Length : 0];
-            for (int iter = 0; iter < _sibOptions.NumSIBIterations; iter++)
-            {
-                bool changed = false;
-
-                // Assign each query to nearest centroid using KL-divergence-like score
-                if (queryFeatures != null)
-                {
-                    for (int q = 0; q < queryFeatures.Length; q++)
-                    {
-                        double bestDist = double.MaxValue;
-                        int bestCluster = 0;
-
-                        for (int c = 0; c < centroids.Length; c++)
-                        {
-                            double qVal = NumOps.ToDouble(queryFeatures[q]);
-                            double cVal = NumOps.ToDouble(centroids[c]);
-                            // KL divergence approximation
-                            double klDiv = (qVal - cVal) * (qVal - cVal);
-                            double score = _sibOptions.Beta * klDiv / Math.Max(_sibOptions.Temperature, 1e-10);
-
-                            if (score < bestDist)
-                            {
-                                bestDist = score;
-                                bestCluster = c;
-                            }
-                        }
-
-                        if (assignments[q] != bestCluster)
-                        {
-                            assignments[q] = bestCluster;
-                            changed = true;
-                        }
-                    }
-                }
-
-                if (!changed) break;
-
-                // Update centroids based on assignments
-                var centroidSums = new double[centroids.Length];
-                var centroidCounts = new int[centroids.Length];
-                for (int i = 0; i < centroids.Length; i++)
-                {
-                    centroidSums[i] = NumOps.ToDouble(supportFeatures[i]);
-                    centroidCounts[i] = 1;
-                }
-
-                if (queryFeatures != null)
-                {
-                    for (int q = 0; q < queryFeatures.Length; q++)
-                    {
-                        int cluster = assignments[q];
-                        if (cluster < centroids.Length)
-                        {
-                            centroidSums[cluster] += NumOps.ToDouble(queryFeatures[q]);
-                            centroidCounts[cluster]++;
-                        }
-                    }
-                }
-
-                for (int c = 0; c < centroids.Length; c++)
-                {
-                    centroids[c] = NumOps.FromDouble(centroidSums[c] / Math.Max(centroidCounts[c], 1));
-                }
-            }
-
-            // Score this solution (mutual information approximation)
-            double miScore = 0;
-            if (queryFeatures != null)
-            {
-                for (int q = 0; q < queryFeatures.Length; q++)
-                {
-                    int cluster = assignments[q];
-                    if (cluster < centroids.Length)
-                    {
-                        double dist = NumOps.ToDouble(queryFeatures[q]) - NumOps.ToDouble(centroids[cluster]);
-                        miScore -= dist * dist;
-                    }
-                }
-            }
-
-            if (miScore > bestScore)
-            {
-                bestScore = miScore;
-                bestCentroids = new Vector<T>(centroids.Length);
-                for (int i = 0; i < centroids.Length; i++)
-                {
-                    bestCentroids[i] = centroids[i];
-                }
-            }
-        }
-
-        return bestCentroids;
-    }
-
-}
-
-/// <summary>
-/// Adapted model wrapper for SIB with information-bottleneck-optimized centroids.
-/// </summary>
-/// <remarks>
-/// <para><b>For Beginners:</b> This model classifies using centroids that were
-/// optimized by the SIB algorithm to balance information retention and compression.
-/// The centroids incorporate information from both support AND query examples.
-/// </para>
-/// </remarks>
-internal class SIBModel<T, TInput, TOutput> : IModel<TInput, TOutput, ModelMetadata<T>>, IAdaptedMetaModel<T>
-{
-    private readonly IFullModel<T, TInput, TOutput> _model;
-    private readonly Vector<T> _backboneParams;
-    private readonly Vector<T>? _centroids;
-    // Not readonly: a readonly Vector<T> field is not persisted by the generated model state, and these
-    // factors belong in the adapted model's checkpoint as the double[] they replace did.
-    private Vector<T>? _modulationFactors;
-
-    /// <inheritdoc/>
-    public Vector<T>? AdaptedSupportFeatures => _centroids;
-
-    /// <inheritdoc/>
-    public Vector<T>? ParameterModulationFactors => _modulationFactors;
-
-    /// <inheritdoc/>
-    public ModelMetadata<T> Metadata { get; } = new ModelMetadata<T>();
-
-    public SIBModel(IFullModel<T, TInput, TOutput> model, Vector<T> backboneParams,
-        Vector<T>? centroids, Vector<T>? modulationFactors)
-    {
-        // Predict pushes the adapted parameters into this model, so it is a copy: holding the meta-learner's
-        // MetaModel would let every prediction overwrite the meta-model.
-        _model = (model ?? throw new ArgumentNullException(nameof(model))).Clone();
-        _backboneParams = backboneParams;
-        _centroids = centroids;
-        _modulationFactors = modulationFactors;
-    }
-
-    /// <inheritdoc/>
-    public TOutput Predict(TInput input)
-    {
-        if (_modulationFactors != null && _modulationFactors.Length > 0)
-        {
-            var modulated = ParameterModulation.Apply(AiDotNetEngine.Current, _backboneParams, _modulationFactors);
-            InterfaceGuard.Parameterizable(_model).SetParameters(modulated);
-        }
-        else
-        {
-            InterfaceGuard.Parameterizable(_model).SetParameters(_backboneParams);
-        }
-        return _model.Predict(input);
-    }
-
-    /// <summary>Training not supported on adapted models.</summary>
-    public void Train(TInput inputs, TOutput targets) =>
-        throw new NotSupportedException("Adapted meta-learning models do not support direct training. Use the meta-learning algorithm's MetaTrain method instead.");
-
-    /// <inheritdoc/>
-    public ModelMetadata<T> GetModelMetadata() => Metadata;
+    private Tensor<T> AdaptedHead(FewShotSupport<T> support, Tensor<T> query)
+        => FewShotHeads<T>.SoftKMeans(support, query, Math.Max(1, _sibOptions.NumRestarts) * 5, Math.Max(_sibOptions.Temperature, 1e-8));
 }

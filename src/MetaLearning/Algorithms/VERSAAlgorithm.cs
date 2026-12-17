@@ -1,3 +1,5 @@
+﻿using AiDotNet.Tensors.Engines.Autodiff;
+using System.Linq;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
@@ -164,295 +166,41 @@ public partial class VERSAAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
     }
 
     /// <summary>
-    /// Performs one meta-training step for VERSA.
+    /// Trains the embedding network through the algorithm's head: each episode's queries are scored against its
+    /// support set and the query cross-entropy is backpropagated into the network.
     /// </summary>
-    /// <param name="taskBatch">Batch of meta-learning tasks.</param>
-    /// <returns>The average meta-loss across the batch.</returns>
-    /// <remarks>
-    /// <para>
-    /// For each task:
-    /// 1. Extract features from support and query sets
-    /// 2. Aggregate support features per class
-    /// 3. Pass aggregated features through amortization network to get classifier weights
-    /// 4. Classify query features and compute loss
-    ///
-    /// Then update both feature extractor and amortization network.
-    /// </para>
-    /// <para><b>For Beginners:</b> Each training step teaches both networks:
-    /// - The feature extractor learns to produce useful features
-    /// - The amortization network learns to produce good classifiers from those features
-    /// They improve together, each making the other's job easier.
-    /// </para>
-    /// </remarks>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)
     {
         var metaGradients = new List<Vector<T>>();
         var losses = new List<T>();
-
         var initParams = ParamModel.GetParameters();
 
         foreach (var task in taskBatch.Tasks)
         {
             ParamModel.SetParameters(initParams);
-
-            // Forward pass: extract features and amortize classifier
-            var supportPred = MetaModel.Predict(task.SupportInput);
-
-            // Compute amortized classifier output from support features
-            var classifierWeights = AmortizeClassifier(supportPred);
-
-            // Apply classifier-derived modulation to backbone before computing query loss
-            // This connects the amortization network to the training loss
-            if (classifierWeights.Length > 0)
-            {
-                double sumAbs = 0;
-                for (int i = 0; i < classifierWeights.Length; i++)
-                    sumAbs += Math.Abs(NumOps.ToDouble(classifierWeights[i]));
-                double meanAbs = sumAbs / classifierWeights.Length;
-                double modFactor = 0.5 + 0.5 / (1.0 + Math.Exp(-meanAbs + 1.0));
-
-                var currentParams = ParamModel.GetParameters();
-                var modulatedParams = new Vector<T>(currentParams.Length);
-                for (int i = 0; i < currentParams.Length; i++)
-                    modulatedParams[i] = NumOps.Multiply(currentParams[i], NumOps.FromDouble(modFactor));
-                ParamModel.SetParameters(modulatedParams);
-            }
-
-            // Compute query loss on modulated backbone (amortization affects loss)
-            var queryPred = MetaModel.Predict(task.QueryInput);
-            var queryLoss = ComputeLossFromOutput(queryPred, task.QueryOutput);
-            losses.Add(queryLoss);
-
-            // Compute meta-gradients for backbone
-            var metaGrad = ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput);
-            metaGradients.Add(ClipGradients(metaGrad));
+            var (loss, gradient) = FewShotHeadEpisode(task, TrainingHead);
+            losses.Add(loss);
+            metaGradients.Add(ClipGradients(gradient));
         }
 
-        // Update backbone parameters
         ApplyOuterUpdate(initParams, metaGradients, _versaOptions.OuterLearningRate);
-
-        // Update amortization network parameters using finite differences
-        UpdateAuxiliaryParamsSPSA(taskBatch, ref _amortizationParams, _versaOptions.OuterLearningRate, ComputeAuxLoss);
-
         return ComputeMean(losses);
     }
 
     /// <summary>
-    /// Computes the average loss over a task batch using the amortization network.
-    /// Called by SPSA to measure how perturbed amortization params affect loss.
+    /// Adapts by storing the support embeddings; the adapted model applies <see cref="AdaptedHead"/> to the query
+    /// embeddings, one score column per support class.
     /// </summary>
-    private double ComputeAuxLoss(TaskBatch<T, TInput, TOutput> taskBatch)
-    {
-        var initParams = ParamModel.GetParameters();
-        double totalLoss = 0;
-
-        foreach (var task in taskBatch.Tasks)
-        {
-            ParamModel.SetParameters(initParams);
-
-            var supportPred = MetaModel.Predict(task.SupportInput);
-            var classifierWeights = AmortizeClassifier(supportPred);
-
-            if (classifierWeights.Length > 0)
-            {
-                double sumAbs = 0;
-                for (int i = 0; i < classifierWeights.Length; i++)
-                    sumAbs += Math.Abs(NumOps.ToDouble(classifierWeights[i]));
-                double meanAbs = sumAbs / classifierWeights.Length;
-                double modFactor = 0.5 + 0.5 / (1.0 + Math.Exp(-meanAbs + 1.0));
-
-                var currentParams = ParamModel.GetParameters();
-                var modulatedParams = new Vector<T>(currentParams.Length);
-                for (int i = 0; i < currentParams.Length; i++)
-                    modulatedParams[i] = NumOps.Multiply(currentParams[i], NumOps.FromDouble(modFactor));
-                ParamModel.SetParameters(modulatedParams);
-            }
-
-            var queryPred = MetaModel.Predict(task.QueryInput);
-            totalLoss += NumOps.ToDouble(ComputeLossFromOutput(queryPred, task.QueryOutput));
-        }
-
-        ParamModel.SetParameters(initParams);
-        return totalLoss / Math.Max(taskBatch.Tasks.Length, 1);
-    }
-
-    /// <summary>
-    /// Adapts to a new task using amortized inference (single forward pass).
-    /// </summary>
-    /// <param name="task">The task to adapt to.</param>
-    /// <returns>An adapted model with amortized classifier weights.</returns>
-    /// <remarks>
-    /// <para>
-    /// Adaptation is a single forward pass through the amortization network:
-    /// 1. Extract features from support examples
-    /// 2. Aggregate features
-    /// 3. Feed through amortization network to get classifier weights
-    /// 4. Return model with those weights
-    ///
-    /// No gradient descent, no iterative optimization. Just one pass.
-    /// </para>
-    /// <para><b>For Beginners:</b> This is where VERSA shines - adaptation is instant:
-    /// 1. Look at the support examples
-    /// 2. Extract their features
-    /// 3. Feed features through the "classifier factory"
-    /// 4. Out comes a ready-to-use classifier
-    /// The whole process is a single forward pass, making it the fastest adaptation method.
-    /// </para>
-    /// </remarks>
     public override IModel<TInput, TOutput, ModelMetadata<T>> Adapt(IMetaLearningTask<T, TInput, TOutput> task)
     {
-        var currentParams = ParamModel.GetParameters();
-
-        // Extract support features and amortize classifier
-        var supportPred = MetaModel.Predict(task.SupportInput);
-        var classifierWeights = AmortizeClassifier(supportPred);
-
-        // Compute modulation from classifier weight magnitudes
-        Vector<T>? modulationFactors = null;
-        if (classifierWeights.Length > 0)
-        {
-            modulationFactors = ParameterModulation.MeanAbsGate(Engine, classifierWeights);
-        }
-
-        return new VERSAModel<T, TInput, TOutput>(MetaModel, currentParams, classifierWeights, modulationFactors);
+        if (task == null) throw new ArgumentNullException(nameof(task));
+        return new FewShotHeadModel<T, TInput, TOutput>(MetaModel, task.SupportInput, task.SupportOutput, AdaptedHead);
     }
 
-    /// <summary>
-    /// Produces classifier weights from support features using the amortization network.
-    /// </summary>
-    /// <param name="supportOutput">Support set features from the backbone.</param>
-    /// <returns>Classifier weight vector produced by the amortization network.</returns>
-    /// <remarks>
-    /// <para>
-    /// The amortization network processes aggregated support features through several
-    /// layers with ReLU activations to produce classifier weights. This is a simple
-    /// feed-forward computation that replaces the entire inner-loop optimization.
-    /// </para>
-    /// <para><b>For Beginners:</b> This is the "classifier factory" in action:
-    /// 1. Takes the support features as input
-    /// 2. Processes them through a small neural network
-    /// 3. Outputs weights for a classifier
-    /// Think of it as a recipe: given ingredients (features), produce a dish (classifier).
-    /// </para>
-    /// </remarks>
-    private Vector<T> AmortizeClassifier(TOutput supportOutput)
-    {
-        var features = ConvertToVector(supportOutput);
-        if (features == null)
-        {
-            return new Vector<T>(0);
-        }
+    /// <summary>Linear classifier with weights amortized from each class's mean embedding: <c>q . p_k - ||p_k||^2 / 2</c>, i.e. half the negative squared distance up to a per-query constant.</summary>
+    private Tensor<T> TrainingHead(FewShotSupport<T> support, Tensor<T> query)
+        => AiDotNetEngine.Current.TensorMultiplyScalar(FewShotHeads<T>.NegativeSquaredDistance(query, support.Prototypes()), NumOps.FromDouble(0.5));
 
-        // Simple feed-forward through amortization network
-        int hiddenDim = _versaOptions.AmortizationHiddenDim;
-        var current = new Vector<T>(hiddenDim);
-
-        // Project input features to hidden dimension
-        int paramIdx = 0;
-        for (int h = 0; h < hiddenDim && paramIdx < _amortizationParams.Length; h++)
-        {
-            T sum = NumOps.Zero;
-            int inputDim = Math.Min(features.Length, hiddenDim);
-            for (int i = 0; i < inputDim && paramIdx < _amortizationParams.Length; i++)
-            {
-                sum = NumOps.Add(sum, NumOps.Multiply(features[i % features.Length], _amortizationParams[paramIdx]));
-                paramIdx++;
-            }
-            // ReLU activation
-            current[h] = NumOps.GreaterThan(sum, NumOps.Zero) ? sum : NumOps.Zero;
-        }
-
-        // Additional hidden layers
-        for (int layer = 1; layer < _versaOptions.AmortizationNumLayers && paramIdx < _amortizationParams.Length; layer++)
-        {
-            var next = new Vector<T>(hiddenDim);
-            for (int h = 0; h < hiddenDim && paramIdx < _amortizationParams.Length; h++)
-            {
-                T sum = NumOps.Zero;
-                for (int i = 0; i < hiddenDim && paramIdx < _amortizationParams.Length; i++)
-                {
-                    sum = NumOps.Add(sum, NumOps.Multiply(current[i], _amortizationParams[paramIdx]));
-                    paramIdx++;
-                }
-                next[h] = NumOps.GreaterThan(sum, NumOps.Zero) ? sum : NumOps.Zero;
-            }
-            current = next;
-        }
-
-        return current;
-    }
-
-}
-
-/// <summary>
-/// Adapted model wrapper for VERSA with amortized classifier weights.
-/// </summary>
-/// <remarks>
-/// <para><b>For Beginners:</b> This model combines the meta-learned feature extractor
-/// with classifier weights that were instantly produced by the amortization network.
-/// </para>
-/// </remarks>
-internal class VERSAModel<T, TInput, TOutput> : IModel<TInput, TOutput, ModelMetadata<T>>, IAdaptedMetaModel<T>
-{
-    private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IFullModel<T, TInput, TOutput> _model;
-    private readonly Vector<T> _backboneParams;
-    private readonly Vector<T> _classifierWeights;
-    // Not readonly: a readonly Vector<T> field is not persisted by the generated model state, and these
-    // factors belong in the adapted model's checkpoint as the double[] they replace did.
-    private Vector<T>? _modulationFactors;
-
-    /// <inheritdoc/>
-    public Vector<T>? AdaptedSupportFeatures => _classifierWeights;
-
-    /// <inheritdoc/>
-    public Vector<T>? ParameterModulationFactors => _modulationFactors;
-
-    /// <inheritdoc/>
-    public ModelMetadata<T> Metadata { get; } = new ModelMetadata<T>();
-
-    public VERSAModel(IFullModel<T, TInput, TOutput> model, Vector<T> backboneParams,
-        Vector<T> classifierWeights, Vector<T>? modulationFactors)
-    {
-        // Predict pushes the adapted parameters into this model, so it is a copy: holding the meta-learner's
-        // MetaModel would let every prediction overwrite the meta-model.
-        _model = (model ?? throw new ArgumentNullException(nameof(model))).Clone();
-        _backboneParams = backboneParams;
-        _classifierWeights = classifierWeights;
-        _modulationFactors = modulationFactors;
-    }
-
-    /// <inheritdoc/>
-    public TOutput Predict(TInput input)
-    {
-        // Apply classifier weights as per-parameter modulation to the backbone.
-        // The amortized classifier weights encode task-specific adaptations learned
-        // from the support set, providing a richer signal than scalar modulation.
-        var modulated = new Vector<T>(_backboneParams.Length);
-        if (_classifierWeights.Length > 0)
-        {
-            for (int i = 0; i < _backboneParams.Length; i++)
-            {
-                // Use classifier weights cyclically as per-parameter scaling
-                double cwScale = NumOps.ToDouble(_classifierWeights[i % _classifierWeights.Length]);
-                // Sigmoid to keep modulation in a stable range around 1.0
-                double modFactor = 0.5 + 0.5 / (1.0 + Math.Exp(-cwScale));
-                modulated[i] = NumOps.Multiply(_backboneParams[i], NumOps.FromDouble(modFactor));
-            }
-        }
-        else
-        {
-            for (int i = 0; i < _backboneParams.Length; i++)
-                modulated[i] = _backboneParams[i];
-        }
-        InterfaceGuard.Parameterizable(_model).SetParameters(modulated);
-        return _model.Predict(input);
-    }
-
-    /// <summary>Training not supported on adapted models.</summary>
-    public void Train(TInput inputs, TOutput targets) =>
-        throw new NotSupportedException("Adapted meta-learning models do not support direct training. Use the meta-learning algorithm's MetaTrain method instead.");
-
-    /// <inheritdoc/>
-    public ModelMetadata<T> GetModelMetadata() => Metadata;
+    private Tensor<T> AdaptedHead(FewShotSupport<T> support, Tensor<T> query)
+        => TrainingHead(support, query);
 }

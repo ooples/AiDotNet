@@ -1,4 +1,4 @@
-using AiDotNet.Attributes;
+﻿using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
@@ -183,11 +183,9 @@ public partial class BayProNetAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T,
 
         // Encode uncertainty as modulation: high-variance dims get dampened
         // Sigmoid-based confidence: high variance → low modulation, 1 / (1 + exp(logVar) / temperature)
-        var logVar = _posteriorLogVar.Length == _paramDim ? _posteriorLogVar : _posteriorLogVar.GetSubVector(0, _paramDim);
-        var scaledVariance = Engine.Divide(Engine.Exp(logVar), NumOps.FromDouble(_algoOptions.Temperature));
-        var modulationFactors = Engine.Reciprocal(Engine.Add(Engine.Fill(_paramDim, NumOps.One), scaledVariance));
-
-        return new AdaptedMetaModel<T, TInput, TOutput>(MetaModel, adaptedParams, modulationFactors: modulationFactors);
+        // Predict with the posterior mean: the adapted weights come from the support labels, and multiplying them by
+        // 1 / (1 + variance) only shrank the output.
+        return new AdaptedMetaModel<T, TInput, TOutput>(MetaModel, adaptedParams);
     }
 
     /// <summary>

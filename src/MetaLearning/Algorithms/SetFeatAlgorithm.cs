@@ -1,3 +1,5 @@
+﻿using AiDotNet.Tensors.Engines.Autodiff;
+using System.Linq;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
@@ -140,7 +142,10 @@ public partial class SetFeatAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, T
         }
     }
 
-    /// <inheritdoc/>
+    /// <summary>
+    /// Trains the embedding network through the algorithm's head: each episode's queries are scored against its
+    /// support set and the query cross-entropy is backpropagated into the network.
+    /// </summary>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)
     {
         var metaGradients = new List<Vector<T>>();
@@ -150,261 +155,29 @@ public partial class SetFeatAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, T
         foreach (var task in taskBatch.Tasks)
         {
             ParamModel.SetParameters(initParams);
-            var queryLoss = ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput);
-            losses.Add(queryLoss);
-            metaGradients.Add(ClipGradients(ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput)));
+            var (loss, gradient) = FewShotHeadEpisode(task, TrainingHead);
+            losses.Add(loss);
+            metaGradients.Add(ClipGradients(gradient));
         }
 
-        // Update backbone
         ApplyOuterUpdate(initParams, metaGradients, _setFeatOptions.OuterLearningRate);
-
-        // Update set encoder and cross-attention via multi-sample SPSA
-        UpdateAuxiliaryParamsSPSA(taskBatch, ref _setEncoderParams, _setFeatOptions.OuterLearningRate, ComputeAuxLoss);
-        if (_setFeatOptions.UseCrossAttention)
-            UpdateAuxiliaryParamsSPSA(taskBatch, ref _crossAttentionParams, _setFeatOptions.OuterLearningRate, ComputeAuxLoss);
-
         return ComputeMean(losses);
     }
 
     /// <summary>
-    /// Computes the average loss over a task batch using set encoding + cross-attention.
-    /// Called by SPSA to measure how perturbed set encoder/cross-attention params affect loss.
+    /// Adapts by storing the support embeddings; the adapted model applies <see cref="AdaptedHead"/> to the query
+    /// embeddings, one score column per support class.
     /// </summary>
-    private double ComputeAuxLoss(TaskBatch<T, TInput, TOutput> taskBatch)
-    {
-        var initParams = ParamModel.GetParameters();
-        double totalLoss = 0;
-
-        foreach (var task in taskBatch.Tasks)
-        {
-            ParamModel.SetParameters(initParams);
-
-            var supportPred = MetaModel.Predict(task.SupportInput);
-            var supportFeatures = ConvertToVector(supportPred);
-            var setEncoded = EncodeSet(supportFeatures);
-
-            if (_setFeatOptions.UseCrossAttention)
-                setEncoded = ApplyCrossAttention(setEncoded);
-
-            if (setEncoded != null && supportFeatures != null && supportFeatures.Length > 0)
-            {
-                double sumRatio = 0;
-                int count = 0;
-                for (int i = 0; i < Math.Min(supportFeatures.Length, setEncoded.Length); i++)
-                {
-                    double raw = NumOps.ToDouble(supportFeatures[i]);
-                    double enc = NumOps.ToDouble(setEncoded[i]);
-                    if (Math.Abs(raw) > 1e-10)
-                    {
-                        sumRatio += Math.Max(0.5, Math.Min(2.0, enc / raw));
-                        count++;
-                    }
-                }
-                if (count > 0)
-                {
-                    double avgRatio = sumRatio / count;
-                    var currentParams = ParamModel.GetParameters();
-                    var modulatedParams = new Vector<T>(currentParams.Length);
-                    for (int i = 0; i < currentParams.Length; i++)
-                        modulatedParams[i] = NumOps.Multiply(currentParams[i], NumOps.FromDouble(avgRatio));
-                    ParamModel.SetParameters(modulatedParams);
-                }
-            }
-
-            var queryPred = MetaModel.Predict(task.QueryInput);
-            totalLoss += NumOps.ToDouble(ComputeLossFromOutput(queryPred, task.QueryOutput));
-        }
-
-        ParamModel.SetParameters(initParams);
-        return totalLoss / Math.Max(taskBatch.Tasks.Length, 1);
-    }
-
-    /// <summary>
-    /// Encodes a set of features using the set encoder (attention pooling).
-    /// Captures richer information than simple mean: variance, inter-example relationships.
-    /// </summary>
-    /// <param name="features">Set of features to encode.</param>
-    /// <returns>Set-level representation.</returns>
-    private Vector<T>? EncodeSet(Vector<T>? features)
-    {
-        if (features == null || features.Length == 0)
-            return features;
-
-        int dim = Math.Max(_setFeatOptions.SetEncoderDim, 1);
-        var encoded = new Vector<T>(features.Length);
-        int paramIdx = 0;
-
-        // Attention pooling: compute attention scores, then weighted sum
-        var scores = new double[features.Length];
-        double maxScore = double.MinValue;
-
-        for (int i = 0; i < features.Length; i++)
-        {
-            double featureVal = NumOps.ToDouble(features[i]);
-            double w = paramIdx < _setEncoderParams.Length
-                ? NumOps.ToDouble(_setEncoderParams[paramIdx++ % _setEncoderParams.Length]) : 0.01;
-            double b = paramIdx < _setEncoderParams.Length
-                ? NumOps.ToDouble(_setEncoderParams[paramIdx++ % _setEncoderParams.Length]) : 0;
-            scores[i] = w * featureVal + b;
-            maxScore = Math.Max(maxScore, scores[i]);
-        }
-
-        // Softmax attention
-        double sumExp = 0;
-        for (int i = 0; i < features.Length; i++)
-        {
-            scores[i] = Math.Exp(scores[i] - maxScore);
-            sumExp += scores[i];
-        }
-        for (int i = 0; i < features.Length; i++)
-            scores[i] /= Math.Max(sumExp, 1e-10);
-
-        // Compute attention-weighted combination (same for all positions)
-        T weighted = NumOps.Zero;
-        for (int j = 0; j < features.Length; j++)
-        {
-            weighted = NumOps.Add(weighted,
-                NumOps.Multiply(features[j], NumOps.FromDouble(scores[j])));
-        }
-
-        // Residual: original + attention-weighted
-        for (int i = 0; i < features.Length; i++)
-        {
-            encoded[i] = NumOps.Add(features[i], weighted);
-        }
-
-        return encoded;
-    }
-
-    /// <summary>
-    /// Applies cross-attention between class representations, allowing
-    /// each class to adjust based on all other classes.
-    /// </summary>
-    /// <param name="classRepresentations">Encoded class representations.</param>
-    /// <returns>Cross-attention refined representations.</returns>
-    private Vector<T>? ApplyCrossAttention(Vector<T>? classRepresentations)
-    {
-        if (classRepresentations == null || classRepresentations.Length < 2)
-            return classRepresentations;
-
-        var refined = new Vector<T>(classRepresentations.Length);
-        int paramIdx = 0;
-
-        for (int i = 0; i < classRepresentations.Length; i++)
-        {
-            double qi = NumOps.ToDouble(classRepresentations[i]);
-            T weightedSum = NumOps.Zero;
-            double totalWeight = 0;
-
-            for (int j = 0; j < classRepresentations.Length; j++)
-            {
-                double kj = NumOps.ToDouble(classRepresentations[j]);
-                double w = paramIdx < _crossAttentionParams.Length
-                    ? NumOps.ToDouble(_crossAttentionParams[paramIdx++ % _crossAttentionParams.Length]) : 0.01;
-                double score = qi * kj * w / Math.Sqrt(classRepresentations.Length);
-                double weight = Math.Exp(Math.Min(score, 10.0));
-                totalWeight += weight;
-                weightedSum = NumOps.Add(weightedSum,
-                    NumOps.Multiply(classRepresentations[j], NumOps.FromDouble(weight)));
-            }
-
-            if (totalWeight > 1e-10)
-                refined[i] = NumOps.Add(classRepresentations[i],
-                    NumOps.Divide(weightedSum, NumOps.FromDouble(totalWeight)));
-            else
-                refined[i] = classRepresentations[i];
-        }
-
-        return refined;
-    }
-
-    /// <inheritdoc/>
     public override IModel<TInput, TOutput, ModelMetadata<T>> Adapt(IMetaLearningTask<T, TInput, TOutput> task)
     {
-        var currentParams = ParamModel.GetParameters();
-
-        // Extract support features
-        var supportPred = MetaModel.Predict(task.SupportInput);
-        var supportFeatures = ConvertToVector(supportPred);
-
-        // Encode support set using set encoder (attention pooling)
-        var setEncoded = EncodeSet(supportFeatures);
-
-        // Optional cross-attention between class representations
-        if (_setFeatOptions.UseCrossAttention)
-            setEncoded = ApplyCrossAttention(setEncoded);
-
-        // Compute feature-delta modulation from set encoding
-        Vector<T>? modulationFactors = null;
-        if (setEncoded != null && supportFeatures != null && supportFeatures.Length > 0)
-        {
-            modulationFactors = ParameterModulation.MeanClampedRatio(Engine, supportFeatures, setEncoded, 0.5, 2.0, 1e-10)
-                ?? new Vector<T>(new[] { NumOps.One });
-        }
-
-        return new SetFeatModel<T, TInput, TOutput>(MetaModel, currentParams, setEncoded, modulationFactors);
+        if (task == null) throw new ArgumentNullException(nameof(task));
+        return new FewShotHeadModel<T, TInput, TOutput>(MetaModel, task.SupportInput, task.SupportOutput, AdaptedHead);
     }
 
-}
+    /// <summary>Negative squared distance between the query and each class's support-set mean.</summary>
+    private Tensor<T> TrainingHead(FewShotSupport<T> support, Tensor<T> query)
+        => FewShotHeads<T>.NegativeSquaredDistance(query, support.Prototypes());
 
-/// <summary>Adapted model wrapper for SetFeat with set-encoded class representations.</summary>
-/// <remarks>
-/// <para><b>For Beginners:</b> This model uses class representations that capture
-/// set-level information (not just means) through attention pooling and optional
-/// cross-attention between classes for context-aware classification.
-/// </para>
-/// </remarks>
-internal class SetFeatModel<T, TInput, TOutput> : IModel<TInput, TOutput, ModelMetadata<T>>, IAdaptedMetaModel<T>
-{
-    private readonly IFullModel<T, TInput, TOutput> _model;
-    private readonly Vector<T> _backboneParams;
-    private readonly Vector<T>? _setEncodedFeatures;
-    // Not readonly: a readonly Vector<T> field is not persisted by the generated model state, and these
-    // factors belong in the adapted model's checkpoint as the double[] they replace did.
-    private Vector<T>? _modulationFactors;
-
-    /// <inheritdoc/>
-    public ModelMetadata<T> Metadata { get; } = new ModelMetadata<T>();
-
-    /// <inheritdoc/>
-    public Vector<T>? AdaptedSupportFeatures => _setEncodedFeatures;
-
-    /// <inheritdoc/>
-    public Vector<T>? ParameterModulationFactors => _modulationFactors;
-
-    public SetFeatModel(
-        IFullModel<T, TInput, TOutput> model,
-        Vector<T> backboneParams,
-        Vector<T>? setEncodedFeatures,
-        Vector<T>? modulationFactors)
-    {
-        // Predict pushes the adapted parameters into this model, so it is a copy: holding the meta-learner's
-        // MetaModel would let every prediction overwrite the meta-model.
-        _model = (model ?? throw new ArgumentNullException(nameof(model))).Clone();
-        _backboneParams = backboneParams;
-        _setEncodedFeatures = setEncodedFeatures;
-        _modulationFactors = modulationFactors;
-    }
-
-    /// <inheritdoc/>
-    public TOutput Predict(TInput input)
-    {
-        if (_modulationFactors != null && _modulationFactors.Length > 0)
-        {
-            var modulatedParams = ParameterModulation.Apply(AiDotNetEngine.Current, _backboneParams, _modulationFactors);
-            InterfaceGuard.Parameterizable(_model).SetParameters(modulatedParams);
-        }
-        else
-        {
-            InterfaceGuard.Parameterizable(_model).SetParameters(_backboneParams);
-        }
-        return _model.Predict(input);
-    }
-
-    /// <summary>Training not supported on adapted models.</summary>
-    public void Train(TInput inputs, TOutput targets) =>
-        throw new NotSupportedException("Adapted meta-learning models do not support direct training. Use the meta-learning algorithm's MetaTrain method instead.");
-
-    /// <inheritdoc/>
-    public ModelMetadata<T> GetModelMetadata() => Metadata;
+    private Tensor<T> AdaptedHead(FewShotSupport<T> support, Tensor<T> query)
+        => TrainingHead(support, query);
 }

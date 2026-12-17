@@ -1,3 +1,5 @@
+﻿using AiDotNet.Tensors.Engines.Autodiff;
+using System.Linq;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
@@ -113,69 +115,9 @@ public partial class EPNetAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
     }
 
     /// <summary>
-    /// Performs embedding propagation on a feature vector using a proper kNN similarity graph.
-    /// Builds pairwise distance matrix, selects k-nearest neighbors by feature similarity,
-    /// constructs a normalized adjacency matrix, and iteratively diffuses features.
+    /// Trains the embedding network through the algorithm's head: each episode's queries are scored against its
+    /// support set and the query cross-entropy is backpropagated into the network.
     /// </summary>
-    /// <param name="features">Concatenated features for all examples.</param>
-    /// <returns>Propagated (smoothed) features.</returns>
-    private Vector<T> PropagateEmbeddings(Vector<T> features)
-    {
-        int n = features.Length;
-        if (n < 2) return features;
-
-        int k = Math.Min(_epnetOptions.NumNeighbors, n - 1);
-        double alpha = _epnetOptions.PropagationAlpha;
-        var square = new[] { n, n };
-
-        // Step 1: Compute pairwise squared distances between all feature elements
-        var column = Engine.Reshape(Tensor<T>.FromVector(features).Cast<double>(), new[] { n, 1 });
-        var distances = Engine.TensorSquare(Engine.TensorSubtract(
-            Engine.TensorBroadcastTo(column, square),
-            Engine.TensorBroadcastTo(Engine.Reshape(column, new[] { 1, n }), square)));
-
-        // Step 2: Build kNN adjacency matrix W using feature similarity, with the median distance over distinct
-        // pairs (i < j) as the adaptive RBF bandwidth
-        var upper = new List<int>(n * (n - 1) / 2);
-        for (int i = 0; i < n; i++)
-            for (int j = i + 1; j < n; j++)
-                upper.Add(i * n + j);
-        var pairDistances = Engine.TensorIndexSelect(
-            Engine.Reshape(distances, new[] { n * n }), new Tensor<int>(upper.ToArray(), new[] { upper.Count }), 0);
-        double medianDist = Engine.TensorSort(pairDistances, 0, false).Values[upper.Count / 2];
-        double sigma2 = Math.Max(medianDist, 1e-10);
-
-        // Each node links to its k nearest other nodes (distance, then index), symmetrized, with RBF weights
-        var rbf = Engine.TensorExp(Engine.TensorMultiplyScalar(
-            distances, -1.0 / (2.0 * sigma2)));
-        var W = Engine.TensorMultiply(NearestNeighborGraph.SymmetricNearestMask(Engine, distances, k), rbf);
-
-        // Step 3: Compute degree matrix D and normalized adjacency S = D^(-1/2) W D^(-1/2)
-        var degree = Engine.ReduceSum(W, new[] { 1 }, true);
-        var connected = Engine.TensorGreaterThan(degree, 1e-10);
-        var invSqrtDegree = Engine.TensorWhere(connected,
-            Engine.TensorDivide(Engine.TensorOnesLike(degree),
-                Engine.TensorSqrt(Engine.TensorWhere(connected, degree, Engine.TensorOnesLike(degree)))),
-            Engine.TensorZerosLike(degree));
-        var S = Engine.TensorMultiply(Engine.TensorMultiply(
-            Engine.TensorBroadcastTo(invSqrtDegree, square), W),
-            Engine.TensorBroadcastTo(Engine.Reshape(invSqrtDegree, new[] { 1, n }), square));
-
-        // Step 4: Iterative feature propagation: z_prop = alpha * S @ z_prop + (1-alpha) * z_original
-        var wideFeatures = Tensor<T>.FromVector(features).Cast<double>().ToVector();
-        var anchor = Engine.Multiply(wideFeatures, 1.0 - alpha);
-        var propagated = wideFeatures.Clone();
-        for (int iter = 0; iter < _epnetOptions.PropagationIterations; iter++)
-        {
-            var aggregated = Engine.Reshape(
-                Engine.TensorMatMul(S, Engine.Reshape(Tensor<double>.FromVector(propagated), new[] { n, 1 })), new[] { n });
-            propagated = Engine.Add(Engine.Multiply(aggregated.ToVector(), alpha), anchor);
-        }
-
-        return Tensor<double>.FromVector(propagated).Cast<T>().ToVector();
-    }
-
-    /// <inheritdoc/>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)
     {
         var metaGradients = new List<Vector<T>>();
@@ -185,153 +127,29 @@ public partial class EPNetAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
         foreach (var task in taskBatch.Tasks)
         {
             ParamModel.SetParameters(initParams);
-
-            // Extract support and query features, propagate on joint graph
-            var supportFeatures = ConvertToVector(MetaModel.Predict(task.SupportInput));
-            var queryFeatures = ConvertToVector(MetaModel.Predict(task.QueryInput));
-
-            int supportLen = supportFeatures?.Length ?? 0;
-            int queryLen = queryFeatures?.Length ?? 0;
-
-            // Run embedding propagation to compute modulation factor
-            if (supportFeatures is not null && queryFeatures is not null && supportLen > 0 && queryLen > 0)
-            {
-                var combined = Vector<T>.Concatenate(supportFeatures, queryFeatures);
-
-                var propagated = PropagateEmbeddings(combined);
-
-                // Compute modulation from propagation effect on features
-                ParameterModulation.ScaleByMeanClampedRatio(Engine, ParamModel, combined, propagated, 0.5, 2.0, 1e-10);
-            }
-
-            var queryLoss = ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput);
-            losses.Add(queryLoss);
-            metaGradients.Add(ClipGradients(ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput)));
+            var (loss, gradient) = FewShotHeadEpisode(task, TrainingHead);
+            losses.Add(loss);
+            metaGradients.Add(ClipGradients(gradient));
         }
 
         ApplyOuterUpdate(initParams, metaGradients, _epnetOptions.OuterLearningRate);
-
         return ComputeMean(losses);
     }
 
-    /// <inheritdoc/>
+    /// <summary>
+    /// Adapts by storing the support embeddings; the adapted model applies <see cref="AdaptedHead"/> to the query
+    /// embeddings, one score column per support class.
+    /// </summary>
     public override IModel<TInput, TOutput, ModelMetadata<T>> Adapt(IMetaLearningTask<T, TInput, TOutput> task)
     {
-        var currentParams = ParamModel.GetParameters();
-
-        // Extract support and query features
-        var supportPred = MetaModel.Predict(task.SupportInput);
-        var supportFeatures = ConvertToVector(supportPred);
-        var queryPred = MetaModel.Predict(task.QueryInput);
-        var queryFeatures = ConvertToVector(queryPred);
-
-        // Transductive propagation: concatenate support + query onto a single graph,
-        // propagate features jointly, then split back. This is the core EPNet insight:
-        // query features benefit from support features and vice versa.
-        Vector<T>? propagatedSupport = null;
-        Vector<T>? propagatedQuery = null;
-
-        int supportLen = supportFeatures?.Length ?? 0;
-        int queryLen = queryFeatures?.Length ?? 0;
-
-        if (supportLen > 0 || queryLen > 0)
-        {
-            // Concatenate support + query into a single feature vector (a missing set contributes nothing)
-            var combined = Vector<T>.Concatenate(
-                supportFeatures ?? new Vector<T>(0), queryFeatures ?? new Vector<T>(0));
-
-            // Propagate on the joint graph
-            var propagated = PropagateEmbeddings(combined);
-
-            // Split back into support and query portions
-            if (supportLen > 0)
-            {
-                propagatedSupport = propagated.GetSubVector(0, supportLen);
-            }
-            if (queryLen > 0)
-            {
-                propagatedQuery = propagated.GetSubVector(supportLen, queryLen);
-            }
-        }
-
-        // Compute feature-delta modulation: how much propagation changed support features
-        // Use this to create a task-specific parameter perturbation
-        Vector<T>? modulationFactors = null;
-        if (propagatedSupport != null && supportFeatures != null && supportLen > 0)
-        {
-            // Compute relative change: propagated / raw (clamped to avoid extreme values)
-            modulationFactors = ParameterModulation.MeanClampedRatio(Engine, supportFeatures, propagatedSupport, 0.5, 2.0, 1e-10)
-                ?? new Vector<T>(new[] { NumOps.One });
-        }
-
-        return new EPNetModel<T, TInput, TOutput>(
-            MetaModel, currentParams, propagatedSupport, propagatedQuery, modulationFactors);
+        if (task == null) throw new ArgumentNullException(nameof(task));
+        return new FewShotHeadModel<T, TInput, TOutput>(MetaModel, task.SupportInput, task.SupportOutput, AdaptedHead);
     }
 
-}
+    /// <summary>Training uses the centroid distances; adaptation propagates the support labels over the k-NN graph (Rodriguez et al. 2020).</summary>
+    private Tensor<T> TrainingHead(FewShotSupport<T> support, Tensor<T> query)
+        => FewShotHeads<T>.NegativeSquaredDistance(query, support.Prototypes());
 
-/// <summary>Adapted model wrapper for EPNet with embedding propagation.</summary>
-/// <remarks>
-/// <para><b>For Beginners:</b> This model uses features that have been smoothed
-/// by propagation across a similarity graph, where nearby examples share
-/// information to produce more consistent and discriminative embeddings.
-/// </para>
-/// </remarks>
-internal class EPNetModel<T, TInput, TOutput> : IModel<TInput, TOutput, ModelMetadata<T>>, IAdaptedMetaModel<T>
-{
-    private readonly IFullModel<T, TInput, TOutput> _model;
-    private readonly Vector<T> _backboneParams;
-    private readonly Vector<T>? _propagatedSupport;
-    private readonly Vector<T>? _propagatedQuery;
-    // Not readonly: a readonly Vector<T> field is not persisted by the generated model state, and these
-    // factors belong in the adapted model's checkpoint as the double[] they replace did.
-    private Vector<T>? _modulationFactors;
-
-    /// <inheritdoc/>
-    public ModelMetadata<T> Metadata { get; } = new ModelMetadata<T>();
-
-    /// <inheritdoc/>
-    public Vector<T>? AdaptedSupportFeatures => _propagatedSupport;
-
-    /// <inheritdoc/>
-    public Vector<T>? ParameterModulationFactors => _modulationFactors;
-
-    public EPNetModel(
-        IFullModel<T, TInput, TOutput> model,
-        Vector<T> backboneParams,
-        Vector<T>? propagatedSupport,
-        Vector<T>? propagatedQuery,
-        Vector<T>? modulationFactors)
-    {
-        // Predict pushes the adapted parameters into this model, so it is a copy: holding the meta-learner's
-        // MetaModel would let every prediction overwrite the meta-model.
-        _model = (model ?? throw new ArgumentNullException(nameof(model))).Clone();
-        _backboneParams = backboneParams;
-        _propagatedSupport = propagatedSupport;
-        _propagatedQuery = propagatedQuery;
-        _modulationFactors = modulationFactors;
-    }
-
-    /// <inheritdoc/>
-    public TOutput Predict(TInput input)
-    {
-        if (_modulationFactors != null && _modulationFactors.Length > 0)
-        {
-            // Apply propagation-derived parameter modulation
-            var modulatedParams = ParameterModulation.Apply(AiDotNetEngine.Current, _backboneParams, _modulationFactors);
-            InterfaceGuard.Parameterizable(_model).SetParameters(modulatedParams);
-        }
-        else
-        {
-            InterfaceGuard.Parameterizable(_model).SetParameters(_backboneParams);
-        }
-        return _model.Predict(input);
-    }
-
-    /// <summary>Training not supported on adapted models.</summary>
-    public void Train(TInput inputs, TOutput targets) =>
-        throw new NotSupportedException("Adapted meta-learning models do not support direct training. Use the meta-learning algorithm's MetaTrain method instead.");
-
-    /// <inheritdoc/>
-    public ModelMetadata<T> GetModelMetadata() => Metadata;
+    private Tensor<T> AdaptedHead(FewShotSupport<T> support, Tensor<T> query)
+        => FewShotHeads<T>.LabelPropagation(support, query, _epnetOptions.NumNeighbors, _epnetOptions.PropagationAlpha, 20);
 }

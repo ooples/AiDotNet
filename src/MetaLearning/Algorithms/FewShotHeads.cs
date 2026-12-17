@@ -225,6 +225,71 @@ internal static class FewShotHeads<T>
         return LogitsOf(query);
     }
 
+    /// <summary>
+    /// Attention over the labelled support set (Vinyals et al. 2016, eq. 1): <c>log(softmax_j(scale * cos(q, s_j)) Y)</c>,
+    /// the log of the attention-weighted vote of the support labels.
+    /// </summary>
+    internal static Tensor<T> AttentionOverSupport(FewShotSupport<T> support, Tensor<T> query, double scale)
+    {
+        var engine = Engine;
+        var attention = engine.Softmax(Cosine(query, support.Embeddings, scale), axis: 1);
+        var votes = engine.TensorMatMul(attention, support.OneHot);
+        return engine.TensorLog(engine.TensorClampMin(votes, Ops.FromDouble(1e-12)));
+    }
+
+    /// <summary>
+    /// Gaussian-process regression onto the one-hot support labels with an RBF kernel
+    /// <c>k(a, b) = exp(-||a - b||^2 / (2 l^2))</c> (Patacchiola et al. 2020): the predictive mean
+    /// <c>K_qs (K_ss + noise I)^-1 Y</c>, used as the class scores.
+    /// </summary>
+    internal static Tensor<T> GaussianProcess(FewShotSupport<T> support, Tensor<T> query, double lengthScale, double noise, double scale)
+    {
+        var engine = Engine;
+        double gamma = 1.0 / (2 * Math.Max(lengthScale * lengthScale, 1e-12));
+        var kernel = engine.TensorExp(engine.TensorMultiplyScalar(
+            NegativeSquaredDistance(support.Embeddings, support.Embeddings), Ops.FromDouble(gamma)));
+        var cross = engine.TensorExp(engine.TensorMultiplyScalar(
+            NegativeSquaredDistance(query, support.Embeddings), Ops.FromDouble(gamma)));
+        var (dual, _) = ConvexBaseLearners<T>.SolveRidgeDual(kernel, support.OneHot, Math.Max(noise, 1e-8));
+        return engine.TensorMultiplyScalar(engine.TensorMatMul(cross, dual), Ops.FromDouble(scale));
+    }
+
+    /// <summary>
+    /// Transductive label propagation (Zhou et al. 2004; Liu et al. 2019): over the support and query rows, a
+    /// symmetrically normalized k-NN Gaussian affinity <c>S</c> spreads the labels by <c>F = alpha S F + (1 - alpha) Y</c>
+    /// (iterated to its fixed point). Returns <c>log</c> of the normalized query scores.
+    /// </summary>
+    internal static Tensor<T> LabelPropagation(FewShotSupport<T> support, Tensor<T> query, int neighbours, double alpha, int iterations)
+    {
+        var engine = Engine;
+        int n = support.Embeddings.Shape[0];
+        int m = query.Shape[0];
+        var all = engine.TensorConcatenate(new[] { support.Embeddings, query }, 0);
+        int total = n + m;
+        var distances = NegativeSquaredDistance(all, all);
+        var meanDistance = Ops.ToDouble(engine.TensorMean(engine.TensorNegate(distances)));
+        var gaussian = engine.TensorExp(engine.TensorMultiplyScalar(distances, Ops.FromDouble(1.0 / Math.Max(meanDistance, 1e-12))));
+        var mask = KnnAffinity(all, Math.Min(neighbours, total - 1));
+        var weights = engine.TensorMultiply(gaussian, mask);
+        var degree = engine.TensorSqrt(engine.TensorClampMin(engine.ReduceSum(weights, new[] { 1 }, keepDims: true), Ops.FromDouble(1e-12)));
+        var normalized = engine.TensorDivide(
+            engine.TensorDivide(weights, engine.TensorBroadcastTo(degree, weights.Shape)),
+            engine.TensorBroadcastTo(engine.TensorTranspose(degree), weights.Shape));
+        var seeds = engine.TensorConcatenate(new[] { support.OneHot, new Tensor<T>(new[] { m, support.Classes }) }, 0);
+        var scores = seeds;
+        for (int t = 0; t < iterations; t++)
+        {
+            scores = engine.TensorAdd(
+                engine.TensorMultiplyScalar(engine.TensorMatMul(normalized, scores), Ops.FromDouble(alpha)),
+                engine.TensorMultiplyScalar(seeds, Ops.FromDouble(1 - alpha)));
+        }
+
+        var queryScores = engine.TensorSlice(scores, new[] { n, 0 }, new[] { m, support.Classes });
+        var rowSums = engine.TensorClampMin(engine.ReduceSum(queryScores, new[] { 1 }, keepDims: true), Ops.FromDouble(1e-12));
+        return engine.TensorLog(engine.TensorClampMin(
+            engine.TensorDivide(queryScores, engine.TensorBroadcastTo(rowSums, queryScores.Shape)), Ops.FromDouble(1e-12)));
+    }
+
     /// <summary>Binary symmetric k-NN affinity between the rows (no self loops), <c>[m, m]</c>.</summary>
     private static Tensor<T> KnnAffinity(Tensor<T> rows, int k)
     {

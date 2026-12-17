@@ -1,3 +1,5 @@
+﻿using AiDotNet.Tensors.Engines.Autodiff;
+using System.Linq;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
@@ -128,7 +130,10 @@ public partial class CAMLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
         }
     }
 
-    /// <inheritdoc/>
+    /// <summary>
+    /// Trains the embedding network through the algorithm's head: each episode's queries are scored against its
+    /// support set and the query cross-entropy is backpropagated into the network.
+    /// </summary>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)
     {
         var metaGradients = new List<Vector<T>>();
@@ -138,173 +143,29 @@ public partial class CAMLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
         foreach (var task in taskBatch.Tasks)
         {
             ParamModel.SetParameters(initParams);
-            var queryLoss = ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput);
-            losses.Add(queryLoss);
-
-            if (!_camlOptions.FreezeBackbone)
-            {
-                metaGradients.Add(ClipGradients(ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput)));
-            }
+            var (loss, gradient) = FewShotHeadEpisode(task, TrainingHead);
+            losses.Add(loss);
+            metaGradients.Add(ClipGradients(gradient));
         }
 
-        // Update backbone only if not frozen
-        if (!_camlOptions.FreezeBackbone && metaGradients.Count > 0)
-        {
-            ParamModel.SetParameters(initParams);
-            var avgGrad = AverageVectors(metaGradients);
-            ParamModel.SetParameters(ApplyOuterGradients(initParams, avgGrad, _camlOptions.OuterLearningRate));
-        }
-
-        // Update context module via SPSA
-        UpdateAuxiliaryParamsSPSA(taskBatch, ref _contextParams, _camlOptions.OuterLearningRate, ComputeAuxLoss);
-
+        ApplyOuterUpdate(initParams, metaGradients, _camlOptions.OuterLearningRate);
         return ComputeMean(losses);
     }
 
     /// <summary>
-    /// Computes the average loss over a task batch using the context module.
-    /// Called by SPSA to measure how perturbed context params affect loss.
+    /// Adapts by storing the support embeddings; the adapted model applies <see cref="AdaptedHead"/> to the query
+    /// embeddings, one score column per support class.
     /// </summary>
-    private double ComputeAuxLoss(TaskBatch<T, TInput, TOutput> taskBatch)
-    {
-        var initParams = ParamModel.GetParameters();
-        double totalLoss = 0;
-
-        foreach (var task in taskBatch.Tasks)
-        {
-            ParamModel.SetParameters(initParams);
-
-            var supportPred = MetaModel.Predict(task.SupportInput);
-            var supportFeatures = ConvertToVector(supportPred);
-            var adaptedPrototypes = ApplyContextModule(supportFeatures);
-
-            if (supportFeatures != null && adaptedPrototypes != null)
-            {
-                var ratio = ParameterModulation.MeanClampedRatio(Engine, supportFeatures, adaptedPrototypes, 0.5, 2.0, 1e-10);
-                if (ratio is not null)
-                {
-                    var currentParams = ParamModel.GetParameters();
-                    ParamModel.SetParameters(ParameterModulation.Apply(Engine, currentParams, ratio));
-                }
-            }
-
-            var queryPred = MetaModel.Predict(task.QueryInput);
-            totalLoss += NumOps.ToDouble(ComputeLossFromOutput(queryPred, task.QueryOutput));
-        }
-
-        ParamModel.SetParameters(initParams);
-        return totalLoss / Math.Max(taskBatch.Tasks.Length, 1);
-    }
-
-    /// <summary>
-    /// Applies the context module to adapt prototypes based on the support set context.
-    /// </summary>
-    /// <param name="supportFeatures">Support set features (prototypes).</param>
-    /// <returns>Context-adapted prototypes.</returns>
-    private Vector<T>? ApplyContextModule(Vector<T>? supportFeatures)
-    {
-        if (supportFeatures == null || supportFeatures.Length == 0)
-            return supportFeatures;
-
-        int n = supportFeatures.Length;
-
-        // Aggregate support features into a context vector (mean pooling)
-        T contextMean = Engine.Mean(supportFeatures);
-
-        // Each feature reads four context parameters in order - gate weight, gate bias, projection weight,
-        // projection bias - and once the parameters run out every read takes its default (0.01, 0, 0.01, 0).
-        T small = NumOps.FromDouble(0.01);
-        var table = ParameterModulation.DefaultedTable(
-            Engine, _contextParams, n, new Vector<T>(new[] { small, NumOps.Zero, small, NumOps.Zero }));
-        Vector<T> Column(int column) => ParameterModulation.Column(Engine, table, column);
-
-        // Context gate: sigmoid(w * context + b)
-        var gate = Engine.Sigmoid(Engine.Add(Engine.Multiply(Column(0), contextMean), Column(1)));
-
-        // Context-adapted feature: gate * projection(feature) + (1-gate) * feature = f + gate * (projection - f)
-        var projected = Engine.Add(Engine.Multiply(supportFeatures, Column(2)), Column(3));
-        return Engine.Add(supportFeatures, Engine.Multiply(gate, Engine.Subtract(projected, supportFeatures)));
-    }
-
-    /// <inheritdoc/>
     public override IModel<TInput, TOutput, ModelMetadata<T>> Adapt(IMetaLearningTask<T, TInput, TOutput> task)
     {
-        var currentParams = ParamModel.GetParameters();
-
-        // Extract support features
-        var supportPred = MetaModel.Predict(task.SupportInput);
-        var supportFeatures = ConvertToVector(supportPred);
-
-        // Apply context module to adapt prototypes
-        var adaptedPrototypes = ApplyContextModule(supportFeatures);
-
-        // Compute modulation factors from adapted vs raw prototypes
-        Vector<T>? modulationFactors = null;
-        if (supportFeatures != null && adaptedPrototypes != null)
-        {
-            modulationFactors = ParameterModulation.MeanClampedRatio(Engine, supportFeatures, adaptedPrototypes, 0.5, 2.0, 1e-10);
-        }
-
-        return new CAMLModel<T, TInput, TOutput>(MetaModel, currentParams, adaptedPrototypes, modulationFactors);
+        if (task == null) throw new ArgumentNullException(nameof(task));
+        return new FewShotHeadModel<T, TInput, TOutput>(MetaModel, task.SupportInput, task.SupportOutput, AdaptedHead);
     }
 
-}
+    /// <summary>Attention from each query over the labelled support examples, voting with their labels.</summary>
+    private Tensor<T> TrainingHead(FewShotSupport<T> support, Tensor<T> query)
+        => FewShotHeads<T>.AttentionOverSupport(support, query, 10.0);
 
-/// <summary>Adapted model wrapper for CAML with context-adapted prototypes.</summary>
-/// <remarks>
-/// <para><b>For Beginners:</b> This model uses prototypes that have been adapted
-/// by a lightweight context module. The frozen backbone provides rich features,
-/// and the context module adjusts prototypes based on the specific task context.
-/// </para>
-/// </remarks>
-internal class CAMLModel<T, TInput, TOutput> : IModel<TInput, TOutput, ModelMetadata<T>>, IAdaptedMetaModel<T>
-{
-    private readonly IFullModel<T, TInput, TOutput> _model;
-    private readonly Vector<T> _backboneParams;
-    private readonly Vector<T>? _adaptedPrototypes;
-    // Not readonly: a readonly Vector<T> field is not persisted by the generated model state, and these
-    // factors belong in the adapted model's checkpoint as the double[] they replace did.
-    private Vector<T>? _modulationFactors;
-
-    /// <inheritdoc/>
-    public Vector<T>? AdaptedSupportFeatures => _adaptedPrototypes;
-
-    /// <inheritdoc/>
-    public Vector<T>? ParameterModulationFactors => _modulationFactors;
-
-    /// <inheritdoc/>
-    public ModelMetadata<T> Metadata { get; } = new ModelMetadata<T>();
-
-    public CAMLModel(IFullModel<T, TInput, TOutput> model, Vector<T> backboneParams,
-        Vector<T>? adaptedPrototypes, Vector<T>? modulationFactors)
-    {
-        // Predict pushes the adapted parameters into this model, so it is a copy: holding the meta-learner's
-        // MetaModel would let every prediction overwrite the meta-model.
-        _model = (model ?? throw new ArgumentNullException(nameof(model))).Clone();
-        _backboneParams = backboneParams;
-        _adaptedPrototypes = adaptedPrototypes;
-        _modulationFactors = modulationFactors;
-    }
-
-    /// <inheritdoc/>
-    public TOutput Predict(TInput input)
-    {
-        if (_modulationFactors != null && _modulationFactors.Length > 0)
-        {
-            var modulated = ParameterModulation.Apply(AiDotNetEngine.Current, _backboneParams, _modulationFactors);
-            InterfaceGuard.Parameterizable(_model).SetParameters(modulated);
-        }
-        else
-        {
-            InterfaceGuard.Parameterizable(_model).SetParameters(_backboneParams);
-        }
-        return _model.Predict(input);
-    }
-
-    /// <summary>Training not supported on adapted models.</summary>
-    public void Train(TInput inputs, TOutput targets) =>
-        throw new NotSupportedException("Adapted meta-learning models do not support direct training. Use the meta-learning algorithm's MetaTrain method instead.");
-
-    /// <inheritdoc/>
-    public ModelMetadata<T> GetModelMetadata() => Metadata;
+    private Tensor<T> AdaptedHead(FewShotSupport<T> support, Tensor<T> query)
+        => TrainingHead(support, query);
 }

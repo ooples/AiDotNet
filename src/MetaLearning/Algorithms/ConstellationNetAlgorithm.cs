@@ -1,3 +1,5 @@
+﻿using AiDotNet.Tensors.Engines.Autodiff;
+using System.Linq;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
@@ -154,7 +156,10 @@ public partial class ConstellationNetAlgorithm<T, TInput, TOutput> : MetaLearner
             _relationParams[i] = NumOps.FromDouble((RandomGenerator.NextDouble() - 0.5) * 2.0 * scale);
     }
 
-    /// <inheritdoc/>
+    /// <summary>
+    /// Trains the embedding network through the algorithm's head: each episode's queries are scored against its
+    /// support set and the query cross-entropy is backpropagated into the network.
+    /// </summary>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)
     {
         var metaGradients = new List<Vector<T>>();
@@ -164,226 +169,29 @@ public partial class ConstellationNetAlgorithm<T, TInput, TOutput> : MetaLearner
         foreach (var task in taskBatch.Tasks)
         {
             ParamModel.SetParameters(initParams);
-            var queryLoss = ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput);
-            losses.Add(queryLoss);
-            metaGradients.Add(ClipGradients(ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput)));
+            var (loss, gradient) = FewShotHeadEpisode(task, TrainingHead);
+            losses.Add(loss);
+            metaGradients.Add(ClipGradients(gradient));
         }
 
-        // Update backbone
         ApplyOuterUpdate(initParams, metaGradients, _constellationOptions.OuterLearningRate);
-
-        // Update part detector and relation module via multi-sample SPSA
-        UpdateAuxiliaryParamsSPSA(taskBatch, ref _partDetectorParams, _constellationOptions.OuterLearningRate, ComputeAuxLoss);
-        if (_constellationOptions.UseSpatialRelations)
-            UpdateAuxiliaryParamsSPSA(taskBatch, ref _relationParams, _constellationOptions.OuterLearningRate, ComputeAuxLoss);
-
         return ComputeMean(losses);
     }
 
     /// <summary>
-    /// Computes the average loss over a task batch using part detection and constellation scoring.
-    /// Called by SPSA to measure how perturbed part/relation params affect loss.
+    /// Adapts by storing the support embeddings; the adapted model applies <see cref="AdaptedHead"/> to the query
+    /// embeddings, one score column per support class.
     /// </summary>
-    private double ComputeAuxLoss(TaskBatch<T, TInput, TOutput> taskBatch)
-    {
-        var initParams = ParamModel.GetParameters();
-        double totalLoss = 0;
-
-        foreach (var task in taskBatch.Tasks)
-        {
-            ParamModel.SetParameters(initParams);
-
-            var supportPred = MetaModel.Predict(task.SupportInput);
-            var supportFeatures = ConvertToVector(supportPred);
-            var detectedParts = DetectParts(supportFeatures);
-            var adaptedFeatures = _constellationOptions.UseSpatialRelations
-                ? ComputeConstellationScores(detectedParts) ?? detectedParts
-                : detectedParts;
-
-            if (adaptedFeatures != null && supportFeatures != null && supportFeatures.Length > 0)
-            {
-                ParameterModulation.ScaleByMeanClampedRatio(Engine, ParamModel, supportFeatures, adaptedFeatures, 0.5, 2.0, 1e-10);
-            }
-
-            var queryPred = MetaModel.Predict(task.QueryInput);
-            totalLoss += NumOps.ToDouble(ComputeLossFromOutput(queryPred, task.QueryOutput));
-        }
-
-        ParamModel.SetParameters(initParams);
-        return totalLoss / Math.Max(taskBatch.Tasks.Length, 1);
-    }
-
-    /// <summary>
-    /// Detects K discriminative parts from features using attention-based selection.
-    /// Each part attends over all feature positions and produces a weighted aggregation.
-    /// </summary>
-    /// <param name="features">Raw features from the backbone.</param>
-    /// <returns>Vector of K part features, one per detected part.</returns>
-    private Vector<T>? DetectParts(Vector<T>? features)
-    {
-        if (features == null || features.Length == 0)
-            return features;
-
-        int numParts = _constellationOptions.NumParts;
-        int n = features.Length;
-        if (numParts <= 0) return new Vector<T>(0);
-
-        // Each part reads n attention weights then one bias from the detector parameters, cyclically:
-        // row k of the [numParts, n + 1] table is part k's weights followed by its bias.
-        var table = ParameterModulation.Table(Engine, _partDetectorParams, numParts, n + 1);
-        var weights = ParameterModulation.Columns(Engine, table, 0, n);
-        var bias = ParameterModulation.Column(Engine, table, n);
-
-        // Attention scores s[k, i] = f_i * w[k, i], then a max-shifted softmax over positions.
-        var f = Engine.Reshape(Tensor<T>.FromVector(features), new[] { 1, n });
-        var scores = Engine.TensorMultiply(weights, Engine.TensorBroadcastTo(f, new[] { numParts, n }));
-        var maxScore = Engine.TensorBroadcastTo(Engine.ReduceMax(scores, new[] { 1 }, true), new[] { numParts, n });
-        var exps = Engine.TensorExp(Engine.TensorMin(Engine.TensorSubtract(scores, maxScore), NumOps.FromDouble(10.0)));
-        var sumExp = Engine.TensorMax(Engine.ReduceSum(exps, new[] { 1 }, false), NumOps.FromDouble(1e-10));
-
-        // Part feature = attention-weighted aggregate of the features plus the part bias.
-        var weighted = Engine.Reshape(
-            Engine.TensorMatMul(exps, Engine.Reshape(f, new[] { n, 1 })), new[] { numParts });
-        return Engine.Add(Engine.TensorDivide(weighted, sumExp).ToVector(), bias);
-    }
-
-    /// <summary>
-    /// Computes constellation scores: pairwise spatial relationships between detected parts.
-    /// Each part's representation is enriched with learned relational context from all other parts.
-    /// </summary>
-    /// <param name="parts">Detected part features.</param>
-    /// <returns>Parts enriched with pairwise relational context.</returns>
-    private Vector<T>? ComputeConstellationScores(Vector<T>? parts)
-    {
-        if (parts == null || parts.Length < 2 || !_constellationOptions.UseSpatialRelations)
-            return parts;
-
-        int K = parts.Length;
-
-        // Each part i reads K - 1 relation weights (for j != i, in order) then one bias, cyclically: row i of the
-        // [K, K] table. Spreading row i's weights over columns j != i gives the relation matrix W, zero on the
-        // diagonal.
-        var table = ParameterModulation.Table(Engine, _relationParams, K, K);
-        var spread = new int[K * K];
-        for (int i = 0; i < K; i++)
-        {
-            for (int j = 0; j < K; j++)
-            {
-                spread[i * K + j] = i * K + (j < i ? j : Math.Max(j - 1, 0));
-            }
-        }
-
-        var diagonal = Engine.Reshape(Engine.TensorEye<T>(K), new[] { K * K });
-        var relation = Engine.TensorMultiply(
-            Engine.TensorIndexSelect(Engine.Reshape(table, new[] { K * K }), new Tensor<int>(spread, new[] { K * K }), 0),
-            Engine.TensorSubtract(Engine.TensorOnesLike(diagonal), diagonal));
-        var bias = ParameterModulation.Column(Engine, table, K - 1);
-
-        // relSum_i = sum_j W[i, j] * (p_i - p_j)^2 (a learned distance-like relation), then a tanh gate.
-        var p = Engine.Reshape(Tensor<T>.FromVector(parts), new[] { K, 1 });
-        var diff = Engine.TensorSubtract(
-            Engine.TensorBroadcastTo(p, new[] { K, K }),
-            Engine.TensorBroadcastTo(Engine.Reshape(p, new[] { 1, K }), new[] { K, K }));
-        var relSum = Engine.ReduceSum(
-            Engine.TensorMultiply(Engine.Reshape(relation, new[] { K, K }), Engine.TensorSquare(diff)), new[] { 1 }, false);
-        return Engine.Add(parts, Engine.Tanh(Engine.Add(relSum.ToVector(), bias)));
-    }
-
-    /// <inheritdoc/>
     public override IModel<TInput, TOutput, ModelMetadata<T>> Adapt(IMetaLearningTask<T, TInput, TOutput> task)
     {
-        var currentParams = ParamModel.GetParameters();
-
-        // Extract support features
-        var supportPred = MetaModel.Predict(task.SupportInput);
-        var supportFeatures = ConvertToVector(supportPred);
-
-        // Detect discriminative parts from support features
-        var detectedParts = DetectParts(supportFeatures);
-
-        // Compute constellation (pairwise spatial relationships between parts)
-        Vector<T>? constellation = null;
-        if (_constellationOptions.UseSpatialRelations)
-            constellation = ComputeConstellationScores(detectedParts);
-
-        // Compute feature-delta modulation from part detection + constellation
-        Vector<T>? modulationFactors = null;
-        var adaptedFeatures = constellation ?? detectedParts;
-        if (adaptedFeatures != null && supportFeatures != null && supportFeatures.Length > 0)
-        {
-            modulationFactors = ParameterModulation.MeanClampedRatio(Engine, supportFeatures, adaptedFeatures, 0.5, 2.0, 1e-10)
-                ?? new Vector<T>(new[] { NumOps.One });
-        }
-
-        return new ConstellationNetModel<T, TInput, TOutput>(
-            MetaModel, currentParams, detectedParts, constellation, modulationFactors);
+        if (task == null) throw new ArgumentNullException(nameof(task));
+        return new FewShotHeadModel<T, TInput, TOutput>(MetaModel, task.SupportInput, task.SupportOutput, AdaptedHead);
     }
 
-}
+    /// <summary>Scaled cosine similarity to the class prototypes.</summary>
+    private Tensor<T> TrainingHead(FewShotSupport<T> support, Tensor<T> query)
+        => FewShotHeads<T>.Cosine(query, support.Prototypes(), 10.0);
 
-/// <summary>Adapted model wrapper for ConstellationNet with part-based constellation matching.</summary>
-/// <remarks>
-/// <para><b>For Beginners:</b> This model stores detected parts and their constellation
-/// (spatial relationship structure). During classification, query examples can be compared
-/// against support classes not just by overall similarity, but by matching specific parts
-/// and checking whether their spatial arrangement is consistent.
-/// </para>
-/// <para><b>Thread Safety:</b> This class is NOT thread-safe. Predict mutates the shared
-/// model's parameters via SetParameters. Callers must ensure single-threaded access.</para>
-/// </remarks>
-internal class ConstellationNetModel<T, TInput, TOutput> : IModel<TInput, TOutput, ModelMetadata<T>>, IAdaptedMetaModel<T>
-{
-    private readonly IFullModel<T, TInput, TOutput> _model;
-    private readonly Vector<T> _backboneParams;
-    private readonly Vector<T>? _detectedParts;
-    private readonly Vector<T>? _constellation;
-    // Not readonly: a readonly Vector<T> field is not persisted by the generated model state, and these
-    // factors belong in the adapted model's checkpoint as the double[] they replace did.
-    private Vector<T>? _modulationFactors;
-
-    /// <inheritdoc/>
-    public ModelMetadata<T> Metadata { get; } = new ModelMetadata<T>();
-
-    /// <inheritdoc/>
-    public Vector<T>? AdaptedSupportFeatures => _constellation ?? _detectedParts;
-
-    /// <inheritdoc/>
-    public Vector<T>? ParameterModulationFactors => _modulationFactors;
-
-    public ConstellationNetModel(
-        IFullModel<T, TInput, TOutput> model,
-        Vector<T> backboneParams,
-        Vector<T>? detectedParts,
-        Vector<T>? constellation,
-        Vector<T>? modulationFactors)
-    {
-        // Predict pushes the adapted parameters into this model, so it is a copy: holding the meta-learner's
-        // MetaModel would let every prediction overwrite the meta-model.
-        _model = (model ?? throw new ArgumentNullException(nameof(model))).Clone();
-        _backboneParams = backboneParams;
-        _detectedParts = detectedParts;
-        _constellation = constellation;
-        _modulationFactors = modulationFactors;
-    }
-
-    /// <inheritdoc/>
-    public TOutput Predict(TInput input)
-    {
-        if (_modulationFactors != null && _modulationFactors.Length > 0)
-        {
-            var modulatedParams = ParameterModulation.Apply(AiDotNetEngine.Current, _backboneParams, _modulationFactors);
-            InterfaceGuard.Parameterizable(_model).SetParameters(modulatedParams);
-        }
-        else
-        {
-            InterfaceGuard.Parameterizable(_model).SetParameters(_backboneParams);
-        }
-        return _model.Predict(input);
-    }
-
-    /// <summary>Training not supported on adapted models.</summary>
-    public void Train(TInput inputs, TOutput targets) =>
-        throw new NotSupportedException("Adapted meta-learning models do not support direct training. Use the meta-learning algorithm's MetaTrain method instead.");
-    /// <inheritdoc/>
-    public ModelMetadata<T> GetModelMetadata() => Metadata;
+    private Tensor<T> AdaptedHead(FewShotSupport<T> support, Tensor<T> query)
+        => TrainingHead(support, query);
 }

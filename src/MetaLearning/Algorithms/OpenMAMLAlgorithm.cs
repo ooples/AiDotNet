@@ -1,4 +1,4 @@
-using AiDotNet.Attributes;
+﻿using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
@@ -218,20 +218,9 @@ internal class OpenMAMLModel<T, TInput, TOutput> : IModel<TInput, TOutput, Model
     /// <inheritdoc/>
     public TOutput Predict(TInput input)
     {
-        // Apply threshold-based confidence scaling: higher threshold -> more conservative
-        // Scale parameters by (1 - threshold * dampening) to reduce confidence for OOD
-        if (_threshold > 0 && _threshold < 1.0)
-        {
-            double confidenceScale = 1.0 - _threshold * 0.1;
-            var scaled = new Vector<T>(_params.Length);
-            for (int i = 0; i < _params.Length; i++)
-                scaled[i] = NumOps.Multiply(_params[i], NumOps.FromDouble(confidenceScale));
-            InterfaceGuard.Parameterizable(_model).SetParameters(scaled);
-        }
-        else
-        {
-            InterfaceGuard.Parameterizable(_model).SetParameters(_params);
-        }
+        // The adapted parameters come from inner-loop steps on the support labels; they are used unscaled. (Scaling
+        // every weight by 1 - 0.1 * threshold only shrank the outputs; it did not make the model open-set aware.)
+        InterfaceGuard.Parameterizable(_model).SetParameters(_params);
         return _model.Predict(input);
     }
 

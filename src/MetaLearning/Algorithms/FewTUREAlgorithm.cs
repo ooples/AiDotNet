@@ -1,3 +1,5 @@
+﻿using AiDotNet.Tensors.Engines.Autodiff;
+using System.Linq;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
@@ -131,31 +133,9 @@ public partial class FewTUREAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, T
     }
 
     /// <summary>
-    /// The uncertainty MLP's per-element parameters as an [n, 4] table: element i reads w1, b1, w2, b2 in order
-    /// from the learned parameters, and once they run out every read takes its default (0.01, 0, 0.01, 0).
+    /// Trains the embedding network through the algorithm's head: each episode's queries are scored against its
+    /// support set and the query cross-entropy is backpropagated into the network.
     /// </summary>
-    private Tensor<T> UncertaintyParameterTable(int n)
-    {
-        T small = NumOps.FromDouble(0.01);
-        return ParameterModulation.DefaultedTable(
-            Engine, _uncertaintyParams, n, new Vector<T>(new[] { small, NumOps.Zero, small, NumOps.Zero }));
-    }
-
-    /// <summary>
-    /// Per-element uncertainty scores sigmoid(w2 * ReLU(w1 * x + b1) + b2), with element i using row i of the
-    /// [n, 4] parameter table.
-    /// </summary>
-    private Vector<T> UncertaintyScores(Vector<T> features, Tensor<T> table)
-    {
-        var hidden = Engine.TensorMax(Tensor<T>.FromVector(Engine.Add(
-            Engine.Multiply(ParameterModulation.Column(Engine, table, 0), features),
-            ParameterModulation.Column(Engine, table, 1))), NumOps.Zero).ToVector();
-        return Engine.Sigmoid(Engine.Add(
-            Engine.Multiply(ParameterModulation.Column(Engine, table, 2), hidden),
-            ParameterModulation.Column(Engine, table, 3)));
-    }
-
-    /// <inheritdoc/>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)
     {
         var metaGradients = new List<Vector<T>>();
@@ -165,172 +145,29 @@ public partial class FewTUREAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, T
         foreach (var task in taskBatch.Tasks)
         {
             ParamModel.SetParameters(initParams);
-            var queryLoss = ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput);
-            losses.Add(queryLoss);
-            metaGradients.Add(ClipGradients(ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput)));
+            var (loss, gradient) = FewShotHeadEpisode(task, TrainingHead);
+            losses.Add(loss);
+            metaGradients.Add(ClipGradients(gradient));
         }
 
-        // Update backbone
         ApplyOuterUpdate(initParams, metaGradients, _fewTUREOptions.OuterLearningRate);
-
-        // Update uncertainty module via SPSA
-        UpdateAuxiliaryParamsSPSA(taskBatch, ref _uncertaintyParams, _fewTUREOptions.OuterLearningRate, ComputeAuxLoss);
-
         return ComputeMean(losses);
     }
 
     /// <summary>
-    /// Computes the average loss over a task batch using uncertainty-weighted predictions.
-    /// Called by SPSA to measure how perturbed uncertainty params affect loss.
+    /// Adapts by storing the support embeddings; the adapted model applies <see cref="AdaptedHead"/> to the query
+    /// embeddings, one score column per support class.
     /// </summary>
-    private double ComputeAuxLoss(TaskBatch<T, TInput, TOutput> taskBatch)
-    {
-        var initParams = ParamModel.GetParameters();
-        double totalLoss = 0;
-
-        foreach (var task in taskBatch.Tasks)
-        {
-            ParamModel.SetParameters(initParams);
-
-            var supportPred = MetaModel.Predict(task.SupportInput);
-            var supportFeatures = ConvertToVector(supportPred);
-            var queryPredRaw = MetaModel.Predict(task.QueryInput);
-            var queryFeatures = ConvertToVector(queryPredRaw);
-
-            var uncertaintyWeights = ComputeUncertaintyWeights(supportFeatures, queryFeatures);
-
-            if (uncertaintyWeights != null && uncertaintyWeights.Length > 0)
-            {
-                // 0.5 + 0.5 * sigmoid(mean|w| - 1) scales the backbone.
-                ParamModel.SetParameters(ParameterModulation.Apply(
-                    Engine, ParamModel.GetParameters(), ParameterModulation.MeanAbsGate(Engine, uncertaintyWeights)));
-            }
-
-            totalLoss += NumOps.ToDouble(ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput));
-        }
-
-        ParamModel.SetParameters(initParams);
-        return totalLoss / Math.Max(taskBatch.Tasks.Length, 1);
-    }
-
-    /// <summary>
-    /// Computes uncertainty-weighted classification weights for query features.
-    /// Tokens/features with lower uncertainty get higher weights.
-    /// </summary>
-    /// <param name="supportFeatures">Support set features.</param>
-    /// <param name="queryFeatures">Query set features.</param>
-    /// <returns>Uncertainty-weighted classification weights.</returns>
-    private Vector<T>? ComputeUncertaintyWeights(Vector<T>? supportFeatures, Vector<T>? queryFeatures)
-    {
-        if (supportFeatures == null || queryFeatures == null || queryFeatures.Length == 0)
-            return supportFeatures;
-
-        int numQuery = queryFeatures.Length;
-
-        // Each query element is scored on its own, so every one uses the first parameter row.
-        var firstRow = UncertaintyParameterTable(1);
-        var uncertainty = UncertaintyScores(
-            queryFeatures, Engine.TensorBroadcastTo(firstRow, new[] { numQuery, 4 }));
-
-        // Similarity to the support centroid: q * mean(support), the mean accumulated in double as the scalar loop
-        // did (a Half running sum over the support features stops growing past 2048)
-        T supportMean = NumOps.FromDouble(WideReduction.Mean(Engine, supportFeatures));
-        var sim = Engine.Multiply(queryFeatures, supportMean);
-
-        // Weight = similarity / (uncertainty + eps)
-        // Higher similarity and lower uncertainty = higher weight
-        return Engine.Divide(sim, Engine.Add(uncertainty, Engine.Fill(numQuery, NumOps.FromDouble(1e-6))));
-    }
-
-    /// <inheritdoc/>
     public override IModel<TInput, TOutput, ModelMetadata<T>> Adapt(IMetaLearningTask<T, TInput, TOutput> task)
     {
-        var currentParams = ParamModel.GetParameters();
-
-        // Extract support and query features
-        var supportPred = MetaModel.Predict(task.SupportInput);
-        var supportFeatures = ConvertToVector(supportPred);
-        var queryPred = MetaModel.Predict(task.QueryInput);
-        var queryFeatures = ConvertToVector(queryPred);
-
-        // Compute uncertainty-weighted classification
-        var uncertaintyWeights = ComputeUncertaintyWeights(supportFeatures, queryFeatures);
-
-        // Compute modulation from uncertainty weights (higher weight = more reliable)
-        Vector<T>? modulationFactors = null;
-        if (uncertaintyWeights != null && uncertaintyWeights.Length > 0)
-        {
-            modulationFactors = ParameterModulation.MeanAbsGate(Engine, uncertaintyWeights);
-        }
-
-        return new FewTUREModel<T, TInput, TOutput>(
-            MetaModel, currentParams, uncertaintyWeights, _fewTUREOptions.UncertaintyThreshold, modulationFactors);
+        if (task == null) throw new ArgumentNullException(nameof(task));
+        return new FewShotHeadModel<T, TInput, TOutput>(MetaModel, task.SupportInput, task.SupportOutput, AdaptedHead);
     }
 
+    /// <summary>Scaled cosine similarity to the class prototypes.</summary>
+    private Tensor<T> TrainingHead(FewShotSupport<T> support, Tensor<T> query)
+        => FewShotHeads<T>.Cosine(query, support.Prototypes(), 10.0);
 
-}
-
-/// <summary>Adapted model wrapper for FewTURE with uncertainty-weighted prediction.</summary>
-/// <remarks>
-/// <para><b>For Beginners:</b> This model weights predictions by their estimated
-/// reliability. Tokens/features that the uncertainty estimator deems unreliable
-/// (e.g., background patches) contribute less to the final classification.
-/// </para>
-/// </remarks>
-internal class FewTUREModel<T, TInput, TOutput> : IModel<TInput, TOutput, ModelMetadata<T>>, IAdaptedMetaModel<T>
-{
-    private readonly IFullModel<T, TInput, TOutput> _model;
-    private readonly Vector<T> _backboneParams;
-    private readonly Vector<T>? _uncertaintyWeights;
-    private readonly double _uncertaintyThreshold;
-    // Not readonly: a readonly Vector<T> field is not persisted by the generated model state, and these
-    // factors belong in the adapted model's checkpoint as the double[] they replace did.
-    private Vector<T>? _modulationFactors;
-
-    /// <inheritdoc/>
-    public Vector<T>? AdaptedSupportFeatures => _uncertaintyWeights;
-
-    /// <inheritdoc/>
-    public Vector<T>? ParameterModulationFactors => _modulationFactors;
-
-    /// <inheritdoc/>
-    public ModelMetadata<T> Metadata { get; } = new ModelMetadata<T>();
-
-    public FewTUREModel(
-        IFullModel<T, TInput, TOutput> model,
-        Vector<T> backboneParams,
-        Vector<T>? uncertaintyWeights,
-        double threshold,
-        Vector<T>? modulationFactors)
-    {
-        // Predict pushes the adapted parameters into this model, so it is a copy: holding the meta-learner's
-        // MetaModel would let every prediction overwrite the meta-model.
-        _model = (model ?? throw new ArgumentNullException(nameof(model))).Clone();
-        _backboneParams = backboneParams;
-        _uncertaintyWeights = uncertaintyWeights;
-        _uncertaintyThreshold = threshold;
-        _modulationFactors = modulationFactors;
-    }
-
-    /// <inheritdoc/>
-    public TOutput Predict(TInput input)
-    {
-        if (_modulationFactors != null && _modulationFactors.Length > 0)
-        {
-            var modulated = ParameterModulation.Apply(AiDotNetEngine.Current, _backboneParams, _modulationFactors);
-            InterfaceGuard.Parameterizable(_model).SetParameters(modulated);
-        }
-        else
-        {
-            InterfaceGuard.Parameterizable(_model).SetParameters(_backboneParams);
-        }
-        return _model.Predict(input);
-    }
-
-    /// <summary>Training not supported on adapted models.</summary>
-    public void Train(TInput inputs, TOutput targets) =>
-        throw new NotSupportedException("Adapted meta-learning models do not support direct training. Use the meta-learning algorithm's MetaTrain method instead.");
-
-    /// <inheritdoc/>
-    public ModelMetadata<T> GetModelMetadata() => Metadata;
+    private Tensor<T> AdaptedHead(FewShotSupport<T> support, Tensor<T> query)
+        => TrainingHead(support, query);
 }
