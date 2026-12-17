@@ -1532,14 +1532,14 @@ public partial class SetAbstractionLayer<T> : LayerBase<T>, IShapeContract
     {
         int numPoints = input.Shape[0];
         var positions = new double[numPoints * 3];
-        var data = input.Data.Span;
+        var data = ConversionsHelper.ToDoubles<T>(input.Data.Span);
 
         for (int i = 0; i < numPoints; i++)
         {
             int baseIdx = i * _inputChannels;
-            positions[i * 3] = NumOps.ToDouble(data[baseIdx]);
-            positions[i * 3 + 1] = NumOps.ToDouble(data[baseIdx + 1]);
-            positions[i * 3 + 2] = NumOps.ToDouble(data[baseIdx + 2]);
+            positions[i * 3] = data[baseIdx];
+            positions[i * 3 + 1] = data[baseIdx + 1];
+            positions[i * 3 + 2] = data[baseIdx + 2];
         }
 
         return positions;
@@ -1592,10 +1592,10 @@ public partial class SetAbstractionLayer<T> : LayerBase<T>, IShapeContract
         // The indices are deliberately detached (the choice is discrete); the values must remain
         // tape-connected so gradients reach every shared MLP in the abstraction hierarchy.
         var reshaped = Engine.Reshape(features, [numCentroids, maxNeighbors, outChannels]);
-        var maxMask = new Tensor<T>([numCentroids, maxNeighbors, outChannels]);
+        var maskValues = new T[numCentroids * maxNeighbors * outChannels];
         var maxIndices = new int[numCentroids * outChannels];
-        var data = features.Data.Span;
-        var numOps = NumOps;
+        var data = ConversionsHelper.ToDoubles<T>(features.Data.Span);
+        var one = NumOps.One;
 
         // ARGMAX in plain loops is fine -- an index is not differentiable and never carried a
         // gradient. Only the SELECTION has to stay on the tape, and it used to be written straight
@@ -1612,24 +1612,25 @@ public partial class SetAbstractionLayer<T> : LayerBase<T>, IShapeContract
             for (int ch = 0; ch < outChannels; ch++)
             {
                 int baseIdx = (c * maxNeighbors) * outChannels + ch;
-                T maxVal = data[baseIdx];
+                double maxVal = data[baseIdx];
                 int maxIdx = 0;
                 for (int k = 1; k < count; k++)
                 {
                     int idx = (c * maxNeighbors + k) * outChannels + ch;
-                    T val = data[idx];
-                    if (numOps.GreaterThan(val, maxVal))
+                    double val = data[idx];
+                    if (val > maxVal)
                     {
                         maxVal = val;
                         maxIdx = k;
                     }
                 }
                 maxIndices[c * outChannels + ch] = maxIdx;
-                maxMask[c, maxIdx, ch] = numOps.One;
+                maskValues[((c * maxNeighbors) + maxIdx) * outChannels + ch] = one;
             }
         }
 
         branch.MaxIndices = maxIndices;
+        var maxMask = new Tensor<T>(maskValues, new[] { numCentroids, maxNeighbors, outChannels });
         return Engine.ReduceSum(
             Engine.TensorMultiply(reshaped, maxMask), [1], keepDims: false);
     }
@@ -1644,7 +1645,8 @@ public partial class SetAbstractionLayer<T> : LayerBase<T>, IShapeContract
         int rows = numCentroids * maxNeighbors;
         var flattenedNeighborIndices = new int[rows];
         var flattenedCentroidIndices = new int[rows];
-        var validMask = new Tensor<T>([rows, _inputChannels]);
+        var maskValues = new T[rows * _inputChannels];
+        var one = NumOps.One;
 
         for (int c = 0; c < numCentroids; c++)
         {
@@ -1660,10 +1662,7 @@ public partial class SetAbstractionLayer<T> : LayerBase<T>, IShapeContract
 
                 if (isValid)
                 {
-                    for (int d = 0; d < _inputChannels; d++)
-                    {
-                        validMask[row, d] = NumOps.One;
-                    }
+                    maskValues.AsSpan(row * _inputChannels, _inputChannels).Fill(one);
                 }
             }
         }
@@ -1689,6 +1688,7 @@ public partial class SetAbstractionLayer<T> : LayerBase<T>, IShapeContract
 
         // Invalid padded neighbors were zero in the original implementation. Keep that exact
         // forward behavior while leaving all valid gathered values on the tape.
+        var validMask = new Tensor<T>(maskValues, new[] { rows, _inputChannels });
         return Engine.TensorMultiply(grouped, validMask);
     }
 

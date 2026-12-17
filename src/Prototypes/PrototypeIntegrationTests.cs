@@ -267,13 +267,12 @@ public static class PrototypeIntegrationTests
 
     private static T[] CreateTestArray<T>(int length, double start, double step)
     {
-        var numOps = MathHelper.GetNumericOperations<T>();
-        var result = new T[length];
+        var values = new double[length];
         for (int i = 0; i < length; i++)
         {
-            result[i] = numOps.FromDouble(start + i * step);
+            values[i] = start + i * step;
         }
-        return result;
+        return ConversionsHelper.FromDoubles<T>(values);
     }
 
     private static T CreateScalar<T>(double value)
