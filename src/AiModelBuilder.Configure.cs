@@ -466,7 +466,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// <summary>
     /// Enables mixed-precision training with optional configuration.
     /// </summary>
-    /// <param name="config">Mixed-precision configuration (optional, uses defaults if null).</param>
+    /// <param name="config">Mixed-precision configuration, used as given; when null, the safe default for the engine the build trains on (FP16 on a GPU, BF16 on the CPU).</param>
     /// <returns>This builder instance for method chaining.</returns>
     /// <remarks>
     /// <para>
@@ -507,7 +507,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// - ✅ Large models (>100M parameters) on modern GPUs with Tensor Cores
     /// - ✅ Memory-constrained scenarios where you need bigger batch sizes
     /// - ❌ Non-gradient optimizers (evolutionary algorithms, random search)
-    /// - ❌ CPU-only training (minimal benefit without Tensor Cores)
+    /// - ❌ CPU-only training for speed: the CPU multiplies BF16 operands with FP32 kernels, so it matches BF16 numerics without a speedup
     /// - ❌ Very small models (&lt;1M parameters) where memory isn't a concern
     /// - ❌ Non-float types (double, decimal, int)
     ///
@@ -518,6 +518,17 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     ///
     /// Loss scaling prevents gradient underflow by multiplying the loss by a large factor (e.g., 65536)
     /// before backpropagation, then dividing gradients by the same factor before applying updates.
+    ///
+    /// <b>Which products run in low precision:</b> as in PyTorch's <c>torch.autocast</c>, every matrix product
+    /// (matmul, linear, convolution) rounds its operands to FP16 or BF16 and accumulates in FP32; bias adds,
+    /// activations, normalizations, reductions, the loss and the optimizer stay FP32, and so do the master weights.
+    /// On a GPU engine both FP16 and BF16 products are available. On the CPU engine the products multiply in BF16
+    /// (the default of <c>torch.autocast(device_type="cpu")</c>); FP16 has no CPU product kernel, so an FP16
+    /// configuration on the CPU rounds its working weights to FP16 for each step on the eager path instead.
+    ///
+    /// <b>Calling this without a configuration</b> picks the safe default for the engine the build trains on: FP16
+    /// with dynamic loss scaling on a GPU, BF16 without loss scaling on the CPU. Passing a configuration uses it as
+    /// given (for example <c>new MixedPrecisionConfig { PrecisionType = MixedPrecisionType.FP16 }</c> on the CPU).
     /// </para>
     /// </remarks>
     /// <example>
@@ -558,6 +569,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 $"Use AiModelBuilder<float, ...> when calling ConfigureMixedPrecision.");
         }
         _mixedPrecisionConfig = config ?? new MixedPrecisionConfig();
+        _mixedPrecisionConfigIsDefault = config is null;
         return this;
     }
 
