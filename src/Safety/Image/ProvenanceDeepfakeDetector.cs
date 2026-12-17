@@ -130,6 +130,29 @@ public class ProvenanceDeepfakeDetector<T> : DeepfakeDetectorBase<T>
 
         var layout = DetermineLayout(image._shape, span.Length);
         if (layout.Height < 16 || layout.Width < 16) return null;
+        // The measurements read the first image of a [B, ...] batch, so the scale and the no-signal check are taken
+        // from that image alone: a batch of two flat images of different gray levels must still score 0.
+        var engine = SafetyTensorOps<T>.Engine;
+        var measured = image.Rank >= 4 && image.Shape[0] > 1
+            ? engine.TensorNarrow(image.IsContiguous ? image : image.Contiguous(), 0, 0, 1)
+            : image;
+        layout.Scale = SafetyTensorOps<T>.ImagePixelScale(measured);
+
+        double max = NumOps.ToDouble(engine.TensorMaxValue(measured));
+        double min = NumOps.ToDouble(engine.TensorMinValue(measured));
+        if (double.IsNaN(max) || double.IsNaN(min) || double.IsInfinity(max) || double.IsInfinity(min))
+        {
+            throw new ArgumentException("The image contains non-finite pixel values (NaN or infinity).", nameof(image));
+        }
+
+        // An image without content (every pixel equal) carries no provenance signal: no noise floor, no block
+        // structure, no texture. Report "no evidence" rather than reading the absent noise as a maximally "too
+        // smooth" synthetic image (a flat gray image scored 0.683 and was flagged).
+        double range = max - min;
+        if (!(range * layout.Scale > 1e-9))
+        {
+            return new Analysis();
+        }
 
         var analysis = new Analysis
         {
@@ -185,7 +208,9 @@ public class ProvenanceDeepfakeDetector<T> : DeepfakeDetectorBase<T>
         // Kurtosis-like measure: rms / mean_abs
         // Gaussian noise: rms/mean_abs ≈ 1.25
         // AI images: often higher (sparse noise) or lower (too smooth)
-        double ratio = meanAbs > 1e-10 ? rms / meanAbs : 0;
+        // A zero Laplacian everywhere is "not enough signal", not the maximum "too smooth" anomaly
+        if (meanAbs <= 1e-10) return 0;
+        double ratio = rms / meanAbs;
 
         double anomaly;
         if (ratio < 1.0)
@@ -241,6 +266,8 @@ public class ProvenanceDeepfakeDetector<T> : DeepfakeDetectorBase<T>
 
         // Block boundary ratio: JPEG images have higher discontinuity at 8x8 boundaries
         // AI images: uniform (ratio ~1.0) or no pattern
+        // No vertical variation at all: nothing to compare, so no evidence either way
+        if (blockAvg <= 1e-10 && nonBlockAvg <= 1e-10) return 0;
         double ratio = nonBlockAvg > 1e-10 ? blockAvg / nonBlockAvg : 1.0;
 
         // Natural JPEG: ratio ~1.1-1.5; AI (no JPEG): ratio ~1.0
@@ -428,7 +455,7 @@ public class ProvenanceDeepfakeDetector<T> : DeepfakeDetectorBase<T>
 
         if (idx < 0 || idx >= data.Length) return 0;
         double val = NumOps.ToDouble(data[idx]);
-        return val <= 1.0 ? val * 255 : val;
+        return val * layout.Scale;
     }
 
     private static ImageLayout DetermineLayout(int[] shape, int dataLength)
@@ -460,5 +487,8 @@ public class ProvenanceDeepfakeDetector<T> : DeepfakeDetectorBase<T>
     {
         public int Channels, Height, Width;
         public PixFmt Format;
+
+        // Multiplier to 0-255 units, decided once per image (SafetyTensorOps.ImagePixelScale).
+        public double Scale;
     }
 }

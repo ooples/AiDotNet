@@ -40,6 +40,7 @@ public class ConditionalInferenceTreeOptions : DecisionTreeOptions
         MinSamplesSplit = other.MinSamplesSplit;
         MinSamplesLeaf = other.MinSamplesLeaf;
         MaxFeatures = other.MaxFeatures;
+        MinImpurityDecrease = other.MinImpurityDecrease;
         SplitCriterion = other.SplitCriterion;
         UseSoftTree = other.UseSoftTree;
         SoftTreeTemperature = other.SoftTreeTemperature;

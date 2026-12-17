@@ -189,16 +189,19 @@ public static partial class LayerHelper<T>
             ? hiddenLayerSize
             : checked(inputSize * 2);
 
-        ValidateLayerParameters(hiddenLayerCount, resolvedHiddenLayerSize, 1);
+        ValidateLayerParameters(hiddenLayerCount, resolvedHiddenLayerSize, 2);
 
         // Barrera et al.'s reference implementation uses a feed-forward
-        // quantile regressor with Softplus hidden units and an affine scalar
-        // output. Its default hidden stack has three layers of width 2*input;
-        // callers can still override both values through NeuralVaROptions.
+        // quantile regressor with Softplus hidden units and an affine output.
+        // Its default hidden stack has three layers of width 2*input; callers
+        // can still override both values through NeuralVaROptions. The output
+        // holds two affine heads, [VaR, expected shortfall]: the paper's second
+        // step regresses the expected shortfall on the same features, and
+        // NeuralVaR trains both jointly (RiskModelBase.JointQuantileShortfallLoss).
         var layers = new List<ILayer<T>>(hiddenLayerCount + 1);
         for (int i = 0; i < hiddenLayerCount; i++)
             layers.Add(new DenseLayer<T>(resolvedHiddenLayerSize, new SoftPlusActivation<T>() as IActivationFunction<T>));
-        layers.Add(new DenseLayer<T>(1, new IdentityActivation<T>() as IActivationFunction<T>));
+        layers.Add(new DenseLayer<T>(2, new IdentityActivation<T>() as IActivationFunction<T>));
 
         ChainResolveLazyLayers(layers, new[] { inputSize });
         return layers;
@@ -12519,9 +12522,13 @@ public static partial class LayerHelper<T>
     /// <param name="feedForwardDim">The feedforward network dimension. Default: 128.</param>
     /// <param name="numLayers">The number of TimesBlock layers. Default: 2.</param>
     /// <param name="topK">Number of dominant periods to discover. Default: 5.</param>
-    /// <param name="convKernelSize">The 2D convolution kernel size. Default: 3.</param>
+    /// <param name="convKernelSize">The largest Inception kernel; the block averages kernels 1, 3, ..., convKernelSize. Default: 3.</param>
     /// <param name="dropout">The dropout rate. Default: 0.1.</param>
-    /// <returns>An enumerable of layers comprising the TimesNet architecture.</returns>
+    /// <returns>
+    /// The layers in this order: embedding Dense, embedding Dropout, the time-axis predict-linear Dense,
+    /// then per TimesBlock (convKernelSize + 1) / 2 Conv2D layers to feedForwardDim, as many back to
+    /// modelDimension, and a LayerNormalization; finally the output Dense.
+    /// </returns>
     /// <remarks>
     /// <para>
     /// TimesNet transforms 1D time series into 2D tensors based on discovered periods,
@@ -12551,44 +12558,60 @@ public static partial class LayerHelper<T>
         double dropout = 0.1)
     {
         // Validate parameters
-        if (sequenceLength < topK)
-            throw new ArgumentOutOfRangeException(nameof(sequenceLength), "Sequence length must be at least TopK.");
+        if (sequenceLength < 1)
+            throw new ArgumentOutOfRangeException(nameof(sequenceLength), "Sequence length must be at least 1.");
         if (predictionHorizon < 1)
             throw new ArgumentOutOfRangeException(nameof(predictionHorizon), "Prediction horizon must be at least 1.");
+        if (topK < 1 || topK > (sequenceLength + predictionHorizon) / 2)
+            throw new ArgumentOutOfRangeException(nameof(topK),
+                "TopK must be between 1 and (sequenceLength + predictionHorizon) / 2, the number of non-zero FFT frequencies.");
+        if (convKernelSize < 1 || convKernelSize % 2 == 0)
+            throw new ArgumentOutOfRangeException(nameof(convKernelSize), "The largest Inception kernel must be odd and at least 1.");
 
-        // Embedding layer: project input features to model dimension
+        // Token embedding: a linear projection of the input features to the model dimension
+        // (Time-Series-Library DataEmbedding), followed by the embedding dropout.
         yield return new DenseLayer<T>(
             outputSize: modelDimension,
-            activationFunction: new GELUActivation<T>());
+            activationFunction: null);
+        yield return new DropoutLayer<T>(dropout);
 
-        // TimesBlock layers (simplified as conv + feedforward)
+        // predict_linear: Linear(seq_len -> seq_len + pred_len) over the TIME axis. The model
+        // applies it to the [B, d_model, T] transpose so the TimesBlocks run on a series that
+        // already spans the forecast window, as in the reference forecast path.
+        yield return new DenseLayer<T>(
+            outputSize: sequenceLength + predictionHorizon,
+            activationFunction: null);
+
+        // TimesBlocks (Wu et al. 2023 section 3.2). The FFT period discovery, the 1-D -> 2-D
+        // reshape per period, the amplitude-softmax aggregation and the residual have no
+        // parameters and run in the model's forward. What is learned is the parameter-efficient
+        // Inception block Conv2D(d_model -> d_ff) -> GELU -> Conv2D(d_ff -> d_model), each an
+        // average over kernels 1, 3, ..., convKernelSize (Inception_Block_V1: kernel 2i+1,
+        // padding i), shared by all k periods. The reference uses 6 kernels (largest 11).
+        int numKernels = (convKernelSize + 1) / 2;
         for (int i = 0; i < numLayers; i++)
         {
-            // Inception-style convolution (using 1D conv to approximate 2D behavior)
-            yield return new ConvolutionalLayer<T>(
-                outputDepth: modelDimension,
-                kernelSize: convKernelSize,
-                stride: 1,
-                padding: convKernelSize / 2);
+            for (int k = 0; k < numKernels; k++)
+            {
+                yield return new ConvolutionalLayer<T>(
+                    outputDepth: feedForwardDim,
+                    kernelSize: 2 * k + 1,
+                    stride: 1,
+                    padding: k);
+            }
 
-            // Feedforward network
-            yield return new DenseLayer<T>(
-                outputSize: feedForwardDim,
-                activationFunction: new GELUActivation<T>());
+            for (int k = 0; k < numKernels; k++)
+            {
+                yield return new ConvolutionalLayer<T>(
+                    outputDepth: modelDimension,
+                    kernelSize: 2 * k + 1,
+                    stride: 1,
+                    padding: k);
+            }
 
-            yield return new DenseLayer<T>(
-                outputSize: modelDimension,
-                activationFunction: null);
-
-            // Dropout
-            yield return new DropoutLayer<T>(dropout);
-
-            // Layer normalization
+            // Layer normalization applied to each block's output.
             yield return new LayerNormalizationLayer<T>();
         }
-
-        // Final layer normalization
-        yield return new LayerNormalizationLayer<T>();
 
         // Output projection per Wu et al. 2023 §3.2 ("TimesNet"): a linear
         // head d_model → c_out (= numFeatures, the variate count), applied
@@ -12947,7 +12970,8 @@ public static partial class LayerHelper<T>
         // Final layer normalization
         yield return new LayerNormalizationLayer<T>();
 
-        // Temporal projection: maps sequence length to prediction horizon
+        // Temporal projection Linear(L -> H) (Chen et al. 2023): TSMixer applies it to the TIME axis of the
+        // [batch, hidden, L] transpose, so the network outputs [batch, H, features] for Predict, Forecast and Train.
         yield return new DenseLayer<T>(
             outputSize: predictionHorizon,
             activationFunction: null);
@@ -13254,32 +13278,24 @@ public static partial class LayerHelper<T>
         if (dropout < 0 || dropout >= 1)
             throw new ArgumentOutOfRangeException(nameof(dropout), "Dropout must be between 0 and 1.");
 
-        // === Component 1: Convolutional-style Feature Extraction ===
-        // Uses DenseLayer to simulate 1D convolution for local feature extraction
-        // In LSTNet, we process each time step's features together
-        // Input: [batch, lookbackWindow * numFeatures] (flattened)
-        // Output: [batch, convFilters]
+        // Layout follows Lai et al. 2018 (Sec. 3) and the authors' reference (laiguokun/LSTNet, models/LSTNet.py).
 
-        // First layer: Project input to convolution filter space
-        // This acts as a learned local feature extractor
-        yield return new DenseLayer<T>(
-            outputSize: convolutionFilters,
-            activationFunction: new ReLUActivation<T>());
+        // === Component 1: Convolution (Sec. 3.2) ===
+        // A Conv2d of kernel (k, m) over the [P, m] window is a Conv1D over time with the m series as input channels;
+        // no padding, so it yields P - k + 1 steps of convolutionFilters channels, followed by ReLU and dropout.
+        yield return new Conv1DLayer<T>(
+            inputChannels: numFeatures,
+            outputChannels: convolutionFilters,
+            kernelSize: convolutionKernelSize,
+            padding: 0,
+            activation: new ReLUActivation<T>());
 
-        // Dropout for regularization
         if (dropout > 0)
         {
             yield return new DropoutLayer<T>(dropout);
         }
 
-        // Calculate effective sequence length after convolution-style processing
-        int convOutputLength = lookbackWindow - convolutionKernelSize + 1;
-
-        // === Component 2: Main Recurrent Layer (GRU) ===
-        // Captures long-term temporal dependencies
-        // Input: [batch, convFilters]
-        // Output: [batch, hiddenRecurrentSize]
-
+        // === Component 2: Recurrent component (Sec. 3.3), a GRU over the convolved steps ===
         yield return new GRULayer<T>(
             hiddenSize: hiddenRecurrentSize,
             returnSequences: false,
@@ -13291,47 +13307,34 @@ public static partial class LayerHelper<T>
             yield return new DropoutLayer<T>(dropout);
         }
 
-        // === Component 3: Skip-RNN Layer ===
-        // Captures periodic patterns by skipping through time
-        // This allows the model to directly compare values at the same time in previous periods
-        // For example, with skip=24, it compares 3 PM today with 3 PM yesterday
-
-        // Calculate how many skip connections we can make
-        int numSkipConnections = Math.Max(1, convOutputLength / skipPeriod);
-
-        yield return new GRULayer<T>(
-            hiddenSize: hiddenSkipSize,
-            returnSequences: false,
-            activation: (IActivationFunction<T>?)null,
-            recurrentActivation: null);
-
-        if (dropout > 0)
+        // === Component 3: Recurrent-skip component (Sec. 3.4) ===
+        // The model splits the last pt * p convolved steps into p phase-interleaved sub-sequences of pt steps
+        // (pt = (P - k) / p, as the reference computes it) and runs this GRU over each. Omitted when the window is
+        // too short for one period.
+        if ((lookbackWindow - convolutionKernelSize) / skipPeriod > 0)
         {
-            yield return new DropoutLayer<T>(dropout);
+            yield return new GRULayer<T>(
+                hiddenSize: hiddenSkipSize,
+                returnSequences: false,
+                activation: (IActivationFunction<T>?)null,
+                recurrentActivation: null);
+
+            if (dropout > 0)
+            {
+                yield return new DropoutLayer<T>(dropout);
+            }
         }
 
-        // === Component 4: Highway Layer (Skip Connection) ===
-        // Allows linear information to flow directly from input to output
-        // This helps capture simple linear trends
-
-        // Dense layer for highway component
+        // === Component 4: Autoregressive (highway) component (Sec. 3.6) ===
+        // A linear map from each series' last autoregressive-window values to its horizon, shared across series.
         yield return new DenseLayer<T>(
             outputSize: forecastHorizon,
             activationFunction: null);
 
-        // === Component 5: Combination Layer ===
-        // Combines outputs from GRU, Skip-RNN, and Highway
-        // Total combined size: hiddenRecurrentSize + (hiddenSkipSize * numSkipConnections)
-        int combinedSize = hiddenRecurrentSize + (hiddenSkipSize * numSkipConnections);
-
+        // === Component 5: Output (Sec. 3.5) ===
+        // A linear map of [h_R, h_S of every phase] to the horizon of every series; the model adds the highway.
         yield return new DenseLayer<T>(
             outputSize: forecastHorizon * numFeatures,
-            activationFunction: null);
-
-        // === Component 6: Output Projection ===
-        // Final projection to get forecast for each feature
-        yield return new DenseLayer<T>(
-            outputSize: forecastHorizon,
             activationFunction: null);
     }
 
@@ -13427,24 +13430,29 @@ public static partial class LayerHelper<T>
             throw new ArgumentOutOfRangeException(nameof(dropout), "Dropout must be between 0 and 1.");
 
         // === Input Projection ===
-        // Project input features to channel dimension
+        // A linear 1x1 projection of the input features to the channel width: the reference's 1x1 "downsample"
+        // convolution that matches the residual's width. A ReLU here would zero every negative input value.
         yield return new DenseLayer<T>(
             outputSize: numChannels,
-            activationFunction: new ReLUActivation<T>());
+            activationFunction: null);
 
-        // === Dilated Causal Convolution Blocks ===
-        // Each block has dilation 2^i where i is the layer index
+        // === Dilated Causal Convolution Blocks (Bai et al. 2018, Fig. 1b) ===
+        // Block i holds two dilated convolutions with dilation 2^i, each followed by ReLU and dropout. They are
+        // built with zero padding: the model prepends (kernelSize - 1) * dilation zeros on the time axis
+        // (FinancialModelBase.CausalConv1D), which gives the reference's outputs (symmetric padding, then
+        // Chomp1d) so step t sees only steps t, t - d, ..., t - (k - 1)d.
         for (int layer = 0; layer < numLayers; layer++)
         {
-            // For TCN, we simulate dilated convolutions using dense layers
-            // In a real implementation, these would be causal dilated conv1d layers
-            // The dilation factor doubles with each layer: 1, 2, 4, 8, 16, ...
             int dilation = 1 << layer; // 2^layer
 
             // First convolution in the block
-            yield return new DenseLayer<T>(
-                outputSize: numChannels,
-                activationFunction: new ReLUActivation<T>());
+            yield return new Conv1DLayer<T>(
+                inputChannels: numChannels,
+                outputChannels: numChannels,
+                kernelSize: kernelSize,
+                dilation: dilation,
+                padding: 0,
+                activation: new ReLUActivation<T>());
 
             if (dropout > 0)
             {
@@ -13452,17 +13460,20 @@ public static partial class LayerHelper<T>
             }
 
             // Second convolution in the block
-            yield return new DenseLayer<T>(
-                outputSize: numChannels,
-                activationFunction: new ReLUActivation<T>());
+            yield return new Conv1DLayer<T>(
+                inputChannels: numChannels,
+                outputChannels: numChannels,
+                kernelSize: kernelSize,
+                dilation: dilation,
+                padding: 0,
+                activation: new ReLUActivation<T>());
 
             if (dropout > 0)
             {
                 yield return new DropoutLayer<T>(dropout);
             }
 
-            // Note: Residual connections are handled in the model's Forward method,
-            // not in the layer creation. The model adds the input to the output.
+            // The residual connection, relu(block(x) + x), is applied in the model's forward.
         }
 
         // === Output Projection ===
@@ -13502,6 +13513,8 @@ public static partial class LayerHelper<T>
     /// <param name="dilationDepth">Number of dilation doublings per stack (default: 8).</param>
     /// <param name="numStacks">Number of stacks (default: 2).</param>
     /// <param name="dropout">Dropout rate for regularization (default: 0.1).</param>
+    /// <param name="kernelSize">Width of the dilated causal filter and gate convolutions (default: 2, as in
+    /// van den Oord et al. 2016).</param>
     /// <returns>A collection of layers forming a WaveNet architecture.</returns>
     /// <remarks>
     /// <para>
@@ -13539,7 +13552,8 @@ public static partial class LayerHelper<T>
         int skipChannels = 256,
         int dilationDepth = 8,
         int numStacks = 2,
-        double dropout = 0.1)
+        double dropout = 0.1,
+        int kernelSize = 2)
     {
         // Validate parameters
         if (lookbackWindow < 1)
@@ -13548,6 +13562,8 @@ public static partial class LayerHelper<T>
             throw new ArgumentOutOfRangeException(nameof(forecastHorizon), "Forecast horizon must be at least 1.");
         if (numFeatures < 1)
             throw new ArgumentOutOfRangeException(nameof(numFeatures), "Number of features must be at least 1.");
+        if (kernelSize < 2)
+            throw new ArgumentOutOfRangeException(nameof(kernelSize), "Kernel size must be at least 2.");
         if (residualChannels < 1)
             throw new ArgumentOutOfRangeException(nameof(residualChannels), "Residual channels must be at least 1.");
         if (skipChannels < 1)
@@ -13560,13 +13576,15 @@ public static partial class LayerHelper<T>
             throw new ArgumentOutOfRangeException(nameof(dropout), "Dropout must be between 0 and 1.");
 
         // === Input Projection (1x1 convolution equivalent) ===
-        // Project input features to residual channels
+        // A linear projection of the input features to the residual channels.
         yield return new DenseLayer<T>(
             outputSize: residualChannels,
-            activationFunction: new TanhActivation<T>());
+            activationFunction: null);
 
-        // === Dilated Convolution Blocks ===
-        // Each stack repeats the dilation pattern
+        // === Dilated Causal Convolution Blocks (van den Oord et al. 2016, Sec. 2.1-2.4) ===
+        // Each stack repeats the dilations 1, 2, ..., 2^(dilationDepth - 1). The filter and gate are dilated
+        // convolutions built with zero padding; the model prepends (kernelSize - 1) * dilation zeros on the
+        // time axis (FinancialModelBase.CausalConv1D) so step t sees only steps t, t - d, ..., t - (k - 1)d.
         for (int stack = 0; stack < numStacks; stack++)
         {
             for (int layer = 0; layer < dilationDepth; layer++)
@@ -13575,14 +13593,22 @@ public static partial class LayerHelper<T>
                 int dilation = 1 << layer;
 
                 // Filter convolution (for tanh)
-                yield return new DenseLayer<T>(
-                    outputSize: residualChannels,
-                    activationFunction: new TanhActivation<T>());
+                yield return new Conv1DLayer<T>(
+                    inputChannels: residualChannels,
+                    outputChannels: residualChannels,
+                    kernelSize: kernelSize,
+                    dilation: dilation,
+                    padding: 0,
+                    activation: new TanhActivation<T>());
 
                 // Gate convolution (for sigmoid)
-                yield return new DenseLayer<T>(
-                    outputSize: residualChannels,
-                    activationFunction: new SigmoidActivation<T>());
+                yield return new Conv1DLayer<T>(
+                    inputChannels: residualChannels,
+                    outputChannels: residualChannels,
+                    kernelSize: kernelSize,
+                    dilation: dilation,
+                    padding: 0,
+                    activation: new SigmoidActivation<T>());
 
                 // Residual connection projection (1x1 conv)
                 yield return new DenseLayer<T>(
@@ -13602,12 +13628,12 @@ public static partial class LayerHelper<T>
         }
 
         // === Output Layers ===
-        // First output layer with ReLU
+        // relu(sum of skips) -> 1x1 conv -> relu -> 1x1 conv (Sec. 2.4, Fig. 4); the first ReLU is applied by the
+        // model to the skip sum.
         yield return new DenseLayer<T>(
             outputSize: skipChannels,
             activationFunction: new ReLUActivation<T>());
 
-        // Second output layer with ReLU
         yield return new DenseLayer<T>(
             outputSize: forecastHorizon,
             activationFunction: null);
@@ -13640,6 +13666,7 @@ public static partial class LayerHelper<T>
     /// <param name="numEncoderLayers">The number of encoder layers. Default is 4.</param>
     /// <param name="numDecoderLayers">The number of decoder layers. Default is 2.</param>
     /// <param name="dropout">The dropout rate for regularization. Default is 0.2.</param>
+    /// <param name="kernelSize">The kernel size of the dilated causal convolutions. Default is 3.</param>
     /// <returns>An enumerable of layers configured for MQCNN.</returns>
     /// <remarks>
     /// <para>
@@ -13664,7 +13691,8 @@ public static partial class LayerHelper<T>
         int decoderChannels = 32,
         int numEncoderLayers = 4,
         int numDecoderLayers = 2,
-        double dropout = 0.2)
+        double dropout = 0.2,
+        int kernelSize = 3)
     {
         // Validate parameters
         if (lookbackWindow < 1)
@@ -13685,6 +13713,8 @@ public static partial class LayerHelper<T>
             throw new ArgumentOutOfRangeException(nameof(numDecoderLayers), "Number of decoder layers must be at least 1.");
         if (dropout < 0 || dropout >= 1)
             throw new ArgumentOutOfRangeException(nameof(dropout), "Dropout must be between 0 and 1.");
+        if (kernelSize < 1)
+            throw new ArgumentOutOfRangeException(nameof(kernelSize), "Kernel size must be at least 1.");
 
         // === Encoder: Input Projection ===
         // Project input sequence to encoder channels
@@ -13692,14 +13722,20 @@ public static partial class LayerHelper<T>
             outputSize: encoderChannels,
             activationFunction: new ReLUActivation<T>());
 
-        // === Encoder: Dilated Causal Convolution Layers ===
-        // Each layer has increasing dilation for larger receptive field
+        // === Encoder: Dilated Causal Convolution Layers (Wen et al. 2017, MQ-CNN; van den Oord et al. 2016) ===
+        // Layer i is a convolution with dilation 2^i built with zero padding; MQCNN prepends (kernelSize - 1) * 2^i
+        // zeros on the time axis (FinancialModelBase.CausalConv1D), so step t sees only steps t, t - d, ...
+        // The encoder used to be per-step dense layers followed by average pooling, which made the forecast
+        // invariant to the order of the history (#2999).
         for (int layer = 0; layer < numEncoderLayers; layer++)
         {
-            // Main convolution layer
-            yield return new DenseLayer<T>(
-                outputSize: encoderChannels,
-                activationFunction: new ReLUActivation<T>());
+            yield return new Conv1DLayer<T>(
+                inputChannels: encoderChannels,
+                outputChannels: encoderChannels,
+                kernelSize: kernelSize,
+                dilation: 1 << layer,
+                padding: 0,
+                activation: new ReLUActivation<T>());
 
             if (dropout > 0)
             {
@@ -13707,14 +13743,8 @@ public static partial class LayerHelper<T>
             }
         }
 
-        // === Encoder→Context Aggregation ===
-        // Wen et al. 2017 MQ-RNN/CNN aggregates the encoder's [batch, seq, channels]
-        // output into a single fixed-size context vector before the decoder
-        // projects to [horizon, numQuantiles]. Without this collapse the
-        // following DenseLayers apply per-time-step and the final projection
-        // emits [batch, seq, horizon*numQuantiles] (= seq×horizon×numQ elements,
-        // not horizon×numQ) — silently training on the wrong window.
-        yield return new GlobalPoolingLayer<T>(PoolingType.Average);
+        // The context is the encoder state at the LAST input step (the forking point of MQ-CNN's decoder), which
+        // after the causal stack has seen the whole receptive field. MQCNN reads it in its forward pass.
 
         // === Context Layer ===
         // Compress encoder output to context representation
@@ -17894,8 +17924,9 @@ public static partial class LayerHelper<T>
         foreach (var layer in CreatePortfolioAttentionTrunk(hiddenDimension, numHeads, dropoutRate))
             yield return layer;
 
-        // Raw scores; the tempered softmax lives in the objective.
-        yield return new DenseLayer<T>(numAssets, (IActivationFunction<T>?)null);
+        // One raw score per asset token, with weights shared across assets so the scores permute with the assets
+        // (#3004); the tempered softmax lives in the objective. numAssets no longer sizes the head.
+        yield return new DenseLayer<T>(1, (IActivationFunction<T>?)null);
     }
 
     /// <summary>Builds the same layers as the overload without <paramref name="architecture"/>, which this
@@ -17935,7 +17966,8 @@ public static partial class LayerHelper<T>
 
         // Non-negative scores with exact zeros, which the sum-normalizing allocation layer turns into
         // a sparse, long-only, fully invested portfolio.
-        yield return new DenseLayer<T>(numAssets, (IActivationFunction<T>)new ReLUActivation<T>());
+        // One score per asset token, with weights shared across assets (#3004).
+        yield return new DenseLayer<T>(1, (IActivationFunction<T>)new ReLUActivation<T>());
     }
 
     /// <summary>Builds the same layers as the overload without <paramref name="architecture"/>, which this
@@ -18010,20 +18042,35 @@ public static partial class LayerHelper<T>
 
         yield return new DropoutLayer<T>(dropoutRate: dropoutRate);
 
-        // SoftPlus keeps outputs positive for volatility
-        yield return new DenseLayer<T>(numAssets, (IActivationFunction<T>)new SoftPlusActivation<T>());
+        // GARCH(1,1) coefficient head: three unconstrained values per asset (omega, persistence, ARCH share) that
+        // NeuralGARCH maps to omega > 0, alpha, beta >= 0 with alpha + beta < 1 and runs through the variance
+        // recursion over the window (Yin and Barucca 2022, neural network-generated GARCH coefficients). The
+        // input is the flattened window, so the coefficients see every return in it.
+        yield return new DenseLayer<T>(3 * numAssets, (IActivationFunction<T>?)null);
     }
 
     /// <summary>
     /// Creates default layers for a RealizedVolatilityTransformer model.
     /// </summary>
+    /// <param name="sequenceLength">The lookback window length.</param>
+    /// <param name="numAssets">The number of assets.</param>
+    /// <param name="hiddenSize">The encoder width.</param>
+    /// <param name="numHeads">The attention heads per encoder block.</param>
+    /// <param name="numLayers">The encoder blocks.</param>
+    /// <param name="dropoutRate">The dropout rate.</param>
+    /// <param name="forecastHorizon">The forecast steps the head emits per asset.</param>
+    /// <returns>
+    /// The encoder stack followed by the horizon head. The model pools the encoder output over time
+    /// before the last layer, which maps [B, hiddenSize] to [B, forecastHorizon * numAssets].
+    /// </returns>
     public static IEnumerable<ILayer<T>> CreateDefaultRealizedVolatilityTransformerLayers(
         int sequenceLength,
         int numAssets,
         int hiddenSize = 128,
         int numHeads = 4,
         int numLayers = 2,
-        double dropoutRate = 0.1)
+        double dropoutRate = 0.1,
+        int forecastHorizon = 1)
     {
         int layers = Math.Max(1, numLayers);
 
@@ -18066,8 +18113,12 @@ public static partial class LayerHelper<T>
         // scale grows with depth.
         yield return new LayerNormalizationLayer<T>();
 
-        // Volatility prediction head
-        yield return new DenseLayer<T>(numAssets, (IActivationFunction<T>)new SoftPlusActivation<T>());
+        // Horizon head: one positive volatility per (forecast step, asset). The model reads it from
+        // the encoder's time-pooled representation [B, hidden], so it emits forecastHorizon x numAssets
+        // values that the model reshapes to [B, forecastHorizon, numAssets]. A per-step head here
+        // returned the 90-step input window instead of a forecast.
+        yield return new DenseLayer<T>(
+            Math.Max(1, forecastHorizon) * numAssets, (IActivationFunction<T>)new SoftPlusActivation<T>());
     }
 
     /// <summary>Builds the same layers as the overload without <paramref name="architecture"/>, which this

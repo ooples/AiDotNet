@@ -42,7 +42,7 @@ public sealed class MarketMakingEnvironment<T> : TradingEnvironment<T>
 {
     // Not readonly: ApplyAgentOverrides REPLACES these with an agent's own values when it supplies them.
     private int _maxInventory;
-    private readonly double _baseSpread;
+    private double _baseSpread;
     private readonly double _orderArrivalRate;
     private double _inventoryPenalty;
     private readonly T _tradeSize;
@@ -109,8 +109,9 @@ public sealed class MarketMakingEnvironment<T> : TradingEnvironment<T>
     /// <remarks>
     /// <para>
     /// Also applies the market-making frictions when the agent supplies them:
-    /// <see cref="AiDotNet.Models.Options.MarketMakingOptions{T}.InventoryPenalty"/> and
-    /// <see cref="AiDotNet.Models.Options.MarketMakingOptions{T}.MaxInventory"/> REPLACE the values this
+    /// <see cref="AiDotNet.Models.Options.MarketMakingOptions{T}.InventoryPenalty"/>,
+    /// <see cref="AiDotNet.Models.Options.MarketMakingOptions{T}.MaxInventory"/> and
+    /// <see cref="AiDotNet.Models.Options.MarketMakingOptions{T}.BaseSpread"/> REPLACE the values this
     /// environment was constructed with. They are never applied in addition to them, so the inventory
     /// penalty configured on both an agent and its environment is charged once, not twice.
     /// </para>
@@ -132,6 +133,11 @@ public sealed class MarketMakingEnvironment<T> : TradingEnvironment<T>
         if (marketMakingOptions.MaxInventory is int maxInventory)
         {
             _maxInventory = maxInventory;
+        }
+
+        if (marketMakingOptions.BaseSpread is double baseSpread)
+        {
+            _baseSpread = baseSpread;
         }
     }
 

@@ -14,43 +14,11 @@ namespace AiDotNet.Tests.UnitTests.AnomalyDetection;
 /// smallest covariance eigenvalue is 3.0e-5, so the ridge moved ChiSquare's squared Mahalanobis distances by up to
 /// 2.7% (row 53) and EllipticEnvelope's distances by up to 5.6% (row 112). scikit-learn's EmpiricalCovariance,
 /// MinCovDet and EllipticEnvelope add no ridge; a singular covariance now throws instead of being patched.
+/// EllipticEnvelope's scikit-learn parity (it is MinCovDet) is checked in EllipticEnvelopeDetectorReferenceTests.
 /// </summary>
 public class CovarianceRidgeReferenceTests
 {
     private static readonly double[] Query = { 17.0, 15.5, 0.87, 6.0, 3.6, 8.0, 5.5 };
-
-    /// <summary>
-    /// EllipticEnvelope's Mahalanobis distances against scikit-learn 1.10. Its fit is scikit-learn's C-step
-    /// (sklearn.covariance._robust_covariance.c_step) from the median and the covariance about it, without
-    /// MinCovDet's random restarts and reweighting, so the oracle runs that C-step from the same start and
-    /// measures with EmpiricalCovariance on the support it converges to:
-    /// <code>
-    /// m = np.median(X, 0); C0 = (X - m).T @ (X - m) / (n - 1); h = 105   # supportFraction 0.5
-    /// support = c_step(X, h, random_state=0, initial_estimates=(m, C0))[3]
-    /// emp = EmpiricalCovariance().fit(X[support])
-    /// dist = np.sqrt(emp.mahalanobis(X) * (h - 1) / h)   # AiDotNet's support covariance divides by h - 1
-    /// </code>
-    /// The old code (ridge, and a fixed 10 C-steps that stopped two steps before convergence) gave 2.3187 for
-    /// row 0 instead of 2.6325; the ridge alone gives 18.550 for row 112 instead of 19.646.
-    /// </summary>
-    [Fact(Timeout = 120000)]
-    public async Task EllipticEnvelope_Seeds_MatchesScikitLearnMahalanobis()
-    {
-        await Task.Yield();
-        var x = ScikitLearnDefaultsParityTests.ReferenceDataset.Load("seeds.csv").TrainX;
-        var detector = new EllipticEnvelopeDetector<double>();
-        detector.Fit(x);
-
-        int[] rows = { 0, 7, 50, 100, 112, 150, 203, 209 };
-        double[] expected =
-        {
-            2.63250133689429, 2.337208715103545, 2.28224159906445, 8.110801119327787,
-            19.64630534155005, 2.162974109249041, 5.390422243047266, 2.2769087130113173,
-        };
-        AssertRelative(expected, rows, detector.ScoreAnomalies(x), 1e-9, "EllipticEnvelope distance");
-        AssertRelative(new[] { 19.574219802144295 }, new[] { 0 }, new Vector<double>(new[] { detector.Threshold }), 1e-9, "EllipticEnvelope threshold");
-        AssertRelative(new[] { 17.021858180033615 }, new[] { 0 }, detector.ScoreAnomalies(QueryMatrix()), 1e-9, "EllipticEnvelope query distance");
-    }
 
     /// <summary>
     /// ChiSquare's squared Mahalanobis distances against the exact (x - mean)' S^-1 (x - mean) with the sample

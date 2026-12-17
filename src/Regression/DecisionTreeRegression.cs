@@ -559,6 +559,45 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
         return parent - ((double)left.Count / n * leftVariance + (double)right.Count / n * rightVariance);
     }
 
+    /// <summary>
+    /// The drop in node impurity from a split, in the units of the configured split criterion (scikit-learn's
+    /// min_impurity_decrease): variance for the squared-error criteria, mean absolute deviation from the median for
+    /// <see cref="SplitCriterion.MeanAbsoluteError"/>.
+    /// </summary>
+    private double ImpurityDecrease(double[] y, List<int> left, List<int> right)
+    {
+        if (_options.SplitCriterion != SplitCriterion.MeanAbsoluteError)
+        {
+            return VarianceDecrease(y, left, right);
+        }
+
+        int n = left.Count + right.Count;
+        if (left.Count == 0 || right.Count == 0)
+        {
+            return 0.0;
+        }
+
+        var all = new List<int>(n);
+        all.AddRange(left);
+        all.AddRange(right);
+        return AbsoluteDeviation(y, all) / n
+            - ((double)left.Count / n * (AbsoluteDeviation(y, left) / left.Count)
+               + (double)right.Count / n * (AbsoluteDeviation(y, right) / right.Count));
+    }
+
+    /// <summary>The sum of |y - median| over the rows (scikit-learn's absolute_error impurity times the count).</summary>
+    private static double AbsoluteDeviation(double[] y, List<int> rows)
+    {
+        var values = new double[rows.Count];
+        for (int i = 0; i < rows.Count; i++) values[i] = y[rows[i]];
+        Array.Sort(values);
+        int m = values.Length / 2;
+        double median = values.Length % 2 == 1 ? values[m] : 0.5 * (values[m - 1] + values[m]);
+        double total = 0.0;
+        foreach (double v in values) total += Math.Abs(v - median);
+        return total;
+    }
+
     private void BuildTreeWithWeights(DecisionTreeNode<T> node, Matrix<T> x, Vector<T> y, Vector<T> weights, int depth)
     {
         if (depth >= Options.MaxDepth || x.Rows < Options.MinSamplesSplit)
@@ -683,22 +722,44 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
         var candidateFeatures = new List<int>();
         var candidateValues = new List<T>();
         var candidateLowerValues = new List<T>();
+        var candidateIsRandom = new List<bool>();
         var candidateScores = new List<T>();
+        int minLeaf = Math.Max(1, _options.MinSamplesLeaf);
         foreach (int featureIndex in featureIndices)
         {
             var featureValues = x.GetColumn(featureIndex);
             var uniqueValues = featureValues.Distinct().OrderBy(v => v).ToList();
+
+            if (UseRandomThresholds)
+            {
+                // Extremely randomized trees: one threshold drawn uniformly between the node's minimum and maximum of
+                // the feature, as the variance-reduction builder's FindBestRandomSplit does, scored by this criterion.
+                // The bounds come from the observed (non-NaN) values; rows with a missing value still go right.
+                var randomSplit = DrawRandomThreshold(featureValues, out bool hasRange);
+                if (!hasRange) continue;
+                var (randomLeft, randomRight) = PartitionStrictlyBelow(featureValues, randomSplit);
+                if (randomLeft.Count < minLeaf || randomRight.Count < minLeaf) continue;
+
+                candidateFeatures.Add(featureIndex);
+                candidateValues.Add(randomSplit);
+                candidateLowerValues.Add(randomSplit);
+                candidateIsRandom.Add(true);
+                candidateScores.Add(StatisticsHelper<T>.CalculateSplitScore(y, randomLeft, randomRight, _options.SplitCriterion));
+                continue;
+            }
 
             for (int u = 1; u < uniqueValues.Count; u++)
             {
                 var splitValue = uniqueValues[u];
                 var (leftIndices, rightIndices) = PartitionStrictlyBelow(featureValues, splitValue);
 
-                if (leftIndices.Count == 0 || rightIndices.Count == 0) continue;
+                // MinSamplesLeaf applies to every split criterion, as in the variance-reduction builder.
+                if (leftIndices.Count < minLeaf || rightIndices.Count < minLeaf) continue;
 
                 candidateFeatures.Add(featureIndex);
                 candidateValues.Add(splitValue);
                 candidateLowerValues.Add(uniqueValues[u - 1]);
+                candidateIsRandom.Add(false);
                 candidateScores.Add(StatisticsHelper<T>.CalculateSplitScore(y, leftIndices, rightIndices, _options.SplitCriterion));
             }
         }
@@ -709,8 +770,10 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
         {
             bestFeatureIndex = candidateFeatures[bestCandidate];
             bestSplitValue = candidateValues[bestCandidate];
-            bestThreshold = NumOps.FromDouble(SplitBetween(
-                NumOps.ToDouble(candidateLowerValues[bestCandidate]), NumOps.ToDouble(bestSplitValue)));
+            bestThreshold = candidateIsRandom[bestCandidate]
+                ? bestSplitValue
+                : NumOps.FromDouble(SplitBetween(
+                    NumOps.ToDouble(candidateLowerValues[bestCandidate]), NumOps.ToDouble(bestSplitValue)));
         }
 
         if (bestFeatureIndex == -1)
@@ -724,12 +787,12 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
 
         var (bestLeft, bestRight) = PartitionStrictlyBelow(x.GetColumn(bestFeatureIndex), bestSplitValue);
 
-        // The same gate the variance-reduction builder applies, for every other split criterion: the drop in
-        // variance of the chosen split, weighted by the share of the training rows that reach this node.
+        // The same gate the variance-reduction builder applies, for every other split criterion: the drop in the
+        // criterion's impurity for the chosen split, weighted by the share of the training rows that reach this node.
         if (_options.MinImpurityDecrease > 0.0)
         {
             if (depth == 0) _trainingRows = x.Rows;
-            double decrease = VarianceDecrease(Tensor<T>.FromVector(y).Contiguous().Cast<double>().ToArray(), bestLeft, bestRight);
+            double decrease = ImpurityDecrease(Tensor<T>.FromVector(y).Contiguous().Cast<double>().ToArray(), bestLeft, bestRight);
             if (_trainingRows > 0 && (double)x.Rows / _trainingRows * decrease < _options.MinImpurityDecrease)
             {
                 return new DecisionTreeNode<T>
@@ -753,6 +816,24 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
         };
 
         return node;
+    }
+
+    /// <summary>
+    /// A threshold drawn uniformly between the smallest and largest observed (non-NaN) value of the feature at this
+    /// node; <paramref name="hasRange"/> is false when fewer than two distinct observed values exist.
+    /// </summary>
+    private T DrawRandomThreshold(Vector<T> featureValues, out bool hasRange)
+    {
+        double low = double.PositiveInfinity, high = double.NegativeInfinity;
+        foreach (double v in featureValues.AsTensor().Contiguous().Cast<double>().ToArray())
+        {
+            if (double.IsNaN(v)) continue;
+            if (v < low) low = v;
+            if (v > high) high = v;
+        }
+
+        hasRange = low < high;
+        return hasRange ? NumOps.FromDouble(low + (_random.NextDouble() * (high - low))) : NumOps.Zero;
     }
 
     /// <summary>

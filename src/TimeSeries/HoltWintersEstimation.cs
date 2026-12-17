@@ -496,6 +496,42 @@ internal static class HoltWintersEstimation
         return best;
     }
 
+    /// <summary>
+    /// <see cref="Minimize"/> from every start, keeping the lowest objective: a single Nelder-Mead descent stops in
+    /// whichever basin its start lies in, and the smoothing-weight objectives of the state-space models have
+    /// several (issue #2969: TBATS on the airline series stopped 5.5% above the minimum from its one start).
+    /// Starts the objective rejects (infinite) are skipped; the first start wins ties.
+    /// </summary>
+    internal static double[] MinimizeFromStarts(
+        Func<double[], double> objective, IReadOnlyList<double[]> starts, double[] steps, int maxIterations = 0,
+        double tolerance = 1e-12)
+    {
+        if (starts.Count == 0)
+        {
+            throw new ArgumentException("At least one start is required.", nameof(starts));
+        }
+
+        double[] best = starts[0];
+        double bestValue = double.PositiveInfinity;
+        foreach (var start in starts)
+        {
+            if (double.IsInfinity(objective(start)))
+            {
+                continue;
+            }
+
+            var candidate = Minimize(objective, start, steps, maxIterations, tolerance);
+            double value = objective(candidate);
+            if (value < bestValue)
+            {
+                best = candidate;
+                bestValue = value;
+            }
+        }
+
+        return best;
+    }
+
     private static (double[] Point, double Value) Simplex(
         Func<double[], double> objective, double[] start, double[] steps, int maxIterations, double tolerance)
     {

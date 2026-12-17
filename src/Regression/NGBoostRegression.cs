@@ -170,15 +170,7 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
             var batchFit = new double[_numParams][];
             for (int p = 0; p < _numParams; p++)
             {
-                var tree = new DecisionTreeRegression<T>(new DecisionTreeOptions
-                {
-                    MaxDepth = _options.MaxDepth,
-                    MinSamplesSplit = _options.MinSamplesSplit,
-                    MinSamplesLeaf = _options.MinSamplesLeaf,
-                    MaxFeatures = _options.MaxFeatures,
-                    SplitCriterion = _options.SplitCriterion,
-                    Seed = Random.Next()
-                });
+                var tree = new DecisionTreeRegression<T>(_options.CreateMemberTreeOptions(Random.Next()));
                 tree.Train(xBatch, new Vector<T>(gradients[p].Select(NumOps.FromDouble)));
                 iterTrees[p] = tree;
                 batchFit[p] = DecisionTreeRegression<T>.ToDoubles(tree.Predict(xBatch));
@@ -561,7 +553,7 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
         {
             double loss = ScoreAt(s);
             double norm = MeanRowNorm(fit, s);
-            if (!double.IsNaN(loss) && !double.IsInfinity(loss) && (loss < initial || norm < GradientTolerance) && norm < 5.0)
+            if (!double.IsNaN(loss) && !double.IsInfinity(loss) && (loss < initial || norm < GradientTolerance))
             {
                 break;
             }

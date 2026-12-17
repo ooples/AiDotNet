@@ -7904,6 +7904,51 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     }
 
     /// <summary>
+    /// The axis of <paramref name="parameter"/>, one of this layer's own weight tensors, that indexes the layer's
+    /// output channels: what per-channel quantization gives one scale each. The default follows the library's dense
+    /// convention, <c>[in, out]</c> for a rank-2 weight (axis 1) and <c>[outC, inC, ...]</c> for a kernel (axis 0).
+    /// Layers that store weights another way (<c>[out, in]</c> linear and recurrent weights, transposed-convolution
+    /// kernels <c>[inC, outC, ...]</c>) override it. Returns -1 for tensors without an output-channel axis.
+    /// </summary>
+    internal virtual int OutputChannelAxis(Tensor<T> parameter)
+        => parameter.Shape.Length switch
+        {
+            < 2 => -1,
+            2 => 1,
+            _ => 0,
+        };
+
+    /// <summary>
+    /// <see cref="AppendFlatParameterLayout"/> with each segment's output-channel axis as its owning layer declares
+    /// it (<see cref="OutputChannelAxis"/>); -1 where the segment has no tensor or no such axis.
+    /// </summary>
+    internal void AppendFlatParameterChannelLayout(List<(Tensor<T>? Tensor, int Length, int ChannelAxis)> segments)
+    {
+        var components = GetOrderedParameterComponents();
+        for (int i = 0; i < components.Length; i++)
+        {
+            var component = components[i];
+            if (component.Kind is DeclaredParameterComponentKind.Trainable
+                or DeclaredParameterComponentKind.Buffer)
+            {
+                var tensor = component.LowPrecisionTensor is null ? component.Tensor : null;
+                int axis = tensor is not null && component.Kind == DeclaredParameterComponentKind.Trainable
+                    ? OutputChannelAxis(tensor)
+                    : -1;
+                segments.Add((tensor, ParameterComponentScalarCount(component), axis));
+                continue;
+            }
+
+            var sub = component.Layer;
+            if (sub is null || IsSubLayerParameterFrozen(sub)) continue;
+            if (sub is LayerBase<T> layerBase)
+                layerBase.AppendFlatParameterChannelLayout(segments);
+            else
+                segments.Add((null, sub.GetParameters().Length, -1));
+        }
+    }
+
+    /// <summary>
     /// Enumerates live persistent parameter/buffer storage identities and mutation versions without
     /// producing parameter values, projected sparse payloads, or fp16 conversion snapshots.
     /// </summary>
@@ -9891,6 +9936,27 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     }
 
     private double? _maxLearningRate;
+
+    /// <summary>
+    /// Learning-rate factors for slices of this layer's OWN flat parameter vector (offset and length into
+    /// <see cref="GetParameters"/>), applied on top of <see cref="LearningRateScale"/>; null for none.
+    /// </summary>
+    /// <remarks>
+    /// The per-tensor form of PyTorch's <c>param_groups</c>, for layers whose tensors need different rates
+    /// (LoRA+ trains the B factor at <c>ratio x</c> the rate of A; Hayou et al. 2024). A layer that returns
+    /// segments must call <see cref="NoteLearningRatePolicyChanged"/> whenever they change.
+    /// </remarks>
+    internal virtual IReadOnlyList<(int Offset, int Length, double Factor)>? OwnParameterLearningRateSegments => null;
+
+    /// <summary>
+    /// Invalidates cached learning-rate policy walks after a change to <see cref="OwnParameterLearningRateSegments"/>.
+    /// </summary>
+    internal static void NoteLearningRatePolicyChanged() =>
+        System.Threading.Interlocked.Increment(ref s_learningRatePolicyEpoch);
+
+    /// <summary>Whether this layer declares any learning-rate policy of its own (scale, cap or segments).</summary>
+    internal bool DeclaresLearningRatePolicy =>
+        _learningRateScale != 1.0 || _maxLearningRate.HasValue || OwnParameterLearningRateSegments is { Count: > 0 };
 
     /// <summary>
     /// Gets the number of tensors held by this layer's base registration list.

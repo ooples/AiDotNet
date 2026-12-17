@@ -706,20 +706,34 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
             return Filter(series, periods, harmonics, phi, weights, (double[])seed.Clone(), null, null);
         }
 
-        var start = new double[2 + 2 * periods.Length];
-        var steps = new double[start.Length];
-        start[0] = 0.1;
-        start[1] = 0.01;
+        // The objective has several basins (on the airline series one start stopped 5.5% above the minimum, with
+        // forecasts up to 15% off), so the search runs from a spread of starts and keeps the best (issue #2969). The
+        // first start is the one this used alone, so the result is never worse than it was.
+        var steps = new double[2 + 2 * periods.Length];
         steps[0] = 0.1;
         steps[1] = 0.02;
-        for (int k = 2; k < start.Length; k++)
+        for (int k = 2; k < steps.Length; k++) steps[k] = 0.01;
+
+        var starts = new List<double[]>();
+        foreach (double level in new[] { 0.1, 0.3, 0.6, 0.9 })
         {
-            start[k] = 0.001;
-            steps[k] = 0.01;
+            foreach (var (first, second) in new[] { (0.001, 0.001), (0.1, -0.1), (-0.1, 0.1), (0.1, 0.1), (-0.1, -0.1) })
+            {
+                var start = new double[steps.Length];
+                start[0] = level;
+                start[1] = 0.01;
+                for (int k = 2; k < start.Length; k += 2)
+                {
+                    start[k] = first;
+                    start[k + 1] = second;
+                }
+
+                starts.Add(start);
+            }
         }
 
-        _smoothing = HoltWintersEstimation.Minimize(
-            OneStepError, start, steps, Math.Max(1, _tbatsOptions.MaxIterations), Math.Max(_tbatsOptions.Tolerance, 0.0));
+        _smoothing = HoltWintersEstimation.MinimizeFromStarts(
+            OneStepError, starts, steps, Math.Max(1, _tbatsOptions.MaxIterations), Math.Max(_tbatsOptions.Tolerance, 0.0));
 
         var state = (double[])seed.Clone();
         var errors = new double[n];

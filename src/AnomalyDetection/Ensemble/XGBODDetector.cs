@@ -49,6 +49,10 @@ namespace AiDotNet.AnomalyDetection.Ensemble;
 [ResearchPaper("XGBOD: Improving Supervised Outlier Detection with Unsupervised Representation Learning", "https://doi.org/10.1109/IJCNN.2018.8489605", Year = 2018, Authors = "Yue Zhao, Maciej K. Hryniewicki")]
 public partial class XGBODDetector<T> : AnomalyDetectorBase<T>
 {
+    /// <inheritdoc/>
+    /// <remarks>Version 1: AdaBoost stump weights 0.5 ln((1 - error) / error).</remarks>
+    private protected override int ScoringVersion => 1;
+
     private readonly int _nEstimators;
     private readonly int _boostingRounds;
     private List<IAnomalyDetector<T>>? _baseDetectors;
@@ -240,14 +244,14 @@ public partial class XGBODDetector<T> : AnomalyDetectorBase<T>
             int bestFeature = AnomalyTensorOps.FirstArgMax(gain);
             T bestGain = engine.TensorMaxValue(gain);
 
-            // Update weights
-            T numerator = NumOps.Add(NumOps.Subtract(NumOps.One, bestGain), half);
-            T denominator = NumOps.Add(NumOps.Add(bestGain, half), eps);
-            T alpha = NumOps.Multiply(half, NumOps.Log(NumOps.Divide(numerator, denominator)));
+            // AdaBoost stump weight alpha = 0.5 ln((1 - error) / max(error, eps)) with error = 0.5 - gain: the
+            // stump that agrees best with the pseudo-labels gets the largest weight (a coin flip gets 0)
+            T alpha = StumpWeight(NumOps.Subtract(half, bestGain));
             weights = engine.TensorAdd(weights, engine.TensorMultiplyScalar(engine.TensorSliceAxis(identity, 0, bestFeature), alpha));
 
-            // Update sample weights: misclassified samples are scaled by exp(|alpha|), then normalized
-            T expAlpha = NumOps.Exp(NumOps.Abs(alpha));
+            // AdaBoost sample update w_i <- w_i exp(-alpha y_i h(x_i)), normalized: relative to the correctly
+            // classified samples, the misclassified ones are scaled by exp(2 alpha) = (1 - error) / error
+            T expAlpha = NumOps.Exp(NumOps.Multiply(NumOps.FromDouble(2.0), alpha));
             var misclassified = engine.TensorSliceAxis(mismatchByFeature, 0, bestFeature);
             sampleWeights = engine.TensorWhere(misclassified, engine.TensorMultiplyScalar(sampleWeights, expAlpha), sampleWeights);
             sampleWeights = engine.TensorDivideScalar(sampleWeights, engine.TensorSum(sampleWeights));
@@ -255,6 +259,14 @@ public partial class XGBODDetector<T> : AnomalyDetectorBase<T>
 
         // Normalize feature weights
         return engine.TensorDivideScalar(weights, engine.TensorSum(weights)).ToVector();
+    }
+
+    /// <summary>The AdaBoost weight 0.5 ln((1 - error) / max(error, 1e-10)) of a stump with the given weighted error.</summary>
+    internal static T StumpWeight(T error)
+    {
+        T eps = NumOps.FromDouble(1e-10);
+        T denominator = NumOps.GreaterThan(error, eps) ? error : eps;
+        return NumOps.Multiply(NumOps.FromDouble(0.5), NumOps.Log(NumOps.Divide(NumOps.Subtract(NumOps.One, error), denominator)));
     }
 
     // [original features | transformed outlier scores of every base detector] as one [n, d + e] tensor.
