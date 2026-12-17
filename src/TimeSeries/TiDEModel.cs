@@ -380,8 +380,14 @@ public partial class TiDEModel<T> : TimeSeriesModelBase<T>
         var keep = Engine.TensorStack(stepMasks, 1);                 // [n, H], 1 where step k of row i has a target
 
         var weights = Weights();
-        var firstMoments = weights.Select(w => Engine.TensorZerosLike(w)).ToArray();
-        var secondMoments = weights.Select(w => Engine.TensorZerosLike(w)).ToArray();
+        // The moments are kept in double whatever T is: in Half, v = (1 - beta2) g^2 and eps = 1e-8 underflow to 0
+        // for |g| below about 0.005, which froze those weights (the zero-denominator guard then gave no step).
+        Tensor<double>[] firstMoments, secondMoments;
+        using (AiDotNet.Tensors.Helpers.TensorArena.Suspend())
+        {
+            firstMoments = weights.Select(w => new Tensor<double>(w.Shape.ToArray())).ToArray();
+            secondMoments = weights.Select(w => new Tensor<double>(w.Shape.ToArray())).ToArray();
+        }
         int step = 0;
         int batchSize = Math.Max(1, _options.BatchSize);
         for (int epoch = 0; epoch < _options.Epochs; epoch++)
@@ -417,29 +423,34 @@ public partial class TiDEModel<T> : TimeSeriesModelBase<T>
     }
 
     /// <summary>
+    /// A checkpoint must fill every weight slot: one saved before TiDE was rebuilt on the paper's encoder and decoder
+    /// shares none of its slots, and restoring it leniently returned an untrained network marked as trained.
+    /// </summary>
+    private protected override bool RequiresEveryParameterSlotOnRestore => true;
+
+    /// <summary>
     /// One Adam update (Kingma and Ba 2015, torch.optim.Adam defaults: beta1 0.9, beta2 0.999, eps 1e-8, no weight
     /// decay) of every weight, in place.
     /// </summary>
-    private void AdamStep(IReadOnlyList<Tensor<T>> weights, Tensor<T>[] grads, Tensor<T>[] m, Tensor<T>[] v, int step)
+    private void AdamStep(IReadOnlyList<Tensor<T>> weights, Tensor<T>[] grads, Tensor<double>[] m, Tensor<double>[] v, int step)
     {
+        // Outside Train's arena: the moments must outlive the step, and the step's temporaries must be collectable
+        // rather than held in the arena until training returns (they grew with the number of updates).
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         const double Beta1 = 0.9, Beta2 = 0.999, Eps = 1e-8;
-        double correction1 = 1 - Math.Pow(Beta1, step);
-        double correction2 = 1 - Math.Pow(Beta2, step);
-        T stepSize = NumOps.FromDouble(_options.LearningRate / correction1);
-        T sqrtCorrection2 = NumOps.FromDouble(Math.Sqrt(correction2));
+        double stepSize = _options.LearningRate / (1 - Math.Pow(Beta1, step));
+        double sqrtCorrection2 = Math.Sqrt(1 - Math.Pow(Beta2, step));
+        var engine = Engine;
         for (int i = 0; i < weights.Count; i++)
         {
-            var g = grads[i];
-            m[i] = Engine.TensorAdd(Engine.TensorMultiplyScalar(m[i], NumOps.FromDouble(Beta1)), Engine.TensorMultiplyScalar(g, NumOps.FromDouble(1 - Beta1)));
-            v[i] = Engine.TensorAdd(Engine.TensorMultiplyScalar(v[i], NumOps.FromDouble(Beta2)),
-                Engine.TensorMultiplyScalar(Engine.TensorMultiply(g, g), NumOps.FromDouble(1 - Beta2)));
-            // theta -= lr / (1 - beta1^t) * m / (sqrt(v) / sqrt(1 - beta2^t) + eps), torch's ordering.
-            var denominator = Engine.TensorAddScalar(Engine.TensorDivideScalar(Engine.TensorSqrt(v[i]), sqrtCorrection2), NumOps.FromDouble(Eps));
-            // A weight whose gradient has always been zero has m = v = 0; in a narrow T (Half) eps rounds to 0, and
-            // 0 / 0 would turn the weight into NaN, so a zero denominator means no step, as it does in exact arithmetic.
-            var direction = Engine.TensorWhere(Engine.TensorGreaterThan(denominator, NumOps.Zero),
-                Engine.TensorDivide(m[i], denominator), Engine.TensorZerosLike(m[i]));
-            Engine.TensorSubtractInPlace(weights[i], Engine.TensorMultiplyScalar(direction, stepSize));
+            var g = grads[i].Cast<double>();
+            m[i] = engine.TensorAdd(engine.TensorMultiplyScalar(m[i], Beta1), engine.TensorMultiplyScalar(g, 1 - Beta1));
+            v[i] = engine.TensorAdd(engine.TensorMultiplyScalar(v[i], Beta2), engine.TensorMultiplyScalar(engine.TensorMultiply(g, g), 1 - Beta2));
+            // theta -= lr / (1 - beta1^t) * m / (sqrt(v) / sqrt(1 - beta2^t) + eps), torch's ordering, in double; only
+            // the step is rounded to T.
+            var denominator = engine.TensorAddScalar(engine.TensorDivideScalar(engine.TensorSqrt(v[i]), sqrtCorrection2), Eps);
+            var update = engine.TensorMultiplyScalar(engine.TensorDivide(m[i], denominator), stepSize);
+            Engine.TensorSubtractInPlace(weights[i], update.Cast<T>());
         }
     }
 
@@ -450,7 +461,7 @@ public partial class TiDEModel<T> : TimeSeriesModelBase<T>
     /// matrix of windows gets the value after each row.
     /// </remarks>
     public override Vector<T> Predict(Matrix<T> input) =>
-        TryForecastSeriesWindows(input, _l, PredictWindow, out var forecasts) ? forecasts : base.Predict(input);
+        TryForecastSeriesWindows(input, _l, PredictWindow, out var forecasts, PredictHorizon) ? forecasts : base.Predict(input);
 
     /// <inheritdoc />
     /// <remarks>

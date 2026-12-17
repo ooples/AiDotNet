@@ -132,4 +132,53 @@ public class TiDEModelExactAnswerTests
         int three = NewModel(horizon: 3).GetParameters().Length;
         Assert.Equal(2 * (2 * (Hidden * P + P) + L + 1), three - one);
     }
+    /// <summary>
+    /// Times past training, asked as a time index through Predict(Matrix), use the H-step decoder output as Forecast
+    /// does; they used to repeat the first step's output H times.
+    /// </summary>
+    [Fact]
+    public void TimeIndexPredict_PastTraining_UsesTheHorizonBlock_LikeForecast()
+    {
+        const int n = 40;
+        var x = new Matrix<double>(n, 1);
+        var y = new Vector<double>(n);
+        for (int t = 0; t < n; t++)
+        {
+            x[t, 0] = t;
+            y[t] = Math.Sin(0.4 * t) + 0.01 * t;
+        }
+
+        var model = NewModel(epochs: 2);
+        model.Train(x, y);
+
+        var future = new Matrix<double>(Horizon, 1);
+        for (int h = 0; h < Horizon; h++) future[h, 0] = n + h;
+        var viaIndex = model.Predict(future);
+        var viaForecast = model.Forecast(y, Horizon);
+        for (int h = 0; h < Horizon; h++)
+            Assert.True(Math.Abs(viaIndex[h] - viaForecast[h]) < 1e-9, $"step {h}: Predict {viaIndex[h]} vs Forecast {viaForecast[h]}");
+    }
+
+    /// <summary>
+    /// In Half, (1 - beta2) g^2 and eps underflow for |g| below about 0.005; with the moments in double the first
+    /// Adam step is still lr * sign(g), as in torch, instead of no step.
+    /// </summary>
+    [Fact]
+    public void HalfPrecision_FirstAdamStep_OnASmallGradient_IsTheLearningRate()
+    {
+        var model = new TiDEModel<Half>(new TiDEOptions<Half> { LearningRate = 0.01 });
+        var step = typeof(TiDEModel<Half>).GetMethod("AdamStep", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+            ?? throw new InvalidOperationException("TiDEModel has no AdamStep.");
+        var weight = new Tensor<Half>(new[] { 2 });
+        var grad = new Tensor<Half>(new[] { 2 });
+        grad[0] = (Half)0.001;
+        grad[1] = (Half)(-0.002);
+        var m = new[] { new Tensor<double>(new[] { 2 }) };
+        var v = new[] { new Tensor<double>(new[] { 2 }) };
+
+        step.Invoke(model, new object[] { new[] { weight }, new[] { grad }, m, v, 1 });
+
+        Assert.Equal(-0.01, (double)weight[0], 4);
+        Assert.Equal(0.01, (double)weight[1], 4);
+    }
 }
