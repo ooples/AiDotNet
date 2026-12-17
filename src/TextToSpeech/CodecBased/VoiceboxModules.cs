@@ -59,14 +59,16 @@ internal static class VoiceboxObjectives<T>
     internal static Tensor<T> MaskedMse(IEngine engine, Tensor<T> difference, IReadOnlyList<bool> frameMask)
     {
         int channels = difference.Shape[1];
-        var mask = new Tensor<T>(difference.Shape.ToArray());
+        var maskValues = new T[difference.Length];
+        T one = Ops.One;
         int count = 0;
         for (int f = 0; f < frameMask.Count; f++)
             if (frameMask[f])
             {
                 count++;
-                for (int c = 0; c < channels; c++) mask[f, c] = Ops.One;
+                maskValues.AsSpan(f * channels, channels).Fill(one);
             }
+        var mask = new Tensor<T>(maskValues, difference.Shape.ToArray());
         return engine.TensorMultiplyScalar(engine.ReduceSum(engine.TensorMultiply(
             engine.TensorMultiply(difference, difference), mask), new[] { 0, 1 }, false),
             Ops.FromDouble(1.0 / Math.Max(1, count * channels)));

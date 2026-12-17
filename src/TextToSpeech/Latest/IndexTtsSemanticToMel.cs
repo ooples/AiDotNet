@@ -56,9 +56,9 @@ internal sealed class IndexTtsLengthRegulator<T>
     {
         int n = content.Shape[0];
         var x = ContentIn.Forward(content);                                                         // [n, C]
-        var source = new Tensor<int>(new[] { frames });
-        var index = NearestSource(n, frames);
-        for (int i = 0; i < frames; i++) source[i] = index[i];
+        var picks = new int[frames];
+        Array.Copy(NearestSource(n, frames), picks, frames);
+        var source = new Tensor<int>(picks, new[] { frames });
         x = _engine.TensorIndexSelect(x, source, 0);                                                // [frames, C]
         var h = _engine.Reshape(_engine.TensorTranspose(x), new[] { 1, _channels, frames });
         foreach (var stage in Stages)

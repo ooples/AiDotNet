@@ -35,9 +35,10 @@ internal sealed class TortoiseClvpTower<T>
         var x = _embedding.Forward(TortoiseOps<T>.Ids(ids));
         foreach (var block in _blocks) x = block.Forward(x, keep, training, random);
         x = _norm.Forward(x);
-        var mask = new Tensor<T>(new[] { ids.Count, _dim });
-        for (int i = 0; i < ids.Count; i++)
-            for (int d = 0; d < _dim; d++) mask[i, d] = keep[i] ? TortoiseOps<T>.NumOps.One : TortoiseOps<T>.NumOps.Zero;
+        var maskValues = new T[ids.Count * _dim];
+        T one = TortoiseOps<T>.NumOps.One, zero = TortoiseOps<T>.NumOps.Zero;
+        for (int i = 0; i < ids.Count; i++) maskValues.AsSpan(i * _dim, _dim).Fill(keep[i] ? one : zero);
+        var mask = new Tensor<T>(maskValues, new[] { ids.Count, _dim });
         x = _engine.TensorMultiply(x, mask);
         var pooled = _engine.TensorMultiplyScalar(_engine.ReduceSum(x, new[] { 0 }, true),
             TortoiseOps<T>.NumOps.FromDouble(1.0 / Math.Max(1, keep.Count(v => v))));

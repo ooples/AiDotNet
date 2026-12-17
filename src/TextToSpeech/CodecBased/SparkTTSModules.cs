@@ -460,7 +460,7 @@ internal sealed partial class SparkSnakeLayer<T> : LayerBase<T>
     {
         _channels = channels;
         _alpha = new Tensor<T>(new[] { channels });
-        for (int i = 0; i < channels; i++) _alpha[i] = NumOps.One;
+        _alpha.Fill(NumOps.One);
         RegisterTrainableParameter(_alpha, PersistentTensorRole.Weights);
     }
 

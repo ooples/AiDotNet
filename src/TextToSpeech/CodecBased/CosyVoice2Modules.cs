@@ -80,8 +80,9 @@ internal sealed class UpsampleConformerEncoder<T>
     internal Tensor<T> Upsample(Tensor<T> x)
     {
         int length = x.Shape[0], d = x.Shape[1];
-        var index = new Tensor<int>(new[] { 2 * length });
-        for (int i = 0; i < 2 * length; i++) index[i] = i / 2;
+        var sources = new int[2 * length];
+        for (int i = 0; i < sources.Length; i++) sources[i] = i / 2;
+        var index = new Tensor<int>(sources, new[] { 2 * length });
         var repeated = _engine.TensorIndexSelect(x, index, 0);
         return Rows(UpConv.Forward(Pad(Channels(repeated), 4, 0)));
     }
