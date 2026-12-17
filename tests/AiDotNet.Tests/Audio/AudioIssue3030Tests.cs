@@ -2,6 +2,7 @@ using System;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Reflection;
+using AiDotNet.Audio.AudioGen;
 using AiDotNet.Audio.Emotion;
 using AiDotNet.Audio.Enhancement;
 using AiDotNet.Audio.Features;
@@ -10,6 +11,7 @@ using AiDotNet.Audio.MusicAnalysis;
 using AiDotNet.Audio.StableAudio;
 using AiDotNet.Enums;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Diffusion.Audio;
 using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -189,5 +191,55 @@ public class AudioIssue3030Tests
         await Task.Yield();
         // libDF (deepfilterlib 0.5.6): DF(sr, fft_size, hop_size=fft_size // 2, nb_bands, min_nb_erb_freqs=2).erb_widths()
         Assert.Equal(expected, DeepFilterNet<double>.ErbBandWidths(sampleRate, fftSize, bands, 2));
+    }
+
+    private static AudioGenModel<double> TinyAudioGen() => new(
+        new NeuralNetworkArchitecture<double>(inputType: InputType.TwoDimensional, taskType: NeuralNetworkTaskType.Generative,
+            inputHeight: 64, inputWidth: 32, inputDepth: 1, outputSize: 4),
+        options: new AudioGenOptions
+        {
+            SampleRate = 8000, DurationSeconds = 0.1, MaxDurationSeconds = 0.1, TextHiddenDim = 32, LmHiddenDim = 32,
+            NumLmLayers = 1, NumHeads = 2, NumCodebooks = 4, CodebookSize = 64, MaxTextLength = 8, Seed = 3,
+        });
+
+    [Fact(Timeout = 300000)]
+    public async Task AudioGen_GeneratesWithFourCodebooks()
+    {
+        await Task.Yield();
+        var model = TinyAudioGen();
+
+        // Threw "Cannot reshape tensor with 512 elements to shape [64, 32]" in the decoder's cross-attention.
+        var audio = model.GenerateAudio("a dog barking", durationSeconds: 0.1, seed: 3);
+
+        Assert.True(audio.Length > 0);
+        for (int i = 0; i < audio.Length; i++) Assert.False(double.IsNaN(audio[i]) || double.IsInfinity(audio[i]));
+    }
+
+    [Fact(Timeout = 300000)]
+    public async Task AudioGen_LanguageModelInput_IsTheSumOfTheCodebookEmbeddings()
+    {
+        await Task.Yield();
+        var model = TinyAudioGen();
+        var composite = Assert.IsAssignableFrom<AutoregressiveEncoderDecoderLayer<double>>(model.Layers[0]);
+        var embedding = composite.GetSubLayers().OfType<EmbeddingLayer<double>>().Last();
+        var memory = composite.Encode(new Tensor<double>(new[] { 1, 5 }, new Vector<double>(new double[] { 3, 1, 4, 1, 5 })));
+
+        // Codes [1, K = 4, n = 3]; AudioCraft's LM input is sum_k emb_k(codes_k), emb_k = the shared table at k·64.
+        var codes = new Tensor<double>(new[] { 1, 4, 3 });
+        for (int i = 0; i < codes.Length; i++) codes[i] = (7 * i + 2) % 64;
+        Tensor<double>? summed = null;
+        for (int k = 0; k < 4; k++)
+        {
+            var ids = new Tensor<double>(new[] { 1, 3 });
+            for (int t = 0; t < 3; t++) ids[0, t] = codes[0, k, t] + 64 * k;
+            var e = embedding.Forward(ids);
+            summed = summed is null ? e : AiDotNetEngine.Current.TensorAdd(summed, e);
+        }
+        var expected = composite.DecodeEmbedded(memory, summed ?? throw new InvalidOperationException());
+
+        var actual = composite.DecodeStreams(memory, codes, 64);
+
+        Assert.Equal(expected.Length, actual.Length);
+        for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], actual[i], 10);
     }
 }
