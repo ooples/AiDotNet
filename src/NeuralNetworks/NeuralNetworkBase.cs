@@ -561,6 +561,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         {
             _creditRule = rule;
             _fusedSession?.Reset(stickyDisable: FusedTrainingDisabledByConfiguration);
+            // A compiled backprop plan computes the old objective's gradients; the next step recompiles for the new rule.
+            _compiledGradients?.Reset();
         }
         if (seed.HasValue)
         {
@@ -18363,6 +18365,13 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 }
             }
 
+            // The anchor gradient runs at anchor values of the layer-owned parameters only. Model-owned extras would
+            // keep their live values in that pass and bias g_anchor, so such a model is refused before any update.
+            if (varianceReductionActive && extraTrainableTensors.Count > 0)
+                throw new NotSupportedException(
+                    $"Variance reduction is not supported for {GetType().Name}: it trains {extraTrainableTensors.Count} " +
+                    "model-owned parameter tensor(s) outside its layers, which the anchor snapshot does not cover.");
+
             var loss = LossFunction as LossFunctions.LossFunctionBase<T>
                 ?? throw new InvalidOperationException("LossFunction must derive from LossFunctionBase<T> for tape-based training.");
 
@@ -27697,6 +27706,9 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             // materializes) the layers of the model it is tearing down.
             Training.CompiledTapeTrainingStep<T>.Forget(this);
             Training.TapeTrainingStep<T>.InvalidateCache();
+            // The compiled-gradient plans read the layers' parameter tensors and hold the batch buffers.
+            _compiledGradients?.Dispose();
+            _compiledGradients = null;
             _compileHost.Dispose();
 
             // Auxiliary training heads (retained after distillation) live outside Layers; release them too.

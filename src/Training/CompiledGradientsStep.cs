@@ -21,6 +21,15 @@ internal sealed class CompiledGradientsStep<T> : IDisposable
     private ITrainableLayer<T>[]? _layers;
     private long _surfaceEpoch;
     private bool _disabled;
+    // The optimizer the plans were compiled for: an optimizer that needs layer statistics hooks the backward while the
+    // plan compiles (the beforeCompile callback), so a plan compiled for another optimizer cannot serve it.
+    private WeakReference<object>? _optimizer;
+    private long _layerStatisticsGeneration;
+
+    // Distinct (input, target) shapes kept at once. Training cycles through a full batch and a last short batch, so a few
+    // shapes cover it; a run with more distinct shapes drops every plan and buffer and starts again, which bounds the
+    // persistent batch buffers as well as the plans.
+    internal const int MaxShapes = 4;
 
     /// <summary>Why the last step did not run compiled, or null when it did.</summary>
     internal string? LastMissReason { get; private set; }
@@ -51,6 +60,10 @@ internal sealed class CompiledGradientsStep<T> : IDisposable
             return Miss("a closure objective runs on the eager tape");
 
         var layers = request.Layers;
+        long generation = (request.Optimizer as Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>)?.LayerStatisticsGeneration ?? 0;
+        if (_optimizer is not null && (!_optimizer.TryGetTarget(out var compiledFor) || !ReferenceEquals(compiledFor, request.Optimizer)
+            || generation != _layerStatisticsGeneration))
+            Reset();
         if (LayersChanged(layers))
             Reset();
         else if (_parameters is not null && _surfaceEpoch != NeuralNetworks.Layers.LayerBase<T>.ParameterSurfaceEpoch)
@@ -64,6 +77,8 @@ internal sealed class CompiledGradientsStep<T> : IDisposable
         }
 
         string key = ShapeKey(request.Input._shape, request.Target._shape);
+        if (!_persistent.ContainsKey(key) && _persistent.Count >= MaxShapes)
+            Reset();   // retires the plans before the buffers they read
         if (!_persistent.TryGetValue(key, out var persistent))
         {
             persistent = (new Tensor<T>(request.Input._shape), new Tensor<T>(request.Target._shape));
@@ -82,6 +97,8 @@ internal sealed class CompiledGradientsStep<T> : IDisposable
                 _layers = layers.ToArray();
                 _surfaceEpoch = NeuralNetworks.Layers.LayerBase<T>.ParameterSurfaceEpoch;
             }
+            _optimizer = new WeakReference<object>(request.Optimizer);
+            _layerStatisticsGeneration = generation;
 
             var cache = _cache ??= new CompiledModelCache<T>();
             foreach (var layer in layers)
@@ -195,7 +212,11 @@ internal sealed class CompiledGradientsStep<T> : IDisposable
         _persistent.Clear();
         _parameters = null;
         _layers = null;
+        _optimizer = null;
     }
+
+    /// <summary>Drops every compiled plan; called when a plan's capture settings change (a restored checkpoint).</summary>
+    internal void Invalidate() => Reset();
 
     public void Dispose() => Reset();
 }

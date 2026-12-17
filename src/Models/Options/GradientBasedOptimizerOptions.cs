@@ -71,7 +71,7 @@ public class GradientBasedOptimizerOptions<T, TInput, TOutput> : OptimizationAlg
         WolfeCurvatureConstant = other.WolfeCurvatureConstant;
         LineSearchMaxZoomSteps = other.LineSearchMaxZoomSteps;
         LineSearchMaxStep = other.LineSearchMaxStep;
-        VarianceReduction = other.VarianceReduction;
+        VarianceReduction = other.VarianceReduction is null ? null : new VarianceReductionOptions(other.VarianceReduction);
     }
 
     /// <summary>
@@ -165,7 +165,7 @@ public class GradientBasedOptimizerOptions<T, TInput, TOutput> : OptimizationAlg
         WolfeCurvatureConstant = other.WolfeCurvatureConstant;
         LineSearchMaxZoomSteps = other.LineSearchMaxZoomSteps;
         LineSearchMaxStep = other.LineSearchMaxStep;
-        VarianceReduction = other.VarianceReduction;
+        VarianceReduction = other.VarianceReduction is null ? null : new VarianceReductionOptions(other.VarianceReduction);
     }
 
     /// <summary>

@@ -147,7 +147,15 @@ public class MuonOptimizerOptions<T, TInput, TOutput> : GradientBasedOptimizerOp
     /// Gets or sets whether token-embedding tables and the output head take the orthogonalized Muon update too
     /// (default <c>false</c>: they take the auxiliary AdamW step).
     /// </summary>
+    /// <value>
+    /// <c>true</c> to orthogonalize the embedding and output-head tables as well; <c>false</c> (the default) to step them
+    /// with the auxiliary AdamW update.
+    /// </value>
     /// <remarks>
+    /// <para><b>For Beginners:</b> Muon's orthogonalized step suits weight matrices that mix all of their inputs, such as
+    /// the matrices inside attention and feed-forward blocks. An embedding table is different: each training step only
+    /// touches the rows of the tokens in the batch. Leave this off unless you are reproducing a reference run that
+    /// orthogonalizes every matrix.</para>
     /// <para>
     /// By default Muon orthogonalizes hidden matrices only and steps the embedding and output head with AdamW, as Jordan
     /// et al. and Liu et al. recommend: their rows are looked up or read out one at a time. Setting this to <c>true</c>

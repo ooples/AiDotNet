@@ -3390,6 +3390,10 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         _pendingFusedPlanState = null;
         _restoredEagerStateAwaitingEagerPath = false;
 
+        // The variance-reduction anchor and epoch announcement belong to the run being reset: the next run announces its
+        // own epoch and refreshes its own anchor, as a fresh optimizer does.
+        ResetVarianceReduction();
+
         // Reset learning rate scheduler state
         _learningRateScheduler?.Reset();
         _currentStep = 0;
@@ -4495,6 +4499,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         context = WithSparseLeavesAsValueViews(context);
         if (RequiresLayerStatistics) AttachLayerStatistics(context);
         var learningRateGroups = CaptureLearningRateGroups(context);
+        _stepLearningRateGroups = learningRateGroups;
         _stepNoGrad = new NoGradScope<T>();
         // GPU setup (batch scope, scalar upload) runs inside the protected region: if it throws, the finally still
         // disposes the step's no-grad scope, so later training work is not left running without gradient recording.
@@ -4558,6 +4563,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
                 GradientsClippedAhead = false;
                 _stepNoGrad?.Dispose();
                 _stepNoGrad = null;
+                _stepLearningRateGroups = null;
                 if (_layerStatistics is not null)
                 {
                     // Close this step's capture and open the next one (fresh row samples, per-step requests).
@@ -4809,6 +4815,15 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
 
     private LayerStatisticsCapture<T>? _layerStatistics;
     private readonly HashSet<Tensor<T>> _layerStatisticsCandidates = new(TensorReferenceComparer<Tensor<T>>.Instance);
+    // Weights another optimizer's capture held when this one tried to watch them: warned about once, and retried on every
+    // step so the weight is watched as soon as the other capture releases it.
+    private readonly HashSet<Tensor<T>> _layerStatisticsConflicts = new(TensorReferenceComparer<Tensor<T>>.Instance);
+
+    /// <summary>
+    /// Advances whenever the layer-statistics capture is discarded (a reset, or restored options with different capture
+    /// settings). A compiled plan built while the previous capture watched its weights is stale after that.
+    /// </summary>
+    internal long LayerStatisticsGeneration { get; private set; }
 
     /// <summary>
     /// Whether this optimizer reads per-layer statistics (sampled layer inputs, pre-activations and pre-activation
@@ -4851,10 +4866,16 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         foreach (var p in parameters)
         {
             // Matrix parameters are the candidate linear-map weights; one no linear op consumes is simply never captured.
-            if (p.Rank != 2 || !WantsLayerStatistics(p) || !_layerStatisticsCandidates.Add(p)) continue;
+            if (p.Rank != 2 || !WantsLayerStatistics(p) || _layerStatisticsCandidates.Contains(p)) continue;
             // Another optimizer's capture can own the weight (two optimizers over shared weights): that one keeps it,
-            // and this optimizer steps the weight without statistics.
-            if (!capture.TryWatch(p))
+            // and this optimizer steps the weight without statistics until it is released. Only a successful watch is
+            // remembered, so the watch is retried on later steps.
+            if (capture.TryWatch(p))
+            {
+                _layerStatisticsCandidates.Add(p);
+                _layerStatisticsConflicts.Remove(p);
+            }
+            else if (_layerStatisticsConflicts.Add(p))
                 System.Diagnostics.Trace.TraceWarning(
                     $"{GetType().Name}: a [{p.Shape[0]}, {p.Shape[1]}] weight is already watched by another optimizer's " +
                     "layer-statistics capture, so this optimizer takes its fallback step for it.");
@@ -4886,6 +4907,8 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         _layerStatistics?.Dispose();
         _layerStatistics = null;
         _layerStatisticsCandidates.Clear();
+        _layerStatisticsConflicts.Clear();
+        LayerStatisticsGeneration++;
     }
 
     /// <summary>Whether this optimizer explicitly reports every accepted or rejected native update for output handoffs.</summary>
@@ -5027,6 +5050,53 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         }
 
         return capped;
+    }
+
+    /// <summary>The learning-rate groups of the step in progress; null outside a step or when no layer declares a policy.</summary>
+    private List<(LayerBase<T> Layer, Vector<T> Before, double Factor, IReadOnlyList<(int Offset, int Length, double Factor)>? Segments)>? _stepLearningRateGroups;
+
+    /// <summary>
+    /// The factor the step's layer learning-rate policies will apply to <paramref name="parameter"/>'s change after
+    /// <see cref="StepCore"/> returns: the product of the relative factors of every group whose layer (or a sub-layer of
+    /// it) owns the tensor. 1 outside a step or when no policy covers it.
+    /// </summary>
+    /// <remarks>
+    /// An optimizer that bounds the size of the change it writes (a trust region) divides its bound by this factor, so
+    /// the bound holds for the change the step finally applies.
+    /// </remarks>
+    /// <exception cref="NotSupportedException">A layer owning the tensor declares per-segment learning-rate factors,
+    /// which vary within one parameter vector.</exception>
+    private protected double LayerLearningRateFactor(Tensor<T> parameter)
+    {
+        var groups = _stepLearningRateGroups;
+        if (groups is null) return 1.0;
+        double factor = 1.0;
+        foreach (var (layer, _, groupFactor, segments) in groups)
+        {
+            if (!LayerOwnsTensor(layer, parameter)) continue;
+            if (segments is not null)
+                throw new NotSupportedException(
+                    $"Layer {layer.GetType().Name} declares per-segment learning-rate factors; {GetType().Name} bounds each " +
+                    "weight's change as a whole and needs a single learning-rate factor per weight.");
+            factor *= groupFactor;
+        }
+        return factor;
+    }
+
+    private static bool LayerOwnsTensor(LayerBase<T> root, Tensor<T> parameter)
+    {
+        var pending = new Stack<ILayer<T>>();
+        var seen = new HashSet<ILayer<T>>(ReferenceEqualityComparer<ILayer<T>>.Instance);
+        pending.Push(root);
+        while (pending.Count > 0)
+        {
+            var layer = pending.Pop();
+            if (!seen.Add(layer) || layer is not LayerBase<T> owner) continue;
+            foreach (var t in owner.GetTrainableParameters())
+                if (ReferenceEquals(t, parameter)) return true;
+            foreach (var sub in owner.GetSubLayers()) pending.Push(sub);
+        }
+        return false;
     }
 
     /// <summary>Rescales each group's change from the base-rate step to its own rate, outermost first.</summary>
@@ -6265,7 +6335,19 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         if (clips && GradientOptions.GradientClippingMethod != GradientClippingMethod.ByNorm) return false;
         double maxNorm = GradientOptions.MaxGradientNorm;
         if (clips && (!(maxNorm > 0.0) || maxNorm > float.MaxValue)) return false;
-        var grads = clips ? ClippableGradients(context) : context.Gradients.Values.Where(g => g is { Length: > 0 }).ToList();
+        List<Tensor<T>> grads;
+        if (clips)
+        {
+            grads = ClippableGradients(context);
+        }
+        else
+        {
+            // Sparse embedding rows are not in context.Gradients but the step consumes them: the finiteness check covers
+            // them too. Collected first, because a duplicated-row contribution is materialized into context.Gradients.
+            CollectSparseClippableGradients(context, out var sparseValues);
+            grads = context.Gradients.Values.Where(g => g is { Length: > 0 }).ToList();
+            if (sparseValues is not null) grads.AddRange(sparseValues);
+        }
         if (grads.Count == 0 || !AnyGradientHasPendingGpuData(grads)) return false;
         var deviceGrads = grads.ConvertAll(g => (Tensor<float>)(object)g);
         using var norm = clips
@@ -6924,6 +7006,8 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         // optimizers that materialize device gradients themselves (ScaledAdam) check what they materialize; see
         // IsGraphCaptureActive.
         bool capturing = IsGraphCaptureActive;
+        // Sparse embedding rows are consumed by the step but are not in context.Gradients.
+        if (HasAnomalousSparseGradients(context, capturing)) return true;
         // GPU engine: when any gradient is pending on device, run one device sum of squares over every gradient and
         // read one scalar back. When all gradients are already host-current (!HasPendingGpuData), check them in SIMD
         // on host without launching a GPU kernel or forcing a D2H sync.
@@ -6947,6 +7031,25 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             }
             if (grad.Length == 0 || capturing) continue;
             using var finiteMask = AiDotNetEngine.Current.TensorIsFinite(grad);
+            if (AiDotNetEngine.Current.TensorMinValue(finiteMask) == AiDotNet.Tensors.Bit.False) return true;
+        }
+        return false;
+    }
+
+    private static bool HasAnomalousSparseGradients(TapeStepContext<T> context, bool capturing)
+    {
+        CollectSparseClippableGradients(context, out var sparseValues);
+        if (sparseValues is null) return false;
+        foreach (var values in sparseValues)
+        {
+            if (capturing && values.HasPendingGpuData) continue;
+            if (!values.HasPendingGpuData && TrySumOfSquaresHostSimd(values, out double sq))
+            {
+                if (!double.IsNaN(sq) && !double.IsInfinity(sq)) continue;
+                if (typeof(T) == typeof(float) || double.IsNaN(sq)) return true;
+            }
+            if (values.Length == 0 || capturing) continue;
+            using var finiteMask = AiDotNetEngine.Current.TensorIsFinite(values);
             if (AiDotNetEngine.Current.TensorMinValue(finiteMask) == AiDotNet.Tensors.Bit.False) return true;
         }
         return false;
@@ -7311,7 +7414,12 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         string key = (_stepStagingCursor++).ToString(System.Globalization.CultureInfo.InvariantCulture) + ":"
             + string.Join("x", input._shape);
         if (!_stepStaging.TryGetValue(key, out var slot))
+        {
+            // With the graph table full, a plan not recorded yet runs eagerly and needs no fixed address; a recorded plan
+            // found its slots above. So no buffer is allocated (and kept) for a step that can never be replayed.
+            if (_stepGraphs.Count >= MaxStepGraphs) return input;
             _stepStaging[key] = slot = CreateOptimizerStateTensor((int[])input._shape.Clone(), true);
+        }
         Engine.TensorCopy(input.IsContiguous ? input : input.Contiguous(), slot);
         return slot;
     }
@@ -7385,6 +7493,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         // same work is recorded without executing.
         gpuEngine.BeginGraphLifetime();
         IntPtr exec = IntPtr.Zero;
+        bool updated = false;
         try
         {
             using (GradientBasedOptimizerGpuStepBatch.Begin(gpuEngine))
@@ -7394,6 +7503,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
                 try
                 {
                     work();
+                    updated = true;
                     exec = gpuEngine.CaptureGpuGraph(work);
                 }
                 finally
@@ -7402,9 +7512,20 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
                 }
             }
         }
-        catch (Exception ex) when (ex is NotSupportedException or InvalidOperationException)
+        catch (Exception ex) when (updated && ex is NotSupportedException or InvalidOperationException)
         {
+            // Only the recording failed: this step's update has already been applied, so the step continues eagerly.
+            System.Diagnostics.Trace.TraceWarning(
+                $"{GetType().Name}: recording the optimizer step as a device graph failed ({ex.GetType().Name}: {ex.Message}); " +
+                "steps run eagerly from now on.");
             exec = IntPtr.Zero;
+        }
+        catch
+        {
+            // The update itself failed (or a failure the recording cannot recover from): end the graph lifetime this
+            // method began and let the failure reach the caller, as an eager step's would.
+            gpuEngine.EndGraphLifetime();
+            throw;
         }
         if (exec == IntPtr.Zero)
         {
@@ -7424,6 +7545,8 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         if (Engine is AiDotNet.Tensors.Engines.DirectGpuTensorEngine gpuEngine)
             foreach (var graph in _stepGraphs.Values) DestroyStepGraph(gpuEngine, graph);
         _stepGraphs.Clear();
+        // The staging buffers existed for the graphs to read at fixed addresses; with the graphs gone nothing names them.
+        _stepStaging.Clear();
     }
 
     private static void DestroyStepGraph(AiDotNet.Tensors.Engines.DirectGpuTensorEngine gpuEngine, StepGraph graph)

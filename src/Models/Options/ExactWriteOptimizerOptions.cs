@@ -16,6 +16,12 @@ namespace AiDotNet.Models.Options;
 /// the gradient to the pre-activation scale. Every other parameter (embeddings, normalization gains, biases) takes the
 /// inherited AdamW step at <see cref="AdamWOptimizerOptions{T, TInput, TOutput}.InitialLearningRate"/>.
 /// </para>
+/// <para>
+/// Only weights with at most 512 outputs take the exact write: the output factor <c>S</c> is formed for up to 512
+/// outputs, and a wider weight (a large readout head, for example) whitened on its input side only steps worse than
+/// AdamW does. Wider weights take the AdamW step from the first step on. The first step leaves the weights that will
+/// take the exact write unchanged, because no layer statistics exist yet for that step's backward.
+/// </para>
 /// <para><b>For Beginners:</b> instead of moving each weight a little along its gradient, this optimizer solves, layer by
 /// layer, for the weight that best fits everything the layer has seen so far. <see cref="Eta"/> is how far toward that
 /// solution each step goes and <see cref="TrustRegion"/> caps how much a weight may change in one step.</para>
@@ -162,6 +168,12 @@ public class ExactWriteOptimizerOptions<T, TInput, TOutput> : AdamWOptimizerOpti
             throw new ArgumentOutOfRangeException(nameof(Beta2), Beta2, "Beta2 must be in [0, 1).");
         if (!(Epsilon > 0.0) || double.IsInfinity(Epsilon))
             throw new ArgumentOutOfRangeException(nameof(Epsilon), Epsilon, "Epsilon must be finite and positive.");
+        // The update runs in T: an epsilon that rounds to zero there (1e-100 as float) lets a row with zero moments
+        // divide 0 by 0 and write NaN into the weight.
+        var numOps = AiDotNet.Helpers.MathHelper.GetNumericOperations<T>();
+        if (!(numOps.ToDouble(numOps.FromDouble(Epsilon)) > 0.0))
+            throw new ArgumentOutOfRangeException(nameof(Epsilon), Epsilon,
+                $"Epsilon rounds to zero in {typeof(T).Name}, the precision the update runs in; use a value it can represent.");
         if (WeightDecay < 0.0 || double.IsNaN(WeightDecay) || double.IsInfinity(WeightDecay))
             throw new ArgumentOutOfRangeException(nameof(WeightDecay), WeightDecay, "WeightDecay must be finite and non-negative.");
         if (WeightDecayMask is not null || LearningRateMask is not null)
