@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using AiDotNet.Diffusion;
 using AiDotNet.Diffusion.Schedulers;
+using AiDotNet.Diffusion.SuperResolution;
 using AiDotNet.Diffusion.Video;
 using AiDotNet.Enums;
 using Xunit;
@@ -68,6 +69,20 @@ public class VideoCheckpointNoiseProcessDefaultsTests
         Assert.Equal(betaStart, Convert.ToDouble(c.BetaStart), 6);
         Assert.Equal(betaEnd, Convert.ToDouble(c.BetaEnd), 6);
         Assert.Equal(prediction, c.PredictionType);
+    }
+
+    [Fact]
+    public void UpscaleAVideo_IsTheReleasedDdimVPredictionSchedule()
+    {
+        // Upscale-A-Video release (pretrained_models/upscale_a_video/scheduler/scheduler_config.json): DDIMScheduler,
+        // linear 0.0001-0.02, v_prediction, steps_offset 1, diffusers' default leading spacing.
+        using var model = new UpscaleAVideoModel<float>();
+        Assert.IsType<DDIMScheduler<float>>(model.Scheduler);
+        AssertVp(model, BetaSchedule.Linear, 0.0001, 0.02, DiffusionPredictionType.VPrediction);
+        Assert.Equal(TimestepSpacing.Leading, model.Scheduler.Config.TimestepSpacing);
+        Assert.Equal(1, model.Scheduler.Config.StepsOffset);
+        model.Scheduler.SetTimesteps(4);
+        Assert.Equal(new[] { 751, 501, 251, 1 }, model.Scheduler.Timesteps);
     }
 
     [Fact]

@@ -108,7 +108,9 @@ public partial class SkyReelsV1Model<T> : VideoDiffusionModelBase<T>
         int? seed = null)
         : base(
             options ?? CreateDefaultOptions(),
-            scheduler ?? new FlowMatchingScheduler<T>((options ?? CreateDefaultOptions()).CreateSchedulerConfig()),
+            // SkyReels-V1's inference code (skyreelsinfer/skyreels_video_infer.py) loads the scheduler from its base
+            // checkpoint hunyuanvideo-community/HunyuanVideo: FlowMatchEulerDiscreteScheduler, shift 7.0.
+            scheduler ?? new FlowMatchingScheduler<T>((options ?? CreateDefaultOptions()).CreateSchedulerConfig(), shift: 7.0),
             defaultNumFrames,
             defaultFPS,
             architecture)

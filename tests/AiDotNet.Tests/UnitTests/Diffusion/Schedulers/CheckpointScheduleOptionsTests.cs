@@ -150,6 +150,18 @@ public class CheckpointScheduleOptionsTests
     }
 
     [Fact]
+    public void SkyReelsV1_InheritsHunyuanVideoShift7()
+    {
+        // SkyReels-V1 (skyreelsinfer/skyreels_video_infer.py) loads its scheduler from hunyuanvideo-community/HunyuanVideo
+        // and samples on linspace(1, 0, N + 1)[:-1]: the HunyuanVideo schedule.
+        using var model = new AiDotNet.Diffusion.Video.SkyReelsV1Model<double>();
+        var scheduler = Assert.IsType<FlowMatchingScheduler<double>>(model.Scheduler);
+        Assert.Equal(7.0, scheduler.GetState()["shift"]);
+        AssertClose(new[] { 1.0, 0.9655172413793103, 0.9130434782608696, 0.8235294117647058, 0.6363636363636364, 0.0 },
+            FlowSigmas(scheduler, 5), 1e-12);
+    }
+
+    [Fact]
     public void LtxVideo_DynamicShiftWithTerminal_MatchesDiffusers()
     {
         // Lightricks/LTX-Video: use_dynamic_shifting, base 0.95 at 1024 tokens, max 2.05 at 4096, shift_terminal 0.1;

@@ -221,6 +221,18 @@ public partial class UpscaleAVideoModel<T> : VideoDiffusionModelBase<T>
     /// Optional conditioning module for guided video super-resolution.
     /// </summary>
     private readonly IConditioningModule<T>? _conditioner;
+
+    /// <summary>
+    /// The released checkpoint's <c>low_res_scheduler</c> (DDPMScheduler, scaled_linear 0.0001-0.02, epsilon), which
+    /// noises the low-resolution condition to the requested noise level; the sampling scheduler does not.
+    /// </summary>
+    private readonly DDPMScheduler<T> _lowResScheduler = new(new SchedulerConfig<T>(
+        1000,
+        MathHelper.GetNumericOperations<T>().FromDouble(0.0001),
+        MathHelper.GetNumericOperations<T>().FromDouble(0.02),
+        BetaSchedule.ScaledLinear,
+        clipSample: true,
+        predictionType: DiffusionPredictionType.Epsilon));
     // The SD-x4 conditioner is frozen while Upscale-A-Video optimizes the denoiser. Keep the two
     // classifier-free-guidance prompt embeddings in arena-pinned storage across repeated requests.
     // Explicit positive/negative slots bound memory even when prompt text changes.
@@ -332,7 +344,9 @@ public partial class UpscaleAVideoModel<T> : VideoDiffusionModelBase<T>
         int? seed = null)
         : base(
             CreateSeededOptions(options, seed),
-            scheduler ?? new DDIMScheduler<T>(SchedulerConfig<T>.CreateStableDiffusion()),
+            // The released checkpoint's scheduler/scheduler_config.json: DDIMScheduler, linear 0.0001-0.02,
+            // v_prediction, steps_offset 1, set_alpha_to_one false (diffusers' default leading spacing).
+            scheduler ?? new DDIMScheduler<T>(CreateSeededOptions(options, seed).CreateSchedulerConfig()),
             defaultNumFrames,
             defaultFPS,
             architecture)
@@ -354,9 +368,12 @@ public partial class UpscaleAVideoModel<T> : VideoDiffusionModelBase<T>
             ? new DiffusionModelOptions<T>
             {
                 TrainTimesteps = 1000,
-                BetaStart = 0.00085,
-                BetaEnd = 0.012,
-                BetaSchedule = BetaSchedule.ScaledLinear
+                BetaStart = 0.0001,
+                BetaEnd = 0.02,
+                BetaSchedule = BetaSchedule.Linear,
+                PredictionType = DiffusionPredictionType.VPrediction,
+                TimestepSpacing = TimestepSpacing.Leading,
+                StepsOffset = 1
             }
             : new DiffusionModelOptions<T>(options);
         // The base owns training timestep/noise sampling. Seed it before its
@@ -480,7 +497,7 @@ public partial class UpscaleAVideoModel<T> : VideoDiffusionModelBase<T>
                 cleanCondition.Shape.ToArray(), RandomGenerator);
             _trainingVideoCondition = new Tensor<T>(
                 cleanCondition._shape,
-                Scheduler.AddNoise(cleanCondition.ToVector(), conditionNoise.ToVector(), noiseLevel));
+                _lowResScheduler.AddNoise(cleanCondition.ToVector(), conditionNoise.ToVector(), noiseLevel));
             _trainingTextConditioning = GetCachedTextConditioning(prompt, negativeSlot: false);
             _trainingNoiseLevel = noiseLevel;
 
@@ -687,7 +704,7 @@ public partial class UpscaleAVideoModel<T> : VideoDiffusionModelBase<T>
         var rng = CreateInferenceRng(seed);
         var conditionNoise = DiffusionNoiseHelper<T>.SampleGaussian(cleanCondition.Shape.ToArray(), rng);
         var noisedCondition = new Tensor<T>(cleanCondition._shape,
-            Scheduler.AddNoise(cleanCondition.ToVector(), conditionNoise.ToVector(), noiseLevel));
+            _lowResScheduler.AddNoise(cleanCondition.ToVector(), conditionNoise.ToVector(), noiseLevel));
         // Initial noise at the scheduler's init_noise_sigma (1 for DDIM, sqrt(sigma_max^2 + 1) in sigma space).
         var latents = ScaleInitialNoise(DiffusionNoiseHelper<T>.SampleGaussian(latentShape, rng));
         var propagationSet = propagationSteps is null
