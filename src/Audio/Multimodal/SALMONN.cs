@@ -62,6 +62,7 @@ public partial class SALMONN<T> : AudioNeuralNetworkBase<T>, IAudioLanguageModel
     #region Fields
 
     private readonly SALMONNOptions _options;
+    private readonly IConditioningModule<T>? _textConditioner;
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
     private readonly ITokenizer _tokenizer;
     private bool _useNativeMode;
@@ -87,10 +88,13 @@ public partial class SALMONN<T> : AudioNeuralNetworkBase<T>, IAudioLanguageModel
     /// <summary>
     /// Creates a SALMONN model in ONNX inference mode.
     /// </summary>
-    public SALMONN(NeuralNetworkArchitecture<T> architecture, string modelPath, SALMONNOptions? options = null)
+    public SALMONN(NeuralNetworkArchitecture<T> architecture, string modelPath, SALMONNOptions? options = null,
+        IConditioningModule<T>? textConditioner = null)
         : base(architecture)
     {
         _options = options ?? new SALMONNOptions();
+        AudioPromptConditioning.Validate(textConditioner, _options.LMHiddenDim, "SALMONNOptions.LMHiddenDim", "SALMONN");
+        _textConditioner = textConditioner;
         Options = _options;
         _useNativeMode = false;
         base.SampleRate = _options.SampleRate;
@@ -109,10 +113,13 @@ public partial class SALMONN<T> : AudioNeuralNetworkBase<T>, IAudioLanguageModel
     // which this model silently inherited, so it was descending MSE on token LOGITS — an objective
     // the paper never uses. The head emits raw logits, so use the fused log-softmax/NLL form.
     public SALMONN(NeuralNetworkArchitecture<T> architecture, SALMONNOptions? options = null,
-        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
+        IConditioningModule<T>? textConditioner = null)
         : base(architecture, new AiDotNet.LossFunctions.CrossEntropyWithLogitsLoss<T>())
     {
         _options = options ?? new SALMONNOptions();
+        AudioPromptConditioning.Validate(textConditioner, _options.LMHiddenDim, "SALMONNOptions.LMHiddenDim", "SALMONN");
+        _textConditioner = textConditioner;
         Options = _options;
         _useNativeMode = true;
         // READS THE CONFIGURED RATE. The bare AdamWOptimizer(this) ran at Adam's own 1e-3 default while
@@ -285,18 +292,13 @@ public partial class SALMONN<T> : AudioNeuralNetworkBase<T>, IAudioLanguageModel
         return Engine.TensorDivideScalar(sum, NumOps.FromDouble(2.0));
     }
 
-    private Tensor<T> EncodePrompt(string prompt)
-    {
-        var embedding = new Tensor<T>([_options.LMHiddenDim]);
-        // A stable hash: string.GetHashCode() changes per process, so the same prompt would encode differently each run (#2361).
-        int hash = AiDotNet.Helpers.StableHash.Seed(prompt);
-        for (int i = 0; i < _options.LMHiddenDim; i++)
-        {
-            double val = Math.Sin((hash + i) * 0.1) * 0.5;
-            embedding[i] = NumOps.FromDouble(val);
-        }
-        return embedding;
-    }
+    /// <summary>
+    /// The prompt's <c>[LMHiddenDim]</c> conditioning vector from the text conditioner passed to the constructor.
+    /// SALMONN's prompt is Vicuna text: <c>LlamaTokenizer</c> and the LLM's token embeddings; pass a conditioner of that kind whose pooled width is <see cref="SALMONNOptions.LMHiddenDim"/>.
+    /// </summary>
+    internal Tensor<T> EncodePrompt(string prompt) =>
+        AudioPromptConditioning.Encode(Engine, _textConditioner, prompt, _options.LMHiddenDim, "SALMONN",
+            "Vicuna's LlamaTokenizer and token embeddings (a decoder-LM text conditioner over a LLaMA SentencePiece tokenizer)");
 
     private Tensor<T> CombineModalEmbeddings(Tensor<T> audioEmbed, Tensor<T> textEmbed)
     {

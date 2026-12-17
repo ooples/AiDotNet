@@ -66,6 +66,7 @@ public partial class AudioFlamingo2<T> : AudioNeuralNetworkBase<T>, IAudioLangua
     #region Fields
 
     private readonly AudioFlamingo2Options _options;
+    private readonly IConditioningModule<T>? _textConditioner;
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
     private readonly ITokenizer _tokenizer;
     private bool _useNativeMode;
@@ -89,10 +90,13 @@ public partial class AudioFlamingo2<T> : AudioNeuralNetworkBase<T>, IAudioLangua
     #region Constructors
 
     /// <summary>Creates an Audio Flamingo 2 model in ONNX inference mode.</summary>
-    public AudioFlamingo2(NeuralNetworkArchitecture<T> architecture, string modelPath, AudioFlamingo2Options? options = null)
+    public AudioFlamingo2(NeuralNetworkArchitecture<T> architecture, string modelPath, AudioFlamingo2Options? options = null,
+        IConditioningModule<T>? textConditioner = null)
         : base(architecture)
     {
         _options = options ?? new AudioFlamingo2Options();
+        AudioPromptConditioning.Validate(textConditioner, _options.LLMHiddenDim, "AudioFlamingo2Options.LLMHiddenDim", "AudioFlamingo2");
+        _textConditioner = textConditioner;
         Options = _options;
         _useNativeMode = false;
         base.SampleRate = _options.SampleRate;
@@ -104,10 +108,13 @@ public partial class AudioFlamingo2<T> : AudioNeuralNetworkBase<T>, IAudioLangua
 
     /// <summary>Creates an Audio Flamingo 2 model in native training mode.</summary>
     public AudioFlamingo2(NeuralNetworkArchitecture<T> architecture, AudioFlamingo2Options? options = null,
-        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
+        IConditioningModule<T>? textConditioner = null)
         : base(architecture)
     {
         _options = options ?? new AudioFlamingo2Options();
+        AudioPromptConditioning.Validate(textConditioner, _options.LLMHiddenDim, "AudioFlamingo2Options.LLMHiddenDim", "AudioFlamingo2");
+        _textConditioner = textConditioner;
         Options = _options;
         _useNativeMode = true;
         // The paper rate from this model's own options. Built bare, AdamW would use its
@@ -238,15 +245,13 @@ public partial class AudioFlamingo2<T> : AudioNeuralNetworkBase<T>, IAudioLangua
         return AudioEngineOps.FitLength(Engine, audioEmbed, _options.NumPerceiverTokens).Clone();
     }
 
-    private Tensor<T> EncodePrompt(string prompt)
-    {
-        var emb = new Tensor<T>([_options.LLMHiddenDim]);
-        // A stable hash: string.GetHashCode() changes per process, so the same prompt would encode differently each run (#2361).
-        int hash = AiDotNet.Helpers.StableHash.Seed(prompt);
-        for (int i = 0; i < _options.LLMHiddenDim; i++)
-            emb[i] = NumOps.FromDouble(Math.Sin((hash + i) * 0.1) * 0.5);
-        return emb;
-    }
+    /// <summary>
+    /// The prompt's <c>[LLMHiddenDim]</c> conditioning vector from the text conditioner passed to the constructor.
+    /// Audio Flamingo 2's prompt is Qwen2.5-3B text: its tokenizer and its token embeddings; pass a conditioner of that kind whose pooled width is <see cref="AudioFlamingo2Options.LLMHiddenDim"/>.
+    /// </summary>
+    internal Tensor<T> EncodePrompt(string prompt) =>
+        AudioPromptConditioning.Encode(Engine, _textConditioner, prompt, _options.LLMHiddenDim, "AudioFlamingo2",
+            "Qwen2.5-3B's tokenizer and token embeddings (Qwen2TextConditioner)");
 
     private Tensor<T> CombineEmbeddings(Tensor<T> a, Tensor<T> b)
     {

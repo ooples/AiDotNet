@@ -1,0 +1,86 @@
+using AiDotNet.Diffusion.Conditioning;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Interfaces;
+
+namespace AiDotNet.Audio;
+
+/// <summary>
+/// Turns a text prompt into a model's prompt-conditioning vector through a real text encoder (#3057).
+/// </summary>
+/// <remarks>
+/// <para>
+/// The prompt is tokenized by the conditioner's own tokenizer, run through its encoder, and pooled with the
+/// conditioner's own pooling (CLIP's end-of-text token, mean pooling for T5, the last token for decoder LMs). The
+/// pooled width must equal the model's prompt width: the check runs when the model is built and again on every call.
+/// </para>
+/// <para>
+/// There is no fallback. Without a conditioner a prompt-conditioned call throws, naming the encoder the model's
+/// reference implementation uses, because a made-up embedding would carry none of the prompt's meaning.
+/// </para>
+/// </remarks>
+internal static class AudioPromptConditioning
+{
+    /// <summary>The width of the conditioner's pooled output.</summary>
+    internal static int PooledWidth<T>(IConditioningModule<T> conditioner) =>
+        conditioner is TextConditioningBase<T> text ? text.PooledEmbeddingDimension : conditioner.EmbeddingDimension;
+
+    /// <summary>
+    /// Checks a conditioner passed to a model's constructor: its pooled width must equal the model's prompt width.
+    /// </summary>
+    internal static void Validate<T>(IConditioningModule<T>? conditioner, int promptWidth, string widthSetting, string model)
+    {
+        if (conditioner is null) return;
+        if (conditioner.ConditioningType != ConditioningType.Text && conditioner.ConditioningType != ConditioningType.MultiModal)
+        {
+            throw new ArgumentException(
+                $"{model} needs a text conditioner for its prompt, but the one given encodes {conditioner.ConditioningType}.",
+                nameof(conditioner));
+        }
+
+        int width = PooledWidth(conditioner);
+        if (width != promptWidth)
+        {
+            throw new ArgumentException(
+                $"{model}'s text conditioner produces {width}-wide embeddings, but {widthSetting} is {promptWidth}. " +
+                $"Set {widthSetting} to {width}, or use a conditioner of width {promptWidth}.",
+                nameof(conditioner));
+        }
+    }
+
+    /// <summary>
+    /// Encodes <paramref name="prompt"/> into a <c>[promptWidth]</c> vector.
+    /// </summary>
+    /// <param name="engine">The engine for the reshape.</param>
+    /// <param name="conditioner">The model's text conditioner, or null when none was configured.</param>
+    /// <param name="prompt">The prompt.</param>
+    /// <param name="promptWidth">The model's prompt width.</param>
+    /// <param name="model">The model's name, for errors.</param>
+    /// <param name="reference">The text encoder the model's reference implementation uses, for the missing-encoder error.</param>
+    internal static Tensor<T> Encode<T>(IEngine engine, IConditioningModule<T>? conditioner, string prompt, int promptWidth,
+        string model, string reference)
+    {
+        if (prompt is null) throw new ArgumentNullException(nameof(prompt));
+        if (conditioner is null)
+        {
+            throw new InvalidOperationException(
+                $"{model} has no text conditioner, so it cannot encode a prompt. Pass one to the constructor " +
+                $"(textConditioner); the reference implementation uses {reference}.");
+        }
+
+        var tokenIds = conditioner.Tokenize(prompt);
+        var hidden = conditioner.EncodeText(tokenIds);
+        if (hidden.Shape.Length == 2)
+        {
+            hidden = engine.Reshape(hidden, new[] { 1, hidden.Shape[0], hidden.Shape[1] });
+        }
+
+        var pooled = conditioner.GetPooledEmbedding(hidden);
+        if (pooled.Length != promptWidth)
+        {
+            throw new InvalidOperationException(
+                $"{model}'s text conditioner returned a {pooled.Length}-element pooled embedding; the prompt width is {promptWidth}.");
+        }
+
+        return engine.Reshape(pooled, new[] { promptWidth });
+    }
+}
