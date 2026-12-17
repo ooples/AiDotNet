@@ -310,22 +310,24 @@ public abstract class KGEmbeddingBase<T> : IKnowledgeGraphEmbedding<T>
         _entityEmbeddings = new T[entityCount][];
         for (int i = 0; i < entityCount; i++)
         {
-            _entityEmbeddings[i] = new T[entDim];
+            var values = new double[entDim];
             for (int d = 0; d < entDim; d++)
             {
-                _entityEmbeddings[i][d] = NumOps.FromDouble((rng.NextDouble() * 2.0 - 1.0) * scale);
+                values[d] = (rng.NextDouble() * 2.0 - 1.0) * scale;
             }
+            _entityEmbeddings[i] = ConversionsHelper.FromDoubles<T>(values);
             NormalizeL2(_entityEmbeddings[i]);
         }
 
         _relationEmbeddings = new T[relationCount][];
         for (int i = 0; i < relationCount; i++)
         {
-            _relationEmbeddings[i] = new T[relDim];
+            var values = new double[relDim];
             for (int d = 0; d < relDim; d++)
             {
-                _relationEmbeddings[i][d] = NumOps.FromDouble((rng.NextDouble() * 2.0 - 1.0) * scale);
+                values[d] = (rng.NextDouble() * 2.0 - 1.0) * scale;
             }
+            _relationEmbeddings[i] = ConversionsHelper.FromDoubles<T>(values);
         }
     }
 

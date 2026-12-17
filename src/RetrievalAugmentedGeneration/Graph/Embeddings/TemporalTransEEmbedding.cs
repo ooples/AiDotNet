@@ -88,11 +88,12 @@ public class TemporalTransEEmbedding<T> : KGEmbeddingBase<T>
         _timeBinEmbeddings = new T[_numTimeBins][];
         for (int i = 0; i < _numTimeBins; i++)
         {
-            _timeBinEmbeddings[i] = new T[dim];
+            var values = new double[dim];
             for (int d = 0; d < dim; d++)
             {
-                _timeBinEmbeddings[i][d] = NumOps.FromDouble((rng.NextDouble() * 2.0 - 1.0) * scale);
+                values[d] = (rng.NextDouble() * 2.0 - 1.0) * scale;
             }
+            _timeBinEmbeddings[i] = ConversionsHelper.FromDoubles<T>(values);
         }
 
         // Relations are normalized once at initialization, as in TransE (Bordes et al. 2013, Algorithm 1).
