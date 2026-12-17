@@ -105,15 +105,15 @@ internal sealed class MusicGenCore<T>
     private Tensor<T> Positions(int offset, int length)
     {
         int d = Configuration.ModelDim, half = d / 2;
-        var table = new Tensor<T>(new[] { length, d });
+        var values = new double[length * d];
         for (int p = 0; p < length; p++)
             for (int i = 0; i < half; i++)
             {
                 double phase = (offset + p) / Math.Pow(10000.0, (double)i / (half - 1));
-                table[p, i] = NumOps.FromDouble(Math.Cos(phase));
-                table[p, half + i] = NumOps.FromDouble(Math.Sin(phase));
+                values[p * d + i] = Math.Cos(phase);
+                values[p * d + half + i] = Math.Sin(phase);
             }
-        return table;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), new[] { length, d });
     }
 
     private Tensor<T> Drop(Tensor<T> x, bool training, Random random)
@@ -253,7 +253,8 @@ internal sealed class MusicGenCore<T>
         int k = codes.GetLength(0), t = codes.GetLength(1);
         var logits = Logits(MusicGenDelayPattern.TrainingSequence(codes, c.Delays, Special), memory, training, random, added);   // [K, T+1, N]
         var logProbabilities = _engine.TensorLogSoftmax(logits, axis: 2);
-        var weights = new Tensor<T>(logits._shape);
+        int positions = logits.Shape[1], vocabulary = logits.Shape[2];
+        var weightValues = new T[logits.Length];
         for (int q = 0; q < k; q++)
         {
             int valid = 0;
@@ -261,8 +262,9 @@ internal sealed class MusicGenCore<T>
             if (valid == 0) throw new ArgumentException($"{t} frames leave no target for codebook {q} after its {c.Delays[q]}-step delay.");
             var weight = NumOps.FromDouble(-1.0 / ((double)valid * k));
             for (int time = 0; time < t; time++)
-                if (MusicGenDelayPattern.Predicted(time, q, t, c.Delays)) weights[q, time + c.Delays[q], codes[q, time]] = weight;
+                if (MusicGenDelayPattern.Predicted(time, q, t, c.Delays)) weightValues[(q * positions + time + c.Delays[q]) * vocabulary + codes[q, time]] = weight;
         }
+        var weights = new Tensor<T>(weightValues, logits._shape);
         return _engine.ReduceSum(_engine.TensorMultiply(logProbabilities, weights), new[] { 0, 1, 2 }, keepDims: false);
     }
 

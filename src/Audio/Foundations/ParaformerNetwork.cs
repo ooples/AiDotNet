@@ -190,13 +190,12 @@ internal sealed class ParaformerNetwork<T> : ILayerAliasOwner<T>
         var alphas = Alphas(encoded);
         if (_o.TailThreshold > 0)
         {
-            var tail = new Tensor<T>(new[] { 1, 1 });
-            tail[0, 0] = NumOps.FromDouble(_o.TailThreshold);
+            var tail = new Tensor<T>(new[] { NumOps.FromDouble(_o.TailThreshold) }, new[] { 1, 1 });
             alphas = _engine.TensorConcatenate(new[] { alphas, tail }, 1);
             encoded = _engine.TensorConcatenate(new[] { encoded, new Tensor<T>(new[] { 1, _o.Width }) }, 0);
         }
         double total = 0;
-        for (int i = 0; i < alphas.Length; i++) total += NumOps.ToDouble(alphas.GetFlat(i));
+        foreach (double alpha in ConversionsHelper.ToDoubles<T>(alphas.ToArray())) total += alpha;
         int tokens = Math.Max(minimumTokens, (int)Math.Floor(total + 1e-9));
         return tokens == 0 ? null : Integrate(encoded, alphas, tokens);
     }
@@ -228,18 +227,20 @@ internal sealed class ParaformerNetwork<T> : ILayerAliasOwner<T>
     public Tensor<T> TargetEmbeddings(IReadOnlyList<int> tokens)
     {
         int n = tokens.Count, d = _o.Width;
-        var ids = new Tensor<T>(new[] { 1, n });
-        for (int i = 0; i < n; i++) ids[0, i] = NumOps.FromDouble(tokens[i]);
+        var idValues = new double[n];
+        for (int i = 0; i < n; i++) idValues[i] = tokens[i];
+        var ids = new Tensor<T>(ConversionsHelper.FromDoubles<T>(idValues), new[] { 1, n });
         var x = _engine.Reshape(Embedding.Forward(ids), new[] { n, d });
         if (_o.Decoder == ParaformerDecoderKind.Sanm) return x;
-        var positions = new Tensor<T>(new[] { n, d });
+        var positionValues = new double[n * d];
         for (int p = 0; p < n; p++)
             for (int k = 0; k < d; k += 2)
             {
                 double angle = p * Math.Exp(-k * Math.Log(10000.0) / d);
-                positions[p, k] = NumOps.FromDouble(Math.Sin(angle));
-                if (k + 1 < d) positions[p, k + 1] = NumOps.FromDouble(Math.Cos(angle));
+                positionValues[p * d + k] = Math.Sin(angle);
+                if (k + 1 < d) positionValues[p * d + k + 1] = Math.Cos(angle);
             }
+        var positions = new Tensor<T>(ConversionsHelper.FromDoubles<T>(positionValues), new[] { n, d });
         return _engine.TensorAdd(_engine.TensorMultiplyScalar(x, NumOps.FromDouble(Math.Sqrt(d))), positions);
     }
 
