@@ -104,4 +104,37 @@ public class SyntheticGeneratorIssue3019Tests
             for (int c = 0; c < generated.Columns; c++)
                 Assert.False(double.IsNaN(generated[r, c]) || double.IsInfinity(generated[r, c]));
     }
+
+    [Fact(Timeout = 300000)]
+    public async Task TabLlmGen_Fit_TrainsTheNextTokenModel()
+    {
+        await Task.Yield();
+        // Issue repro: 40 rows, x = 10 + w(5000 + r, 3) and a categorical column that is always category 2 of 3.
+        var data = new Matrix<double>(40, 2);
+        for (int r = 0; r < 40; r++)
+        {
+            data[r, 0] = 10 + W(5000 + r, 3.0);
+            data[r, 1] = 2;
+        }
+        var columns = new List<ColumnMetadata>
+        {
+            new("x", ColumnDataType.Continuous, columnIndex: 0),
+            new("c", ColumnDataType.Categorical, new[] { "a", "b", "c" }, columnIndex: 1),
+        };
+        var generator = new TabLLMGenGenerator<double>(new NeuralNetworkArchitecture<double>(2, 2, NetworkComplexity.Simple),
+            new TabLLMGenOptions<double>
+            {
+                Seed = 1, NumLayers = 1, NumHeads = 2, EmbeddingDimension = 8, FeedForwardDimension = 16, NumBins = 5,
+                BatchSize = 20, LearningRate = 0.01,
+            });
+
+        generator.Fit(data, columns, 20);
+        var generated = generator.Generate(100);
+
+        // The column's value token is deterministic, so next-token cross-entropy drives p(category 2) to 1 (a
+        // torch replica of this model reaches p > 0.999 after the same 40 Adam steps at lr 0.01). Untrained, about
+        // a third of the samples were category 2 (0.21 on master, where Fit never trained).
+        int category2 = Enumerable.Range(0, generated.Rows).Count(r => generated[r, 1] == 2);
+        Assert.True(category2 >= 95, $"category 2 share {category2}/100");
+    }
 }
