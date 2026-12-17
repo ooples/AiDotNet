@@ -21,7 +21,7 @@ public class CutieMemoryAttentionStabilityTests
             outputSize: 1);
         using var model = new Cutie<double>(architecture, options: new CutieOptions { NumFeatures = 2, MemorySize = 1 });
         using var query = new Tensor<double>([1, 2, 1, 1]);
-        using var key = new Tensor<double>([1, 2, 1, 1]);
+        using var key = new Tensor<double>([1, 2, 1]);
         query[0] = 2.0;
         query[1] = -3.0;
         key[0] = 4.0;
@@ -29,7 +29,7 @@ public class CutieMemoryAttentionStabilityTests
 
         using var score = model.ComputeFiniteMemoryAttentionScore(query, key, 0.5);
 
-        Assert.Equal(new[] { 1, 1, 1, 1 }, score.Shape.ToArray());
+        Assert.Equal(new[] { 1, 1, 1 }, score.Shape.ToArray());
         Assert.Equal(-3.5, score[0], 12);
     }
 
@@ -45,7 +45,7 @@ public class CutieMemoryAttentionStabilityTests
             outputSize: 1);
         using var model = new Cutie<double>(architecture, options: new CutieOptions { NumFeatures = 2, MemorySize = 1 });
         using var query = new Tensor<double>([1, 2, 1, 1]);
-        using var key = new Tensor<double>([1, 2, 1, 1]);
+        using var key = new Tensor<double>([1, 2, 1]);
         query.Fill(double.MaxValue);
         key.Fill(double.MaxValue);
 

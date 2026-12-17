@@ -63,7 +63,6 @@ public partial class FasterRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingMo
     private readonly Dense<T> _fcClassifier;
     private readonly Dense<T> _fcBoxRegressor;
     private readonly int _roiOutputSize;
-    private readonly NMS<T> _nms;
 
     /// <inheritdoc/>
     public override string Name => $"Faster-RCNN-{Options.Size}";
@@ -114,7 +113,6 @@ public partial class FasterRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingMo
         _fcClassifier = new Dense<T>(BoxHeadWidth, options.NumClasses + 1); // +1 for background
         _fcBoxRegressor = new Dense<T>(BoxHeadWidth, (options.NumClasses + 1) * 4);
 
-        _nms = new NMS<T>();
         _detectionLoss = new AiDotNet.ComputerVision.Detection.Losses.TwoStageDetectionLoss<T>(options.NumClasses, 1,
             options.TwoStageLoss ?? new AiDotNet.ComputerVision.Detection.Losses.TwoStageDetectionLossOptions());
     }
@@ -158,6 +156,9 @@ public partial class FasterRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingMo
 
     /// <summary>Proposals kept after the RPN's NMS (Ren et al. 2015 with FPN; torchvision's post_nms_top_n).</summary>
     internal const int PostNmsTopK = 1000;
+
+    /// <summary>The RoI head classifies one image's proposals, so Predict runs the forward per image (#2988).</summary>
+    internal override bool ForwardHandlesOneImage => true;
 
     /// <inheritdoc/>
     /// <remarks>
@@ -497,7 +498,7 @@ public partial class FasterRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingMo
         }
 
         // Apply NMS
-        var nmsResults = _nms.Apply(candidateDetections, nmsThreshold);
+        var nmsResults = ApplyNms(candidateDetections, nmsThreshold);
 
         // Limit to max detections
         if (nmsResults.Count > Options.MaxDetections)
@@ -522,6 +523,9 @@ public partial class FasterRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingMo
     public override Task LoadWeightsAsync(string pathOrUrl, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        // A fresh instance sizes its shape-deferred head/neck weights on the probe first, as Deserialize does,
+        // so the values read below land in the layers the first prediction uses.
+        EnsureDeferredShapesResolved();
 
         using var stream = File.OpenRead(pathOrUrl);
         using var reader = new BinaryReader(stream);
