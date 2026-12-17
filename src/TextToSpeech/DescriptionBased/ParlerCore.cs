@@ -45,17 +45,18 @@ internal sealed class ParlerRotation<T>
 {
     public ParlerRotation(int positions, int headDim, double theta)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
-        Cos = new Tensor<T>(new[] { positions, headDim });
-        Sin = new Tensor<T>(new[] { positions, headDim });
+        var cos = new double[positions * headDim];
+        var sin = new double[positions * headDim];
         int half = headDim / 2;
         for (int p = 0; p < positions; p++)
             for (int i = 0; i < half; i++)
             {
                 double angle = p / Math.Pow(theta, 2.0 * i / headDim);
-                Cos[p, i] = Cos[p, i + half] = ops.FromDouble(Math.Cos(angle));
-                Sin[p, i] = Sin[p, i + half] = ops.FromDouble(Math.Sin(angle));
+                cos[p * headDim + i] = cos[p * headDim + i + half] = Math.Cos(angle);
+                sin[p * headDim + i] = sin[p * headDim + i + half] = Math.Sin(angle);
             }
+        Cos = new Tensor<T>(ConversionsHelper.FromDoubles<T>(cos), new[] { positions, headDim });
+        Sin = new Tensor<T>(ConversionsHelper.FromDoubles<T>(sin), new[] { positions, headDim });
     }
 
     public Tensor<T> Cos { get; }
@@ -243,15 +244,15 @@ internal sealed class ParlerCore<T>
     {
         int half = dim / 2;
         double step = Math.Log(10000.0) / (half - 1);
-        var table = new Tensor<T>(new[] { positions, dim });
+        var values = new double[positions * dim];
         for (int p = 0; p < positions; p++)
             for (int i = 0; i < half; i++)
             {
                 double angle = p * Math.Exp(-step * i);
-                table[p, i] = NumOps.FromDouble(Math.Cos(angle));
-                table[p, half + i] = NumOps.FromDouble(Math.Sin(angle));
+                values[p * dim + i] = Math.Cos(angle);
+                values[p * dim + half + i] = Math.Sin(angle);
             }
-        return table;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), new[] { positions, dim });
     }
 
     /// <summary>The description's states as the decoder reads them: projected to its width when they differ, and with
@@ -296,10 +297,10 @@ internal sealed class ParlerCore<T>
         else x = _engine.TensorAdd(x!, Sinusoids(total, d));
         if (training && c.Dropout > 0) x = T5Seq2Seq<T>.Dropout(_engine, x!, c.Dropout, random);
 
-        var mask = new Tensor<T>(new[] { total, total });
+        var maskValues = new T[total * total];
         var blocked = NumOps.FromDouble(-1e9);
-        for (int i = 0; i < total; i++)
-            for (int j = i + 1; j < total; j++) mask[i, j] = blocked;
+        for (int i = 0; i + 1 < total; i++) maskValues.AsSpan(i * total + i + 1, total - i - 1).Fill(blocked);
+        var mask = new Tensor<T>(maskValues, new[] { total, total });
         foreach (var layer in Layers)
         {
             if (training && c.LayerDrop > 0 && random.NextDouble() < c.LayerDrop) continue;
@@ -349,6 +350,9 @@ internal sealed class ParlerCore<T>
         double weightSum = weights?.Sum() ?? codebooks;
         Tensor<T>? total = null;
         var perCodebook = new List<Tensor<T>>();
+        var shares = new double[codebooks];
+        for (int q = 0; q < codebooks; q++) shares[q] = (weights?[q] ?? 1.0) / weightSum;
+        var scales = ConversionsHelper.FromDoubles<T>(shares);
         for (int q = 0; q < codebooks; q++)
         {
             var targets = new int[length];
@@ -356,7 +360,7 @@ internal sealed class ParlerCore<T>
                 targets[j] = labels[q, j] == c.BeginToken || input[q, j] == c.EndToken ? -1 : labels[q, j];
             var loss = MeanCrossEntropy(logits[q], targets);
             perCodebook.Add(loss);
-            var weighted = _engine.TensorMultiplyScalar(loss, NumOps.FromDouble((weights?[q] ?? 1.0) / weightSum));
+            var weighted = _engine.TensorMultiplyScalar(loss, scales[q]);
             total = total is null ? weighted : _engine.TensorAdd(total, weighted);
         }
         return (total!, perCodebook);
@@ -368,10 +372,12 @@ internal sealed class ParlerCore<T>
         int count = targets.Count(t => t >= 0);
         if (count == 0) throw new ArgumentException("A codebook has no position to learn from.");
         var logProbabilities = _engine.TensorLogSoftmax(logits, axis: -1);
-        var selection = new Tensor<T>(logits._shape);
+        int vocabulary = logits.Shape[1];
+        var selectionValues = new T[logits.Shape[0] * vocabulary];
         var weight = NumOps.FromDouble(-1.0 / count);
         for (int t = 0; t < targets.Length; t++)
-            if (targets[t] >= 0) selection[t, targets[t]] = weight;
+            if (targets[t] >= 0) selectionValues[t * vocabulary + targets[t]] = weight;
+        var selection = new Tensor<T>(selectionValues, logits._shape);
         return _engine.ReduceSum(_engine.TensorMultiply(logProbabilities, selection), new[] { 0, 1 }, keepDims: false);
     }
 
@@ -415,8 +421,8 @@ internal sealed class ParlerCore<T>
             var next = new int[codebooks];
             for (int q = 0; q < codebooks; q++)
             {
-                var row = new double[c.AudioVocabulary];
-                for (int v = 0; v < row.Length; v++) row[v] = NumOps.ToDouble(logits[q][length - 1, v]);
+                var row = ConversionsHelper.ToDoubles<T>(
+                    _engine.TensorSlice(logits[q], new[] { length - 1, 0 }, new[] { 1, c.AudioVocabulary }).ToArray());
                 if (length - 1 < minNewTokens || q > firstUnfinished) row[c.EndToken] = double.NegativeInfinity;
                 int token = sample ? VallECore<T>.SampleTopK(row, temperature, topK, random) : ArgMax(row);
                 next[q] = unfinished[q] ? token : c.EndToken;

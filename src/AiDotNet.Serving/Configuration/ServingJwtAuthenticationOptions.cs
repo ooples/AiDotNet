@@ -50,16 +50,49 @@ public sealed class ServingJwtAuthenticationOptions
     public bool RequireHttpsMetadata { get; set; } = true;
 
     /// <summary>
+    /// Gets or sets signing keys that are still accepted while tokens signed with them are in flight, for key
+    /// rotation: tokens are validated against <see cref="SigningKey"/> and each of these. Same format and minimum
+    /// length as <see cref="SigningKey"/>, which must be set when this list is not empty. Remove a key once every
+    /// token signed with it has expired.
+    /// </summary>
+    public List<string> PreviousSigningKeys { get; set; } = new();
+
+    /// <summary>
     /// Returns the bytes of <see cref="SigningKey"/>, or <see langword="null"/> when no signing key is set.
     /// </summary>
-    public byte[]? GetSigningKeyBytes()
+    public byte[]? GetSigningKeyBytes() => DecodeKey(SigningKey);
+
+    /// <summary>
+    /// Returns the bytes of every accepted signing key: <see cref="SigningKey"/> first, then
+    /// <see cref="PreviousSigningKeys"/>. Empty when no signing key is set.
+    /// </summary>
+    public IReadOnlyList<byte[]> GetAllSigningKeyBytes()
     {
-        if (string.IsNullOrWhiteSpace(SigningKey))
+        var keys = new List<byte[]>();
+        if (DecodeKey(SigningKey) is { } current)
+        {
+            keys.Add(current);
+        }
+
+        foreach (string previous in PreviousSigningKeys ?? new List<string>())
+        {
+            if (DecodeKey(previous) is { } bytes)
+            {
+                keys.Add(bytes);
+            }
+        }
+
+        return keys;
+    }
+
+    private static byte[]? DecodeKey(string? value)
+    {
+        if (value is null || string.IsNullOrWhiteSpace(value))
         {
             return null;
         }
 
-        string key = SigningKey.Trim();
+        string key = value.Trim();
         var buffer = new byte[key.Length];
         return Convert.TryFromBase64String(key, buffer, out int written) && written > 0
             ? buffer.AsSpan(0, written).ToArray()
@@ -107,6 +140,27 @@ public sealed class ServingJwtAuthenticationOptions
             {
                 throw new InvalidOperationException(
                     $"{configurationPath}:Issuer is required when tokens are validated with SigningKey.");
+            }
+        }
+
+        if (PreviousSigningKeys is null)
+        {
+            throw new InvalidOperationException($"{configurationPath}:PreviousSigningKeys cannot be null.");
+        }
+
+        if (PreviousSigningKeys.Count > 0 && signingKey is null)
+        {
+            throw new InvalidOperationException(
+                $"{configurationPath}:PreviousSigningKeys needs a current SigningKey: rotation adds a new key, it never leaves only old ones.");
+        }
+
+        for (int i = 0; i < PreviousSigningKeys.Count; i++)
+        {
+            byte[]? previous = DecodeKey(PreviousSigningKeys[i]);
+            if (previous is null || previous.Length < MinimumSigningKeyBytes)
+            {
+                throw new InvalidOperationException(
+                    $"{configurationPath}:PreviousSigningKeys:{i} must be at least {MinimumSigningKeyBytes} bytes.");
             }
         }
     }

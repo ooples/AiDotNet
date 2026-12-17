@@ -15,33 +15,31 @@ internal static class FlowMatchingTts
     /// <summary>Sinusoidal embedding <c>[sin; cos](scale · x · e^{−i ln 10⁴ / (half − 1)})</c> of a scalar, <c>[1, dim]</c>.</summary>
     public static Tensor<T> Sinusoidal<T>(double x, int dim, double scale)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
         int half = dim / 2;
         double step = Math.Log(10000) / (half - 1);
-        var e = new Tensor<T>(new[] { 1, dim });
+        var e = new double[dim];
         for (int i = 0; i < half; i++)
         {
             double a = scale * x * Math.Exp(-step * i);
-            e[0, i] = ops.FromDouble(Math.Sin(a));
-            e[0, half + i] = ops.FromDouble(Math.Cos(a));
+            e[i] = Math.Sin(a);
+            e[half + i] = Math.Cos(a);
         }
-        return e;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(e), new[] { 1, dim });
     }
 
     /// <summary>The absolute text position table <c>[cos(t θ_i); sin(t θ_i)]</c>, θ_i = 10⁴^(−2i/dim) (precompute_freqs_cis).</summary>
     public static Tensor<T> TextPositions<T>(int length, int dim)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
         int half = dim / 2;
-        var table = new Tensor<T>(new[] { length, dim });
+        var table = new double[length * dim];
         for (int t = 0; t < length; t++)
             for (int i = 0; i < half; i++)
             {
                 double a = t / Math.Pow(10000.0, 2.0 * i / dim);
-                table[t, i] = ops.FromDouble(Math.Cos(a));
-                table[t, half + i] = ops.FromDouble(Math.Sin(a));
+                table[t * dim + i] = Math.Cos(a);
+                table[t * dim + half + i] = Math.Sin(a);
             }
-        return table;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(table), new[] { length, dim });
     }
 
     /// <summary>
@@ -52,22 +50,26 @@ internal static class FlowMatchingTts
     {
         var ops = MathHelper.GetNumericOperations<T>();
         int length = x.Shape[0], d = x.Shape[1];
-        var cos = new Tensor<T>(new[] { length, d });
-        var sin = new Tensor<T>(new[] { length, d });
-        var swap = new Tensor<T>(new[] { d, d });                  // x · swap = rotate(x)
+        var swapValues = new T[d * d];                             // x · swap = rotate(x)
+        T minusOne = ops.FromDouble(-1), one = ops.One;
         for (int i = 0; i < d / 2; i++)
         {
-            swap[2 * i + 1, 2 * i] = ops.FromDouble(-1);
-            swap[2 * i, 2 * i + 1] = ops.One;
+            swapValues[(2 * i + 1) * d + 2 * i] = minusOne;
+            swapValues[2 * i * d + 2 * i + 1] = one;
         }
+        var swap = new Tensor<T>(swapValues, new[] { d, d });
+        var cosValues = new double[length * d];
+        var sinValues = new double[length * d];
         for (int t = 0; t < length; t++)
             for (int i = 0; i < d; i++)
             {
                 int pair = i / 2;   // sin and cos of one frequency share an index
                 double a = t / Math.Pow(10000.0, 2.0 * pair / d);
-                cos[t, i] = ops.FromDouble(Math.Cos(a));
-                sin[t, i] = ops.FromDouble(Math.Sin(a));
+                cosValues[t * d + i] = Math.Cos(a);
+                sinValues[t * d + i] = Math.Sin(a);
             }
+        var cos = new Tensor<T>(ConversionsHelper.FromDoubles<T>(cosValues), new[] { length, d });
+        var sin = new Tensor<T>(ConversionsHelper.FromDoubles<T>(sinValues), new[] { length, d });
         return engine.TensorAdd(engine.TensorMultiply(x, cos), engine.TensorMultiply(engine.TensorMatMul(x, swap), sin));
     }
 

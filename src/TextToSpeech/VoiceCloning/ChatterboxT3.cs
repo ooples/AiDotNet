@@ -111,8 +111,7 @@ internal sealed class ChatterboxT3<T>
         var gptCache = (IndexTtsGpt2Cache<T>?)cache;
         int past = gptCache?.Length ?? 0, length = embeds.Shape[1];
         if (past + length > Gpt2Positions) throw new ArgumentException($"GPT-2 has {Gpt2Positions} positions.", nameof(embeds));
-        var positions = new Tensor<T>(new[] { length });
-        for (int i = 0; i < length; i++) positions[i] = NumOps.FromDouble(past + i);
+        var positions = PositionIds(past, length);
         var table = _engine.Reshape(_gptPositions!.Forward(positions), new[] { 1, length, _options.LLMDim });
         if (embeds.Shape[0] > 1) table = _engine.TensorTile(table, new[] { embeds.Shape[0], 1, 1 });
         return _gpt!.Forward(_engine.TensorAdd(embeds, table), gptCache);
@@ -228,8 +227,7 @@ internal sealed class ChatterboxT3<T>
     private int SampleTurbo(Tensor<T> logits, IReadOnlyList<int> history, Random random)
     {
         int vocabulary = logits.Shape[2];
-        var values = new double[vocabulary];
-        for (int token = 0; token < vocabulary; token++) values[token] = NumOps.ToDouble(logits[0, 0, token]);
+        var values = FirstRow(logits, 0);
         if (_options.Temperature > 0 && _options.Temperature != 1.0)
             for (int i = 0; i < vocabulary; i++) values[i] /= _options.Temperature;
         if (_options.GenerationTopK > 0)
@@ -334,11 +332,18 @@ internal sealed class ChatterboxT3<T>
         return _engine.TensorConcatenate(new[] { conditions, text, speech }, 1);
     }
 
+    // Position ids start, start + 1, ... as a [length] tensor.
+    private static Tensor<T> PositionIds(int start, int length)
+    {
+        var values = new double[length];
+        for (int i = 0; i < length; i++) values[i] = start + i;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), new[] { length });
+    }
+
     private Tensor<T> AddPositions(Tensor<T> embeddings, TiedEmbeddingLayer<T> table, int start)
     {
         int batch = embeddings.Shape[0], length = embeddings.Shape[1];
-        var positions = new Tensor<T>(new[] { length });
-        for (int i = 0; i < length; i++) positions[i] = NumOps.FromDouble(start + i);
+        var positions = PositionIds(start, length);
         var positionEmbeddings = _engine.Reshape(table.Forward(positions), new[] { 1, length, _options.LLMDim });
         if (batch > 1) positionEmbeddings = _engine.TensorTile(positionEmbeddings, new[] { batch, 1, 1 });
         return _engine.TensorAdd(embeddings, positionEmbeddings);
@@ -362,17 +367,22 @@ internal sealed class ChatterboxT3<T>
         return _engine.TensorMultiplyScalar(_engine.ReduceSum(selected, null), NumOps.FromDouble(-1.0 / picks.Length));
     }
 
+    // logits[batch, 0, :] as doubles.
+    private double[] FirstRow(Tensor<T> logits, int batch) =>
+        ConversionsHelper.ToDoubles<T>(_engine.TensorSlice(logits, new[] { batch, 0, 0 }, new[] { 1, 1, logits.Shape[2] }).ToArray());
+
     private int Sample(Tensor<T> logits, IReadOnlyList<int> history, bool cfg, Random random)
     {
         int vocabulary = logits.Shape[2];
-        var values = new double[vocabulary];
-        for (int token = 0; token < vocabulary; token++)
+        var values = FirstRow(logits, 0);
+        if (cfg)
         {
-            double conditional = NumOps.ToDouble(logits[0, 0, token]);
-            values[token] = cfg
-                ? conditional + _options.ClassifierFreeGuidanceWeight
-                    * (conditional - NumOps.ToDouble(logits[1, 0, token]))
-                : conditional;
+            var unconditional = FirstRow(logits, 1);
+            for (int token = 0; token < vocabulary; token++)
+            {
+                double conditional = values[token];
+                values[token] = conditional + _options.ClassifierFreeGuidanceWeight * (conditional - unconditional[token]);
+            }
         }
 
         if (_options.RepetitionPenalty <= 0 || _options.Temperature <= 0)
@@ -490,8 +500,9 @@ internal sealed class ChatterboxPerceiver<T>
     public Tensor<T> Forward(Tensor<T> prompt)
     {
         int queries = Query.VocabularySize;
-        var ids = new Tensor<T>(new[] { queries });
-        for (int i = 0; i < queries; i++) ids[i] = NumOps.FromDouble(i);
+        var idValues = new double[queries];
+        for (int i = 0; i < queries; i++) idValues[i] = i;
+        var ids = new Tensor<T>(ConversionsHelper.FromDoubles<T>(idValues), new[] { queries });
         var q = Query.Forward(ids);
         q = Attention(q, prompt);
         return Attention(q, q);

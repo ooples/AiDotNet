@@ -48,13 +48,14 @@ internal sealed partial class TorchConv2DLayer<T> : LayerBase<T>, IShapeContract
         var random = RandomSeed.HasValue
             ? AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(RandomSeed.Value)
             : AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom();
-        _weight = transposed
-            ? new Tensor<T>(new[] { inChannels, outChannels, kernelSize, kernelSize })
-            : new Tensor<T>(new[] { outChannels, inChannels, kernelSize, kernelSize });
-        for (int i = 0; i < _weight.Length; i++) _weight[i] = NumOps.FromDouble((2 * random.NextDouble() - 1) * bound);
-        _bias = new Tensor<T>(new[] { useBias ? outChannels : 0 });
-        if (useBias)
-            for (int i = 0; i < outChannels; i++) _bias[i] = NumOps.FromDouble((2 * random.NextDouble() - 1) * bound);
+        var weightDraws = new double[inChannels * outChannels * kernelSize * kernelSize];
+        for (int i = 0; i < weightDraws.Length; i++) weightDraws[i] = (2 * random.NextDouble() - 1) * bound;
+        _weight = new Tensor<T>(ConversionsHelper.FromDoubles<T>(weightDraws), transposed
+            ? new[] { inChannels, outChannels, kernelSize, kernelSize }
+            : new[] { outChannels, inChannels, kernelSize, kernelSize });
+        var biasDraws = new double[useBias ? outChannels : 0];
+        for (int i = 0; i < biasDraws.Length; i++) biasDraws[i] = (2 * random.NextDouble() - 1) * bound;
+        _bias = new Tensor<T>(ConversionsHelper.FromDoubles<T>(biasDraws), new[] { biasDraws.Length });
         RegisterTrainableParameter(_weight, PersistentTensorRole.Weights);
         if (useBias) RegisterTrainableParameter(_bias, PersistentTensorRole.Biases);
     }
@@ -76,11 +77,16 @@ internal sealed partial class TorchConv2DLayer<T> : LayerBase<T>, IShapeContract
     {
         var gradients = GetParameterGradients();
         if (gradients.Length != _weight.Length + _bias.Length) return;
+        var gradientValues = gradients.ToArray();
         int k = 0;
         foreach (var tensor in new[] { _weight, _bias })
         {
-            for (int i = 0; i < tensor.Length; i++, k++)
-                tensor[i] = NumOps.Subtract(tensor[i], NumOps.Multiply(learningRate, gradients[k]));
+            // θ − lr · g, element by element in T.
+            var values = tensor.AsWritableSpan();
+            var step = new T[values.Length];
+            NumOps.MultiplyScalar(gradientValues.AsSpan(k, values.Length), learningRate, step);
+            NumOps.Subtract(values, step, values);
+            k += values.Length;
             Engine.InvalidatePersistentTensor(tensor);
         }
     }
@@ -263,17 +269,25 @@ internal sealed class GradTtsScoreEstimator<T>
     {
         int half = _dim / 2;
         double step = Math.Log(10000) / (half - 1);
-        var embedding = new Tensor<T>(new[] { 1, _dim });
         var scaledTime = NumOps.Multiply(NumOps.FromDouble(_positionScale), NumOps.FromDouble(t));
+        var frequencies = new double[half];
         for (int i = 0; i < half; i++)
         {
             // The author's SinusoidalPosEmb explicitly builds arange/exp in float32, including in a double model.
             float exponent = i * (float)-step;
-            float frequency = (float)Math.Exp(exponent);
-            double angle = NumOps.ToDouble(NumOps.Multiply(scaledTime, NumOps.FromDouble(frequency)));
-            embedding[0, i] = NumOps.FromDouble(Math.Sin(angle));
-            embedding[0, half + i] = NumOps.FromDouble(Math.Cos(angle));
+            frequencies[i] = (float)Math.Exp(exponent);
         }
+        // The angles are products in T, as the reference forms them in its tensor type.
+        var products = new T[half];
+        NumOps.MultiplyScalar(ConversionsHelper.FromDoubles<T>(frequencies), scaledTime, products);
+        var angles = ConversionsHelper.ToDoubles<T>(products);
+        var values = new double[_dim];
+        for (int i = 0; i < half; i++)
+        {
+            values[i] = Math.Sin(angles[i]);
+            values[half + i] = Math.Cos(angles[i]);
+        }
+        var embedding = new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), new[] { 1, _dim });
         return _timeMlp2.Forward(_engine.Mish(_timeMlp1.Forward(embedding)));
     }
 
@@ -284,9 +298,10 @@ internal sealed class GradTtsScoreEstimator<T>
     private Tensor<T> Every2nd(Tensor<T> mask)
     {
         int frames = mask.Shape[3], half = (frames + 1) / 2;
-        var result = new Tensor<T>(new[] { 1, 1, 1, half });
-        for (int i = 0; i < half; i++) result[0, 0, 0, i] = mask[0, 0, 0, 2 * i];
-        return result;
+        var values = mask.ToArray();
+        var kept = new T[half];
+        for (int i = 0; i < half; i++) kept[i] = values[2 * i];
+        return new Tensor<T>(kept, new[] { 1, 1, 1, half });
     }
 
     /// <summary>Conv 3x3 -> GroupNorm(8) -> Mish, with the input and output masked.</summary>

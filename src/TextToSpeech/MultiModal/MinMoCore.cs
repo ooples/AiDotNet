@@ -168,8 +168,8 @@ internal sealed class MinMoCore<T>
             pending = false;
             var (h, logits) = Llm.Forward(_engine.Reshape(input, new[] { 1, input.Shape[0], o.HiddenDim }), null, null, cache, lastLogitsOnly: true);
             hidden.Add(_engine.Reshape(h, new[] { input.Shape[0], o.HiddenDim }));
-            var row = new double[o.VocabSize];
-            for (int v = 0; v < row.Length; v++) row[v] = Ops.ToDouble(logits!.GetFlat(v));
+            var stepLogits = logits ?? throw new InvalidOperationException("The language model returned no logits.");
+            var row = ConversionsHelper.ToDoubles<T>(stepLogits.ToArray().AsSpan(0, o.VocabSize));
             int next = Sample(row, seen, random);
             if (next == ImEnd || next == EndOfText) break;
             answer.Add(next);
@@ -252,8 +252,7 @@ internal sealed class MinMoCore<T>
             var last = _engine.TensorSlice(_engine.Reshape(hidden, new[] { length, width }), new[] { length - 1, 0 }, new[] { 1, width });
             var logp = _engine.TensorLogSoftmax(lm.Head.Forward(last), axis: -1);
             int vocabulary = logp.Shape[1];
-            var row = new double[vocabulary];
-            for (int v = 0; v < vocabulary; v++) row[v] = Ops.ToDouble(logp[0, v]);
+            var row = ConversionsHelper.ToDoubles<T>(logp.ToArray().AsSpan(0, vocabulary));
             for (int v = c.SpeechVocabulary + (allowEnd ? 1 : 0); v < vocabulary; v++) row[v] = double.NegativeInfinity;
             return CosyVoiceLm<T>.SampleRepetitionAware(row, tokens, c.TopP, c.TopK, c.RepetitionWindow, c.RepetitionRatio, random);
         }
@@ -351,13 +350,15 @@ internal sealed class MinMoCore<T>
         int actions = logits.Shape[1], scored = labels.Count(l => l >= 0);
         if (scored == 0) throw new ArgumentException("No position is labelled.", nameof(labels));
         var logp = _engine.TensorLogSoftmax(logits, axis: -1);
-        var picks = new Tensor<T>(logp._shape);
+        var pickValues = new T[logp.Shape[0] * actions];
+        var weight = Ops.FromDouble(-1.0 / scored);
         for (int k = 0; k < labels.Count; k++)
         {
             if (labels[k] < 0) continue;
             if (labels[k] >= actions) throw new ArgumentOutOfRangeException(nameof(labels), $"Labels lie in [0, {actions}).");
-            picks[speechPositions[k], labels[k]] = Ops.FromDouble(-1.0 / scored);
+            pickValues[speechPositions[k] * actions + labels[k]] = weight;
         }
+        var picks = new Tensor<T>(pickValues, logp._shape);
         return _engine.ReduceSum(_engine.TensorMultiply(logp, picks), new[] { 0, 1 }, false);
     }
 
@@ -367,11 +368,13 @@ internal sealed class MinMoCore<T>
         var (h, _) = Llm.Forward(_engine.Reshape(prompt.Embeddings, new[] { 1, prompt.Ids.Length, Options.HiddenDim }), null, null, null, lastLogitsOnly: true);
         var logits = Duplex.Forward(_engine.Reshape(h, new[] { prompt.Ids.Length, Options.HiddenDim }));
         var actions = new List<MinMoDuplexAction>();
+        int width = logits.Shape[1];
+        var values = ConversionsHelper.ToDoubles<T>(logits.ToArray());
         for (int i = 0; i < prompt.Ids.Length; i++)
         {
             if (prompt.Ids[i] != -1) continue;
             int best = 0;
-            for (int a = 1; a < logits.Shape[1]; a++) if (Ops.ToDouble(logits[i, a]) > Ops.ToDouble(logits[i, best])) best = a;
+            for (int a = 1; a < width; a++) if (values[i * width + a] > values[i * width + best]) best = a;
             actions.Add((MinMoDuplexAction)best);
         }
         return actions.ToArray();

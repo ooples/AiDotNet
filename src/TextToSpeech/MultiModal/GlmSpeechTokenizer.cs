@@ -96,7 +96,7 @@ internal sealed class GlmSpeechTokenizer<T>
         // nn.Embedding's N(0, 1).
         Codebook = IndexTtsOps.Values(layers, IndexTtsOps.Normal(random, c.CodebookSize * d, 1.0));
         EmaCount = Enumerable.Repeat(1.0, c.CodebookSize).ToArray();
-        EmaWeight = IndexTtsOps.Value(Codebook).ToArray().Select(v => NumOps.ToDouble(v)).ToArray();
+        EmaWeight = ConversionsHelper.ToDoubles<T>(IndexTtsOps.Value(Codebook).ToArray());
         if (!withTrainingStack) return;
         FinalNorm = IndexTtsOps.LayerNorm(layers, d);
         TokenEmbedding = new TiedEmbeddingLayer<T>(c.Vocabulary, d);
@@ -196,9 +196,10 @@ internal sealed class GlmSpeechTokenizer<T>
                 max = Math.Max(max, logMel[m, f]);
             }
         }
-        var features = new Tensor<T>(new[] { mels, frames });
+        var featureValues = new double[mels * frames];
         for (int m = 0; m < mels; m++)
-            for (int f = 0; f < frames; f++) features[m, f] = NumOps.FromDouble((Math.Max(logMel[m, f], max - 8.0) + 4.0) / 4.0);
+            for (int f = 0; f < frames; f++) featureValues[m * frames + f] = (Math.Max(logMel[m, f], max - 8.0) + 4.0) / 4.0;
+        var features = new Tensor<T>(ConversionsHelper.FromDoubles<T>(featureValues), new[] { mels, frames });
         var valid = Enumerable.Range(0, frames).Select(f => f * Hop < samples).ToArray();
         return (features, valid);
     }
@@ -311,15 +312,15 @@ internal sealed class GlmSpeechTokenizer<T>
     private Tensor<T> BlockMask(bool[] valid, int block)
     {
         int length = valid.Length;
-        var mask = new Tensor<T>(new[] { length, length });
+        var values = new T[length * length];
         var blocked = NumOps.FromDouble(double.NegativeInfinity);
         for (int i = 0; i < length; i++)
         {
             int blockEnd = Math.Min(length, (i / block + 1) * block);
             for (int j = 0; j < length; j++)
-                if (j >= blockEnd || !valid[j]) mask[i, j] = blocked;
+                if (j >= blockEnd || !valid[j]) values[i * length + j] = blocked;
         }
-        return mask;
+        return new Tensor<T>(values, new[] { length, length });
     }
 
     private Tensor<T> EncoderBlock(EncoderLayer layer, Tensor<T> x, Tensor<T> mask, bool training, Random? random)
@@ -481,11 +482,12 @@ internal sealed class GlmSpeechTokenizer<T>
     public Tensor<T> MaskedMse(Tensor<T> input, Tensor<T> target, bool[] valid)
     {
         int rows = input.Shape[0], d = input.Shape[1];
-        var weights = new Tensor<T>(new[] { rows, d });
+        var weightValues = new T[rows * d];
         int count = valid.Count(v => v);
+        var share = NumOps.FromDouble(1.0 / (d * (double)count));
         for (int r = 0; r < rows; r++)
-            if (valid[r])
-                for (int i = 0; i < d; i++) weights[r, i] = NumOps.FromDouble(1.0 / (d * (double)count));
+            if (valid[r]) weightValues.AsSpan(r * d, d).Fill(share);
+        var weights = new Tensor<T>(weightValues, new[] { rows, d });
         var diff = _engine.TensorSubtract(input, target);
         return _engine.ReduceSum(_engine.TensorMultiply(_engine.TensorMultiply(diff, diff), weights), null, false);
     }
@@ -523,12 +525,13 @@ internal sealed class GlmSpeechTokenizer<T>
         TrainingStatisticsByKey.TryRemove(_statisticsKey, out _);
         var counts = new double[k];
         var sums = new double[k * d];
+        var hiddenValues = ConversionsHelper.ToDoubles<T>(hidden);
         for (int r = 0; r < outputCodes.Length; r++)
         {
             if (!output.Valid[r]) continue;
             int code = outputCodes[r];
             counts[code]++;
-            for (int i = 0; i < d; i++) sums[code * d + i] += NumOps.ToDouble(hidden[r * d + i]);
+            for (int i = 0; i < d; i++) sums[code * d + i] += hiddenValues[r * d + i];
         }
         double decay = c.EmaDecay, total = 0;
         for (int j = 0; j < k; j++)
@@ -549,7 +552,7 @@ internal sealed class GlmSpeechTokenizer<T>
             {
                 int row = validRows[chosen[n]];
                 EmaCount[dead[n]] = 1;
-                for (int i = 0; i < d; i++) EmaWeight[dead[n] * d + i] = NumOps.ToDouble(hidden[row * d + i]);
+                for (int i = 0; i < d; i++) EmaWeight[dead[n] * d + i] = hiddenValues[row * d + i];
             }
         }
         var codebook = new double[k * d];
@@ -571,17 +574,18 @@ internal sealed class GlmSpeechTokenizer<T>
         var x = _engine.TensorAdd(embedding.Forward(IndexTtsOps.Ids<T>(ids)),
             _engine.TensorNarrow(_engine.Reshape(IndexTtsOps.Value(DecoderPositions!), new[] { _c.MaxTargetPositions, d }), 0, 0, length));
         x = Drop(x, training, random);
-        var causal = new Tensor<T>(new[] { length, length });
+        var causalValues = new T[length * length];
         var blocked = NumOps.FromDouble(double.NegativeInfinity);
-        for (int i = 0; i < length; i++)
-            for (int j = i + 1; j < length; j++) causal[i, j] = blocked;
+        for (int i = 0; i + 1 < length; i++) causalValues.AsSpan(i * length + i + 1, length - i - 1).Fill(blocked);
+        var causal = new Tensor<T>(causalValues, new[] { length, length });
         // WhisperVQModel passes the encoder's padding mask, downsampled by the convolutions and the pooling, to the
         // cross-attention.
         int sources = encoder.Shape[0];
-        var cross = new Tensor<T>(new[] { length, sources });
+        var crossValues = new T[length * sources];
         for (int i = 0; i < length; i++)
             for (int j = 0; j < sources; j++)
-                if (!encoderValid[j]) cross[i, j] = blocked;
+                if (!encoderValid[j]) crossValues[i * sources + j] = blocked;
+        var cross = new Tensor<T>(crossValues, new[] { length, sources });
         foreach (var layer in DecoderLayers)
         {
             var normed = layer.SelfNorm.Forward(x);

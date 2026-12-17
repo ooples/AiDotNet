@@ -53,7 +53,8 @@ public static class AiModelResultOnnxExtensions
         if (result is null) throw new ArgumentNullException(nameof(result));
         if (stream is null) throw new ArgumentNullException(nameof(stream));
 
-        options ??= new OnnxExportOptions();
+        // The model card configured with ConfigureExport fills whatever the caller's options leave unset.
+        options = OnnxModelCard.WithModelCard(options, result.DeploymentConfiguration?.Export, typeof(T));
 
         // A model that writes its own operators (the classical regressors) has no layers to walk.
         if (result.Model is IOnnxExportableModel selfDescribing)
