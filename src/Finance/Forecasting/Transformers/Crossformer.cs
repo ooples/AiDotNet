@@ -112,6 +112,16 @@ public partial class Crossformer<T> : ForecastingModelBase<T>
     private readonly List<ILayer<T>> _dropoutLayers = [];
 
     /// <summary>
+    /// Learned position embedding of every (dimension, segment) token, the reference <c>enc_pos_embedding</c>.
+    /// </summary>
+    private ILayer<T>? _positionEmbedding;
+
+    /// <summary>
+    /// Layer normalization applied to the embedded tokens, the reference <c>pre_norm</c>.
+    /// </summary>
+    private ILayer<T>? _preNorm;
+
+    /// <summary>
     /// Final layer normalization.
     /// </summary>
     private ILayer<T>? _finalNorm;
@@ -387,6 +397,15 @@ public partial class Crossformer<T> : ForecastingModelBase<T>
         if (Layers.Count > idx)
             _dseLayer = Layers[idx++];
 
+        // Position embedding and pre-norm of the default topology (custom layer lists may omit them).
+        _positionEmbedding = null;
+        _preNorm = null;
+        if (idx + 1 < Layers.Count && Layers[idx] is LearnedPositionalEmbeddingLayer<T>)
+        {
+            _positionEmbedding = Layers[idx++];
+            _preNorm = Layers[idx++];
+        }
+
         // Two-Stage Attention layers (TSA)
         for (int i = 0; i < _numLayers && idx + 2 < Layers.Count; i++)
         {
@@ -615,6 +634,9 @@ public partial class Crossformer<T> : ForecastingModelBase<T>
     /// </remarks>
     private Tensor<T> Forward(Tensor<T> input)
     {
+        if (_positionEmbedding is not null && _dseLayer is not null && input.Rank == 3)
+            return ForwardSegments(input);
+
         var current = input;
 
         // Dimension-Segment Embedding
@@ -656,19 +678,9 @@ public partial class Crossformer<T> : ForecastingModelBase<T>
             current = _outputProjection.Forward(current);
         }
 
-        // The output head projects each segment/dimension token to a flat
-        // predictionHorizon*numFeatures vector. Aggregate over the token axis and
-        // reshape into the forecast grid [batch, predictionHorizon, numFeatures]
-        // so downstream length adjustment and per-feature RevIN denorm align
-        // (previously the raw [batch, tokens, horizon*features] output left a
-        // 168-wide feature axis that could not be denormalized against the
-        // 7-feature instance stats). Tape-connected (ReduceMean + Reshape).
-        //
-        // Guard by shape, not just rank: only collapse the token axis when the
-        // output actually carries the flat [batch, tokens, horizon*features]
-        // layout. A custom output head that already emits the forecast grid
-        // [batch, predictionHorizon, numFeatures] is left untouched — reducing it
-        // would distort the forecast (or throw on the reshape).
+        // A custom head that emits one flat [batch, tokens, horizon*features] vector per token is averaged over
+        // the tokens; a head that already emits the forecast grid [batch, predictionHorizon, numFeatures] is
+        // left untouched.
         if (current.Rank == 3
             && current.Shape[1] != _predictionHorizon
             && current.Shape[2] == _predictionHorizon * _numFeatures)
@@ -677,6 +689,74 @@ public partial class Crossformer<T> : ForecastingModelBase<T>
             current = Engine.ReduceMean(current, new[] { 1 }, keepDims: false);
             current = Engine.Reshape(current, new[] { batch, _predictionHorizon, _numFeatures });
         }
+
+        return AdjustToPredictionHorizon(current);
+    }
+
+    /// <summary>
+    /// The default topology's forward: Crossformer's dimension-segment-wise embedding and two-stage attention
+    /// (Zhang and Yan, ICLR 2023, Sec. 3.1-3.2).
+    /// </summary>
+    /// <remarks>
+    /// Each variable's series is cut into segments of <c>SegmentLength</c> steps (the front is padded by
+    /// repeating the first value, as the reference does), each segment is embedded by one linear map, and a
+    /// learned position vector per (variable, segment) is added before the pre-norm. Cross-time attention then
+    /// runs over the segments of each variable and cross-dimension attention over the variables of each segment.
+    /// The head reads the flattened tokens. Without the segment positions the window's order was invisible:
+    /// a reversed window gave the same forecast to 1e-16 (#3099).
+    /// </remarks>
+    private Tensor<T> ForwardSegments(Tensor<T> input)
+    {
+        int batch = input.Shape[0], length = input.Shape[1], dims = input.Shape[2];
+        int segment = Math.Max(1, _segmentLength);
+        int segments = (length + segment - 1) / segment;
+        int padded = segments * segment;
+        var current = input;
+        if (padded > length)
+        {
+            var first = Engine.TensorBroadcastTo(Engine.TensorNarrow(input, 1, 0, 1), new[] { batch, padded - length, dims });
+            current = Engine.TensorConcatenate(new[] { first, input }, 1);
+        }
+
+        // [B, L, D] -> [B, D, S, seg] -> one token per (variable, segment): [B, D*S, seg] -> [B, D*S, d].
+        current = Engine.Reshape(Engine.TensorPermute(current, new[] { 0, 2, 1 }), new[] { batch, dims * segments, segment });
+        current = (_dseLayer ?? throw new InvalidOperationException("Crossformer's segment embedding is missing.")).Forward(current);
+        current = (_positionEmbedding ?? throw new InvalidOperationException("Crossformer's position embedding is missing.")).Forward(current);
+        if (_preNorm is not null) current = _preNorm.Forward(current);
+        int width = current.Shape[2];
+
+        for (int i = 0; i < _crossTimeAttentionLayers.Count; i++)
+        {
+            // Cross-time stage: attention over the segments of each variable.
+            var byVariable = Engine.Reshape(current, new[] { batch * dims, segments, width });
+            byVariable = AddResidualConnection(byVariable, _crossTimeAttentionLayers[i].Forward(byVariable));
+            current = Engine.Reshape(byVariable, new[] { batch, dims * segments, width });
+
+            // Cross-dimension stage: attention over the variables of each segment.
+            if (i < _crossDimAttentionLayers.Count)
+            {
+                var bySegment = Engine.Reshape(
+                    Engine.TensorPermute(Engine.Reshape(current, new[] { batch, dims, segments, width }), new[] { 0, 2, 1, 3 }),
+                    new[] { batch * segments, dims, width });
+                bySegment = AddResidualConnection(bySegment, _crossDimAttentionLayers[i].Forward(bySegment));
+                current = Engine.Reshape(
+                    Engine.TensorPermute(Engine.Reshape(bySegment, new[] { batch, segments, dims, width }), new[] { 0, 2, 1, 3 }),
+                    new[] { batch, dims * segments, width });
+            }
+
+            if (i < _dropoutLayers.Count)
+                current = _dropoutLayers[i].Forward(current);
+        }
+
+        if (_finalNorm is not null)
+            current = _finalNorm.Forward(current);
+
+        // Head over the flattened tokens: [B, D*S*d] -> [B, horizon * D] -> [B, horizon, D].
+        current = Engine.Reshape(current, new[] { batch, dims * segments * width });
+        if (_outputProjection is not null)
+            current = _outputProjection.Forward(current);
+        if (current.Rank == 2 && current.Shape[1] == _predictionHorizon * dims)
+            current = Engine.Reshape(current, new[] { batch, _predictionHorizon, dims });
 
         return AdjustToPredictionHorizon(current);
     }

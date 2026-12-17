@@ -12494,11 +12494,14 @@ public static partial class LayerHelper<T>
 
         int numSegments = (sequenceLength + segmentLength - 1) / segmentLength;
 
-        // Dimension-Segment Embedding (DSE)
-        // Embeds each segment for each dimension/variable
+        // Dimension-Segment-Wise embedding (Zhang and Yan 2023, Sec. 3.1): one linear map from each variable's
+        // segment of segmentLength steps to modelDimension, plus a learned position vector per (variable, segment)
+        // token, then the pre-norm - the reference DSW_embedding, enc_pos_embedding and pre_norm.
         yield return new DenseLayer<T>(
             outputSize: modelDimension,
-            activationFunction: new GELUActivation<T>());
+            activationFunction: (IActivationFunction<T>?)null);
+        yield return new LearnedPositionalEmbeddingLayer<T>(numFeatures * numSegments, modelDimension);
+        yield return new LayerNormalizationLayer<T>();
 
         // Two-Stage Attention (TSA) Layers
         for (int i = 0; i < numLayers; i++)
@@ -12822,76 +12825,52 @@ public static partial class LayerHelper<T>
         if (modelDimension % numHeads != 0)
             throw new ArgumentException("Model dimension must be divisible by number of heads.");
 
-        // Input embedding: project features to model dimension
-        yield return new DenseLayer<T>(
-            outputSize: modelDimension,
-            activationFunction: new GELUActivation<T>());
+        // The reference Non-stationary Transformer (Liu et al. 2022, ns_Transformer.Model). The model runs these
+        // layers itself (residual blocks, de-stationary factors), so NonStationaryTransformer.ExtractLayerReferences
+        // must stay in step with the order below.
+        //
+        // Embeddings: the encoder's and decoder's token convolutions (kernel 3, circular, no bias, applied by the model
+        // to the steps t-1, t, t+1), the shared fixed sinusoidal position embedding and the shared dropout.
+        yield return new DenseLayer<T>(modelDimension, (IActivationFunction<T>?)null, biasMode: BiasMode.Never);
+        yield return new PositionalEncodingLayer<T>(sequenceLength + predictionHorizon, modelDimension);
+        yield return new DropoutLayer<T>(dropout);
+        yield return new DenseLayer<T>(modelDimension, (IActivationFunction<T>?)null, biasMode: BiasMode.Never);
 
-        // De-stationarization projection layer (learns to capture statistics)
-        yield return new DenseLayer<T>(
-            outputSize: projectionDim,
-            activationFunction: new TanhActivation<T>());
+        // The de-stationary factor projectors (two hidden layers, as the reference's p_hidden_layers = 2):
+        // tau from the raw window and its std, delta from the raw window and its mean.
+        yield return new AiDotNet.Finance.Forecasting.Transformers.DeStationaryProjectorLayer<T>(
+            sequenceLength, numFeatures, projectionDim, 2, 1);
+        yield return new AiDotNet.Finance.Forecasting.Transformers.DeStationaryProjectorLayer<T>(
+            sequenceLength, numFeatures, projectionDim, 2, sequenceLength);
 
-        // Encoder layers with de-stationary attention
+        // Encoder layers: de-stationary self-attention, norm, the position-wise feed-forward pair, norm.
         for (int i = 0; i < numEncoderLayers; i++)
         {
-            // Self-attention with de-stationary mechanism
-            yield return new MultiHeadAttentionLayer<T>(numHeads, (modelDimension) / (numHeads));
-
-            // Layer normalization
+            yield return new AiDotNet.Finance.Forecasting.Transformers.DeStationaryAttentionLayer<T>(modelDimension, numHeads, false);
             yield return new LayerNormalizationLayer<T>();
-
-            // Feedforward network
-            yield return new DenseLayer<T>(
-                outputSize: feedForwardDim,
-                activationFunction: new GELUActivation<T>());
-
-            yield return new DenseLayer<T>(
-                outputSize: modelDimension,
-                activationFunction: null);
-
-            // Dropout
-            yield return new DropoutLayer<T>(dropout);
-
-            // Layer normalization
+            yield return new DenseLayer<T>(feedForwardDim, (IActivationFunction<T>?)null, biasMode: BiasMode.Always);
+            yield return new DenseLayer<T>(modelDimension, (IActivationFunction<T>?)null, biasMode: BiasMode.Always);
             yield return new LayerNormalizationLayer<T>();
         }
 
-        // Decoder layers
+        yield return new LayerNormalizationLayer<T>();
+
+        // Decoder layers: causal de-stationary self-attention, norm, de-stationary cross-attention, norm, feed-forward, norm.
         for (int i = 0; i < numDecoderLayers; i++)
         {
-            // Self-attention in decoder
-            yield return new MultiHeadAttentionLayer<T>(numHeads, (modelDimension) / (numHeads));
-
-            // Layer normalization
+            yield return new AiDotNet.Finance.Forecasting.Transformers.DeStationaryAttentionLayer<T>(modelDimension, numHeads, true);
             yield return new LayerNormalizationLayer<T>();
-
-            // Cross-attention for encoder-decoder connection
-            yield return new MultiHeadAttentionLayer<T>(numHeads, (modelDimension) / (numHeads));
-
-            // Layer normalization
+            yield return new AiDotNet.Finance.Forecasting.Transformers.DeStationaryAttentionLayer<T>(modelDimension, numHeads, false);
             yield return new LayerNormalizationLayer<T>();
-
-            // Feedforward network
-            yield return new DenseLayer<T>(
-                outputSize: feedForwardDim,
-                activationFunction: new GELUActivation<T>());
-
-            yield return new DenseLayer<T>(
-                outputSize: modelDimension,
-                activationFunction: null);
-
-            // Dropout
-            yield return new DropoutLayer<T>(dropout);
-
-            // Layer normalization
+            yield return new DenseLayer<T>(feedForwardDim, (IActivationFunction<T>?)null, biasMode: BiasMode.Always);
+            yield return new DenseLayer<T>(modelDimension, (IActivationFunction<T>?)null, biasMode: BiasMode.Always);
             yield return new LayerNormalizationLayer<T>();
         }
 
-        // Output projection: maps to prediction horizon
-        yield return new DenseLayer<T>(
-            outputSize: predictionHorizon * numFeatures,
-            activationFunction: null);
+        yield return new LayerNormalizationLayer<T>();
+
+        // Output projection: each decoder step to the variables.
+        yield return new DenseLayer<T>(numFeatures, (IActivationFunction<T>?)null, biasMode: BiasMode.Always);
     }
 
     /// <summary>Builds the same layers as the overload without <paramref name="architecture"/>, which this
@@ -14486,6 +14465,12 @@ public static partial class LayerHelper<T>
         // === Input Embedding: per-token projection [numFeatures] → [hiddenDim] ===
         yield return new FeedForwardLayer<T>(hiddenDim, gelu);
 
+        // === Learnable positional embedding ===
+        // UniTS adds a learnable positional embedding to its sequence tokens (the reference LearnablePositionalEmbedding).
+        // Without it the attention stack is permutation-equivariant and the pooled forecast ignores the order of the
+        // window (#3099).
+        yield return new LearnedPositionalEmbeddingLayer<T>(contextLength, hiddenDim);
+
         // === Multi-Scale Temporal Processing ===
         // Per paper: multi-scale 1D convolutions capture local patterns at different granularities.
         // Each scale uses a different kernel size on the temporal dimension.
@@ -14709,6 +14694,12 @@ public static partial class LayerHelper<T>
 
         // === Input Embedding: per-token projection ===
         yield return new FeedForwardLayer<T>(hiddenDim, (IActivationFunction<T>)new GELUActivation<T>());
+
+        // === Positional encoding ===
+        // TimeGPT-1 enriches the embedded window with a positional encoding before the transformer. Without
+        // one, self-attention is permutation-equivariant and the average pool below removes the order of the
+        // window entirely: a reversed window gave the same forecast to 1e-16 (#3099).
+        yield return new LearnedPositionalEmbeddingLayer<T>(contextLength, hiddenDim);
 
         // === Large Transformer Backbone ===
         for (int i = 0; i < numLayers; i++)

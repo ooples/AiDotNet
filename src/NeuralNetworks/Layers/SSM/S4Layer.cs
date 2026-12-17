@@ -39,6 +39,16 @@ namespace AiDotNet.NeuralNetworks.Layers.SSM;
 /// ICLR 2022. https://arxiv.org/abs/2111.00396
 /// </para>
 /// </remarks>
+/// <example>
+/// <code>
+/// using AiDotNet.NeuralNetworks.Layers.SSM;
+/// using AiDotNet.Tensors.LinearAlgebra;
+///
+/// // 16 channels, each a HiPPO-LegS state space model of state size 8, over sequences of 32 steps.
+/// var layer = new S4Layer&lt;double&gt;(sequenceLength: 32, modelDimension: 16, stateDimension: 8);
+/// var output = layer.Forward(new Tensor&lt;double&gt;(new[] { 2, 32, 16 }));   // [batch, sequence, channels]
+/// </code>
+/// </example>
 /// <typeparam name="T">The numeric type used for calculations, typically float or double.</typeparam>
 [LayerCategory(LayerCategory.StateSpaceModel)]
 [LayerTask(LayerTask.SequenceModeling)]
