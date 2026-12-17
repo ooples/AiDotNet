@@ -1,4 +1,5 @@
-﻿using System.IO;
+﻿using AiDotNet.LearningRateSchedulers;
+using System.IO;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
@@ -48,7 +49,9 @@ namespace AiDotNet.ComputerVision.Segmentation.Medical;
 /// </para>
 /// <para>
 /// <see cref="MedNeXtOptions.SpatialDimensions"/> selects 3D volumes <c>[C, D, H, W]</c> (the default, the paper's
-/// experiments) or 2D images <c>[C, H, W]</c>. Sides must be multiples of 16. Not covered:
+/// experiments) or 2D images <c>[C, H, W]</c>. Sides must be multiples of 16. The default optimizer is the MedNeXt
+/// repository's: AdamW with rate 1e-3, eps 1e-4, weight decay 3e-5, gradient norm clipped at 12 and the poly schedule
+/// with power 0.9; pass an optimizer to change it. Not covered:
 /// the nnU-Net training pipeline MedNeXt trains in and its deep-supervision loss; <c>Train</c> fits the
 /// full-resolution logits with the configured loss.
 /// </para>
@@ -75,6 +78,9 @@ namespace AiDotNet.ComputerVision.Segmentation.Medical;
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("MedNeXt: Transformer-driven Scaling of ConvNets for Medical Image Segmentation", "https://arxiv.org/abs/2303.09975", Year = 2023, Authors = "Roy et al.")]
+[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 1e-3, WeightDecay = 3e-5, Epsilon = 1e-4, MaxGradientNorm = 12,
+                Schedule = LearningRateSchedulerType.Polynomial, DecayRate = 0.9, MinLearningRate = 0,
+                Source = "Roy et al. 2023, MIC-DKFZ/MedNeXt nnUNetTrainerV2_Optim_and_LR: AdamW with rate 1e-3, eps 1e-4 and nnU-Net's weight decay 3e-5, gradient norm clipped at 12, and nnUNetTrainerV2's poly schedule (1 - epoch / max)^0.9.")]
 public partial class MedNeXt<T> : Common.MedicalSegmentationBase<T>
 {
     private readonly MedNeXtOptions _options;

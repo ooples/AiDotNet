@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text.Json;
 using AiDotNet.ComputerVision.Segmentation.Mamba;
 using AiDotNet.Enums;
+using AiDotNet.LossFunctions;
 using AiDotNet.ModelLoading;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
@@ -145,5 +146,43 @@ public class ViMUNetReferenceTests
 
         var output = model.Predict(Input(new[] { 3, 32, 32 }));
         Assert.Equal(new[] { 2, 32, 32 }, output.Shape.ToArray());
+    }
+
+    [Theory]
+    [InlineData("Batch2Sum")]
+    [InlineData("Batch2Mean")]
+    [InlineData("Batch1Sum")]
+    [InlineData("Volume")]
+    public void ChannelwiseDiceLoss_MatchesTorchEmDiceLoss(string name)
+    {
+        var data = Data.Value.GetProperty("dice_loss").GetProperty(name);
+        int[] shape = Ints(data.GetProperty("shape"));
+        double expected = data.GetProperty("loss").GetDouble();
+        var predicted = Input(shape);
+        var targetValues = new double[predicted.Length];
+        for (int i = 0; i < targetValues.Length; i++) targetValues[i] = Math.Cos(0.7 * i) > 0 ? 1.0 : 0.0;
+        var target = new Tensor<double>(targetValues, shape);
+        var loss = new ChannelwiseDiceLoss<double>(averageChannels: data.GetProperty("reduce_channel").GetString() == "mean");
+        double actual = loss.ComputeTapeLoss(predicted, target).ToArray()[0];
+        Assert.True(Math.Abs(actual - expected) <= 1e-12, $"{name}: torch_em {expected:R}, AiDotNet {actual:R}.");
+
+        if (shape[0] == 1)
+        {
+            // With the spatial rank given, the unbatched sample reads axis 0 as its channel axis: the same loss.
+            int[] unbatched = shape.Skip(1).ToArray();
+            var sample = new ChannelwiseDiceLoss<double>(spatialDimensions: unbatched.Length - 1);
+            double single = sample.ComputeTapeLoss(new Tensor<double>(predicted.ToArray(), unbatched),
+                new Tensor<double>(targetValues, unbatched)).ToArray()[0];
+            Assert.True(Math.Abs(single - expected) <= 1e-12, $"{name} unbatched: torch_em {expected:R}, AiDotNet {single:R}.");
+        }
+    }
+
+    [Fact]
+    public void ViMUNet_DefaultsToTorchEmChannelwiseDiceLoss()
+    {
+        var model = new ViMUNet<double>(new NeuralNetworkArchitecture<double>(InputType.ThreeDimensional,
+            NeuralNetworkTaskType.MultiClassClassification, NetworkComplexity.Deep, inputSize: 0, inputHeight: 32,
+            inputWidth: 32, inputDepth: 3, outputSize: 2), options: new ViMUNetOptions { NumClasses = 2 });
+        Assert.IsType<ChannelwiseDiceLoss<double>>(model.DefaultLossFunction);
     }
 }

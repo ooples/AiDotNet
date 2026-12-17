@@ -1,4 +1,5 @@
-﻿using System.IO;
+﻿using AiDotNet.LearningRateSchedulers;
+using System.IO;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
@@ -49,6 +50,8 @@ namespace AiDotNet.ComputerVision.Segmentation.Medical;
 /// more positions than channels.
 /// </para>
 /// <para>
+/// The default optimizer is the nnU-Net recipe U-Mamba trains with: SGD with Nesterov momentum 0.99, rate 1e-2, weight
+/// decay 3e-5, gradient norm clipped at 12 and the poly schedule with power 0.9; pass an optimizer to change it.
 /// Not covered: the nnU-Net pipeline U-Mamba trains in and its deep-supervision loss; <c>Train</c> fits the
 /// full-resolution logits with the configured loss. The Mamba block has input and output projection biases the
 /// reference does not have; loaded weights set them to zero.
@@ -76,6 +79,9 @@ namespace AiDotNet.ComputerVision.Segmentation.Medical;
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("U-Mamba: Enhancing Long-range Dependency for Biomedical Image Segmentation", "https://arxiv.org/abs/2401.04722", Year = 2024, Authors = "Ma et al.")]
+[PaperOptimizer(OptimizerKind.SgdMomentum, LearningRate = 1e-2, Momentum = 0.99, UseNesterov = true, WeightDecay = 3e-5,
+                MaxGradientNorm = 12, Schedule = LearningRateSchedulerType.Polynomial, DecayRate = 0.9, MinLearningRate = 0,
+                Source = "Ma et al. 2024: U-Mamba trains with nnU-Net v2's nnUNetTrainer recipe: SGD with Nesterov momentum 0.99, initial rate 1e-2, weight decay 3e-5, gradient norm clipped at 12, and the poly schedule (1 - epoch / max)^0.9.")]
 public partial class UMamba<T> : Common.MedicalSegmentationBase<T>
 {
     private readonly UMambaOptions _options;

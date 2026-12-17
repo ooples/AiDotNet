@@ -108,6 +108,31 @@ def build(modules, img_size):
                      final_activation="Sigmoid")
 
 
+def load_dice():
+    """torch_em's DiceLoss (torch_em/loss/dice.py), the loss ViM-UNet trains with."""
+    path = os.path.join(tempfile.gettempdir(), "aidotnet-torch-em-" + TORCH_EM_COMMIT[:12], "dice.py")
+    if not os.path.exists(path):
+        urllib.request.urlretrieve(TORCH_EM.replace("/model/", "/loss/") + "dice.py", path)
+    spec = importlib.util.spec_from_file_location("torch_em_dice", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def loss_cases():
+    """DiceLoss on fixed probabilities and binary targets: 0.5 + 0.5 sin(0.1 i + 0.3) and cos(0.7 i) > 0."""
+    dice = load_dice()
+    cases = {}
+    for name, shape, reduce in (("Batch2Sum", [2, 3, 4, 5], "sum"), ("Batch2Mean", [2, 3, 4, 5], "mean"),
+                                ("Batch1Sum", [1, 2, 6, 7], "sum"), ("Volume", [2, 2, 3, 4, 5], "sum")):
+        i = torch.arange(math.prod(shape), dtype=torch.float64)
+        target = (torch.cos(0.7 * i) > 0).double().reshape(shape)
+        loss = dice.DiceLoss(reduce_channel=reduce)(sample_input(shape), target)
+        cases[name] = {"shape": shape, "reduce_channel": reduce, "loss": float(loss)}
+        print(name, float(loss))
+    return cases
+
+
 def record(output):
     flat = output.reshape(-1)
     return {"shape": list(output.shape), "sum": float(flat.sum()), "abs_sum": float(flat.abs().sum()),
@@ -142,6 +167,7 @@ def main():
                                "parameter_count": sum(p.numel() for p in model.parameters()),
                                "classifier_head_parameters": head, "output": record(output)}
         print(name, list(output.shape), float(output.abs().sum()))
+    data["dice_loss"] = loss_cases()
     with open(OUT, "w", encoding="utf-8", newline="\n") as handle:
         json.dump(data, handle)
 

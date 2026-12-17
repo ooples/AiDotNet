@@ -28774,3 +28774,7 @@ AiDotNet.Enums.UMambaVariant.Enc = 1 -> AiDotNet.Enums.UMambaVariant
 override AiDotNet.MetaLearning.Algorithms.NeuralProcessBase<T, TInput, TOutput>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateViMUNetEncoderLayers(int inputChannels, int inputHeight, int inputWidth, int[]! channelDims, int[]! depths, double dropRate) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateViMUNetDecoderLayers(int encoderOutputChannels, int decoderDim, int numClasses, int featureHeight, int featureWidth) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+AiDotNet.LossFunctions.ChannelwiseDiceLoss<T>
+AiDotNet.LossFunctions.ChannelwiseDiceLoss<T>.ChannelwiseDiceLoss(double epsilon = 1E-07, bool averageChannels = false, int? spatialDimensions = null) -> void
+override AiDotNet.LossFunctions.ChannelwiseDiceLoss<T>.CalculateLoss(AiDotNet.Tensors.LinearAlgebra.Vector<T>! predicted, AiDotNet.Tensors.LinearAlgebra.Vector<T>! actual) -> T
+override AiDotNet.LossFunctions.ChannelwiseDiceLoss<T>.ComputeTapeLoss(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! predicted, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!

@@ -37,8 +37,9 @@ namespace AiDotNet.ComputerVision.Segmentation.Mamba;
 /// zeros at the bottom and right and the output cropped back, as torch_em's UNETR does.
 /// </para>
 /// <para>
-/// The output is the sigmoid probabilities, one channel per class, as the reference's. The default loss is soft Dice
-/// over the whole output (the reference trains with Dice losses, which torch_em computes per channel);
+/// The output is the sigmoid probabilities, one channel per class, as the reference's. The default loss is torch_em's
+/// <see cref="ChannelwiseDiceLoss{T}"/> (Dice per channel, summed), the loss the reference trains with; pass another
+/// loss to the constructor to change it.
 /// <see cref="ViMUNetOptions.DropRate"/> is the encoder's stochastic-depth rate.
 /// </para>
 /// <para>
@@ -104,7 +105,7 @@ public partial class ViMUNet<T> : Common.SemanticSegmentationBase<T>
     /// </summary>
     /// <param name="architecture">Neural network architecture defining input dimensions.</param>
     /// <param name="optimizer">Gradient-based optimizer (default: the paper's Adam recipe).</param>
-    /// <param name="lossFunction">Loss function (default: soft Dice on the sigmoid output).</param>
+    /// <param name="lossFunction">Loss function (default: <see cref="ChannelwiseDiceLoss{T}"/>, torch_em's per-channel Dice).</param>
     /// <param name="options">Optional model options.</param>
     /// <remarks>
     /// <para>
@@ -115,7 +116,7 @@ public partial class ViMUNet<T> : Common.SemanticSegmentationBase<T>
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null,
         ViMUNetOptions? options = null)
-        : base(architecture, optimizer, lossFunction ?? new DiceLoss<T>(), (options ??= new ViMUNetOptions()).NumClasses)
+        : base(architecture, optimizer, lossFunction ?? new ChannelwiseDiceLoss<T>(spatialDimensions: 2), (options ??= new ViMUNetOptions()).NumClasses)
     {
         options.Validate();
         _options = options; Options = _options;

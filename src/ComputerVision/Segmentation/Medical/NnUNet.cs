@@ -1,4 +1,5 @@
-﻿using System.IO;
+﻿using AiDotNet.LearningRateSchedulers;
+using System.IO;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
@@ -50,8 +51,9 @@ namespace AiDotNet.ComputerVision.Segmentation.Medical;
 /// Training uses nnU-Net v2's default loss unless another is given: soft Dice over the foreground classes (batch Dice,
 /// smoothing 1e-5) plus cross-entropy, on every decoder output with weights <c>1 / 2^i</c> (the lowest resolution's
 /// 0, normalized), each against the target downsampled the way nnU-Net does. Targets are one-hot <c>[classes, ...]</c>
-/// or class labels. Not covered: nnU-Net's data fingerprinting, preprocessing, patch sampling, sliding-window inference
-/// and its SGD (Nesterov momentum 0.99, poly schedule) training recipe.
+/// or class labels. The default optimizer is nnU-Net's: SGD with Nesterov momentum 0.99, rate 1e-2, weight decay 3e-5,
+/// gradient norm clipped at 12 and the poly schedule with power 0.9 over the run; pass an optimizer to change it.
+/// Not covered: nnU-Net's data fingerprinting, preprocessing, patch sampling and sliding-window inference.
 /// </para>
 /// <para>
 /// <b>Reference:</b> Isensee et al., "nnU-Net: a self-configuring method for deep learning-based biomedical image segmentation", Nature Methods 2021.
@@ -80,6 +82,9 @@ namespace AiDotNet.ComputerVision.Segmentation.Medical;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("nnU-Net: a self-configuring method for deep learning-based biomedical image segmentation", "https://doi.org/10.1038/s41592-020-01008-z", Year = 2021, Authors = "Fabian Isensee, Paul F. Jaeger, Simon A. A. Kohl, Jens Petersen, Klaus H. Maier-Hein")]
+[PaperOptimizer(OptimizerKind.SgdMomentum, LearningRate = 1e-2, Momentum = 0.99, UseNesterov = true, WeightDecay = 3e-5,
+                MaxGradientNorm = 12, Schedule = LearningRateSchedulerType.Polynomial, DecayRate = 0.9, MinLearningRate = 0,
+                Source = "Isensee et al. 2021, nnunetv2 nnUNetTrainer: SGD with Nesterov momentum 0.99, initial rate 1e-2, weight decay 3e-5, gradient norm clipped at 12, and the poly schedule (1 - epoch / max)^0.9 over the run.")]
 public partial class NnUNet<T> : Common.MedicalSegmentationBase<T>, ITrainingObjectiveProvider<T>
 {
     private readonly NnUNetOptions _options;
