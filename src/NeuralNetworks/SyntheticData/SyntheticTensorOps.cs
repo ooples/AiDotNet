@@ -68,6 +68,38 @@ internal static class SyntheticTensorOps<T>
         return Engine.TensorConcatenate(new[] { flat, new Tensor<T>(new[] { length - v.Length }) }, 0);
     }
 
+    /// <summary>Feature count of a [..., features] tensor: its last axis (its length when rank 1).</summary>
+    public static int FeatureCount(Tensor<T> input)
+        => input.Rank <= 1 ? input.Length : input.Shape[input.Rank - 1];
+
+    /// <summary>
+    /// A [..., features] tensor as [rows, <paramref name="width"/>] rows (a rank-1 input is one row), each row's
+    /// features truncated or zero-padded to <paramref name="width"/>. Rows stay separate: generators that predict one
+    /// row at a time use this so a batch is never flattened into one row.
+    /// </summary>
+    public static Tensor<T> AsRows(Tensor<T> input, int width)
+    {
+        int features = FeatureCount(input);
+        int rows = features == 0 ? 0 : input.Length / features;
+        var matrix = Engine.Reshape(input, new[] { rows, features });
+        if (features == width) return matrix;
+        if (features > width) return Engine.TensorSlice(matrix, new[] { 0, 0 }, new[] { rows, width });
+        return Engine.TensorConcatenate(new[] { matrix, new Tensor<T>(new[] { rows, width - features }) }, 1);
+    }
+
+    /// <summary>
+    /// Undoes <see cref="AsRows"/> on a [rows, outWidth] result: a rank-1 input gets a [outWidth] vector back, any
+    /// other input its own leading axes with the last axis replaced by outWidth.
+    /// </summary>
+    public static Tensor<T> RestoreRows(Tensor<T> rows, Tensor<T> input)
+    {
+        int width = rows.Shape[rows.Rank - 1];
+        if (input.Rank <= 1) return Engine.Reshape(rows, new[] { width });
+        var shape = input.Shape.ToArray();
+        shape[shape.Length - 1] = width;
+        return Engine.Reshape(rows, shape);
+    }
+
     /// <summary>Rows decoded per block when generated rows are sampled and inverse-transformed.</summary>
     public const int GenerationBlockRows = 4096;
 
@@ -598,6 +630,41 @@ internal static class SyntheticTensorOps<T>
         }
 
         return prepared;
+    }
+
+    /// <summary>
+    /// Writes every <see cref="ColumnDataType.Discrete"/> column of <paramref name="data"/> back as integers inside
+    /// its fitted range: clipped to [<see cref="ColumnMetadata.Min"/>, <see cref="ColumnMetadata.Max"/>], then rounded
+    /// half to even (as Math.Round), the order SDV's FloatFormatter uses for integer columns
+    /// (enforce_min_max_values, then round). Other columns are left untouched. Returns <paramref name="data"/>.
+    /// </summary>
+    /// <remarks>
+    /// Generators that do not decode through <see cref="TabularDataTransformer{T}.InverseTransform"/> call this on
+    /// their output, so a Discrete column is integer-valued and within the training range whatever the generator.
+    /// </remarks>
+    internal static Matrix<T> RoundAndClipDiscreteColumns(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns)
+    {
+        if (data.Rows == 0) return data;
+        int count = Math.Min(columns.Count, data.Columns);
+        for (int col = 0; col < count; col++)
+        {
+            var meta = columns[col];
+            if (meta.DataType != ColumnDataType.Discrete) continue;
+            data.SetColumn(col, RoundAndClipDiscrete(
+                Tensor<T>.FromVector(data.GetColumn(col)), NumOps.FromDouble(meta.Min), NumOps.FromDouble(meta.Max)).ToVector());
+        }
+
+        return data;
+    }
+
+    /// <summary>
+    /// Clips <paramref name="values"/> to [<paramref name="min"/>, <paramref name="max"/>] and rounds half to even.
+    /// A NaN entry stays NaN. When the range is empty (min &gt; max, an unfitted column) only the rounding applies.
+    /// </summary>
+    internal static Tensor<T> RoundAndClipDiscrete(Tensor<T> values, T min, T max)
+    {
+        var clipped = NumOps.GreaterThan(min, max) ? values : Engine.TensorClamp(values, min, max);
+        return Engine.TensorRound(clipped);
     }
 
     /// <summary>
