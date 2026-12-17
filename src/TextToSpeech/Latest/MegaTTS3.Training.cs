@@ -145,14 +145,14 @@ public partial class MegaTTS3<T>
         }
         var map = new int[1, draws.Mel2Ph.Length];
         for (int f = 0; f < draws.Mel2Ph.Length; f++) map[0, f] = draws.Mel2Ph[f];
-        var mask = new Tensor<T>(new[] { 1, frames, 1 });
-        var keep = new Tensor<T>(new[] { 1, frames, channels });
-        for (int f = 0; f < frames; f++)
-        {
-            if (f < draws.PromptFrames) mask[0, f, 0] = NumOps.One;
-            else
-                for (int c = 0; c < channels; c++) keep[0, f, c] = NumOps.One;
-        }
+        // The prompt frames are masked in; the rest are kept for the loss.
+        var maskValues = new T[frames];
+        var keepValues = new T[frames * channels];
+        int prompt = Math.Max(0, Math.Min(frames, draws.PromptFrames));
+        maskValues.AsSpan(0, prompt).Fill(NumOps.One);
+        keepValues.AsSpan(prompt * channels).Fill(NumOps.One);
+        var mask = new Tensor<T>(maskValues, new[] { 1, frames, 1 });
+        var keep = new Tensor<T>(keepValues, new[] { 1, frames, channels });
         var promptLatent = draws.DropSpeaker
             ? new Tensor<T>(new[] { 1, frames, channels })
             : Engine.TensorMultiply(z1, Engine.TensorBroadcastTo(mask, new[] { 1, frames, channels }));

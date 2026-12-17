@@ -187,9 +187,11 @@ public partial class MegaTTS<T>
         int l = u.Phones.Length;
         var content = Content(u.Phones);
         var hidden = Network.ProsodyHidden(u.Mel, u.Mel2Ph, l);
-        var mask = new Tensor<T>(new[] { 1, l, 1 });
+        var maskValues = new T[l];
+        T one = NumOps.One;
         for (int i = 0; i < l; i++)
-            if (u.Durations[i] > 0) mask[0, i, 0] = NumOps.One;
+            if (u.Durations[i] > 0) maskValues[i] = one;
+        var mask = new Tensor<T>(maskValues, new[] { 1, l, 1 });
         var (quantized, _, vq) = Network.Quantizer.Forward(hidden, mask);
         var prosody = Network.ProsodyStates(quantized);
         var mel = Network.DecodeMel(content, prosody, Network.TimbreVector(u.Reference), u.Mel2Ph);
@@ -224,11 +226,11 @@ public partial class MegaTTS<T>
         var o = _options;
         int l = phones.Length;
         Tensor<T> LogPlusOne(Tensor<T> x) => Engine.TensorLog(Engine.TensorAddScalar(x, NumOps.One));
-        Tensor<T> Constant(IEnumerable<double> values, int[] shape) => new(shape, new Vector<T>(values.Select(v => NumOps.FromDouble(Math.Log(v + 1))).ToArray()));
+        Tensor<T> Constant(IEnumerable<double> values, int[] shape) => new(ConversionsHelper.FromDoubles<T>(values.Select(v => Math.Log(v + 1)).ToArray()), shape);
         Tensor<T> WeightedMean(Tensor<T> error, double[] weights, double weight)
         {
             double count = weights.Sum();
-            var w = new Tensor<T>(error._shape, new Vector<T>(weights.Select(v => NumOps.FromDouble(v)).ToArray()));
+            var w = new Tensor<T>(ConversionsHelper.FromDoubles<T>(weights), error.Shape.ToArray());
             var sum = Engine.ReduceSum(Engine.TensorMultiply(Engine.TensorMultiply(error, error), w), new[] { 0 }, false);
             return Engine.TensorMultiplyScalar(Engine.Reshape(sum, new[] { 1 }), NumOps.FromDouble(weight / count));
         }
@@ -248,14 +250,16 @@ public partial class MegaTTS<T>
         int words = wordId.Length == 0 ? 0 : wordId.Max();
         if (o.WordDurationWeight > 0 && words > 0)
         {
-            var gather = new Tensor<T>(new[] { words, l });
+            var gatherValues = new T[words * l];
+            T one = NumOps.One;
             var wordTarget = new double[words];
             for (int i = 0; i < l; i++)
                 if (wordId[i] > 0)
                 {
-                    gather[wordId[i] - 1, i] = NumOps.One;
+                    gatherValues[(wordId[i] - 1) * l + i] = one;
                     wordTarget[wordId[i] - 1] += target[i];
                 }
+            var gather = new Tensor<T>(gatherValues, new[] { words, l });
             var keep = wordTarget.Select(d => d > 0 ? 1.0 : 0.0).ToArray();
             if (keep.Sum() > 0)
             {
@@ -323,8 +327,10 @@ public partial class MegaTTS<T>
     {
         int n = targets.Length, v = _options.Codes + 2;
         var logp = Engine.TensorLogSoftmax(Network.ProsodyLogits(previous, content, timbre), axis: -1);
-        var pick = new Tensor<T>(new[] { n, v });
-        for (int i = 0; i < n; i++) pick[i, targets[i]] = NumOps.FromDouble(-1.0 / n);
+        var pickValues = new T[n * v];
+        var weight = NumOps.FromDouble(-1.0 / n);
+        for (int i = 0; i < n; i++) pickValues[i * v + targets[i]] = weight;
+        var pick = new Tensor<T>(pickValues, new[] { n, v });
         return Engine.Reshape(Engine.ReduceSum(Engine.TensorMultiply(logp, pick), new[] { 0, 1 }, false), new[] { 1 });
     }
 
