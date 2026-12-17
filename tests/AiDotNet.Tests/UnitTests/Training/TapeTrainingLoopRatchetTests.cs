@@ -56,10 +56,6 @@ public class TapeTrainingLoopRatchetTests
         ["NeuralNetworks/NeuralNetworkBase.cs"] =
             "the base the shared session was extracted from; its remaining tape loops are the gradient-accumulation, "
             + "streaming and custom-loss variants of that same step, which own the NN-specific parameter selection",
-        ["MetaLearning/MetaLearnerBase.cs"] =
-            "the shared step of the meta-learning family: its tapes differentiate an episode's query loss with respect to "
-            + "a few-shot head's tensors (no single forward of one input), and its inner/outer updates apply per-task and "
-            + "meta-gradients for every meta-learner, which the single-model steppers do not model",
     };
 
     /// <summary>
