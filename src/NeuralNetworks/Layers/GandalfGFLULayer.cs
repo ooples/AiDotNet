@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using AiDotNet.ActivationFunctions;
+using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.Helpers;
@@ -12,43 +13,52 @@ namespace AiDotNet.NeuralNetworks.Layers;
 /// <summary>
 /// GANDALF feature backbone: a stack of Gated Feature Learning Units (GFLUs), the defining
 /// component of GANDALF (Joseph &amp; Raj 2022, "GANDALF: Gated Adaptive Network for Deep Automated
-/// Learning of Features").
+/// Learning of Features", section 3.1).
 /// </summary>
 /// <remarks>
 /// <para>
-/// Each GFLU stage performs (1) <b>learnable feature selection</b> — a softmax over a per-stage
-/// learnable weight produces a feature mask that emphasizes a subset of inputs; (2) a <b>gated
-/// transformation</b> — the masked features go through a linear layer split into a GLU
-/// (<c>value ⊙ σ(gate)</c>); and (3) a <b>gated residual update</b> of the running representation
-/// (<c>h ← g ⊙ glu + (1−g) ⊙ h</c>), letting later stages build hierarchically on earlier feature
-/// selections. This is what distinguishes GANDALF from plain MLPs (no learnable feature selection)
-/// and from NODE (decision-tree ensembles).
+/// Each stage <c>d</c> updates the running representation <c>h</c> (which starts at the input <c>x</c>) like a GRU,
+/// as the authors' pytorch_tabular <c>GatedFeatureLearningUnit</c> with <c>t_softmax</c> does:
+/// </para>
+/// <code>
+/// feature = t_softmax(M[d], relu(t[d])) * x           // learnable feature selection on the RAW input
+/// z, r    = sigmoid(W_in[d](cat[feature, h]))          // update and reset gates, Linear(2F, 2F)
+/// h_out   = tanh(W_out[d](cat[r * h, x]))              // candidate, Linear(2F, F)
+/// h       = (1 - z) * h + z * h_out
+/// </code>
+/// <para>
+/// <c>t_softmax(m, t) = softmax(m - max m + log(relu(m - max m + t) + 1e-8))</c> zeroes the features whose mask
+/// logit sits more than <c>t</c> below the largest, so <c>t</c> is a learnable sparsity. The masks start as Beta
+/// samples (one Beta(a, b) per stage, a and b uniform in [0.5, 10]) and each stage's <c>t</c> starts where 30% of
+/// its features are masked out (pytorch_tabular's <c>gflu_feature_init_sparsity = 0.3</c>, <c>RSoftmax.calculate_t</c>).
 /// </para>
 /// <para>
-/// Implemented as one composite layer held in a model's <c>Layers</c> list. Per-stage mask weights
-/// are registered trainable tensors; the linear sub-layers are registered via
-/// <see cref="LayerBase{T}.RegisterSubLayer"/>; the forward is all tape-recorded Engine ops, so
-/// gradients reach every stage. Output: <c>[batch, numFeatures]</c> (a refined feature
-/// representation a linear head maps to the prediction).
+/// Implemented as one composite layer held in a model's <c>Layers</c> list. The masks and sparsities are registered
+/// trainable tensors and the linear sub-layers are registered via <see cref="LayerBase{T}.RegisterSubLayer"/>; the
+/// forward is all tape-recorded Engine ops, so gradients reach every stage. Output: <c>[batch, numFeatures]</c>.
 /// </para>
 /// </remarks>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
-// The gated residual update h <- g*glu + (1-g)*h keeps the running representation at the input
-// width for every stage, so the feature count is preserved end to end. Declared at rank 2 only:
-// ForwardTraced reshapes to [batch, features], so a rank-3 input comes back out as rank 2 rather
-// than identity, and claiming a higher rank here would be claiming something untrue.
+// The update h <- (1-z)*h + z*h_out keeps the running representation at the input width for every stage, so the
+// feature count is preserved end to end. Declared at rank 2 only: ForwardTraced reshapes to [batch, features], so a
+// rank-3 input comes back out as rank 2 rather than identity, and claiming a higher rank here would be untrue.
 [TensorLayout(TensorAxis.Batch, TensorAxis.Features, Direction = TensorLayoutDirection.Input)]
 [TensorLayout(TensorAxis.Batch, TensorAxis.Features, Direction = TensorLayoutDirection.Output)]
 [AutoParameters]
 public partial class GandalfGFLULayer<T> : LayerBase<T>, IShapeContract
 {
+    /// <summary>The fraction of features each stage's initial sparsity masks out (pytorch_tabular's default).</summary>
+    private const double InitialFeatureSparsity = 0.3;
+    private const double TSoftmaxEpsilon = 1e-8;
+
     private readonly int _numStages;
     private int _numFeatures = -1;
     private bool _built;
 
-    private Tensor<T>[]? _maskLogits;                  // per-stage [numFeatures] feature-mask logits
-    private FullyConnectedLayer<T>[]? _inTransform;    // per-stage numFeatures -> 2*numFeatures (GLU)
-    private FullyConnectedLayer<T>[]? _gateTransform;  // per-stage numFeatures -> numFeatures (residual gate)
+    private Tensor<T>[]? _maskLogits;                  // per-stage [numFeatures] feature-mask logits M[d]
+    private Tensor<T>? _sparsity;                      // [numStages] t-softmax sparsities t (used as relu(t))
+    private FullyConnectedLayer<T>[]? _inTransform;    // per-stage W_in: 2*numFeatures -> 2*numFeatures (z, r)
+    private FullyConnectedLayer<T>[]? _outTransform;   // per-stage W_out: 2*numFeatures -> numFeatures (candidate)
 
     /// <summary>Initializes a GFLU stack.</summary>
     /// <param name="numFeatures">Number of input features.</param>
@@ -73,13 +83,14 @@ public partial class GandalfGFLULayer<T> : LayerBase<T>, IShapeContract
         // an engine result's buffer after Reset/Dispose.
         using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         // On a rebuild (fed width differs from the eager ctor build), unregister the previous
-        // mask tensors and sub-layers before recreating — RegisterSubLayer / RegisterTrainableParameter
+        // tensors and sub-layers before recreating: RegisterSubLayer / RegisterTrainableParameter
         // only append, so without this a width change would leave stale entries in the registry.
         if (_built)
         {
             if (_maskLogits is not null) foreach (var m in _maskLogits) UnregisterTrainableParameter(m);
+            if (_sparsity is not null) UnregisterTrainableParameter(_sparsity);
             if (_inTransform is not null) foreach (var l in _inTransform) UnregisterSubLayer(l);
-            if (_gateTransform is not null) foreach (var l in _gateTransform) UnregisterSubLayer(l);
+            if (_outTransform is not null) foreach (var l in _outTransform) UnregisterSubLayer(l);
         }
 
         _numFeatures = numFeatures;
@@ -89,21 +100,32 @@ public partial class GandalfGFLULayer<T> : LayerBase<T>, IShapeContract
 
         _maskLogits = new Tensor<T>[_numStages];
         _inTransform = new FullyConnectedLayer<T>[_numStages];
-        _gateTransform = new FullyConnectedLayer<T>[_numStages];
+        _outTransform = new FullyConnectedLayer<T>[_numStages];
+        var sparsities = new double[_numStages];
+        var maskValues = new double[numFeatures];
         for (int s = 0; s < _numStages; s++)
         {
-            // Small random mask logits so the initial softmax mask is near-uniform but breaks symmetry.
+            // pytorch_tabular _create_feature_mask: every feature of a stage draws from one Beta(a, b), a and b
+            // uniform in [0.5, 10].
+            double alpha = 0.5 + 9.5 * rand.NextDouble();
+            double beta = 0.5 + 9.5 * rand.NextDouble();
+            for (int f = 0; f < numFeatures; f++) maskValues[f] = SampleBeta(rand, alpha, beta);
+            sparsities[s] = InitialSparsity(maskValues, InitialFeatureSparsity);
+
             var logits = new Tensor<T>(new[] { numFeatures });
-            for (int f = 0; f < numFeatures; f++)
-                logits[f] = NumOps.FromDouble((rand.NextDouble() * 2.0 - 1.0) * 0.1);
+            ConversionsHelper.FromDoubles<T>(maskValues, logits.AsWritableSpan());
             _maskLogits[s] = logits;
             RegisterTrainableParameter(logits, PersistentTensorRole.Weights);
 
             _inTransform[s] = new FullyConnectedLayer<T>(2 * numFeatures, (IActivationFunction<T>?)null);
-            _gateTransform[s] = new FullyConnectedLayer<T>(numFeatures, (IActivationFunction<T>?)null);
+            _outTransform[s] = new FullyConnectedLayer<T>(numFeatures, (IActivationFunction<T>?)null);
             RegisterSubLayer(_inTransform[s]);
-            RegisterSubLayer(_gateTransform[s]);
+            RegisterSubLayer(_outTransform[s]);
         }
+
+        _sparsity = new Tensor<T>(new[] { _numStages });
+        ConversionsHelper.FromDoubles<T>(sparsities, _sparsity.AsWritableSpan());
+        RegisterTrainableParameter(_sparsity, PersistentTensorRole.Weights);
 
         ResolveShapes(new[] { numFeatures }, new[] { numFeatures });
         _built = true;
@@ -112,6 +134,75 @@ public partial class GandalfGFLULayer<T> : LayerBase<T>, IShapeContract
         // GetParameters / Clone work before any real forward.
         var probe = new Tensor<T>(new[] { 1, numFeatures });
         Forward(probe);
+    }
+
+    /// <summary>
+    /// pytorch_tabular <c>RSoftmax.calculate_t</c> for one mask row: the <c>t</c> at which t-softmax zeroes the fraction
+    /// <paramref name="sparsity"/> of the features, <c>-quantile(m - max m, q) + 1e-8</c> (linear interpolation, with
+    /// <c>q</c> corrected for features whose <c>exp(m - max m)</c> already underflows to zero).
+    /// </summary>
+    internal static double InitialSparsity(ReadOnlySpan<double> maskRow, double sparsity)
+    {
+        int n = maskRow.Length;
+        double max = double.NegativeInfinity;
+        for (int f = 0; f < n; f++) if (maskRow[f] > max) max = maskRow[f];
+        var shifted = new double[n];
+        int zeros = 0;
+        for (int f = 0; f < n; f++)
+        {
+            double v = maskRow[f] - max;
+            if (Math.Exp(v) == 0.0) { zeros++; v = 0.0; }
+            shifted[f] = v;
+        }
+
+        double zeroFraction = (double)zeros / n;
+        double q = Math.Min(1.0, Math.Max(0.0, (sparsity - zeroFraction) / (1.0 - zeroFraction)));
+        Array.Sort(shifted);
+        double position = q * (n - 1);
+        int lower = (int)Math.Floor(position);
+        int upper = Math.Min(lower + 1, n - 1);
+        double quantile = shifted[lower] + (position - lower) * (shifted[upper] - shifted[lower]);
+        return -quantile + TSoftmaxEpsilon;
+    }
+
+    /// <summary>A Beta(alpha, beta) draw as X / (X + Y) of two Gamma draws (Marsaglia and Tsang).</summary>
+    private static double SampleBeta(Random rand, double alpha, double beta)
+    {
+        double x = SampleGamma(rand, alpha);
+        double y = SampleGamma(rand, beta);
+        return x / (x + y);
+    }
+
+    private static double SampleGamma(Random rand, double shape)
+    {
+        if (shape < 1.0)
+            return SampleGamma(rand, shape + 1.0) * Math.Pow(1.0 - rand.NextDouble(), 1.0 / shape);
+
+        double d = shape - 1.0 / 3.0;
+        double c = 1.0 / Math.Sqrt(9.0 * d);
+        while (true)
+        {
+            double normal = Math.Sqrt(-2.0 * Math.Log(1.0 - rand.NextDouble())) * Math.Cos(2.0 * Math.PI * rand.NextDouble());
+            double v = 1.0 + c * normal;
+            if (v <= 0.0) continue;
+            v = v * v * v;
+            double u = 1.0 - rand.NextDouble();
+            if (Math.Log(u) < 0.5 * normal * normal + d - d * v + d * Math.Log(v)) return d * v;
+        }
+    }
+
+    /// <summary>Stage <paramref name="stage"/>'s feature mask <c>t_softmax(M[d], relu(t[d]))</c>, <c>[1, numFeatures]</c>.</summary>
+    private Tensor<T> StageMask(int stage, Tensor<T> relaxedSparsity)
+    {
+        var logits = _maskLogits ?? throw new InvalidOperationException("The layer has not been built.");
+        var row = Engine.Reshape(logits[stage], new[] { 1, _numFeatures });
+        var max = Engine.ReduceMax(row, new[] { 1 }, keepDims: true, out _);                     // [1, 1]
+        var shifted = Engine.TensorSubtract(row, Engine.TensorBroadcastTo(max, new[] { 1, _numFeatures }));
+        var t = Engine.Reshape(Engine.TensorNarrow(relaxedSparsity, dim: 0, start: stage, length: 1), new[] { 1, 1 });
+        var w = Engine.TensorAddScalar(
+            Engine.ReLU(Engine.TensorAdd(shifted, Engine.TensorBroadcastTo(t, new[] { 1, _numFeatures }))),
+            NumOps.FromDouble(TSoftmaxEpsilon));
+        return Engine.Softmax(Engine.TensorAdd(shifted, Engine.TensorLog(w)));
     }
 
     /// <inheritdoc/>
@@ -124,31 +215,26 @@ public partial class GandalfGFLULayer<T> : LayerBase<T>, IShapeContract
         }
 
         int batch = features > 0 ? input.Length / features : 1;
-        var h = Engine.Reshape(input, new[] { batch, _numFeatures });
+        var x = Engine.Reshape(input, new[] { batch, _numFeatures });
+        var h = x;
+        var relaxed = Engine.ReLU(_sparsity ?? throw new InvalidOperationException("The layer has not been built."));
+        var inTransform = _inTransform ?? throw new InvalidOperationException("The layer has not been built.");
+        var outTransform = _outTransform ?? throw new InvalidOperationException("The layer has not been built.");
 
-        var one = NumOps.One;
-        var minusOne = NumOps.FromDouble(-1.0);
         for (int s = 0; s < _numStages; s++)
         {
-            // (1) Learnable feature selection: softmax over the per-stage mask logits, broadcast
-            // over the batch and applied to the running representation.
-            var maskRow = Engine.Reshape((_maskLogits ?? throw new InvalidOperationException("_maskLogits is null where it is required."))[s], new[] { 1, _numFeatures });
-            var mask = Engine.Softmax(maskRow);                           // [1, F]
-            var feat = Engine.TensorMultiply(h, mask);           // [batch, F]
+            // Feature selection on the raw input x, every stage.
+            var feature = Engine.TensorMultiply(x, StageMask(s, relaxed));                     // [batch, F]
 
-            // (2) Gated transformation (GLU): linear -> split into value/gate halves -> value ⊙ σ(gate).
-            var z = (_inTransform ?? throw new InvalidOperationException("_inTransform is null where it is required."))[s].Forward(feat);                       // [batch, 2F]
-            // The split is a tape-tracked slice. It used to be a product with constant [2F, F] 0/1 selector matrices
-            // marked [Buffer], which put them in GetParameters/SetParameters, so writing a parameter vector (or a
-            // checkpoint from another layout) rewrote the GLU split itself.
-            var values = Engine.TensorNarrow(z, dim: 1, start: 0, length: _numFeatures);            // [batch, F]
-            var gates = Engine.TensorNarrow(z, dim: 1, start: _numFeatures, length: _numFeatures);  // [batch, F]
-            var glu = Engine.TensorMultiply(values, Engine.Sigmoid(gates));
+            // Update and reset gates from [masked x, h].
+            var gates = inTransform[s].Forward(Engine.TensorConcatenate(new[] { feature, h }, 1));  // [batch, 2F]
+            var z = Engine.Sigmoid(Engine.TensorNarrow(gates, dim: 1, start: 0, length: _numFeatures));
+            var r = Engine.Sigmoid(Engine.TensorNarrow(gates, dim: 1, start: _numFeatures, length: _numFeatures));
 
-            // (3) Gated residual update: h <- g ⊙ glu + (1 - g) ⊙ h.
-            var g = Engine.Sigmoid((_gateTransform ?? throw new InvalidOperationException("_gateTransform is null where it is required."))[s].Forward(feat));     // [batch, F]
-            var oneMinusG = Engine.TensorAddScalar(Engine.TensorMultiplyScalar(g, minusOne), one);
-            h = Engine.TensorAdd(Engine.TensorMultiply(g, glu), Engine.TensorMultiply(oneMinusG, h));
+            // Candidate from [r * h, x], then h <- (1 - z) * h + z * h_out = h + z * (h_out - h).
+            var candidate = Engine.Tanh(outTransform[s].Forward(
+                Engine.TensorConcatenate(new[] { Engine.TensorMultiply(r, h), x }, 1)));   // [batch, F]
+            h = Engine.TensorAdd(h, Engine.TensorMultiply(z, Engine.TensorSubtract(candidate, h)));
         }
 
         return h;
@@ -157,17 +243,19 @@ public partial class GandalfGFLULayer<T> : LayerBase<T>, IShapeContract
     /// <inheritdoc/>
     /// <summary>
     /// GANDALF's feature importance (Joseph and Raj 2022, sec. 3.3): the per-stage feature masks
-    /// (softmax of the mask logits) averaged over the stages, a <c>[numFeatures]</c> distribution.
+    /// (the t-softmax of the mask logits) averaged over the stages, a <c>[numFeatures]</c> distribution.
     /// </summary>
     internal Tensor<T> FeatureImportance()
     {
         var logits = _maskLogits ?? throw new InvalidOperationException("The layer has not been built.");
+        var sparsity = _sparsity ?? throw new InvalidOperationException("The layer has not been built.");
         Tensor<T>? sum = null;
         using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
         {
-            foreach (var stage in logits)
+            var relaxed = Engine.ReLU(sparsity);
+            for (int s = 0; s < logits.Length; s++)
             {
-                var mask = Engine.Reshape(Engine.Softmax(Engine.Reshape(stage, new[] { 1, _numFeatures })), new[] { _numFeatures });
+                var mask = Engine.Reshape(StageMask(s, relaxed), new[] { _numFeatures });
                 sum = sum is null ? mask : Engine.TensorAdd(sum, mask);
             }
 
