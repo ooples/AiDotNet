@@ -25,6 +25,10 @@ on:
         description: 'Test classes per test-host process. Lower bounds peak memory; higher spends less time re-discovering the assembly.'
         required: false
         default: '1'
+      profile_kmax:
+        description: 'TEMPORARY (#1622): instead of the lane, trace one KMaXDeepLab training test with the CPU sampling profiler and upload the trace.'
+        required: false
+        default: 'false'
 
 # Don't fight the PR test workflow's concurrency group; this is its own long-running lane.
 concurrency:
@@ -37,6 +41,7 @@ permissions:
 jobs:
   heavy-timeout:
     name: Heavy Timeout Models (${{ matrix.slice }}/${{ strategy.job-total }})
+    if: github.event_name != 'workflow_dispatch' || inputs.profile_kmax != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 350   # generous budget; these models are the slow ones by definition
     # SLICED ACROSS PARALLEL JOBS (#2087). Each slice runs every Nth class of the same sorted discovery, N being the
@@ -404,6 +409,88 @@ jobs:
           name: heavy-timeout-results-${{ matrix.slice }}
           path: artifacts/heavy-timeout
           if-no-files-found: ignore
+
+
+  # TEMPORARY (#1622). KMaXDeepLab is the last generated class in this lane: its training step measured 11.9 s against
+  # a 0.39 s forward with a CPU/wall ratio of 1.09 on four cores, so training is serial somewhere. This traces one
+  # training test with the same providers as `dotnet-trace collect --profile cpu-sampling`. They are set through the
+  # EventPipe environment variables, not `dotnet-trace collect -- <command>`, because `dotnet test` runs the tests in
+  # a child test host that a launched-process trace would not follow. The environment reaches the child, and {pid}
+  # gives every process its own file. Remove this job once the hotspot is fixed.
+  profile-kmax:
+    name: Profile KMaXDeepLab training (temporary)
+    if: github.event_name == 'workflow_dispatch' && inputs.profile_kmax == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup .NET 10.0
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Restore dependencies
+        run: dotnet restore tests/AiDotNet.Tests/AiDotNetTests.csproj
+
+      - name: Build (Release, net10.0)
+        run: dotnet build tests/AiDotNet.Tests/AiDotNetTests.csproj -c Release --framework net10.0 --no-restore
+
+      - name: Trace one KMaXDeepLab training test
+        shell: bash
+        env:
+          AIDOTNET_LICENSE_KEY: ${{ secrets.AIDOTNET_LICENSE_KEY }}
+        run: |
+          out="$PWD/artifacts/kmax-profile"
+          mkdir -p "$out"
+          dotnet tool install --global dotnet-trace
+          nproc; grep -m1 'model name' /proc/cpuinfo
+          DOTNET_EnableEventPipe=1 \
+          DOTNET_EventPipeOutputPath="$out/trace_{pid}.nettrace" \
+          DOTNET_EventPipeConfig='Microsoft-DotNETCore-SampleProfiler:0:5,Microsoft-Windows-DotNETRuntime:0x14C14FCCBD:4' \
+            dotnet test tests/AiDotNet.Tests/AiDotNetTests.csproj -c Release --framework net10.0 --no-build --no-restore \
+              --filter 'FullyQualifiedName~ModelFamilyTests.Generated.KMaXDeepLabTests.TrainingStep_ShouldDependOnTheTarget' \
+              --logger 'console;verbosity=normal' || echo "test exit $?"
+          for f in "$out"/*.nettrace; do
+            "$HOME/.dotnet/tools/dotnet-trace" convert --format Speedscope "$f" || echo "convert failed for $f"
+          done
+          ls -la "$out"
+
+      - name: Name the reason a KMaXDeepLab clone falls back from copy-on-write
+        shell: bash
+        env:
+          AIDOTNET_LICENSE_KEY: ${{ secrets.AIDOTNET_LICENSE_KEY }}
+          AIDOTNET_TRACE_CLONE_REJECTION: '1'
+        run: |
+          # With this variable a rejected copy-on-write clone throws its reason instead of falling back, so this test
+          # is expected to fail and its message is the point.
+          dotnet test tests/AiDotNet.Tests/AiDotNetTests.csproj -c Release --framework net10.0 --no-build --no-restore \
+            --filter 'FullyQualifiedName~ModelFamilyTests.Generated.KMaXDeepLabTests.Training_ShouldReduceLoss' \
+            --logger 'console;verbosity=normal' 2>&1 | grep -i -m5 -A3 'copy-on-write clone rejected' || echo "no rejection reported"
+
+      - name: Time every KMaXDeepLab test at the PR gate's settings
+        shell: bash
+        env:
+          AIDOTNET_LICENSE_KEY: ${{ secrets.AIDOTNET_LICENSE_KEY }}
+        run: |
+          # No timeout scale and the shards' 70%-of-RAM heap cap (Invoke-Shard.ps1), so these durations are the ones
+          # the PR gate would see. Untraced.
+          cap=$(awk '/MemTotal/ { printf "%x", $2 * 1024 * 0.7 }' /proc/meminfo)
+          DOTNET_GCHeapHardLimit="0x$cap" \
+            dotnet test tests/AiDotNet.Tests/AiDotNetTests.csproj -c Release --framework net10.0 --no-build --no-restore \
+              --filter 'FullyQualifiedName~ModelFamilyTests.Generated.KMaXDeepLabTests' \
+              --logger 'console;verbosity=normal' || echo "test exit $?"
+
+      - name: Upload the trace
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4
+        with:
+          name: kmax-profile
+          path: artifacts/kmax-profile
+          if-no-files-found: error
 
   # #2087: the lane failed five nights running before anyone noticed, because nothing reported it. A failed
   # scheduled run now opens a tracking issue, or comments on the one already open, linking the run; a green
