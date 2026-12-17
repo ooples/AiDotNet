@@ -52,9 +52,14 @@ public class SAMPreprocessor<T> : DiffusionPreprocessorBase<T>
         int height = shape[2];
         int width = shape[3];
         var result = new Tensor<T>(new[] { batch, 3, height, width });
+        int channels = shape[1];
+        int plane = height * width;
+        var input = ConversionsHelper.ToDoubles<T>(data.Contiguous().AsSpan());
+        var colors = new double[batch * 3 * plane];
 
         for (int b = 0; b < batch; b++)
         {
+            int inputPlane = b * channels * plane;
             // Simple flood-fill-like region labeling using gradient thresholds
             var labels = new int[height, width];
             int nextLabel = 1;
@@ -66,10 +71,9 @@ public class SAMPreprocessor<T> : DiffusionPreprocessorBase<T>
                     if (labels[h, w] != 0) continue;
 
                     // Check if this pixel is similar to its left and top neighbors
-                    bool mergeLeft = w > 0 && Math.Abs(
-                        NumOps.ToDouble(data[b, 0, h, w]) - NumOps.ToDouble(data[b, 0, h, w - 1])) < _edgeThreshold;
-                    bool mergeTop = h > 0 && Math.Abs(
-                        NumOps.ToDouble(data[b, 0, h, w]) - NumOps.ToDouble(data[b, 0, h - 1, w])) < _edgeThreshold;
+                    int at = inputPlane + h * width + w;
+                    bool mergeLeft = w > 0 && Math.Abs(input[at] - input[at - 1]) < _edgeThreshold;
+                    bool mergeTop = h > 0 && Math.Abs(input[at] - input[at - width]) < _edgeThreshold;
 
                     if (mergeLeft && labels[h, w - 1] != 0)
                     {
@@ -92,13 +96,15 @@ public class SAMPreprocessor<T> : DiffusionPreprocessorBase<T>
                 for (int w = 0; w < width; w++)
                 {
                     int label = labels[h, w];
-                    result[b, 0, h, w] = NumOps.FromDouble((label * 47 % 256) / 255.0);
-                    result[b, 1, h, w] = NumOps.FromDouble((label * 83 % 256) / 255.0);
-                    result[b, 2, h, w] = NumOps.FromDouble((label * 127 % 256) / 255.0);
+                    int pixel = h * width + w;
+                    colors[(b * 3) * plane + pixel] = (label * 47 % 256) / 255.0;
+                    colors[(b * 3 + 1) * plane + pixel] = (label * 83 % 256) / 255.0;
+                    colors[(b * 3 + 2) * plane + pixel] = (label * 127 % 256) / 255.0;
                 }
             }
         }
 
+        ConversionsHelper.FromDoubles<T>(colors, result.AsWritableSpan());
         return result;
     }
 }

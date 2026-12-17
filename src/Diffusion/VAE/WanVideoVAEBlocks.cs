@@ -500,7 +500,7 @@ internal sealed class WanVideoVae<T> : WanVideoModule<T>
         var shape = new int[rank];
         for (int i = 0; i < rank; i++) shape[i] = 1;
         shape[1] = LatentChannels;
-        return new Tensor<T>(shape, new Vector<T>(values.Select(v => NumOps.FromDouble(v)).ToArray()));
+        return new Tensor<T>(shape, Vector<T>.Wrap(ConversionsHelper.FromDoubles<T>(values)));
     }
 
     /// <summary>The normalized posterior mean of [B, 3, 1 + 4k, H, W] in [-1, 1]: [B, 16, 1 + k, H / f, W / f].</summary>

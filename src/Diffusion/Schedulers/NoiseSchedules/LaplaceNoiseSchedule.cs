@@ -47,7 +47,7 @@ public class LaplaceNoiseSchedule<T>
     /// <returns>A vector of Laplace-distributed noise values.</returns>
     public Vector<T> SampleNoise(int length, Random random)
     {
-        var result = new Vector<T>(length);
+        var values = new double[length];
         for (int i = 0; i < length; i++)
         {
             // Inverse CDF of Laplace: x = -b * sign(u) * ln(1 - 2|u|)
@@ -55,8 +55,9 @@ public class LaplaceNoiseSchedule<T>
             double sign = u >= 0 ? 1.0 : -1.0;
             double absU = Math.Abs(u);
             double value = -_scale * sign * Math.Log(1.0 - 2.0 * absU + 1e-10);
-            result[i] = NumOps.FromDouble(value);
+            values[i] = value;
         }
-        return result;
+
+        return Vector<T>.Wrap(ConversionsHelper.FromDoubles<T>(values));
     }
 }

@@ -294,7 +294,7 @@ public sealed class LeafFederatedDatasetLoader<T> : FederatedLearningComponentBa
             })
             .ToArray();
 
-        var labels = new Vector<T>(ConversionsHelper.FromDoubles<T>(labelValues));
+        var labels = Vector<T>.Wrap(ConversionsHelper.FromDoubles<T>(labelValues));
 
         return new AiDotNet.Models.FederatedClientDataset<Matrix<T>, Vector<T>>(features, labels, sampleCount);
     }

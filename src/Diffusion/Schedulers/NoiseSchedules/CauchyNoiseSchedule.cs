@@ -40,7 +40,7 @@ public class CauchyNoiseSchedule<T>
     /// </summary>
     public Vector<T> SampleNoise(int length, Random random)
     {
-        var result = new Vector<T>(length);
+        var values = new double[length];
         for (int i = 0; i < length; i++)
         {
             // Inverse CDF of Cauchy: x = gamma * tan(pi * (u - 0.5))
@@ -49,8 +49,9 @@ public class CauchyNoiseSchedule<T>
             double value = _scale * Math.Tan(Math.PI * (u - 0.5));
             // Clip extreme values for numerical stability
             value = Math.Max(-10, Math.Min(value, 10));
-            result[i] = NumOps.FromDouble(value);
+            values[i] = value;
         }
-        return result;
+
+        return Vector<T>.Wrap(ConversionsHelper.FromDoubles<T>(values));
     }
 }
