@@ -29157,3 +29157,12 @@ override AiDotNet.ComputerVision.Segmentation.Medical.MedSAM<T>.DefaultWeightDec
 *REMOVED*override AiDotNet.ComputerVision.Segmentation.Medical.MedSAM<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 AiDotNet.Models.Options.PanopticSegmentationOptions.IgnoreIndex.get -> int?
 AiDotNet.Models.Options.PanopticSegmentationOptions.IgnoreIndex.set -> void
+*REMOVED*AiDotNet.Diffusion.Audio.MelSpectrogram<T>.MelSpectrogram(int sampleRate = 22050, int nMels = 128, int nFft = 2048, int? hopLength = null, double fMin = 0, double? fMax = null, AiDotNet.Interfaces.IWindowFunction<T>? windowFunction = null, bool logMel = true, double refDb = 1, double minDb = -80, double? logOffset = null) -> void
+AiDotNet.Diffusion.Audio.MelSpectrogram<T>.MelSpectrogram(int sampleRate = 22050, int nMels = 128, int nFft = 2048, int? hopLength = null, double fMin = 0, double? fMax = null, AiDotNet.Interfaces.IWindowFunction<T>? windowFunction = null, bool logMel = true, double refDb = 1, double minDb = -80, double? logOffset = null, int? windowLength = null, bool center = true) -> void
+AiDotNet.Models.Options.TiDEOptions<T>.DecoderOutputDim.get -> int
+AiDotNet.Models.Options.TiDEOptions<T>.DecoderOutputDim.set -> void
+AiDotNet.Models.Options.TiDEOptions<T>.TemporalDecoderHiddenSize.get -> int
+AiDotNet.Models.Options.TiDEOptions<T>.TemporalDecoderHiddenSize.set -> void
+AiDotNet.Models.Options.TiDEOptions<T>.DropoutRate.get -> double
+AiDotNet.Models.Options.TiDEOptions<T>.DropoutRate.set -> void
+override AiDotNet.Audio.MusicGen.MusicGenModel<T>.EnsureParametersReady() -> void
