@@ -227,6 +227,39 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
     /// </remarks>
     protected const double DefaultRevInEpsilon = 1e-5;
 
+    // The statistics of the last NormalizeInstanceReversibly, for DenormalizeInstance.
+    [AiDotNet.Attributes.Scratch]
+    private Vector<T> _reversibleInstanceMean = new Vector<T>(0);
+    [AiDotNet.Attributes.Scratch]
+    private Vector<T> _reversibleInstanceStd = new Vector<T>(0);
+
+    /// <summary>
+    /// RevIN forward (Kim et al. 2022) per instance, keeping the statistics so <see cref="DenormalizeInstance"/> can put
+    /// the forecast back on the input's scale.
+    /// </summary>
+    private protected Tensor<T> NormalizeInstanceReversibly(Tensor<T> input)
+        => NormalizeInstanceOnTape(input, DefaultRevInEpsilon, out _reversibleInstanceMean, out _reversibleInstanceStd);
+
+    /// <summary>
+    /// RevIN reverse (Kim et al. 2022): <c>forecast * std + mean</c> with the statistics of the last
+    /// <see cref="NormalizeInstanceReversibly"/>, one pair per batch row. RevIN is reversible by construction; a model
+    /// that normalizes without this step forecasts in normalized space, so <c>P(a x + b) = P(x)</c>.
+    /// </summary>
+    private protected Tensor<T> DenormalizeInstance(Tensor<T> forecast)
+    {
+        if (forecast is null) throw new ArgumentNullException(nameof(forecast));
+        int batch = forecast.Rank > 1 ? forecast.Shape[0] : 1;
+        if (_reversibleInstanceMean.Length != batch || forecast.Length % batch != 0)
+            throw new InvalidOperationException(
+                $"The forecast has {batch} rows but the last instance normalization had {_reversibleInstanceMean.Length}.");
+
+        var meanT = new Tensor<T>(new[] { batch, 1 }, _reversibleInstanceMean);
+        var stdT = new Tensor<T>(new[] { batch, 1 }, _reversibleInstanceStd);
+        var work = Engine.Reshape(forecast, new[] { batch, forecast.Length / batch });
+        var restored = Engine.TensorAdd(Engine.TensorMultiply(work, stdT), meanT);
+        return Engine.Reshape(restored, (int[])forecast._shape.Clone());
+    }
+
     /// <summary>
     /// RevIN forward over each INSTANCE: every non-batch element of a row is normalized together,
     /// giving one mean/std per batch row.

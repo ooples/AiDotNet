@@ -354,7 +354,7 @@ public partial class Kairos<T> : TimeSeriesFoundationModelBase<T>
         // output through result.Data.Span[...], which the autodiff tape cannot observe: the normalised
         // tensor came back as a LEAF, so no gradient could flow through the normalisation. RevIN is a
         // differentiable layer in the paper, not a preprocessing step.
-        => NormalizeInstanceOnTape(input, DefaultRevInEpsilon, out _, out _);
+        => NormalizeInstanceReversibly(input);
 
     /// <inheritdoc/>
     public override Dictionary<string, T> GetFinancialMetrics()
@@ -401,7 +401,7 @@ public partial class Kairos<T> : TimeSeriesFoundationModelBase<T>
         addedBatchDim = current.Rank == 1;
         if (addedBatchDim)
             current = Engine.Reshape(current, new[] { 1, current.Length });
-        return current;
+        return DenormalizeInstance(current);
     }
 
     /// <inheritdoc />
