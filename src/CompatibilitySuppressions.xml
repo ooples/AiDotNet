@@ -65884,7 +65884,6 @@
     <Right>lib/net8.0/AiDotNet.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
   </Suppression>
-
   <Suppression>
     <DiagnosticId>CP0006</DiagnosticId>
     <Target>M:AiDotNet.PhysicsInformed.PDEs.AdvectionDiffusionEquation`1.#ctor(`0,`0,`0,`0)</Target>
@@ -67992,188 +67991,27 @@
     <Right>lib/net8.0/AiDotNet.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
   </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.Diffusion.VAE.VAEModelBase`1.EncodeCompiled(AiDotNet.Tensors.LinearAlgebra.Tensor{`0},System.Func{AiDotNet.Tensors.LinearAlgebra.Tensor{`0}})</Target>
-    <Left>lib/net471/AiDotNet.dll</Left>
-    <Right>lib/net471/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.Diffusion.VAE.VAEModelBase`1.EncodeCompiled(AiDotNet.Tensors.LinearAlgebra.Tensor{`0},System.Func{AiDotNet.Tensors.LinearAlgebra.Tensor{`0}})</Target>
-    <Left>lib/net8.0/AiDotNet.dll</Left>
-    <Right>lib/net8.0/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.Diffusion.VAE.VAEModelBase`1.EncodeCompiledAsync(AiDotNet.Tensors.LinearAlgebra.Tensor{`0},System.Func{AiDotNet.Tensors.LinearAlgebra.Tensor{`0}},System.Threading.CancellationToken)</Target>
-    <Left>lib/net471/AiDotNet.dll</Left>
-    <Right>lib/net471/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.Diffusion.VAE.VAEModelBase`1.EncodeCompiledAsync(AiDotNet.Tensors.LinearAlgebra.Tensor{`0},System.Func{AiDotNet.Tensors.LinearAlgebra.Tensor{`0}},System.Threading.CancellationToken)</Target>
-    <Left>lib/net8.0/AiDotNet.dll</Left>
-    <Right>lib/net8.0/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.Diffusion.VAE.VAEModelBase`1.DecodeCompiled(AiDotNet.Tensors.LinearAlgebra.Tensor{`0},System.Func{AiDotNet.Tensors.LinearAlgebra.Tensor{`0}})</Target>
-    <Left>lib/net471/AiDotNet.dll</Left>
-    <Right>lib/net471/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.Diffusion.VAE.VAEModelBase`1.DecodeCompiled(AiDotNet.Tensors.LinearAlgebra.Tensor{`0},System.Func{AiDotNet.Tensors.LinearAlgebra.Tensor{`0}})</Target>
-    <Left>lib/net8.0/AiDotNet.dll</Left>
-    <Right>lib/net8.0/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.Diffusion.VAE.VAEModelBase`1.DecodeCompiledAsync(AiDotNet.Tensors.LinearAlgebra.Tensor{`0},System.Func{AiDotNet.Tensors.LinearAlgebra.Tensor{`0}},System.Threading.CancellationToken)</Target>
-    <Left>lib/net471/AiDotNet.dll</Left>
-    <Right>lib/net471/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.Diffusion.VAE.VAEModelBase`1.DecodeCompiledAsync(AiDotNet.Tensors.LinearAlgebra.Tensor{`0},System.Func{AiDotNet.Tensors.LinearAlgebra.Tensor{`0}},System.Threading.CancellationToken)</Target>
-    <Left>lib/net8.0/AiDotNet.dll</Left>
-    <Right>lib/net8.0/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.Diffusion.VAE.SDXLVAEModel`1.#ctor(System.Int32,System.Int32,System.Int32,System.Int32[],AiDotNet.Interfaces.ILossFunction{`0},System.Nullable{System.Int32})</Target>
-    <Left>lib/net471/AiDotNet.dll</Left>
-    <Right>lib/net471/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.Diffusion.VAE.SDXLVAEModel`1.#ctor(System.Int32,System.Int32,System.Int32,System.Int32[],AiDotNet.Interfaces.ILossFunction{`0},System.Nullable{System.Int32})</Target>
-    <Left>lib/net8.0/AiDotNet.dll</Left>
-    <Right>lib/net8.0/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.Diffusion.Conditioning.TextConditioningBase`1.EncodeCompiled(AiDotNet.Tensors.LinearAlgebra.Tensor{`0},System.Func{AiDotNet.Tensors.LinearAlgebra.Tensor{`0}})</Target>
-    <Left>lib/net471/AiDotNet.dll</Left>
-    <Right>lib/net471/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.Diffusion.Conditioning.TextConditioningBase`1.EncodeCompiled(AiDotNet.Tensors.LinearAlgebra.Tensor{`0},System.Func{AiDotNet.Tensors.LinearAlgebra.Tensor{`0}})</Target>
-    <Left>lib/net8.0/AiDotNet.dll</Left>
-    <Right>lib/net8.0/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.Diffusion.Conditioning.TextConditioningBase`1.EncodeCompiledAsync(AiDotNet.Tensors.LinearAlgebra.Tensor{`0},System.Func{AiDotNet.Tensors.LinearAlgebra.Tensor{`0}},System.Threading.CancellationToken)</Target>
-    <Left>lib/net471/AiDotNet.dll</Left>
-    <Right>lib/net471/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.Diffusion.Conditioning.TextConditioningBase`1.EncodeCompiledAsync(AiDotNet.Tensors.LinearAlgebra.Tensor{`0},System.Func{AiDotNet.Tensors.LinearAlgebra.Tensor{`0}},System.Threading.CancellationToken)</Target>
-    <Left>lib/net8.0/AiDotNet.dll</Left>
-    <Right>lib/net8.0/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.Diffusion.NoisePredictors.NoisePredictorBase`1.PredictCompiled(AiDotNet.Tensors.LinearAlgebra.Tensor{`0},System.Func{AiDotNet.Tensors.LinearAlgebra.Tensor{`0}})</Target>
-    <Left>lib/net471/AiDotNet.dll</Left>
-    <Right>lib/net471/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.Diffusion.NoisePredictors.NoisePredictorBase`1.PredictCompiled(AiDotNet.Tensors.LinearAlgebra.Tensor{`0},System.Func{AiDotNet.Tensors.LinearAlgebra.Tensor{`0}})</Target>
-    <Left>lib/net8.0/AiDotNet.dll</Left>
-    <Right>lib/net8.0/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.Diffusion.NoisePredictors.NoisePredictorBase`1.PredictCompiledAsync(AiDotNet.Tensors.LinearAlgebra.Tensor{`0},System.Func{AiDotNet.Tensors.LinearAlgebra.Tensor{`0}},System.Threading.CancellationToken)</Target>
-    <Left>lib/net10.0/AiDotNet.dll</Left>
-    <Right>lib/net10.0/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.Diffusion.NoisePredictors.NoisePredictorBase`1.PredictCompiledAsync(AiDotNet.Tensors.LinearAlgebra.Tensor{`0},System.Func{AiDotNet.Tensors.LinearAlgebra.Tensor{`0}},System.Threading.CancellationToken)</Target>
-    <Left>lib/net471/AiDotNet.dll</Left>
-    <Right>lib/net471/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.Diffusion.NoisePredictors.NoisePredictorBase`1.PredictCompiledAsync(AiDotNet.Tensors.LinearAlgebra.Tensor{`0},System.Func{AiDotNet.Tensors.LinearAlgebra.Tensor{`0}},System.Threading.CancellationToken)</Target>
-    <Left>lib/net8.0/AiDotNet.dll</Left>
-    <Right>lib/net8.0/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.Diffusion.NoisePredictors.NoisePredictorBase`1.PredictCompiledMulti(AiDotNet.Tensors.LinearAlgebra.Tensor{`0}[],System.Func{AiDotNet.Tensors.LinearAlgebra.Tensor{`0}})</Target>
-    <Left>lib/net10.0/AiDotNet.dll</Left>
-    <Right>lib/net10.0/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.Diffusion.NoisePredictors.NoisePredictorBase`1.PredictCompiledMulti(AiDotNet.Tensors.LinearAlgebra.Tensor{`0}[],System.Func{AiDotNet.Tensors.LinearAlgebra.Tensor{`0}})</Target>
-    <Left>lib/net471/AiDotNet.dll</Left>
-    <Right>lib/net471/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.Diffusion.NoisePredictors.NoisePredictorBase`1.PredictCompiledMulti(AiDotNet.Tensors.LinearAlgebra.Tensor{`0}[],System.Func{AiDotNet.Tensors.LinearAlgebra.Tensor{`0}})</Target>
-    <Left>lib/net8.0/AiDotNet.dll</Left>
-    <Right>lib/net8.0/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.Diffusion.Attention.DiffusionCrossAttention`1.#ctor(System.Int32,System.Int32,System.Int32,System.Int32)</Target>
-    <Left>lib/net471/AiDotNet.dll</Left>
-    <Right>lib/net471/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.Diffusion.Attention.DiffusionCrossAttention`1.#ctor(System.Int32,System.Int32,System.Int32,System.Int32)</Target>
-    <Left>lib/net8.0/AiDotNet.dll</Left>
-    <Right>lib/net8.0/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.NeuralNetworks.Layers.MeshPoolLayer`1.GetParameterRoles</Target>
-    <Left>lib/net10.0/AiDotNet.dll</Left>
-    <Right>lib/net10.0/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.NeuralNetworks.Layers.MeshPoolLayer`1.GetParameterRoles</Target>
-    <Left>lib/net471/AiDotNet.dll</Left>
-    <Right>lib/net471/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.Models.Options.DARTOptions.get_SampleDroppedTreesProbability</Target>
@@ -68436,6 +68274,209 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.Helpers.LayerHelper`1.CreateDefaultGANDALFLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture{`0},System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Double,System.Double,System.Boolean,System.Double)</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.PDEs.AdvectionDiffusionEquation`1.#ctor(`0,`0,`0,`0)</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.SurvivalAnalysis.CoxProportionalHazards`1.#ctor(System.Double,System.Int32,System.Double,System.Double,System.Nullable{System.Int32})</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.PDEs.AdvectionDiffusionEquation`1.#ctor(System.Double,System.Double,System.Double)</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Diffusion.VAE.VAEModelBase`1.EncodeCompiled(AiDotNet.Tensors.LinearAlgebra.Tensor{`0},System.Func{AiDotNet.Tensors.LinearAlgebra.Tensor{`0}})</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Diffusion.VAE.VAEModelBase`1.EncodeCompiled(AiDotNet.Tensors.LinearAlgebra.Tensor{`0},System.Func{AiDotNet.Tensors.LinearAlgebra.Tensor{`0}})</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Diffusion.VAE.VAEModelBase`1.EncodeCompiledAsync(AiDotNet.Tensors.LinearAlgebra.Tensor{`0},System.Func{AiDotNet.Tensors.LinearAlgebra.Tensor{`0}},System.Threading.CancellationToken)</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Diffusion.VAE.VAEModelBase`1.EncodeCompiledAsync(AiDotNet.Tensors.LinearAlgebra.Tensor{`0},System.Func{AiDotNet.Tensors.LinearAlgebra.Tensor{`0}},System.Threading.CancellationToken)</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Diffusion.VAE.VAEModelBase`1.DecodeCompiled(AiDotNet.Tensors.LinearAlgebra.Tensor{`0},System.Func{AiDotNet.Tensors.LinearAlgebra.Tensor{`0}})</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Diffusion.VAE.VAEModelBase`1.DecodeCompiled(AiDotNet.Tensors.LinearAlgebra.Tensor{`0},System.Func{AiDotNet.Tensors.LinearAlgebra.Tensor{`0}})</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Diffusion.VAE.VAEModelBase`1.DecodeCompiledAsync(AiDotNet.Tensors.LinearAlgebra.Tensor{`0},System.Func{AiDotNet.Tensors.LinearAlgebra.Tensor{`0}},System.Threading.CancellationToken)</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Diffusion.VAE.VAEModelBase`1.DecodeCompiledAsync(AiDotNet.Tensors.LinearAlgebra.Tensor{`0},System.Func{AiDotNet.Tensors.LinearAlgebra.Tensor{`0}},System.Threading.CancellationToken)</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Diffusion.VAE.SDXLVAEModel`1.#ctor(System.Int32,System.Int32,System.Int32,System.Int32[],AiDotNet.Interfaces.ILossFunction{`0},System.Nullable{System.Int32})</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Diffusion.VAE.SDXLVAEModel`1.#ctor(System.Int32,System.Int32,System.Int32,System.Int32[],AiDotNet.Interfaces.ILossFunction{`0},System.Nullable{System.Int32})</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Diffusion.Conditioning.TextConditioningBase`1.EncodeCompiled(AiDotNet.Tensors.LinearAlgebra.Tensor{`0},System.Func{AiDotNet.Tensors.LinearAlgebra.Tensor{`0}})</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Diffusion.Conditioning.TextConditioningBase`1.EncodeCompiled(AiDotNet.Tensors.LinearAlgebra.Tensor{`0},System.Func{AiDotNet.Tensors.LinearAlgebra.Tensor{`0}})</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Diffusion.Conditioning.TextConditioningBase`1.EncodeCompiledAsync(AiDotNet.Tensors.LinearAlgebra.Tensor{`0},System.Func{AiDotNet.Tensors.LinearAlgebra.Tensor{`0}},System.Threading.CancellationToken)</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Diffusion.Conditioning.TextConditioningBase`1.EncodeCompiledAsync(AiDotNet.Tensors.LinearAlgebra.Tensor{`0},System.Func{AiDotNet.Tensors.LinearAlgebra.Tensor{`0}},System.Threading.CancellationToken)</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Diffusion.NoisePredictors.NoisePredictorBase`1.PredictCompiled(AiDotNet.Tensors.LinearAlgebra.Tensor{`0},System.Func{AiDotNet.Tensors.LinearAlgebra.Tensor{`0}})</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Diffusion.NoisePredictors.NoisePredictorBase`1.PredictCompiled(AiDotNet.Tensors.LinearAlgebra.Tensor{`0},System.Func{AiDotNet.Tensors.LinearAlgebra.Tensor{`0}})</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Diffusion.NoisePredictors.NoisePredictorBase`1.PredictCompiledAsync(AiDotNet.Tensors.LinearAlgebra.Tensor{`0},System.Func{AiDotNet.Tensors.LinearAlgebra.Tensor{`0}},System.Threading.CancellationToken)</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Diffusion.NoisePredictors.NoisePredictorBase`1.PredictCompiledAsync(AiDotNet.Tensors.LinearAlgebra.Tensor{`0},System.Func{AiDotNet.Tensors.LinearAlgebra.Tensor{`0}},System.Threading.CancellationToken)</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Diffusion.NoisePredictors.NoisePredictorBase`1.PredictCompiledAsync(AiDotNet.Tensors.LinearAlgebra.Tensor{`0},System.Func{AiDotNet.Tensors.LinearAlgebra.Tensor{`0}},System.Threading.CancellationToken)</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Diffusion.NoisePredictors.NoisePredictorBase`1.PredictCompiledMulti(AiDotNet.Tensors.LinearAlgebra.Tensor{`0}[],System.Func{AiDotNet.Tensors.LinearAlgebra.Tensor{`0}})</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Diffusion.NoisePredictors.NoisePredictorBase`1.PredictCompiledMulti(AiDotNet.Tensors.LinearAlgebra.Tensor{`0}[],System.Func{AiDotNet.Tensors.LinearAlgebra.Tensor{`0}})</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Diffusion.NoisePredictors.NoisePredictorBase`1.PredictCompiledMulti(AiDotNet.Tensors.LinearAlgebra.Tensor{`0}[],System.Func{AiDotNet.Tensors.LinearAlgebra.Tensor{`0}})</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Diffusion.Attention.DiffusionCrossAttention`1.#ctor(System.Int32,System.Int32,System.Int32,System.Int32)</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Diffusion.Attention.DiffusionCrossAttention`1.#ctor(System.Int32,System.Int32,System.Int32,System.Int32)</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.NeuralNetworks.Layers.MeshPoolLayer`1.GetParameterRoles</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.NeuralNetworks.Layers.MeshPoolLayer`1.GetParameterRoles</Target>
     <Left>lib/net471/AiDotNet.dll</Left>
     <Right>lib/net471/AiDotNet.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>

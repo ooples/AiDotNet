@@ -285,15 +285,15 @@ internal sealed class T5Seq2Seq<T>
     private Tensor<T> MaskBias(int queries, bool[] keyMask)
     {
         int heads = Configuration.Heads, keys = keyMask.Length;
-        var bias = new Tensor<T>(new[] { heads, queries, keys });
+        var values = new T[heads * queries * keys];
         var blocked = NumOps.FromDouble(-1e9);
         for (int j = 0; j < keys; j++)
         {
             if (keyMask[j]) continue;
             for (int h = 0; h < heads; h++)
-                for (int i = 0; i < queries; i++) bias[h, i, j] = blocked;
+                for (int i = 0; i < queries; i++) values[(h * queries + i) * keys + j] = blocked;
         }
-        return bias;
+        return new Tensor<T>(values, new[] { heads, queries, keys });
     }
 
     /// <summary>The relative position bias <c>[heads, queries, keys]</c> from a bucket table, with −1e9 above the
@@ -302,19 +302,20 @@ internal sealed class T5Seq2Seq<T>
         bool bidirectional, bool causal)
     {
         var _engine = engine;
-        var buckets = new Tensor<T>(new[] { queries * keys });
+        var bucketValues = new double[queries * keys];
         for (int i = 0; i < queries; i++)
             for (int j = 0; j < keys; j++)
-                buckets[i * keys + j] = NumOps.FromDouble(T5RelativePosition.Bucket(j - i, bidirectional, c.RelativeBuckets, c.RelativeMaxDistance));
+                bucketValues[i * keys + j] = T5RelativePosition.Bucket(j - i, bidirectional, c.RelativeBuckets, c.RelativeMaxDistance);
+        var buckets = new Tensor<T>(ConversionsHelper.FromDoubles<T>(bucketValues), new[] { queries * keys });
         var values = table.Forward(buckets);                                                                  // [Lq·Lk, H]
         var bias = _engine.TensorPermute(_engine.Reshape(values, new[] { queries, keys, c.Heads }), new[] { 2, 0, 1 });
         if (!causal) return bias;
-        var mask = new Tensor<T>(new[] { c.Heads, queries, keys });
+        var maskValues = new T[c.Heads * queries * keys];
         var blocked = NumOps.FromDouble(-1e9);
         for (int h = 0; h < c.Heads; h++)
             for (int i = 0; i < queries; i++)
-                for (int j = i + 1; j < keys; j++) mask[h, i, j] = blocked;
-        return _engine.TensorAdd(bias, mask);
+                if (i + 1 < keys) maskValues.AsSpan((h * queries + i) * keys + i + 1, keys - i - 1).Fill(blocked);
+        return _engine.TensorAdd(bias, new Tensor<T>(maskValues, new[] { c.Heads, queries, keys }));
     }
 
     /// <summary>The encoder states <c>[L, d]</c> of token ids <c>[L]</c>; positions <paramref name="mask"/> marks false
@@ -371,25 +372,27 @@ internal sealed class T5Seq2Seq<T>
         {
             memory = Encode(inputIds, training, random, inputMask);
         }
-        var decoderIds = new Tensor<T>(new[] { labels.Length });
-        decoderIds[0] = NumOps.FromDouble(Configuration.DecoderStartTokenId);
+        var decoderValues = new double[labels.Length];
+        decoderValues[0] = Configuration.DecoderStartTokenId;
         for (int i = 1; i < labels.Length; i++)
-            decoderIds[i] = NumOps.FromDouble(labels[i - 1] < 0 ? Configuration.PadTokenId : labels[i - 1]);
+            decoderValues[i] = labels[i - 1] < 0 ? Configuration.PadTokenId : labels[i - 1];
+        var decoderIds = new Tensor<T>(ConversionsHelper.FromDoubles<T>(decoderValues), new[] { labels.Length });
         var logits = Decode(decoderIds, memory, training, random, inputMask);                                   // [L, V]
         var logProbabilities = _engine.TensorLogSoftmax(logits, axis: -1);
-        var target = new Tensor<T>(logits._shape);
         int counted = 0;
         foreach (int label in labels) if (label >= 0) counted++;
         if (counted == 0) throw new ArgumentException("Every label is ignored.", nameof(labels));
         int vocabulary = logits.Shape[1];
         var uniform = NumOps.FromDouble(-labelSmoothing / vocabulary / counted);
+        var hit = NumOps.FromDouble((-(1.0 - labelSmoothing) - labelSmoothing / vocabulary) / counted);
+        var targetValues = new T[logits.Shape[0] * vocabulary];
         for (int i = 0; i < labels.Length; i++)
         {
             if (labels[i] < 0) continue;
-            if (labelSmoothing > 0)
-                for (int v = 0; v < vocabulary; v++) target[i, v] = uniform;
-            target[i, labels[i]] = NumOps.FromDouble((-(1.0 - labelSmoothing) - labelSmoothing / vocabulary) / counted);
+            if (labelSmoothing > 0) targetValues.AsSpan(i * vocabulary, vocabulary).Fill(uniform);
+            targetValues[i * vocabulary + labels[i]] = hit;
         }
+        var target = new Tensor<T>(targetValues, logits._shape);
         return _engine.ReduceSum(_engine.TensorMultiply(logProbabilities, target), new[] { 0, 1 }, keepDims: false);
     }
 
@@ -529,6 +532,14 @@ internal sealed class T5Seq2Seq<T>
     /// tokens whose probability reaches <paramref name="topP"/> is kept (Hugging Face <c>TopPLogitsWarper</c>; 1 keeps
     /// all).
     /// </summary>
+    // Row `row` of logits [L, V] as doubles.
+    internal static double[] LogitRow(IEngine engine, Tensor<T> logits, int row)
+    {
+        var _engine = engine;
+        int vocabulary = logits.Shape[1];
+        return ConversionsHelper.ToDoubles<T>(_engine.TensorSlice(logits, new[] { row, 0 }, new[] { 1, vocabulary }).ToArray());
+    }
+
     public List<int> Sample(Tensor<T> memory, bool[]? memoryMask, IReadOnlyList<int> decoderPrefix, double temperature,
         int topK, double topP, int maxNewTokens, Random random, Func<int, int, bool>? allowed = null)
     {
@@ -536,13 +547,11 @@ internal sealed class T5Seq2Seq<T>
         sequence.AddRange(decoderPrefix);
         for (int step = 0; step < maxNewTokens; step++)
         {
-            var ids = new Tensor<T>(new[] { sequence.Count });
-            for (int i = 0; i < sequence.Count; i++) ids[i] = NumOps.FromDouble(sequence[i]);
-            var logits = Decode(ids, memory, training: false, random, memoryMask);
+            var logits = Decode(TtsIdTensors.From<T>(sequence), memory, training: false, random, memoryMask);
             int vocabulary = logits.Shape[1], last = sequence.Count - 1;
-            var row = new double[vocabulary];
+            var row = LogitRow(_engine, logits, last);
             for (int v = 0; v < vocabulary; v++)
-                row[v] = allowed is null || allowed(v, step) ? NumOps.ToDouble(logits[last, v]) / temperature : double.NegativeInfinity;
+                row[v] = allowed is null || allowed(v, step) ? row[v] / temperature : double.NegativeInfinity;
             int next = SampleTopK(row, topK, topP, random);
             if (next == Configuration.EndTokenId) break;
             sequence.Add(next);
@@ -574,15 +583,13 @@ internal sealed class T5Seq2Seq<T>
             foreach (var beam in beams)
             {
                 if (beam.Finished) { candidates.Add(beam); continue; }
-                var ids = new Tensor<T>(new[] { beam.Sequence.Count });
-                for (int i = 0; i < beam.Sequence.Count; i++) ids[i] = NumOps.FromDouble(beam.Sequence[i]);
-                var logits = Decode(ids, memory, training: false, unused, memoryMask);
+                var logits = Decode(TtsIdTensors.From<T>(beam.Sequence), memory, training: false, unused, memoryMask);
                 int vocabulary = logits.Shape[1], last = beam.Sequence.Count - 1;
-                var scores = new double[vocabulary];
+                var scores = LogitRow(_engine, logits, last);
                 double max = double.NegativeInfinity;
                 for (int v = 0; v < vocabulary; v++)
                 {
-                    scores[v] = allowed is null || allowed(v, step) ? NumOps.ToDouble(logits[last, v]) : double.NegativeInfinity;
+                    scores[v] = allowed is null || allowed(v, step) ? scores[v] : double.NegativeInfinity;
                     max = Math.Max(max, scores[v]);
                 }
                 if (double.IsNegativeInfinity(max)) throw new InvalidOperationException("No token is allowed at this step.");
@@ -680,9 +687,9 @@ internal sealed class T5Seq2Seq<T>
         }
         void Fill(BiasFreeLinearLayer<T> layer, int inputs, int outputs, double std)
         {
-            var values = new Vector<T>(inputs * outputs);
-            for (int i = 0; i < values.Length; i++) values[i] = NumOps.FromDouble(Normal(factor * std));
-            layer.SetParameters(values);
+            var values = new double[inputs * outputs];
+            for (int i = 0; i < values.Length; i++) values[i] = Normal(factor * std);
+            layer.SetParameters(Vector<T>.Wrap(ConversionsHelper.FromDoubles<T>(values)));
         }
         void Attention(T5Attention<T> attention)
         {
@@ -864,9 +871,11 @@ internal sealed class T5DecoderOnly<T>
         var input = ids.Take(ids.Count - 1).ToArray();
         var logits = Logits(input, training, random);                                                          // [L−1, V]
         var logProbabilities = _engine.TensorLogSoftmax(logits, axis: -1);
-        var target = new Tensor<T>(logits._shape);
-        int count = ids.Count - firstTarget;
-        for (int i = firstTarget; i < ids.Count; i++) target[i - 1, ids[i]] = NumOps.FromDouble(-1.0 / count);
+        int count = ids.Count - firstTarget, vocabulary = logits.Shape[1];
+        var targetValues = new T[logits.Shape[0] * vocabulary];
+        var weight = NumOps.FromDouble(-1.0 / count);
+        for (int i = firstTarget; i < ids.Count; i++) targetValues[(i - 1) * vocabulary + ids[i]] = weight;
+        var target = new Tensor<T>(targetValues, logits._shape);
         return _engine.ReduceSum(_engine.TensorMultiply(logProbabilities, target), new[] { 0, 1 }, keepDims: false);
     }
 
@@ -884,11 +893,11 @@ internal sealed class T5DecoderOnly<T>
         {
             var logits = Logits(sequence, training: false, random);
             int vocabulary = logits.Shape[1], last = sequence.Count - 1;
-            var scores = new double[vocabulary];
+            var scores = T5Seq2Seq<T>.LogitRow(_engine, logits, last);
             double max = double.NegativeInfinity;
             for (int v = 0; v < vocabulary; v++)
             {
-                scores[v] = allowed(step, v) ? NumOps.ToDouble(logits[last, v]) : double.NegativeInfinity;
+                scores[v] = allowed(step, v) ? scores[v] : double.NegativeInfinity;
                 max = Math.Max(max, scores[v]);
             }
             if (double.IsNegativeInfinity(max)) throw new InvalidOperationException("No token is allowed at this step.");
@@ -930,8 +939,9 @@ internal sealed class T5DecoderOnly<T>
         }
         void Fill(BiasFreeLinearLayer<T> layer, int inputs, int outputs, double std)
         {
-            var values = new Vector<T>(inputs * outputs);
-            for (int i = 0; i < values.Length; i++) values[i] = NumOps.FromDouble(Normal(std));
+            var draws = new double[inputs * outputs];
+            for (int i = 0; i < draws.Length; i++) draws[i] = Normal(std);
+            var values = Vector<T>.Wrap(ConversionsHelper.FromDoubles<T>(draws));
             layer.SetParameters(values);
         }
         Embedding.Reinitialize(() => Normal(1.0));

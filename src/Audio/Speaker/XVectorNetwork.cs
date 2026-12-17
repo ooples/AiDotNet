@@ -90,17 +90,18 @@ internal sealed class XVectorNetwork<T> : ILayerAliasOwner<T>
             }
             return _engine.TensorSubtract(mel, _engine.TensorMatMul(windowWeights, mel));
         }
-        var normalized = new Tensor<T>(new[] { frames, bins });
+        var melValues = ConversionsHelper.ToDoubles<T>(mel.ToArray().AsSpan(0, frames * bins));
+        var normalizedValues = new double[frames * bins];
         var prefix = new double[frames + 1, bins];
         for (int t = 0; t < frames; t++)
-            for (int b = 0; b < bins; b++) prefix[t + 1, b] = prefix[t, b] + NumOps.ToDouble(mel[t, b]);
+            for (int b = 0; b < bins; b++) prefix[t + 1, b] = prefix[t, b] + melValues[t * bins + b];
         for (int t = 0; t < frames; t++)
         {
             int start = Math.Max(0, t - half), end = Math.Min(frames, t + half + 1);
             for (int b = 0; b < bins; b++)
-                normalized[t, b] = NumOps.FromDouble(NumOps.ToDouble(mel[t, b]) - (prefix[end, b] - prefix[start, b]) / (end - start));
+                normalizedValues[t * bins + b] = melValues[t * bins + b] - (prefix[end, b] - prefix[start, b]) / (end - start);
         }
-        return normalized;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(normalizedValues), new[] { frames, bins });
     }
 
     // ReLU then batch normalization over channels of [B, C, T] or [B, C].

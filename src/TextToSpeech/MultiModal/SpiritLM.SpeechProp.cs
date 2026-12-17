@@ -64,9 +64,9 @@ public partial class SpiritLM<T>
 
     private int[,] CodecCodes(IReadOnlyList<double> audio)
     {
-        var tensor = new Tensor<T>(new[] { audio.Count });
-        for (int i = 0; i < audio.Count; i++) tensor[i] = Ops.FromDouble(audio[i]);
-        return RequireCodec().Encode(tensor);
+        var samples = new double[audio.Count];
+        for (int i = 0; i < samples.Length; i++) samples[i] = audio[i];
+        return RequireCodec().Encode(new Tensor<T>(ConversionsHelper.FromDoubles<T>(samples), new[] { audio.Count }));
     }
 
     /// <summary>
@@ -103,6 +103,7 @@ public partial class SpiritLM<T>
         var centroids = _styleCentroids!;
         int windows = features.Shape[0], width = features.Shape[1], k = centroids.GetLength(0);
         var tokens = new int[windows];
+        var values = ConversionsHelper.ToDoubles<T>(features.ToArray());
         for (int w = 0; w < windows; w++)
         {
             double best = double.PositiveInfinity;
@@ -111,7 +112,7 @@ public partial class SpiritLM<T>
                 double distance = 0;
                 for (int i = 0; i < width; i++)
                 {
-                    double d = Ops.ToDouble(features[w, i]) - centroids[c, i];
+                    double d = values[w * width + i] - centroids[c, i];
                     distance += d * d;
                 }
                 if (distance < best) { best = distance; tokens[w] = c; }
@@ -135,8 +136,10 @@ public partial class SpiritLM<T>
         foreach (var recording in recordings)
         {
             var features = SpeechPropStyleFeatures(recording);
+            int columns = features.Shape[1];
+            var values = ConversionsHelper.ToDoubles<T>(features.ToArray());
             for (int w = 0; w < features.Shape[0]; w++)
-                rows.Add(Enumerable.Range(0, features.Shape[1]).Select(i => Ops.ToDouble(features[w, i])).ToArray());
+                rows.Add(values.AsSpan(w * columns, columns).ToArray());
         }
         int k = _options.StyleTokens, width = _options.SpeechPropDim;
         if (rows.Count < k) throw new ArgumentException($"{rows.Count} seconds of speech cannot fit {k} centroids.", nameof(recordings));
@@ -293,15 +296,17 @@ public partial class SpiritLM<T>
         int k = _options.StyleTokens, width = _options.SpeechPropDim;
         state.DeclareDoubleVector("StyleCentroids", () =>
         {
-            var flat = new Vector<double>(k * width);
-            for (int c = 0; c < k; c++) for (int i = 0; i < width; i++) flat[c * width + i] = _styleCentroids![c, i];
-            return flat;
+            var centroids = _styleCentroids ?? throw new InvalidOperationException("The style centroids are not set.");
+            var flat = new double[k * width];
+            for (int c = 0; c < k; c++) for (int i = 0; i < width; i++) flat[c * width + i] = centroids[c, i];
+            return Vector<double>.Wrap(flat);
         }, flat =>
         {
             if (flat is null) return;
             if (flat.Length != k * width) throw new InvalidDataException($"State 'StyleCentroids' holds {flat.Length} values.");
+            var stored = flat.AsSpan();
             var table = new double[k, width];
-            for (int c = 0; c < k; c++) for (int i = 0; i < width; i++) table[c, i] = flat[c * width + i];
+            for (int c = 0; c < k; c++) for (int i = 0; i < width; i++) table[c, i] = stored[c * width + i];
             _styleCentroids = table;
         });
     }

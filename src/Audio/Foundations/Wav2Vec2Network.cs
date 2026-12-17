@@ -549,10 +549,11 @@ internal sealed class Wav2Vec2Network<T>
             if (weights.Length != stored.Length || weights.Lifetime == WeightLifetime.Streaming)
             {
                 // No storage to write into: the SetParameters route.
+                var storedValues = ConversionsHelper.ToDoubles<T>(from);
                 var unfolded = new double[stored.Length];
                 for (int o = 0; o < outputs; o++)
                     for (int ch = 0; ch < inputs; ch++)
-                        for (int k = 0; k < kernel; k++) unfolded[o * kernel * inputs + k * inputs + ch] = NumOps.ToDouble(from[(o * inputs + ch) * kernel + k]);
+                        for (int k = 0; k < kernel; k++) unfolded[o * kernel * inputs + k * inputs + ch] = storedValues[(o * inputs + ch) * kernel + k];
                 TorchParameters.Linear(plain, kernel * inputs, outputs, unfolded);
                 return;
             }
@@ -577,8 +578,8 @@ internal sealed class Wav2Vec2Network<T>
     private void LoadGroupedConv(GroupedConv1DLayer<T> conv, double[] weight, double[] bias)
     {
         var (w, b) = conv.ConvParameters;
-        for (int i = 0; i < weight.Length; i++) w[i] = NumOps.FromDouble(weight[i]);
-        for (int i = 0; i < bias.Length; i++) b[i] = NumOps.FromDouble(bias[i]);
+        ConversionsHelper.FromDoubles<T>(weight, w.AsWritableSpan().Slice(0, weight.Length));
+        ConversionsHelper.FromDoubles<T>(bias, b.AsWritableSpan().Slice(0, bias.Length));
         _engine.InvalidatePersistentTensor(w);
         _engine.InvalidatePersistentTensor(b);
     }
@@ -589,7 +590,8 @@ internal sealed class Wav2Vec2Network<T>
         var c = Configuration;
         int perGroup = c.HiddenSize / c.PositionalConvGroups, k = c.PositionalConvKernel;
         var (v, g, b) = (PositionalConv ?? throw new InvalidOperationException("This network has no weight-normed positional convolution.")).WeightNormParameters;
-        for (int i = 0; i < direction.Length; i++) v[i] = NumOps.FromDouble(direction[i]);
+        ConversionsHelper.FromDoubles<T>(direction, v.AsWritableSpan().Slice(0, direction.Length));
+        var magnitudes = new double[k];
         for (int t = 0; t < k; t++)
         {
             double value;
@@ -605,9 +607,10 @@ internal sealed class Wav2Vec2Network<T>
                     }
                 value = Math.Sqrt(sum);
             }
-            g[t] = NumOps.FromDouble(value);
+            magnitudes[t] = value;
         }
-        for (int i = 0; i < bias.Length; i++) b[i] = NumOps.FromDouble(bias[i]);
+        ConversionsHelper.FromDoubles<T>(magnitudes, g.AsWritableSpan().Slice(0, k));
+        ConversionsHelper.FromDoubles<T>(bias, b.AsWritableSpan().Slice(0, bias.Length));
         _engine.InvalidatePersistentTensor(v);
         _engine.InvalidatePersistentTensor(g);
         _engine.InvalidatePersistentTensor(b);

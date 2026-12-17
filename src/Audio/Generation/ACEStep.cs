@@ -277,8 +277,10 @@ public partial class ACEStep<T> : AudioNeuralNetworkBase<T>, IAudioGenerator<T>
         var rng = seed.HasValue
             ? Tensors.Helpers.RandomHelper.CreateSeededRandom(seed.Value)
             : Tensors.Helpers.RandomHelper.CreateSecureRandom();
+        var values = new double[size];
         for (int i = 0; i < size; i++)
-            latent[i] = NumOps.FromDouble(rng.NextDouble() * 2.0 - 1.0);
+            values[i] = rng.NextDouble() * 2.0 - 1.0;
+        ConversionsHelper.FromDoubles<T>(values, latent.AsWritableSpan());
         return latent;
     }
 
