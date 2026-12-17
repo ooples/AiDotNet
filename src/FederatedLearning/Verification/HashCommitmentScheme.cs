@@ -206,16 +206,7 @@ public class HashCommitmentScheme<T> : FederatedLearningComponentBase<T>, IGradi
     private byte[] SerializeTensor(Tensor<T> tensor)
     {
         int totalElements = ComputeTotalElements(tensor);
-        var bytes = new byte[totalElements * 8]; // 8 bytes per double
-
-        for (int i = 0; i < totalElements; i++)
-        {
-            double val = NumOps.ToDouble(tensor[i]);
-            var doubleBytes = BitConverter.GetBytes(val);
-            Buffer.BlockCopy(doubleBytes, 0, bytes, i * 8, 8);
-        }
-
-        return bytes;
+        return ConversionsHelper.ToDoubleBytes<T>(tensor.ToArray().AsSpan(0, totalElements));
     }
 
     private static int ComputeTotalElements(Tensor<T> tensor)

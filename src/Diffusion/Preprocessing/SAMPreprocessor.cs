@@ -52,24 +52,33 @@ public class SAMPreprocessor<T> : DiffusionPreprocessorBase<T>
         int height = shape[2];
         int width = shape[3];
         var result = new Tensor<T>(new[] { batch, 3, height, width });
+        int channels = shape[1];
+        int plane = height * width;
+        var source = data.Contiguous();
+        var output = result.AsWritableSpan();
+        // Only channel 0 is read, one row at a time; scratch stays proportional to the width.
+        var row = new double[width];
+        var above = new double[width];
+        var color = new double[width];
 
         for (int b = 0; b < batch; b++)
         {
+            int inputPlane = b * channels * plane;
             // Simple flood-fill-like region labeling using gradient thresholds
             var labels = new int[height, width];
             int nextLabel = 1;
 
             for (int h = 0; h < height; h++)
             {
+                (row, above) = (above, row);
+                ConversionsHelper.ToDoubles<T>(source.AsSpan().Slice(inputPlane + h * width, width), row);
                 for (int w = 0; w < width; w++)
                 {
                     if (labels[h, w] != 0) continue;
 
                     // Check if this pixel is similar to its left and top neighbors
-                    bool mergeLeft = w > 0 && Math.Abs(
-                        NumOps.ToDouble(data[b, 0, h, w]) - NumOps.ToDouble(data[b, 0, h, w - 1])) < _edgeThreshold;
-                    bool mergeTop = h > 0 && Math.Abs(
-                        NumOps.ToDouble(data[b, 0, h, w]) - NumOps.ToDouble(data[b, 0, h - 1, w])) < _edgeThreshold;
+                    bool mergeLeft = w > 0 && Math.Abs(row[w] - row[w - 1]) < _edgeThreshold;
+                    bool mergeTop = h > 0 && Math.Abs(row[w] - above[w]) < _edgeThreshold;
 
                     if (mergeLeft && labels[h, w - 1] != 0)
                     {
@@ -87,14 +96,14 @@ public class SAMPreprocessor<T> : DiffusionPreprocessorBase<T>
             }
 
             // Map labels to deterministic colors
-            for (int h = 0; h < height; h++)
+            int[] multipliers = { 47, 83, 127 };
+            for (int c = 0; c < 3; c++)
             {
-                for (int w = 0; w < width; w++)
+                for (int h = 0; h < height; h++)
                 {
-                    int label = labels[h, w];
-                    result[b, 0, h, w] = NumOps.FromDouble((label * 47 % 256) / 255.0);
-                    result[b, 1, h, w] = NumOps.FromDouble((label * 83 % 256) / 255.0);
-                    result[b, 2, h, w] = NumOps.FromDouble((label * 127 % 256) / 255.0);
+                    for (int w = 0; w < width; w++)
+                        color[w] = (labels[h, w] * multipliers[c] % 256) / 255.0;
+                    ConversionsHelper.FromDoubles<T>(color, output.Slice((b * 3 + c) * plane + h * width, width));
                 }
             }
         }

@@ -277,11 +277,7 @@ public sealed class FederatedAdvancedCapabilities<T>
 
     private byte[] Digest(Vector<T> v)
     {
-        var bytes = new byte[v.Length * sizeof(double)];
-        for (int i = 0; i < v.Length; i++)
-        {
-            BitConverter.GetBytes(_numOps.ToDouble(v[i])).CopyTo(bytes, i * sizeof(double));
-        }
+        var bytes = ConversionsHelper.ToDoubleBytes<T>(v.AsSpan());
 
         using var sha = SHA256.Create();
         var hash = sha.ComputeHash(bytes);

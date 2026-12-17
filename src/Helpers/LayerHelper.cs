@@ -13820,51 +13820,40 @@ public static partial class LayerHelper<T>
         => CreateDefaultMQCNNLayers(lookbackWindow: lookbackWindow, forecastHorizon: forecastHorizon, numFeatures: numFeatures, numQuantiles: numQuantiles, encoderChannels: encoderChannels, decoderChannels: decoderChannels, numEncoderLayers: numEncoderLayers, numDecoderLayers: numDecoderLayers, dropout: dropout);
 
     /// <summary>
-    /// Creates the default layer configuration for a DeepState (Deep State Space) model.
+    /// Creates the default layers of a DeepState (Deep State Space) model (Rangapuram et al. 2018).
     /// </summary>
-    /// <param name="lookbackWindow">The number of past time steps to use as input. Default is 168.</param>
-    /// <param name="forecastHorizon">The number of future time steps to predict. Default is 24.</param>
-    /// <param name="numFeatures">The number of input features per time step. Default is 1.</param>
-    /// <param name="stateDimension">The dimension of the SSM state. Default is 40.</param>
+    /// <param name="latentDimension">The dimension of the state space model's latent state: 1 for the level, 1 for a
+    /// trend and 2 per trigonometric seasonal period. Default is 6 (level, trend and two seasonal periods).</param>
     /// <param name="hiddenDimension">The hidden dimension of the RNN encoder. Default is 50.</param>
     /// <param name="numRnnLayers">The number of RNN layers. Default is 2.</param>
-    /// <param name="dropout">The dropout rate for regularization. Default is 0.1.</param>
+    /// <param name="dropout">The dropout rate after each RNN layer. Default is 0.1.</param>
     /// <returns>An enumerable of layers configured for DeepState.</returns>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> DeepState combines deep learning with state space models:
-    /// - RNN encoder processes historical data
-    /// - Encoder output parameterizes state space model matrices
-    /// - State space model produces forecasts with natural uncertainty
+    /// <b>For Beginners:</b> DeepState combines deep learning with state space models: an RNN reads the history and
+    /// outputs, at every step, the parameters of a linear-Gaussian state space model, which a Kalman filter turns
+    /// into a likelihood and a forecast.
     /// </para>
     /// <para>
-    /// The architecture includes:
-    /// - Input projection layer
-    /// - RNN encoder (multiple layers)
-    /// - SSM parameter generation layers (for F, H matrices)
-    /// - State evolution and observation layers
-    /// - Output projection for forecasts
+    /// The layers, in order:
+    /// - Input projection of each step's previous value (Dense, ReLU)
+    /// - RNN encoder (GRU layers returning the whole sequence, each followed by dropout when it is positive)
+    /// - Innovation head (latentDimension outputs: the innovation vector g_t)
+    /// - Noise head (1 output, softplus applied by the model: sigma_t)
+    /// - Residual head (1 output: b_t)
+    /// - Prior mean head (latentDimension outputs)
+    /// - Prior scale head (latentDimension outputs, softplus applied by the model)
     /// </para>
     /// </remarks>
     /// <exception cref="ArgumentOutOfRangeException">Thrown when any parameter is out of valid range.</exception>
     public static IEnumerable<ILayer<T>> CreateDefaultDeepStateLayers(
-        int lookbackWindow = 168,
-        int forecastHorizon = 24,
-        int numFeatures = 1,
-        int stateDimension = 40,
+        int latentDimension = 6,
         int hiddenDimension = 50,
         int numRnnLayers = 2,
         double dropout = 0.1)
     {
-        // Validate parameters
-        if (lookbackWindow < 1)
-            throw new ArgumentOutOfRangeException(nameof(lookbackWindow), "Lookback window must be at least 1.");
-        if (forecastHorizon < 1)
-            throw new ArgumentOutOfRangeException(nameof(forecastHorizon), "Forecast horizon must be at least 1.");
-        if (numFeatures < 1)
-            throw new ArgumentOutOfRangeException(nameof(numFeatures), "Number of features must be at least 1.");
-        if (stateDimension < 1)
-            throw new ArgumentOutOfRangeException(nameof(stateDimension), "State dimension must be at least 1.");
+        if (latentDimension < 1)
+            throw new ArgumentOutOfRangeException(nameof(latentDimension), "Latent dimension must be at least 1.");
         if (hiddenDimension < 1)
             throw new ArgumentOutOfRangeException(nameof(hiddenDimension), "Hidden dimension must be at least 1.");
         if (numRnnLayers < 1)
@@ -13872,72 +13861,36 @@ public static partial class LayerHelper<T>
         if (dropout < 0 || dropout >= 1)
             throw new ArgumentOutOfRangeException(nameof(dropout), "Dropout must be between 0 and 1.");
 
-        // === Input Projection ===
-        // Project input features to hidden dimension
-        yield return new DenseLayer<T>(
-            outputSize: hiddenDimension,
-            activationFunction: new ReLUActivation<T>());
+        return Build();
 
-        // === RNN Encoder Layers ===
-        // Process sequence to extract temporal patterns
-        for (int layer = 0; layer < numRnnLayers; layer++)
+        IEnumerable<ILayer<T>> Build()
         {
-            // GRU layer (returnSequences=false for last layer)
-            bool returnSeqs = layer < numRnnLayers - 1;
-            yield return new GRULayer<T>(
-                hiddenSize: hiddenDimension,
-                returnSequences: returnSeqs,
-                activation: (IActivationFunction<T>?)null,
-                recurrentActivation: null);
+            yield return new DenseLayer<T>(
+                outputSize: hiddenDimension,
+                activationFunction: new ReLUActivation<T>());
 
-            if (dropout > 0)
+            for (int layer = 0; layer < numRnnLayers; layer++)
             {
-                yield return new DropoutLayer<T>(dropout);
+                yield return new GRULayer<T>(
+                    hiddenSize: hiddenDimension,
+                    returnSequences: true,
+                    activation: (IActivationFunction<T>?)null,
+                    recurrentActivation: null);
+
+                if (dropout > 0)
+                {
+                    yield return new DropoutLayer<T>(dropout);
+                }
             }
+
+            // Innovation, noise, residual, prior mean and prior scale heads.
+            yield return new DenseLayer<T>(outputSize: latentDimension, activationFunction: null);
+            yield return new DenseLayer<T>(outputSize: 1, activationFunction: null);
+            yield return new DenseLayer<T>(outputSize: 1, activationFunction: null);
+            yield return new DenseLayer<T>(outputSize: latentDimension, activationFunction: null);
+            yield return new DenseLayer<T>(outputSize: latentDimension, activationFunction: null);
         }
-
-        // === SSM Parameter Generation ===
-        // Generate state transition matrix parameters (F)
-        yield return new DenseLayer<T>(
-            outputSize: stateDimension * stateDimension,
-            activationFunction: new TanhActivation<T>());
-
-        // Generate observation matrix parameters (H)
-        yield return new DenseLayer<T>(
-            outputSize: stateDimension,
-            activationFunction: null);
-
-        // Generate initial state
-        yield return new DenseLayer<T>(
-            outputSize: stateDimension,
-            activationFunction: new TanhActivation<T>());
-
-        // === State Evolution Layer ===
-        // Evolve state for forecast horizon
-        yield return new DenseLayer<T>(
-            outputSize: stateDimension * forecastHorizon,
-            activationFunction: new TanhActivation<T>());
-
-        // === Output Projection ===
-        // Project states to forecast values
-        yield return new DenseLayer<T>(
-            outputSize: forecastHorizon,
-            activationFunction: null);
     }
-
-    /// <summary>Builds the same layers as the overload without <paramref name="architecture"/>, which this
-    /// factory never read: the layers are sized from the other arguments (#2147).</summary>
-    [Obsolete("The architecture is not read: the layers are sized from the other arguments. Call the overload without it (#2147).")]
-    public static IEnumerable<ILayer<T>> CreateDefaultDeepStateLayers(
-        NeuralNetworkArchitecture<T> architecture,
-        int lookbackWindow = 168,
-        int forecastHorizon = 24,
-        int numFeatures = 1,
-        int stateDimension = 40,
-        int hiddenDimension = 50,
-        int numRnnLayers = 2,
-        double dropout = 0.1)
-        => CreateDefaultDeepStateLayers(lookbackWindow: lookbackWindow, forecastHorizon: forecastHorizon, numFeatures: numFeatures, stateDimension: stateDimension, hiddenDimension: hiddenDimension, numRnnLayers: numRnnLayers, dropout: dropout);
 
     /// <summary>
     /// Creates the default layer configuration for a DeepFactor (Deep Factor Model).
@@ -25905,8 +25858,10 @@ public static partial class LayerHelper<T>
         int[] patchStrides = [4, 2, 2, 2];
         int[] patchPaddings = [3, 1, 1, 1];
 
-        // Spatial reduction ratios for efficient self-attention
-        int[] srRatios = [64, 16, 4, 1];
+        // Spatial reduction ratios R = [8, 4, 2, 1] of the efficient self-attention (Xie et al. 2021, Sec. 3.1 and
+        // the released mit_b0..b5 configs: sr_ratios=[8, 4, 2, 1]); the K/V sequence is shortened by R^2, which is
+        // where the old [64, 16, 4, 1] came from. Only R > 1 matters to this convolutional approximation.
+        int[] srRatios = [8, 4, 2, 1];
 
         var relu = new ReLUActivation<T>() as IActivationFunction<T>;
 

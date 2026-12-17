@@ -66,9 +66,10 @@ public class LogSNRImportanceSampling<T>
 
         // Sample uniformly in log-SNR space. The seeded uniform draws stay one per batch element in master's order
         // (no engine op consumes a caller Random).
-        var uniform = new Vector<T>(batchSize);
+        var draws = new double[batchSize];
         for (int b = 0; b < batchSize; b++)
-            uniform[b] = NumOps.FromDouble(random.NextDouble());
+            draws[b] = random.NextDouble();
+        var uniform = Vector<T>.Wrap(ConversionsHelper.FromDoubles<T>(draws));
         T minLogSnr = logSnr[numTimesteps - 1];
         T maxLogSnr = logSnr[0];
         var targets = engine.TensorAddScalar(

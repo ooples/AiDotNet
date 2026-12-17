@@ -39,6 +39,12 @@ namespace AiDotNet.Video.Motion;
 /// <b>Reference:</b> Xu et al., "GMFlow: Learning Optical Flow via Global Matching"
 /// CVPR 2022.
 /// </para>
+/// <para>
+/// <b>Implementation status:</b> the flow is regressed by convolutions over the difference of the matched
+/// features, not read out by GMFlow's global matching <c>softmax(F1 F2^T / sqrt(D)) G - G</c> over the pixel
+/// grid <c>G</c>, so it is a regression rather than a correspondence, and the paper's published checkpoints do
+/// not load into it.
+/// </para>
 /// </remarks>
 /// <example>
 /// <code>

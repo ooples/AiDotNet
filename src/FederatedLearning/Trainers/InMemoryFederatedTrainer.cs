@@ -681,7 +681,6 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
         Dictionary<int, FederatedClientDataset<TInput, TOutput>> clientData)
     {
         var result = new Dictionary<int, IReadOnlyList<string>>();
-        var numOps = MathHelper.GetNumericOperations<T>();
         foreach (var kv in clientData)
         {
             try
@@ -689,15 +688,13 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
                 var matrix = ConversionsHelper.ConvertToMatrix<T, TInput>(kv.Value.Features);
                 var ids = new List<string>(matrix.Rows);
                 using var sha = System.Security.Cryptography.SHA256.Create();
+                // Each row's features as consecutive 8-byte doubles, converted one row at a time so the scratch
+                // memory stays proportional to the row width.
+                var values = matrix.AsSpan();
+                int columns = matrix.Columns;
                 for (int r = 0; r < matrix.Rows; r++)
                 {
-                    var bytes = new byte[matrix.Columns * sizeof(double)];
-                    for (int c = 0; c < matrix.Columns; c++)
-                    {
-                        BitConverter.GetBytes(numOps.ToDouble(matrix[r, c])).CopyTo(bytes, c * sizeof(double));
-                    }
-
-                    ids.Add(Convert.ToBase64String(sha.ComputeHash(bytes)));
+                    ids.Add(Convert.ToBase64String(sha.ComputeHash(ConversionsHelper.ToDoubleBytes<T>(values.Slice(r * columns, columns)))));
                 }
 
                 result[kv.Key] = ids;
@@ -1310,14 +1307,9 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
 
         // Lightweight embedding: take the first few parameter deltas (as doubles) as a coarse signature.
         int dim = Math.Min(8, globalParams.Length);
-        var embedding = new double[dim];
-        for (int i = 0; i < dim; i++)
-        {
-            var delta = NumOps.Subtract(localParams[i], globalParams[i]);
-            embedding[i] = NumOps.ToDouble(delta);
-        }
-
-        _clientEmbeddings[clientId] = embedding;
+        var delta = new T[dim];
+        NumOps.Subtract(localParams.AsSpan().Slice(0, dim), globalParams.AsSpan().Slice(0, dim), delta);
+        _clientEmbeddings[clientId] = ConversionsHelper.ToDoubles<T>(delta);
     }
 
     private static double EstimateRoundCommunicationMB(int selectedClientCount, int parameterCount, double uploadRatio = 1.0)
@@ -2131,10 +2123,10 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
                 return QuantizeUniform(delta, maxAbs, levels);
             }
 
-            var result = new Vector<T>(n);
+            var values = ConversionsHelper.ToDoubles<T>(delta.AsSpan());
             for (int i = 0; i < n; i++)
             {
-                double v = NumOps.ToDouble(delta[i]);
+                double v = values[i];
                 double normalized = v / maxAbs;
                 normalized = Math.Max(-1.0, Math.Min(1.0, normalized));
                 double qReal = (normalized + 1.0) * 0.5 * levels;
@@ -2145,10 +2137,11 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
 
                 q = Math.Max(0.0, Math.Min(levels, q));
                 double deNormalized = (q / levels) * 2.0 - 1.0;
-                double dequantized = deNormalized * maxAbs;
-                result[i] = NumOps.FromDouble(dequantized);
+                values[i] = deNormalized * maxAbs;
             }
 
+            var result = new Vector<T>(n);
+            ConversionsHelper.FromDoubles<T>(values, result.AsWritableSpan());
             uploadRatio = ComputeQuantizationRatio(bits);
             return result;
         }

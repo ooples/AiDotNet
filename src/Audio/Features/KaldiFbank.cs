@@ -73,12 +73,12 @@ internal sealed class KaldiFbank<T>
                 }
             }
         }
-        for (int j = 0; j < n; j++)
-            for (int k = 0; k < bins; k++)
-            {
-                _real[j, k] = NumOps.FromDouble(re[j, k]);
-                _imaginary[j, k] = NumOps.FromDouble(im[j, k]);
-            }
+        // re and im are row-major [n, bins], the layout of the two tensors.
+        var flat = new double[n * bins];
+        Buffer.BlockCopy(re, 0, flat, 0, flat.Length * sizeof(double));
+        ConversionsHelper.FromDoubles<T>(flat, _real.AsWritableSpan());
+        Buffer.BlockCopy(im, 0, flat, 0, flat.Length * sizeof(double));
+        ConversionsHelper.FromDoubles<T>(flat, _imaginary.AsWritableSpan());
 
         // Kaldi's triangular filters over the first padded/2 bins (the Nyquist bin gets no weight).
         double nyquist = 0.5 * sampleRate;
@@ -88,6 +88,7 @@ internal sealed class KaldiFbank<T>
         double Mel(double f) => 1127.0 * Math.Log(1.0 + f / 700.0);
         double binWidth = (double)sampleRate / padded, melLow = Mel(lowFrequency), delta = (Mel(high) - melLow) / (melBins + 1);
         _melBanks = new Tensor<T>(new[] { bins, melBins });
+        var melWeights = new double[bins * melBins];
         for (int m = 0; m < melBins; m++)
         {
             double left = melLow + m * delta, center = melLow + (m + 1) * delta, right = melLow + (m + 2) * delta;
@@ -95,9 +96,10 @@ internal sealed class KaldiFbank<T>
             {
                 double mel = Mel(binWidth * k);
                 double weight = Math.Max(0.0, Math.Min((mel - left) / (center - left), (right - mel) / (right - center)));
-                _melBanks[k, m] = NumOps.FromDouble(weight);
+                melWeights[k * melBins + m] = weight;
             }
         }
+        ConversionsHelper.FromDoubles<T>(melWeights, _melBanks.AsWritableSpan());
     }
 
     public int SampleRate { get; }
@@ -122,10 +124,11 @@ internal sealed class KaldiFbank<T>
     {
         int length = waveform.Length, frames = Frames(length), n = WindowSize;
         if (frames == 0) throw new ArgumentException($"The waveform has {length} samples, fewer than one {n}-sample frame.", nameof(waveform));
-        var index = new Tensor<int>(new[] { frames * n });
+        var positions = new int[frames * n];
         for (int f = 0; f < frames; f++)
             for (int i = 0; i < n; i++)
-                index[f * n + i] = f * FrameShift + i;
+                positions[f * n + i] = f * FrameShift + i;
+        var index = new Tensor<int>(positions, new[] { frames * n });
         var framed = _engine.Reshape(_engine.TensorIndexSelect(_engine.Reshape(waveform, new[] { length, 1 }), index, 0), new[] { frames, n });
         if (dither > 0)
         {

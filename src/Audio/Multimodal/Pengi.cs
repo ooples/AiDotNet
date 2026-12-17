@@ -238,12 +238,8 @@ public partial class Pengi<T> : AudioNeuralNetworkBase<T>, IAudioLanguageModel<T
 
     private Tensor<T> EncodePrompt(string prompt)
     {
-        var emb = new Tensor<T>([_options.LLMHiddenDim]);
         // A stable hash: string.GetHashCode() changes per process, so the same prompt would encode differently each run (#2361).
-        int hash = AiDotNet.Helpers.StableHash.Seed(prompt);
-        for (int i = 0; i < _options.LLMHiddenDim; i++)
-            emb[i] = NumOps.FromDouble(Math.Sin((hash + i) * 0.1) * 0.5);
-        return emb;
+        return AiDotNet.Helpers.StableHash.SineEmbedding<T>(prompt, _options.LLMHiddenDim);
     }
 
     private Tensor<T> CombineEmbeddings(Tensor<T> a, Tensor<T> b)

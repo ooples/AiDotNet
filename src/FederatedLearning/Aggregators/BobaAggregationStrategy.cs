@@ -189,12 +189,11 @@ public class BobaAggregationStrategy<T> : ParameterDictionaryAggregationStrategy
         for (int c = 0; c < n; c++)
         {
             double w = responsibilities[c] / respSum;
-            var wT = NumOps.FromDouble(w);
             var clientModel = clientModels[clientIds[c]];
 
             foreach (var layerName in layerNames)
             {
-                AddScaledInto(result[layerName], clientModel[layerName], wT);
+                AddScaledInto(result[layerName], clientModel[layerName], w);
             }
         }
 

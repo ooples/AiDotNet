@@ -22,18 +22,30 @@ namespace AiDotNet.ComputerVision.Segmentation.Medical;
 /// Common use cases:
 /// - Universal medical image segmentation
 /// - CT, MRI, ultrasound, X-ray, endoscopy segmentation
-/// - Box-prompted medical segmentation
+/// - Medical image segmentation (the paper's box prompts are not implemented here)
 /// - Clinical decision support
 /// </para>
 /// <para>
 /// <b>Technical Details:</b>
 /// - SAM architecture fine-tuned on 1.5M medical image-mask pairs
 /// - ViT-Base image encoder + prompt encoder + mask decoder
-/// - Supports bounding box prompts for medical ROI
+/// - The paper takes bounding box prompts for a medical ROI
 /// - Covers 10+ medical imaging modalities
 /// </para>
 /// <para>
 /// <b>Reference:</b> Ma et al., "Segment Anything in Medical Images", Nature Communications 2024.
+/// </para>
+/// <para>
+/// <b>Implementation status:</b> this class does not build the architecture described above. This note describes its
+/// default native layers; layers supplied through <c>Architecture.Layers</c>, or an ONNX model, run in their place
+/// and are whatever the caller provides. The default layers are the library's shared convolutional segmentation
+/// baseline: strided convolution stages with normalization and
+/// ReLU, followed by a small convolutional head that predicts per-pixel class logits. Several segmentation
+/// classes use this same network, so it trains and predicts as a dense segmentation CNN but has none of this
+/// paper's specific components (such as transformer attention, mask queries, state-space blocks or prompt
+/// encoders), its receptive field is bounded by its convolutions, and the paper's published checkpoints do not
+/// load into it. This class takes no prompt: the native forward pass runs the encoder and decoder on the image
+/// alone and the ONNX path sends only the image, so box prompts are not supported.
 /// </para>
 /// </remarks>
 /// <example>
@@ -48,7 +60,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Medical;
 /// var custom = new MedSAM&lt;double&gt;(architecture,
 ///     options: new MedSAMOptions { NumClasses = 1, DropRate = 0, ModelSize = MedSAMModelSize.ViTBase });
 ///
-/// // Or load a pre-trained ONNX model for box-prompted medical segmentation
+/// // Or load a pre-trained ONNX model for medical segmentation
 /// var onnxModel = new MedSAM&lt;double&gt;(architecture, "medsam.onnx");
 /// </code>
 /// </example>

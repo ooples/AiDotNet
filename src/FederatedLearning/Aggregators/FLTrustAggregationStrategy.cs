@@ -164,11 +164,9 @@ public class FLTrustAggregationStrategy<T> : ParameterDictionaryAggregationStrat
             double scale = (cNorm > 0 && trustSum > 0)
                 ? (serverNorm / cNorm) * (trustScores[c] / trustSum)
                 : 0.0;
-            var scaleT = NumOps.FromDouble(scale);
-
             foreach (var layerName in layerNames)
             {
-                AddScaledInto(result[layerName], clientModel[layerName], scaleT);
+                AddScaledInto(result[layerName], clientModel[layerName], scale);
             }
         }
 

@@ -143,9 +143,13 @@ public partial class PACOHAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
         // Compute PAC-Bayesian bound terms (at the prior the risk was measured under)
         var pacBayesLoss = BoundPenalty(ComputeAggregateKL(adaptedParamsList), taskBatch.Tasks.Length);
 
+        // Both prior parameters step along the gradient of the whole objective at the current prior: the mean takes
+        // the Gibbs risk's meta-gradient plus the bound penalty's KL gradient (#3034), the log-variance its own below.
         ParamModel.SetParameters(_priorMean);
         if (metaGradients.Count > 0)
         {
+            var meanGradient = Engine.Add(AverageVectors(metaGradients),
+                BoundPenaltyMeanGradient(adaptedParamsList, taskBatch.Tasks.Length));
             // d(bound)/d(log sigma_P^2) = mean Gibbs-risk gradient + KLCoefficient / n * dKL/d(log sigma_P^2), both
             // analytic, so a unit-variance prior takes a bounded gradient step instead of a zeroth-order jump.
             var logVarianceGradient = Engine.Add(
@@ -157,7 +161,7 @@ public partial class PACOHAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
 
             var updated = ApplyOuterGradients(
                 _algoOptions.OuterLearningRate,
-                (_priorMean, AverageVectors(metaGradients)),
+                (_priorMean, meanGradient),
                 (_priorLogVar, logVarianceGradient));
             _priorMean = updated[0];
             _priorLogVar = Engine.Clamp(
@@ -265,6 +269,19 @@ public partial class PACOHAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
         double confidence = Math.Log(2.0 * Math.Sqrt(n) / _algoOptions.Delta);
         return NumOps.Multiply(
             NumOps.FromDouble(_algoOptions.KLCoefficient / n), NumOps.Add(kl, NumOps.FromDouble(confidence)));
+    }
+
+    /// <summary>
+    /// The gradient of <see cref="BoundPenalty"/> with respect to the prior mean, with the posterior moments held
+    /// fixed: (KLCoefficient / n) * dKL/dμ_P = (KLCoefficient / n) * (μ_P - μ_Q) / σ²_P.
+    /// </summary>
+    internal Vector<T> BoundPenaltyMeanGradient(List<Vector<T>> adaptedParams, int taskCount)
+    {
+        if (adaptedParams.Count == 0) return new Vector<T>(_paramDim);
+        var (posteriorMean, _) = EmpiricalMoments(adaptedParams, _paramDim);
+        var priorVar = Engine.Exp(_priorLogVar) + NumOps.FromDouble(1e-10);
+        var klGradient = Engine.Divide(Engine.Subtract(_priorMean, posteriorMean), priorVar);
+        return Engine.Multiply(klGradient, NumOps.FromDouble(_algoOptions.KLCoefficient / Math.Max(taskCount, 1)));
     }
 
     /// <summary>

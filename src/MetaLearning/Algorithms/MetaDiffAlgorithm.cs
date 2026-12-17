@@ -68,12 +68,6 @@ public partial class MetaDiffAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
 
     private readonly MetaDiffOptions<T, TInput, TOutput> _algoOptions;
 
-    /// <summary>Noise schedule: β_t values.</summary>
-    private readonly Vector<T> _betas;
-
-    /// <summary>α_t = 1 - β_t.</summary>
-    private readonly Vector<T> _alphas;
-
     /// <summary>ᾱ_t = cumulative product of α.</summary>
     private readonly Vector<T> _alphasCumprod;
 
@@ -117,8 +111,6 @@ public partial class MetaDiffAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
                 NumOps.FromDouble(Math.Max(_diffusionSteps - 1, 1))),
             NumOps.FromDouble(options.BetaStart));
         var alphas = Engine.TensorSubtract(Engine.TensorOnesLike(betas), betas);
-        _betas = betas.ToVector();
-        _alphas = alphas.ToVector();
         _alphasCumprod = Engine.TensorCumProd(alphas, 0).ToVector();
 
         SizeForMetaModel();
@@ -349,42 +341,28 @@ public partial class MetaDiffAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
         return NumOps.Divide(Engine.DotProduct(diff, diff), NumOps.FromDouble(diff.Length));
     }
 
+    /// <summary>
+    /// Strided reverse sampling from pure noise: timesteps T-1, T-1-s, ... with the respaced coefficients of each
+    /// jump, and no noise after the last jump (<see cref="RespacedDiffusion{T}"/>, variance beta~).
+    /// </summary>
+    /// <remarks>
+    /// Each jump of s steps used the single-step beta_t and alpha_t and added sqrt(beta_t) z after the last jump too,
+    /// so even a perfect noise predictor left about 22% of the starting noise in every generated delta (#3034).
+    /// </remarks>
     private Vector<T> RunDenoisingInference(Vector<T> taskCondition, int numSteps)
     {
         // Start from pure noise
         var wt = SampleGaussianArray(_compressedDim);
-        int stepSize = Math.Max(1, _diffusionSteps / Math.Max(numSteps, 1));
+        int stepSize = RespacedDiffusion<T>.Stride(_diffusionSteps, numSteps);
 
-        for (int step = _diffusionSteps - 1; step >= 0; step -= stepSize)
+        for (int t = _diffusionSteps - 1; t >= 0; t -= stepSize)
         {
-            int t = step;
             var predictedNoise = PredictNoise(wt, taskCondition, t);
-            wt = ReverseStep(wt, predictedNoise, t);
+            wt = RespacedDiffusion<T>.Step(wt, predictedNoise, _alphasCumprod, t, stepSize, posteriorVariance: false,
+                SampleGaussianArray);
         }
 
         return wt;
-    }
-
-    /// <summary>
-    /// (w_t - beta_t / sqrt(1 - alphaBar_t + 1e-10) * eps_hat) / sqrt(alpha_t), plus sqrt(beta_t) z for t &gt; 0.
-    /// </summary>
-    private Vector<T> ReverseStep(Vector<T> wt, Vector<T> predictedNoise, int t)
-    {
-        T sqrtAlpha = NumOps.Sqrt(_alphas[t]);
-        T betaOverSqrt = NumOps.Divide(_betas[t],
-            NumOps.Sqrt(NumOps.Add(NumOps.Subtract(NumOps.One, _alphasCumprod[t]), NumOps.FromDouble(1e-10))));
-
-        var next = Engine.Divide(Engine.Subtract(wt, Engine.Multiply(predictedNoise, betaOverSqrt)), sqrtAlpha);
-
-        // Add noise (except for t=0)
-        if (t > 0)
-        {
-            T sigma = NumOps.Sqrt(_betas[t]);
-            var z = SampleGaussianArray(_compressedDim);
-            next = Engine.Add(next, Engine.Multiply(z, sigma));
-        }
-
-        return next;
     }
 
     /// <summary>
