@@ -28748,3 +28748,16 @@ AiDotNet.NeuralNetworks.Layers.SSM.HybridBlockScheduler<T>.CarriesStateAcrossCal
 *REMOVED*override AiDotNet.MetaLearning.Algorithms.ANPAlgorithm<T, TInput, TOutput>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
 *REMOVED*override AiDotNet.MetaLearning.Algorithms.TETNPAlgorithm<T, TInput, TOutput>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
 override AiDotNet.MetaLearning.Algorithms.NeuralProcessBase<T, TInput, TOutput>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateTransUNetEncoderLayers(int inputChannels, int inputHeight, int inputWidth, int[]! channelDims, int[]! depths, double dropRate) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateTransUNetDecoderLayers(int encoderOutputChannels, int decoderDim, int numClasses, int featureHeight, int featureWidth) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+AiDotNet.ComputerVision.Segmentation.Medical.TransUNetOptions.HiddenSize.get -> int?
+AiDotNet.ComputerVision.Segmentation.Medical.TransUNetOptions.HiddenSize.set -> void
+AiDotNet.ComputerVision.Segmentation.Medical.TransUNetOptions.TransformerLayers.get -> int?
+AiDotNet.ComputerVision.Segmentation.Medical.TransUNetOptions.TransformerLayers.set -> void
+AiDotNet.ComputerVision.Segmentation.Medical.TransUNetOptions.AttentionHeads.get -> int?
+AiDotNet.ComputerVision.Segmentation.Medical.TransUNetOptions.AttentionHeads.set -> void
+AiDotNet.ComputerVision.Segmentation.Medical.TransUNetOptions.MlpSize.get -> int?
+AiDotNet.ComputerVision.Segmentation.Medical.TransUNetOptions.MlpSize.set -> void
+override AiDotNet.ComputerVision.Segmentation.Medical.TransUNet<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.ComputerVision.Segmentation.Medical.TransUNet<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.ComputerVision.Segmentation.Medical.TransUNet<T>.ResolveLazyLayerShapes() -> void

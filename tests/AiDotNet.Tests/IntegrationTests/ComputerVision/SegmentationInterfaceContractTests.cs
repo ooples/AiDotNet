@@ -402,7 +402,7 @@ public class SegmentationInterfaceContractTests : IDisposable
     [Fact(Timeout = 120000)]
     public async Task TransUNet_MedicalInterface_SegmentSlice()
     {
-        var model = new TransUNet<float>(Arch(), options: new TransUNetOptions { NumClasses = 5, ModelSize = TransUNetModelSize.Base });
+        var model = new TransUNet<float>(Arch(), options: new TransUNetOptions { NumClasses = 5, ModelSize = TransUNetModelSize.Base, HiddenSize = 32, TransformerLayers = 2, AttentionHeads = 4, MlpSize = 64 });
         var medical = (IMedicalSegmentation<float>)model;
         var result = medical.SegmentSlice(Rand(3, 32, 32));
         Assert.NotNull(result);
