@@ -361,15 +361,15 @@ internal sealed class VoiceboxAudioModel<T>
             : new Tensor<T>(new[] { frames, _options.PhoneEmbeddingDim });
         var audioContext = conditioned ? context : new Tensor<T>(context.Shape.ToArray());
         var projected = _input.Forward(_engine.TensorConcatenate(new[] { state, audioContext, embedded }, 1));
-        var timeRow = new Tensor<T>(new[] { 1, _options.AudioModelDim });
+        var timeValues = new double[_options.AudioModelDim];
         double scaled = time * _options.FlowTimeScale;
         for (int i = 0; i < _options.AudioModelDim; i += 2)
         {
             double frequency = Math.Exp(-Math.Log(10000.0) * i / _options.AudioModelDim);
-            timeRow[0, i] = VoiceboxOps<T>.NumOps.FromDouble(Math.Sin(scaled * frequency));
-            if (i + 1 < _options.AudioModelDim)
-                timeRow[0, i + 1] = VoiceboxOps<T>.NumOps.FromDouble(Math.Cos(scaled * frequency));
+            timeValues[i] = Math.Sin(scaled * frequency);
+            if (i + 1 < _options.AudioModelDim) timeValues[i + 1] = Math.Cos(scaled * frequency);
         }
+        var timeRow = new Tensor<T>(ConversionsHelper.FromDoubles<T>(timeValues), new[] { 1, _options.AudioModelDim });
         var sequence = _engine.TensorConcatenate(new[] { projected, timeRow }, 0);
         var hidden = _transformer.Forward(sequence, lastIsFlowStep: true);
         return _output.Forward(_engine.TensorSlice(hidden, new[] { 0, 0 }, new[] { frames, _options.AudioModelDim }));

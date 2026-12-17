@@ -74,14 +74,15 @@ internal sealed class VevoContentCodec<T>
         var z = _engine.TensorTranspose(_engine.Reshape(Projector.Forward(x), new[] { c.CodeDim, frames }));          // [frames, dim]
         var embed = _engine.Reshape(IndexTtsOps.Value(Codebook), new[] { c.CodeDim, c.Codes });
         var cross = _engine.TensorMatMul(z, embed);
-        var norms = _engine.ReduceSum(_engine.TensorMultiply(embed, embed), new[] { 0 }, keepDims: false);
+        var norms = ConversionsHelper.ToDoubles<T>(_engine.ReduceSum(_engine.TensorMultiply(embed, embed), new[] { 0 }, keepDims: false).ToArray());
+        var crossValues = ConversionsHelper.ToDoubles<T>(cross.ToArray());
         var codes = new int[frames];
         for (int i = 0; i < frames; i++)
         {
             double best = double.PositiveInfinity;
             for (int k = 0; k < c.Codes; k++)
             {
-                double distance = NumOps.ToDouble(norms[k]) - 2 * NumOps.ToDouble(cross[i, k]);
+                double distance = norms[k] - 2 * crossValues[i * c.Codes + k];
                 if (distance < best)
                 {
                     best = distance;

@@ -183,8 +183,9 @@ internal sealed class ZonosPrefixConditioner<T>
                 {
                     var values = (double[])input;
                     if (values.Length != spec.InputDim) throw new ArgumentException($"'{spec.Name}' has {spec.InputDim} values.", nameof(inputs));
-                    var scaled = new Tensor<T>(new[] { 1, spec.InputDim },
-                        new Vector<T>(values.Select(v => NumOps.FromDouble(2 * Math.PI * (v - spec.Min) / (spec.Max - spec.Min))).ToArray()));
+                    var scaled = new Tensor<T>(
+                        ConversionsHelper.FromDoubles<T>(values.Select(v => 2 * Math.PI * (v - spec.Min) / (spec.Max - spec.Min)).ToArray()),
+                        new[] { 1, spec.InputDim });
                     var f = _engine.TensorMatMul(scaled, _engine.TensorTranspose(part.Frequencies!));                    // [1, width/2]
                     tokens.Add(_engine.Reshape(_engine.TensorConcatenate(new[] { _engine.TensorCos(f), _engine.TensorSin(f) }, 1), new[] { 1, 1, _width }));
                     break;
@@ -194,7 +195,7 @@ internal sealed class ZonosPrefixConditioner<T>
                     var values = (double[])input;
                     int condDim = spec.CondDim > 0 ? spec.CondDim : _width;
                     if (values.Length != condDim) throw new ArgumentException($"'{spec.Name}' has {condDim} values.", nameof(inputs));
-                    var x = new Tensor<T>(new[] { 1, 1, condDim }, new Vector<T>(values.Select(v => NumOps.FromDouble(v)).ToArray()));
+                    var x = new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), new[] { 1, 1, condDim });
                     tokens.Add(spec.Projected ? Linear(part.ProjectWeight!, part.ProjectBias!, x) : x);
                     break;
                 }
@@ -225,7 +226,7 @@ internal sealed class ZonosPrefixConditioner<T>
             if (name.EndsWith("norm.bias", StringComparison.Ordinal) || name.EndsWith("uncond_vector", StringComparison.Ordinal)) return new double[count];
             var part = name.StartsWith("prefix_conditioner.conditioners.", StringComparison.Ordinal)
                 ? Parts[int.Parse(name.Split('.')[2], System.Globalization.CultureInfo.InvariantCulture)] : null;
-            if (part?.Spec.Kind == ZonosConditionerKind.Fourier && !name.Contains(".project.")) return part.Frequencies!.ToArray().Select(v => NumOps.ToDouble(v)).ToArray();
+            if (part?.Spec.Kind == ZonosConditionerKind.Fourier && !name.Contains(".project.")) return ConversionsHelper.ToDoubles<T>(part.Frequencies!.ToArray());
             int fanIn = part is null ? _width : (part.Spec.CondDim > 0 ? part.Spec.CondDim : _width);
             return Uniform(count, fanIn);
         });
@@ -262,7 +263,7 @@ internal sealed class ZonosPrefixConditioner<T>
                 case ZonosConditionerKind.Fourier:
                 {
                     var shape = new[] { _width / 2, part.Spec.InputDim };
-                    part.Frequencies = new Tensor<T>(shape, new Vector<T>(Read($"{n}.weight", shape).Select(v => NumOps.FromDouble(v)).ToArray()));
+                    part.Frequencies = new Tensor<T>(ConversionsHelper.FromDoubles<T>(Read($"{n}.weight", shape).ToArray()), shape);
                     break;
                 }
             }
