@@ -1117,7 +1117,11 @@ public partial class RWKV7Block<T> : LayerBase<T>, IShapeContract
             var kappaHeads = Engine.Reshape(kappa, new[] { batchSize, seqLen, _numHeads, hd });
             var norm = Engine.TensorSqrt(Engine.TensorAddScalar(
                 Engine.ReduceSum(Engine.TensorSquare(kappaHeads), new[] { 3 }, keepDims: true), NumOps.FromDouble(1e-12)));
-            var kappaHat = Engine.Reshape(Engine.TensorMultiply(kappaHeads, Engine.TensorReciprocal(norm)), new[] { batchSize, seqLen, _modelDimension });
+            // The epsilon rounds to zero in Half, so an all-zero kappa head has a zero norm: its reciprocal is taken as
+            // zero (kappa_hat = 0) rather than infinity, whose product with kappa would store a NaN streaming state.
+            var inverseNorm = Engine.TensorWhere(Engine.TensorGreaterThan(norm, NumOps.Zero),
+                Engine.TensorReciprocal(norm), new Tensor<T>((int[])norm._shape.Clone()));
+            var kappaHat = Engine.Reshape(Engine.TensorMultiply(kappaHeads, inverseNorm), new[] { batchSize, seqLen, _modelDimension });
             var removal = Engine.TensorNegate(Engine.TensorMultiply(kappaHat, iclRate));
 
             Tensor<T> Step(Tensor<T> source, int t, int rows, int cols)

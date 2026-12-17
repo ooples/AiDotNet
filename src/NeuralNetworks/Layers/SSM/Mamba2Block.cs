@@ -437,7 +437,10 @@ public partial class Mamba2Block<T> : LayerBase<T>, IShapeContract, IStreamingSt
         // Step 2: Conv1D on x branch
         // A streaming forward prepends the previous call's last convKernelSize - 1 conv inputs (zeros at first).
         bool streaming = _carriesState && !IsTrainingMode;
-        if (streaming && _carriedConvTail is not null && _carriedConvTail.Shape[0] != batchSize)
+        // Both carried tensors are checked: with convKernelSize 1 there is no convolution tail, and the SSD state alone
+        // must still reset when the batch size changes.
+        if (streaming && ((_carriedConvTail is not null && _carriedConvTail.Shape[0] != batchSize)
+                          || (_carriedSsdState is not null && _carriedSsdState.Shape[0] != batchSize)))
         {
             _carriedConvTail = null;
             _carriedSsdState = null;

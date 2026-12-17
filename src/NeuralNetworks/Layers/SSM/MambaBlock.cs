@@ -581,7 +581,10 @@ public partial class MambaBlock<T> : LayerBase<T>, IShapeContract, ISelfResidual
         // Step 2: Conv1D on x branch (depthwise, causal) - Engine-accelerated. A streaming forward prepends the
         // previous call's last convKernelSize - 1 inputs (zeros on the first call), so the causal window spans calls.
         bool streaming = _carriesState && !IsTrainingMode;
-        if (streaming && _carriedConvTail is not null && _carriedConvTail.Shape[0] != batchSize)
+        // Both carried tensors are checked: with convKernelSize 1 there is no convolution tail, and the SSM state alone
+        // must still reset when the batch size changes.
+        if (streaming && ((_carriedConvTail is not null && _carriedConvTail.Shape[0] != batchSize)
+                          || (_carriedSsmState is not null && _carriedSsmState.Shape[0] != batchSize)))
         {
             _carriedConvTail = null;
             _carriedSsmState = null;
@@ -644,13 +647,15 @@ public partial class MambaBlock<T> : LayerBase<T>, IShapeContract, ISelfResidual
         //      caller with no carry to feed into the next chunk.
         bool needsStateOutput = RequireHiddenStateOutput;
         Tensor<T> scanOutput;
-        if (streaming && _initialHiddenState is null)
+        if (streaming)
         {
-            // Continue from the carried SSM state; the fused scan always starts from zero.
+            // Continue from the carried SSM state (the fused scan always starts from zero). A seed set with
+            // SetHiddenState takes precedence over it, and the chunk's final state is carried either way, so the next
+            // chunk continues from this one as its convolution history already does.
             var (so, hiddenStatesResult) = S6Scan<T>.SequentialScanForward(
                 siluOutput, delta, _aLog, bParam, cParam, _dParam,
                 batchSize, seqLen, _innerDimension, _stateDimension,
-                _carriedSsmState);
+                _initialHiddenState ?? _carriedSsmState);
             scanOutput = so;
             _lastHiddenStates = hiddenStatesResult;
             _carriedSsmState = hiddenStatesResult.GetSliceAlongDimension(seqLen, 1).Clone();

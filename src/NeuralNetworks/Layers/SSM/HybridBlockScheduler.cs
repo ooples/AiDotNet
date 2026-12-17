@@ -197,9 +197,9 @@ public partial class HybridBlockScheduler<T> : LayerBase<T>, IShapeContract
     private bool _carriesStateAcrossCalls;
 
     // Streaming keys and values of the shared attention, per invocation: [batch, heads, past, headDim].
-    [AiDotNet.Attributes.Scratch]
+    [AiDotNet.Attributes.KeepsActivation("Streaming state: the next streaming inference forward attends over these cached keys.")]
     private readonly Dictionary<int, Tensor<T>> _sharedKeyCache = new();
-    [AiDotNet.Attributes.Scratch]
+    [AiDotNet.Attributes.KeepsActivation("Streaming state: the next streaming inference forward attends over these cached values.")]
     private readonly Dictionary<int, Tensor<T>> _sharedValueCache = new();
 
     /// <summary>

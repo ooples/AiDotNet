@@ -28544,8 +28544,8 @@ static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultMQCNNLayers(int lookbackWind
 *REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.NumTrees.get -> int
 *REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.TreeDepth.get -> int
 AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.NumStages.get -> int
-AiDotNet.NeuralNetworks.TransformerEmbeddingNetwork<T>.EncodeTokenIds(string! text) -> System.Collections.Generic.List<int>!
-AiDotNet.NeuralNetworks.TransformerEmbeddingNetwork<T>.EmbedTokenIds(System.Collections.Generic.IReadOnlyList<int>! tokenIds, int poolStart) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.NeuralNetworks.TransformerEmbeddingNetwork<T>.EncodeTokenIds(string! text, bool addSpecialTokens) -> System.Collections.Generic.List<int>!
+AiDotNet.NeuralNetworks.TransformerEmbeddingNetwork<T>.EmbedTokenIds(System.Collections.Generic.IReadOnlyList<int>! tokenIds, int poolStart, int poolCount) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultMRLLayers(int vocabSize = 30522, int maxEmbeddingDimension = 1536, int maxSequenceLength = 512, int numLayers = 12, int numHeads = 12, int feedForwardDim = 3072, int hiddenDimension = 768) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultMRLLayers(int vocabSize = 30522, int maxEmbeddingDimension = 1536, int maxSequenceLength = 512, int numLayers = 12, int numHeads = 12, int feedForwardDim = 3072) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 AiDotNet.NeuralNetworks.Options.MatryoshkaEmbeddingOptions.HiddenDimension.get -> int

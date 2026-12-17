@@ -236,8 +236,10 @@ public abstract partial class TabTransformerBase<T> : IParameterSource<T>
             _finalLayerNorm = new LayerNormalizationLayer<T>(Options.EmbeddingDimension);
         }
 
-        // Continuous-feature layer normalization (learnable gamma/beta, torch's eps 1e-5)
-        if (NumNumericalFeatures > 0)
+        // Continuous-feature layer normalization (learnable gamma/beta, torch's eps 1e-5). Not for a single numerical
+        // feature: width-1 LayerNorm has mean = x and variance 0, so every row would become beta and the feature's value
+        // would be lost; that feature goes to the MLP as it is (the null fallback).
+        if (NumNumericalFeatures > 1)
         {
             _continuousLayerNorm = new LayerNormalizationLayer<T>(NumNumericalFeatures, 1e-5);
         }

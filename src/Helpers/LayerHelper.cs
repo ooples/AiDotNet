@@ -32294,7 +32294,10 @@ public static partial class LayerHelper<T>
 
         // Zamba2's shared attention + MLP block at the flagged positions, with per-invocation LoRA adapters
         // (HF Zamba2Config defaults: adapter rank 128, MLP width 4D). It used to be missing: the flags did nothing.
-        scheduler.EnableSharedAttention(numHeads, Math.Min(128, modelDimension), 4 * modelDimension);
+        // Only when some position uses it: with no flagged position (attentionInterval > numLayers, or 0) the shared
+        // block's tensors would be allocated and never read.
+        if (Array.IndexOf(isAttn, true) >= 0)
+            scheduler.EnableSharedAttention(numHeads, Math.Min(128, modelDimension), 4 * modelDimension);
         yield return scheduler;
 
         yield return new LayerNormalizationLayer<T>();

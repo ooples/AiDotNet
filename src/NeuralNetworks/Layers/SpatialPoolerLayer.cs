@@ -418,7 +418,10 @@ public partial class SpatialPoolerLayer<T> : LayerBase<T>, IShapeContract
     {
         int columns = overlaps.Length;
         int k = (int)Math.Round(SparsityThreshold * columns, MidpointRounding.AwayFromZero);
-        k = Math.Max(1, Math.Min(columns, k));
+        // A quota of zero (SparsityThreshold 0, or a density that rounds to no column) activates nothing; it is not
+        // raised to one column. k depends only on the configuration, so a compiled plan takes the same branch.
+        if (k <= 0) return new Tensor<T>((int[])overlaps._shape.Clone());
+        k = Math.Min(columns, k);
 
         var top = Engine.TensorTopK(overlaps, k, 0, out _);
         var kth = Engine.TensorBroadcastTo(Engine.Reshape(Engine.TensorSlice(top, [k - 1], [1]), [1]), [columns]);

@@ -83,6 +83,12 @@ public class MatryoshkaEmbeddingOptions : TransformerEmbeddingOptions
     {
         base.Validate();
 
+        // Checked before the modulo below: zero would throw DivideByZeroException and a negative count would pass it.
+        if (NumHeads <= 0)
+        {
+            throw new ArgumentException($"NumHeads must be positive; got {NumHeads}.", nameof(NumHeads));
+        }
+
         if (HiddenDimension <= 0 || HiddenDimension % NumHeads != 0)
         {
             throw new ArgumentException(

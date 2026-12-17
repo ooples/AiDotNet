@@ -3662,13 +3662,19 @@ public static class DeserializationHelper
             int dtRank = TryGetInt(additionalParams, "DtRank") ?? -1;
 
             // Falcon Mamba's selection-input RMSNorm (0 = plain Mamba; absent in files saved before it existed).
+            // Zero only when the key is absent: a present value that is null, malformed, negative or non-finite would
+            // silently turn the normalization off while keeping the layout, so it is rejected.
             double selectionNormEpsilon = 0.0;
-            if (additionalParams is not null
-                && additionalParams.TryGetValue("SelectionNormEpsilon", out var selEpsObj)
-                && selEpsObj is not null
-                && double.TryParse(Convert.ToString(selEpsObj, System.Globalization.CultureInfo.InvariantCulture),
-                    System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var selEps))
+            if (additionalParams is not null && additionalParams.TryGetValue("SelectionNormEpsilon", out var selEpsObj))
             {
+                if (selEpsObj is null
+                    || !double.TryParse(Convert.ToString(selEpsObj, System.Globalization.CultureInfo.InvariantCulture),
+                        System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var selEps)
+                    || double.IsNaN(selEps) || double.IsInfinity(selEps) || selEps < 0.0)
+                {
+                    throw new System.IO.InvalidDataException(
+                        $"MambaBlock metadata 'SelectionNormEpsilon' must be a finite, non-negative number; found '{selEpsObj ?? "null"}'.");
+                }
                 selectionNormEpsilon = selEps;
             }
 

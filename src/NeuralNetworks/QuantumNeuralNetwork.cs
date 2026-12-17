@@ -126,7 +126,7 @@ public partial class QuantumNeuralNetwork<T> : VectorModelLayoutBase<T>
         // readout head's output is what Predict returns, unsquared. So the default loss is the task's ordinary
         // loss on that readout, as for any other network. (The former default, BornRuleMseLoss, squared the
         // readout to match a Predict that ran the Born rule on it a second time.)
-        base(architecture, lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType))
+        base(architecture, lossFunction ?? DefaultLoss(architecture))
     {
         _options = options ?? new QuantumNeuralNetworkOptions();
         Options = _options;
@@ -134,6 +134,21 @@ public partial class QuantumNeuralNetwork<T> : VectorModelLayoutBase<T>
         _preprocessingPipeline = preprocessingPipeline;
 
         InitializeLayers();
+    }
+
+    /// <summary>
+    /// The default loss for the head the network will have. The generated quantum stack ends in softmax for multi-class
+    /// and sigmoid for binary classification (probability losses), and in identity for every other task, whose raw
+    /// readout takes the with-logits form of the task's loss (a probability cross-entropy on raw scores clamps them
+    /// and takes their logs). Supplied layers define their own head, so they keep the task's probability loss.
+    /// </summary>
+    private static ILossFunction<T> DefaultLoss(NeuralNetworkArchitecture<T> architecture)
+    {
+        if (architecture.Layers is { Count: > 0 }
+            || architecture.TaskType is Enums.NeuralNetworkTaskType.MultiClassClassification
+                or Enums.NeuralNetworkTaskType.BinaryClassification)
+            return NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType);
+        return NeuralNetworkHelper<T>.GetDefaultLogitsLossFunction(architecture.TaskType);
     }
 
     /// <summary>

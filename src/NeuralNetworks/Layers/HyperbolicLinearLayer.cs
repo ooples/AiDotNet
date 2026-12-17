@@ -357,12 +357,20 @@ public partial class HyperbolicLinearLayer<T> : LayerBase<T>, IShapeContract
         // addition, which leaves the gyrovector space:
         //   x ⊕_c b = ((1 + 2c<x,b> + c||b||²) x + (1 - c||x||²) b) / (1 + 2c<x,b> + c²||x||²||b||²).
         // Output the ball coordinates directly (not distance-from-origin, which would be scalar).
-        var bias2D = Engine.Reshape(_biases, [1, OutputFeatures]);
-        var output = MobiusAdd(resultInBall, bias2D, c); // [batch, outputFeatures]
-
         // Project back into Poincaré ball: if ||x|| >= maxNorm, scale x to maxNorm * x/||x||
         // Per-coordinate clamp is insufficient — must enforce the L2 norm constraint.
         double maxNorm = Math.Sqrt(0.99 / NumOps.ToDouble(c));
+
+        // The bias is an unconstrained trainable tensor (an update or SetParameters can leave it outside the ball), and
+        // Möbius addition is only defined inside it: project it onto the same ball first. An interior bias is unchanged.
+        var bias2D = Engine.Reshape(_biases, [1, OutputFeatures]);
+        var biasNorm = Engine.TensorSqrt(Engine.TensorAddScalar(
+            Engine.ReduceSum(Engine.TensorMultiply(bias2D, bias2D), new[] { 1 }, keepDims: true), NumOps.FromDouble(1e-8)));
+        var biasScale = Engine.TensorClamp(
+            Engine.TensorDivide(Tensor<T>.CreateDefault([1, 1], NumOps.FromDouble(maxNorm)), biasNorm), NumOps.Zero, NumOps.One);
+        bias2D = Engine.TensorMultiply(biasScale, bias2D);
+        var output = MobiusAdd(resultInBall, bias2D, c); // [batch, outputFeatures]
+
         var normSq = Engine.ReduceSum(Engine.TensorMultiply(output, output), new[] { 1 }, keepDims: true); // [batch, 1]
         var norm = Engine.TensorSqrt(Engine.TensorAddScalar(normSq, NumOps.FromDouble(1e-8))); // [batch, 1]
         // projScale = min(1, maxNorm / ||x||) — clamp via TensorClamp upper bound of 1.0

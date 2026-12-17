@@ -143,7 +143,7 @@ public partial class GatedLinearAttentionLayer<T> : LayerBase<T>, IShapeContract
     // Streaming inference (IStreamingStateLayer): the per-head matrix state the previous inference forward ended in.
     private bool _carriesState;
 
-    [AiDotNet.Attributes.Scratch]
+    [AiDotNet.Attributes.KeepsActivation("Streaming state: the next streaming inference forward resumes the recurrence from it.")]
     private Tensor<T>? _carriedState;        // [batch * numHeads, headDim (value), headDim (key)]
 
     bool IStreamingStateLayer.CarriesState
