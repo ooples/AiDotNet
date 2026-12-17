@@ -77,6 +77,9 @@ public partial class MetaLoRABankAlgorithm<T, TInput, TOutput> : MetaLearnerBase
     [AiDotNet.Attributes.TrainableParameter]
     private Vector<T> _gatingParams;
 
+    /// <summary>The gate's parameters (row-major weights, then biases).</summary>
+    internal Vector<T> GatingParameters => _gatingParams;
+
     // Not readonly: re-derived from the meta-model when a restore installs one of another width (RebuildForMetaModel).
     private int _paramDim;
     private readonly int _bankSize;
@@ -146,6 +149,7 @@ public partial class MetaLoRABankAlgorithm<T, TInput, TOutput> : MetaLearnerBase
         var baseParams = ParamModel.GetParameters();
         var moduleUsageCounts = new int[_bankSize];
         var bankGradients = new List<Vector<T>>();
+        var gateGradients = new List<Vector<T>>();
         T loadBalanceWeight = NumOps.FromDouble(_algoOptions.LoadBalanceRegularization);
 
         foreach (var task in taskBatch.Tasks)
@@ -186,6 +190,8 @@ public partial class MetaLoRABankAlgorithm<T, TInput, TOutput> : MetaLearnerBase
             var queryGradient = ClipGradients(ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput));
             metaGradients.Add(queryGradient);
             bankGradients.Add(ModuleBankGradient(selectedIndices, currentWeights, queryGradient));
+            gateGradients.Add(GatingGradient(
+                selectedIndices, gatingWeights, ComputeModuleGradient(queryGradient, SelectedModuleMeans(selectedIndices)), taskEmbed));
         }
 
         // Outer loop: update the base params and the module bank with their gradients
@@ -195,13 +201,12 @@ public partial class MetaLoRABankAlgorithm<T, TInput, TOutput> : MetaLearnerBase
             var updated = ApplyOuterGradients(
                 _algoOptions.OuterLearningRate,
                 (baseParams, AverageVectors(metaGradients)),
-                (_moduleBank, AverageVectors(bankGradients)));
+                (_moduleBank, AverageVectors(bankGradients)),
+                (_gatingParams, AverageVectors(gateGradients)));
             ParamModel.SetParameters(updated[0]);
             _moduleBank = updated[1];
+            _gatingParams = updated[2];
         }
-
-        // The top-K gate is not differentiable in its scores; it is updated by SPSA on the batch loss.
-        UpdateAuxiliaryParamsSPSA(taskBatch, ref _gatingParams, _algoOptions.OuterLearningRate, ComputeBankLoss);
 
         return ComputeMean(losses);
     }
@@ -397,26 +402,30 @@ public partial class MetaLoRABankAlgorithm<T, TInput, TOutput> : MetaLearnerBase
         return NumOps.Divide(Engine.DotProduct(centered, centered), NumOps.FromDouble(usageCounts.Length));
     }
 
-    private double ComputeBankLoss(TaskBatch<T, TInput, TOutput> taskBatch)
+    /// <summary>
+    /// First-order gradient of the query loss with respect to the gate's parameters. The top-K selection is
+    /// piecewise constant in the scores, so inside the selected set the loss depends on the scores only through
+    /// w = softmax(s_top / temperature): dL/ds_k = w_k (c_k - sum_j w_j c_j) / temperature with c_k = dL/dw_k = g . m_k,
+    /// and the linear gate s = W e + b gives dL/dW_m = (dL/ds_m) e and dL/db_m = dL/ds_m (zero for unselected modules).
+    /// </summary>
+    private Vector<T> GatingGradient(int[] selectedIndices, Vector<T> weights, Vector<T> weightGradient, Vector<T> taskEmbed)
     {
-        var baseParams = ParamModel.GetParameters();
-        var losses = new List<T>(taskBatch.Tasks.Length);
-
-        foreach (var task in taskBatch.Tasks)
-        {
-            ParamModel.SetParameters(baseParams);
-            var taskEmbed = ComputeTaskEmbedding(task.SupportInput);
-            var scores = ComputeGatingScores(taskEmbed);
-            var (selectedIndices, gatingWeights) = SelectTopK(scores);
-            var delta = CombineModulesWithWeights(selectedIndices, gatingWeights);
-            var adaptedParams = AddVectors(baseParams, delta);
-            ParamModel.SetParameters(adaptedParams);
-            losses.Add(ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput));
-        }
-
-        ParamModel.SetParameters(baseParams);
-
-        // The SPSA callback contract is a double; the batch mean is reduced in T and converted once.
-        return NumOps.ToDouble(ComputeMean(losses));
+        int k = selectedIndices.Length;
+        T mean = Engine.DotProduct(weights, weightGradient);
+        var scoreGradient = Engine.Divide(
+            Engine.Multiply(weights, Engine.Subtract(weightGradient, Engine.Fill(k, mean))),
+            NumOps.FromDouble(_algoOptions.GatingTemperature));
+        var selection = Engine.TensorEquals(
+            Engine.TensorBroadcastTo(
+                Engine.Reshape(new Tensor<int>(selectedIndices, new[] { k }).Cast<T>(), new[] { k, 1 }), new[] { k, _bankSize }),
+            Engine.TensorBroadcastTo(Engine.Reshape(Engine.TensorArange<T>(0, _bankSize, 1), new[] { 1, _bankSize }), new[] { k, _bankSize }));
+        var perModule = Engine.TensorMatMul(Tensor<T>.FromVector(scoreGradient, new[] { 1, k }), selection).ToVector();
+        var weightPart = Engine.TensorMatMul(
+            Tensor<T>.FromVector(perModule, new[] { _bankSize, 1 }),
+            Tensor<T>.FromVector(taskEmbed, new[] { 1, _embeddingDim })).ToVector();
+        int biasCount = _gatingParams.Length - weightPart.Length;
+        return biasCount <= 0
+            ? weightPart.GetSubVector(0, _gatingParams.Length)
+            : Vector<T>.Concatenate(weightPart, biasCount == _bankSize ? perModule : perModule.GetSubVector(0, biasCount));
     }
 }

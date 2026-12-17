@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Linq;
 using AiDotNet.Data.Structures;
 using AiDotNet.Interfaces;
@@ -112,4 +112,22 @@ public class SupportLabelConditioningTests
             {
                 LossFunction = new MeanSquaredErrorLoss<double>(), Seed = 7, InnerLearningRate = 0.05, AdaptationSteps = 5
             }));
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void MetaLoRABank_gate_learns_from_the_query_gradient()
+    {
+        var learner = new MetaLoRABankAlgorithm<double, Matrix<double>, Vector<double>>(
+            new MetaLoRABankOptions<double, Matrix<double>, Vector<double>>(new LinearVectorModel(3))
+            {
+                LossFunction = new MeanSquaredErrorLoss<double>(), Seed = 7, InnerLearningRate = 0.05, AdaptationSteps = 2
+            });
+        var before = learner.GatingParameters.ToArray();
+        learner.MetaTrain(new TaskBatch<double, Matrix<double>, Vector<double>>(new[] { Task(Labels) }));
+        var after = learner.GatingParameters.ToArray();
+
+        Assert.Equal(before.Length, after.Length);
+        Assert.All(after, v => Assert.False(double.IsNaN(v) || double.IsInfinity(v)));
+        Assert.True(before.Zip(after, (a, b) => Math.Abs(a - b)).Max() > 0, "the gate was not updated");
+    }
 }
