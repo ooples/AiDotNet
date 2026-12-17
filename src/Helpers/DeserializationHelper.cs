@@ -2452,16 +2452,18 @@ public static class DeserializationHelper
         else if (genericDef == typeof(AiDotNet.NeuralNetworks.Layers.MaxPoolingLayer<>) ||
                  (openGenericType.FullName != null && openGenericType.FullName.EndsWith(".NeuralNetworks.Layers.MaxPoolingLayer`1")))
         {
-            // MaxPoolingLayer(int poolSize, int strides) — lazy ctor; spatial dims resolved on first Forward.
+            // MaxPoolingLayer(int poolSize, int stride, int padding) — lazy ctor; spatial dims resolved on first
+            // Forward. GetMetadata writes "Stride"; "Strides" is the key older payloads were read with.
             int poolSize = TryGetInt(additionalParams, "PoolSize") ?? 2;
-            int strides = TryGetInt(additionalParams, "Strides") ?? 2;
+            int strides = TryGetInt(additionalParams, "Stride") ?? TryGetInt(additionalParams, "Strides") ?? 2;
+            int padding = TryGetInt(additionalParams, "Padding") ?? 0;
 
-            var ctor = type.GetConstructor(new Type[] { typeof(int), typeof(int) });
+            var ctor = type.GetConstructor(new Type[] { typeof(int), typeof(int), typeof(int) });
             if (ctor is null)
             {
                 throw new MissingLayerCtorException($"Cannot find MaxPoolingLayer constructor.");
             }
-            instance = ctor.Invoke(new object[] { poolSize, strides });
+            instance = ctor.Invoke(new object[] { poolSize, strides, padding });
         }
         else if (genericDef == typeof(AiDotNet.NeuralNetworks.Layers.DenseBlock<>) ||
                  (openGenericType.FullName != null && openGenericType.FullName.EndsWith(".NeuralNetworks.Layers.DenseBlock`1")))

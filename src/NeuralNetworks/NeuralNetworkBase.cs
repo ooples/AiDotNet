@@ -13747,9 +13747,13 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             _inferenceGate.Clear();
         }
 
-        if (SupportsTraining)
         {
-            IsTrainingMode = isTraining;
+            // A model that cannot be trained still runs inference, and inference must run in eval
+            // mode: otherwise its BatchNorm layers normalize with batch statistics and overwrite
+            // their running statistics on every Predict, and Dropout drops units. Such a model is
+            // therefore always propagated eval mode, whatever mode the caller asks for.
+            bool effectiveTraining = SupportsTraining && isTraining;
+            IsTrainingMode = effectiveTraining;
             // Propagate to stateful layers (Dropout, BatchNormalization,
             // GaussianNoise, etc.). LayerBase.IsTrainingMode defaults to
             // true at construction, so without this propagation a network
@@ -13758,7 +13762,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             // model.eval() contract, which walks the module tree.
             for (int i = 0; i < _layers.Count; i++)
             {
-                _layers[i].SetTrainingMode(isTraining);
+                _layers[i].SetTrainingMode(effectiveTraining);
             }
 
             // Additional registered branches are part of the model's execution mode too.
@@ -13769,7 +13773,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             {
                 if (layer is null) continue;
                 modeRoots ??= new HashSet<ILayer<T>>(_layers, Helpers.TensorReferenceComparer<ILayer<T>>.Instance);
-                if (modeRoots.Add(layer)) layer.SetTrainingMode(isTraining);
+                if (modeRoots.Add(layer)) layer.SetTrainingMode(effectiveTraining);
             }
         }
 

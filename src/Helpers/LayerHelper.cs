@@ -5196,13 +5196,15 @@ public static partial class LayerHelper<T>
             yield return new BatchNormalizationLayer<T>();
             yield return new ActivationLayer<T>(activationFunction: new ReLUActivation<T>());
 
-            // MaxPool 3x3, stride 2
+            // MaxPool 3x3, stride 2, padding 1 (torchvision densenet pool0 = MaxPool2d(3, 2, padding=1)):
+            // a 112x112 stem map becomes 56x56, not 55x55.
             yield return new MaxPoolingLayer<T>(
                 poolSize: 3,
-                stride: 2);
+                stride: 2,
+                padding: 1);
 
-            currentHeight = (currentHeight - 3) / 2 + 1;
-            currentWidth = (currentWidth - 3) / 2 + 1;
+            currentHeight = (currentHeight + 2 * 1 - 3) / 2 + 1;
+            currentWidth = (currentWidth + 2 * 1 - 3) / 2 + 1;
         }
 
         int currentChannels = stemChannels;
@@ -27504,7 +27506,7 @@ public static partial class LayerHelper<T>
         for (int stage = n - 1; stage >= 1; stage--)
         {
             int outC = channelDims[stage - 1];
-            yield return new DeconvolutionalLayer<T>(outC, 4, 2, 1, activationFunction: null);
+            yield return new DeconvolutionalLayer<T>(outC, 4, 2, 1, activationFunction: new IdentityActivation<T>());
             yield return new GroupNormalizationLayer<T>(ChooseGroupCount(outC), outC);
             yield return new ActivationLayer<T>(silu);
             yield return new ResidualLayer<T>(new ConvolutionalLayer<T>(outC, 3, 1, 1, activationFunction: null), silu);
@@ -27514,7 +27516,7 @@ public static partial class LayerHelper<T>
         // Reverse the stride-4 stem: a 4x transposed-conv upsample (kernel 4,
         // stride 4, padding 0) restores the full input resolution, followed by a
         // residual block (no skip-concat after the stem — handled by Forward's tail).
-        yield return new DeconvolutionalLayer<T>(decoderDim, 4, 4, 0, activationFunction: null);
+        yield return new DeconvolutionalLayer<T>(decoderDim, 4, 4, 0, activationFunction: new IdentityActivation<T>());
         yield return new GroupNormalizationLayer<T>(ChooseGroupCount(decoderDim), decoderDim);
         yield return new ActivationLayer<T>(silu);
         yield return new ResidualLayer<T>(new ConvolutionalLayer<T>(decoderDim, 3, 1, 1, activationFunction: null), silu);
@@ -27743,10 +27745,13 @@ public static partial class LayerHelper<T>
     {
         var relu = new ReLUActivation<T>() as IActivationFunction<T>;
 
-        // ResNet stem: 7×7 s2 conv (→64), BN, ReLU, 3×3 s2 max-pool.
-        yield return new ConvolutionalLayer<T>(64, 7, 2, 3, relu);
+        // ResNet stem (torchvision resnet50: conv1, bn1, relu, maxpool): a bias-free 7×7 s2 conv (→64) with no
+        // activation, BN, then ReLU, then a 3×3 s2 max-pool with padding 1 (a 32×32 map pools to 16×16, not 15×15).
+        yield return new ConvolutionalLayer<T>(64, 7, 2, 3,
+            activationFunction: new IdentityActivation<T>(), biasMode: BiasMode.Never);
         yield return new BatchNormalizationLayer<T>();
-        yield return new MaxPoolingLayer<T>(poolSize: 3, stride: 2);
+        yield return new ActivationLayer<T>(relu);
+        yield return new MaxPoolingLayer<T>(poolSize: 3, stride: 2, padding: 1);
 
         for (int stage = 0; stage < channelDims.Length; stage++)
         {
@@ -29128,14 +29133,14 @@ public static partial class LayerHelper<T>
 
         for (int stage = 0; stage < 3; stage++)
         {
-            yield return new DeconvolutionalLayer<T>(decoderDim, 4, 2, 1, activationFunction: null);
+            yield return new DeconvolutionalLayer<T>(decoderDim, 4, 2, 1, activationFunction: new IdentityActivation<T>());
             yield return new GroupNormalizationLayer<T>(ChooseVideoLISAGroupCount(decoderDim), decoderDim);
             yield return new ActivationLayer<T>(silu);
             yield return new ResidualLayer<T>(
                 new ConvolutionalLayer<T>(decoderDim, 3, 1, 1, activationFunction: null), silu);
         }
 
-        yield return new DeconvolutionalLayer<T>(decoderDim, 4, 4, 0, activationFunction: null);
+        yield return new DeconvolutionalLayer<T>(decoderDim, 4, 4, 0, activationFunction: new IdentityActivation<T>());
         yield return new GroupNormalizationLayer<T>(ChooseVideoLISAGroupCount(decoderDim), decoderDim);
         yield return new ActivationLayer<T>(silu);
         yield return new ResidualLayer<T>(

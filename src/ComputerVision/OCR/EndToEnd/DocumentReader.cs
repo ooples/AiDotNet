@@ -155,45 +155,21 @@ public partial class DocumentReader<T> : ModelBase<T, Tensor<T>, Tensor<T>>
 
     private Tensor<T> PreprocessDocument(Tensor<T> image)
     {
-        int batch = image.Shape[0];
-        int channels = image.Shape[1];
-        int height = image.Shape[2];
-        int width = image.Shape[3];
-
-        var result = new Tensor<T>(image._shape);
-
-        // Detect pixel range by sampling a few values to determine if normalized [0,1] or [0,255]
-        double maxVal = 0;
-        for (int i = 0; i < Math.Min(100, image.Length); i++)
-        {
-            maxVal = Math.Max(maxVal, Math.Abs(NumOps.ToDouble(image[i])));
-        }
+        // Decide the pixel convention ([0, 1] or 0-255) from the whole page, not from a sample: the first
+        // values of a page are its top margin, often dark, and a 0-255 page read as [0, 1] had every
+        // brighter pixel clipped to 1.
+        double maxVal = image.Length == 0 ? 0.0 : NumOps.ToDouble(Engine.TensorMaxValue(Engine.TensorAbs(image)));
         bool isNormalized = maxVal <= 1.0;
         double midpoint = isNormalized ? 0.5 : 128.0;
         double rangeMax = isNormalized ? 1.0 : 255.0;
 
-        // Convert to grayscale-like processing and enhance
-        for (int b = 0; b < batch; b++)
-        {
-            for (int h = 0; h < height; h++)
-            {
-                for (int w = 0; w < width; w++)
-                {
-                    for (int c = 0; c < channels; c++)
-                    {
-                        double val = NumOps.ToDouble(image[b, c, h, w]);
-
-                        // Simple contrast enhancement (works with both [0,1] and [0,255] ranges)
-                        val = (val - midpoint) * 1.2 + midpoint;
-                        val = MathHelper.Clamp(val, 0, rangeMax);
-
-                        result[b, c, h, w] = NumOps.FromDouble(val);
-                    }
-                }
-            }
-        }
-
-        return result;
+        // Simple contrast enhancement (works with both [0,1] and [0,255] ranges):
+        // (v - midpoint) * 1.2 + midpoint = 1.2 v - 0.2 midpoint, clamped to the range.
+        const double gain = 1.2;
+        var stretched = Engine.TensorAddScalar(
+            Engine.TensorMultiplyScalar(image, NumOps.FromDouble(gain)),
+            NumOps.FromDouble(midpoint * (1.0 - gain)));
+        return Engine.TensorClamp(stretched, NumOps.Zero, NumOps.FromDouble(rangeMax));
     }
 
     private DocumentLayout<T> AnalyzeLayout(

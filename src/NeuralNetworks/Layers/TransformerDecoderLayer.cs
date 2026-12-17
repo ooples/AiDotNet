@@ -391,7 +391,8 @@ public partial class TransformerDecoderLayer<T> : LayerBase<T>, IAuxiliaryLossLa
     /// <param name="sequenceLength">Maximum sequence length (default 512).</param>
     /// <param name="ffnActivation">FFN activation (default GELU).</param>
     /// <param name="causal">Whether the self-attention is masked so position i sees only positions up to i; see
-    /// <see cref="IsCausal"/>. Defaults to false, the behavior every existing caller was built with.</param>
+    /// <see cref="IsCausal"/>. Defaults to true: a decoder's self-attention is causal, as with PyTorch's
+    /// <c>nn.TransformerDecoderLayer</c> given <c>generate_square_subsequent_mask</c>. Pass false for a bidirectional decoder.</param>
     public TransformerDecoderLayer(
         [LayerState] int numHeads,
         [LayerState] int feedForwardDim,
