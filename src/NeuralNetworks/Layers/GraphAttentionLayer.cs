@@ -393,7 +393,13 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
         Tensor<T> output;
         Tensor<T> activatedOutput;
 
-        if (_useSparseAggregation && _edgeSourceIndices != null && _edgeTargetIndices != null)
+        // Attention dropout (Velickovic et al. 2018 §3.3) acts on the normalized coefficients. The edge-list kernel
+        // has no dropout, so a training forward with dropout takes the masked/CSR attention below over the adjacency
+        // the edge list defines - the same coefficients, dropout included, as the dense-adjacency path.
+        bool edgeListDropout = _useSparseAggregation && _edgeSourceIndices != null && _edgeTargetIndices != null
+            && _dropoutRate > 0.0 && IsTrainingMode;
+
+        if (_useSparseAggregation && _edgeSourceIndices != null && _edgeTargetIndices != null && !edgeListDropout)
         {
             // Sparse aggregation using Engine.MultiHeadGraphAttention (production-recommended). An edge
             // (source j, target i) is the dense adjacency entry adjacency[i, j]: node i aggregates from j with
@@ -461,7 +467,7 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
         // softmax over neighbours; dropout on the normalized coefficients, §3.3) but expresses
         // every step with Engine ops that reference the ACTUAL parameter tensors, so autodiff
         // derives exact gradients for _weights, _attentionWeights and _bias.
-        var adjacency = _adjacencyMatrix;
+        var adjacency = edgeListDropout ? EdgeListAdjacency(numNodes) : _adjacencyMatrix;
         bool adjacency2D = (adjacency ?? throw new InvalidOperationException("adjacency is null where it is required.")).Shape.Length == 2;
         T maskNegInf = NumOps.FromDouble(-1e9);
 
@@ -631,6 +637,54 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
     /// The nonzero pattern of <paramref name="adjacency"/> for the sparse attention kernel, or null when some node has
     /// no edge (the dense path, which zeroes an isolated node's aggregation, handles that graph).
     /// </summary>
+    // The [nodes, nodes] adjacency an edge list defines (adjacency[target, source] != 0), rebuilt only when the edge
+    // list or the node count changes.
+    [Scratch]
+    private Tensor<T>? _edgeListAdjacency;
+    [Scratch]
+    private Tensor<int>? _edgeListAdjacencySource;
+    [Scratch]
+    private Tensor<int>? _edgeListAdjacencyTarget;
+    private int _edgeListAdjacencyVersion;
+
+    /// <summary>The dense adjacency of the edge list: edge (source j, target i) is entry [i, j].</summary>
+    private Tensor<T> EdgeListAdjacency(int numNodes)
+    {
+        var sources = _edgeSourceIndices ?? throw new InvalidOperationException("Edge list is not set.");
+        var targets = _edgeTargetIndices ?? throw new InvalidOperationException("Edge list is not set.");
+        int version = unchecked(sources.StorageMutationVersion * 397 + targets.StorageMutationVersion);
+        if (_edgeListAdjacency is not null && ReferenceEquals(sources, _edgeListAdjacencySource)
+            && ReferenceEquals(targets, _edgeListAdjacencyTarget) && version == _edgeListAdjacencyVersion
+            && _edgeListAdjacency.Shape[0] == numNodes)
+        {
+            return _edgeListAdjacency;
+        }
+
+        var src = sources.ToArray();
+        var dst = targets.ToArray();
+        var flat = new int[src.Length];
+        for (int e = 0; e < src.Length; e++)
+        {
+            if ((uint)src[e] >= (uint)numNodes || (uint)dst[e] >= (uint)numNodes)
+                throw new ArgumentException($"Edge {e} ({src[e]} -> {dst[e]}) is outside the graph's {numNodes} nodes.");
+            flat[e] = dst[e] * numNodes + src[e];
+        }
+
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        {
+            // Edge counts per entry; the attention mask and the CSR pattern read only which entries are non-zero.
+            var counts = Engine.TensorIndexAdd(new Tensor<T>([numNodes * numNodes]), 0,
+                new Tensor<int>(flat, new[] { flat.Length }),
+                Tensor<T>.CreateDefault(new[] { flat.Length }, NumOps.One));
+            _edgeListAdjacency = Engine.Reshape(counts, [numNodes, numNodes]);
+        }
+
+        _edgeListAdjacencySource = sources;
+        _edgeListAdjacencyTarget = targets;
+        _edgeListAdjacencyVersion = version;
+        return _edgeListAdjacency;
+    }
+
     private object? GetCsrGraph(Tensor<T> adjacency, CsrAttentionOperations<T> csr)
     {
         // The storage epoch, not Version: Version does not advance for a write made in inference mode or through

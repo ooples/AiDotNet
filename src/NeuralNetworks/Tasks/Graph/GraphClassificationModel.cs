@@ -376,7 +376,8 @@ public partial class GraphClassificationModel<T> : GraphModelLayoutBase<T>
     /// </summary>
     /// <param name="task">The graph classification task with training/validation/test graphs.</param>
     /// <param name="epochs">Number of training epochs.</param>
-    /// <param name="learningRate">Learning rate for optimization.</param>
+    /// <param name="learningRate">Retained for API compatibility; the model's configured optimizer governs the step
+    /// size (as in <c>NodeClassificationModel.TrainOnTask</c>).</param>
     /// <returns>Training history with loss and accuracy per epoch.</returns>
     public Dictionary<string, List<double>> TrainOnTask(
         GraphClassificationTask<T> task,
@@ -390,22 +391,19 @@ public partial class GraphClassificationModel<T> : GraphModelLayoutBase<T>
             ["val_accuracy"] = new List<double>()
         };
 
-        var lr = NumOps.FromDouble(learningRate);
         var trainGraphCount = NumOps.FromDouble(Math.Max(task.TrainGraphs.Count, 1));
 
         for (int epoch = 0; epoch < epochs; epoch++)
         {
-            // Set all layers to training mode
-            foreach (var layer in Layers)
-            {
-                layer.SetTrainingMode(true);
-            }
-
             // Sum of label * log(prob) per graph; the cross-entropy is its negation
             var graphLogLikelihoods = new T[task.TrainGraphs.Count];
             int correctTrain = 0;
 
-            // Training loop - process each graph
+            // One optimizer step per training graph (a graph is one example of graph classification).
+            // Train runs the tape backward through the head, the readout and the GNN layers and steps the
+            // model's configured optimizer - the same path as Train(input, target). (learningRate is retained
+            // for API compatibility, as in NodeClassificationModel.TrainOnTask; the configured optimizer
+            // governs the step size.)
             for (int i = 0; i < task.TrainGraphs.Count; i++)
             {
                 var graph = task.TrainGraphs[i];
@@ -415,28 +413,19 @@ public partial class GraphClassificationModel<T> : GraphModelLayoutBase<T>
                 }
 
                 SetAdjacencyMatrix(graph.AdjacencyMatrix);
+                Train(graph.NodeFeatures, LabelRow(task.TrainLabels, i));
+            }
+
+            // Loss and accuracy from clean inference-mode forwards with the updated parameters.
+            SetTrainingMode(false);
+            for (int i = 0; i < task.TrainGraphs.Count; i++)
+            {
+                var graph = task.TrainGraphs[i];
+                SetAdjacencyMatrix(graph.AdjacencyMatrix ?? throw new ArgumentException($"Training graph {i} must have an adjacency matrix."));
                 var logits = Forward(graph.NodeFeatures);
-
-                // Apply softmax to get probabilities
-                var probs = Softmax(logits);
-
-                // Compute cross-entropy loss: -sum(label * log(max(prob, 1e-10)))
                 graphLogLikelihoods[i] = LabelLogLikelihood(
-                    Engine.TensorNarrow(probs, 1, 0, NumClasses), LabelRow(task.TrainLabels, i));
-
-                // Accuracy
-                int predictedClass = GetPredictedClass(logits);
-                int trueClass = GetTrueClass(task.TrainLabels, i);
-                if (predictedClass == trueClass) correctTrain++;
-
-                // Backward pass - gradient of cross-entropy with softmax is (prob - label)
-                var gradient = ComputeGradient(probs, task.TrainLabels, i);
-
-                // Update parameters
-                foreach (var layer in Layers)
-                {
-                    layer.UpdateParameters(lr);
-                }
+                    Engine.TensorNarrow(Softmax(logits), 1, 0, NumClasses), LabelRow(task.TrainLabels, i));
+                if (GetPredictedClass(logits) == GetTrueClass(task.TrainLabels, i)) correctTrain++;
             }
 
             // Mean over graphs, dividing before the sum so a Half total cannot overflow
@@ -540,12 +529,6 @@ public partial class GraphClassificationModel<T> : GraphModelLayoutBase<T>
 
     private Tensor<T> LabelRow(Tensor<T> labels, int graphIdx)
         => Engine.TensorNarrow(Engine.TensorNarrow(labels, 0, graphIdx, 1), 1, 0, NumClasses);
-
-    private Tensor<T> ComputeGradient(Tensor<T> probs, Tensor<T> labels, int graphIdx)
-    {
-        // Vectorized: gradient of cross-entropy with softmax is (prob - label)
-        return Engine.TensorSubtract<T>(probs, LabelRow(labels, graphIdx));
-    }
 
     private Tensor<T> Softmax(Tensor<T> logits)
     {

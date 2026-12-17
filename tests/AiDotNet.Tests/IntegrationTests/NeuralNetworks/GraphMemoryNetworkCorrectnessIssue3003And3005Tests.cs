@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using AiDotNet.ActivationFunctions;
+using AiDotNet.Data.Structures;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks;
@@ -188,6 +189,55 @@ public class GraphMemoryNetworkCorrectnessIssue3003And3005Tests
         for (int i = 0; i < expected.Length; i++)
             Assert.True(Math.Abs(expected.GetFlat(i) - actual.GetFlat(i)) <= 1e-12,
                 $"index {i}: dense {expected.GetFlat(i):R}, edge list {actual.GetFlat(i):R}");
+    }
+
+    [Fact(Timeout = 120000)]
+    public void GraphAttentionLayer_SetEdges_AppliesAttentionDropoutInTraining()
+    {
+        const int gatNodes = 6;
+        var layer = new GraphAttentionLayer<double>(4, 3, numHeads: 2, dropoutRate: 0.5,
+            activationFunction: new IdentityActivation<double>(), concatenateHeads: true);
+        layer.SetEdges(IntTensor(EdgeSources), IntTensor(EdgeTargets));
+        var input = new Tensor<double>([gatNodes, 4]);
+        for (int i = 0; i < input.Length; i++) input.SetFlat(i, Math.Sin(0.29 * i + 0.4));
+
+        layer.SetTrainingMode(false);
+        var inference = layer.Forward(input);
+        layer.SetTrainingMode(true);
+        var training = layer.Forward(input);
+
+        Assert.Equal(inference.Shape.ToArray(), training.Shape.ToArray());
+        double diff = 0;
+        for (int i = 0; i < inference.Length; i++) diff += Math.Abs(inference.GetFlat(i) - training.GetFlat(i));
+        Assert.True(diff > 1e-9, "the edge-list path ignored the attention dropout in training mode");
+        for (int i = 0; i < training.Length; i++) Assert.False(double.IsNaN(training.GetFlat(i)));
+    }
+
+    [Fact(Timeout = 120000)]
+    public void GraphClassification_TrainOnTask_UpdatesParametersAndLowersLoss()
+    {
+        var model = BuildGraphClassifier(GraphPooling.Mean);
+        var task = new GraphClassificationTask<double>();
+        var labels = new Tensor<double>([2, Classes]);
+        for (int g = 0; g < 2; g++)
+        {
+            var x = NodeFeatures();
+            for (int i = 0; i < x.Length; i++) x.SetFlat(i, g == 0 ? x.GetFlat(i) : -x.GetFlat(i));
+            task.TrainGraphs.Add(new GraphData<double> { NodeFeatures = x, AdjacencyMatrix = RingAdjacency() });
+            labels[g, g == 0 ? 0 : 2] = 1.0;
+        }
+        task.TrainLabels = labels;
+
+        var before = model.GetParameters();
+        var history = model.TrainOnTask(task, epochs: 30);
+        var after = model.GetParameters();
+
+        double change = 0;
+        for (int i = 0; i < before.Length; i++) change += Math.Abs(after[i] - before[i]);
+        Assert.True(change > 0, "TrainOnTask did not update any parameter");
+        var losses = history["train_loss"];
+        Assert.True(losses[losses.Count - 1] < losses[0],
+            $"training loss did not decrease: first {losses[0]:R}, last {losses[losses.Count - 1]:R}");
     }
 
     [Fact(Timeout = 120000)]
