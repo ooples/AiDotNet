@@ -27955,7 +27955,6 @@ override AiDotNet.MetaLearning.MetaLearnerBase<T, TInput, TOutput>.RegisterLayou
 virtual AiDotNet.MetaLearning.MetaLearnerBase<T, TInput, TOutput>.RebuildForMetaModel() -> void
 virtual AiDotNet.Models.ModelBase<T, TInput, TOutput>.RegisterLayoutState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.MetaLearning.Algorithms.SDCLAlgorithm<T, TInput, TOutput>.RebuildForMetaModel() -> void
-override AiDotNet.MetaLearning.Algorithms.ContextMetaRLAlgorithm<T, TInput, TOutput>.RebuildForMetaModel() -> void
 override AiDotNet.MetaLearning.Algorithms.MetaDiffAlgorithm<T, TInput, TOutput>.RebuildForMetaModel() -> void
 override AiDotNet.MetaLearning.Algorithms.MetaCollaborativeAlgorithm<T, TInput, TOutput>.RebuildForMetaModel() -> void
 override AiDotNet.MetaLearning.Algorithms.AutoLoRAAlgorithm<T, TInput, TOutput>.RebuildForMetaModel() -> void
@@ -28604,6 +28603,30 @@ override AiDotNet.Finance.Portfolio.SignatureInformedTransformer<T>.GetGenerated
 override AiDotNet.Finance.Portfolio.SignatureInformedTransformer<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
 *REMOVED*override AiDotNet.Finance.Forecasting.Transformers.NonStationaryTransformer<T>.CopyGeneratedTrainableTensorsTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
 *REMOVED*override AiDotNet.Finance.Forecasting.Transformers.NonStationaryTransformer<T>.GetExtraTrainableTensors() -> System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+*REMOVED*AiDotNet.MetaLearning.Options.ANPOptions<T, TInput, TOutput>.KLWeight.get -> double
+*REMOVED*AiDotNet.MetaLearning.Options.ANPOptions<T, TInput, TOutput>.KLWeight.set -> void
+*REMOVED*AiDotNet.MetaLearning.Options.BayProNetOptions<T, TInput, TOutput>.Temperature.get -> double
+*REMOVED*AiDotNet.MetaLearning.Options.BayProNetOptions<T, TInput, TOutput>.Temperature.set -> void
+*REMOVED*AiDotNet.MetaLearning.Options.CAMLOptions<T, TInput, TOutput>.FreezeBackbone.get -> bool
+*REMOVED*AiDotNet.MetaLearning.Options.CAMLOptions<T, TInput, TOutput>.FreezeBackbone.set -> void
+*REMOVED*AiDotNet.MetaLearning.Options.DKTOptions<T, TInput, TOutput>.FeatureDim.get -> int
+*REMOVED*AiDotNet.MetaLearning.Options.DKTOptions<T, TInput, TOutput>.FeatureDim.set -> void
+*REMOVED*AiDotNet.MetaLearning.Options.DeepEMDOptions<T, TInput, TOutput>.NumNodes.get -> int
+*REMOVED*AiDotNet.MetaLearning.Options.DeepEMDOptions<T, TInput, TOutput>.NumNodes.set -> void
+*REMOVED*AiDotNet.MetaLearning.Options.FEATOptions<T, TInput, TOutput>.ContrastiveWeight.get -> double
+*REMOVED*AiDotNet.MetaLearning.Options.FEATOptions<T, TInput, TOutput>.ContrastiveWeight.set -> void
+*REMOVED*AiDotNet.MetaLearning.Options.FRNOptions<T, TInput, TOutput>.NumComponents.get -> int
+*REMOVED*AiDotNet.MetaLearning.Options.FRNOptions<T, TInput, TOutput>.NumComponents.set -> void
+*REMOVED*AiDotNet.MetaLearning.Options.FewTUREOptions<T, TInput, TOutput>.UncertaintyThreshold.get -> double
+*REMOVED*AiDotNet.MetaLearning.Options.FewTUREOptions<T, TInput, TOutput>.UncertaintyThreshold.set -> void
+*REMOVED*AiDotNet.MetaLearning.Options.LaplacianShotOptions<T, TInput, TOutput>.KernelBandwidth.get -> double
+*REMOVED*AiDotNet.MetaLearning.Options.LaplacianShotOptions<T, TInput, TOutput>.KernelBandwidth.set -> void
+*REMOVED*AiDotNet.MetaLearning.Options.LaplacianShotOptions<T, TInput, TOutput>.StepSize.get -> double
+*REMOVED*AiDotNet.MetaLearning.Options.LaplacianShotOptions<T, TInput, TOutput>.StepSize.set -> void
+*REMOVED*AiDotNet.MetaLearning.Options.SIBOptions<T, TInput, TOutput>.Beta.get -> double
+*REMOVED*AiDotNet.MetaLearning.Options.SIBOptions<T, TInput, TOutput>.Beta.set -> void
+*REMOVED*AiDotNet.MetaLearning.Options.SNAILOptions<T, TInput, TOutput>.DropoutRate.get -> double
+*REMOVED*AiDotNet.MetaLearning.Options.SNAILOptions<T, TInput, TOutput>.DropoutRate.set -> void
 override AiDotNet.TimeSeries.ARIMAXModel<T>.SerializeCore(System.IO.BinaryWriter! writer) -> void
 override AiDotNet.TimeSeries.ARIMAXModel<T>.DeserializeCore(System.IO.BinaryReader! reader) -> void
 override AiDotNet.Classification.TimeSeries.MiniRocketClassifier<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
@@ -28728,3 +28751,13 @@ AiDotNet.NeuralNetworks.Layers.SSM.HybridBlockScheduler<T>.CarriesStateAcrossCal
 *REMOVED*virtual AiDotNet.NeuralNetworks.Layers.TabNetEncoderLayer<T>.GetParameterRoles() -> System.Collections.Generic.Dictionary<string!, string!>!
 *REMOVED*AiDotNet.AutoML.NAS.BigNAS<T>.BigNAS(AiDotNet.AutoML.SearchSpace.SearchSpaceBase<T>! searchSpace, System.Collections.Generic.List<int>? elasticDepths = null, System.Collections.Generic.List<double>? elasticWidthMultipliers = null, System.Collections.Generic.List<int>? elasticKernelSizes = null, System.Collections.Generic.List<int>? elasticExpansionRatios = null, System.Collections.Generic.List<int>? elasticResolutions = null, bool useSandwichSampling = true, double distillationWeight = 0.5) -> void
 AiDotNet.AutoML.NAS.BigNAS<T>.BigNAS(AiDotNet.AutoML.SearchSpace.SearchSpaceBase<T>! searchSpace, System.Collections.Generic.List<int>? elasticDepths = null, System.Collections.Generic.List<double>? elasticWidthMultipliers = null, System.Collections.Generic.List<int>? elasticKernelSizes = null, System.Collections.Generic.List<int>? elasticExpansionRatios = null, System.Collections.Generic.List<int>? elasticResolutions = null, bool useSandwichSampling = true, double distillationWeight = 1) -> void
+*REMOVED*AiDotNet.MetaLearning.Options.ContextMetaRLOptions<T, TInput, TOutput>.NumAttentionHeads.get -> int
+*REMOVED*AiDotNet.MetaLearning.Options.ContextMetaRLOptions<T, TInput, TOutput>.NumAttentionHeads.set -> void
+*REMOVED*AiDotNet.MetaLearning.Options.ContextMetaRLOptions<T, TInput, TOutput>.ModulationStrength.get -> double
+*REMOVED*AiDotNet.MetaLearning.Options.ContextMetaRLOptions<T, TInput, TOutput>.ModulationStrength.set -> void
+*REMOVED*AiDotNet.MetaLearning.Options.ContextMetaRLOptions<T, TInput, TOutput>.AttentionTemperature.get -> double
+*REMOVED*AiDotNet.MetaLearning.Options.ContextMetaRLOptions<T, TInput, TOutput>.AttentionTemperature.set -> void
+*REMOVED*override AiDotNet.MetaLearning.Algorithms.NPAlgorithm<T, TInput, TOutput>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+*REMOVED*override AiDotNet.MetaLearning.Algorithms.ANPAlgorithm<T, TInput, TOutput>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+*REMOVED*override AiDotNet.MetaLearning.Algorithms.TETNPAlgorithm<T, TInput, TOutput>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+override AiDotNet.MetaLearning.Algorithms.NeuralProcessBase<T, TInput, TOutput>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
