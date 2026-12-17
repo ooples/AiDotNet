@@ -123,9 +123,10 @@ public sealed class RT2ActionTokenizer<T>
             );
 
         var tokens = new int[ActionDim];
+        var values = ConversionsHelper.ToDoubles<T>(continuousAction.ToArray());
         for (int d = 0; d < ActionDim; d++)
         {
-            double value = _numOps.ToDouble(continuousAction[d]);
+            double value = values[d];
             tokens[d] = TokenIdOffset + ValueToBin(value, d);
         }
         return tokens;
@@ -145,9 +146,10 @@ public sealed class RT2ActionTokenizer<T>
             );
 
         var tokens = new int[ActionDim];
+        var values = ConversionsHelper.ToDoubles<T>(continuousAction.ToArray());
         for (int d = 0; d < ActionDim; d++)
         {
-            double value = _numOps.ToDouble(continuousAction[d]);
+            double value = values[d];
             tokens[d] = TokenIdOffset + ValueToBin(value, d);
         }
         return tokens;
@@ -175,11 +177,12 @@ public sealed class RT2ActionTokenizer<T>
             );
 
         var tokens = new int[expected];
+        var values = ConversionsHelper.ToDoubles<T>(horizonAction.ToArray());
         for (int t = 0; t < horizon; t++)
         {
             for (int d = 0; d < ActionDim; d++)
             {
-                double value = _numOps.ToDouble(horizonAction[t * ActionDim + d]);
+                double value = values[t * ActionDim + d];
                 tokens[t * ActionDim + d] = TokenIdOffset + ValueToBin(value, d);
             }
         }
@@ -200,13 +203,12 @@ public sealed class RT2ActionTokenizer<T>
                 nameof(tokenIds)
             );
 
-        var action = new Tensor<T>([ActionDim]);
+        var values = new double[ActionDim];
         for (int d = 0; d < ActionDim; d++)
         {
-            double value = TokenToValue(tokenIds[d], d);
-            action[d] = _numOps.FromDouble(value);
+            values[d] = TokenToValue(tokenIds[d], d);
         }
-        return action;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), [ActionDim]);
     }
 
     /// <summary>
@@ -229,16 +231,15 @@ public sealed class RT2ActionTokenizer<T>
                 nameof(tokenIds)
             );
 
-        var action = new Tensor<T>([horizon, ActionDim]);
+        var values = new double[expected];
         for (int t = 0; t < horizon; t++)
         {
             for (int d = 0; d < ActionDim; d++)
             {
-                double value = TokenToValue(tokenIds[t * ActionDim + d], d);
-                action[t * ActionDim + d] = _numOps.FromDouble(value);
+                values[t * ActionDim + d] = TokenToValue(tokenIds[t * ActionDim + d], d);
             }
         }
-        return action;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), [horizon, ActionDim]);
     }
 
     /// <summary>Returns true when the supplied token ID falls in this tokenizer's action-bin range.</summary>

@@ -161,10 +161,12 @@ public partial class StyleTTS<T>
 
     private static double[,] ToMatrix(Tensor<T> tensor, INumericOperations<T> ops)
     {
+        if (tensor.Rank != 2) throw new ArgumentException("Expected a matrix.", nameof(tensor));
         int rows = tensor.Shape[0], columns = tensor.Shape[1];
         var m = new double[rows, columns];
-        for (int i = 0; i < rows; i++)
-            for (int j = 0; j < columns; j++) m[i, j] = ops.ToDouble(tensor[i, j]);
+        var flat = new double[rows * columns];
+        ConversionsHelper.ToDoubles<T>(tensor.ToArray(), flat);
+        Buffer.BlockCopy(flat, 0, m, 0, flat.Length * sizeof(double));
         return m;
     }
 
@@ -194,10 +196,10 @@ public partial class StyleTTS<T>
 
     private Tensor<T> FromMatrix(double[,] m)
     {
-        var t = new Tensor<T>(new[] { m.GetLength(0), m.GetLength(1) });
-        for (int i = 0; i < m.GetLength(0); i++)
-            for (int j = 0; j < m.GetLength(1); j++) t[i, j] = NumOps.FromDouble(m[i, j]);
-        return t;
+        // A double[,] is stored row-major, the tensor's own order.
+        var flat = new double[m.Length];
+        Buffer.BlockCopy(m, 0, flat, 0, flat.Length * sizeof(double));
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(flat), new[] { m.GetLength(0), m.GetLength(1) });
     }
 
     /// <summary>The aligner's soft attention <c>[L, F]</c> (softmax over the frames of each phoneme's energies, the start
@@ -216,7 +218,8 @@ public partial class StyleTTS<T>
     {
         int mels = mel.Shape[0], frames = mel.Shape[1], output = (int)Math.Floor(frames * scale);
         output = output / 2 * 2;
-        var result = new Tensor<T>(new[] { mels, output });
+        var input = ConversionsHelper.ToDoubles<T>(mel.ToArray());
+        var values = new double[mels * output];
         int full = (int)Math.Floor(frames * scale);
         double ratio = (double)frames / full;
         for (int j = 0; j < output; j++)
@@ -225,9 +228,9 @@ public partial class StyleTTS<T>
             int left = Math.Min((int)Math.Floor(source), frames - 1), right = Math.Min(left + 1, frames - 1);
             double w = source - left;
             for (int m = 0; m < mels; m++)
-                result[m, j] = NumOps.FromDouble((1 - w) * NumOps.ToDouble(mel[m, left]) + w * NumOps.ToDouble(mel[m, right]));
+                values[m * output + j] = (1 - w) * input[m * frames + left] + w * input[m * frames + right];
         }
-        return result;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), new[] { mels, output });
     }
 
     /// <summary>Everything a step reads that its trained modules do not produce; null when the segment is too short.</summary>
@@ -386,8 +389,10 @@ public partial class StyleTTS<T>
                 int tokens = _options.VocabSize, length = p.Ids.Length;
                 var passLogits = pass.Logits ?? throw new InvalidOperationException("Alignment logits are required.");
                 var logits = Engine.TensorSlice(passLogits, new[] { 0, 0 }, new[] { length, tokens });
-                var selection = new Tensor<T>(new[] { length, tokens });
-                for (int i = 0; i < length; i++) selection[i, p.Ids[i]] = NumOps.FromDouble(-1.0 / length);
+                var selectionValues = new T[length * tokens];
+                var weight = NumOps.FromDouble(-1.0 / length);
+                for (int i = 0; i < length; i++) selectionValues[i * tokens + p.Ids[i]] = weight;
+                var selection = new Tensor<T>(selectionValues, new[] { length, tokens });
                 var s2s = Engine.ReduceSum(Engine.TensorMultiply(Engine.TensorLogSoftmax(logits, axis: -1), selection), new[] { 0, 1 }, keepDims: false);
                 var mono = MeanAbsolute(
                     pass.Soft ?? throw new InvalidOperationException("Soft alignment is required."),
@@ -405,13 +410,15 @@ public partial class StyleTTS<T>
             int length = p.Ids.Length;
             if (length > 2)
             {
-                var target = new Tensor<T>(new[] { length - 2 });
+                var originalHard = p.OriginalHard ?? throw new InvalidOperationException("The original alignment is required.");
+                var targetValues = new double[length - 2];
                 for (int i = 1; i < length - 1; i++)
                 {
                     double sum = 0;
-                    for (int f = 0; f < p.OriginalHard!.GetLength(1); f++) sum += p.OriginalHard[i, f];
-                    target[i - 1] = NumOps.FromDouble(sum);
+                    for (int f = 0; f < originalHard.GetLength(1); f++) sum += originalHard[i, f];
+                    targetValues[i - 1] = sum;
                 }
+                var target = new Tensor<T>(ConversionsHelper.FromDoubles<T>(targetValues), new[] { length - 2 });
                 loss = Engine.TensorAdd(loss, MeanAbsolute(Engine.TensorSlice(pass.Durations!, new[] { 1 }, new[] { length - 2 }), target));
             }
             var f0Real = p.RealF0!;

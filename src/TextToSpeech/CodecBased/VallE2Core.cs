@@ -115,9 +115,9 @@ internal sealed class VallE2Core<T>
         void Linear(BiasFreeLinearLayer<T> layer)
         {
             double bound = 1 / Math.Sqrt(layer.InputSize);
-            var values = new Vector<T>(layer.InputSize * layer.OutputSize);
-            for (int i = 0; i < values.Length; i++) values[i] = NumOps.FromDouble((2 * random.NextDouble() - 1) * bound);
-            layer.SetParameters(values);
+            var draws = new double[layer.InputSize * layer.OutputSize];
+            for (int i = 0; i < draws.Length; i++) draws[i] = (2 * random.NextDouble() - 1) * bound;
+            layer.SetParameters(Vector<T>.Wrap(ConversionsHelper.FromDoubles<T>(draws)));
         }
         foreach (var table in new[] { ArTextEmbedding, ArCodeEmbedding, ArTextPositions, ArCodePositions, NarTextEmbedding,
                      NarCodeIds, NarTextPositions, NarCodePositions })
@@ -169,10 +169,10 @@ internal sealed class VallE2Core<T>
         var y = _engine.TensorAdd(groupEmbeddings, ArCodePositions.Forward(Range(0, codeLength)));
         var xy = _engine.TensorConcatenate(new[] { x, y }, 0);
         int total = textLength + codeLength;
-        var mask = new Tensor<T>(new[] { total, total });
+        var maskValues = new T[total * total];
         var blocked = NumOps.FromDouble(-1e9);
-        for (int i = 0; i < total; i++)
-            for (int j = i + 1; j < total; j++) mask[i, j] = blocked;
+        for (int i = 0; i + 1 < total; i++) maskValues.AsSpan(i * total + i + 1, total - i - 1).Fill(blocked);
+        var mask = new Tensor<T>(maskValues, new[] { total, total });
         var hidden = ArDecoder.Forward(xy, null, mask, training, random);
         var states = _engine.TensorSlice(hidden, new[] { textLength, 0 }, new[] { codeLength, d });           // [groups+1, d]
         var slots = GroupPrediction is null ? states : _engine.Reshape(GroupPrediction.Forward(states), new[] { codeLength * g, d });
@@ -208,10 +208,11 @@ internal sealed class VallE2Core<T>
         {
             var logits = ArLogits(text, codes, training: false, random);
             int last = logits.Shape[0] - 1, vocabulary = logits.Shape[2];
+            var lastValues = ConversionsHelper.ToDoubles<T>(
+                _engine.TensorSlice(logits, new[] { last, 0, 0 }, new[] { 1, logits.Shape[1], vocabulary }).ToArray());
             for (int slot = 0; slot < g; slot++)
             {
-                var row = new double[vocabulary];
-                for (int v = 0; v < vocabulary; v++) row[v] = NumOps.ToDouble(logits[last, slot, v]);
+                var row = lastValues.AsSpan(slot * vocabulary, vocabulary).ToArray();
                 var probabilities = Softmax(row);
                 int code = Nucleus(probabilities, topP, random);
                 // r = 1/K Σ_{k=0}^{K} 1[c_t' = c_{t'−k}] over the codes so far (the k = 0 term is the code itself).
@@ -344,11 +345,13 @@ internal sealed class VallE2Core<T>
         for (int stage = 1; stage < c.Codebooks; stage++)
         {
             var logits = NarLogits(text, prompt, codes, stage, training: false, random);
+            int vocabulary = logits.Shape[1];
+            var values = ConversionsHelper.ToDoubles<T>(logits.ToArray());
             for (int t = 0; t < frames; t++)
             {
                 int best = 0;
-                for (int v = 1; v < logits.Shape[1]; v++)
-                    if (NumOps.ToDouble(logits[t, v]) > NumOps.ToDouble(logits[t, best])) best = v;
+                for (int v = 1; v < vocabulary; v++)
+                    if (values[t * vocabulary + v] > values[t * vocabulary + best]) best = v;
                 codes[t, stage] = best;
             }
         }
@@ -358,9 +361,12 @@ internal sealed class VallE2Core<T>
     private Tensor<T> CrossEntropySum(Tensor<T> logits, int[] targets)
     {
         var logProbabilities = _engine.TensorLogSoftmax(logits, axis: -1);
-        var selection = new Tensor<T>(logits._shape);
+        int vocabulary = logits.Shape[1];
+        var selectionValues = new T[logits.Shape[0] * vocabulary];
+        var minusOne = NumOps.FromDouble(-1.0);
         for (int t = 0; t < targets.Length; t++)
-            if (targets[t] >= 0) selection[t, targets[t]] = NumOps.FromDouble(-1.0);
+            if (targets[t] >= 0) selectionValues[t * vocabulary + targets[t]] = minusOne;
+        var selection = new Tensor<T>(selectionValues, logits._shape);
         return _engine.ReduceSum(_engine.TensorMultiply(logProbabilities, selection), new[] { 0, 1 }, keepDims: false);
     }
 }

@@ -244,7 +244,7 @@ internal sealed class CodeHiFiGan<T>
             }
             var kept = runs.Count > 2 ? runs.Skip(1).Take(runs.Count - 2).ToList() : runs;
             var logDurations = LogDurations(kept.Select(r => r.Code).ToArray(), random);
-            var targets = new Tensor<T>(new[] { kept.Count }, new Vector<T>(kept.Select(r => NumOps.FromDouble(Math.Log(r.Count + 1))).ToArray()));
+            var targets = new Tensor<T>(new[] { kept.Count }, Vector<T>.Wrap(ConversionsHelper.FromDoubles<T>(kept.Select(r => Math.Log(r.Count + 1)).ToArray())));
             var difference = _engine.TensorSubtract(logDurations, targets);
             durationLoss = _engine.TensorMultiplyScalar(_engine.ReduceSum(_engine.TensorMultiply(difference, difference), null, false),
                 NumOps.FromDouble(1.0 / kept.Count));
@@ -270,7 +270,8 @@ internal sealed class CodeHiFiGan<T>
     {
         var log = LogDurations(units);
         var frames = new int[units.Count];
-        for (int i = 0; i < frames.Length; i++) frames[i] = Math.Max(1, (int)Math.Round(Math.Exp(NumOps.ToDouble(log[i])) - 1, MidpointRounding.ToEven));
+        var values = ConversionsHelper.ToDoubles<T>(log.ToArray());
+        for (int i = 0; i < frames.Length; i++) frames[i] = Math.Max(1, (int)Math.Round(Math.Exp(values[i]) - 1, MidpointRounding.ToEven));
         return frames;
     }
 
@@ -294,10 +295,11 @@ internal sealed class CodeHiFiGan<T>
         if (durationPrediction)
         {
             var durations = Durations(units);
-            var index = new Tensor<int>(new[] { durations.Sum() });
+            var repeated = new int[durations.Sum()];
             int at = 0;
             for (int i = 0; i < durations.Length; i++)
-                for (int r = 0; r < durations[i]; r++) index[at++] = i;
+                for (int r = 0; r < durations[i]; r++) repeated[at++] = i;
+            var index = new Tensor<int>(repeated, new[] { repeated.Length });
             rows = _engine.TensorIndexSelect(rows, index, 0);
             if (pitchRows is not null) pitchRows = _engine.TensorIndexSelect(pitchRows, index, 0);
             if (styleRows is not null) styleRows = _engine.TensorIndexSelect(styleRows, index, 0);

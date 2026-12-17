@@ -285,9 +285,10 @@ public abstract partial class VallEModelBase<T> : TtsModelBase<T>, ICodecTts<T>
     protected int[] ToIds(Tensor<T> tensor, string name)
     {
         var ids = new int[tensor.Length];
+        var values = ConversionsHelper.ToDoubles<T>(tensor.ToArray());
         for (int i = 0; i < ids.Length; i++)
         {
-            ids[i] = (int)Math.Round(NumOps.ToDouble(tensor[i]));
+            ids[i] = (int)Math.Round(values[i]);
             if (ids[i] < 0 || ids[i] >= _options.VocabSize)
                 throw new ArgumentOutOfRangeException(name, $"{GetType().Name}'s token ids lie in [0, {_options.VocabSize}).");
         }
@@ -333,10 +334,11 @@ public abstract partial class VallEModelBase<T> : TtsModelBase<T>, ICodecTts<T>
                 throw new ArgumentException($"Expected codec tokens [frames, {codebooks}].", name);
             int frames = tokens.Shape[0];
             var codes = new int[frames, codebooks];
+            var values = ConversionsHelper.ToDoubles<T>(tokens.ToArray());
             for (int f = 0; f < frames; f++)
                 for (int q = 0; q < codebooks; q++)
                 {
-                    codes[f, q] = (int)Math.Round(NumOps.ToDouble(tokens[f, q]));
+                    codes[f, q] = (int)Math.Round(values[f * codebooks + q]);
                     if (codes[f, q] < 0 || codes[f, q] >= _options.CodebookSize)
                         throw new ArgumentOutOfRangeException(name, $"Codec tokens lie in [0, {_options.CodebookSize}).");
                 }
@@ -541,9 +543,11 @@ public abstract partial class VallEModelBase<T> : TtsModelBase<T>, ICodecTts<T>
     {
         if (tokens is null) throw new ArgumentNullException(nameof(tokens));
         if (tokens.Rank != 2) throw new ArgumentException("Expected codes [frames, codebooks].", nameof(tokens));
-        var codes = new int[tokens.Shape[1], tokens.Shape[0]];
+        int books = tokens.Shape[1];
+        var codes = new int[books, tokens.Shape[0]];
+        var values = ConversionsHelper.ToDoubles<T>(tokens.ToArray());
         for (int f = 0; f < tokens.Shape[0]; f++)
-            for (int q = 0; q < tokens.Shape[1]; q++) codes[q, f] = (int)Math.Round(NumOps.ToDouble(tokens[f, q]));
+            for (int q = 0; q < books; q++) codes[q, f] = (int)Math.Round(values[f * books + q]);
         return DecodeCodes(codes);
     }
 

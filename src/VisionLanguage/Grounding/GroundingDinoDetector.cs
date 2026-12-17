@@ -59,13 +59,15 @@ internal sealed class GroundingDinoDetector<T>
     /// <summary>The official transform: images in 0..1 normalized by the options' mean and deviation (ImageNet's).</summary>
     public Tensor<T> Normalize(Tensor<T> images)
     {
-        var mean = new Tensor<T>(new[] { 1, 3, 1, 1 });
-        var scale = new Tensor<T>(new[] { 1, 3, 1, 1 });
+        var meanValues = new double[3];
+        var scaleValues = new double[3];
         for (int c = 0; c < 3; c++)
         {
-            mean[0, c, 0, 0] = NumOps.FromDouble(Options.ImageMean[c]);
-            scale[0, c, 0, 0] = NumOps.FromDouble(1.0 / Options.ImageStd[c]);
+            meanValues[c] = Options.ImageMean[c];
+            scaleValues[c] = 1.0 / Options.ImageStd[c];
         }
+        var mean = new Tensor<T>(ConversionsHelper.FromDoubles<T>(meanValues), new[] { 1, 3, 1, 1 });
+        var scale = new Tensor<T>(ConversionsHelper.FromDoubles<T>(scaleValues), new[] { 1, 3, 1, 1 });
         var shape = images._shape;
         return _engine.TensorMultiply(_engine.TensorSubtract(images, _engine.TensorBroadcastTo(mean, shape)), _engine.TensorBroadcastTo(scale, shape));
     }
