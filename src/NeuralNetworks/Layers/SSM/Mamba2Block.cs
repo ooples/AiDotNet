@@ -69,9 +69,11 @@ public partial class Mamba2Block<T> : LayerBase<T>, IShapeContract, IStreamingSt
     private bool _carriesState;
 
     [AiDotNet.Attributes.Scratch]
+    [AiDotNet.Attributes.KeepsActivation("Streaming state: the next streaming inference forward resumes the recurrence from it.")]
     private Tensor<T>? _carriedSsdState;     // [batch, innerDim, stateDim]
 
     [AiDotNet.Attributes.Scratch]
+    [AiDotNet.Attributes.KeepsActivation("Streaming state: the next streaming inference forward prepends it to its causal convolution input.")]
     private Tensor<T>? _carriedConvTail;     // [batch, convKernelSize - 1, innerDim]
 
     bool IStreamingStateLayer.CarriesState

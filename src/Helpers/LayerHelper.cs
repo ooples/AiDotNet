@@ -11892,21 +11892,8 @@ public static partial class LayerHelper<T>
         => CreateDefaultSPLADELayers(vocabSize: vocabSize, embeddingDimension: embeddingDimension, maxSequenceLength: maxSequenceLength, numLayers: numLayers, numHeads: numHeads, feedForwardDim: feedForwardDim);
 
     /// <summary>
-    /// Creates default layers for a Matryoshka Representation Learning (MRL) model.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateDefaultMRLLayers(
-        int vocabSize = 30522,
-        int maxEmbeddingDimension = 1536,
-        int maxSequenceLength = 512,
-        int numLayers = 12,
-        int numHeads = 12,
-        int feedForwardDim = 3072)
-        => CreateDefaultMRLLayers(
-            vocabSize, maxEmbeddingDimension, maxSequenceLength,
-            numLayers, numHeads, feedForwardDim, hiddenDimension: 768);
-
-    /// <summary>
-    /// Creates a Matryoshka (MRL) embedding stack whose encoder is <paramref name="hiddenDimension"/> wide.
+    /// Creates default layers for a Matryoshka Representation Learning (MRL) model whose encoder is
+    /// <paramref name="hiddenDimension"/> wide.
     /// </summary>
     /// <param name="vocabSize">Vocabulary size.</param>
     /// <param name="maxEmbeddingDimension">The widest nested embedding; the final projection's output width.</param>
@@ -11916,13 +11903,13 @@ public static partial class LayerHelper<T>
     /// <param name="feedForwardDim">Feed-forward width of each encoder layer.</param>
     /// <param name="hiddenDimension">Encoder width.</param>
     public static IEnumerable<ILayer<T>> CreateDefaultMRLLayers(
-        int vocabSize,
-        int maxEmbeddingDimension,
-        int maxSequenceLength,
-        int numLayers,
-        int numHeads,
-        int feedForwardDim,
-        int hiddenDimension)
+        int vocabSize = 30522,
+        int maxEmbeddingDimension = 1536,
+        int maxSequenceLength = 512,
+        int numLayers = 12,
+        int numHeads = 12,
+        int feedForwardDim = 3072,
+        int hiddenDimension = 768)
     {
         // 1. Base Encoder. hiddenDimension is the encoder width; it was hard-coded to BERT-base's 768.
         yield return new EmbeddingLayer<T>(vocabSize, hiddenDimension);
