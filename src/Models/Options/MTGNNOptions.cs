@@ -89,6 +89,7 @@ public class MTGNNOptions<T> : TimeSeriesRegressionOptions<T>
         UsePredefinedGraph = other.UsePredefinedGraph;
         UseSubgraphSampling = other.UseSubgraphSampling;
         SubgraphSize = other.SubgraphSize;
+        GraphTanhAlpha = other.GraphTanhAlpha;
         NumSamples = other.NumSamples;
     }
 
@@ -230,15 +231,27 @@ public class MTGNNOptions<T> : TimeSeriesRegressionOptions<T>
     public bool UseSubgraphSampling { get; set; } = false;
 
     /// <summary>
-    /// Gets or sets the size of sampled subgraphs.
+    /// Gets or sets how many neighbours each node keeps in the learned graph (the reference <c>subgraph_size</c>, k).
     /// </summary>
-    /// <value>The subgraph size, defaulting to 20.</value>
+    /// <value>Defaults to 20, as in the reference code.</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> When using subgraph sampling, how many nodes to
-    /// include in each training batch. Smaller = faster but noisier gradients.
+    /// <para><b>For Beginners:</b> The graph learner scores every pair of nodes, then each node keeps only its
+    /// k strongest connections and drops the rest (Wu et al. 2020, eqs. 5-6). Smaller k gives a sparser graph.
+    /// When k is at least the number of nodes, every connection is kept.
     /// </para>
     /// </remarks>
     public int SubgraphSize { get; set; } = 20;
+
+    /// <summary>
+    /// Gets or sets the saturation rate alpha of the graph learner's tanh activations.
+    /// </summary>
+    /// <value>Defaults to 3, the reference <c>tanhalpha</c>.</value>
+    /// <remarks>
+    /// <para>The graph learner computes M_i = tanh(alpha (E_i Theta_i + b_i)) and
+    /// A = ReLU(tanh(alpha (M1 M2^T - M2 M1^T))) (Wu et al. 2020, eqs. 1-3). A larger alpha saturates the
+    /// tanh sooner, pushing the learned edge weights toward 0 or 1.</para>
+    /// </remarks>
+    public double GraphTanhAlpha { get; set; } = 3.0;
 
     /// <summary>
     /// Gets or sets the number of samples for uncertainty estimation.

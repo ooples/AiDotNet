@@ -28540,3 +28540,23 @@ AiDotNet.Models.Options.GeneticAlgorithmOptimizerOptions<T, TInput, TOutput>.Max
 AiDotNet.Models.Options.GeneticAlgorithmOptimizerOptions<T, TInput, TOutput>.MaxGenerationsWithoutImprovement.set -> void
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultMQCNNLayers(int lookbackWindow = 168, int forecastHorizon = 24, int numFeatures = 1, int numQuantiles = 3, int encoderChannels = 64, int decoderChannels = 32, int numEncoderLayers = 4, int numDecoderLayers = 2, double dropout = 0.2) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultMQCNNLayers(int lookbackWindow = 168, int forecastHorizon = 24, int numFeatures = 1, int numQuantiles = 3, int encoderChannels = 64, int decoderChannels = 32, int numEncoderLayers = 4, int numDecoderLayers = 2, double dropout = 0.2, int kernelSize = 3) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*AiDotNet.Models.Options.CSDIOptions<T>.BetaSchedule.get -> string!
+AiDotNet.Models.Options.CSDIOptions<T>.BetaSchedule.get -> AiDotNet.Enums.BetaSchedule
+*REMOVED*AiDotNet.Models.Options.TSDiffOptions<T>.BetaSchedule.get -> string!
+AiDotNet.Models.Options.TSDiffOptions<T>.BetaSchedule.get -> AiDotNet.Enums.BetaSchedule
+AiDotNet.Models.Options.MTGNNOptions<T>.GraphTanhAlpha.get -> double
+AiDotNet.Models.Options.MTGNNOptions<T>.GraphTanhAlpha.set -> void
+AiDotNet.Enums.GraphConvolutionKind
+AiDotNet.Enums.GraphConvolutionKind.Chebyshev = 0 -> AiDotNet.Enums.GraphConvolutionKind
+AiDotNet.Enums.GraphConvolutionKind.FirstOrder = 1 -> AiDotNet.Enums.GraphConvolutionKind
+*REMOVED*AiDotNet.Finance.Graph.STGNN<T>.GraphConvType.get -> string!
+AiDotNet.Finance.Graph.STGNN<T>.GraphConvType.get -> AiDotNet.Enums.GraphConvolutionKind
+*REMOVED*AiDotNet.Models.Options.STGNNOptions<T>.GraphConvType.get -> string!
+AiDotNet.Models.Options.STGNNOptions<T>.GraphConvType.get -> AiDotNet.Enums.GraphConvolutionKind
+AiDotNet.Models.Options.STGNNOptions<T>.ChebyshevOrder.get -> int
+AiDotNet.Models.Options.STGNNOptions<T>.ChebyshevOrder.set -> void
+*REMOVED*AiDotNet.Models.Options.DeepStateOptions<T>.StateDimension.get -> int
+*REMOVED*AiDotNet.Models.Options.DeepStateOptions<T>.StateDimension.set -> void
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultDeepStateLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int lookbackWindow = 168, int forecastHorizon = 24, int numFeatures = 1, int stateDimension = 40, int hiddenDimension = 50, int numRnnLayers = 2, double dropout = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultDeepStateLayers(int lookbackWindow = 168, int forecastHorizon = 24, int numFeatures = 1, int stateDimension = 40, int hiddenDimension = 50, int numRnnLayers = 2, double dropout = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultDeepStateLayers(int latentDimension = 6, int hiddenDimension = 50, int numRnnLayers = 2, double dropout = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!

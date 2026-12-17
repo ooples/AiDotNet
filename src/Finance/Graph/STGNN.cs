@@ -52,7 +52,7 @@ namespace AiDotNet.Finance.Graph;
 ///
 /// <b>STGNN Architecture:</b>
 /// - ST-Conv Blocks: Sandwich structure (Temporal-Spatial-Temporal) for deep ST learning
-/// - Graph Convolution: Chebyshev spectral convolution for efficient neighbor aggregation
+/// - Graph Convolution: Chebyshev spectral or first-order convolution over the normalized adjacency (STGCN)
 /// - Gated Units: Control information flow between spatial and temporal paths
 /// - Residual Connections: Enable training of deep networks
 ///
@@ -115,6 +115,9 @@ public partial class STGNN<T> : ForecastingModelBase<T>
     // Not readonly: a checkpoint restore replaces the graph (and what is derived from it) rather than
     // copying into a constructor-built tensor that may be absent or shaped for a different NumNodes.
     private Tensor<T>? _adjacencyMatrix;
+    /// <summary>The Chebyshev coefficients theta_0 .. theta_{K-1} (STGCN eq. 5); empty for the first-order convolution.</summary>
+    [TrainableParameter]
+    private Tensor<T>? _chebyshevCoefficients;
     private readonly Random _random;
     #endregion
 
@@ -131,7 +134,8 @@ public partial class STGNN<T> : ForecastingModelBase<T>
     private int _numSpatialLayers;
     private int _numTemporalLayers;
     private int _numSamples;
-    private string _graphConvType;
+    private GraphConvolutionKind _graphConvType;
+    private int _chebyshevOrder;
     private bool _useGatedFusion;
     private bool _useResidualConnections;
     #endregion
@@ -194,7 +198,7 @@ public partial class STGNN<T> : ForecastingModelBase<T>
     /// <para><b>For Beginners:</b> The method for aggregating neighbor information.
     /// </para>
     /// </remarks>
-    public string GraphConvType => _graphConvType;
+    public GraphConvolutionKind GraphConvType => _graphConvType;
 
     /// <summary>
     /// Gets the number of samples for uncertainty estimation.
@@ -253,11 +257,18 @@ public partial class STGNN<T> : ForecastingModelBase<T>
         _numTemporalLayers = _options.NumTemporalLayers;
         _numSamples = _options.NumSamples;
         _graphConvType = _options.GraphConvType;
+        _chebyshevOrder = _options.ChebyshevOrder;
+        if (_graphConvType != GraphConvolutionKind.Chebyshev && _graphConvType != GraphConvolutionKind.FirstOrder)
+            throw new ArgumentOutOfRangeException(nameof(options), $"Unknown graph convolution {_graphConvType}.");
+        if (_chebyshevOrder < 1)
+            throw new ArgumentOutOfRangeException(nameof(options), "ChebyshevOrder must be at least 1.");
         _useGatedFusion = _options.UseGatedFusion;
         _useResidualConnections = _options.UseResidualConnections;
 
         RequireAdjacencyNodeCount(adjacencyMatrix, _numNodes, nameof(adjacencyMatrix));
-        _adjacencyMatrix = adjacencyMatrix ?? ProximityAdjacency(_numNodes, rowNormalize: true);
+        // The default graph has no self-loops (STGCN's W_mask): the convolution adds them where its form calls for them.
+        _adjacencyMatrix = adjacencyMatrix ?? DefaultAdjacency(_numNodes);
+        InitializeChebyshevCoefficients();
         _random = LayerInitializationSeedScope.CreateComponentRandom(_options.Seed);
     }
 
@@ -300,11 +311,18 @@ public partial class STGNN<T> : ForecastingModelBase<T>
         _numTemporalLayers = _options.NumTemporalLayers;
         _numSamples = _options.NumSamples;
         _graphConvType = _options.GraphConvType;
+        _chebyshevOrder = _options.ChebyshevOrder;
+        if (_graphConvType != GraphConvolutionKind.Chebyshev && _graphConvType != GraphConvolutionKind.FirstOrder)
+            throw new ArgumentOutOfRangeException(nameof(options), $"Unknown graph convolution {_graphConvType}.");
+        if (_chebyshevOrder < 1)
+            throw new ArgumentOutOfRangeException(nameof(options), "ChebyshevOrder must be at least 1.");
         _useGatedFusion = _options.UseGatedFusion;
         _useResidualConnections = _options.UseResidualConnections;
 
         RequireAdjacencyNodeCount(adjacencyMatrix, _numNodes, nameof(adjacencyMatrix));
-        _adjacencyMatrix = adjacencyMatrix ?? ProximityAdjacency(_numNodes, rowNormalize: true);
+        // The default graph has no self-loops (STGCN's W_mask): the convolution adds them where its form calls for them.
+        _adjacencyMatrix = adjacencyMatrix ?? DefaultAdjacency(_numNodes);
+        InitializeChebyshevCoefficients();
         _random = LayerInitializationSeedScope.CreateComponentRandom(_options.Seed);
 
         InitializeLayers();
@@ -435,7 +453,7 @@ public partial class STGNN<T> : ForecastingModelBase<T>
                 { "HiddenDimension", _hiddenDimension },
                 { "NumSpatialLayers", _numSpatialLayers },
                 { "NumTemporalLayers", _numTemporalLayers },
-                { "GraphConvType", _graphConvType },
+                { "GraphConvType", _graphConvType.ToString() },
                 { "UseGatedFusion", _useGatedFusion },
                 { "UseResidualConnections", _useResidualConnections },
                 { "NumSamples", _numSamples },
@@ -673,18 +691,57 @@ public partial class STGNN<T> : ForecastingModelBase<T>
         return flattened;
     }
 
+    /// <summary>The proximity graph used when none is given, without its self-loops.</summary>
+    private Tensor<T> DefaultAdjacency(int numNodes)
+    {
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        return ArenaOwnership.Owned(Engine.TensorSubtract(ProximityAdjacency(numNodes, rowNormalize: false), Engine.TensorEye<T>(numNodes)));
+    }
+
     /// <summary>
-    /// Applies graph convolution using the adjacency matrix.
+    /// theta = [1/2, 1/2, 0, ...]: with lambda_max = 2, theta_0 T_0 + theta_1 T_1 = (I + D^-1/2 A D^-1/2) / 2, an even
+    /// mix of each node and its normalized neighbourhood (STGCN eq. 6 with theta = theta_0 = -theta_1). Order 1 starts
+    /// as the identity.
+    /// </summary>
+    private void InitializeChebyshevCoefficients()
+    {
+        if (_graphConvType != GraphConvolutionKind.Chebyshev)
+        {
+            _chebyshevCoefficients = null;
+            return;
+        }
+
+        var initial = new T[_chebyshevOrder];
+        if (_chebyshevOrder == 1)
+        {
+            initial[0] = NumOps.One;
+        }
+        else
+        {
+            initial[0] = NumOps.FromDouble(0.5);
+            initial[1] = NumOps.FromDouble(0.5);
+        }
+
+        _chebyshevCoefficients = new Tensor<T>(new[] { _chebyshevOrder }, new Vector<T>(initial));
+    }
+
+    /// <summary>
+    /// Applies the spatial graph convolution of <see cref="GraphConvType"/> to the node features [numNodes, width].
     /// </summary>
     /// <param name="nodeFeatures">Node feature tensor.</param>
     /// <returns>Aggregated features after graph convolution.</returns>
     /// <remarks>
-    /// <para><b>For Beginners:</b> Graph convolution aggregates information from neighbors:
-    /// h'_i = sum_j(A_ij * h_j)
-    ///
-    /// Each node's new features are a weighted average of its neighbors' features,
-    /// where weights come from the adjacency matrix.
-    /// </para>
+    /// <para><b>For Beginners:</b> Graph convolution aggregates information from neighbors, after normalizing the
+    /// adjacency by the node degrees so a busy node is not scaled up by how many neighbours it has:</para>
+    /// <list type="bullet">
+    /// <item><description>First order (STGCN eq. 7): H' = D~^-1/2 (A + I) D~^-1/2 H.</description></item>
+    /// <item><description>Chebyshev (eq. 5): H' = sum_k theta_k T_k(L~) H, with T_0 = I, T_1 = L~,
+    /// T_k = 2 L~ T_{k-1} - T_{k-2} and L~ = -D^-1/2 A D^-1/2 (the scaled Laplacian with lambda_max = 2).</description></item>
+    /// </list>
+    /// <para>The normalized operator is rebuilt from the current adjacency on every call, so a restored or replaced
+    /// graph is always the one used. Every step on the node features is an engine op, so gradients reach the layers
+    /// below and the Chebyshev coefficients.</para>
     /// </remarks>
     private Tensor<T> ApplyGraphConvolution(Tensor<T> nodeFeatures)
     {
@@ -697,13 +754,47 @@ public partial class STGNN<T> : ForecastingModelBase<T>
         if (featuresPerNode * _numNodes != totalSize)
             return nodeFeatures; // Can't reshape, return unchanged
 
-        // Graph convolution H' = A H. The previous manual triple-loop + fresh
-        // new Tensor<T> detached the autodiff graph right before the loss and
-        // zeroed every gradient. Express it as a tape-aware matmul against the
-        // constant adjacency so gradients flow back through the layer stack.
-        var adj = Engine.Reshape(_adjacencyMatrix.Contiguous(), new[] { _numNodes, _numNodes });
         var hMat = Engine.Reshape(nodeFeatures, new[] { _numNodes, featuresPerNode });
-        var conv = Engine.TensorMatMul(adj, hMat);                       // A H
+        var square = new[] { _numNodes, _numNodes };
+        Tensor<T> conv;
+        if (_graphConvType == GraphConvolutionKind.FirstOrder || _chebyshevCoefficients is null)
+        {
+            Tensor<T> propagation;
+            using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+            {
+                var adjacency = Engine.Reshape(_adjacencyMatrix.Contiguous(), square);
+                propagation = SymmetricNormalizedAdjacency(Engine.TensorAdd(adjacency, Engine.TensorEye<T>(_numNodes)));
+            }
+
+            conv = Engine.TensorMatMul(propagation, hMat);
+        }
+        else
+        {
+            Tensor<T> scaledLaplacian;
+            using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+            {
+                scaledLaplacian = Engine.TensorNegate(SymmetricNormalizedAdjacency(Engine.Reshape(_adjacencyMatrix.Contiguous(), square)));
+            }
+
+            // T_0 H = H, T_1 H = L~ H, T_k H = 2 L~ T_{k-1} H - T_{k-2} H.
+            T two = NumOps.FromDouble(2.0);
+            var previous = hMat;
+            conv = Engine.TensorMultiply(hMat, Engine.TensorNarrow(_chebyshevCoefficients, 0, 0, 1));
+            if (_chebyshevOrder > 1)
+            {
+                var current = Engine.TensorMatMul(scaledLaplacian, hMat);
+                conv = Engine.TensorAdd(conv, Engine.TensorMultiply(current, Engine.TensorNarrow(_chebyshevCoefficients, 0, 1, 1)));
+                for (int k = 2; k < _chebyshevOrder; k++)
+                {
+                    var next = Engine.TensorSubtract(
+                        Engine.TensorMultiplyScalar(Engine.TensorMatMul(scaledLaplacian, current), two), previous);
+                    conv = Engine.TensorAdd(conv, Engine.TensorMultiply(next, Engine.TensorNarrow(_chebyshevCoefficients, 0, k, 1)));
+                    previous = current;
+                    current = next;
+                }
+            }
+        }
+
         return Engine.Reshape(conv, nodeFeatures._shape);
     }
     #endregion

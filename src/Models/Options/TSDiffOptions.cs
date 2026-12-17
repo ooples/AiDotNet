@@ -194,15 +194,17 @@ public class TSDiffOptions<T> : TimeSeriesRegressionOptions<T>
     /// <summary>
     /// Gets or sets the noise schedule type.
     /// </summary>
-    /// <value>The beta schedule, defaulting to "linear".</value>
+    /// <value>Defaults to <see cref="AiDotNet.Enums.BetaSchedule.Linear"/>.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> How noise levels change across steps:
-    /// - "linear": Uniform increase
-    /// - "cosine": Smoother, often better for generation
-    /// - "quadratic": Faster increase at the end
+    /// - <see cref="AiDotNet.Enums.BetaSchedule.Linear"/>: uniform increase from BetaStart to BetaEnd (default)
+    /// - <see cref="AiDotNet.Enums.BetaSchedule.ScaledLinear"/>: <c>linspace(sqrt(BetaStart), sqrt(BetaEnd), n)^2</c>,
+    ///   slower at the start and faster at the end
+    /// - <see cref="AiDotNet.Enums.BetaSchedule.SquaredCosine"/>: the cosine schedule of Nichol and Dhariwal (2021),
+    ///   often better for generation; BetaStart and BetaEnd are not used
     /// </para>
     /// </remarks>
-    public string BetaSchedule { get; set; } = "linear";
+    public AiDotNet.Enums.BetaSchedule BetaSchedule { get; set; } = AiDotNet.Enums.BetaSchedule.Linear;
 
     /// <summary>
     /// Gets or sets the number of samples for uncertainty estimation.

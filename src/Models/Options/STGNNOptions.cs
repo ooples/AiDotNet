@@ -1,3 +1,4 @@
+using AiDotNet.Enums;
 using System;
 
 namespace AiDotNet.Models.Options;
@@ -83,6 +84,7 @@ public class STGNNOptions<T> : TimeSeriesRegressionOptions<T>
         NumSpatialLayers = other.NumSpatialLayers;
         NumTemporalLayers = other.NumTemporalLayers;
         GraphConvType = other.GraphConvType;
+        ChebyshevOrder = other.ChebyshevOrder;
         TemporalKernelSize = other.TemporalKernelSize;
         UseGatedFusion = other.UseGatedFusion;
         DropoutRate = other.DropoutRate;
@@ -159,18 +161,29 @@ public class STGNNOptions<T> : TimeSeriesRegressionOptions<T>
     public int NumTemporalLayers { get; set; } = 2;
 
     /// <summary>
-    /// Gets or sets the type of graph convolution to use.
+    /// Gets or sets the graph convolution the spatial layer applies.
     /// </summary>
-    /// <value>The graph convolution type, defaulting to "chebyshev".</value>
+    /// <value>Defaults to <see cref="GraphConvolutionKind.Chebyshev"/>.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> How to aggregate neighbor information:
-    /// - "chebyshev": Uses Chebyshev polynomials (spectral, efficient)
-    /// - "gcn": Standard Graph Convolutional Network (simple, popular)
-    /// - "gat": Graph Attention (learns which neighbors matter more)
-    /// - "diffusion": Bidirectional diffusion (captures directed flow)
+    /// - <see cref="GraphConvolutionKind.Chebyshev"/>: a learned Chebyshev polynomial filter of order
+    ///   <see cref="ChebyshevOrder"/> over the normalized graph Laplacian (STGCN eq. 5)
+    /// - <see cref="GraphConvolutionKind.FirstOrder"/>: D~^-1/2 (A + I) D~^-1/2 H, the first-order graph
+    ///   convolution (STGCN eq. 7)
+    /// Either way the adjacency is normalized first, so a node with many neighbours is not scaled by its degree.
     /// </para>
     /// </remarks>
-    public string GraphConvType { get; set; } = "chebyshev";
+    public GraphConvolutionKind GraphConvType { get; set; } = GraphConvolutionKind.Chebyshev;
+
+    /// <summary>
+    /// Gets or sets the order K of the Chebyshev filter (the number of polynomial terms, T_0 .. T_{K-1}).
+    /// </summary>
+    /// <value>Defaults to 3, the reference STGCN kernel size Ks. Must be at least 1.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> A filter of order K mixes in neighbours up to K - 1 hops away. Only read when
+    /// <see cref="GraphConvType"/> is <see cref="GraphConvolutionKind.Chebyshev"/>.</para>
+    /// </remarks>
+    public int ChebyshevOrder { get; set; } = 3;
 
     /// <summary>
     /// Gets or sets the kernel size for temporal convolutions.
