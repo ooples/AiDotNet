@@ -688,12 +688,13 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
                 var matrix = ConversionsHelper.ConvertToMatrix<T, TInput>(kv.Value.Features);
                 var ids = new List<string>(matrix.Rows);
                 using var sha = System.Security.Cryptography.SHA256.Create();
-                // Every row's features as consecutive doubles; each row's 8-byte doubles are hashed on their own.
-                var allBytes = ConversionsHelper.ToDoubleBytes<T>(matrix.AsSpan());
-                int rowBytes = matrix.Columns * sizeof(double);
+                // Each row's features as consecutive 8-byte doubles, converted one row at a time so the scratch
+                // memory stays proportional to the row width.
+                var values = matrix.AsSpan();
+                int columns = matrix.Columns;
                 for (int r = 0; r < matrix.Rows; r++)
                 {
-                    ids.Add(Convert.ToBase64String(sha.ComputeHash(allBytes, r * rowBytes, rowBytes)));
+                    ids.Add(Convert.ToBase64String(sha.ComputeHash(ConversionsHelper.ToDoubleBytes<T>(values.Slice(r * columns, columns)))));
                 }
 
                 result[kv.Key] = ids;

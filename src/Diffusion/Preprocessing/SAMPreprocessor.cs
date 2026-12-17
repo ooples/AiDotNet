@@ -54,8 +54,12 @@ public class SAMPreprocessor<T> : DiffusionPreprocessorBase<T>
         var result = new Tensor<T>(new[] { batch, 3, height, width });
         int channels = shape[1];
         int plane = height * width;
-        var input = ConversionsHelper.ToDoubles<T>(data.Contiguous().AsSpan());
-        var colors = new double[batch * 3 * plane];
+        var source = data.Contiguous();
+        var output = result.AsWritableSpan();
+        // Only channel 0 is read, one row at a time; scratch stays proportional to the width.
+        var row = new double[width];
+        var above = new double[width];
+        var color = new double[width];
 
         for (int b = 0; b < batch; b++)
         {
@@ -66,14 +70,15 @@ public class SAMPreprocessor<T> : DiffusionPreprocessorBase<T>
 
             for (int h = 0; h < height; h++)
             {
+                (row, above) = (above, row);
+                ConversionsHelper.ToDoubles<T>(source.AsSpan().Slice(inputPlane + h * width, width), row);
                 for (int w = 0; w < width; w++)
                 {
                     if (labels[h, w] != 0) continue;
 
                     // Check if this pixel is similar to its left and top neighbors
-                    int at = inputPlane + h * width + w;
-                    bool mergeLeft = w > 0 && Math.Abs(input[at] - input[at - 1]) < _edgeThreshold;
-                    bool mergeTop = h > 0 && Math.Abs(input[at] - input[at - width]) < _edgeThreshold;
+                    bool mergeLeft = w > 0 && Math.Abs(row[w] - row[w - 1]) < _edgeThreshold;
+                    bool mergeTop = h > 0 && Math.Abs(row[w] - above[w]) < _edgeThreshold;
 
                     if (mergeLeft && labels[h, w - 1] != 0)
                     {
@@ -91,20 +96,18 @@ public class SAMPreprocessor<T> : DiffusionPreprocessorBase<T>
             }
 
             // Map labels to deterministic colors
-            for (int h = 0; h < height; h++)
+            int[] multipliers = { 47, 83, 127 };
+            for (int c = 0; c < 3; c++)
             {
-                for (int w = 0; w < width; w++)
+                for (int h = 0; h < height; h++)
                 {
-                    int label = labels[h, w];
-                    int pixel = h * width + w;
-                    colors[(b * 3) * plane + pixel] = (label * 47 % 256) / 255.0;
-                    colors[(b * 3 + 1) * plane + pixel] = (label * 83 % 256) / 255.0;
-                    colors[(b * 3 + 2) * plane + pixel] = (label * 127 % 256) / 255.0;
+                    for (int w = 0; w < width; w++)
+                        color[w] = (labels[h, w] * multipliers[c] % 256) / 255.0;
+                    ConversionsHelper.FromDoubles<T>(color, output.Slice((b * 3 + c) * plane + h * width, width));
                 }
             }
         }
 
-        ConversionsHelper.FromDoubles<T>(colors, result.AsWritableSpan());
         return result;
     }
 }
