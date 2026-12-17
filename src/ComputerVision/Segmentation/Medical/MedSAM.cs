@@ -379,6 +379,7 @@ internal static class MedSAMTraining
     /// </summary>
     internal static Tensor<T> Loss<T>(IEngine engine, SamNetwork<T> network, SamPredictor<T> predictor, Tensor<T> image, Tensor<T> box, Tensor<T> target)
     {
+        var ops = MathHelper.GetNumericOperations<T>();
         int h = image.Shape[2], w = image.Shape[3];
         var (rh, rw) = predictor.ResizedSize(h, w);
         var corners = box.Contiguous().Cast<double>().ToArray();
