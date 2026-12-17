@@ -1,4 +1,4 @@
-using AiDotNet.Interfaces;
+﻿using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 using AiDotNet.Validation;
 
@@ -80,12 +80,16 @@ public class NTMOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOptions<
     #region Required Properties
 
     /// <summary>
-    /// Gets or sets the meta-model (controller network) to be trained. This is the only required property.
+    /// Gets or sets the meta-model the meta-learner contract requires. This is the only required property.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// The meta-model acts as the controller that processes inputs and generates
-    /// read/write keys for memory operations.
+    /// The NTM does <b>not</b> use this model for predictions and does not train it. Its controller (the network
+    /// that reads the inputs and read vectors and emits the memory keys, erase/add vectors and outputs) is built from
+    /// <see cref="ControllerType"/> and <see cref="ControllerHiddenSize"/> and is fed the raw inputs, as in Graves et
+    /// al. (2014) and Santoro et al. (2016). The meta-model is kept only because every meta-learner is constructed
+    /// around one (it identifies the learner on save, load and clone). Any model with the task's input and output
+    /// types will do; its parameters stay unchanged by training.
     /// </para>
     /// </remarks>
     public IFullModel<T, TInput, TOutput> MetaModel { get; set; }
@@ -269,7 +273,7 @@ public class NTMOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOptions<
     /// <summary>
     /// Initializes a new instance of the NTMOptions class with the required meta-model.
     /// </summary>
-    /// <param name="metaModel">The controller network to be trained (required).</param>
+    /// <param name="metaModel">The meta-model the meta-learner contract requires; not used as the controller and not trained.</param>
     /// <exception cref="ArgumentNullException">Thrown when metaModel is null.</exception>
     public NTMOptions(IFullModel<T, TInput, TOutput> metaModel)
     {

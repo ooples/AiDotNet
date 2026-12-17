@@ -1,4 +1,4 @@
-using AiDotNet.Interfaces;
+﻿using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 using AiDotNet.Validation;
 
@@ -79,9 +79,11 @@ public class MetaLoRAOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOpt
     public double ScalingAlpha { get; set; } = 1.0;
 
     /// <summary>
-    /// Standard deviation for initializing the low-rank basis vectors. Default: 0.01.
+    /// Standard deviation of each entry of the initial low-rank basis vectors. Default: 0, which uses
+    /// 1 / sqrt(paramDim) so every basis vector starts with unit norm in expectation and the first inner step
+    /// already changes the model's output.
     /// </summary>
-    public double BasisInitStdDev { get; set; } = 0.01;
+    public double BasisInitStdDev { get; set; } = 0.0;
 
     /// <summary>Creates options for meta-learning <paramref name="metaModel"/>, with the default settings.</summary>
     /// <param name="metaModel">The model whose parameters are meta-learned.</param>

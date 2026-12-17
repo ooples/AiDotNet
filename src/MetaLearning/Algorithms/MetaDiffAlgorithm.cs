@@ -1,4 +1,4 @@
-using AiDotNet.Attributes;
+﻿using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
@@ -181,7 +181,7 @@ public partial class MetaDiffAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
             var noisedDelta = AddNoise(targetDelta, noise, t);
 
             // Step 4: Compute task conditioning
-            var taskCondition = ComputeTaskCondition(task.SupportInput);
+            var taskCondition = ComputeTaskCondition(baseParams, task);
 
             // Step 5: Predict noise
             var predictedNoise = PredictNoise(noisedDelta, taskCondition, t);
@@ -223,7 +223,7 @@ public partial class MetaDiffAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
         var baseParams = ParamModel.GetParameters();
 
         // Compute task conditioning from support set
-        var taskCondition = ComputeTaskCondition(task.SupportInput);
+        var taskCondition = ComputeTaskCondition(baseParams, task);
 
         // Run full denoising inference
         var denoisedDelta = RunDenoisingInference(taskCondition, _algoOptions.SamplingSteps);
@@ -255,12 +255,31 @@ public partial class MetaDiffAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
     }
 
     /// <summary>
+    /// The labeled-support features the generator is conditioned on: the support-loss gradient at the base
+    /// parameters, sampled at <paramref name="count"/> evenly strided coordinates. MetaDiff (Zhang et al. 2024)
+    /// conditions its denoiser on this gradient; support inputs alone carry no label information, so a generator
+    /// conditioned on them returns the same classifier however the support set is labeled.
+    /// </summary>
+    private Vector<T> SupportGradientFeatures(Vector<T> baseParams, IMetaLearningTask<T, TInput, TOutput> task, int count)
+    {
+        ParamModel.SetParameters(baseParams);
+        var gradient = ComputeGradients(MetaModel, task.SupportInput, task.SupportOutput);
+        ParamModel.SetParameters(baseParams);
+        int length = Math.Min(count, gradient.Length);
+        if (length == 0) return new Vector<T>(0);
+        int stride = Math.Max(1, gradient.Length / length);
+        return Engine.TensorSlice(
+            Tensor<T>.FromVector(gradient.GetSubVector(0, length * stride), new[] { length, stride }),
+            new[] { 0, 0 }, new[] { length, 1 }).ToVector();
+    }
+
+    /// <summary>
     /// Computes task conditioning vector from support features.
     /// </summary>
-    private Vector<T> ComputeTaskCondition(TInput supportInput)
+    private Vector<T> ComputeTaskCondition(Vector<T> baseParams, IMetaLearningTask<T, TInput, TOutput> task)
     {
-        var features = ConvertToVector(MetaModel.Predict(supportInput));
         int featureDim = Math.Min(_paramDim, 64);
+        var features = SupportGradientFeatures(baseParams, task, featureDim);
         var condition = new Vector<T>(_condDim);
 
         if (features == null) return condition;
@@ -406,7 +425,7 @@ public partial class MetaDiffAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
             var noise = SampleGaussianArray(_compressedDim);
 
             var noised = AddNoise(targetDelta, noise, t);
-            var cond = ComputeTaskCondition(task.SupportInput);
+            var cond = ComputeTaskCondition(baseParams, task);
             var pred = PredictNoise(noised, cond, t);
             losses.Add(MeanSquaredDifference(noise, pred));
         }

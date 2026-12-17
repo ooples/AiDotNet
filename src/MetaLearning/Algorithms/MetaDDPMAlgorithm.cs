@@ -1,4 +1,4 @@
-using AiDotNet.Attributes;
+﻿using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
@@ -192,7 +192,7 @@ public partial class MetaDDPMAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
             var targetDelta = ComputeTargetDelta(baseParams, task);
 
             // Task conditioning
-            var condition = ComputeTaskCondition(task.SupportInput);
+            var condition = ComputeTaskCondition(baseParams, task);
 
             // Sample timestep and noise
             int t = RandomGenerator.Next(_numTimesteps);
@@ -246,7 +246,7 @@ public partial class MetaDDPMAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
         var baseParams = ParamModel.GetParameters();
         ParamModel.SetParameters(baseParams);
 
-        var condition = ComputeTaskCondition(task.SupportInput);
+        var condition = ComputeTaskCondition(baseParams, task);
         var generated = SampleDDPM(condition, _algoOptions.SamplingSteps);
         var adaptedParams = ApplyCompressedDelta(baseParams, generated);
 
@@ -311,10 +311,29 @@ public partial class MetaDDPMAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
         return delta;
     }
 
-    private Vector<T> ComputeTaskCondition(TInput supportInput)
+    /// <summary>
+    /// The labeled-support features the generator is conditioned on: the support-loss gradient at the base
+    /// parameters, sampled at <paramref name="count"/> evenly strided coordinates. MetaDiff (Zhang et al. 2024)
+    /// conditions its denoiser on this gradient; support inputs alone carry no label information, so a generator
+    /// conditioned on them returns the same classifier however the support set is labeled.
+    /// </summary>
+    private Vector<T> SupportGradientFeatures(Vector<T> baseParams, IMetaLearningTask<T, TInput, TOutput> task, int count)
     {
-        var features = ConvertToVector(MetaModel.Predict(supportInput));
+        ParamModel.SetParameters(baseParams);
+        var gradient = ComputeGradients(MetaModel, task.SupportInput, task.SupportOutput);
+        ParamModel.SetParameters(baseParams);
+        int length = Math.Min(count, gradient.Length);
+        if (length == 0) return new Vector<T>(0);
+        int stride = Math.Max(1, gradient.Length / length);
+        return Engine.TensorSlice(
+            Tensor<T>.FromVector(gradient.GetSubVector(0, length * stride), new[] { length, stride }),
+            new[] { 0, 0 }, new[] { length, 1 }).ToVector();
+    }
+
+    private Vector<T> ComputeTaskCondition(Vector<T> baseParams, IMetaLearningTask<T, TInput, TOutput> task)
+    {
         int featureDim = Math.Min(_paramDim, MaxFeatureDim);
+        var features = SupportGradientFeatures(baseParams, task, featureDim);
         var condition = new Vector<T>(_condDim);
         if (features == null) return condition;
 
@@ -405,7 +424,7 @@ public partial class MetaDDPMAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
             var eps = SampleGaussian(_compressedDim);
 
             var noised = AddNoise(target, eps, t);
-            var cond = ComputeTaskCondition(task.SupportInput);
+            var cond = ComputeTaskCondition(baseParams, task);
             var pred = PredictNoise(noised, cond, t, useEma: false);
             losses.Add(MeanSquaredDifference(eps, pred));
         }

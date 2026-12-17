@@ -1,4 +1,4 @@
-using AiDotNet.Attributes;
+﻿using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
@@ -115,7 +115,10 @@ public partial class MetaLoRABankAlgorithm<T, TInput, TOutput> : MetaLearnerBase
         // Initialize module bank: each module has rank basis vectors of length paramDim
         int moduleSize = _rank * _paramDim;
         _moduleBank = new Vector<T>(_bankSize * moduleSize);
-        double initScale = 0.01;
+        // Entries N(0, 1 / paramDim): every basis vector has unit norm in expectation, so a module (the mean of its
+        // rank vectors) moves theta by an O(1) step. A fixed 0.01 made the adapted delta ~1e-2 * sqrt(paramDim / rank)
+        // smaller than that and adaptation left the predictions unchanged.
+        double initScale = 1.0 / Math.Sqrt(_paramDim);
         for (int i = 0; i < _moduleBank.Length; i++)
             _moduleBank[i] = NumOps.FromDouble(SampleNormal() * initScale);
 
@@ -142,6 +145,7 @@ public partial class MetaLoRABankAlgorithm<T, TInput, TOutput> : MetaLearnerBase
         var metaGradients = new List<Vector<T>>();
         var baseParams = ParamModel.GetParameters();
         var moduleUsageCounts = new int[_bankSize];
+        var bankGradients = new List<Vector<T>>();
         T loadBalanceWeight = NumOps.FromDouble(_algoOptions.LoadBalanceRegularization);
 
         foreach (var task in taskBatch.Tasks)
@@ -177,19 +181,26 @@ public partial class MetaLoRABankAlgorithm<T, TInput, TOutput> : MetaLearnerBase
             var totalLoss = NumOps.Add(queryLoss, NumOps.Multiply(loadBalanceWeight, loadBalanceLoss));
             losses.Add(totalLoss);
 
-            metaGradients.Add(ClipGradients(ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput)));
+            // First-order meta-gradients at the adapted weights: d/dtheta = g and, since the delta is
+            // sum_k w_k * mean_r B[idx_k, r], d/dB[idx_k, r] = (w_k / rank) * g for the selected modules.
+            var queryGradient = ClipGradients(ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput));
+            metaGradients.Add(queryGradient);
+            bankGradients.Add(ModuleBankGradient(selectedIndices, currentWeights, queryGradient));
         }
 
-        // Outer loop: update base params
+        // Outer loop: update the base params and the module bank with their gradients
         ParamModel.SetParameters(baseParams);
         if (metaGradients.Count > 0)
         {
-            var avgGrad = AverageVectors(metaGradients);
-            ParamModel.SetParameters(ApplyOuterGradients(baseParams, avgGrad, _algoOptions.OuterLearningRate));
+            var updated = ApplyOuterGradients(
+                _algoOptions.OuterLearningRate,
+                (baseParams, AverageVectors(metaGradients)),
+                (_moduleBank, AverageVectors(bankGradients)));
+            ParamModel.SetParameters(updated[0]);
+            _moduleBank = updated[1];
         }
 
-        // Update module bank and gating network via SPSA
-        UpdateAuxiliaryParamsSPSA(taskBatch, ref _moduleBank, _algoOptions.OuterLearningRate * 0.1, ComputeBankLoss);
+        // The top-K gate is not differentiable in its scores; it is updated by SPSA on the batch loss.
         UpdateAuxiliaryParamsSPSA(taskBatch, ref _gatingParams, _algoOptions.OuterLearningRate, ComputeBankLoss);
 
         return ComputeMean(losses);
@@ -333,6 +344,31 @@ public partial class MetaLoRABankAlgorithm<T, TInput, TOutput> : MetaLearnerBase
     {
         var g = fullGrad.Length == _paramDim ? fullGrad : fullGrad.GetSubVector(0, _paramDim);
         return Engine.TensorMatMul(moduleMeans, Tensor<T>.FromVector(g, new[] { _paramDim, 1 })).ToVector();
+    }
+
+    /// <summary>
+    /// d delta / d B contracted with the query gradient: (w_k / rank) * g in every row of each selected module,
+    /// zero elsewhere, laid out like the bank ([bankSize, rank, paramDim] flattened).
+    /// </summary>
+    private Vector<T> ModuleBankGradient(int[] selectedIndices, Vector<T> weights, Vector<T> gradient)
+    {
+        var g = gradient.Length == _paramDim ? gradient : gradient.GetSubVector(0, _paramDim);
+        // perModule[m] = sum of w_k / rank over the selected positions k holding module m.
+        var selection = Engine.TensorEquals(
+            Engine.TensorBroadcastTo(
+                Engine.Reshape(new Tensor<int>(selectedIndices, new[] { selectedIndices.Length }).Cast<T>(), new[] { selectedIndices.Length, 1 }),
+                new[] { selectedIndices.Length, _bankSize }),
+            Engine.TensorBroadcastTo(Engine.Reshape(Engine.TensorArange<T>(0, _bankSize, 1), new[] { 1, _bankSize }),
+                new[] { selectedIndices.Length, _bankSize }));
+        var perModule = Engine.TensorMatMul(
+            Tensor<T>.FromVector(Engine.Divide(weights, NumOps.FromDouble(_rank)), new[] { 1, selectedIndices.Length }),
+            selection).ToVector();
+        var perRow = Engine.TensorMatMul(
+            Tensor<T>.FromVector(perModule, new[] { _bankSize, 1 }),
+            Tensor<T>.FromVector(Engine.Fill(_rank, NumOps.One), new[] { 1, _rank })).ToVector();
+        return Engine.TensorMatMul(
+            Tensor<T>.FromVector(perRow, new[] { _bankSize * _rank, 1 }),
+            Tensor<T>.FromVector(g, new[] { 1, _paramDim })).ToVector();
     }
 
     private Vector<T> AddVectors(Vector<T> a, Vector<T> b)
