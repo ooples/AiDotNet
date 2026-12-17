@@ -140,7 +140,7 @@ public partial class OneFormer<T> : Common.PanopticSegmentationBase<T>
 
         // The base resolves height/width/channels/options.NumClasses/native-mode from the architecture.
         // OneFormer keeps its own class-axis-1 loss default, which the base does not know about.
-        : base(architecture, optimizer, lossFunction ?? new CrossEntropyWithLogitsLoss<T>(classAxis: 1),
+        : base(architecture, optimizer, Common.IgnoreIndexCrossEntropyLoss<T>.Resolve(lossFunction, options.IgnoreIndex, options.NumClasses) ?? new CrossEntropyWithLogitsLoss<T>(classAxis: 1),
                options.NumClasses, Math.Max(1, options.NumClasses / 3), options.NumClasses - Math.Max(1, options.NumClasses / 3))
     {
         options.Validate();

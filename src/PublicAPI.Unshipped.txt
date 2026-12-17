@@ -29155,3 +29155,5 @@ override AiDotNet.ComputerVision.Segmentation.Medical.MedSAM<T>.DefaultWeightDec
 *REMOVED*AiDotNet.ComputerVision.Segmentation.Medical.MedSAMOptions.DecoderDim.set -> void
 *REMOVED*override AiDotNet.ComputerVision.Segmentation.Medical.MedSAM<T>.GetOrCreateBaseOptimizer() -> AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 *REMOVED*override AiDotNet.ComputerVision.Segmentation.Medical.MedSAM<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Models.Options.PanopticSegmentationOptions.IgnoreIndex.get -> int?
+AiDotNet.Models.Options.PanopticSegmentationOptions.IgnoreIndex.set -> void

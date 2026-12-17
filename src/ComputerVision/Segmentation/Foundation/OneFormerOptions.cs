@@ -38,6 +38,7 @@ public class OneFormerOptions : PanopticSegmentationOptions
         NumClasses = other.NumClasses;
         NumQueries = other.NumQueries;
         DropRate = other.DropRate;
+        IgnoreIndex = other.IgnoreIndex;
         ModelSize = other.ModelSize;
         ChannelDimensions = other.ChannelDimensions?.ToArray();
         StageDepths = other.StageDepths?.ToArray();
