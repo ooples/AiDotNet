@@ -61,10 +61,10 @@ public class ETPNOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOptions
     /// <summary>Dimension of the embedding transform space. Default: 32.</summary>
     public int TransformDim { get; set; } = 32;
 
-    /// <summary>Number of transductive iterations using query feedback. Default: 3.</summary>
+    /// <summary>Number of inner steps whose transform reads the unlabeled query predictions. Default: 3.</summary>
     public int TransductiveIterations { get; set; } = 3;
 
-    /// <summary>How much query gradient information influences the transform. Default: 0.3.</summary>
+    /// <summary>Weight of the unlabeled query-prediction embedding in the transform (query labels are never read). Default: 0.3.</summary>
     public double QueryInfluenceWeight { get; set; } = 0.3;
 
     /// <summary>Regularization on the learned transform parameters. Default: 0.01.</summary>

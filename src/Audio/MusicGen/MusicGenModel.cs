@@ -269,13 +269,16 @@ public partial class MusicGenModel<T> : AudioNeuralNetworkBase<T>, IAudioGenerat
         var ids = _tokenizer.Encode(text ?? throw new ArgumentNullException(nameof(text)));
         int length = Math.Min(ids.Length, _options.MaxTextLength);
         var tensor = new Tensor<T>(new[] { length });
+        var idValues = new double[length];
         for (int i = 0; i < length; i++)
         {
             if (ids[i] >= _options.TextVocabularySize)
                 throw new ArgumentException($"T5's tokenizer produced id {ids[i]}, beyond the text encoder's {_options.TextVocabularySize} " +
                     "embedding rows; set TextVocabularySize to at least 32100.", nameof(text));
-            tensor[i] = NumOps.FromDouble(ids[i]);
+            idValues[i] = ids[i];
         }
+
+        ConversionsHelper.FromDoubles<T>(idValues, tensor.AsWritableSpan());
         return tensor;
     }
 

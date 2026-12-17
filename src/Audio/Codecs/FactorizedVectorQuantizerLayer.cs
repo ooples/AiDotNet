@@ -157,15 +157,14 @@ public sealed partial class FactorizedVectorQuantizerLayer<T> : LayerBase<T>, IR
         var similarity = Engine.TensorMatMul(Normalize(Rows(projected)), Engine.TensorTranspose(Normalize(_codebooks[q])));   // [T, bins]
         var arg = Engine.TensorArgMax(similarity, 1);
         var codes = new int[projected.Shape[2]];
-        for (int i = 0; i < codes.Length; i++) codes[i] = arg[i];
+        arg.ToArray().AsSpan(0, codes.Length).CopyTo(codes);
         return codes;
     }
 
     // The code vectors [1, M, T] of codes: rows of the codebook (on the tape, so the codebook loss trains it).
     private Tensor<T> Lookup(int[] codes, int q)
     {
-        var index = new Tensor<int>(new[] { codes.Length });
-        for (int i = 0; i < codes.Length; i++) index[i] = codes[i];
+        var index = new Tensor<int>((int[])codes.Clone(), new[] { codes.Length });
         var rows = Engine.TensorIndexSelect(_codebooks[q], index, 0);                                         // [T, M]
         return Engine.Reshape(Engine.TensorTranspose(rows), new[] { 1, _codeDim, codes.Length });
     }

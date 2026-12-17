@@ -545,17 +545,19 @@ public partial class DiffusionResBlock<T> : LayerBase<T>, IShapeContract
     }
     private static void AddParams(List<T> list, ILayer<T> layer)
     {
-        var p = layer.GetParameters();
-        for (int i = 0; i < p.Length; i++)
-            list.Add(p[i]);
+        list.AddRange(layer.GetParameters().ToArray());
     }
 
     private static void SetParams(ILayer<T> layer, Vector<T> parameters, ref int idx)
     {
         var count = layer.GetParameters().Length;
         var sub = new Vector<T>(count);
-        for (int i = 0; i < count && idx < parameters.Length; i++)
-            sub[i] = parameters[idx++];
+        int copied = Math.Max(0, Math.Min(count, parameters.Length - idx));
+        if (copied > 0)
+        {
+            parameters.AsSpan().Slice(idx, copied).CopyTo(sub.AsWritableSpan());
+            idx += copied;
+        }
         layer.SetParameters(sub);
     }
 

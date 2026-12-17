@@ -111,13 +111,14 @@ public class ShuffleModelDP<T> : PrivacyMechanismBase<Dictionary<string, T[]>, T
         var privatized = new Dictionary<string, T[]>(model.Count);
         foreach (var kvp in clipped)
         {
-            var noisy = new T[kvp.Value.Length];
-            for (int i = 0; i < noisy.Length; i++)
+            var noise = new double[kvp.Value.Length];
+            for (int i = 0; i < noise.Length; i++)
             {
-                double noise = noiseScale * SeededNoiseTensors.NextStandardNormal(rng);
-                noisy[i] = NumOps.Add(kvp.Value[i], NumOps.FromDouble(noise));
+                noise[i] = noiseScale * SeededNoiseTensors.NextStandardNormal(rng);
             }
 
+            var noisy = ConversionsHelper.FromDoubles<T>(noise);
+            NumOps.Add(kvp.Value, noisy, noisy);
             privatized[kvp.Key] = noisy;
         }
 
@@ -345,14 +346,16 @@ public class ShuffleModelDP<T> : PrivacyMechanismBase<Dictionary<string, T[]>, T
         var privatized = new Dictionary<string, T[]>(model.Count);
         foreach (var kvp in clipped)
         {
-            var noisy = new T[kvp.Value.Length];
-            for (int i = 0; i < noisy.Length; i++)
+            var noise = new double[kvp.Value.Length];
+            for (int i = 0; i < noise.Length; i++)
             {
                 // Generate Laplace noise using inverse CDF: noise = -b * sign(u) * ln(1 - 2|u|) where u ~ Uniform(-0.5, 0.5)
                 double u = rng.NextDouble() - 0.5;
-                double noise = -scale * Math.Sign(u) * Math.Log(1.0 - 2.0 * Math.Abs(u));
-                noisy[i] = NumOps.Add(kvp.Value[i], NumOps.FromDouble(noise));
+                noise[i] = -scale * Math.Sign(u) * Math.Log(1.0 - 2.0 * Math.Abs(u));
             }
+
+            var noisy = ConversionsHelper.FromDoubles<T>(noise);
+            NumOps.Add(kvp.Value, noisy, noisy);
             privatized[kvp.Key] = noisy;
         }
 
