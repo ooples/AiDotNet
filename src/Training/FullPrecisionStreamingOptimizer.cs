@@ -207,17 +207,21 @@ internal abstract class FullPrecisionStreamingOptimizer<T>
             _moments[param] = moments;
         }
 
+        // Parameter and gradient converted once; each element is updated in double and the parameter is written
+        // back in one bulk copy (which also bumps its version once).
         Span<double> cur = stackalloc double[_momentCount];
         Span<double> next = stackalloc double[_momentCount];
+        var values = ConversionsHelper.ToDoubles<T>(param.ToArray());
+        var gradients = ConversionsHelper.ToDoubles<T>(grad.ToArray());
         for (int i = 0; i < length; i++)
         {
             for (int m = 0; m < _momentCount; m++) cur[m] = moments[m][i];
-            double p = _ops.ToDouble(param[i]);
-            double g = _ops.ToDouble(grad[i]);
-            double updated = UpdateElement(p, g, cur, next, i);
+            double updated = UpdateElement(values[i], gradients[i], cur, next, i);
             for (int m = 0; m < _momentCount; m++) moments[m][i] = next[m];
-            param[i] = _ops.FromDouble(updated);
+            values[i] = updated;
         }
+
+        param.CopyFromArray(ConversionsHelper.FromDoubles<T>(values));
     }
 
     /// <summary>Per-element update rule. Reads the current moments, writes the next moments,
