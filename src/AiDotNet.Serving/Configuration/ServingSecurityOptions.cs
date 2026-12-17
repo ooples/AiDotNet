@@ -41,6 +41,12 @@ public sealed class ServingSecurityOptions
     public ServingRateLimitingOptions RateLimiting { get; set; } = new();
 
     /// <summary>
+    /// Gets or sets where secrets are read from: <c>secret://env/NAME</c> and <c>secret://file/name</c> references
+    /// in any setting, and whether literal secrets are refused.
+    /// </summary>
+    public ServingSecretsOptions Secrets { get; set; } = new();
+
+    /// <summary>
     /// Validates every subsection and throws <see cref="InvalidOperationException"/> naming the first invalid
     /// setting.
     /// </summary>
@@ -56,5 +62,12 @@ public sealed class ServingSecurityOptions
         }
 
         RateLimiting.Validate($"{SectionName}:{nameof(RateLimiting)}");
+
+        if (Secrets is null)
+        {
+            throw new InvalidOperationException($"{SectionName}:{nameof(Secrets)} must be set.");
+        }
+
+        Secrets.Validate($"{SectionName}:{nameof(Secrets)}");
     }
 }

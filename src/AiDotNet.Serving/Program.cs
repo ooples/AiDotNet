@@ -31,6 +31,17 @@ public class Program
     {
         var builder = WebApplication.CreateBuilder(args);
 
+        // Secret references (secret://env/NAME, secret://file/name) are resolved before any setting is read, and
+        // the resolved values are layered over the configuration, so every consumer sees the secret itself.
+        var secretsOptions = new ServingSecretsOptions();
+        builder.Configuration.GetSection($"{ServingSecurityOptions.SectionName}:Secrets").Bind(secretsOptions);
+        var resolvedSecrets = new AiDotNet.Serving.Security.Secrets.ServingSecretResolver(secretsOptions)
+            .Resolve(builder.Configuration);
+        if (resolvedSecrets.Count > 0)
+        {
+            builder.Configuration.AddInMemoryCollection(resolvedSecrets);
+        }
+
         // The program-synthesis endpoints validate code and build syntax trees with TreeSitter, which left the core
         // package for the opt-in AiDotNet.CodeAnalysis.TreeSitter package (#2393). Register it as an application would.
         AiDotNet.ProgramSynthesis.Engines.CodeSyntaxProviders.Provider ??=
@@ -188,7 +199,8 @@ public class Program
                 // ServingSecurity:Jwt:TierClaimType "tier" match the token's own claim names.
                 options.MapInboundClaims = false;
 
-                byte[]? signingKey = jwtOptions.GetSigningKeyBytes();
+                // The current key and the previous keys still accepted during a rotation.
+                var signingKeys = jwtOptions.GetAllSigningKeyBytes();
                 options.TokenValidationParameters = new TokenValidationParameters
                 {
                     ValidateIssuer = true,
@@ -197,7 +209,9 @@ public class Program
                     ValidAudience = jwtOptions.Audience,
                     ValidateLifetime = true,
                     ValidateIssuerSigningKey = true,
-                    IssuerSigningKey = signingKey is null ? null : new SymmetricSecurityKey(signingKey)
+                    IssuerSigningKeys = signingKeys.Count == 0
+                        ? null
+                        : signingKeys.Select(key => (SecurityKey)new SymmetricSecurityKey(key)).ToList()
                 };
             });
         }

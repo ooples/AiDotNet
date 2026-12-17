@@ -83,6 +83,25 @@ updates, and run status and artifacts are limited to the creator, joined callers
 receive the model weights, so only callers whose tier may download the model artifact (Pro and up) or administrators
 can create runs.
 
+### Secrets
+
+Any setting can hold a secret reference instead of the secret: `secret://env/NAME` reads an environment variable, and
+`secret://file/name` reads `<FileDirectory>/name` (the Docker / Kubernetes secrets layout, for example `/run/secrets`).
+References are resolved once at startup. A reference that cannot be resolved stops the server with an error naming
+the setting, never the secret. Other stores (Key Vault, Vault, Secrets Manager) plug in as `ISecretProvider`
+implementations passed to `ServingSecretResolver`, or as standard ASP.NET Core configuration providers.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `ServingSecurity__Secrets__FileDirectory` | unset | Directory for `secret://file/...`; the file provider is off when unset |
+| `ServingSecurity__Secrets__MaxFileBytes` | `65536` | Largest secret file accepted |
+| `ServingSecurity__Secrets__RequireSecretReferences` | `false` | Refuse literal values in the secret settings (JWT signing keys, API key HMAC secrets, Stripe keys). Turn it on in production |
+
+**Key rotation.** Each verification secret has a list of previous values that are still accepted:
+`ServingSecurity__JwtAuthentication__PreviousSigningKeys__0`, `ServingSecurity__ApiKeys__HmacSecrets__N` (newest first)
+and `Stripe__PreviousWebhookSigningSecrets__0`. To rotate: make the new secret current, move the old one to the
+previous list, restart, and remove it once nothing signed with it is in flight (JWTs expired, Stripe rolled over).
+
 ### Rate Limiting
 
 Sliding-window limits per client IP address. A rejected request gets `429 Too Many Requests` and a `Retry-After`
