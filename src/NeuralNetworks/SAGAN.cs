@@ -77,17 +77,21 @@ public partial class SAGAN<T> : GenerativeAdversarialNetwork<T>
     public int NumClasses => _numClasses;
 
     /// <summary>
-    /// Gets or sets whether spectral normalization is used. Spectral normalization
-    /// (Miyato et al. 2018), used by SAGAN, constrains the Lipschitz constant of the
-    /// discriminator for training stability.
+    /// Gets whether the generator's and discriminator's weights are spectrally normalized (Miyato et al. 2018), as
+    /// set by <see cref="SAGANOptions.UseSpectralNormalization"/> when the networks were built. Spectral normalization
+    /// constrains the discriminator's Lipschitz constant and, in SAGAN, also conditions the generator.
     /// </summary>
-    public bool UseSpectralNormalization { get; set; }
+    public bool UseSpectralNormalization { get; }
 
     /// <summary>
-    /// Gets the indices of layers where self-attention is applied (Zhang et al. 2019
-    /// place self-attention at mid-level feature maps).
+    /// Gets the stages after which a self-attention block (Zhang et al. 2019) is placed: generator upsampling stage i
+    /// (0 is the first) and discriminator downsampling stage i (0 is the input convolution). A stage the network
+    /// does not have at its image size, or the generator's output stage, has no feature map to attend over and is
+    /// skipped.
     /// </summary>
     public int[] AttentionLayers => _attentionLayers;
+
+    private static readonly int[] DefaultAttentionLayers = [2, 3];
 
     /// <summary>
     /// Initializes a SAGAN with paper-faithful architectures built from the image
@@ -113,8 +117,10 @@ public partial class SAGAN<T> : GenerativeAdversarialNetwork<T>
         int[]? attentionLayers = null,
         ILossFunction<T>? lossFunction = null)
         : base(
-            CreateSAGANGeneratorArchitecture(latentSize, imageChannels, imageHeight, imageWidth, (options?.GeneratorChannels ?? 64)),
-            CreateSAGANDiscriminatorArchitecture(imageChannels, imageHeight, imageWidth, (options?.DiscriminatorChannels ?? 64)),
+            CreateSAGANGeneratorArchitecture(latentSize, imageChannels, imageHeight, imageWidth, options?.GeneratorChannels ?? 64,
+                options?.UseSpectralNormalization ?? true, attentionLayers ?? DefaultAttentionLayers),
+            CreateSAGANDiscriminatorArchitecture(imageChannels, imageHeight, imageWidth, options?.DiscriminatorChannels ?? 64,
+                options?.UseSpectralNormalization ?? true, attentionLayers ?? DefaultAttentionLayers),
             InputType.ThreeDimensional,
             generatorOptimizer: null,
             discriminatorOptimizer: null,
@@ -139,8 +145,8 @@ public partial class SAGAN<T> : GenerativeAdversarialNetwork<T>
         _imageWidth = imageWidth;
         _generatorChannels = _options.GeneratorChannels;
         _discriminatorChannels = _options.DiscriminatorChannels;
-        _attentionLayers = attentionLayers ?? [2, 3];
-        UseSpectralNormalization = true;
+        _attentionLayers = (int[])(attentionLayers ?? DefaultAttentionLayers).Clone();
+        UseSpectralNormalization = _options.UseSpectralNormalization;
     }
 
     /// <summary>
@@ -194,29 +200,32 @@ public partial class SAGAN<T> : GenerativeAdversarialNetwork<T>
     }
 
     /// <summary>
-    /// Builds the paper-faithful generator architecture: a 1D latent vector projected
-    /// by a dense layer, reshaped into a small spatial feature map, then upsampled by
-    /// transposed convolutions to the target image (Goodfellow 2014 §3, Radford 2015
-    /// §3 "the first layer … is just a matrix multiplication … reshaped into a
-    /// 4-dimensional tensor … the start of the convolution stack"; SAGAN keeps this
-    /// DCGAN backbone, Zhang et al. 2019).
+    /// Builds the generator (Zhang et al. 2019 on the DCGAN backbone of Radford et al. 2015, section 3): a dense
+    /// projection of the latent reshaped into a small feature map, then transposed convolutions that double it to the
+    /// image. The weights are spectrally normalized when <paramref name="spectralNormalization"/> is set, and a
+    /// <see cref="SelfAttention2DLayer{T}"/> follows each listed intermediate stage.
     /// </summary>
     private static NeuralNetworkArchitecture<T> CreateSAGANGeneratorArchitecture(
         int latentSize,
         int imageChannels,
         int imageHeight,
         int imageWidth,
-        int featureMaps)
+        int featureMaps,
+        bool spectralNormalization,
+        int[] attentionStages)
     {
+        ValidateAttentionStages(attentionStages);
         int targetSize = Math.Min(imageHeight, imageWidth);
-        int initialSpatialSize = ComputeInitialSpatialSize(targetSize);
+        int initialSpatialSize = BigGanArchitecture.InitialSpatialSize(targetSize);
         int initialChannels = featureMaps * 8;
         int initialFeatureMapSize = initialChannels * initialSpatialSize * initialSpatialSize;
 
         var layers = new List<ILayer<T>>
         {
             // Project & reshape the latent into the initial feature map.
-            new DenseLayer<T>(initialFeatureMapSize, (IActivationFunction<T>?)new IdentityActivation<T>()),
+            BigGanArchitecture.Normalized(
+                new FullyConnectedLayer<T>(latentSize, initialFeatureMapSize, (IActivationFunction<T>)new IdentityActivation<T>()),
+                spectralNormalization),
             new ReshapeLayer<T>([initialChannels, initialSpatialSize, initialSpatialSize]),
         };
 
@@ -225,7 +234,7 @@ public partial class SAGAN<T> : GenerativeAdversarialNetwork<T>
 
         // Each stage doubles the spatial dims (Deconv 4×4 stride 2 padding 1) and
         // halves channels; the final stage outputs imageChannels with Tanh.
-        while (currentSize < targetSize)
+        for (int stage = 0; currentSize < targetSize; stage++)
         {
             bool isFinal = currentSize * 2 >= targetSize;
             int nextChannels = isFinal ? imageChannels : currentChannels / 2;
@@ -233,18 +242,18 @@ public partial class SAGAN<T> : GenerativeAdversarialNetwork<T>
                 ? new TanhActivation<T>()
                 : new ReLUActivation<T>();
 
-            layers.Add(new DeconvolutionalLayer<T>(
-                outputDepth: nextChannels,
-                kernelSize: 4,
-                stride: 2,
-                padding: 1,
-                activationFunction: activation));
+            layers.Add(BigGanArchitecture.Normalized(
+                DeconvolutionalLayer<T>.WithInputDepth(currentChannels, nextChannels, kernelSize: 4, stride: 2, padding: 1,
+                    activationFunction: activation),
+                spectralNormalization));
 
             // BatchNorm on intermediate stages only (no normalization on the output
             // layer — paper Fig. 1 / §3 guideline).
             if (!isFinal)
             {
                 layers.Add(new BatchNormalizationLayer<T>());
+                if (Array.IndexOf(attentionStages, stage) >= 0)
+                    layers.Add(new SelfAttention2DLayer<T>(nextChannels));
             }
 
             currentChannels = nextChannels;
@@ -261,17 +270,20 @@ public partial class SAGAN<T> : GenerativeAdversarialNetwork<T>
     }
 
     /// <summary>
-    /// Builds the paper-faithful discriminator architecture: strided convolutions
-    /// (no pooling) downsample the image, BatchNorm after every conv except the input
-    /// layer, LeakyReLU(0.2) throughout, and a final conv collapses to a single LOGIT
-    /// (no sigmoid — BCE-with-logits is the criterion). Radford 2015 §3 guidelines.
+    /// Builds the discriminator: strided convolutions (no pooling) downsample the image, BatchNorm after every conv
+    /// except the input layer, LeakyReLU(0.2) throughout, and a final conv collapses to a single logit (Radford 2015
+    /// section 3). The weights are spectrally normalized when <paramref name="spectralNormalization"/> is set, and a
+    /// <see cref="SelfAttention2DLayer{T}"/> follows each listed downsampling stage (stage 0 is the input conv).
     /// </summary>
     private static NeuralNetworkArchitecture<T> CreateSAGANDiscriminatorArchitecture(
         int imageChannels,
         int imageHeight,
         int imageWidth,
-        int featureMaps)
+        int featureMaps,
+        bool spectralNormalization,
+        int[] attentionStages)
     {
+        ValidateAttentionStages(attentionStages);
         var layers = new List<ILayer<T>>();
 
         int targetSize = Math.Min(imageHeight, imageWidth);
@@ -279,38 +291,36 @@ public partial class SAGAN<T> : GenerativeAdversarialNetwork<T>
         int currentChannels = featureMaps;
 
         // First Conv: imageChannels → featureMaps, no BatchNorm on the input layer.
-        layers.Add(new ConvolutionalLayer<T>(
-            outputDepth: featureMaps,
-            kernelSize: 4,
-            stride: 2,
-            padding: 1,
-            activationFunction: new LeakyReLUActivation<T>(0.2)));
+        layers.Add(BigGanArchitecture.Normalized(
+            ConvolutionalLayer<T>.WithInputDepth(imageChannels, featureMaps, kernelSize: 4, stride: 2, padding: 1,
+                activationFunction: new LeakyReLUActivation<T>(0.2)),
+            spectralNormalization));
         currentSize /= 2;
+        if (Array.IndexOf(attentionStages, 0) >= 0)
+            layers.Add(new SelfAttention2DLayer<T>(featureMaps));
 
         // Strided-conv blocks (Conv → BatchNorm → LeakyReLU) until spatial dim is 4×4.
-        while (currentSize > 4)
+        for (int stage = 1; currentSize > 4; stage++)
         {
             int nextChannels = currentChannels * 2;
-            layers.Add(new ConvolutionalLayer<T>(
-                outputDepth: nextChannels,
-                kernelSize: 4,
-                stride: 2,
-                padding: 1,
-                activationFunction: new IdentityActivation<T>()));
+            layers.Add(BigGanArchitecture.Normalized(
+                ConvolutionalLayer<T>.WithInputDepth(currentChannels, nextChannels, kernelSize: 4, stride: 2, padding: 1,
+                    activationFunction: new IdentityActivation<T>()),
+                spectralNormalization));
             layers.Add(new BatchNormalizationLayer<T>());
             layers.Add(new ActivationLayer<T>((IActivationFunction<T>)new LeakyReLUActivation<T>(0.2)));
+            if (Array.IndexOf(attentionStages, stage) >= 0)
+                layers.Add(new SelfAttention2DLayer<T>(nextChannels));
             currentChannels = nextChannels;
             currentSize /= 2;
         }
 
         // Final Conv collapses [currentChannels, 4, 4] → [1, 1, 1]; identity activation
         // (raw logit), no BatchNorm on the output layer.
-        layers.Add(new ConvolutionalLayer<T>(
-            outputDepth: 1,
-            kernelSize: 4,
-            stride: 1,
-            padding: 0,
-            activationFunction: new IdentityActivation<T>()));
+        layers.Add(BigGanArchitecture.Normalized(
+            ConvolutionalLayer<T>.WithInputDepth(currentChannels, 1, kernelSize: 4, stride: 1, padding: 0,
+                activationFunction: new IdentityActivation<T>()),
+            spectralNormalization));
 
         // Flatten the 1×1 spatial output to [batch, 1] so it matches the label shape
         // consumed by BCE-with-logits.
@@ -327,42 +337,13 @@ public partial class SAGAN<T> : GenerativeAdversarialNetwork<T>
             layers: layers);
     }
 
-    /// <summary>
-    /// Computes the generator's initial spatial size for a target image size: 4 for
-    /// standard power-of-two-times-4 sizes, otherwise the largest 2..8 factor giving a
-    /// reasonable number of upsampling stages.
-    /// </summary>
-    private static int ComputeInitialSpatialSize(int targetSize)
+    private static void ValidateAttentionStages(int[] attentionStages)
     {
-        if (targetSize <= 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(targetSize), targetSize,
-                "Target image size must be positive.");
-        }
-
-        if (targetSize >= 4 && IsPowerOfTwo(targetSize / 4) && targetSize % 4 == 0)
-        {
-            return 4;
-        }
-
-        for (int numUpsampleLayers = 2; numUpsampleLayers <= 6; numUpsampleLayers++)
-        {
-            int divisor = 1 << numUpsampleLayers;
-            if (targetSize % divisor == 0)
-            {
-                int initialSize = targetSize / divisor;
-                if (initialSize >= 2 && initialSize <= 8)
-                {
-                    return initialSize;
-                }
-            }
-        }
-
-        return 4;
+        foreach (int stage in attentionStages)
+            if (stage < 0)
+                throw new ArgumentOutOfRangeException(nameof(attentionStages), stage,
+                    "Self-attention stage indices must be non-negative.");
     }
-
-    /// <summary>Checks if a number is a power of two.</summary>
-    private static bool IsPowerOfTwo(int n) => n > 0 && (n & (n - 1)) == 0;
 
     /// <inheritdoc/>
     public override ModelMetadata<T> GetModelMetadata()

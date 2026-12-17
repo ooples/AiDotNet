@@ -58,6 +58,20 @@ public class BigGANOptions : GanOptions
 
 
     /// <summary>
+    /// Gets or sets whether the generator's and discriminator's convolution, transposed-convolution and linear weights
+    /// are spectrally normalized (Miyato et al. 2018), with one power iteration per training step as in
+    /// <c>torch.nn.utils.spectral_norm</c>. Default true, as in the paper.
+    /// </summary>
+    public bool UseSpectralNormalization { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets whether the generator and discriminator each carry a self-attention block (Zhang et al. 2019).
+    /// Default true, as in the paper.
+    /// </summary>
+    public bool UseSelfAttention { get; set; } = true;
+
+
+    /// <summary>
     /// Throws if a value this model requires has been left unset or is not positive.
     /// </summary>
     /// <exception cref="ArgumentException">

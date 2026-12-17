@@ -254,37 +254,70 @@ public partial class TabLLMGenGenerator<T> : NeuralSyntheticTabularGeneratorBase
     #region ISyntheticTabularGenerator Implementation
 
     /// <inheritdoc />
+    /// <remarks>
+    /// Trains the causal transformer as a language model over the serialized rows, as GReaT (Borisov et al. 2023)
+    /// fine-tunes its LM: each row is the token sequence [START, schema(col 0), value(col 0), schema(col 1), ...],
+    /// and the loss is the teacher-forced next-token cross entropy of every value token given everything before it.
+    /// Schema tokens are fixed by the column order, so they carry nothing to learn and are not scored.
+    /// </remarks>
     public void Fit(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int? epochs = null)
     {
+        if (data is null) throw new ArgumentNullException(nameof(data));
+        if (columns is null) throw new ArgumentNullException(nameof(columns));
         int epochCount = epochs ?? _options.Epochs;
-        _columns = new List<ColumnMetadata>(columns);
+        if (epochCount <= 0)
+            throw new ArgumentOutOfRangeException(nameof(epochs), "Epochs must be positive.");
+        if (data.Rows == 0 || data.Columns == 0)
+            throw new ArgumentException("Data matrix must not be empty.", nameof(data));
+        if (columns.Count != data.Columns)
+            throw new ArgumentException(
+                $"Column metadata count ({columns.Count}) must match data column count ({data.Columns}).", nameof(columns));
 
-        // Build vocabulary and tokenization
+        // Cloned with the fitted statistics (Min/Max decode Discrete columns).
+        _columns = SyntheticTabularGeneratorBase<T>.PrepareColumns(data, columns);
+
+        // A fixed Seed restarts the sampling stream, so every Fit with the same Seed trains and samples identically.
+        if (_options.Seed.HasValue)
+        {
+            _random = RandomHelper.CreateSeededRandom(_options.Seed.Value);
+        }
+
+        // Build vocabulary and tokenization, then the transformer for this vocabulary.
         BuildTokenization(data, columns);
+        BuildSeeded("TabLLMGen.Network", RebuildAuxiliaryLayers);
+        var tokenized = TokenizeData(data, columns);
 
-        // Build transformer layers with actual vocab dimensions
-        BuildFromConstructionSequence(() => RebuildAuxiliaryLayers());
-
-        // Tokenize all data
-        var tokenizedData = TokenizeData(data, columns);
-
-        // Next-token cross-entropy over the tokenized rows (TabLLM / GReaT: a causal language model of the row
-        // serialization). The batch loop used to have an empty body, so Generate sampled from the initial weights.
-        int batchSize = Math.Max(1, Math.Min(_options.BatchSize, data.Rows));
+        int rows = data.Rows;
+        int length = _seqLength + 1;
         var layers = TrainableLayers();
-        SetTrainingMode(false);
-        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
-            ForwardSequences(OneHot(tokenizedData, 0, Math.Min(batchSize, tokenizedData.Count), 0, _seqLength - 1));
 
+        // Size lazily shaped layers (including custom FFN layers) before their parameters are collected.
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        {
+            HiddenStates(SequenceIds(tokenized, new[] { 0 }, 1), 1, length);
+        }
+
+        _optimizer.Reset();
+
+        int batchSize = Math.Max(1, Math.Min(_options.BatchSize, rows));
+        var order = Enumerable.Range(0, rows).ToArray();
         SetTrainingMode(true);
         try
         {
             for (int epoch = 0; epoch < epochCount; epoch++)
             {
-                for (int b = 0; b < tokenizedData.Count; b += batchSize)
+                for (int i = rows - 1; i > 0; i--)
                 {
-                    int count = Math.Min(batchSize, tokenizedData.Count - b);
-                    TrainStep(layers, tokenizedData, b, count);
+                    int j = _random.Next(i + 1);
+                    (order[i], order[j]) = (order[j], order[i]);
+                }
+
+                for (int start = 0; start < rows; start += batchSize)
+                {
+                    int count = Math.Min(batchSize, rows - start);
+                    var batchRows = new int[count];
+                    Array.Copy(order, start, batchRows, 0, count);
+                    TrainBatch(tokenized, batchRows, layers);
                 }
             }
         }
@@ -305,25 +338,78 @@ public partial class TabLLMGenGenerator<T> : NeuralSyntheticTabularGeneratorBase
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// Autoregressive sampling: the schema tokens of column c are appended, and the value of column c is drawn from
+    /// the output distribution at the last schema token (restricted to column c's value tokens), with the configured
+    /// temperature, conditioned on every value already sampled for that row.
+    /// </remarks>
     public Matrix<T> Generate(int numSamples, Vector<T>? conditionColumn = null, Vector<T>? conditionValue = null)
     {
-        if (_outputHead is null)
+        if (!IsFitted || _outputHead is null || _tokenEmbedding is null)
         {
             throw new InvalidOperationException("Generator is not fitted. Call Fit() before Generate().");
         }
 
-        var result = new Matrix<T>(numSamples, _columns.Count);
+        if (numSamples <= 0)
+            throw new ArgumentOutOfRangeException(nameof(numSamples), "Number of samples must be positive.");
 
-        for (int i = 0; i < numSamples; i++)
+        int columnCount = _columns.Count;
+        int schemaTokens = _options.SchemaTokensPerColumn;
+        int d = _options.EmbeddingDimension;
+
+        // Every row starts as the schema skeleton; the value slots are filled in column order.
+        var template = new int[_seqLength];
+        for (int c = 0; c < columnCount; c++)
         {
-            var row = GenerateRow();
-            for (int j = 0; j < _columns.Count && j < row.Length; j++)
+            int schemaBase = _specialTokenOffset + c * schemaTokens;
+            for (int s = 0; s < schemaTokens; s++) template[c * (schemaTokens + 1) + s] = schemaBase + s;
+        }
+
+        var sequences = new List<int[]>(numSamples);
+        for (int i = 0; i < numSamples; i++) sequences.Add((int[])template.Clone());
+        var values = new double[columnCount][];
+        for (int c = 0; c < columnCount; c++) values[c] = new double[numSamples];
+
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        {
+            for (int start = 0; start < numSamples; start += SyntheticTensorOps<T>.GenerationBlockRows)
             {
-                result[i, j] = row[j];
+                int n = Math.Min(SyntheticTensorOps<T>.GenerationBlockRows, numSamples - start);
+                var blockRows = Enumerable.Range(start, n).ToArray();
+                int valueTokenBase = _specialTokenOffset + columnCount * schemaTokens;
+                for (int c = 0; c < columnCount; c++)
+                {
+                    // ids = START + the sequence up to and including column c's last schema token.
+                    int valuePosition = c * (schemaTokens + 1) + schemaTokens;
+                    int length = valuePosition + 1;
+                    var ids = SequenceIds(sequences, blockRows, length);
+                    var hidden = Engine.Reshape(HiddenStates(ids, n, length), new[] { n, length, d });
+                    var state = Engine.Reshape(
+                        Engine.TensorSlice(hidden, new[] { 0, length - 1, 0 }, new[] { n, 1, d }), new[] { n, d });
+                    var logits = _outputHead.Forward(state);
+                    var columnLogits = Engine.TensorSlice(logits, new[] { 0, valueTokenBase }, new[] { n, _colVocabSizes[c] });
+                    int[] sampled = SampleTokens(columnLogits);
+                    for (int r = 0; r < n; r++)
+                    {
+                        sequences[start + r][valuePosition] = valueTokenBase + sampled[r];
+                        values[c][start + r] = DetokenizeValue(sampled[r], c);
+                    }
+
+                    valueTokenBase += _colVocabSizes[c];
+                }
             }
         }
 
-        return result;
+        var columnTensors = new Tensor<T>[columnCount];
+        for (int c = 0; c < columnCount; c++)
+        {
+            columnTensors[c] = new Tensor<double>(values[c], new[] { numSamples, 1 }).Cast<T>();
+        }
+
+        var result = (columnTensors.Length == 1 ? columnTensors[0] : Engine.TensorConcatenate(columnTensors, 1)).ToMatrix();
+
+        // Discrete columns: integers inside the training range.
+        return SyntheticTensorOps<T>.RoundAndClipDiscreteColumns(result, _columns);
     }
 
     #endregion
@@ -503,6 +589,31 @@ public partial class TabLLMGenGenerator<T> : NeuralSyntheticTabularGeneratorBase
 
     #region Training
 
+    /// <summary>
+    /// Runs <paramref name="build"/> with a layer-seed sequence derived from the options' Seed (when set), so two
+    /// generators with the same Seed build identical weights; otherwise with the model's own construction sequence.
+    /// </summary>
+    private void BuildSeeded(string component, Action build)
+    {
+        if (!_options.Seed.HasValue)
+        {
+            BuildFromConstructionSequence(component, build);
+            return;
+        }
+
+        var enclosing = LayerInitializationSeedScope.CaptureScope();
+        LayerInitializationSeedScope.ResumeSequence(LayerInitializationSeedScope.ComponentSequence(_options.Seed.Value, component));
+        try
+        {
+            build();
+        }
+        finally
+        {
+            LayerInitializationSeedScope.RestoreScope(enclosing);
+        }
+    }
+
+    /// <summary>The embedding, the attention projections, the FFN layers and the output head.</summary>
     private List<ILayer<T>> TrainableLayers()
     {
         var layers = new List<ILayer<T>>();
@@ -514,294 +625,173 @@ public partial class TabLLMGenGenerator<T> : NeuralSyntheticTabularGeneratorBase
             layers.Add(_valueLayers[l]);
             layers.Add(_outProjLayers[l]);
         }
+
         layers.AddRange(Layers);
         if (_outputHead is not null) layers.Add(_outputHead);
         return layers;
     }
 
-    /// <summary>
-    /// One optimizer step on rows [first, first + count): the inputs are tokens 0 .. L-2 and the targets tokens
-    /// 1 .. L-1, and the loss is the mean cross-entropy -log p(next token) over every position.
-    /// </summary>
-    private void TrainStep(IReadOnlyList<ILayer<T>> layers, List<int[]> tokenized, int first, int count)
+    /// <summary>One optimizer step on the mean value-token cross entropy of the given rows.</summary>
+    private void TrainBatch(List<int[]> tokenized, int[] batchRows, List<ILayer<T>> layers)
     {
-        int positions = _seqLength - 1;
-        if (positions < 1) return;
-        var engine = Engine;
-        var packed = engine.TensorConcatenate(new[]
-        {
-            OneHot(tokenized, first, count, 0, positions),
-            OneHot(tokenized, first, count, 1, positions),
-        }, 2);
-        var trainable = Training.TapeTrainingStep<T>.CollectParameters(layers);
-        if (trainable.Count == 0) return;
-        int vocab = _vocabSize;
-        LastLoss = Training.FusedTrainingStep<T>.Step(
-            this, layers.OfType<ITrainableLayer<T>>().ToList(), packed, packed,
-            forward: step =>
-            {
-                var logits = ForwardSequences(engine.TensorNarrow(step, 2, 0, vocab));
-                var targets = engine.TensorNarrow(step, 2, vocab, vocab);
-                var logProbabilities = engine.TensorLogSoftmax(logits, axis: -1);
-                return engine.TensorDivideScalar(
-                    engine.TensorNegate(engine.TensorSum(engine.TensorMultiply(targets, logProbabilities))),
-                    NumOps.FromDouble((double)count * positions));
-            },
-            computeLoss: (loss, _) => loss,
-            optimizer: _optimizer,
-            maxGradNorm: _options.MaxGradNorm,
-            extraTensors: trainable);
-    }
-
-    /// <summary>One-hot tokens [count, length, vocab] of positions start .. start + length - 1 of the rows.</summary>
-    private Tensor<T> OneHot(List<int[]> tokenized, int first, int count, int start, int length)
-    {
-        var values = new double[count * length * _vocabSize];
-        for (int r = 0; r < count; r++)
-        {
-            var row = tokenized[first + r];
-            for (int p = 0; p < length; p++)
-            {
-                int token = row[start + p];
-                if (token >= 0 && token < _vocabSize) values[(r * length + p) * _vocabSize + token] = 1.0;
-            }
-        }
-
-        return new Tensor<T>(new[] { count, length, _vocabSize }, new Vector<T>(ConversionsHelper.FromDoubles<T>(values)));
-    }
-
-    #endregion
-
-    #region Generation
-
-    private Vector<T> GenerateRow()
-    {
+        int count = batchRows.Length;
+        int length = _seqLength + 1;
         int schemaTokens = _options.SchemaTokensPerColumn;
-        var values = new double[_columns.Count];
-        var tokens = new List<int>();
-        int valueTokenBase = _specialTokenOffset + _columns.Count * schemaTokens;
+        var ids = SequenceIds(tokenized, batchRows, length);
 
+        var targets = new Tensor<T>[_columns.Count];
         for (int c = 0; c < _columns.Count; c++)
         {
-            // The column's schema tokens, then its value sampled from the next-token distribution after them.
-            int schemaBase = _specialTokenOffset + c * schemaTokens;
-            for (int s = 0; s < schemaTokens; s++) tokens.Add(schemaBase + s);
-
-            var logits = ForwardSequences(OneHot(new List<int[]> { tokens.ToArray() }, 0, 1, 0, tokens.Count));
-            var lastLogits = Engine.Reshape(
-                Engine.TensorNarrow(logits, 1, tokens.Count - 1, 1).Contiguous(), new[] { _vocabSize }).ToVector();
-            int valueToken = SampleFromLogits(lastLogits, valueTokenBase, _colVocabSizes[c]);
-            tokens.Add(valueToken);
-            values[c] = DetokenizeValue(valueToken - valueTokenBase, c);
-
-            valueTokenBase += _colVocabSizes[c];
+            var target = new int[count];
+            for (int r = 0; r < count; r++) target[r] = tokenized[batchRows[r]][c * (schemaTokens + 1) + schemaTokens];
+            targets[c] = Engine.TensorOneHot<T>(new Tensor<int>(target, new[] { count }), _vocabSize);
         }
 
-        return new Vector<T>(ConversionsHelper.FromDoubles<T>(values));
+        LastLoss = AiDotNet.Training.TapeTrainingStepper<T>.EagerObjectiveStep(
+            () => AiDotNet.Training.TapeTrainingStep<T>.CollectParameters(layers),
+            () => ValueTokenCrossEntropy(ids, targets, count, length),
+            _optimizer,
+            modelGradientClip: _options.MaxGradNorm);
     }
 
-    private int SampleFromLogits(Vector<T> logits, int tokenStart, int numTokens)
+    /// <summary>
+    /// Mean over rows and columns of -log p(value_c | START, schema and values before it): the output head on the
+    /// state at column c's last schema token, scored against column c's value token.
+    /// </summary>
+    private Tensor<T> ValueTokenCrossEntropy(Tensor<int> ids, Tensor<T>[] targets, int count, int length)
     {
-        double temperature = Math.Max(0.01, _options.Temperature);
-
-        double maxLogit = double.MinValue;
-        for (int i = 0; i < numTokens && (tokenStart + i) < logits.Length; i++)
+        int d = _options.EmbeddingDimension;
+        int schemaTokens = _options.SchemaTokensPerColumn;
+        var outputHead = _outputHead ?? throw new InvalidOperationException("Generator is not fitted. Call Fit() first.");
+        var hidden = Engine.Reshape(HiddenStates(ids, count, length), new[] { count, length, d });
+        Tensor<T>? total = null;
+        for (int c = 0; c < targets.Length; c++)
         {
-            double v = NumOps.ToDouble(logits[tokenStart + i]) / temperature;
-            if (v > maxLogit) maxLogit = v;
+            // ids position p holds sequence token p - 1, so the state that predicts the value token at sequence
+            // position c * (S + 1) + S is the one at ids position c * (S + 1) + S.
+            int predictor = c * (schemaTokens + 1) + schemaTokens;
+            var state = Engine.Reshape(
+                Engine.TensorSlice(hidden, new[] { 0, predictor, 0 }, new[] { count, 1, d }), new[] { count, d });
+            var logProbabilities = Engine.TensorLogSoftmax(outputHead.Forward(state), 1);
+            var logLikelihood = Engine.ReduceSum(Engine.TensorMultiply(targets[c], logProbabilities), new[] { 0, 1 }, keepDims: false);
+            total = total is null ? logLikelihood : Engine.TensorAdd(total, logLikelihood);
         }
 
-        var probs = new double[numTokens];
-        double sumExp = 0;
-        for (int i = 0; i < numTokens && (tokenStart + i) < logits.Length; i++)
-        {
-            probs[i] = Math.Exp(NumOps.ToDouble(logits[tokenStart + i]) / temperature - maxLogit);
-            sumExp += probs[i];
-        }
-
-        double u = _random.NextDouble() * sumExp;
-        double cumSum = 0;
-        for (int i = 0; i < numTokens; i++)
-        {
-            cumSum += probs[i];
-            if (u <= cumSum) return tokenStart + i;
-        }
-
-        return tokenStart + numTokens - 1;
+        var sum = total ?? throw new InvalidOperationException("TabLLMGen has no columns to train.");
+        return Engine.TensorMultiplyScalar(sum, NumOps.FromDouble(-1.0 / ((double)count * targets.Length)));
     }
 
     #endregion
 
     #region Transformer
 
+    private int NumHeads
+        => _options.NumHeads > 0 && _options.EmbeddingDimension % _options.NumHeads == 0 ? _options.NumHeads : 1;
+
     /// <summary>
-    /// The causal transformer over one-hot token sequences [batch, length, vocab], returning next-token logits
-    /// [batch, length, vocab]: token embedding, then per layer causal multi-head (NumHeads) self-attention with an
-    /// output projection and residual, and the feed-forward block with dropout and residual; then the output head.
-    /// All tensor operations, so the training step differentiates it.
+    /// The [n, length] input ids of the given rows: START (token 0) at position 0, then sequence token p - 1 at
+    /// position p, so position p has seen only the tokens before sequence position p.
     /// </summary>
-    private Tensor<T> ForwardSequences(Tensor<T> oneHot)
+    private static Tensor<int> SequenceIds(List<int[]> sequences, int[] rowIndices, int length)
     {
-        if (_tokenEmbedding is null || _outputHead is null)
-            throw new InvalidOperationException("Generator is not fitted. Call Fit() before Generate().");
-        var engine = Engine;
-        int batch = oneHot.Shape[0], length = oneHot.Shape[1];
-        int embDim = _options.EmbeddingDimension;
-        int rows = batch * length;
-        var x = _tokenEmbedding.Forward(engine.Reshape(oneHot, new[] { rows, _vocabSize }));
-        int heads = _options.NumHeads;
-        if (heads < 1 || embDim % heads != 0)
-            throw new InvalidOperationException(
-                $"EmbeddingDimension ({embDim}) must be a positive multiple of NumHeads ({heads}).");
-        int headDim = embDim / heads;
-        var causalMask = engine.TensorBroadcastTo(CausalMask(length), new[] { batch * heads, length, length });
-        T scale = NumOps.FromDouble(1.0 / Math.Sqrt(headDim));
-
-        // [rows, D] -> [batch * heads, length, headDim]
-        Tensor<T> SplitHeads(Tensor<T> t) => engine.Reshape(
-            engine.TensorSwapAxes(engine.Reshape(t, new[] { batch, length, heads, headDim }), 1, 2).Contiguous(),
-            new[] { batch * heads, length, headDim });
-
-        for (int layer = 0; layer < _options.NumLayers; layer++)
+        int n = rowIndices.Length;
+        var ids = new int[n * length];
+        for (int r = 0; r < n; r++)
         {
-            var q = SplitHeads(_queryLayers[layer].Forward(x));
-            var k = SplitHeads(_keyLayers[layer].Forward(x));
-            var v = SplitHeads(_valueLayers[layer].Forward(x));
-            var scores = engine.TensorAdd(
-                engine.TensorMultiplyScalar(engine.TensorBatchMatMul(q, engine.TensorSwapAxes(k, 1, 2)), scale), causalMask);
-            var perHead = engine.TensorBatchMatMul(engine.Softmax(scores, 2), v);       // [batch * heads, length, headDim]
-            var context = engine.Reshape(
-                engine.TensorSwapAxes(engine.Reshape(perHead, new[] { batch, heads, length, headDim }), 1, 2).Contiguous(),
-                new[] { rows, embDim });
-            var attended = engine.TensorAdd(_outProjLayers[layer].Forward(context), x);
+            var sequence = sequences[rowIndices[r]];
+            for (int p = 1; p < length; p++) ids[r * length + p] = sequence[p - 1];
+        }
 
-            int ffn1 = layer * 2, ffn2 = layer * 2 + 1;
-            if (ffn2 < Layers.Count)
+        return new Tensor<int>(ids, new[] { n, length });
+    }
+
+    /// <summary>
+    /// The causal transformer over [n, length] ids: token embedding, then per block x += Attn(x) and
+    /// x += Dropout(FFN(x)). Returns the [n * length, d] states, row r * length + p for position p.
+    /// </summary>
+    private Tensor<T> HiddenStates(Tensor<int> ids, int n, int length)
+    {
+        int d = _options.EmbeddingDimension;
+        var tokenEmbedding = _tokenEmbedding ?? throw new InvalidOperationException("Generator is not fitted. Call Fit() first.");
+        var x = Engine.Reshape(
+            tokenEmbedding.Forward(Engine.TensorOneHot<T>(ids.Reshape(new[] { n * length }), _vocabSize)),
+            new[] { n * length, d });
+
+        // Additive causal mask: position i never attends to a later position j.
+        int heads = NumHeads;
+        var future = Engine.TensorGreaterThan(
+            Engine.TensorSubtract(
+                Engine.Reshape(Engine.TensorArange<int>(0, length, 1), new[] { 1, length }),
+                Engine.Reshape(Engine.TensorArange<int>(0, length, 1), new[] { length, 1 })),
+            0).Cast<T>();
+        var mask = Engine.TensorBroadcastTo(
+            Engine.Reshape(Engine.TensorMultiplyScalar(future, NumOps.FromDouble(-1e9)), new[] { 1, length, length }),
+            new[] { n * heads, length, length }).Contiguous();
+
+        for (int l = 0; l < _queryLayers.Count; l++)
+        {
+            x = Engine.TensorAdd(x, CausalSelfAttention(x, n, length, l, mask));
+            if (l * 2 + 1 < Layers.Count)
             {
-                var h = Layers[ffn2].Forward(Layers[ffn1].Forward(attended));
-                if (layer < _ffnDropouts.Count)
-                {
-                    _ffnDropouts[layer].SetTrainingMode(IsTrainingMode);
-                    h = _ffnDropouts[layer].Forward(h);
-                }
-                x = engine.TensorAdd(h, attended);
-            }
-            else
-            {
-                x = attended;
+                x = Engine.TensorAdd(x, FeedForward(x, l));
             }
         }
 
-        return engine.Reshape(_outputHead.Forward(x), new[] { batch, length, _vocabSize });
+        return x;
     }
 
-    /// <summary>[length, length] additive causal mask: 0 where key ≤ query, -1e9 above the diagonal.</summary>
-    private static Tensor<T> CausalMask(int length)
+    /// <summary>Multi-head causal self-attention of [n * length, d] states, returning the projected update.</summary>
+    private Tensor<T> CausalSelfAttention(Tensor<T> x, int n, int length, int layerIdx, Tensor<T> mask)
     {
-        var values = new double[length * length];
-        for (int i = 0; i < length; i++)
-            for (int j = i + 1; j < length; j++)
-                values[i * length + j] = -1e9;
-        return new Tensor<T>(new[] { length, length }, new Vector<T>(ConversionsHelper.FromDoubles<T>(values)));
+        int d = _options.EmbeddingDimension;
+        int heads = NumHeads;
+        int headDim = d / heads;
+
+        Tensor<T> SplitHeads(Tensor<T> t) => Engine.Reshape(
+            Engine.TensorPermute(Engine.Reshape(t, new[] { n, length, heads, headDim }), new[] { 0, 2, 1, 3 }),
+            new[] { n * heads, length, headDim });
+
+        var query = SplitHeads(_queryLayers[layerIdx].Forward(x));
+        var key = SplitHeads(_keyLayers[layerIdx].Forward(x));
+        var value = SplitHeads(_valueLayers[layerIdx].Forward(x));
+
+        var scores = Engine.TensorMultiplyScalar(
+            Engine.BatchMatMul(query, Engine.TensorPermute(key, new[] { 0, 2, 1 })), NumOps.FromDouble(1.0 / Math.Sqrt(headDim)));
+        var weights = Engine.TensorSoftmax(Engine.TensorAdd(scores, mask), 2);
+        var attended = Engine.BatchMatMul(weights, value);
+        var merged = Engine.Reshape(
+            Engine.TensorPermute(Engine.Reshape(attended, new[] { n, heads, length, headDim }), new[] { 0, 2, 1, 3 }),
+            new[] { n * length, d });
+        return Engine.Reshape(_outProjLayers[layerIdx].Forward(merged), new[] { n * length, d });
+    }
+
+    /// <summary>Position-wise FFN (the two layers of block <paramref name="layerIdx"/> in Layers) with residual dropout.</summary>
+    private Tensor<T> FeedForward(Tensor<T> x, int layerIdx)
+    {
+        var ffnOut = Layers[layerIdx * 2 + 1].Forward(Layers[layerIdx * 2].Forward(x));
+        if (layerIdx < _ffnDropouts.Count)
+        {
+            _ffnDropouts[layerIdx].SetTrainingMode(IsTrainingMode);
+            ffnOut = _ffnDropouts[layerIdx].Forward(ffnOut);
+        }
+
+        return Engine.Reshape(ffnOut, x.Shape.ToArray());
     }
 
     #endregion
 
-    #region Helpers
-
-    private Vector<T> ComputeSoftmax(Vector<T> logits)
-    {
-        double maxVal = double.MinValue;
-        for (int i = 0; i < logits.Length; i++)
-        {
-            double v = NumOps.ToDouble(logits[i]);
-            if (v > maxVal) maxVal = v;
-        }
-
-        var result = new Vector<T>(logits.Length);
-        double sumExp = 0;
-        for (int i = 0; i < logits.Length; i++)
-            sumExp += Math.Exp(NumOps.ToDouble(logits[i]) - maxVal);
-        for (int i = 0; i < logits.Length; i++)
-            result[i] = NumOps.FromDouble(Math.Exp(NumOps.ToDouble(logits[i]) - maxVal) / Math.Max(sumExp, 1e-10));
-
-        return result;
-    }
+    #region Sampling
 
     /// <summary>
-    /// Creates a vector of standard normal random values using Box-Muller transform.
+    /// One token per row of [n, k] logits, drawn from softmax(logits / temperature) by the Gumbel-max trick.
     /// </summary>
-    private Vector<T> CreateStandardNormalVector(int size)
-        => SeededNoiseTensors.StandardNormalVector<T>(size, _random, guard: BoxMullerGuard.Floored);
-
-    /// <summary>
-    /// Sanitizes a gradient tensor by replacing NaN/Inf values with zero and applying gradient clipping.
-    /// </summary>
-    private static Tensor<T> SanitizeAndClipGradient(Tensor<T> grad, double maxNorm)
+    private int[] SampleTokens(Tensor<T> logits)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
-        double normSq = 0;
-        for (int i = 0; i < grad.Length; i++)
-        {
-            double v = ops.ToDouble(grad[i]);
-            if (double.IsNaN(v) || double.IsInfinity(v))
-            {
-                grad[i] = ops.Zero;
-            }
-            else
-            {
-                normSq += v * v;
-            }
-        }
-
-        double norm = Math.Sqrt(normSq);
-        if (norm > maxNorm)
-        {
-            double scale = maxNorm / norm;
-            for (int i = 0; i < grad.Length; i++)
-            {
-                grad[i] = ops.FromDouble(ops.ToDouble(grad[i]) * scale);
-            }
-        }
-
-        return grad;
-    }
-
-    private static Tensor<T> VectorToTensor(Vector<T> v) => Tensor<T>.FromVector(v);
-
-    /// <summary>The first min(length, t.Length) values of <paramref name="t"/>, zero-padded to <paramref name="length"/>.</summary>
-    private static Vector<T> TensorToVector(Tensor<T> t, int length)
-    {
-        int copyLen = Math.Min(length, t.Length);
-        if (copyLen == 0)
-            return new Vector<T>(length);
-        var engine = AiDotNetEngine.Current;
-        var flat = engine.Reshape(t, new[] { t.Length });
-        var head = copyLen == t.Length ? flat : engine.TensorSlice(flat, new[] { 0 }, new[] { copyLen });
-        if (copyLen < length)
-            head = engine.TensorConcatenate(new[] { head, new Tensor<T>(new[] { length - copyLen }) }, 0);
-        return head.ToVector();
-    }
-
-    /// <summary>
-    /// Gets the current parameter vector from all layers.
-    /// </summary>
-    private Vector<T> GetParameterVector()
-    {
-        int totalParams = 0;
-        foreach (var layer in Layers)
-            totalParams += (int)layer.ParameterCount;
-
-        var parameters = new Vector<T>(totalParams);
-        int offset = 0;
-        foreach (var layer in Layers)
-        {
-            var layerParams = layer.GetParameters();
-            for (int i = 0; i < layerParams.Length; i++)
-                parameters[offset + i] = layerParams[i];
-            offset += (int)layer.ParameterCount;
-        }
-        return parameters;
+        // Drawn in double: in a narrow T (Half, BFloat16) the uniform draws round to 0 or 1 and the Gumbel noise
+        // becomes infinite.
+        var scaled = Engine.TensorDivideScalar(logits.Cast<double>(), Math.Max(_options.Temperature, 0.01));
+        var perturbed = Engine.TensorAdd(scaled, SyntheticTensorOps<double>.GumbelNoise(logits.Shape.ToArray(), _random));
+        return Engine.TensorArgMax(perturbed, 1).ToArray();
     }
 
     #endregion
