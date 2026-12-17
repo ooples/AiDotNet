@@ -281,6 +281,8 @@ public class NSGAII<T, TInput, TOutput> :
         return atLeastOneBetter;
     }
 
+    [AiDotNet.Attributes.ScalarKernel("Per objective: one min/max equality check and one range subtraction on two scalars; the "
+        + "per-point gaps are one engine subtract.")]
     private void CalculateCrowdingDistance(List<ModelIndividual<T, TInput, TOutput, ModelParameterGene<T>>> front)
     {
         int n = front.Count;

@@ -466,7 +466,7 @@ public class ConfusionMatrix<T> : MatrixBase<T>
     public T GetAccuracy()
     {
         // Trace over the total, both summed by the engine.
-        T correctPredictions = SumOf(Diagonal());
+        T correctPredictions = SumOf(DiagonalValues());
         T totalPredictions = SumOf(CellValues().ToArray());
 
         return _numOps.Equals(totalPredictions, _numOps.Zero) ? _numOps.Zero : _numOps.Divide(correctPredictions, totalPredictions);
@@ -809,7 +809,7 @@ public class ConfusionMatrix<T> : MatrixBase<T>
 
         // c = trace, s = total, pk = row sums, tk = column sums; the sums of products are engine dot products.
         var engine = AiDotNetEngine.Current;
-        T c = SumOf(Diagonal());
+        T c = SumOf(DiagonalValues());
         T s = SumOf(SquareCells());
         var pk = new Vector<T>(RowSums(ClassCount));
         var tk = new Vector<T>(ColumnSums(ClassCount));
@@ -1003,7 +1003,7 @@ public class ConfusionMatrix<T> : MatrixBase<T>
     }
 
     // The diagonal entries of the leading square block.
-    private T[] Diagonal()
+    private T[] DiagonalValues()
     {
         var cells = CellValues();
         int n = Math.Min(Rows, Columns);
