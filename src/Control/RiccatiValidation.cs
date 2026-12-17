@@ -88,12 +88,16 @@ internal static class RiccatiValidation<T>
         double tolerance = typeof(T) == typeof(float) ? 1e-5 :
             typeof(T) == typeof(double) ? 1e-12 : 0.0;
 
+        // The callers have checked that the matrix is square.
+        var entries = matrix.AsSpan();
+        var values = ConversionsHelper.ToDoubles<T>(entries);
+        int stride = matrix.Columns;
         for (int row = 0; row < matrix.Rows; row++)
         {
             for (int column = row + 1; column < matrix.Columns; column++)
             {
-                double left = NumOps.ToDouble(matrix[row, column]);
-                double right = NumOps.ToDouble(matrix[column, row]);
+                double left = values[row * stride + column];
+                double right = values[column * stride + row];
                 double difference = Math.Abs(left - right);
                 double scale = Math.Max(1.0, Math.Max(Math.Abs(left), Math.Abs(right)));
 
@@ -102,8 +106,8 @@ internal static class RiccatiValidation<T>
                 {
                     throw new ArgumentException(
                         $"{description} must be symmetric; entry ({row}, {column}) is " +
-                        $"{matrix[row, column]} while entry ({column}, {row}) is " +
-                        $"{matrix[column, row]}.", parameterName);
+                        $"{entries[row * stride + column]} while entry ({column}, {row}) is " +
+                        $"{entries[column * stride + row]}.", parameterName);
                 }
             }
         }
@@ -148,14 +152,16 @@ internal static class RiccatiValidation<T>
     {
         int size = matrix.Rows;
         var values = new double[size, size];
+        var entries = ConversionsHelper.ToDoubles<T>(matrix.AsSpan());
+        int stride = matrix.Columns;
         double scale = 0.0;
 
         for (int row = 0; row < size; row++)
         {
             for (int column = row; column < size; column++)
             {
-                double left = NumOps.ToDouble(matrix[row, column]);
-                double right = NumOps.ToDouble(matrix[column, row]);
+                double left = entries[row * stride + column];
+                double right = entries[column * stride + row];
                 if (double.IsNaN(left) || double.IsInfinity(left) ||
                     double.IsNaN(right) || double.IsInfinity(right))
                 {

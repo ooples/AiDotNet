@@ -126,9 +126,11 @@ public abstract class ActivationFunctionBase<T> : IActivationFunction<T>, IVecto
         Tensor<T> output = TensorAllocator.RentUninitialized<T>(input._shape);
         try
         {
-            for (int i = 0; i < input.Length; i++)
+            ReadOnlySpan<T> source = input.IsContiguous ? input.AsSpan() : new ReadOnlySpan<T>(input.ToArray());
+            var destination = output.AsWritableSpan();
+            for (int i = 0; i < source.Length; i++)
             {
-                output[i] = Activate(input[i]);
+                destination[i] = Activate(source[i]);
             }
         }
         catch
@@ -148,9 +150,11 @@ public abstract class ActivationFunctionBase<T> : IActivationFunction<T>, IVecto
     public virtual Tensor<T> Derivative(Tensor<T> input)
     {
         Tensor<T> output = new Tensor<T>(input._shape);
-        for (int i = 0; i < input.Length; i++)
+        ReadOnlySpan<T> source = input.IsContiguous ? input.AsSpan() : new ReadOnlySpan<T>(input.ToArray());
+        var destination = output.AsWritableSpan();
+        for (int i = 0; i < source.Length; i++)
         {
-            output[i] = Derivative(input[i]);
+            destination[i] = Derivative(source[i]);
         }
 
         return output;

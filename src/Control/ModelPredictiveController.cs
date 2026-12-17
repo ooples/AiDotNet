@@ -206,10 +206,7 @@ public sealed class ModelPredictiveController<T>
     {
         var plan = ComputePlan(state);
 
-        var first = new Vector<T>(_inputCount);
-        for (int i = 0; i < _inputCount; i++) first[i] = plan[0, i];
-
-        return first;
+        return new Vector<T>(plan.AsSpan().Slice(0, _inputCount).ToArray());
     }
 
     /// <summary>
@@ -256,14 +253,9 @@ public sealed class ModelPredictiveController<T>
                 "system has already left the region it can recover from.");
         }
 
+        // Row k of the plan is entries k·inputs … k·inputs + inputs − 1 of the solution.
         var plan = new Matrix<T>(_horizon, _inputCount);
-        for (int k = 0; k < _horizon; k++)
-        {
-            for (int i = 0; i < _inputCount; i++)
-            {
-                plan[k, i] = solution.Solution[k * _inputCount + i];
-            }
-        }
+        solution.Solution.AsSpan().Slice(0, _horizon * _inputCount).CopyTo(plan.AsWritableSpan());
 
         return plan;
     }
@@ -295,25 +287,12 @@ public sealed class ModelPredictiveController<T>
 
         for (int k = 0; k < _horizon; k++)
         {
-            var power = powers[k + 1];
-            for (int r = 0; r < _stateCount; r++)
-            {
-                for (int c = 0; c < _stateCount; c++)
-                {
-                    prediction[k * _stateCount + r, c] = power[r, c];
-                }
-            }
+            ControlMath<T>.CopyBlock(powers[k + 1], 0, 0, prediction, k * _stateCount, 0, _stateCount, _stateCount);
 
             for (int j = 0; j <= k; j++)
             {
                 var block = ControlMath<T>.Multiply(powers[k - j], _inputMatrix);
-                for (int r = 0; r < _stateCount; r++)
-                {
-                    for (int c = 0; c < _inputCount; c++)
-                    {
-                        response[k * _stateCount + r, j * _inputCount + c] = block[r, c];
-                    }
-                }
+                ControlMath<T>.CopyBlock(block, 0, 0, response, k * _stateCount, j * _inputCount, _stateCount, _inputCount);
             }
         }
 
@@ -332,13 +311,7 @@ public sealed class ModelPredictiveController<T>
         for (int k = 0; k < _horizon; k++)
         {
             var block = k == _horizon - 1 ? TerminalCost : stateCost;
-            for (int r = 0; r < _stateCount; r++)
-            {
-                for (int c = 0; c < _stateCount; c++)
-                {
-                    stackedStateCost[k * _stateCount + r, k * _stateCount + c] = block[r, c];
-                }
-            }
+            ControlMath<T>.CopyBlock(block, 0, 0, stackedStateCost, k * _stateCount, k * _stateCount, _stateCount, _stateCount);
         }
 
         var responseTransposed = ControlMath<T>.Transpose(_response);
@@ -347,17 +320,14 @@ public sealed class ModelPredictiveController<T>
         var hessian = ControlMath<T>.Multiply(weightedResponse, _response);
 
         // R̄ = blockdiag(R, ..., R) added along the diagonal.
+        // Only the diagonal blocks change, each by one block add.
+        var diagonalBlock = new Matrix<T>(_inputCount, _inputCount);
         for (int k = 0; k < _horizon; k++)
         {
-            for (int r = 0; r < _inputCount; r++)
-            {
-                for (int c = 0; c < _inputCount; c++)
-                {
-                    int row = k * _inputCount + r;
-                    int column = k * _inputCount + c;
-                    hessian[row, column] = NumOps.Add(hessian[row, column], inputCost[r, c]);
-                }
-            }
+            int offset = k * _inputCount;
+            ControlMath<T>.CopyBlock(hessian, offset, offset, diagonalBlock, 0, 0, _inputCount, _inputCount);
+            var sum = ControlMath<T>.Add(diagonalBlock, inputCost);
+            ControlMath<T>.CopyBlock(sum, 0, 0, hessian, offset, offset, _inputCount, _inputCount);
         }
 
         // The quadratic program is stated as 0.5*UᵀHU + fᵀU, so the doubling here cancels the half.
@@ -386,26 +356,12 @@ public sealed class ModelPredictiveController<T>
 
         if (_inputLower is not null)
         {
-            lowerBounds = new Vector<T>(variableCount);
-            for (int k = 0; k < _horizon; k++)
-            {
-                for (int i = 0; i < _inputCount; i++)
-                {
-                    lowerBounds[k * _inputCount + i] = _inputLower[i];
-                }
-            }
+            lowerBounds = new Vector<T>(ControlMath<T>.Repeat(_inputLower, _horizon));
         }
 
         if (_inputUpper is not null)
         {
-            upperBounds = new Vector<T>(variableCount);
-            for (int k = 0; k < _horizon; k++)
-            {
-                for (int i = 0; i < _inputCount; i++)
-                {
-                    upperBounds[k * _inputCount + i] = _inputUpper[i];
-                }
-            }
+            upperBounds = new Vector<T>(ControlMath<T>.Repeat(_inputUpper, _horizon));
         }
 
         var (inequalityMatrix, inequalityBounds) = BuildStateConstraints(state);
@@ -437,52 +393,48 @@ public sealed class ModelPredictiveController<T>
         if (lower is null && upper is null) return (null, null);
 
         var predicted = ControlMath<T>.Multiply(_prediction, state);
-
-        var rows = new List<Vector<T>>();
-        var bounds = new List<T>();
         int columnCount = _horizon * _inputCount;
 
+        var predictedValues = predicted.AsSpan();
+        var upperValues = upper?.AsSpan().ToArray();
+        var lowerValues = lower?.AsSpan().ToArray();
+        var responseValues = _response.AsSpan();
+        var negatedResponse = _response.Negate().AsSpan().ToArray();
+
+        // (source, row): source 0 copies a Γ row with its upper slack, source 1 a −Γ row with its lower slack.
+        var kept = new List<(int Source, int Row)>();
         for (int k = 0; k < _horizon; k++)
         {
             for (int i = 0; i < _stateCount; i++)
             {
                 int row = k * _stateCount + i;
-
-                if (upper is not null && IsFinite(upper[i]))
-                {
-                    var coefficients = new Vector<T>(columnCount);
-                    for (int c = 0; c < columnCount; c++) coefficients[c] = _response[row, c];
-
-                    rows.Add(coefficients);
-                    bounds.Add(NumOps.Subtract(upper[i], predicted[row]));
-                }
-
-                if (lower is not null && IsFinite(lower[i]))
-                {
-                    var coefficients = new Vector<T>(columnCount);
-                    for (int c = 0; c < columnCount; c++)
-                    {
-                        coefficients[c] = NumOps.Negate(_response[row, c]);
-                    }
-
-                    rows.Add(coefficients);
-                    bounds.Add(NumOps.Subtract(predicted[row], lower[i]));
-                }
+                if (upperValues is not null && IsFinite(upperValues[i])) kept.Add((0, row));
+                if (lowerValues is not null && IsFinite(lowerValues[i])) kept.Add((1, row));
             }
         }
 
-        if (rows.Count == 0) return (null, null);
+        if (kept.Count == 0) return (null, null);
 
-        var matrix = new Matrix<T>(rows.Count, columnCount);
-        var vector = new Vector<T>(rows.Count);
+        var matrix = new Matrix<T>(kept.Count, columnCount);
+        var matrixValues = matrix.AsWritableSpan();
+        // Each bound is minuend − subtrahend: x_max − (Φx₀) for an upper row, (Φx₀) − x_min for a lower
+        // one. Only kept rows are subtracted, so an unbounded entry (MaxValue for decimal) never is.
+        var minuends = new T[kept.Count];
+        var subtrahends = new T[kept.Count];
 
-        for (int r = 0; r < rows.Count; r++)
+        for (int r = 0; r < kept.Count; r++)
         {
-            for (int c = 0; c < columnCount; c++) matrix[r, c] = rows[r][c];
-            vector[r] = bounds[r];
+            var (source, row) = kept[r];
+            var from = source == 0
+                ? responseValues.Slice(row * _response.Columns, columnCount)
+                : new ReadOnlySpan<T>(negatedResponse, row * _response.Columns, columnCount);
+            from.CopyTo(matrixValues.Slice(r * columnCount, columnCount));
+            int state = row % _stateCount;
+            minuends[r] = source == 0 ? (upperValues ?? Array.Empty<T>())[state] : predictedValues[row];
+            subtrahends[r] = source == 0 ? predictedValues[row] : (lowerValues ?? Array.Empty<T>())[state];
         }
 
-        return (matrix, vector);
+        return (matrix, ControlMath<T>.Subtract(new Vector<T>(minuends), new Vector<T>(subtrahends)));
     }
 
     private static bool IsFinite(T value)
