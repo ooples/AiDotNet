@@ -60,7 +60,7 @@ internal static class FewShotHeads<T>
     /// <summary>Rows minus <paramref name="mean"/> (a <c>[width]</c> vector), then scaled to unit norm (CL2N).</summary>
     internal static Tensor<T> CenteredL2Normalize(Tensor<T> rows, Tensor<T> mean)
         => L2Normalize(Engine.TensorSubtract(rows, Engine.TensorBroadcastTo(
-            Engine.Reshape(mean, new[] { 1, mean.Length }), rows.Shape)));
+            Engine.Reshape(mean, new[] { 1, mean.Length }), rows._shape)));
 
     /// <summary>Negative squared Euclidean distances <c>-||q_i - p_k||^2</c>, <c>[queries, classes]</c>.</summary>
     internal static Tensor<T> NegativeSquaredDistance(Tensor<T> query, Tensor<T> prototypes)
@@ -73,8 +73,8 @@ internal static class FewShotHeads<T>
             new[] { 1, prototypes.Shape[0] });
         var squared = engine.TensorAdd(
             engine.TensorSubtract(engine.TensorMultiplyScalar(cross, Ops.FromDouble(2.0)),
-                engine.TensorBroadcastTo(queryNorm, cross.Shape)),
-            engine.TensorNegate(engine.TensorBroadcastTo(protoNorm, cross.Shape)));
+                engine.TensorBroadcastTo(queryNorm, cross._shape)),
+            engine.TensorNegate(engine.TensorBroadcastTo(protoNorm, cross._shape)));
         return squared;
     }
 
@@ -140,7 +140,7 @@ internal static class FewShotHeads<T>
             var assignedT = engine.TensorTranspose(assignment);
             var sums = engine.TensorAdd(supportSums, engine.TensorMatMul(assignedT, query));
             var totals = engine.TensorAdd(counts, engine.ReduceSum(assignedT, new[] { 1 }, keepDims: true));
-            prototypes = engine.TensorDivide(sums, engine.TensorBroadcastTo(totals, sums.Shape));
+            prototypes = engine.TensorDivide(sums, engine.TensorBroadcastTo(totals, sums._shape));
         }
 
         return engine.TensorMultiplyScalar(NegativeSquaredDistance(query, prototypes), Ops.FromDouble(1.0 / temperature));
@@ -196,15 +196,15 @@ internal static class FewShotHeads<T>
             // dH(Y|X)/dlogit_ik = -(1/m) p_ik (log p_ik - sum_l p_il log p_il)
             var expectedLog = engine.ReduceSum(engine.TensorMultiply(queryProbs, logProbs), new[] { 1 }, keepDims: true);
             var conditional = engine.TensorMultiplyScalar(
-                engine.TensorMultiply(queryProbs, engine.TensorSubtract(logProbs, engine.TensorBroadcastTo(expectedLog, logProbs.Shape))),
+                engine.TensorMultiply(queryProbs, engine.TensorSubtract(logProbs, engine.TensorBroadcastTo(expectedLog, logProbs._shape))),
                 Ops.FromDouble(-1.0 / m));
             // dH(Y)/dlogit_ik = (1/m) p_ik (b_k - sum_l p_il b_l), b_k = -(log pbar_k + 1)
             var marginal = engine.ReduceMean(queryProbs, new[] { 0 }, keepDims: true);
             var b = engine.TensorNegate(engine.TensorAddScalar(engine.TensorLog(engine.TensorClampMin(marginal, tiny)), Ops.One));
-            var bRows = engine.TensorBroadcastTo(b, queryProbs.Shape);
+            var bRows = engine.TensorBroadcastTo(b, queryProbs._shape);
             var expectedB = engine.ReduceSum(engine.TensorMultiply(queryProbs, bRows), new[] { 1 }, keepDims: true);
             var marginalGrad = engine.TensorMultiplyScalar(
-                engine.TensorMultiply(queryProbs, engine.TensorSubtract(bRows, engine.TensorBroadcastTo(expectedB, bRows.Shape))),
+                engine.TensorMultiply(queryProbs, engine.TensorSubtract(bRows, engine.TensorBroadcastTo(expectedB, bRows._shape))),
                 Ops.FromDouble(1.0 / m));
             var queryGrad = engine.TensorAdd(
                 engine.TensorMultiplyScalar(conditional, Ops.FromDouble(conditionalWeight)),
@@ -217,7 +217,7 @@ internal static class FewShotHeads<T>
                 engine.TensorTranspose(engine.ReduceSum(supportGrad, new[] { 0 }, keepDims: true)),
                 engine.TensorTranspose(engine.ReduceSum(queryGrad, new[] { 0 }, keepDims: true)));
             var gradient = engine.TensorMultiplyScalar(
-                engine.TensorSubtract(pulled, engine.TensorMultiply(engine.TensorBroadcastTo(mass, weights.Shape), weights)),
+                engine.TensorSubtract(pulled, engine.TensorMultiply(engine.TensorBroadcastTo(mass, weights._shape), weights)),
                 Ops.FromDouble(temperature));
             weights = engine.TensorSubtract(weights, engine.TensorMultiplyScalar(gradient, Ops.FromDouble(step)));
         }
@@ -273,8 +273,8 @@ internal static class FewShotHeads<T>
         var weights = engine.TensorMultiply(gaussian, mask);
         var degree = engine.TensorSqrt(engine.TensorClampMin(engine.ReduceSum(weights, new[] { 1 }, keepDims: true), Ops.FromDouble(1e-12)));
         var normalized = engine.TensorDivide(
-            engine.TensorDivide(weights, engine.TensorBroadcastTo(degree, weights.Shape)),
-            engine.TensorBroadcastTo(engine.TensorTranspose(degree), weights.Shape));
+            engine.TensorDivide(weights, engine.TensorBroadcastTo(degree, weights._shape)),
+            engine.TensorBroadcastTo(engine.TensorTranspose(degree), weights._shape));
         var seeds = engine.TensorConcatenate(new[] { support.OneHot, new Tensor<T>(new[] { m, support.Classes }) }, 0);
         var scores = seeds;
         for (int t = 0; t < iterations; t++)
@@ -287,7 +287,7 @@ internal static class FewShotHeads<T>
         var queryScores = engine.TensorSlice(scores, new[] { n, 0 }, new[] { m, support.Classes });
         var rowSums = engine.TensorClampMin(engine.ReduceSum(queryScores, new[] { 1 }, keepDims: true), Ops.FromDouble(1e-12));
         return engine.TensorLog(engine.TensorClampMin(
-            engine.TensorDivide(queryScores, engine.TensorBroadcastTo(rowSums, queryScores.Shape)), Ops.FromDouble(1e-12)));
+            engine.TensorDivide(queryScores, engine.TensorBroadcastTo(rowSums, queryScores._shape)), Ops.FromDouble(1e-12)));
     }
 
     /// <summary>Binary symmetric k-NN affinity between the rows (no self loops), <c>[m, m]</c>.</summary>
@@ -338,7 +338,7 @@ internal static class FewShotHeads<T>
                 engine.ReduceSum(support.Episode.Membership, new[] { 1 }, keepDims: true),
                 engine.ReduceSum(assignedT, new[] { 1 }, keepDims: true));
             var sums = engine.TensorAdd(engine.TensorMatMul(support.Episode.Membership, supportT), engine.TensorMatMul(assignedT, queryT));
-            var target = engine.TensorDivide(sums, engine.TensorBroadcastTo(counts, sums.Shape));
+            var target = engine.TensorDivide(sums, engine.TensorBroadcastTo(counts, sums._shape));
             prototypes = engine.TensorAdd(prototypes,
                 engine.TensorMultiplyScalar(engine.TensorSubtract(target, prototypes), Ops.FromDouble(alpha)));
         }
@@ -353,20 +353,20 @@ internal static class FewShotHeads<T>
     {
         var engine = Engine;
         var shifted = engine.TensorSubtract(logits, engine.TensorBroadcastTo(
-            engine.ReduceMax(logits, new[] { 1 }, keepDims: true, out _), logits.Shape));
+            engine.ReduceMax(logits, new[] { 1 }, keepDims: true, out _), logits._shape));
         var plan = engine.TensorExp(shifted);
         var tiny = Ops.FromDouble(1e-12);
         for (int t = 0; t < Math.Max(1, iterations); t++)
         {
             var rowSums = engine.TensorClampMin(engine.ReduceSum(plan, new[] { 1 }, keepDims: true), tiny);
-            plan = engine.TensorDivide(plan, engine.TensorBroadcastTo(rowSums, plan.Shape));
+            plan = engine.TensorDivide(plan, engine.TensorBroadcastTo(rowSums, plan._shape));
             var colSums = engine.TensorClampMin(engine.ReduceSum(plan, new[] { 0 }, keepDims: true), tiny);
             plan = engine.TensorMultiplyScalar(
-                engine.TensorDivide(plan, engine.TensorBroadcastTo(colSums, plan.Shape)), Ops.FromDouble(columnMass));
+                engine.TensorDivide(plan, engine.TensorBroadcastTo(colSums, plan._shape)), Ops.FromDouble(columnMass));
         }
 
         var finalRows = engine.TensorClampMin(engine.ReduceSum(plan, new[] { 1 }, keepDims: true), tiny);
-        return engine.TensorDivide(plan, engine.TensorBroadcastTo(finalRows, plan.Shape));
+        return engine.TensorDivide(plan, engine.TensorBroadcastTo(finalRows, plan._shape));
     }
 }
 

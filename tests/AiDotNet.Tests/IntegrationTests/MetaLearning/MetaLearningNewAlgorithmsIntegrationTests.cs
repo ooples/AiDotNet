@@ -464,7 +464,6 @@ public class MetaLearningNewAlgorithmsIntegrationTests
             NumTCFilters = 4,
             NumBlocks = 1,
             MaxSequenceLength = 20,
-            DropoutRate = 0.0
         };
 
         var algorithm = new SNAILAlgorithm<double, Matrix<double>, Vector<double>>(options);
@@ -522,7 +521,6 @@ public class MetaLearningNewAlgorithmsIntegrationTests
             OuterLearningRate = 0.01,
             NumTransformerHeads = 1,
             NumTransformerLayers = 1,
-            ContrastiveWeight = 0.5,
             Temperature = 64.0
         };
 
@@ -569,9 +567,6 @@ public class MetaLearningNewAlgorithmsIntegrationTests
         var options = new DeepEMDOptions<double, Matrix<double>, Vector<double>>(model)
         {
             OuterLearningRate = 0.01,
-            NumNodes = 3,
-            SinkhornIterations = 5,
-            SinkhornRegularization = 0.01,
             Temperature = 12.5
         };
 
@@ -926,9 +921,6 @@ public class MetaLearningNewAlgorithmsIntegrationTests
         var options = new DeepEMDOptions<double, Matrix<double>, Vector<double>>(model)
         {
             OuterLearningRate = 0.01,
-            NumNodes = 3,
-            SinkhornIterations = 3,
-            SinkhornRegularization = 0.01,
             Temperature = 12.5
         };
 
@@ -1087,8 +1079,6 @@ public class MetaLearningNewAlgorithmsIntegrationTests
         var options = new DeepEMDOptions<double, Matrix<double>, Vector<double>>(model)
         {
             OuterLearningRate = 0.01,
-            NumNodes = 3,
-            SinkhornIterations = 3,
             Temperature = 12.5
         };
 
@@ -1221,7 +1211,6 @@ public class MetaLearningNewAlgorithmsIntegrationTests
             NumTCFilters = 4,
             NumBlocks = 1,
             MaxSequenceLength = 20,
-            DropoutRate = 0.0
         };
 
         var algorithm = new SNAILAlgorithm<double, Matrix<double>, Vector<double>>(options);

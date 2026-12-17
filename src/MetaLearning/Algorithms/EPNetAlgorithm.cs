@@ -151,5 +151,5 @@ public partial class EPNetAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
         => FewShotHeads<T>.NegativeSquaredDistance(query, support.Prototypes());
 
     private Tensor<T> AdaptedHead(FewShotSupport<T> support, Tensor<T> query)
-        => FewShotHeads<T>.LabelPropagation(support, query, _epnetOptions.NumNeighbors, _epnetOptions.PropagationAlpha, 20);
+        => FewShotHeads<T>.LabelPropagation(support, query, _epnetOptions.NumNeighbors, _epnetOptions.PropagationAlpha, Math.Max(1, _epnetOptions.PropagationIterations));
 }

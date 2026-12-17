@@ -343,7 +343,7 @@ public abstract partial class NeuralProcessBase<T, TInput, TOutput> : MetaLearne
                     encoder, decoder, engine.TensorMatMul(contextSelector, embeddings), contextY,
                     engine.TensorMatMul(targetSelector, embeddings), targetY, RepresentationDim)),
                 new AiDotNet.LossFunctions.MeanBiasErrorLoss<T>(),
-                new Tensor<T>(targetY.Shape));
+                new Tensor<T>(targetY._shape));
             backboneGradients.Add(ClipGradients(ComputeGradients(
                 MetaModel, stackedInput, ClassifierOutputs<T>.ToOutput<TOutput>(placeholder), composed)));
         }

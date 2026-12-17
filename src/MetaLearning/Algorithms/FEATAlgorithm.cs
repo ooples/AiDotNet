@@ -166,10 +166,7 @@ public partial class FEATAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
         _transformerParams = new Vector<T>(totalParams);
         double scale = Math.Sqrt(2.0 / dim);
 
-        for (int i = 0; i < totalParams; i++)
-        {
-            _transformerParams[i] = NumOps.FromDouble((RandomGenerator.NextDouble() - 0.5) * 2.0 * scale);
-        }
+        _transformerParams = UniformSymmetricVector(_transformerParams.Length, scale);
     }
 
     /// <summary>

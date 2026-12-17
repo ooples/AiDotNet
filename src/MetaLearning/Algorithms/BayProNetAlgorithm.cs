@@ -181,8 +181,6 @@ public partial class BayProNetAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T,
 
         ParamModel.SetParameters(initParams);
 
-        // Encode uncertainty as modulation: high-variance dims get dampened
-        // Sigmoid-based confidence: high variance → low modulation, 1 / (1 + exp(logVar) / temperature)
         // Predict with the posterior mean: the adapted weights come from the support labels, and multiplying them by
         // 1 / (1 + variance) only shrank the output.
         return new AdaptedMetaModel<T, TInput, TOutput>(MetaModel, adaptedParams);

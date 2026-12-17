@@ -159,10 +159,7 @@ public partial class VERSAAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
         _amortizationParams = new Vector<T>(totalParams);
         double scale = Math.Sqrt(2.0 / hiddenDim); // He initialization
 
-        for (int i = 0; i < totalParams; i++)
-        {
-            _amortizationParams[i] = NumOps.FromDouble((RandomGenerator.NextDouble() - 0.5) * 2.0 * scale);
-        }
+        _amortizationParams = UniformSymmetricVector(_amortizationParams.Length, scale);
     }
 
     /// <summary>

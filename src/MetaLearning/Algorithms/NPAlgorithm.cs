@@ -53,10 +53,6 @@ public partial class NPAlgorithm<T, TInput, TOutput> : NeuralProcessBase<T, TInp
     // Relative step of the feature-path perturbation: probe = FeaturePathProbeScale (1 + |theta|) / sqrt(n).
     private const double FeaturePathProbeScale = 1e-3;
 
-    // Seed of the posterior draws shared by every loss evaluation of one SPSA step, so the paired losses differ by
-    // the perturbation alone and not by Monte Carlo noise; null outside an SPSA step.
-    private int? _spsaDrawSeed;
-
     /// <inheritdoc/>
     public override MetaLearningAlgorithmType AlgorithmType => MetaLearningAlgorithmType.NP;
 
@@ -222,7 +218,7 @@ public partial class NPAlgorithm<T, TInput, TOutput> : NeuralProcessBase<T, TInp
     {
         var initParams = InterfaceGuard.Parameterizable(MetaModel).GetParameters();
         var losses = new List<T>();
-        int drawSeed = _spsaDrawSeed ?? RandomGenerator.Next();
+        int drawSeed = RandomGenerator.Next();
 
         foreach (var task in taskBatch.Tasks)
         {

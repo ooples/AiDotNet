@@ -126,10 +126,7 @@ public partial class FewTUREAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, T
         // Small MLP for uncertainty: token_dim -> hidden -> 1
         int dim = 64;
         int totalParams = dim * dim + dim + dim + 1;
-        _uncertaintyParams = new Vector<T>(totalParams);
-        double scale = Math.Sqrt(2.0 / dim);
-        for (int i = 0; i < totalParams; i++)
-            _uncertaintyParams[i] = NumOps.FromDouble((RandomGenerator.NextDouble() - 0.5) * 2.0 * scale);
+        _uncertaintyParams = UniformSymmetricVector(totalParams, Math.Sqrt(2.0 / dim));
     }
 
     /// <summary>

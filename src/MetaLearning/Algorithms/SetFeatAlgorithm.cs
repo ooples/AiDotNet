@@ -129,17 +129,14 @@ public partial class SetFeatAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, T
         int encoderParams = dim * dim + dim + dim * dim + dim;
         _setEncoderParams = new Vector<T>(encoderParams);
         double scale = Math.Sqrt(2.0 / dim);
-        for (int i = 0; i < encoderParams; i++)
-            _setEncoderParams[i] = NumOps.FromDouble((RandomGenerator.NextDouble() - 0.5) * 2.0 * scale);
+        _setEncoderParams = UniformSymmetricVector(_setEncoderParams.Length, scale);
 
         if (_setFeatOptions.UseCrossAttention)
         {
             // Cross-attention: Q, K, V projections + output
             int crossParams = dim * dim * 3 + dim * dim + dim * 2;
             _crossAttentionParams = new Vector<T>(crossParams);
-            for (int i = 0; i < crossParams; i++)
-                _crossAttentionParams[i] = NumOps.FromDouble((RandomGenerator.NextDouble() - 0.5) * 2.0 * scale);
-        }
+            _crossAttentionParams = UniformSymmetricVector(_crossAttentionParams.Length, scale);
     }
 
     /// <summary>

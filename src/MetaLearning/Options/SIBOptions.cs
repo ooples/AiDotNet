@@ -99,17 +99,6 @@ public class SIBOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOptions<
     #region SIB-Specific Properties
 
     /// <summary>
-    /// Gets or sets the number of SIB optimization iterations.
-    /// </summary>
-    /// <value>Default is 30.</value>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> How many rounds of cluster refinement to perform.
-    /// More iterations = better clusters but slower. 30 is usually enough for convergence.
-    /// </para>
-    /// </remarks>
-    public int NumSIBIterations { get; set; } = 30;
-
-    /// <summary>
     /// Gets or sets the number of random restarts for avoiding local optima.
     /// </summary>
     /// <value>Default is 3.</value>
@@ -119,22 +108,6 @@ public class SIBOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOptions<
     /// </para>
     /// </remarks>
     public int NumRestarts { get; set; } = 3;
-
-    /// <summary>
-    /// Gets or sets the compression parameter (beta) for the information bottleneck.
-    /// </summary>
-    /// <value>Default is 10.0.</value>
-    /// <remarks>
-    /// <para>
-    /// Higher beta = more information retained (less compression).
-    /// Lower beta = more compression (may lose useful info).
-    /// </para>
-    /// <para><b>For Beginners:</b> Controls the information-compression tradeoff.
-    /// High beta: keep more information (safer, less risk of losing important patterns).
-    /// Low beta: compress more (faster, but may throw away useful details).
-    /// </para>
-    /// </remarks>
-    public double Beta { get; set; } = 10.0;
 
     /// <summary>
     /// Gets or sets the temperature for soft cluster assignments.
@@ -167,8 +140,6 @@ public class SIBOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOptions<
                OuterLearningRate > 0 &&
                MetaBatchSize > 0 &&
                NumMetaIterations > 0 &&
-               NumSIBIterations > 0 &&
-               Beta > 0 &&
                Temperature > 0 &&
                NumRestarts > 0;
     }
@@ -185,9 +156,7 @@ public class SIBOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOptions<
             NumMetaIterations = NumMetaIterations, GradientClipThreshold = GradientClipThreshold,
             RandomSeed = RandomSeed, EvaluationTasks = EvaluationTasks,
             EvaluationFrequency = EvaluationFrequency, EnableCheckpointing = EnableCheckpointing,
-            CheckpointFrequency = CheckpointFrequency, UseFirstOrder = UseFirstOrder,
-            NumSIBIterations = NumSIBIterations, NumRestarts = NumRestarts,
-            Beta = Beta, Temperature = Temperature
+            CheckpointFrequency = CheckpointFrequency, UseFirstOrder = UseFirstOrder, NumRestarts = NumRestarts, Temperature = Temperature
         };
     }
 

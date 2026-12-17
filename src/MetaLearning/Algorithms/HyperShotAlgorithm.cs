@@ -116,10 +116,7 @@ public partial class HyperShotAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T,
         int totalParams = hiddenDim * hiddenDim + hiddenDim + hiddenDim * hiddenDim + hiddenDim;
         _hypernetParams = new Vector<T>(totalParams);
         double scale = Math.Sqrt(2.0 / hiddenDim);
-        for (int i = 0; i < totalParams; i++)
-        {
-            _hypernetParams[i] = NumOps.FromDouble((RandomGenerator.NextDouble() - 0.5) * 2.0 * scale);
-        }
+        _hypernetParams = UniformSymmetricVector(_hypernetParams.Length, scale);
     }
 
     /// <summary>

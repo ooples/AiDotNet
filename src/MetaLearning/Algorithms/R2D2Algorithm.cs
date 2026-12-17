@@ -134,6 +134,45 @@ public partial class R2D2Algorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
     /// </remarks>
     private double _lambda;
 
+    /// <summary>
+    /// Gets the current lambda (regularization) value.
+    /// </summary>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Returns the current regularization strength. If LearnLambda
+    /// was set to true, this may differ from the initial value as the algorithm has optimized it.
+    /// </para>
+    /// </remarks>
+    public double Lambda => _lambda;
+
+    /// <summary>
+    /// Initializes a new instance of the R2-D2 algorithm.
+    /// </summary>
+    /// <param name="options">Configuration options for R2-D2.</param>
+    /// <exception cref="ArgumentNullException">Thrown when options or MetaModel is null.</exception>
+    /// <remarks>
+    /// <para>
+    /// Initializes the feature extractor, ridge regression lambda, and meta-training state.
+    /// </para>
+    /// <para><b>For Beginners:</b> Creates a new R2-D2 meta-learner. You need:
+    /// - A feature extractor (MetaModel) that converts inputs to feature vectors
+    /// - Configuration options (lambda, learning rates, etc.)
+    /// The algorithm will meta-learn the feature extractor and optionally lambda.
+    /// </para>
+    /// </remarks>
+    public R2D2Algorithm(R2D2Options<T, TInput, TOutput> options)
+        : base(
+            options.MetaModel,
+            options.LossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(NeuralNetworkTaskType.MultiClassClassification),
+            options,
+            options.DataLoader,
+            options.MetaOptimizer,
+            options.InnerOptimizer,
+            optimizerUse: MetaLearnerOptimizerUse.Outer)
+    {
+        _r2d2Options = options;
+        _lambda = options.Lambda;
+    }
+
     /// <inheritdoc/>
     public override MetaLearningAlgorithmType AlgorithmType => MetaLearningAlgorithmType.R2D2;
 
@@ -197,7 +236,7 @@ public partial class R2D2Algorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
         if (taskBatch.Tasks.Length == 0) return 0;
         using var noGrad = new NoGradScope<T>();
         var crossEntropy = new AiDotNet.LossFunctions.CrossEntropyWithLogitsLoss<T>();
-        double total = 0;
+        Tensor<T>? total = null;
         foreach (var task in taskBatch.Tasks)
         {
             var supportLabels = Engine.TensorRound(ClassifierOutputs<T>.Labels(task.SupportOutput, int.MaxValue)).Cast<int>().ToArray();
@@ -205,9 +244,11 @@ public partial class R2D2Algorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
             var episode = PrototypeEpisode<T>.Build(supportLabels, queryLabels);
             var support = new FewShotSupport<T>(ClassifierOutputs<T>.AsRows(MetaModel.Predict(task.SupportInput)), supportLabels, episode);
             var logits = FewShotHeads<T>.Ridge(support, ClassifierOutputs<T>.AsRows(MetaModel.Predict(task.QueryInput)), lambda, 1.0, 0.0);
-            total += NumOps.ToDouble(crossEntropy.ComputeTapeLoss(logits, episode.QueryTarget)[0]);
+            var loss = crossEntropy.ComputeTapeLoss(logits, episode.QueryTarget);
+            total = total is null ? loss : Engine.TensorAdd(total, loss);
         }
 
-        return total / taskBatch.Tasks.Length;
+        // One host read for the whole batch rather than one per task.
+        return total is null ? 0 : NumOps.ToDouble(total.GetFlat(0)) / taskBatch.Tasks.Length;
     }
 }

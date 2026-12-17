@@ -1809,6 +1809,18 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
     }
 
     /// <summary>
+    /// A vector of <paramref name="length"/> values drawn uniformly from <c>[-scale, scale)</c> with this learner's
+    /// <see cref="RandomGenerator"/>, in the same draw order as filling it element by element.
+    /// </summary>
+    /// <remarks>The draws are made in double and converted to <typeparamref name="T"/> in one pass.</remarks>
+    private protected Vector<T> UniformSymmetricVector(int length, double scale)
+    {
+        var values = new double[length];
+        for (int i = 0; i < length; i++) values[i] = (RandomGenerator.NextDouble() - 0.5) * 2.0 * scale;
+        return new Tensor<double>(values, new[] { length }).Cast<T>().ToVector();
+    }
+
+    /// <summary>
     /// One episode of a few-shot classifier trained through its head: the support and query examples are embedded
     /// together, <paramref name="head"/> scores the query embeddings against the support embeddings, and
     /// cross-entropy against the query labels is differentiated with respect to the embedding network.

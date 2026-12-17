@@ -122,12 +122,7 @@ public partial class CAMLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
         int ctxDim = Math.Max(_camlOptions.ContextDimension, 1);
         // Context aggregator + context-conditioned projection
         int totalParams = ctxDim * ctxDim + ctxDim + ctxDim * ctxDim + ctxDim;
-        _contextParams = new Vector<T>(totalParams);
-        double scale = Math.Sqrt(2.0 / ctxDim);
-        for (int i = 0; i < totalParams; i++)
-        {
-            _contextParams[i] = NumOps.FromDouble((RandomGenerator.NextDouble() - 0.5) * 2.0 * scale);
-        }
+        _contextParams = UniformSymmetricVector(totalParams, Math.Sqrt(2.0 / ctxDim));
     }
 
     /// <summary>

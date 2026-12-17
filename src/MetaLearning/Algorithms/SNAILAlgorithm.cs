@@ -198,10 +198,7 @@ public partial class SNAILAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
             int tcParamCount = numDilationLevels * numFilters * numFilters;
             var tcParams = new Vector<T>(tcParamCount);
             double tcScale = Math.Sqrt(2.0 / numFilters);
-            for (int i = 0; i < tcParamCount; i++)
-            {
-                tcParams[i] = NumOps.FromDouble((RandomGenerator.NextDouble() - 0.5) * 2.0 * tcScale);
-            }
+            tcParams = UniformSymmetricVector(tcParams.Length, tcScale);
             _tcBlockParams.Add(tcParams);
 
             // Attention block: key, query, value projection matrices
@@ -209,10 +206,7 @@ public partial class SNAILAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
             int attParamCount = numHeads * (attentionInputDim * keyDim + attentionInputDim * keyDim + attentionInputDim * valueDim);
             var attParams = new Vector<T>(attParamCount);
             double attScale = Math.Sqrt(2.0 / keyDim);
-            for (int i = 0; i < attParamCount; i++)
-            {
-                attParams[i] = NumOps.FromDouble((RandomGenerator.NextDouble() - 0.5) * 2.0 * attScale);
-            }
+            attParams = UniformSymmetricVector(attParams.Length, attScale);
             _attentionBlockParams.Add(attParams);
         }
     }

@@ -143,11 +143,8 @@ public partial class DPGNAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
         _distGraphParams = new Vector<T>(totalPerGraph);
 
         double scale = Math.Sqrt(2.0 / nodeDim);
-        for (int i = 0; i < totalPerGraph; i++)
-        {
-            _pointGraphParams[i] = NumOps.FromDouble((RandomGenerator.NextDouble() - 0.5) * 2.0 * scale);
-            _distGraphParams[i] = NumOps.FromDouble((RandomGenerator.NextDouble() - 0.5) * 2.0 * scale);
-        }
+        _pointGraphParams = UniformSymmetricVector(totalPerGraph, scale);
+        _distGraphParams = UniformSymmetricVector(totalPerGraph, scale);
     }
 
     /// <summary>
