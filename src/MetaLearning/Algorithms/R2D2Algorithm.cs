@@ -1,3 +1,5 @@
+﻿using System.Linq;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
@@ -132,124 +134,27 @@ public partial class R2D2Algorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
     /// </remarks>
     private double _lambda;
 
-    /// <inheritdoc/>
-    public override MetaLearningAlgorithmType AlgorithmType => MetaLearningAlgorithmType.R2D2;
-
     /// <summary>
-    /// Gets the current lambda (regularization) value.
+    /// Trains the embedding network through the ridge-regression head (Bertinetto et al. 2019): each episode solves
+    /// the ridge problem on its support embeddings, scores its queries with <c>alpha * Q W + beta</c>, and
+    /// backpropagates the query cross-entropy into the network. With <see cref="R2D2Options{T, TInput, TOutput}.LearnLambda"/>
+    /// the regularizer is then meta-learned in log space by a central difference of the same loss.
     /// </summary>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Returns the current regularization strength. If LearnLambda
-    /// was set to true, this may differ from the initial value as the algorithm has optimized it.
-    /// </para>
-    /// </remarks>
-    public double Lambda => _lambda;
-
-    /// <summary>
-    /// Initializes a new instance of the R2-D2 algorithm.
-    /// </summary>
-    /// <param name="options">Configuration options for R2-D2.</param>
-    /// <exception cref="ArgumentNullException">Thrown when options or MetaModel is null.</exception>
-    /// <remarks>
-    /// <para>
-    /// Initializes the feature extractor, ridge regression lambda, and meta-training state.
-    /// </para>
-    /// <para><b>For Beginners:</b> Creates a new R2-D2 meta-learner. You need:
-    /// - A feature extractor (MetaModel) that converts inputs to feature vectors
-    /// - Configuration options (lambda, learning rates, etc.)
-    /// The algorithm will meta-learn the feature extractor and optionally lambda.
-    /// </para>
-    /// </remarks>
-    public R2D2Algorithm(R2D2Options<T, TInput, TOutput> options)
-        : base(
-            options.MetaModel,
-            options.LossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(NeuralNetworkTaskType.MultiClassClassification),
-            options,
-            options.DataLoader,
-            options.MetaOptimizer,
-            options.InnerOptimizer,
-            optimizerUse: MetaLearnerOptimizerUse.Outer)
-    {
-        _r2d2Options = options;
-        _lambda = options.Lambda;
-    }
-
-    /// <summary>
-    /// Performs one meta-training step using differentiable ridge regression.
-    /// </summary>
-    /// <param name="taskBatch">Batch of meta-learning tasks.</param>
-    /// <returns>The average meta-loss across the batch.</returns>
-    /// <remarks>
-    /// <para>
-    /// For each task:
-    /// 1. Extract features from support and query sets using the backbone
-    /// 2. Compute ridge regression weights on support features
-    /// 3. Classify query features using the ridge regression weights
-    /// 4. Compute query loss
-    ///
-    /// Then update the backbone parameters using meta-gradients that flow through
-    /// the entire pipeline, including the ridge regression solve step.
-    /// </para>
-    /// <para><b>For Beginners:</b> Each training step:
-    /// 1. For each task, extract features from examples
-    /// 2. Instantly compute the best classifier using math (ridge regression)
-    /// 3. Test the classifier on held-out examples
-    /// 4. Update the feature extractor so features become more classifiable
-    /// 5. Optionally update lambda (regularization strength)
-    ///
-    /// The key insight: we're NOT learning the classifier directly. We're learning features
-    /// that MAKE classifiers easy to compute. This is what meta-learning is about!
-    /// </para>
-    /// </remarks>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)
     {
         var metaGradients = new List<Vector<T>>();
         var losses = new List<T>();
-
         var initParams = ParamModel.GetParameters();
 
         foreach (var task in taskBatch.Tasks)
         {
-            // Set current parameters
             ParamModel.SetParameters(initParams);
-
-            // Forward pass through backbone for support and query
-            var supportPred = MetaModel.Predict(task.SupportInput);
-            var queryPred = MetaModel.Predict(task.QueryInput);
-
-            // Convert predictions to vectors for ridge regression
-            var supportFeatures = ConvertToVector(supportPred);
-            var queryFeatures = ConvertToVector(queryPred);
-            var supportLabels = ConvertToVector(task.SupportOutput);
-            var queryLabels = ConvertToVector(task.QueryOutput);
-
-            if (supportFeatures != null && queryFeatures != null &&
-                supportLabels != null && queryLabels != null)
-            {
-                // Compute ridge regression predictions
-                var ridgePredictions = SolveRidgeRegression(
-                    supportFeatures, supportLabels, queryFeatures);
-
-                // Compute loss between ridge predictions and query labels
-                var queryLoss = LossFunction.CalculateLoss(ridgePredictions, queryLabels);
-                losses.Add(queryLoss);
-            }
-            else
-            {
-                // Fallback: direct loss computation
-                var queryLoss = ComputeLossFromOutput(queryPred, task.QueryOutput);
-                losses.Add(queryLoss);
-            }
-
-            // Compute meta-gradients for backbone
-            var metaGrad = ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput);
-            metaGradients.Add(ClipGradients(metaGrad));
+            var (loss, gradient) = FewShotHeadEpisode(task, Head);
+            losses.Add(loss);
+            metaGradients.Add(ClipGradients(gradient));
         }
 
-        // Restore and apply meta-gradients
         ApplyOuterUpdate(initParams, metaGradients, _r2d2Options.OuterLearningRate);
-
-        // Update lambda if learning it
         if (_r2d2Options.LearnLambda)
         {
             UpdateLambda(taskBatch);
@@ -259,410 +164,47 @@ public partial class R2D2Algorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
     }
 
     /// <summary>
-    /// Adapts to a new task by computing the ridge regression classifier on support features.
+    /// Adapts by solving the ridge regression on the support embeddings; the adapted model scores queries with
+    /// <c>alpha * Q W + beta</c>, one column per support class.
     /// </summary>
-    /// <param name="task">The task to adapt to.</param>
-    /// <returns>An adapted model with the ridge regression classifier.</returns>
-    /// <remarks>
-    /// <para>
-    /// Adaptation in R2-D2 is a single forward pass:
-    /// 1. Extract features from the support set using the meta-learned backbone
-    /// 2. Compute the optimal ridge regression classifier in closed-form
-    /// 3. Return a model that classifies new inputs using: features -> ridge classifier -> prediction
-    /// </para>
-    /// <para><b>For Beginners:</b> Adapting to a new task is instant:
-    /// 1. Run the support examples through the feature extractor
-    /// 2. Compute the best classifier using the ridge regression formula
-    /// 3. Done! The model is ready to classify new examples
-    ///
-    /// No gradient steps needed, no iterative optimization. Just math.
-    /// </para>
-    /// </remarks>
     public override IModel<TInput, TOutput, ModelMetadata<T>> Adapt(IMetaLearningTask<T, TInput, TOutput> task)
     {
-        var currentParams = ParamModel.GetParameters();
-
-        // Extract support features
-        var supportPred = MetaModel.Predict(task.SupportInput);
-        var supportFeatures = ConvertToVector(supportPred);
-        var supportLabels = ConvertToVector(task.SupportOutput);
-
-        Vector<T>? ridgeWeights = null;
-
-        if (supportFeatures != null && supportLabels != null)
-        {
-            // Compute ridge regression weights
-            ridgeWeights = ComputeRidgeWeights(supportFeatures, supportLabels);
-        }
-
-        // Compute modulation from ridge weight magnitudes
-        Vector<T>? modulationFactors = null;
-        if (ridgeWeights != null && ridgeWeights.Length > 0)
-        {
-            modulationFactors = ParameterModulation.MeanAbsGate(Engine, ridgeWeights);
-        }
-
-        return new R2D2Model<T, TInput, TOutput>(MetaModel, currentParams, ridgeWeights, _lambda, modulationFactors);
+        if (task == null) throw new ArgumentNullException(nameof(task));
+        double lambda = _lambda;
+        return new FewShotHeadModel<T, TInput, TOutput>(
+            MetaModel, task.SupportInput, task.SupportOutput, (support, query) => FewShotHeads<T>.Ridge(support, query, lambda, 1.0, 0.0));
     }
 
-    /// <summary>
-    /// Estimates the per-example feature dimensionality from flattened vector lengths.
-    /// Uses the configurable EmbeddingDimension if set, otherwise uses a GCD-based heuristic.
-    /// </summary>
-    /// <param name="supportLen">Length of flattened support features.</param>
-    /// <param name="queryLen">Length of flattened query features.</param>
-    /// <returns>Estimated per-example feature dimension.</returns>
-    private int EstimateFeatureDim(int supportLen, int queryLen)
-    {
-        // If user specified embedding dimension, use it as feature dim
-        if (_r2d2Options.EmbeddingDimension > 0)
-            return _r2d2Options.EmbeddingDimension;
+    private Tensor<T> Head(FewShotSupport<T> support, Tensor<T> query) => FewShotHeads<T>.Ridge(support, query, _lambda, 1.0, 0.0);
 
-        if (supportLen <= 0 || queryLen <= 0) return 1;
-
-        // GCD gives the largest common factor between both lengths
-        int gcd = GCD(supportLen, queryLen);
-
-        // If GCD is too small, the lengths likely aren't cleanly divisible
-        if (gcd < 2)
-            return Math.Min(supportLen, queryLen);
-
-        // Choose the factor that gives a reasonable number of examples (at least 2 support)
-        if (supportLen / gcd >= 2)
-            return gcd;
-
-        // Fallback: each vector is the full length (single example per set)
-        return Math.Min(supportLen, queryLen);
-    }
-
-    private static int GCD(int a, int b)
-    {
-        while (b != 0)
-        {
-            int temp = b;
-            b = a % b;
-            a = temp;
-        }
-        return Math.Abs(a);
-    }
-
-    /// <summary>Splits a flat feature vector into a list of per-example multi-dimensional vectors.</summary>
-    private static List<Vector<T>> SplitIntoVectors(Vector<T> flat, int numExamples, int featureDim)
-    {
-        var result = new List<Vector<T>>();
-        for (int i = 0; i < numExamples; i++)
-        {
-            int start = i * featureDim;
-            int len = Math.Min(featureDim, flat.Length - start);
-            if (len <= 0) break;
-            var vec = new Vector<T>(len);
-            for (int d = 0; d < len; d++)
-                vec[d] = flat[start + d];
-            result.Add(vec);
-        }
-        return result;
-    }
-
-    /// <summary>
-    /// Solves ridge regression and returns predictions for query features.
-    /// Splits flattened vectors into per-example multi-dimensional feature vectors,
-    /// computes the closed-form ridge regression weights w = (X^T X + lambda I)^-1 X^T y,
-    /// then applies those weights to query features for predictions.
-    /// </summary>
-    /// <param name="supportFeatures">Support set feature vector (flattened).</param>
-    /// <param name="supportLabels">Support set labels (flattened).</param>
-    /// <param name="queryFeatures">Query set feature vector (flattened).</param>
-    /// <returns>Ridge regression predictions for the query set.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> This is the core of R2-D2:
-    /// 1. Takes the support examples' features and labels
-    /// 2. Finds the best linear relationship using matrix ridge regression
-    /// 3. Applies that relationship to query features to make predictions
-    /// It's like fitting a hyperplane through the support data and using it to predict.
-    /// </para>
-    /// </remarks>
-    /// <summary>
-    /// Builds the Gram matrix G = X^T X + lambda I and X^T y, then solves for ridge weights.
-    /// Shared helper for SolveRidgeRegression and ComputeRidgeWeights.
-    /// </summary>
-    private double[]? SolveRidgeSystem(List<Vector<T>> X, Vector<T> supportLabels, int featureDim)
-    {
-        if (X.Count < 2 || featureDim < 1)
-            return null;
-
-        var gram = new double[featureDim, featureDim];
-        for (int i = 0; i < featureDim; i++)
-        {
-            for (int j = i; j < featureDim; j++)
-            {
-                double dot = 0;
-                for (int s = 0; s < X.Count; s++)
-                {
-                    if (i < X[s].Length && j < X[s].Length)
-                        dot += NumOps.ToDouble(X[s][i]) * NumOps.ToDouble(X[s][j]);
-                }
-                gram[i, j] = dot;
-                gram[j, i] = dot;
-            }
-            gram[i, i] += _lambda;
-        }
-
-        var xty = new double[featureDim];
-        for (int d = 0; d < featureDim; d++)
-        {
-            double sum = 0;
-            for (int s = 0; s < X.Count; s++)
-            {
-                double x_sd = d < X[s].Length ? NumOps.ToDouble(X[s][d]) : 0;
-                double y_s = s < supportLabels.Length ? NumOps.ToDouble(supportLabels[s]) : 0;
-                sum += x_sd * y_s;
-            }
-            xty[d] = sum;
-        }
-
-        return FRNAlgorithm<T, TInput, TOutput>.SolveLinearSystemStatic(gram, xty, featureDim);
-    }
-
-    private Vector<T> SolveRidgeRegression(
-        Vector<T> supportFeatures,
-        Vector<T> supportLabels,
-        Vector<T> queryFeatures)
-    {
-        int featureDim = EstimateFeatureDim(supportFeatures.Length, queryFeatures.Length);
-        int nSupport = Math.Max(supportFeatures.Length / Math.Max(featureDim, 1), 1);
-        int nQuery = Math.Max(queryFeatures.Length / Math.Max(featureDim, 1), 1);
-
-        var X = SplitIntoVectors(supportFeatures, nSupport, featureDim);
-        var queryVecs = SplitIntoVectors(queryFeatures, nQuery, featureDim);
-
-        var w = SolveRidgeSystem(X, supportLabels, featureDim);
-        if (w == null)
-            return queryFeatures;
-
-        var predictions = new Vector<T>(nQuery);
-        for (int q = 0; q < queryVecs.Count; q++)
-        {
-            double pred = 0;
-            for (int d = 0; d < Math.Min(featureDim, queryVecs[q].Length); d++)
-                pred += NumOps.ToDouble(queryVecs[q][d]) * w[d];
-            predictions[q] = NumOps.FromDouble(pred);
-        }
-
-        return predictions;
-    }
-
-    /// <summary>
-    /// Computes ridge regression weights from support features and labels using proper
-    /// matrix ridge regression: w = (X^T X + lambda I)^-1 X^T y.
-    /// </summary>
-    /// <param name="supportFeatures">Support features (flattened: n_support * feature_dim).</param>
-    /// <param name="supportLabels">Support labels (flattened: n_support values).</param>
-    /// <returns>The ridge regression weight vector, or null if computation fails.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> This computes the "best fit" linear weights that map
-    /// features to labels. It splits the flat vectors into per-example multi-dimensional
-    /// feature vectors, builds the Gram matrix, and solves the ridge regression system.
-    /// The lambda regularization prevents overfitting with few examples.
-    /// </para>
-    /// </remarks>
-    private Vector<T>? ComputeRidgeWeights(Vector<T> supportFeatures, Vector<T> supportLabels)
-    {
-        if (supportFeatures.Length == 0 || supportLabels.Length == 0)
-            return null;
-
-        // Determine per-example feature dimension using GCD heuristic
-        // For Adapt(), we don't have query features, so use labels to estimate
-        int featureDim;
-        if (_r2d2Options.EmbeddingDimension > 0)
-        {
-            featureDim = _r2d2Options.EmbeddingDimension;
-        }
-        else
-        {
-            // Heuristic: if labels are shorter, each label is one scalar per example
-            // so nSupport = supportLabels.Length, featureDim = supportFeatures.Length / nSupport
-            if (supportLabels.Length < supportFeatures.Length &&
-                supportFeatures.Length % supportLabels.Length == 0)
-            {
-                featureDim = supportFeatures.Length / supportLabels.Length;
-            }
-            else
-            {
-                // GCD heuristic between features and labels
-                int gcd = GCD(supportFeatures.Length, supportLabels.Length);
-                featureDim = gcd >= 2 ? supportFeatures.Length / gcd : supportFeatures.Length;
-            }
-        }
-
-        featureDim = Math.Max(featureDim, 1);
-        int nSupport = Math.Max(supportFeatures.Length / featureDim, 1);
-
-        var X = SplitIntoVectors(supportFeatures, nSupport, featureDim);
-        var w = SolveRidgeSystem(X, supportLabels, featureDim);
-        if (w == null)
-            return null;
-
-        var weights = new Vector<T>(featureDim);
-        for (int i = 0; i < featureDim; i++)
-            weights[i] = NumOps.FromDouble(w[i]);
-
-        return weights;
-    }
-
-    /// <summary>
-    /// Updates the lambda parameter using finite differences if meta-learning lambda.
-    /// </summary>
-    /// <param name="taskBatch">The current task batch for gradient estimation.</param>
-    /// <remarks>
-    /// <para>
-    /// Uses finite differences to estimate how changes in lambda affect the meta-loss,
-    /// then applies a gradient update. Lambda is constrained to be positive.
-    /// </para>
-    /// <para><b>For Beginners:</b> This adjusts the regularization strength automatically.
-    /// It tries a slightly different lambda, sees if performance improves, and adjusts accordingly.
-    /// This is like automatically tuning the "smoothness" dial for the classifier.
-    /// </para>
-    /// </remarks>
+    /// <summary>One step on log(lambda) along the central-difference derivative of the batch's query loss.</summary>
     private void UpdateLambda(TaskBatch<T, TInput, TOutput> taskBatch)
     {
-        double epsilon = 1e-5;
-        double originalLambda = _lambda;
-        var initParams = ParamModel.GetParameters();
+        const double step = 1e-3;
+        double logLambda = Math.Log(Math.Max(_lambda, 1e-8));
+        double up = BatchLoss(taskBatch, Math.Exp(logLambda + step));
+        double down = BatchLoss(taskBatch, Math.Exp(logLambda - step));
+        double derivative = (up - down) / (2 * step);
+        if (double.IsNaN(derivative) || double.IsInfinity(derivative)) return;
+        _lambda = Math.Exp(Math.Max(-10.0, Math.Min(10.0, logLambda - _r2d2Options.OuterLearningRate * derivative)));
+    }
 
-        // Compute loss at current lambda using ridge regression predictions
-        double baseLoss = 0;
-        _lambda = originalLambda;
+    private double BatchLoss(TaskBatch<T, TInput, TOutput> taskBatch, double lambda)
+    {
+        if (taskBatch.Tasks.Length == 0) return 0;
+        using var noGrad = new NoGradScope<T>();
+        var crossEntropy = new AiDotNet.LossFunctions.CrossEntropyWithLogitsLoss<T>();
+        double total = 0;
         foreach (var task in taskBatch.Tasks)
         {
-            ParamModel.SetParameters(initParams);
-            var supportPred = MetaModel.Predict(task.SupportInput);
-            var supportFeatures = ConvertToVector(supportPred);
-            var supportLabels = ConvertToVector(task.SupportOutput);
-            if (supportFeatures != null && supportLabels != null)
-            {
-                var weights = ComputeRidgeWeights(supportFeatures, supportLabels);
-                if (weights != null)
-                {
-                    // Modulate backbone with ridge weight magnitude
-                    double sumAbs = 0;
-                    for (int i = 0; i < weights.Length; i++)
-                        sumAbs += Math.Abs(NumOps.ToDouble(weights[i]));
-                    double meanAbs = sumAbs / Math.Max(weights.Length, 1);
-                    double modFactor = Math.Max(0.5, Math.Min(2.0, 0.5 + meanAbs / (1.0 + meanAbs)));
-                    var modulated = new Vector<T>(initParams.Length);
-                    for (int i = 0; i < initParams.Length; i++)
-                        modulated[i] = NumOps.Multiply(initParams[i], NumOps.FromDouble(modFactor));
-                    ParamModel.SetParameters(modulated);
-                }
-            }
-            baseLoss += NumOps.ToDouble(ComputeLossFromOutput(
-                MetaModel.Predict(task.QueryInput), task.QueryOutput));
+            var supportLabels = Engine.TensorRound(ClassifierOutputs<T>.Labels(task.SupportOutput, int.MaxValue)).Cast<int>().ToArray();
+            var queryLabels = Engine.TensorRound(ClassifierOutputs<T>.Labels(task.QueryOutput, int.MaxValue)).Cast<int>().ToArray();
+            var episode = PrototypeEpisode<T>.Build(supportLabels, queryLabels);
+            var support = new FewShotSupport<T>(ClassifierOutputs<T>.AsRows(MetaModel.Predict(task.SupportInput)), supportLabels, episode);
+            var logits = FewShotHeads<T>.Ridge(support, ClassifierOutputs<T>.AsRows(MetaModel.Predict(task.QueryInput)), lambda, 1.0, 0.0);
+            total += NumOps.ToDouble(crossEntropy.ComputeTapeLoss(logits, episode.QueryTarget)[0]);
         }
-        baseLoss /= Math.Max(taskBatch.Tasks.Length, 1);
 
-        // Compute loss at perturbed lambda using ridge regression with new lambda
-        _lambda = originalLambda + epsilon;
-        double perturbedLoss = 0;
-        foreach (var task in taskBatch.Tasks)
-        {
-            ParamModel.SetParameters(initParams);
-            var supportPred = MetaModel.Predict(task.SupportInput);
-            var supportFeatures = ConvertToVector(supportPred);
-            var supportLabels = ConvertToVector(task.SupportOutput);
-            if (supportFeatures != null && supportLabels != null)
-            {
-                var weights = ComputeRidgeWeights(supportFeatures, supportLabels);
-                if (weights != null)
-                {
-                    double sumAbs = 0;
-                    for (int i = 0; i < weights.Length; i++)
-                        sumAbs += Math.Abs(NumOps.ToDouble(weights[i]));
-                    double meanAbs = sumAbs / Math.Max(weights.Length, 1);
-                    double modFactor = Math.Max(0.5, Math.Min(2.0, 0.5 + meanAbs / (1.0 + meanAbs)));
-                    var modulated = new Vector<T>(initParams.Length);
-                    for (int i = 0; i < initParams.Length; i++)
-                        modulated[i] = NumOps.Multiply(initParams[i], NumOps.FromDouble(modFactor));
-                    ParamModel.SetParameters(modulated);
-                }
-            }
-            perturbedLoss += NumOps.ToDouble(ComputeLossFromOutput(
-                MetaModel.Predict(task.QueryInput), task.QueryOutput));
-        }
-        perturbedLoss /= Math.Max(taskBatch.Tasks.Length, 1);
-
-        // Gradient of loss w.r.t. lambda
-        double lambdaGrad = (perturbedLoss - baseLoss) / epsilon;
-
-        // Update lambda with gradient descent, constrain to be positive
-        _lambda = Math.Max(1e-6, originalLambda - _r2d2Options.OuterLearningRate * lambdaGrad);
-        ParamModel.SetParameters(initParams);
+        return total / taskBatch.Tasks.Length;
     }
-
-}
-
-/// <summary>
-/// Adapted model wrapper for R2-D2 inference using ridge regression classifier.
-/// </summary>
-/// <typeparam name="T">The numeric type.</typeparam>
-/// <typeparam name="TInput">The input data type.</typeparam>
-/// <typeparam name="TOutput">The output data type.</typeparam>
-/// <remarks>
-/// <para><b>For Beginners:</b> This model combines the meta-learned feature extractor
-/// with the task-specific ridge regression classifier. Given new inputs, it:
-/// 1. Extracts features using the backbone
-/// 2. Applies the ridge regression weights to classify
-/// </para>
-/// </remarks>
-internal class R2D2Model<T, TInput, TOutput> : IModel<TInput, TOutput, ModelMetadata<T>>, IAdaptedMetaModel<T>
-{
-    private readonly IFullModel<T, TInput, TOutput> _model;
-    private readonly Vector<T> _backboneParams;
-    private readonly Vector<T>? _ridgeWeights;
-    private readonly double _lambda;
-    // Not readonly: a readonly Vector<T> field is not persisted by the generated model state, and these
-    // factors belong in the adapted model's checkpoint as the double[] they replace did.
-    private Vector<T>? _modulationFactors;
-
-    /// <inheritdoc/>
-    public Vector<T>? AdaptedSupportFeatures => _ridgeWeights;
-
-    /// <inheritdoc/>
-    public Vector<T>? ParameterModulationFactors => _modulationFactors;
-
-    /// <inheritdoc/>
-    public ModelMetadata<T> Metadata { get; } = new ModelMetadata<T>();
-
-    public R2D2Model(IFullModel<T, TInput, TOutput> model, Vector<T> backboneParams,
-        Vector<T>? ridgeWeights, double lambda, Vector<T>? modulationFactors)
-    {
-        // Predict pushes the adapted parameters into this model, so it is a copy: holding the meta-learner's
-        // MetaModel would let every prediction overwrite the meta-model.
-        _model = (model ?? throw new ArgumentNullException(nameof(model))).Clone();
-        _backboneParams = backboneParams;
-        _ridgeWeights = ridgeWeights;
-        _lambda = lambda;
-        _modulationFactors = modulationFactors;
-    }
-
-    /// <inheritdoc/>
-    public TOutput Predict(TInput input)
-    {
-        if (_modulationFactors != null && _modulationFactors.Length > 0)
-        {
-            var modulated = ParameterModulation.Apply(AiDotNetEngine.Current, _backboneParams, _modulationFactors);
-            InterfaceGuard.Parameterizable(_model).SetParameters(modulated);
-        }
-        else
-        {
-            InterfaceGuard.Parameterizable(_model).SetParameters(_backboneParams);
-        }
-        return _model.Predict(input);
-    }
-
-    /// <summary>Training not supported on adapted models.</summary>
-    public void Train(TInput inputs, TOutput targets) =>
-        throw new NotSupportedException("Adapted meta-learning models do not support direct training. Use the meta-learning algorithm's MetaTrain method instead.");
-
-    /// <inheritdoc/>
-    public ModelMetadata<T> GetModelMetadata() => Metadata;
 }

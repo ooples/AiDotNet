@@ -9,6 +9,7 @@ using AiDotNet.Models.Options;
 using AiDotNet.Models.Results;
 using AiDotNet.Tensors;
 using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Validation;
 
 namespace AiDotNet.MetaLearning;
@@ -1805,6 +1806,50 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
         double x = SampleGamma(alpha);
         double y = SampleGamma(beta);
         return x / (x + y + 1e-10);
+    }
+
+    /// <summary>
+    /// One episode of a few-shot classifier trained through its head: the support and query examples are embedded
+    /// together, <paramref name="head"/> scores the query embeddings against the support embeddings, and
+    /// cross-entropy against the query labels is differentiated with respect to the embedding network.
+    /// </summary>
+    /// <param name="task">The episode.</param>
+    /// <param name="head">Logits <c>[queries, classes]</c> from the support set and the query embeddings.</param>
+    /// <param name="embed">A per-row transform applied to all embeddings before the head (identity when null).</param>
+    /// <returns>The query loss and the embedding network's gradient.</returns>
+    private protected (T Loss, Vector<T> Gradient) FewShotHeadEpisode(
+        IMetaLearningTask<T, TInput, TOutput> task,
+        Func<AiDotNet.MetaLearning.Algorithms.FewShotSupport<T>, Tensor<T>, Tensor<T>> head,
+        Func<Tensor<T>, Tensor<T>>? embed = null)
+    {
+        var engine = AiDotNetEngine.Current;
+        int[] supportLabels = engine.TensorRound(
+            AiDotNet.MetaLearning.Algorithms.ClassifierOutputs<T>.Labels(task.SupportOutput, int.MaxValue)).Cast<int>().ToArray();
+        int[] queryLabels = engine.TensorRound(
+            AiDotNet.MetaLearning.Algorithms.ClassifierOutputs<T>.Labels(task.QueryOutput, int.MaxValue)).Cast<int>().ToArray();
+        var episode = AiDotNet.MetaLearning.Algorithms.PrototypeEpisode<T>.Build(supportLabels, queryLabels);
+        var stackedInput = AiDotNet.MetaLearning.Algorithms.ClassifierOutputs<T>.StackRows(task.SupportInput, task.QueryInput);
+        var placeholder = new Tensor<T>(new[] { episode.Rows, 1 });
+        var stackedTarget = AiDotNet.MetaLearning.Algorithms.ClassifierOutputs<T>.ToOutput<TOutput>(placeholder);
+
+        Tensor<T> Logits(Tensor<T> embeddings)
+        {
+            var rows = embed is null ? embeddings : embed(embeddings);
+            var support = new AiDotNet.MetaLearning.Algorithms.FewShotSupport<T>(
+                engine.TensorMatMul(episode.SupportSelector, rows), supportLabels, episode);
+            return head(support, engine.TensorMatMul(episode.QuerySelector, rows));
+        }
+
+        var composed = new AiDotNet.MetaLearning.Algorithms.EmbeddingClassificationLoss<T>(Logits, null, episode.QueryTarget);
+        var gradient = ComputeGradients(MetaModel, stackedInput, stackedTarget, composed);
+        T loss;
+        using (new NoGradScope<T>())
+        {
+            var embeddings = AiDotNet.MetaLearning.Algorithms.ClassifierOutputs<T>.AsRows(MetaModel.Predict(stackedInput));
+            loss = composed.ComputeTapeLoss(embeddings, placeholder)[0];
+        }
+
+        return (loss, gradient);
     }
 
     /// <summary>
