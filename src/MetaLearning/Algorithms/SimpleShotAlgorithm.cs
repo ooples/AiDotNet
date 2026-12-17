@@ -139,52 +139,53 @@ public partial class SimpleShotAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T
     /// </summary>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)
     {
-        var metaGradients = new List<Vector<T>>();
-        var losses = new List<T>();
-        var initParams = ParamModel.GetParameters();
-
-        foreach (var task in taskBatch.Tasks)
-        {
-            ParamModel.SetParameters(initParams);
-            var (loss, gradient) = FewShotHeadEpisode(task, Head, Normalize);
-            losses.Add(loss);
-            metaGradients.Add(ClipGradients(gradient));
-        }
-
-        ApplyOuterUpdate(initParams, metaGradients, _simpleShotOptions.OuterLearningRate);
+        string normalization = _simpleShotOptions.NormalizationType;
+        string metric = _simpleShotOptions.DistanceMetric;
+        var mean = _featureMean.Clone();
+        var (loss, _) = MetaTrainThroughHead(
+            taskBatch, _simpleShotOptions.OuterLearningRate, Array.Empty<Vector<T>>(),
+            _ => (support, query) => Head(support, query, metric),
+            embed: rows => Normalize(rows, normalization, mean));
         UpdateFeatureMean(taskBatch);
-        return ComputeMean(losses);
+        return loss;
     }
 
     /// <summary>
     /// Adapts by storing the normalized support embeddings: the adapted model scores each query by its distance to
-    /// the class centroids (Wang et al. 2019), one column per support class.
+    /// the class centroids (Wang et al. 2019), one column per support class. The normalization, the distance and the
+    /// CL2N mean are captured now, so later meta-training does not change this adapted model.
     /// </summary>
     public override IModel<TInput, TOutput, ModelMetadata<T>> Adapt(IMetaLearningTask<T, TInput, TOutput> task)
     {
         if (task == null) throw new ArgumentNullException(nameof(task));
-        return new FewShotHeadModel<T, TInput, TOutput>(MetaModel, task.SupportInput, task.SupportOutput, Head, Normalize);
+        string normalization = _simpleShotOptions.NormalizationType;
+        string metric = _simpleShotOptions.DistanceMetric;
+        var mean = _featureMean.Clone();
+        return new FewShotHeadModel<T, TInput, TOutput>(
+            MetaModel, task.SupportInput, task.SupportOutput,
+            (support, query) => Head(support, query, metric),
+            rows => Normalize(rows, normalization, mean));
     }
 
     /// <summary>Nearest-centroid logits: negative squared Euclidean distance, or cosine similarity.</summary>
-    private Tensor<T> Head(FewShotSupport<T> support, Tensor<T> query)
+    private static Tensor<T> Head(FewShotSupport<T> support, Tensor<T> query, string metric)
     {
         var centroids = support.Prototypes();
-        return string.Equals(_simpleShotOptions.DistanceMetric, "cosine", StringComparison.OrdinalIgnoreCase)
+        return string.Equals(metric, "cosine", StringComparison.OrdinalIgnoreCase)
             ? FewShotHeads<T>.Cosine(query, centroids, 1.0)
             : FewShotHeads<T>.NegativeSquaredDistance(query, centroids);
     }
 
     /// <summary>
-    /// The configured feature transform: L2 normalization ("L2"), centring on the meta-training feature mean and then
-    /// L2 normalization ("CL2N"; plain L2 until a mean has been learned), or none ("UN").
+    /// The feature transform: L2 normalization ("L2"), centring on <paramref name="mean"/> and then L2 normalization
+    /// ("CL2N"; plain L2 until a mean of the right width has been learned), or none ("UN").
     /// </summary>
-    private Tensor<T> Normalize(Tensor<T> rows)
+    private static Tensor<T> Normalize(Tensor<T> rows, string normalization, Vector<T> mean)
     {
-        string type = _simpleShotOptions.NormalizationType.ToUpperInvariant();
-        if (type == "CL2N" && _featureMean.Length == rows.Shape[1])
+        string type = normalization.ToUpperInvariant();
+        if (type == "CL2N" && mean.Length == rows.Shape[1])
         {
-            return FewShotHeads<T>.CenteredL2Normalize(rows, Tensor<T>.FromVector(_featureMean));
+            return FewShotHeads<T>.CenteredL2Normalize(rows, Tensor<T>.FromVector(mean));
         }
 
         return type == "L2" || type == "CL2N" ? FewShotHeads<T>.L2Normalize(rows) : rows;

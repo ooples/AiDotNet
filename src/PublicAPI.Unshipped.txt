@@ -28603,10 +28603,6 @@ static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultMQCNNLayers(int lookbackWind
 *REMOVED*AiDotNet.MetaLearning.Options.DKTOptions<T, TInput, TOutput>.FeatureDim.set -> void
 *REMOVED*AiDotNet.MetaLearning.Options.DeepEMDOptions<T, TInput, TOutput>.NumNodes.get -> int
 *REMOVED*AiDotNet.MetaLearning.Options.DeepEMDOptions<T, TInput, TOutput>.NumNodes.set -> void
-*REMOVED*AiDotNet.MetaLearning.Options.DeepEMDOptions<T, TInput, TOutput>.SinkhornIterations.get -> int
-*REMOVED*AiDotNet.MetaLearning.Options.DeepEMDOptions<T, TInput, TOutput>.SinkhornIterations.set -> void
-*REMOVED*AiDotNet.MetaLearning.Options.DeepEMDOptions<T, TInput, TOutput>.SinkhornRegularization.get -> double
-*REMOVED*AiDotNet.MetaLearning.Options.DeepEMDOptions<T, TInput, TOutput>.SinkhornRegularization.set -> void
 *REMOVED*AiDotNet.MetaLearning.Options.FEATOptions<T, TInput, TOutput>.ContrastiveWeight.get -> double
 *REMOVED*AiDotNet.MetaLearning.Options.FEATOptions<T, TInput, TOutput>.ContrastiveWeight.set -> void
 *REMOVED*AiDotNet.MetaLearning.Options.FRNOptions<T, TInput, TOutput>.NumComponents.get -> int
@@ -28617,8 +28613,6 @@ static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultMQCNNLayers(int lookbackWind
 *REMOVED*AiDotNet.MetaLearning.Options.LaplacianShotOptions<T, TInput, TOutput>.KernelBandwidth.set -> void
 *REMOVED*AiDotNet.MetaLearning.Options.LaplacianShotOptions<T, TInput, TOutput>.StepSize.get -> double
 *REMOVED*AiDotNet.MetaLearning.Options.LaplacianShotOptions<T, TInput, TOutput>.StepSize.set -> void
-*REMOVED*AiDotNet.MetaLearning.Options.SIBOptions<T, TInput, TOutput>.NumSIBIterations.get -> int
-*REMOVED*AiDotNet.MetaLearning.Options.SIBOptions<T, TInput, TOutput>.NumSIBIterations.set -> void
 *REMOVED*AiDotNet.MetaLearning.Options.SIBOptions<T, TInput, TOutput>.Beta.get -> double
 *REMOVED*AiDotNet.MetaLearning.Options.SIBOptions<T, TInput, TOutput>.Beta.set -> void
 *REMOVED*AiDotNet.MetaLearning.Options.SNAILOptions<T, TInput, TOutput>.DropoutRate.get -> double

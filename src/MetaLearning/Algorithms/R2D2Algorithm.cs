@@ -178,36 +178,33 @@ public partial class R2D2Algorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
 
     /// <summary>
     /// Trains the embedding network through the ridge-regression head (Bertinetto et al. 2019): each episode solves
-    /// the ridge problem on its support embeddings, scores its queries with <c>alpha * Q W + beta</c>, and
-    /// backpropagates the query cross-entropy into the network. With <see cref="R2D2Options{T, TInput, TOutput}.LearnLambda"/>
-    /// the regularizer is then meta-learned in log space by a central difference of the same loss.
+    /// the ridge problem on its support embeddings, scores its queries with <c>Q W</c>, and backpropagates the query
+    /// loss into the network. With <see cref="R2D2Options{T, TInput, TOutput}.LearnLambda"/> the regularizer is
+    /// meta-learned in log space by the same backward pass, through the ridge solve.
     /// </summary>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)
     {
-        var metaGradients = new List<Vector<T>>();
-        var losses = new List<T>();
-        var initParams = ParamModel.GetParameters();
-
-        foreach (var task in taskBatch.Tasks)
+        if (!_r2d2Options.LearnLambda)
         {
-            ParamModel.SetParameters(initParams);
-            var (loss, gradient) = FewShotHeadEpisode(task, Head);
-            losses.Add(loss);
-            metaGradients.Add(ClipGradients(gradient));
+            double fixedLambda = _lambda;
+            return MetaTrainThroughHead(
+                taskBatch, _r2d2Options.OuterLearningRate, Array.Empty<Vector<T>>(),
+                _ => (support, query) => FewShotHeads<T>.Ridge(support, query, fixedLambda, 1.0, 0.0)).Loss;
         }
 
-        ApplyOuterUpdate(initParams, metaGradients, _r2d2Options.OuterLearningRate);
-        if (_r2d2Options.LearnLambda)
-        {
-            UpdateLambda(taskBatch);
-        }
-
-        return ComputeMean(losses);
+        var logLambda = new Vector<T>(new[] { NumOps.FromDouble(Math.Log(Math.Max(_lambda, 1e-8))) });
+        var (loss, head) = MetaTrainThroughHead(
+            taskBatch, _r2d2Options.OuterLearningRate, new[] { logLambda },
+            p => (support, query) => LearnedRidge(support, query, p[0]));
+        double updated = NumOps.ToDouble(head[0][0]);
+        if (!double.IsNaN(updated) && !double.IsInfinity(updated))
+            _lambda = Math.Exp(Math.Max(-10.0, Math.Min(10.0, updated)));
+        return loss;
     }
 
     /// <summary>
     /// Adapts by solving the ridge regression on the support embeddings; the adapted model scores queries with
-    /// <c>alpha * Q W + beta</c>, one column per support class.
+    /// <c>Q W</c>, one column per support class, using the regularizer learned so far.
     /// </summary>
     public override IModel<TInput, TOutput, ModelMetadata<T>> Adapt(IMetaLearningTask<T, TInput, TOutput> task)
     {
@@ -217,38 +214,13 @@ public partial class R2D2Algorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
             MetaModel, task.SupportInput, task.SupportOutput, (support, query) => FewShotHeads<T>.Ridge(support, query, lambda, 1.0, 0.0));
     }
 
-    private Tensor<T> Head(FewShotSupport<T> support, Tensor<T> query) => FewShotHeads<T>.Ridge(support, query, _lambda, 1.0, 0.0);
-
-    /// <summary>One step on log(lambda) along the central-difference derivative of the batch's query loss.</summary>
-    private void UpdateLambda(TaskBatch<T, TInput, TOutput> taskBatch)
+    /// <summary>The ridge head with <c>lambda = exp(logLambda)</c> on the tape, so its gradient reaches <paramref name="logLambda"/>.</summary>
+    private static Tensor<T> LearnedRidge(FewShotSupport<T> support, Tensor<T> query, Tensor<T> logLambda)
     {
-        const double step = 1e-3;
-        double logLambda = Math.Log(Math.Max(_lambda, 1e-8));
-        double up = BatchLoss(taskBatch, Math.Exp(logLambda + step));
-        double down = BatchLoss(taskBatch, Math.Exp(logLambda - step));
-        double derivative = (up - down) / (2 * step);
-        if (double.IsNaN(derivative) || double.IsInfinity(derivative)) return;
-        _lambda = Math.Exp(Math.Max(-10.0, Math.Min(10.0, logLambda - _r2d2Options.OuterLearningRate * derivative)));
-    }
-
-    private double BatchLoss(TaskBatch<T, TInput, TOutput> taskBatch, double lambda)
-    {
-        if (taskBatch.Tasks.Length == 0) return 0;
-        using var noGrad = new NoGradScope<T>();
-        var crossEntropy = new AiDotNet.LossFunctions.CrossEntropyWithLogitsLoss<T>();
-        Tensor<T>? total = null;
-        foreach (var task in taskBatch.Tasks)
-        {
-            var supportLabels = Engine.TensorRound(ClassifierOutputs<T>.Labels(task.SupportOutput, int.MaxValue)).Cast<int>().ToArray();
-            var queryLabels = Engine.TensorRound(ClassifierOutputs<T>.Labels(task.QueryOutput, int.MaxValue)).Cast<int>().ToArray();
-            var episode = PrototypeEpisode<T>.Build(supportLabels, queryLabels);
-            var support = new FewShotSupport<T>(ClassifierOutputs<T>.AsRows(MetaModel.Predict(task.SupportInput)), supportLabels, episode);
-            var logits = FewShotHeads<T>.Ridge(support, ClassifierOutputs<T>.AsRows(MetaModel.Predict(task.QueryInput)), lambda, 1.0, 0.0);
-            var loss = crossEntropy.ComputeTapeLoss(logits, episode.QueryTarget);
-            total = total is null ? loss : Engine.TensorAdd(total, loss);
-        }
-
-        // One host read for the whole batch rather than one per task.
-        return total is null ? 0 : NumOps.ToDouble(total.GetFlat(0)) / taskBatch.Tasks.Length;
+        var engine = AiDotNetEngine.Current;
+        var kernel = engine.TensorMatMul(support.Embeddings, engine.TensorTranspose(support.Embeddings));
+        var cross = engine.TensorMatMul(query, engine.TensorTranspose(support.Embeddings));
+        var lambda = engine.Reshape(engine.TensorExp(logLambda), new[] { 1, 1 });
+        return FewShotHeads<T>.KernelRidge(support, kernel, cross, lambda, 1.0);
     }
 }

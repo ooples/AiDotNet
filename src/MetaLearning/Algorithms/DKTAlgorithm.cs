@@ -138,41 +138,62 @@ public partial class DKTAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInpu
     }
 
     /// <summary>
-    /// Trains the embedding network through the algorithm's head: each episode's queries are scored against its
-    /// support set and the query cross-entropy is backpropagated into the network.
+    /// Trains the embedding network and the kernel hyperparameters together (Patacchiola et al. 2020 learn the deep
+    /// kernel jointly): each episode's queries are scored by the Gaussian-process predictive mean on the one-hot
+    /// support labels, and the query loss is backpropagated into the network, the log length-scale and the log noise
+    /// variance.
     /// </summary>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)
     {
-        var metaGradients = new List<Vector<T>>();
-        var losses = new List<T>();
-        var initParams = ParamModel.GetParameters();
-
-        foreach (var task in taskBatch.Tasks)
-        {
-            ParamModel.SetParameters(initParams);
-            var (loss, gradient) = FewShotHeadEpisode(task, TrainingHead);
-            losses.Add(loss);
-            metaGradients.Add(ClipGradients(gradient));
-        }
-
-        ApplyOuterUpdate(initParams, metaGradients, _dktOptions.OuterLearningRate);
-        return ComputeMean(losses);
+        string kernel = _dktOptions.KernelType;
+        var (loss, head) = MetaTrainThroughHead(
+            taskBatch, _dktOptions.OuterLearningRate, new[] { _kernelParams },
+            p => (support, query) => GaussianProcessHead(support, query, p[0], kernel));
+        _kernelParams = head[0];
+        return loss;
     }
 
     /// <summary>
-    /// Adapts by storing the support embeddings; the adapted model applies <see cref="AdaptedHead"/> to the query
-    /// embeddings, one score column per support class.
+    /// Adapts by storing the support embeddings; the adapted model scores queries by the Gaussian-process predictive
+    /// mean with the kernel hyperparameters learned so far (a copy, so later training does not change it).
     /// </summary>
     public override IModel<TInput, TOutput, ModelMetadata<T>> Adapt(IMetaLearningTask<T, TInput, TOutput> task)
     {
         if (task == null) throw new ArgumentNullException(nameof(task));
-        return new FewShotHeadModel<T, TInput, TOutput>(MetaModel, task.SupportInput, task.SupportOutput, AdaptedHead);
+        string kernel = _dktOptions.KernelType;
+        var hyperparameters = Tensor<T>.FromVector(_kernelParams.Clone());
+        return new FewShotHeadModel<T, TInput, TOutput>(MetaModel, task.SupportInput, task.SupportOutput,
+            (support, query) => GaussianProcessHead(support, query, hyperparameters, kernel));
     }
 
-    /// <summary>Gaussian-process predictive mean on the one-hot support labels (Patacchiola et al. 2020), RBF or linear kernel.</summary>
-    private Tensor<T> TrainingHead(FewShotSupport<T> support, Tensor<T> query)
-        => string.Equals(_dktOptions.KernelType, "linear", StringComparison.OrdinalIgnoreCase) ? FewShotHeads<T>.Ridge(support, query, _dktOptions.NoiseVariance, 1.0, 0.0) : FewShotHeads<T>.GaussianProcess(support, query, _dktOptions.KernelLengthScale, _dktOptions.NoiseVariance, 1.0);
+    /// <summary>
+    /// The predictive mean <c>K_qs (K_ss + sigma^2 I)^-1 Y</c> with <c>[log l, log sigma^2] = hyperparameters</c>: an
+    /// RBF kernel <c>exp(-||a - b||^2 / (2 l^2))</c>, or the linear kernel <c>a . b</c> for <c>"linear"</c>.
+    /// </summary>
+    private static Tensor<T> GaussianProcessHead(FewShotSupport<T> support, Tensor<T> query, Tensor<T> hyperparameters, string kernelType)
+    {
+        var engine = AiDotNetEngine.Current;
+        var ops = MathHelper.GetNumericOperations<T>();
+        var flat = engine.Reshape(hyperparameters, new[] { hyperparameters.Length });
+        var logLength = engine.Reshape(engine.TensorSlice(flat, new[] { 0 }, new[] { 1 }), new[] { 1, 1 });
+        var noise = engine.Reshape(engine.TensorExp(engine.TensorSlice(flat, new[] { 1 }, new[] { 1 })), new[] { 1, 1 });
+        Tensor<T> supportKernel, crossKernel;
+        if (string.Equals(kernelType, "linear", StringComparison.OrdinalIgnoreCase))
+        {
+            supportKernel = engine.TensorMatMul(support.Embeddings, engine.TensorTranspose(support.Embeddings));
+            crossKernel = engine.TensorMatMul(query, engine.TensorTranspose(support.Embeddings));
+        }
+        else
+        {
+            // 1 / (2 l^2) = exp(-2 log l) / 2
+            var gamma = engine.TensorMultiplyScalar(engine.TensorExp(engine.TensorMultiplyScalar(logLength, ops.FromDouble(-2.0))), ops.FromDouble(0.5));
+            var ss = FewShotHeads<T>.NegativeSquaredDistance(support.Embeddings, support.Embeddings);
+            var qs = FewShotHeads<T>.NegativeSquaredDistance(query, support.Embeddings);
+            supportKernel = engine.TensorExp(engine.TensorMultiply(ss, engine.TensorBroadcastTo(gamma, ss._shape)));
+            crossKernel = engine.TensorExp(engine.TensorMultiply(qs, engine.TensorBroadcastTo(gamma, qs._shape)));
+        }
 
-    private Tensor<T> AdaptedHead(FewShotSupport<T> support, Tensor<T> query)
-        => TrainingHead(support, query);
+        return FewShotHeads<T>.KernelRidge(support, supportKernel, crossKernel, noise, 1.0);
+    }
+
 }

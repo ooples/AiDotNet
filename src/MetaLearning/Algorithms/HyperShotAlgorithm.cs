@@ -105,56 +105,87 @@ public partial class HyperShotAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T,
             optimizerUse: MetaLearnerOptimizerUse.Outer)
     {
         _hyperShotOptions = options;
-        InitializeHypernetwork();
     }
 
-    /// <summary>Initializes the kernel hypernetwork parameters.</summary>
-    private void InitializeHypernetwork()
+    /// <summary>The hypernetwork's layout for the current embedding width.</summary>
+    [AiDotNet.Attributes.Scratch]
+    private HeadLayout? _layout;
+
+    /// <summary>
+    /// The kernel hypernetwork for embedding width <c>d</c>: <c>ReLU(mean(S) W1 + b1) W2 + b2</c>, hidden width
+    /// <see cref="HyperShotOptions{T, TInput, TOutput}.HypernetHiddenDim"/>, emitting <c>d</c> per-feature log scales and
+    /// one log noise for the kernel.
+    /// </summary>
+    private protected override void AllocateHead(int[] layout)
     {
-        int hiddenDim = _hyperShotOptions.HypernetHiddenDim;
-        // Input stats -> hidden -> kernel parameters
-        int totalParams = hiddenDim * hiddenDim + hiddenDim + hiddenDim * hiddenDim + hiddenDim;
-        _hypernetParams = new Vector<T>(totalParams);
-        double scale = Math.Sqrt(2.0 / hiddenDim);
-        _hypernetParams = UniformSymmetricVector(_hypernetParams.Length, scale);
+        int width = layout[0];
+        var head = new HeadLayout();
+        HeadOps<T>.AddMlp(head, width, Math.Max(1, _hyperShotOptions.HypernetHiddenDim), width + 1, hiddenLayers: 1);
+        _layout = head;
+        _hypernetParams = head.Initialize<T>(RandomGenerator);
     }
 
     /// <summary>
-    /// Trains the embedding network through the algorithm's head: each episode's queries are scored against its
-    /// support set and the query cross-entropy is backpropagated into the network.
+    /// Trains the embedding network and the kernel hypernetwork together (Sendera et al. 2023): the hypernetwork reads
+    /// the support set and generates the kernel; kernel ridge regression of the one-hot support labels with that kernel
+    /// scores the queries; the query loss is backpropagated into the network and the hypernetwork.
     /// </summary>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)
     {
-        var metaGradients = new List<Vector<T>>();
-        var losses = new List<T>();
-        var initParams = ParamModel.GetParameters();
-
-        foreach (var task in taskBatch.Tasks)
-        {
-            ParamModel.SetParameters(initParams);
-            var (loss, gradient) = FewShotHeadEpisode(task, TrainingHead);
-            losses.Add(loss);
-            metaGradients.Add(ClipGradients(gradient));
-        }
-
-        ApplyOuterUpdate(initParams, metaGradients, _hyperShotOptions.OuterLearningRate);
-        return ComputeMean(losses);
+        EnsureEmbeddingHead(taskBatch);
+        var layout = _layout ?? throw new InvalidOperationException("The hypernetwork was not allocated.");
+        string kernel = _hyperShotOptions.KernelType;
+        var (loss, head) = MetaTrainThroughHead(
+            taskBatch, _hyperShotOptions.OuterLearningRate, new[] { _hypernetParams },
+            p => (support, query) => Head(support, query, layout.Split(p[0]), kernel));
+        _hypernetParams = head[0];
+        return loss;
     }
 
     /// <summary>
-    /// Adapts by storing the support embeddings; the adapted model applies <see cref="AdaptedHead"/> to the query
-    /// embeddings, one score column per support class.
+    /// Adapts by generating the kernel from the support set with a copy of the trained hypernetwork; the adapted model
+    /// scores queries by kernel ridge regression on the support labels, one column per support class.
     /// </summary>
     public override IModel<TInput, TOutput, ModelMetadata<T>> Adapt(IMetaLearningTask<T, TInput, TOutput> task)
     {
         if (task == null) throw new ArgumentNullException(nameof(task));
-        return new FewShotHeadModel<T, TInput, TOutput>(MetaModel, task.SupportInput, task.SupportOutput, AdaptedHead);
+        EnsureHeadLayout(EmbeddingWidth(task.SupportInput));
+        var layout = _layout ?? throw new InvalidOperationException("The hypernetwork was not allocated.");
+        var weights = layout.Split(Tensor<T>.FromVector(_hypernetParams.Clone()));
+        string kernel = _hyperShotOptions.KernelType;
+        return new FewShotHeadModel<T, TInput, TOutput>(MetaModel, task.SupportInput, task.SupportOutput,
+            (support, query) => Head(support, query, weights, kernel));
     }
 
-    /// <summary>Kernel classifier on the support set: kernel ridge regression onto the one-hot labels.</summary>
-    private Tensor<T> TrainingHead(FewShotSupport<T> support, Tensor<T> query)
-        => string.Equals(_hyperShotOptions.KernelType, "linear", StringComparison.OrdinalIgnoreCase) ? FewShotHeads<T>.Ridge(support, query, 0.1, 1.0, 0.0) : FewShotHeads<T>.GaussianProcess(support, query, 1.0, 0.1, 1.0);
+    /// <summary>
+    /// The generated kernel classifier: per-feature scales <c>s = exp(o[:d])</c> and noise <c>0.1 exp(o[d])</c> from the
+    /// hypernetwork output <c>o</c> on the mean support embedding; an RBF kernel <c>exp(-||s.a - s.b||^2 / 2)</c> or the
+    /// linear kernel <c>(s.a).(s.b)</c>; kernel ridge regression onto the one-hot support labels.
+    /// </summary>
+    private static Tensor<T> Head(FewShotSupport<T> support, Tensor<T> query, Tensor<T>[] weights, string kernelType)
+    {
+        var engine = AiDotNetEngine.Current;
+        var ops = MathHelper.GetNumericOperations<T>();
+        int width = support.Embeddings.Shape[1];
+        var summary = engine.ReduceMean(support.Embeddings, new[] { 0 }, keepDims: true);
+        var output = HeadOps<T>.Mlp(summary, weights, 0, hiddenLayers: 1);
+        var scales = engine.TensorExp(engine.TensorSlice(output, new[] { 0, 0 }, new[] { 1, width }));
+        var noise = engine.TensorMultiplyScalar(engine.TensorExp(engine.TensorSlice(output, new[] { 0, width }, new[] { 1, 1 })), ops.FromDouble(0.1));
+        var s = engine.TensorMultiply(support.Embeddings, engine.TensorBroadcastTo(scales, support.Embeddings._shape));
+        var q = engine.TensorMultiply(query, engine.TensorBroadcastTo(scales, query._shape));
+        Tensor<T> supportKernel, crossKernel;
+        if (string.Equals(kernelType, "linear", StringComparison.OrdinalIgnoreCase))
+        {
+            supportKernel = engine.TensorMatMul(s, engine.TensorTranspose(s));
+            crossKernel = engine.TensorMatMul(q, engine.TensorTranspose(s));
+        }
+        else
+        {
+            var half = ops.FromDouble(0.5);
+            supportKernel = engine.TensorExp(engine.TensorMultiplyScalar(FewShotHeads<T>.NegativeSquaredDistance(s, s), half));
+            crossKernel = engine.TensorExp(engine.TensorMultiplyScalar(FewShotHeads<T>.NegativeSquaredDistance(q, s), half));
+        }
 
-    private Tensor<T> AdaptedHead(FewShotSupport<T> support, Tensor<T> query)
-        => TrainingHead(support, query);
+        return FewShotHeads<T>.KernelRidge(support, supportKernel, crossKernel, noise, 1.0);
+    }
 }

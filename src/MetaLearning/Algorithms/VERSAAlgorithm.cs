@@ -131,73 +131,206 @@ public partial class VERSAAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
             optimizerUse: MetaLearnerOptimizerUse.Outer)
     {
         _versaOptions = options;
-        InitializeAmortizationNetwork();
     }
 
+    /// <summary>The number of weight samples the probabilistic predictive averages over (Gordon et al. 2019 use L = 10).</summary>
+    private const int PredictiveSamples = 10;
+
+    /// <summary>The amortization network's layout for the current embedding width.</summary>
+    [AiDotNet.Attributes.Scratch]
+    private HeadLayout? _layout;
+
+    /// <summary>The settings the layout was built with.</summary>
+    [AiDotNet.Attributes.Scratch]
+    private VersaSettings _settings;
+
     /// <summary>
-    /// Initializes the amortization network parameters with small random values.
+    /// Builds the amortization network for embedding width <c>d</c>: an attention-pooling vector <c>[d, 1]</c> when
+    /// <see cref="VERSAOptions{T, TInput, TOutput}.AggregationMethod"/> is <c>"attention"</c>, then an MLP
+    /// <c>d -> AmortizationHiddenDim</c> (<c>AmortizationNumLayers - 1</c> hidden layers, at least one) emitting each
+    /// class's weight vector and bias <c>(d + 1)</c>, or their means and log variances <c>2 (d + 1)</c> when
+    /// probabilistic.
     /// </summary>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Sets up the "classifier factory" network with random
-    /// starting weights. The factory learns to produce good classifiers during meta-training.
-    /// </para>
-    /// </remarks>
-    private void InitializeAmortizationNetwork()
+    private protected override void AllocateHead(int[] layout)
     {
-        // Compute total amortization network parameter count
-        int inputDim = _versaOptions.AmortizationHiddenDim; // Estimated from aggregated features
-        int hiddenDim = _versaOptions.AmortizationHiddenDim;
-        int numLayers = _versaOptions.AmortizationNumLayers;
-
-        int totalParams = inputDim * hiddenDim; // First layer
-        for (int i = 1; i < numLayers; i++)
+        int width = layout[0];
+        string aggregation = (_versaOptions.AggregationMethod ?? "mean").Trim().ToLowerInvariant();
+        if (aggregation != "mean" && aggregation != "sum" && aggregation != "attention")
+            throw new ArgumentException($"Unknown VERSA aggregation method '{_versaOptions.AggregationMethod}'; use mean, sum or attention.");
+        bool probabilistic = _versaOptions.UseProbabilistic;
+        int hiddenLayers = Math.Max(1, _versaOptions.AmortizationNumLayers - 1);
+        var head = new HeadLayout();
+        int first = 0;
+        if (aggregation == "attention")
         {
-            totalParams += hiddenDim * hiddenDim; // Hidden layers
+            head.Add(width, 1);
+            first = 1;
         }
-        totalParams += hiddenDim; // Output layer (simplified)
 
-        _amortizationParams = new Vector<T>(totalParams);
-        double scale = Math.Sqrt(2.0 / hiddenDim); // He initialization
-
-        _amortizationParams = UniformSymmetricVector(_amortizationParams.Length, scale);
+        HeadOps<T>.AddMlp(head, width, Math.Max(1, _versaOptions.AmortizationHiddenDim), (probabilistic ? 2 : 1) * (width + 1), hiddenLayers);
+        _layout = head;
+        _settings = new VersaSettings(aggregation, probabilistic, hiddenLayers, first, _versaOptions.AmortizationDropout);
+        _amortizationParams = head.Initialize<T>(RandomGenerator);
     }
 
     /// <summary>
-    /// Trains the embedding network through the algorithm's head: each episode's queries are scored against its
-    /// support set and the query cross-entropy is backpropagated into the network.
+    /// Meta-trains the embedding network and the amortization network together: each episode's classifier is generated
+    /// from its support set, the queries are scored by it, and the query loss reaches both (with dropout on the
+    /// amortization network's hidden layers).
     /// </summary>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)
     {
-        var metaGradients = new List<Vector<T>>();
-        var losses = new List<T>();
-        var initParams = ParamModel.GetParameters();
-
-        foreach (var task in taskBatch.Tasks)
-        {
-            ParamModel.SetParameters(initParams);
-            var (loss, gradient) = FewShotHeadEpisode(task, TrainingHead);
-            losses.Add(loss);
-            metaGradients.Add(ClipGradients(gradient));
-        }
-
-        ApplyOuterUpdate(initParams, metaGradients, _versaOptions.OuterLearningRate);
-        return ComputeMean(losses);
+        EnsureEmbeddingHead(taskBatch);
+        var layout = _layout ?? throw new InvalidOperationException("The amortization network was not allocated.");
+        var settings = _settings;
+        var seeds = RandomHelper.CreateSeededRandom(RandomGenerator.Next());
+        var (loss, head) = MetaTrainThroughHead(
+            taskBatch, _versaOptions.OuterLearningRate, new[] { _amortizationParams },
+            p =>
+            {
+                // One seed per task, so every evaluation of the task's head draws the same dropout masks and noise.
+                int seed = seeds.Next();
+                return (support, query) => Head(support, query, layout.Split(p[0]), settings, seed, training: true);
+            });
+        _amortizationParams = head[0];
+        return loss;
     }
 
     /// <summary>
-    /// Adapts by storing the support embeddings; the adapted model applies <see cref="AdaptedHead"/> to the query
-    /// embeddings, one score column per support class.
+    /// Adapts with no gradient steps, as VERSA does: a copy of the trained amortization network generates the
+    /// classifier from the support set (no dropout), and the adapted model scores queries with it, one column per
+    /// support class.
     /// </summary>
     public override IModel<TInput, TOutput, ModelMetadata<T>> Adapt(IMetaLearningTask<T, TInput, TOutput> task)
     {
         if (task == null) throw new ArgumentNullException(nameof(task));
-        return new FewShotHeadModel<T, TInput, TOutput>(MetaModel, task.SupportInput, task.SupportOutput, AdaptedHead);
+        EnsureHeadLayout(EmbeddingWidth(task.SupportInput));
+        var weights = (_layout ?? throw new InvalidOperationException("The amortization network was not allocated."))
+            .Split(Tensor<T>.FromVector(_amortizationParams.Clone()));
+        var settings = _settings;
+        int seed = RandomGenerator.Next();
+        return new FewShotHeadModel<T, TInput, TOutput>(MetaModel, task.SupportInput, task.SupportOutput,
+            (support, query) => Head(support, query, weights, settings, seed, training: false));
     }
 
-    /// <summary>Linear classifier with weights amortized from each class's mean embedding: <c>q . p_k - ||p_k||^2 / 2</c>, i.e. half the negative squared distance up to a per-query constant.</summary>
-    private Tensor<T> TrainingHead(FewShotSupport<T> support, Tensor<T> query)
-        => AiDotNetEngine.Current.TensorMultiplyScalar(FewShotHeads<T>.NegativeSquaredDistance(query, support.Prototypes()), NumOps.FromDouble(0.5));
+    /// <summary>
+    /// The amortized classifier (Gordon et al. 2019). Each class's support features are pooled (mean, sum, or a learned
+    /// attention-weighted mean); the amortization network maps the pooled vector to the class's weights <c>w_c</c> and
+    /// bias <c>b_c</c>. Deterministic: logits <c>q . w_c + b_c</c>. Probabilistic: the network gives a Gaussian over
+    /// <c>(w_c, b_c)</c>; with the local reparameterization the logit is Gaussian with mean <c>q . mu_w + mu_b</c> and
+    /// variance <c>q^2 . s2_w + s2_b</c>, and the logits are <c>log mean_l softmax(a_l)</c> over
+    /// <see cref="PredictiveSamples"/> draws.
+    /// </summary>
+    private static Tensor<T> Head(
+        FewShotSupport<T> support, Tensor<T> query, Tensor<T>[] p, VersaSettings settings, int seed, bool training)
+    {
+        var engine = AiDotNetEngine.Current;
+        var ops = MathHelper.GetNumericOperations<T>();
+        var random = RandomHelper.CreateSeededRandom(seed);
+        int width = support.Embeddings.Shape[1];
+        var pooled = Pool(support, p, settings);
+        var h = pooled;
+        int index = settings.First;
+        for (int l = 0; l < settings.HiddenLayers; l++)
+        {
+            h = HeadOps<T>.Relu(HeadOps<T>.Linear(h, p[index], p[index + 1]));
+            if (training && settings.Dropout > 0) h = engine.TensorMultiply(h, DropoutMask(h.Shape[0], h.Shape[1], settings.Dropout, random));
+            index += 2;
+        }
 
-    private Tensor<T> AdaptedHead(FewShotSupport<T> support, Tensor<T> query)
-        => TrainingHead(support, query);
+        var generated = HeadOps<T>.Linear(h, p[index], p[index + 1]);
+        int classes = generated.Shape[0];
+        var meanWeights = engine.TensorSlice(generated, new[] { 0, 0 }, new[] { classes, width });
+        var meanBias = engine.TensorSlice(generated, new[] { 0, width }, new[] { classes, 1 });
+        var mean = engine.TensorAdd(
+            engine.TensorMatMul(query, engine.TensorTranspose(meanWeights)),
+            engine.TensorBroadcastTo(engine.TensorTranspose(meanBias), new[] { query.Shape[0], classes }));
+        if (!settings.Probabilistic) return mean;
+
+        var varWeights = engine.TensorExp(engine.TensorSlice(generated, new[] { 0, width + 1 }, new[] { classes, width }));
+        var varBias = engine.TensorExp(engine.TensorSlice(generated, new[] { 0, 2 * width + 1 }, new[] { classes, 1 }));
+        var variance = engine.TensorAdd(
+            engine.TensorMatMul(engine.TensorMultiply(query, query), engine.TensorTranspose(varWeights)),
+            engine.TensorBroadcastTo(engine.TensorTranspose(varBias), new[] { query.Shape[0], classes }));
+        var std = engine.TensorSqrt(engine.TensorAddScalar(variance, ops.FromDouble(1e-12)));
+        Tensor<T>? total = null;
+        for (int sample = 0; sample < PredictiveSamples; sample++)
+        {
+            var noise = Gaussian(query.Shape[0], classes, random);
+            var probabilities = engine.Softmax(engine.TensorAdd(mean, engine.TensorMultiply(std, noise)), axis: 1);
+            total = total is null ? probabilities : engine.TensorAdd(total, probabilities);
+        }
+
+        var average = engine.TensorMultiplyScalar(total ?? mean, ops.FromDouble(1.0 / PredictiveSamples));
+        return engine.TensorLog(engine.TensorClampMin(average, ops.FromDouble(1e-12)));
+    }
+
+    /// <summary>Each class's pooled support features, <c>[classes, d]</c>.</summary>
+    private static Tensor<T> Pool(FewShotSupport<T> support, Tensor<T>[] p, VersaSettings settings)
+    {
+        var engine = AiDotNetEngine.Current;
+        var membership = support.Episode.Membership;
+        switch (settings.Aggregation)
+        {
+            case "sum":
+                return engine.TensorMatMul(membership, support.Embeddings);
+            case "attention":
+            {
+                // softmax over each class's own rows of the score e_i . a, shifted by a constant for stability.
+                var scores = engine.TensorMatMul(support.Embeddings, p[0]);
+                var max = engine.StopGradient(engine.ReduceMax(scores, new[] { 0 }, keepDims: true, out _));
+                var weights = engine.TensorExp(engine.TensorSubtract(scores, engine.TensorBroadcastTo(max, scores._shape)));
+                var numerator = engine.TensorMatMul(membership, engine.TensorMultiply(support.Embeddings, engine.TensorBroadcastTo(weights, support.Embeddings._shape)));
+                var denominator = engine.TensorMatMul(membership, weights);
+                return engine.TensorDivide(numerator, engine.TensorBroadcastTo(denominator, numerator._shape));
+            }
+            default:
+                return support.Prototypes();
+        }
+    }
+
+    /// <summary>An inverted-dropout mask: each entry is 0 with probability <paramref name="rate"/>, else <c>1 / (1 - rate)</c>.</summary>
+    private static Tensor<T> DropoutMask(int rows, int cols, double rate, Random random)
+    {
+        var mask = new double[rows * cols];
+        double keep = 1.0 / (1.0 - rate);
+        for (int i = 0; i < mask.Length; i++) mask[i] = random.NextDouble() < rate ? 0.0 : keep;
+        return new Tensor<double>(mask, new[] { rows, cols }).Cast<T>();
+    }
+
+    /// <summary>Standard normal noise <c>[rows, cols]</c> (Box-Muller).</summary>
+    private static Tensor<T> Gaussian(int rows, int cols, Random random)
+    {
+        var noise = new double[rows * cols];
+        for (int i = 0; i < noise.Length; i++)
+        {
+            double u1 = 1.0 - random.NextDouble(), u2 = random.NextDouble();
+            noise[i] = Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2.0 * Math.PI * u2);
+        }
+
+        return new Tensor<double>(noise, new[] { rows, cols }).Cast<T>();
+    }
+
+    /// <summary>The amortization network's configuration, captured when its layout is built.</summary>
+    private readonly struct VersaSettings
+    {
+        internal VersaSettings(string aggregation, bool probabilistic, int hiddenLayers, int first, double dropout)
+        {
+            Aggregation = aggregation;
+            Probabilistic = probabilistic;
+            HiddenLayers = hiddenLayers;
+            First = first;
+            Dropout = dropout;
+        }
+
+        internal string Aggregation { get; }
+
+        internal bool Probabilistic { get; }
+
+        internal int HiddenLayers { get; }
+
+        internal int First { get; }
+
+        internal double Dropout { get; }
+    }
 }

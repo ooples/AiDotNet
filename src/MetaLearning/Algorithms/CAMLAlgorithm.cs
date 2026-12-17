@@ -113,54 +113,78 @@ public partial class CAMLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
             optimizerUse: MetaLearnerOptimizerUse.Outer)
     {
         _camlOptions = options;
-        InitializeContextModule();
     }
 
-    /// <summary>Initializes the context module parameters.</summary>
-    private void InitializeContextModule()
+    /// <summary>The context module's layout for the current embedding width.</summary>
+    [AiDotNet.Attributes.Scratch]
+    private HeadLayout? _layout;
+
+    /// <summary>
+    /// Builds the context module for embedding width <c>d</c> and context width <c>m = ContextDimension</c>: an input
+    /// map <c>[x, label] W + b</c> (<c>2d -> m</c>), a learned "unknown label" vector <c>[1, d]</c> for the queries, and
+    /// a non-causal self-attention block over the whole episode sequence.
+    /// </summary>
+    private protected override void AllocateHead(int[] layout)
     {
-        int ctxDim = Math.Max(_camlOptions.ContextDimension, 1);
-        // Context aggregator + context-conditioned projection
-        int totalParams = ctxDim * ctxDim + ctxDim + ctxDim * ctxDim + ctxDim;
-        _contextParams = UniformSymmetricVector(totalParams, Math.Sqrt(2.0 / ctxDim));
+        int width = layout[0];
+        int dim = Math.Max(1, _camlOptions.ContextDimension);
+        var head = new HeadLayout();
+        head.Linear(2 * width, dim);
+        head.Add(1, width, HeadInit.Zeros);
+        HeadOps<T>.AddAttentionBlock(head, dim, 1, dim);
+        _layout = head;
+        _contextParams = head.Initialize<T>(RandomGenerator);
     }
 
     /// <summary>
-    /// Trains the embedding network through the algorithm's head: each episode's queries are scored against its
-    /// support set and the query cross-entropy is backpropagated into the network.
+    /// Meta-trains the context module on a frozen backbone (Fifty et al. 2024 keep the pretrained encoder fixed and learn
+    /// only the sequence model): each episode is encoded as one sequence of support and query elements, and the query
+    /// loss is backpropagated into the context module alone.
     /// </summary>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)
     {
-        var metaGradients = new List<Vector<T>>();
-        var losses = new List<T>();
-        var initParams = ParamModel.GetParameters();
-
-        foreach (var task in taskBatch.Tasks)
-        {
-            ParamModel.SetParameters(initParams);
-            var (loss, gradient) = FewShotHeadEpisode(task, TrainingHead);
-            losses.Add(loss);
-            metaGradients.Add(ClipGradients(gradient));
-        }
-
-        ApplyOuterUpdate(initParams, metaGradients, _camlOptions.OuterLearningRate);
-        return ComputeMean(losses);
+        EnsureEmbeddingHead(taskBatch);
+        var layout = _layout ?? throw new InvalidOperationException("The context module was not allocated.");
+        var (loss, head) = MetaTrainThroughHead(
+            taskBatch, _camlOptions.OuterLearningRate, new[] { _contextParams },
+            p => (support, query) => Head(support, query, layout.Split(p[0])), trainEmbedding: false);
+        _contextParams = head[0];
+        return loss;
     }
 
     /// <summary>
-    /// Adapts by storing the support embeddings; the adapted model applies <see cref="AdaptedHead"/> to the query
-    /// embeddings, one score column per support class.
+    /// Adapts with no gradient steps, as CAML does: the adapted model runs the episode sequence through a copy of the
+    /// trained context module and scores each query, one column per support class.
     /// </summary>
     public override IModel<TInput, TOutput, ModelMetadata<T>> Adapt(IMetaLearningTask<T, TInput, TOutput> task)
     {
         if (task == null) throw new ArgumentNullException(nameof(task));
-        return new FewShotHeadModel<T, TInput, TOutput>(MetaModel, task.SupportInput, task.SupportOutput, AdaptedHead);
+        EnsureHeadLayout(EmbeddingWidth(task.SupportInput));
+        var weights = (_layout ?? throw new InvalidOperationException("The context module was not allocated."))
+            .Split(Tensor<T>.FromVector(_contextParams.Clone()));
+        return new FewShotHeadModel<T, TInput, TOutput>(MetaModel, task.SupportInput, task.SupportOutput,
+            (support, query) => Head(support, query, weights));
     }
 
-    /// <summary>Attention from each query over the labelled support examples, voting with their labels.</summary>
-    private Tensor<T> TrainingHead(FewShotSupport<T> support, Tensor<T> query)
-        => FewShotHeads<T>.AttentionOverSupport(support, query, 10.0);
-
-    private Tensor<T> AdaptedHead(FewShotSupport<T> support, Tensor<T> query)
-        => TrainingHead(support, query);
+    /// <summary>
+    /// The episode sequence model. Each support element is <c>[x, p_y]</c>: its embedding beside the mean embedding of
+    /// its class, which carries the label without fixing a class order (the paper's label encoding plays the same
+    /// role); each query is <c>[q, u]</c> with the learned unknown-label vector <c>u</c>. All elements attend to each
+    /// other; each query output is scored by <c>-||z_q - mean_c(z_s)||^2</c> against the class means of the support
+    /// outputs.
+    /// </summary>
+    private static Tensor<T> Head(FewShotSupport<T> support, Tensor<T> query, Tensor<T>[] p)
+    {
+        var engine = AiDotNetEngine.Current;
+        int rows = support.Embeddings.Shape[0];
+        var labelRows = engine.TensorMatMul(support.OneHot, support.Prototypes());
+        var supportElements = engine.TensorConcatenate(new[] { support.Embeddings, labelRows }, 1);
+        var unknown = engine.TensorBroadcastTo(p[2], new[] { query.Shape[0], p[2].Shape[1] });
+        var queryElements = engine.TensorConcatenate(new[] { query, unknown }, 1);
+        var sequence = HeadOps<T>.Linear(engine.TensorConcatenate(new[] { supportElements, queryElements }, 0), p[0], p[1]);
+        var context = HeadOps<T>.AttentionBlock(sequence, null, p, 3, 1);
+        var supportOut = HeadOps<T>.Rows(context, 0, rows);
+        var queryOut = HeadOps<T>.Rows(context, rows, query.Shape[0]);
+        return FewShotHeads<T>.NegativeSquaredDistance(queryOut, support.Prototypes(supportOut));
+    }
 }

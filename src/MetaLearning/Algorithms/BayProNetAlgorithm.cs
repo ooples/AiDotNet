@@ -169,6 +169,7 @@ public partial class BayProNetAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T,
     /// <inheritdoc/>
     public override IModel<TInput, TOutput, ModelMetadata<T>> Adapt(IMetaLearningTask<T, TInput, TOutput> task)
     {
+        if (task == null) throw new ArgumentNullException(nameof(task));
         var initParams = ParamModel.GetParameters();
         var adaptedParams = initParams.Clone();
 
@@ -181,9 +182,12 @@ public partial class BayProNetAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T,
 
         ParamModel.SetParameters(initParams);
 
-        // Predict with the posterior mean: the adapted weights come from the support labels, and multiplying them by
-        // 1 / (1 + variance) only shrank the output.
-        return new AdaptedMetaModel<T, TInput, TOutput>(MetaModel, adaptedParams);
+        // The adapted model predicts with the posterior N(adapted, exp(logVar)): it averages the predictive over the
+        // same number of draws as meta-training, from copies of the mean and log variance taken now.
+        int numSamples = Math.Max(1, _algoOptions.EmbeddingDim / 8);
+        return new PosteriorPredictiveModel<T, TInput, TOutput>(
+            MetaModel, adaptedParams.Clone(), _posteriorLogVar.Clone(), numSamples, RandomGenerator.Next(),
+            FewShotEpisodeObjective<T>.IsCrossEntropy(LossFunction));
     }
 
     /// <summary>
@@ -248,4 +252,100 @@ public partial class BayProNetAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T,
         ParamModel.SetParameters(initParams);
         return totalLoss / Math.Max(taskBatch.Tasks.Length, 1);
     }
+}
+
+/// <summary>
+/// A model that predicts with a diagonal Gaussian posterior over its parameters: the predictive averaged over draws
+/// <c>theta_s = mean + exp(logVar / 2) * eps_s</c>. For a classifier the class probabilities (row softmax of the outputs)
+/// are averaged, as a Bayesian model average; otherwise the outputs are. A posterior with zero variance predicts with
+/// the mean weights directly.
+/// </summary>
+internal sealed class PosteriorPredictiveModel<T, TInput, TOutput> : IModel<TInput, TOutput, ModelMetadata<T>>, IAdaptedMetaModel<T>
+{
+    private readonly IFullModel<T, TInput, TOutput> _model;
+    private readonly Vector<T> _mean;
+    private readonly Vector<T> _std;
+    private readonly int _samples;
+    private readonly int _seed;
+    private readonly bool _classifier;
+    private readonly bool _deterministic;
+
+    /// <summary>Creates the predictor from snapshots of the posterior mean and log variance.</summary>
+    internal PosteriorPredictiveModel(
+        IFullModel<T, TInput, TOutput> model, Vector<T> mean, Vector<T> logVariance, int samples, int seed, bool classifier)
+    {
+        // Predict pushes sampled parameters into the model, so it is a copy and the meta-model is never overwritten.
+        _model = (model ?? throw new ArgumentNullException(nameof(model))).Clone();
+        _mean = mean ?? throw new ArgumentNullException(nameof(mean));
+        if (logVariance is null) throw new ArgumentNullException(nameof(logVariance));
+        if (logVariance.Length != mean.Length)
+            throw new ArgumentException("The posterior mean and log variance must have the same length.", nameof(logVariance));
+        var std = Tensor<T>.FromVector(logVariance).Cast<double>().ToVector().ToArray();
+        bool deterministic = true;
+        for (int i = 0; i < std.Length; i++)
+        {
+            std[i] = Math.Exp(0.5 * std[i]);
+            if (std[i] != 0.0) deterministic = false;
+        }
+
+        _std = new Tensor<double>(std, new[] { std.Length }).Cast<T>().ToVector();
+        _deterministic = deterministic;
+        _samples = Math.Max(1, samples);
+        _seed = seed;
+        _classifier = classifier;
+    }
+
+    /// <inheritdoc/>
+    public Vector<T>? AdaptedSupportFeatures => null;
+
+    /// <inheritdoc/>
+    public Vector<T>? ParameterModulationFactors => null;
+
+    /// <inheritdoc/>
+    public ModelMetadata<T> Metadata { get; } = new ModelMetadata<T>();
+
+    /// <inheritdoc/>
+    public TOutput Predict(TInput input)
+    {
+        var parameterizable = InterfaceGuard.Parameterizable(_model);
+        if (_deterministic)
+        {
+            parameterizable.SetParameters(_mean);
+            return _model.Predict(input);
+        }
+
+        var engine = AiDotNetEngine.Current;
+        var random = RandomHelper.CreateSeededRandom(_seed);
+        Tensor<T>? total = null;
+        int[]? shape = null;
+        for (int s = 0; s < _samples; s++)
+        {
+            var noise = new double[_mean.Length];
+            for (int i = 0; i < noise.Length; i++)
+            {
+                double u1 = 1.0 - random.NextDouble(), u2 = random.NextDouble();
+                noise[i] = Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2.0 * Math.PI * u2);
+            }
+
+            var scaled = engine.TensorMultiply(Tensor<T>.FromVector(_std), new Tensor<double>(noise, new[] { noise.Length }).Cast<T>());
+            parameterizable.SetParameters(engine.TensorAdd(Tensor<T>.FromVector(_mean), scaled).ToVector());
+            var output = FewShotEpisodeObjective<T>.Snapshot(_model.Predict(input));
+            shape ??= output.Shape.ToArray();
+            var rows = ClassifierOutputs<T>.AsRows(output);
+            var term = _classifier && rows.Shape[1] > 1 ? engine.Softmax(rows, axis: 1) : rows;
+            total = total is null ? term : engine.TensorAdd(total, term);
+        }
+
+        var average = engine.TensorMultiplyScalar(
+            total ?? throw new InvalidOperationException("No posterior draws were taken."),
+            MathHelper.GetNumericOperations<T>().FromDouble(1.0 / _samples));
+        return ClassifierOutputs<T>.ToOutput<TOutput>(shape is { Length: 1 } ? average.Reshape(shape) : average);
+    }
+
+    /// <summary>Training is not supported on adapted models.</summary>
+    public void Train(TInput inputs, TOutput targets) =>
+        throw new NotSupportedException("Adapted meta-learning models do not support direct training. Use the meta-learning algorithm's MetaTrain method instead.");
+
+    /// <inheritdoc/>
+    public ModelMetadata<T> GetModelMetadata() => Metadata;
 }

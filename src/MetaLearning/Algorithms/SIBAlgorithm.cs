@@ -144,19 +144,72 @@ public partial class SIBAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInpu
     }
 
     /// <summary>
-    /// Adapts by storing the support embeddings; the adapted model applies <see cref="AdaptedHead"/> to the query
+    /// Adapts by storing the support embeddings; the adapted model applies the head, with the settings captured now, to the query
     /// embeddings, one score column per support class.
     /// </summary>
     public override IModel<TInput, TOutput, ModelMetadata<T>> Adapt(IMetaLearningTask<T, TInput, TOutput> task)
     {
         if (task == null) throw new ArgumentNullException(nameof(task));
-        return new FewShotHeadModel<T, TInput, TOutput>(MetaModel, task.SupportInput, task.SupportOutput, AdaptedHead);
+        int restarts = Math.Max(1, _sibOptions.NumRestarts);
+        int iterations = Math.Max(1, _sibOptions.NumSIBIterations);
+        double temperature = Math.Max(_sibOptions.Temperature, 1e-8);
+        int seed = RandomGenerator.Next();
+        return new FewShotHeadModel<T, TInput, TOutput>(MetaModel, task.SupportInput, task.SupportOutput,
+            (support, query) => RefineWithRestarts(support, query, restarts, iterations, temperature, seed));
     }
 
     /// <summary>Training uses the centroid distances; adaptation refines the class centres transductively on the queries (soft k-means).</summary>
     private Tensor<T> TrainingHead(FewShotSupport<T> support, Tensor<T> query)
         => FewShotHeads<T>.NegativeSquaredDistance(query, support.Prototypes());
 
-    private Tensor<T> AdaptedHead(FewShotSupport<T> support, Tensor<T> query)
-        => FewShotHeads<T>.SoftKMeans(support, query, Math.Max(1, _sibOptions.NumRestarts) * 5, Math.Max(_sibOptions.Temperature, 1e-8));
+    /// <summary>
+    /// Runs <paramref name="restarts"/> independent transductive refinements of <paramref name="iterations"/> rounds
+    /// each and returns the logits of the one with the lowest finite soft k-means objective. The first run starts at
+    /// the support centroids; every other run starts at the centroids perturbed by Gaussian noise with the support
+    /// set's per-feature spread, from its own seed.
+    /// </summary>
+    private static Tensor<T> RefineWithRestarts(
+        FewShotSupport<T> support, Tensor<T> query, int restarts, int iterations, double temperature, int seed)
+    {
+        var engine = AiDotNetEngine.Current;
+        var centroids = support.Prototypes();
+        Tensor<T>? best = null;
+        double bestObjective = double.PositiveInfinity;
+        double[] spread;
+        using (new NoGradScope<T>())
+        {
+            var mean = engine.ReduceMean(support.Embeddings, new[] { 0 }, keepDims: true);
+            var centered = engine.TensorSubtract(support.Embeddings, engine.TensorBroadcastTo(mean, support.Embeddings._shape));
+            spread = engine.TensorSqrt(engine.ReduceMean(engine.TensorMultiply(centered, centered), new[] { 0 }, keepDims: false))
+                .Cast<double>().ToVector().ToArray();
+        }
+
+        for (int r = 0; r < restarts; r++)
+        {
+            var start = centroids;
+            if (r > 0)
+            {
+                var random = RandomHelper.CreateSeededRandom(unchecked(seed + 7919 * r));
+                int classes = centroids.Shape[0], width = centroids.Shape[1];
+                var noise = new double[classes * width];
+                for (int i = 0; i < noise.Length; i++)
+                {
+                    double u1 = 1.0 - random.NextDouble(), u2 = random.NextDouble();
+                    noise[i] = Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2.0 * Math.PI * u2) * spread[i % width];
+                }
+
+                start = engine.TensorAdd(centroids, new Tensor<double>(noise, new[] { classes, width }).Cast<T>());
+            }
+
+            var (logits, prototypes) = FewShotHeads<T>.SoftKMeans(support, query, iterations, temperature, start);
+            double objective = FewShotHeads<T>.SoftKMeansObjective(support, query, prototypes, temperature);
+            if (best is null || (!double.IsNaN(objective) && !double.IsInfinity(objective) && objective < bestObjective))
+            {
+                best = logits;
+                if (!double.IsNaN(objective) && !double.IsInfinity(objective)) bestObjective = objective;
+            }
+        }
+
+        return best ?? FewShotHeads<T>.NegativeSquaredDistance(query, centroids);
+    }
 }

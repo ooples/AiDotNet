@@ -127,13 +127,17 @@ public partial class LaplacianShotAlgorithm<T, TInput, TOutput> : MetaLearnerBas
     }
 
     /// <summary>
-    /// Adapts by storing the support embeddings; the adapted model applies <see cref="AdaptedHead"/> to the query
+    /// Adapts by storing the support embeddings; the adapted model applies the head, with the settings captured now, to the query
     /// embeddings, one score column per support class.
     /// </summary>
     public override IModel<TInput, TOutput, ModelMetadata<T>> Adapt(IMetaLearningTask<T, TInput, TOutput> task)
     {
         if (task == null) throw new ArgumentNullException(nameof(task));
-        return new FewShotHeadModel<T, TInput, TOutput>(MetaModel, task.SupportInput, task.SupportOutput, AdaptedHead);
+        int neighbours = _lapShotOptions.KNearestNeighbors;
+        double weight = _lapShotOptions.LaplacianWeight;
+        int iterations = _lapShotOptions.PropagationIterations;
+        return new FewShotHeadModel<T, TInput, TOutput>(MetaModel, task.SupportInput, task.SupportOutput,
+            (support, query) => FewShotHeads<T>.LaplacianRefine(support, query, neighbours, weight, iterations));
     }
 
     /// <summary>Training scores the queries by negative squared distance to the class centroids.</summary>
@@ -144,7 +148,4 @@ public partial class LaplacianShotAlgorithm<T, TInput, TOutput> : MetaLearnerBas
     /// Laplacian-regularized transductive assignment (Ziko et al. 2020): unary distances to the class centroids plus
     /// a k-nearest-neighbour Laplacian term between the queries, solved by the bound-optimization iterations.
     /// </summary>
-    private Tensor<T> AdaptedHead(FewShotSupport<T> support, Tensor<T> query)
-        => FewShotHeads<T>.LaplacianRefine(
-            support, query, _lapShotOptions.KNearestNeighbors, _lapShotOptions.LaplacianWeight, _lapShotOptions.PropagationIterations);
 }

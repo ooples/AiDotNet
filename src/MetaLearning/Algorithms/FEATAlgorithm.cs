@@ -104,16 +104,22 @@ public partial class FEATAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
     private readonly FEATOptions<T, TInput, TOutput> _featOptions;
 
     /// <summary>
-    /// Elements (rows x n) of the attention matrix held at once by <see cref="AdaptPrototypes"/>; larger inputs are
-    /// processed in blocks of rows.
-    /// </summary>
-    private const int AttentionBlockElements = 1 << 20;
-
-    /// <summary>
-    /// Parameters for the set-to-set transformer that adapts prototypes.
+    /// The set-to-set transformer's parameters (Ye et al. 2020): per layer, multi-head attention projections
+    /// <c>Wq, Wk, Wv [d, heads * TransformerDim]</c>, the output map <c>Wo, bo</c> and a layer norm, for embedding
+    /// width <c>d</c>. Allocated when the first episode reveals <c>d</c>.
     /// </summary>
     [AiDotNet.Attributes.TrainableParameter]
     private Vector<T> _transformerParams = new Vector<T>(0);
+
+    /// <summary>The transformer's layout and the layer and head counts it was built with.</summary>
+    [AiDotNet.Attributes.Scratch]
+    private HeadLayout? _layout;
+
+    [AiDotNet.Attributes.Scratch]
+    private int _layers;
+
+    [AiDotNet.Attributes.Scratch]
+    private int _heads = 1;
 
     /// <inheritdoc/>
     public override MetaLearningAlgorithmType AlgorithmType => MetaLearningAlgorithmType.FEAT;
@@ -140,71 +146,89 @@ public partial class FEATAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
             optimizerUse: MetaLearnerOptimizerUse.Outer)
     {
         _featOptions = options;
-        InitializeTransformer();
     }
 
     /// <summary>
-    /// Initializes the set-to-set transformer parameters.
+    /// Builds the transformer for embedding width <c>d</c>: <see cref="FEATOptions{T, TInput, TOutput}.NumTransformerLayers"/>
+    /// post-norm attention blocks of <see cref="FEATOptions{T, TInput, TOutput}.NumTransformerHeads"/> heads, each head
+    /// projecting to <see cref="FEATOptions{T, TInput, TOutput}.TransformerDim"/> dimensions (Glorot weights, zero biases,
+    /// unit layer-norm gains).
     /// </summary>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Sets up the transformer that will adapt prototypes.
-    /// The transformer has key, query, and value projection matrices for self-attention,
-    /// allowing prototypes to "attend" to each other and adjust their positions in
-    /// feature space accordingly.
-    /// </para>
-    /// </remarks>
-    private void InitializeTransformer()
+    private protected override void AllocateHead(int[] layout)
     {
-        int heads = _featOptions.NumTransformerHeads;
-        int layers = _featOptions.NumTransformerLayers;
-        int dim = Math.Max(_featOptions.TransformerDim, 1);
-
-        // Each layer needs: Q, K, V projections + output projection + layer norm
-        int paramsPerLayer = heads * (dim * dim * 3) + dim * dim + dim * 2;
-        int totalParams = layers * paramsPerLayer;
-
-        _transformerParams = new Vector<T>(totalParams);
-        double scale = Math.Sqrt(2.0 / dim);
-
-        _transformerParams = UniformSymmetricVector(_transformerParams.Length, scale);
+        int width = layout[0];
+        _layers = Math.Max(0, _featOptions.NumTransformerLayers);
+        _heads = Math.Max(1, _featOptions.NumTransformerHeads);
+        int keyDim = Math.Max(1, _featOptions.TransformerDim);
+        var head = new HeadLayout();
+        for (int l = 0; l < _layers; l++) HeadOps<T>.AddAttentionBlock(head, width, _heads, keyDim);
+        _layout = head;
+        _transformerParams = head.Count == 0 ? new Vector<T>(0) : head.Initialize<T>(RandomGenerator);
     }
 
     /// <summary>
-    /// Trains the embedding network through the algorithm's head: each episode's queries are scored against its
-    /// support set and the query cross-entropy is backpropagated into the network.
+    /// Meta-trains the embedding network and the set-to-set transformer together: each episode's class prototypes
+    /// are adapted by the transformer, the queries are scored by <c>-||q - p'||^2 / temperature</c>, and the query loss
+    /// is backpropagated into both.
     /// </summary>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)
     {
-        var metaGradients = new List<Vector<T>>();
-        var losses = new List<T>();
-        var initParams = ParamModel.GetParameters();
-
-        foreach (var task in taskBatch.Tasks)
-        {
-            ParamModel.SetParameters(initParams);
-            var (loss, gradient) = FewShotHeadEpisode(task, TrainingHead);
-            losses.Add(loss);
-            metaGradients.Add(ClipGradients(gradient));
-        }
-
-        ApplyOuterUpdate(initParams, metaGradients, _featOptions.OuterLearningRate);
-        return ComputeMean(losses);
+        EnsureEmbeddingHead(taskBatch);
+        var layout = _layout ?? new HeadLayout();
+        int layers = _layers, heads = _heads;
+        double temperature = Math.Max(_featOptions.Temperature, 1e-8);
+        var (loss, head) = MetaTrainThroughHead(
+            taskBatch, _featOptions.OuterLearningRate, new[] { _transformerParams },
+            p => (support, query) => Head(support, query, Blocks(layout, p[0]), layers, heads, temperature));
+        _transformerParams = head[0];
+        return loss;
     }
 
     /// <summary>
-    /// Adapts by storing the support embeddings; the adapted model applies <see cref="AdaptedHead"/> to the query
-    /// embeddings, one score column per support class.
+    /// Adapts by storing the support embeddings with a copy of the trained transformer; the adapted model scores each
+    /// query against the transformer-adapted prototypes, one column per support class.
     /// </summary>
     public override IModel<TInput, TOutput, ModelMetadata<T>> Adapt(IMetaLearningTask<T, TInput, TOutput> task)
     {
         if (task == null) throw new ArgumentNullException(nameof(task));
-        return new FewShotHeadModel<T, TInput, TOutput>(MetaModel, task.SupportInput, task.SupportOutput, AdaptedHead);
+        EnsureHeadLayout(EmbeddingWidth(task.SupportInput));
+        var blocks = Blocks(_layout ?? new HeadLayout(), Tensor<T>.FromVector(_transformerParams.Clone()));
+        int layers = _layers, heads = _heads;
+        double temperature = Math.Max(_featOptions.Temperature, 1e-8);
+        return new FewShotHeadModel<T, TInput, TOutput>(MetaModel, task.SupportInput, task.SupportOutput,
+            (support, query) => Head(support, query, blocks, layers, heads, temperature));
     }
 
-    /// <summary>Negative squared distance to the class prototypes divided by the temperature (Ye et al. 2020, eq. 2).</summary>
-    private Tensor<T> TrainingHead(FewShotSupport<T> support, Tensor<T> query)
-        => AiDotNetEngine.Current.TensorMultiplyScalar(FewShotHeads<T>.NegativeSquaredDistance(query, support.Prototypes()), NumOps.FromDouble(1.0 / Math.Max(_featOptions.Temperature, 1e-8)));
+    /// <summary>
+    /// The transformer-adapted prototypes for <paramref name="prototypes"/> <c>[classes, d]</c>; with no transformer
+    /// layers the set-to-set function is the identity and the prototypes come back unchanged (as a copy).
+    /// </summary>
+    internal Tensor<T> AdaptPrototypes(Tensor<T> prototypes)
+    {
+        if (prototypes is null) throw new ArgumentNullException(nameof(prototypes));
+        using var noGrad = new NoGradScope<T>();
+        if (_layout is null && _featOptions.NumTransformerLayers <= 0)
+            return Tensor<T>.FromVector(prototypes.ToVector().Clone(), prototypes.Shape.ToArray());
+        EnsureHeadLayout(prototypes.Shape[1]);
+        var blocks = Blocks(_layout ?? new HeadLayout(), Tensor<T>.FromVector(_transformerParams));
+        var adapted = Transform(prototypes, blocks, _layers, _heads);
+        return Tensor<T>.FromVector(adapted.ToVector().Clone(), adapted.Shape.ToArray());
+    }
 
-    private Tensor<T> AdaptedHead(FewShotSupport<T> support, Tensor<T> query)
-        => TrainingHead(support, query);
+    private static Tensor<T>[] Blocks(HeadLayout layout, Tensor<T> parameters)
+        => layout.Count == 0 ? Array.Empty<Tensor<T>>() : layout.Split(parameters);
+
+    /// <summary>The set-to-set function: <paramref name="layers"/> self-attention blocks over the prototypes.</summary>
+    private static Tensor<T> Transform(Tensor<T> prototypes, Tensor<T>[] blocks, int layers, int heads)
+    {
+        var x = prototypes;
+        for (int l = 0; l < layers; l++) x = HeadOps<T>.AttentionBlock(x, null, blocks, l * 7, heads);
+        return x;
+    }
+
+    /// <summary>Negative squared distance to the adapted prototypes divided by the temperature (Ye et al. 2020, eq. 2).</summary>
+    private static Tensor<T> Head(FewShotSupport<T> support, Tensor<T> query, Tensor<T>[] blocks, int layers, int heads, double temperature)
+        => AiDotNetEngine.Current.TensorMultiplyScalar(
+            FewShotHeads<T>.NegativeSquaredDistance(query, Transform(support.Prototypes(), blocks, layers, heads)),
+            MathHelper.GetNumericOperations<T>().FromDouble(1.0 / temperature));
 }

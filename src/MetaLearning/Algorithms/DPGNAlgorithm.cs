@@ -125,64 +125,147 @@ public partial class DPGNAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
             optimizerUse: MetaLearnerOptimizerUse.Outer)
     {
         _dpgnOptions = options;
-        InitializeGraphParams();
     }
 
-    /// <summary>Initializes dual graph parameters.</summary>
-    private void InitializeGraphParams()
+    /// <summary>The point-graph and distribution-graph layouts for the current embedding width, and the layer count.</summary>
+    [AiDotNet.Attributes.Scratch]
+    private HeadLayout? _pointLayout;
+
+    [AiDotNet.Attributes.Scratch]
+    private HeadLayout? _distLayout;
+
+    [AiDotNet.Attributes.Scratch]
+    private int _layers;
+
+    /// <summary>
+    /// Builds the dual graph for embedding width <c>d</c>, node width <c>Nd = NodeFeatureDim</c> and edge width
+    /// <c>Ed = EdgeFeatureDim</c>. Point graph: an input map <c>d -> Nd</c>, then per layer a point-edge MLP
+    /// <c>Nd -> Ed -> 1</c> on <c>(v_i - v_j)^2</c> and a distribution-to-point update <c>[E^d V, V] -> Nd</c>.
+    /// Distribution graph: per layer a point-to-distribution MLP <c>2 -> Ed -> 1</c> on each <c>(e^p_ij, d_ij)</c> and a
+    /// distribution-edge MLP <c>1 -> Ed -> 1</c> on <c>||d_i - d_j||^2</c>.
+    /// </summary>
+    private protected override void AllocateHead(int[] layout)
     {
-        int nodeDim = _dpgnOptions.NodeFeatureDim;
-        int edgeDim = _dpgnOptions.EdgeFeatureDim;
-        int layers = _dpgnOptions.NumPropagationLayers;
+        int width = layout[0];
+        int nodeDim = Math.Max(1, _dpgnOptions.NodeFeatureDim);
+        int edgeDim = Math.Max(1, _dpgnOptions.EdgeFeatureDim);
+        _layers = Math.Max(1, _dpgnOptions.NumPropagationLayers);
+        var point = new HeadLayout();
+        point.Linear(width, nodeDim);
+        var dist = new HeadLayout();
+        for (int l = 0; l < _layers; l++)
+        {
+            HeadOps<T>.AddMlp(point, nodeDim, edgeDim, 1, hiddenLayers: 1);
+            point.Linear(2 * nodeDim, nodeDim);
+            HeadOps<T>.AddMlp(dist, 2, edgeDim, 1, hiddenLayers: 1);
+            HeadOps<T>.AddMlp(dist, 1, edgeDim, 1, hiddenLayers: 1);
+        }
 
-        // Per-layer: edge MLP + node update MLP
-        int paramsPerLayer = nodeDim * edgeDim + edgeDim + edgeDim * nodeDim + nodeDim;
-        int totalPerGraph = layers * paramsPerLayer;
-
-        _pointGraphParams = new Vector<T>(totalPerGraph);
-        _distGraphParams = new Vector<T>(totalPerGraph);
-
-        double scale = Math.Sqrt(2.0 / nodeDim);
-        _pointGraphParams = UniformSymmetricVector(totalPerGraph, scale);
-        _distGraphParams = UniformSymmetricVector(totalPerGraph, scale);
+        _pointLayout = point;
+        _distLayout = dist;
+        _pointGraphParams = point.Initialize<T>(RandomGenerator);
+        _distGraphParams = dist.Initialize<T>(RandomGenerator);
     }
 
     /// <summary>
-    /// Trains the embedding network through the algorithm's head: each episode's queries are scored against its
-    /// support set and the query cross-entropy is backpropagated into the network.
+    /// Meta-trains the embedding network and both graphs together: every episode's support and query examples form one
+    /// transductive graph, and the query loss on the final point-edge class scores reaches all three.
     /// </summary>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)
     {
-        var metaGradients = new List<Vector<T>>();
-        var losses = new List<T>();
-        var initParams = ParamModel.GetParameters();
-
-        foreach (var task in taskBatch.Tasks)
-        {
-            ParamModel.SetParameters(initParams);
-            var (loss, gradient) = FewShotHeadEpisode(task, TrainingHead);
-            losses.Add(loss);
-            metaGradients.Add(ClipGradients(gradient));
-        }
-
-        ApplyOuterUpdate(initParams, metaGradients, _dpgnOptions.OuterLearningRate);
-        return ComputeMean(losses);
+        EnsureEmbeddingHead(taskBatch);
+        var point = _pointLayout ?? throw new InvalidOperationException("The point graph was not allocated.");
+        var dist = _distLayout ?? throw new InvalidOperationException("The distribution graph was not allocated.");
+        int layers = _layers;
+        var (loss, head) = MetaTrainThroughHead(
+            taskBatch, _dpgnOptions.OuterLearningRate, new[] { _pointGraphParams, _distGraphParams },
+            p => (support, query) => Head(support, query, point.Split(p[0]), dist.Split(p[1]), layers));
+        _pointGraphParams = head[0];
+        _distGraphParams = head[1];
+        return loss;
     }
 
     /// <summary>
-    /// Adapts by storing the support embeddings; the adapted model applies <see cref="AdaptedHead"/> to the query
-    /// embeddings, one score column per support class.
+    /// Adapts by storing the support embeddings with copies of both trained graphs; the adapted model propagates the
+    /// support and query examples through them, one score column per support class.
     /// </summary>
     public override IModel<TInput, TOutput, ModelMetadata<T>> Adapt(IMetaLearningTask<T, TInput, TOutput> task)
     {
         if (task == null) throw new ArgumentNullException(nameof(task));
-        return new FewShotHeadModel<T, TInput, TOutput>(MetaModel, task.SupportInput, task.SupportOutput, AdaptedHead);
+        EnsureHeadLayout(EmbeddingWidth(task.SupportInput));
+        var point = (_pointLayout ?? throw new InvalidOperationException("The point graph was not allocated."))
+            .Split(Tensor<T>.FromVector(_pointGraphParams.Clone()));
+        var dist = (_distLayout ?? throw new InvalidOperationException("The distribution graph was not allocated."))
+            .Split(Tensor<T>.FromVector(_distGraphParams.Clone()));
+        int layers = _layers;
+        return new FewShotHeadModel<T, TInput, TOutput>(MetaModel, task.SupportInput, task.SupportOutput,
+            (support, query) => Head(support, query, point, dist, layers));
     }
 
-    /// <summary>Training uses the centroid distances; adaptation propagates the support labels over the support-query graph, one step per layer.</summary>
-    private Tensor<T> TrainingHead(FewShotSupport<T> support, Tensor<T> query)
-        => FewShotHeads<T>.NegativeSquaredDistance(query, support.Prototypes());
+    /// <summary>
+    /// Distribution propagation (Yang et al. 2020) over the <c>n = s + m</c> support and query nodes. Point nodes start
+    /// at the mapped embeddings; distribution nodes <c>[n, s]</c> start at the support label agreement (support rows) or
+    /// uniform (query rows). Each layer: point edges <c>e^p_ij = sigmoid(MLP((v_i - v_j)^2))</c>; distribution nodes
+    /// <c>d_ij = sigmoid(MLP(e^p_ij, d_ij))</c> over the support columns, row-normalized (P2D); distribution edges
+    /// <c>e^d_ij = sigmoid(MLP(||d_i - d_j||^2))</c>, row-normalized; point nodes <c>ReLU([E^d V, V] W + b)</c> (D2P).
+    /// A query's class score is its share of final point-edge mass on that class's support nodes; the logits are its log.
+    /// </summary>
+    private static Tensor<T> Head(FewShotSupport<T> support, Tensor<T> query, Tensor<T>[] point, Tensor<T>[] dist, int layers)
+    {
+        var engine = AiDotNetEngine.Current;
+        var ops = MathHelper.GetNumericOperations<T>();
+        int s = support.Embeddings.Shape[0];
+        int m = query.Shape[0];
+        int n = s + m;
+        var oneHot = support.OneHot;
+        var nodes = HeadOps<T>.Linear(engine.TensorConcatenate(new[] { support.Embeddings, query }, 0), point[0], point[1]);
+        var agreement = engine.TensorMatMul(oneHot, engine.TensorTranspose(oneHot));
+        var uniform = new Tensor<double>(System.Linq.Enumerable.Repeat(1.0 / s, m * s).ToArray(), new[] { m, s }).Cast<T>();
+        var distribution = RowNormalize(engine.TensorConcatenate(new[] { engine.StopGradient(agreement), engine.StopGradient(uniform) }, 0));
+        Tensor<T> pointEdges = agreement;
+        for (int l = 0; l < layers; l++)
+        {
+            int pi = 2 + l * 6, di = l * 8;
+            pointEdges = HeadOps<T>.Sigmoid(PairMlp(Pairwise(nodes), point, pi, n));
+            var pointToSupport = engine.TensorSlice(pointEdges, new[] { 0, 0 }, new[] { n, s });
+            var pairs = engine.TensorConcatenate(new[]
+            {
+                engine.Reshape(pointToSupport, new[] { n * s, 1 }),
+                engine.Reshape(distribution, new[] { n * s, 1 })
+            }, 1);
+            distribution = RowNormalize(engine.Reshape(HeadOps<T>.Sigmoid(HeadOps<T>.Mlp(pairs, dist, di, 1)), new[] { n, s }));
+            var gaps = engine.ReduceSum(Pairwise(distribution), new[] { 1 }, keepDims: true);
+            var distEdges = RowNormalize(HeadOps<T>.Sigmoid(PairMlp(gaps, dist, di + 4, n)));
+            nodes = HeadOps<T>.Relu(HeadOps<T>.Linear(
+                engine.TensorConcatenate(new[] { engine.TensorMatMul(distEdges, nodes), nodes }, 1), point[pi + 4], point[pi + 5]));
+        }
 
-    private Tensor<T> AdaptedHead(FewShotSupport<T> support, Tensor<T> query)
-        => FewShotHeads<T>.LabelPropagation(support, query, 5, 0.5, Math.Max(1, _dpgnOptions.NumPropagationLayers));
+        var queryToSupport = engine.TensorSlice(pointEdges, new[] { s, 0 }, new[] { m, s });
+        var classMass = engine.TensorMatMul(RowNormalize(queryToSupport), oneHot);
+        return engine.TensorLog(engine.TensorClampMin(classMass, ops.FromDouble(1e-12)));
+    }
+
+    /// <summary>The elementwise squared differences of every row pair of <paramref name="x"/> <c>[n, w]</c>: <c>[n * n, w]</c>.</summary>
+    private static Tensor<T> Pairwise(Tensor<T> x)
+    {
+        var engine = AiDotNetEngine.Current;
+        int n = x.Shape[0], w = x.Shape[1];
+        var shape = new[] { n, n, w };
+        var left = engine.TensorBroadcastTo(engine.Reshape(x, new[] { n, 1, w }), shape);
+        var right = engine.TensorBroadcastTo(engine.Reshape(x, new[] { 1, n, w }), shape);
+        var gap = engine.TensorSubtract(left, right);
+        return engine.Reshape(engine.TensorMultiply(gap, gap), new[] { n * n, w });
+    }
+
+    /// <summary>An edge MLP over <c>[n * n, w]</c> pair features, reshaped to the <c>[n, n]</c> edge matrix.</summary>
+    private static Tensor<T> PairMlp(Tensor<T> pairs, Tensor<T>[] p, int first, int n)
+        => AiDotNetEngine.Current.Reshape(HeadOps<T>.Mlp(pairs, p, first, 1), new[] { n, n });
+
+    /// <summary>Each row of a positive matrix divided by its sum.</summary>
+    private static Tensor<T> RowNormalize(Tensor<T> x)
+    {
+        var engine = AiDotNetEngine.Current;
+        var sums = engine.TensorClampMin(engine.ReduceSum(x, new[] { 1 }, keepDims: true), MathHelper.GetNumericOperations<T>().FromDouble(1e-12));
+        return engine.TensorDivide(x, engine.TensorBroadcastTo(sums, x._shape));
+    }
 }

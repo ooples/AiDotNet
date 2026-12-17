@@ -140,13 +140,17 @@ public partial class PTMAPAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
     }
 
     /// <summary>
-    /// Adapts by storing the support embeddings; the adapted model applies <see cref="AdaptedHead"/> to the query
+    /// Adapts by storing the support embeddings; the adapted model applies the head, with the settings captured now, to the query
     /// embeddings, one score column per support class.
     /// </summary>
     public override IModel<TInput, TOutput, ModelMetadata<T>> Adapt(IMetaLearningTask<T, TInput, TOutput> task)
     {
         if (task == null) throw new ArgumentNullException(nameof(task));
-        return new FewShotHeadModel<T, TInput, TOutput>(MetaModel, task.SupportInput, task.SupportOutput, AdaptedHead);
+        double beta = _ptmapOptions.PowerTransformBeta;
+        double lambda = 10.0 / Math.Max(_ptmapOptions.Temperature, 1e-8);
+        int iterations = _ptmapOptions.MAPIterations;
+        return new FewShotHeadModel<T, TInput, TOutput>(MetaModel, task.SupportInput, task.SupportOutput,
+            (support, query) => FewShotHeads<T>.PowerTransformMap(support, query, beta, lambda, 0.2, iterations, 10));
     }
 
     /// <summary>Training scores the queries by negative squared distance to the class centroids.</summary>
@@ -157,8 +161,4 @@ public partial class PTMAPAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
     /// PT-MAP (Hu et al. 2021): power transform, then alternating Sinkhorn-balanced query assignments and centroid
     /// updates (step 0.2, Sinkhorn regularization 10 / Temperature).
     /// </summary>
-    private Tensor<T> AdaptedHead(FewShotSupport<T> support, Tensor<T> query)
-        => FewShotHeads<T>.PowerTransformMap(
-            support, query, _ptmapOptions.PowerTransformBeta, 10.0 / Math.Max(_ptmapOptions.Temperature, 1e-8), 0.2,
-            _ptmapOptions.MAPIterations, 10);
 }

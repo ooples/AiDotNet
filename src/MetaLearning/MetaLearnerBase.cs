@@ -78,6 +78,17 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
             {
                 if (model is not null) MetaModel = model;
             });
+        // A lazily sized head (see EnsureHeadLayout) is re-allocated at its saved widths before its saved values arrive.
+        state.Declare(
+            "MetaLearnerBase.HeadLayout",
+            () => _headLayout.Length == 0 ? null : (int[])_headLayout.Clone(),
+            value =>
+            {
+                if (value is not { Length: > 0 }) return;
+                AllocateHead(value);
+                _headLayout = (int[])value.Clone();
+                InvalidateParameterComponents();
+            });
         state.DeclareAfterRestore("MetaLearnerBase.$metaModelLayout", () =>
         {
             _cachedParamModel = null;
@@ -471,12 +482,9 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
             var adaptedModel = Adapt(ToMetaLearningTask(task));
 
             // Evaluate on query set
-            var predictions = adaptedModel.Predict(task.QuerySetX);
-            var loss = ComputeLossFromOutput(predictions, task.QuerySetY);
+            var (loss, accuracy) = ScoreAdaptedModel(adaptedModel, task.QuerySetX, task.QuerySetY);
             losses.Add(loss);
-
-            // Compute accuracy if applicable
-            accuracies.Add(ComputeAccuracy(predictions, task.QuerySetY));
+            accuracies.Add(accuracy);
         }
 
         stopwatch.Stop();
@@ -489,6 +497,21 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
         );
     }
 
+    /// <summary>
+    /// The loss and accuracy of an adapted model on labelled examples. A few-shot head scores with its own class
+    /// mapping (its columns are the support classes in ascending label order, and a Vector output is one predicted
+    /// class per row); a neural process scores its predictive mean as a regression; any other model goes through
+    /// <see cref="ComputeLossFromOutput"/> and <see cref="ComputeAccuracy"/>.
+    /// </summary>
+    private (T Loss, T Accuracy) ScoreAdaptedModel(IModel<TInput, TOutput, ModelMetadata<T>> adaptedModel, TInput input, TOutput expected)
+    {
+        if (adaptedModel is AiDotNet.MetaLearning.Algorithms.FewShotHeadModel<T, TInput, TOutput> head)
+            return head.Score(input, expected, LossFunction);
+
+        var predictions = adaptedModel.Predict(input);
+        return (ComputeLossFromOutput(predictions, expected), ComputeAccuracy(predictions, expected));
+    }
+
     /// <inheritdoc/>
     public virtual MetaAdaptationResult<T> AdaptAndEvaluate(MetaLearningTask<T, TInput, TOutput> task)
     {
@@ -498,15 +521,9 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
         var metaTask = ToMetaLearningTask(task);
         var adaptedModel = Adapt(metaTask);
 
-        // Evaluate on query set
-        var queryPredictions = adaptedModel.Predict(task.QuerySetX);
-        var queryLoss = ComputeLossFromOutput(queryPredictions, task.QuerySetY);
-        var queryAccuracy = ComputeAccuracy(queryPredictions, task.QuerySetY);
-
-        // Evaluate on support set
-        var supportPredictions = adaptedModel.Predict(task.SupportSetX);
-        var supportLoss = ComputeLossFromOutput(supportPredictions, task.SupportSetY);
-        var supportAccuracy = ComputeAccuracy(supportPredictions, task.SupportSetY);
+        // Evaluate on the query and support sets
+        var (queryLoss, queryAccuracy) = ScoreAdaptedModel(adaptedModel, task.QuerySetX, task.QuerySetY);
+        var (supportLoss, supportAccuracy) = ScoreAdaptedModel(adaptedModel, task.SupportSetX, task.SupportSetY);
 
         stopwatch.Stop();
 
@@ -1822,46 +1839,254 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
 
     /// <summary>
     /// One episode of a few-shot classifier trained through its head: the support and query examples are embedded
-    /// together, <paramref name="head"/> scores the query embeddings against the support embeddings, and
-    /// cross-entropy against the query labels is differentiated with respect to the embedding network.
+    /// together in ONE training forward of the embedding network, <paramref name="head"/> scores the query embeddings
+    /// against the support embeddings, and the query loss is differentiated with respect to the embedding network and
+    /// every tensor in <paramref name="headParameters"/>.
     /// </summary>
     /// <param name="task">The episode.</param>
     /// <param name="head">Logits <c>[queries, classes]</c> from the support set and the query embeddings.</param>
+    /// <param name="headParameters">The head's learned tensors, read by <paramref name="head"/>; their gradients are returned in order.</param>
     /// <param name="embed">A per-row transform applied to all embeddings before the head (identity when null).</param>
-    /// <returns>The query loss and the embedding network's gradient.</returns>
-    private protected (T Loss, Vector<T> Gradient) FewShotHeadEpisode(
+    /// <param name="trainEmbedding">False for a frozen embedding network: only the head's gradients are computed.</param>
+    /// <param name="auxiliaryLoss">An extra scalar <c>[1]</c> term added to the query loss, built from the same support and query embeddings.</param>
+    /// <returns>The query loss, the embedding network's gradient (empty when frozen) and each head tensor's gradient.</returns>
+    /// <remarks>
+    /// <para>
+    /// The loss and every gradient come from the same embeddings: the ones the network's own training forward produced
+    /// (batch statistics, the dropout mask it drew). The head's gradients are taken over a second, head-only pass on
+    /// those embeddings, so a network whose training and inference forwards differ still yields one objective.
+    /// </para>
+    /// <para>
+    /// The configured <see cref="LossFunction"/> scores the head: cross-entropy (with logits, or the default
+    /// categorical cross-entropy, whose numerically stable form it is) scores the logits against the class indices;
+    /// any other loss scores the class probabilities against one-hot targets.
+    /// </para>
+    /// </remarks>
+    private protected FewShotEpisodeResult<T> FewShotHeadEpisode(
         IMetaLearningTask<T, TInput, TOutput> task,
         Func<AiDotNet.MetaLearning.Algorithms.FewShotSupport<T>, Tensor<T>, Tensor<T>> head,
-        Func<Tensor<T>, Tensor<T>>? embed = null)
+        IReadOnlyList<Tensor<T>>? headParameters = null,
+        Func<Tensor<T>, Tensor<T>>? embed = null,
+        bool trainEmbedding = true,
+        Func<AiDotNet.MetaLearning.Algorithms.FewShotSupport<T>, Tensor<T>, Tensor<T>>? auxiliaryLoss = null)
     {
-        var engine = AiDotNetEngine.Current;
-        int[] supportLabels = engine.TensorRound(
-            AiDotNet.MetaLearning.Algorithms.ClassifierOutputs<T>.Labels(task.SupportOutput, int.MaxValue)).Cast<int>().ToArray();
-        int[] queryLabels = engine.TensorRound(
-            AiDotNet.MetaLearning.Algorithms.ClassifierOutputs<T>.Labels(task.QueryOutput, int.MaxValue)).Cast<int>().ToArray();
+        if (task is null) throw new ArgumentNullException(nameof(task));
+        if (head is null) throw new ArgumentNullException(nameof(head));
+        var parameters = headParameters ?? Array.Empty<Tensor<T>>();
+
+        // Each split's rows must carry their own labels; stacking misaligned splits would pair a support example with a
+        // query label.
+        int supportRows = AiDotNet.MetaLearning.Algorithms.ClassifierOutputs<T>.RowCount(task.SupportInput);
+        int queryRows = AiDotNet.MetaLearning.Algorithms.ClassifierOutputs<T>.RowCount(task.QueryInput);
+        int[] supportLabels = AiDotNet.MetaLearning.Algorithms.ClassifierOutputs<T>.ClassIds(task.SupportOutput, supportRows, nameof(task));
+        int[] queryLabels = AiDotNet.MetaLearning.Algorithms.ClassifierOutputs<T>.ClassIds(task.QueryOutput, queryRows, nameof(task));
+        if (supportRows == 0 || queryRows == 0)
+            throw new ArgumentException("A few-shot episode needs at least one support and one query example.", nameof(task));
+
         var episode = AiDotNet.MetaLearning.Algorithms.PrototypeEpisode<T>.Build(supportLabels, queryLabels);
         var stackedInput = AiDotNet.MetaLearning.Algorithms.ClassifierOutputs<T>.StackRows(task.SupportInput, task.QueryInput);
         var placeholder = new Tensor<T>(new[] { episode.Rows, 1 });
         var stackedTarget = AiDotNet.MetaLearning.Algorithms.ClassifierOutputs<T>.ToOutput<TOutput>(placeholder);
+        var objective = new AiDotNet.MetaLearning.Algorithms.FewShotEpisodeObjective<T>(
+            supportLabels, episode, head, embed, auxiliaryLoss, LossFunction);
 
-        Tensor<T> Logits(Tensor<T> embeddings)
+        var embeddingGradient = new Vector<T>(0);
+        if (trainEmbedding)
         {
-            var rows = embed is null ? embeddings : embed(embeddings);
-            var support = new AiDotNet.MetaLearning.Algorithms.FewShotSupport<T>(
-                engine.TensorMatMul(episode.SupportSelector, rows), supportLabels, episode);
-            return head(support, engine.TensorMatMul(episode.QuerySelector, rows));
+            objective.CaptureNextEmbeddings();
+            embeddingGradient = ComputeGradients(MetaModel, stackedInput, stackedTarget, objective);
         }
 
-        var composed = new AiDotNet.MetaLearning.Algorithms.EmbeddingClassificationLoss<T>(Logits, null, episode.QueryTarget);
-        var gradient = ComputeGradients(MetaModel, stackedInput, stackedTarget, composed);
+        // The embeddings of the training forward when the network's own tape produced them; a frozen network, or one
+        // differentiated numerically, is embedded once in inference mode.
+        var embeddings = MetaModel is IGradientComputable<T, TInput, TOutput> ? objective.TakeCapturedEmbeddings() : null;
+        if (embeddings is null)
+        {
+            using (new NoGradScope<T>())
+            {
+                embeddings = AiDotNet.MetaLearning.Algorithms.FewShotEpisodeObjective<T>.Snapshot(MetaModel.Predict(stackedInput));
+            }
+        }
+
+        var headGradients = new Vector<T>[parameters.Count];
         T loss;
+        using (var tape = new GradientTape<T>())
+        {
+            var lossTensor = objective.ComputeTapeLoss(embeddings, placeholder);
+            loss = lossTensor[0];
+            if (parameters.Count > 0)
+            {
+                var gradients = tape.ComputeGradients(lossTensor, parameters.ToArray());
+                for (int i = 0; i < parameters.Count; i++)
+                {
+                    headGradients[i] = gradients.TryGetValue(parameters[i], out var g)
+                        ? g.ToVector()
+                        : new Vector<T>(parameters[i].Length);
+                }
+            }
+        }
+
+        double lossValue = NumOps.ToDouble(loss);
+        if (double.IsNaN(lossValue) || double.IsInfinity(lossValue))
+            throw new InvalidOperationException("The episode's query loss is not finite; check the inputs and the learning rates.");
+
+        return new FewShotEpisodeResult<T>(loss, embeddingGradient, headGradients);
+    }
+
+    /// <summary>
+    /// One outer step of a few-shot classifier trained through a learned head: every task of the batch is run through
+    /// <see cref="FewShotHeadEpisode"/> from the same starting parameters, and the averaged gradients update the
+    /// embedding network (unless frozen) and the head's parameter vectors in one optimizer step.
+    /// </summary>
+    /// <param name="taskBatch">The tasks.</param>
+    /// <param name="outerLearningRate">The SGD step when no meta-optimizer is configured.</param>
+    /// <param name="headParameters">The head's current parameter vectors (possibly none).</param>
+    /// <param name="headFor">Builds the head from the per-task tensor views of <paramref name="headParameters"/>.</param>
+    /// <param name="trainEmbedding">False keeps the embedding network fixed.</param>
+    /// <param name="embed">A per-row transform applied before the head.</param>
+    /// <param name="auxiliaryFor">Builds an extra loss term from the same tensors (null for none).</param>
+    /// <returns>The mean query loss and the updated head parameter vectors, in the order given.</returns>
+    /// <remarks>Nothing is modified until every task has produced finite gradients.</remarks>
+    private protected (T Loss, Vector<T>[] Head) MetaTrainThroughHead(
+        TaskBatch<T, TInput, TOutput> taskBatch,
+        double outerLearningRate,
+        IReadOnlyList<Vector<T>> headParameters,
+        Func<IReadOnlyList<Tensor<T>>, Func<AiDotNet.MetaLearning.Algorithms.FewShotSupport<T>, Tensor<T>, Tensor<T>>> headFor,
+        bool trainEmbedding = true,
+        Func<Tensor<T>, Tensor<T>>? embed = null,
+        Func<IReadOnlyList<Tensor<T>>, Func<AiDotNet.MetaLearning.Algorithms.FewShotSupport<T>, Tensor<T>, Tensor<T>>>? auxiliaryFor = null)
+    {
+        if (taskBatch is null) throw new ArgumentNullException(nameof(taskBatch));
+        if (headParameters is null) throw new ArgumentNullException(nameof(headParameters));
+        if (headFor is null) throw new ArgumentNullException(nameof(headFor));
+
+        var initParams = ParamModel.GetParameters();
+        var losses = new List<T>();
+        var embeddingGradients = new List<Vector<T>>();
+        var headGradients = new List<Vector<T>>[headParameters.Count];
+        for (int i = 0; i < headGradients.Length; i++) headGradients[i] = new List<Vector<T>>();
+
+        try
+        {
+            foreach (var task in taskBatch.Tasks)
+            {
+                ParamModel.SetParameters(initParams);
+                var tensors = headParameters.Select(p => Tensor<T>.FromVector(p)).ToArray();
+                var result = FewShotHeadEpisode(task, headFor(tensors), tensors, embed, trainEmbedding, auxiliaryFor?.Invoke(tensors));
+                losses.Add(result.Loss);
+                if (trainEmbedding) embeddingGradients.Add(ClipGradients(result.Gradient));
+                for (int i = 0; i < headGradients.Length; i++) headGradients[i].Add(ClipGradients(result.HeadGradients[i]));
+            }
+        }
+        finally
+        {
+            ParamModel.SetParameters(initParams);
+        }
+
+        var groups = new List<(Vector<T> Parameters, Vector<T> Gradients)>();
+        if (trainEmbedding) groups.Add((initParams, AverageVectors(embeddingGradients)));
+        for (int i = 0; i < headGradients.Length; i++)
+            groups.Add((headParameters[i], headParameters[i].Length == 0 ? new Vector<T>(0) : AverageVectors(headGradients[i])));
+
+        var updated = groups.Count == 0 ? Array.Empty<Vector<T>>() : ApplyOuterGradients(outerLearningRate, groups.ToArray());
+        int offset = 0;
+        if (trainEmbedding)
+        {
+            ParamModel.SetParameters(updated[0]);
+            offset = 1;
+        }
+
+        var head = new Vector<T>[headParameters.Count];
+        for (int i = 0; i < head.Length; i++) head[i] = updated[offset + i];
+        return (ComputeMean(losses), head);
+    }
+
+    /// <summary>The widths a lazily sized head was built for (empty until the first episode sizes it).</summary>
+    [AiDotNet.Attributes.Scratch]
+    private int[] _headLayout = Array.Empty<int>();
+
+    /// <summary>
+    /// Sizes a head whose parameters depend on widths only an episode reveals (the embedding width, the target
+    /// width). The first call allocates the head through <see cref="AllocateHead"/>; later calls with the same widths
+    /// do nothing, and different widths throw instead of replacing trained parameters.
+    /// </summary>
+    /// <param name="layout">The widths, e.g. <c>{ embeddingWidth }</c> or <c>{ embeddingWidth, targetWidth }</c>.</param>
+    /// <exception cref="ArgumentException">The head already holds parameters for other widths.</exception>
+    /// <remarks>The widths are saved with the learner and restored before its parameters, so a checkpoint loads into a fresh learner.</remarks>
+    private protected void EnsureHeadLayout(params int[] layout)
+    {
+        if (layout is null || layout.Length == 0) throw new ArgumentException("A head layout needs at least one width.", nameof(layout));
+        if (layout.Any(w => w <= 0)) throw new ArgumentException("Every head width must be positive.", nameof(layout));
+        if (_headLayout.Length == 0)
+        {
+            AllocateHead(layout);
+            _headLayout = (int[])layout.Clone();
+            InvalidateParameterComponents();
+            return;
+        }
+
+        if (!_headLayout.SequenceEqual(layout))
+        {
+            throw new ArgumentException(
+                $"This learner's head was trained for widths [{string.Join(", ", _headLayout)}], but the episode has widths "
+                + $"[{string.Join(", ", layout)}]. Use episodes of one shape with a trained learner, or create a new learner.",
+                nameof(layout));
+        }
+    }
+
+    /// <summary>The width of the embedding network's output for <paramref name="input"/> (one row per example), from an inference forward.</summary>
+    private protected int EmbeddingWidth(TInput input)
+    {
         using (new NoGradScope<T>())
         {
-            var embeddings = AiDotNet.MetaLearning.Algorithms.ClassifierOutputs<T>.AsRows(MetaModel.Predict(stackedInput));
-            loss = composed.ComputeTapeLoss(embeddings, placeholder)[0];
+            return AiDotNet.MetaLearning.Algorithms.ClassifierOutputs<T>.AsRows(MetaModel.Predict(input)).Shape[1];
         }
+    }
 
-        return (loss, gradient);
+    /// <summary>
+    /// Sizes a head that depends on the embedding width from the first task of <paramref name="taskBatch"/>; the
+    /// embedding network is shared by every task, so one forward fixes the width for the whole batch.
+    /// </summary>
+    private protected void EnsureEmbeddingHead(TaskBatch<T, TInput, TOutput> taskBatch)
+    {
+        if (taskBatch is null) throw new ArgumentNullException(nameof(taskBatch));
+        if (taskBatch.Tasks.Length == 0) throw new ArgumentException("The task batch is empty.", nameof(taskBatch));
+        EnsureHeadLayout(EmbeddingWidth(taskBatch.Tasks[0].SupportInput));
+    }
+
+    /// <summary>Checks that every task of <paramref name="taskBatch"/> has the same head widths before any of them changes the head.</summary>
+    /// <param name="taskBatch">The tasks.</param>
+    /// <param name="widthsOf">The widths of one task.</param>
+    /// <exception cref="ArgumentException">Two tasks, or a task and the trained head, have different widths.</exception>
+    private protected void PreflightHeadLayout(TaskBatch<T, TInput, TOutput> taskBatch, Func<IMetaLearningTask<T, TInput, TOutput>, int[]> widthsOf)
+    {
+        if (taskBatch is null) throw new ArgumentNullException(nameof(taskBatch));
+        int[]? first = _headLayout.Length > 0 ? _headLayout : null;
+        foreach (var task in taskBatch.Tasks)
+        {
+            var widths = widthsOf(task);
+            if (first is null)
+            {
+                first = widths;
+            }
+            else if (!first.SequenceEqual(widths))
+            {
+                throw new ArgumentException(
+                    $"The batch mixes head widths [{string.Join(", ", first)}] and [{string.Join(", ", widths)}]; every task "
+                    + "of a batch must have the same embedding and target widths as the learner's head.", nameof(taskBatch));
+            }
+        }
+    }
+
+    /// <summary>The widths <see cref="EnsureHeadLayout"/> sized the head for, or empty.</summary>
+    private protected IReadOnlyList<int> HeadWidths => _headLayout;
+
+    /// <summary>
+    /// Allocates and initializes a lazily sized head for <paramref name="layout"/>. Learners whose head depends on an
+    /// episode's widths override this; it also runs when a saved learner is loaded, before the saved values arrive.
+    /// </summary>
+    private protected virtual void AllocateHead(int[] layout)
+    {
     }
 
     /// <summary>

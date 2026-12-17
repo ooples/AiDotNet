@@ -181,7 +181,7 @@ public partial class OpenMAMLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
 
         ParamModel.SetParameters(initParams); // Restore base parameters
         return new OpenMAMLModel<T, TInput, TOutput>(
-            MetaModel, adaptedParams, _openMAMLOptions.OpenSetThreshold, supportFeatures);
+            MetaModel, adaptedParams, supportFeatures);
     }
 
 }
@@ -189,29 +189,26 @@ public partial class OpenMAMLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
 /// <summary>Adapted model wrapper for Open-MAML with OOD rejection.</summary>
 internal class OpenMAMLModel<T, TInput, TOutput> : IModel<TInput, TOutput, ModelMetadata<T>>, IAdaptedMetaModel<T>
 {
-    private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private readonly IFullModel<T, TInput, TOutput> _model;
     private readonly Vector<T> _params;
-    private readonly double _threshold;
     private readonly Vector<T>? _supportFeatures;
 
     /// <inheritdoc/>
     public Vector<T>? AdaptedSupportFeatures => _supportFeatures;
 
     /// <inheritdoc/>
-    public Vector<T>? ParameterModulationFactors => _threshold > 0 ? new Vector<T>(new[] { NumOps.FromDouble(_threshold) }) : null;
+    /// <remarks>Always null: the adapted parameters are applied unscaled.</remarks>
+    public Vector<T>? ParameterModulationFactors => null;
 
     /// <inheritdoc/>
     public ModelMetadata<T> Metadata { get; } = new ModelMetadata<T>();
 
-    public OpenMAMLModel(IFullModel<T, TInput, TOutput> model, Vector<T> p,
-        double threshold, Vector<T>? supportFeatures)
+    public OpenMAMLModel(IFullModel<T, TInput, TOutput> model, Vector<T> p, Vector<T>? supportFeatures)
     {
         // Predict pushes the adapted parameters into this model, so it is a copy: holding the meta-learner's
         // MetaModel would let every prediction overwrite the meta-model.
         _model = (model ?? throw new ArgumentNullException(nameof(model))).Clone();
         _params = p;
-        _threshold = threshold;
         _supportFeatures = supportFeatures;
     }
 

@@ -44,25 +44,6 @@ public class Elementwise11MemoryOptimizerTests
 
 
     [Fact]
-    public void Feat_HalfAttentionAndLayerNormalizationKeepIntermediatesWide()
-    {
-        var algorithm = Uninitialized<FEATAlgorithm<Half, Matrix<Half>, Vector<Half>>>();
-        var options = Uninitialized<FEATOptions<Half, Matrix<Half>, Vector<Half>>>();
-        options.NumTransformerLayers = 1;
-        Field(algorithm, "_featOptions", options);
-        Field(algorithm, "_transformerParams", new Vector<Half>(Enumerable.Repeat((Half)1, 16).ToArray()));
-        var input = new Vector<Half>(new[] { (Half)100, (Half)200, (Half)300, (Half)400 });
-        var result = Assert.IsType<Vector<Half>>(Call(algorithm, "AdaptPrototypes", input));
-        // All scores cap at 10, so attention is uniform and the residual is input + 250.
-        double standardDeviation = Math.Sqrt(12500 + 1e-5);
-        for (int i = 0; i < input.Length; i++)
-            Assert.Equal((Half)(((double)input[i] - 250) / standardDeviation), result[i]);
-        var extremes = Assert.IsType<Vector<Half>>(Call(algorithm, "AdaptPrototypes",
-            new Vector<Half>(new[] { (Half)(-60000), (Half)60000 })));
-        Assert.Equal(new[] { (Half)(-1), (Half)1 }, extremes.ToArray());
-    }
-
-    [Fact]
     public void PublicCheckpoint_PreservesHalfEncoderParameters()
     {
         using var persistence = AiDotNet.Helpers.ModelPersistenceGuard.InternalOperation();
@@ -173,45 +154,6 @@ public class Elementwise11MemoryOptimizerTests
             Assert.InRange(second[1], 1e-12, 1e-9);
         }
         Assert.Equal((Half)((double)(Half)0.99 * 0.99), parameters[0]);
-    }
-
-    [Fact]
-    public void Feat_RowBlockedAttentionMatchesTheScalarReference()
-    {
-        // n = 1100 exceeds one 2^20-element block, and the parameters run out partway through the second block,
-        // so the block offsets and the fallback weight 0.01 are both exercised.
-        const int n = 1100;
-        int parameterCount = n * 600 + 37;
-        var algorithm = Uninitialized<FEATAlgorithm<double, Matrix<double>, Vector<double>>>();
-        var options = Uninitialized<FEATOptions<double, Matrix<double>, Vector<double>>>();
-        options.NumTransformerLayers = 1;
-        Field(algorithm, "_featOptions", options);
-        var weights = new double[parameterCount];
-        for (int k = 0; k < parameterCount; k++) weights[k] = 0.1 * Math.Cos(k);
-        Field(algorithm, "_transformerParams", new Vector<double>(weights));
-        var x = new double[n];
-        for (int i = 0; i < n; i++) x[i] = 0.5 * Math.Sin(i);
-
-        var expected = new double[n];
-        for (int i = 0; i < n; i++)
-        {
-            double total = 0, sum = 0;
-            for (int j = 0; j < n; j++)
-            {
-                long index = (long)i * n + j;
-                double w = index < parameterCount ? weights[index] : 0.01;
-                double weight = Math.Exp(Math.Min(x[i] * x[j] * w / Math.Sqrt(n), 10.0));
-                total += weight;
-                sum += x[j] * weight;
-            }
-            expected[i] = (total > 1e-10 ? sum / total : x[i]) + x[i];
-        }
-        double mean = expected.Average();
-        double variance = expected.Select(v => (v - mean) * (v - mean)).Sum() / n;
-        double std = Math.Sqrt(variance + 1e-5);
-
-        var result = Assert.IsType<Vector<double>>(Call(algorithm, "AdaptPrototypes", new Vector<double>(x)));
-        for (int i = 0; i < n; i++) Assert.Equal((expected[i] - mean) / std, result[i], 9);
     }
 
     [Fact]

@@ -118,64 +118,88 @@ public partial class SetFeatAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, T
             optimizerUse: MetaLearnerOptimizerUse.Outer)
     {
         _setFeatOptions = options;
-        InitializeSetEncoder();
     }
 
-    /// <summary>Initializes set encoder and cross-attention parameters.</summary>
-    private void InitializeSetEncoder()
-    {
-        int dim = Math.Max(_setFeatOptions.SetEncoderDim, 1);
-        // Set encoder: attention pooling + projection
-        int encoderParams = dim * dim + dim + dim * dim + dim;
-        _setEncoderParams = new Vector<T>(encoderParams);
-        double scale = Math.Sqrt(2.0 / dim);
-        _setEncoderParams = UniformSymmetricVector(_setEncoderParams.Length, scale);
+    /// <summary>The layouts of the set encoder and of the cross-attention module for the current embedding width.</summary>
+    [AiDotNet.Attributes.Scratch]
+    private HeadLayout? _encoderLayout;
 
+    [AiDotNet.Attributes.Scratch]
+    private HeadLayout? _crossLayout;
+
+    /// <summary>
+    /// Builds the modules for embedding width <c>d</c> and set width <c>m = SetEncoderDim</c>: the set encoder is a
+    /// per-element map <c>ReLU(x W1 + b1) W2 + b2</c> (<c>d -> m -> m</c>) followed by a self-attention block over the
+    /// whole support set; the cross-attention module is one attention block from the queries to the encoded set.
+    /// </summary>
+    private protected override void AllocateHead(int[] layout)
+    {
+        int width = layout[0];
+        int dim = Math.Max(1, _setFeatOptions.SetEncoderDim);
+        var encoder = new HeadLayout();
+        HeadOps<T>.AddMlp(encoder, width, dim, dim, hiddenLayers: 1);
+        HeadOps<T>.AddAttentionBlock(encoder, dim, 1, dim);
+        _encoderLayout = encoder;
+        _setEncoderParams = encoder.Initialize<T>(RandomGenerator);
         if (_setFeatOptions.UseCrossAttention)
         {
-            // Cross-attention: Q, K, V projections + output
-            int crossParams = dim * dim * 3 + dim * dim + dim * 2;
-            _crossAttentionParams = new Vector<T>(crossParams);
-            _crossAttentionParams = UniformSymmetricVector(_crossAttentionParams.Length, scale);
+            var cross = new HeadLayout();
+            HeadOps<T>.AddAttentionBlock(cross, dim, 1, dim);
+            _crossLayout = cross;
+            _crossAttentionParams = cross.Initialize<T>(RandomGenerator);
+        }
+        else
+        {
+            _crossLayout = null;
+            _crossAttentionParams = new Vector<T>(0);
         }
     }
 
     /// <summary>
-    /// Trains the embedding network through the algorithm's head: each episode's queries are scored against its
-    /// support set and the query cross-entropy is backpropagated into the network.
+    /// Meta-trains the embedding network, the set encoder and (when enabled) the cross-attention module together:
+    /// each episode's support set is encoded as a set, the queries attend to it, and the query loss on
+    /// <c>-||q' - p_c||^2</c> is backpropagated into all three.
     /// </summary>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)
     {
-        var metaGradients = new List<Vector<T>>();
-        var losses = new List<T>();
-        var initParams = ParamModel.GetParameters();
-
-        foreach (var task in taskBatch.Tasks)
-        {
-            ParamModel.SetParameters(initParams);
-            var (loss, gradient) = FewShotHeadEpisode(task, TrainingHead);
-            losses.Add(loss);
-            metaGradients.Add(ClipGradients(gradient));
-        }
-
-        ApplyOuterUpdate(initParams, metaGradients, _setFeatOptions.OuterLearningRate);
-        return ComputeMean(losses);
+        EnsureEmbeddingHead(taskBatch);
+        var encoder = _encoderLayout ?? throw new InvalidOperationException("The set encoder was not allocated.");
+        var cross = _crossLayout;
+        var parameters = cross is null ? new[] { _setEncoderParams } : new[] { _setEncoderParams, _crossAttentionParams };
+        var (loss, head) = MetaTrainThroughHead(
+            taskBatch, _setFeatOptions.OuterLearningRate, parameters,
+            p => (support, query) => Head(support, query, encoder.Split(p[0]), cross is null ? null : cross.Split(p[1])));
+        _setEncoderParams = head[0];
+        if (cross is not null) _crossAttentionParams = head[1];
+        return loss;
     }
 
     /// <summary>
-    /// Adapts by storing the support embeddings; the adapted model applies <see cref="AdaptedHead"/> to the query
-    /// embeddings, one score column per support class.
+    /// Adapts by storing the support embeddings with copies of the trained set encoder and cross-attention module; the
+    /// adapted model scores queries exactly as training does, one column per support class.
     /// </summary>
     public override IModel<TInput, TOutput, ModelMetadata<T>> Adapt(IMetaLearningTask<T, TInput, TOutput> task)
     {
         if (task == null) throw new ArgumentNullException(nameof(task));
-        return new FewShotHeadModel<T, TInput, TOutput>(MetaModel, task.SupportInput, task.SupportOutput, AdaptedHead);
+        EnsureHeadLayout(EmbeddingWidth(task.SupportInput));
+        var encoder = (_encoderLayout ?? throw new InvalidOperationException("The set encoder was not allocated."))
+            .Split(Tensor<T>.FromVector(_setEncoderParams.Clone()));
+        var cross = _crossLayout?.Split(Tensor<T>.FromVector(_crossAttentionParams.Clone()));
+        return new FewShotHeadModel<T, TInput, TOutput>(MetaModel, task.SupportInput, task.SupportOutput,
+            (support, query) => Head(support, query, encoder, cross));
     }
 
-    /// <summary>Negative squared distance between the query and each class's support-set mean.</summary>
-    private Tensor<T> TrainingHead(FewShotSupport<T> support, Tensor<T> query)
-        => FewShotHeads<T>.NegativeSquaredDistance(query, support.Prototypes());
-
-    private Tensor<T> AdaptedHead(FewShotSupport<T> support, Tensor<T> query)
-        => TrainingHead(support, query);
+    /// <summary>
+    /// Encodes the support set as a set (element map, then self-attention across all support examples), takes the
+    /// class means of the encoded set as prototypes, maps the queries with the same element map, lets them attend to
+    /// the encoded set when <paramref name="cross"/> is given, and scores <c>-||q' - p_c||^2</c>.
+    /// </summary>
+    private static Tensor<T> Head(FewShotSupport<T> support, Tensor<T> query, Tensor<T>[] encoder, Tensor<T>[]? cross)
+    {
+        var elements = HeadOps<T>.Mlp(support.Embeddings, encoder, 0, hiddenLayers: 1);
+        var set = HeadOps<T>.AttentionBlock(elements, null, encoder, 4, 1);
+        var queries = HeadOps<T>.Mlp(query, encoder, 0, hiddenLayers: 1);
+        if (cross is not null) queries = HeadOps<T>.AttentionBlock(queries, set, cross, 0, 1);
+        return FewShotHeads<T>.NegativeSquaredDistance(queries, support.Prototypes(set));
+    }
 }

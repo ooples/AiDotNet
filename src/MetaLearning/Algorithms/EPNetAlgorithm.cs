@@ -137,19 +137,21 @@ public partial class EPNetAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
     }
 
     /// <summary>
-    /// Adapts by storing the support embeddings; the adapted model applies <see cref="AdaptedHead"/> to the query
+    /// Adapts by storing the support embeddings; the adapted model applies the head, with the settings captured now, to the query
     /// embeddings, one score column per support class.
     /// </summary>
     public override IModel<TInput, TOutput, ModelMetadata<T>> Adapt(IMetaLearningTask<T, TInput, TOutput> task)
     {
         if (task == null) throw new ArgumentNullException(nameof(task));
-        return new FewShotHeadModel<T, TInput, TOutput>(MetaModel, task.SupportInput, task.SupportOutput, AdaptedHead);
+        int neighbours = _epnetOptions.NumNeighbors;
+        double alpha = _epnetOptions.PropagationAlpha;
+        int iterations = Math.Max(1, _epnetOptions.PropagationIterations);
+        return new FewShotHeadModel<T, TInput, TOutput>(MetaModel, task.SupportInput, task.SupportOutput,
+            (support, query) => FewShotHeads<T>.LabelPropagation(support, query, neighbours, alpha, iterations));
     }
 
     /// <summary>Training uses the centroid distances; adaptation propagates the support labels over the k-NN graph (Rodriguez et al. 2020).</summary>
     private Tensor<T> TrainingHead(FewShotSupport<T> support, Tensor<T> query)
         => FewShotHeads<T>.NegativeSquaredDistance(query, support.Prototypes());
 
-    private Tensor<T> AdaptedHead(FewShotSupport<T> support, Tensor<T> query)
-        => FewShotHeads<T>.LabelPropagation(support, query, _epnetOptions.NumNeighbors, _epnetOptions.PropagationAlpha, Math.Max(1, _epnetOptions.PropagationIterations));
 }

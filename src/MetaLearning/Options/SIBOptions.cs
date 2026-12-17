@@ -110,6 +110,17 @@ public class SIBOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOptions<
     public int NumRestarts { get; set; } = 3;
 
     /// <summary>
+    /// Gets or sets the number of refinement iterations each restart runs.
+    /// </summary>
+    /// <value>Default is 30.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> How many rounds of cluster refinement each restart performs. Every restart gets
+    /// this many rounds of its own, so more restarts never shorten a run.
+    /// </para>
+    /// </remarks>
+    public int NumSIBIterations { get; set; } = 30;
+
+    /// <summary>
     /// Gets or sets the temperature for soft cluster assignments.
     /// </summary>
     /// <value>Default is 1.0.</value>
@@ -141,7 +152,8 @@ public class SIBOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOptions<
                MetaBatchSize > 0 &&
                NumMetaIterations > 0 &&
                Temperature > 0 &&
-               NumRestarts > 0;
+               NumRestarts > 0 &&
+               NumSIBIterations > 0;
     }
 
     /// <inheritdoc/>
@@ -156,7 +168,7 @@ public class SIBOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOptions<
             NumMetaIterations = NumMetaIterations, GradientClipThreshold = GradientClipThreshold,
             RandomSeed = RandomSeed, EvaluationTasks = EvaluationTasks,
             EvaluationFrequency = EvaluationFrequency, EnableCheckpointing = EnableCheckpointing,
-            CheckpointFrequency = CheckpointFrequency, UseFirstOrder = UseFirstOrder, NumRestarts = NumRestarts, Temperature = Temperature
+            CheckpointFrequency = CheckpointFrequency, UseFirstOrder = UseFirstOrder, NumRestarts = NumRestarts, NumSIBIterations = NumSIBIterations, Temperature = Temperature
         };
     }
 

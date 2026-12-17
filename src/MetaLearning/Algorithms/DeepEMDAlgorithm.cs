@@ -95,10 +95,6 @@ namespace AiDotNet.MetaLearning.Algorithms;
 public partial class DeepEMDAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInput, TOutput>
 {
 
-    private const double MinModulationFactor = 0.5;
-    private const double MaxModulationFactor = 2.0;
-    private const double SinkhornStabilityEpsilon = 1e-10;
-    private const double NumericalEpsilon = 1e-6;
 
     private readonly DeepEMDOptions<T, TInput, TOutput> _deepEmdOptions;
 
@@ -129,41 +125,41 @@ public partial class DeepEMDAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, T
     }
 
     /// <summary>
-    /// Trains the embedding network through the algorithm's head: each episode's queries are scored against its
-    /// support set and the query cross-entropy is backpropagated into the network.
+    /// Trains the embedding network through the EMD head: each episode's queries are scored by their optimal-transport
+    /// similarity to the class prototypes over local features, and the query loss is backpropagated into the network
+    /// through the unrolled Sinkhorn flow.
     /// </summary>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)
     {
-        var metaGradients = new List<Vector<T>>();
-        var losses = new List<T>();
-        var initParams = ParamModel.GetParameters();
-
-        foreach (var task in taskBatch.Tasks)
-        {
-            ParamModel.SetParameters(initParams);
-            var (loss, gradient) = FewShotHeadEpisode(task, TrainingHead);
-            losses.Add(loss);
-            metaGradients.Add(ClipGradients(gradient));
-        }
-
-        ApplyOuterUpdate(initParams, metaGradients, _deepEmdOptions.OuterLearningRate);
-        return ComputeMean(losses);
+        double temperature = _deepEmdOptions.Temperature;
+        double epsilon = _deepEmdOptions.SinkhornRegularization;
+        int iterations = _deepEmdOptions.SinkhornIterations;
+        return MetaTrainThroughHead(
+            taskBatch, _deepEmdOptions.OuterLearningRate, Array.Empty<Vector<T>>(),
+            _ => (support, query) => Head(support, query, temperature, epsilon, iterations)).Loss;
     }
 
     /// <summary>
-    /// Adapts by storing the support embeddings; the adapted model applies <see cref="AdaptedHead"/> to the query
-    /// embeddings, one score column per support class.
+    /// Adapts by storing the support embeddings (with their local features); the adapted model scores each query by its
+    /// EMD similarity to every class prototype, one column per support class.
     /// </summary>
     public override IModel<TInput, TOutput, ModelMetadata<T>> Adapt(IMetaLearningTask<T, TInput, TOutput> task)
     {
         if (task == null) throw new ArgumentNullException(nameof(task));
-        return new FewShotHeadModel<T, TInput, TOutput>(MetaModel, task.SupportInput, task.SupportOutput, AdaptedHead);
+        double temperature = _deepEmdOptions.Temperature;
+        double epsilon = _deepEmdOptions.SinkhornRegularization;
+        int iterations = _deepEmdOptions.SinkhornIterations;
+        return new FewShotHeadModel<T, TInput, TOutput>(MetaModel, task.SupportInput, task.SupportOutput,
+            (support, query) => Head(support, query, temperature, epsilon, iterations));
     }
 
-    /// <summary>Cosine similarity to the class prototypes times the temperature: with one embedding per example the EMD over cosine costs (Zhang et al. 2020) reduces to it.</summary>
-    private Tensor<T> TrainingHead(FewShotSupport<T> support, Tensor<T> query)
-        => FewShotHeads<T>.Cosine(query, support.Prototypes(), _deepEmdOptions.Temperature);
-
-    private Tensor<T> AdaptedHead(FewShotSupport<T> support, Tensor<T> query)
-        => TrainingHead(support, query);
+    /// <summary>
+    /// The EMD similarity (Zhang et al. 2020) when the network emits several local features per example - a
+    /// <c>[C, H, W]</c> feature map ("fcn" mode: one node per location) or <c>[L, D]</c> local descriptors - and the
+    /// cosine similarity it reduces to when every example has a single feature (one node of unit mass).
+    /// </summary>
+    private static Tensor<T> Head(FewShotSupport<T> support, Tensor<T> query, double temperature, double epsilon, int iterations)
+        => support.LocationsPerExample == 1
+            ? FewShotHeads<T>.Cosine(query, support.Prototypes(), temperature)
+            : FewShotHeads<T>.EarthMoversSimilarity(support, query, temperature, epsilon, iterations);
 }

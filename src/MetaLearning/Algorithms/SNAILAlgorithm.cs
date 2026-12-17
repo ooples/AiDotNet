@@ -110,7 +110,7 @@ public partial class SNAILAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
     private readonly SNAILOptions<T, TInput, TOutput> _snailOptions;
 
     /// <summary>
-    /// Parameters for the temporal convolution blocks.
+    /// Parameters for the temporal convolution blocks, every block's levels in order.
     /// </summary>
     /// <remarks>
     /// <para><b>For Beginners:</b> These are the weights for the "short-term memory" part of SNAIL.
@@ -118,10 +118,11 @@ public partial class SNAILAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
     /// Dilated convolutions allow the receptive field to grow exponentially with depth.
     /// </para>
     /// </remarks>
-    private List<Vector<T>> _tcBlockParams;
+    [AiDotNet.Attributes.TrainableParameter]
+    private Vector<T> _tcParams = new Vector<T>(0);
 
     /// <summary>
-    /// Parameters for the causal attention blocks.
+    /// Parameters for the causal attention blocks and the output map, every block in order.
     /// </summary>
     /// <remarks>
     /// <para><b>For Beginners:</b> These are the weights for the "long-term memory" part of SNAIL.
@@ -129,12 +130,18 @@ public partial class SNAILAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
     /// to recall relevant examples regardless of how far back they appeared.
     /// </para>
     /// </remarks>
-    private List<Vector<T>> _attentionBlockParams;
+    [AiDotNet.Attributes.TrainableParameter]
+    private Vector<T> _attentionParams = new Vector<T>(0);
 
-    /// <summary>
-    /// Whether the model is in training mode (affects dropout behavior).
-    /// </summary>
-    private bool _isTraining;
+    /// <summary>The layouts of both parameter sets and the architecture they were built for.</summary>
+    [AiDotNet.Attributes.Scratch]
+    private HeadLayout? _tcLayout;
+
+    [AiDotNet.Attributes.Scratch]
+    private HeadLayout? _attentionLayout;
+
+    [AiDotNet.Attributes.Scratch]
+    private SnailShape _shape;
 
     /// <inheritdoc/>
     public override MetaLearningAlgorithmType AlgorithmType => MetaLearningAlgorithmType.SNAIL;
@@ -162,91 +169,192 @@ public partial class SNAILAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
             optimizerUse: MetaLearnerOptimizerUse.Outer)
     {
         _snailOptions = options;
-        _tcBlockParams = new List<Vector<T>>();
-        _attentionBlockParams = new List<Vector<T>>();
-        InitializeSNAILBlocks();
     }
 
     /// <summary>
-    /// Initializes the temporal convolution and attention block parameters.
+    /// Builds SNAIL for embedding width <c>d</c>. Each sequence element is <c>[x, label]</c> (<c>2d</c> wide). Each of
+    /// <see cref="SNAILOptions{T, TInput, TOutput}.NumBlocks"/> blocks is a TC block - <c>ceil(log2 MaxSequenceLength)</c>
+    /// dense layers of gated dilated causal convolutions (dilations 1, 2, 4, ...), each adding
+    /// <see cref="SNAILOptions{T, TInput, TOutput}.NumTCFilters"/> channels - followed by a causal attention block of
+    /// <see cref="SNAILOptions{T, TInput, TOutput}.NumAttentionHeads"/> heads (key width <c>AttentionKeyDim</c>, adding
+    /// <c>heads * AttentionValueDim</c> channels). An output map returns to width <c>d</c>.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// For each SNAIL block, initializes:
-    /// - Temporal convolution filters with dilated causal convolutions
-    /// - Causal attention weights (key, query, value projections)
-    /// Uses He initialization scaled by the hidden dimension.
-    /// </para>
-    /// <para><b>For Beginners:</b> Sets up the "memory system" of SNAIL:
-    /// - TC filters: Pattern detectors for nearby examples (like reading neighboring sentences)
-    /// - Attention weights: Mechanism for recalling any previous example (like flipping back through pages)
-    /// Both start with small random values and are refined during training.
-    /// </para>
-    /// </remarks>
-    private void InitializeSNAILBlocks()
+    private protected override void AllocateHead(int[] layout)
     {
-        int numFilters = _snailOptions.NumTCFilters;
-        int keyDim = _snailOptions.AttentionKeyDim;
-        int valueDim = _snailOptions.AttentionValueDim;
-        int numHeads = _snailOptions.NumAttentionHeads;
-
-        for (int block = 0; block < _snailOptions.NumBlocks; block++)
+        int embedding = layout[0];
+        int blocks = Math.Max(1, _snailOptions.NumBlocks);
+        int levels = Math.Max(1, (int)Math.Ceiling(Math.Log(Math.Max(2, _snailOptions.MaxSequenceLength), 2)));
+        int filters = Math.Max(1, _snailOptions.NumTCFilters);
+        int heads = Math.Max(1, _snailOptions.NumAttentionHeads);
+        int keyDim = Math.Max(1, _snailOptions.AttentionKeyDim);
+        int valueDim = Math.Max(1, _snailOptions.AttentionValueDim);
+        var tc = new HeadLayout();
+        var attention = new HeadLayout();
+        int width = 2 * embedding;
+        for (int b = 0; b < blocks; b++)
         {
-            // TC block: dilated causal convolution filters
-            // Number of dilation levels = log2(MaxSequenceLength) for full coverage
-            int numDilationLevels = Math.Max(1, (int)Math.Ceiling(Math.Log(_snailOptions.MaxSequenceLength, 2)));
-            int tcParamCount = numDilationLevels * numFilters * numFilters;
-            var tcParams = new Vector<T>(tcParamCount);
-            double tcScale = Math.Sqrt(2.0 / numFilters);
-            tcParams = UniformSymmetricVector(tcParams.Length, tcScale);
-            _tcBlockParams.Add(tcParams);
+            for (int l = 0; l < levels; l++)
+            {
+                tc.Add(width, filters);
+                tc.Add(width, filters);
+                tc.Add(1, filters, HeadInit.Zeros);
+                tc.Add(width, filters);
+                tc.Add(width, filters);
+                tc.Add(1, filters, HeadInit.Zeros);
+                width += filters;
+            }
 
-            // Attention block: key, query, value projection matrices
-            int attentionInputDim = numFilters; // Output of TC feeds into attention
-            int attParamCount = numHeads * (attentionInputDim * keyDim + attentionInputDim * keyDim + attentionInputDim * valueDim);
-            var attParams = new Vector<T>(attParamCount);
-            double attScale = Math.Sqrt(2.0 / keyDim);
-            attParams = UniformSymmetricVector(attParams.Length, attScale);
-            _attentionBlockParams.Add(attParams);
+            attention.Add(width, heads * keyDim);
+            attention.Add(width, heads * keyDim);
+            attention.Add(width, heads * valueDim);
+            width += heads * valueDim;
         }
+
+        attention.Linear(width, embedding);
+        _tcLayout = tc;
+        _attentionLayout = attention;
+        _shape = new SnailShape(blocks, levels, heads);
+        _tcParams = tc.Initialize<T>(RandomGenerator);
+        _attentionParams = attention.Initialize<T>(RandomGenerator);
     }
 
     /// <summary>
-    /// Trains the embedding network through the algorithm's head: each episode's queries are scored against its
-    /// support set and the query cross-entropy is backpropagated into the network.
+    /// Meta-trains the embedding network and both block stacks together: each episode's labelled support sequence is
+    /// followed by each query, the blocks read the sequence, and the query loss reaches the network and every block.
     /// </summary>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)
     {
-        var metaGradients = new List<Vector<T>>();
-        var losses = new List<T>();
-        var initParams = ParamModel.GetParameters();
-
-        foreach (var task in taskBatch.Tasks)
-        {
-            ParamModel.SetParameters(initParams);
-            var (loss, gradient) = FewShotHeadEpisode(task, TrainingHead);
-            losses.Add(loss);
-            metaGradients.Add(ClipGradients(gradient));
-        }
-
-        ApplyOuterUpdate(initParams, metaGradients, _snailOptions.OuterLearningRate);
-        return ComputeMean(losses);
+        EnsureEmbeddingHead(taskBatch);
+        var tc = _tcLayout ?? throw new InvalidOperationException("The SNAIL blocks were not allocated.");
+        var attention = _attentionLayout ?? throw new InvalidOperationException("The SNAIL blocks were not allocated.");
+        var shape = _shape;
+        var (loss, head) = MetaTrainThroughHead(
+            taskBatch, _snailOptions.OuterLearningRate, new[] { _tcParams, _attentionParams },
+            p => (support, query) => Head(support, query, tc.Split(p[0]), attention.Split(p[1]), shape));
+        _tcParams = head[0];
+        _attentionParams = head[1];
+        return loss;
     }
 
     /// <summary>
-    /// Adapts by storing the support embeddings; the adapted model applies <see cref="AdaptedHead"/> to the query
-    /// embeddings, one score column per support class.
+    /// Adapts with no gradient steps, as SNAIL does: the adapted model runs each query after the labelled support
+    /// sequence through copies of the trained blocks, one score column per support class.
     /// </summary>
     public override IModel<TInput, TOutput, ModelMetadata<T>> Adapt(IMetaLearningTask<T, TInput, TOutput> task)
     {
         if (task == null) throw new ArgumentNullException(nameof(task));
-        return new FewShotHeadModel<T, TInput, TOutput>(MetaModel, task.SupportInput, task.SupportOutput, AdaptedHead);
+        EnsureHeadLayout(EmbeddingWidth(task.SupportInput));
+        var tc = (_tcLayout ?? throw new InvalidOperationException("The SNAIL blocks were not allocated."))
+            .Split(Tensor<T>.FromVector(_tcParams.Clone()));
+        var attention = (_attentionLayout ?? throw new InvalidOperationException("The SNAIL blocks were not allocated."))
+            .Split(Tensor<T>.FromVector(_attentionParams.Clone()));
+        var shape = _shape;
+        return new FewShotHeadModel<T, TInput, TOutput>(MetaModel, task.SupportInput, task.SupportOutput,
+            (support, query) => Head(support, query, tc, attention, shape));
     }
 
-    /// <summary>Attention from each query over the labelled support examples, voting with their labels.</summary>
-    private Tensor<T> TrainingHead(FewShotSupport<T> support, Tensor<T> query)
-        => FewShotHeads<T>.AttentionOverSupport(support, query, 10.0);
+    /// <summary>
+    /// SNAIL (Mishra et al. 2018) over the sequence of the <c>s</c> support elements <c>[x_i, p_{y_i}]</c> - the label
+    /// encoded as its class's mean embedding, so the class order does not matter - followed by each query
+    /// <c>[q, 0]</c> (unknown label). Every query sees the support sequence and itself only: its causal convolution
+    /// taps and attention are those of position <c>s</c> in its own sequence. The query's final output, mapped back to
+    /// width <c>d</c>, predicts its label encoding and is scored <c>-||z_q - p_c||^2</c>.
+    /// </summary>
+    private static Tensor<T> Head(FewShotSupport<T> support, Tensor<T> query, Tensor<T>[] tc, Tensor<T>[] attention, SnailShape shape)
+    {
+        var engine = AiDotNetEngine.Current;
+        int s = support.Embeddings.Shape[0];
+        int m = query.Shape[0];
+        int n = s + m;
+        var prototypes = support.Prototypes();
+        var labels = engine.TensorMatMul(support.OneHot, prototypes);
+        var supportElements = engine.TensorConcatenate(new[] { support.Embeddings, labels }, 1);
+        var queryElements = engine.TensorConcatenate(new[] { query, new Tensor<T>(query.Shape.ToArray()) }, 1);
+        var x = engine.TensorConcatenate(new[] { supportElements, queryElements }, 0);
+        var mask = CausalMask(s, n);
+        int t = 0, a = 0;
+        for (int b = 0; b < shape.Blocks; b++)
+        {
+            for (int l = 0; l < shape.Levels; l++)
+            {
+                var previous = engine.TensorMatMul(Shift(s, n, 1 << l), x);
+                var filter = engine.TensorTanh(Conv(x, previous, tc, t));
+                var gate = HeadOps<T>.Sigmoid(Conv(x, previous, tc, t + 3));
+                x = engine.TensorConcatenate(new[] { x, engine.TensorMultiply(filter, gate) }, 1);
+                t += 6;
+            }
 
-    private Tensor<T> AdaptedHead(FewShotSupport<T> support, Tensor<T> query)
-        => TrainingHead(support, query);
+            var q = engine.TensorMatMul(x, attention[a]);
+            var k = engine.TensorMatMul(x, attention[a + 1]);
+            var v = engine.TensorMatMul(x, attention[a + 2]);
+            int dk = q.Shape[1] / shape.Heads, dv = v.Shape[1] / shape.Heads;
+            var reads = new Tensor<T>[shape.Heads];
+            for (int h = 0; h < shape.Heads; h++)
+            {
+                reads[h] = HeadOps<T>.Attention(
+                    engine.TensorSlice(q, new[] { 0, h * dk }, new[] { n, dk }),
+                    engine.TensorSlice(k, new[] { 0, h * dk }, new[] { n, dk }),
+                    engine.TensorSlice(v, new[] { 0, h * dv }, new[] { n, dv }),
+                    mask);
+            }
+
+            x = engine.TensorConcatenate(new[] { x, shape.Heads == 1 ? reads[0] : engine.TensorConcatenate(reads, 1) }, 1);
+            a += 3;
+        }
+
+        var output = HeadOps<T>.Linear(HeadOps<T>.Rows(x, s, m), attention[a], attention[a + 1]);
+        return FewShotHeads<T>.NegativeSquaredDistance(output, prototypes);
+    }
+
+    /// <summary>A kernel-2 causal convolution: <c>x_t W1 + x_(t - r) W2 + b</c>.</summary>
+    private static Tensor<T> Conv(Tensor<T> x, Tensor<T> previous, Tensor<T>[] p, int first)
+    {
+        var engine = AiDotNetEngine.Current;
+        var sum = engine.TensorAdd(engine.TensorMatMul(x, p[first]), engine.TensorMatMul(previous, p[first + 1]));
+        return engine.TensorAdd(sum, engine.TensorBroadcastTo(p[first + 2], sum._shape));
+    }
+
+    /// <summary>
+    /// The <c>[n, n]</c> 0/1 matrix selecting each element's tap <paramref name="dilation"/> steps back: support
+    /// <c>i</c> reads support <c>i - r</c>; every query sits at position <c>s</c> of its own sequence and reads support
+    /// <c>s - r</c>; a tap before the start reads nothing (zero padding).
+    /// </summary>
+    private static Tensor<T> Shift(int s, int n, int dilation)
+    {
+        var shift = new double[n * n];
+        for (int i = 0; i < n; i++)
+        {
+            int source = (i < s ? i : s) - dilation;
+            if (source >= 0) shift[i * n + source] = 1.0;
+        }
+
+        return new Tensor<double>(shift, new[] { n, n }).Cast<T>();
+    }
+
+    /// <summary>The causal attention bias: support <c>i</c> sees supports <c>j &lt;= i</c>; a query sees every support and itself.</summary>
+    private static Tensor<T> CausalMask(int s, int n)
+    {
+        var bias = new double[n * n];
+        for (int i = 0; i < n; i++)
+            for (int j = 0; j < n; j++)
+                bias[i * n + j] = (j < s && (i >= s || j <= i)) || j == i ? 0.0 : -1e4;
+        return new Tensor<double>(bias, new[] { n, n }).Cast<T>();
+    }
+
+    /// <summary>The block structure the layouts were built with.</summary>
+    private readonly struct SnailShape
+    {
+        internal SnailShape(int blocks, int levels, int heads)
+        {
+            Blocks = blocks;
+            Levels = levels;
+            Heads = heads;
+        }
+
+        internal int Blocks { get; }
+
+        internal int Levels { get; }
+
+        internal int Heads { get; }
+    }
 }

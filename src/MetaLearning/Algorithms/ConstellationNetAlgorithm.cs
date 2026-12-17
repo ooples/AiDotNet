@@ -130,66 +130,138 @@ public partial class ConstellationNetAlgorithm<T, TInput, TOutput> : MetaLearner
             optimizerUse: MetaLearnerOptimizerUse.Outer)
     {
         _constellationOptions = options;
-        InitializePartDetector();
     }
 
-    /// <summary>Initializes part detector and relation module parameters.</summary>
-    private void InitializePartDetector()
+    /// <summary>The part detector's and relation module's layouts for the current local-feature width.</summary>
+    [AiDotNet.Attributes.Scratch]
+    private HeadLayout? _partLayout;
+
+    [AiDotNet.Attributes.Scratch]
+    private HeadLayout? _relationLayout;
+
+    /// <summary>
+    /// Builds the constellation modules for local-feature width <c>D</c>, <c>K = NumParts</c> and
+    /// <c>P = PartFeatureDim</c>: the part detector holds <c>K</c> learned part centres <c>[K, D]</c> and a projection of
+    /// the cell-to-part distance map <c>[K, P]</c>; the relation module is a self-attention block over the <c>P</c>-wide
+    /// part codes of one example's cells.
+    /// </summary>
+    private protected override void AllocateHead(int[] layout)
     {
-        int numParts = _constellationOptions.NumParts;
-        int partDim = _constellationOptions.PartFeatureDim;
+        int channels = layout[0];
+        int parts = Math.Max(1, _constellationOptions.NumParts);
+        int partDim = Math.Max(1, _constellationOptions.PartFeatureDim);
+        var detector = new HeadLayout();
+        detector.Add(parts, channels);
+        detector.Linear(parts, partDim);
+        _partLayout = detector;
+        _partDetectorParams = detector.Initialize<T>(RandomGenerator);
+        if (_constellationOptions.UseSpatialRelations)
+        {
+            var relation = new HeadLayout();
+            HeadOps<T>.AddAttentionBlock(relation, partDim, 1, partDim);
+            _relationLayout = relation;
+            _relationParams = relation.Initialize<T>(RandomGenerator);
+        }
+        else
+        {
+            _relationLayout = null;
+            _relationParams = new Vector<T>(0);
+        }
+    }
 
-        // Part detector: feature_dim -> numParts attention scores + part features
-        int detectorSize = partDim * numParts + numParts;
-        _partDetectorParams = new Vector<T>(detectorSize);
-
-        // Relation module: pairwise spatial relationships
-        int relationSize = _constellationOptions.UseSpatialRelations
-            ? numParts * numParts * partDim + partDim
-            : 0;
-        _relationParams = new Vector<T>(Math.Max(1, relationSize));
-
-        double scale = Math.Sqrt(2.0 / partDim);
-        _partDetectorParams = UniformSymmetricVector(_partDetectorParams.Length, scale);
-        _relationParams = UniformSymmetricVector(_relationParams.Length, scale);
+    /// <summary>The local-feature width of the network's output for <paramref name="input"/>.</summary>
+    private int ChannelWidth(TInput input)
+    {
+        using (new NoGradScope<T>())
+        {
+            var output = FewShotEpisodeObjective<T>.Snapshot(MetaModel.Predict(input));
+            var shape = output.Shape.ToArray().Skip(1).ToArray();
+            return FewShotSupport<T>.LocalFeatureLayout(shape.Length == 0 ? new[] { 1 } : shape).Channels;
+        }
     }
 
     /// <summary>
-    /// Trains the embedding network through the algorithm's head: each episode's queries are scored against its
-    /// support set and the query cross-entropy is backpropagated into the network.
+    /// Meta-trains the embedding network, the part detector and the relation module together through the
+    /// constellation head; the query loss reaches all three.
     /// </summary>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)
     {
-        var metaGradients = new List<Vector<T>>();
-        var losses = new List<T>();
-        var initParams = ParamModel.GetParameters();
-
-        foreach (var task in taskBatch.Tasks)
-        {
-            ParamModel.SetParameters(initParams);
-            var (loss, gradient) = FewShotHeadEpisode(task, TrainingHead);
-            losses.Add(loss);
-            metaGradients.Add(ClipGradients(gradient));
-        }
-
-        ApplyOuterUpdate(initParams, metaGradients, _constellationOptions.OuterLearningRate);
-        return ComputeMean(losses);
+        if (taskBatch is null) throw new ArgumentNullException(nameof(taskBatch));
+        if (taskBatch.Tasks.Length == 0) throw new ArgumentException("The task batch is empty.", nameof(taskBatch));
+        EnsureHeadLayout(ChannelWidth(taskBatch.Tasks[0].SupportInput));
+        var detector = _partLayout ?? throw new InvalidOperationException("The part detector was not allocated.");
+        var relation = _relationLayout;
+        var parameters = relation is null ? new[] { _partDetectorParams } : new[] { _partDetectorParams, _relationParams };
+        var (loss, head) = MetaTrainThroughHead(
+            taskBatch, _constellationOptions.OuterLearningRate, parameters,
+            p => (support, query) => Head(support, query, detector.Split(p[0]), relation is null ? null : relation.Split(p[1])));
+        _partDetectorParams = head[0];
+        if (relation is not null) _relationParams = head[1];
+        return loss;
     }
 
     /// <summary>
-    /// Adapts by storing the support embeddings; the adapted model applies <see cref="AdaptedHead"/> to the query
-    /// embeddings, one score column per support class.
+    /// Adapts by storing the support embeddings with copies of the trained modules; the adapted model scores queries
+    /// exactly as training does, one column per support class.
     /// </summary>
     public override IModel<TInput, TOutput, ModelMetadata<T>> Adapt(IMetaLearningTask<T, TInput, TOutput> task)
     {
         if (task == null) throw new ArgumentNullException(nameof(task));
-        return new FewShotHeadModel<T, TInput, TOutput>(MetaModel, task.SupportInput, task.SupportOutput, AdaptedHead);
+        EnsureHeadLayout(ChannelWidth(task.SupportInput));
+        var detector = (_partLayout ?? throw new InvalidOperationException("The part detector was not allocated."))
+            .Split(Tensor<T>.FromVector(_partDetectorParams.Clone()));
+        var relation = _relationLayout?.Split(Tensor<T>.FromVector(_relationParams.Clone()));
+        return new FewShotHeadModel<T, TInput, TOutput>(MetaModel, task.SupportInput, task.SupportOutput,
+            (support, query) => Head(support, query, detector, relation));
     }
 
-    /// <summary>Scaled cosine similarity to the class prototypes.</summary>
-    private Tensor<T> TrainingHead(FewShotSupport<T> support, Tensor<T> query)
-        => FewShotHeads<T>.Cosine(query, support.Prototypes(), 10.0);
+    /// <summary>
+    /// The constellation head (Xu et al. 2021): scaled cosine similarity of the query constellation features to the
+    /// class means of the support constellation features.
+    /// </summary>
+    private static Tensor<T> Head(FewShotSupport<T> support, Tensor<T> query, Tensor<T>[] detector, Tensor<T>[]? relation)
+    {
+        var supportFeatures = Constellation(support, support.Embeddings, detector, relation);
+        var queryFeatures = Constellation(support, query, detector, relation);
+        return FewShotHeads<T>.Cosine(queryFeatures, support.Prototypes(supportFeatures), 10.0);
+    }
 
-    private Tensor<T> AdaptedHead(FewShotSupport<T> support, Tensor<T> query)
-        => TrainingHead(support, query);
+    /// <summary>
+    /// The constellation features of <paramref name="rows"/>: each cell <c>f</c> (feature-map location, token, or the
+    /// whole vector) gets a soft assignment to the part centres <c>softmax_k(-||f - c_k||^2)</c> (the distance map),
+    /// projected to a <c>P</c>-wide part code; with relations, the codes of one example's cells attend to each other
+    /// (attention masked to the example); each cell's <c>[f, code]</c> is then averaged over the example's cells.
+    /// </summary>
+    private static Tensor<T> Constellation(FewShotSupport<T> support, Tensor<T> rows, Tensor<T>[] detector, Tensor<T>[]? relation)
+    {
+        var engine = AiDotNetEngine.Current;
+        int n = rows.Shape[0];
+        int locations = support.LocationsPerExample;
+        var cells = support.LocalFeatures(rows);
+        var distanceMap = engine.Softmax(FewShotHeads<T>.NegativeSquaredDistance(cells, detector[0]), axis: 1);
+        var codes = HeadOps<T>.Linear(distanceMap, detector[1], detector[2]);
+        if (relation is not null)
+        {
+            Tensor<T>? mask = null;
+            if (n > 1)
+            {
+                int total = n * locations;
+                var bias = new double[total * total];
+                for (int i = 0; i < total; i++)
+                    for (int j = 0; j < total; j++)
+                        bias[i * total + j] = i / locations == j / locations ? 0.0 : -1e4;
+                mask = new Tensor<double>(bias, new[] { total, total }).Cast<T>();
+            }
+
+            codes = HeadOps<T>.AttentionBlock(codes, null, relation, 0, 1, mask);
+        }
+
+        var combined = engine.TensorConcatenate(new[] { cells, codes }, 1);
+        if (locations == 1) return combined;
+        var pool = new double[n * n * locations];
+        for (int i = 0; i < n; i++)
+            for (int l = 0; l < locations; l++)
+                pool[i * n * locations + i * locations + l] = 1.0 / locations;
+        return engine.TensorMatMul(new Tensor<double>(pool, new[] { n, n * locations }).Cast<T>(), combined);
+    }
 }

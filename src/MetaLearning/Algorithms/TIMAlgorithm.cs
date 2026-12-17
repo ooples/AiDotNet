@@ -140,13 +140,19 @@ public partial class TIMAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInpu
     }
 
     /// <summary>
-    /// Adapts by storing the support embeddings; the adapted model applies <see cref="AdaptedHead"/> to the query
+    /// Adapts by storing the support embeddings; the adapted model applies the head, with the settings captured now, to the query
     /// embeddings, one score column per support class.
     /// </summary>
     public override IModel<TInput, TOutput, ModelMetadata<T>> Adapt(IMetaLearningTask<T, TInput, TOutput> task)
     {
         if (task == null) throw new ArgumentNullException(nameof(task));
-        return new FewShotHeadModel<T, TInput, TOutput>(MetaModel, task.SupportInput, task.SupportOutput, AdaptedHead);
+        double temperature = _timOptions.Temperature;
+        int iterations = _timOptions.TransductiveIterations;
+        double step = _timOptions.InnerLearningRate;
+        double conditional = _timOptions.ConditionalEntropyWeight;
+        double marginal = _timOptions.MarginalEntropyWeight;
+        return new FewShotHeadModel<T, TInput, TOutput>(MetaModel, task.SupportInput, task.SupportOutput,
+            (support, query) => FewShotHeads<T>.MutualInformation(support, query, temperature, iterations, step, 0.1, conditional, marginal));
     }
 
     /// <summary>Training scores the queries by <c>-temperature / 2 * ||z - c_k||^2</c> to the class centroids.</summary>
@@ -158,8 +164,4 @@ public partial class TIMAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInpu
     /// TIM (Boudiaf et al. 2020): the classifier weights maximize the mutual information between the query
     /// features and their predictions, regularized by the support cross-entropy (weight 0.1 as in the paper).
     /// </summary>
-    private Tensor<T> AdaptedHead(FewShotSupport<T> support, Tensor<T> query)
-        => FewShotHeads<T>.MutualInformation(
-            support, query, _timOptions.Temperature, _timOptions.TransductiveIterations, _timOptions.InnerLearningRate,
-            0.1, _timOptions.ConditionalEntropyWeight, _timOptions.MarginalEntropyWeight);
 }

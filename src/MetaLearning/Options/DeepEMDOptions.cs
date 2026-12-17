@@ -124,6 +124,32 @@ public class DeepEMDOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOpti
     /// </remarks>
     public string EMDMode { get; set; } = "fcn";
 
+    /// <summary>
+    /// Gets or sets the number of Sinkhorn iterations for approximate EMD.
+    /// </summary>
+    /// <value>Default is 10.</value>
+    /// <remarks>
+    /// <para>
+    /// The optimal flow between two sets of local features is computed approximately with the Sinkhorn algorithm
+    /// (entropic regularization, in the log domain). More iterations give a more accurate flow but take longer.
+    /// </para>
+    /// <para><b>For Beginners:</b> The Sinkhorn algorithm is an efficient way to compute Earth Mover's Distance. More
+    /// iterations means a more accurate answer but takes longer. 10 iterations is usually enough for good results.
+    /// </para>
+    /// </remarks>
+    public int SinkhornIterations { get; set; } = 10;
+
+    /// <summary>
+    /// Gets or sets the entropic regularization of the Sinkhorn algorithm.
+    /// </summary>
+    /// <value>Default is 0.01.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Controls the smoothness of the optimal transport plan. Smaller values are closer to
+    /// the exact EMD; larger values give a smoother approximation.
+    /// </para>
+    /// </remarks>
+    public double SinkhornRegularization { get; set; } = 0.01;
+
     #endregion
 
     #region Constructors
@@ -148,7 +174,9 @@ public class DeepEMDOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOpti
         return MetaModel != null &&
                OuterLearningRate > 0 &&
                MetaBatchSize > 0 &&
-               NumMetaIterations > 0;
+               NumMetaIterations > 0 &&
+               SinkhornIterations > 0 &&
+               SinkhornRegularization > 0;
     }
 
     /// <inheritdoc/>
@@ -164,7 +192,8 @@ public class DeepEMDOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOpti
             RandomSeed = RandomSeed, EvaluationTasks = EvaluationTasks,
             EvaluationFrequency = EvaluationFrequency, EnableCheckpointing = EnableCheckpointing,
             CheckpointFrequency = CheckpointFrequency, UseFirstOrder = UseFirstOrder,
-            Temperature = Temperature, EMDMode = EMDMode
+            Temperature = Temperature, EMDMode = EMDMode,
+            SinkhornIterations = SinkhornIterations, SinkhornRegularization = SinkhornRegularization
         };
     }
 
