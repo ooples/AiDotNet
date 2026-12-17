@@ -254,9 +254,10 @@ public partial class W2vBert<T> : AudioNeuralNetworkBase<T>, IAudioFoundationMod
         if (layerWeights is not null && layerWeights.Length != states.Count)
             throw new ArgumentException($"Give one weight per block ({states.Count}).", nameof(layerWeights));
         Tensor<T>? sum = null;
+        var uniform = NumOps.FromDouble(1.0 / states.Count);
         for (int i = 0; i < states.Count; i++)
         {
-            var term = Engine.TensorMultiplyScalar(states[i], layerWeights is null ? NumOps.FromDouble(1.0 / states.Count) : layerWeights[i]);
+            var term = Engine.TensorMultiplyScalar(states[i], layerWeights is null ? uniform : layerWeights[i]);
             sum = sum is null ? term : Engine.TensorAdd(sum, term);
         }
         return Unbatch(audio, sum ?? throw new InvalidOperationException("The network has no blocks."));

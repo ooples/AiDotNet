@@ -176,10 +176,10 @@ internal sealed class HubertUnitExtractor<T>
         for (int start = 0; start < audio.Count; start += MaxChunk)
         {
             int count = Math.Min(MaxChunk, audio.Count - start);
-            var chunk = new Tensor<T>(new[] { count });
-            for (int i = 0; i < count; i++) chunk[i] = NumOps.FromDouble(audio[start + i]);
+            var chunk = Chunk(audio, start, count);
             var features = Network.Forward(chunk, Layer)[Layer];                                         // [frames, hidden]
-            int frames = features.Shape[0];
+            int frames = features.Shape[0], hidden = features.Shape[1];
+            var featureValues = ConversionsHelper.ToDoubles<T>(features.ToArray());
             for (int f = 0; f < frames; f++)
             {
                 int best = 0;
@@ -187,7 +187,7 @@ internal sealed class HubertUnitExtractor<T>
                 for (int k = 0; k < clusters; k++)
                 {
                     double dot = 0;
-                    for (int i = 0; i < width; i++) dot += NumOps.ToDouble(features[f, i]) * Centroids[k, i];
+                    for (int i = 0; i < width; i++) dot += featureValues[f * hidden + i] * Centroids[k, i];
                     double distance = norms[k] - 2 * dot;
                     if (distance < bestDistance) { bestDistance = distance; best = k; }
                 }
@@ -195,6 +195,14 @@ internal sealed class HubertUnitExtractor<T>
             }
         }
         return units.ToArray();
+    }
+
+    /// <summary>The samples <c>audio[start .. start + count)</c> as a <c>[count]</c> tensor.</summary>
+    private static Tensor<T> Chunk(IReadOnlyList<double> audio, int start, int count)
+    {
+        var values = new double[count];
+        for (int i = 0; i < count; i++) values[i] = audio[start + i];
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), new[] { count });
     }
 
     private int[] QuantizedUnits(IReadOnlyList<double> audio, bool deduplicate)
@@ -205,8 +213,7 @@ internal sealed class HubertUnitExtractor<T>
         {
             int count = Math.Min(MaxChunk, audio.Count - start);
             if (count < MinChunk) continue;
-            var chunk = new Tensor<T>(new[] { count });
-            for (int i = 0; i < count; i++) chunk[i] = NumOps.FromDouble(audio[start + i]);
+            var chunk = Chunk(audio, start, count);
             foreach (int code in Quantizer!.Codes(Network.Forward(chunk, Layer)[Layer]))
                 if (!deduplicate || units.Count == 0 || units[units.Count - 1] != code) units.Add(code);
         }

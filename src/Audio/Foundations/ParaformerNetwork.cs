@@ -159,18 +159,23 @@ internal sealed class ParaformerNetwork<T> : ILayerAliasOwner<T>
     internal static Tensor<T> Integrate(IEngine engine, Tensor<T> encoded, Tensor<T> alphas, int tokens)
     {
         int t = encoded.Shape[0];
-        var inclusive = new Tensor<T>(new[] { t, t });
-        for (int i = 0; i < t; i++) for (int j = i; j < t; j++) inclusive[i, j] = NumOps.One;
+        var one = NumOps.One;
+        var inclusiveValues = new T[t * t];
+        for (int i = 0; i < t; i++) for (int j = i; j < t; j++) inclusiveValues[i * t + j] = one;
+        var inclusive = new Tensor<T>(inclusiveValues, new[] { t, t });
         var cumulative = engine.TensorMatMul(alphas, inclusive);                                        // [1, T]
         var previous = engine.TensorSubtract(cumulative, alphas);
-        var ones = new Tensor<T>(new[] { tokens, 1 });
-        for (int n = 0; n < tokens; n++) ones[n, 0] = NumOps.One;
+        var onesValues = new T[tokens];
+        for (int n = 0; n < tokens; n++) onesValues[n] = one;
+        var ones = new Tensor<T>(onesValues, new[] { tokens, 1 });
         var upper = engine.TensorMatMul(ones, cumulative);                                             // [n, T]
         var lower = engine.TensorMatMul(ones, previous);
-        var floor = new Tensor<T>(new[] { tokens, t });
-        var ceiling = new Tensor<T>(new[] { tokens, t });
+        var floorValues = new double[tokens * t];
+        var ceilingValues = new double[tokens * t];
         for (int n = 0; n < tokens; n++)
-            for (int j = 0; j < t; j++) { floor[n, j] = NumOps.FromDouble(n); ceiling[n, j] = NumOps.FromDouble(n + 1); }
+            for (int j = 0; j < t; j++) { floorValues[n * t + j] = n; ceilingValues[n * t + j] = n + 1; }
+        var floor = new Tensor<T>(ConversionsHelper.FromDoubles<T>(floorValues), new[] { tokens, t });
+        var ceiling = new Tensor<T>(ConversionsHelper.FromDoubles<T>(ceilingValues), new[] { tokens, t });
         // min(c_t, n + 1) - max(c_{t-1}, n), clipped at zero.
         var top = engine.TensorSubtract(upper, engine.ReLU(engine.TensorSubtract(upper, ceiling)));
         var bottom = engine.TensorAdd(lower, engine.ReLU(engine.TensorSubtract(floor, lower)));
@@ -400,8 +405,9 @@ internal sealed class ParaformerNetwork<T> : ILayerAliasOwner<T>
     {
         int n = targets.Count, v = logProbabilities.Shape[1];
         double eps = smoothing, on = 1 - eps, off = v > 1 ? eps / (v - 1) : 0;
-        var smoothed = new Tensor<T>(new[] { n, v });
-        for (int i = 0; i < n; i++) { for (int k = 0; k < v; k++) smoothed[i, k] = NumOps.FromDouble(off); smoothed[i, targets[i]] = NumOps.FromDouble(on); }
+        var smoothedValues = new double[n * v];
+        for (int i = 0; i < n; i++) { for (int k = 0; k < v; k++) smoothedValues[i * v + k] = off; smoothedValues[i * v + targets[i]] = on; }
+        var smoothed = new Tensor<T>(ConversionsHelper.FromDoubles<T>(smoothedValues), new[] { n, v });
         double entropy = (on > 0 ? on * Math.Log(on) : 0) + (off > 0 ? (v - 1) * off * Math.Log(off) : 0);
         var crossEntropy = engine.ReduceSum(engine.TensorMultiply(logProbabilities, smoothed), new[] { 0, 1 }, keepDims: true);
         return engine.TensorMultiplyScalar(engine.TensorAddScalar(engine.TensorNegate(crossEntropy), NumOps.FromDouble(n * entropy)),

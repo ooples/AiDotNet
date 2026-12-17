@@ -280,18 +280,20 @@ internal sealed class HubertNetwork<T>
         var c = Configuration;
         int perGroup = c.HiddenSize / c.PositionalConvGroups, k = c.PositionalConvKernel;
         var (v, g, _) = PositionalConv.WeightNormParameters;
-        var direction = v.AsSpan();
+        var direction = ConversionsHelper.ToDoubles<T>(v.AsSpan());
+        var magnitudes = new double[k];
         for (int t = 0; t < k; t++)
         {
             double sum = 0;
             for (int o = 0; o < c.HiddenSize; o++)
                 for (int i = 0; i < perGroup; i++)
                 {
-                    double d = NumOps.ToDouble(direction[(o * perGroup + i) * k + t]);
+                    double d = direction[(o * perGroup + i) * k + t];
                     sum += d * d;
                 }
-            g[t] = NumOps.FromDouble(Math.Sqrt(sum));
+            magnitudes[t] = Math.Sqrt(sum);
         }
+        ConversionsHelper.FromDoubles<T>(magnitudes, g.AsWritableSpan().Slice(0, k));
         _engine.InvalidatePersistentTensor(g);
     }
 
@@ -301,7 +303,8 @@ internal sealed class HubertNetwork<T>
         var c = Configuration;
         int perGroup = c.HiddenSize / c.PositionalConvGroups, k = c.PositionalConvKernel;
         var (v, g, b) = PositionalConv.WeightNormParameters;
-        for (int i = 0; i < direction.Length; i++) v[i] = NumOps.FromDouble(direction[i]);
+        ConversionsHelper.FromDoubles<T>(direction, v.AsWritableSpan().Slice(0, direction.Length));
+        var magnitudes = new double[k];
         for (int t = 0; t < k; t++)
         {
             double value;
@@ -317,9 +320,10 @@ internal sealed class HubertNetwork<T>
                     }
                 value = Math.Sqrt(sum);
             }
-            g[t] = NumOps.FromDouble(value);
+            magnitudes[t] = value;
         }
-        for (int i = 0; i < bias.Length; i++) b[i] = NumOps.FromDouble(bias[i]);
+        ConversionsHelper.FromDoubles<T>(magnitudes, g.AsWritableSpan().Slice(0, k));
+        ConversionsHelper.FromDoubles<T>(bias, b.AsWritableSpan().Slice(0, bias.Length));
         _engine.InvalidatePersistentTensor(v);
         _engine.InvalidatePersistentTensor(g);
         _engine.InvalidatePersistentTensor(b);
