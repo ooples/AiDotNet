@@ -194,4 +194,84 @@ public class PortfolioAssetTokenTests
             for (int d = 0; d < 8; d++)
                 Assert.Equal(focused[0, d], focused[q, d], 8);
     }
+
+    private static Vector<double> Values(int count, Func<int, double> value)
+    {
+        var values = new double[count];
+        for (int i = 0; i < count; i++) values[i] = value(i);
+        return new Vector<double>(values);
+    }
+
+    [Fact]
+    public void Gap_graph_attention_layer_matches_torch_geometric_gatconv()
+    {
+        // #3004 item 7: GraphAttentionPortfolio's first layer is the GAT layer of Velickovic et al. (2018). Reference:
+        // torch_geometric.nn.GATConv(3, 2, heads=2, concat=True, negative_slope=0.2, add_self_loops=False) with the same
+        // weights (lin.weight = [W_0^T; W_1^T], att_dst = self half, att_src = neighbour half), float64, on the graph
+        // below (self-loops on the diagonal, as AssetGraphBuilder.AdjacencyMask builds it).
+        const int nodes = 4, inputs = 3, width = 2, heads = 2;
+        var layer = new AiDotNet.NeuralNetworks.Layers.GraphAttentionLayer<double>(
+            inputs, width, heads, 0.2, 0.0, new AiDotNet.ActivationFunctions.IdentityActivation<double>(), concatenateHeads: true);
+        var parameters = Vector<double>.Concatenate(Vector<double>.Concatenate(
+            Values(heads * inputs * width, i => 0.3 * Math.Sin(0.5 * i + 0.2)),
+            Values(heads * 2 * width, i => 0.4 * Math.Cos(0.8 * i + 0.1))),
+            Values(heads * width, i => 0.05 * (i + 1)));
+        Assert.Equal(parameters.Length, (int)layer.ParameterCount);
+        layer.SetParameters(parameters);
+        layer.SetAdjacencyMatrix(new Tensor<double>(new[] { nodes, nodes },
+            new Vector<double>(new double[] { 1, 1, 0, 1, 1, 1, 1, 0, 0, 1, 1, 0, 1, 0, 0, 1 })));
+        var x = new Tensor<double>(new[] { nodes, inputs },
+            new Vector<double>(new[] { 0.5, -0.2, 1.0, 0.1, 0.7, -0.4, -0.6, 0.3, 0.2, 0.9, -0.8, 0.05 }));
+
+        var output = layer.Forward(x);
+
+        double[] expected =
+        {
+            0.09791600132523137, 0.19005007738552432, 0.11874665172067839, 0.12139612175146362,
+            0.18836467291930298, 0.21127659777353786, 0.010150572589776724, 0.07749386408227331,
+            0.15057384667806367, 0.18591423291257944, 0.049756405650129454, 0.1074883144204102,
+            0.07755424572426975, 0.15283645827406886, 0.13176833026958512, 0.15364681774417183,
+        };
+        Assert.Equal(expected.Length, output.Length);
+        for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], output.GetFlat(i), 12);
+    }
+
+    [Fact]
+    public void Attention_additive_logit_bias_matches_torch_sdpa_attn_mask()
+    {
+        // The SIT signature bias enters the trunk attention as an additive logit term (softmax(QK^T / sqrt(d) + B)).
+        // Reference: torch.nn.functional.scaled_dot_product_attention(q, k, v, attn_mask=B) with Q = X Wq, K = X Wk,
+        // V = X Wv and the output X' = context Wo + bo, float64.
+        const int embedding = 8, headCount = 2, length = 5;
+        var layer = new AiDotNet.NeuralNetworks.Layers.MultiHeadAttentionLayer<double>(headCount, embedding / headCount);
+        var x = new Tensor<double>(new[] { length, embedding },
+            Values(length * embedding, i => 0.3 * Math.Sin(1.3 * (i / embedding) + 0.4 * (i % embedding))));
+        layer.Forward(x);
+        Vector<double> Block(int count, double offset) => Values(count, i => 0.2 * Math.Sin(0.37 * i + offset));
+        var parameters = Vector<double>.Concatenate(Vector<double>.Concatenate(Vector<double>.Concatenate(Vector<double>.Concatenate(
+            Block(embedding * embedding, 0.1), Block(embedding * embedding, 0.7)), Block(embedding * embedding, 1.3)),
+            Block(embedding * embedding, 1.9)), Block(embedding, 2.5));
+        Assert.Equal(parameters.Length, (int)layer.ParameterCount);
+        layer.SetParameters(parameters);
+        layer.AdditiveLogitBias = new Tensor<double>(new[] { 1, headCount, length, length },
+            Values(headCount * length * length, i => 0.5 * Math.Cos(0.61 * i)));
+
+        Tensor<double> output;
+        try { output = layer.Forward(x); }
+        finally { layer.AdditiveLogitBias = null; }
+
+        double[] expected =
+        {
+            0.11849977656456649, 0.05227012489566676, -0.02103404296762074, -0.09149135179039691, -0.14956573535367665,
+            -0.187397098281419, -0.19986514307630046, -0.18528237836557596, 0.12069928742642798, 0.05486095993859078,
+            -0.018402541112537335, -0.08917534455430642, -0.1478786834511028, -0.18656733627305694, -0.20000497535739242,
+            -0.18637287929285903, 0.1185919483182451, 0.05237184901294319, -0.020936534368810437, -0.09141125604146821,
+            -0.1495138930385009, -0.18738052601415195, -0.1998860838355727, -0.1853379979178575, 0.12060995192278204,
+            0.05475935326416762, -0.018502666971012993, -0.08926043803160152, -0.147937227544257, -0.18659140731370458,
+            -0.19999131544310422, -0.18632333722895233, 0.11870112697620103, 0.05249475052901033, -0.020816544138274707,
+            -0.09131041721126727, -0.1494458536712461, -0.18735449491901415, -0.19990558419916138, -0.1854003904574413,
+        };
+        Assert.Equal(expected.Length, output.Length);
+        for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], output.GetFlat(i), 12);
+    }
 }
