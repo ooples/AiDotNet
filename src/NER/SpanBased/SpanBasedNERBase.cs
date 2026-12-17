@@ -194,11 +194,13 @@ public abstract partial class SpanBasedNERBase<T> : SequenceLabeling.SequenceLab
     /// <summary>The most likely class of one row of scores <c>[rows, classes]</c> and its softmax probability.</summary>
     protected (int Label, double Probability) MostLikely(Tensor<T> rows, int row, int classes)
     {
+        // The row's scores converted once; arg-max and the softmax probability of the winner.
+        var scores = ConversionsHelper.ToDoubles<T>(rows.GetSlice(row).ToArray().AsSpan(0, classes));
         int best = 0;
         double max = double.NegativeInfinity;
-        for (int c = 0; c < classes; c++) { double v = NumOps.ToDouble(rows[row, c]); if (v > max) { max = v; best = c; } }
+        for (int c = 0; c < classes; c++) { double v = scores[c]; if (v > max) { max = v; best = c; } }
         double sum = 0;
-        for (int c = 0; c < classes; c++) sum += Math.Exp(NumOps.ToDouble(rows[row, c]) - max);
+        for (int c = 0; c < classes; c++) sum += Math.Exp(scores[c] - max);
         return (best, 1.0 / sum);
     }
 
@@ -206,16 +208,17 @@ public abstract partial class SpanBasedNERBase<T> : SequenceLabeling.SequenceLab
     // kept (flat decoding), its tokens taking its category; uncovered tokens are the non-entity class.
     private Tensor<T> TokenLabels(IReadOnlyList<NamedEntitySpan> spans, int seqLen)
     {
-        var labels = new Tensor<T>(new[] { seqLen });
+        // Greedy non-overlapping assignment by probability, written to a double buffer and converted once.
+        var labels = new double[seqLen];
         var taken = new bool[seqLen];
         foreach (var span in spans.OrderByDescending(s => s.Probability))
         {
             bool free = true;
             for (int t = span.Start; t <= span.End && free; t++) free = !taken[t];
             if (!free) continue;
-            for (int t = span.Start; t <= span.End; t++) { taken[t] = true; labels[t] = NumOps.FromDouble(span.Label); }
+            for (int t = span.Start; t <= span.End; t++) { taken[t] = true; labels[t] = span.Label; }
         }
-        return labels;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(labels), new[] { seqLen });
     }
 
     /// <inheritdoc />
@@ -501,42 +504,32 @@ public abstract partial class SpanBasedNERBase<T> : SequenceLabeling.SequenceLab
         // one that feeds two distinct inputs at once.
         int batch = tokenLabels.Rank >= 2 ? tokenLabels.Shape[0] : 1;
 
-        var spanTargets = batch > 1
-            ? new Tensor<T>([batch, seqLen * seqLen])
-            : new Tensor<T>([seqLen * seqLen]);
-
+        // Build the [batch, seqLen²] grid in one array: -1 outside the candidate band, the token's category on the
+        // diagonal and zero on the other candidate spans.
         var ignore = NumOps.FromDouble(-1.0);
+        var zero = NumOps.Zero;
         int maxSpan = _options.MaxSpanLength > 0 ? _options.MaxSpanLength : seqLen;
+        var categories = tokenLabels.ToArray();
+        int labelStride = tokenLabels.Rank == 1 ? 0 : tokenLabels.Shape[1];
+        var grid = new T[batch * seqLen * seqLen];
 
         for (int b = 0; b < batch; b++)
         {
             for (int start = 0; start < seqLen; start++)
             {
-                var category = tokenLabels.Rank == 1 ? tokenLabels[start] : tokenLabels[b, start];
-
+                var category = categories[(b * labelStride) + start];
+                int rowBase = (b * seqLen * seqLen) + (start * seqLen);
                 for (int end = 0; end < seqLen; end++)
                 {
                     bool isCandidate = end >= start && (end - start + 1) <= maxSpan;
-
-                    // A single-token entity occupies the diagonal; other candidate spans are
-                    // non-entities; non-candidates are ignored rather than taught as negatives.
-                    var value = !isCandidate ? ignore
+                    grid[rowBase + end] = !isCandidate ? ignore
                         : end == start ? category
-                        : NumOps.Zero;
-
-                    if (batch > 1)
-                    {
-                        spanTargets[b, (start * seqLen) + end] = value;
-                    }
-                    else
-                    {
-                        spanTargets[(start * seqLen) + end] = value;
-                    }
+                        : zero;
                 }
             }
         }
 
-        return spanTargets;
+        return new Tensor<T>(grid, batch > 1 ? new[] { batch, seqLen * seqLen } : new[] { seqLen * seqLen });
     }
 
 
@@ -572,24 +565,14 @@ public abstract partial class SpanBasedNERBase<T> : SequenceLabeling.SequenceLab
             int seqLen3 = rawEmbeddings.Shape[1];
             if (seqLen3 <= maxLen) return rawEmbeddings;
 
-            var truncated3 = new Tensor<T>([batch, maxLen, hidDim]);
-            for (int b = 0; b < batch; b++)
-                for (int s = 0; s < maxLen; s++)
-                    for (int d = 0; d < hidDim; d++)
-                        truncated3[b, s, d] = rawEmbeddings[b, s, d];
-            return truncated3;
+            return NERTensorOps.FitSequence(rawEmbeddings, maxLen, hidDim);
         }
 
         // Rank-2 [seqLen, hidDim]
         int seqLen = rawEmbeddings.Shape[0];
         if (seqLen <= maxLen) return rawEmbeddings;
 
-        var truncated = new Tensor<T>([maxLen, hidDim]);
-        for (int s = 0; s < maxLen; s++)
-            for (int d = 0; d < hidDim; d++)
-                truncated[s, d] = rawEmbeddings[s, d];
-
-        return truncated;
+        return NERTensorOps.FitSequence(rawEmbeddings, maxLen, hidDim);
     }
 
     /// <inheritdoc />
