@@ -17362,7 +17362,6 @@ public static partial class LayerHelper<T>
     /// <param name="numGatingLayers">Number of gating network hidden layers (default: 2).</param>
     /// <param name="leafDimension">Output dimension per leaf node (default: 1).</param>
     /// <param name="temperature">Temperature for soft tree decisions (default: 1.0).</param>
-    /// <param name="initScale">Initialization scale for tree parameters (default: 0.01).</param>
     /// <param name="useBatchNorm">Whether to use batch normalization (default: true).</param>
     /// <param name="dropoutRate">Dropout rate for regularization (default: 0.1).</param>
     /// <returns>A collection of layers forming the GANDALF network.</returns>
@@ -17394,7 +17393,6 @@ public static partial class LayerHelper<T>
         int numGatingLayers = 2,
         int leafDimension = 1,
         double temperature = 1.0,
-        double initScale = 0.01,
         bool useBatchNorm = true,
         double dropoutRate = 0.1)
     {

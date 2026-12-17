@@ -159,6 +159,18 @@ public class TimeSeriesRegressionTests : RegressionModelTestBase
     }
 
     [Fact]
+    public void MaxPredictionAbsValue_CapsTheCombinedForecastNotTheErrorComponent()
+    {
+        // No lags, so a capped forecast is not fed back: each capped forecast must be the uncapped combined
+        // forecast (ARIMA error component + regression part) clamped once. Capping the ARIMA component before
+        // the regression part is added gives a different, possibly sign-flipped, value.
+        var uncapped = Forecast(o => { o.LagOrder = 0; o.IncludeTrend = false; });
+        var capped = Forecast(o => { o.LagOrder = 0; o.IncludeTrend = false; o.MaxPredictionAbsValue = 7.0; });
+        for (int i = 0; i < uncapped.Length; i++)
+            Assert.Equal(Math.Max(-7.0, Math.Min(7.0, uncapped[i])), capped[i], 10);
+    }
+
+    [Fact]
     public void Trend_Constant_KeepsTheForecastClockApartFromTheFeatures()
     {
         // Feature 0 is t itself; with no trend column it must stay a regressor, not become the inner ARIMA's time
