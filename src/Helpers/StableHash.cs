@@ -51,4 +51,23 @@ internal static class StableHash
         if (count <= 0) throw new ArgumentOutOfRangeException(nameof(count), "The slot count must be positive.");
         return (int)(Fnv1a(text) % (uint)count);
     }
+
+    /// <summary>
+    /// The deterministic placeholder embedding of <paramref name="text"/>: a <c>[dimension]</c> tensor whose element
+    /// <c>i</c> is <c>0.5 * sin((Seed(text) + i) * 0.1)</c>.
+    /// </summary>
+    /// <typeparam name="T">The numeric type of the embedding.</typeparam>
+    /// <param name="text">The text to embed.</param>
+    /// <param name="dimension">The embedding width.</param>
+    /// <returns>The embedding.</returns>
+    public static Tensor<T> SineEmbedding<T>(string text, int dimension)
+    {
+        int hash = Seed(text);
+        var values = new double[dimension];
+        for (int i = 0; i < dimension; i++)
+            values[i] = Math.Sin((hash + i) * 0.1) * 0.5;
+        var embedding = new Tensor<T>([dimension]);
+        ConversionsHelper.FromDoubles<T>(values, embedding.AsWritableSpan());
+        return embedding;
+    }
 }
