@@ -365,7 +365,8 @@ internal sealed class WavLmNetwork<T>
         int perGroup = c.HiddenSize / c.PositionalConvGroups, kernel = c.PositionalConvKernel;
         var direction = Gaussian(c.HiddenSize * perGroup * kernel, 2 * Math.Sqrt(1.0 / ((double)kernel * c.HiddenSize)));
         var (pv, pg, pb) = PositionalConv.WeightNormParameters;
-        for (int i = 0; i < direction.Length; i++) pv[i] = NumOps.FromDouble(direction[i]);
+        ConversionsHelper.FromDoubles<T>(direction, pv.AsWritableSpan().Slice(0, direction.Length));
+        var magnitudes = new double[kernel];
         for (int t = 0; t < kernel; t++)
         {
             double sum = 0;
@@ -375,9 +376,10 @@ internal sealed class WavLmNetwork<T>
                     double d = direction[(o * perGroup + j) * kernel + t];
                     sum += d * d;
                 }
-            pg[t] = NumOps.FromDouble(Math.Sqrt(sum));
+            magnitudes[t] = Math.Sqrt(sum);
         }
-        for (int i = 0; i < c.HiddenSize; i++) pb[i] = NumOps.Zero;
+        ConversionsHelper.FromDoubles<T>(magnitudes, pg.AsWritableSpan().Slice(0, kernel));
+        pb.AsWritableSpan().Slice(0, c.HiddenSize).Fill(NumOps.Zero);
         _engine.InvalidatePersistentTensor(pv);
         _engine.InvalidatePersistentTensor(pg);
         _engine.InvalidatePersistentTensor(pb);

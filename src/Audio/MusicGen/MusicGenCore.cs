@@ -350,9 +350,9 @@ internal sealed class MusicGenCore<T>
         }
         void Fill(BiasFreeLinearLayer<T> layer, int inputs, int outputs, Func<double> sample)
         {
-            var values = new Vector<T>(inputs * outputs);
-            for (int i = 0; i < values.Length; i++) values[i] = NumOps.FromDouble(sample());
-            layer.SetParameters(values);
+            var samples = new double[inputs * outputs];
+            for (int i = 0; i < samples.Length; i++) samples[i] = sample();
+            layer.SetParameters(Vector<T>.Wrap(ConversionsHelper.FromDoubles<T>(samples)));
         }
         foreach (var embedding in Embeddings) embedding.Reinitialize(() => TruncatedNormal(1 / Math.Sqrt(c.ModelDim)));
         for (int i = 0; i < Blocks.Count; i++)

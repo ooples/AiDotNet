@@ -331,8 +331,9 @@ public partial class W2vBert<T> : AudioNeuralNetworkBase<T>, IAudioFoundationMod
         ThrowIfDisposed();
         var clusters = _semanticClusters ?? throw new InvalidOperationException("Fit the semantic tokenizer first.");
         var ids = clusters.Predict(Standardize(new[] { SemanticEmbeddings(recording) }));
-        var tokens = new int[ids.Length];
-        for (int i = 0; i < tokens.Length; i++) tokens[i] = (int)Math.Round(NumOps.ToDouble(ids[i]));
+        var idValues = ConversionsHelper.ToDoubles<T>(ids.ToArray());
+        var tokens = new int[idValues.Length];
+        for (int i = 0; i < tokens.Length; i++) tokens[i] = (int)Math.Round(idValues[i]);
         return tokens;
     }
 
