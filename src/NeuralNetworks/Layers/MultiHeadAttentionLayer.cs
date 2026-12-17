@@ -230,6 +230,16 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
     /// </summary>
     internal Tensor<T>? DeStationaryDelta { get; set; }
 
+    /// <summary>
+    /// A bias added to the scaled logits, <c>[batch, heads, queries, keys]</c>, or null: <c>Q K^T / sqrt(d_k) + B</c>.
+    /// </summary>
+    /// <remarks>
+    /// For a model that conditions attention on pairwise evidence of its own, such as the signature-augmented bias of
+    /// the Signature-Informed Transformer (Hwang and Zohren 2025). Like <see cref="DeStationaryTau"/>, the owning
+    /// model sets it for one forward and clears it after; the tape carries the gradient into whatever produced it.
+    /// </remarks>
+    internal Tensor<T>? AdditiveLogitBias { get; set; }
+
     // Cached projected Q, K, V for backward pass (4D: [batch, heads, seq, head_dim])
     [Scratch]
     private Tensor<T>? _lastProjectedQueries = null;
@@ -1468,7 +1478,7 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
         // differentiable path explicitly while recording.
         if (AiDotNet.Tensors.Engines.Autodiff.GradientTape<T>.Current is not null) return false;
         if (_ropeLayer != null || _alibiLayer != null || UseCausalMask) return false;
-        if (DeStationaryTau is not null || DeStationaryDelta is not null) return false;
+        if (DeStationaryTau is not null || DeStationaryDelta is not null || AdditiveLogitBias is not null) return false;
         if (!ReferenceEquals(query, key) || !ReferenceEquals(key, value)) return false;
 
         // Weights must be materialized (lazy-init Q/K/V start at [0,0]).
@@ -1729,7 +1739,7 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
         }
 
         // De-stationary attention: tau * Q K^T is (tau Q) K^T, so tau scales each series' queries.
-        bool deStationary = DeStationaryTau is not null || DeStationaryDelta is not null;
+        bool deStationary = DeStationaryTau is not null || DeStationaryDelta is not null || AdditiveLogitBias is not null;
         if (DeStationaryTau is { } deStationaryTau)
         {
             if (deStationaryTau.Length != batchSize)
@@ -1892,6 +1902,15 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
                 logits = Engine.TensorAdd(logits, Engine.Reshape(
                     Engine.TensorBroadcastTo(keyOffset, [batchSize, _headCount, attentionSeqLengthQ, attentionSeqLengthKV]),
                     [bh, attentionSeqLengthQ, attentionSeqLengthKV]));
+            }
+            if (AdditiveLogitBias is { } additiveLogitBias)
+            {
+                if (additiveLogitBias.Length != bh * attentionSeqLengthQ * attentionSeqLengthKV)
+                    throw new InvalidOperationException(
+                        $"AdditiveLogitBias has {additiveLogitBias.Length} values; expected "
+                        + $"[{batchSize}, {_headCount}, {attentionSeqLengthQ}, {attentionSeqLengthKV}].");
+                logits = Engine.TensorAdd(logits,
+                    Engine.Reshape(additiveLogitBias, [bh, attentionSeqLengthQ, attentionSeqLengthKV]));
             }
 
             var probabilities = Engine.Softmax(logits, -1);
