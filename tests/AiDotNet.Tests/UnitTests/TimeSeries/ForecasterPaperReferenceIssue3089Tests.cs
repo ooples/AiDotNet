@@ -8,6 +8,7 @@ using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.TimeSeries;
+using AiDotNet.TimeSeries.TFT;
 using Xunit;
 
 namespace AiDotNet.Tests.UnitTests.TimeSeries;
@@ -86,5 +87,26 @@ public class ForecasterPaperReferenceIssue3089Tests
 
         // The forecast moved by 0.37 at HiddenSize 4 when the selection was a softmax over hidden units.
         Assert.True(before.Zip(after, (a, b) => Math.Abs(a - b)).Max() < 1e-12);
+    }
+
+    [Fact]
+    public void TFT_AttentionIsCausal()
+    {
+        // Lim et al. 2021, Sec. 4.5: position i attends only to j <= i, so changing the last position leaves every
+        // earlier output unchanged.
+        var attention = new InterpretableMultiHeadAttention<double>(4, 2, seed: 7);
+        var data = Enumerable.Range(0, 2 * 5 * 4).Select(i => Math.Sin(0.3 + (0.75 * i))).ToArray();
+        var a = attention.Forward(new Tensor<double>(new[] { 10, 4 }, new Vector<double>(data)), 2, 5).ToArray();
+        var changed = (double[])data.Clone();
+        for (int f = 0; f < 4; f++) { changed[(4 * 4) + f] += 1.0; changed[(9 * 4) + f] -= 1.0; }
+        var b = attention.Forward(new Tensor<double>(new[] { 10, 4 }, new Vector<double>(changed)), 2, 5).ToArray();
+
+        for (int batch = 0; batch < 2; batch++)
+        {
+            for (int row = 0; row < 4; row++)
+                for (int f = 0; f < 4; f++)
+                    Assert.Equal(a[(((batch * 5) + row) * 4) + f], b[(((batch * 5) + row) * 4) + f], 12);
+            Assert.True(Enumerable.Range(0, 4).Any(f => Math.Abs(a[(((batch * 5) + 4) * 4) + f] - b[(((batch * 5) + 4) * 4) + f]) > 1e-9));
+        }
     }
 }
