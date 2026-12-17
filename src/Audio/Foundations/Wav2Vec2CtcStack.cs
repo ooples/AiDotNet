@@ -64,8 +64,10 @@ internal sealed class Wav2Vec2CtcStack<T>
         {
             var padded = new Tensor<T>(waveform.Rank == 1 ? new[] { field } : new[] { waveform.Shape[0], field });
             int length = waveform.Shape[^1], rows = waveform.Rank == 1 ? 1 : waveform.Shape[0];
+            var source = waveform.Contiguous().AsSpan();
+            var target = padded.AsWritableSpan();
             for (int r = 0; r < rows; r++)
-                for (int i = 0; i < length; i++) padded[r * field + i] = waveform[r * length + i];
+                source.Slice(r * length, length).CopyTo(target.Slice(r * field, length));
             waveform = padded;
         }
 

@@ -396,8 +396,9 @@ public partial class Pheme<T> : TtsModelBase<T>, ITtsModel<T>
                 throw new ArgumentException($"Expected codec tokens [frames, {codebooks}].", nameof(sample));
             int frames = tokens.Shape[0];
             var codes = new int[codebooks, frames];
+            var values = ConversionsHelper.ToDoubles<T>(tokens.ToArray());
             for (int f = 0; f < frames; f++)
-                for (int q = 0; q < codebooks; q++) codes[q, f] = (int)Math.Round(NumOps.ToDouble(tokens[f, q]));
+                for (int q = 0; q < codebooks; q++) codes[q, f] = (int)Math.Round(values[f * codebooks + q]);
             return codes;
         }
         var audio = sample.Audio ?? throw new ArgumentException("Pheme trains on codec tokens or the recording.", nameof(sample));
@@ -410,23 +411,25 @@ public partial class Pheme<T> : TtsModelBase<T>, ITtsModel<T>
     {
         var encoder = _speakerEncoder ?? throw new InvalidOperationException("This Pheme has no speaker embedding.");
         int samples = recording.Length;
+        var audio = ConversionsHelper.ToDoubles<T>(recording.ToArray());
         double peak = 0;
-        for (int i = 0; i < samples; i++) peak = Math.Max(peak, Math.Abs(NumOps.ToDouble(recording[i])));
-        var waveform = new Tensor<T>(new[] { 1, 1, samples });
+        for (int i = 0; i < samples; i++) peak = Math.Max(peak, Math.Abs(audio[i]));
         double scale = peak > 0 ? 0.95 / peak : 0;
-        for (int i = 0; i < samples; i++) waveform[0, 0, i] = NumOps.FromDouble(NumOps.ToDouble(recording[i]) * scale);
+        for (int i = 0; i < samples; i++) audio[i] *= scale;
+        var waveform = new Tensor<T>(ConversionsHelper.FromDoubles<T>(audio), new[] { 1, 1, samples });
         bool wasTraining = IsTrainingMode;
         foreach (var layer in _speakerLayers) layer.SetTrainingMode(false);
         try
         {
             using var _ = new NoGradScope<T>();
             var embedding = encoder.Forward(waveform);                                                       // [1, 512]
+            var values = ConversionsHelper.ToDoubles<T>(embedding.ToArray());
             double norm = 0;
-            for (int i = 0; i < embedding.Length; i++) norm += Math.Pow(NumOps.ToDouble(embedding[i]), 2);
+            for (int i = 0; i < values.Length; i++) norm += Math.Pow(values[i], 2);
             norm = Math.Max(Math.Sqrt(norm), 1e-12);
-            var normalized = new Tensor<T>(new[] { SpeakerEmbeddingDim });
-            for (int i = 0; i < SpeakerEmbeddingDim; i++) normalized[i] = NumOps.FromDouble(NumOps.ToDouble(embedding[i]) / norm);
-            return normalized;
+            var unit = new double[SpeakerEmbeddingDim];
+            for (int i = 0; i < SpeakerEmbeddingDim; i++) unit[i] = values[i] / norm;
+            return new Tensor<T>(ConversionsHelper.FromDoubles<T>(unit), new[] { SpeakerEmbeddingDim });
         }
         finally
         {
@@ -613,7 +616,7 @@ public partial class Pheme<T> : TtsModelBase<T>, ITtsModel<T>
     // <bos> spkr_1 prompt-phonemes _ text-phonemes <eos>.
     private Tensor<T> JoinPrompt(Tensor<T> input, Tensor<T>? promptTokens)
     {
-        var ids = Enumerable.Range(0, input.Length).Select(i => (int)Math.Round(NumOps.ToDouble(input[i]))).ToList();
+        var ids = ConversionsHelper.ToDoubles<T>(input.ToArray()).Select(v => (int)Math.Round(v)).ToList();
         if (ids.Any(id => id < 0 || id >= _tokens.Length))
             throw new ArgumentOutOfRangeException(nameof(input), $"Pheme's token ids lie in [0, {_tokens.Length}).");
         if (ids.Count < 2 || ids[0] != BeginToken || ids[1] != Speaker1Token)
@@ -621,7 +624,7 @@ public partial class Pheme<T> : TtsModelBase<T>, ITtsModel<T>
         if (ids[ids.Count - 1] != EndToken) ids.Add(EndToken);
         if (promptTokens is not null && promptTokens.Length > 0)
         {
-            var prompt = Enumerable.Range(0, promptTokens.Length).Select(i => (int)Math.Round(NumOps.ToDouble(promptTokens[i]))).ToList();
+            var prompt = ConversionsHelper.ToDoubles<T>(promptTokens.ToArray()).Select(v => (int)Math.Round(v)).ToList();
             prompt.Add(_tokenIds["_"]);
             ids.InsertRange(2, prompt);
         }

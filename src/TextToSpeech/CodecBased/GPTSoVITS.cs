@@ -355,10 +355,11 @@ public partial class GPTSoVITS<T> : TtsModelBase<T>
         }
         int width = Bert.Configuration.Hidden;
         var rows = new List<double[]>();
+        int stride = hidden.Shape[2];
+        var states = ConversionsHelper.ToDoubles<T>(hidden.ToArray());
         for (int i = 0; i < wordToPhones.Count; i++)
         {
-            var row = new double[width];
-            for (int h = 0; h < width; h++) row[h] = Ops.ToDouble(hidden[0, i + 1, h]);
+            var row = states.AsSpan((i + 1) * stride, width).ToArray();
             for (int r = 0; r < wordToPhones[i]; r++) rows.Add(row);
         }
         return rows.ToArray();
@@ -367,18 +368,17 @@ public partial class GPTSoVITS<T> : TtsModelBase<T>
     private Tensor<T> BertTensor(IReadOnlyList<double[]> rows)
     {
         int width = _options.BertHidden;
-        var t = new Tensor<T>(new[] { rows.Count, width });
-        for (int i = 0; i < rows.Count; i++)
-            for (int h = 0; h < width; h++) t[i, h] = Ops.FromDouble(rows[i][h]);
-        return t;
+        var values = new double[rows.Count * width];
+        for (int i = 0; i < rows.Count; i++) Array.Copy(rows[i], 0, values, i * width, width);
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), new[] { rows.Count, width });
     }
 
     // ---------------------------------------------------------------- audio features
 
-    private static double[] Doubles(Tensor<T> audio) => audio.ToArray().Select(v => Ops.ToDouble(v)).ToArray();
+    private static double[] Doubles(Tensor<T> audio) => ConversionsHelper.ToDoubles<T>(audio.ToArray());
 
     private static Tensor<T> Wave(IReadOnlyList<double> samples) =>
-        new(new[] { samples.Count }, new Vector<T>(samples.Select(v => Ops.FromDouble(v)).ToArray()));
+        new(new[] { samples.Count }, Vector<T>.Wrap(ConversionsHelper.FromDoubles<T>(samples.ToArray())));
 
     // torchaudio's Resample (get_spepc, the v3+ reference mel, 2-get-sv) — the release's default resampler.
     private Tensor<T> ResampleTorchaudio(double[] samples, int from, int to) =>
@@ -630,9 +630,11 @@ public partial class GPTSoVITS<T> : TtsModelBase<T>
             if (tokens.Count == 0) return Array.Empty<double>();
             Tensor<T> Gaussian(int[] shape)
             {
-                var noise = new Tensor<T>(shape);
-                for (int i = 0; i < noise.Length; i++) noise.SetFlat(i, Ops.FromDouble(AiDotNet.TextToSpeech.Latest.IndexTtsOps.Gaussian(random)));
-                return noise;
+                int count = 1;
+                foreach (int size in shape) count *= size;
+                var draws = new double[count];
+                for (int i = 0; i < count; i++) draws[i] = AiDotNet.TextToSpeech.Latest.IndexTtsOps.Gaussian(random);
+                return new Tensor<T>(ConversionsHelper.FromDoubles<T>(draws), shape);
             }
             if (!IsCfm)
                 return Doubles(SoVits.Decode(tokens, phones, new[] { prompt.Spectrogram }, IsV2Pro ? new[] { prompt.SpeakerEmbedding } : null,

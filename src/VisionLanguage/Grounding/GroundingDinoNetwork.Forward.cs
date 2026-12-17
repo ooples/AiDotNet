@@ -195,14 +195,14 @@ internal sealed partial class GroundingDinoNetwork<T>
     private Tensor<T> KeyMask(bool[,] allowed, int heads, int n, double blocked)
     {
         int b = allowed.GetLength(0), m = allowed.GetLength(1);
-        var mask = new Tensor<T>(new[] { b * heads, n, m });
+        var maskValues = new T[b * heads * n * m];
         var value = NumOps.FromDouble(blocked);
         for (int i = 0; i < b; i++)
             for (int k = 0; k < m; k++)
                 if (!allowed[i, k])
                     for (int h = 0; h < heads; h++)
-                        for (int q = 0; q < n; q++) mask[i * heads + h, q, k] = value;
-        return mask;
+                        for (int q = 0; q < n; q++) maskValues[((i * heads + h) * n + q) * m + k] = value;
+        return new Tensor<T>(maskValues, new[] { b * heads, n, m });
     }
 
     private static double Finfo => typeof(T) == typeof(float) ? float.MinValue : double.MinValue;
@@ -225,12 +225,13 @@ internal sealed partial class GroundingDinoNetwork<T>
         Tensor<T> locations;
         if (reference.Shape[3] == 2)
         {
-            var normalizer = new Tensor<T>(new[] { 1, 1, 1, levels, 1, 2 });
+            var normalizerValues = new double[levels * 2];
             for (int l = 0; l < levels; l++)
             {
-                normalizer[l * 2] = NumOps.FromDouble(1.0 / shapes[l].W);
-                normalizer[l * 2 + 1] = NumOps.FromDouble(1.0 / shapes[l].H);
+                normalizerValues[l * 2] = 1.0 / shapes[l].W;
+                normalizerValues[l * 2 + 1] = 1.0 / shapes[l].H;
             }
+            var normalizer = new Tensor<T>(ConversionsHelper.FromDoubles<T>(normalizerValues), new[] { 1, 1, 1, levels, 1, 2 });
             locations = _engine.TensorAdd(_engine.TensorBroadcastTo(_engine.Reshape(reference, new[] { b, n, 1, levels, 1, 2 }), locationShape),
                 _engine.TensorMultiply(offsets, _engine.TensorBroadcastTo(normalizer, locationShape)));
         }
@@ -266,16 +267,20 @@ internal sealed partial class GroundingDinoNetwork<T>
     {
         int b = queries.Shape[0], n = queries.Shape[1], l = text.Shape[1], max = Configuration.MaxTextLength;
         var scores = _engine.BatchMatMul(queries, _engine.TensorPermute(text, new[] { 0, 2, 1 }));                 // [B, N, L]
-        var bias = new Tensor<T>(new[] { b, n, l });
-        for (int i = 0; i < b; i++)
-            for (int k = 0; k < l; k++)
-                if (!tokenMask[i, k])
-                    for (int q = 0; q < n; q++) bias[i, q, k] = NumOps.FromDouble(Masked);
+        T masked = NumOps.FromDouble(Masked), one = NumOps.One, zero = NumOps.Zero;
+        var biasValues = new T[b * n * l];
         // A masked token's score is the constant alone (masked_fill), not the similarity plus it.
-        var keep = new Tensor<T>(new[] { b, n, l });
+        var keepValues = new T[b * n * l];
         for (int i = 0; i < b; i++)
             for (int k = 0; k < l; k++)
-                for (int q = 0; q < n; q++) keep[i, q, k] = tokenMask[i, k] ? NumOps.One : NumOps.Zero;
+                for (int q = 0; q < n; q++)
+                {
+                    int at = (i * n + q) * l + k;
+                    keepValues[at] = tokenMask[i, k] ? one : zero;
+                    if (!tokenMask[i, k]) biasValues[at] = masked;
+                }
+        var bias = new Tensor<T>(biasValues, new[] { b, n, l });
+        var keep = new Tensor<T>(keepValues, new[] { b, n, l });
         scores = _engine.TensorAdd(_engine.TensorMultiply(scores, keep), bias);
         if (l == max) return scores;
         var pad = new Tensor<T>(new[] { b, n, max - l });

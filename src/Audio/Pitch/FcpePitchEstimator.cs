@@ -130,9 +130,10 @@ internal sealed class FcpePitchEstimator<T>
     public Tensor<T> Saliences(double[,] mel)
     {
         int frames = mel.GetLength(0);
-        var rows = new Tensor<T>(new[] { frames, Mels });
+        var flat = new double[frames * Mels];
         for (int f = 0; f < frames; f++)
-            for (int m = 0; m < Mels; m++) rows[f, m] = NumOps.FromDouble(mel[f, m]);
+            for (int m = 0; m < Mels; m++) flat[f * Mels + m] = mel[f, m];
+        var rows = new Tensor<T>(ConversionsHelper.FromDoubles<T>(flat), new[] { frames, Mels });
         Tensor<T> Channels(Tensor<T> r) => _engine.Reshape(_engine.TensorTranspose(r), new[] { 1, r.Shape[1], frames });
         Tensor<T> Rows(Tensor<T> c) => _engine.TensorTranspose(_engine.Reshape(c, new[] { c.Shape[1], frames }));
         var h = InputConv1.Forward(Channels(rows));
@@ -158,14 +159,16 @@ internal sealed class FcpePitchEstimator<T>
         Tensor<T> salience;
         using (new NoGradScope<T>()) salience = Saliences(LogMel(audio));
         int frames = salience.Shape[0];
+        int stride = salience.Shape[1];
+        var values = ConversionsHelper.ToDoubles<T>(salience.ToArray());
         var f0 = new double[frames];
         for (int f = 0; f < frames; f++)
         {
             int best = 0;
-            double confident = NumOps.ToDouble(salience[f, 0]);
+            double confident = values[f * stride];
             for (int b = 1; b < Bins; b++)
             {
-                double v = NumOps.ToDouble(salience[f, b]);
+                double v = values[f * stride + b];
                 if (v > confident) { confident = v; best = b; }
             }
             if (confident <= threshold) { f0[f] = 0; continue; }
@@ -173,7 +176,7 @@ internal sealed class FcpePitchEstimator<T>
             for (int o = -4; o <= 4; o++)
             {
                 int b = Math.Min(Bins - 1, Math.Max(0, best + o));
-                double y = NumOps.ToDouble(salience[f, b]);
+                double y = values[f * stride + b];
                 weighted += CentTable[b] * y;
                 total += y;
             }

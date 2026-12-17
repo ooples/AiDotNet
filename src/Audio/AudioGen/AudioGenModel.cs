@@ -1140,14 +1140,15 @@ public partial class AudioGenModel<T> : AudioNeuralNetworkBase<T>, IAudioGenerat
     {
         int vocabSize = _codebookSize;
         var scaledLogits = new double[vocabSize];
-
-        for (int i = 0; i < vocabSize; i++)
+        int available = Math.Max(0, Math.Min(vocabSize, logits.Length - codebook * vocabSize));
+        if (available > 0)
         {
-            int idx = codebook * vocabSize + i;
-            if (idx < logits.Length)
-            {
-                scaledLogits[i] = NumOps.ToDouble(logits[idx]) / _temperature;
-            }
+            ConversionsHelper.ToDoubles<T>(logits.ToArray().AsSpan(codebook * vocabSize, available), scaledLogits);
+        }
+
+        for (int i = 0; i < available; i++)
+        {
+            scaledLogits[i] /= _temperature;
         }
 
         // Apply top-k filtering

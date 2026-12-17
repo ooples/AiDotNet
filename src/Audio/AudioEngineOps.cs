@@ -727,6 +727,28 @@ internal static class AudioEngineOps
     }
 
     /// <summary>
+    /// The volume-weighted remix shared by the source separators: a <c>[longest source]</c> tensor summing each
+    /// source times its volume (1 when <paramref name="volumes"/> has none). A source of the output's length and
+    /// rank is added whole; any other source adds its first min(source, output) samples (<see cref="AddPrefix{T}"/>).
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("One volume conversion per source; the per-sample work runs in engine ops.")]
+    internal static Tensor<T> Remix<T>(IEngine engine, AiDotNet.Interfaces.SourceSeparationResult<T> separation, IReadOnlyDictionary<string, double> volumes)
+    {
+        var ops = MathHelper.GetNumericOperations<T>();
+        int length = 0;
+        foreach (var source in separation.Sources.Values) if (source.Length > length) length = source.Length;
+        var output = new Tensor<T>([length]);
+        foreach (var kvp in separation.Sources)
+        {
+            var scaled = engine.TensorMultiplyScalar(kvp.Value, ops.FromDouble(volumes.TryGetValue(kvp.Key, out var v) ? v : 1.0));
+            output = kvp.Value.Length == output.Length && kvp.Value.Rank == output.Rank
+                ? engine.TensorAdd(output, scaled)
+                : AddPrefix(engine, output, scaled);
+        }
+        return output;
+    }
+
+    /// <summary>
     /// A fresh <c>[frames, bins]</c> tensor holding <c>source[f * stride + offset + b]</c> (row-major).
     /// An element is read when that index is below <c>|source|</c>, or, with
     /// <paramref name="rowZeroBound"/>, when <c>offset + b</c> is (a later row then reading past the end

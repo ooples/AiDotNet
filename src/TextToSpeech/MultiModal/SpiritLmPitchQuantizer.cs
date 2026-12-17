@@ -141,15 +141,17 @@ internal sealed class SpiritLmPitchQuantizer<T>
         for (int k = 0; k < codes; k++)
             for (int i = 0; i < width; i++) norms[k] += Codebook[k, i] * Codebook[k, i];
         var result = new int[frames];
+        // latents is [1, width, frames]: element (i, f) sits at i * frames + f.
+        var values = ConversionsHelper.ToDoubles<T>(latents.ToArray().AsSpan(0, width * frames));
         for (int f = 0; f < frames; f++)
         {
             double xx = 0;
-            for (int i = 0; i < width; i++) { double v = NumOps.ToDouble(latents[0, i, f]); xx += v * v; }
+            for (int i = 0; i < width; i++) { double v = values[i * frames + f]; xx += v * v; }
             double best = double.PositiveInfinity;
             for (int k = 0; k < codes; k++)
             {
                 double dot = 0;
-                for (int i = 0; i < width; i++) dot += NumOps.ToDouble(latents[0, i, f]) * Codebook[k, i];
+                for (int i = 0; i < width; i++) dot += values[i * frames + f] * Codebook[k, i];
                 double distance = xx - 2 * dot + norms[k];
                 if (distance < best) { best = distance; result[f] = k; }
             }
@@ -163,10 +165,10 @@ internal sealed class SpiritLmPitchQuantizer<T>
         var z = Encode(x);
         var codes = Nearest(z);
         int width = z.Shape[1], frames = z.Shape[2];
-        var quantized = new Tensor<T>(new[] { 1, width, frames });
+        var flat = new double[width * frames];
         for (int f = 0; f < frames; f++)
-            for (int i = 0; i < width; i++) quantized[0, i, f] = NumOps.FromDouble(Codebook[codes[f], i]);
-        return Decode(quantized);
+            for (int i = 0; i < width; i++) flat[i * frames + f] = Codebook[codes[f], i];
+        return Decode(new Tensor<T>(ConversionsHelper.FromDoubles<T>(flat), new[] { 1, width, frames }));
     }
 
     /// <summary>The pitch tokens of an F0 track and its voicing at 200 frames a second.</summary>
@@ -177,13 +179,14 @@ internal sealed class SpiritLmPitchQuantizer<T>
     {
         if (f0.Count != voiced.Count) throw new ArgumentException("The F0 and voicing tracks differ in length.");
         if (f0.Count < 1 << Configuration.Downsamplings) throw new ArgumentException($"{f0.Count} frames make no pitch token.", nameof(f0));
-        var x = new Tensor<T>(new[] { 1, 2, f0.Count });
-        for (int t = 0; t < f0.Count; t++)
+        int frames = f0.Count;
+        var values = new double[2 * frames];
+        for (int t = 0; t < frames; t++)
         {
-            x[0, 0, t] = NumOps.FromDouble(f0[t]);
-            x[0, 1, t] = NumOps.FromDouble(voiced[t]);
+            values[t] = f0[t];
+            values[frames + t] = voiced[t];
         }
-        return x;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), new[] { 1, 2, frames });
     }
 
     /// <summary>
@@ -213,12 +216,10 @@ internal sealed class SpiritLmPitchQuantizer<T>
         var straight = _engine.TensorAdd(z, _engine.StopGradient(difference));
         var reconstruction = Decode(straight);
         int length = Math.Min(reconstruction.Shape[2], x.Shape[2]);
-        var weights = new Tensor<T>(new[] { 1, 2, length });
-        for (int t = 0; t < length; t++)
-        {
-            weights[0, 0, t] = NumOps.One;
-            weights[0, 1, t] = NumOps.FromDouble(c.VoicingScale);
-        }
+        var weightValues = new T[2 * length];
+        weightValues.AsSpan(0, length).Fill(NumOps.One);
+        weightValues.AsSpan(length, length).Fill(NumOps.FromDouble(c.VoicingScale));
+        var weights = new Tensor<T>(weightValues, new[] { 1, 2, length });
         var error = _engine.TensorMultiply(_engine.TensorAbs(_engine.TensorSubtract(
             _engine.TensorSlice(reconstruction, new[] { 0, 0, 0 }, new[] { 1, 2, length }),
             _engine.TensorSlice(x, new[] { 0, 0, 0 }, new[] { 1, 2, length }))), weights);
@@ -246,10 +247,11 @@ internal sealed class SpiritLmPitchQuantizer<T>
     {
         int width = z.Shape[1], frames = z.Shape[2];
         var rows = new double[frames][];
+        var values = ConversionsHelper.ToDoubles<T>(z.ToArray().AsSpan(0, width * frames));
         for (int f = 0; f < frames; f++)
         {
             rows[f] = new double[width];
-            for (int i = 0; i < width; i++) rows[f][i] = NumOps.ToDouble(z[0, i, f]);
+            for (int i = 0; i < width; i++) rows[f][i] = values[i * frames + f];
         }
         return rows;
     }
@@ -341,35 +343,37 @@ internal sealed class SpiritLmPitchQuantizer<T>
         int count = Configuration.Codes, width = Configuration.LatentDim;
         state.DeclareDoubleVector(name + ".Codebook", () =>
         {
-            var flat = new Vector<double>(count * width + 1);
+            var flat = new double[count * width + 1];
             for (int k = 0; k < count; k++)
                 for (int i = 0; i < width; i++) flat[k * width + i] = Codebook[k, i];
             flat[count * width] = CodebookInitialized ? 1 : 0;
-            return flat;
+            return Vector<double>.Wrap(flat);
         }, flat =>
         {
             if (flat is null) return;
             if (flat.Length != count * width + 1) throw new InvalidDataException($"State '{name}.Codebook' holds {flat.Length} values.");
+            var stored = flat.AsSpan();
             var codebook = new double[count, width];
             for (int k = 0; k < count; k++)
-                for (int i = 0; i < width; i++) codebook[k, i] = flat[k * width + i];
+                for (int i = 0; i < width; i++) codebook[k, i] = stored[k * width + i];
             Codebook = codebook;
-            CodebookInitialized = flat[count * width] != 0;
+            CodebookInitialized = stored[count * width] != 0;
         });
         state.DeclareDoubleVector(name + ".Averages", () =>
         {
             if (_codeSum is null || _codeCount is null) return null;
-            var flat = new Vector<double>(_codeSum.Length + _codeCount.Length);
-            for (int i = 0; i < _codeSum.Length; i++) flat[i] = _codeSum[i];
-            for (int i = 0; i < _codeCount.Length; i++) flat[_codeSum.Length + i] = _codeCount[i];
-            return flat;
+            var flat = new double[_codeSum.Length + _codeCount.Length];
+            _codeSum.CopyTo(flat, 0);
+            _codeCount.CopyTo(flat, _codeSum.Length);
+            return Vector<double>.Wrap(flat);
         }, flat =>
         {
             if (flat is null) { _codeSum = null; _codeCount = null; return; }
             _codeSum = new double[count * width];
             _codeCount = new double[count];
-            for (int i = 0; i < _codeSum.Length; i++) _codeSum[i] = flat[i];
-            for (int i = 0; i < _codeCount.Length; i++) _codeCount[i] = flat[_codeSum.Length + i];
+            var stored = flat.AsSpan();
+            stored.Slice(0, _codeSum.Length).CopyTo(_codeSum);
+            stored.Slice(_codeSum.Length, _codeCount.Length).CopyTo(_codeCount);
         });
     }
 

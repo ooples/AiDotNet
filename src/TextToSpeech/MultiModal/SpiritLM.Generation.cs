@@ -162,8 +162,7 @@ public partial class SpiritLM<T>
                 if (pieces - promptUnits < 25) continue;
                 var audio = Speak(chunk);
                 int cut = (int)Math.Ceiling(audio.Length * ((double)promptUnits / pieces));
-                var kept = new Tensor<T>(new[] { audio.Length - cut });
-                for (int s = 0; s < kept.Length; s++) kept[s] = audio[cut + s];
+                var kept = new Tensor<T>(audio.ToArray().AsSpan(cut).ToArray(), new[] { audio.Length - cut });
                 results.Add(new SpiritLmContent<T> { SpeechTokens = chunk, Audio = kept });
             }
             else
@@ -201,9 +200,10 @@ public partial class SpiritLM<T>
     private int[] TokenIds(Tensor<T> tensor, string name)
     {
         var ids = new int[tensor.Length];
+        var values = ConversionsHelper.ToDoubles<T>(tensor.ToArray());
         for (int i = 0; i < ids.Length; i++)
         {
-            ids[i] = (int)Math.Round(Ops.ToDouble(tensor.GetFlat(i)));
+            ids[i] = (int)Math.Round(values[i]);
             if (ids[i] < 0 || ids[i] >= _options.VocabSize) throw new ArgumentOutOfRangeException(name, $"Token ids lie in [0, {_options.VocabSize}).");
         }
         return ids;

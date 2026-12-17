@@ -114,6 +114,11 @@ public static class ModelLoader
         var readPayload = StreamingModelPersistence.SelectReader(
             instance, instance is IStreamingModelSerializer streaming ? (Action<Stream>)streaming.Deserialize : null);
 
+        using (var digestWindow = new PayloadWindowStream(file, info.HeaderLength, info.PayloadLength))
+        {
+            ModelFileHeader.VerifyPayloadDigest(info, digestWindow);
+        }
+
         using (var payload = new PayloadWindowStream(file, info.HeaderLength, info.PayloadLength))
         using (ModelPersistenceGuard.InternalOperation())
         using (AiDotNet.NeuralNetworks.SerializedArchitectureAdoption.Begin())
@@ -264,6 +269,25 @@ public static class ModelLoader
         DynamicShapeInfo? dynamicShapeInfo = null,
         byte[]? decryptionToken = null)
     {
+        SaveEncryptedWithMetadata(model, filePath, licenseKey, inputShape, outputShape, format, dynamicShapeInfo,
+            decryptionToken, metadata: null);
+    }
+
+    /// <summary>
+    /// Saves a model as an encrypted AIMF file whose header carries <paramref name="metadata"/> (the producer only
+    /// when null).
+    /// </summary>
+    internal static void SaveEncryptedWithMetadata(
+        IModelSerializer model,
+        string filePath,
+        string licenseKey,
+        int[] inputShape,
+        int[] outputShape,
+        SerializationFormat format,
+        DynamicShapeInfo? dynamicShapeInfo,
+        byte[]? decryptionToken,
+        ModelFileMetadata? metadata)
+    {
         if (model is null)
         {
             throw new ArgumentNullException(nameof(model));
@@ -332,7 +356,8 @@ public static class ModelLoader
             encrypted.Nonce,
             encrypted.Tag,
             scheme,
-            dynamicShapeInfo);
+            dynamicShapeInfo,
+            metadata);
 
         string? directory = Path.GetDirectoryName(filePath);
         if (directory is not null && !Directory.Exists(directory))
