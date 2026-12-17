@@ -167,6 +167,15 @@ public static class ModelStateEnvelope
                     else state.ReadBeforeParameters(reader);
                 }
             }
+            else
+            {
+                // A payload older than every declared entry still owes its absent resets and layout migrations.
+                state?.RestoreAbsent(restoreAfterParameters);
+            }
+        }
+        else
+        {
+            state?.RestoreAbsent(restoreAfterParameters);
         }
 
         payload.Position = 0;
@@ -262,20 +271,27 @@ public static class ModelStateEnvelope
     internal static byte[] ExtractOwnedAfterParameters<T>(ModelStateRegistry<T> state, byte[] payload)
         => Extract(state, payload, restoreAfterParameters: true);
 
+    private static byte[] WithoutBlock<T>(ModelStateRegistry<T> state, byte[] payload, bool? restoreAfterParameters)
+    {
+        state?.RestoreAbsent(restoreAfterParameters);
+        return payload;
+    }
+
     private static byte[] Extract<T>(
         ModelStateRegistry<T> state,
         byte[] payload,
         bool? restoreAfterParameters)
     {
         if (payload is null) throw new ArgumentNullException(nameof(payload));
-        if (payload.Length < TrailerLength) return payload;
+        // A payload older than every declared entry carries no block, and still owes its layout migrations.
+        if (payload.Length < TrailerLength) return WithoutBlock(state, payload, restoreAfterParameters);
 
         int magic = BitConverter.ToInt32(payload, payload.Length - sizeof(int));
-        if (magic != Magic) return payload;
+        if (magic != Magic) return WithoutBlock(state, payload, restoreAfterParameters);
 
         int blockLength = BitConverter.ToInt32(payload, payload.Length - TrailerLength);
         int innerLength = payload.Length - TrailerLength - blockLength;
-        if (blockLength < 0 || innerLength < 0) return payload;
+        if (blockLength < 0 || innerLength < 0) return WithoutBlock(state, payload, restoreAfterParameters);
 
         if (state is not null && state.Count > 0)
         {
@@ -404,6 +420,17 @@ public sealed class ModelStateRegistry<T>
         public bool ReadOnly;
         // Every payload of the current format carries it; one without it is rejected on load.
         public bool Required;
+        // Installs the entry's meaning when a payload lacks it (a checkpoint written before it was declared). Runs in
+        // the after-parameters phase only; null for entries that simply keep their current value.
+        public Action? OnAbsent;
+        // An after-parameters entry whose bytes are also staged (validated, then discarded) in the before-parameters
+        // phase, so a malformed entry rejects the load before the flat parameter vector is installed. Only the commit
+        // (for example a layout migration) waits for the parameters.
+        public bool ValidateBeforeParameters;
+        // Resets the member to its absent value when a payload lacks the entry, so a restore never keeps this
+        // instance's previous value for state the checkpoint does not carry. Runs before every other commit of the
+        // phase that restores the entry, so migrations see the payload's state rather than the instance's.
+        public Action? ResetWhenAbsent;
     }
 
     /// <summary>
@@ -726,6 +753,98 @@ public sealed class ModelStateRegistry<T>
     {
         if (restore is null) throw new ArgumentNullException(nameof(restore));
         Add(name, _ => { }, _ => new FallibleCommit(restore).Run);
+    }
+
+    /// <summary>
+    /// Declares the version of a model's persisted layout, and the migration that maps a checkpoint of an older layout
+    /// onto the current one.
+    /// </summary>
+    /// <param name="name">A stable name, unique within the model.</param>
+    /// <param name="currentVersion">The layout this version writes; at least 1.</param>
+    /// <param name="migrate">
+    /// Receives the layout the checkpoint was saved with and maps it onto the current one; a no-op when it equals
+    /// <paramref name="currentVersion"/>. Checkpoints written before the version was declared carry no entry and
+    /// report version 0.
+    /// </param>
+    /// <remarks>
+    /// The migration runs after the flat parameter vector has been restored, so it can reorder restored values. A
+    /// checkpoint from a newer, unknown layout is refused with an <see cref="InvalidDataException"/> naming both
+    /// versions, rather than being read under the wrong layout.
+    /// </remarks>
+    internal void DeclareLayoutVersion(string name, int currentVersion, Action<int> migrate)
+    {
+        if (migrate is null) throw new ArgumentNullException(nameof(migrate));
+        if (currentVersion < 1)
+            throw new ArgumentOutOfRangeException(nameof(currentVersion), "The current layout version must be at least 1.");
+
+        Add(name,
+            w => w.Write(currentVersion),
+            r =>
+            {
+                int saved = r.ReadInt32();
+                if (saved < 0 || saved > currentVersion)
+                {
+                    throw new InvalidDataException(
+                        $"State '{name}': this checkpoint uses layout version {saved}, and this version reads layout " +
+                        $"versions 0 to {currentVersion}. Load it with the library version that saved it.");
+                }
+
+                return new FallibleCommit(() => migrate(saved)).Run;
+            },
+            restoreAfterParameters: true);
+        _entries[_entries.Count - 1].OnAbsent = new FallibleCommit(() => migrate(0)).Run;
+        // The version bytes are checked before the parameters are replaced, so a malformed or unknown-version entry
+        // leaves the model untouched; only the migration itself runs after the parameters.
+        _entries[_entries.Count - 1].ValidateBeforeParameters = true;
+    }
+
+    /// <summary>
+    /// Runs the absent-entry migrations of a payload that has no declared-state block at all, so a checkpoint written
+    /// before any state was declared is migrated like one whose block lacks the entry.
+    /// </summary>
+    internal void RestoreAbsentAfterParameters() => RestoreAbsent(restoreAfterParameters: null);
+
+    /// <summary>
+    /// Applies a payload without any declared-state block to one restore phase: every entry of that phase is absent,
+    /// so its reset runs, and (outside the before-parameters phase) the absent-entry migrations run after the resets.
+    /// </summary>
+    /// <param name="restoreAfterParameters">The phase: null for a single-phase restore.</param>
+    internal void RestoreAbsent(bool? restoreAfterParameters)
+    {
+        foreach (var entry in _entries)
+        {
+            if (entry.ResetWhenAbsent is not null && InPhase(entry, restoreAfterParameters)) entry.ResetWhenAbsent();
+        }
+
+        if (restoreAfterParameters == false) return;
+        foreach (var entry in _entries)
+        {
+            if (entry.RestoreAfterParameters && entry.OnAbsent is not null) entry.OnAbsent();
+        }
+    }
+
+    private static bool InPhase(Entry entry, bool? restoreAfterParameters)
+        => !restoreAfterParameters.HasValue || entry.RestoreAfterParameters == restoreAfterParameters.Value;
+
+    /// <summary>
+    /// Resets an already-declared member to its absent value whenever a payload lacks its entry, before anything
+    /// else of that restore is applied. Without it a checkpoint written before the entry existed keeps the restoring
+    /// instance's previous value (for example subsets from an earlier fit), and a migration cannot tell that the
+    /// payload never provided it.
+    /// </summary>
+    /// <param name="name">The name the entry was declared under.</param>
+    /// <param name="reset">Installs the member's absent value.</param>
+    internal void ResetWhenAbsent(string name, Action reset)
+    {
+        if (reset is null) throw new ArgumentNullException(nameof(reset));
+        foreach (var entry in _entries)
+        {
+            if (!string.Equals(entry.Name, name, StringComparison.Ordinal)) continue;
+            entry.ResetWhenAbsent = reset;
+            return;
+        }
+
+        throw new ArgumentException($"State '{name}' is not declared on this model.", nameof(name));
     }
 
     /// <summary>
@@ -3169,10 +3288,28 @@ public sealed class ModelStateRegistry<T>
                     throw new InvalidDataException($"State '{name}' is truncated: expected {length} bytes, got {bytes.Length}.");
                 present.Add(name);
 
-                if (!byName.TryGetValue(name, out var entry)
-                    || (restoreAfterParameters.HasValue
-                        && entry.RestoreAfterParameters != restoreAfterParameters.Value))
+                if (!byName.TryGetValue(name, out var entry)) continue;
+                if (restoreAfterParameters.HasValue && entry.RestoreAfterParameters != restoreAfterParameters.Value)
                 {
+                    if (restoreAfterParameters.Value == false && entry.ValidateBeforeParameters)
+                    {
+                        // Validate now, install later: the staged commit is discarded, and the after-parameters
+                        // phase stages the same bytes again.
+                        using var validationBuffer = new MemoryStream(bytes);
+                        using var validationReader = new BinaryReader(validationBuffer, System.Text.Encoding.UTF8, leaveOpen: true);
+                        Action validated;
+                        try
+                        {
+                            validated = entry.Stage(validationReader);
+                        }
+                        catch (EndOfStreamException ex)
+                        {
+                            throw new InvalidDataException($"State '{name}' is truncated: {length} bytes cannot hold its value.", ex);
+                        }
+
+                        (validated.Target as IDisposable)?.Dispose();
+                    }
+
                     continue;
                 }
 
@@ -3189,6 +3326,30 @@ public sealed class ModelStateRegistry<T>
                     $"State '{entry.Name}' is required but missing from the payload: it was not written by this " +
                     "version of the model. Refit the model and save it again.");
             }
+
+            // Entries the payload predates install their absent meaning (a layout-version migration), after every
+            // staged entry. Never in the before-parameters phase: the migration may rewrite restored parameters,
+            // which exist only after it (a single-phase read restores everything, so it runs there too).
+            if (restoreAfterParameters != false)
+            {
+                foreach (var entry in _entries)
+                {
+                    if (entry.OnAbsent is null || !entry.RestoreAfterParameters || present.Contains(entry.Name)) continue;
+                    commits.Add(entry.OnAbsent);
+                }
+            }
+
+            // Members the payload does not carry go back to their absent value first, ahead of every commit of the
+            // phase, so nothing restored after them (a migration above all) reads the instance's previous value.
+            var resets = new List<Action>();
+            foreach (var entry in _entries)
+            {
+                if (entry.ResetWhenAbsent is null || present.Contains(entry.Name) || !InPhase(entry, restoreAfterParameters))
+                    continue;
+                resets.Add(entry.ResetWhenAbsent);
+            }
+
+            commits.InsertRange(0, resets);
         }
         catch
         {

@@ -96,7 +96,7 @@ public class ClassicalTimeSeriesIssue2969Tests
     public async Task UnobservedComponents_ForecastsTheSameAfterASerializationRoundTrip()
     {
         await Task.Yield();
-        var logAirline = new Vector<double>(Airline120.Select(Math.Log).ToArray());
+        var logAirline = new Vector<double>(Airline120.Select(x => Math.Log(x)).ToArray());
         var timeIndex = new Matrix<double>(Airline120.Length, 1);
         for (int t = 0; t < Airline120.Length; t++) timeIndex[t, 0] = t;
 

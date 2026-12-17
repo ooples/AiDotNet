@@ -589,13 +589,25 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     {
         TapeClipNormThreadCache.LastPostClipNormSq = null;
         if (maxNorm <= 0.0 || double.IsNaN(maxNorm) || double.IsInfinity(maxNorm)) return;
-        var grads = ClippableGradients(context);
+        // The same clippable set ApplyTapeGlobalNormGradientClipping uses: every non-empty dense gradient plus the
+        // values of each sparse embedding gradient (duplicate-row sparse gradients are materialized into the dense
+        // map by the collector), so the deferred device norm and the host fallback clip the same tensors.
+        CollectSparseClippableGradients(context, out var sparseValues);
 
         if (typeof(T) == typeof(float)
             && AiDotNetEngine.Current is AiDotNet.Tensors.Engines.DirectGpuTensorEngine
-            && AnyGradientHasPendingGpuData(grads))
+            && (AnyTapeGradientHasPendingGpuData(context)
+                || (sparseValues is not null && AnyGradientHasPendingGpuData(sparseValues))))
         {
-            var deviceGrads = grads.ConvertAll(g => (Tensor<float>)(object)g);
+            var deviceGrads = new List<Tensor<float>>(context.Gradients.Count + (sparseValues?.Count ?? 0));
+            foreach (var kvp in context.Gradients)
+                if (kvp.Value is { Length: > 0 } g) deviceGrads.Add((Tensor<float>)(object)g);
+            if (sparseValues is not null)
+            {
+                for (int i = 0; i < sparseValues.Count; i++)
+                    deviceGrads.Add((Tensor<float>)(object)sparseValues[i]);
+            }
+
             var deviceNorm = AiDotNet.Tensors.Engines.Gpu.GpuOptimizer.TryClipGradNorm(deviceGrads, maxNorm);
             if (deviceNorm is not null)
             {

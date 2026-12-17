@@ -2,6 +2,7 @@ using System;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.PhysicsInformed.Interfaces;
+using AiDotNet.PhysicsInformed.Options;
 using AiDotNet.Tensors.LinearAlgebra;
 
 namespace AiDotNet.PhysicsInformed.PDEs
@@ -46,96 +47,54 @@ namespace AiDotNet.PhysicsInformed.PDEs
     public class AdvectionDiffusionEquation<T> : PDESpecificationBase<T>, IPDEResidualGradient<T>
     {
         private readonly T _diffusionCoeff;
-        private readonly T _velocityX;
-        private readonly T _velocityY;
-        private readonly T _sourceterm;
-        private readonly bool _is2D;
+        private readonly T[] _velocity;
+        private readonly T _sourceTerm;
 
         /// <summary>
-        /// Initializes a new instance of the 1D Advection-Diffusion Equation.
+        /// Initializes a new instance of the Advection-Diffusion Equation.
         /// </summary>
-        /// <param name="diffusionCoeff">Diffusion coefficient D (must be non-negative).</param>
-        /// <param name="velocityX">Advection velocity in x-direction.</param>
-        /// <param name="sourceTerm">Source/sink term S (default 0).</param>
-        public AdvectionDiffusionEquation(T diffusionCoeff, T velocityX, T? sourceTerm = default)
+        /// <param name="options">The equation's configuration; null uses the defaults (1D, D = 0.1, v = 1, S = 0).
+        /// The number of <see cref="AdvectionDiffusionOptions{T}.Velocity"/> components sets the spatial
+        /// dimension (1 to 3).</param>
+        /// <exception cref="ArgumentOutOfRangeException">The options fail
+        /// <see cref="AdvectionDiffusionOptions{T}.Validate"/>.</exception>
+        /// <remarks>
+        /// One options-based constructor replaces the former 1D and 2D overloads: with those, the natural 2D call
+        /// <c>(D, vx, vy)</c> bound to the 1D constructor and silently read <c>vy</c> as the source term.
+        /// </remarks>
+        public AdvectionDiffusionEquation(AdvectionDiffusionOptions<T>? options = null)
         {
-            ValidateNonNegative(diffusionCoeff, nameof(diffusionCoeff));
+            options ??= new AdvectionDiffusionOptions<T>();
+            options.Validate();
 
-            _diffusionCoeff = diffusionCoeff;
-            _velocityX = velocityX;
-            _velocityY = NumOps.Zero;
-            _sourceterm = sourceTerm ?? NumOps.Zero;
-            _is2D = false;
+            _diffusionCoeff = options.DiffusionCoefficient;
+            _velocity = (T[])options.Velocity.Clone();
+            _sourceTerm = options.SourceTerm;
         }
 
-        /// <summary>
-        /// Initializes a new instance of the 2D Advection-Diffusion Equation.
-        /// </summary>
-        /// <param name="diffusionCoeff">Diffusion coefficient D (must be non-negative).</param>
-        /// <param name="velocityX">Advection velocity in x-direction.</param>
-        /// <param name="velocityY">Advection velocity in y-direction.</param>
-        /// <param name="sourceTerm">Source/sink term S (default 0).</param>
-        public AdvectionDiffusionEquation(T diffusionCoeff, T velocityX, T velocityY, T? sourceTerm = default)
-        {
-            ValidateNonNegative(diffusionCoeff, nameof(diffusionCoeff));
-
-            _diffusionCoeff = diffusionCoeff;
-            _velocityX = velocityX;
-            _velocityY = velocityY;
-            _sourceterm = sourceTerm ?? NumOps.Zero;
-            _is2D = true;
-        }
-
-        /// <summary>
-        /// Initializes a new instance of the 1D Advection-Diffusion Equation with double parameters.
-        /// </summary>
-        /// <param name="diffusionCoeff">Diffusion coefficient D (default 0.1, must be non-negative).</param>
-        /// <param name="velocityX">Advection velocity in x-direction (default 1.0).</param>
-        /// <param name="sourceTerm">Source/sink term S (default 0).</param>
-        public AdvectionDiffusionEquation(double diffusionCoeff = 0.1, double velocityX = 1.0, double sourceTerm = 0)
-            : this(
-                MathHelper.GetNumericOperations<T>().FromDouble(diffusionCoeff),
-                MathHelper.GetNumericOperations<T>().FromDouble(velocityX),
-                MathHelper.GetNumericOperations<T>().FromDouble(sourceTerm))
-        {
-        }
-
-        /// <summary>
-        /// Initializes a new instance of the 2D Advection-Diffusion Equation with double parameters.
-        /// Note: The velocityY parameter must be specified to use 2D mode.
-        /// </summary>
-        /// <param name="diffusionCoeff">Diffusion coefficient D (must be non-negative).</param>
-        /// <param name="velocityX">Advection velocity in x-direction.</param>
-        /// <param name="velocityY">Advection velocity in y-direction.</param>
-        /// <param name="sourceTerm">Source/sink term S (default 0).</param>
-        public AdvectionDiffusionEquation(double diffusionCoeff, double velocityX, double velocityY, double sourceTerm = 0)
-            : this(
-                MathHelper.GetNumericOperations<T>().FromDouble(diffusionCoeff),
-                MathHelper.GetNumericOperations<T>().FromDouble(velocityX),
-                MathHelper.GetNumericOperations<T>().FromDouble(velocityY),
-                MathHelper.GetNumericOperations<T>().FromDouble(sourceTerm))
-        {
-        }
+        /// <summary>The number of spatial dimensions (the velocity's length); time is the input after them.</summary>
+        private int SpatialDimension => _velocity.Length;
 
         /// <inheritdoc/>
         /// <remarks>The residual c_t + v . grad c - D laplacian c - S.</remarks>
         public override Tensor<T> ComputeTapeResidual(Tensor<T> inputs, Tensor<T> outputs, PDEDerivatives<T> derivatives)
         {
             var e = TapeEngine;
-            int t = _is2D ? 2 : 1;
-            var advection = e.TensorMultiplyScalar(D1(derivatives, 0, 0), _velocityX);
+            int n = SpatialDimension;
+            var advection = e.TensorMultiplyScalar(D1(derivatives, 0, 0), _velocity[0]);
             var laplacian = D2(derivatives, 0, 0, 0);
-            if (_is2D)
+            for (int axis = 1; axis < n; axis++)
             {
-                advection = e.TensorAdd(advection, e.TensorMultiplyScalar(D1(derivatives, 0, 1), _velocityY));
-                laplacian = e.TensorAdd(laplacian, D2(derivatives, 0, 1, 1));
+                advection = e.TensorAdd(advection, e.TensorMultiplyScalar(D1(derivatives, 0, axis), _velocity[axis]));
+                laplacian = e.TensorAdd(laplacian, D2(derivatives, 0, axis, axis));
             }
 
-            var residual = e.TensorSubtract(e.TensorAdd(D1(derivatives, 0, t), advection), e.TensorMultiplyScalar(laplacian, _diffusionCoeff));
-            return e.TensorSubtractScalar(residual, _sourceterm);
+            var residual = e.TensorSubtract(e.TensorAdd(D1(derivatives, 0, n), advection), e.TensorMultiplyScalar(laplacian, _diffusionCoeff));
+            return e.TensorSubtractScalar(residual, _sourceTerm);
         }
 
         /// <inheritdoc/>
+        [AiDotNet.Attributes.ScalarKernel("One collocation point: a loop over at most three spatial axes of a single derivative entry each.")]
         public override T ComputeResidual(Vector<T> inputs, Vector<T> outputs, PDEDerivatives<T> derivatives)
         {
             ValidateSecondDerivatives(derivatives);
@@ -148,91 +107,47 @@ namespace AiDotNet.PhysicsInformed.PDEs
                 throw new InvalidOperationException("Derivatives were null after validation.");
             }
 
-            if (_is2D)
+            // inputs = [x_1, ..., x_n, t], outputs = [c]:  c_t + sum_i v_i c_{x_i} - D sum_i c_{x_i x_i} - S = 0
+            int n = SpatialDimension;
+            T advection = NumOps.Zero;
+            T laplacian = NumOps.Zero;
+            for (int axis = 0; axis < n; axis++)
             {
-                // 2D case: inputs = [x, y, t], outputs = [c]
-                // PDE: ∂c/∂t + vₓ∂c/∂x + vᵧ∂c/∂y - D(∂²c/∂x² + ∂²c/∂y²) - S = 0
-
-                T dcdt = firstDerivs[0, 2]; // ∂c/∂t
-                T dcdx = firstDerivs[0, 0]; // ∂c/∂x
-                T dcdy = firstDerivs[0, 1]; // ∂c/∂y
-                T d2cdx2 = secondDerivs[0, 0, 0]; // ∂²c/∂x²
-                T d2cdy2 = secondDerivs[0, 1, 1]; // ∂²c/∂y²
-
-                // Advection terms
-                T advectionX = NumOps.Multiply(_velocityX, dcdx);
-                T advectionY = NumOps.Multiply(_velocityY, dcdy);
-                T advection = NumOps.Add(advectionX, advectionY);
-
-                // Diffusion term
-                T laplacian = NumOps.Add(d2cdx2, d2cdy2);
-                T diffusion = NumOps.Multiply(_diffusionCoeff, laplacian);
-
-                // Residual: ∂c/∂t + v·∇c - D∇²c - S
-                T residual = NumOps.Subtract(NumOps.Add(dcdt, advection), diffusion);
-                residual = NumOps.Subtract(residual, _sourceterm);
-
-                return residual;
+                advection = NumOps.Add(advection, NumOps.Multiply(_velocity[axis], firstDerivs[0, axis]));
+                laplacian = NumOps.Add(laplacian, secondDerivs[0, axis, axis]);
             }
-            else
-            {
-                // 1D case: inputs = [x, t], outputs = [c]
-                // PDE: ∂c/∂t + vₓ∂c/∂x - D∂²c/∂x² - S = 0
 
-                T dcdt = firstDerivs[0, 1]; // ∂c/∂t
-                T dcdx = firstDerivs[0, 0]; // ∂c/∂x
-                T d2cdx2 = secondDerivs[0, 0, 0]; // ∂²c/∂x²
-
-                // Advection term
-                T advection = NumOps.Multiply(_velocityX, dcdx);
-
-                // Diffusion term
-                T diffusion = NumOps.Multiply(_diffusionCoeff, d2cdx2);
-
-                // Residual: ∂c/∂t + v∂c/∂x - D∂²c/∂x² - S
-                T residual = NumOps.Subtract(NumOps.Add(dcdt, advection), diffusion);
-                residual = NumOps.Subtract(residual, _sourceterm);
-
-                return residual;
-            }
+            T residual = NumOps.Subtract(NumOps.Add(firstDerivs[0, n], advection), NumOps.Multiply(_diffusionCoeff, laplacian));
+            return NumOps.Subtract(residual, _sourceTerm);
         }
 
         /// <inheritdoc/>
+        [AiDotNet.Attributes.ScalarKernel("One collocation point: a loop over at most three spatial axes of a single derivative entry each.")]
         public PDEResidualGradient<T> ComputeResidualGradient(Vector<T> inputs, Vector<T> outputs, PDEDerivatives<T> derivatives)
         {
             ValidateSecondDerivatives(derivatives);
 
             var gradient = CreateGradient();
-
-            if (_is2D)
+            int n = SpatialDimension;
+            gradient.FirstDerivatives[0, n] = NumOps.One; // dR/d(c_t)
+            for (int axis = 0; axis < n; axis++)
             {
-                // 2D gradients
-                gradient.FirstDerivatives[0, 2] = NumOps.One; // ∂R/∂(∂c/∂t)
-                gradient.FirstDerivatives[0, 0] = _velocityX; // ∂R/∂(∂c/∂x)
-                gradient.FirstDerivatives[0, 1] = _velocityY; // ∂R/∂(∂c/∂y)
-                gradient.SecondDerivatives[0, 0, 0] = NumOps.Negate(_diffusionCoeff); // ∂R/∂(∂²c/∂x²)
-                gradient.SecondDerivatives[0, 1, 1] = NumOps.Negate(_diffusionCoeff); // ∂R/∂(∂²c/∂y²)
-            }
-            else
-            {
-                // 1D gradients
-                gradient.FirstDerivatives[0, 1] = NumOps.One; // ∂R/∂(∂c/∂t)
-                gradient.FirstDerivatives[0, 0] = _velocityX; // ∂R/∂(∂c/∂x)
-                gradient.SecondDerivatives[0, 0, 0] = NumOps.Negate(_diffusionCoeff); // ∂R/∂(∂²c/∂x²)
+                gradient.FirstDerivatives[0, axis] = _velocity[axis];                       // dR/d(c_{x_i})
+                gradient.SecondDerivatives[0, axis, axis] = NumOps.Negate(_diffusionCoeff); // dR/d(c_{x_i x_i})
             }
 
             return gradient;
         }
 
         /// <inheritdoc/>
-        public override int InputDimension => _is2D ? 3 : 2; // [x, y, t] or [x, t]
+        public override int InputDimension => SpatialDimension + 1; // [x_1, ..., x_n, t]
 
         /// <inheritdoc/>
         public override int OutputDimension => 1; // [c] - concentration
 
         /// <inheritdoc/>
-        public override string Name => _is2D
-            ? $"2D Advection-Diffusion (D={_diffusionCoeff}, v=({_velocityX},{_velocityY}))"
-            : $"1D Advection-Diffusion (D={_diffusionCoeff}, v={_velocityX})";
+        public override string Name => SpatialDimension == 1
+            ? $"1D Advection-Diffusion (D={_diffusionCoeff}, v={_velocity[0]})"
+            : $"{SpatialDimension}D Advection-Diffusion (D={_diffusionCoeff}, v=({string.Join(",", _velocity)}))";
     }
 }

@@ -91,13 +91,17 @@ internal partial class GatedResidualNetwork<T> : AiDotNet.Interfaces.IParameterS
     /// Forward pass GRN(a) = LayerNorm(a + GLU(η₁)) on a flattened <c>[N, inputSize]</c> batch.
     /// Returns <c>[N, outputSize]</c>. Fully tape-differentiable.
     /// </summary>
-    public Tensor<T> Forward(Tensor<T> input)
+    /// <param name="input">The rows.</param>
+    /// <param name="dropout">Dropout applied to η₁ before the GLU (pytorch-forecasting's <c>GatedLinearUnit</c>
+    /// drops its input), or null for none.</param>
+    public Tensor<T> Forward(Tensor<T> input, Func<Tensor<T>, Tensor<T>>? dropout = null)
     {
         // η₂ = ELU(W₂·a + b₂)
         var eta2 = Engine.ELU(Linear(input, _w2, _b2), 1.0);
 
         // η₁ = W₁·η₂ + b₁
         var eta1 = Linear(eta2, _w1, _b1);
+        if (dropout is not null) eta1 = dropout(eta1);
 
         // GLU(η₁) = σ(W₄·η₁ + b₄) ⊙ (W₅·η₁ + b₅)
         var gate = Engine.Sigmoid(Linear(eta1, _w4, _b4));
