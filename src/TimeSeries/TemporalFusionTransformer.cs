@@ -504,6 +504,7 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
     private const int PredictChunkRows = 256;
 
     /// <inheritdoc />
+    /// <param name="input">A window of the most recent values, oldest first, taken to end where training ended (or where it ends itself, when it is longer); the network reads its last LookbackWindow values. Use <c>Forecast(history, steps)</c> for several steps after a history.</param>
     public override T PredictSingle(Vector<T> input)
     {
         // A window on its own ends where training ended (or where it ends itself, when it is longer).
@@ -511,6 +512,10 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
         int end = Math.Max(_trainingSeries.Length, input.Length);
         return WithTrend(new Vector<T>(new[] { NextStep(WithoutTrend(input, end)) }), end)[0];
     }
+
+    // Predict(lookback, horizon) is Forecast of the lookback: the direct horizon, with the trend of each step's own
+    // time (the base recursion read every slid window as ending where training ended, so the trend stood still).
+    private protected override bool LookbackPredictIsForecast => true;
 
     // The first forecast step after a window that is already in the model's own terms (the fitted trend and
     // season taken out), in the same terms.

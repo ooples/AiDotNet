@@ -1248,7 +1248,7 @@ public class SumOfSquaresDoubleCallSiteTests
         AssertClose(Math.Sqrt(PopulationVariance(series) + 1e-5), (double)Assert.Single(stds), HalfTolerance);
     }
 
-    // FEDformer, ITransformer and PatchTST take their RevIN statistics per feature from a flat input.
+    // FEDformer takes its RevIN statistics per feature from a flat input.
     private static void AssertFeatureStatistics<TModel>(string featureCountField) where TModel : NeuralNetworkBase<Half>
     {
         var series = WideSeries(Count, seed: 39);
@@ -1263,14 +1263,31 @@ public class SumOfSquaresDoubleCallSiteTests
         AssertClose(Math.Sqrt(PopulationVariance(series) + 1e-5), (double)Assert.Single(std.ToArray()), HalfTolerance);
     }
 
+    // ITransformer and PatchTST take their RevIN statistics per (instance, feature) through the shared base helper (#2915).
+    private static void AssertInstanceFeatureStatistics<TModel>(string featureCountField) where TModel : NeuralNetworkBase<Half>
+    {
+        var series = WideSeries(Count, seed: 39);
+        var model = UninitializedHalfNetwork<TModel>();
+        SetPrivate(model, featureCountField, 1);
+
+        // The model's own RevIN forward, so a model that stopped saving either statistic for its reverse step fails here.
+        var normalized = Assert.IsAssignableFrom<Tensor<Half>>(InvokeDeclared(typeof(TModel), model, "ApplyRevIN",
+            new Tensor<Half>(ToHalf(series), new[] { 1, Count, 1 }), true));
+
+        double std = Math.Sqrt(PopulationVariance(series) + 1e-5);
+        AssertClose(Mean(series), (double)Assert.Single(GetPrivate<Tensor<Half>>(model, "_instanceMean").ToArray()), HalfTolerance);
+        AssertClose(std, (double)Assert.Single(GetPrivate<Tensor<Half>>(model, "_instanceStd").ToArray()), HalfTolerance);
+        AssertStandardized(series, normalized.ToArray(), std);
+    }
+
     [Fact]
     public void FEDformer_InstanceStatistics_Half_HaveAFiniteStd() => AssertFeatureStatistics<FEDformer<Half>>("_numFeatures");
 
     [Fact]
-    public void ITransformer_InstanceStatistics_Half_HaveAFiniteStd() => AssertFeatureStatistics<ITransformer<Half>>("_numFeatures");
+    public void ITransformer_InstanceStatistics_Half_HaveAFiniteStd() => AssertInstanceFeatureStatistics<ITransformer<Half>>("_numFeatures");
 
     [Fact]
-    public void PatchTST_InstanceStatistics_Half_HaveAFiniteStd() => AssertFeatureStatistics<PatchTST<Half>>("_baseNumFeatures");
+    public void PatchTST_InstanceStatistics_Half_HaveAFiniteStd() => AssertInstanceFeatureStatistics<PatchTST<Half>>("_baseNumFeatures");
 
     [Fact]
     public void FinancialPreprocessor_NormalizeZScore_Half_HasAFiniteStd()

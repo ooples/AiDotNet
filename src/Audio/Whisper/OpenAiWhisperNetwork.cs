@@ -270,7 +270,9 @@ internal sealed class OpenAiWhisperNetwork<T>
         x = LayerNorm(NormWeight, NormBias, x);
         if (cache is not null) cache.Length = offset + n;
         if (OutputProjection is not null) return Linear(OutputProjection, OutputBias, _engine.Reshape(x, new[] { n, d.TextState }));
-        return _engine.TensorMatMul(_engine.Reshape(x, new[] { n, d.TextState }), _engine.TensorTranspose(table));
+        // x @ token_embedding.weight.T, contracted against the table's rows in place: materialising the transpose copied
+        // the whole vocabulary-by-width table on every decoding step.
+        return _engine.TensorMatMulTransposed(_engine.Reshape(x, new[] { n, d.TextState }), table);
     }
 
     // ---------------------------------------------------------------- weights

@@ -266,13 +266,13 @@ public partial class StableVideoDiffusion<T> : VideoDiffusionModelBase<T>
         return new VideoUNetPredictor<T>(
             inputChannels: SVD_LATENT_CHANNELS,
             outputChannels: SVD_LATENT_CHANNELS,
-            baseChannels: 320,
+            baseChannels: PredictorSize.BaseChannels ?? 320,
             channelMultipliers: new[] { 1, 2, 4, 4 },
-            numResBlocks: 2,
+            numResBlocks: PredictorSize.NumResBlocks ?? 2,
             attentionResolutions: new[] { 4, 2, 1 },
             contextDim: 1024,
-            numHeads: 8,
-            numTemporalLayers: 1,
+            numHeads: PredictorSize.NumHeads ?? 8,
+            numTemporalLayers: PredictorSize.NumTemporalLayers ?? 1,
             supportsImageConditioning: true);
     }
 
@@ -286,9 +286,9 @@ public partial class StableVideoDiffusion<T> : VideoDiffusionModelBase<T>
         return new TemporalVAE<T>(
             inputChannels: 3,
             latentChannels: SVD_LATENT_CHANNELS,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: new[] { 1, 2, 4, 4 },  // Results in downsample factor of 8
-            numTemporalLayers: 1,
+            numTemporalLayers: VaeSize.NumTemporalLayers ?? 1,
             temporalKernelSize: 3,
             causalMode: false,
             latentScaleFactor: SVD_LATENT_SCALE);

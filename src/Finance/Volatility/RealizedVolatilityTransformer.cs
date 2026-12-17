@@ -34,8 +34,11 @@ namespace AiDotNet.Finance.Volatility;
 /// var architecture = new NeuralNetworkArchitecture&lt;double&gt;(
 ///     inputType: InputType.OneDimensional,
 ///     taskType: NeuralNetworkTaskType.Regression,
-///     inputHeight: 90, inputWidth: 1, inputDepth: 1, outputSize: 5);
+///     inputSize: 1, outputSize: 1); // one asset in, that asset's volatility out
 /// var model = new RealizedVolatilityTransformer&lt;double&gt;(architecture);
+///
+/// // Input [batch, 90, 1] (LookbackWindow returns); Predict and Forecast return [batch, 5, 1]
+/// // (ForecastHorizon volatilities), and Train takes [batch, 5, 1] targets.
 ///
 /// // Or load a pre-trained ONNX model for realized volatility prediction
 /// var onnxModel = new RealizedVolatilityTransformer&lt;double&gt;(architecture, "realizedvol.onnx");
@@ -205,7 +208,8 @@ public partial class RealizedVolatilityTransformer<T> : FinancialModelBase<T>, I
                 _hiddenSize,
                 _numHeads,
                 _numLayers,
-                _dropoutRate));
+                _dropoutRate,
+                PredictionHorizon));
         }
 
         _outputLayer = Layers.LastOrDefault();
@@ -233,15 +237,40 @@ public partial class RealizedVolatilityTransformer<T> : FinancialModelBase<T>, I
     /// </summary>
     /// <remarks>
     /// <para><b>For Beginners:</b> This turns historical returns into a volatility forecast.</para>
+    /// <para>
+    /// The encoder runs over the [batch, lookback, assets] window; its output is averaged over time into one
+    /// [batch, hidden] summary per window, and the last layer, the horizon head, maps that to the next
+    /// <see cref="FinancialModelBase{T}.PredictionHorizon"/> volatilities of every asset: [batch, horizon, assets]
+    /// ([horizon, assets] for an unbatched [lookback, assets] window).
+    /// </para>
     /// </remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
-        var current = input;
-        foreach (var layer in Layers)
+        bool unbatched = input.Rank == 2;
+        var current = unbatched ? Engine.Reshape(input, new[] { 1, input.Shape[0], input.Shape[1] }) : input;
+        int batch = current.Shape[0];
+
+        for (int i = 0; i < Layers.Count - 1; i++)
         {
-            current = layer.Forward(current);
+            current = Layers[i].Forward(current);
         }
-        return current;
+
+        // Pool the encoder sequence over time: [batch, lookback, hidden] -> [batch, hidden].
+        if (current.Rank == 3)
+            current = Engine.ReduceMean(current, new[] { 1 }, keepDims: false);
+
+        current = Layers[Layers.Count - 1].Forward(current);
+
+        int horizon = PredictionHorizon;
+        if (current.Length != batch * horizon * _numAssets)
+        {
+            throw new InvalidOperationException(
+                $"RealizedVolatilityTransformer's head produced {current.Length} values for {batch} window(s); it must " +
+                $"produce ForecastHorizon x NumAssets = {horizon} x {_numAssets} per window.");
+        }
+
+        var forecast = Engine.Reshape(current, new[] { batch, horizon, _numAssets });
+        return unbatched ? Engine.Reshape(forecast, new[] { horizon, _numAssets }) : forecast;
     }
 
     /// <summary>
@@ -449,11 +478,24 @@ public partial class RealizedVolatilityTransformer<T> : FinancialModelBase<T>, I
     /// Ensures the forecast tensor has the requested horizon.
     /// </summary>
     /// <remarks>
-    /// <para><b>For Beginners:</b> If the model outputs one step, we repeat it to fill the horizon.</para>
+    /// <para><b>For Beginners:</b> The model forecasts <see cref="FinancialModelBase{T}.PredictionHorizon"/> steps.
+    /// A shorter horizon takes the first steps of the first window's path; a longer one holds the last forecast step.</para>
     /// </remarks>
     private Tensor<T> EnsureHorizonShape(Tensor<T> forecast, int horizon)
     {
-        return VolatilityStatistics<T>.TileToHorizon(forecast, horizon, _numAssets);
+        var path = forecast.Rank == 3
+            ? Engine.Reshape(Engine.TensorNarrow(forecast, 0, 0, 1).Contiguous(), new[] { forecast.Shape[1], forecast.Shape[2] })
+            : forecast;
+        if (horizon < 1 || path.Rank != 2 || path.Shape[1] != _numAssets)
+            return VolatilityStatistics<T>.TileToHorizon(forecast, horizon, _numAssets);
+
+        int steps = path.Shape[0];
+        if (horizon <= steps)
+            return horizon == steps ? path : Engine.TensorNarrow(path, 0, 0, horizon).Contiguous();
+
+        var last = Engine.TensorNarrow(path, 0, steps - 1, 1).Contiguous();
+        var held = Engine.TensorTile(last, new[] { horizon - steps, 1 });
+        return Engine.TensorConcatenate(new[] { path, held }, 0);
     }
 
     #endregion

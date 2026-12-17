@@ -530,10 +530,14 @@ public partial class SARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMo
             new Vector<T>(new[] { _constant }), _arCoefficients, _maCoefficients, _sarCoefficients, _smaCoefficients);
     }
 
+    // Predict(history, horizon) is Forecast(history, horizon): PredictSingle does not take a history (it takes lags newest first and recent errors),
+    // so the generic recursion, which hands PredictSingle the history, is not this model's history prediction.
+    private protected override bool LookbackPredictIsForecast => true;
+
     /// <summary>
     /// Predicts a single value based on the input vector.
     /// </summary>
-    /// <param name="input">The input vector containing historical values.</param>
+    /// <param name="input">The recent values of the series, newest first (<c>input[k - 1]</c> is the value k steps back), at least max(p, P·m) of them, optionally followed by the most recent one-step errors, newest first (up to max(q, (Q - 1)·m + 1) of them; missing errors count as zero). It is not a history oldest first: use <c>Forecast(history, steps)</c> for the values after a history.</param>
     /// <returns>The predicted value.</returns>
     /// <remarks>
     /// <para>
@@ -559,6 +563,18 @@ public partial class SARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMo
         {
             throw new ArgumentException(
                 $"Input vector is too short. Length: {input.Length}, required: {minRequiredInputLength}",
+                nameof(input));
+        }
+
+        // Past the lags and the errors the MA terms read, a value has no place in the layout: a longer input is a
+        // history of values (oldest first), which used to be read as lags newest first and recent errors.
+        int maxErrors = Math.Max(_q, _fitPeriod > 0 && _Q > 0 ? (_Q - 1) * _fitPeriod + 1 : 0);
+        int maxInputLength = minRequiredInputLength + maxErrors;
+        if (input.Length > maxInputLength)
+        {
+            throw new ArgumentException(
+                $"Input vector is too long. Length: {input.Length}, at most: {maxInputLength} ({minRequiredInputLength} recent " +
+                $"values, newest first, then up to {maxErrors} recent errors). To forecast the values after a history, use Forecast(history, steps).",
                 nameof(input));
         }
 

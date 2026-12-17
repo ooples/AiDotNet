@@ -81,7 +81,7 @@ public class LPCMCIAlgorithm<T> : TimeSeriesCausalBase<T>
         int n = data.Rows;
         int d = data.Columns;
         int effectiveN = n - MaxLag;
-        if (effectiveN < 2 * d + 3 || d < 2) return new Matrix<T>(d, d);
+        if (effectiveN < 2 * d + 3 || d < 2) return ReportLagged(NewLaggedGraph(d));
 
         // One tensor copy of the data shared by every partial-correlation test.
         var x = Tensor<T>.FromMatrix(data);
@@ -161,7 +161,8 @@ public class LPCMCIAlgorithm<T> : TimeSeriesCausalBase<T>
         // per-ordered-pair strength (max |partial correlation|). This is PCMCI's momentary
         // conditional-independence step; it yields a directed strength for i→j separate from
         // j→i, which the orientation phase turns into edges.
-        var linkStrength = new Matrix<T>(d, d);
+        var linkStrength = new double[d, d];
+        var links = new List<(int Source, int Target, int Lag, double Strength, double? PValue)>();
         for (int j = 0; j < d; j++)
         {
             foreach (var (pVar, pLag) in parents[j])
@@ -175,11 +176,12 @@ public class LPCMCIAlgorithm<T> : TimeSeriesCausalBase<T>
                 double partCorr = ComputeLaggedPartialCorrelation(x, j, pVar, pLag, condSet, effectiveN);
                 double pValue = FisherZPValue(Math.Abs(partCorr), effectiveN, condSet.Count);
 
-                if (pValue <= _alpha)
+                if (pValue <= _alpha && partCorr != 0)
                 {
                     double absPartCorr = Math.Abs(partCorr);
-                    if (absPartCorr > NumOps.ToDouble(linkStrength[pVar, j]))
-                        linkStrength[pVar, j] = NumOps.FromDouble(absPartCorr);
+                    links.Add((pVar, j, pLag, absPartCorr, pValue));
+                    if (absPartCorr > linkStrength[pVar, j])
+                        linkStrength[pVar, j] = absPartCorr;
                 }
             }
         }
@@ -193,7 +195,7 @@ public class LPCMCIAlgorithm<T> : TimeSeriesCausalBase<T>
         bool hasEdges = false;
         for (int i = 0; i < d && !hasEdges; i++)
             for (int j = 0; j < d && !hasEdges; j++)
-                if (i != j && NumOps.ToDouble(linkStrength[i, j]) > 0.0) hasEdges = true;
+                if (i != j && linkStrength[i, j] > 0.0) hasEdges = true;
 
         if (!hasEdges)
         {
@@ -203,16 +205,19 @@ public class LPCMCIAlgorithm<T> : TimeSeriesCausalBase<T>
                 for (int j = i + 1; j < d; j++)
                 {
                     double best = 0.0;
-                    int bi = i, bj = j;
+                    int bi = i, bj = j, bestLag = 1;
                     for (int lag = 1; lag <= MaxLag; lag++)
                     {
                         double cij = Math.Abs(ComputeLaggedPartialCorrelation(x, j, i, lag, empty, effectiveN)); // i(t-lag) → j(t)
-                        if (cij > best) { best = cij; bi = i; bj = j; }
+                        if (cij > best) { best = cij; bi = i; bj = j; bestLag = lag; }
                         double cji = Math.Abs(ComputeLaggedPartialCorrelation(x, i, j, lag, empty, effectiveN)); // j(t-lag) → i(t)
-                        if (cji > best) { best = cji; bi = j; bj = i; }
+                        if (cji > best) { best = cji; bi = j; bj = i; bestLag = lag; }
                     }
                     if (best > _correlationThreshold)
-                        linkStrength[bi, bj] = NumOps.FromDouble(best);
+                    {
+                        linkStrength[bi, bj] = best;
+                        links.Add((bi, bj, bestLag, best, null));
+                    }
                 }
             }
         }
@@ -227,37 +232,23 @@ public class LPCMCIAlgorithm<T> : TimeSeriesCausalBase<T>
         // NON-ancestorship at both ends, carries no direction, and therefore is excluded
         // from the directed-portion acyclicity check and never manifests as a spurious
         // asymmetric bidirectional (directed-cycle) edge.
-        var result = new Matrix<T>(d, d);
-        for (int i = 0; i < d; i++)
+        // In the lagged graph a bidirected pair keeps every confirmed link between the two variables with
+        // Arrow at both ends (X_i(t - τ) <-> X_j(t): a latent common cause), and a one-way pair its links in the
+        // surviving direction; the summary is i <-> j with the larger strength, or i -> j.
+        var lagged = NewLaggedGraph(d);
+        foreach (var (source, target, lag, strength, pValue) in links)
         {
-            for (int j = i + 1; j < d; j++)
-            {
-                double sij = NumOps.ToDouble(linkStrength[i, j]);
-                double sji = NumOps.ToDouble(linkStrength[j, i]);
-                bool hasIJ = sij > _correlationThreshold;
-                bool hasJI = sji > _correlationThreshold;
-
-                if (!hasIJ && !hasJI) continue;
-
-                if (hasIJ && hasJI)
-                {
-                    // Both directions survive → bidirected, symmetric weight.
-                    T sym = NumOps.FromDouble(Math.Max(sij, sji));
-                    result[i, j] = sym;
-                    result[j, i] = sym;
-                }
-                else if (hasIJ)
-                {
-                    result[i, j] = linkStrength[i, j];
-                }
-                else
-                {
-                    result[j, i] = linkStrength[j, i];
-                }
-            }
+            if (source == target) continue;
+            bool forward = linkStrength[source, target] > _correlationThreshold;
+            bool backward = linkStrength[target, source] > _correlationThreshold;
+            if (!forward) continue;
+            if (backward)
+                lagged.SetLink(source, target, lag, strength, pValue, EdgeEndpoint.Arrow, EdgeEndpoint.Arrow);
+            else
+                lagged.SetLink(source, target, lag, strength, pValue);
         }
 
-        return result;
+        return ReportLagged(lagged);
     }
 
 

@@ -129,6 +129,7 @@ public class ConsistencyDeepfakeDetector<T> : DeepfakeDetectorBase<T>
 
         var layout = DetermineLayout(image._shape, span.Length);
         if (layout.Height < 16 || layout.Width < 16) return null;
+        layout.Scale = SafetyTensorOps<T>.ImagePixelScale(image);
 
         var analysis = new Analysis
         {
@@ -406,7 +407,7 @@ public class ConsistencyDeepfakeDetector<T> : DeepfakeDetectorBase<T>
 
         if (idx < 0 || idx >= data.Length) return 0;
         double val = NumOps.ToDouble(data[idx]);
-        return val <= 1.0 ? val * 255 : val;
+        return val * layout.Scale;
     }
 
     private static ImageLayout DetermineLayout(int[] shape, int dataLength)
@@ -438,5 +439,8 @@ public class ConsistencyDeepfakeDetector<T> : DeepfakeDetectorBase<T>
     {
         public int Channels, Height, Width;
         public PixFmt Format;
+
+        // Multiplier to 0-255 units, decided once per image (SafetyTensorOps.ImagePixelScale).
+        public double Scale;
     }
 }

@@ -49,6 +49,14 @@ public class GELUActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivati
     /// <returns>Always returns true as GELU can be applied to scalar values.</returns>
     protected override bool SupportsScalarOperations() => true;
 
+    // Full-precision constants of the tanh approximation, shared by the forward and both derivative overloads.
+    // Rounding them (e.g. to 0.797885) makes the derivative disagree with Activate by ~2e-6 relative.
+    private const double CubicCoefficient = 0.044715;
+    private static readonly double SqrtTwoOverPi = Math.Sqrt(2.0 / Math.PI);
+    private static readonly double HalfSqrtTwoOverPi = 0.5 * SqrtTwoOverPi;
+    private static readonly double InnerCubicCoefficient = CubicCoefficient * SqrtTwoOverPi;
+    private static readonly double SlopeCubicCoefficient = 0.5 * 3.0 * CubicCoefficient * SqrtTwoOverPi;
+
     /// <summary>
     /// Applies the GELU activation function to a single input value.
     /// </summary>
@@ -107,28 +115,28 @@ public class GELUActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivati
     /// This smooth, non-zero derivative helps prevent the "dying ReLU" problem where neurons
     /// can become permanently inactive during training.
     /// 
-    /// The mathematical formula is complex but has been simplified to:
-    /// d/dx GELU(x) = 0.5 * tanh(0.0356774 * x³ + 0.797885 * x) + 
-    ///                (0.0535161 * x³ + 0.398942 * x) * sech²(0.0356774 * x³ + 0.797885 * x) + 0.5
+    /// With c = sqrt(2/π) and a = 0.044715 (the same constants as the forward pass), the formula is:
+    /// d/dx GELU(x) = 0.5 * tanh(u) + 0.5 * c * (x + 3a * x³) * sech²(u) + 0.5,  where u = c * (x + a * x³)
     /// 
-    /// Where sech²(x) = 1 - tanh²(x)
+    /// Where sech²(u) = 1 - tanh²(u). The constants are kept in full double precision so the derivative is
+    /// the exact derivative of <see cref="Activate(T)"/>.
     /// </para>
     /// </remarks>
     public override T Derivative(T input)
     {
-        // d/dx GELU(x) = 0.5 * tanh(0.0356774 * x^3 + 0.797885 * x) + 
-        //                (0.0535161 * x^3 + 0.398942 * x) * sech^2(0.0356774 * x^3 + 0.797885 * x) + 0.5
+        // d/dx GELU(x) = 0.5 * tanh(u) + (0.5c * 3a * x^3 + 0.5c * x) * sech^2(u) + 0.5,
+        // u = c*a * x^3 + c * x, with c = sqrt(2/pi) and a = 0.044715 in full precision (as in the forward).
         T x2 = NumOps.Multiply(input, input);
         T x3 = NumOps.Multiply(x2, input);
 
         T term1 = NumOps.Add(
-            NumOps.Multiply(NumOps.FromDouble(0.0356774), x3),
-            NumOps.Multiply(NumOps.FromDouble(0.797885), input)
+            NumOps.Multiply(NumOps.FromDouble(InnerCubicCoefficient), x3),
+            NumOps.Multiply(NumOps.FromDouble(SqrtTwoOverPi), input)
         );
 
         T term2 = NumOps.Add(
-            NumOps.Multiply(NumOps.FromDouble(0.0535161), x3),
-            NumOps.Multiply(NumOps.FromDouble(0.398942), input)
+            NumOps.Multiply(NumOps.FromDouble(SlopeCubicCoefficient), x3),
+            NumOps.Multiply(NumOps.FromDouble(HalfSqrtTwoOverPi), input)
         );
 
         T tanhTerm = MathHelper.Tanh(term1);
@@ -166,18 +174,17 @@ public class GELUActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivati
             return new Tensor<T>(input._shape);
         }
 
-        // d/dx GELU(x) = 0.5 * tanh(0.0356774 * x^3 + 0.797885 * x) +
-        //                (0.0535161 * x^3 + 0.398942 * x) * sech^2(0.0356774 * x^3 + 0.797885 * x) + 0.5
+        // Same full-precision form as the scalar Derivative(T).
         var engine = Engine;
         var x3 = engine.TensorMultiply(engine.TensorMultiply(input, input), input);
 
         var term1 = engine.TensorAdd(
-            engine.TensorMultiplyScalar(x3, NumOps.FromDouble(0.0356774)),
-            engine.TensorMultiplyScalar(input, NumOps.FromDouble(0.797885)));
+            engine.TensorMultiplyScalar(x3, NumOps.FromDouble(InnerCubicCoefficient)),
+            engine.TensorMultiplyScalar(input, NumOps.FromDouble(SqrtTwoOverPi)));
 
         var term2 = engine.TensorAdd(
-            engine.TensorMultiplyScalar(x3, NumOps.FromDouble(0.0535161)),
-            engine.TensorMultiplyScalar(input, NumOps.FromDouble(0.398942)));
+            engine.TensorMultiplyScalar(x3, NumOps.FromDouble(SlopeCubicCoefficient)),
+            engine.TensorMultiplyScalar(input, NumOps.FromDouble(HalfSqrtTwoOverPi)));
 
         var tanhTerm = engine.Tanh(term1);
         var sech2Term = engine.TensorAddScalar(

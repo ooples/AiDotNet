@@ -272,21 +272,21 @@ public partial class VideoCrafterModel<T> : VideoDiffusionModelBase<T>
         _videoUNet = videoUNet ?? new VideoUNetPredictor<T>(
             inputChannels: LATENT_CHANNELS,
             outputChannels: LATENT_CHANNELS,
-            baseChannels: 320,
+            baseChannels: PredictorSize.BaseChannels ?? 320,
             channelMultipliers: new[] { 1, 2, 4, 4 },
-            numResBlocks: 2,
+            numResBlocks: PredictorSize.NumResBlocks ?? 2,
             attentionResolutions: new[] { 4, 2, 1 },
             contextDim: 1024,
-            numHeads: 8,
-            numTemporalLayers: 2,
+            numHeads: PredictorSize.NumHeads ?? 8,
+            numTemporalLayers: PredictorSize.NumTemporalLayers ?? 2,
             supportsImageConditioning: true);
 
         _temporalVAE = temporalVAE ?? new TemporalVAE<T>(
             inputChannels: 3,
             latentChannels: LATENT_CHANNELS,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: new[] { 1, 2, 4, 4 },
-            numTemporalLayers: 2,
+            numTemporalLayers: VaeSize.NumTemporalLayers ?? 2,
             temporalKernelSize: 3,
             causalMode: false,
             latentScaleFactor: LATENT_SCALE);

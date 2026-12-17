@@ -103,6 +103,13 @@ public class EditedNearestNeighbors<T> : IResamplingStrategy<T>
     }
 
     /// <summary>
+    /// When true, every class is cleaned, the minority class included (imbalanced-learn
+    /// <c>sampling_strategy="all"</c>, which <see cref="SMOTEENN{T}"/> uses); otherwise every class except the
+    /// minority class is cleaned (<c>sampling_strategy="auto"</c>).
+    /// </summary>
+    internal bool CleanAllClasses { get; set; }
+
+    /// <summary>
     /// Resamples the dataset by removing samples misclassified by their neighbors.
     /// </summary>
     /// <param name="x">The feature matrix.</param>
@@ -111,18 +118,23 @@ public class EditedNearestNeighbors<T> : IResamplingStrategy<T>
     /// <remarks>
     /// <para>
     /// <b>For Beginners:</b> This method:
-    /// 1. For each majority sample, finds its k nearest neighbors
+    /// 1. For each sample of every non-minority class, finds its k nearest neighbors
     /// 2. Checks whether any neighbor (All) or the most common neighbor class (Mode) differs
     /// 3. If so, removes the sample
-    /// 4. Keeps all minority samples (we don't want to lose any)
+    /// 4. Keeps all minority samples (we don't want to lose any); with three or more classes every
+    ///    non-minority class is cleaned, and balanced input is cleaned rather than rejected
     /// </para>
     /// </remarks>
     public (Matrix<T> resampledX, Vector<T> resampledY) Resample(Matrix<T> x, Vector<T> y)
     {
+        if (x is null) throw new ArgumentNullException(nameof(x));
+        if (y is null) throw new ArgumentNullException(nameof(y));
+        if (x.Rows != y.Length)
+        {
+            throw new ArgumentException($"The features have {x.Rows} rows but there are {y.Length} labels.", nameof(y));
+        }
+
         var classCounts = GetClassCounts(y);
-        int minorityCount = classCounts.Values.Min();
-        T minorityClass = classCounts.First(kvp => kvp.Value == minorityCount).Key;
-        T majorityClass = classCounts.First(kvp => kvp.Value != minorityCount).Key;
 
         // Initialize statistics
         _lastStatistics = new ResamplingStatistics<T>
@@ -135,57 +147,71 @@ public class EditedNearestNeighbors<T> : IResamplingStrategy<T>
             _lastStatistics.OriginalClassCounts[kvp.Key] = kvp.Value;
         }
 
+        if (classCounts.Count == 0)
+        {
+            return (x, y);
+        }
+
+        // imbalanced-learn EditedNearestNeighbours: sampling_strategy="auto" cleans every class except the
+        // minority class (balanced input included); SMOTEENN uses sampling_strategy="all", which cleans every class.
+        T minorityClass = ResamplingTensorOps.MinorityClass(classCounts);
         int effectiveK = Math.Min(_kNeighbors, x.Rows - 1);
 
         // Find samples to remove (imbalanced-learn EditedNearestNeighbours, Wilson 1972)
         var samplesToRemove = new HashSet<int>();
-        var majorityIndices = GetClassIndices(y, majorityClass);
         var allIndices = Enumerable.Range(0, x.Rows).ToArray();
         var data = Tensor<T>.FromMatrix(x);
         var labels = Tensor<T>.FromVector(y);
         var engine = AiDotNetEngine.Current;
 
-        foreach (int idx in majorityIndices)
+        foreach (var classEntry in classCounts)
         {
-            // Labels of the k nearest neighbors
-            var neighbors = ResamplingTensorOps.Nearest(data, idx, allIndices, effectiveK);
-            if (neighbors.Count == 0) continue;
-            var neighborLabels = engine.TensorIndexSelect(
-                labels, new Tensor<int>(neighbors.ToArray(), new[] { neighbors.Count }), 0);
+            T label = classEntry.Key;
+            bool isMinority = EqualityComparer<T>.Default.Equals(label, minorityClass);
+            var classIndices = GetClassIndices(y, label);
+            int removedFromClass = 0;
 
-            // Decide whether to remove based on kind
-            bool shouldRemove;
-            if (_kind == ENNKind.All)
+            if (!isMinority || CleanAllClasses)
             {
-                // All: keep the sample only if every neighbor shares its class
-                shouldRemove = PreprocessingTensorOps.CountNonZero(engine.TensorNotEquals(neighborLabels, majorityClass)) > 0;
-            }
-            else
-            {
-                // Mode: remove if the most common neighbor class (ties to the smallest label, as scipy's
-                // mode) is not the sample's class
-                shouldRemove = !EqualityComparer<T>.Default.Equals(engine.TensorMode(neighborLabels).Item1, majorityClass);
+                foreach (int idx in classIndices)
+                {
+                    // Labels of the k nearest neighbors
+                    var neighbors = ResamplingTensorOps.Nearest(data, idx, allIndices, effectiveK);
+                    if (neighbors.Count == 0) continue;
+                    var neighborLabels = engine.TensorIndexSelect(
+                        labels, new Tensor<int>(neighbors.ToArray(), new[] { neighbors.Count }), 0);
+
+                    // Decide whether to remove based on kind
+                    bool shouldRemove;
+                    if (_kind == ENNKind.All)
+                    {
+                        // All: keep the sample only if every neighbor shares its class
+                        shouldRemove = PreprocessingTensorOps.CountNonZero(engine.TensorNotEquals(neighborLabels, label)) > 0;
+                    }
+                    else
+                    {
+                        // Mode: remove if the most common neighbor class (ties to the smallest label, as scipy's
+                        // mode) is not the sample's class
+                        shouldRemove = !EqualityComparer<T>.Default.Equals(engine.TensorMode(neighborLabels).Item1, label);
+                    }
+
+                    if (shouldRemove)
+                    {
+                        samplesToRemove.Add(idx);
+                        removedFromClass++;
+                    }
+                }
             }
 
-            if (shouldRemove)
-            {
-                samplesToRemove.Add(idx);
-            }
+            _lastStatistics.SamplesAddedPerClass[label] = 0;
+            _lastStatistics.SamplesRemovedPerClass[label] = removedFromClass;
+            _lastStatistics.ResampledClassCounts[label] = classIndices.Count - removedFromClass;
         }
 
         // Build result matrices from the rows to keep
         var (resampledX, resampledY) = ResamplingTensorOps.KeepRows(
             x, y, ResamplingTensorOps.RowsExcept(x.Rows, samplesToRemove));
-
-        // Update statistics
-        var minorityIndices = GetClassIndices(y, minorityClass);
         _lastStatistics.TotalResampledSamples = resampledX.Rows;
-        _lastStatistics.SamplesAddedPerClass[minorityClass] = 0;
-        _lastStatistics.SamplesAddedPerClass[majorityClass] = 0;
-        _lastStatistics.SamplesRemovedPerClass[minorityClass] = 0;
-        _lastStatistics.SamplesRemovedPerClass[majorityClass] = samplesToRemove.Count;
-        _lastStatistics.ResampledClassCounts[minorityClass] = minorityIndices.Count;
-        _lastStatistics.ResampledClassCounts[majorityClass] = majorityIndices.Count - samplesToRemove.Count;
 
         return (resampledX, resampledY);
     }

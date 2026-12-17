@@ -266,20 +266,21 @@ public partial class AnimateDiffModel<T> : VideoDiffusionModelBase<T>
         _unet = unet ?? new UNetNoisePredictor<T>(
             inputChannels: ANIMATEDIFF_LATENT_CHANNELS,
             outputChannels: ANIMATEDIFF_LATENT_CHANNELS,
-            baseChannels: 320,
+            baseChannels: PredictorSize.BaseChannels ?? 320,
             channelMultipliers: new[] { 1, 2, 4, 4 },
-            numResBlocks: 2,
+            numResBlocks: PredictorSize.NumResBlocks ?? 2,
             attentionResolutions: new[] { 4, 2, 1 },
             contextDim: 768,
             architecture: Architecture,
-            numHeads: 8);
+            numHeads: PredictorSize.NumHeads ?? 8);
 
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,
             latentChannels: ANIMATEDIFF_LATENT_CHANNELS,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: new[] { 1, 2, 4, 4 },
-            latentScaleFactor: LATENT_SCALE);
+            latentScaleFactor: LATENT_SCALE,
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2);
     }
 
     #endregion

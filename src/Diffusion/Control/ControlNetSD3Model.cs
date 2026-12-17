@@ -28,6 +28,15 @@ namespace AiDotNet.Diffusion.Control;
 /// SD3 uses a completely different architecture from SD1.5/SDXL, so this version
 /// is specially designed to inject control signals into the transformer blocks.
 /// </para>
+/// <para>
+/// Control path: an SD3 ControlNet (the transformer form of Zhang et al. 2023, as diffusers' SD3ControlNetModel). The
+/// control image is encoded by the VAE and patch-embedded by a zero-initialized layer (pos_embed_input), added to the
+/// image tokens of a trainable copy of the MMDiT's embeddings and of its first joint blocks (half of them, rounded up).
+/// Each copied block's image tokens pass through a zero-initialized linear layer and are added to the base MMDiT's image
+/// tokens after its joint blocks, each residual serving ceil(blocks / residuals) consecutive blocks, scaled by the
+/// conditioning strength. The copy starts from the MMDiT's weights, so an untrained ControlNet leaves the base prediction
+/// unchanged.
+/// </para>
 /// </remarks>
 /// <example>
 /// <code>
@@ -54,7 +63,7 @@ namespace AiDotNet.Diffusion.Control;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("Adding Conditional Control to Text-to-Image Diffusion Models", "https://arxiv.org/abs/2302.05543")]
-public partial class ControlNetSD3Model<T> : LatentDiffusionModelBase<T>
+public partial class ControlNetSD3Model<T> : LatentDiffusionModelBase<T>, AiDotNet.Models.IConfigurationCopyCompletion
 {
     /// <inheritdoc />
     /// <remarks>Registration order is serialization order, and matches the
@@ -62,7 +71,7 @@ public partial class ControlNetSD3Model<T> : LatentDiffusionModelBase<T>
     protected override void RegisterComponents()
     {
         RegisterParameterComponent(_predictor);
-        RegisterParameterComponent(_controlEncoder);
+        RegisterParameterComponent(_controlNet);
     }
 
     private const int SD3_LATENT_CHANNELS = 16;
@@ -71,7 +80,11 @@ public partial class ControlNetSD3Model<T> : LatentDiffusionModelBase<T>
 
     private MMDiTXNoisePredictor<T> _predictor;
     private StandardVAE<T> _vae;
-    private ControlNetEncoder<T> _controlEncoder;
+    /// <summary>
+    /// The SD3 ControlNet: a trainable copy of the MMDiT's embeddings and of half of its joint blocks, with
+    /// zero-initialized control embedding and output projections.
+    /// </summary>
+    private TransformerControlNetBranch<T> _controlNet;
     private readonly IConditioningModule<T>? _conditioner;
     private readonly ControlType _controlType;
 
@@ -114,27 +127,86 @@ public partial class ControlNetSD3Model<T> : LatentDiffusionModelBase<T>
         SetGuidanceScale(DEFAULT_GUIDANCE);
     }
 
-    [MemberNotNull(nameof(_predictor), nameof(_vae), nameof(_controlEncoder))]
+    [MemberNotNull(nameof(_predictor), nameof(_vae), nameof(_controlNet))]
     private void InitializeLayers(MMDiTXNoisePredictor<T>? predictor, StandardVAE<T>? vae, int? seed)
     {
-        _predictor = predictor ?? new MMDiTXNoisePredictor<T>(seed: seed);
+        _predictor = predictor ?? new MMDiTXNoisePredictor<T>(
+            seed: seed,
+            hiddenSizeOverride: PredictorSize.HiddenSize ?? 0,
+            numLayersOverride: PredictorSize.NumLayers ?? 0,
+            numHeadsOverride: PredictorSize.NumHeads ?? 0);
 
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,
             latentChannels: SD3_LATENT_CHANNELS,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: new[] { 1, 2, 4, 4 },
-            numResBlocksPerLevel: 2,
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
             seed: seed);
 
-        _controlEncoder = new ControlNetEncoder<T>(
-            inputChannels: 3,
-            baseChannels: 320,
-            channelMultipliers: new[] { 1, 2, 4, 4 },
-            seed: seed);
+        // Half of the joint blocks, rounded up.
+        _controlNet = new TransformerControlNetBranch<T>(
+            _predictor, TransformerControlNetBranch<T>.CopiedBlocks(_predictor.NumJointLayers, 2), 0);
     }
 
 
+    /// <summary>The transformer ControlNet.</summary>
+    internal TransformerControlNetBranch<T> ControlNet => _controlNet;
+
+    /// <summary>
+    /// Generates an image whose structure follows <paramref name="controlImage"/>: the ControlNet's residuals act on the
+    /// transformer's image tokens at every denoising step.
+    /// </summary>
+    /// <param name="prompt">The text prompt.</param>
+    /// <param name="controlImage">
+    /// The control image as an RGB image at the output size, [1, 3, height, width]; the VAE encodes it to the latent.
+    /// </param>
+    /// <param name="negativePrompt">Optional negative prompt.</param>
+    /// <param name="width">Output width in pixels.</param>
+    /// <param name="height">Output height in pixels.</param>
+    /// <param name="numInferenceSteps">Number of denoising steps.</param>
+    /// <param name="guidanceScale">Guidance scale, or null for the model's default.</param>
+    /// <param name="conditioningStrength">How strongly the control acts (the scale of its residuals; 0 turns it off).</param>
+    /// <param name="seed">Optional random seed.</param>
+    /// <returns>The generated image.</returns>
+    public virtual Tensor<T> GenerateWithControl(
+        string prompt,
+        Tensor<T> controlImage,
+        string? negativePrompt = null,
+        int width = 1024,
+        int height = 1024,
+        int numInferenceSteps = 50,
+        double? guidanceScale = null,
+        double conditioningStrength = 1.0,
+        int? seed = null)
+    {
+        var controlLatent = EncodeToLatent(controlImage, sampleMode: false);
+        var latentShape = new[] { 1, SD3_LATENT_CHANNELS, height / VAE.DownsampleFactor, width / VAE.DownsampleFactor };
+        if (!controlLatent.Shape.ToArray().SequenceEqual(latentShape))
+            throw new ArgumentException(
+                $"The control image must be [1, 3, {height}, {width}]; its latent is [{string.Join(", ", controlLatent.Shape)}].",
+                nameof(controlImage));
+        return SampleWithNoisePrediction(
+            prompt, negativePrompt, latentShape, numInferenceSteps, guidanceScale, seed,
+            (latents, timestep, conditioning) => _controlNet.PredictNoise(
+                _predictor, latents, timestep, conditioning, controlLatent, conditioningStrength));
+    }
+
+    /// <summary>
+    /// Predicts noise for one denoising step with the ControlNet reading <paramref name="controlImage"/>, encoded by the
+    /// VAE.
+    /// </summary>
+    internal Tensor<T> PredictNoiseWithControl(
+        Tensor<T> noisyLatent, int timestep, Tensor<T>? conditioning, Tensor<T> controlImage, double strength = 1.0)
+        => _controlNet.PredictNoise(
+            _predictor, noisyLatent, timestep, conditioning, EncodeToLatent(controlImage, sampleMode: false), strength);
+
+    /// <summary>
+    /// Carries the ControlNet's initialized state to a clone: the weights move through the base clone, but the copy is
+    /// taken from the transformer on first use, and a clone of a trained model must not replace its weights.
+    /// </summary>
+    void AiDotNet.Models.IConfigurationCopyCompletion.CompleteConfigurationCopy(object source)
+        => _controlNet.IsInitialized = ((ControlNetSD3Model<T>)source)._controlNet.IsInitialized;
 
     /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()

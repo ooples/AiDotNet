@@ -1021,11 +1021,32 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// </summary>
     internal MixedPrecisionContext? ActiveMixedPrecisionContext => _mixedPrecisionContext;
 
+    private int _verifiedNoLazyLayersStructureVersion = -1;
+    private int _verifiedNoLazyLayersSurfaceEpoch = -1;
+
     /// <summary>
     /// Returns <c>true</c> when any trainable layer still has unresolved shapes or unallocated lazy parameter tensors.
     /// </summary>
     internal bool HasLazyUninitializedLayers()
-        => HasUninitializedParameters || AnyTrainableLayerNeedsShapeResolution(Layers) || AnyLayerHasUnmaterializedParameters();
+    {
+        if (HasUninitializedParameters) return true;
+        int structVersion = _layerStructureVersion;
+        int surfaceEpoch = AiDotNet.NeuralNetworks.Layers.LayerBase<T>.ParameterSurfaceEpoch;
+        if (_verifiedNoLazyLayersStructureVersion == structVersion
+            && _verifiedNoLazyLayersSurfaceEpoch == surfaceEpoch)
+        {
+            return false;
+        }
+
+        if (AnyTrainableLayerNeedsShapeResolution(Layers) || AnyLayerHasUnmaterializedParameters())
+        {
+            return true;
+        }
+
+        _verifiedNoLazyLayersStructureVersion = structVersion;
+        _verifiedNoLazyLayersSurfaceEpoch = surfaceEpoch;
+        return false;
+    }
 
     private static bool AnyTrainableLayerNeedsShapeResolution(IEnumerable<ILayer<T>> layers)
     {
@@ -1599,51 +1620,90 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // discarding them and re-deriving the total from metadata that may lie.
         // The long accumulator plus ToFlatVectorSize preserves the same overflow
         // protection as before.
-        var perLayerParameters = new List<Vector<T>>(Layers.Count);
+        // Size the flat buffer from the exact lengths each source will emit, then copy each
+        // LayerBase<T> that uses the base GetParameters walk directly into its destination slice
+        // in one allocation (eliminating per-layer intermediate Vector<T> copies). Custom
+        // GetParameters() overrides fall back to materializing their vector once.
+        var copySources = new List<(Layers.LayerBase<T>? DirectLayer, Vector<T>? MaterializedVector, Tensor<T>? ExtraTensor)>(Layers.Count + 1);
         long totalParameterCountLong = 0;
-        foreach (var layer in Layers)
+
+        void AddLayerSource(ILayer<T> layer)
         {
-            var layerParameters = layer.GetParameters();
-            perLayerParameters.Add(layerParameters);
-            totalParameterCountLong += layerParameters.Length;
+            if (layer is Layers.LayerBase<T> layerBase && layerBase.UsesBaseGetParametersMethod())
+            {
+                int count = layerBase.MeasureParametersForDirectCopy();
+                if (count > 0)
+                {
+                    copySources.Add((layerBase, null, null));
+                    totalParameterCountLong += count;
+                }
+            }
+            else
+            {
+                var layerParameters = layer.GetParameters();
+                if (layerParameters.Length > 0)
+                {
+                    copySources.Add((null, layerParameters, null));
+                    totalParameterCountLong += layerParameters.Length;
+                }
+            }
+        }
+
+        for (int i = 0; i < Layers.Count; i++)
+        {
+            AddLayerSource(Layers[i]);
         }
 
         // Then the network-level extras, in the same order ParameterCount sums them.
         foreach (var extra in GetExtraTrainableLayers())
         {
             if (extra is null) continue;
-            var extraParameters = extra.GetParameters();
-            perLayerParameters.Add(extraParameters);
-            totalParameterCountLong += extraParameters.Length;
+            AddLayerSource(extra);
         }
         foreach (var tensor in GetExtraTrainableTensors())
         {
-            if (tensor is null) continue;
-            var flat = new Vector<T>(tensor.Length);
-            tensor.AsSpan().CopyTo(flat.AsWritableSpan());
-            perLayerParameters.Add(flat);
-            totalParameterCountLong += flat.Length;
+            if (tensor is null || tensor.Length == 0) continue;
+            copySources.Add((null, null, tensor));
+            totalParameterCountLong += tensor.Length;
         }
         // Registered components are one manifest-ordered tail. Let their registry own ordering,
         // readiness and contract validation instead of flattening its registration list here and
         // asking SetParameters to reconstruct a potentially different order later.
         _ = ParameterComponents;
         var registeredParameters = _parameterRegistry.GetParameters();
-        perLayerParameters.Add(registeredParameters);
-        totalParameterCountLong += registeredParameters.Length;
+        if (registeredParameters.Length > 0)
+        {
+            copySources.Add((null, registeredParameters, null));
+            totalParameterCountLong += registeredParameters.Length;
+        }
         int totalParameterCount = ParameterCountHelper.ToFlatVectorSize(totalParameterCountLong);
 
         var parameters = new Vector<T>(totalParameterCount);
         var destSpan = parameters.AsWritableSpan();
 
         int currentIndex = 0;
-        foreach (var layerParameters in perLayerParameters)
+        for (int i = 0; i < copySources.Count; i++)
         {
-            int copyLength = layerParameters.Length;
-            if (copyLength == 0) continue;
-            layerParameters.AsSpan().Slice(0, copyLength)
-                .CopyTo(destSpan.Slice(currentIndex, copyLength));
-            currentIndex += copyLength;
+            var (directLayer, materializedVector, extraTensor) = copySources[i];
+            if (directLayer is not null)
+            {
+                currentIndex = directLayer.CopyParametersInto(parameters, currentIndex);
+            }
+            else if (materializedVector is not null)
+            {
+                int copyLength = materializedVector.Length;
+                materializedVector.AsSpan().Slice(0, copyLength)
+                    .CopyTo(destSpan.Slice(currentIndex, copyLength));
+                currentIndex += copyLength;
+            }
+            else if (extraTensor is not null)
+            {
+                int copyLength = extraTensor.Length;
+                (extraTensor.IsContiguous ? extraTensor : extraTensor.Contiguous())
+                    .AsSpan().Slice(0, copyLength)
+                    .CopyTo(destSpan.Slice(currentIndex, copyLength));
+                currentIndex += copyLength;
+            }
         }
 
         return parameters;
@@ -5815,28 +5875,60 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// <summary>Collects every trainable tensor owned by this model in canonical order.</summary>
     protected internal IReadOnlyList<Tensor<T>> CollectModelTrainableTensors()
     {
-        var allParameters = new List<Tensor<T>>();
-        var seen = new HashSet<Tensor<T>>(Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
+        var layerParams = Training.TapeTrainingStep<T>.CollectParameters(Layers, _layerStructureVersion);
+        bool layerParamsClean = true;
+        for (int i = 0; i < layerParams.Count; i++)
+        {
+            var t = layerParams[i];
+            if (t is null || t.Length == 0)
+            {
+                layerParamsClean = false;
+                break;
+            }
+        }
+
+        List<Tensor<T>>? allParameters = null;
+        HashSet<Tensor<T>>? seen = null;
+
+        void EnsureMaterializedList()
+        {
+            if (allParameters is not null) return;
+            allParameters = new List<Tensor<T>>(layerParams.Count);
+            seen = new HashSet<Tensor<T>>(Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
+            for (int i = 0; i < layerParams.Count; i++)
+            {
+                var t = layerParams[i];
+                if (t is not null && t.Length > 0 && seen.Add(t))
+                    allParameters.Add(t);
+            }
+        }
 
         void Add(Tensor<T>? tensor)
         {
-            if (tensor is not null && tensor.Length > 0 && seen.Add(tensor))
+            if (tensor is null || tensor.Length == 0) return;
+            EnsureMaterializedList();
+            if (seen is not null && allParameters is not null && seen.Add(tensor))
                 allParameters.Add(tensor);
         }
 
-        foreach (var tensor in Training.TapeTrainingStep<T>.CollectParameters(Layers, _layerStructureVersion))
-            Add(tensor);
+        if (!layerParamsClean)
+        {
+            EnsureMaterializedList();
+        }
+
         foreach (var layer in GetExtraTrainableLayers())
         {
             if (layer is null) continue;
-            Training.TapeTrainingStep<T>.CollectLayerParameters(layer, allParameters, seen, materializedOnly: true);
+            EnsureMaterializedList();
+            if (allParameters is not null && seen is not null)
+                Training.TapeTrainingStep<T>.CollectLayerParameters(layer, allParameters, seen, materializedOnly: true);
         }
         foreach (var tensor in GetExtraTrainableTensors())
             Add(tensor);
         foreach (var tensor in TrainableComponentTensors())
             Add(tensor);
 
-        return SelectTrainableParametersForTraining(allParameters);
+        return SelectTrainableParametersForTraining(allParameters ?? layerParams);
     }
 
     // The live tensors of registered parameter components whose role is Trainable. They are part of
@@ -9614,7 +9706,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             ?? (_baseTrainOptimizerExplicitlyConfigured && _baseTrainOptimizer is not null
                 ? _baseTrainOptimizer
                 : optimizerOverride ?? TrainingOptimizer ?? _baseTrainOptimizer);
-        var resolvedOptimizer = configuredOptimizer ?? GetOrCreateBaseOptimizer();
+        var resolvedOptimizer = NoteSteppingNetwork(configuredOptimizer ?? GetOrCreateBaseOptimizer());
         bool useStreamingDefaults = configuredOptimizer is null
             && resolvedOptimizer is not Optimizers.Adam8BitOptimizer<T, Tensor<T>, Tensor<T>>
             && ReferenceEquals(resolvedOptimizer, _baseTrainOptimizer);
@@ -11088,7 +11180,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     {
         if (Layers.Count < 2 || Layers[^1] is not IFusedReadoutLossLayer<T> head) return null;
         if (!allowUninitialized && Layers[^1] is Layers.LayerBase<T> { IsInitialized: false }) return null;
-        if (_weightLifetimeConfigured || this is ICompositeLoss<T>)
+        if (_weightLifetimeConfigured || this is ICompositeLoss<T> || AdaptsTrainingOutput)
             return null;
         if (_forwardForTrainingOverridden < 0)
         {
@@ -11362,8 +11454,23 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         }
         if (training && !IsTrainingMode)
             throw TrainingLeftEvaluationMode($"{GetType().Name}.ForwardForTraining");
-        return output;
+        return AdaptsTrainingOutput ? AdaptTrainingOutput(input, output) : output;
     }
+
+    /// <summary>
+    /// Whether <see cref="AdaptTrainingOutput"/> changes the training forward's output, so every training objective
+    /// sees the same output layout <see cref="Predict"/> returns. A model that adapts its output trains without the fused
+    /// readout loss, which reads the last layer's output directly.
+    /// </summary>
+    private protected virtual bool AdaptsTrainingOutput => false;
+
+    /// <summary>
+    /// Maps the training forward's output to the layout <see cref="Predict"/> returns for <paramref name="input"/>, with
+    /// tape-tracked ops so the gradient reaches the raw output. Only called when <see cref="AdaptsTrainingOutput"/>.
+    /// </summary>
+    /// <param name="input">The input the training forward ran on.</param>
+    /// <param name="output">The training forward's output.</param>
+    private protected virtual Tensor<T> AdaptTrainingOutput(Tensor<T> input, Tensor<T> output) => output;
 
     /// <summary>
     /// Puts the model back in training mode and builds the error refusing a training step that switched it to
@@ -17545,11 +17652,23 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     // The optimizer a custom step trains with: an explicitly configured one wins over the one the model passes in.
     private protected IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> ResolveCustomStepOptimizer(
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer)
-        => _externalStepOptimizer
+        => NoteSteppingNetwork(_externalStepOptimizer
             ?? (_baseTrainOptimizerExplicitlyConfigured && _baseTrainOptimizer is not null
                 ? _baseTrainOptimizer
                 : optimizer ?? TrainingOptimizer ?? _baseTrainOptimizer)
-            ?? GetOrCreateBaseOptimizer();
+            ?? GetOrCreateBaseOptimizer());
+
+    /// <summary>
+    /// Tells a gradient-based optimizer which network it is about to step, so per-layer learning-rate policies
+    /// (LayerBase.LearningRateScale, MaxLearningRate, per-parameter segments such as LoRA+'s B factor) are found
+    /// even when the optimizer was constructed without a model and handed to the network directly.
+    /// </summary>
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> NoteSteppingNetwork(IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer)
+    {
+        if (optimizer is Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> gradientOptimizer)
+            gradientOptimizer.NoteSteppingNetwork(this);
+        return optimizer;
+    }
 
     /// <summary>
     /// <c>TrainCustomTapeStep</c>
@@ -17885,7 +18004,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             ?? (_baseTrainOptimizerExplicitlyConfigured && _baseTrainOptimizer is not null
                 ? _baseTrainOptimizer
                 : optimizer ?? TrainingOptimizer ?? _baseTrainOptimizer);
-        var resolvedOptimizer = configuredOptimizer ?? GetOrCreateBaseOptimizer();
+        var resolvedOptimizer = NoteSteppingNetwork(configuredOptimizer ?? GetOrCreateBaseOptimizer());
         bool useStreamingDefaults = configuredOptimizer is null
             && resolvedOptimizer is not Optimizers.Adam8BitOptimizer<T, Tensor<T>, Tensor<T>>
             && ReferenceEquals(resolvedOptimizer, _baseTrainOptimizer);
@@ -18209,14 +18328,40 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             // Re-collect after buffer initialization so ordinary layer parameters are the
             // buffer-backed views. Apply the model's selection hook once to the complete set,
             // then partition selected parameters only for the buffer-specific update plumbing.
+            var cachedLayerParams = Training.TapeTrainingStep<T>.CollectParameters(Layers, _layerStructureVersion);
             var selectedParameters = CollectModelTrainableTensors();
-            var trainableParams = CollectLayerOwnedTrainableTensorsForClipping(selectedParameters).ToList();
-            var ordinaryParameterSet = new HashSet<Tensor<T>>(
-                trainableParams,
-                Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
-            var extraTrainableTensors = selectedParameters
-                .Where(parameter => !ordinaryParameterSet.Contains(parameter))
-                .ToList();
+            IReadOnlyList<Tensor<T>> trainableParams;
+            IReadOnlyList<Tensor<T>> extraTrainableTensors;
+            if (ReferenceEquals(selectedParameters, cachedLayerParams)
+                && (_auxiliaryTrainingHeads is null || _auxiliaryTrainingHeads.Count == 0))
+            {
+                // Fast path: all selected parameters are layer-owned with no extras or auxiliary heads.
+                // Avoids 3 HashSet allocations, 2 List copies, and a redundant CollectParameters walk.
+                trainableParams = selectedParameters;
+                extraTrainableTensors = Array.Empty<Tensor<T>>();
+            }
+            else
+            {
+                trainableParams = CollectLayerOwnedTrainableTensorsForClipping(selectedParameters);
+                if (trainableParams.Count == selectedParameters.Count)
+                {
+                    extraTrainableTensors = Array.Empty<Tensor<T>>();
+                }
+                else
+                {
+                    var ordinaryParameterSet = new HashSet<Tensor<T>>(
+                        trainableParams,
+                        Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
+                    var extrasList = new List<Tensor<T>>(Math.Max(0, selectedParameters.Count - trainableParams.Count));
+                    for (int i = 0; i < selectedParameters.Count; i++)
+                    {
+                        var parameter = selectedParameters[i];
+                        if (!ordinaryParameterSet.Contains(parameter))
+                            extrasList.Add(parameter);
+                    }
+                    extraTrainableTensors = extrasList;
+                }
+            }
 
             var loss = LossFunction as LossFunctions.LossFunctionBase<T>
                 ?? throw new InvalidOperationException("LossFunction must derive from LossFunctionBase<T> for tape-based training.");
@@ -18521,9 +18666,11 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                     .ComputeGradients(lossForBackward,
                         sources: extraTrainableTensors.Count == 0 ? trainableParams : trainableParams.Concat(extraTrainableTensors).ToList());
             var grads = new Dictionary<Tensor<T>, Tensor<T>>(
+                trainableParams.Count,
                 Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
-            foreach (var param in trainableParams)
+            for (int i = 0; i < trainableParams.Count; i++)
             {
+                var param = trainableParams[i];
                 if (allGrads.TryGetValue(param, out var grad))
                     grads[param] = grad;
             }
@@ -19824,7 +19971,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         {
             var layer = pending.Pop();
             if (!seen.Add(layer) || layer is not LayerBase<T> owner) continue;
-            if (owner.LearningRateScale != 1.0 || owner.MaxLearningRate.HasValue) { found = true; break; }
+            if (owner.DeclaresLearningRatePolicy) { found = true; break; }
             var subLayers = owner.GetSubLayers();
             if (subLayers is not null)
                 foreach (var child in subLayers) pending.Push(child);
@@ -19971,7 +20118,18 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // (LayerBase.LearningRateScale / MaxLearningRate - PyTorch's param_groups) must take the eager step,
         // where GradientBasedOptimizerBase.Step applies each group's rate.
         if (HasLayerLearningRatePolicy())
+        {
+            // A committed plan owns the optimizer moments, which cannot move to the eager optimizer: declaring a layer
+            // rate now (LearningRateScale, MaxLearningRate, LoRA+'s LearningRateRatio) would continue on fresh moments
+            // and silently change the trajectory, as the checkpointing and configuration switches above would.
+            if (FusedSession.IsCommitted)
+                throw new InvalidOperationException(
+                    $"A layer of {GetType().Name} declared its own learning rate after fused training had committed. The " +
+                    "compiled plan's optimizer moments cannot move to the eager optimizer, so the switch would change the " +
+                    "training trajectory. Set layer learning rates (LearningRateScale, MaxLearningRate, LoRA+ " +
+                    "LearningRateRatio) before the first Train call.");
             return EmitFusedMissAndFallback("a layer declares its own learning rate");
+        }
         if (EffectiveGlobalGradNormClip(resolvedOptimizer, EffectiveMaxGradNormValue) > 0.0
             && HasCustomGradientClippingGroups()
             && GradientClippingGroups(CollectModelTrainableTensors()) is { Count: > 1 })
@@ -21958,6 +22116,10 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // differently because one carried packs from its pre-load init).
         AiDotNet.Tensors.Engines.InferenceWeightCache.InvalidateAll();
         AiDotNet.NeuralNetworks.Layers.DerivedTensorCacheGeneration.NoteModelMutated(this);
+        // The verify-then-trust inference gate memoizes OUTPUTS keyed by the input values and the layer-structure
+        // version only; a weight write bumps neither, so without this the next accelerated Predict on a previously
+        // seen input returned the output of the old weights.
+        _inferenceGate.Clear();
     }
 
     /// <summary>
@@ -26327,13 +26489,22 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // allocated yet; using it for validation and then materializing changed the layout between
         // the check and the slices. That made an honest empty checkpoint from a fresh lazy network
         // validate at length zero, then fail when the target suddenly grew during restore.
-        var restoreLayers = Layers.ToList();
-        var restoreExtraLayers = GetExtraTrainableLayers().Where(layer => layer is not null).ToList();
-        var restoreExtraTensors = GetExtraTrainableTensors().Where(tensor => tensor is not null).ToList();
+        var restoreLayers = Layers;
+        List<Layers.LayerBase<T>>? restoreExtraLayers = null;
+        foreach (var extraLayer in GetExtraTrainableLayers())
+        {
+            if (extraLayer is not null)
+                (restoreExtraLayers ??= new List<Layers.LayerBase<T>>()).Add(extraLayer);
+        }
+        List<Tensor<T>>? restoreExtraTensors = null;
+        foreach (var extraTensor in GetExtraTrainableTensors())
+        {
+            if (extraTensor is not null)
+                (restoreExtraTensors ??= new List<Tensor<T>>()).Add(extraTensor);
+        }
         var restoreComponents = ParameterComponents;
 
-        (List<int> LayerCounts, List<int> ExtraLayerCounts, int ExtraTensorCount,
-            int ComponentCount, int Total)
+        (int[] LayerCounts, int[]? ExtraLayerCounts, int FixedParameterCount, int Total)
             CaptureRestoreManifest()
         {
             static int ActualParameterLength(ILayer<T> layer)
@@ -26341,18 +26512,41 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                     ? layerBase.ParameterVectorLength
                     : layer.GetParameters().Length;
 
-            var layerCounts = restoreLayers.Select(ActualParameterLength).ToList();
-            var extraLayerCounts = restoreExtraLayers.Select(layer => ActualParameterLength((layer ?? throw new InvalidOperationException("layer is null where it is required.")))).ToList();
-            int extraTensorCount = ParameterCountHelper.ToFlatVectorSize(
-                restoreExtraTensors.Sum(tensor => (long)tensor.Length));
-            int componentCount = ParameterCountHelper.ToFlatVectorSize(
-                restoreComponents.Sum(component => (long)component.GetParameters().Length));
-            long total = layerCounts.Sum(count => (long)count)
-                       + extraLayerCounts.Sum(count => (long)count)
-                       + extraTensorCount
-                       + componentCount;
-            return (layerCounts, extraLayerCounts, extraTensorCount, componentCount,
-                ParameterCountHelper.ToFlatVectorSize(total));
+            int layerCount = restoreLayers.Count;
+            var layerCounts = new int[layerCount];
+            long fixedTotal = 0;
+            for (int i = 0; i < layerCount; i++)
+            {
+                int c = ActualParameterLength(restoreLayers[i]);
+                layerCounts[i] = c;
+                fixedTotal += c;
+            }
+
+            int[]? extraLayerCounts = null;
+            if (restoreExtraLayers is { Count: > 0 } extras)
+            {
+                extraLayerCounts = new int[extras.Count];
+                for (int i = 0; i < extras.Count; i++)
+                {
+                    int c = ActualParameterLength(extras[i]);
+                    extraLayerCounts[i] = c;
+                    fixedTotal += c;
+                }
+            }
+
+            if (restoreExtraTensors is { Count: > 0 } extraTensors)
+            {
+                for (int i = 0; i < extraTensors.Count; i++)
+                    fixedTotal += extraTensors[i].Length;
+            }
+
+            long componentTotal = 0;
+            for (int i = 0; i < restoreComponents.Count; i++)
+                componentTotal += restoreComponents[i].GetParameters().Length;
+
+            int fixedCount = ParameterCountHelper.ToFlatVectorSize(fixedTotal);
+            int totalCount = ParameterCountHelper.ToFlatVectorSize(fixedTotal + componentTotal);
+            return (layerCounts, extraLayerCounts, fixedCount, totalCount);
         }
 
         var manifest = CaptureRestoreManifest();
@@ -26365,9 +26559,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             manifest = CaptureRestoreManifest();
         }
 
-        int fixedParameterCount = manifest.LayerCounts.Sum()
-                                + manifest.ExtraLayerCounts.Sum()
-                                + manifest.ExtraTensorCount;
+        int fixedParameterCount = manifest.FixedParameterCount;
         if (parameters.Length < fixedParameterCount ||
             (!_parameterRegistry.HasComponents && parameters.Length != fixedParameterCount))
         {
@@ -26412,19 +26604,25 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
 
         // Restore the network-level extras from the tail of the vector, in the order
         // ParameterCount summed and GetParameters wrote them.
-        for (int i = 0; i < restoreExtraLayers.Count; i++)
+        if (restoreExtraLayers is not null && manifest.ExtraLayerCounts is not null)
         {
-            int extraCount = manifest.ExtraLayerCounts[i];
-            if (extraCount == 0) continue;
-            var extraLayer = restoreExtraLayers[i] ?? throw new InvalidOperationException("restoreExtraLayers[i] is null where it is required.");
-            extraLayer.ApplyParametersFromSlice(parameters, currentIndex, extraCount);
-            currentIndex += extraCount;
+            for (int i = 0; i < restoreExtraLayers.Count; i++)
+            {
+                int extraCount = manifest.ExtraLayerCounts[i];
+                if (extraCount == 0) continue;
+                restoreExtraLayers[i].ApplyParametersFromSlice(parameters, currentIndex, extraCount);
+                currentIndex += extraCount;
+            }
         }
-        foreach (var tensor in restoreExtraTensors)
+        if (restoreExtraTensors is not null)
         {
-            if (tensor.Length == 0) continue;
-            srcSpan.Slice(currentIndex, tensor.Length).CopyTo(tensor.AsWritableSpan());
-            currentIndex += tensor.Length;
+            for (int i = 0; i < restoreExtraTensors.Count; i++)
+            {
+                var tensor = restoreExtraTensors[i];
+                if (tensor.Length == 0) continue;
+                srcSpan.Slice(currentIndex, tensor.Length).CopyTo(tensor.AsWritableSpan());
+                currentIndex += tensor.Length;
+            }
         }
 
         int registeredParameterCount = parameters.Length - currentIndex;
@@ -26446,17 +26644,50 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // collected-parameter cache + CompiledTapeTrainingStep's compiled
         // plans). Without invalidating the tape side, the next training step
         // would replay against parameters that no longer exist.
+        InvalidateCachesAfterParameterWrite();
+    }
+
+    /// <summary>
+    /// Drops every cache derived from the current weights after they were written outside the optimizer step
+    /// (<see cref="SetParameters"/>, or a single layer's parameters written in place), then lets the model rebuild
+    /// state it derives from its weights.
+    /// </summary>
+    private void InvalidateCachesAfterParameterWrite()
+    {
         _compileHost.Invalidate();
         Training.TapeTrainingStep<T>.InvalidateCache();
         // Layers that mutate their parameter tensors IN PLACE keep the same
         // weight-array identities — and both engines cache derived weight
         // forms keyed by exactly that identity. Single source of truth:
-        // see InvalidateWeightCachesAfterSuccessfulWeightUpdate.
+        // see InvalidateWeightCachesAfterSuccessfulWeightUpdate (which also drops the
+        // inference gate's value memo, keyed by input only).
         InvalidateWeightCachesAfterSuccessfulWeightUpdate();
 
         // Last, so a model that derives state from its weights can rebuild it.
         InvalidateCheckpointParameterCache();
         OnParametersRestored();
+    }
+
+    /// <summary>
+    /// Writes <paramref name="values"/> as the parameters of the top-level layer at <paramref name="layerIndex"/>
+    /// only, then invalidates the weight-derived caches exactly as <see cref="SetParameters"/> does. Used by the
+    /// loss-attribution probes, which perturb one layer at a time.
+    /// </summary>
+    internal void WriteLayerParameters(int layerIndex, Vector<T> values)
+    {
+        if (values is null) throw new ArgumentNullException(nameof(values));
+        GuardParameterMutation();
+        var layer = Layers[layerIndex];
+        if (layer is Layers.LayerBase<T> layerBase)
+        {
+            layerBase.ApplyParametersFromSlice(values, 0, values.Length);
+        }
+        else
+        {
+            layer.SetParameters(values);
+        }
+
+        InvalidateCachesAfterParameterWrite();
     }
 
     /// <summary>
@@ -26960,7 +27191,9 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         var trainingInput = ForwardForTrainingOwnsPublicInputPreparation()
             ? pair.Input
             : PrepareInputForTraining(pair.Input);
-        var prediction = ForwardForTraining(trainingInput);
+        // The objective the trainer differentiates scores the adapted output (GuardedTrainingForward); evaluate the same.
+        var rawPrediction = ForwardForTraining(trainingInput);
+        var prediction = AdaptsTrainingOutput ? AdaptTrainingOutput(trainingInput, rawPrediction) : rawPrediction;
         var objective = ComputeObjectiveFromPrediction(pair.Input, prediction, pairedTarget, lossFunction);
         return objective.Length > 0 ? objective[0] : NumOps.Zero;
     }

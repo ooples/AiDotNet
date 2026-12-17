@@ -114,6 +114,7 @@ public class SGDClassifier<T> : LinearClassifierBase<T>
             throw new InvalidOperationException("Failed to initialize weights.");
         }
 
+        BeginPenalizedFit();
         T learningRate = NumOps.FromDouble(Options.LearningRate);
         T alpha = NumOps.FromDouble(Options.Alpha);
         T prevLoss = NumOps.MaxValue;
@@ -130,18 +131,9 @@ public class SGDClassifier<T> : LinearClassifierBase<T>
 
             foreach (int i in indices)
             {
-                sampleLosses[sampleCount++] = SgdStep(GetSample(x, i), yBinary[i], learningRate);
-            }
-
-
-            // Apply regularization
-            if (Options.Penalty == LinearPenalty.L2)
-            {
-                ApplyL2Gradient(learningRate, alpha);
-            }
-            else if (Options.Penalty == LinearPenalty.L1)
-            {
-                ApplyL1Gradient(learningRate, alpha);
+                // Penalty and data step per sample, in scikit-learn's order: the objective is
+                // alpha (l1_ratio ||w||_1 + (1 - l1_ratio) / 2 ||w||^2) + mean loss.
+                sampleLosses[sampleCount++] = SgdStep(GetSample(x, i), yBinary[i], learningRate, alpha);
             }
 
             // Check for convergence on the mean epoch loss
@@ -245,13 +237,15 @@ public class SGDClassifier<T> : LinearClassifierBase<T>
     }
 
     /// <summary>
-    /// One SGD step on a single sample (w -= lr * gradient * x); returns the sample's loss.
+    /// One SGD step on a single sample, in scikit-learn's order: the loss gradient at the current weights, the L2
+    /// shrink, the data step w -= lr * gradient * x, then the cumulative L1 penalty. Returns the sample's loss.
     /// </summary>
-    private T SgdStep(Vector<T> sample, T target, T learningRate)
+    private T SgdStep(Vector<T> sample, T target, T learningRate, T alpha)
     {
         // Compute loss and gradient based on loss type
         ComputeLossAndGradient(DecisionFunction(sample), target, out T loss, out T gradient);
 
+        ApplyL2PenaltyPart(learningRate, alpha);
         T scale = NumOps.Multiply(learningRate, gradient);
         AddScaledSample(sample, NumOps.Negate(scale));
         if (Options.FitIntercept)
@@ -259,6 +253,7 @@ public class SGDClassifier<T> : LinearClassifierBase<T>
             Intercept = NumOps.Subtract(Intercept, scale);
         }
 
+        ApplyL1PenaltyPart(learningRate, alpha);
         return loss;
     }
 

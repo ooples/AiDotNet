@@ -533,10 +533,14 @@ public partial class TransferFunctionModel<T> : TimeSeriesModelBase<T>
         ModelParameters = Vector<T>.Concatenate(_arParameters, _maParameters);
     }
 
+    // Predict(history, horizon) is Forecast(history, horizon): PredictSingle does not take a history (it takes one feature row),
+    // so the generic recursion, which hands PredictSingle the history, is not this model's history prediction.
+    private protected override bool LookbackPredictIsForecast => true;
+
     /// <summary>
     /// Generates a prediction for a single input vector.
     /// </summary>
-    /// <param name="input">The input vector containing features for prediction.</param>
+    /// <param name="input">One row of the feature matrix <c>Predict</c> takes, with as many values as the training feature matrix had columns (for a model trained on a time index, the one time to predict). It is not a history of values: use <c>Forecast(history, steps)</c> for the values after a history.</param>
     /// <returns>The predicted value.</returns>
     /// <exception cref="InvalidOperationException">Thrown when the model hasn't been trained.</exception>
     /// <remarks>
@@ -562,6 +566,7 @@ public partial class TransferFunctionModel<T> : TimeSeriesModelBase<T>
     /// </remarks>
     public override T PredictSingle(Vector<T> input)
     {
+        ValidateFeatureRow(input);
         if (!IsTrained)
         {
             throw new InvalidOperationException("The model must be trained before making predictions.");

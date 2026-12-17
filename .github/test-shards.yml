@@ -136,6 +136,19 @@ shard:
     project: tests/AiDotNet.Tests/AiDotNetTests.csproj
     framework: net10.0
     filter: 'Category!=GPU&Category!=Stress&Category!=Sweep&FullyQualifiedName~UnitTests.Diffusion.Models&FullyQualifiedName~NewConditionerContractTests'
+  # Diffusion size options (#2852): default parameter counts of every model, the test-scale sweep (every sized
+  # model built small, denoised and cloned), the size settings' effect, and the VAE clone / own-materialization fixes.
+  - name: Unit - 03e Diffusion Size Options
+    project: tests/AiDotNet.Tests/AiDotNetTests.csproj
+    framework: net10.0
+    filter: 'Category!=GPU&Category!=Stress&Category!=Sweep&(FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.SizeOptions.|FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.VaeCloneConfigurationTests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.OwnParameterMaterializationTests.)'
+  # Diffusion paper-fidelity checks: ControlNet residual injection and the control paths of the other control models
+  # (control input reaches the prediction, zero-initialized paths leave the base unchanged, clone/serialize carry the
+  # control weights), and Zero123's camera conditioning.
+  - name: Unit - 03f Diffusion Paper Fidelity
+    project: tests/AiDotNet.Tests/AiDotNetTests.csproj
+    framework: net10.0
+    filter: 'Category!=GPU&Category!=Stress&Category!=Sweep&FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.PaperFidelity.'
   - name: Unit - 04 Feature/Fit/Fitness/Genetics
     project: tests/AiDotNet.Tests/AiDotNetTests.csproj
     framework: net10.0
@@ -258,6 +271,8 @@ shard:
     project: tests/AiDotNet.Tests/AiDotNetTests.csproj
     framework: net10.0
     filter: '(FullyQualifiedName~ModelFamilyTests.Clustering|FullyQualifiedName~ModelFamilyTests.GaussianProcess)'
+  # Includes the #2809 reference checks: RegressionModelTestBase.ReferenceImplementation_ReproducesHeldOutPredictions
+  # and RegressionReferenceCoverageTests.
   - name: ModelFamily - Regression
     project: tests/AiDotNet.Tests/AiDotNetTests.csproj
     framework: net10.0
@@ -1559,6 +1574,8 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.TextToSpeech.BarkModelTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelLoading.HuggingFaceIntegrityTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelLoading.PretrainedLoadingTests.|
+      FullyQualifiedName~AiDotNet.Tests.ModelLoading.PretrainedDecoderConfigRegressionTests.|
+      FullyQualifiedName~AiDotNet.Tests.ModelLoading.StableDiffusionVaeEncoderWeightLoadingTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelLoading.ModelHubCatalogParityTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelLoading.ModelHubTests.|
       FullyQualifiedName~AiDotNet.Tests.MssCloneVsSerializeLocalization.|
@@ -1702,6 +1719,7 @@ shard:
       FullyQualifiedName~AiDotNetTests.IntegrationTests.NeuralNetworks.CopyOnWriteCloneDefectRegressionTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.NeuralNetworks.FlashAttentionFusedCompiledTrainingIssue1346Tests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.NeuralNetworks.CustomChainShapeValidatorTests.|
+      FullyQualifiedName~AiDotNetTests.IntegrationTests.NeuralNetworks.GraphGenerativeLoRACorrectnessIssue2893Tests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.NeuralNetworks.CustomObjectiveFusedRoutingTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.NeuralNetworks.PreActivationCacheTraceTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.NeuralNetworks.InputLayerMultiDimShapeIssue1325IntegrationTests.|

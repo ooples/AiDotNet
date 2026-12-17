@@ -112,15 +112,15 @@ public partial class SiDDiTModel<T> : LatentDiffusionModelBase<T>
     {
         _predictor = predictor ?? new SiTPredictor<T>(
             inputChannels: LATENT_CHANNELS,
-            hiddenSize: 1152,
-            numLayers: 28,
-            numHeads: 16,
+            hiddenSize: PredictorSize.HiddenSize ?? 1152,
+            numLayers: PredictorSize.NumLayers ?? 28,
+            numHeads: PredictorSize.NumHeads ?? 16,
             seed: seed);
 
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3, latentChannels: LATENT_CHANNELS,
-            baseChannels: 128, channelMultipliers: [1, 2, 4, 4],
-            numResBlocksPerLevel: 2, latentScaleFactor: 0.18215, seed: seed);
+            baseChannels: VaeSize.BaseChannels ?? 128, channelMultipliers: [1, 2, 4, 4],
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2, latentScaleFactor: 0.18215, seed: seed);
     }
 
 

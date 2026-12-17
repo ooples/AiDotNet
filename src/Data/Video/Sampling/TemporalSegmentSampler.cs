@@ -19,12 +19,12 @@ public class TemporalSegmentSampler : IVideoFrameSampler
             return Array.Empty<int>();
 
         var indices = new int[numFramesToSample];
-        double segmentLength = (double)totalFrames / numFramesToSample;
-
+        // Segment boundaries floor(i * T / n) in exact integer arithmetic: a double segment length truncates
+        // products such as 11 * (30 / 22.0) to the frame before, making neighbouring segments overlap.
         for (int i = 0; i < numFramesToSample; i++)
         {
-            int segStart = (int)(i * segmentLength);
-            int segEnd = (int)((i + 1) * segmentLength);
+            int segStart = (int)((long)i * totalFrames / numFramesToSample);
+            int segEnd = (int)((long)(i + 1) * totalFrames / numFramesToSample);
             segEnd = Math.Min(segEnd, totalFrames);
             indices[i] = segStart + _random.Next(Math.Max(1, segEnd - segStart));
         }

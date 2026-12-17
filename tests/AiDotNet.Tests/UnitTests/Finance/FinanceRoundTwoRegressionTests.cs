@@ -1,0 +1,332 @@
+using System;
+using System.Linq;
+using AiDotNet.Enums;
+using AiDotNet.Finance.Forecasting.Foundation;
+using AiDotNet.Finance.Forecasting.Neural;
+using AiDotNet.Finance.Forecasting.Transformers;
+using AiDotNet.Finance.Probabilistic;
+using AiDotNet.Finance.Risk;
+using AiDotNet.Finance.Trading.Agents;
+using AiDotNet.Finance.Trading.Environments;
+using AiDotNet.Models.Options;
+using AiDotNet.NeuralNetworks;
+using AiDotNet.Tensors.LinearAlgebra;
+using Xunit;
+
+namespace AiDotNet.Tests.UnitTests.Finance;
+
+/// <summary>
+/// Regression tests for the finance bugs of #2999 and #3004.
+/// </summary>
+public sealed class FinanceRoundTwoRegressionTests
+{
+    private static NeuralNetworkArchitecture<double> Arch(int inputs, int outputs) =>
+        new(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: inputs, outputSize: outputs);
+
+    private static double[] Row(Tensor<double> t, int row)
+    {
+        int width = t.Length / t.Shape[0];
+        return Enumerable.Range(0, width).Select(i => t.GetFlat(row * width + i)).ToArray();
+    }
+
+    private static Tensor<double> Windows(int batch, int length)
+    {
+        var x = new Tensor<double>(new[] { batch, length, 1 });
+        for (int t = 0; t < length; t++)
+        {
+            x[0, t, 0] = Math.Sin(2 * Math.PI * t / 12) + 2;
+            if (batch > 1) x[1, t, 0] = 50 + 10 * Math.Cos(0.3 * t);
+        }
+
+        return x;
+    }
+
+    private static Tensor<double> FirstWindow(Tensor<double> batch)
+    {
+        var x = new Tensor<double>(new[] { 1, batch.Shape[1], 1 });
+        for (int t = 0; t < batch.Shape[1]; t++) x[0, t, 0] = batch[0, t, 0];
+        return x;
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void DeepAR_row_forecast_does_not_depend_on_the_other_rows_in_the_batch()
+    {
+        // #2999 item 5: every row used to draw from one shared generator, so row 0 moved by 0.558 when a second
+        // series joined the batch.
+        var options = new DeepAROptions<double> { LookbackWindow = 30, ForecastHorizon = 7, HiddenSize = 8, NumLayers = 1, NumSamples = 50, Seed = 42 };
+        using var model = new DeepAR<double>(Arch(1, 1), options);
+        var batch = Windows(2, 30);
+        var both = model.Forecast(batch);
+        var alone = model.Forecast(FirstWindow(batch));
+        Assert.Equal(2, both.Shape[0]);
+        var rowBatch = Row(both, 0);
+        var rowAlone = Row(alone, 0);
+        for (int i = 0; i < rowAlone.Length; i++) Assert.Equal(rowAlone[i], rowBatch[i], 10);
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void DeepFactor_keeps_the_batch_axis()
+    {
+        // #2999 item 6: a batch of 2 windows used to return a single horizon of 24 values.
+        var options = new DeepFactorOptions<double> { LookbackWindow = 24, ForecastHorizon = 6, NumFactors = 3, FactorHiddenDimension = 8, LocalHiddenDimension = 4, Seed = 3 };
+        var model = new DeepFactor<double>(Arch(1, 6), options);
+        var batch = Windows(2, 24);
+        var both = model.Forecast(batch);
+        var alone = model.Forecast(FirstWindow(batch));
+        Assert.Equal(2, both.Shape[0]);
+        Assert.Equal(alone.Length * 2, both.Length);
+        var rowBatch = Row(both, 0);
+        var rowAlone = Row(alone, 0);
+        for (int i = 0; i < rowAlone.Length; i++) Assert.Equal(rowAlone[i], rowBatch[i], 10);
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void ScoreGrad_returns_one_forecast_per_batch_row()
+    {
+        // #2999 item 6: ScoreGrad flattened the whole batch into one context.
+        var options = new ScoreGradOptions<double> { SequenceLength = 24, ForecastHorizon = 4, HiddenDimension = 16, NumLayers = 2, NumNoiseScales = 2, NumLangevinSteps = 4, NumSamples = 4, Seed = 9 };
+        var model = new ScoreGrad<double>(Arch(24, 4), options);
+        var batch = Windows(2, 24);
+        var both = model.Forecast(batch);
+        var alone = model.Forecast(FirstWindow(batch));
+        Assert.Equal(2, both.Shape[0]);
+        var rowBatch = Row(both, 0);
+        var rowAlone = alone.ToArray();
+        Assert.Equal(rowAlone.Length, rowBatch.Length);
+        for (int i = 0; i < rowAlone.Length; i++) Assert.Equal(rowAlone[i], rowBatch[i], 10);
+    }
+
+    [Theory]
+    [InlineData(110.0, 0.0099)]
+    [InlineData(90.0, -0.0101)]
+    [Trait("category", "unit")]
+    public void Trading_reward_of_a_buy_includes_the_next_price_move(double nextPrice, double expected)
+    {
+        // #2999 item 7 (FinRL StockTradingEnv: execute at day t, value at day t + 1). Buying one share at 100 with
+        // a 0.1% cost from 1000 cash, marked at the next price p: reward = (1000 - 100.1 + p) / 1000 - 1.
+        var prices = new Tensor<double>(new[] { 100.0, 100, 100, 100, nextPrice, nextPrice }, new[] { 6, 1 });
+        var env = new StockTradingEnvironment<double>(prices, windowSize: 2, initialCapital: 1000.0, tradeSize: 1.0,
+            transactionCost: 0.001, allowShortSelling: true, randomStart: false, maxEpisodeLength: 0, seed: 1);
+        env.Reset();
+        var hold = new Vector<double>(new[] { 1.0, 0.0, 0.0 });
+        var buy = new Vector<double>(new[] { 0.0, 1.0, 0.0 });
+        var first = env.Step(hold);
+        Assert.Equal(0.0, first.Reward, 12);
+        var bought = env.Step(buy);
+        Assert.Equal(expected, bought.Reward, 10);
+        var after = env.Step(hold);
+        Assert.Equal(0.0, after.Reward, 12);
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void NeuralStressTest_result_depends_on_the_scenarios()
+    {
+        // #3004 item 8: the scenarios were ignored, so mild and extreme scenarios gave the same output.
+        var model = new NeuralStressTest<double>(Arch(4, 3), new NeuralStressTestOptions<double> { NumFeatures = 4, NumScenarios = 3, HiddenDimension = 8, DropoutRate = 0.0, Seed = 1 });
+        var state = new Tensor<double>(new[] { 0.1, -0.2, 0.3, 0.05 }, new[] { 4 });
+        var scenarios = new Tensor<double>(new[] { 0.0, 0, 0, 0, -5, -5, -5, -5 }, new[] { 2, 4 });
+        var result = model.StressTest(state, scenarios);
+        Assert.Equal(new[] { 2 }, result.Shape.ToArray());
+        Assert.NotEqual(result[0], result[1], 6);
+        var unshocked = model.StressTest(state, new Tensor<double>(new double[4], new[] { 1, 4 }));
+        Assert.Equal(unshocked[0], result[0], 10);
+    }
+
+    private static Tensor<double> FlatPrices(int bars)
+    {
+        var data = new Tensor<double>(new[] { bars, 1 });
+        for (int i = 0; i < bars; i++) data[i, 0] = 100.0 + (i % 3);
+        return data;
+    }
+
+    private static double QuoteEpisode(MarketMakingEnvironment<double> env)
+    {
+        env.Reset();
+        double total = 0;
+        for (int i = 0; i < 10; i++)
+        {
+            var (_, reward, done, _) = env.Step(new Vector<double>(new[] { 0.0, 0.0 }));
+            total += reward;
+            if (done) break;
+        }
+
+        return total;
+    }
+
+    private static MarketMakingEnvironment<double> Quoting(double baseSpread) =>
+        new(FlatPrices(30), windowSize: 3, initialCapital: 1000.0, tradeSize: 1.0, baseSpread: baseSpread,
+            orderArrivalRate: 0.9, maxInventory: 10, inventoryPenalty: 0.0, seed: 11);
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void MarketMakingOptions_BaseSpread_overrides_the_environment_spread()
+    {
+        // #3004 item 9: BaseSpread was copied but never applied.
+        var unset = new MarketMakingOptions<double> { StateSize = 4, ActionSize = 2 };
+        Assert.Null(unset.BaseSpread);
+        var untouched = Quoting(0.05);
+        untouched.ApplyAgentOverrides(unset);
+        Assert.Equal(QuoteEpisode(Quoting(0.05)), QuoteEpisode(untouched), 9);
+
+        var set = new MarketMakingOptions<double> { StateSize = 4, ActionSize = 2, BaseSpread = 0.001 };
+        var overridden = Quoting(0.05);
+        overridden.ApplyAgentOverrides(set);
+        Assert.Equal(QuoteEpisode(Quoting(0.001)), QuoteEpisode(overridden), 9);
+        Assert.NotEqual(QuoteEpisode(Quoting(0.05)), QuoteEpisode(overridden), 9);
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void FinancialA2COptions_default_to_one_environment()
+    {
+        // #3004 item 11: the default of 4 split the single stream the library's drivers feed into 4 fake streams.
+        Assert.Equal(1, new FinancialA2CAgentOptions<double>().NumEnvironments);
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void RecurrentPolicyAgent_starts_each_episode_from_the_zero_state()
+    {
+        // #3004 item 13: the LSTM state of a finished episode leaked into the next one's first action.
+        using var carried = new RecurrentPolicyAgent<double>(stateDim: 2, actionDim: 1, hidden: 4, seed: 3);
+        using var fresh = new RecurrentPolicyAgent<double>(stateDim: 2, actionDim: 1, hidden: 4, seed: 3);
+        var s = new Vector<double>(new[] { 0.5, -0.5 });
+        var a = carried.SelectAction(s, explore: false);
+        carried.SelectAction(new Vector<double>(new[] { 3.0, 2.0 }), explore: false);
+        carried.StoreExperience(s, a, 0.0, s, done: true);
+
+        var afterDone = carried.SelectAction(s, explore: false);
+        var firstAction = fresh.SelectAction(s, explore: false);
+        Assert.Equal(firstAction[0], afterDone[0], 12);
+    }
+
+    private static TOTEMOptions<double> SmallTotem() => new()
+    {
+        ContextLength = 16, ForecastHorizon = 4, HiddenDimension = 8, NumLayers = 1, NumHeads = 2,
+        CodebookSize = 8, CodebookDimension = 4, NumCodebooks = 1, Seed = 42,
+    };
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void TOTEM_seed_reproduces_the_model_and_batches_are_forecast_per_row()
+    {
+        // #3004 items 5 and 6: the codebook ignored options.Seed, and a batch was tokenized as one series.
+        var a = new TOTEM<double>(Arch(16, 4), SmallTotem());
+        var b = new TOTEM<double>(Arch(16, 4), SmallTotem());
+        var batch = Windows(2, 16);
+        var single = FirstWindow(batch);
+        var fa = a.Forecast(single).ToArray();
+        var fb = b.Forecast(single).ToArray();
+        for (int i = 0; i < fa.Length; i++) Assert.Equal(fa[i], fb[i], 12);
+
+        var both = a.Forecast(batch);
+        Assert.Equal(2, both.Shape[0]);
+        var row = Row(both, 0);
+        Assert.Equal(fa.Length, row.Length);
+        for (int i = 0; i < fa.Length; i++) Assert.Equal(fa[i], row[i], 10);
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void NeuralGARCH_forecast_follows_the_latest_return_and_the_variance_recursion()
+    {
+        // #2999 item 1: the forecast read the OLDEST return and ignored a shock on the latest one.
+        var model = new AiDotNet.Finance.Volatility.NeuralGARCH<double>(Arch(1, 1),
+            new NeuralGARCHOptions<double> { Seed = 42, LookbackWindow = 60, NumAssets = 1, DropoutRate = 0.0 });
+        var rng = new Random(5);
+        var r = Enumerable.Range(0, 60).Select(_ => 0.01 * (rng.NextDouble() * 2 - 1)).ToArray();
+        Tensor<double> T(double[] a) => new(a, new[] { 60, 1 });
+        double First(Tensor<double> f) => f.GetFlat(0);
+
+        double baseline = First(model.ForecastVolatility(T(r), 5));
+        var latest = (double[])r.Clone(); latest[59] = 0.2;
+        var oldest = (double[])r.Clone(); oldest[0] = 0.2;
+        double latestMove = Math.Abs(First(model.ForecastVolatility(T(latest), 5)) - baseline);
+        double oldestMove = Math.Abs(First(model.ForecastVolatility(T(oldest), 5)) - baseline);
+        Assert.True(latestMove > oldestMove, $"latest-return shock moved the forecast by {latestMove}, oldest by {oldestMove}.");
+
+        // After a large shock the multi-step forecast decays monotonically toward the unconditional level.
+        var path = model.ForecastVolatility(T(latest), 5);
+        Assert.Equal(new[] { 5, 1 }, path.Shape.ToArray());
+        for (int k = 1; k < 5; k++) Assert.True(path[k, 0] <= path[k - 1, 0] + 1e-15);
+
+        // One forecast per batch row, each equal to the row alone.
+        var batch = new Tensor<double>(r.Concat(latest).ToArray(), new[] { 2, 60, 1 });
+        var both = model.ForecastVolatility(batch, 5);
+        Assert.Equal(new[] { 2, 5, 1 }, both.Shape.ToArray());
+        var alone = model.ForecastVolatility(T(r), 5);
+        for (int k = 0; k < 5; k++) Assert.Equal(alone[k, 0], both[0, k, 0], 12);
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void MQCNN_forecast_depends_on_the_order_of_the_history()
+    {
+        // #2999 item 2: per-step dense layers + average pooling made the forecast a symmetric function of the
+        // history (reversing a trending seasonal series changed it by 1.4e-15).
+        var model = new MQCNN<double>(Arch(1, 72), new MQCNNOptions<double> { Seed = 42, DropoutRate = 0.0 });
+        var x = Enumerable.Range(0, 168).Select(i => Math.Sin(2 * Math.PI * i / 24) + 0.01 * i + 2).ToArray();
+        var forward = model.Predict(new Tensor<double>(x, new[] { 1, 168, 1 })).ToArray();
+        var reversed = model.Predict(new Tensor<double>(x.Reverse().ToArray(), new[] { 1, 168, 1 })).ToArray();
+        Assert.Equal(forward.Length, reversed.Length);
+        double maxChange = forward.Zip(reversed, (a, b) => Math.Abs(a - b)).Max();
+        Assert.True(maxChange > 1e-6, $"reversing the history changed the forecast by only {maxChange}.");
+    }
+
+    private static Tensor<double> Variables(int batch, double scaleVariable3)
+    {
+        var x = new Tensor<double>(new[] { batch, 96, 7 });
+        for (int b = 0; b < batch; b++)
+            for (int i = 0; i < 96; i++)
+                for (int v = 0; v < 7; v++)
+                {
+                    double value = Math.Sin(0.05 * i) * (1 + v) + v;
+                    if (v == 3) value *= scaleVariable3;
+                    x[b, i, v] = b == 0 ? value : 100 * value + 50;
+                }
+
+        return x;
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void NonStationaryTransformer_stationarizes_each_row_and_variable_and_forecasts_every_row()
+    {
+        // #2999 item 3: statistics were pooled over the batch and the variables, and a batch of 2 returned one row.
+        var model = new NonStationaryTransformer<double>(Arch(7, 7),
+            new NonStationaryTransformerOptions<double> { Seed = 42, Dropout = 0.0 });
+        var single = model.Forecast(Variables(1, 1.0));
+        Assert.Equal(new[] { 1, 24, 7 }, single.Shape.ToArray());
+
+        var scaled = model.Forecast(Variables(1, 1000.0));
+        for (int h = 0; h < 24; h++)
+        {
+            // Variable 0's input is unchanged; only the mixing through attention may move it, not variable 3's scale.
+            Assert.Equal(single[0, h, 0], scaled[0, h, 0], 6);
+        }
+
+        var both = model.Forecast(Variables(2, 1.0));
+        Assert.Equal(new[] { 2, 24, 7 }, both.Shape.ToArray());
+        for (int h = 0; h < 24; h++)
+            for (int v = 0; v < 7; v++)
+                Assert.Equal(single[0, h, v], both[0, h, v], 9);
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void GraphWaveNet_diffusion_has_learned_weights_per_hop_and_support()
+    {
+        // #2999 item 4: the diffusion used fixed coefficients 1/(k+2), so DiffusionSteps 1 and 3 had the same
+        // parameter count (1364).
+        var adjacency = new Tensor<double>(new[] { 0.0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 1, 0, 0, 0 }, new[] { 4, 4 });
+        int Count(int k) => new AiDotNet.Finance.Graph.GraphWaveNet<double>(Arch(12, 12),
+            new GraphWaveNetOptions<double> { NumNodes = 4, NumFeatures = 1, SequenceLength = 12, ForecastHorizon = 12,
+                UseAdaptiveGraph = false, DiffusionSteps = k, Seed = 3 }, adjacency).GetParameters().Length;
+        // Two supports (the graph and its transpose), one 12 x 12 weight per support and hop.
+        Assert.Equal(2 * 2 * 12 * 12, Count(3) - Count(1));
+    }
+}

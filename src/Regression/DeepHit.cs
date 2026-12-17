@@ -282,7 +282,8 @@ public partial class DeepHit<T> : AsyncDecisionTreeRegressionBase<T>
     /// <param name="input">Input feature matrix.</param>
     /// <returns>
     /// A [samples, NumRisks, time bins] tensor, where pmf[sample, risk, timeBin] is the probability that
-    /// the event of that cause happens in that bin. Each sample's cells sum to one.
+    /// the event of that cause happens in that bin. Each sample's cells sum to one minus the probability
+    /// of being event-free past the last bin, which is S at the end of the grid.
     /// </returns>
     public Tensor<T> PredictPMF(Matrix<T> input)
     {
@@ -784,17 +785,29 @@ public partial class DeepHit<T> : AsyncDecisionTreeRegressionBase<T>
     }
 
     /// <summary>
-    /// One softmax per row over every (cause, time bin) cell: exp(z - max) / (sum + 1e-10).
+    /// One softmax per row over every (cause, time bin) cell plus one "event-free past the last bin" cell whose
+    /// logit is fixed at zero; the PMF returned is the (cause, bin) part, so it sums to one minus the mass of that
+    /// extra cell.
     /// </summary>
-    private Tensor<T> SoftmaxAcrossAll(Tensor<T> logits, int n)
+    /// <remarks>
+    /// The extra cell is pycox's <c>DeepHitSingle</c> padding (<c>pad_col</c> before the softmax). Without it the
+    /// PMF summed to one over the bins, so a subject censored in the LAST bin had F = 1 whatever the network did:
+    /// its loss -log(1 - F + tiny) was the constant -log(1e-10) with zero gradient, administrative censoring at the
+    /// end of follow-up (the commonest kind) taught the network nothing, and S(t_max) was 0 for everyone
+    /// (issue #2967). The gradients with respect to the real logits keep the form
+    /// dp[a]/dz[b] = p[a](delta_ab - p[b]); the padding cell has no parameter of its own.
+    /// </remarks>
+    internal Tensor<T> SoftmaxAcrossAll(Tensor<T> logits, int n)
     {
         int cells = _options.NumRisks * NumTimeBins;
         T tiny = NumOps.FromDouble(1e-10);
 
-        // Subtract the row max for numerical stability
-        var maxLogit = Engine.ReduceMax(logits, new[] { 1 }, keepDims: false).ToVector();
+        // Subtract the row max (taken over the padding cell's zero logit too) for numerical stability
+        var maxLogit = Engine.TensorMax(Engine.ReduceMax(logits, new[] { 1 }, keepDims: false), NumOps.Zero).ToVector();
         var exps = Engine.TensorExp(Engine.TensorSubtract(logits, SurvivalNetworkOps.BroadcastColumn(maxLogit, cells)));
-        var denominator = Engine.TensorAddScalar(Engine.ReduceSum(exps, new[] { 1 }, keepDims: false), tiny).ToVector();
+        var paddingExp = Engine.TensorExp(Engine.TensorNegate(maxLogit.AsTensor()));
+        var denominator = Engine.TensorAddScalar(
+            Engine.TensorAdd(Engine.ReduceSum(exps, new[] { 1 }, keepDims: false), paddingExp), tiny).ToVector();
         return Engine.TensorDivide(exps, SurvivalNetworkOps.BroadcastColumn(denominator, cells));
     }
 
@@ -848,7 +861,7 @@ public partial class DeepHit<T> : AsyncDecisionTreeRegressionBase<T>
     /// logit gradient must.
     /// </para>
     /// </remarks>
-    private (T Loss, Tensor<T> Gradients) ComputeLossAndGradients(
+    internal (T Loss, Tensor<T> Gradients) ComputeLossAndGradients(
         Tensor<T> pmf, Vector<T> timeBins, Vector<T> eventCodes)
     {
         int n = timeBins.Length;

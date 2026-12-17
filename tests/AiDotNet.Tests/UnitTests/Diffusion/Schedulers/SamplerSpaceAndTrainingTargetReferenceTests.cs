@@ -193,6 +193,10 @@ public class SamplerSpaceAndTrainingTargetReferenceTests
     [InlineData(10, DiffusionPredictionType.VPrediction, new[] { 0.7164562752078578, -0.45659324507294197, 0.129931515067458, 1.4984892887283912 })]
     [InlineData(10, DiffusionPredictionType.Sample, new[] { 0.09391645930197014, 0.03545231831312841, 0.06468438880754927, 0.1328925532945313 })]
     [InlineData(5, DiffusionPredictionType.Epsilon, new[] { 10.474088764899678, -6.153376587072767, 2.1603560889134528, 21.55906566621464 })]
+    // 11 steps: the trailing grid is non-uniform (999, 908, 817, ...), so this also checks the base timestep grid (#2894 item 9).
+    [InlineData(11, DiffusionPredictionType.Epsilon, new[] { 10.057359599830338, -5.906881627858597, 2.07523898598587, 20.70018708495629 })]
+    [InlineData(11, DiffusionPredictionType.VPrediction, new[] { 0.7343956177612406, -0.4668770899096064, 0.13375926392581708, 1.5352440895418045 })]
+    [InlineData(11, DiffusionPredictionType.Sample, new[] { 0.09179855605652441, 0.03659768658741551, 0.06419812132196996, 0.128599135702597 })]
     public void DpmSolverSinglestep_MatchesDiffusers(int steps, DiffusionPredictionType predictionType, double[] expected)
     {
         var result = RunFakeModelLoop(new DPMSolverSinglestepScheduler<double>(Config(predictionType)), steps);

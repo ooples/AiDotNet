@@ -51,7 +51,7 @@ namespace AiDotNet.NeuralNetworks.Layers;
     Note = "Node features: the leading axis is the graph's nodes, sized by the installed adjacency matrix.")]
 [TensorLayout(TensorAxis.Other, TensorAxis.Features, Direction = TensorLayoutDirection.Output)]
 [AutoParameters]
-public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>, IShapeContract
+public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>, IShapeContract, IPrimaryWeightDeltaGraphLayer<T>
 {
     /// <inheritdoc />
     /// <remarks>
@@ -160,6 +160,10 @@ public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>
     /// </summary>
     private int[]? _lastMaxInputShape;
 
+    /// <summary>[batch, nodes, 1] gate from the last MaxPool forward: 1 where a node has a neighbour, else 0.</summary>
+    [Scratch]
+    private Tensor<T>? _lastMaxRowGate;
+
     /// <summary>
     /// Cached reshaped adjacency matrix for backward pass.
     /// </summary>
@@ -235,6 +239,31 @@ public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>
     {
         return _adjacencyMatrix;
     }
+
+    /// <summary>The primary-weight delta of the forward in progress (see <see cref="IPrimaryWeightDeltaGraphLayer{T}"/>), else null.</summary>
+    [Scratch]
+    [KeepsActivation("Not an activation: the LoRA weight delta is read by this same forward and cleared when it returns.")]
+    private Tensor<T>? _primaryWeightDelta;
+
+    /// <inheritdoc/>
+    (int Rows, int Columns) IPrimaryWeightDeltaGraphLayer<T>.PrimaryWeightShape => (_inputFeatures, _outputFeatures);
+
+    /// <inheritdoc/>
+    Tensor<T> IPrimaryWeightDeltaGraphLayer<T>.ForwardWithPrimaryWeightDelta(Tensor<T> input, Tensor<T> weightDelta)
+    {
+        _primaryWeightDelta = weightDelta;
+        try
+        {
+            return Forward(input);
+        }
+        finally
+        {
+            _primaryWeightDelta = null;
+        }
+    }
+
+    /// <summary>The primary weight this forward uses: the stored one, plus the delta of a LoRA forward.</summary>
+    private Tensor<T> EffectiveSelfWeights => _primaryWeightDelta is null ? _selfWeights : Engine.TensorAdd(_selfWeights, _primaryWeightDelta);
 
     /// <inheritdoc/>
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
@@ -323,7 +352,7 @@ public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>
         SaveForBackward(ref _lastAggregated, aggregated);
 
         // Step 3: Transform self features (3D @ 2D requires reshape pattern)
-        var selfTransformed = BatchedMatMul3Dx2D(processInput, _selfWeights, batchSize, numNodes, _inputFeatures, _outputFeatures);
+        var selfTransformed = BatchedMatMul3Dx2D(processInput, EffectiveSelfWeights, batchSize, numNodes, _inputFeatures, _outputFeatures);
 
         // Step 4: Transform neighbor features (3D @ 2D requires reshape pattern)
         var neighborTransformed = BatchedMatMul3Dx2D(aggregated, _neighborWeights, batchSize, numNodes, _inputFeatures, _outputFeatures);
@@ -452,7 +481,13 @@ public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>
         var result = Engine.ReduceMax(masked, [2], keepDims: false, out int[] maxIndices);
         _lastMaxIndices = maxIndices;
 
-        return result;
+        // A node with no neighbour has every candidate masked, so its max is the MinValue fill (~-1.8e308 for
+        // double), which the neighbour weights would then scale to ~1e308. An empty neighbourhood aggregates to
+        // zero (PyG / DGL), so gate each row by whether it has any edge: [batch, nodes, 1], 1 or 0.
+        var rowHasNeighbor = Engine.TensorGreaterThan(Engine.ReduceMax(adjForBatch, [2], keepDims: true), NumOps.Zero);
+        SaveForBackward(ref _lastMaxRowGate, rowHasNeighbor);
+        // MinValue is finite, so MinValue * 0 is 0 (no inf * 0 NaN).
+        return Engine.TensorMultiply(result, rowHasNeighbor);
     }
 
     /// <summary>
@@ -561,7 +596,9 @@ public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>
                 if (_lastMaxIndices != null && _lastMaxInputShape != null)
                 {
                     // Use ReduceMaxBackward to route gradients to correct positions
-                    var maxGradExpanded = Engine.ReduceMaxBackward(aggGradient, _lastMaxIndices, _lastMaxInputShape);
+                    // An isolated node's aggregation is the constant 0, so none of its gradient reaches the inputs.
+                    var gatedAggGradient = _lastMaxRowGate is null ? aggGradient : Engine.TensorMultiply(aggGradient, _lastMaxRowGate);
+                    var maxGradExpanded = Engine.ReduceMaxBackward(gatedAggGradient, _lastMaxIndices, _lastMaxInputShape);
 
                     // The expanded gradient has shape [batch, nodes, nodes, features]
                     // We need to sum over the target node dimension to get [batch, nodes, features]
@@ -645,6 +682,7 @@ public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>
         _lastDegrees = null;
         _lastMaxIndices = null;
         _lastMaxInputShape = null;
+        _lastMaxRowGate = null;
         _adjForBatch = null;
         _selfWeightsGradient = null;
         _neighborWeightsGradient = null;

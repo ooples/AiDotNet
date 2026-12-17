@@ -1,3 +1,4 @@
+using AiDotNet.NeuralNetworks.Layers;
 using Newtonsoft.Json.Linq;
 
 namespace AiDotNet.ModelLoading.Pretrained;
@@ -93,8 +94,20 @@ public sealed class HuggingFaceConfig
     /// <summary>Beginning-of-sequence token id, when declared.</summary>
     public int? BosTokenId { get; private init; }
 
-    /// <summary>End-of-sequence token id, when declared.</summary>
+    /// <summary>End-of-sequence token id, when declared (the first of them when the config lists several).</summary>
     public int? EosTokenId { get; private init; }
+
+    /// <summary>
+    /// Every end-of-sequence token id the config declares: <c>eos_token_id</c> may be a single id or a list (Llama 3.x,
+    /// Gemma-2), and generation stops on any of them. Empty when none is declared.
+    /// </summary>
+    public IReadOnlyList<int> EosTokenIds { get; private init; } = Array.Empty<int>();
+
+    /// <summary>
+    /// The config's <c>rope_scaling</c> (or transformers-5 <c>rope_parameters</c>) rule — linear, dynamic, yarn, llama3
+    /// or longrope — or null for plain RoPE. Every decoder builder applies it to its rotary attention.
+    /// </summary>
+    internal RotaryScaling? RopeScaling { get; private init; }
 
     /// <summary>Whether an MoE router renormalizes its kept top-k probabilities (<c>norm_topk_prob</c>); null when
     /// absent (the architecture's own default applies: Mixtral always renormalizes, OLMoE and Qwen2-MoE do not).</summary>
@@ -146,6 +159,11 @@ public sealed class HuggingFaceConfig
             throw new InvalidDataException(
                 $"num_key_value_heads ({numKvHeads}) must be a positive divisor of num_attention_heads ({numHeads}).");
 
+        // transformers 5 moves rope_theta and the scaling rule into one rope_parameters block.
+        var ropeParameters = root["rope_parameters"] as JObject;
+        int maxPositions = OptionalInt(root, "max_position_embeddings") ?? 2048;
+        var eosTokenIds = OptionalIntList(root, "eos_token_id");
+
         return new HuggingFaceConfig
         {
             Architectures = architectures,
@@ -159,8 +177,11 @@ public sealed class HuggingFaceConfig
             HeadDim = headDim,
             RmsNormEps = OptionalDouble(root, "rms_norm_eps") ?? OptionalDouble(root, "layer_norm_eps")
                 ?? OptionalDouble(root, "norm_epsilon") ?? 1e-5,
-            RopeTheta = OptionalDouble(root, "rope_theta") ?? 10000.0,
-            MaxPositionEmbeddings = OptionalInt(root, "max_position_embeddings") ?? 2048,
+            RopeTheta = OptionalDouble(root, "rope_theta")
+                ?? (ropeParameters is not null ? OptionalDouble(ropeParameters, "rope_theta") : null) ?? 10000.0,
+            MaxPositionEmbeddings = maxPositions,
+            RopeScaling = ParseRopeScaling(root["rope_scaling"] as JObject ?? ropeParameters, maxPositions,
+                OptionalInt(root, "original_max_position_embeddings")),
             TieWordEmbeddings = (bool?)root["tie_word_embeddings"] ?? TiesWordEmbeddingsByDefault(modelType),
             HiddenActivation = (string?)root["hidden_act"] ?? (string?)root["hidden_activation"] ?? "silu",
             TorchDtype = (string?)root["torch_dtype"] ?? string.Empty,
@@ -172,8 +193,9 @@ public sealed class HuggingFaceConfig
             NumExpertsPerTok = OptionalInt(root, "num_experts_per_tok") ?? 0,
             MoeIntermediateSize = OptionalInt(root, "moe_intermediate_size") ?? 0,
             SharedExpertIntermediateSize = OptionalInt(root, "shared_expert_intermediate_size") ?? 0,
-            BosTokenId = OptionalInt(root, "bos_token_id"),
-            EosTokenId = OptionalInt(root, "eos_token_id"),
+            BosTokenId = FirstOrNull(OptionalIntList(root, "bos_token_id")),
+            EosTokenId = FirstOrNull(eosTokenIds),
+            EosTokenIds = eosTokenIds,
             NormTopKProb = (bool?)root["norm_topk_prob"],
         };
     }
@@ -224,8 +246,9 @@ public sealed class HuggingFaceConfig
             NumLocalExperts = experts,
             NumExpertsPerTok = topK,
             MoeIntermediateSize = ffnHidden,
-            BosTokenId = OptionalInt(root, "bos_token_id"),
-            EosTokenId = OptionalInt(root, "eos_token_id"),
+            BosTokenId = FirstOrNull(OptionalIntList(root, "bos_token_id")),
+            EosTokenId = FirstOrNull(OptionalIntList(root, "eos_token_id")),
+            EosTokenIds = OptionalIntList(root, "eos_token_id"),
         };
     }
 
@@ -257,6 +280,41 @@ public sealed class HuggingFaceConfig
         if (token is null || token.Type == JTokenType.Null)
             return null;
         return (int)token;
+    }
+
+    // A token id field that may be one id or a list of ids (eos_token_id in Llama 3.x / Gemma-2 configs); empty when
+    // absent or null.
+    private static int[] OptionalIntList(JObject root, string key)
+    {
+        var token = root[key];
+        if (token is null || token.Type == JTokenType.Null)
+            return Array.Empty<int>();
+        if (token is JArray array)
+        {
+            var ids = new List<int>(array.Count);
+            foreach (var item in array)
+            {
+                if (item.Type != JTokenType.Null && !ids.Contains((int)item))
+                    ids.Add((int)item);
+            }
+            return ids.ToArray();
+        }
+        return new[] { (int)token };
+    }
+
+    private static int? FirstOrNull(int[] ids) => ids.Length > 0 ? (int?)ids[0] : null;
+
+    // The rope_scaling / rope_parameters rule, or null for plain RoPE ("default", or a block that names no rule).
+    // An unknown rule throws (NotSupportedException) instead of loading a model that silently disagrees with the
+    // checkpoint.
+    private static RotaryScaling? ParseRopeScaling(JObject? block, int maxPositions, int? configOriginalMaxPositions)
+    {
+        if (block is null)
+            return null;
+        string type = ((string?)block["rope_type"] ?? (string?)block["type"] ?? string.Empty).Trim();
+        if (type.Length == 0 || string.Equals(type, "default", StringComparison.OrdinalIgnoreCase))
+            return null;
+        return new RotaryScaling(block, maxPositions, configOriginalMaxPositions);
     }
 
     private static double? OptionalDouble(JObject root, string key)

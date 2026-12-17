@@ -11,9 +11,11 @@ namespace AiDotNet.CausalDiscovery.ScoreBased;
 /// <para>
 /// GES searches over Markov equivalence classes of DAGs using two phases:
 /// <list type="number">
-/// <item><b>Forward phase:</b> Greedily adds edges that most improve the BIC score.</item>
-/// <item><b>Backward phase:</b> Greedily removes edges that improve the BIC score.</item>
+/// <item><b>Forward phase:</b> Greedily applies the Insert operator (over equivalence classes) that most improves the BIC score.</item>
+/// <item><b>Backward phase:</b> Greedily applies the Delete operator that most improves the BIC score.</item>
 /// </list>
+/// The result is the CPDAG of the selected equivalence class: edges whose direction is not identifiable
+/// from observational data are returned in both directions.
 /// </para>
 /// <para>
 /// <b>For Beginners:</b> GES builds a causal graph by first adding edges that improve the
@@ -47,100 +49,21 @@ public class GESAlgorithm<T> : ScoreBasedBase<T>
     }
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// Returns the CPDAG found by the equivalence-class search: a compelled edge i -&gt; j has a weight only
+    /// at [i, j], and an edge whose direction the data cannot identify (i — j) has a weight at both [i, j]
+    /// and [j, i], the same convention as the PC algorithm. Weights are max(|simple regression slope|, 0.01).
+    /// </remarks>
     protected override Matrix<T> DiscoverStructureCore(Matrix<T> data)
     {
         int d = data.Columns;
-
-        var parentSets = new HashSet<int>[d];
-        for (int i = 0; i < d; i++) parentSets[i] = [];
-
-        var scores = new double[d];
-        for (int i = 0; i < d; i++)
-            scores[i] = ComputeBIC(data, i, parentSets[i]);
-
-        // Forward phase: add edges
-        bool improved = true;
-        int forwardIter = 0;
-        while (improved && forwardIter < MaxIterations)
-        {
-            improved = false;
-            forwardIter++;
-
-            int bestFrom = -1, bestTo = -1;
-            double bestImprovement = 0;
-
-            for (int to = 0; to < d; to++)
-            {
-                if (parentSets[to].Count >= MaxParents) continue;
-
-                for (int from = 0; from < d; from++)
-                {
-                    if (from == to || parentSets[to].Contains(from)) continue;
-                    if (WouldCreateCycle(parentSets, from, to)) continue;
-
-                    var testParents = new HashSet<int>(parentSets[to]) { from };
-                    double newScore = ComputeBIC(data, to, testParents);
-                    double improvement = newScore - scores[to];
-
-                    if (improvement > bestImprovement)
-                    {
-                        bestImprovement = improvement;
-                        bestFrom = from;
-                        bestTo = to;
-                    }
-                }
-            }
-
-            if (bestFrom >= 0)
-            {
-                parentSets[bestTo].Add(bestFrom);
-                scores[bestTo] = ComputeBIC(data, bestTo, parentSets[bestTo]);
-                improved = true;
-            }
-        }
-
-        // Backward phase: remove edges
-        improved = true;
-        int backwardIter = 0;
-        while (improved && backwardIter < MaxIterations)
-        {
-            improved = false;
-            backwardIter++;
-
-            int bestFrom = -1, bestTo = -1;
-            double bestImprovement = 0;
-
-            for (int to = 0; to < d; to++)
-            {
-                foreach (int from in parentSets[to])
-                {
-                    var testParents = new HashSet<int>(parentSets[to]);
-                    testParents.Remove(from);
-                    double newScore = ComputeBIC(data, to, testParents);
-                    double improvement = newScore - scores[to];
-
-                    if (improvement > bestImprovement)
-                    {
-                        bestImprovement = improvement;
-                        bestFrom = from;
-                        bestTo = to;
-                    }
-                }
-            }
-
-            if (bestFrom >= 0)
-            {
-                parentSets[bestTo].Remove(bestFrom);
-                scores[bestTo] = ComputeBIC(data, bestTo, parentSets[bestTo]);
-                improved = true;
-            }
-        }
+        var incoming = GreedyEquivalenceSearch(d, (node, parents) => ComputeBIC(data, node, parents));
 
         // Build weighted adjacency using Matrix<T>
         var W = new Matrix<T>(d, d);
         for (int to = 0; to < d; to++)
         {
-            foreach (int from in parentSets[to])
+            foreach (int from in incoming[to])
             {
                 double weight = Math.Abs(ComputeRegCoef(data, from, to));
                 W[from, to] = NumOps.FromDouble(Math.Max(weight, 0.01));

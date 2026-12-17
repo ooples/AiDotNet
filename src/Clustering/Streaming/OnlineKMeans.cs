@@ -114,14 +114,13 @@ public partial class OnlineKMeans<T> : ClusteringBase<T>
             ? RandomHelper.CreateSeededRandom(Options.Seed.Value)
             : RandomHelper.CreateSecureRandom();
 
-        // Initialize centers if not already initialized
-        if (_centers.Rows == 0)
-        {
-            InitializeCenters(x, k, d, rand);
-        }
+        // Train fits from scratch like every other model (PartialFit is the warm-start path): fresh centers,
+        // fresh per-center counts and a fresh point counter.
+        _totalPointsSeen = 0;
+        InitializeCenters(x, k, d, rand);
 
         var labels = new int[n];
-        CurrentLearningRate = _options.LearningRate;
+        CurrentLearningRate = _options.LearningRate ?? 1.0;
 
         // Multi-pass: when MaxIterations > 1, iterate through the data multiple times
         // for better convergence. This is standard for batch online KMeans.
@@ -139,19 +138,7 @@ public partial class OnlineKMeans<T> : ClusteringBase<T>
                 labels[i] = nearest;
 
                 // Update center
-                UpdateCenter(point, nearest);
-
-                _totalPointsSeen++;
-                _clusterCounts[nearest]++;
-
-                // Decay learning rate
-                if (_options.DecayLearningRate)
-                {
-                    CurrentLearningRate = Math.Max(
-                        _options.MinLearningRate,
-                        _options.LearningRate / (1 + _totalPointsSeen * 0.0001)
-                    );
-                }
+                Absorb(point, nearest);
             }
         }
 
@@ -194,10 +181,43 @@ public partial class OnlineKMeans<T> : ClusteringBase<T>
         return ClusteringTensorOps.ArgMin(ClusteringTensorOps.SquaredDistancesToPoint(point, centers));
     }
 
-    private void UpdateCenter(Vector<T> point, int clusterIdx)
+    /// <summary>
+    /// Moves the nearest center toward the point and updates the counters: the per-center rate 1/v[c] of
+    /// Sculley's mini-batch k-means by default, or the configured fixed (optionally decaying) rate.
+    /// </summary>
+    private void Absorb(Vector<T> point, int clusterIdx)
+    {
+        _totalPointsSeen++;
+
+        // Saturate rather than wrap: past int.MaxValue points the rate 1/v[c] stays at about 4.7e-10 (the running
+        // mean barely moves either way), where a wrapped negative count would push the center away from the data.
+        // The counter stays an int so checkpoints written with it keep loading.
+        if (_clusterCounts[clusterIdx] < int.MaxValue)
+        {
+            _clusterCounts[clusterIdx]++;
+        }
+
+        if (_options.LearningRate is double fixedRate)
+        {
+            UpdateCenter(point, clusterIdx, CurrentLearningRate);
+            if (_options.DecayLearningRate)
+            {
+                CurrentLearningRate = Math.Max(
+                    _options.MinLearningRate,
+                    fixedRate / (1 + _totalPointsSeen * 0.0001));
+            }
+        }
+        else
+        {
+            CurrentLearningRate = 1.0 / _clusterCounts[clusterIdx];
+            UpdateCenter(point, clusterIdx, CurrentLearningRate);
+        }
+    }
+
+    private void UpdateCenter(Vector<T> point, int clusterIdx, double rate)
     {
         // center += lr * (point - center)
-        T lr = NumOps.FromDouble(CurrentLearningRate);
+        T lr = NumOps.FromDouble(rate);
         var center = _centers.GetRow(clusterIdx);
         Engine.SetRow(_centers, clusterIdx, Engine.Add(center, Engine.Multiply(Engine.Subtract(point, center), lr)));
     }
@@ -215,20 +235,13 @@ public partial class OnlineKMeans<T> : ClusteringBase<T>
                 "Call Train with initial data first, or use InitializeWithRandom.");
         }
 
-        int nearest = FindNearestCenter(point, NumClusters);
-        UpdateCenter(point, nearest);
-
-        _totalPointsSeen++;
-        _clusterCounts[nearest]++;
-
-        if (_options.DecayLearningRate)
+        if (_totalPointsSeen == 0 && _options.LearningRate is double rate)
         {
-            CurrentLearningRate = Math.Max(
-                _options.MinLearningRate,
-                _options.LearningRate / (1 + _totalPointsSeen * 0.0001)
-            );
+            CurrentLearningRate = rate;
         }
 
+        int nearest = FindNearestCenter(point, NumClusters);
+        Absorb(point, nearest);
         return nearest;
     }
 
@@ -247,6 +260,7 @@ public partial class OnlineKMeans<T> : ClusteringBase<T>
 
         _centers = new Matrix<T>(k, d);
         _clusterCounts = new int[k];
+        _totalPointsSeen = 0;
 
         var rand = Options.Seed.HasValue
             ? RandomHelper.CreateSeededRandom(Options.Seed.Value)

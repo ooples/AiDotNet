@@ -30,16 +30,20 @@ public class Posterize<T> : ImageAugmenterBase<T>
     protected override ImageTensor<T> ApplyAugmentation(ImageTensor<T> data, AugmentationContext<T> context)
     {
         int bits = context.GetRandomInt(MinBitsPerChannel, MaxBitsPerChannel + 1);
-        int levels = 1 << bits;
         double maxVal = data.IsNormalized ? 1.0 : 255.0;
         var result = data.Clone();
 
+        // PIL ImageOps.posterize (the op AutoAugment, RandAugment and TrivialAugment are defined against):
+        // v & ~(2^(8 - bits) - 1) on the 0..255 integer scale, which equals floor(v / step) * step with
+        // step = 2^(8 - bits). Normalized images are scaled to 0..255 first and back afterwards; the 1e-9
+        // nudge keeps k / 255 * 255 = 127.99999... on byte k.
+        double step = 1 << (8 - bits);
         var engine = Engine;
-        var normalized = engine.TensorDivideScalar(data.ToPlanarTensor(), NumOps.FromDouble(maxVal));
-        var quantized = engine.TensorFloor(engine.TensorMultiplyScalar(normalized, NumOps.FromDouble(levels - 1)));
-        var posterized = engine.TensorMultiplyScalar(
-            engine.TensorDivideScalar(quantized, NumOps.FromDouble(levels - 1)), NumOps.FromDouble(maxVal));
-        result.SetFromPlanarTensor(posterized);
+        var bytes = engine.TensorFloor(engine.TensorAddScalar(
+            engine.TensorMultiplyScalar(data.ToPlanarTensor(), NumOps.FromDouble(255.0 / maxVal)), NumOps.FromDouble(1e-9)));
+        var masked = engine.TensorMultiplyScalar(
+            engine.TensorFloor(engine.TensorDivideScalar(bytes, NumOps.FromDouble(step))), NumOps.FromDouble(step));
+        result.SetFromPlanarTensor(engine.TensorMultiplyScalar(masked, NumOps.FromDouble(maxVal / 255.0)));
 
         return result;
     }

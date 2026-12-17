@@ -148,31 +148,11 @@ public class ReduceOnPlateauScheduler : LearningRateSchedulerBase
     {
         _currentStep++;
 
-        if (_cooldownCounter > 0)
-        {
-            _cooldownCounter--;
-            _numBadEpochs = 0;
-            return _currentLearningRate;
-        }
-
-        // A non-finite metric (NaN or +/-Infinity) is a diverged/invalid observation: count it as a bad
-        // epoch but never let it become the best value (-Infinity would otherwise read as an improvement).
-        if (!IsFiniteValue(metric))
-        {
-            _numBadEpochs++;
-            if (_numBadEpochs > _patience)
-            {
-                ReduceLearningRate();
-                _cooldownCounter = _cooldown;
-                _numBadEpochs = 0;
-            }
-
-            return _currentLearningRate;
-        }
-
-        bool isImprovement = IsBetter(metric);
-
-        if (isImprovement)
+        // torch ReduceLROnPlateau.step: the metric always updates best / num_bad_epochs first, and only then does
+        // the cooldown apply (resetting num_bad_epochs), so an improvement seen during cooldown still becomes the best.
+        // A non-finite metric (NaN or +/-Infinity) is a diverged/invalid observation: it counts as a bad epoch but
+        // never becomes the best value (-Infinity would otherwise read as an improvement).
+        if (IsFiniteValue(metric) && IsBetter(metric))
         {
             _bestValue = metric;
             _numBadEpochs = 0;
@@ -180,6 +160,12 @@ public class ReduceOnPlateauScheduler : LearningRateSchedulerBase
         else
         {
             _numBadEpochs++;
+        }
+
+        if (_cooldownCounter > 0)
+        {
+            _cooldownCounter--;
+            _numBadEpochs = 0;
         }
 
         if (_numBadEpochs > _patience)

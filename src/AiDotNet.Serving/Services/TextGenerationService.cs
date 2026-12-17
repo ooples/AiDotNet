@@ -155,7 +155,7 @@ public sealed class TextGenerationService : ITextGenerationService
             {
                 int tok = produced.Dequeue();
                 // EOS terminates the stream and is not yielded; honor MaxNewTokens defensively.
-                if (tok == eosTokenId || streamed >= request.MaxNewTokens) yield break;
+                if (IsStopToken(tok, eosTokenId, request.StopTokenIds) || streamed >= request.MaxNewTokens) yield break;
                 streamed++;
                 yield return tok;
             }
@@ -165,7 +165,7 @@ public sealed class TextGenerationService : ITextGenerationService
         while (produced.Count > 0)
         {
             int tok = produced.Dequeue();
-            if (tok == eosTokenId || streamed >= request.MaxNewTokens) yield break;
+            if (IsStopToken(tok, eosTokenId, request.StopTokenIds) || streamed >= request.MaxNewTokens) yield break;
             streamed++;
             yield return tok;
         }
@@ -193,6 +193,7 @@ public sealed class TextGenerationService : ITextGenerationService
             TopK = request.TopK,
             MinP = (float)request.MinP,
             EosTokenId = request.EosTokenId,
+            StopTokenIds = request.StopTokenIds is { Count: > 0 } stopTokenIds ? new List<int>(stopTokenIds) : null,
             // Streaming forces speculation off: accepted drafts arrive in bursts that distort inter-token
             // latency (TPOT) measurements, and the docs state streaming intentionally avoids speculation.
             SpeculationDepth = disableSpeculation ? 0 : request.NumDraftTokens,
@@ -255,7 +256,7 @@ public sealed class TextGenerationService : ITextGenerationService
 
                 // Remove a trailing EOS, cap to MaxNewTokens, and trim log-probs to the SAME final count so
                 // both generation paths honor the one-logprob-per-generated-token contract identically.
-                var (genTokens, genLogProbs) = NormalizeGeneration(genResult.GeneratedTokens, genResult.LogProbs, eos, request.MaxNewTokens);
+                var (genTokens, genLogProbs) = NormalizeGeneration(genResult.GeneratedTokens, genResult.LogProbs, eos, request.StopTokenIds, request.MaxNewTokens);
 
                 var all = new List<int>(request.InputTokens);
                 all.AddRange(genTokens);
@@ -361,7 +362,7 @@ public sealed class TextGenerationService : ITextGenerationService
         // Same normalization as the incremental path: strip trailing EOS, cap to MaxNewTokens, and trim
         // log-probs to the final token count so output is identical regardless of which path served it.
         var (generated, fallbackLogProbs) = NormalizeGeneration(
-            result.GeneratedTokens, result.LogProbs, request.EosTokenId ?? ContinuousBatcherConfig.DefaultEosTokenId, request.MaxNewTokens);
+            result.GeneratedTokens, result.LogProbs, request.EosTokenId ?? ContinuousBatcherConfig.DefaultEosTokenId, request.StopTokenIds, request.MaxNewTokens);
 
         var allTokens = new List<int>(request.InputTokens);
         allTokens.AddRange(generated);
@@ -381,10 +382,11 @@ public sealed class TextGenerationService : ITextGenerationService
     // maxNewTokens, and trims per-token log-probs to the SAME final count (one logprob per generated token).
     // Applied on BOTH generation paths so the response never depends on which path served it.
     private static (List<int> Tokens, List<ContinuousBatching.PositionLogProbs>? LogProbs) NormalizeGeneration(
-        IReadOnlyList<int> generated, List<ContinuousBatching.PositionLogProbs>? logProbs, int eos, int maxNewTokens)
+        IReadOnlyList<int> generated, List<ContinuousBatching.PositionLogProbs>? logProbs, int eos,
+        IReadOnlyCollection<int>? stopTokenIds, int maxNewTokens)
     {
         var tokens = new List<int>(generated);
-        if (tokens.Count > 0 && tokens[tokens.Count - 1] == eos)
+        if (tokens.Count > 0 && IsStopToken(tokens[tokens.Count - 1], eos, stopTokenIds))
         {
             tokens.RemoveAt(tokens.Count - 1);
         }
@@ -399,6 +401,10 @@ public sealed class TextGenerationService : ITextGenerationService
         }
         return (tokens, lp);
     }
+
+    // A token ends generation when it is the EOS id or any extra stop id (e.g. every eos_token_id an HF config lists).
+    private static bool IsStopToken(int token, int eos, IReadOnlyCollection<int>? stopTokenIds)
+        => token == eos || (stopTokenIds is not null && stopTokenIds.Contains(token));
 
     /// <summary>Builds a <c>[1, n]</c> token-id tensor from token IDs.</summary>
     private static Tensor<T> TokensToTensor<T>(IReadOnlyList<int> tokens)

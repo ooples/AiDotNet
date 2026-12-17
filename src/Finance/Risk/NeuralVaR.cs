@@ -66,6 +66,7 @@ public partial class NeuralVaR<T> : RiskModelBase<T>
     private readonly NeuralVaROptions<T> _options;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
     private readonly ILossFunction<T> _lossFunction;
+    private readonly ILossFunction<T> _shortfallLoss = new MeanSquaredErrorLoss<T>();
 
     /// <summary>
     /// Routes the optimizer selected for NeuralVaR through the shared tape-training path.
@@ -215,6 +216,56 @@ public partial class NeuralVaR<T> : RiskModelBase<T>
         return action;
     }
 
+    /// <summary>
+    /// The network's conditional VaR of the next-period portfolio loss, given the portfolio's recent returns.
+    /// </summary>
+    /// <param name="portfolioReturns">Return history, shape [samples, assets], oldest first.</param>
+    /// <param name="weights">Portfolio weights, one per asset.</param>
+    /// <returns>The learned <see cref="RiskModelBase{T}.ConfidenceLevel"/>-quantile of the next-period loss.</returns>
+    /// <remarks>
+    /// The model conditions on the trailing <see cref="FinancialModelBase{T}.NumFeatures"/> portfolio returns
+    /// Σ_i w_i·r_(t,i) (oldest first), so it must be trained on windows of past portfolio returns against the
+    /// next-period loss.
+    /// </remarks>
+    public override T CalculateVaR(Tensor<T> portfolioReturns, Tensor<T> weights)
+        => Predict(TrailingPortfolioWindow(portfolioReturns, weights)).Data.Span[0];
+
+    /// <summary>
+    /// The network's conditional expected shortfall of the next-period portfolio loss, E[L | L ≥ VaR_α, x], given the
+    /// portfolio's recent returns.
+    /// </summary>
+    /// <param name="portfolioReturns">Return history, shape [samples, assets], oldest first.</param>
+    /// <param name="weights">Portfolio weights, one per asset.</param>
+    /// <returns>The expected shortfall head's estimate.</returns>
+    /// <remarks>
+    /// <para>
+    /// A quantile regression alone does not determine the tail mean, so the default network carries a second head
+    /// trained jointly with the VaR head on the Rockafellar-Uryasev variable <c>VaR + (L − VaR)⁺ / (1 − α)</c>, whose
+    /// conditional mean at the true quantile is the expected shortfall (the second step of Barrera et al.). That
+    /// regression is consistent; integrating a finite grid of tail quantiles would add a discretization bias that grows
+    /// with the tail weight.
+    /// </para>
+    /// <para>A custom network with a single output has no shortfall head; for it this is the historical (empirical)
+    /// expected shortfall of the supplied portfolio losses.</para>
+    /// </remarks>
+    public override T CalculateCVaR(Tensor<T> portfolioReturns, Tensor<T> weights)
+    {
+        var window = TrailingPortfolioWindow(portfolioReturns, weights);
+        var heads = InInferenceMode(() => ForwardHeads(window));
+        return HasShortfallHead(heads)
+            ? RiskHead(heads, 1).Contiguous().Data.Span[0]
+            : base.CalculateCVaR(portfolioReturns, weights);
+    }
+
+    private Tensor<T> ForwardHeads(Tensor<T> input)
+    {
+        var current = input;
+        foreach (var layer in Layers) current = layer.Forward(current);
+        return current;
+    }
+
+    private static bool HasShortfallHead(Tensor<T> heads) => heads.Rank > 0 && heads.Shape[heads.Rank - 1] == 2;
+
     #endregion
 
     #region NeuralNetworkBase Overrides
@@ -237,9 +288,9 @@ public partial class NeuralVaR<T> : RiskModelBase<T>
         // same VaR estimate. Inference mode uses the running statistics instead.
         SetTrainingMode(false);
 
-        var current = input;
-        foreach (var layer in Layers) current = layer.Forward(current);
-        return current;
+        // The prediction is the VaR head; the expected-shortfall head is read by CalculateCVaR.
+        var heads = ForwardHeads(input);
+        return HasShortfallHead(heads) ? RiskHead(heads, 0).Contiguous() : heads;
     }
 
     /// <summary>
@@ -266,7 +317,20 @@ public partial class NeuralVaR<T> : RiskModelBase<T>
         double lossBefore = NumOps.ToDouble(
             _lossFunction.CalculateLoss(Predict(input).ToVector(), target.ToVector()));
 
-        TrainStandardStep(input, target);
+        if (HasShortfallHead(InInferenceMode(() => ForwardHeads(input))))
+        {
+            // One optimizer step on the joint objective: the configured quantile loss on the VaR head plus the
+            // Rockafellar-Uryasev regression of the expected-shortfall head (RiskModelBase.JointQuantileShortfallLoss).
+            SetTrainingMode(true);
+            TrainDeclaredObjective(new Training.TrainingObjective<T>(
+                new[] { input, target },
+                data => JointQuantileShortfallLoss(ForwardHeads(data[0]), data[1], _lossFunction, _shortfallLoss))
+            { Optimizer = _optimizer });
+        }
+        else
+        {
+            TrainStandardStep(input, target);
+        }
 
         double lossAfter = NumOps.ToDouble(
             _lossFunction.CalculateLoss(Predict(input).ToVector(), target.ToVector()));

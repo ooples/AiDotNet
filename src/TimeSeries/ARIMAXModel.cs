@@ -157,6 +157,27 @@ public partial class ARIMAXModel<T> : TimeSeriesModelBase<T>, IExogenousForecast
     private T _intercept;
 
     /// <summary>
+    /// The slope of the linear time trend on the differenced scale: one value when <c>Trend</c> is
+    /// <see cref="AutoRegressiveTrend.ConstantAndLinear"/>, empty (no slope) otherwise.
+    /// </summary>
+    /// <remarks>
+    /// A named buffer rather than a fitted parameter, so the flat parameter vector keeps the layout it had before
+    /// the slope existed: a vector or checkpoint from that layout still lines up field for field. The serialized
+    /// state format (<see cref="CurrentStateFormat"/>) records which layout a checkpoint was written in.
+    /// </remarks>
+    [Buffer]
+    private Vector<T> _trendSlope = Vector<T>.Empty();
+
+    /// <summary>Marks the start of ARIMAX's state-format block ("ARXF").</summary>
+    internal const int StateFormatMarker = 0x41525846;
+
+    /// <summary>
+    /// The state format this version writes. Format 1 (no marker) predates <c>Trend</c> and the linear trend slope;
+    /// format 2 adds the slope buffer.
+    /// </summary>
+    internal const int CurrentStateFormat = 2;
+
+    /// <summary>
     /// Creates a new ARIMAX model with the specified options.
     /// </summary>
     /// <param name="options">Options for the ARIMAX model, including AR order, MA order, differencing order, and exogenous variables. 
@@ -260,7 +281,13 @@ public partial class ARIMAXModel<T> : TimeSeriesModelBase<T>, IExogenousForecast
             ?? ArimaEstimation.ForecastArma(errors, history, ArimaEstimation.InnovationsOf(errors, history), horizon);
         var forecast = new double[horizon];
         double intercept = NumOps.ToDouble(_intercept);
-        for (int i = 0; i < horizon; i++) forecast[i] = intercept + differencedFuture[i] + errorForecast[i];
+        double slope = _trendSlope.Length > 0 ? ArimaEstimation.ToDoubles(_trendSlope)[0] : 0.0;
+        int fittedLength = _trainingErrors.Length;
+        for (int i = 0; i < horizon; i++)
+        {
+            forecast[i] = intercept + slope * (fittedLength + 1 + i) + differencedFuture[i] + errorForecast[i];
+        }
+
         return ArimaEstimation.ToVector<T>(d == 0 ? forecast : ArimaEstimation.Integrate(forecast, ArimaEstimation.ToDoubles(_differenced), polynomial));
     }
 
@@ -272,6 +299,50 @@ public partial class ARIMAXModel<T> : TimeSeriesModelBase<T>, IExogenousForecast
         MaLags = Enumerable.Range(1, _maCoefficients.Length).ToArray(),
         Ma = ArimaEstimation.ToDoubles(_maCoefficients),
     };
+    /// <summary>Writes the state-format marker after the base payload.</summary>
+    protected override void SerializeCore(BinaryWriter writer)
+    {
+        writer.Write(StateFormatMarker);
+        writer.Write(CurrentStateFormat);
+    }
+
+    /// <summary>
+    /// Reads the state format. A checkpoint without the marker is format 1, written before <c>Trend</c> was read: it
+    /// has no trend slope (its deterministic part is the intercept alone, a drift when it was differenced), so it
+    /// loads with no slope and forecasts exactly as it did. A format newer than this version is refused with a
+    /// versioned error rather than read into the wrong fields.
+    /// </summary>
+    /// <exception cref="InvalidDataException">The checkpoint was written in a newer, unknown state format.</exception>
+    protected override void DeserializeCore(BinaryReader reader)
+    {
+        int format = 1;
+        if (reader.BaseStream.Length - reader.BaseStream.Position >= 2 * sizeof(int))
+        {
+            long start = reader.BaseStream.Position;
+            if (reader.ReadInt32() == StateFormatMarker)
+            {
+                format = reader.ReadInt32();
+            }
+            else
+            {
+                reader.BaseStream.Position = start;
+            }
+        }
+
+        if (format < 1 || format > CurrentStateFormat)
+        {
+            throw new InvalidDataException(
+                $"This {GetType().Name} checkpoint is in ARIMAX state format {format}; this version reads formats 1 to " +
+                $"{CurrentStateFormat}. Load it with the version that saved it, or retrain the model and save it again.");
+        }
+
+        if (format == 1)
+        {
+            // Format 1 had no trend slope.
+            _trendSlope = Vector<T>.Empty();
+        }
+    }
+
     private void FitARIMAXModel(Matrix<T> x, Vector<T> y)
     {
         if (x == null)
@@ -295,16 +366,34 @@ public partial class ARIMAXModel<T> : TimeSeriesModelBase<T>, IExogenousForecast
 
         // The series and every regressor are differenced alike, so the regression relates the differenced series to
         // the differenced regressors (statsmodels' SARIMAX with exog, R's Arima with xreg). On that scale the
-        // intercept, the slopes and the ARMA errors are fitted together by exact maximum likelihood, the slopes
-        // profiled out by generalised least squares. (This fitted the slopes by least squares, the errors by
-        // Yule-Walker on its residuals, and then forecast without the errors at all; with differencing it did not
-        // run, the regressors keeping their undifferenced length.)
+        // deterministic terms, the slopes and the ARMA errors are fitted together by exact maximum likelihood, the
+        // slopes profiled out by generalised least squares.
+        //
+        // The deterministic terms follow Trend on the differenced scale. Auto fits a constant only when d = 0, as
+        // statsmodels' ARIMA (trend 'c' for d = 0, 'n' otherwise) and R's Arima (include.mean) do; a constant after
+        // differencing is a drift, which neither adds unasked and which ARIMAX always added before (issue #2969).
+        // Constant asks for it explicitly (statsmodels trend='t' with d = 1), None fits no constant even with d = 0,
+        // and ConstantAndLinear adds a linear time trend 1, 2, ... to the constant.
         double[] polynomial = ArimaEstimation.DifferencingPolynomial(d, 0, 0);
         double[] w = ArimaEstimation.ApplyDifferencing(ArimaEstimation.ToDoubles(y), polynomial);
-        var columns = new double[k + 1][];
-        columns[0] = new double[w.Length];
-        for (int t = 0; t < w.Length; t++) columns[0][t] = 1.0;
-        for (int j = 0; j < k; j++) columns[j + 1] = ArimaEstimation.ApplyDifferencing(ArimaEstimation.ToDoubles(x.GetColumn(j)), polynomial);
+        var trend = _arimaxOptions.Trend;
+        bool constant = trend == AutoRegressiveTrend.Constant || trend == AutoRegressiveTrend.ConstantAndLinear
+            || (trend == AutoRegressiveTrend.Auto && d == 0);
+        bool linear = trend == AutoRegressiveTrend.ConstantAndLinear;
+        var columnList = new List<double[]>();
+        if (constant)
+        {
+            columnList.Add(Enumerable.Repeat(1.0, w.Length).ToArray());
+        }
+
+        if (linear)
+        {
+            columnList.Add(Enumerable.Range(1, w.Length).Select(t => (double)t).ToArray());
+        }
+
+        int deterministic = columnList.Count;
+        for (int j = 0; j < k; j++) columnList.Add(ArimaEstimation.ApplyDifferencing(ArimaEstimation.ToDoubles(x.GetColumn(j)), polynomial));
+        var columns = columnList.ToArray();
 
         var fit = ArimaMaximumLikelihood.FitRegression(w, columns, p, q, ArmaFitMaxIterations, ArmaFitTolerance, TrainingCancellationToken);
         double[] beta, ar, ma;
@@ -316,7 +405,7 @@ public partial class ARIMAXModel<T> : TimeSeriesModelBase<T>, IExogenousForecast
             for (int t = 0; t < w.Length; t++)
             {
                 unexplained[t] = w[t];
-                for (int j = 0; j <= k; j++) unexplained[t] -= beta[j] * columns[j][t];
+                for (int j = 0; j < columns.Length; j++) unexplained[t] -= beta[j] * columns[j][t];
             }
 
             var first = ArimaEstimation.FitArma(unexplained, Enumerable.Range(1, p).ToArray(), Enumerable.Range(1, q).ToArray(), constant: false);
@@ -332,8 +421,9 @@ public partial class ARIMAXModel<T> : TimeSeriesModelBase<T>, IExogenousForecast
             ma = fit.Ma;
         }
 
-        _intercept = NumOps.FromDouble(beta[0]);
-        _exogenousCoefficients = ArimaEstimation.ToVector<T>(beta.Skip(1).ToArray());
+        _intercept = NumOps.FromDouble(constant ? beta[0] : 0.0);
+        _trendSlope = linear ? ArimaEstimation.ToVector<T>(new[] { beta[deterministic - 1] }) : Vector<T>.Empty();
+        _exogenousCoefficients = ArimaEstimation.ToVector<T>(beta.Skip(deterministic).ToArray());
         _arCoefficients = ArimaEstimation.ToVector<T>(ar);
         _maCoefficients = ArimaEstimation.ToVector<T>(ma);
 
@@ -341,7 +431,7 @@ public partial class ARIMAXModel<T> : TimeSeriesModelBase<T>, IExogenousForecast
         for (int t = 0; t < w.Length; t++)
         {
             errors[t] = w[t];
-            for (int j = 0; j <= k; j++) errors[t] -= beta[j] * columns[j][t];
+            for (int j = 0; j < columns.Length; j++) errors[t] -= beta[j] * columns[j][t];
         }
 
         _trainingErrors = ArimaEstimation.ToVector<T>(errors);
@@ -666,8 +756,9 @@ public partial class ARIMAXModel<T> : TimeSeriesModelBase<T>, IExogenousForecast
         _exogenousTail = Vector<T>.Empty();
         _fittedDifferenceOrder = -1;
 
-        // Reset intercept
+        // Reset the deterministic terms
         _intercept = NumOps.Zero;
+        _trendSlope = Vector<T>.Empty();
     }
 
     /// <summary>

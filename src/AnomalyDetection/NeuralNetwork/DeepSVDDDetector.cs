@@ -50,24 +50,24 @@ namespace AiDotNet.AnomalyDetection.NeuralNetwork;
 [ResearchPaper("Deep One-Class Classification", "https://doi.org/10.48550/arXiv.1802.04365", Year = 2018, Authors = "Lukas Ruff, Robert A. Vandermeulen, Nico Görnitz, Lucas Deecke, Shoaib A. Siddiqui, Alexander Binder, Emmanuel Müller, Marius Kloft")]
 public partial class DeepSVDDDetector<T> : AnomalyDetectorBase<T>
 {
+    /// <inheritdoc/>
+    /// <remarks>Version 1: bias-free layers and a fixed, eps-lifted center (Ruff et al. 2018).</remarks>
+    private protected override int ScoringVersion => 1;
+
     private readonly int _hiddenDim;
     private readonly int _outputDim;
     private readonly int _epochs;
     private readonly double _learningRate;
 
-    // Network weights
+    // Network weights. The layers are bias-free: Ruff et al. (2018), Proposition 2, show that bias terms let the
+    // network map every input to the center (zero weights, last bias = c), the trivial hypersphere-collapse
+    // solution; pyod's DeepSVDD builds its layers with bias=False for the same reason.
     [AiDotNet.Attributes.TrainableParameter]
     private Matrix<T>? _w1;
     [AiDotNet.Attributes.TrainableParameter]
-    private Vector<T>? _b1;
-    [AiDotNet.Attributes.TrainableParameter]
     private Matrix<T>? _w2;
     [AiDotNet.Attributes.TrainableParameter]
-    private Vector<T>? _b2;
-    [AiDotNet.Attributes.TrainableParameter]
     private Matrix<T>? _w3;
-    [AiDotNet.Attributes.TrainableParameter]
-    private Vector<T>? _b3;
 
     // Hypersphere center
     [Buffer]
@@ -149,14 +149,11 @@ public partial class DeepSVDDDetector<T> : AnomalyDetectorBase<T>
         // Initialize network weights
         InitializeWeights();
 
-        // Compute initial center
+        // The center is the mean initial output and stays fixed during training (Ruff et al. 2018, Section 3.3)
         _center = ComputeCenter(normalizedData);
 
         // Train network
         TrainNetwork(normalizedData);
-
-        // Recompute center after training
-        _center = ComputeCenter(normalizedData);
 
         // Calculate scores for training data to set threshold
         var trainingScores = ScoreAnomaliesInternal(X);
@@ -193,13 +190,9 @@ public partial class DeepSVDDDetector<T> : AnomalyDetectorBase<T>
         double scale2 = Math.Sqrt(2.0 / (_hiddenDim + _hiddenDim));
         double scale3 = Math.Sqrt(2.0 / (_hiddenDim + _outputDim));
 
-        // Biases start at zero
         _w1 = InitializeMatrix(_inputDim, _hiddenDim, scale1);
-        _b1 = new Vector<T>(_hiddenDim);
         _w2 = InitializeMatrix(_hiddenDim, _hiddenDim, scale2);
-        _b2 = new Vector<T>(_hiddenDim);
         _w3 = InitializeMatrix(_hiddenDim, _outputDim, scale3);
-        _b3 = new Vector<T>(_outputDim);
     }
 
     private Matrix<T> InitializeMatrix(int rows, int cols, double scale)
@@ -209,42 +202,46 @@ public partial class DeepSVDDDetector<T> : AnomalyDetectorBase<T>
         return matrix;
     }
 
-    // Mean network output over the rows of data.
+    // Mean network output over the rows of data, with coordinates closer to 0 than eps = 0.1 moved to +-eps (Ruff et
+    // al. 2018; pyod DeepSVDD._init_c): a center coordinate at 0 is reachable by zero weights on a bias-free network.
     private Vector<T> ComputeCenter(Matrix<T> data)
     {
+        var engine = Engine;
         var (_, _, output) = Forward(AnomalyTensorOps.ToTensor(data));
-        return Engine.ReduceMean(output, new[] { 0 }, false).ToVector();
+        var center = engine.ReduceMean(output, new[] { 0 }, false);
+        T eps = NumOps.FromDouble(0.1);
+        var small = engine.TensorLessThan(engine.TensorAbs(center), eps);
+        var negative = engine.TensorLessThan(center, NumOps.Zero);
+        var positive = engine.TensorGreaterThan(center, NumOps.Zero);
+        var lifted = engine.TensorWhere(engine.TensorMultiply(small, negative),
+            engine.TensorMultiplyScalar(Tensor<T>.CreateOnes(new[] { _outputDim }), NumOps.Negate(eps)), center);
+        lifted = engine.TensorWhere(engine.TensorMultiply(small, positive),
+            engine.TensorMultiplyScalar(Tensor<T>.CreateOnes(new[] { _outputDim }), eps), lifted);
+        return lifted.ToVector();
     }
 
-    // Batched forward pass: h1 = ReLU(x W1 + b1), h2 = ReLU(h1 W2 + b2), output = h2 W3 + b3 (linear).
+    // Batched bias-free forward pass: h1 = ReLU(x W1), h2 = ReLU(h1 W2), output = h2 W3 (linear).
     private (Tensor<T> h1, Tensor<T> h2, Tensor<T> output) Forward(Tensor<T> x)
     {
         var w1 = _w1;
-        var b1 = _b1;
         var w2 = _w2;
-        var b2 = _b2;
         var w3 = _w3;
-        var b3 = _b3;
-        if (w1 == null || b1 == null || w2 == null || b2 == null || w3 == null || b3 == null)
+        if (w1 == null || w2 == null || w3 == null)
         {
             throw new InvalidOperationException("Weights not initialized.");
         }
 
         var engine = Engine;
-        int rows = x.Shape[0];
-        var h1 = engine.TensorMax(engine.TensorAdd(engine.TensorMatMul(x, Tensor<T>.FromMatrix(w1)),
-            AnomalyTensorOps.BroadcastRow(b1.AsTensor(), rows)), NumOps.Zero);
-        var h2 = engine.TensorMax(engine.TensorAdd(engine.TensorMatMul(h1, Tensor<T>.FromMatrix(w2)),
-            AnomalyTensorOps.BroadcastRow(b2.AsTensor(), rows)), NumOps.Zero);
-        var output = engine.TensorAdd(engine.TensorMatMul(h2, Tensor<T>.FromMatrix(w3)),
-            AnomalyTensorOps.BroadcastRow(b3.AsTensor(), rows));
+        var h1 = engine.TensorMax(engine.TensorMatMul(x, Tensor<T>.FromMatrix(w1)), NumOps.Zero);
+        var h2 = engine.TensorMax(engine.TensorMatMul(h1, Tensor<T>.FromMatrix(w2)), NumOps.Zero);
+        var output = engine.TensorMatMul(h2, Tensor<T>.FromMatrix(w3));
         return (h1, h2, output);
     }
 
     private void TrainNetwork(Matrix<T> data)
     {
         var center = _center;
-        if (_w1 == null || _b1 == null || _w2 == null || _b2 == null || _w3 == null || _b3 == null || center == null)
+        if (_w1 == null || _w2 == null || _w3 == null || center == null)
         {
             throw new InvalidOperationException("Weights or center not initialized.");
         }
@@ -273,24 +270,18 @@ public partial class DeepSVDDDetector<T> : AnomalyDetectorBase<T>
                 var w2 = Tensor<T>.FromMatrix(_w2);
                 var w3 = Tensor<T>.FromMatrix(_w3);
                 var dW3 = engine.TensorMatMul(engine.TensorTranspose(h2), dOutput);
-                var dB3 = engine.ReduceSum(dOutput, new[] { 0 }, false);
                 var dH2 = engine.TensorMultiply(engine.TensorMatMul(dOutput, engine.TensorTranspose(w3)),
                     engine.TensorGreaterThan(h2, NumOps.Zero));
                 var dW2 = engine.TensorMatMul(engine.TensorTranspose(h1), dH2);
-                var dB2 = engine.ReduceSum(dH2, new[] { 0 }, false);
                 var dH1 = engine.TensorMultiply(engine.TensorMatMul(dH2, engine.TensorTranspose(w2)),
                     engine.TensorGreaterThan(h1, NumOps.Zero));
                 var dW1 = engine.TensorMatMul(engine.TensorTranspose(x), dH1);
-                var dB1 = engine.ReduceSum(dH1, new[] { 0 }, false);
 
                 // Update weights: w = w - lr * g with lr = learningRate / batch size
                 T lr = NumOps.FromDouble(_learningRate / actualBatchSize);
                 _w1 = Step(Tensor<T>.FromMatrix(_w1), dW1, lr).ToMatrix();
-                _b1 = Step(_b1.AsTensor(), dB1, lr).ToVector();
                 _w2 = Step(w2, dW2, lr).ToMatrix();
-                _b2 = Step(_b2.AsTensor(), dB2, lr).ToVector();
                 _w3 = Step(w3, dW3, lr).ToMatrix();
-                _b3 = Step(_b3.AsTensor(), dB3, lr).ToVector();
             }
         }
     }

@@ -59,6 +59,9 @@ public partial class NeuralGARCH<T> : FinancialModelBase<T>, IVolatilityModel<T>
 
     private ILayer<T>? _outputLayer;
 
+    // True when the default layers (the GARCH(1,1) coefficient head) are in use; custom layers keep their own output.
+    private bool _usesGarchHead;
+
     #endregion
 
     #region Shared Fields
@@ -180,6 +183,7 @@ public partial class NeuralGARCH<T> : FinancialModelBase<T>, IVolatilityModel<T>
         }
         else if (UseNativeMode)
         {
+            _usesGarchHead = true;
             Layers.AddRange(LayerHelper<T>.CreateDefaultNeuralGARCHLayers(
                 Architecture,
                 _lookbackWindow,
@@ -220,12 +224,82 @@ public partial class NeuralGARCH<T> : FinancialModelBase<T>, IVolatilityModel<T>
     /// </remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
-        var current = input;
+        if (!_usesGarchHead)
+        {
+            var current = input;
+            foreach (var layer in Layers)
+            {
+                current = layer.Forward(current);
+            }
+            return current;
+        }
+
+        // One-step-ahead volatility sigma_{T+1} per batch row and asset: [batch, assets].
+        var path = VolatilityPath(input, 1);
+        return Engine.Reshape(path, new[] { path.Shape[0], _numAssets });
+    }
+
+    /// <summary>
+    /// The GARCH(1,1) volatility path sigma_{T+1..T+horizon} for each window: [batch, horizon, assets].
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The layers read the whole flattened window and emit three values per asset, mapped to the coefficients
+    /// p = sigmoid(u_p) (persistence, below 1), alpha = p sigmoid(u_a), beta = p (1 - sigmoid(u_a)), and
+    /// omega = softplus(u_w) v (1 - p), where v is the window's mean squared return, so the unconditional variance
+    /// omega / (1 - alpha - beta) = softplus(u_w) v is on the scale of the data. The variance then follows the
+    /// recursion sigma^2_t = omega + alpha eps^2_{t-1} + beta sigma^2_{t-1} from sigma^2 = v through the window,
+    /// and beyond it E[eps^2] = sigma^2, so sigma^2_{T+k} = omega + (alpha + beta) sigma^2_{T+k-1}, which reverts
+    /// toward the unconditional variance (Bollerslev 1986; Yin and Barucca 2022).
+    /// </para>
+    /// <para>
+    /// The default layers used to run per time step and the forecast read the output for the OLDEST return,
+    /// tiled over the horizon: a shock on the latest return did not move the forecast (#2999).
+    /// </para>
+    /// </remarks>
+    private Tensor<T> VolatilityPath(Tensor<T> input, int horizon)
+    {
+        var x = input.Rank == 2 ? Engine.Reshape(input, new[] { 1, input.Shape[0], input.Shape[1] }) : input;
+        if (!x.IsContiguous) x = x.Contiguous();
+        int batch = x.Shape[0];
+        int steps = x.Shape[1];
+
+        var current = Engine.Reshape(x, new[] { batch, steps * _numAssets });
         foreach (var layer in Layers)
         {
             current = layer.Forward(current);
         }
-        return current;
+
+        var raw = Engine.Reshape(current, new[] { batch, 3, _numAssets });
+        var persistence = Engine.Sigmoid(Engine.TensorSliceAxis(raw, 1, 1));
+        var archShare = Engine.Sigmoid(Engine.TensorSliceAxis(raw, 1, 2));
+        var alpha = Engine.TensorMultiply(persistence, archShare);
+        var beta = Engine.TensorSubtract(persistence, alpha);
+
+        var squared = Engine.TensorMultiply(x, x);                                        // [batch, steps, assets]
+        var meanSquare = Engine.TensorAddScalar(
+            Engine.ReduceMean(squared, new[] { 1 }, false), NumOps.FromDouble(1e-12));    // [batch, assets]
+        var omega = Engine.TensorMultiply(
+            Engine.TensorMultiply(Engine.Softplus(Engine.TensorSliceAxis(raw, 1, 0)), meanSquare),
+            Engine.TensorSubtractScalar(Engine.TensorNegate(persistence), NumOps.FromDouble(-1.0)));
+
+        var variance = meanSquare;
+        for (int t = 0; t < steps; t++)
+        {
+            var shock = Engine.TensorSliceAxis(squared, 1, t);
+            variance = Engine.TensorAdd(omega,
+                Engine.TensorAdd(Engine.TensorMultiply(alpha, shock), Engine.TensorMultiply(beta, variance)));
+        }
+
+        var path = new Tensor<T>[Math.Max(1, horizon)];
+        path[0] = Engine.TensorSqrt(variance);
+        for (int k = 1; k < path.Length; k++)
+        {
+            variance = Engine.TensorAdd(omega, Engine.TensorMultiply(persistence, variance));
+            path[k] = Engine.TensorSqrt(variance);
+        }
+
+        return Engine.TensorStack(path, 1);
     }
 
     /// <summary>
@@ -324,8 +398,17 @@ public partial class NeuralGARCH<T> : FinancialModelBase<T>, IVolatilityModel<T>
     /// </remarks>
     public Tensor<T> ForecastVolatility(Tensor<T> historicalReturns, int horizon)
     {
-        var forecast = Forecast(historicalReturns);
-        return EnsureHorizonShape(forecast, horizon);
+        if (historicalReturns is null) throw new ArgumentNullException(nameof(historicalReturns));
+        if (horizon < 1) throw new ArgumentOutOfRangeException(nameof(horizon), horizon, "Horizon must be at least 1.");
+        if (!_usesGarchHead)
+        {
+            return EnsureHorizonShape(Forecast(historicalReturns), horizon);
+        }
+
+        // [horizon, assets] for one window (the documented shape), [batch, horizon, assets] for a batch.
+        ValidateInputShape(historicalReturns);
+        var path = InInferenceMode(() => VolatilityPath(historicalReturns, horizon));
+        return path.Shape[0] == 1 ? Engine.Reshape(path, new[] { horizon, _numAssets }) : path;
     }
 
     /// <summary>
