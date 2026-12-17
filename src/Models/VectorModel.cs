@@ -96,40 +96,43 @@ public partial class VectorModel<T> : ModelBase<T, Matrix<T>, Vector<T>>, IInter
     private const int ParameterLayoutVersion = 1;
     private const string ParameterLayoutStateName = "VectorModel.$parameterLayout";
 
-    // The layout version the checkpoint being restored declared; 0 until a version-1+ entry is read.
-    private int _restoredParameterLayout;
+    // A checkpoint saved before the layout was versioned carries no layout entry: it is layout 0.
+    private const int LegacyParameterLayout = 0;
+    private const string ParameterLayoutMigrationStateName = "VectorModel.$parameterLayoutMigration";
 
-    /// <inheritdoc />
-    /// <remarks>Records the parameter layout version so a later load can map older layouts instead of swapping
-    /// the intercept with a coefficient.</remarks>
-    protected override void RegisterState(ModelStateRegistry<T> state)
-    {
-        base.RegisterState(state);
-        state.DeclareInt32(ParameterLayoutStateName, () => ParameterLayoutVersion, v => _restoredParameterLayout = v);
-    }
+    // The layout version the checkpoint being restored declared, or LegacyParameterLayout when it declared none.
+    private int _restoredParameterLayout = ParameterLayoutVersion;
 
     /// <inheritdoc />
     /// <remarks>
-    /// A checkpoint saved before the parameter layout was versioned stored <c>[intercept, coefficients...]</c>; it is
-    /// remapped to the current <c>[coefficients..., intercept]</c> layout so it loads as the model that was saved. A
-    /// checkpoint from a newer, unknown layout is refused with an <see cref="InvalidDataException"/>.
+    /// Records the parameter layout version, and migrates on load: a checkpoint saved before the layout was versioned
+    /// stored <c>[intercept, coefficients...]</c> and is remapped to the current <c>[coefficients..., intercept]</c>
+    /// layout so it loads as the model that was saved. A checkpoint from a newer, unknown layout is refused with an
+    /// <see cref="InvalidDataException"/>. Both run from the state registry, so every restore path applies them.
     /// </remarks>
-    public override void Deserialize(byte[] data)
+    protected override void RegisterState(ModelStateRegistry<T> state)
     {
-        _restoredParameterLayout = 0;
-        base.Deserialize(data);
+        base.RegisterState(state);
+        state.DeclareInt32(ParameterLayoutStateName, () => ParameterLayoutVersion, v => _restoredParameterLayout = v,
+            whenAbsent: LegacyParameterLayout);
+        state.DeclareAfterParameterRestore(ParameterLayoutMigrationStateName, MigrateRestoredParameterLayout,
+            runWhenAbsent: true);
+    }
 
+    // Runs after the flat vector was restored in the current [coefficients..., intercept] order.
+    private void MigrateRestoredParameterLayout()
+    {
         int layout = _restoredParameterLayout;
         if (layout == ParameterLayoutVersion)
         {
             return;
         }
 
-        if (layout > ParameterLayoutVersion)
+        if (layout > ParameterLayoutVersion || layout < LegacyParameterLayout)
         {
             throw new InvalidDataException(
                 $"VectorModel: this checkpoint uses parameter layout version {layout}, and this version reads layout " +
-                $"versions up to {ParameterLayoutVersion}. Load it with the library version that saved it.");
+                $"versions {LegacyParameterLayout} to {ParameterLayoutVersion}. Load it with the library version that saved it.");
         }
 
         // Legacy layout 0: the restored flat vector is [intercept, coefficients...] read as [coefficients..., intercept].

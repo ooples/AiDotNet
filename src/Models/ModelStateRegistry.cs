@@ -404,6 +404,9 @@ public sealed class ModelStateRegistry<T>
         public bool ReadOnly;
         // Every payload of the current format carries it; one without it is rejected on load.
         public bool Required;
+        // Stages what a payload that predates this entry restores instead, such as a legacy format version; null
+        // leaves the live value untouched, which is right only when the constructor already holds the old meaning.
+        public Func<Action>? StageWhenAbsent;
     }
 
     /// <summary>
@@ -516,7 +519,8 @@ public sealed class ModelStateRegistry<T>
         string name,
         Action<BinaryWriter> write,
         Func<BinaryReader, Action> stage,
-        bool restoreAfterParameters = false)
+        bool restoreAfterParameters = false,
+        Func<Action>? stageWhenAbsent = null)
     {
         if (string.IsNullOrWhiteSpace(name))
             throw new ArgumentException("State name must not be empty.", nameof(name));
@@ -532,7 +536,8 @@ public sealed class ModelStateRegistry<T>
             Name = name,
             Write = write,
             Stage = stage,
-            RestoreAfterParameters = restoreAfterParameters
+            RestoreAfterParameters = restoreAfterParameters,
+            StageWhenAbsent = stageWhenAbsent
         });
     }
 
@@ -739,9 +744,23 @@ public sealed class ModelStateRegistry<T>
     /// cache the fresh constructor values and make a clone execute with stale data.
     /// </remarks>
     public void DeclareAfterParameterRestore(string name, Action restore)
+        => DeclareAfterParameterRestore(name, restore, runWhenAbsent: false);
+
+    /// <summary>
+    /// Declares a deterministic repair that runs after the flat parameter vector has been restored, optionally also
+    /// for payloads written before the repair was declared.
+    /// </summary>
+    /// <param name="name">A stable name, unique within the model.</param>
+    /// <param name="restore">Rebuilds or migrates state derived from restored parameters.</param>
+    /// <param name="runWhenAbsent">
+    /// Also run for a payload whose state block does not name this entry, or that has no state block. That is what a
+    /// format migration needs: the payloads it must repair are exactly the ones saved before it existed.
+    /// </param>
+    public void DeclareAfterParameterRestore(string name, Action restore, bool runWhenAbsent)
     {
         if (restore is null) throw new ArgumentNullException(nameof(restore));
-        Add(name, _ => { }, _ => new FallibleCommit(restore).Run, restoreAfterParameters: true);
+        Add(name, _ => { }, _ => new FallibleCommit(restore).Run, restoreAfterParameters: true,
+            stageWhenAbsent: runWhenAbsent ? () => new FallibleCommit(restore).Run : null);
     }
 
     /// <summary>Declares a readonly list of vectors and restores its contents in place.</summary>
@@ -2939,6 +2958,18 @@ public sealed class ModelStateRegistry<T>
     public void DeclareInt32(string name, Func<int> get, Action<int> set)
         => Add(name, w => w.Write(get()), r => Assign(set, r.ReadInt32()));
 
+    /// <summary>
+    /// Declares an integer that payloads written before it existed restore as <paramref name="whenAbsent"/>, such
+    /// as a format version whose absence means the original layout.
+    /// </summary>
+    /// <param name="name">A stable name, unique within the model.</param>
+    /// <param name="get">Reads the current value.</param>
+    /// <param name="set">Installs a restored value, or <paramref name="whenAbsent"/> for an older payload.</param>
+    /// <param name="whenAbsent">The value an older payload, which does not carry the entry, stands for.</param>
+    public void DeclareInt32(string name, Func<int> get, Action<int> set, int whenAbsent)
+        => Add(name, w => w.Write(get()), r => Assign(set, r.ReadInt32()),
+            stageWhenAbsent: () => Assign(set, whenAbsent));
+
     /// <summary>Declares a 64-bit integer, such as an online model's sample count.</summary>
     public void DeclareInt64(string name, Func<long> get, Action<long> set)
         => Add(name, w => w.Write(get()), r => Assign(set, r.ReadInt64()));
@@ -3137,6 +3168,46 @@ public sealed class ModelStateRegistry<T>
     public void ReadAfterParameters(BinaryReader reader)
         => ReadAll(reader, restoreAfterParameters: true);
 
+    /// <summary>
+    /// Restores a payload that carries no declared-state block at all: every entry is absent, so only the entries
+    /// declared with a value or repair for older payloads install anything.
+    /// </summary>
+    /// <param name="restoreAfterParameters">Which phase to run, as for the reads with a block.</param>
+    /// <remarks>
+    /// Required entries are not enforced here: a payload without a block predates the state format, and it loaded
+    /// before this method existed. Refusing it is a decision for the payload's own format check.
+    /// </remarks>
+    public void ReadWithoutStateBlock(bool restoreAfterParameters)
+    {
+        var commits = new List<Action>();
+        StageAbsent(new HashSet<string>(StringComparer.Ordinal), restoreAfterParameters, commits, enforceRequired: false);
+        foreach (var commit in commits) commit();
+    }
+
+    // Stages, for every entry of the requested phase that the payload did not carry, its older-payload value or
+    // repair; with enforceRequired, an absent required entry rejects the payload first.
+    private void StageAbsent(HashSet<string> present, bool? restoreAfterParameters, List<Action> commits, bool enforceRequired)
+    {
+        foreach (var entry in _entries)
+        {
+            if (present.Contains(entry.Name)) continue;
+            if (restoreAfterParameters.HasValue && entry.RestoreAfterParameters != restoreAfterParameters.Value) continue;
+            if (enforceRequired && entry.Required)
+            {
+                throw new InvalidDataException(
+                    $"State '{entry.Name}' is required but missing from the payload: it was not written by this " +
+                    "version of the model. Refit the model and save it again.");
+            }
+        }
+
+        foreach (var entry in _entries)
+        {
+            if (present.Contains(entry.Name) || entry.StageWhenAbsent is not { } stageWhenAbsent) continue;
+            if (restoreAfterParameters.HasValue && entry.RestoreAfterParameters != restoreAfterParameters.Value) continue;
+            commits.Add(stageWhenAbsent());
+        }
+    }
+
     private void ReadAll(BinaryReader reader, bool? restoreAfterParameters)
         => StageAll(reader, restoreAfterParameters, out _)();
 
@@ -3181,14 +3252,7 @@ public sealed class ModelStateRegistry<T>
                 commits.Add(entry.Stage(inner));
             }
 
-            foreach (var entry in _entries)
-            {
-                if (!entry.Required || present.Contains(entry.Name)) continue;
-                if (restoreAfterParameters.HasValue && entry.RestoreAfterParameters != restoreAfterParameters.Value) continue;
-                throw new InvalidDataException(
-                    $"State '{entry.Name}' is required but missing from the payload: it was not written by this " +
-                    "version of the model. Refit the model and save it again.");
-            }
+            StageAbsent(present, restoreAfterParameters, commits, enforceRequired: true);
         }
         catch
         {

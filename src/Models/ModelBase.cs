@@ -749,6 +749,11 @@ public abstract partial class ModelBase<T, TInput, TOutput> : IFullModel<T, TInp
         {
             State.ReadBeforeParameters(reader);
         }
+        else
+        {
+            // A payload from before the state format: entries declared with an older-payload value still install it.
+            State.ReadWithoutStateBlock(restoreAfterParameters: false);
+        }
 
         SetParameters(parameters);
 
@@ -761,6 +766,10 @@ public abstract partial class ModelBase<T, TInput, TOutput> : IFullModel<T, TInp
         {
             reader.BaseStream.Position = declaredStatePosition;
             State.ReadAfterParameters(reader);
+        }
+        else
+        {
+            State.ReadWithoutStateBlock(restoreAfterParameters: true);
         }
     }
 

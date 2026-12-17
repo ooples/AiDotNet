@@ -76,7 +76,7 @@ public class VectorModelParameterLayoutTests
 
     // A checkpoint as written before the parameter layout was versioned: magic, type name, count, then the
     // parameters as doubles in the legacy [intercept, coefficients...] order, and no layout entry.
-    private static byte[] LegacyCheckpoint(double intercept, double[] coefficients)
+    private static byte[] LegacyCheckpoint(double intercept, double[] coefficients, bool emptyStateBlock = false)
     {
         using var stream = new System.IO.MemoryStream();
         using (var writer = new System.IO.BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true))
@@ -86,6 +86,69 @@ public class VectorModelParameterLayoutTests
             writer.Write(coefficients.Length + 1);
             writer.Write(intercept);
             foreach (double c in coefficients) writer.Write(c);
+            // Releases that already wrote the declared-state block, before VectorModel declared any state, ended the
+            // payload with that block's entry count: zero.
+            if (emptyStateBlock) writer.Write(0);
+        }
+
+        return stream.ToArray();
+    }
+
+    [Fact]
+    public void LegacyCheckpointWithItsEmptyStateBlock_LoadsWithInterceptAndCoefficientsInPlace()
+    {
+        using var model = new VectorModel<double>(new Vector<double>(0));
+        model.Deserialize(LegacyCheckpoint(3.0, new[] { 2.0, -1.0, 0.5 }, emptyStateBlock: true));
+
+        Assert.Equal(new[] { 2.0, -1.0, 0.5 }, model.Coefficients.ToArray());
+        Assert.Equal(3.0, model.Intercept, 12);
+        Assert.Equal(5.0, model.Predict(Row(1.0, 0.0, 0.0))[0], 12);
+    }
+
+    [Fact]
+    public void CheckpointFromANewerLayout_IsRefused()
+    {
+        using var model = new VectorModel<double>(new Vector<double>(new[] { 2.0, -1.0, 0.5 }));
+        byte[] payload = WithLayoutVersion(model.Serialize(), 2);
+
+        using var reloaded = new VectorModel<double>(new Vector<double>(0));
+        var error = Assert.Throws<System.IO.InvalidDataException>(() => reloaded.Deserialize(payload));
+        Assert.Contains("layout version 2", error.Message);
+    }
+
+    // Rewrites the layout entry of a current payload: header, parameters, then the name-framed state block.
+    private static byte[] WithLayoutVersion(byte[] current, int version)
+    {
+        using var input = new System.IO.BinaryReader(new System.IO.MemoryStream(current));
+        using var stream = new System.IO.MemoryStream();
+        using (var writer = new System.IO.BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true))
+        {
+            writer.Write(input.ReadInt32());
+            writer.Write(input.ReadString());
+            int count = input.ReadInt32();
+            writer.Write(count);
+            for (int i = 0; i < count; i++) writer.Write(input.ReadDouble());
+
+            int entries = input.ReadInt32();
+            writer.Write(entries);
+            bool rewritten = false;
+            for (int i = 0; i < entries; i++)
+            {
+                string name = input.ReadString();
+                int length = input.ReadInt32();
+                byte[] bytes = input.ReadBytes(length);
+                if (name == "VectorModel.$parameterLayout")
+                {
+                    bytes = System.BitConverter.GetBytes(version);
+                    rewritten = true;
+                }
+
+                writer.Write(name);
+                writer.Write(bytes.Length);
+                writer.Write(bytes);
+            }
+
+            Assert.True(rewritten, "the payload carries no parameter layout entry");
         }
 
         return stream.ToArray();

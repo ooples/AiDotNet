@@ -334,6 +334,87 @@ public sealed class ModelStateRegistryTests
         Assert.Throws<ArgumentException>(() => reader.RequiredInPayload("undeclared"));
     }
 
+    // A payload saved before an entry was declared: the old registry knew only "other".
+    private static MemoryStream OlderPayload()
+    {
+        var older = new ModelStateRegistry<double>();
+        older.DeclareInt32("other", () => 7, _ => { });
+        return Write(older);
+    }
+
+    [Fact]
+    public void AbsentInt32_InstallsItsOlderPayloadValue_AndAPresentValueWins()
+    {
+        int version = -1;
+        var current = new ModelStateRegistry<double>();
+        current.DeclareInt32("other", () => 7, _ => { });
+        current.DeclareInt32("version", () => 1, v => version = v, whenAbsent: 0);
+
+        using (var older = OlderPayload())
+        using (var reader = new BinaryReader(older, System.Text.Encoding.UTF8, leaveOpen: true))
+        {
+            current.ReadBeforeParameters(reader);
+        }
+
+        Assert.Equal(0, version);
+
+        using (var payload = Write(current))
+        using (var reader = new BinaryReader(payload, System.Text.Encoding.UTF8, leaveOpen: true))
+        {
+            current.ReadBeforeParameters(reader);
+        }
+
+        Assert.Equal(1, version);
+    }
+
+    [Fact]
+    public void AbsentRepair_RunsOnlyWhenDeclaredToRunForOlderPayloads()
+    {
+        int migrations = 0, plainRepairs = 0;
+        var current = new ModelStateRegistry<double>();
+        current.DeclareInt32("other", () => 7, _ => { });
+        current.DeclareAfterParameterRestore("migrate", () => migrations++, runWhenAbsent: true);
+        current.DeclareAfterParameterRestore("repair", () => plainRepairs++);
+
+        using (var older = OlderPayload())
+        using (var reader = new BinaryReader(older, System.Text.Encoding.UTF8, leaveOpen: true))
+        {
+            current.ReadBeforeParameters(reader);
+            older.Position = 0;
+            current.ReadAfterParameters(reader);
+        }
+
+        // Absent: the migration runs once, in the after-parameters phase only; the plain repair does not run.
+        Assert.Equal(1, migrations);
+        Assert.Equal(0, plainRepairs);
+
+        using (var payload = Write(current))
+        using (var reader = new BinaryReader(payload, System.Text.Encoding.UTF8, leaveOpen: true))
+        {
+            current.ReadAfterParameters(reader);
+        }
+
+        // Present: each runs once.
+        Assert.Equal(2, migrations);
+        Assert.Equal(1, plainRepairs);
+    }
+
+    [Fact]
+    public void PayloadWithoutStateBlock_InstallsOlderPayloadValuesPerPhase()
+    {
+        int version = -1, migrations = 0;
+        var current = new ModelStateRegistry<double>();
+        current.DeclareInt32("version", () => 1, v => version = v, whenAbsent: 0);
+        current.DeclareAfterParameterRestore("migrate", () => migrations++, runWhenAbsent: true);
+
+        current.ReadWithoutStateBlock(restoreAfterParameters: false);
+        Assert.Equal(0, version);
+        Assert.Equal(0, migrations);
+
+        current.ReadWithoutStateBlock(restoreAfterParameters: true);
+        Assert.Equal(1, migrations);
+    }
+
     private static MemoryStream Write(ModelStateRegistry<double> registry)
     {
         var stream = new MemoryStream();
