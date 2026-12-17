@@ -30,30 +30,29 @@ internal sealed class MetaVoiceDeepFilterFrontend
         if (audio.Length == 0) throw new ArgumentException("A nonempty mono waveform is required.", nameof(audio));
         int frames = (audio.Length + (pad ? Fft : 0)) / Hop;
         if (frames == 0) throw new ArgumentException("Unpadded libdf analysis needs one complete hop.", nameof(audio));
-        var windowed = new Tensor<float>(new[] { frames, Fft });
-        for (int frame = 0; frame < frames; frame++) for (int n = 0; n < Fft; n++)
-        {
-            int index = frame * Hop + n - Hop;
-            windowed[frame, n] = (index >= 0 && index < audio.Length ? audio[index] : 0) * _window[n];
-        }
         // libdf uses an unnormalized forward FFT and a float32 1/960 analysis gain.
-        var spectrum = new Tensor<float>(new[] { 1, 1, frames, Bins, 2 });
+        var spectrumValues = new float[frames * Bins * 2];
         float gain = 1f / Fft;
         var transform = new FastFourierTransform<float>();
         for (int frame = 0; frame < frames; frame++)
         {
-            var samples = new Vector<float>(Fft);
-            for (int n = 0; n < Fft; n++) samples[n] = windowed[frame, n];
+            var samples = new float[Fft];
+            for (int n = 0; n < Fft; n++)
+            {
+                int index = frame * Hop + n - Hop;
+                samples[n] = (index >= 0 && index < audio.Length ? audio[index] : 0) * _window[n];
+            }
             // IEngine.RFFT pads 960 to 1024; libdf requires the exact 960-bin grid.
-            var fft = transform.Forward(samples);
+            var fft = transform.Forward(Vector<float>.Wrap(samples)).ToArray();
             for (int k = 0; k < Bins; k++)
             {
-                spectrum[0, 0, frame, k, 0] = fft[k].Real * gain;
-                spectrum[0, 0, frame, k, 1] = fft[k].Imaginary * gain;
+                spectrumValues[(frame * Bins + k) * 2] = fft[k].Real * gain;
+                spectrumValues[(frame * Bins + k) * 2 + 1] = fft[k].Imaginary * gain;
             }
         }
-        var erb = new Tensor<float>(new[] { 1, 1, frames, Bands });
-        var features = new Tensor<float>(new[] { 1, 1, frames, DeepBins, 2 });
+        var spectrum = new Tensor<float>(spectrumValues, new[] { 1, 1, frames, Bins, 2 });
+        var erbValues = new float[frames * Bands];
+        var featureValues = new float[frames * DeepBins * 2];
         var mean = new float[Bands]; var unit = new float[DeepBins];
         float meanStep = -30f / (Bands - 1), unitStep = (.0001f - .001f) / (DeepBins - 1);
         for (int i = 0; i < Bands; i++) mean[i] = -60f + i * meanStep;
@@ -68,25 +67,27 @@ internal sealed class MetaVoiceDeepFilterFrontend
                 float energy = 0, inverseWidth = 1f / _widths[band];
                 for (int k = 0; k < _widths[band]; k++)
                 {
-                    float real = spectrum[0, 0, frame, start + k, 0], imaginary = spectrum[0, 0, frame, start + k, 1];
+                    int at = (frame * Bins + start + k) * 2;
+                    float real = spectrumValues[at], imaginary = spectrumValues[at + 1];
                     energy += (real * real + imaginary * imaginary) * inverseWidth;
                 }
                 float decibels = (float)Math.Log10(energy + 1e-10f) * 10f;
                 mean[band] = decibels * (1f - alpha) + mean[band] * alpha;
-                erb[0, 0, frame, band] = (decibels - mean[band]) / 40f;
+                erbValues[frame * Bands + band] = (decibels - mean[band]) / 40f;
                 start += _widths[band];
             }
             for (int k = 0; k < DeepBins; k++)
             {
-                float real = spectrum[0, 0, frame, k, 0], imaginary = spectrum[0, 0, frame, k, 1];
+                float real = spectrumValues[(frame * Bins + k) * 2], imaginary = spectrumValues[(frame * Bins + k) * 2 + 1];
                 float magnitude = (float)Math.Sqrt(real * real + imaginary * imaginary);
                 unit[k] = magnitude * (1f - alpha) + unit[k] * alpha;
                 float divisor = (float)Math.Sqrt(unit[k]);
-                features[0, 0, frame, k, 0] = real / divisor;
-                features[0, 0, frame, k, 1] = imaginary / divisor;
+                featureValues[(frame * DeepBins + k) * 2] = real / divisor;
+                featureValues[(frame * DeepBins + k) * 2 + 1] = imaginary / divisor;
             }
         }
-        return (spectrum, erb, features);
+        return (spectrum, new Tensor<float>(erbValues, new[] { 1, 1, frames, Bands }),
+            new Tensor<float>(featureValues, new[] { 1, 1, frames, DeepBins, 2 }));
     }
 
     internal float[] Synthesize(Tensor<float> spectrum, int? originalLength = null)
@@ -96,13 +97,17 @@ internal sealed class MetaVoiceDeepFilterFrontend
         int frames = spectrum.Shape[2];
         var transform = new FastFourierTransform<float>();
         var result = new float[frames * Hop]; var memory = new float[Hop];
+        var values = spectrum.ToArray();
         for (int frame = 0; frame < frames; frame++)
         {
-            var bins = new Vector<Complex<float>>(Fft);
-            for (int k = 0; k < Bins; k++) bins[k] = new Complex<float>(spectrum[0, 0, frame, k, 0],
-                k == 0 || k == Bins - 1 ? 0 : spectrum[0, 0, frame, k, 1]);
+            var bins = new Complex<float>[Fft];
+            for (int k = 0; k < Bins; k++)
+            {
+                int at = (frame * Bins + k) * 2;
+                bins[k] = new Complex<float>(values[at], k == 0 || k == Bins - 1 ? 0 : values[at + 1]);
+            }
             for (int k = 1; k < Bins - 1; k++) bins[Fft - k] = new Complex<float>(bins[k].Real, -bins[k].Imaginary);
-            var time = transform.Inverse(bins);
+            var time = transform.Inverse(new Vector<Complex<float>>(bins)).ToArray();
             for (int n = 0; n < Hop; n++)
             {
                 // libdf's inverse is unnormalized; no additional envelope division.

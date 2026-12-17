@@ -325,9 +325,7 @@ public partial class SpiritLM<T> : TtsModelBase<T>
 
     private static double[] Samples(Tensor<T> recording)
     {
-        var audio = new double[recording.Length];
-        for (int i = 0; i < audio.Length; i++) audio[i] = Ops.ToDouble(recording.GetFlat(i));
-        return audio;
+        return ConversionsHelper.ToDoubles<T>(recording.ToArray());
     }
 
     /// <summary>
