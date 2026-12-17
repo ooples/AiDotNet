@@ -192,7 +192,7 @@ public partial class SparseNeuralNetwork<T> : VectorModelLayoutBase<T>
     {
         IsTrainingMode = false;
 
-        TensorValidator.ValidateShape(input, Architecture.GetInputShape(),
+        TensorValidator.ValidateSampleOrBatchShape(input, Architecture.GetInputShape(),
             nameof(SparseNeuralNetwork<T>), "prediction");
 
         var predictions = Accelerate(input, () => Forward(input));
@@ -217,7 +217,7 @@ public partial class SparseNeuralNetwork<T> : VectorModelLayoutBase<T>
     public Tensor<T> Forward(Tensor<T> input)
     {
         // Validate input shape before any processing (including GPU path)
-        TensorValidator.ValidateShape(input, Architecture.GetInputShape(),
+        TensorValidator.ValidateSampleOrBatchShape(input, Architecture.GetInputShape(),
             nameof(SparseNeuralNetwork<T>), "forward pass");
 
         Tensor<T> output = input;
