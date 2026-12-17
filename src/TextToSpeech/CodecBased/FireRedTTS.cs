@@ -306,9 +306,9 @@ public partial class FireRedTTS<T> : TtsModelBase<T>, ICodecTts<T>
 
     // ---------------------------------------------------------------- audio features
 
-    private static double[] Doubles(Tensor<T> audio) => audio.ToArray().Select(v => Ops.ToDouble(v)).ToArray();
+    private static double[] Doubles(Tensor<T> audio) => ConversionsHelper.ToDoubles<T>(audio.ToArray());
 
-    private static Tensor<T> Wave(double[] samples) => new(new[] { samples.Length }, new Vector<T>(samples.Select(v => Ops.FromDouble(v)).ToArray()));
+    private static Tensor<T> Wave(double[] samples) => new(ConversionsHelper.FromDoubles<T>(samples), new[] { samples.Length });
 
     /// <summary>A recording at <paramref name="rate"/> resampled to 16 kHz by torchaudio's default (<c>load_audio</c>) and
     /// clipped to [−1, 1].</summary>

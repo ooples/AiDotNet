@@ -35,9 +35,10 @@ internal sealed class TortoiseClvpTower<T>
         var x = _embedding.Forward(TortoiseOps<T>.Ids(ids));
         foreach (var block in _blocks) x = block.Forward(x, keep, training, random);
         x = _norm.Forward(x);
-        var mask = new Tensor<T>(new[] { ids.Count, _dim });
-        for (int i = 0; i < ids.Count; i++)
-            for (int d = 0; d < _dim; d++) mask[i, d] = keep[i] ? TortoiseOps<T>.NumOps.One : TortoiseOps<T>.NumOps.Zero;
+        var maskValues = new T[ids.Count * _dim];
+        T one = TortoiseOps<T>.NumOps.One, zero = TortoiseOps<T>.NumOps.Zero;
+        for (int i = 0; i < ids.Count; i++) maskValues.AsSpan(i * _dim, _dim).Fill(keep[i] ? one : zero);
+        var mask = new Tensor<T>(maskValues, new[] { ids.Count, _dim });
         x = _engine.TensorMultiply(x, mask);
         var pooled = _engine.TensorMultiplyScalar(_engine.ReduceSum(x, new[] { 0 }, true),
             TortoiseOps<T>.NumOps.FromDouble(1.0 / Math.Max(1, keep.Count(v => v))));
@@ -97,14 +98,22 @@ internal sealed class TortoiseClvpTower<T>
             int n = x.Shape[1], half = RotaryDim / 2;
             var left = _engine.TensorNarrow(x, 2, 0, half);
             var right = _engine.TensorNarrow(x, 2, half, half);
-            var cos = new Tensor<T>(new[] { _heads, n, half });
-            var sin = new Tensor<T>(new[] { _heads, n, half });
-            for (int h = 0; h < _heads; h++) for (int t = 0; t < n; t++) for (int d = 0; d < half; d++)
+            // Every head shares one [n, half] table, repeated over the heads.
+            var cosValues = new double[_heads * n * half];
+            var sinValues = new double[_heads * n * half];
+            for (int t = 0; t < n; t++) for (int d = 0; d < half; d++)
             {
                 double angle = t * Math.Pow(10000, -2.0 * d / RotaryDim);
-                cos[h, t, d] = TortoiseOps<T>.NumOps.FromDouble(Math.Cos(angle));
-                sin[h, t, d] = TortoiseOps<T>.NumOps.FromDouble(Math.Sin(angle));
+                cosValues[t * half + d] = Math.Cos(angle);
+                sinValues[t * half + d] = Math.Sin(angle);
             }
+            for (int h = 1; h < _heads; h++)
+            {
+                Array.Copy(cosValues, 0, cosValues, h * n * half, n * half);
+                Array.Copy(sinValues, 0, sinValues, h * n * half, n * half);
+            }
+            var cos = new Tensor<T>(ConversionsHelper.FromDoubles<T>(cosValues), new[] { _heads, n, half });
+            var sin = new Tensor<T>(ConversionsHelper.FromDoubles<T>(sinValues), new[] { _heads, n, half });
             return _engine.TensorConcatenate(new[] {
                 _engine.TensorSubtract(_engine.TensorMultiply(left, cos), _engine.TensorMultiply(right, sin)),
                 _engine.TensorAdd(_engine.TensorMultiply(right, cos), _engine.TensorMultiply(left, sin)),
@@ -120,9 +129,12 @@ internal sealed class TortoiseClvpTower<T>
             var v = Rotate(Heads(_value.Forward(normalized)));
             var scores = _engine.TensorMultiplyScalar(_engine.BatchMatMul(q, _engine.TensorPermute(k, new[] { 0, 2, 1 })),
                 TortoiseOps<T>.NumOps.FromDouble(1.0 / Math.Sqrt(HeadDim)));
-            var mask = new Tensor<T>(new[] { _heads, n, n });
-            for (int h = 0; h < _heads; h++) for (int i = 0; i < n; i++) for (int j = 0; j < n; j++)
-                if (!keep[i] || !keep[j]) mask[h, i, j] = TortoiseOps<T>.NumOps.FromDouble(-1e9);
+            var maskValues = new T[_heads * n * n];
+            var hidden = TortoiseOps<T>.NumOps.FromDouble(-1e9);
+            for (int i = 0; i < n; i++) for (int j = 0; j < n; j++)
+                if (!keep[i] || !keep[j]) maskValues[i * n + j] = hidden;
+            for (int h = 1; h < _heads; h++) Array.Copy(maskValues, 0, maskValues, h * n * n, n * n);
+            var mask = new Tensor<T>(maskValues, new[] { _heads, n, n });
             var weights = TortoiseOps<T>.Dropout(_engine, _engine.Softmax(_engine.TensorAdd(scores, mask), 2), 0.1, training, random);
             var context = _engine.Reshape(_engine.TensorPermute(_engine.BatchMatMul(weights, v), new[] { 1, 0, 2 }), new[] { n, _heads * HeadDim });
             x = _engine.TensorAdd(x, _out.Forward(context));

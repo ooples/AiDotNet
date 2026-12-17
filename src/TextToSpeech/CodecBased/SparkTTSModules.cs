@@ -78,8 +78,9 @@ internal sealed class SparkTokenLanguageModel<T>
         int length = target.Length, vocabulary = _options.VocabSize;
         logits = _engine.TensorNarrow(logits, 1, firstTargetIndex - 1, length);
         var logProbabilities = _engine.Reshape(_engine.TensorLogSoftmax(logits, 2), new[] { length * vocabulary, 1 });
-        var indices = new Tensor<int>(new[] { length });
-        for (int i = 0; i < length; i++) indices[i] = i * vocabulary + target[i];
+        var picks = new int[length];
+        for (int i = 0; i < length; i++) picks[i] = i * vocabulary + target[i];
+        var indices = new Tensor<int>(picks, new[] { length });
         var selected = _engine.TensorIndexSelect(logProbabilities, indices, 0);
         return _engine.TensorMultiplyScalar(_engine.ReduceSum(selected, null), NumOps.FromDouble(-1.0 / length));
     }
@@ -115,8 +116,9 @@ internal sealed class SparkTokenLanguageModel<T>
     private int Sample(Tensor<T> logits, IEnumerable<int> candidates, Random random)
     {
         if (_options.Temperature <= 0) throw new InvalidOperationException("Temperature must be positive.");
+        var scores = ConversionsHelper.ToDoubles<T>(logits.ToArray());                // row [0, 0] leads the flat logits
         var ranked = candidates
-            .Select(token => (Token: token, Value: NumOps.ToDouble(logits[0, 0, token]) / _options.Temperature))
+            .Select(token => (Token: token, Value: scores[token] / _options.Temperature))
             .OrderByDescending(pair => pair.Value).ThenBy(pair => pair.Token).ToList();
         if (_options.TopK > 0 && ranked.Count > _options.TopK)
         {
@@ -387,18 +389,20 @@ internal sealed class SparkSpeakerTokenizer<T>
         if (tokens.Length != _options.GlobalTokenCount)
             throw new ArgumentException($"Spark BiCodec needs exactly {_options.GlobalTokenCount} global tokens.", nameof(tokens));
         int dimensions = _options.FsqLevels.Length;
-        var coordinates = new Tensor<T>(new[] { _options.GlobalTokenCount, dimensions });
+        var tokenValues = ConversionsHelper.ToDoubles<T>(tokens.ToArray());
+        var coordinateValues = new double[_options.GlobalTokenCount * dimensions];
         for (int t = 0; t < _options.GlobalTokenCount; t++)
         {
-            int index = MathPolyfill.Clamp((int)Math.Round(NumOps.ToDouble(tokens[t])), 0, _options.GlobalCodebookSize - 1);
+            int index = MathPolyfill.Clamp((int)Math.Round(tokenValues[t]), 0, _options.GlobalCodebookSize - 1);
             for (int d = 0; d < dimensions; d++)
             {
                 int level = _options.FsqLevels[d];
                 int digit = index % level;
                 index /= level;
-                coordinates[t, d] = NumOps.FromDouble((digit - Math.Floor(level / 2.0)) / Math.Floor(level / 2.0));
+                coordinateValues[t * dimensions + d] = (digit - Math.Floor(level / 2.0)) / Math.Floor(level / 2.0);
             }
         }
+        var coordinates = new Tensor<T>(ConversionsHelper.FromDoubles<T>(coordinateValues), new[] { _options.GlobalTokenCount, dimensions });
         var latents = _projectOut.Forward(coordinates);
         return _engine.Reshape(_dVector.Forward(_engine.Reshape(_engine.TensorTranspose(latents),
             new[] { 1, _options.GlobalTokenCount * _options.SpeakerLatentDim })), new[] { _options.SpeakerEmbeddingDim });
@@ -406,8 +410,10 @@ internal sealed class SparkSpeakerTokenizer<T>
 
     private Tensor<T> Quantize(Tensor<T> coordinates)
     {
-        var tokens = new Tensor<T>(new[] { _options.GlobalTokenCount });
-        for (int t = 0; t < tokens.Length; t++)
+        int width = coordinates.Shape[1];
+        var values = ConversionsHelper.ToDoubles<T>(coordinates.ToArray());
+        var indices = new double[_options.GlobalTokenCount];
+        for (int t = 0; t < indices.Length; t++)
         {
             int index = 0, place = 1;
             for (int d = 0; d < _options.FsqLevels.Length; d++)
@@ -415,23 +421,24 @@ internal sealed class SparkSpeakerTokenizer<T>
                 int level = _options.FsqLevels[d];
                 double half = (level - 1) * 1.001 / 2, offset = level % 2 == 0 ? 0.5 : 0;
                 double shift = 0.5 * Math.Log((1 + offset / half) / (1 - offset / half));
-                double bounded = Math.Tanh(NumOps.ToDouble(coordinates[t, d]) + shift) * half - offset;
+                double bounded = Math.Tanh(values[t * width + d] + shift) * half - offset;
                 int digit = MathPolyfill.Clamp((int)Math.Round(bounded, MidpointRounding.ToEven) + level / 2, 0, level - 1);
                 index += digit * place;
                 place *= level;
             }
-            tokens[t] = NumOps.FromDouble(index);
+            indices[t] = index;
         }
-        return tokens;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(indices), new[] { _options.GlobalTokenCount });
     }
 
     private Tensor<T> ReferenceClip(Tensor<T> audio)
     {
         int length = Math.Max(_options.MelFftSize, (int)Math.Round(_options.SampleRate * _options.ReferenceSegmentSeconds));
         length = length / _options.HopSize * _options.HopSize;
-        var clip = new Tensor<T>(new[] { length });
-        for (int i = 0; i < length; i++) clip[i] = audio[i % audio.Length];
-        return clip;
+        var samples = audio.ToArray();
+        var clip = new T[length];
+        for (int i = 0; i < length; i++) clip[i] = samples[i % samples.Length];
+        return new Tensor<T>(clip, new[] { length });
     }
 
     private static TLayer Own<TLayer>(List<LayerBase<T>> owner, TLayer layer) where TLayer : LayerBase<T>
@@ -453,7 +460,7 @@ internal sealed partial class SparkSnakeLayer<T> : LayerBase<T>
     {
         _channels = channels;
         _alpha = new Tensor<T>(new[] { channels });
-        for (int i = 0; i < channels; i++) _alpha[i] = NumOps.One;
+        _alpha.Fill(NumOps.One);
         RegisterTrainableParameter(_alpha, PersistentTensorRole.Weights);
     }
 
@@ -713,8 +720,9 @@ internal sealed class SparkBiCodec<T>
     public Tensor<T> Decode(Tensor<T> semanticTokens, Tensor<T> globalTokens)
     {
         int[,] codes = new int[1, semanticTokens.Length];
+        var tokenValues = ConversionsHelper.ToDoubles<T>(semanticTokens.ToArray());
         for (int i = 0; i < semanticTokens.Length; i++)
-            codes[0, i] = MathPolyfill.Clamp((int)Math.Round(MathHelper.GetNumericOperations<T>().ToDouble(semanticTokens[i])), 0,
+            codes[0, i] = MathPolyfill.Clamp((int)Math.Round(tokenValues[i]), 0,
                 _options.CodebookSize - 1);
         var quantized = _semanticQuantizer.Decode(codes);
         var dVector = _speaker.Decode(globalTokens);

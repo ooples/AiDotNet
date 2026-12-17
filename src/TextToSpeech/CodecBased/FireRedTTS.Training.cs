@@ -260,7 +260,7 @@ public partial class FireRedTTS<T>
         if (sample.CodecTokens is { } given)
         {
             if (given.Rank == 2 && given.Shape[1] != 1) throw new ArgumentException("Semantic tokens are [frames, 1].", nameof(sample));
-            var ids = Enumerable.Range(0, given.Shape[0]).Select(i => (int)Math.Round(Ops.ToDouble(given.GetFlat(i)))).ToArray();
+            var ids = ConversionsHelper.ToDoubles<T>(given.ToArray()).Take(given.Shape[0]).Select(v => (int)Math.Round(v)).ToArray();
             if (ids.Any(t => t < 0 || t >= CodecTokenVocabulary)) throw new ArgumentOutOfRangeException(nameof(sample), $"Semantic tokens lie in [0, {CodecTokenVocabulary}).");
             return ids;
         }

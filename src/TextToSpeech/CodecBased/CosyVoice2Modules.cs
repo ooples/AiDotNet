@@ -80,8 +80,9 @@ internal sealed class UpsampleConformerEncoder<T>
     internal Tensor<T> Upsample(Tensor<T> x)
     {
         int length = x.Shape[0], d = x.Shape[1];
-        var index = new Tensor<int>(new[] { 2 * length });
-        for (int i = 0; i < 2 * length; i++) index[i] = i / 2;
+        var sources = new int[2 * length];
+        for (int i = 0; i < sources.Length; i++) sources[i] = i / 2;
+        var index = new Tensor<int>(sources, new[] { 2 * length });
         var repeated = _engine.TensorIndexSelect(x, index, 0);
         return Rows(UpConv.Forward(Pad(Channels(repeated), 4, 0)));
     }
@@ -325,9 +326,12 @@ internal sealed class CosyVoice2Lm<T>
         var (input, targets) = sequence;
         var logp = _engine.TensorLogSoftmax(LogitsOf(input), axis: -1);
         int scored = targets.Count(t => t != Ignore);
-        var picks = new Tensor<T>(logp._shape);
+        int width = logp.Shape[1];
+        var pickValues = new T[logp.Length];
+        var weight = NumOps.FromDouble(-1.0 / scored);
         for (int p = 0; p < targets.Length; p++)
-            if (targets[p] != Ignore) picks[p, targets[p]] = NumOps.FromDouble(-1.0 / scored);
+            if (targets[p] != Ignore) pickValues[p * width + targets[p]] = weight;
+        var picks = new Tensor<T>(pickValues, logp.Shape.ToArray());
         return _engine.ReduceSum(_engine.TensorMultiply(logp, picks), new[] { 0, 1 }, false);
     }
 
@@ -345,8 +349,7 @@ internal sealed class CosyVoice2Lm<T>
         {
             var logp = _engine.TensorLogSoftmax(LogitsOf(input), axis: -1);
             int last = logp.Shape[0] - 1, vocabulary = logp.Shape[1];
-            var row = new double[vocabulary];
-            for (int v = 0; v < vocabulary; v++) row[v] = NumOps.ToDouble(logp[last, v]);
+            var row = ConversionsHelper.ToDoubles<T>(logp.ToArray().AsSpan(last * vocabulary, vocabulary));
             int next = CosyVoiceLm<T>.SampleForGeneration(row, generated, c.TopP, c.TopK,
                 c.RepetitionWindow, c.RepetitionRatio, random, EndToken, ignoreEnd: i < minLength);
             if (next >= c.SpeechVocabulary) break;
