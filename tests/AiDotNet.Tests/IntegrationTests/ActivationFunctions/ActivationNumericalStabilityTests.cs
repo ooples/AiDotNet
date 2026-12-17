@@ -192,4 +192,20 @@ public class ActivationNumericalStabilityTests
             Assert.Equal(direct, squash.Derivative(x), 14);
         }
     }
+
+    [Fact]
+    public void Squash_VectorPath_ZeroVector_IsZeroNotNaN()
+    {
+        // Issue #2982 item 9: squash(v) = v |v| / (1 + |v|^2); the zero vector maps to zero (the scalar and tensor
+        // paths already return 0), not 0/0 = NaN.
+        var squash = new SquashActivation<double>();
+        var y = squash.Activate(new Vector<double>(new[] { 0.0, 0.0 }));
+        Assert.Equal(0.0, y[0]);
+        Assert.Equal(0.0, y[1]);
+
+        // A non-zero vector keeps the reference value: |v| = 5, scale 5 / 26.
+        var z = squash.Activate(new Vector<double>(new[] { 3.0, 4.0 }));
+        Assert.Equal(3.0 * 5.0 / 26.0, z[0], 14);
+        Assert.Equal(4.0 * 5.0 / 26.0, z[1], 14);
+    }
 }

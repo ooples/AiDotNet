@@ -456,7 +456,7 @@ public partial class CopulaGANGenerator<T> : NeuralSyntheticTabularGeneratorBase
 
         // Step 2: Fit the VGM transformer on copula-transformed data
         _transformer = new TabularDataTransformer<T>(_options.VGMModes, _random);
-        _transformer.Fit(copulaData, _columns);
+        _transformer.Fit(copulaData, CopulaSpaceColumns(_columns));
         _dataWidth = _transformer.TransformedWidth;
 
         // Step 3: Fit the data sampler
@@ -523,7 +523,7 @@ public partial class CopulaGANGenerator<T> : NeuralSyntheticTabularGeneratorBase
             var copulaData = ApplyCopulaTransform(data);
 
             _transformer = new TabularDataTransformer<T>(_options.VGMModes, _random);
-            _transformer.Fit(copulaData, _columns);
+            _transformer.Fit(copulaData, CopulaSpaceColumns(_columns));
             _dataWidth = _transformer.TransformedWidth;
 
             _sampler = new CTGANDataSampler<T>(_random);
@@ -621,8 +621,13 @@ public partial class CopulaGANGenerator<T> : NeuralSyntheticTabularGeneratorBase
         // intermediates are alive at a time.
         TabularDataTransformer<T> transformer = _transformer;
         int columnCount = _columns.Count;
-        return SyntheticTensorOps<T>.DecodeInBlocks(generated, block => ApplyInverseCopulaTransform(transformer.InverseTransform(
-            SyntheticTensorOps<T>.SampleCategoricalBlocks(block, transformer, columnCount, _random).ToMatrix())));
+        // Discrete columns are rounded and clipped to the training range only after the inverse copula, back in
+        // data units (the transformer sees them as continuous copula scores; see CopulaSpaceColumns).
+        var columns = _columns;
+        return SyntheticTensorOps<T>.DecodeInBlocks(generated, block => SyntheticTensorOps<T>.RoundAndClipDiscreteColumns(
+            ApplyInverseCopulaTransform(transformer.InverseTransform(
+                SyntheticTensorOps<T>.SampleCategoricalBlocks(block, transformer, columnCount, _random).ToMatrix())),
+            columns));
     }
 
     #endregion
@@ -916,6 +921,24 @@ public partial class CopulaGANGenerator<T> : NeuralSyntheticTabularGeneratorBase
             var (z, sorted) = SyntheticTensorOps<T>.GaussianCopulaForward(Tensor<T>.FromVector(data.GetColumn(col)));
             _sortedValues.Add(sorted.ToArray());
             result.SetColumn(col, z.ToVector());
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// The column schema the VGM transformer is fitted with: numerical columns hold Gaussian copula scores there, so a
+    /// Discrete column is declared Continuous (rounding a copula score to an integer would destroy it). The data-unit
+    /// rounding and clipping happen after <see cref="ApplyInverseCopulaTransform"/>.
+    /// </summary>
+    private static List<ColumnMetadata> CopulaSpaceColumns(IReadOnlyList<ColumnMetadata> columns)
+    {
+        var result = new List<ColumnMetadata>(columns.Count);
+        foreach (var column in columns)
+        {
+            var copy = column.Clone();
+            if (copy.DataType == ColumnDataType.Discrete) copy.DataType = ColumnDataType.Continuous;
+            result.Add(copy);
         }
 
         return result;

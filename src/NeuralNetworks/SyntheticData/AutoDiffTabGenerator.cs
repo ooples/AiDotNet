@@ -284,9 +284,11 @@ public partial class AutoDiffTabGenerator<T> : NeuralSyntheticTabularGeneratorBa
     /// </summary>
     private void EnsureSizedForInput(Tensor<T> input)
     {
-        if (!_usingCustomLayers && !IsFitted && input.Length > 0 && input.Length != _dataWidth)
+        // Sized from the feature (last) axis: a [batch, width] input is batch rows of width features.
+        int width = SyntheticTensorOps<T>.FeatureCount(input);
+        if (!_usingCustomLayers && !IsFitted && width > 0 && width != _dataWidth)
         {
-            _dataWidth = input.Length;
+            _dataWidth = width;
             int teDim = _options.TimestepEmbeddingDimension;
             BuildFromConstructionSequence(() => RebuildDenoiserLayers(_options.MLPDimensions, _dataWidth + teDim, _dataWidth));
         }
@@ -400,17 +402,29 @@ public partial class AutoDiffTabGenerator<T> : NeuralSyntheticTabularGeneratorBa
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
         EnsureSizedForInput(input);
-        // Deterministic noise prediction treating the input as x_t at timestep 0.
-        var xt = TensorToVector(input, _dataWidth);
-        return DenoiserForward(BuildDenoiserInput(xt, 0));
+        return PredictNoiseRows(input);
     }
 
     /// <inheritdoc />
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
     {
         EnsureSizedForInput(input);
-        var xt = TensorToVector(input, _dataWidth);
-        return DenoiserForward(BuildDenoiserInput(xt, 0));
+        return PredictNoiseRows(input);
+    }
+
+    /// <summary>
+    /// Deterministic noise prediction treating each row of a [..., width] input as x_t at timestep 0:
+    /// [batch, width] in, [batch, width] out, every row independent of the others.
+    /// </summary>
+    private Tensor<T> PredictNoiseRows(Tensor<T> input)
+    {
+        var rows = SyntheticTensorOps<T>.AsRows(input, _dataWidth);
+        int count = rows.Shape[0];
+        var embedding = Tensor<T>.FromVector(CreateTimestepEmbedding(0));
+        var embeddingRows = Engine.TensorTile(
+            Engine.Reshape(embedding, new[] { 1, embedding.Length }), new[] { count, 1 });
+        var output = DenoiserForward(Engine.TensorConcatenate(new[] { rows, embeddingRows }, 1));
+        return SyntheticTensorOps<T>.RestoreRows(output, input);
     }
 
     // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks

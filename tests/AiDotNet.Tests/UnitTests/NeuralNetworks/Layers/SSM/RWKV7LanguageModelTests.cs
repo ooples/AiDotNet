@@ -419,6 +419,47 @@ public class RWKV7LanguageModelTests
         Assert.True(hasVariation, "Output should have variation across positions and vocab");
     }
 
+    [Fact(Timeout = 120000)]
+    public async Task Model_Predict_AfterBatchSizeChange_StartsFromZeroShift()
+    {
+        // Issue #3003: in inference mode RWKV7Block carries the last token (and WKV state) of the previous call. A
+        // [1, 8] call followed by a [2, 8] call used to reshape the carried [1, D] token to [2, 1, D] and throw. The
+        // carried state belongs to another batch, so the [2, 8] call must equal a fresh model's [2, 8] call.
+        await Task.Yield();
+        var options = new RWKV7Options { Seed = 42, VocabSize = 32, ModelDimension = 16, NumLayers = 2, NumHeads = 2, MaxSequenceLength = 8 };
+        var model = new RWKV7LanguageModel<double>(CreateDoubleArch(32), options);
+        // Move every parameter off its initial value: the reference init zeroes the projections that write into the
+        // residual stream, which would make the carried state invisible in the output.
+        var initial = model.GetParameters();
+        var p = new double[initial.Length];
+        for (int i = 0; i < p.Length; i++) p[i] = initial[i] + 0.05 * Math.Sin(1.37 * i + 0.1);
+        model.SetParameters(new Vector<double>(p));
+        model.SetTrainingMode(false);
+
+        var single = new Tensor<double>(new[] { 1, 8 });
+        var pair = new Tensor<double>(new[] { 2, 8 });
+        for (int t = 0; t < 8; t++)
+        {
+            single[new[] { 0, t }] = (t * 7 + 3) % 32;
+            pair[new[] { 0, t }] = (t * 5 + 1) % 32;
+            pair[new[] { 1, t }] = (t * 11 + 2) % 32;
+        }
+
+        model.Predict(single);
+        var afterBatchChange = model.Predict(pair);
+
+        var fresh = new RWKV7LanguageModel<double>(CreateDoubleArch(32), options);
+        fresh.SetParameters(new Vector<double>(p));
+        fresh.SetTrainingMode(false);
+        var expected = fresh.Predict(pair);
+
+        Assert.Equal(new[] { 2, 8, 32 }, afterBatchChange.Shape.ToArray());
+        var got = afterBatchChange.ToArray();
+        var want = expected.ToArray();
+        for (int i = 0; i < got.Length; i++)
+            Assert.True(Math.Abs(got[i] - want[i]) <= 1e-12 * (1 + Math.Abs(want[i])), $"logit[{i}]: {got[i]:R} vs fresh {want[i]:R}");
+    }
+
     #endregion
 
     #region RWKV7LanguageModel Backward Tests

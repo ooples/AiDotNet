@@ -786,6 +786,11 @@ internal class InferenceOptimizer<T>
         if (gqa.UsesProjectionNorm || gqa.UseAttentionSinkFreeSigmoidGate)
             return null;
 
+        // The cached layer has no per-layer local-attention mask; replacing a sliding-window layer would let
+        // queries attend keys outside the window. Keep the source layer.
+        if (gqa.SlidingWindowSize > 0)
+            return null;
+
         // A rope scaling whose frequencies depend on the sequence length (LongRoPE, dynamic NTK) cannot be cached: keys
         // stored under one regime's rotation would be attended together with keys of another once the sequence crosses
         // the switch. Transformers itself does not reuse the cache there (Phi-3's prepare_inputs_for_generation drops
@@ -852,6 +857,12 @@ internal class InferenceOptimizer<T>
         // The paged layer stores only an output bias; it cannot carry Q/K/V projection biases, and the source's
         // flattened parameter vector would not line up. Let the caller use the contiguous cache in that case.
         if (gqa.UsesProjectionBias || gqa.UsesProjectionNorm || gqa.UseAttentionSinkFreeSigmoidGate)
+        {
+            return null;
+        }
+
+        // The paged cache's window is a cache-wide setting, not this layer's local-attention mask.
+        if (gqa.SlidingWindowSize > 0)
         {
             return null;
         }
