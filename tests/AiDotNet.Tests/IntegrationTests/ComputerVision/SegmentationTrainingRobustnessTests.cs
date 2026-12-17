@@ -355,7 +355,7 @@ public class SegmentationTrainingRobustnessTests : IDisposable
     [Fact(Timeout = 120000)]
     public async Task TransUNet_MultiStepTrain_DoesNotThrow()
     {
-        using var model = new TransUNet<float>(Arch(), options: new TransUNetOptions { NumClasses = 5, ModelSize = TransUNetModelSize.Base });
+        using var model = new TransUNet<float>(Arch(), options: new TransUNetOptions { NumClasses = 5, ModelSize = TransUNetModelSize.Base, HiddenSize = 32, TransformerLayers = 2, AttentionHeads = 4, MlpSize = 64 });
         var input = Rand(42, 1, 3, 32, 32);
         var predicted = model.Predict(input);
 
@@ -397,7 +397,7 @@ public class SegmentationTrainingRobustnessTests : IDisposable
     [Fact(Timeout = 120000)]
     public async Task MedNeXt_MultiStepTrain_DoesNotThrow()
     {
-        using var model = new MedNeXt<float>(Arch(), options: new MedNeXtOptions { NumClasses = 5, ModelSize = MedNeXtModelSize.Small });
+        using var model = new MedNeXt<float>(Arch(), options: new MedNeXtOptions { NumClasses = 5, ModelSize = MedNeXtModelSize.Small, SpatialDimensions = 2 });
         var input = Rand(42, 1, 3, 32, 32);
         var predicted = model.Predict(input);
 
@@ -1036,7 +1036,7 @@ public class SegmentationTrainingRobustnessTests : IDisposable
     [Fact(Timeout = 120000)]
     public async Task UMamba_MultiStepTrain_DoesNotThrow()
     {
-        using var model = new UMamba<float>(Arch(), options: new UMambaOptions { NumClasses = 5 });
+        using var model = new UMamba<float>(Arch(), options: new UMambaOptions { NumClasses = 5, SpatialDimensions = 2 });
         var input = Rand(42, 1, 3, 32, 32);
         var predicted = model.Predict(input);
 
