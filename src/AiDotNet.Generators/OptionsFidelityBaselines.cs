@@ -280,7 +280,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.MetaLearning.Options.CNAPOptions<T, TInput, TOutput>.UncertaintyWeight",
             "AiDotNet.MetaLearning.Options.CNAPOptions<T, TInput, TOutput>.UseAttention",
             "AiDotNet.MetaLearning.Options.CNAPOptions<T, TInput, TOutput>.UseLayerNorm",
-            "AiDotNet.MetaLearning.Options.ContextMetaRLOptions<T, TInput, TOutput>.NumAttentionHeads",
             "AiDotNet.MetaLearning.Options.ConvCNPOptions<T, TInput, TOutput>.GridResolution",
             "AiDotNet.MetaLearning.Options.ConvCNPOptions<T, TInput, TOutput>.KernelSize",
             "AiDotNet.MetaLearning.Options.DKTOptions<T, TInput, TOutput>.KernelType",
