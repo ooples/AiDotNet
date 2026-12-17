@@ -64,19 +64,19 @@ public static class DataAggregationHelper
         // Handle Matrix<T> aggregation
         if (items[0] is Matrix<T>)
         {
-            return CastToDataType<Matrix<T>, TData>(AggregateMatrices<T>(items.Cast<Matrix<T>>().ToList()));
+            return CastToDataType<Matrix<T>, TData>(AggregateMatrices<T, TData>(items));
         }
 
         // Handle Vector<T> aggregation
         if (items[0] is Vector<T>)
         {
-            return CastToDataType<Vector<T>, TData>(AggregateVectors<T>(items.Cast<Vector<T>>().ToList()));
+            return CastToDataType<Vector<T>, TData>(AggregateVectors<T, TData>(items));
         }
 
         // Handle Tensor<T> aggregation
         if (items[0] is Tensor<T>)
         {
-            return CastToDataType<Tensor<T>, TData>(AggregateTensors<T>(items.Cast<Tensor<T>>().ToList()));
+            return CastToDataType<Tensor<T>, TData>(AggregateTensors<T, TData>(items));
         }
 
         // Unsupported type - throw exception to prevent silent data loss
@@ -108,29 +108,39 @@ public static class DataAggregationHelper
     /// <summary>
     /// Aggregates multiple matrices by concatenating rows.
     /// </summary>
-    private static Matrix<T> AggregateMatrices<T>(List<Matrix<T>> matrices)
+    private static Matrix<T> AggregateMatrices<T, TData>(List<TData> items)
     {
-        int cols = matrices[0].Columns;
+        var first = items[0] as Matrix<T> ?? throw new InvalidCastException();
+        int cols = first.Columns;
+        int totalRows = first.Rows;
 
         // Validate all matrices have the same column count
-        for (int i = 1; i < matrices.Count; i++)
+        for (int i = 1; i < items.Count; i++)
         {
-            if (matrices[i].Columns != cols)
+            var matrix = items[i] as Matrix<T> ?? throw new InvalidCastException();
+            if (matrix.Columns != cols)
             {
                 throw new ArgumentException(
                     $"Cannot aggregate matrices with different column counts. " +
-                    $"Matrix 0 has {cols} columns, but matrix {i} has {matrices[i].Columns} columns.");
+                    $"Matrix 0 has {cols} columns, but matrix {i} has {matrix.Columns} columns.");
             }
+            totalRows += matrix.Rows;
         }
 
-        int totalRows = matrices.Sum(m => m.Rows);
         var result = new Matrix<T>(totalRows, cols);
-        int currentRow = 0;
-        foreach (var matrix in matrices)
+        if (totalRows > 0 && cols > 0)
         {
-            for (int r = 0; r < matrix.Rows; r++)
+            var dest = result.AsWritableSpan();
+            int offset = 0;
+            for (int i = 0; i < items.Count; i++)
             {
-                result.SetRow(currentRow++, matrix.GetRow(r));
+                var matrix = items[i] as Matrix<T> ?? throw new InvalidCastException();
+                int count = matrix.Rows * cols;
+                if (count > 0)
+                {
+                    matrix.AsSpan().CopyTo(dest.Slice(offset, count));
+                    offset += count;
+                }
             }
         }
         return result;
@@ -139,17 +149,27 @@ public static class DataAggregationHelper
     /// <summary>
     /// Aggregates multiple vectors by concatenating elements.
     /// </summary>
-    private static Vector<T> AggregateVectors<T>(List<Vector<T>> vectors)
+    private static Vector<T> AggregateVectors<T, TData>(List<TData> items)
     {
-        int totalLength = vectors.Sum(v => v.Length);
+        int totalLength = 0;
+        for (int i = 0; i < items.Count; i++)
+        {
+            var vector = items[i] as Vector<T> ?? throw new InvalidCastException();
+            totalLength += vector.Length;
+        }
 
         var result = new Vector<T>(totalLength);
         var destination = result.AsWritableSpan();
         int currentIdx = 0;
-        foreach (var vector in vectors)
+        for (int i = 0; i < items.Count; i++)
         {
-            vector.AsSpan().CopyTo(destination.Slice(currentIdx, vector.Length));
-            currentIdx += vector.Length;
+            var vector = items[i] as Vector<T> ?? throw new InvalidCastException();
+            int len = vector.Length;
+            if (len > 0)
+            {
+                vector.AsSpan().CopyTo(destination.Slice(currentIdx, len));
+                currentIdx += len;
+            }
         }
         return result;
     }
@@ -157,14 +177,17 @@ public static class DataAggregationHelper
     /// <summary>
     /// Aggregates multiple tensors by concatenating along the first dimension.
     /// </summary>
-    private static Tensor<T> AggregateTensors<T>(List<Tensor<T>> tensors)
+    private static Tensor<T> AggregateTensors<T, TData>(List<TData> items)
     {
-        var referenceShape = tensors[0]._shape;
+        var first = items[0] as Tensor<T> ?? throw new InvalidCastException();
+        var referenceShape = first._shape;
+        int totalSamples = first.Shape[0];
 
         // Validate all tensors have compatible shapes (same dimensions except first)
-        for (int i = 1; i < tensors.Count; i++)
+        for (int i = 1; i < items.Count; i++)
         {
-            var currentShape = tensors[i]._shape;
+            var tensor = items[i] as Tensor<T> ?? throw new InvalidCastException();
+            var currentShape = tensor._shape;
             if (currentShape.Length != referenceShape.Length)
             {
                 throw new ArgumentException(
@@ -183,21 +206,47 @@ public static class DataAggregationHelper
                         $"Shapes must match for all dimensions except the first.");
                 }
             }
-        }
 
-        int totalSamples = tensors.Sum(t => t.Shape[0]);
+            totalSamples += currentShape[0];
+        }
 
         // Create new shape with updated first dimension
         var newShape = (int[])referenceShape.Clone();
         newShape[0] = totalSamples;
 
         var result = new Tensor<T>(newShape);
-        int currentSample = 0;
-        foreach (var tensor in tensors)
+        int sampleSize = 1;
+        for (int d = 1; d < referenceShape.Length; d++)
         {
-            for (int s = 0; s < tensor.Shape[0]; s++)
+            sampleSize *= referenceShape[d];
+        }
+
+        var dest = result.AsWritableSpan();
+        int currentSample = 0;
+        for (int i = 0; i < items.Count; i++)
+        {
+            var tensor = items[i] as Tensor<T> ?? throw new InvalidCastException();
+            int samples = tensor._shape[0];
+            if (samples == 0)
             {
-                TensorCopyHelper.CopySample(tensor, result, s, currentSample++);
+                continue;
+            }
+
+            if (tensor is not SparseTensor<T> && tensor.IsContiguous && !tensor.HasPendingGpuData)
+            {
+                int count = samples * sampleSize;
+                if (count > 0)
+                {
+                    tensor.AsSpan().CopyTo(dest.Slice(currentSample * sampleSize, count));
+                }
+                currentSample += samples;
+            }
+            else
+            {
+                for (int s = 0; s < samples; s++)
+                {
+                    TensorCopyHelper.CopySample(tensor, result, s, currentSample++);
+                }
             }
         }
         return result;
