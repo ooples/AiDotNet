@@ -11506,11 +11506,23 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             + "restore the mode before returning.");
     }
 
+    /// <summary>
+    /// Records that a training forward ran outside this network's own training step. Such a forward belongs to
+    /// someone else's objective, whose compiled plan may hold this network's parameter tensors, so from then on a
+    /// training step must leave their storage as it is (no shared flat-buffer views installed over them).
+    /// </summary>
+    /// <remarks>
+    /// <see cref="ForwardForTraining"/> calls this first; an override that runs its own training forward without
+    /// calling the base method must call it too, or an outside objective's bindings can be broken by a later step.
+    /// </remarks>
+    private protected void MarkTrainingForwardOutsideOwnStep()
+    {
+        if (System.Threading.Volatile.Read(ref _trainInFlight) == 0) _parametersReadOutsideOwnStep = true;
+    }
+
     public virtual Tensor<T> ForwardForTraining(Tensor<T> input)
     {
-        // Outside this network's own step the forward belongs to someone else's objective, whose compiled plan may hold
-        // this network's parameter tensors; from now on a training step must leave their storage as it is.
-        if (System.Threading.Volatile.Read(ref _trainInFlight) == 0) _parametersReadOutsideOwnStep = true;
+        MarkTrainingForwardOutsideOwnStep();
 
         // The checkpointed forward's auxiliary term belongs to the forward that produced it and the objective after it.
         // A step that threw between the two (its loss failed) left it in the slot; a later forward that produces no
@@ -23022,6 +23034,11 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             if (layer is AiDotNet.NeuralNetworks.Layers.ILayerSerializationExtras<T> extras)
                 paramBytes += (long)extras.ExtraParameterCount * sizeof(double);
         }
+        // Registered components follow the network-specific data (WriteRegisteredComponentValues).
+        _ = ParameterComponents;
+        if (_parameterRegistry.HasComponents
+            && _parameterRegistry.ParameterLayout.ParameterCount is long componentCount)
+            paramBytes += componentCount * width;
         return paramBytes;
     }
 
@@ -23166,7 +23183,89 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
 
         // Write network-specific data
         SerializeNetworkSpecificData(writer);
+        WriteRegisteredComponentValues(writer, encoding);
         writer.Flush();
+    }
+
+    /// <summary>Marks the trailer that closes the registered-component block of a network payload.</summary>
+    private const int RegisteredComponentTrailerMagic = 0x43504D43; // "CMPC" (little-endian int)
+
+    /// <summary>
+    /// Writes the values of every component registered with <c>RegisterParameterComponent</c>, after the
+    /// network-specific data, as <c>values..., count, magic</c>.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Those components are part of <see cref="GetParameters"/> but are neither <see cref="Layers"/> nor
+    /// <see cref="GetExtraTrainableLayers"/>, so the payload used to omit them: a loaded SwinTransformer ran on
+    /// freshly initialized layer norms and relative-position tables, and a loaded CUPS on a freshly initialized
+    /// instance head (#2988). Writing them here, after <see cref="SerializeNetworkSpecificData"/>, lets a
+    /// subclass rebuild a component's topology first, so the values are poured into the final structure.
+    /// </para>
+    /// <para>
+    /// The count and magic come LAST so the reader locates the block from the end of the payload, independent
+    /// of how much a subclass's <see cref="DeserializeNetworkSpecificData"/> consumed. A model that registers
+    /// nothing writes nothing, so its payload is byte-identical to before.
+    /// </para>
+    /// </remarks>
+    private void WriteRegisteredComponentValues(BinaryWriter writer, SerializedParameterEncoding encoding)
+    {
+        _ = ParameterComponents;
+        if (!_parameterRegistry.HasComponents) return;
+
+        _parameterRegistry.MaterializeCheckpointSources();
+        if (!_parameterRegistry.ParameterLayout.ParameterCount.HasValue)
+            throw new AiDotNet.Models.Parameters.ParameterLayoutNotReadyException(
+                "serialize", _parameterRegistry.ParameterLayout);
+
+        var values = _parameterRegistry.GetParameters();
+        foreach (var value in values)
+        {
+            WriteParameterValue(writer, NumOps, value, encoding);
+        }
+        writer.Write(values.Length);
+        writer.Write(RegisteredComponentTrailerMagic);
+    }
+
+    /// <summary>
+    /// Restores the block <see cref="WriteRegisteredComponentValues"/> wrote, located from the end of the payload.
+    /// </summary>
+    /// <remarks>
+    /// A payload saved before components were persisted has no trailer; it restores as it always did.
+    /// </remarks>
+    private void ReadRegisteredComponentValues(BinaryReader reader, SerializedParameterEncoding encoding)
+    {
+        _ = ParameterComponents;
+        if (!_parameterRegistry.HasComponents) return;
+
+        var stream = reader.BaseStream;
+        const int trailerLength = 2 * sizeof(int);
+        if (!stream.CanSeek || stream.Length - stream.Position < trailerLength) return;
+        long trailerStart = stream.Length - trailerLength;
+        long resumeAt = stream.Position;
+        stream.Position = trailerStart;
+        int count = reader.ReadInt32();
+        if (reader.ReadInt32() != RegisteredComponentTrailerMagic)
+        {
+            stream.Position = resumeAt;
+            return;
+        }
+
+        long blockLength = (long)count * ParameterWidth(encoding);
+        if (count < 0 || blockLength > trailerStart - resumeAt)
+            throw new InvalidDataException(
+                $"Serialized network declares {count} registered-component values, which do not fit its payload.");
+
+        stream.Position = trailerStart - blockLength;
+        var values = new T[count];
+        for (int i = 0; i < count; i++)
+        {
+            values[i] = ReadParameterValue(reader, encoding);
+        }
+        stream.Position = stream.Length;
+
+        if (count > 0)
+            _parameterRegistry.SetParameters(new Vector<T>(values));
     }
 
     /// <summary>
@@ -23411,6 +23510,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
 
         // Read network-specific data
         DeserializeNetworkSpecificData(reader);
+        ReadRegisteredComponentValues(reader, encoding);
 
         // SetParameters/ApplyParameterLayout may mutate tensors whose identities were already
         // observed while the destination graph was materialized. Derived CPU weight packs and

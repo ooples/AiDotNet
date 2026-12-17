@@ -9366,6 +9366,25 @@ public static partial class LayerHelper<T>
     }
 
     /// <summary>
+    /// Creates SlowFast's fast-to-slow lateral connections (Feichtenhofer et al. 2019, Sec. 3.4), one after each of
+    /// the first three fast stages.
+    /// </summary>
+    /// <param name="fastChannels">The fast pathway's stem width (beta * C); stage k has <c>fastChannels * 2^k</c>.</param>
+    /// <returns>Three convolutions, lateral k mapping fast stage k to <c>2 * fastChannels * 2^k</c> channels.</returns>
+    /// <remarks>
+    /// The paper's lateral is a time-strided convolution with <c>2 * beta * C</c> output channels whose result is
+    /// concatenated into the slow pathway. Both pathways here fold frames into channels at the stem, so time is
+    /// already reduced and the lateral is the channel-mapping part: a 1x1 convolution to <c>2 * beta * C</c>
+    /// channels at the shared spatial resolution, followed by ReLU.
+    /// </remarks>
+    internal static IEnumerable<ILayer<T>> CreateSlowFastLateralLayers(int fastChannels = 8)
+    {
+        if (fastChannels <= 0) throw new ArgumentOutOfRangeException(nameof(fastChannels));
+        for (int stage = 0; stage < 3; stage++)
+            yield return new ConvolutionalLayer<T>(2 * fastChannels * (1 << stage), 1, 1, 0, new ReLUActivation<T>() as IActivationFunction<T>);
+    }
+
+    /// <summary>
     /// Creates the fusion and classification layers for SlowFast.
     /// </summary>
     /// <param name="slowChannels">Base channel count for slow pathway (default: 64).</param>
@@ -27855,7 +27874,7 @@ public static partial class LayerHelper<T>
     /// the student uses the configured drop path and the EMA teacher none.
     /// </summary>
     internal static AiDotNet.ComputerVision.Segmentation.PointCloud.PointTransformerV3Encoder<T> CreateSonataEncoder(
-        AiDotNet.ComputerVision.Segmentation.PointCloud.SonataOptions o, double dropPath, int? seed,
+        AiDotNet.ComputerVision.Segmentation.PointCloud.PointTransformerV3EncoderOptions o, double dropPath, int? seed,
         IReadOnlyList<AiDotNet.ComputerVision.Segmentation.PointCloud.ISpaceFillingCurve> curves)
         => new(o.InputChannels, true, o.GridSize, o.Strides, o.EncoderDepths, o.EncoderChannels, o.EncoderNumHeads,
             o.EncoderPatchSizes, null, null, null, null, o.MlpRatio, dropPath, o.EnableConditionalPositionalEncoding,
@@ -27866,49 +27885,46 @@ public static partial class LayerHelper<T>
     #region Concerto Layers
 
     /// <summary>
-    /// Creates encoder layers for the Concerto model.
+    /// The default Concerto network: Sonata's encoder-only PTv3 m2 backbone (coordinates as features, no
+    /// mask token) whose features are up-cast to full resolution, then a linear probe
+    /// <c>Linear(sum(enc_channels), num_classes)</c> producing per-point logits.
     /// </summary>
-    public static IEnumerable<ILayer<T>> CreateConcertoEncoderLayers(
-        int inputChannels, int inputHeight, int inputWidth,
-        int[] channelDims, int[] depths, double dropRate)
+    /// <param name="options">
+    /// The Concerto configuration: input channels, grid size, encoder strides/depths/channels/heads/patch sizes,
+    /// MLP ratio, drop-path rate, serialization curves and seed.
+    /// </param>
+    /// <param name="numClasses">The number of classes the linear probe scores for every point.</param>
+    /// <returns>The PTv3 encoder, then the linear probe.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="options"/> is null.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="numClasses"/> is not positive.</exception>
+    /// <remarks>
+    /// <para>
+    /// Concerto (arXiv:2510.23607) pretrains the same backbone as Sonata, so a point cloud
+    /// <c>[..., points, InputChannels]</c> (xyz first) becomes <c>[..., points, numClasses]</c>, one row of
+    /// logits per point and equivariant to the order of the points: points that share a grid voxel are merged
+    /// (averaged) before serialization and receive their voxel's logits.
+    /// </para>
+    /// <para><b>For Beginners:</b> The encoder turns every 3D point into a feature vector that summarizes its
+    /// neighbourhood at several scales; the probe is one linear layer that turns each feature vector into a score per
+    /// class. Pretraining improves the encoder, and the probe is what a downstream segmentation task trains.
+    /// </para>
+    /// </remarks>
+    internal static IEnumerable<ILayer<T>> CreateDefaultConcertoLayers(
+        AiDotNet.ComputerVision.Segmentation.PointCloud.ConcertoOptions options, int numClasses)
     {
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-        int h = inputHeight, w = inputWidth, inC = inputChannels;
+        if (options is null) throw new ArgumentNullException(nameof(options));
+        if (numClasses <= 0) throw new ArgumentOutOfRangeException(nameof(numClasses), numClasses, "At least one class is required.");
+        var o = options;
 
-        for (int stage = 0; stage < channelDims.Length; stage++)
-        {
-            int outC = channelDims[stage];
-            int stride = stage == 0 ? 4 : 2;
-            int kernel = stage == 0 ? 7 : 3;
-            int pad = stage == 0 ? 3 : 1;
+        // === Encoder: Sonata's encoder-only PTv3 m2 backbone, features up-cast to every point ===
+        yield return new AiDotNet.ComputerVision.Segmentation.PointCloud.PointTransformerV3Encoder<T>(
+            o.InputChannels, true, o.GridSize, o.Strides, o.EncoderDepths, o.EncoderChannels, o.EncoderNumHeads,
+            o.EncoderPatchSizes, null, null, null, null, o.MlpRatio, o.DropPathRate, o.EnableConditionalPositionalEncoding,
+            o.PreNorm, o.ShuffleOrders, new AiDotNet.ComputerVision.Segmentation.PointCloud.SpaceFillingCurveSet(o.SerializationCurves),
+            PointTransformerV3Revision.M2Sonata, true, false, o.Seed);
 
-            yield return new ConvolutionalLayer<T>(outC, kernel, stride, pad, relu);
-            h /= stride; w /= stride;
-            yield return new BatchNormalizationLayer<T>();
-
-            for (int d = 1; d < depths[stage]; d++)
-            {
-                yield return new ConvolutionalLayer<T>(outC, 3, 1, 1, relu);
-                yield return new BatchNormalizationLayer<T>();
-            }
-
-            inC = outC;
-        }
-    }
-
-    /// <summary>
-    /// Creates decoder layers for the Concerto model.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateConcertoDecoderLayers(
-        int encoderOutputChannels, int decoderDim, int numClasses,
-        int featureHeight, int featureWidth)
-    {
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-        var identity = new IdentityActivation<T>() as IActivationFunction<T>;
-
-        yield return new ConvolutionalLayer<T>(decoderDim, 1, 1, 0, relu);
-        yield return new ConvolutionalLayer<T>(decoderDim, 3, 1, 1, relu);
-        yield return new ConvolutionalLayer<T>(numClasses, 1, 1, 0, identity);
+        // === Head: linear probe Linear(sum(enc_channels), num_classes), per-point logits ===
+        yield return new DenseLayer<T>(numClasses, (IActivationFunction<T>?)null);
     }
 
     #endregion
@@ -30886,7 +30902,11 @@ public static partial class LayerHelper<T>
         // GRU update block. These convolutions produce PRE-ACTIVATIONS: RAFT applies sigmoid to
         // z/r and tanh to the candidate in GRUUpdate. They therefore remain explicitly linear;
         // applying ReLU here would restrict gates to [0.5, 1] and change the GRU equations.
-        int gruInputDim = numFeatures + numFeatures + 2;
+        // RAFT's ConvGRU feeds every gate conv the hidden state together with the input:
+        // z and r read [h, x] and the candidate reads [r * h, x]. The input x is context +
+        // correlation features + flow (numFeatures + numFeatures + 2), so each conv reads
+        // numFeatures (hidden) + 2 * numFeatures + 2 channels; the convs size their input depth from
+        // the first forward, which feeds exactly that concatenation.
         yield return new ConvolutionalLayer<T>(numFeatures, 3, 1, 1, (IActivationFunction<T>)new IdentityActivation<T>());
         yield return new ConvolutionalLayer<T>(numFeatures, 3, 1, 1, (IActivationFunction<T>)new IdentityActivation<T>());
         yield return new ConvolutionalLayer<T>(numFeatures, 3, 1, 1, (IActivationFunction<T>)new IdentityActivation<T>());

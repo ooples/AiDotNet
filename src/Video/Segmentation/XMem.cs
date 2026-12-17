@@ -108,13 +108,14 @@ public partial class XMem<T> : NeuralNetworkBase<T>
     private readonly int _workingMemorySize;
     private readonly int _longTermMemorySize;
 
-    // Memory banks (three-tier system)
+    // Memory banks (three-tier system). Each entry pairs the frame's key (the query encoder's features, shared by
+    // query and memory as in XMem) with its value (the mask-weighted features, compressed for the older tiers).
     [Scratch]
-    private readonly List<Tensor<T>> _sensoryMemory;
+    private readonly List<(Tensor<T> Key, Tensor<T> Value)> _sensoryMemory;
     [Scratch]
-    private readonly List<Tensor<T>> _workingMemory;
+    private readonly List<(Tensor<T> Key, Tensor<T> Value)> _workingMemory;
     [Scratch]
-    private readonly List<Tensor<T>> _longTermMemory;
+    private readonly List<(Tensor<T> Key, Tensor<T> Value)> _longTermMemory;
 
     #endregion
 
@@ -261,7 +262,7 @@ public partial class XMem<T> : NeuralNetworkBase<T>
             Tensor<T> mask;
             if (i == 0)
             {
-                mask = InitializeWithMask(frame, initialMask);
+                mask = InitializeWithMask(initialMask);
             }
             else
             {
@@ -399,7 +400,7 @@ public partial class XMem<T> : NeuralNetworkBase<T>
             Record(i, queryFeatures);
         }
 
-        Tensor<T> RunMemoryBranch(List<Tensor<T>> memory, int startLayer, int endLayer)
+        Tensor<T> RunMemoryBranch(List<(Tensor<T> Key, Tensor<T> Value)> memory, int startLayer, int endLayer)
         {
             var branch = queryFeatures;
             for (int i = startLayer; i < endLayer && i < Layers.Count; i++)
@@ -410,7 +411,7 @@ public partial class XMem<T> : NeuralNetworkBase<T>
 
             return memory.Count == 0
                 ? branch
-                : Engine.TensorAdd(branch, QueryMemory(memory, branch._shape));
+                : Engine.TensorAdd(branch, ReadMemory(queryFeatures, memory, branch._shape));
         }
 
         var sensory = RunMemoryBranch(_sensoryMemory, 4, 6);
@@ -437,16 +438,20 @@ public partial class XMem<T> : NeuralNetworkBase<T>
 
     #region Private Methods
 
-    private Tensor<T> InitializeWithMask(Tensor<T> frame, Tensor<T> mask)
+    /// <summary>
+    /// Returns the user's mask as frame 0's result (the caller then stores frame 0 and this mask in memory).
+    /// </summary>
+    /// <remarks>
+    /// The reference trackers output the given annotation for the frame it was given on. This used to return the
+    /// mask after a nearest-neighbour round trip through the stride-16 feature grid, which snapped it to 16-pixel
+    /// blocks (766 of 4096 pixels wrong for a 17x32 rectangle on a 64x64 clip).
+    /// </remarks>
+    private Tensor<T> InitializeWithMask(Tensor<T> mask)
     {
         if (mask.Rank == 3) mask = AddBatchDimension(mask);
 
-        var features = EncodeFrame(frame);
-        var maskFeatures = CreateMaskedFeatures(features, mask);
-
-        _sensoryMemory.Add(maskFeatures);
-
-        return UpsampleMask(DownsampleMask(mask, features.Shape[2], features.Shape[3]), _inputHeight, _inputWidth);
+        // The caller's mask itself is what the frame-0 result is; nothing below may alias it.
+        return mask.Clone();
     }
 
     private Tensor<T> SegmentWithMemory(Tensor<T> frame)
@@ -473,7 +478,7 @@ public partial class XMem<T> : NeuralNetworkBase<T>
 
     private Tensor<T> ReadMemoryBranch(
         Tensor<T> queryFeatures,
-        List<Tensor<T>> memory,
+        List<(Tensor<T> Key, Tensor<T> Value)> memory,
         int startLayer,
         int endLayer)
     {
@@ -486,7 +491,7 @@ public partial class XMem<T> : NeuralNetworkBase<T>
         if (memory.Count == 0)
             return projectedQuery;
 
-        var memoryReadout = QueryMemory(memory, projectedQuery._shape);
+        var memoryReadout = ReadMemory(queryFeatures, memory, projectedQuery._shape);
         return Engine.TensorAdd(projectedQuery, memoryReadout);
     }
 
@@ -495,20 +500,22 @@ public partial class XMem<T> : NeuralNetworkBase<T>
         var features = EncodeFrame(frame);
         var maskedFeatures = CreateMaskedFeatures(features, mask);
 
-        _sensoryMemory.Add(maskedFeatures);
+        _sensoryMemory.Add((features, maskedFeatures));
 
+        // Promotion compresses the value only: the key stays in the query encoder's space so every tier can be
+        // matched against the current frame's key.
         while (_sensoryMemory.Count > _sensoryMemorySize)
         {
             var promoted = _sensoryMemory[0];
             _sensoryMemory.RemoveAt(0);
-            _workingMemory.Add(CompressFeatures(promoted, _numFeatures / 2));
+            _workingMemory.Add((promoted.Key, CompressFeatures(promoted.Value, _numFeatures / 2)));
         }
 
         while (_workingMemory.Count > _workingMemorySize)
         {
             var promoted = _workingMemory[0];
             _workingMemory.RemoveAt(0);
-            _longTermMemory.Add(CompressFeatures(promoted, _numFeatures / 4));
+            _longTermMemory.Add((promoted.Key, CompressFeatures(promoted.Value, _numFeatures / 4)));
         }
 
         while (_longTermMemory.Count > _longTermMemorySize)
@@ -534,31 +541,57 @@ public partial class XMem<T> : NeuralNetworkBase<T>
         return Engine.TensorMultiply(features, Engine.TensorBroadcastTo(maskPlane, features._shape));
     }
 
-    private Tensor<T> QueryMemory(List<Tensor<T>> memory, int[] shape)
+    /// <summary>
+    /// XMem's space-time memory read: every query pixel attends to every pixel of every stored frame in the tier.
+    /// </summary>
+    /// <param name="queryKey">The current frame's key <c>[B, Ck, h, w]</c> (the query encoder output).</param>
+    /// <param name="memory">The tier's (key, value) entries.</param>
+    /// <param name="shape">The readout shape <c>[B, Cv, h, w]</c>, the projected query's.</param>
+    /// <remarks>
+    /// The affinity of memory pixel <c>i</c> to query pixel <c>j</c> is <c>-|k_i - q_j|^2 / sqrt(Ck)</c>
+    /// (<c>get_affinity</c> in XMem's memory_util.py); each query pixel keeps its
+    /// <see cref="XMemOptions.MemoryTopK"/> highest affinities, softmaxes them and reads the memory values through
+    /// the weights (<c>do_softmax</c> with top-k, then the value readout). This used to return the mean of the
+    /// stored values, so the readout was the same for every query frame.
+    /// </remarks>
+    private Tensor<T> ReadMemory(Tensor<T> queryKey, List<(Tensor<T> Key, Tensor<T> Value)> memory, int[] shape)
     {
-        if (memory.Count == 0)
-            return new Tensor<T>(shape);
+        int batch = queryKey.Shape[0], keyChannels = queryKey.Shape[1];
+        int height = queryKey.Shape[2], width = queryKey.Shape[3];
+        int valueChannels = shape[1];
+        if (shape[2] != height || shape[3] != width)
+            throw new InvalidOperationException(
+                $"The memory readout grid {shape[2]}x{shape[3]} does not match the query key grid {height}x{width}.");
 
-        var result = new Tensor<T>(shape);
-        foreach (var mem in memory)
+        var reads = new Tensor<T>[batch];
+        for (int b = 0; b < batch; b++)
         {
-            if (mem.Length != result.Length)
+            var keys = new Tensor<T>[memory.Count];
+            var values = new Tensor<T>[memory.Count];
+            for (int m = 0; m < memory.Count; m++)
             {
-                // Truncate or pad to match expected shape
-                int copyLen = Math.Min(mem.Length, result.Length);
-                var flat = Engine.TensorNarrow(Engine.Reshape(mem, [mem.Length]), 0, 0, copyLen);
-                var aligned = copyLen == result.Length
-                    ? flat
-                    : Engine.TensorConcatenate(new[] { flat, new Tensor<T>([result.Length - copyLen]) }, 0);
-                result = Engine.TensorAdd(result, Engine.Reshape(aligned, shape));
+                var (key, value) = memory[m];
+                if (key.Shape[1] != keyChannels)
+                    throw new InvalidOperationException(
+                        $"A memory key has {key.Shape[1]} channels; the query key has {keyChannels}.");
+                if (value.Shape[1] != valueChannels)
+                    throw new InvalidOperationException(
+                        $"A memory value has {value.Shape[1]} channels; this memory tier reads {valueChannels}.");
+                // A memory written from a single-sample clip serves every query sample.
+                int source = key.Shape[0] == batch ? b : 0;
+                int pixels = key.Shape[2] * key.Shape[3];
+                keys[m] = Engine.Reshape(Engine.TensorNarrow(key, 0, source, 1), [keyChannels, pixels]);
+                values[m] = Engine.Reshape(
+                    Engine.TensorNarrow(value, 0, source, 1), [valueChannels, value.Shape[2] * value.Shape[3]]);
             }
-            else
-            {
-                result = Engine.TensorAdd(result, mem);
-            }
+
+            var query = Engine.Reshape(Engine.TensorNarrow(queryKey, 0, b, 1), [keyChannels, height * width]);
+            var read = AiDotNet.ComputerVision.Segmentation.Common.VideoTrackingOps.ReadMemory(
+                Engine.TensorConcatenate(keys, 1), Engine.TensorConcatenate(values, 1), query, _options.MemoryTopK);
+            reads[b] = Engine.Reshape(read, [1, valueChannels, height, width]);
         }
 
-        return Engine.TensorDivideScalar(result, NumOps.FromDouble(memory.Count));
+        return batch == 1 ? reads[0] : Engine.TensorConcatenate(reads, 0);
     }
 
     private Tensor<T> CompressFeatures(Tensor<T> features, int targetChannels)
@@ -623,9 +656,6 @@ public partial class XMem<T> : NeuralNetworkBase<T>
     }
 
     private Tensor<T> DownsampleMask(Tensor<T> mask, int targetH, int targetW)
-        => NearestResizeFirstChannel(mask, targetH, targetW);
-
-    private Tensor<T> UpsampleMask(Tensor<T> mask, int targetH, int targetW)
         => NearestResizeFirstChannel(mask, targetH, targetW);
 
     /// <summary>

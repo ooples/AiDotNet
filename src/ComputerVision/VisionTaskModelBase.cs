@@ -256,7 +256,7 @@ public abstract class VisionTaskModelBase<T> : ModelBase<T, Tensor<T>, Tensor<T>
         var serialize = type.GetMethod(nameof(Serialize), Type.EmptyTypes);
         var deserialize = type.GetMethod(nameof(Deserialize), new[] { typeof(byte[]) });
         return serialize?.DeclaringType == typeof(VisionTaskModelBase<T>)
-            && deserialize?.DeclaringType == typeof(ModelBase<T, Tensor<T>, Tensor<T>>);
+            && deserialize?.DeclaringType == typeof(VisionTaskModelBase<T>);
     });
 
     // Which method a type inherits never changes, and WithParameters sits inside some trainers' optimizer loops.
@@ -265,6 +265,17 @@ public abstract class VisionTaskModelBase<T> : ModelBase<T, Tensor<T>, Tensor<T>
     // DeepCopy is deliberately NOT overridden. MemberwiseClone gave a shallow copy that shared every layer with
     // the original, so fine-tuning a clone rewrote the source's weights. ModelBase rebuilds the model from its
     // recorded constructor and reloads state, which is correct.
+
+    /// <summary>
+    /// Resolves shape-deferred layers on <see cref="DeferredParameterProbeShape"/> unless an input has already done so:
+    /// the step <see cref="Serialize"/>, <see cref="Deserialize(byte[])"/> and every weight loader take before reading
+    /// or writing parameters, so values are never poured into placeholders that the first prediction replaces.
+    /// </summary>
+    private protected void EnsureDeferredShapesResolved()
+    {
+        if (_resolvedInputShape is null)
+            Predict(new Tensor<T>(DeferredParameterProbeShape));
+    }
 
     /// <summary>Records the input shape on the first forward pass.</summary>
     protected void NoteResolvedInput(Tensor<T> input)
@@ -307,9 +318,23 @@ public abstract class VisionTaskModelBase<T> : ModelBase<T, Tensor<T>, Tensor<T>
     /// </remarks>
     public override byte[] Serialize()
     {
-        if (_resolvedInputShape is null)
-            Predict(new Tensor<T>(DeferredParameterProbeShape));
+        EnsureDeferredShapesResolved();
         return base.Serialize();
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// The restoring half of <see cref="Serialize"/>: a saved model's shape-deferred layers were resolved before
+    /// it was written, so a freshly constructed instance resolves them the same way, on
+    /// <see cref="DeferredParameterProbeShape"/>, before the saved values are poured in. Without this, loading
+    /// into a new detector threw <c>ParameterLayoutNotReadyException</c> unless it had already run a
+    /// <c>Predict</c> (#2988).
+    /// </remarks>
+    public override void Deserialize(byte[] data)
+    {
+        if (data is null) throw new ArgumentNullException(nameof(data));
+        EnsureDeferredShapesResolved();
+        base.Deserialize(data);
     }
 
     /// <summary>

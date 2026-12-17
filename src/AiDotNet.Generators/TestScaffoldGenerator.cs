@@ -8990,16 +8990,21 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "new[] { 24, 32, 32 } }, ClassifierChannels = new[] { 32, 16 }, " +
                     "UseDropout = false })";
             }
-            else if ((model.ClassName == "PointTransformerV3" || model.ClassName == "Sonata") && model.TypeParameterCount == 1
+            else if ((model.ClassName == "PointTransformerV3" || model.ClassName == "Sonata" || model.ClassName == "Concerto")
+                && model.TypeParameterCount == 1
                 && model.FullyQualifiedName.IndexOf("Segmentation.PointCloud.", System.StringComparison.Ordinal) >= 0)
             {
                 // PTv3 (46M) and Sonata (108M) are paper scale by default. Two stages of 8/16
                 // channels with 16-point patches keep serialization, xCPE, attention, pooling and
                 // the head on the generated path at CI scale; inputs are [points, 9], xyz first.
-                string optionsType = model.ClassName == "Sonata" ? "SonataOptions" : "PointTransformerV3Options";
-                string inputChannels = model.ClassName == "Sonata" ? "9" : "6";
+                // Concerto runs on Sonata's encoder-only backbone, so it takes the same [points, 9] input.
+                string optionsType = model.ClassName == "Sonata" ? "SonataOptions"
+                    : model.ClassName == "Concerto" ? "ConcertoOptions" : "PointTransformerV3Options";
+                string inputChannels = model.ClassName == "PointTransformerV3" ? "6" : "9";
                 string tail = model.ClassName == "Sonata"
                     ? "UpCastLevel = 1, HeadHiddenChannels = 16, HeadEmbedChannels = 8, PrototypeCount = 16"
+                    : model.ClassName == "Concerto"
+                    ? "IntraModalUpcastLevel = 1, CrossModalUpcastLevel = 1"
                     : "DecoderDepths = new[] { 1 }, DecoderChannels = new[] { 8 }, DecoderNumHeads = new[] { 2 }, " +
                       "DecoderPatchSizes = new[] { 16 }";
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
@@ -15765,10 +15770,10 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             sb.AppendLine("    protected override int MemorizationTaskIterations => 2;");
             sb.AppendLine("    protected override double MemorizationTaskLossThreshold => 0.99999;");
         }
-        else if ((model.ClassName == "PointTransformerV3" || model.ClassName == "Sonata")
+        else if ((model.ClassName == "PointTransformerV3" || model.ClassName == "Sonata" || model.ClassName == "Concerto")
             && model.FullyQualifiedName.IndexOf("Segmentation.PointCloud.", System.StringComparison.Ordinal) >= 0)
         {
-            // PTv3 and Sonata segment a point cloud [points, 9] (xyz then features) into per-point
+            // PTv3, Sonata and Concerto segment a point cloud [points, 9] (xyz then features) into per-point
             // logits [points, classes]; the generic vision branch's [3, H, W] is not a point cloud.
             sb.AppendLine("    protected override int[] InputShape => new[] { 24, 9 };");
             sb.AppendLine("    protected override int[] OutputShape => new[] { 24, 4 };");
