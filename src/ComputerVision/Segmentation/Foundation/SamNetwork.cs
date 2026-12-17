@@ -302,7 +302,13 @@ internal sealed class SamNetwork<T>
     }
 
     /// <summary>The image embedding <c>[B, OutChannels, Grid, Grid]</c> of a preprocessed batch.</summary>
-    public Tensor<T> EncodeImage(Tensor<T> preprocessed) => ImageEncoder.Encode(preprocessed);
+    public Tensor<T> EncodeImage(Tensor<T> preprocessed)
+    {
+        var embedding = ImageEncoder.Encode(preprocessed);
+        // The image embedding is the feature SAM-family distillation matches (MobileSAM, EdgeSAM, SlimSAM).
+        KnowledgeDistillation.DistillationFeatureTap<T>.Record("image_encoder", embedding);
+        return embedding;
+    }
 
     // ------------------------------------------------------------------ prompt encoder
 

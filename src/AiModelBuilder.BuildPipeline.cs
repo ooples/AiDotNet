@@ -711,6 +711,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             throw new NotSupportedException(
                 "SparseTeacherForward needs a neural-network student trained by a gradient-based optimizer.");
         var multiTokenObjective = AttachMultiTokenPrediction(validatedKd, student, tensorGradOptimizer is not null);
+        var auxiliaryObjective = KnowledgeDistillation.CompositeDistillationObjective<T>.Combine(
+            multiTokenObjective,
+            AttachFeatureDistillation(validatedKd, student, nnStudent is not null && tensorGradOptimizer is not null));
         var rollout = validatedKd.EnableOnPolicyRollouts
             ? new KnowledgeDistillation.OnPolicyRollout<T>(validatedKd.OnPolicyRolloutInterval, validatedKd.OnPolicyRolloutTokens, seed: null)
             : null;
@@ -805,11 +808,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
                         if (nnStudent is not null && tensorGradOptimizer is not null)
                         {
-                            if (multiTokenObjective is not null)
-                            {
-                                multiTokenObjective.BeginStep(inputBatch);
-                                lossAdapter.AuxiliaryObjective = multiTokenObjective;
-                            }
+                            // The student's distillation step binds the auxiliary objective to this batch's input.
+                            lossAdapter.AuxiliaryObjective = auxiliaryObjective;
 
                             T stepLoss = nnStudent.TrainDistillationBatch(
                                 inputBatch,

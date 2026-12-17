@@ -155,6 +155,9 @@ public abstract partial class NeuralNetworkBase<T>
 
         var previousLoss = LossFunction;
         bool previousFusedDisabled = IsFusedTrainingDisabled;
+        // The adapter's auxiliary objective (multi-token prediction, feature distillation) reads this step's forward:
+        // it is bound to the step's input before the forward and released after the step, whichever path runs it.
+        var auxiliary = (distillationLoss as DistillationLossAdapter<T>)?.AuxiliaryObjective;
         try
         {
             LossFunction = distillationLoss;
@@ -163,12 +166,14 @@ public abstract partial class NeuralNetworkBase<T>
                 IsFusedTrainingDisabled = true;
             }
 
+            auxiliary?.BeginStep(input);
             TrainWithTape(input, teacherOutput, optimizer);
             RecordDistillationStepExecutionRoute(FusedSession.IsCommitted);
             return GetLastLoss();
         }
         finally
         {
+            auxiliary?.EndStep();
             if (enteredPreparedScope && distillationLoss is DistillationLossAdapter<T> activeAdapter)
             {
                 activeAdapter.ExitPreparedStepScope();
@@ -273,6 +278,7 @@ public abstract partial class NeuralNetworkBase<T>
         }
         finally
         {
+            adapter.AuxiliaryObjective?.EndStep();
             _accumulationMicroBatchBinder = previousBinder;
             LossFunction = previousLoss;
             adapter.ClearPreExtractedSparseTeacherTargets();

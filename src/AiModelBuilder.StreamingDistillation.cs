@@ -52,6 +52,62 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     }
 
     /// <summary>
+    /// The feature distillation objective <see cref="KnowledgeDistillationOptions{T, TInput, TOutput}.FeatureLayerPairs"/>
+    /// asks for, or <c>null</c> when no pairs are set. Shared by the in-memory and streaming distillation loops; the
+    /// student's <see cref="NeuralNetworks.NeuralNetworkBase{T}"/> distillation step runs it on every step.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException"><c>FeatureWeight</c> is outside [0, 1].</exception>
+    /// <exception cref="NotSupportedException">The student or the teacher cannot provide features.</exception>
+    private static FeatureDistillationObjective<T>? AttachFeatureDistillation(
+        KnowledgeDistillationOptions<T, TInput, TOutput> kd,
+        object student,
+        bool tapeStepAvailable)
+    {
+        if (kd.FeatureLayerPairs is not { Length: > 0 } pairs)
+            return null;
+
+        if (student is not NeuralNetworks.NeuralNetworkBase<T> network || !tapeStepAvailable)
+        {
+            throw new NotSupportedException(
+                "KnowledgeDistillationOptions.FeatureLayerPairs matches the student's intermediate features on its gradient "
+                + "tape, which needs a neural-network student and a gradient-based optimizer over Tensor<T>.");
+        }
+
+        if (typeof(TInput) != typeof(Tensor<T>) || typeof(TOutput) != typeof(Tensor<T>))
+        {
+            throw new NotSupportedException(
+                "KnowledgeDistillationOptions.FeatureLayerPairs needs tensor-shaped training data (Tensor<T> inputs and outputs).");
+        }
+
+        Func<Tensor<T>, Tensor<T>> teacher;
+        NeuralNetworks.NeuralNetworkBase<T>? teacherNetwork = null;
+        if (kd.TeacherModel is { } teacherModel)
+        {
+            teacherNetwork = teacherModel as NeuralNetworks.NeuralNetworkBase<T>;
+            teacher = x => (object?)teacherModel.Predict((TInput)(object)x) as Tensor<T>
+                ?? throw new InvalidOperationException("The teacher model returned no tensor prediction.");
+        }
+        else if (kd.Teacher is { } teacherWrapper)
+        {
+            teacher = x => (object?)teacherWrapper.GetLogits((TInput)(object)x) as Tensor<T>
+                ?? throw new InvalidOperationException("The teacher returned no tensor logits.");
+        }
+        else if (kd.TeacherForward is { } teacherForward)
+        {
+            teacher = x => (object?)teacherForward((TInput)(object)x) as Tensor<T>
+                ?? throw new InvalidOperationException("The teacher forward returned no tensor output.");
+        }
+        else
+        {
+            throw new NotSupportedException(
+                "KnowledgeDistillationOptions.FeatureLayerPairs needs one teacher to read features from: set TeacherModel, "
+                + "Teacher or TeacherForward (an ensemble of Teachers or a sparse teacher has no single set of features).");
+        }
+
+        return new FeatureDistillationObjective<T>(network, teacher, teacherNetwork, pairs.ToArray(), kd.FeatureWeight);
+    }
+
+    /// <summary>
     /// Builds the per-batch training step for a streaming run configured with
     /// <see cref="ConfigureKnowledgeDistillation"/>, or returns <c>null</c> when distillation is not configured.
     /// </summary>
@@ -136,6 +192,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         var multiTokenObjective = AttachMultiTokenPrediction(kd, student, tensorGradOptimizer is not null);
+        var auxiliaryObjective = CompositeDistillationObjective<T>.Combine(
+            multiTokenObjective, AttachFeatureDistillation(kd, student, nnStudent is not null && tensorGradOptimizer is not null));
         // A resumed run restarts the batch count where the saved one stopped, so its rollouts are the uninterrupted
         // run's (each batch's sampling noise is seeded from the seed and the batch index).
         var rollout = kd.EnableOnPolicyRollouts
@@ -296,8 +354,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     {
                         // A rank with no samples this step still joins the group update (its adapter is the shared one).
                         var adapter = pendingAdapter ?? AdapterForClasses(StudentOutputClasses(nnStudent));
-                        // Each micro-batch's forward rebinds the multi-token objective to that micro-batch's inputs.
-                        adapter.AuxiliaryObjective = multiTokenObjective;
+                        // Each micro-batch's forward rebinds the auxiliary objective to that micro-batch's inputs.
+                        adapter.AuxiliaryObjective = auxiliaryObjective;
                         // The accumulated step is one optimizer update: under QAT it runs on fake-quantized weights.
                         return streamingQat is null
                             ? nnStudent.TrainDistillationAccumulated(pending, adapter, tensorGradOptimizer)
@@ -344,11 +402,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             {
                 if (nnStudent is not null && tensorGradOptimizer is not null)
                 {
-                    if (multiTokenObjective is not null)
-                    {
-                        multiTokenObjective.BeginStep(inputBatch);
-                        lossAdapter.AuxiliaryObjective = multiTokenObjective;
-                    }
+                    // The student's distillation step binds the auxiliary objective to this sub-batch's input.
+                    lossAdapter.AuxiliaryObjective = auxiliaryObjective;
 
                     T stepLoss = nnStudent.TrainDistillationBatch(
                         inputBatch,
