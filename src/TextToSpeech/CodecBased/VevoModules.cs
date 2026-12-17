@@ -381,13 +381,14 @@ internal sealed class VevoFlowMatching<T>
     private static double Std(Tensor<T> x)
     {
         int n = x.Length;
+        var values = ConversionsHelper.ToDoubles<T>(x.ToArray());
         double mean = 0;
-        for (int i = 0; i < n; i++) mean += NumOps.ToDouble(x.GetFlat(i));
+        for (int i = 0; i < n; i++) mean += values[i];
         mean /= n;
         double sum = 0;
         for (int i = 0; i < n; i++)
         {
-            double d = NumOps.ToDouble(x.GetFlat(i)) - mean;
+            double d = values[i] - mean;
             sum += d * d;
         }
         return Math.Sqrt(sum / (n - 1));
@@ -406,9 +407,9 @@ internal sealed class VevoFlowMatching<T>
         t = Math.Min(Math.Max(t, 1e-5), 1.0);
         if (c.CosineSchedule) t = 1 - Math.Cos(t * Math.PI * 0.5);
         int prompt = dropCondition ? 0 : promptFrames;
-        var keep = new Tensor<T>(new[] { frames, dim });                     // 1 on the prompt
-        for (int f = 0; f < Math.Min(prompt, frames); f++)
-            for (int d = 0; d < dim; d++) keep[f, d] = NumOps.One;
+        var keepValues = new T[frames * dim];                                // 1 on the prompt
+        keepValues.AsSpan(0, Math.Max(0, Math.Min(prompt, frames)) * dim).Fill(NumOps.One);
+        var keep = new Tensor<T>(keepValues, new[] { frames, dim });
         var noised = _engine.TensorAdd(_engine.TensorMultiplyScalar(noise, NumOps.FromDouble(1 - (1 - c.Sigma) * t)), _engine.TensorMultiplyScalar(mel, NumOps.FromDouble(t)));
         var ones = new Tensor<T>(new[] { frames, dim });
         ones.Fill(NumOps.One);

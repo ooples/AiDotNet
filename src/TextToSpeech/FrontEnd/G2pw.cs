@@ -309,11 +309,13 @@ internal sealed class G2pwConverter<T>
                 var first = members[0].p;
                 var probabilities = _model.Probabilities(first.InputIds, members.Select(m => m.p.Position).ToArray(),
                     members.Select(m => m.p.CharId).ToArray(), members.Select(m => m.p.Mask).ToArray());
+                var scores = ConversionsHelper.ToDoubles<T>(probabilities.ToArray());
+                int width = probabilities.Shape[1];
                 for (int k = 0; k < members.Count; k++)
                 {
                     int best = 0;
                     for (int j = 1; j < _labels.Count; j++)
-                        if (NumOps.GreaterThan(probabilities[k, j], probabilities[k, best])) best = j;
+                        if (scores[k * width + j] > scores[k * width + best]) best = j;
                     var query = items[members[k].i];
                     results[query.Sentence][query.ResultQuery] = ToPinyin(_labels[best]);
                 }

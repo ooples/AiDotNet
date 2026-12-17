@@ -116,10 +116,11 @@ internal sealed class UniAudioFrequencyDiscriminator<T>
         {
             int length = value.Shape[axis];
             if (length < 2) throw new ArgumentException("The critic's reflection padding requires at least two positions per axis.");
-            var indices = new Tensor<int>(new[] { length + 2 });
-            indices[0] = 1;
-            for (int i = 0; i < length; i++) indices[i + 1] = i;
-            indices[length + 1] = length - 2;
+            var reflected = new int[length + 2];
+            reflected[0] = 1;
+            for (int i = 0; i < length; i++) reflected[i + 1] = i;
+            reflected[length + 1] = length - 2;
+            var indices = new Tensor<int>(reflected, new[] { length + 2 });
             // CPU TensorIndexSelect operates on matrices; move the selected axis to the front
             // and preserve the other dimensions through a reversible reshape/permutation.
             int[] shape = value._shape;

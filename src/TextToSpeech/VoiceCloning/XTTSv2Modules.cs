@@ -127,7 +127,8 @@ internal sealed class XttsGptBlock<T>
             for (int i = 0; i < d; i++) packed.Slice(i * 3 * d + p * d, d).CopyTo(span.Slice(i * d, d));
             _engine.InvalidatePersistentTensor(w);
             var b = layer.GetBiases();
-            for (int o = 0; o < d; o++) b[o] = XttsOps<T>.NumOps.FromDouble(bias[p * d + o]);
+            if (!b.IsContiguous) throw new InvalidOperationException("The projection bias is a contiguous tensor.");
+            ConversionsHelper.FromDoubles<T>(bias.AsSpan(p * d, d), b.AsWritableSpan().Slice(0, d));
             _engine.InvalidatePersistentTensor(b);
         }
         TorchParameters.LinearInOut(_engine, _attentionOut, d, d, source, prefix + "attn.c_proj.weight", prefix + "attn.c_proj.bias");
@@ -381,9 +382,11 @@ internal sealed class XttsLanguageModel<T>
     private int Sample(Tensor<T> logits, int row, IReadOnlyCollection<int> history, Random random)
     {
         var candidates = new List<(int Token, double Value)>(_options.AudioVocabularySize);
+        var scores = ConversionsHelper.ToDoubles<T>(logits.ToArray());
+        int offset = row * logits.Shape[1];
         for (int id = 0; id < _options.AudioVocabularySize; id++)
         {
-            double value = XttsOps<T>.NumOps.ToDouble(logits[row, id]);
+            double value = scores[offset + id];
             if (history.Contains(id)) value = value >= 0 ? value / _options.RepetitionPenalty : value * _options.RepetitionPenalty;
             candidates.Add((id, value / _options.Temperature));
         }

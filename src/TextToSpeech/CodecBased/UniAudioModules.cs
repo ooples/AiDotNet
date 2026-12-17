@@ -304,8 +304,14 @@ internal sealed class UniAudioMultiScaleTransformer<T>
         var rows = _engine.Reshape(embedded, new[] { patches, _options.NumCodebooks * patchDim });
         var mask = UniAudioOps<T>.CausalMask(patches);
         if (_options.PrefixLanguageModel)
-            for (int i = 0; i < Math.Min(patches, prefixPatches); i++)
-                for (int j = i + 1; j < Math.Min(patches, prefixPatches); j++) mask[i, j] = UniAudioOps<T>.NumOps.Zero;
+        {
+            // The prefix attends bidirectionally: clear the mask above the diagonal within it.
+            if (!mask.IsContiguous) throw new InvalidOperationException("The causal mask is a contiguous tensor.");
+            var span = mask.AsWritableSpan();
+            T zero = UniAudioOps<T>.NumOps.Zero;
+            int prefix = Math.Min(patches, prefixPatches);
+            for (int i = 0; i < prefix; i++) span.Slice(i * patches + i + 1, prefix - i - 1).Fill(zero);
+        }
         return _global.Forward(UniAudioOps<T>.AddPositions(_engine, _globalPosition, rows), mask);
     }
 
@@ -328,10 +334,10 @@ internal sealed class UniAudioMultiScaleTransformer<T>
     {
         int first = _options.AudioTokenOffset + codebook * _options.CodebookSize;
         var candidates = new List<(int Id, double Logit)>(_options.CodebookSize + 1);
+        var scores = ConversionsHelper.ToDoubles<T>(logits.ToArray());                // row 0 leads the flat logits
         for (int id = first; id < first + _options.CodebookSize; id++)
-            candidates.Add((id, UniAudioOps<T>.NumOps.ToDouble(logits[0, id])));
-        if (allowEnd) candidates.Add((_options.AudioEndToken,
-            UniAudioOps<T>.NumOps.ToDouble(logits[0, _options.AudioEndToken])));
+            candidates.Add((id, scores[id]));
+        if (allowEnd) candidates.Add((_options.AudioEndToken, scores[_options.AudioEndToken]));
         candidates.Sort((a, b) => b.Logit.CompareTo(a.Logit));
         int keep = Math.Min(Math.Max(1, _options.TopK), candidates.Count);
         candidates.RemoveRange(keep, candidates.Count - keep);

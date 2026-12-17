@@ -193,8 +193,7 @@ internal sealed class MaskGctAcousticCodec<T>
     {
         using var _ = new NoGradScope<T>();
         foreach (var layer in _layers) layer.SetTrainingMode(false);
-        var wave = new Tensor<T>(new[] { 1, 1, audio.Count });
-        for (int i = 0; i < audio.Count; i++) wave[0, 0, i] = NumOps.FromDouble(audio[i]);
+        var wave = new Tensor<T>(ConversionsHelper.FromDoubles<T>(audio.ToArray()), new[] { 1, 1, audio.Count });
         var codes = _quantizer.Encode(_encoder.Forward(wave));
         int frames = codes.GetLength(1);
         var result = new int[frames, _quantizers];
@@ -218,7 +217,7 @@ internal sealed class MaskGctAcousticCodec<T>
                 transposed[q, t] = c;
             }
         var audio = _decoder.Forward(_quantizer.Decode(transposed));
-        return audio.ToArray().Select(v => NumOps.ToDouble(v)).ToArray();
+        return ConversionsHelper.ToDoubles<T>(audio.ToArray());
     }
 
     /// <summary>Loads the release's encoder (<c>acoustic_codec/model.safetensors</c>: <c>block.*</c>) through
