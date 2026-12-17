@@ -140,8 +140,11 @@ public partial class YOLO26Seg<T> : Common.InstanceSegmentationBase<T>
         return hasBatch ? predictions : RemoveBatchDimension(predictions);
     }
 
-    /// <summary>The output is per grid cell, not per pixel, so it is not resampled to the input.</summary>
-    private protected override bool ResamplesToInputResolution => false;
+    /// <summary>The native output is per grid cell, not per pixel, so it is not resampled to the input. An ONNX export's
+    /// dense class map <c>[(B,) classes, h, w]</c> is resampled to the input's size, so the instances decoded from it
+    /// have the image's resolution; an export with the YOLO head's <c>[B, 4 + nc + 32, A]</c> output has no map to
+    /// resample and passes unchanged.</summary>
+    private protected override bool ResamplesToInputResolution => !_useNativeMode;
 
     /// <summary>
     /// The cell count depends on both padded sides at once (<c>Σ (H/s)·(W/s)</c>), which no per-axis relation states, so

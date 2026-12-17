@@ -32,6 +32,7 @@ public class YOLO26SegOptions : SegmentationModelOptions
         MaxGradNorm = other.MaxGradNorm;
         NumClasses = other.NumClasses;
         DropRate = other.DropRate;
+        IgnoreIndex = other.IgnoreIndex;
         ModelSize = other.ModelSize;
         TrainingEpochs = other.TrainingEpochs;
         StepsPerEpoch = other.StepsPerEpoch;

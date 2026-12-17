@@ -116,7 +116,8 @@ public partial class ViMUNet<T> : Common.SemanticSegmentationBase<T>
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null,
         ViMUNetOptions? options = null)
-        : base(architecture, optimizer, lossFunction ?? new ChannelwiseDiceLoss<T>(spatialDimensions: 2), (options ??= new ViMUNetOptions()).NumClasses)
+        : base(architecture, optimizer, lossFunction ?? new ChannelwiseDiceLoss<T>(spatialDimensions: 2, ignoreIndex: (options ??= new ViMUNetOptions()).IgnoreIndex),
+            (options ??= new ViMUNetOptions()).NumClasses)
     {
         options.Validate();
         _options = options; Options = _options;
@@ -179,15 +180,21 @@ public partial class ViMUNet<T> : Common.SemanticSegmentationBase<T>
 
     /// <inheritdoc/>
     /// <remarks>With the default per-channel Dice loss, a class-index mask <c>[B, H, W]</c> (or <c>[B, 1, H, W]</c>)
-    /// becomes per-class channel masks; each index must name a class. Channel masks and other losses' targets pass
-    /// unchanged.</remarks>
+    /// becomes per-class channel masks; each index must name a class. With an ignored label (the loss's ignore index,
+    /// from <see cref="AiDotNet.Models.Options.SegmentationModelOptions.IgnoreIndex"/> by default) the checked labels go to the loss as they are,
+    /// which one-hots them and masks the ignored pixels out. Channel masks and other losses' targets pass unchanged.</remarks>
     protected override (Tensor<T> Input, Tensor<T>? Target) PrepareTrainingPair(Tensor<T> input, Tensor<T>? target, long draw)
     {
         var (preparedInput, preparedTarget) = base.PrepareTrainingPair(input, target, draw);
-        if (preparedTarget is null || !_useNativeMode || LossFunction is not ChannelwiseDiceLoss<T> || preparedInput.Rank != 4)
+        if (preparedTarget is null || !_useNativeMode || LossFunction is not ChannelwiseDiceLoss<T> dice || preparedInput.Rank != 4)
             return (preparedInput, preparedTarget);
         if (preparedTarget.Rank == 2 && preparedInput.Shape[0] == 1)
             preparedTarget = Engine.Reshape(preparedTarget, new[] { 1, preparedTarget.Shape[0], preparedTarget.Shape[1] });
+        if (dice.IgnoreIndex is int ignored && _numClasses >= 2 && Common.SegmentationTargets.IsClassLabels(preparedTarget, 2, _numClasses))
+        {
+            Common.SegmentationTargets.ValidateClassLabels(preparedTarget, _numClasses, nameof(target), ignored);
+            return (preparedInput, preparedTarget);
+        }
         return (preparedInput, Common.SegmentationTargets.ChannelTarget(Engine, preparedTarget, 2, _numClasses, nameof(target)));
     }
 

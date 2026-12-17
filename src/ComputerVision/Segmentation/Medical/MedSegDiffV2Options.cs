@@ -37,6 +37,7 @@ public class MedSegDiffV2Options : SegmentationModelOptions, IMedSegDiffV2Settin
         MaxGradNorm = other.MaxGradNorm;
         NumClasses = other.NumClasses;
         DropRate = other.DropRate;
+        IgnoreIndex = other.IgnoreIndex;
         ModelChannels = other.ModelChannels;
         ChannelMultipliers = other.ChannelMultipliers is null ? null : (int[])other.ChannelMultipliers.Clone();
         ResBlocksPerLevel = other.ResBlocksPerLevel;

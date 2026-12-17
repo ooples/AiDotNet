@@ -32,6 +32,7 @@ public class TransUNetOptions : SegmentationModelOptions
         MaxGradNorm = other.MaxGradNorm;
         NumClasses = other.NumClasses;
         DropRate = other.DropRate;
+        IgnoreIndex = other.IgnoreIndex;
         ModelSize = other.ModelSize;
         HiddenSize = other.HiddenSize;
         TransformerLayers = other.TransformerLayers;
@@ -72,6 +73,10 @@ public class TransUNetOptions : SegmentationModelOptions
 
     /// <summary>Gets or sets the transformer MLP width, or null for the preset (3072 for Base, 4096 for Large).</summary>
     public int? MlpSize { get; set; }
+
+    /// <inheritdoc/>
+    /// <remarks>The default loss reads class labels, so <see cref="SegmentationModelOptions.IgnoreIndex"/> applies.</remarks>
+    private protected override bool SupportsIgnoreIndex => true;
 
     /// <summary>
     /// Throws when a value on this instance cannot produce a working model.

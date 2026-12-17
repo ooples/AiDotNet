@@ -67,11 +67,43 @@ public abstract class SegmentationModelOptions : ModelHyperparameterOptions
     public double DropRate { get; set; }
 
     /// <summary>
+    /// Gets or sets the class label whose pixels training leaves out of the loss, or null (the default) to score every
+    /// pixel and reject any label that names no class.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>For Beginners:</b> Some datasets mark pixels nobody could label (object borders in Pascal VOC, "void" in
+    /// Cityscapes) with a special value such as 255. Set this to that value and training simply skips those pixels
+    /// instead of rejecting the mask.
+    /// </para>
+    /// <para>
+    /// It follows PyTorch's <c>CrossEntropyLoss(ignore_index=...)</c>: the cross-entropy is averaged over the scored
+    /// pixels only. Dice terms follow MONAI's masked Dice: the predicted probabilities and the one-hot target are both
+    /// zeroed at ignored pixels before the sums. Any value is accepted, including one inside <c>[0, NumClasses)</c>
+    /// (which then never counts as a target). The default null keeps the published training recipes, which have no
+    /// ignore label.
+    /// </para>
+    /// <para>
+    /// Only models trained with a class-label loss read it: TransUNet, Swin UNETR, nnU-Net and ViM-UNet, with at least two
+    /// classes and their default loss. Every other segmentation model rejects a non-null value in <c>Validate()</c>, since
+    /// its loss would not see the labels; a loss passed to a model's constructor is not given it.
+    /// </para>
+    /// </remarks>
+    [AiDotNet.Attributes.OptionBehaviourExempt("The ignored label only changes training on targets that contain it, which the generated class-label fixtures do not; models whose losses do not read class labels reject a non-null value. The label-loss reference tests cover it.")]
+    public int? IgnoreIndex { get; set; }
+
+    /// <summary>
+    /// Whether the model these options configure trains with a class-label loss that honours <see cref="IgnoreIndex"/>.
+    /// </summary>
+    private protected virtual bool SupportsIgnoreIndex => false;
+
+    /// <summary>
     /// Throws when the values shared by every segmentation model cannot produce a working model.
     /// </summary>
     /// <exception cref="ArgumentException">
-    /// Thrown when <see cref="NumClasses"/> is not positive, or when <see cref="DropRate"/> is not
-    /// a fraction in [0, 1).
+    /// Thrown when <see cref="NumClasses"/> is not positive, when <see cref="DropRate"/> is not
+    /// a fraction in [0, 1), or when <see cref="IgnoreIndex"/> is set for a model that has no class-label loss (or
+    /// fewer than two classes).
     /// </exception>
     /// <remarks>
     /// <para>
@@ -95,6 +127,27 @@ public abstract class SegmentationModelOptions : ModelHyperparameterOptions
                 $"{GetType().Name}.{nameof(DropRate)} is "
                     + $"{DropRate.ToString(CultureInfo.InvariantCulture)}, but it must be at least 0 "
                     + "and less than 1. Zero disables dropout.",
+                OptionsParameterName);
+        }
+
+        ValidateIgnoreIndex();
+    }
+
+    /// <summary>
+    /// Throws when <see cref="IgnoreIndex"/> is set but the model has no class-label loss to honour it (or fewer than
+    /// two classes). Part of <see cref="ValidateSegmentationCore"/>; options whose <c>Validate()</c> checks the shared
+    /// values itself call it directly.
+    /// </summary>
+    private protected void ValidateIgnoreIndex()
+    {
+        if (IgnoreIndex is int ignored && (!SupportsIgnoreIndex || NumClasses < 2))
+        {
+            throw new ArgumentException(
+                $"{GetType().Name}.{nameof(IgnoreIndex)} is {ignored.ToString(CultureInfo.InvariantCulture)}, but "
+                    + (SupportsIgnoreIndex
+                        ? "an ignored label needs class-label targets, which need at least two classes."
+                        : "this model's loss does not read class labels, so it cannot leave any out.")
+                    + " Leave it null.",
                 OptionsParameterName);
         }
     }

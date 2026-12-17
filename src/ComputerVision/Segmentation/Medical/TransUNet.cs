@@ -131,7 +131,7 @@ public partial class TransUNet<T> : Common.MedicalSegmentationBase<T>
 
     // The paper's 0.5 · CE + 0.5 · Dice; a single-class model has no softmax to train, so it keeps the base's default.
     private static ILossFunction<T>? DefaultTrainingLoss(TransUNetOptions options)
-        => options.NumClasses >= 2 ? new TransUNetDiceCrossEntropyLoss<T>(options.NumClasses) : null;
+        => options.NumClasses >= 2 ? new TransUNetDiceCrossEntropyLoss<T>(options.NumClasses, options.IgnoreIndex) : null;
 
     /// <summary>
     /// Initializes TransUNet in ONNX (inference-only) mode.
@@ -186,7 +186,8 @@ public partial class TransUNet<T> : Common.MedicalSegmentationBase<T>
         if (preparedTarget.Rank == 2 && preparedInput.Shape[0] == 1)
             preparedTarget = Engine.Reshape(preparedTarget, new[] { 1, preparedTarget.Shape[0], preparedTarget.Shape[1] });
         if (Common.SegmentationTargets.IsClassLabels(preparedTarget, 2, _numClasses))
-            Common.SegmentationTargets.ValidateClassLabels(preparedTarget, _numClasses, nameof(target));
+            Common.SegmentationTargets.ValidateClassLabels(preparedTarget, _numClasses, nameof(target),
+                (LossFunction as TransUNetDiceCrossEntropyLoss<T>)?.IgnoreIndex);
         return (preparedInput, preparedTarget);
     }
 

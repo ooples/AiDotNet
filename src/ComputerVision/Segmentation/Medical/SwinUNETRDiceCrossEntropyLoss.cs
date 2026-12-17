@@ -20,13 +20,19 @@ internal sealed class SwinUNETRDiceCrossEntropyLoss<T> : LossFunctionBase<T>
     internal const double SmoothDenominator = 1e-6;
 
     /// <summary>Creates the loss for <paramref name="numClasses"/> classes over <paramref name="spatialDims"/> axes.</summary>
-    internal SwinUNETRDiceCrossEntropyLoss(int spatialDims, int numClasses)
+    internal SwinUNETRDiceCrossEntropyLoss(int spatialDims, int numClasses, int? ignoreIndex = null)
     {
         if (spatialDims != 2 && spatialDims != 3) throw new ArgumentOutOfRangeException(nameof(spatialDims));
         if (numClasses < 2) throw new ArgumentOutOfRangeException(nameof(numClasses), "The loss needs at least two classes.");
         SpatialDims = spatialDims;
         NumClasses = numClasses;
+        IgnoreIndex = ignoreIndex;
     }
+
+    /// <summary>The label whose voxels the loss leaves out (the cross-entropy averages over the others, torch's
+    /// <c>ignore_index</c>; the Dice sums see the probabilities and the target zeroed there, MONAI's masked Dice), or
+    /// null.</summary>
+    internal int? IgnoreIndex { get; }
 
     /// <summary>The number of spatial axes.</summary>
     internal int SpatialDims { get; }
@@ -43,7 +49,7 @@ internal sealed class SwinUNETRDiceCrossEntropyLoss<T> : LossFunctionBase<T>
             throw new ArgumentException($"The length {predicted.Length} is not a positive multiple of {NumClasses} classes.", nameof(predicted));
         var shape = new[] { 1, NumClasses, predicted.Length / NumClasses };
         using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        return Compute(new Tensor<T>(shape, predicted), new Tensor<T>(shape, actual)).ToArray()[0];
+        return Compute(new Tensor<T>(shape, predicted), new Tensor<T>(shape, actual), null).ToArray()[0];
     }
 
     /// <inheritdoc />
@@ -58,23 +64,20 @@ internal sealed class SwinUNETRDiceCrossEntropyLoss<T> : LossFunctionBase<T>
         }
         if (predicted.Rank != SpatialDims + 2)
             throw new ArgumentException($"Expected logits with {SpatialDims} spatial axes, got rank {predicted.Rank}.", nameof(predicted));
-        return Compute(predicted, Common.SegmentationTargets.OneHot(Engine, predicted.Shape.ToArray(), target));
+        var (oneHot, valid) = Common.SegmentationTargets.MaskedOneHot(Engine, predicted.Shape.ToArray(), target, IgnoreIndex);
+        return Compute(predicted, oneHot, valid);
     }
 
     // CE + Dice on logits [B, C, ...] and a one-hot (or probability) target of the same shape.
-    private Tensor<T> Compute(Tensor<T> logits, Tensor<T> target)
+    private Tensor<T> Compute(Tensor<T> logits, Tensor<T> target, Tensor<T>? valid)
     {
         int rank = logits.Rank, batch = logits.Shape[0], classes = logits.Shape[1];
         if (classes != NumClasses)
             throw new ArgumentException($"Expected {NumClasses} classes, got {classes}.", nameof(logits));
-        var all = Enumerable.Range(0, rank).ToArray();
-        long voxels = logits.Length / classes;
-        // nn.CrossEntropyLoss averaged over every voxel; with a probability target it is −Σ y log p, averaged the same way.
-        var crossEntropy = Engine.TensorMultiplyScalar(
-            Engine.ReduceSum(Engine.TensorMultiply(target, Engine.TensorLogSoftmax(logits, axis: 1)), all, keepDims: false),
-            NumOps.FromDouble(-1.0 / voxels));
+        // nn.CrossEntropyLoss averaged over every scored voxel; with a probability target it is −Σ y log p, averaged the same way.
+        var crossEntropy = Common.SegmentationTargets.MeanCrossEntropy(Engine, logits, target, valid, 1.0);
 
-        var p = Engine.Softmax(logits, 1);
+        var p = Common.SegmentationTargets.MaskPixels(Engine, Engine.Softmax(logits, 1), valid);
         var spatial = Enumerable.Range(2, rank - 2).ToArray();
         var intersect = Engine.ReduceSum(Engine.TensorMultiply(p, target), spatial, keepDims: false);          // [B, C]
         var denominator = Engine.TensorAdd(Engine.ReduceSum(Engine.TensorMultiply(p, p), spatial, keepDims: false),

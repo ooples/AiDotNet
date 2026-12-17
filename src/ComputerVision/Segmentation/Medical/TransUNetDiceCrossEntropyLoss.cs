@@ -11,19 +11,26 @@ namespace AiDotNet.ComputerVision.Segmentation.Medical;
 /// <typeparam name="T">The numeric type.</typeparam>
 /// <remarks>
 /// The prediction is logits <c>[B, C, H, W]</c> (or one unbatched <c>[C, H, W]</c>); the target is one-hot of the same
-/// shape, or class labels <c>[B, H, W]</c> or <c>[B, 1, H, W]</c>.
+/// shape, or class labels <c>[B, H, W]</c> or <c>[B, 1, H, W]</c>. With an ignore index, labeled pixels that carry it
+/// are left out: the cross-entropy is averaged over the other pixels (torch's <c>ignore_index</c>) and the Dice sums
+/// see the probabilities and the target zeroed there (MONAI's masked Dice).
 /// </remarks>
 internal sealed class TransUNetDiceCrossEntropyLoss<T> : LossFunctionBase<T>
 {
     /// <summary>The Dice smoothing term (1e-5).</summary>
     internal const double Smooth = 1e-5;
 
-    /// <summary>Creates the loss for <paramref name="numClasses"/> classes.</summary>
-    internal TransUNetDiceCrossEntropyLoss(int numClasses)
+    /// <summary>Creates the loss for <paramref name="numClasses"/> classes, leaving out the pixels labeled
+    /// <paramref name="ignoreIndex"/> when one is given.</summary>
+    internal TransUNetDiceCrossEntropyLoss(int numClasses, int? ignoreIndex = null)
     {
         if (numClasses < 2) throw new ArgumentOutOfRangeException(nameof(numClasses), "The loss needs at least two classes.");
         NumClasses = numClasses;
+        IgnoreIndex = ignoreIndex;
     }
+
+    /// <summary>The label whose pixels the loss leaves out, or null.</summary>
+    internal int? IgnoreIndex { get; }
 
     /// <summary>The number of classes.</summary>
     internal int NumClasses { get; }
@@ -37,7 +44,7 @@ internal sealed class TransUNetDiceCrossEntropyLoss<T> : LossFunctionBase<T>
             throw new ArgumentException($"The length {predicted.Length} is not a positive multiple of {NumClasses} classes.", nameof(predicted));
         var shape = new[] { 1, NumClasses, predicted.Length / NumClasses };
         using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        return Compute(new Tensor<T>(shape, predicted), new Tensor<T>(shape, actual)).ToArray()[0];
+        return Compute(new Tensor<T>(shape, predicted), new Tensor<T>(shape, actual), null).ToArray()[0];
     }
 
     /// <inheritdoc />
@@ -52,22 +59,20 @@ internal sealed class TransUNetDiceCrossEntropyLoss<T> : LossFunctionBase<T>
         }
         if (predicted.Rank != 4)
             throw new ArgumentException($"Expected logits [B, C, H, W] or [C, H, W], got rank {predicted.Rank}.", nameof(predicted));
-        return Compute(predicted, Common.SegmentationTargets.OneHot(Engine, predicted.Shape.ToArray(), target));
+        var (oneHot, valid) = Common.SegmentationTargets.MaskedOneHot(Engine, predicted.Shape.ToArray(), target, IgnoreIndex);
+        return Compute(predicted, oneHot, valid);
     }
 
-    // 0.5 · CE + 0.5 · Dice on logits [B, C, ...] and a one-hot target of the same shape.
-    private Tensor<T> Compute(Tensor<T> logits, Tensor<T> oneHot)
+    // 0.5 · CE + 0.5 · Dice on logits [B, C, ...] and a one-hot target of the same shape (zero at ignored pixels), with
+    // the mask [B, 1, ...] of the scored pixels when some are ignored.
+    private Tensor<T> Compute(Tensor<T> logits, Tensor<T> oneHot, Tensor<T>? valid)
     {
         int rank = logits.Rank, classes = logits.Shape[1];
         if (classes != NumClasses)
             throw new ArgumentException($"Expected {NumClasses} classes, got {classes}.", nameof(logits));
-        var all = Enumerable.Range(0, rank).ToArray();
-        long pixels = logits.Length / classes;
-        var crossEntropy = Engine.TensorMultiplyScalar(
-            Engine.ReduceSum(Engine.TensorMultiply(oneHot, Engine.TensorLogSoftmax(logits, axis: 1)), all, keepDims: false),
-            NumOps.FromDouble(-0.5 / pixels));
+        var crossEntropy = Common.SegmentationTargets.MeanCrossEntropy(Engine, logits, oneHot, valid, 0.5);
 
-        var p = Engine.Softmax(logits, 1);
+        var p = Common.SegmentationTargets.MaskPixels(Engine, Engine.Softmax(logits, 1), valid);
         var axes = new[] { 0 }.Concat(Enumerable.Range(2, rank - 2)).ToArray();
         var smooth = NumOps.FromDouble(Smooth);
         var intersect = Engine.ReduceSum(Engine.TensorMultiply(p, oneHot), axes, keepDims: false);

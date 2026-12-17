@@ -35,6 +35,7 @@ public class SwinUNETROptions : SegmentationModelOptions
         MaxGradNorm = other.MaxGradNorm;
         NumClasses = other.NumClasses;
         DropRate = other.DropRate;
+        IgnoreIndex = other.IgnoreIndex;
         ModelSize = other.ModelSize;
         SpatialDimensions = other.SpatialDimensions;
     }
@@ -50,6 +51,10 @@ public class SwinUNETROptions : SegmentationModelOptions
     /// </summary>
     /// <remarks>Every spatial side is zero-padded at its end to a multiple of 32 and the logits are cropped back.</remarks>
     public int SpatialDimensions { get; set; }
+
+    /// <inheritdoc/>
+    /// <remarks>The default loss reads class labels, so <see cref="SegmentationModelOptions.IgnoreIndex"/> applies.</remarks>
+    private protected override bool SupportsIgnoreIndex => true;
 
     /// <summary>Validates the options.</summary>
     public void Validate()

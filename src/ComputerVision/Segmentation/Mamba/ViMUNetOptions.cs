@@ -31,6 +31,7 @@ public class ViMUNetOptions : SegmentationModelOptions
         MaxGradNorm = other.MaxGradNorm;
         NumClasses = other.NumClasses;
         DropRate = other.DropRate;
+        IgnoreIndex = other.IgnoreIndex;
         ModelSize = other.ModelSize;
     }
 
@@ -45,6 +46,10 @@ public class ViMUNetOptions : SegmentationModelOptions
     /// </para>
     /// </remarks>
     public VisionMambaModelSize ModelSize { get; set; }
+
+    /// <inheritdoc/>
+    /// <remarks>The default loss reads class labels, so <see cref="SegmentationModelOptions.IgnoreIndex"/> applies.</remarks>
+    private protected override bool SupportsIgnoreIndex => true;
 
     /// <summary>
     /// Throws when a value on this instance cannot produce a working model.

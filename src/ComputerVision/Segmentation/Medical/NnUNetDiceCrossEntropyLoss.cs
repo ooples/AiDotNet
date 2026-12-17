@@ -38,7 +38,7 @@ internal sealed class NnUNetDiceCrossEntropyLoss<T> : LossFunctionBase<T>
     /// Whether Dice sums over the batch as well (nnU-Net's planner sets it for the 2D configuration and for 3D
     /// full resolution when a low-resolution configuration exists) rather than per sample.
     /// </param>
-    internal NnUNetDiceCrossEntropyLoss(int spatialDims, int numClasses, bool batchDice = true)
+    internal NnUNetDiceCrossEntropyLoss(int spatialDims, int numClasses, bool batchDice = true, int? ignoreIndex = null)
     {
         if (spatialDims != 2 && spatialDims != 3)
             throw new ArgumentOutOfRangeException(nameof(spatialDims), "The loss supports 2 or 3 spatial dimensions.");
@@ -47,7 +47,16 @@ internal sealed class NnUNetDiceCrossEntropyLoss<T> : LossFunctionBase<T>
         SpatialDims = spatialDims;
         NumClasses = numClasses;
         BatchDice = batchDice;
+        IgnoreIndex = ignoreIndex;
     }
+
+    /// <summary>
+    /// The label whose voxels the loss leaves out (nnU-Net v2's <c>ignore_label</c>), or null: the cross-entropy averages
+    /// over the other voxels (<c>RobustCrossEntropyLoss(ignore_index)</c>, 0 when every voxel is ignored) and the Dice
+    /// sums see the probabilities and the target multiplied by the mask (<c>MemoryEfficientSoftDiceLoss</c>'s
+    /// <c>loss_mask</c>).
+    /// </summary>
+    internal int? IgnoreIndex { get; }
 
     internal int SpatialDims { get; }
 
@@ -64,7 +73,7 @@ internal sealed class NnUNetDiceCrossEntropyLoss<T> : LossFunctionBase<T>
             throw new ArgumentException($"The length {predicted.Length} is not a positive multiple of {NumClasses} classes.", nameof(predicted));
         var shape = new[] { 1, NumClasses, predicted.Length / NumClasses };
         using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        return Compute(new Tensor<T>(shape, predicted), new Tensor<T>(shape, actual)).ToArray()[0];
+        return Compute(new Tensor<T>(shape, predicted), new Tensor<T>(shape, actual), null).ToArray()[0];
     }
 
     /// <inheritdoc />
@@ -73,7 +82,8 @@ internal sealed class NnUNetDiceCrossEntropyLoss<T> : LossFunctionBase<T>
         if (predicted is null) throw new ArgumentNullException(nameof(predicted));
         if (target is null) throw new ArgumentNullException(nameof(target));
         var (logits, batchedTarget) = Batched(predicted, target);
-        return Compute(logits, OneHot(logits, batchedTarget));
+        var (oneHot, valid) = OneHot(logits, batchedTarget);
+        return Compute(logits, oneHot, valid);
     }
 
     /// <summary>
@@ -83,13 +93,15 @@ internal sealed class NnUNetDiceCrossEntropyLoss<T> : LossFunctionBase<T>
     {
         if (outputs is null || outputs.Count == 0) throw new ArgumentException("At least one output is needed.", nameof(outputs));
         if (target is null) throw new ArgumentNullException(nameof(target));
-        var oneHot = OneHot(outputs[0], target);
+        var (oneHot, valid) = OneHot(outputs[0], target);
         var weights = DeepSupervisionWeights(outputs.Count);
         Tensor<T>? total = null;
         for (int i = 0; i < outputs.Count; i++)
         {
             if (weights[i] == 0) continue;
-            var term = Engine.TensorMultiplyScalar(Compute(outputs[i], Downsample(oneHot, outputs[i].Shape.ToArray())),
+            var shape = outputs[i].Shape.ToArray();
+            var term = Engine.TensorMultiplyScalar(Compute(outputs[i], Downsample(oneHot, shape),
+                    valid is null ? null : Downsample(valid, new[] { shape[0], 1 }.Concat(shape.Skip(2)).ToArray())),
                 NumOps.FromDouble(weights[i]));
             total = total is null ? term : Engine.TensorAdd(total, term);
         }
@@ -121,31 +133,10 @@ internal sealed class NnUNetDiceCrossEntropyLoss<T> : LossFunctionBase<T>
             Engine.Reshape(target, new[] { 1 }.Concat(target.Shape.ToArray()).ToArray()));
     }
 
-    // The target as a one-hot [B, C, ...] tensor: kept when it already is one, else built from class labels with engine
-    // operations (no host read, so a compiled plan replays it).
-    private Tensor<T> OneHot(Tensor<T> logits, Tensor<T> target)
-    {
-        var shape = logits.Shape.ToArray();
-        var targetShape = target.Shape.ToArray();
-        if (targetShape.SequenceEqual(shape)) return target;
-
-        var spatial = shape.Skip(2).ToArray();
-        Tensor<T> labels;
-        if (targetShape.Length == shape.Length && targetShape[0] == shape[0] && targetShape[1] == 1
-            && targetShape.Skip(2).SequenceEqual(spatial))
-            labels = target;
-        else if (targetShape.Length == shape.Length - 1 && targetShape[0] == shape[0] && targetShape.Skip(1).SequenceEqual(spatial))
-            labels = Engine.Reshape(target, new[] { shape[0], 1 }.Concat(spatial).ToArray());
-        else
-            throw new ArgumentException(
-                $"The target [{string.Join(", ", targetShape)}] is neither one-hot nor class labels for logits [{string.Join(", ", shape)}].",
-                nameof(target));
-
-        var classShape = Enumerable.Repeat(1, shape.Length).ToArray();
-        classShape[1] = shape[1];
-        var classIds = Engine.Reshape(Engine.TensorArange<T>(0, shape[1], 1), classShape);
-        return Engine.TensorEquals(Engine.TensorBroadcastTo(labels, shape), Engine.TensorBroadcastTo(classIds, shape));
-    }
+    // The target as a one-hot [B, C, ...] tensor (kept when it already is one, else built from class labels with engine
+    // operations, so a compiled plan replays it) and the mask of the scored voxels when the loss ignores a label.
+    private (Tensor<T> OneHot, Tensor<T>? Valid) OneHot(Tensor<T> logits, Tensor<T> target)
+        => Common.SegmentationTargets.MaskedOneHot(Engine, logits.Shape.ToArray(), target, IgnoreIndex);
 
     // Keeps every k-th voxel from k / 2 along each spatial axis that is k times the output's side.
     private Tensor<T> Downsample(Tensor<T> oneHot, int[] outputShape)
@@ -169,20 +160,14 @@ internal sealed class NnUNetDiceCrossEntropyLoss<T> : LossFunctionBase<T>
     }
 
     // DC_and_CE_loss on batched logits [B, C, ...] and a one-hot target of the same shape.
-    private Tensor<T> Compute(Tensor<T> logits, Tensor<T> oneHot)
+    private Tensor<T> Compute(Tensor<T> logits, Tensor<T> oneHot, Tensor<T>? valid)
     {
         int rank = logits.Rank, classes = logits.Shape[1];
         if (classes != NumClasses)
             throw new ArgumentException($"Expected {NumClasses} classes, got {classes}.", nameof(logits));
-        var all = Enumerable.Range(0, rank).ToArray();
+        var crossEntropy = Common.SegmentationTargets.MeanCrossEntropy(Engine, logits, oneHot, valid, 1.0);
 
-        long voxels = logits.Length / classes;
-        var logProbabilities = Engine.TensorLogSoftmax(logits, axis: 1);
-        var crossEntropy = Engine.TensorMultiplyScalar(
-            Engine.ReduceSum(Engine.TensorMultiply(oneHot, logProbabilities), all, keepDims: false),
-            NumOps.FromDouble(-1.0 / voxels));
-
-        var probabilities = Engine.Softmax(logits, 1);
+        var probabilities = Common.SegmentationTargets.MaskPixels(Engine, Engine.Softmax(logits, 1), valid);
         var foreground = Engine.TensorNarrow(probabilities, 1, 1, classes - 1);
         var foregroundTarget = Engine.TensorNarrow(oneHot, 1, 1, classes - 1);
         var axes = (BatchDice ? new[] { 0 } : Array.Empty<int>()).Concat(Enumerable.Range(2, rank - 2)).ToArray();

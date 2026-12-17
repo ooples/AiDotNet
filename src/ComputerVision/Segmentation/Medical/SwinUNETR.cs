@@ -157,7 +157,7 @@ public partial class SwinUNETR<T> : Common.MedicalSegmentationBase<T>
 
     // DiceCELoss needs a softmax over at least two classes; a single class keeps the family default.
     private static ILossFunction<T>? DefaultTrainingLoss(SwinUNETROptions options)
-        => options.NumClasses >= 2 ? new SwinUNETRDiceCrossEntropyLoss<T>(options.SpatialDimensions, options.NumClasses) : null;
+        => options.NumClasses >= 2 ? new SwinUNETRDiceCrossEntropyLoss<T>(options.SpatialDimensions, options.NumClasses, options.IgnoreIndex) : null;
 
     /// <summary>
     /// Per Hatamizadeh 2022 §4.2 ("Training Setup"): AdamW with peak learning rate 8e-4, cosine
@@ -337,7 +337,8 @@ public partial class SwinUNETR<T> : Common.MedicalSegmentationBase<T>
             target = AddLeadingBatchDimension(target);
         }
         if (Common.SegmentationTargets.IsClassLabels(target, SpatialDims, _numClasses))
-            Common.SegmentationTargets.ValidateClassLabels(target, _numClasses, nameof(target));
+            Common.SegmentationTargets.ValidateClassLabels(target, _numClasses, nameof(target),
+                (LossFunction as SwinUNETRDiceCrossEntropyLoss<T>)?.IgnoreIndex);
         return target;
     }
     #endregion

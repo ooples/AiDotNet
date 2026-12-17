@@ -32,6 +32,7 @@ public class MedSAMOptions : SegmentationModelOptions
         MaxGradNorm = other.MaxGradNorm;
         NumClasses = other.NumClasses;
         DropRate = other.DropRate;
+        IgnoreIndex = other.IgnoreIndex;
         ModelSize = other.ModelSize;
         ChannelDims = other.ChannelDims is null ? null : (int[])other.ChannelDims.Clone();
         Depths = other.Depths is null ? null : (int[])other.Depths.Clone();

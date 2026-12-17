@@ -205,7 +205,8 @@ public partial class NnUNet<T> : Common.MedicalSegmentationBase<T>, ITrainingObj
     // cross-entropy) for a single class. Batch Dice is the planner's setting for 2D and for 3D full resolution.
     private static ILossFunction<T>? DefaultTrainingLoss(NnUNetOptions options)
         => options.NumClasses >= 2
-            ? new NnUNetDiceCrossEntropyLoss<T>(options.ModelSize == NnUNetModelSize.UNet2D ? 2 : 3, options.NumClasses)
+            ? new NnUNetDiceCrossEntropyLoss<T>(options.ModelSize == NnUNetModelSize.UNet2D ? 2 : 3, options.NumClasses,
+                ignoreIndex: options.IgnoreIndex)
             : null;
 
     /// <summary>
@@ -223,7 +224,7 @@ public partial class NnUNet<T> : Common.MedicalSegmentationBase<T>, ITrainingObj
             ? Engine.Reshape(expectedOutput, new[] { 1 }.Concat(expectedOutput.Shape.ToArray()).ToArray())
             : expectedOutput;
         if (Common.SegmentationTargets.IsClassLabels(batchedTarget, SpatialDims, _numClasses))
-            Common.SegmentationTargets.ValidateClassLabels(batchedTarget, _numClasses, nameof(expectedOutput));
+            Common.SegmentationTargets.ValidateClassLabels(batchedTarget, _numClasses, nameof(expectedOutput), loss.IgnoreIndex);
         return new[] { new AiDotNet.Training.TrainingObjective<T>(new[] { input, expectedOutput }, data => DeepSupervisionLoss(loss, data[0], data[1])) };
     }
 
