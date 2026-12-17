@@ -67,7 +67,7 @@ internal sealed class ZipformerNetwork<T>
         var holder = new BiasFreeLinearLayer<T>(1, count);
         own(holder);
         if (!double.IsNaN(fill))
-            for (int i = 0; i < count; i++) holder.Weights[0, i] = NumOps.FromDouble(fill);
+            holder.Weights.AsWritableSpan().Slice(0, count).Fill(NumOps.FromDouble(fill));
         return holder;
     }
 
@@ -188,7 +188,9 @@ internal sealed class ZipformerNetwork<T>
         var random = Tensors.Helpers.RandomHelper.CreateSeededRandom(17);
         void Fill(BiasFreeLinearLayer<T> holder, double scale)
         {
-            for (int i = 0; i < holder.Weights.Shape[1]; i++) holder.Weights[0, i] = NumOps.FromDouble((2 * random.NextDouble() - 1) * scale);
+            var values = new double[holder.Weights.Shape[1]];
+            for (int i = 0; i < values.Length; i++) values[i] = (2 * random.NextDouble() - 1) * scale;
+            ConversionsHelper.FromDoubles<T>(values, holder.Weights.AsWritableSpan());
         }
         Fill(EmbedNormBias, 1e-4);
         foreach (var stack in Stacks) foreach (var block in stack.Blocks) Fill(block.NormBias, 1e-4);
@@ -300,19 +302,21 @@ internal sealed class ZipformerNetwork<T>
     /// <summary>Log-mel features <c>[frames, bins]</c>, each bin normalized over the utterance.</summary>
     public double[,] Features(IReadOnlyList<double> waveform)
     {
-        var samples = new Tensor<T>(new[] { waveform.Count });
-        for (int i = 0; i < waveform.Count; i++) samples[i] = NumOps.FromDouble(waveform[i]);
+        var waveformValues = new double[waveform.Count];
+        for (int i = 0; i < waveformValues.Length; i++) waveformValues[i] = waveform[i];
+        var samples = new Tensor<T>(ConversionsHelper.FromDoubles<T>(waveformValues), new[] { waveform.Count });
         var mel = _mel.Forward(samples);
         int frames = mel.Shape[0], bins = mel.Shape[1];
+        var melValues = ConversionsHelper.ToDoubles<T>(mel.ToArray().AsSpan(0, frames * bins));
         var features = new double[frames, bins];
         for (int b = 0; b < bins; b++)
         {
             double mean = 0, square = 0;
-            for (int t = 0; t < frames; t++) mean += NumOps.ToDouble(mel[t, b]);
+            for (int t = 0; t < frames; t++) mean += melValues[t * bins + b];
             mean /= frames;
-            for (int t = 0; t < frames; t++) { double v = NumOps.ToDouble(mel[t, b]) - mean; square += v * v; }
+            for (int t = 0; t < frames; t++) { double v = melValues[t * bins + b] - mean; square += v * v; }
             double std = Math.Sqrt(square / frames);
-            for (int t = 0; t < frames; t++) features[t, b] = std > 1e-8 ? (NumOps.ToDouble(mel[t, b]) - mean) / std : 0.0;
+            for (int t = 0; t < frames; t++) features[t, b] = std > 1e-8 ? (melValues[t * bins + b] - mean) / std : 0.0;
         }
         return features;
     }
@@ -356,9 +360,9 @@ internal sealed class ZipformerNetwork<T>
     private Tensor<T> ConvEmbed(double[,] features)
     {
         int frames = features.GetLength(0), bins = features.GetLength(1);
-        var x = new Tensor<T>(new[] { 1, 1, frames, bins });
-        for (int t = 0; t < frames; t++)
-            for (int b = 0; b < bins; b++) x[0, 0, t, b] = NumOps.FromDouble(features[t, b]);
+        var flat = new double[frames * bins];
+        Buffer.BlockCopy(features, 0, flat, 0, flat.Length * sizeof(double));
+        var x = new Tensor<T>(ConversionsHelper.FromDoubles<T>(flat), new[] { 1, 1, frames, bins });
         x = SwooshR(EmbedConv1.Forward(x));
         x = SwooshR(EmbedConv2.Forward(x));
         x = SwooshR(EmbedConv3.Forward(x));
@@ -376,7 +380,7 @@ internal sealed class ZipformerNetwork<T>
     private Tensor<T> PositionalEncoding(int length)
     {
         int d = _o.PosDim, rows = 2 * length - 1;
-        var pe = new Tensor<T>(new[] { rows, d });
+        var values = new double[rows * d];
         double compression = Math.Sqrt(d), lengthScale = d / (2.0 * Math.PI);
         for (int r = 0; r < rows; r++)
         {
@@ -385,12 +389,12 @@ internal sealed class ZipformerNetwork<T>
             double angle = Math.Atan(compressed / lengthScale);
             for (int i = 0; i < d / 2; i++)
             {
-                pe[r, 2 * i] = NumOps.FromDouble(Math.Cos(angle * (i + 1)));
-                pe[r, 2 * i + 1] = NumOps.FromDouble(Math.Sin(angle * (i + 1)));
+                values[r * d + 2 * i] = Math.Cos(angle * (i + 1));
+                values[r * d + 2 * i + 1] = Math.Sin(angle * (i + 1));
             }
-            pe[r, d - 1] = NumOps.One;
+            values[r * d + d - 1] = 1.0;
         }
-        return pe;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), new[] { rows, d });
     }
 
     // RelPositionMultiheadAttentionWeights: softmax(q k^T + p P_{j - i}) per head, [H, T, T].
@@ -572,7 +576,9 @@ internal sealed class ZipformerNetwork<T>
     {
         int n = labels.Count + 1, d = _o.DecoderDim, context = _o.ContextSize;
         var history = new Tensor<T>(new[] { 1, n });
-        for (int u = 0; u < labels.Count; u++) history[0, u + 1] = NumOps.FromDouble(labels[u]);
+        var historyValues = new double[labels.Count + 1];
+        for (int u = 0; u < labels.Count; u++) historyValues[u + 1] = labels[u];
+        ConversionsHelper.FromDoubles<T>(historyValues, history.AsWritableSpan());
         var embedded = _engine.Reshape(DecoderEmbedding.Forward(history), new[] { n, d });
         if (DecoderConv is null) return embedded;
         // Left pad with context - 1 zero frames, then each output channel o of group g reads the 4 channels of g at the
