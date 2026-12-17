@@ -138,10 +138,10 @@ internal sealed class HubertUnitExtractor<T>
         state.DeclareDoubleVector(name, () =>
         {
             int clusters = Centroids.GetLength(0), width = Centroids.GetLength(1);
-            var flat = new Vector<double>(clusters * width);
-            for (int k = 0; k < clusters; k++)
-                for (int i = 0; i < width; i++) flat[k * width + i] = Centroids[k, i];
-            return flat;
+            // Centroids is row-major [clusters, width], the order of the flat vector.
+            var values = new double[clusters * width];
+            Buffer.BlockCopy(Centroids, 0, values, 0, values.Length * sizeof(double));
+            return Vector<double>.Wrap(values);
         }, flat =>
         {
             if (flat is null) return;
@@ -149,8 +149,8 @@ internal sealed class HubertUnitExtractor<T>
             if (flat.Length != clusters * width)
                 throw new System.IO.InvalidDataException($"State '{name}' holds {flat.Length} values; the extractor has {clusters} x {width} centroids.");
             var centroids = new double[clusters, width];
-            for (int k = 0; k < clusters; k++)
-                for (int i = 0; i < width; i++) centroids[k, i] = flat[k * width + i];
+            var values = flat.ToArray();
+            Buffer.BlockCopy(values, 0, centroids, 0, values.Length * sizeof(double));
             Centroids = centroids;
         });
 

@@ -245,13 +245,16 @@ internal sealed class WavLmNetwork<T>
         var masked = new bool[length];
         foreach (var start in Enumerable.Range(0, length - span + 1).OrderBy(_ => r.Random.Next()).Take(spans))
             for (int t = start; t < start + span; t++) masked[t] = true;
-        var keep = new Tensor<T>(new[] { length, 1 });
-        var replace = new Tensor<T>(new[] { length, 1 });
+        T one = NumOps.One, zero = NumOps.Zero;
+        var keepValues = new T[length];
+        var replaceValues = new T[length];
         for (int t = 0; t < length; t++)
         {
-            keep[t, 0] = masked[t] ? NumOps.Zero : NumOps.One;
-            replace[t, 0] = masked[t] ? NumOps.One : NumOps.Zero;
+            keepValues[t] = masked[t] ? zero : one;
+            replaceValues[t] = masked[t] ? one : zero;
         }
+        var keep = new Tensor<T>(keepValues, new[] { length, 1 });
+        var replace = new Tensor<T>(replaceValues, new[] { length, 1 });
         var embedding = (MaskEmbedding ?? throw new InvalidOperationException("The network has no mask embedding."))
             .Forward(new Tensor<T>(new[] { 1, 1 }, new Vector<T>(new[] { NumOps.One })));                     // [1, H]
         return _engine.TensorAdd(_engine.TensorMultiply(hidden, _engine.TensorTile(keep, new[] { 1, width })),
