@@ -216,13 +216,16 @@ internal sealed class SpeechT5HubertPostnet<T>
             var rawDenom = _engine.TensorMatMul(xn, _engine.TensorTranspose(en));
             var denominator = _engine.TensorAddScalar(_engine.ReLU(_engine.TensorSubtractScalar(rawDenom, eps)), eps);
             var cosine = _engine.TensorMultiplyScalar(_engine.TensorDivide(dots, denominator), NumOps.FromDouble(1.0 / _c.LogitTemperature));
-            var target = new Tensor<int>(new[] { rows.Length });
-            var hide = new Tensor<T>(new[] { rows.Length, classes });
+            var picks = new int[rows.Length];
+            var hideValues = new T[rows.Length * classes];
+            var hidden = NumOps.FromDouble(double.NegativeInfinity);
             for (int m = 0; m < rows.Length; m++)
             {
-                target[m] = m * classes + targets[set][rows[m]];
-                hide[m, targets[set][rows[m]]] = NumOps.FromDouble(double.NegativeInfinity);
+                picks[m] = m * classes + targets[set][rows[m]];
+                hideValues[picks[m]] = hidden;
             }
+            var target = new Tensor<int>(picks, new[] { rows.Length });
+            var hide = new Tensor<T>(hideValues, new[] { rows.Length, classes });
             var positive = _engine.Reshape(_engine.TensorIndexSelect(_engine.Reshape(cosine, new[] { rows.Length * classes, 1 }), target, 0), new[] { rows.Length, 1 });
             result.Add(_engine.TensorConcatenate(new[] { positive, _engine.TensorAdd(cosine, hide) }, 1));
         }

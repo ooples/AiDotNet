@@ -657,9 +657,9 @@ internal sealed class MegaTts2Network<T>
 
     private static Tensor<T> Ones(int frames)
     {
-        var ones = new Tensor<T>(new[] { 1, frames, 1 });
-        for (int f = 0; f < frames; f++) ones[0, f, 0] = NumOps.One;
-        return ones;
+        var ones = new T[frames];
+        ones.AsSpan().Fill(NumOps.One);
+        return new Tensor<T>(ones, new[] { 1, frames, 1 });
     }
 
     /// <summary>Max pooling over time of <c>[1, T, C]</c> in windows of <paramref name="r"/>, the last window partial
@@ -692,8 +692,10 @@ internal sealed class MegaTts2Network<T>
     public Tensor<T> ProsodyAtFrames(Tensor<T> quantized, int frames)
     {
         int n = quantized.Shape[1], r = Configuration.Compression;
-        var repeat = new Tensor<T>(new[] { 1, frames, n });
-        for (int f = 0; f < frames; f++) repeat[0, f, f / r] = NumOps.One;
+        var repeatValues = new T[frames * n];
+        T one = NumOps.One;
+        for (int f = 0; f < frames; f++) repeatValues[f * n + f / r] = one;
+        var repeat = new Tensor<T>(repeatValues, new[] { 1, frames, n });
         return _engine.BatchMatMul(repeat, MegaTts3Ops.Rows(_engine, ProsodyOut, quantized));
     }
 
@@ -713,10 +715,11 @@ internal sealed class MegaTts2Network<T>
     /// <summary>The frame expansion <c>[1, F, L]</c> of a 1-based frame map (frames of no phoneme read nothing).</summary>
     public static Tensor<T> Expansion(int[] mel2ph, int phones)
     {
-        var expand = new Tensor<T>(new[] { 1, mel2ph.Length, phones });
+        var expand = new T[mel2ph.Length * phones];
+        T one = NumOps.One;
         for (int f = 0; f < mel2ph.Length; f++)
-            if (mel2ph[f] > 0) expand[0, f, mel2ph[f] - 1] = NumOps.One;
-        return expand;
+            if (mel2ph[f] > 0) expand[f * phones + mel2ph[f] - 1] = one;
+        return new Tensor<T>(expand, new[] { 1, mel2ph.Length, phones });
     }
 
     /// <summary>The decoder's mel spectrogram <c>[F, mels]</c>: the content and the MRTE's timbre expanded to the frames by

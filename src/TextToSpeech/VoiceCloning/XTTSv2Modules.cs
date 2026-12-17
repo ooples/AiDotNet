@@ -25,16 +25,16 @@ internal static class XttsOps<T>
 
     internal static Tensor<T> Ids(IEnumerable<int> values) => TtsIdTensors.From<T>(values.ToArray());
 
-    internal static int[] IdsOf(Tensor<T> values) => values.ToArray()
-        .Select(value => (int)Math.Round(NumOps.ToDouble(value))).ToArray();
+    internal static int[] IdsOf(Tensor<T> values) => ConversionsHelper.ToDoubles<T>(values.ToArray())
+        .Select(value => (int)Math.Round(value)).ToArray();
 
     internal static Tensor<T> CausalMask(int length)
     {
-        var mask = new Tensor<T>(new[] { length, length });
+        var mask = new T[length * length];
+        var blocked = NumOps.FromDouble(-1e9);
         for (int row = 0; row < length; row++)
-            for (int column = row + 1; column < length; column++)
-                mask[row, column] = NumOps.FromDouble(-1e9);
-        return mask;
+            mask.AsSpan(row * length + row + 1, length - row - 1).Fill(blocked);
+        return new Tensor<T>(mask, new[] { length, length });
     }
 
     internal static void LoadConv(Func<string, int[], double[]> read, Conv1DLayer<T> layer, string name, int input, int output, int kernel) =>
