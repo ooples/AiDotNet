@@ -167,6 +167,64 @@ internal static class FewShotHeads<T>
         return engine.TensorLog(engine.TensorClampMin(assignment, Ops.FromDouble(1e-12)));
     }
 
+    /// <summary>
+    /// Transductive Information Maximization, gradient form (Boudiaf et al. 2020, eq. 5-6): starting from the class
+    /// centroids, the classifier weights <c>W</c> descend <c>ceWeight * CE(support) - marginalWeight * H(Y_Q)
+    /// + conditionalWeight * H(Y_Q | X_Q)</c> with logits <c>-temperature / 2 * ||z - w_k||^2</c>. The gradient is
+    /// analytic: with <c>G = dL/dlogits</c>, <c>dL/dw_k = temperature * (sum_i G_ik z_i - (sum_i G_ik) w_k)</c>.
+    /// Returns the final query logits.
+    /// </summary>
+    internal static Tensor<T> MutualInformation(
+        FewShotSupport<T> support, Tensor<T> query, double temperature, int iterations, double step,
+        double ceWeight, double conditionalWeight, double marginalWeight)
+    {
+        var engine = Engine;
+        var weights = support.Prototypes();
+        var oneHot = support.OneHot;
+        int n = support.Embeddings.Shape[0];
+        int m = query.Shape[0];
+        var tiny = Ops.FromDouble(1e-12);
+        Tensor<T> LogitsOf(Tensor<T> rows) => engine.TensorMultiplyScalar(NegativeSquaredDistance(rows, weights), Ops.FromDouble(temperature / 2));
+
+        for (int t = 0; t < iterations && m > 0; t++)
+        {
+            var supportProbs = engine.Softmax(LogitsOf(support.Embeddings), axis: 1);
+            var supportGrad = engine.TensorMultiplyScalar(engine.TensorSubtract(supportProbs, oneHot), Ops.FromDouble(ceWeight / n));
+
+            var queryProbs = engine.Softmax(LogitsOf(query), axis: 1);
+            var logProbs = engine.TensorLog(engine.TensorClampMin(queryProbs, tiny));
+            // dH(Y|X)/dlogit_ik = -(1/m) p_ik (log p_ik - sum_l p_il log p_il)
+            var expectedLog = engine.ReduceSum(engine.TensorMultiply(queryProbs, logProbs), new[] { 1 }, keepDims: true);
+            var conditional = engine.TensorMultiplyScalar(
+                engine.TensorMultiply(queryProbs, engine.TensorSubtract(logProbs, engine.TensorBroadcastTo(expectedLog, logProbs.Shape))),
+                Ops.FromDouble(-1.0 / m));
+            // dH(Y)/dlogit_ik = (1/m) p_ik (b_k - sum_l p_il b_l), b_k = -(log pbar_k + 1)
+            var marginal = engine.ReduceMean(queryProbs, new[] { 0 }, keepDims: true);
+            var b = engine.TensorNegate(engine.TensorAddScalar(engine.TensorLog(engine.TensorClampMin(marginal, tiny)), Ops.One));
+            var bRows = engine.TensorBroadcastTo(b, queryProbs.Shape);
+            var expectedB = engine.ReduceSum(engine.TensorMultiply(queryProbs, bRows), new[] { 1 }, keepDims: true);
+            var marginalGrad = engine.TensorMultiplyScalar(
+                engine.TensorMultiply(queryProbs, engine.TensorSubtract(bRows, engine.TensorBroadcastTo(expectedB, bRows.Shape))),
+                Ops.FromDouble(1.0 / m));
+            var queryGrad = engine.TensorAdd(
+                engine.TensorMultiplyScalar(conditional, Ops.FromDouble(conditionalWeight)),
+                engine.TensorMultiplyScalar(marginalGrad, Ops.FromDouble(-marginalWeight)));
+
+            var pulled = engine.TensorAdd(
+                engine.TensorMatMul(engine.TensorTranspose(supportGrad), support.Embeddings),
+                engine.TensorMatMul(engine.TensorTranspose(queryGrad), query));
+            var mass = engine.TensorAdd(
+                engine.TensorTranspose(engine.ReduceSum(supportGrad, new[] { 0 }, keepDims: true)),
+                engine.TensorTranspose(engine.ReduceSum(queryGrad, new[] { 0 }, keepDims: true)));
+            var gradient = engine.TensorMultiplyScalar(
+                engine.TensorSubtract(pulled, engine.TensorMultiply(engine.TensorBroadcastTo(mass, weights.Shape), weights)),
+                Ops.FromDouble(temperature));
+            weights = engine.TensorSubtract(weights, engine.TensorMultiplyScalar(gradient, Ops.FromDouble(step)));
+        }
+
+        return LogitsOf(query);
+    }
+
     /// <summary>Binary symmetric k-NN affinity between the rows (no self loops), <c>[m, m]</c>.</summary>
     private static Tensor<T> KnnAffinity(Tensor<T> rows, int k)
     {

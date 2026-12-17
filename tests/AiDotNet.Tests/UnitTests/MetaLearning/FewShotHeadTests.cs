@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Linq;
 using AiDotNet.Data.Structures;
 using AiDotNet.Interfaces;
@@ -106,5 +106,35 @@ public class FewShotHeadTests
             later = learner.MetaTrain(new TaskBatch<double, Matrix<double>, Tensor<double>>(new[] { Task(Labels) }));
         Assert.False(double.IsNaN(later));
         Assert.True(later < first, $"query cross-entropy did not fall: {first} -> {later}");
+    }
+
+    public static TheoryData<string> HeadAlgorithms() => new() { "MetaBaseline", "LaplacianShot", "TIM", "PTMAP", "FRN" };
+
+    private static IMetaLearner<double, Matrix<double>, Tensor<double>> Create(string name) => name switch
+    {
+        "MetaBaseline" => new MetaBaselineAlgorithm<double, Matrix<double>, Tensor<double>>(new MetaBaselineOptions<double, Matrix<double>, Tensor<double>>(Identity())),
+        "LaplacianShot" => new LaplacianShotAlgorithm<double, Matrix<double>, Tensor<double>>(new LaplacianShotOptions<double, Matrix<double>, Tensor<double>>(Identity())),
+        "TIM" => new TIMAlgorithm<double, Matrix<double>, Tensor<double>>(new TIMOptions<double, Matrix<double>, Tensor<double>>(Identity())),
+        "PTMAP" => new PTMAPAlgorithm<double, Matrix<double>, Tensor<double>>(new PTMAPOptions<double, Matrix<double>, Tensor<double>>(Identity())),
+        "FRN" => new FRNAlgorithm<double, Matrix<double>, Tensor<double>>(new FRNOptions<double, Matrix<double>, Tensor<double>>(Identity())),
+        _ => throw new ArgumentException(name)
+    };
+
+    [Theory]
+    [Trait("category", "unit")]
+    [MemberData(nameof(HeadAlgorithms))]
+    public void Adapted_heads_follow_the_support_labels(string name)
+    {
+        var learner = Create(name);
+        AssertRelabelPermutesColumns(learner);
+
+        // Every query of this well-separated episode goes to its own class.
+        var logits = Logits(learner.Adapt(Task(Labels)));
+        var truth = new[] { 0, 1, 2, 0, 1, 2 };
+        for (int q = 0; q < 6; q++)
+        {
+            int best = Enumerable.Range(0, 3).OrderByDescending(c => logits[q, c]).First();
+            Assert.True(best == truth[q], $"{name}: query {q} scored as class {best}");
+        }
     }
 }
