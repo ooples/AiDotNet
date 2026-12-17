@@ -32,7 +32,7 @@ namespace AiDotNet.MetaLearning.Algorithms;
 ///   h_i = hash(input_i, prediction_i), l_i = loss_i
 ///
 /// Context aggregation: c = Σ_i softmax(-l_i / τ) * h_i  (loss-weighted average)
-/// Parameter modulation: θ_k = θ_0 - α Σ_j<k ∇L_support(θ_j) + W_c * c_k
+/// Parameter modulation: θ_k = θ_0 - α Σ_{j&lt;k} ∇L_support(θ_j) + W_c * c_k
 ///
 /// Meta-training: build context sequentially
 ///   For step k:
