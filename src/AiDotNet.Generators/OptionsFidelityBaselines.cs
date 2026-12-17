@@ -333,8 +333,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.ETSformerOptions<T>.TrendSmoothing",
             "AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.Verbose",
             "AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.VerboseEval",
-            "AiDotNet.Models.Options.ExplainableBoostingMachineOptions.EarlyStoppingRounds",
-            "AiDotNet.Models.Options.ExplainableBoostingMachineOptions.ValidationFraction",
             "AiDotNet.Models.Options.FEDformerOptions<T>.LossFunction",
             "AiDotNet.Models.Options.GLMMOptions<T>.BoundVarianceComponents",
             "AiDotNet.Models.Options.GLMMOptions<T>.ComputeConfidenceIntervals",
