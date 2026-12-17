@@ -698,4 +698,51 @@ public class VerticalFederatedLearningTests
         // All parties should have been registered without throwing
         Assert.Equal(2, dataset.Parties.Count);
     }
+    [Fact(Timeout = 60000)]
+    public async Task VflBenchmark_GenerateDataset_FloatMatchesElementwiseReference()
+    {
+        // Reference: the element-by-element generator the bulk conversion replaced. Features are drawn in order and
+        // stored as float; each label is the alternating-sign mean of the stored (rounded) features plus a draw.
+        const int entities = 7, features = 5, seed = 1234;
+        var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(seed);
+        var expectedFeatures = new float[entities * features];
+        for (int i = 0; i < expectedFeatures.Length; i++)
+        {
+            expectedFeatures[i] = (float)(random.NextDouble() * 2.0 - 1.0);
+        }
+
+        var expectedLabels = new float[entities];
+        for (int i = 0; i < entities; i++)
+        {
+            double label = 0.0;
+            for (int f = 0; f < features; f++)
+            {
+                label += (f % 2 == 0 ? 1.0 : -1.0) / features * (double)expectedFeatures[i * features + f];
+            }
+
+            label += random.NextDouble() * 0.1 - 0.05;
+            expectedLabels[i] = (float)label;
+        }
+
+        var dataset = VerticalFederatedBenchmark<float>.GenerateDataset(
+            totalEntities: entities, totalFeatures: features, numberOfParties: 2, overlapRatio: 1.0, seed: seed);
+
+        var holder = dataset.Parties[dataset.Parties.Count - 1];
+        Assert.NotNull(holder.Labels);
+        Assert.Equal(expectedLabels, holder.Labels?.ToArray());
+        foreach (var party in dataset.Parties)
+        {
+            var actual = party.Features.ToArray();
+            int width = party.FeatureColumnIndices.Count;
+            for (int row = 0; row < entities; row++)
+            {
+                for (int c = 0; c < width; c++)
+                {
+                    Assert.Equal(expectedFeatures[row * features + party.FeatureColumnIndices[c]], actual[row * width + c]);
+                }
+            }
+        }
+
+        await Task.CompletedTask;
+    }
 }
