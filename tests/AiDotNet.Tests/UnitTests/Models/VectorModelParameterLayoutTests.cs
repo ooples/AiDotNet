@@ -111,6 +111,42 @@ public class VectorModelParameterLayoutTests
     }
 
     [Fact]
+    public void CheckpointWithAnInvalidLayoutEntry_IsRejectedBeforeAnyParameterIsReplaced()
+    {
+        // A checkpoint carrying parameters [10, 20, 30] and a layout entry this version cannot read (version 2). The
+        // entry must be rejected before SetParameters runs, so the failed load leaves the target's parameters alone.
+        using var source = new VectorModel<double>(new Vector<double>(new[] { 10.0, 20.0 }));
+        source.ApplyGradients(new Vector<double>(new[] { 0.0, 0.0, -30.0 }), 1.0);
+        var payload = source.Serialize();
+        var name = System.Text.Encoding.UTF8.GetBytes("VectorModel.$parameterLayout");
+        int at = IndexOf(payload, name);
+        Assert.True(at > 0, "the payload carries no layout entry");
+        // [name][Int32 entry length = 4][Int32 version]: overwrite the version.
+        int versionOffset = at + name.Length + sizeof(int);
+        Assert.Equal(4, BitConverter.ToInt32(payload, at + name.Length));
+        Assert.Equal(1, BitConverter.ToInt32(payload, versionOffset));
+        BitConverter.GetBytes(2).CopyTo(payload, versionOffset);
+
+        using var target = new VectorModel<double>(new Vector<double>(new[] { 1.0, 2.0 }));
+        target.ApplyGradients(new Vector<double>(new[] { 0.0, 0.0, -3.0 }), 1.0);
+
+        Assert.Throws<System.IO.InvalidDataException>(() => target.Deserialize(payload));
+        Assert.Equal(new[] { 1.0, 2.0, 3.0 }, target.GetParameters().ToArray());
+    }
+
+    private static int IndexOf(byte[] haystack, byte[] needle)
+    {
+        for (int i = 0; i + needle.Length <= haystack.Length; i++)
+        {
+            int j = 0;
+            while (j < needle.Length && haystack[i + j] == needle[j]) j++;
+            if (j == needle.Length) return i;
+        }
+
+        return -1;
+    }
+
+    [Fact]
     public void CurrentCheckpoint_RoundTripsWithoutRemapping()
     {
         using var model = new VectorModel<double>(new Vector<double>(new[] { 2.0, -1.0, 0.5 }));

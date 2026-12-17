@@ -170,20 +170,8 @@ public partial class DCGAN<T> : GenerativeAdversarialNetwork<T>
         _generatorFeatureMaps = _options.GeneratorChannels;
         _discriminatorFeatureMaps = _options.DiscriminatorChannels;
 
-        // DCGAN paper Adam (Radford et al. 2016 §4: lr=2e-4, β1=0.5) on the optimizer the
-        // networks ACTUALLY train through — NeuralNetworkBase.GetOrCreateBaseOptimizer,
-        // which otherwise hands back the generic Adam(1e-3, β1=0.9). The generic rate plus
-        // β1=0.9's heavy momentum destabilizes the adversarial game (the GAN-level
-        // _generator/_discriminatorOptimizer fields are NOT on this train path, so they
-        // can't carry the paper hyperparameters; the network base optimizer is the one).
-        ((NeuralNetworkBase<T>)Generator).SetBaseTrainOptimizer(
-            new AiDotNet.Optimizers.AdamOptimizer<T, Tensor<T>, Tensor<T>>(Generator,
-                new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
-                { InitialLearningRate = 0.0002, Beta1 = 0.5, UseAMSGrad = false }));
-        ((NeuralNetworkBase<T>)Discriminator).SetBaseTrainOptimizer(
-            new AiDotNet.Optimizers.AdamOptimizer<T, Tensor<T>, Tensor<T>>(Discriminator,
-                new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
-                { InitialLearningRate = 0.0002, Beta1 = 0.5, UseAMSGrad = false }));
+        // DCGAN paper Adam (Radford et al. 2016 §4: lr=2e-4, β1=0.5) reaches both networks through the base
+        // constructor's default optimizer options, which the base installs as each network's train optimizer.
 
         // Do not enable WGAN-GP here. DCGAN trains the discriminator with the binary
         // adversarial objective from Radford et al.; the gradient-norm penalty belongs

@@ -65718,6 +65718,27 @@
   </Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+      <Target>M:AiDotNet.Clustering.Options.OnlineKMeansOptions`1.get_LearningRate</Target>
+</Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+      <Target>M:AiDotNet.AnomalyDetection.DistanceBased.LDCOFDetector`1.#ctor(System.Int32,System.Int32,System.Double,System.Int32)</Target>
+</Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+      <Target>M:AiDotNet.PhysicsInformed.PDEs.AdvectionDiffusionEquation`1.#ctor(`0,`0,`0)</Target>
+</Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.Clustering.Options.OnlineKMeansOptions`1.get_LearningRate</Target>
     <Target>M:AiDotNet.Helpers.LayerHelper`1.CreateDefaultWaveNetLayers(System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Double)</Target>
     <Target>M:AiDotNet.AnomalyDetection.DistanceBased.LDCOFDetector`1.#ctor(System.Int32,System.Int32,System.Double,System.Int32)</Target>
@@ -65734,7 +65755,43 @@
     <Left>lib/net471/AiDotNet.dll</Left>
     <Right>lib/net471/AiDotNet.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
+      <Target>M:AiDotNet.Clustering.Options.OnlineKMeansOptions`1.get_LearningRate</Target>
+</Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+      <Target>M:AiDotNet.AnomalyDetection.DistanceBased.LDCOFDetector`1.#ctor(System.Int32,System.Int32,System.Double,System.Int32)</Target>
+</Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+      <Target>M:AiDotNet.PhysicsInformed.PDEs.AdvectionDiffusionEquation`1.#ctor(`0,`0,`0)</Target>
+</Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+      <Target>M:AiDotNet.Clustering.Options.OnlineKMeansOptions`1.get_LearningRate</Target>
+</Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+      <Target>M:AiDotNet.AnomalyDetection.DistanceBased.LDCOFDetector`1.#ctor(System.Int32,System.Int32,System.Double,System.Int32)</Target>
+</Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+      <Target>M:AiDotNet.PhysicsInformed.PDEs.AdvectionDiffusionEquation`1.#ctor(`0,`0,`0)</Target>
+</Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.Clustering.Options.OnlineKMeansOptions`1.get_LearningRate</Target>
@@ -65747,6 +65804,27 @@
   </Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+      <Target>M:AiDotNet.Clustering.Options.OnlineKMeansOptions`1.set_LearningRate(System.Double)</Target>
+</Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+      <Target>M:AiDotNet.AnomalyDetection.DistanceBased.LDCOFDetector`1.get_NumNeighbors</Target>
+</Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+      <Target>M:AiDotNet.PhysicsInformed.PDEs.AdvectionDiffusionEquation`1.#ctor(`0,`0,`0,`0)</Target>
+</Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.Clustering.Options.OnlineKMeansOptions`1.set_LearningRate(System.Double)</Target>
     <Target>M:AiDotNet.Helpers.LayerHelper`1.CreateDefaultRealizedVolatilityTransformerLayers(System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Double)</Target>
     <Target>M:AiDotNet.AnomalyDetection.DistanceBased.LDCOFDetector`1.get_NumNeighbors</Target>
@@ -65764,6 +65842,8 @@
   </Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
     <Target>M:AiDotNet.Clustering.Options.OnlineKMeansOptions`1.set_LearningRate(System.Double)</Target>
     <Target>M:AiDotNet.Helpers.LayerHelper`1.CreateDefaultRealizedVolatilityTransformerLayers(System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Double)</Target>
     <Target>M:AiDotNet.AnomalyDetection.DistanceBased.LDCOFDetector`1.get_NumNeighbors</Target>
@@ -65781,19 +65861,106 @@
     <Left>lib/net8.0/AiDotNet.dll</Left>
     <Right>lib/net8.0/AiDotNet.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
+      <Target>M:AiDotNet.Clustering.Options.OnlineKMeansOptions`1.set_LearningRate(System.Double)</Target>
+</Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.SurvivalAnalysis.CoxProportionalHazards`1.#ctor(System.Double,System.Int32,System.Double,System.Double,System.Nullable{System.Int32})</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+      <Target>M:AiDotNet.AnomalyDetection.DistanceBased.LDCOFDetector`1.get_NumNeighbors</Target>
+</Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+      <Target>M:AiDotNet.PhysicsInformed.PDEs.AdvectionDiffusionEquation`1.#ctor(`0,`0,`0,`0)</Target>
+</Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <DiagnosticId>CP0006</DiagnosticId>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+      <Target>M:AiDotNet.Clustering.Options.OnlineKMeansOptions`1.set_LearningRate(System.Double)</Target>
+</Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <DiagnosticId>CP0006</DiagnosticId>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+      <Target>M:AiDotNet.AnomalyDetection.DistanceBased.LDCOFDetector`1.get_NumNeighbors</Target>
+</Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <DiagnosticId>CP0006</DiagnosticId>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+      <Target>M:AiDotNet.PhysicsInformed.PDEs.AdvectionDiffusionEquation`1.#ctor(`0,`0,`0,`0)</Target>
+</Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <DiagnosticId>CP0006</DiagnosticId>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+      <Target>P:AiDotNet.Agentic.Models.Local.IGenerationTokenizer.StopTokenIds</Target>
+</Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+      <Target>M:AiDotNet.SurvivalAnalysis.CoxProportionalHazards`1.#ctor(System.Double,System.Int32,System.Double,System.Double,System.Nullable{System.Int32})</Target>
+</Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+      <Target>M:AiDotNet.PhysicsInformed.PDEs.AdvectionDiffusionEquation`1.#ctor(System.Double,System.Double,System.Double)</Target>
+</Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <DiagnosticId>CP0006</DiagnosticId>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+      <Target>M:AiDotNet.SurvivalAnalysis.CoxProportionalHazards`1.#ctor(System.Double,System.Int32,System.Double,System.Double,System.Nullable{System.Int32})</Target>
+</Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <DiagnosticId>CP0006</DiagnosticId>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+      <Target>M:AiDotNet.PhysicsInformed.PDEs.AdvectionDiffusionEquation`1.#ctor(System.Double,System.Double,System.Double)</Target>
+</Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <DiagnosticId>CP0006</DiagnosticId>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+      <Target>P:AiDotNet.Agentic.Models.Local.IGenerationTokenizer.StopTokenIds</Target>
+</Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Safety.Text.ClassifierToxicityDetector`1.#ctor(System.Double,System.Int32)</Target>
     <Left>lib/net10.0/AiDotNet.dll</Left>
     <Right>lib/net10.0/AiDotNet.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
   </Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.SurvivalAnalysis.CoxProportionalHazards`1.#ctor(System.Double,System.Int32,System.Double,System.Double,System.Nullable{System.Int32})</Target>
-    <DiagnosticId>CP0006</DiagnosticId>
-    <Target>P:AiDotNet.Agentic.Models.Local.IGenerationTokenizer.StopTokenIds</Target>
+    <Target>M:AiDotNet.Safety.Text.ClassifierToxicityDetector`1.#ctor(System.Double,System.Int32)</Target>
     <Left>lib/net471/AiDotNet.dll</Left>
     <Right>lib/net471/AiDotNet.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
@@ -65811,6 +65978,651 @@
     <Target>M:AiDotNet.SurvivalAnalysis.CoxProportionalHazards`1.#ctor(System.Double,System.Int32,System.Double,System.Double,System.Nullable{System.Int32})</Target>
     <Left>lib/net8.0/AiDotNet.dll</Left>
     <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+      <Target>M:AiDotNet.Safety.Text.ClassifierToxicityDetector`1.#ctor(System.Double,System.Int32)</Target>
+</Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+      <Target>M:AiDotNet.SurvivalAnalysis.CoxProportionalHazards`1.#ctor(System.Double,System.Int32,System.Double,System.Double,System.Nullable{System.Int32})</Target>
+</Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+      <Target>M:AiDotNet.PhysicsInformed.PDEs.AdvectionDiffusionEquation`1.#ctor(System.Double,System.Double,System.Double)</Target>
+</Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.PDEs.AdvectionDiffusionEquation`1.#ctor(System.Double,System.Double,System.Double,System.Double)</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.PDEs.AdvectionDiffusionEquation`1.#ctor(System.Double,System.Double,System.Double,System.Double)</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.PDEs.AdvectionDiffusionEquation`1.#ctor(System.Double,System.Double,System.Double,System.Double)</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainer`1.Train(AiDotNet.Tensors.LinearAlgebra.Tensor{`0},AiDotNet.Tensors.LinearAlgebra.Tensor{`0},System.Int32,System.Double,System.Boolean)</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainer`1.Train(AiDotNet.Tensors.LinearAlgebra.Tensor{`0},AiDotNet.Tensors.LinearAlgebra.Tensor{`0},System.Int32,System.Double,System.Boolean)</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.get_AsyncTransfers</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.get_AsyncTransfers</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.get_AsyncTransfers</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.set_AsyncTransfers(System.Boolean)</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.set_AsyncTransfers(System.Boolean)</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.set_AsyncTransfers(System.Boolean)</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.get_BatchSizeGpu</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.get_BatchSizeGpu</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.get_BatchSizeGpu</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.set_BatchSizeGpu(System.Int32)</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.set_BatchSizeGpu(System.Int32)</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.set_BatchSizeGpu(System.Int32)</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.get_GpuConfig</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.get_GpuConfig</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.get_GpuConfig</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.set_GpuConfig(AiDotNet.Engines.GpuAccelerationConfig)</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.set_GpuConfig(AiDotNet.Engines.GpuAccelerationConfig)</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.set_GpuConfig(AiDotNet.Engines.GpuAccelerationConfig)</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.get_MinPointsForGpu</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.get_MinPointsForGpu</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.get_MinPointsForGpu</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.set_MinPointsForGpu(System.Int32)</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.set_MinPointsForGpu(System.Int32)</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.set_MinPointsForGpu(System.Int32)</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.get_NumStreams</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.get_NumStreams</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.get_NumStreams</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.set_NumStreams(System.Int32)</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.set_NumStreams(System.Int32)</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.set_NumStreams(System.Int32)</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.get_ParallelDerivativeComputation</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.get_ParallelDerivativeComputation</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.get_ParallelDerivativeComputation</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.set_ParallelDerivativeComputation(System.Boolean)</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.set_ParallelDerivativeComputation(System.Boolean)</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.set_ParallelDerivativeComputation(System.Boolean)</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.get_UseMixedPrecision</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.get_UseMixedPrecision</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.get_UseMixedPrecision</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.set_UseMixedPrecision(System.Boolean)</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.set_UseMixedPrecision(System.Boolean)</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.set_UseMixedPrecision(System.Boolean)</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.get_UsePinnedMemory</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.get_UsePinnedMemory</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.get_UsePinnedMemory</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.set_UsePinnedMemory(System.Boolean)</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.set_UsePinnedMemory(System.Boolean)</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.set_UsePinnedMemory(System.Boolean)</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.get_CpuOnly</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.get_CpuOnly</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.get_CpuOnly</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.get_Default</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.get_Default</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.get_Default</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.get_HighEnd</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.get_HighEnd</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.get_HighEnd</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.get_LowMemory</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.get_LowMemory</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainingOptions.get_LowMemory</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Safety.Audio.WatermarkDeepfakeDetector`1.#ctor(System.Double,System.Int32)</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Safety.Audio.WatermarkDeepfakeDetector`1.#ctor(System.Double,System.Int32)</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Safety.Audio.WatermarkDeepfakeDetector`1.#ctor(System.Double,System.Int32)</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.PhysicsInformed.GpuPINNTrainer`1.Train(AiDotNet.Tensors.LinearAlgebra.Tensor{`0},AiDotNet.Tensors.LinearAlgebra.Tensor{`0},System.Int32,System.Double,System.Boolean)</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.AnomalyDetection.TimeSeries.MovingAverageDetector`1.#ctor(System.Int32,System.Double,System.Double,System.Int32)</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.AnomalyDetection.TimeSeries.MovingAverageDetector`1.#ctor(System.Int32,System.Double,System.Double,System.Int32)</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.AnomalyDetection.TimeSeries.MovingAverageDetector`1.#ctor(System.Int32,System.Double,System.Double,System.Int32)</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Models.Options.MiniRocketOptions`1.get_UseBias</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Models.Options.MiniRocketOptions`1.get_UseBias</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Models.Options.MiniRocketOptions`1.get_UseBias</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Models.Options.MiniRocketOptions`1.set_UseBias(System.Boolean)</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Models.Options.MiniRocketOptions`1.set_UseBias(System.Boolean)</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Models.Options.MiniRocketOptions`1.set_UseBias(System.Boolean)</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Models.Options.TemporalFusionTransformerOptions`1.get_TimeVaryingKnownSize</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Models.Options.TemporalFusionTransformerOptions`1.get_TimeVaryingKnownSize</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Models.Options.TemporalFusionTransformerOptions`1.get_TimeVaryingKnownSize</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Models.Options.TemporalFusionTransformerOptions`1.set_TimeVaryingKnownSize(System.Int32)</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Models.Options.TemporalFusionTransformerOptions`1.set_TimeVaryingKnownSize(System.Int32)</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Models.Options.TemporalFusionTransformerOptions`1.set_TimeVaryingKnownSize(System.Int32)</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Models.Options.TemporalFusionTransformerOptions`1.get_TimeVaryingUnknownSize</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Models.Options.TemporalFusionTransformerOptions`1.get_TimeVaryingUnknownSize</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Models.Options.TemporalFusionTransformerOptions`1.get_TimeVaryingUnknownSize</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Models.Options.TemporalFusionTransformerOptions`1.set_TimeVaryingUnknownSize(System.Int32)</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Models.Options.TemporalFusionTransformerOptions`1.set_TimeVaryingUnknownSize(System.Int32)</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Models.Options.TemporalFusionTransformerOptions`1.set_TimeVaryingUnknownSize(System.Int32)</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
   </Suppression>
   <Suppression>
@@ -65991,6 +66803,7 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.MetaLearning.Options.ANPOptions`3.get_KLWeight</Target>
+    <Target>M:AiDotNet.AnomalyDetection.NeuralNetwork.AnoGANDetector`1.#ctor(System.Int32,System.Int32,System.Int32,System.Double,System.Int32,System.Double,System.Int32)</Target>
     <Target>M:AiDotNet.Models.Options.CSDIOptions`1.get_BetaSchedule</Target>
     <Target>M:AiDotNet.ComputerVision.Detection.ObjectDetection.YOLO.YoloStagedBackboneBase`1.#ctor(System.String,System.Int32)</Target>
     <Target>M:AiDotNet.NeuralNetworks.Tabular.GANDALFBase`1.GetGatingWeights</Target>
@@ -66001,6 +66814,7 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.MetaLearning.Options.ANPOptions`3.get_KLWeight</Target>
+    <Target>M:AiDotNet.AnomalyDetection.NeuralNetwork.AnoGANDetector`1.#ctor(System.Int32,System.Int32,System.Int32,System.Double,System.Int32,System.Double,System.Int32)</Target>
     <Target>M:AiDotNet.Models.Options.CSDIOptions`1.get_BetaSchedule</Target>
     <Target>M:AiDotNet.ComputerVision.Detection.ObjectDetection.YOLO.YoloStagedBackboneBase`1.#ctor(System.String,System.Int32)</Target>
     <Left>lib/net471/AiDotNet.dll</Left>
@@ -66040,6 +66854,7 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.MetaLearning.Options.ANPOptions`3.set_KLWeight(System.Double)</Target>
+    <Target>M:AiDotNet.AnomalyDetection.NeuralNetwork.AnoGANDetector`1.#ctor(System.Int32,System.Int32,System.Int32,System.Double,System.Int32,System.Double,System.Int32)</Target>
     <Target>M:AiDotNet.Models.Options.CSDIOptions`1.get_BetaSchedule</Target>
     <Target>M:AiDotNet.ComputerVision.Segmentation.PointCloud.ConcertoOptions.get_ModelSize</Target>
     <Target>M:AiDotNet.NeuralNetworks.Tabular.GANDALFBase`1.GetGatingWeights</Target>
@@ -66049,6 +66864,7 @@
   </Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Models.Options.MisGANOptions`1.get_MissingRate</Target>
     <Target>M:AiDotNet.Models.Options.CSDIOptions`1.set_BetaSchedule(System.String)</Target>
     <Target>M:AiDotNet.NeuralNetworks.Tabular.GANDALFBase`1.get_NumTrees</Target>
     <Left>lib/net10.0/AiDotNet.dll</Left>
@@ -66058,6 +66874,7 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.MetaLearning.Options.ANPOptions`3.set_KLWeight(System.Double)</Target>
+    <Target>M:AiDotNet.Models.Options.MisGANOptions`1.get_MissingRate</Target>
     <Target>M:AiDotNet.Models.Options.CSDIOptions`1.set_BetaSchedule(System.String)</Target>
     <Target>M:AiDotNet.ComputerVision.Segmentation.PointCloud.ConcertoOptions.get_ModelSize</Target>
     <Left>lib/net471/AiDotNet.dll</Left>
@@ -66076,6 +66893,7 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.MetaLearning.Options.BayProNetOptions`3.get_Temperature</Target>
+    <Target>M:AiDotNet.Models.Options.MisGANOptions`1.get_MissingRate</Target>
     <Target>M:AiDotNet.Models.Options.CSDIOptions`1.set_BetaSchedule(System.String)</Target>
     <Target>M:AiDotNet.ComputerVision.Segmentation.PointCloud.ConcertoOptions.set_ModelSize(AiDotNet.Enums.ConcertoModelSize)</Target>
     <Target>M:AiDotNet.NeuralNetworks.Tabular.GANDALFBase`1.get_NumTrees</Target>
@@ -66085,6 +66903,7 @@
   </Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Models.Options.MisGANOptions`1.set_MissingRate(System.Double)</Target>
     <Target>M:AiDotNet.Models.Options.TSDiffOptions`1.get_BetaSchedule</Target>
     <Target>M:AiDotNet.NeuralNetworks.Tabular.GANDALFBase`1.get_TreeDepth</Target>
     <Left>lib/net10.0/AiDotNet.dll</Left>
@@ -66094,6 +66913,7 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.MetaLearning.Options.BayProNetOptions`3.get_Temperature</Target>
+    <Target>M:AiDotNet.Models.Options.MisGANOptions`1.set_MissingRate(System.Double)</Target>
     <Target>M:AiDotNet.Models.Options.TSDiffOptions`1.get_BetaSchedule</Target>
     <Target>M:AiDotNet.ComputerVision.Segmentation.PointCloud.ConcertoOptions.set_ModelSize(AiDotNet.Enums.ConcertoModelSize)</Target>
     <Left>lib/net471/AiDotNet.dll</Left>
@@ -66112,6 +66932,7 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.MetaLearning.Options.BayProNetOptions`3.set_Temperature(System.Double)</Target>
+    <Target>M:AiDotNet.Models.Options.MisGANOptions`1.set_MissingRate(System.Double)</Target>
     <Target>M:AiDotNet.Models.Options.TSDiffOptions`1.get_BetaSchedule</Target>
     <Target>M:AiDotNet.Helpers.LayerHelper`1.CreateConcertoDecoderLayers(System.Int32,System.Int32,System.Int32,System.Int32,System.Int32)</Target>
     <Target>M:AiDotNet.NeuralNetworks.Tabular.GANDALFBase`1.get_TreeDepth</Target>
@@ -66121,6 +66942,7 @@
   </Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.NeuralNetworks.BigGAN`1.set_UseSelfAttention(System.Boolean)</Target>
     <Target>M:AiDotNet.Models.Options.TSDiffOptions`1.set_BetaSchedule(System.String)</Target>
     <Target>M:AiDotNet.NeuralNetworks.Layers.SSM.MambaBlock`1.#ctor(System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,AiDotNet.Interfaces.IActivationFunction{`0},AiDotNet.Initialization.IInitializationStrategy{`0},System.Double,System.Double)</Target>
     <Left>lib/net10.0/AiDotNet.dll</Left>
@@ -66130,6 +66952,7 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.MetaLearning.Options.BayProNetOptions`3.set_Temperature(System.Double)</Target>
+    <Target>M:AiDotNet.NeuralNetworks.BigGAN`1.set_UseSelfAttention(System.Boolean)</Target>
     <Target>M:AiDotNet.Models.Options.TSDiffOptions`1.set_BetaSchedule(System.String)</Target>
     <Target>M:AiDotNet.Helpers.LayerHelper`1.CreateConcertoDecoderLayers(System.Int32,System.Int32,System.Int32,System.Int32,System.Int32)</Target>
     <Left>lib/net471/AiDotNet.dll</Left>
@@ -66148,6 +66971,7 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.MetaLearning.Options.CAMLOptions`3.get_FreezeBackbone</Target>
+    <Target>M:AiDotNet.NeuralNetworks.BigGAN`1.set_UseSelfAttention(System.Boolean)</Target>
     <Target>M:AiDotNet.Models.Options.TSDiffOptions`1.set_BetaSchedule(System.String)</Target>
     <Target>M:AiDotNet.Helpers.LayerHelper`1.CreateConcertoEncoderLayers(System.Int32,System.Int32,System.Int32,System.Int32[],System.Int32[],System.Double)</Target>
     <Target>M:AiDotNet.NeuralNetworks.Layers.SSM.MambaBlock`1.#ctor(System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,AiDotNet.Interfaces.IActivationFunction{`0},AiDotNet.Initialization.IInitializationStrategy{`0},System.Double,System.Double)</Target>
@@ -66157,6 +66981,7 @@
   </Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.NeuralNetworks.BigGAN`1.set_UseSpectralNormalization(System.Boolean)</Target>
     <Target>M:AiDotNet.Finance.Graph.STGNN`1.get_GraphConvType</Target>
     <Target>M:AiDotNet.Helpers.LayerHelper`1.CreateDefaultMRLLayers(System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Int32)</Target>
     <Left>lib/net10.0/AiDotNet.dll</Left>
@@ -66166,6 +66991,7 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.MetaLearning.Options.CAMLOptions`3.get_FreezeBackbone</Target>
+    <Target>M:AiDotNet.NeuralNetworks.BigGAN`1.set_UseSpectralNormalization(System.Boolean)</Target>
     <Target>M:AiDotNet.Finance.Graph.STGNN`1.get_GraphConvType</Target>
     <Left>lib/net8.0/AiDotNet.dll</Left>
     <Right>lib/net8.0/AiDotNet.dll</Right>
@@ -66173,6 +66999,7 @@
   </Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.NeuralNetworks.BigGAN`1.set_UseSpectralNormalization(System.Boolean)</Target>
     <Target>M:AiDotNet.Finance.Graph.STGNN`1.get_GraphConvType</Target>
     <Target>M:AiDotNet.Helpers.LayerHelper`1.CreateConcertoEncoderLayers(System.Int32,System.Int32,System.Int32,System.Int32[],System.Int32[],System.Double)</Target>
     <Target>M:AiDotNet.Helpers.LayerHelper`1.CreateDefaultMRLLayers(System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Int32)</Target>
@@ -66183,6 +67010,7 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.MetaLearning.Options.CAMLOptions`3.get_FreezeBackbone</Target>
+    <Target>M:AiDotNet.NeuralNetworks.SAGAN`1.set_UseSpectralNormalization(System.Boolean)</Target>
     <Target>M:AiDotNet.Models.Options.STGNNOptions`1.get_GraphConvType</Target>
     <Target>M:AiDotNet.Helpers.LayerHelper`1.CreateConcertoEncoderLayers(System.Int32,System.Int32,System.Int32,System.Int32[],System.Int32[],System.Double)</Target>
     <Target>M:AiDotNet.Helpers.LayerHelper`1.CreateDefaultMRLLayers(System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Int32)</Target>
@@ -66201,6 +67029,7 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.MetaLearning.Options.CAMLOptions`3.set_FreezeBackbone(System.Boolean)</Target>
+    <Target>M:AiDotNet.NeuralNetworks.SAGAN`1.set_UseSpectralNormalization(System.Boolean)</Target>
     <Target>M:AiDotNet.Models.Options.STGNNOptions`1.get_GraphConvType</Target>
     <Left>lib/net8.0/AiDotNet.dll</Left>
     <Right>lib/net8.0/AiDotNet.dll</Right>
@@ -66226,6 +67055,7 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.MetaLearning.Options.DKTOptions`3.get_FeatureDim</Target>
+    <Target>M:AiDotNet.NeuralNetworks.SAGAN`1.set_UseSpectralNormalization(System.Boolean)</Target>
     <Target>M:AiDotNet.NeuralNetworks.Tabular.GANDALFBase`1.ComputeTreeRouting(AiDotNet.Tensors.LinearAlgebra.Tensor{`0},System.Int32)</Target>
     <Left>lib/net10.0/AiDotNet.dll</Left>
     <Right>lib/net10.0/AiDotNet.dll</Right>

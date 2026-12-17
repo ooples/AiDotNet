@@ -300,6 +300,7 @@ namespace AiDotNet.RetrievalAugmentedGeneration.VectorSearch.Indexes
         /// Inner-product search over the L2-trained PQ / IVF-PQ codes: inner-product ADC candidate generation,
         /// then an exact inner-product re-rank of the candidates (see the constructor comment).
         /// </summary>
+        [AiDotNet.Attributes.ScalarKernel("converts the at most k re-ranked scores of one query from double to T; k results, not a vector, so there is no element-wise op to hand to the engine")]
         private List<(string Id, T Score)> SearchInnerProductPq(float[] q, int k)
         {
             var quantizer = _ipQuantizer;
@@ -319,10 +320,9 @@ namespace AiDotNet.RetrievalAugmentedGeneration.VectorSearch.Indexes
             }
 
             // Best-first by exact inner product; ties keep the compressed-index order.
-            var results = new List<(string Id, T Score)>(Math.Min(k, candidates.Count));
-            foreach (var c in candidates.OrderByDescending(c => c.Score).ThenBy(c => c.Rank).Take(k))
-                results.Add((c.Id, _numOps.FromDouble(c.Score)));
-            return results;
+            var best = candidates.OrderByDescending(c => c.Score).ThenBy(c => c.Rank).Take(k).ToList();
+            var scores = RagScoreConversion<T>.FromDouble(best.Select(c => c.Score));
+            return best.Select((c, i) => (c.Id, Score: scores[i])).ToList();
         }
 
         private static double Dot(float[] a, float[] b)

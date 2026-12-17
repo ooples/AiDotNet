@@ -28,7 +28,7 @@ public class TimeSeriesDetectorReferenceTests
     /// <summary>The fixture case each referenced detector is checked against (generic type definitions).</summary>
     private static readonly Dictionary<Type, string> ReferenceCases = new()
     {
-        [typeof(MovingAverageDetector<>)] = "pandas rolling(window=10, min_periods=1) z-score",
+        [typeof(MovingAverageDetector<>)] = "pandas rolling(window=10).shift(1) z-score",
         [typeof(STLDetector<>)] = "statsmodels STL(period=12, seasonal=7, trend=23) residual z-score",
         [typeof(SeasonalHybridESDDetector<>)] = "S-H-ESD (statsmodels STL periodic robust, scipy.stats.t generalized ESD)",
         [typeof(MatrixProfileDetector<>)] = "matrix profile (numpy brute force, m=12, exclusion zone 3)",
@@ -73,7 +73,35 @@ public class TimeSeriesDetectorReferenceTests
     public void MovingAverageDetector_MatchesReference()
     {
         var c = Case(typeof(MovingAverageDetector<>));
-        AssertMatches(c, new MovingAverageDetector<double>(windowSize: c.Int("window")));
+        AssertMatches(c, new MovingAverageDetector<double>(windowSize: c.Int("window"), stdThreshold: c.Double("std_threshold")));
+    }
+
+    /// <summary>
+    /// Issue #3010: the scored point was inside its own window, which bounds the score by sqrt(w - 1) (4.359 at w = 20
+    /// for a spike of any size). Against the previous 20 values (pandas rolling(20).mean().shift(1) and
+    /// rolling(20).std().shift(1), scratch script ma_spike.py) a spike of 1e6 on sin(2 pi t / 25) scores 1.33e6, and
+    /// StdThreshold is the threshold.
+    /// </summary>
+    [Fact]
+    public void MovingAverageDetector_ScoresASpikeAgainstItsPreviousWindow()
+    {
+        var x = new Matrix<double>(200, 1);
+        for (int t = 0; t < 200; t++) x[t, 0] = Math.Sin(2 * Math.PI * t / 25);
+        x[150, 0] += 1e6;
+
+        var detector = new MovingAverageDetector<double>(windowSize: 20, stdThreshold: 3);
+        detector.Fit(x);
+        var scores = detector.ScoreAnomalies(x);
+        Assert.Equal(1328257.1971476742, scores[150], 1328257.1971476742 * 1e-9);
+        Assert.Equal(0.22360492993028905, scores[151], 1e-6);
+        Assert.Equal(0.0, scores[19]);
+        Assert.Equal(3.0, detector.Threshold);
+
+        // StdThreshold sets the threshold: with 1e7 standard deviations the spike is no longer an anomaly.
+        var lenient = new MovingAverageDetector<double>(windowSize: 20, stdThreshold: 1e7);
+        lenient.Fit(x);
+        Assert.Equal(-1.0, detector.Predict(x)[150]);
+        Assert.Equal(1.0, lenient.Predict(x)[150]);
     }
 
     [Fact]
@@ -283,5 +311,31 @@ public class TimeSeriesDetectorReferenceTests
         public double Double(string parameter) => _e.GetProperty("parameters").GetProperty(parameter).GetDouble();
 
         private double[] Doubles(string property) => _e.GetProperty(property).EnumerateArray().Select(v => v.GetDouble()).ToArray();
+    }
+
+    [Fact]
+    public void MovingAverage_ScoresPerCall_ACallWithAtMostWindowSizeRowsScoresZero()
+    {
+        // Scoring is per call: a call's windows come from its own rows only, so a call with at most windowSize rows
+        // has no point with a full history and scores every row 0, even a huge spike.
+        const int window = 20;
+        var series = new Matrix<double>(200, 1);
+        for (int t = 0; t < 200; t++) series[t, 0] = Math.Sin(2 * Math.PI * t / 25.0);
+        var detector = new MovingAverageDetector<double>(windowSize: window, stdThreshold: 3);
+        detector.Fit(series);
+
+        foreach (int rows in new[] { 2, 5, window })
+        {
+            var chunk = new Matrix<double>(rows, 1);
+            for (int t = 0; t < rows; t++) chunk[t, 0] = series[t, 0];
+            chunk[rows - 1, 0] = 1e6;
+            Assert.All(detector.ScoreAnomalies(chunk).ToArray(), score => Assert.Equal(0.0, score));
+        }
+
+        // One more row gives the last point a full window, and the spike scores.
+        var longer = new Matrix<double>(window + 1, 1);
+        for (int t = 0; t <= window; t++) longer[t, 0] = series[t, 0];
+        longer[window, 0] = 1e6;
+        Assert.True(detector.ScoreAnomalies(longer)[window] > 3);
     }
 }

@@ -626,7 +626,7 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
     {
         // The native core treats its input as ONE series, so a [B, L, F] batch is forecast row by row: one forecast
         // per row, each equal to that row's forecast alone (#3004 item 5).
-        if (_useNativeMode && historicalData is not null && historicalData.Rank == 3 && historicalData.Shape[0] > 1)
+        if (_useNativeMode && historicalData.Rank == 3 && historicalData.Shape[0] > 1)
             return PredictEachRow(historicalData, row => ForecastCore(row, quantiles));
 
         var output = _useNativeMode ? ForecastNative(historicalData) : ForecastOnnx(historicalData);

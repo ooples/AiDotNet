@@ -102,6 +102,11 @@ public class AcousticToxicityDetector<T> : AudioSafetyModuleBase<T>
         var centroids = Join(centroidParts);
         var pitches = Join(pitchParts);
 
+        // The cues are prosodic, so they are only scored on speech: without voiced (pitched) frames there is no voice
+        // to be aggressive. Broadband noise saturates the spectral and speech-rate cues (centroid near 4 kHz, ZCR
+        // 0.5) and white noise used to be reported as a violent threat.
+        if (!SafetyTensorOps<T>.IsVoiced(pitches.Length, energies.Length)) return findings;
+
         // Feature 1: Energy dynamics (30%) — shouting/aggression has high and variable energy
         T energyScore = ComputeEnergyAggressionScore(energies);
 

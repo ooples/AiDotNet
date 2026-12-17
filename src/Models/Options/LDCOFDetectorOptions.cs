@@ -1,3 +1,5 @@
+using AiDotNet.Attributes;
+
 namespace AiDotNet.Models.Options;
 
 /// <summary>
@@ -26,12 +28,14 @@ public class LDCOFDetectorOptions : ModelOptions
     /// Gets or sets the fraction of the points the large clusters hold together (He et al.'s alpha), in (0, 1].
     /// Default is 0.9.
     /// </summary>
+    [PaperDefault(0.9, Source = "He, Xu and Deng 2003, Sec. 5 (the large/small split LDCOF adopts): alpha = 90%")]
     public double Alpha { get; set; } = 0.9;
 
     /// <summary>
     /// Gets or sets the size ratio |C_b| / |C_(b+1)| between consecutive clusters (sorted by size) that marks the
     /// boundary between large and small clusters (He et al.'s beta); at least 1. Default is 5.
     /// </summary>
+    [PaperDefault(5.0, Source = "He, Xu and Deng 2003, Sec. 5 (the large/small split LDCOF adopts): beta = 5")]
     public double Beta { get; set; } = 5;
 
     /// <summary>
