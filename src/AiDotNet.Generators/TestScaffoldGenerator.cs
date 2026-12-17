@@ -971,6 +971,19 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
     private static readonly System.Collections.Generic.HashSet<string> HeavyTimeoutTestClassNames =
         new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal)
     {
+        // GRADUATION (#1622). Every class below now runs with a bounded CI fixture (see its constructor
+        // branch), so the tag is the only thing still keeping it out of the PR gate. Seventeen classes were
+        // measured on two consecutive green nightly runs of this lane (49225383864 on 2026-12-14 and
+        // 49476955750 on 2026-12-15, ubuntu-latest, one class per process): KimiVL, KimiVLThinking, TrOCR,
+        // MiniGPTv2, MiniGPT4, LLaVANeuralNetwork, MPLUGOwl2, MPLUGOwl3, Llama32Vision, MemFlow,
+        // LegalBERTNER, DocPedia, MedSAM, MetaCLIP, InternViT, IDEFICS and InternVideo2 all passed every
+        // test, with the slowest single test at 9 s and the slowest whole class at 20 s against the PR
+        // gate's 120 s [Fact(Timeout)]. They were removed from this set and run in the default lane again,
+        // with unchanged fixtures, iteration counts and timeouts; the per-entry notes below record why each
+        // was tagged at paper scale. The entries that remain were not graduated because their slowest test
+        // reached 22-143 s in the same runs (KMaXDeepLab, MiDaS, LXMERT, CascadeRCNN, MaskDINO, OMGSeg,
+        // MelBandRoFormer) or because those runs did not report them (METER, MedSAM2, LISA).
+        // HeavyTimeoutScalingExecutorTests.GraduatedGeneratedClasses_CarryNoHeavyTimeoutTrait pins the list.
         // KimiVL / KimiVLThinking (Kimi-VL, Moonshot 2025): 16B-parameter Mixture-of-Experts VLM (2B active) at its paper
         // defaults (MoonViT encoder + MoE reasoning LM). Verified locally on the CI-matched serial J-M
         // shard: it OOM-crashes the 16 GB testhost during the warm-up forward at DenseLayer.EnsureInitialized,
@@ -978,12 +991,12 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         // cannot save it — 16B weights are ~64 GB even at fp32 — so it runs in the nightly HeavyTimeout lane
         // at full paper scale. The model defaults stay 16B and fully user-customizable; only the default-gate test defers.
         // KimiVLThinking is the same 16B MoE backbone with a reasoning head — same OOM profile, same deferral.
-        "KimiVL", "KimiVLThinking",
+        // Graduated to the PR gate (#1622); see the note at the top of this set.
         // TrOCR at paper scale: greedy decoding re-runs the whole decoder stack over the growing sequence at every
         // step (no KV cache), and random weights rarely emit end-of-sequence, so every Predict decodes to
         // MaxSequenceLength. Even ParameterCount_IsPositive, which predicts once to size the lazy layers, timed out
         // at 120 s in double and in float (measured), after the output projection was cut to the last position.
-        "TrOCR",
+        // Graduated to the PR gate (#1622); see the note at the top of this set.
         // CascadeRCNN (Cai & Vasconcelos 2018) at paper scale: 1000 proposals through three 12544x1024 stages on
         // ResNet-50/FPN, every stage on the tape. Measured alone on the 26-test class: 38.6 GB in double (killed
         // the ~16 GB shard-C runner). The bin-major RoIAlign cut it to 27.2 GB; float cut the double run to
@@ -997,7 +1010,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         // footprint but the decoder weights still exceed 16 GB at fp32, so they match MiniGPTv2's OOM and are
         // deferred to the nightly HeavyTimeout lane too. (MPLUGDocOwl1.5 stays FLOAT — it verified 26/26 in
         // isolation, so its default LM config fits fp32; these do not.) Llama32Vision is 90B — never fits.
-        "MiniGPTv2", "MiniGPT4", "LLaVANeuralNetwork", "MPLUGOwl2", "MPLUGOwl3", "Llama32Vision",
+        // Graduated to the PR gate (#1622); see the note at the top of this set.
         // #1789 J-M foundation classes that OOM on nearly every method even at <float> (verified in the local
         // CI-matched serial run: each failed 12-24 of its ~26 methods with OutOfMemoryException, no testhost
         // crash). Their paper-scale encoders/decoders exceed 16 GB at fp32, so float cannot rescue them and a
@@ -1013,9 +1026,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         // k-means-attention memorization task overran even the fp32 blame-hang). A CI-smoke constructorExpr
         // could rescue several, but that per-model work is deferred; for now they run at full scale in the
         // nightly HeavyTimeout lane. Paper defaults intact and user-customizable.
-        "MemFlow", "LegalBERTNER", "KMaXDeepLab",
+        "KMaXDeepLab", // MemFlow and LegalBERTNER graduated (#1622).
         // Generated A-M shard foundation-scale training timeouts (#1719): DPT-Large depth, 768-dim VLMs.
-        "MiDaS", "METER", "DocPedia", "LXMERT",
+        "MiDaS", "METER", "LXMERT", // DocPedia graduated (#1622).
         // Shard M MedS-Meta. These three exhausted the float -> cap -> shrink ladder, each rung
         // measured rather than assumed:
         //   float  - all three already emit as <base>TestBase<float> via the A-Z shard rule.
@@ -1031,7 +1044,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         //            so the shrink cannot currently be applied from the generator.
         // Excluded from PR shards under the same rule as the entries above; they continue to run
         // nightly, where the 45-minute job cap does not apply.
-        "MedSAM", "MedSAM2", "MetaCLIP",
+        "MedSAM2", // MedSAM and MetaCLIP graduated (#1622).
         // MelBandRoFormer: same ladder, same outcome. It is already <float> and already receives
         // MoreDataShort/LongIterations and MoreDataTolerance from its audio family branch, so
         // HeavyTrainingTimeoutClassNames would re-emit those members and fail the build with CS0102 — the
@@ -1048,11 +1061,11 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         // patch tokens through 48 layers of 3200-dim O(n^2) attention inherently exceeds the 120s per-test
         // timeout — genuine foundation-scale compute, not a correctness bug (gradients flow; the ViT stack
         // is paper-faithful). Runs in the nightly heavy lane.
-        "InternViT",
+        // Graduated to the PR gate (#1622); see the note at the top of this set.
         // #1719 follow-up (#1694 endgame): verified-genuine foundation-scale OOM/120s-timeout on the gate
         // box — 9B-class generative VLM (same family as LXMERT/METER/SmolVLM). The gradients DO flow;
         // the footprint simply exceeds the runner, so it runs in the nightly heavy lane.
-        "IDEFICS",
+        // Graduated to the PR gate (#1622); see the note at the top of this set.
         // MusicFlamingo was listed here too, and should not have been. It never timed out: it failed
         // FAST (11 s and 23 s) with the loss moving the wrong way, because the model built its AdamW
         // bare and so trained at AdamW's 1e-3 default instead of the 1e-4 its own options declared —
@@ -1074,7 +1087,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         // InternVideo2: foundation-scale video-understanding transformer. Training OOMs the 16 GB runner
         // (verified: System.OutOfMemoryException in TensorAllocator.RentUninitialized during the train
         // step) — the activation/gradient footprint, not a correctness bug. Same heavy lane.
-        "InternVideo2",
+        // Graduated to the PR gate (#1622); see the note at the top of this set.
         // TortoiseTTS now uses all five native components at explicit smoke dimensions.
         // Its generated invariants run in the default PR lane; released dimensions remain unchanged.
         // FastSpeech and FastSpeech2 were listed beside TortoiseTTS and never belonged: they are not
@@ -16468,7 +16481,8 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     // (reference nn.init.zeros_), so its untrained denoiser predicts a constant whatever the condition.
                     if (model.ClassName is "E2TTS" or "F5TTS" or "ProDiff")
                         sb.AppendLine("    protected override int InputSensitivityWarmUpSteps => 2;");
-                    int memorizationSteps = model.ClassName is "E2TTS" or "F5TTS" ? E2TtsMemorizationIterations
+                    int memorizationSteps = model.ClassName is "E2TTS" or "F5TTS" ? E2TtsMemorizationIterations
+
                         : naturalSpeechWarmup || model.ClassName == "NonAttentiveTacotron" ? PastWarmupTtsIterations
 
                         // VoiceFlow trains at its reference 5e-5 and fell 5.4866 -> 5.4382 (0.88 %) in one step.
