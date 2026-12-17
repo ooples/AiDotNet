@@ -327,7 +327,7 @@ public partial class NHiTSFinance<T> : ForecastingModelBase<T>
         {
             Layers.AddRange(LayerHelper<T>.CreateDefaultNHiTSLayers(
                 Architecture, _lookbackWindow, _forecastHorizon, _numStacks,
-                _numBlocksPerStack, _hiddenSize, _numHiddenLayers, _dropout));
+                _numBlocksPerStack, _hiddenSize, _numHiddenLayers, _dropout, _poolingKernelSizes));
 
             ExtractLayerReferences();
         }

@@ -157,4 +157,27 @@ public class ForecasterRevInIssue3099Tests
         Assert.Equal(expected.Length, actual.Length);
         for (int t = 0; t < expected.Length; t++) Assert.Equal(expected[t], actual[t], 12);
     }
+
+    /// <summary>Issue #3099 item 7: each stack's knot count comes from the configured PoolingKernelSizes (H / kernel).</summary>
+    [Fact]
+    public void NHiTS_KnotCounts_FollowTheConfiguredKernelSizes()
+    {
+        var model = new AiDotNet.Finance.Forecasting.Neural.NHiTSFinance<double>(Arch(), new NHiTSOptions<double>
+        {
+            LookbackWindow = 16, ForecastHorizon = 4, NumStacks = 2, PoolingKernelSizes = new[] { 2, 1 }, HiddenLayerSize = 4,
+            NumHiddenLayers = 1, DropoutRate = 0, Seed = 3,
+        });
+        model.SetTrainingMode(false);
+        Assert.Equal(4, model.Predict(Window(S)).Shape[^1]);
+        var stacks = (System.Collections.IList)(typeof(AiDotNet.Finance.Forecasting.Neural.NHiTSFinance<double>)
+            .GetField("_stackBlocks", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+            ?.GetValue(model) ?? throw new InvalidOperationException("_stackBlocks"));
+        for (int stack = 0; stack < 2; stack++)
+        {
+            var block = (System.Collections.IList)(((System.Collections.IList)(stacks[stack] ?? throw new InvalidOperationException()))[0]
+                ?? throw new InvalidOperationException());
+            var head = (AiDotNet.Interfaces.ILayer<double>)(block[block.Count - 1] ?? throw new InvalidOperationException());
+            Assert.Equal(stack == 0 ? 2 : 4, head.GetOutputShape()[^1]);
+        }
+    }
 }

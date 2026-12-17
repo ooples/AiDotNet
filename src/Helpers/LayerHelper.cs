@@ -13139,6 +13139,8 @@ public static partial class LayerHelper<T>
     /// <param name="hiddenSize">Size of hidden layers in blocks. Default: 512.</param>
     /// <param name="numHiddenLayers">Number of hidden layers per block. Default: 2.</param>
     /// <param name="dropout">Dropout rate for regularization. Default: 0.1.</param>
+    /// <param name="poolingKernelSizes">Each stack's pooling kernel, which also sets its knot count
+    /// (forecastHorizon / kernel); null uses {8, 4, 1}, the NHiTSOptions default. Stacks past the list use 1.</param>
     /// <returns>Sequence of layers implementing the N-HiTS architecture.</returns>
     /// <remarks>
     /// <para>
@@ -13164,18 +13166,22 @@ public static partial class LayerHelper<T>
         int numBlocksPerStack = 1,
         int hiddenSize = 512,
         int numHiddenLayers = 2,
-        double dropout = 0.1)
+        double dropout = 0.1,
+        int[]? poolingKernelSizes = null)
     {
         // Validate parameters
         if (lookbackWindow < 1)
             throw new ArgumentOutOfRangeException(nameof(lookbackWindow), "Lookback window must be at least 1.");
         if (forecastHorizon < 1)
             throw new ArgumentOutOfRangeException(nameof(forecastHorizon), "Forecast horizon must be at least 1.");
+        if (poolingKernelSizes is not null && poolingKernelSizes.Any(k => k < 1))
+            throw new ArgumentOutOfRangeException(nameof(poolingKernelSizes), "Pooling kernel sizes must be at least 1.");
         if (numStacks < 1)
             throw new ArgumentOutOfRangeException(nameof(numStacks), "Number of stacks must be at least 1.");
 
-        // N-HiTS uses different pooling kernel sizes for each stack
-        int[] defaultKernelSizes = new[] { 8, 4, 1 };
+        // N-HiTS pools each stack with its own kernel and sizes its knots from it (the stack's expressiveness ratio);
+        // NHiTSOptions.PoolingKernelSizes' default {8, 4, 1} when none is given, and 1 for stacks past the list.
+        int[] defaultKernelSizes = poolingKernelSizes is { Length: > 0 } ? poolingKernelSizes : new[] { 8, 4, 1 };
 
         for (int stack = 0; stack < numStacks; stack++)
         {
