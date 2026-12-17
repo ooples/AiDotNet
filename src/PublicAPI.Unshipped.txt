@@ -28563,3 +28563,4 @@ override AiDotNet.Document.DocumentNeuralNetworkBase<T>.ForwardForTraining(AiDot
 AiDotNet.NeuralNetworks.Layers.LayoutEmbeddingLayer<T>.LayoutEmbeddingLayer(int vocabSize = 30522, int hiddenDim = 768, int maxSequenceLength = 512, int maxPosition2D = 1024, bool includeTokens = true, int coordinateSize = 0) -> void
 AiDotNet.NeuralNetworks.Layers.LayoutEmbeddingLayer<T>.CoordinateSize.get -> int
 AiDotNet.Document.LayoutAware.LayoutLMv3<T>.EncodeMultimodal(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! textRows, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! documentImage) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.ComputerVision.Detection.TextDetection.CRAFT<T>.SetTrainingMode(bool training) -> void

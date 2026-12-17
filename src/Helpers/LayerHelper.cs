@@ -9872,7 +9872,7 @@ public static partial class LayerHelper<T>
 
         // Spatial-aware self-attention: the 1-D relative-position, x and y bucket tables shared by every layer.
         foreach (var table in AiDotNet.Document.LayoutAware.LayoutSpatialAttentionBias.CreateTables<T>(numHeads))
-            yield return table;
+            yield return LayerGraphContract.FromExternalInput(table); // bucket indices, not the previous layer's output
 
         // Transformer encoder layers (unified for text and image)
         for (int i = 0; i < numLayers; i++)
@@ -10366,7 +10366,7 @@ public static partial class LayerHelper<T>
         // Spatial-aware self-attention (Xu et al. 2021, Sec. 2.1): the 1-D relative-position, x and y bucket tables,
         // shared by every encoder layer. LayoutLMv2 runs them; a sequential walk never reaches them.
         foreach (var table in AiDotNet.Document.LayoutAware.LayoutSpatialAttentionBias.CreateTables<T>(numHeads))
-            yield return table;
+            yield return LayerGraphContract.FromExternalInput(table); // bucket indices, not the previous layer's output
 
         // === MULTI-MODAL TRANSFORMER ENCODER ===
 
