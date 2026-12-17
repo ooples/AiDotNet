@@ -366,43 +366,42 @@ public partial class MVDreamModel<T> : ThreeDDiffusionModelBase<T>
 
         // Set up scheduler
         Scheduler.SetTimesteps(numInferenceSteps);
+        latents = ScaleInitialNoise(latents);
 
         // Denoising loop with multi-view attention
         foreach (var timestep in Scheduler.Timesteps)
         {
-            // Text conditioning per view; the camera enters through the time embedding
-            var combinedConditions = new Tensor<T>[numViews];
-            for (int v = 0; v < numViews; v++)
+            latents = DenoiseStep(latents, timestep, modelInput =>
             {
-                combinedConditions[v] = promptEmbedding;
-            }
-
-            Tensor<T> noisePrediction;
-
-            if (negativeEmbedding != null && guidanceScale > 1.0)
-            {
-                // CFG with multi-view
-                var condPred = _multiViewUNet.PredictNoiseMultiView(latents, timestep, combinedConditions, cameraEmbeddings);
-
-                var negConditions = new Tensor<T>[numViews];
+                // Text conditioning per view; the camera enters through the time embedding
+                var combinedConditions = new Tensor<T>[numViews];
                 for (int v = 0; v < numViews; v++)
                 {
-                    negConditions[v] = negativeEmbedding;
+                    combinedConditions[v] = promptEmbedding;
                 }
-                var uncondPred = _multiViewUNet.PredictNoiseMultiView(latents, timestep, negConditions, cameraEmbeddings);
 
-                noisePrediction = ApplyGuidance(uncondPred, condPred, guidanceScale);
-            }
-            else
-            {
-                noisePrediction = _multiViewUNet.PredictNoiseMultiView(latents, timestep, combinedConditions, cameraEmbeddings);
-            }
+                Tensor<T> noisePrediction;
 
-            // Scheduler step
-            var latentVector = latents.ToVector();
-            var noiseVector = noisePrediction.ToVector();
-            latentVector = Scheduler.Step(noiseVector, timestep, latentVector, NumOps.Zero);
-            latents = new Tensor<T>(latentShape, latentVector);
+                if (negativeEmbedding != null && guidanceScale > 1.0)
+                {
+                    // CFG with multi-view
+                    var condPred = _multiViewUNet.PredictNoiseMultiView(modelInput, timestep, combinedConditions, cameraEmbeddings);
+
+                    var negConditions = new Tensor<T>[numViews];
+                    for (int v = 0; v < numViews; v++)
+                    {
+                        negConditions[v] = negativeEmbedding;
+                    }
+                    var uncondPred = _multiViewUNet.PredictNoiseMultiView(modelInput, timestep, negConditions, cameraEmbeddings);
+
+                    noisePrediction = ApplyGuidance(uncondPred, condPred, guidanceScale);
+                }
+                else
+                {
+                    noisePrediction = _multiViewUNet.PredictNoiseMultiView(modelInput, timestep, combinedConditions, cameraEmbeddings);
+                }
+                return noisePrediction;
+            });
         }
 
         // Decode each view (unscale latent before VAE decoding)
@@ -501,23 +500,22 @@ public partial class MVDreamModel<T> : ThreeDDiffusionModelBase<T>
 
         // Set up scheduler
         Scheduler.SetTimesteps(numInferenceSteps);
+        latents = ScaleInitialNoise(latents);
 
         // Denoising loop
         foreach (var timestep in Scheduler.Timesteps)
         {
-            var combinedConditions = new Tensor<T>[numViews];
-            for (int v = 0; v < numViews; v++)
+            latents = DenoiseStep(latents, timestep, modelInput =>
             {
-                combinedConditions[v] = imageCondition;
-            }
+                var combinedConditions = new Tensor<T>[numViews];
+                for (int v = 0; v < numViews; v++)
+                {
+                    combinedConditions[v] = imageCondition;
+                }
 
-            var noisePrediction = _multiViewUNet.PredictNoiseMultiView(latents, timestep, combinedConditions, cameraEmbeddings);
-
-            // Scheduler step (skip first view which is fixed)
-            var latentVector = latents.ToVector();
-            var noiseVector = noisePrediction.ToVector();
-            latentVector = Scheduler.Step(noiseVector, timestep, latentVector, NumOps.Zero);
-            latents = new Tensor<T>(latentShape, latentVector);
+                var noisePrediction = _multiViewUNet.PredictNoiseMultiView(modelInput, timestep, combinedConditions, cameraEmbeddings);
+                return noisePrediction;
+            });
 
             // Restore input view
             SetView(latents, 0, _imageVAE.ScaleLatent(imageLatent));

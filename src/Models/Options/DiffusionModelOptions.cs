@@ -330,4 +330,21 @@ public class DiffusionModelOptions<T> : ModelOptions
     /// do a whole denoising step as one batched job instead of hundreds of tiny ones.</para>
     /// </remarks>
     public bool UseGpuExecutionGraph { get; set; } = false;
+
+    /// <summary>
+    /// The noise process these options describe (training timesteps, beta schedule and range, sample clipping and
+    /// prediction type) as a scheduler configuration, so a model's default scheduler samples the same process its
+    /// options train.
+    /// </summary>
+    internal AiDotNet.Diffusion.Schedulers.SchedulerConfig<T> CreateSchedulerConfig()
+    {
+        var ops = MathHelper.GetNumericOperations<T>();
+        return new AiDotNet.Diffusion.Schedulers.SchedulerConfig<T>(
+            trainTimesteps: TrainTimesteps,
+            betaStart: ops.FromDouble(BetaStart),
+            betaEnd: ops.FromDouble(BetaEnd),
+            betaSchedule: BetaSchedule,
+            clipSample: ClipSample,
+            predictionType: PredictionType);
+    }
 }

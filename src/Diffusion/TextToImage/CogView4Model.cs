@@ -175,14 +175,9 @@ public partial class CogView4Model<T> : LatentDiffusionModelBase<T>
         IConditioningModule<T>? conditioner = null,
         int? seed = null)
         : base(
-            options ?? new DiffusionModelOptions<T>
-            {
-                TrainTimesteps = 1000,
-                BetaStart = 0.0001,
-                BetaEnd = 0.02,
-                BetaSchedule = BetaSchedule.Linear
-            },
-            scheduler ?? new DDIMScheduler<T>(SchedulerConfig<T>.CreateStableDiffusion()),
+            options ?? CreateDefaultOptions(),
+            // CogView4-6B samples a rectified flow with velocity prediction (FlowMatchEulerDiscreteScheduler).
+            scheduler ?? new FlowMatchingScheduler<T>((options ?? CreateDefaultOptions()).CreateSchedulerConfig()),
             architecture)
     {
         _conditioner = conditioner;
@@ -311,4 +306,16 @@ public partial class CogView4Model<T> : LatentDiffusionModelBase<T>
     }
 
     #endregion
+
+    /// <summary>
+    /// CogView4's noise process (THUDM/CogView4-6B): a rectified flow over 1000 steps with velocity prediction.
+    /// </summary>
+    private static DiffusionModelOptions<T> CreateDefaultOptions() => new DiffusionModelOptions<T>
+        {
+            TrainTimesteps = 1000,
+            BetaStart = 0.0001,
+            BetaEnd = 0.02,
+            BetaSchedule = BetaSchedule.Linear,
+            PredictionType = DiffusionPredictionType.VPrediction
+        };
 }

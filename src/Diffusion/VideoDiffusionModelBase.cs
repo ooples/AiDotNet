@@ -163,13 +163,19 @@ public abstract partial class VideoDiffusionModelBase<T> : LatentDiffusionModelB
             latents = NoiseImageLatentIntoEveryFrame(latents, imageEmbedding, Scheduler.Timesteps[0]);
             latents = ReplaceFirstLatentFrame(latents, imageEmbedding);
         }
+        else
+        {
+            // Sigma-space schedulers start from noise of standard deviation sigma_max
+            latents = ScaleInitialNoise(latents);
+        }
 
         // Denoising loop with temporal conditioning
         foreach (var timestep in Scheduler.Timesteps)
         {
+            var modelInput = ScaleModelInputForStep(latents, timestep);
             // Predict noise for all frames conditioned on image and motion
             var noisePrediction = PredictVideoNoise(
-                latents,
+                modelInput,
                 timestep,
                 imageEmbedding,
                 motionEmbedding);
@@ -232,24 +238,26 @@ public abstract partial class VideoDiffusionModelBase<T> : LatentDiffusionModelB
         var rng = CreateInferenceRng(seed);
         var latents = DiffusionNoiseHelper<T>.SampleGaussian(videoLatentShape, rng);
 
-        // Set up scheduler
+        // Set up scheduler; sigma-space schedulers start from noise of standard deviation sigma_max
         Scheduler.SetTimesteps(numInferenceSteps);
+        latents = ScaleInitialNoise(latents);
 
         // Denoising loop
         foreach (var timestep in Scheduler.Timesteps)
         {
+            var modelInput = ScaleModelInputForStep(latents, timestep);
             Tensor<T> noisePrediction;
 
             if (useCFG && negativeEmbedding != null)
             {
                 // Classifier-free guidance
-                var condPred = PredictVideoNoiseWithText(latents, timestep, promptEmbedding);
-                var uncondPred = PredictVideoNoiseWithText(latents, timestep, negativeEmbedding);
+                var condPred = PredictVideoNoiseWithText(modelInput, timestep, promptEmbedding);
+                var uncondPred = PredictVideoNoiseWithText(modelInput, timestep, negativeEmbedding);
                 noisePrediction = ApplyGuidanceVideo(uncondPred, condPred, guidanceScale);
             }
             else
             {
-                noisePrediction = PredictVideoNoiseWithText(latents, timestep, promptEmbedding);
+                noisePrediction = PredictVideoNoiseWithText(modelInput, timestep, promptEmbedding);
             }
 
             // Scheduler step
@@ -312,17 +320,18 @@ public abstract partial class VideoDiffusionModelBase<T> : LatentDiffusionModelB
         // Denoising loop (starting from startStep)
         foreach (var timestep in Scheduler.Timesteps.Skip(startStep))
         {
+            var modelInput = ScaleModelInputForStep(latents, timestep);
             Tensor<T> noisePrediction;
 
             if (useCFG && negativeEmbedding != null)
             {
-                var condPred = PredictVideoNoiseWithText(latents, timestep, promptEmbedding);
-                var uncondPred = PredictVideoNoiseWithText(latents, timestep, negativeEmbedding);
+                var condPred = PredictVideoNoiseWithText(modelInput, timestep, promptEmbedding);
+                var uncondPred = PredictVideoNoiseWithText(modelInput, timestep, negativeEmbedding);
                 noisePrediction = ApplyGuidanceVideo(uncondPred, condPred, guidanceScale);
             }
             else
             {
-                noisePrediction = PredictVideoNoiseWithText(latents, timestep, promptEmbedding);
+                noisePrediction = PredictVideoNoiseWithText(modelInput, timestep, promptEmbedding);
             }
 
             latents = SchedulerStepVideo(latents, noisePrediction, timestep);
@@ -536,7 +545,8 @@ public abstract partial class VideoDiffusionModelBase<T> : LatentDiffusionModelB
                 $"latents [{string.Join(", ", shape)}].", nameof(imageLatent));
         var image = Engine.TensorBroadcastTo(
             Engine.Reshape(imageLatent.Contiguous(), new[] { shape[0], 1, shape[2], shape[3], shape[4] }), shape).Contiguous();
-        return new Tensor<T>(shape, Scheduler.AddNoise(image.ToVector(), noise.Contiguous().ToVector(), timestep));
+        return new Tensor<T>(shape, ToSchedulerSampleSpace(
+            Scheduler.AddNoise(image.ToVector(), noise.Contiguous().ToVector(), timestep), timestep));
     }
 
     /// <summary>
@@ -772,9 +782,9 @@ public abstract partial class VideoDiffusionModelBase<T> : LatentDiffusionModelB
     /// <returns>Noisy latents.</returns>
     protected virtual Tensor<T> AddNoiseToVideoLatents(Tensor<T> latents, int timestep, Random rng)
     {
+        // In the scheduler's sampling coordinates (x0 + sigma eps for sigma-space schedulers)
         var noise = DiffusionNoiseHelper<T>.SampleGaussian(latents._shape, rng);
-        var noisyLatents = Scheduler.AddNoise(latents.ToVector(), noise.ToVector(), timestep);
-        return new Tensor<T>(latents._shape, noisyLatents);
+        return NoiseToTimestep(latents, noise, timestep);
     }
 
     /// <summary>

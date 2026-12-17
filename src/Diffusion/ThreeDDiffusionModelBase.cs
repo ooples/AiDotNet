@@ -132,28 +132,27 @@ public abstract partial class ThreeDDiffusionModelBase<T> : LatentDiffusionModel
 
         // Set up scheduler
         Scheduler.SetTimesteps(numInferenceSteps);
+        points = ScaleInitialNoise(points);
 
         // Denoising loop
         foreach (var timestep in Scheduler.Timesteps)
         {
-            Tensor<T> noisePrediction;
-
-            if (useCFG && negativeEmbedding != null)
+            points = DenoiseStep(points, timestep, modelInput =>
             {
-                var condPred = PredictPointCloudNoise(points, timestep, promptEmbedding);
-                var uncondPred = PredictPointCloudNoise(points, timestep, negativeEmbedding);
-                noisePrediction = ApplyGuidance(uncondPred, condPred, guidanceScale);
-            }
-            else
-            {
-                noisePrediction = PredictPointCloudNoise(points, timestep, promptEmbedding);
-            }
+                Tensor<T> noisePrediction;
 
-            // Scheduler step
-            var pointVector = points.ToVector();
-            var noiseVector = noisePrediction.ToVector();
-            pointVector = Scheduler.Step(noiseVector, timestep, pointVector, NumOps.Zero);
-            points = new Tensor<T>(pointCloudShape, pointVector);
+                if (useCFG && negativeEmbedding != null)
+                {
+                    var condPred = PredictPointCloudNoise(modelInput, timestep, promptEmbedding);
+                    var uncondPred = PredictPointCloudNoise(modelInput, timestep, negativeEmbedding);
+                    noisePrediction = ApplyGuidance(uncondPred, condPred, guidanceScale);
+                }
+                else
+                {
+                    noisePrediction = PredictPointCloudNoise(modelInput, timestep, promptEmbedding);
+                }
+                return noisePrediction;
+            });
         }
 
         // Normalize point cloud to coordinate scale
@@ -235,17 +234,17 @@ public abstract partial class ThreeDDiffusionModelBase<T> : LatentDiffusionModel
 
             // Set up scheduler
             Scheduler.SetTimesteps(numInferenceSteps);
+            latents = ScaleInitialNoise(latents);
 
             // Denoising loop with view conditioning
             foreach (var timestep in Scheduler.Timesteps)
             {
-                var noisePrediction = PredictNovelViewNoise(
-                    latents, timestep, imageLatent, viewEmbedding, guidanceScale);
-
-                var latentVector = latents.ToVector();
-                var noiseVector = noisePrediction.ToVector();
-                latentVector = Scheduler.Step(noiseVector, timestep, latentVector, NumOps.Zero);
-                latents = new Tensor<T>(imageLatent._shape, latentVector);
+                latents = DenoiseStep(latents, timestep, modelInput =>
+                {
+                    var noisePrediction = PredictNovelViewNoise(
+                        modelInput, timestep, imageLatent, viewEmbedding, guidanceScale);
+                    return noisePrediction;
+                });
             }
 
             novelViews[v] = DecodeFromLatent(latents);
@@ -332,16 +331,16 @@ public abstract partial class ThreeDDiffusionModelBase<T> : LatentDiffusionModel
 
         // Set up scheduler
         Scheduler.SetTimesteps(numInferenceSteps);
+        colors = ScaleInitialNoise(colors);
 
         // Denoising loop for colors conditioned on points
         foreach (var timestep in Scheduler.Timesteps)
         {
-            var noisePrediction = PredictColorNoise(colors, timestep, pointCloud, promptEmbedding);
-
-            var colorVector = colors.ToVector();
-            var noiseVector = noisePrediction.ToVector();
-            colorVector = Scheduler.Step(noiseVector, timestep, colorVector, NumOps.Zero);
-            colors = new Tensor<T>(colorShape, colorVector);
+            colors = DenoiseStep(colors, timestep, modelInput =>
+            {
+                var noisePrediction = PredictColorNoise(modelInput, timestep, pointCloud, promptEmbedding);
+                return noisePrediction;
+            });
         }
 
         // Normalize colors to [0, 1]

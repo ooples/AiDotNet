@@ -138,14 +138,9 @@ public partial class KolorsModel<T> : LatentDiffusionModelBase<T>
         IConditioningModule<T>? conditioner = null,
         int? seed = null)
         : base(
-            options ?? new DiffusionModelOptions<T>
-            {
-                TrainTimesteps = 1000,
-                BetaStart = 0.00085,
-                BetaEnd = 0.012,
-                BetaSchedule = BetaSchedule.ScaledLinear
-            },
-            scheduler ?? new EulerDiscreteScheduler<T>(SchedulerConfig<T>.CreateStableDiffusion()),
+            options ?? CreateDefaultOptions(),
+            // Kolors-diffusers: Euler over 1100 training timesteps, scaled-linear betas 0.00085 to 0.014, epsilon.
+            scheduler ?? new EulerDiscreteScheduler<T>((options ?? CreateDefaultOptions()).CreateSchedulerConfig()),
             architecture)
     {
         _conditioner = conditioner;
@@ -243,4 +238,16 @@ public partial class KolorsModel<T> : LatentDiffusionModelBase<T>
     }
 
     #endregion
+
+    /// <summary>
+    /// Kolors' noise process (Kwai-Kolors/Kolors-diffusers): scaled-linear betas 0.00085 to 0.014 over 1100 steps, epsilon prediction.
+    /// </summary>
+    private static DiffusionModelOptions<T> CreateDefaultOptions() => new DiffusionModelOptions<T>
+        {
+            TrainTimesteps = 1100,
+            BetaStart = 0.00085,
+            BetaEnd = 0.014,
+            BetaSchedule = BetaSchedule.ScaledLinear,
+            PredictionType = DiffusionPredictionType.Epsilon
+        };
 }

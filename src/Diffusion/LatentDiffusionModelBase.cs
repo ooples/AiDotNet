@@ -716,18 +716,16 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         var rng = CreateInferenceRng(seed);
         var latents = SampleNoiseTensor(latentShape, rng);
         Scheduler.SetTimesteps(numInferenceSteps);
+        latents = ScaleInitialNoise(latents);
 
         foreach (var timestep in Scheduler.Timesteps)
         {
-            var noisePrediction = negativeEmbedding != null
+            latents = DenoiseStep(latents, timestep, modelInput => negativeEmbedding != null
                 ? ApplyGuidance(
-                    predictNoise(latents, timestep, negativeEmbedding),
-                    predictNoise(latents, timestep, promptEmbedding),
+                    predictNoise(modelInput, timestep, negativeEmbedding),
+                    predictNoise(modelInput, timestep, promptEmbedding),
                     effectiveGuidanceScale)
-                : predictNoise(latents, timestep, promptEmbedding);
-
-            var latentVector = Scheduler.Step(noisePrediction.ToVector(), timestep, latents.ToVector(), NumOps.Zero);
-            latents = new Tensor<T>(latentShape, latentVector);
+                : predictNoise(modelInput, timestep, promptEmbedding));
         }
 
         return DecodeFromLatent(latents);

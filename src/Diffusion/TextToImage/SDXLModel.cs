@@ -577,28 +577,27 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
 
             // Set up scheduler
             Scheduler.SetTimesteps(numInferenceSteps);
+            latents = ScaleInitialNoise(latents);
 
             // Denoising loop
             foreach (var timestep in Scheduler.Timesteps)
             {
-                Tensor<T> noisePrediction;
-
-                if (useCFG && negativeEmbedding != null)
+                latents = DenoiseStep(latents, timestep, modelInput =>
                 {
-                    var condPred = _unet.PredictNoiseWithAddedTimeEmbedding(latents, timestep, promptEmbedding, promptAdded);
-                    var uncondPred = _unet.PredictNoiseWithAddedTimeEmbedding(latents, timestep, negativeEmbedding, negativeAdded);
-                    noisePrediction = ApplyGuidance(uncondPred, condPred, effectiveGuidanceScale);
-                }
-                else
-                {
-                    noisePrediction = _unet.PredictNoiseWithAddedTimeEmbedding(latents, timestep, promptEmbedding, promptAdded);
-                }
+                    Tensor<T> noisePrediction;
 
-                // Scheduler step
-                var latentVector = latents.ToVector();
-                var noiseVector = noisePrediction.ToVector();
-                latentVector = Scheduler.Step(noiseVector, timestep, latentVector, NumOps.Zero);
-                latents = new Tensor<T>(latentShape, latentVector);
+                    if (useCFG && negativeEmbedding != null)
+                    {
+                        var condPred = _unet.PredictNoiseWithAddedTimeEmbedding(modelInput, timestep, promptEmbedding, promptAdded);
+                        var uncondPred = _unet.PredictNoiseWithAddedTimeEmbedding(modelInput, timestep, negativeEmbedding, negativeAdded);
+                        noisePrediction = ApplyGuidance(uncondPred, condPred, effectiveGuidanceScale);
+                    }
+                    else
+                    {
+                        noisePrediction = _unet.PredictNoiseWithAddedTimeEmbedding(modelInput, timestep, promptEmbedding, promptAdded);
+                    }
+                    return noisePrediction;
+                });
             }
 
             // Decode to image
@@ -778,10 +777,12 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
         var latents = SampleNoiseTensor(latentShape, rng);
 
         Scheduler.SetTimesteps(numInferenceSteps);
+        latents = ScaleInitialNoise(latents);
 
         int stepIndex = 0;
         foreach (var timestep in Scheduler.Timesteps)
         {
+            var modelInput = ScaleModelInputForStep(latents, timestep);
             // Cancellation observed at the boundary, NOT mid-step — a half-applied
             // UNet forward would leave the scheduler in an inconsistent state.
             cancellationToken.ThrowIfCancellationRequested();
@@ -790,7 +791,7 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
             if (useCFG && negativeEmbedding != null)
             {
                 // Run conditional and unconditional UNet predictions concurrently
-                // when CFG is engaged. Both branches use identical (latents, t)
+                // when CFG is engaged. Both branches use identical (modelInput, t)
                 // inputs and differ only in the conditioning embedding, so they
                 // compete only for engine resources — for CPU engines that's a
                 // wash, but for GPU engines with separate streams the second
@@ -799,7 +800,7 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
                 // The add-embedding enters through the synchronous U-Net overload, so each prediction is dispatched
                 // to a worker and the caller of GenerateAsync is not blocked for the denoising loop. The two
                 // branches stay sequential: they share one U-Net and its activation state.
-                var stepLatents = latents;
+                var stepLatents = modelInput;
                 int stepTimestep = timestep;
                 var condPred = await System.Threading.Tasks.Task.Run(
                     () => _unet.PredictNoiseWithAddedTimeEmbedding(stepLatents, stepTimestep, promptEmbedding, promptAdded),
@@ -812,17 +813,14 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
             }
             else
             {
-                var stepLatents = latents;
+                var stepLatents = modelInput;
                 int stepTimestep = timestep;
                 noisePrediction = await System.Threading.Tasks.Task.Run(
                     () => _unet.PredictNoiseWithAddedTimeEmbedding(stepLatents, stepTimestep, promptEmbedding, promptAdded),
                     cancellationToken).ConfigureAwait(false);
             }
-
-            var latentVector = latents.ToVector();
-            var noiseVector = noisePrediction.ToVector();
-            latentVector = Scheduler.Step(noiseVector, timestep, latentVector, NumOps.Zero);
-            latents = new Tensor<T>(latentShape, latentVector);
+            latents = new Tensor<T>(latents._shape,
+                Scheduler.Step(noisePrediction.ToVector(), timestep, latents.ToVector(), NumOps.Zero));
 
             stepIndex++;
             progress?.Report(stepIndex);
@@ -894,30 +892,30 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
         var latents = SampleNoiseTensor(latentShape, rng);
 
         Scheduler.SetTimesteps(numInferenceSteps);
+        latents = ScaleInitialNoise(latents);
 
         int stepIndex = 0;
         foreach (var timestep in Scheduler.Timesteps)
         {
-            // Check at the boundary, NOT mid-step — a half-applied UNet
-            // forward would leave the scheduler in an inconsistent state.
-            cancellationToken.ThrowIfCancellationRequested();
-
-            Tensor<T> noisePrediction;
-            if (useCFG && negativeEmbedding != null)
+            latents = DenoiseStep(latents, timestep, modelInput =>
             {
-                var condPred = _unet.PredictNoiseWithAddedTimeEmbedding(latents, timestep, promptEmbedding, promptAdded);
-                var uncondPred = _unet.PredictNoiseWithAddedTimeEmbedding(latents, timestep, negativeEmbedding, negativeAdded);
-                noisePrediction = ApplyGuidance(uncondPred, condPred, effectiveGuidanceScale);
-            }
-            else
-            {
-                noisePrediction = _unet.PredictNoiseWithAddedTimeEmbedding(latents, timestep, promptEmbedding, promptAdded);
-            }
+                // Check at the boundary, NOT mid-step — a half-applied UNet
+                // forward would leave the scheduler in an inconsistent state.
+                cancellationToken.ThrowIfCancellationRequested();
 
-            var latentVector = latents.ToVector();
-            var noiseVector = noisePrediction.ToVector();
-            latentVector = Scheduler.Step(noiseVector, timestep, latentVector, NumOps.Zero);
-            latents = new Tensor<T>(latentShape, latentVector);
+                Tensor<T> noisePrediction;
+                if (useCFG && negativeEmbedding != null)
+                {
+                    var condPred = _unet.PredictNoiseWithAddedTimeEmbedding(modelInput, timestep, promptEmbedding, promptAdded);
+                    var uncondPred = _unet.PredictNoiseWithAddedTimeEmbedding(modelInput, timestep, negativeEmbedding, negativeAdded);
+                    noisePrediction = ApplyGuidance(uncondPred, condPred, effectiveGuidanceScale);
+                }
+                else
+                {
+                    noisePrediction = _unet.PredictNoiseWithAddedTimeEmbedding(modelInput, timestep, promptEmbedding, promptAdded);
+                }
+                return noisePrediction;
+            });
 
             stepIndex++;
             progress?.Report(stepIndex);
@@ -1356,31 +1354,24 @@ public class SDXLRefiner<T>
         var noise = SampleNoise(latent._shape, rng);
 
         var startTimestep = _scheduler.Timesteps.Skip(startStep).FirstOrDefault();
-        latent = AddNoiseAtTimestep(latent, noise, startTimestep);
+        latent = DiffusionSamplingSteps.NoiseToTimestep(_scheduler, latent, noise, startTimestep);
 
-        // Denoising loop (only the remaining steps)
+        // Denoising loop (only the remaining steps), in the scheduler's sampling coordinates
         foreach (var timestep in _scheduler.Timesteps.Skip(startStep))
         {
-            Tensor<T> noisePrediction;
-
-            if (promptEmbedding != null && negativeEmbedding != null)
+            latent = DiffusionSamplingSteps.DenoiseStep(_scheduler, latent, timestep, modelInput =>
             {
-                var condPred = _refinerUNet.PredictNoise(latent, timestep, promptEmbedding);
-                var uncondPred = _refinerUNet.PredictNoise(latent, timestep, negativeEmbedding);
+                if (promptEmbedding != null && negativeEmbedding != null)
+                {
+                    var condPred = _refinerUNet.PredictNoise(modelInput, timestep, promptEmbedding);
+                    var uncondPred = _refinerUNet.PredictNoise(modelInput, timestep, negativeEmbedding);
 
-                // Apply guidance (typically lower for refiner, around 5.0)
-                noisePrediction = ApplyGuidance(uncondPred, condPred, 5.0);
-            }
-            else
-            {
-                noisePrediction = _refinerUNet.PredictNoise(latent, timestep, null);
-            }
+                    // Apply guidance (typically lower for refiner, around 5.0)
+                    return ApplyGuidance(uncondPred, condPred, 5.0);
+                }
 
-            // Scheduler step
-            var latentVector = latent.ToVector();
-            var noiseVector = noisePrediction.ToVector();
-            latentVector = _scheduler.Step(noiseVector, timestep, latentVector, NumOps.Zero);
-            latent = new Tensor<T>(latent._shape, latentVector);
+                return _refinerUNet.PredictNoise(modelInput, timestep, null);
+            });
         }
 
         // Decode back to image
@@ -1399,25 +1390,6 @@ public class SDXLRefiner<T>
         SeededNoiseTensors.WriteNextGaussian(span, rng);
 
         return noise;
-    }
-
-    /// <summary>
-    /// Adds noise at a specific timestep.
-    /// </summary>
-    private Tensor<T> AddNoiseAtTimestep(Tensor<T> latent, Tensor<T> noise, int timestep)
-    {
-        // Simplified noise addition based on timestep
-        // In practice, this uses the scheduler's alpha values
-        var alpha = 1.0 - (timestep / 1000.0);
-        var sigma = Math.Sqrt(1.0 - alpha * alpha);
-
-        // result = alpha * latent + sigma * noise
-        var engine = AiDotNetEngine.Current;
-        var alphaT = NumOps.FromDouble(alpha);
-        var sigmaT = NumOps.FromDouble(sigma);
-        var scaledLatent = engine.TensorMultiplyScalar<T>(latent, alphaT);
-        var scaledNoise = engine.TensorMultiplyScalar<T>(noise, sigmaT);
-        return engine.TensorAdd<T>(scaledLatent, scaledNoise);
     }
 
     /// <summary>

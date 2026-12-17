@@ -300,35 +300,35 @@ public partial class Zero123Model<T> : LatentDiffusionModelBase<T>
 
         // Set up scheduler
         Scheduler.SetTimesteps(numInferenceSteps);
+        latents = ScaleInitialNoise(latents);
 
         // Denoising loop
         foreach (var timestep in Scheduler.Timesteps)
         {
-            // Concatenate input latent with noise latent
-            var concatenatedLatent = ConcatenateLatents(latents, inputLatent);
-
-            Tensor<T> noisePrediction;
-
-            if (effectiveGuidanceScale > 1.0)
+            latents = DenoiseStep(latents, timestep, modelInput =>
             {
-                // The unconditional branch drops both conditions, as the reference sampler does: a zero cross-attention
-                // context and a zero input-view latent.
-                var uncondLatent = ConcatenateLatents(latents, new Tensor<T>(inputLatent.Shape.ToArray()));
-                var uncondConditioning = new Tensor<T>(conditioning.Shape.ToArray());
+                // Concatenate input latent with noise latent
+                var concatenatedLatent = ConcatenateLatents(modelInput, inputLatent);
 
-                var condPred = _unet.PredictNoise(concatenatedLatent, timestep, conditioning);
-                var uncondPred = _unet.PredictNoise(uncondLatent, timestep, uncondConditioning);
-                noisePrediction = ApplyGuidance(uncondPred, condPred, effectiveGuidanceScale);
-            }
-            else
-            {
-                noisePrediction = _unet.PredictNoise(concatenatedLatent, timestep, conditioning);
-            }
+                Tensor<T> noisePrediction;
 
-            var latentVector = latents.ToVector();
-            var noiseVector = noisePrediction.ToVector();
-            latentVector = Scheduler.Step(noiseVector, timestep, latentVector, NumOps.Zero);
-            latents = new Tensor<T>(latentShape, latentVector);
+                if (effectiveGuidanceScale > 1.0)
+                {
+                    // The unconditional branch drops both conditions, as the reference sampler does: a zero cross-attention
+                    // context and a zero input-view latent.
+                    var uncondLatent = ConcatenateLatents(modelInput, new Tensor<T>(inputLatent.Shape.ToArray()));
+                    var uncondConditioning = new Tensor<T>(conditioning.Shape.ToArray());
+
+                    var condPred = _unet.PredictNoise(concatenatedLatent, timestep, conditioning);
+                    var uncondPred = _unet.PredictNoise(uncondLatent, timestep, uncondConditioning);
+                    noisePrediction = ApplyGuidance(uncondPred, condPred, effectiveGuidanceScale);
+                }
+                else
+                {
+                    noisePrediction = _unet.PredictNoise(concatenatedLatent, timestep, conditioning);
+                }
+                return noisePrediction;
+            });
         }
 
         return DecodeFromLatent(latents);
