@@ -406,4 +406,39 @@ public sealed class FinanceRoundTwoRegressionTests
             for (int d = 0; d < 8; d++)
                 Assert.Equal(focused[0, 0, d], focused[0, q, d], 8);
     }
+
+    // #2999 item 8 / #3004 item 6: two instances built from identical options with Seed = 42 forecast differently.
+    // The issue's order: build both, then forecast with each, so the second construction runs between the first
+    // model's construction and its first (lazily initialising) forward. No architecture seed, no ambient fallback:
+    // the seed comes only from the options.
+    private static void AssertSameSeedSameModel(Func<NeuralNetworkBase<double>> build, Tensor<double> window)
+    {
+        var first = build();
+        var second = build();
+        var a = first.Predict(window);
+        var b = second.Predict(window);
+        Assert.Equal(a.Length, b.Length);
+        for (int i = 0; i < a.Length; i++) Assert.Equal(a.GetFlat(i), b.GetFlat(i), 12);
+        var pa = first.GetParameters();
+        var pb = second.GetParameters();
+        Assert.Equal(pa.Length, pb.Length);
+        for (int i = 0; i < pa.Length; i++) Assert.Equal(pa[i], pb[i], 12);
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void Equal_options_seeds_give_equal_DeepFactor_ScoreGrad_MQCNN_and_NonStationaryTransformer()
+    {
+        AssertSameSeedSameModel(() => new DeepFactor<double>(Arch(1, 6), new DeepFactorOptions<double>
+            { LookbackWindow = 24, ForecastHorizon = 6, NumFactors = 3, FactorHiddenDimension = 8, LocalHiddenDimension = 4, Seed = 42 }),
+            FirstWindow(Windows(1, 24)));
+        AssertSameSeedSameModel(() => new ScoreGrad<double>(Arch(24, 4), new ScoreGradOptions<double>
+            { SequenceLength = 24, ForecastHorizon = 4, HiddenDimension = 16, NumLayers = 2, NumNoiseScales = 2, NumLangevinSteps = 4, NumSamples = 4, Seed = 42 }),
+            FirstWindow(Windows(1, 24)));
+        var history = Enumerable.Range(0, 168).Select(i => Math.Sin(2 * Math.PI * i / 24) + 2).ToArray();
+        AssertSameSeedSameModel(() => new MQCNN<double>(Arch(1, 72), new MQCNNOptions<double> { Seed = 42, DropoutRate = 0.0 }),
+            new Tensor<double>(history, new[] { 1, 168, 1 }));
+        AssertSameSeedSameModel(() => new NonStationaryTransformer<double>(Arch(7, 7),
+            new NonStationaryTransformerOptions<double> { Seed = 42, Dropout = 0.0 }), Variables(1, 1.0));
+    }
 }
