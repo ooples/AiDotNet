@@ -573,14 +573,21 @@ public partial class MusicSourceSeparator<T> : AudioNeuralNetworkBase<T>, IMusic
                 output = new Tensor<T>(kvp.Value._shape);
             }
 
-            for (int i = 0; i < output.Length && i < kvp.Value.Length; i++)
-            {
-                double val = NumOps.ToDouble(kvp.Value[i]) * volume;
-                output[i] = NumOps.Add(output[i], NumOps.FromDouble(val));
-            }
+            output = AddScaledPrefix(output, kvp.Value, volume);
         }
 
         return output ?? new Tensor<T>(separationResult.OriginalMix._shape);
+    }
+
+    /// <summary><c>output[i] + (T)((double)source[i] * volume)</c> for <c>i &lt; min(|output|, |source|)</c>, in place.</summary>
+    private Tensor<T> AddScaledPrefix(Tensor<T> output, Tensor<T> source, double volume)
+    {
+        int count = Math.Min(output.Length, source.Length);
+        var values = ConversionsHelper.ToDoubles<T>(source.ToArray().AsSpan(0, count));
+        for (int i = 0; i < count; i++) values[i] *= volume;
+        var target = output.AsWritableSpan().Slice(0, count);
+        NumOps.Add(target, ConversionsHelper.FromDoubles<T>(values), target);
+        return output;
     }
 
     #endregion
