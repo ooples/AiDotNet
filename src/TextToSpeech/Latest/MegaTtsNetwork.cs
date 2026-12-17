@@ -66,7 +66,8 @@ internal sealed class MegaTtsVectorQuantizer<T>
     public int Dimension { get; }
     public TiedEmbeddingLayer<T> Codebook { get; }
 
-    private Tensor<T> Table => _engine.Reshape(Codebook.Forward(new Tensor<T>(new[] { Codes }, new Vector<T>(Enumerable.Range(0, Codes).Select(i => NumOps.FromDouble(i)).ToArray()))),
+    private Tensor<T> Table => _engine.Reshape(Codebook.Forward(
+        new Tensor<T>(ConversionsHelper.FromDoubles<T>(Enumerable.Range(0, Codes).Select(i => (double)i).ToArray()), new[] { Codes })),
         new[] { Codes, Dimension });
 
     /// <summary>The nearest codes <c>[B, L]</c> of vectors <c>[B, L, d]</c>.</summary>
