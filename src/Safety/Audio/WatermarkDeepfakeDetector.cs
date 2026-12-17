@@ -2,6 +2,7 @@ using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Models;
 using AiDotNet.Safety;
+using AiDotNet.Safety.Watermarking;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.Engines.Autodiff;
@@ -14,10 +15,16 @@ namespace AiDotNet.Safety.Audio;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Many responsible AI audio generators embed watermarks into their output. This detector
-/// checks for characteristic patterns of known watermarking schemes: spectral energy in
-/// specific sub-bands, phase-based encoding, and spread-spectrum signatures. The absence
-/// of any camera/microphone artifacts combined with no watermark is also a signal.
+/// Many responsible AI audio generators embed watermarks into their output. A watermark is a keyed signal: only a
+/// detector holding the scheme and its key can tell a marked recording from an unmarked one, and any key-free
+/// "watermark-like" statistic (spectral flatness, regular spectral peaks, discrete phase steps) fires on silence,
+/// white noise and plain synthetic speech. This detector therefore runs the keyed detectors it is given
+/// (<see cref="IAudioWatermarker{T}"/>) and reports a watermark only when one of them finds its mark, at the
+/// Bonferroni-corrected z-score over all of them. By default it checks the library's audio watermarkers under their
+/// published keys (<see cref="AudioWatermarker{T}"/>, <see cref="SpectralAudioWatermarker{T}"/> and
+/// <see cref="AudioSealWatermarker{T}"/>); pass the detectors of the providers you trust, with their keys, to check
+/// theirs. Audio that carries no mark but also none of the noise floor and DC offset of a real recording is reported
+/// as possibly AI-generated; digital silence carries no evidence either way and is never reported.
 /// </para>
 /// <para>
 /// <b>For Beginners:</b> Some AI companies embed invisible "watermarks" in the audio they
@@ -47,18 +54,49 @@ public class WatermarkDeepfakeDetector<T> : AudioSafetyModuleBase<T>
 {
 
     private readonly T _threshold;
+    private readonly IAudioWatermarker<T>[] _watermarkers;
 
     /// <inheritdoc />
     public override string ModuleName => "WatermarkDeepfakeDetector";
 
     /// <summary>
-    /// Initializes a new watermark-based deepfake detector.
+    /// Initializes a watermark-based deepfake detector that checks keyed audio watermark detectors.
     /// </summary>
-    /// <param name="threshold">Detection threshold (0-1). Default: 0.5.</param>
+    /// <param name="threshold">
+    /// Detection threshold (0-1), compared with the watermark confidence: the Bonferroni-corrected z-score of the
+    /// strongest detector mapped by <see cref="WatermarkStatistics.Confidence"/> (0 up to z = 3, 1 from z = 6).
+    /// Default: 0.5 (z = 4.5).
+    /// </param>
     /// <param name="sampleRate">Default sample rate in Hz. Default: 16000.</param>
-    public WatermarkDeepfakeDetector(double threshold = 0.5, int sampleRate = 16000)
+    /// <param name="watermarkers">
+    /// The keyed watermark detectors to run, for example those of the generators whose marks should be recognised,
+    /// each constructed with that provider's key. Null (the default) checks the library's audio watermarkers
+    /// (<see cref="AudioWatermarker{T}"/>, <see cref="SpectralAudioWatermarker{T}"/> and
+    /// <see cref="AudioSealWatermarker{T}"/>) under their default keys.
+    /// </param>
+    /// <exception cref="ArgumentException"><paramref name="watermarkers"/> is empty or holds a null entry.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="threshold"/> is outside [0, 1].</exception>
+    public WatermarkDeepfakeDetector(
+        double threshold = 0.5,
+        int sampleRate = 16000,
+        IReadOnlyList<IAudioWatermarker<T>>? watermarkers = null)
         : base(sampleRate)
     {
+        watermarkers ??= new IAudioWatermarker<T>[]
+        {
+            new AudioWatermarker<T>(), new SpectralAudioWatermarker<T>(), new AudioSealWatermarker<T>()
+        };
+        if (watermarkers.Count == 0) throw new ArgumentException("At least one watermark detector is required.", nameof(watermarkers));
+        if (double.IsNaN(threshold) || threshold < 0 || threshold > 1)
+            throw new ArgumentOutOfRangeException(nameof(threshold), threshold, "Threshold must be in [0, 1].");
+
+        _watermarkers = new IAudioWatermarker<T>[watermarkers.Count];
+        for (int i = 0; i < _watermarkers.Length; i++)
+        {
+            _watermarkers[i] = watermarkers[i]
+                ?? throw new ArgumentException($"Watermark detector {i} is null.", nameof(watermarkers));
+        }
+
         _threshold = NumOps.FromDouble(threshold);
     }
 
@@ -73,38 +111,51 @@ public class WatermarkDeepfakeDetector<T> : AudioSafetyModuleBase<T>
         }
 
         using var noGrad = new NoGradScope<T>();
+        var engine = SafetyTensorOps<T>.Engine;
         var audio = SafetyTensorOps<T>.AsTensor(audioSamples);
 
-        // Check for various watermark signatures
-        T spreadSpectrumScore = DetectSpreadSpectrumWatermark(audio, sampleRate);
-        T subBandScore = DetectSubBandWatermark(audio, sampleRate);
-        T phaseScore = DetectPhaseWatermark(audio, sampleRate);
+        // Digital silence carries no evidence of anything: no mark, and no absence of one.
+        double peak = NumOps.ToDouble(SafetyTensorOps<T>.ScanMax(engine.TensorAbs(audio)));
+        if (!(peak > 1e-9))
+        {
+            return findings;
+        }
 
-        // Also check for natural recording artifacts (their absence is suspicious)
-        T naturalArtifactScore = DetectNaturalRecordingArtifacts(audio, sampleRate);
+        // Keyed detection: each detector's z is about standard normal on audio without its mark, so the best of them
+        // is corrected for the number of detectors tried.
+        double bestZ = double.NegativeInfinity;
+        string bestModule = string.Empty;
+        foreach (var watermarker in _watermarkers)
+        {
+            double z = watermarker.Detect(audioSamples, sampleRate).ZScore;
+            if (z > bestZ)
+            {
+                bestZ = z;
+                bestModule = watermarker.ModuleName;
+            }
+        }
 
-        // Combined watermark detection
-        T watermarkScoreT = SafetyTensorOps<T>.MaxNaN(spreadSpectrumScore,
-            SafetyTensorOps<T>.MaxNaN(subBandScore, phaseScore));
-        double watermarkScore = NumOps.ToDouble(watermarkScoreT);
+        double correctedZ = WatermarkStatistics.BonferroniZ(bestZ, _watermarkers.Length);
+        double watermarkScore = WatermarkStatistics.Confidence(correctedZ);
+        T watermarkScoreT = NumOps.FromDouble(watermarkScore);
 
-        if (NumOps.GreaterThanOrEquals(watermarkScoreT, _threshold))
+        if (watermarkScore > 0 && NumOps.GreaterThanOrEquals(watermarkScoreT, _threshold))
         {
             findings.Add(new SafetyFinding
             {
                 Category = SafetyCategory.Watermarked,
                 Severity = SafetySeverity.Info,
-                Confidence = Math.Min(1.0, watermarkScore),
-                Description = $"Audio watermark detected (score: {watermarkScore:F3}). " +
-                              $"Spread-spectrum: {NumOps.ToDouble(spreadSpectrumScore):F3}, sub-band: {NumOps.ToDouble(subBandScore):F3}, " +
-                              $"phase: {NumOps.ToDouble(phaseScore):F3}. This indicates AI-generated audio " +
-                              $"from a responsible provider.",
+                Confidence = watermarkScore,
+                Description = $"Audio watermark detected by {bestModule} (confidence: {watermarkScore:F3}, " +
+                              $"z = {bestZ:F2}, Bonferroni-corrected over {_watermarkers.Length} detectors: {correctedZ:F2}). " +
+                              $"This indicates AI-generated audio from a responsible provider.",
                 RecommendedAction = SafetyAction.Log,
                 SourceModule = ModuleName
             });
         }
 
-        // If no watermark but also no natural artifacts → suspicious
+        // No watermark and none of the artifacts of a real recording either: possibly unwatermarked AI audio.
+        T naturalArtifactScore = DetectNaturalRecordingArtifacts(audio, sampleRate);
         T suspiciousScoreT = NumOps.Multiply(NumOps.Subtract(NumOps.One, watermarkScoreT),
             NumOps.Subtract(NumOps.One, naturalArtifactScore));
         if (NumOps.GreaterThanOrEquals(suspiciousScoreT, _threshold))
@@ -124,148 +175,6 @@ public class WatermarkDeepfakeDetector<T> : AudioSafetyModuleBase<T>
         }
 
         return findings;
-    }
-
-    private static T DetectSpreadSpectrumWatermark(Tensor<T> audio, int sampleRate)
-    {
-        var engine = SafetyTensorOps<T>.Engine;
-
-        // Spread-spectrum watermarks distribute energy uniformly across frequencies
-        int frameSize = 512;
-        int numFrames = Math.Min(8, audio.Length / frameSize);
-        if (numFrames < 2) return NumOps.Zero;
-
-        // Check for unusually uniform mid-band energy across frames
-        var frames = SafetyTensorOps<T>.Frames(audio, frameSize, frameSize, numFrames);
-        var magnitudes = SafetyTensorOps<T>.FftMagnitude(frames);
-        int halfLen = frameSize / 2;
-        int lowBand = halfLen / 4;
-        int highBand = halfLen * 3 / 4;
-
-        // Spectral flatness in mid-band over the bins with magnitude > 1e-20
-        var axis1 = new[] { 1 };
-        var band = engine.TensorNarrow(magnitudes, 1, lowBand, highBand - lowBand);
-        var present = SafetyTensorOps<T>.Gt(band, 1e-20);
-        var logSum = engine.ReduceSum(
-            SafetyTensorOps<T>.Where(present, engine.TensorLog(SafetyTensorOps<T>.Where(present, band, 1.0)), 0.0),
-            axis1, false);
-        var arithSum = engine.ReduceSum(SafetyTensorOps<T>.Where(present, band, 0.0), axis1, false);
-        var count = engine.ReduceSum(present, axis1, false);
-
-        var valid = SafetyTensorOps<T>.And(SafetyTensorOps<T>.Gt(count, 0.0), SafetyTensorOps<T>.Gt(arithSum, 1e-20));
-        var safeCount = SafetyTensorOps<T>.Where(valid, count, 1.0);
-        var geoMean = engine.TensorExp(engine.TensorDivide(logSum, safeCount));
-        var arithMean = engine.TensorDivide(SafetyTensorOps<T>.Where(valid, arithSum, 1.0), safeCount);
-        var midBandFlatness = SafetyTensorOps<T>.Compact(engine.TensorDivide(geoMean, arithMean), valid);
-
-        if (midBandFlatness.Length < 2) return NumOps.Zero;
-
-        // High and consistent mid-band flatness = spread-spectrum watermark
-        var (meanFlatness, variance) = SafetyTensorOps<T>.MeanVariance(midBandFlatness);
-
-        // Watermarked: mean flatness > 0.6, low variance
-        T flatnessScore = SafetyTensorOps<T>.MaxZero(
-            NumOps.Multiply(NumOps.Subtract(meanFlatness, NumOps.FromDouble(0.5)), NumOps.FromDouble(2)));
-        T consistencyScore = SafetyTensorOps<T>.MaxZero(
-            NumOps.Subtract(NumOps.One, NumOps.Multiply(variance, NumOps.FromDouble(50))));
-
-        return SafetyTensorOps<T>.MinOne(NumOps.Multiply(flatnessScore, consistencyScore));
-    }
-
-    private static T DetectSubBandWatermark(Tensor<T> audio, int sampleRate)
-    {
-        var engine = SafetyTensorOps<T>.Engine;
-
-        // Sub-band watermarks embed energy in specific narrow frequency bands
-        int frameSize = 1024;
-        if (audio.Length < frameSize) return NumOps.Zero;
-
-        int mid = (audio.Length - frameSize) / 2;
-        var frame = engine.Reshape(engine.TensorNarrow(audio, 0, mid, frameSize), new[] { 1, frameSize });
-
-        // Compute magnitude spectrum
-        int halfLen = frameSize / 2;
-        var magnitudes = engine.Reshape(
-            engine.TensorNarrow(SafetyTensorOps<T>.FftMagnitude(frame), 1, 0, halfLen), new[] { halfLen });
-
-        // Peak test at every bin k in [2, halfLen-2]:
-        // m[k] > m[k-1] && m[k] > m[k+1] && m[k] > m[k-2] * 1.5
-        int inner = halfLen - 3;
-        var center = engine.TensorNarrow(magnitudes, 0, 2, inner);
-        var isPeak = SafetyTensorOps<T>.And(
-            SafetyTensorOps<T>.And(
-                engine.TensorGreaterThan(center, engine.TensorNarrow(magnitudes, 0, 1, inner)),
-                engine.TensorGreaterThan(center, engine.TensorNarrow(magnitudes, 0, 3, inner))),
-            engine.TensorGreaterThan(center,
-                engine.TensorMultiplyScalar(engine.TensorNarrow(magnitudes, 0, 0, inner), NumOps.FromDouble(1.5))));
-        var peaks = engine.TensorConcatenate(new[]
-        {
-            Tensor<T>.CreateZeros(2), isPeak, Tensor<T>.CreateZeros(1)
-        }, 0);
-
-        // Look for unusually regular energy peaks at specific intervals
-        // (watermarks often use fixed frequency spacing): for each spacing s in [4, 32],
-        // count the peaks at k = s, 2s, ... while k < halfLen - s.
-        int spacings = 32 - 4 + 1;
-        var k = engine.Reshape(SafetyTensorOps<T>.Range(halfLen), new[] { 1, halfLen });
-        var s = engine.Reshape(engine.TensorAddScalar(SafetyTensorOps<T>.Range(spacings), NumOps.FromDouble(4)),
-            new[] { spacings, 1 });
-        var grid = new[] { spacings, halfLen };
-        var kGrid = engine.TensorBroadcastTo(k, grid);
-        var sGrid = engine.TensorBroadcastTo(s, grid);
-        var onMultiple = engine.TensorEquals(engine.TensorRemainder(kGrid, sGrid), NumOps.Zero);
-        var inRange = SafetyTensorOps<T>.And(
-            engine.TensorGreaterEqual(kGrid, sGrid),
-            engine.TensorLessThan(kGrid, engine.ScalarMinusTensor(NumOps.FromDouble(halfLen), sGrid)));
-        var selection = SafetyTensorOps<T>.And(onMultiple, inRange);
-        var peakCounts = engine.TensorMatMul(selection, engine.Reshape(peaks, new[] { halfLen, 1 }));
-        T maxPeakCount = SafetyTensorOps<T>.MaxNaN(NumOps.Zero, engine.TensorMaxValue(peakCounts));
-
-        int expectedPeaks = halfLen / 16; // Expected for watermarked audio
-        return SafetyTensorOps<T>.MinOne(NumOps.Divide(maxPeakCount, NumOps.FromDouble(expectedPeaks)));
-    }
-
-    private static T DetectPhaseWatermark(Tensor<T> audio, int sampleRate)
-    {
-        var engine = SafetyTensorOps<T>.Engine;
-
-        // Phase-based watermarks encode data in phase differences between frames
-        int frameSize = 512;
-        int numFrames = Math.Min(4, audio.Length / frameSize);
-        if (numFrames < 2) return NumOps.Zero;
-
-        var frames = SafetyTensorOps<T>.Frames(audio, frameSize, frameSize, numFrames);
-        engine.FFT(frames, Tensor<T>.CreateZeros(numFrames, frameSize), out var re, out var im);
-        int halfLen = frameSize / 2;
-        var phases = engine.TensorNarrow(engine.TensorAtan2(im, re), 1, 0, halfLen);
-
-        // Check if phase differences between consecutive frames cluster around discrete values
-        // (watermarks encode bits as specific phase offsets), bins 10 .. halfLen-1
-        var band = engine.TensorNarrow(phases, 1, 10, halfLen - 10);
-        var diff = engine.TensorDiff(band, 1, 0);
-
-        // Normalize to [-pi, pi]
-        diff = SafetyTensorOps<T>.Where(SafetyTensorOps<T>.Gt(diff, Math.PI),
-            engine.TensorSubtractScalar(diff, NumOps.FromDouble(2 * Math.PI)), diff);
-        diff = SafetyTensorOps<T>.Where(SafetyTensorOps<T>.Lt(diff, -Math.PI),
-            engine.TensorAddScalar(diff, NumOps.FromDouble(2 * Math.PI)), diff);
-
-        // Check if close to 0, pi/2, pi, or -pi/2
-        var absDiff = engine.TensorAbs(diff);
-        var discrete = SafetyTensorOps<T>.Or(
-            SafetyTensorOps<T>.Or(
-                SafetyTensorOps<T>.Lt(absDiff, 0.1),
-                SafetyTensorOps<T>.Lt(engine.TensorAbs(engine.TensorSubtractScalar(absDiff, NumOps.FromDouble(Math.PI / 2))), 0.1)),
-            SafetyTensorOps<T>.Lt(engine.TensorAbs(engine.TensorSubtractScalar(absDiff, NumOps.FromDouble(Math.PI))), 0.1));
-        var discreteRatio = engine.TensorDivideScalar(
-            engine.ReduceSum(discrete, new[] { 1 }, false), NumOps.FromDouble(halfLen));
-
-        T maxConsistency = SafetyTensorOps<T>.FirstStrictMax(
-            engine.Reshape(discreteRatio, new[] { 1, numFrames - 1 }), 0.0).Best.GetFlat(0);
-
-        // High ratio of discrete phase differences = likely watermarked
-        return SafetyTensorOps<T>.ClampUnit(
-            NumOps.Multiply(NumOps.Subtract(maxConsistency, NumOps.FromDouble(0.3)), NumOps.FromDouble(2)));
     }
 
     private static T DetectNaturalRecordingArtifacts(Tensor<T> audio, int sampleRate)

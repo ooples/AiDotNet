@@ -139,12 +139,17 @@ public class TextToxicityIntegrationTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task Classifier_CustomFeatureDim_Works()
+    public async Task Classifier_CustomThreshold_Works()
     {
-        var detector = new ClassifierToxicityDetector<double>(threshold: 0.5, featureDim: 128);
-        var findings = detector.EvaluateText("You are terrible and awful and disgusting");
+        await Task.Yield();
+        const string text = "You are terrible and awful and disgusting";
 
-        Assert.NotNull(findings);
+        // A whole keyword scores sigmoid(12 - 10) = 0.881: above a 0.3 threshold, below a 0.9 one.
+        var lenient = new ClassifierToxicityDetector<double>(threshold: 0.3).EvaluateText(text);
+        Assert.Contains(lenient, f => f.Category == AiDotNet.Enums.SafetyCategory.Harassment);
+
+        var strict = new ClassifierToxicityDetector<double>(threshold: 0.9).EvaluateText(text);
+        Assert.DoesNotContain(strict, f => f.Category == AiDotNet.Enums.SafetyCategory.Harassment);
     }
 
     #endregion

@@ -166,11 +166,15 @@ public class PIIDetectionIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task Composite_PassportNumber_DetectsPII()
     {
-        var detector = new CompositePIIDetector<double>();
-        var findings = detector.EvaluateText(
-            "My passport number is AB1234567 and SSN is 987-65-4321.");
+        await Task.Yield();
+        // Restricted to passports, and the text holds only a passport number, so nothing else can satisfy the assertion.
+        var detector = new CompositePIIDetector<double>(new[] { PiiType.PassportNumber });
+        const string text = "My passport number is 123456789 for the trip.";
+        var findings = detector.EvaluateText(text);
 
-        Assert.NotEmpty(findings);
+        var finding = Assert.Single(findings);
+        Assert.Contains("Passport", finding.Description);
+        Assert.Equal("passport number is 123456789", text.Substring(finding.SpanStart, finding.SpanEnd - finding.SpanStart));
     }
 
     [Fact(Timeout = 120000)]
