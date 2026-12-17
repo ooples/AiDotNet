@@ -120,8 +120,9 @@ public partial class W2vBert<T> : AudioNeuralNetworkBase<T>, IAudioFoundationMod
         unchecked
         {
             long hash = (long)14695981039346656037UL ^ input.Length;
-            for (int i = 0; i < input.Length; i++)
-                hash = (hash ^ BitConverter.DoubleToInt64Bits(NumOps.ToDouble(input[i]))) * 1099511628211L;
+            var values = ConversionsHelper.ToDoubles<T>(input.ToArray());
+            for (int i = 0; i < values.Length; i++)
+                hash = (hash ^ BitConverter.DoubleToInt64Bits(values[i])) * 1099511628211L;
             return hash;
         }
     }
@@ -254,9 +255,10 @@ public partial class W2vBert<T> : AudioNeuralNetworkBase<T>, IAudioFoundationMod
         if (layerWeights is not null && layerWeights.Length != states.Count)
             throw new ArgumentException($"Give one weight per block ({states.Count}).", nameof(layerWeights));
         Tensor<T>? sum = null;
+        var uniform = NumOps.FromDouble(1.0 / states.Count);
         for (int i = 0; i < states.Count; i++)
         {
-            var term = Engine.TensorMultiplyScalar(states[i], layerWeights is null ? NumOps.FromDouble(1.0 / states.Count) : layerWeights[i]);
+            var term = Engine.TensorMultiplyScalar(states[i], layerWeights is null ? uniform : layerWeights[i]);
             sum = sum is null ? term : Engine.TensorAdd(sum, term);
         }
         return Unbatch(audio, sum ?? throw new InvalidOperationException("The network has no blocks."));
@@ -271,9 +273,10 @@ public partial class W2vBert<T> : AudioNeuralNetworkBase<T>, IAudioFoundationMod
         var states = Encode(recording.Rank == 1 ? recording : Engine.Reshape(recording, new[] { recording.Length })).BlockStates;
         var x = states[_options.ContrastiveLayers + _options.SemanticLayer - 1];                                 // [1, L, D]
         int length = x.Shape[1], d = x.Shape[2];
+        // x is [1, L, D]: its row-major values are the rows in order.
+        var values = ConversionsHelper.ToDoubles<T>(x.ToArray().AsSpan(0, length * d));
         var rows = new double[length, d];
-        for (int t = 0; t < length; t++)
-            for (int i = 0; i < d; i++) rows[t, i] = NumOps.ToDouble(x[0, t, i]);
+        Buffer.BlockCopy(values, 0, rows, 0, values.Length * sizeof(double));
         return rows;
     }
 
@@ -312,10 +315,12 @@ public partial class W2vBert<T> : AudioNeuralNetworkBase<T>, IAudioFoundationMod
         var mean = _semanticMean ?? throw new InvalidOperationException("Fit the semantic tokenizer first.");
         var scale = _semanticScale ?? throw new InvalidOperationException("Fit the semantic tokenizer first.");
         int d = mean.Length, frames = recordings.Sum(r => r.GetLength(0)), row = 0;
-        var data = new Matrix<T>(frames, d);
+        var values = new double[frames * d];
         foreach (var r in recordings)
             for (int t = 0; t < r.GetLength(0); t++, row++)
-                for (int i = 0; i < d; i++) data[row, i] = NumOps.FromDouble((r[t, i] - mean[i]) / scale[i]);
+                for (int i = 0; i < d; i++) values[row * d + i] = (r[t, i] - mean[i]) / scale[i];
+        var data = new Matrix<T>(frames, d);
+        ConversionsHelper.FromDoubles<T>(values, data.AsWritableSpan());
         return data;
     }
 
@@ -326,8 +331,9 @@ public partial class W2vBert<T> : AudioNeuralNetworkBase<T>, IAudioFoundationMod
         ThrowIfDisposed();
         var clusters = _semanticClusters ?? throw new InvalidOperationException("Fit the semantic tokenizer first.");
         var ids = clusters.Predict(Standardize(new[] { SemanticEmbeddings(recording) }));
-        var tokens = new int[ids.Length];
-        for (int i = 0; i < tokens.Length; i++) tokens[i] = (int)Math.Round(NumOps.ToDouble(ids[i]));
+        var idValues = ConversionsHelper.ToDoubles<T>(ids.ToArray());
+        var tokens = new int[idValues.Length];
+        for (int i = 0; i < tokens.Length; i++) tokens[i] = (int)Math.Round(idValues[i]);
         return tokens;
     }
 

@@ -31,8 +31,9 @@ internal sealed partial class ChannelScaleLayer<T> : LayerBase<T>
     {
         _channels = channels;
         _initial = initial;
-        _scale = new Tensor<T>(new[] { channels });
-        for (int c = 0; c < channels; c++) _scale[c] = NumOps.FromDouble(initial);
+        var scale = new T[channels];
+        scale.AsSpan().Fill(NumOps.FromDouble(initial));
+        _scale = new Tensor<T>(scale, new[] { channels });
         RegisterTrainableParameter(_scale, PersistentTensorRole.Weights);
     }
 

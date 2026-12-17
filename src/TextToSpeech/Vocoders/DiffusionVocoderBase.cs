@@ -142,22 +142,32 @@ public abstract partial class DiffusionVocoderBase<T> : SegmentVocoderBase<T>
         // is read by every step, so it is copied out of the arena once; the arena's carry is double-buffered and
         // holds only the latest x.
         if (InferenceRecycleActive) mel = DetachFromArena(mel);
-        var x = PriorNoise(mel, samples, random);
-        for (int n = betas.Length - 1; n >= 0; n--)
+        // Each step's coefficients, converted once: ε's weight, 1/√α and the added noise's σ (zero at the last step).
+        int steps = betas.Length;
+        var epsWeights = new double[steps];
+        var inverseRoots = new double[steps];
+        var sigmas = new double[steps];
+        for (int n = 0; n < steps; n++)
         {
-            if (n < betas.Length - 1) x = DetachAndRecycleBetweenLayers(x);
-            double alpha = 1 - betas[n];
+            epsWeights[n] = betas[n] / Math.Sqrt(1 - alphaBar[n]);
+            inverseRoots[n] = 1 / Math.Sqrt(1 - betas[n]);
+            if (n > 0) sigmas[n] = Math.Sqrt((1 - alphaBar[n - 1]) / (1 - alphaBar[n]) * betas[n]);
+        }
+        var epsScale = ConversionsHelper.FromDoubles<T>(epsWeights);
+        var inverseRoot = ConversionsHelper.FromDoubles<T>(inverseRoots);
+        var sigma = ConversionsHelper.FromDoubles<T>(sigmas);
+        T one = NumOps.One, two = NumOps.FromDouble(2), minusOne = NumOps.FromDouble(-1);
+        var x = PriorNoise(mel, samples, random);
+        for (int n = steps - 1; n >= 0; n--)
+        {
+            if (n < steps - 1) x = DetachAndRecycleBetweenLayers(x);
             var eps = Denoise(x, InferenceLevel(n, alphaBar[n]), mel);
-            x = Engine.TensorMultiplyScalar(Engine.TensorSubtract(x, Engine.TensorMultiplyScalar(eps, NumOps.FromDouble(betas[n] / Math.Sqrt(1 - alphaBar[n])))),
-                NumOps.FromDouble(1 / Math.Sqrt(alpha)));
+            x = Engine.TensorMultiplyScalar(Engine.TensorSubtract(x, Engine.TensorMultiplyScalar(eps, epsScale[n])), inverseRoot[n]);
             if (n > 0)
-            {
-                double sigma = Math.Sqrt((1 - alphaBar[n - 1]) / (1 - alphaBar[n]) * betas[n]);
-                x = Engine.TensorAdd(x, Engine.TensorMultiplyScalar(PriorNoise(mel, samples, random), NumOps.FromDouble(sigma)));
-            }
+                x = Engine.TensorAdd(x, Engine.TensorMultiplyScalar(PriorNoise(mel, samples, random), sigma[n]));
             if (ClampEachStep)
                 x = Engine.TensorAddScalar(Engine.ReLU(Engine.TensorAddScalar(Engine.TensorNegate(Engine.ReLU(Engine.TensorAddScalar(Engine.TensorNegate(x),
-                    NumOps.One))), NumOps.FromDouble(2))), NumOps.FromDouble(-1));                                    // clamp(x, −1, 1)
+                    one))), two)), minusOne);                                                                          // clamp(x, −1, 1)
         }
         return FromDiffusionSpace(x);
     }

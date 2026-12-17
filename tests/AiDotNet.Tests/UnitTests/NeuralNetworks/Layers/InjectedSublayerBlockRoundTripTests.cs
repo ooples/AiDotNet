@@ -38,7 +38,7 @@ public class InjectedSublayerBlockRoundTripTests
         var attention = new GroupedQueryAttentionLayer<double>(
             sequenceLength: SequenceCapacity, embeddingDimension: Hidden, numHeads: 2, numKVHeads: 1,
             activationFunction: null, initializationStrategy: null, deferAllocation: false, headDimension: null,
-            useProjectionBias: projectionBias, attnLogitSoftcap: softcap, useCausalMask: causal,
+            useProjectionBias: projectionBias, attnLogitSoftcap: softcap, useCausalMask: causal, slidingWindowSize: 0,
             useOutputBias: outputBias);
         attention.ConfigurePositionalEncoding(PositionalEncodingType.Rotary, ropeTheta: 500000.0, maxSequenceLength: 16);
         return attention;

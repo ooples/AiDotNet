@@ -316,9 +316,7 @@ internal sealed class SeedTTSTokenDiffusion<T>
     public Tensor<T> Refine(Tensor<T> tokens, Tensor<T>? timbre)
     {
         var random = new Random(_options.GenerationSeed + TokenHash(tokens));
-        var noise = new Tensor<T>(new[] { tokens.Length, _options.AcousticDimension });
-        for (int i = 0; i < noise.Length; i++) noise[i] = NumOps.FromDouble(StandardNormal(random));
-        return Refine(tokens, timbre, noise);
+        return Refine(tokens, timbre, NormalNoise(new[] { tokens.Length, _options.AcousticDimension }, random));
     }
 
     internal Tensor<T> Refine(Tensor<T> tokens, Tensor<T>? timbre, Tensor<T> initialNoise)
@@ -342,9 +340,17 @@ internal sealed class SeedTTSTokenDiffusion<T>
     {
         random ??= _trainingRandom;
         int timestep = random.Next(1, _alphaBar.Length);
-        var noise = new Tensor<T>(target.Shape.ToArray());
-        for (int i = 0; i < noise.Length; i++) noise[i] = NumOps.FromDouble(StandardNormal(random));
-        return DenoisingLossAtTimestep(tokens, target, timbre, timestep, noise);
+        return DenoisingLossAtTimestep(tokens, target, timbre, timestep, NormalNoise(target.Shape.ToArray(), random));
+    }
+
+    // StandardNormal draws, in order, as a tensor of the shape.
+    private static Tensor<T> NormalNoise(int[] shape, Random random)
+    {
+        int count = 1;
+        foreach (int size in shape) count *= size;
+        var draws = new double[count];
+        for (int i = 0; i < count; i++) draws[i] = StandardNormal(random);
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(draws), shape);
     }
 
     internal Tensor<T> DenoisingLossAtTimestep(Tensor<T> tokens, Tensor<T> target, Tensor<T>? timbre,
@@ -382,21 +388,22 @@ internal sealed class SeedTTSTokenDiffusion<T>
     private Tensor<T> TimeEmbedding(int frames, double time)
     {
         int width = _options.AcousticDimension;
-        var embedding = new Tensor<T>(new[] { 1, frames, width });
+        var values = new double[frames * width];
         for (int frame = 0; frame < frames; frame++)
             for (int d = 0; d < width; d += 2)
             {
                 double angle = time / Math.Pow(10000.0, d / (double)Math.Max(1, width));
-                embedding[0, frame, d] = NumOps.FromDouble(Math.Sin(angle));
-                if (d + 1 < width) embedding[0, frame, d + 1] = NumOps.FromDouble(Math.Cos(angle));
+                values[frame * width + d] = Math.Sin(angle);
+                if (d + 1 < width) values[frame * width + d + 1] = Math.Cos(angle);
             }
-        return embedding;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), new[] { 1, frames, width });
     }
 
     private int TokenHash(Tensor<T> tokens)
     {
         int hash = 17;
-        for (int i = 0; i < tokens.Length; i++) hash = unchecked(hash * 31 + (int)NumOps.ToDouble(tokens[i]));
+        var values = ConversionsHelper.ToDoubles<T>(tokens.ToArray());
+        for (int i = 0; i < values.Length; i++) hash = unchecked(hash * 31 + (int)values[i]);
         return hash;
     }
 

@@ -138,9 +138,10 @@ public partial class Vocos<T> : GanVocoderBase<T>
         const double unit = 2147483648.0;
         var source = new int[flat.Length];
         int maximum = 1, minimum = -1; // SoX gain.c initializes its extrema this way, including for silence.
-        for (int i = 0; i < flat.Length; i++)
+        var samplesIn = ConversionsHelper.ToDoubles<T>(flat.ToArray());
+        for (int i = 0; i < samplesIn.Length; i++)
         {
-            double value = NumOps.ToDouble(flat[i]);
+            double value = samplesIn[i];
             if (double.IsNaN(value) || double.IsInfinity(value))
                 throw new ArgumentException("Vocos recordings must contain finite samples.", nameof(audio));
             double encoded = (double)(float)value * unit;
@@ -152,15 +153,16 @@ public partial class Vocos<T> : GanVocoderBase<T>
         double scale = Math.Min(int.MaxValue / (double)maximum, int.MinValue / (double)minimum) * Math.Pow(10, decibels / 20);
         int samples = PaperOptions.SegmentSize;
         int start = flat.Length >= samples ? random.Next(0, flat.Length - samples + 1) : 0;
-        var segment = new Tensor<T>(new[] { samples });
+        var segmentValues = new double[samples];
         for (int i = 0; i < samples; i++)
         {
             // SOX_ROUND_CLIP_COUNT, then SOX_SAMPLE_TO_FLOAT_32BIT: discard the low seven Q31 bits
             // after rounding. This is significant for low-energy log-mel bands, even in a float64 model.
             long normalized = (long)Math.Round(source[(start + i) % flat.Length] * scale, MidpointRounding.AwayFromZero);
             double output = normalized > int.MaxValue - 64L ? 1.0 : ((normalized + 64) & ~127L) / unit;
-            segment[i] = NumOps.FromDouble(output);
+            segmentValues[i] = output;
         }
+        var segment = new Tensor<T>(ConversionsHelper.FromDoubles<T>(segmentValues), new[] { samples });
         return (ComputeMel(segment), segment);
     }
 

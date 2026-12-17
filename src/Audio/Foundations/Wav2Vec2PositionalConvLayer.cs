@@ -44,17 +44,21 @@ internal sealed partial class Wav2Vec2PositionalConvLayer<T> : LayerBase<T>, ISh
         // transformers initializes the positional convolution before applying weight_norm(dim=2).
         _direction = NormalTensor([channels, channels / groups, kernel], 2.0 / Math.Sqrt((double)kernel * channels), Random);
         _magnitude = new Tensor<T>([kernel]);
+        var direction = ConversionsHelper.ToDoubles<T>(_direction.ToArray());
+        int perGroup = channels / groups;
+        var magnitudes = new double[kernel];
         for (int k = 0; k < kernel; k++)
         {
             double squares = 0;
             for (int output = 0; output < channels; output++)
                 for (int input = 0; input < channels / groups; input++)
                 {
-                    double value = NumOps.ToDouble(_direction[output, input, k]);
+                    double value = direction[(output * perGroup + input) * kernel + k];
                     squares += value * value;
                 }
-            _magnitude[k] = NumOps.FromDouble(Math.Sqrt(squares));
+            magnitudes[k] = Math.Sqrt(squares);
         }
+        ConversionsHelper.FromDoubles<T>(magnitudes, _magnitude.AsWritableSpan());
         _bias = new Tensor<T>([channels]);
         RegisterTrainableParameter(_direction, PersistentTensorRole.Weights);
         RegisterTrainableParameter(_magnitude, PersistentTensorRole.Weights);
@@ -127,8 +131,11 @@ internal sealed partial class Wav2Vec2PositionalConvLayer<T> : LayerBase<T>, ISh
         var gradients = GetParameterGradients();
         var parameters = GetParameters();
         if (gradients.Length != parameters.Length) return;
-        for (int i = 0; i < parameters.Length; i++)
-            parameters[i] = NumOps.Subtract(parameters[i], NumOps.Multiply(learningRate, gradients[i]));
+        // parameters - learningRate * gradients, element-wise (the same two roundings per element).
+        var step = new T[parameters.Length];
+        NumOps.MultiplyScalar(gradients.AsSpan(), learningRate, step);
+        var values = parameters.AsWritableSpan();
+        NumOps.Subtract(values, step, values);
         SetParameters(parameters);
     }
 

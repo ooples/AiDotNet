@@ -221,13 +221,13 @@ internal static class EnergyPrior
     /// <summary>The frame energies √Σ_{bands from..to} exp(mel) of a mel spectrogram <c>[1, mel, frames]</c>.</summary>
     public static double[] FrameEnergies<T>(Tensor<T> mel, int fromBand, int toBand)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
         int frames = mel.Shape[2];
+        var values = ConversionsHelper.ToDoubles<T>(mel.ToArray());
         var energy = new double[frames];
         for (int f = 0; f < frames; f++)
         {
             double sum = 0;
-            for (int m = fromBand; m < toBand; m++) sum += Math.Exp(ops.ToDouble(mel[0, m, f]));
+            for (int m = fromBand; m < toBand; m++) sum += Math.Exp(values[m * frames + f]);
             energy[f] = Math.Sqrt(sum);
         }
         return energy;
@@ -238,17 +238,15 @@ internal static class EnergyPrior
     /// fitted minimum it is the energy of silence over every band, √(bands · 1e-5).</summary>
     public static Tensor<T> Std<T>(double[] energy, PriorGradOptions o, int repeat)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
         double min = o.EnergyMin ?? Math.Sqrt(o.MelChannels * 1e-5), max = o.EnergyMax;
         if (!(max > min))
             throw new InvalidOperationException($"The energy range is empty (min {min}, max {max}).");
-        var std = new Tensor<T>(new[] { 1, 1, energy.Length * repeat });
-        for (int f = 0; f < energy.Length; f++)
-        {
-            double s = Math.Max((Math.Min(energy[f], max) - min) / (max - min), o.MinStd);
-            for (int i = 0; i < repeat; i++) std[0, 0, f * repeat + i] = ops.FromDouble(s);
-        }
-        return std;
+        var levels = new double[energy.Length];
+        for (int f = 0; f < energy.Length; f++) levels[f] = Math.Max((Math.Min(energy[f], max) - min) / (max - min), o.MinStd);
+        var converted = ConversionsHelper.FromDoubles<T>(levels);
+        var std = new T[energy.Length * repeat];
+        for (int f = 0; f < energy.Length; f++) std.AsSpan(f * repeat, repeat).Fill(converted[f]);
+        return new Tensor<T>(std, new[] { 1, 1, energy.Length * repeat });
     }
 
     /// <summary>Sets the options' energy minimum (and, with <paramref name="useDataMaximum"/>, maximum) to the extremes

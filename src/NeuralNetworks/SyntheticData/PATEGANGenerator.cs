@@ -622,7 +622,10 @@ public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
                 var scale = engine.TensorTile(engine.TensorSlice(span, new[] { c }, new[] { 1 }).Reshape(new[] { 1, 1 }), new[] { n, 1 });
                 var shift = engine.TensorTile(engine.TensorSlice(columnMin, new[] { c }, new[] { 1 })
                     .Reshape(new[] { 1, 1 }), new[] { n, 1 });
-                blocks.Add(engine.TensorAdd(shift, engine.TensorMultiply(v, scale)));
+                var value = engine.TensorAdd(shift, engine.TensorMultiply(v, scale));
+
+                // A Discrete column is an integer inside the fitted range (already clamped above), as SDV writes it.
+                blocks.Add(_columns[c].DataType == ColumnDataType.Discrete ? engine.TensorRound(value) : value);
             }
             offset += width;
         }

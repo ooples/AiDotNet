@@ -137,12 +137,9 @@ internal sealed class DiaNetwork<T>
     private Tensor<T> Lookup(BiasFreeLinearLayer<T> table, int width, int[] ids, int[] shape)
     {
         int count = table.Weights.Length / width;
-        var index = new Tensor<int>(new[] { ids.Length });
         for (int i = 0; i < ids.Length; i++)
-        {
             if (ids[i] < 0 || ids[i] >= count) throw new ArgumentOutOfRangeException(nameof(ids), ids[i], $"Ids lie in [0, {count}).");
-            index[i] = ids[i];
-        }
+        var index = new Tensor<int>((int[])ids.Clone(), new[] { ids.Length });
         return _engine.Reshape(_engine.TensorIndexSelect(_engine.Reshape(Value(table), new[] { count, width }), index, 0), shape);
     }
 
@@ -150,16 +147,17 @@ internal sealed class DiaNetwork<T>
     private (Tensor<T> Cos, Tensor<T> Sin) Rotary(int start, int length, int headDim)
     {
         int half = headDim / 2;
-        var cos = new Tensor<T>(new[] { 1, 1, length, headDim });
-        var sin = new Tensor<T>(new[] { 1, 1, length, headDim });
+        var cos = new double[length * headDim];
+        var sin = new double[length * headDim];
         for (int j = 0; j < length; j++)
             for (int k = 0; k < half; k++)
             {
                 double angle = (start + j) / Math.Pow(Configuration.RopeTheta, 2.0 * k / headDim);
-                cos[0, 0, j, k] = cos[0, 0, j, k + half] = NumOps.FromDouble(Math.Cos(angle));
-                sin[0, 0, j, k] = sin[0, 0, j, k + half] = NumOps.FromDouble(Math.Sin(angle));
+                cos[j * headDim + k] = cos[j * headDim + k + half] = Math.Cos(angle);
+                sin[j * headDim + k] = sin[j * headDim + k + half] = Math.Sin(angle);
             }
-        return (cos, sin);
+        return (new Tensor<T>(ConversionsHelper.FromDoubles<T>(cos), new[] { 1, 1, length, headDim }),
+            new Tensor<T>(ConversionsHelper.FromDoubles<T>(sin), new[] { 1, 1, length, headDim }));
     }
 
     private Tensor<T> Rotate(Tensor<T> x, (Tensor<T> Cos, Tensor<T> Sin) table)
@@ -195,10 +193,14 @@ internal sealed class DiaNetwork<T>
         var scores = _engine.BatchMatMul(_engine.Reshape(q, new[] { b * a.Heads, l, d }), _engine.TensorPermute(_engine.Reshape(k, new[] { b * a.Heads, s, d }), new[] { 0, 2, 1 }));
         if (causalPast is int past)
         {
-            var bias = new Tensor<T>(new[] { 1, l, s });
+            var biasValues = new T[l * s];
             var blocked = NumOps.FromDouble(double.NegativeInfinity);
             for (int i = 0; i < l; i++)
-                for (int j = past + i + 1; j < s; j++) bias[0, i, j] = blocked;
+            {
+                int from = Math.Max(past + i + 1, 0);
+                if (from < s) biasValues.AsSpan(i * s + from, s - from).Fill(blocked);
+            }
+            var bias = new Tensor<T>(biasValues, new[] { 1, l, s });
             scores = _engine.TensorAdd(scores, _engine.TensorBroadcastTo(bias, new[] { b * a.Heads, l, s }));
         }
         var probabilities = _engine.Softmax(scores, axis: 2);
@@ -330,9 +332,11 @@ internal sealed class DiaNetwork<T>
                 var gateSpan = gate.AsWritableSpan();
                 var upSpan = up.AsWritableSpan();
                 int r = start / width, k = start % width;
-                for (int i = 0; i < values.Length; i++)
+                var converted = new T[values.Length];
+                ConversionsHelper.FromDoubles<T>(values, converted);
+                for (int i = 0; i < converted.Length; i++)
                 {
-                    var value = NumOps.FromDouble(values[i]);
+                    var value = converted[i];
                     if (r < intermediate) gateSpan[k * intermediate + r] = value;
                     else upSpan[k * intermediate + r - intermediate] = value;
                     if (++k == width)
