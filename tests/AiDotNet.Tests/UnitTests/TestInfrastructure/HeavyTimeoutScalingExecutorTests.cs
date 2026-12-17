@@ -1,6 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
 using System.Linq;
+using System.Reflection;
+using System.Text.RegularExpressions;
 using AiDotNet.Tests.TestInfrastructure;
 using Xunit;
 using Xunit.Sdk;
@@ -104,11 +108,58 @@ public class HeavyTimeoutScalingExecutorTests
     }
 
     private static bool HasHeavyTimeoutTrait(Type testClass)
-        => testClass.GetCustomAttributesData().Any(a =>
-            a.AttributeType == typeof(TraitAttribute)
+        => testClass.GetCustomAttributesData().Any(IsHeavyTimeoutTrait);
+
+    private static bool IsHeavyTimeoutTrait(CustomAttributeData a)
+        => a.AttributeType == typeof(TraitAttribute)
             && a.ConstructorArguments.Count == 2
             && Equals(a.ConstructorArguments[0].Value, "Category")
-            && Equals(a.ConstructorArguments[1].Value, "HeavyTimeout"));
+            && Equals(a.ConstructorArguments[1].Value, "HeavyTimeout");
+
+    // #1622: the nightly lane's matrix was cut from thirty slices to the few its remaining classes need. The slice
+    // selection reads the matrix size, so the two cannot drift apart, and every slice can always finish its share:
+    // the loop reserves the 60-minute chunk cap before each class against a 320-minute budget, five classes a slice.
+    [Fact]
+    public void NightlyLane_SlicesCoverEveryHeavyClassWithinTheBudget()
+    {
+        string path = Path.Combine(FindRepositoryRoot(), ".github", "workflows", "heavy-timeout-nightly.yml");
+        string workflow = File.ReadAllText(path);
+        Assert.Contains("HEAVY_SLICE_COUNT: ${{ strategy.job-total }}", workflow);
+        Assert.Contains("$sliceCount = [int]$env:HEAVY_SLICE_COUNT", workflow);
+
+        var matrix = Regex.Match(workflow, @"^\s*slice:\s*\[([^\]]*)\]", RegexOptions.Multiline);
+        Assert.True(matrix.Success, "The heavy lane's slice matrix was not found.");
+        int[] slices = matrix.Groups[1].Value
+            .Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries)
+            .Select(v => int.Parse(v.Trim(), CultureInfo.InvariantCulture))
+            .ToArray();
+        Assert.Equal(Enumerable.Range(0, slices.Length), slices);
+
+        const int ClassesGuaranteedPerSlice = 5;
+        var heavyClasses = typeof(HeavyTimeoutScalingExecutorTests).Assembly.GetTypes()
+            .Where(t => t.IsClass && !t.IsAbstract && IsHeavyClass(t))
+            .Select(t => t.FullName)
+            .ToList();
+        Assert.True(heavyClasses.Count <= slices.Length * ClassesGuaranteedPerSlice,
+            $"{heavyClasses.Count} HeavyTimeout classes need more than the lane's {slices.Length} slices of "
+            + $"{ClassesGuaranteedPerSlice}: {string.Join(", ", heavyClasses)}");
+    }
+
+    private static bool IsHeavyClass(Type type)
+        => HasHeavyTimeoutTrait(type)
+            || type.GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly)
+                .Any(m => m.GetCustomAttributesData().Any(IsHeavyTimeoutTrait));
+
+    private static string FindRepositoryRoot()
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        {
+            if (File.Exists(Path.Combine(dir.FullName, "AiDotNet.sln")))
+                return dir.FullName;
+        }
+
+        throw new InvalidOperationException("Could not find the repository root (AiDotNet.sln) above the test output directory.");
+    }
 
     internal static XunitTestCase CaseFor(Type fixture, string method)
     {
