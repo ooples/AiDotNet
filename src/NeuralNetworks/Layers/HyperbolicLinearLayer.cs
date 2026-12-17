@@ -331,7 +331,9 @@ public partial class HyperbolicLinearLayer<T> : LayerBase<T>, IShapeContract
         var mxNormSq = Engine.ReduceSum(mxSq, new[] { 1 }, keepDims: true); // [batch, 1]
         var mxNorm = Engine.TensorSqrt(Engine.TensorAddScalar(mxNormSq, eps)); // [batch, 1]
 
-        // Step 4: arctanh(√c·||x||) / (√c·||x||)
+        // Step 4: arctanh(√c·||x||) / ||x||. Ganea et al. 2018 eq. 27:
+        // M ⊗_c x = (1/√c) tanh(||Mx||/||x|| · artanh(√c·||x||)) · Mx/||Mx||; the tanh argument has no 1/√c.
+        // Dividing by √c·||x|| here (as this used to) gave the right answer only at c = 1.
         var sqrtCxNorm = Engine.TensorMultiplyScalar(xNorm, sqrtC); // [batch, 1]
         // Clamp to (-1+eps, 1-eps) for arctanh stability
         var clamped = Engine.TensorClamp(sqrtCxNorm, NumOps.FromDouble(-0.9999), NumOps.FromDouble(0.9999));
@@ -339,7 +341,7 @@ public partial class HyperbolicLinearLayer<T> : LayerBase<T>, IShapeContract
         var onePlusX = Engine.TensorAddScalar(clamped, NumOps.One);
         var oneMinusX = Engine.ScalarMinusTensor(NumOps.One, clamped);
         var atanhVal = Engine.TensorMultiplyScalar(Engine.TensorLog(Engine.TensorDivide(onePlusX, oneMinusX)), NumOps.FromDouble(0.5)); // [batch, 1]
-        var ratio = Engine.TensorDivide(atanhVal, Engine.TensorAddScalar(clamped, eps)); // [batch, 1]
+        var ratio = Engine.TensorDivide(atanhVal, xNorm); // [batch, 1]; xNorm >= sqrt(eps) > 0
 
         // Step 5: tanh(||Mx|| * ratio) / (√c·||Mx||)
         var mxTimesRatio = Engine.TensorMultiply(mxNorm, ratio); // [batch, 1]
@@ -351,15 +353,24 @@ public partial class HyperbolicLinearLayer<T> : LayerBase<T>, IShapeContract
         // Broadcast scale [batch,1] across mx [batch, outputFeatures] via Engine
         var resultInBall = Engine.TensorMultiply(scale, mx);
 
-        // Step 7: Add scalar bias per output — _biases is [outputFeatures]
-        // Per Ganea et al. 2018, the Möbius matmul output is a point in the Poincaré ball.
+        // Step 7: Add the bias with Möbius addition (Ganea et al. 2018 eq. 28: (M ⊗_c x) ⊕_c b), not Euclidean
+        // addition, which leaves the gyrovector space:
+        //   x ⊕_c b = ((1 + 2c<x,b> + c||b||²) x + (1 - c||x||²) b) / (1 + 2c<x,b> + c²||x||²||b||²).
         // Output the ball coordinates directly (not distance-from-origin, which would be scalar).
-        var bias2D = Engine.Reshape(_biases, [1, OutputFeatures]);
-        var output = Engine.TensorAdd(resultInBall, bias2D); // [batch, outputFeatures]
-
         // Project back into Poincaré ball: if ||x|| >= maxNorm, scale x to maxNorm * x/||x||
         // Per-coordinate clamp is insufficient — must enforce the L2 norm constraint.
         double maxNorm = Math.Sqrt(0.99 / NumOps.ToDouble(c));
+
+        // The bias is an unconstrained trainable tensor (an update or SetParameters can leave it outside the ball), and
+        // Möbius addition is only defined inside it: project it onto the same ball first. An interior bias is unchanged.
+        var bias2D = Engine.Reshape(_biases, [1, OutputFeatures]);
+        var biasNorm = Engine.TensorSqrt(Engine.TensorAddScalar(
+            Engine.ReduceSum(Engine.TensorMultiply(bias2D, bias2D), new[] { 1 }, keepDims: true), NumOps.FromDouble(1e-8)));
+        var biasScale = Engine.TensorClamp(
+            Engine.TensorDivide(Tensor<T>.CreateDefault([1, 1], NumOps.FromDouble(maxNorm)), biasNorm), NumOps.Zero, NumOps.One);
+        bias2D = Engine.TensorMultiply(biasScale, bias2D);
+        var output = MobiusAdd(resultInBall, bias2D, c); // [batch, outputFeatures]
+
         var normSq = Engine.ReduceSum(Engine.TensorMultiply(output, output), new[] { 1 }, keepDims: true); // [batch, 1]
         var norm = Engine.TensorSqrt(Engine.TensorAddScalar(normSq, NumOps.FromDouble(1e-8))); // [batch, 1]
         // projScale = min(1, maxNorm / ||x||) — clamp via TensorClamp upper bound of 1.0
@@ -388,6 +399,28 @@ public partial class HyperbolicLinearLayer<T> : LayerBase<T>, IShapeContract
         }
         outputShape[_originalInputShape.Length - 1] = OutputFeatures;
         return Engine.Reshape(activated, outputShape);
+    }
+
+    /// <summary>
+    /// Batched Möbius addition x ⊕_c b of every row of <paramref name="x"/> ([batch, n]) with the row
+    /// <paramref name="b"/> ([1, n]), as tape-tracked engine ops (Ganea et al. 2018, eq. 4; geoopt <c>mobius_add</c>).
+    /// </summary>
+    private Tensor<T> MobiusAdd(Tensor<T> x, Tensor<T> b, T c)
+    {
+        var xy = Engine.ReduceSum(Engine.TensorMultiply(x, b), new[] { 1 }, keepDims: true);   // [batch, 1]
+        var x2 = Engine.ReduceSum(Engine.TensorMultiply(x, x), new[] { 1 }, keepDims: true);   // [batch, 1]
+        var b2 = Engine.ReduceSum(Engine.TensorMultiply(b, b), new[] { 1 }, keepDims: true);   // [1, 1]
+        var twoCxy = Engine.TensorMultiplyScalar(xy, NumOps.Multiply(NumOps.FromDouble(2.0), c));
+        // 1 + 2c<x,b> + c||b||²
+        var xCoeff = Engine.TensorAdd(Engine.TensorAddScalar(twoCxy, NumOps.One), Engine.TensorMultiplyScalar(b2, c));
+        // 1 - c||x||²
+        var bCoeff = Engine.ScalarMinusTensor(NumOps.One, Engine.TensorMultiplyScalar(x2, c));
+        // 1 + 2c<x,b> + c²||x||²||b||²
+        var denominator = Engine.TensorAdd(
+            Engine.TensorAddScalar(twoCxy, NumOps.One),
+            Engine.TensorMultiplyScalar(Engine.TensorMultiply(x2, b2), NumOps.Multiply(c, c)));
+        var numerator = Engine.TensorAdd(Engine.TensorMultiply(xCoeff, x), Engine.TensorMultiply(bCoeff, b));
+        return Engine.TensorDivide(numerator, Engine.TensorAddScalar(denominator, NumOps.FromDouble(1e-15)));
     }
 
     // ForwardGpu removed — Tensor<T> is natively GPU-resident.

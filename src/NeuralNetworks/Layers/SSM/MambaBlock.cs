@@ -76,7 +76,7 @@ namespace AiDotNet.NeuralNetworks.Layers.SSM;
     Direction = TensorLayoutDirection.Output,
     Note = "Selective scan is a recurrence over Time: the sequence length is consumed, never resized.")]
 [AutoParameters]
-public partial class MambaBlock<T> : LayerBase<T>, IShapeContract
+public partial class MambaBlock<T> : LayerBase<T>, IShapeContract, ISelfResidualLayer, IStreamingStateLayer
 {
     // Configuration
     private readonly int _modelDimension;
@@ -84,6 +84,9 @@ public partial class MambaBlock<T> : LayerBase<T>, IShapeContract
     private readonly int _innerDimension;
     private readonly int _convKernelSize;
     private readonly int _dtRank;
+
+    // Falcon Mamba's weightless RMSNorm epsilon for B, C and the time-step input; 0 = plain Mamba.
+    private readonly double _selectionNormEpsilon;
 
     /// <summary>Lower bound of the log-uniform dt initialization (Mamba's dt_min).</summary>
     private readonly double _deltaMin;
@@ -192,6 +195,38 @@ public partial class MambaBlock<T> : LayerBase<T>, IShapeContract
     /// </summary>
     public int ModelDimension => _modelDimension;
 
+    // True when the layer is used on its own; HybridBlockScheduler, which adds the residual itself, sets it to false.
+    private bool _appliesOwnResidual = true;
+
+    bool ISelfResidualLayer.AppliesOwnResidual
+    {
+        get => _appliesOwnResidual;
+        set => _appliesOwnResidual = value;
+    }
+
+    // Streaming inference (IStreamingStateLayer): the SSM state and the last convKernelSize - 1 conv inputs the
+    // previous inference forward ended with.
+    private bool _carriesState;
+
+    [AiDotNet.Attributes.Scratch]
+    [AiDotNet.Attributes.KeepsActivation("Streaming state: the next streaming inference forward resumes the recurrence from it.")]
+    private Tensor<T>? _carriedSsmState;     // [batch, innerDim, stateDim]
+
+    [AiDotNet.Attributes.Scratch]
+    [AiDotNet.Attributes.KeepsActivation("Streaming state: the next streaming inference forward prepends it to its causal convolution input.")]
+    private Tensor<T>? _carriedConvTail;     // [batch, convKernelSize - 1, innerDim]
+
+    bool IStreamingStateLayer.CarriesState
+    {
+        get => _carriesState;
+        set
+        {
+            _carriesState = value;
+            _carriedSsmState = null;
+            _carriedConvTail = null;
+        }
+    }
+
     /// <summary>
     /// Gets the SSM state dimension (N) controlling the capacity of the hidden state.
     /// </summary>
@@ -261,6 +296,14 @@ public partial class MambaBlock<T> : LayerBase<T>, IShapeContract
     /// Using -1 lets the model auto-compute it following the paper's recommendation.</para>
     /// </param>
     /// <param name="activationFunction">Optional activation function applied to the final output.</param>
+    /// <param name="initializationStrategy">Optional weight initialization strategy.</param>
+    /// <param name="deltaMin">Lower end of the time-step initialization range.</param>
+    /// <param name="deltaMax">Upper end of the time-step initialization range.</param>
+    /// <param name="selectionNormEpsilon">
+    /// When positive, B, C and the low-rank time-step input are RMS-normalized (no weight, this epsilon) right after
+    /// the x projection, before the time-step projection and the scan: Falcon Mamba's change to the Mamba mixer
+    /// (Zuo et al. 2024; HF <c>FalconMambaMixer</c>, epsilon 1e-6). 0, the default, is the original Mamba block.
+    /// </param>
     /// <exception cref="ArgumentException">Thrown when modelDimension or stateDimension is not positive.</exception>
     public MambaBlock(
         int sequenceLength,
@@ -272,7 +315,8 @@ public partial class MambaBlock<T> : LayerBase<T>, IShapeContract
         IActivationFunction<T>? activationFunction = null,
         IInitializationStrategy<T>? initializationStrategy = null,
         double deltaMin = 0.001,
-        double deltaMax = 0.1)
+        double deltaMax = 0.1,
+        double selectionNormEpsilon = 0.0)
         : base(
             // Sequence is a FREE axis: -1, not the configured maximum. sequenceLength is
             // documented as a MAXIMUM and is used here for nothing but validation -- no weight and
@@ -334,6 +378,9 @@ public partial class MambaBlock<T> : LayerBase<T>, IShapeContract
         }
 
         _deltaMin = deltaMin;
+        if (selectionNormEpsilon < 0 || double.IsNaN(selectionNormEpsilon))
+            throw new ArgumentOutOfRangeException(nameof(selectionNormEpsilon), "selectionNormEpsilon must be 0 or positive.");
+        _selectionNormEpsilon = selectionNormEpsilon;
         _deltaMax = deltaMax;
 
         // Input projection: [modelDim, innerDim * 2] (x branch + z branch)
@@ -492,6 +539,15 @@ public partial class MambaBlock<T> : LayerBase<T>, IShapeContract
         InitializeLayerWeights(tensor, tensor.Shape[0], tensor.Shape.Length > 1 ? tensor.Shape[1] : tensor.Shape[0]);
     }
 
+    private Tensor<T> WeightlessRmsNorm(Tensor<T> x, int width)
+    {
+        var meanSq = Engine.TensorDivideScalar(
+            Engine.ReduceSum(Engine.TensorSquare(x), new[] { 2 }, keepDims: true), NumOps.FromDouble(width));
+        var invRms = Engine.TensorReciprocal(Engine.TensorSqrt(
+            Engine.TensorAddScalar(meanSq, NumOps.FromDouble(_selectionNormEpsilon))));
+        return Engine.TensorMultiply(x, invRms);
+    }
+
     /// <inheritdoc />
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
     {
@@ -522,8 +578,30 @@ public partial class MambaBlock<T> : LayerBase<T>, IShapeContract
         var xBranch = Engine.TensorNarrow(projected3D, 2, 0, _innerDimension);
         var zBranch = Engine.TensorNarrow(projected3D, 2, _innerDimension, _innerDimension);
 
-        // Step 2: Conv1D on x branch (depthwise, causal) - Engine-accelerated
-        var convOutput = DepthwiseConv1DForward(xBranch, seqLen);
+        // Step 2: Conv1D on x branch (depthwise, causal) - Engine-accelerated. A streaming forward prepends the
+        // previous call's last convKernelSize - 1 inputs (zeros on the first call), so the causal window spans calls.
+        bool streaming = _carriesState && !IsTrainingMode;
+        // Both carried tensors are checked: with convKernelSize 1 there is no convolution tail, and the SSM state alone
+        // must still reset when the batch size changes.
+        if (streaming && ((_carriedConvTail is not null && _carriedConvTail.Shape[0] != batchSize)
+                          || (_carriedSsmState is not null && _carriedSsmState.Shape[0] != batchSize)))
+        {
+            _carriedConvTail = null;
+            _carriedSsmState = null;
+        }
+        Tensor<T> convOutput;
+        if (streaming && _convKernelSize > 1)
+        {
+            int tail = _convKernelSize - 1;
+            var previous = _carriedConvTail ?? new Tensor<T>(new[] { batchSize, tail, _innerDimension });
+            var extended = Engine.TensorConcatenate(new[] { previous, xBranch }, 1);
+            convOutput = Engine.TensorNarrow(DepthwiseConv1DForward(extended, seqLen + tail), 1, tail, seqLen);
+            _carriedConvTail = Engine.TensorNarrow(extended, 1, seqLen, tail).Clone();
+        }
+        else
+        {
+            convOutput = DepthwiseConv1DForward(xBranch, seqLen);
+        }
 
         // Step 3: SiLU activation via Engine
         var siluOutput = Engine.Swish(convOutput);
@@ -536,6 +614,13 @@ public partial class MambaBlock<T> : LayerBase<T>, IShapeContract
         var deltaLowRank = Engine.TensorNarrow(xProj3D, 2, 0, _dtRank);
         var bParam = Engine.TensorNarrow(xProj3D, 2, _dtRank, _stateDimension);
         var cParam = Engine.TensorNarrow(xProj3D, 2, _dtRank + _stateDimension, _stateDimension);
+        if (_selectionNormEpsilon > 0)
+        {
+            // Falcon Mamba: x * rsqrt(mean(x^2) + eps) on each of the three, over its own last axis.
+            deltaLowRank = WeightlessRmsNorm(deltaLowRank, _dtRank);
+            bParam = WeightlessRmsNorm(bParam, _stateDimension);
+            cParam = WeightlessRmsNorm(cParam, _stateDimension);
+        }
 
         // Step 5: Project delta from low rank to inner dimension and apply softplus
         var deltaFlat = Engine.Reshape(deltaLowRank, new[] { batchSize * seqLen, _dtRank });
@@ -562,7 +647,20 @@ public partial class MambaBlock<T> : LayerBase<T>, IShapeContract
         //      caller with no carry to feed into the next chunk.
         bool needsStateOutput = RequireHiddenStateOutput;
         Tensor<T> scanOutput;
-        if (_initialHiddenState is null && !needsStateOutput)
+        if (streaming)
+        {
+            // Continue from the carried SSM state (the fused scan always starts from zero). A seed set with
+            // SetHiddenState takes precedence over it, and the chunk's final state is carried either way, so the next
+            // chunk continues from this one as its convolution history already does.
+            var (so, hiddenStatesResult) = S6Scan<T>.SequentialScanForward(
+                siluOutput, delta, _aLog, bParam, cParam, _dParam,
+                batchSize, seqLen, _innerDimension, _stateDimension,
+                _initialHiddenState ?? _carriedSsmState);
+            scanOutput = so;
+            _lastHiddenStates = hiddenStatesResult;
+            _carriedSsmState = hiddenStatesResult.GetSliceAlongDimension(seqLen, 1).Clone();
+        }
+        else if (_initialHiddenState is null && !needsStateOutput)
         {
             scanOutput = Engine.MambaSelectiveScanForward(
                 siluOutput, delta, _aLog, bParam, cParam, _dParam);
@@ -598,7 +696,8 @@ public partial class MambaBlock<T> : LayerBase<T>, IShapeContract
         // collapsing the LM head's logits to zero and producing a uniform
         // distribution. input3D and output3D both have shape
         // [batchSize, seqLen, _modelDimension] so the add is shape-aligned.
-        var residualOutput = Engine.TensorAdd(output3D, input3D);
+        // A HybridBlockScheduler adds the residual itself and switches this off (#3020).
+        var residualOutput = _appliesOwnResidual ? Engine.TensorAdd(output3D, input3D) : output3D;
 
         var result = ApplyActivation(residualOutput);
 
@@ -709,6 +808,8 @@ public partial class MambaBlock<T> : LayerBase<T>, IShapeContract
     public override void ResetState()
     {
         _lastHiddenStates = null;
+        _carriedSsmState = null;
+        _carriedConvTail = null;
         _originalInputShape = null;
         _inputProjectionWeightsGradient = null;
         _inputProjectionBiasGradient = null;
@@ -733,6 +834,7 @@ public partial class MambaBlock<T> : LayerBase<T>, IShapeContract
         metadata["InnerDimension"] = _innerDimension.ToString();
         metadata["ConvKernelSize"] = _convKernelSize.ToString();
         metadata["DtRank"] = _dtRank.ToString();
+        metadata["SelectionNormEpsilon"] = _selectionNormEpsilon.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
         // Publish the CONSTRUCTOR argument, not just the derived width. Reconstruction calls the
         // ctor, whose parameter is expandFactor; it cannot use InnerDimension. Without this key the
         // rebuilt block silently fell back to the ctor default of 2, so any model configured with a
