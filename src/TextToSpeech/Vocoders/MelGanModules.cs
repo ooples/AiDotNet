@@ -13,8 +13,9 @@ internal static class VocoderOps
     {
         if (left == 0 && right == 0) return x;
         int c = x.Shape[1], t = x.Shape[2];
-        var index = new Tensor<int>(new[] { t + left + right });
-        for (int i = 0; i < index.Length; i++) index[i] = DifferentiableMel<T>.Reflect(i - left, t);
+        var positions = new int[t + left + right];
+        for (int i = 0; i < positions.Length; i++) positions[i] = DifferentiableMel<T>.Reflect(i - left, t);
+        var index = new Tensor<int>(positions, new[] { positions.Length });
         var rows = engine.TensorTranspose(engine.Reshape(x, new[] { c, t }));                   // [T, C]
         var padded = engine.TensorIndexSelect(rows, index, 0);
         return engine.Reshape(engine.TensorTranspose(padded), new[] { 1, c, t + left + right });
@@ -41,8 +42,9 @@ internal static class VocoderOps
         var ops = MathHelper.GetNumericOperations<T>();
         int c = x.Shape[1], t = x.Shape[2];
         int outLength = (t + 2 * padding - kernel) / stride + 1;
-        var ones = new Tensor<T>(new[] { c, 1, 1, kernel });
-        for (int i = 0; i < ones.Length; i++) ones[i] = ops.One;
+        var onesValues = new T[c * kernel];
+        onesValues.AsSpan().Fill(ops.One);
+        var ones = new Tensor<T>(onesValues, new[] { c, 1, 1, kernel });
         var padded = engine.Reshape(ZeroPad(engine, x, padding, padding), new[] { 1, c, 1, t + 2 * padding });
         Tensor<T> sums;
         if (c == 1)
