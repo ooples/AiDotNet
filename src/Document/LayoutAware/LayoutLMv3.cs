@@ -98,6 +98,9 @@ public partial class LayoutLMv3<T> : DocumentNeuralNetworkBase<T>, ILayoutDetect
     private readonly List<ILayer<T>> _transformerLayers = [];
     private readonly List<ILayer<T>> _classificationLayers = [];
 
+    // The spatial-aware attention's 1-D, x and y bucket tables (empty for a custom stack without them).
+    private readonly List<EmbeddingLayer<T>> _spatialBiasTables = [];
+
     #endregion
 
     #region Properties
@@ -287,8 +290,10 @@ public partial class LayoutLMv3<T> : DocumentNeuralNetworkBase<T>, ILayoutDetect
         _textEmbeddingLayers.Clear();
         _imageEmbeddingLayers.Clear();
         _transformerLayers.Clear();
+        _spatialBiasTables.Clear();
 
         bool reachedHead = false;
+        ILayer<T>? previous = null;
         foreach (var layer in Layers)
         {
             if (IsClassificationHeadLayer(layer))
@@ -301,8 +306,17 @@ public partial class LayoutLMv3<T> : DocumentNeuralNetworkBase<T>, ILayoutDetect
                 continue;
             }
 
-            if (layer is EmbeddingLayer<T>)
+            if (_transformerLayers.Count == 0 && _imageEmbeddingLayers.Count > 0 && _spatialBiasTables.Count < 3
+                && layer is EmbeddingLayer<T> table)
             {
+                // The bucket tables follow the patch embedding (see CreateDefaultLayoutLMv3Layers).
+                _spatialBiasTables.Add(table);
+            }
+            else if (_imageEmbeddingLayers.Count == 0 && _transformerLayers.Count == 0
+                && (layer is LayoutEmbeddingLayer<T> or EmbeddingLayer<T>
+                    || (layer is LayerNormalizationLayer<T> && previous is not null && _textEmbeddingLayers.Contains(previous))))
+            {
+                // The text embedding and the LayerNorm that closes it.
                 _textEmbeddingLayers.Add(layer);
             }
             else if (layer is PatchEmbeddingLayer<T>)
@@ -313,6 +327,8 @@ public partial class LayoutLMv3<T> : DocumentNeuralNetworkBase<T>, ILayoutDetect
             {
                 _transformerLayers.Add(layer);
             }
+
+            previous = layer;
         }
     }
 
@@ -791,28 +807,105 @@ public partial class LayoutLMv3<T> : DocumentNeuralNetworkBase<T>, ILayoutDetect
         if (_imageEmbeddingLayers.Count == 0 && _textEmbeddingLayers.Count == 0 && _transformerLayers.Count == 0)
             return base.Forward(input);
 
-        var output = input;
-
         // Route the input through the embedding stream that matches its modality.
-        if (input.Rank <= 2)
-            foreach (var layer in _textEmbeddingLayers)
-                output = layer.Forward(output);
-        else
-            foreach (var layer in _imageEmbeddingLayers)
-                output = layer.Forward(output);
-
-        // Shared multimodal transformer.
-        foreach (var layer in _transformerLayers)
-            output = layer.Forward(output);
+        Tensor<T>? textRows = input.Rank <= 2 ? input : null;
+        Tensor<T>? image = input.Rank <= 2 ? null : input;
+        var output = RunSharedEncoder(textRows, image);
 
         // Classification head: every layer not in an embedding/transformer group.
         var excludedLayers = new HashSet<ILayer<T>>(_imageEmbeddingLayers);
         foreach (var l in _textEmbeddingLayers) excludedLayers.Add(l);
         foreach (var l in _transformerLayers) excludedLayers.Add(l);
+        foreach (var l in _spatialBiasTables) excludedLayers.Add(l);
 
         foreach (var layer in Layers.Where(l => !excludedLayers.Contains(l)))
             output = layer.Forward(output);
 
+        return output;
+    }
+
+    /// <summary>
+    /// The text stream, the image stream, or both concatenated (text tokens, then image patches: the paper's single
+    /// multimodal sequence), through the shared transformer with the spatial-aware attention bias and the text's
+    /// key-padding mask.
+    /// </summary>
+    private Tensor<T> RunSharedEncoder(Tensor<T>? textRows, Tensor<T>? image)
+    {
+        Tensor<T>? text = null;
+        if (textRows is not null)
+        {
+            text = textRows;
+            foreach (var layer in _textEmbeddingLayers) text = layer.Forward(text);
+        }
+
+        Tensor<T>? visual = null;
+        if (image is not null)
+        {
+            visual = image;
+            foreach (var layer in _imageEmbeddingLayers) visual = layer.Forward(visual);
+        }
+
+        Tensor<T> output;
+        if (text is not null && visual is not null)
+            output = Engine.TensorConcatenate([Batched(text), Batched(visual)], axis: 1);
+        else
+            output = text ?? visual ?? throw new ArgumentException("LayoutLMv3 needs text rows or a document image.");
+
+        var (bias, keyMask) = SpatialBiasAndMask(textRows, text, image, visual, output);
+        return LayoutSpatialAttentionBias.RunLayers(_transformerLayers, output, bias, keyMask);
+    }
+
+    private Tensor<T> Batched(Tensor<T> sequence) =>
+        sequence.Rank == 3 ? sequence : Engine.Reshape(sequence, new[] { 1, sequence.Shape[0], sequence.Shape[1] });
+
+    /// <summary>
+    /// The spatial-aware attention bias of the joint sequence (text tokens, then patches) and its key-padding mask
+    /// (RoBERTa's pad id 1; null when nothing is padded). As in transformers LayoutLMv3, the 1-D term reads each
+    /// token's position (0.. within its modality), the 2-D terms the left and bottom edges (<c>bbox[..., 0]</c>,
+    /// <c>bbox[..., 3]</c>), patches take their grid cell's box on the 0-1000 page, and the bias is divided by
+    /// sqrt(head dim) like the scores it is added to.
+    /// </summary>
+    private (Tensor<T>? Bias, Tensor<T>? KeyMask) SpatialBiasAndMask(Tensor<T>? textRows, Tensor<T>? text,
+        Tensor<T>? image, Tensor<T>? visual, Tensor<T> joint)
+    {
+        if (_spatialBiasTables.Count != 3) return (null, null);
+        int textLength = text is null ? 0 : text.Shape[text.Rank - 2];
+        int visualLength = joint.Shape[joint.Rank - 2] - textLength;
+        int gridH = 0, gridW = 0;
+        if (image is not null && visual is not null && image.Rank >= 3 && _patchSize > 0)
+        {
+            gridH = image.Shape[image.Rank - 2] / _patchSize;
+            gridW = image.Shape[image.Rank - 1] / _patchSize;
+        }
+
+        double scale = 1.0 / Math.Sqrt(Math.Max(1, _hiddenDim / Math.Max(1, _numHeads)));
+        var (bias, keyMask) = LayoutSpatialAttentionBias.ForJointSequence(Engine, _spatialBiasTables.ToArray(), textRows,
+            joint.Rank == 3 ? joint.Shape[0] : 1, textLength, visualLength, gridH, gridW, PadTokenId, scale);
+        return (bias, keyMask);
+    }
+
+    /// <summary>LayoutLMv3's (RoBERTa's) pad token id.</summary>
+    private const int PadTokenId = 1;
+
+    /// <summary>
+    /// Encodes text rows and a document image together: the text tokens (packed <c>(id, x0, y0, x1, y1)</c> rows or
+    /// bare ids) and the image's patches as one sequence through the shared transformer, as LayoutLMv3 does
+    /// (Huang et al. 2022, Sec. 2.1), then the head. Returns one output per text token and per patch.
+    /// </summary>
+    public Tensor<T> EncodeMultimodal(Tensor<T> textRows, Tensor<T> documentImage)
+    {
+        if (textRows is null) throw new ArgumentNullException(nameof(textRows));
+        if (documentImage is null) throw new ArgumentNullException(nameof(documentImage));
+        if (!_useNativeMode) throw new NotSupportedException("Multimodal encoding runs on the native network.");
+        using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        if (Layers.Count > 0) PopulateLayerGroups();
+        var output = RunSharedEncoder(textRows, PreprocessDocument(documentImage));
+        var excluded = new HashSet<ILayer<T>>(_imageEmbeddingLayers);
+        foreach (var l in _textEmbeddingLayers) excluded.Add(l);
+        foreach (var l in _transformerLayers) excluded.Add(l);
+        foreach (var l in _spatialBiasTables) excluded.Add(l);
+        foreach (var layer in Layers.Where(l => !excluded.Contains(l)))
+            output = layer.Forward(output);
         return output;
     }
 
@@ -847,6 +940,7 @@ public partial class LayoutLMv3<T> : DocumentNeuralNetworkBase<T>, ILayoutDetect
         var excludedLayers = new HashSet<ILayer<T>>(_imageEmbeddingLayers);
         foreach (var l in _textEmbeddingLayers) excludedLayers.Add(l);
         foreach (var l in _transformerLayers) excludedLayers.Add(l);
+        foreach (var l in _spatialBiasTables) excludedLayers.Add(l);
 
         int idx = 0;
         foreach (var layer in embeddingLayers)

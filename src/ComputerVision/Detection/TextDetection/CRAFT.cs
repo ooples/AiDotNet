@@ -38,13 +38,28 @@ namespace AiDotNet.ComputerVision.Detection.TextDetection;
     Authors = "Youngmin Baek, Bado Lee, Dongyoon Han, Sangdoo Yun, Hwalsuk Lee")]
 public partial class CRAFT<T> : TextDetectorBase<T>
 {
-    private readonly Conv2D<T> _upConv1;
-    private readonly Conv2D<T> _upConv2;
-    private readonly Conv2D<T> _upConv3;
-    private readonly Conv2D<T> _upConv4;
+    // The CRAFT U-network of clovaai/CRAFT-pytorch (craft.py): four double_conv merges, each a 1x1 convolution,
+    // batch norm and ReLU, then a 3x3 convolution, batch norm and ReLU, followed by conv_cls (3x3, 3x3, 3x3, 1x1
+    // with ReLUs, then a 1x1 to the two score channels). conv_cls's last 1x1 is held as two one-channel heads, the
+    // region (channel 0) and affinity (channel 1) rows of the reference's two-channel kernel.
+    private readonly Conv2D<T> _up1Reduce, _up2Reduce, _up3Reduce, _up4Reduce;
+    private readonly BatchNorm2D<T> _up1ReduceNorm, _up2ReduceNorm, _up3ReduceNorm, _up4ReduceNorm;
+    private readonly Conv2D<T> _up1Fuse, _up2Fuse, _up3Fuse, _up4Fuse;
+    private readonly BatchNorm2D<T> _up1FuseNorm, _up2FuseNorm, _up3FuseNorm, _up4FuseNorm;
+    private readonly Conv2D<T> _cls0, _cls2, _cls4, _cls6;
     private readonly Conv2D<T> _regionHead;
     private readonly Conv2D<T> _affinityHead;
     private readonly int _hiddenDim;
+
+    private (Conv2D<T> Reduce, BatchNorm2D<T> ReduceNorm, Conv2D<T> Fuse, BatchNorm2D<T> FuseNorm)[] Merges => new[]
+    {
+        (_up1Reduce, _up1ReduceNorm, _up1Fuse, _up1FuseNorm),
+        (_up2Reduce, _up2ReduceNorm, _up2Fuse, _up2FuseNorm),
+        (_up3Reduce, _up3ReduceNorm, _up3Fuse, _up3FuseNorm),
+        (_up4Reduce, _up4ReduceNorm, _up4Fuse, _up4FuseNorm),
+    };
+
+    private Conv2D<T>[] ClassifierConvolutions => new[] { _cls0, _cls2, _cls4, _cls6 };
 
     /// <inheritdoc/>
     public override string Name => $"CRAFT-{Options.Size}";
@@ -52,30 +67,51 @@ public partial class CRAFT<T> : TextDetectorBase<T>
     /// <summary>
     /// Creates a new CRAFT text detector.
     /// </summary>
+    /// <remarks>
+    /// The decoder widths scale with <see cref="TextDetectionOptions{T}.Size"/>: with decoder width <c>h</c> the four merges
+    /// have middle widths h, h/2, h/4, h/8 and outputs h/2, h/4, h/8, h/16, and conv_cls has widths h/16, h/16, h/32, h/32.
+    /// <see cref="ModelSize.XLarge"/> (h = 512) is the published network exactly (double_conv(1024, 512, 256) ...
+    /// double_conv(128, 64, 32), conv_cls 32, 32, 16, 16, 2).
+    /// </remarks>
     public CRAFT(TextDetectionOptions<T> options) : base(options)
     {
         _hiddenDim = GetHiddenDim(options.Size);
+        int h = _hiddenDim;
 
-        // The paper's backbone is VGG-16 with batch norm (Baek et al. 2019, section 3.1). This was a
-        // ResNet-50 under a comment that said VGG16. Its five taps are relu2_2..relu5_3 plus fc7.
+        // The paper's backbone is VGG-16 with batch norm (Baek et al. 2019, section 3.1), cut as CRAFT-pytorch's
+        // basenet: taps conv2_2, conv3_2, conv4_2 and conv5_2 (batch-norm outputs) plus fc7.
         Backbone = new VGG16BNBackbone<T>();
+        var c = Backbone.OutputChannels;
 
-        // U-Net decoder of the reference: upconv1 reads fc7 concatenated with relu5_3 (same stride), then
-        // each merge upsamples and concatenates the next finer tap, ending at relu2_2 (stride 2).
-        var stageChannels = Backbone.OutputChannels;
-        _upConv1 = new Conv2D<T>(stageChannels[^1] + stageChannels[^2], _hiddenDim, kernelSize: 3, padding: 1);
-        // Each merge conv receives the upsampled decoder map CONCATENATED with a raw backbone
-        // stage, so its input width is the decoder width plus that stage's channel count. These were
-        // declared as twice the decoder width, which matches no backbone stage, so the first merge
-        // threw on a channel mismatch (e.g. ResNet-50's C4: 256 + 1024 = 1280 channels into a conv
-        // built for 512) and the model could not run a forward pass at all.
-        _upConv2 = new Conv2D<T>(_hiddenDim + stageChannels[^3], _hiddenDim, kernelSize: 3, padding: 1);
-        _upConv3 = new Conv2D<T>(_hiddenDim + stageChannels[^4], _hiddenDim, kernelSize: 3, padding: 1);
-        _upConv4 = new Conv2D<T>(_hiddenDim + stageChannels[^5], _hiddenDim, kernelSize: 3, padding: 1);
+        // upconv1 reads fc7 concatenated with the conv5_2 tap (both stride 16); each later merge reads the upsampled
+        // decoder map concatenated with the next finer tap.
+        int[] mids = { h, h / 2, h / 4, h / 8 };
+        int[] outs = { h / 2, h / 4, h / 8, h / 16 };
+        int[] inputs = { c[4] + c[3], outs[0] + c[2], outs[1] + c[1], outs[2] + c[0] };
+        _up1Reduce = new Conv2D<T>(inputs[0], mids[0], kernelSize: 1);
+        _up1ReduceNorm = new BatchNorm2D<T>(mids[0]);
+        _up1Fuse = new Conv2D<T>(mids[0], outs[0], kernelSize: 3, padding: 1);
+        _up1FuseNorm = new BatchNorm2D<T>(outs[0]);
+        _up2Reduce = new Conv2D<T>(inputs[1], mids[1], kernelSize: 1);
+        _up2ReduceNorm = new BatchNorm2D<T>(mids[1]);
+        _up2Fuse = new Conv2D<T>(mids[1], outs[1], kernelSize: 3, padding: 1);
+        _up2FuseNorm = new BatchNorm2D<T>(outs[1]);
+        _up3Reduce = new Conv2D<T>(inputs[2], mids[2], kernelSize: 1);
+        _up3ReduceNorm = new BatchNorm2D<T>(mids[2]);
+        _up3Fuse = new Conv2D<T>(mids[2], outs[2], kernelSize: 3, padding: 1);
+        _up3FuseNorm = new BatchNorm2D<T>(outs[2]);
+        _up4Reduce = new Conv2D<T>(inputs[3], mids[3], kernelSize: 1);
+        _up4ReduceNorm = new BatchNorm2D<T>(mids[3]);
+        _up4Fuse = new Conv2D<T>(mids[3], outs[3], kernelSize: 3, padding: 1);
+        _up4FuseNorm = new BatchNorm2D<T>(outs[3]);
 
-        // Prediction heads: region score and affinity score
-        _regionHead = new Conv2D<T>(_hiddenDim, 1, kernelSize: 1);
-        _affinityHead = new Conv2D<T>(_hiddenDim, 1, kernelSize: 1);
+        // conv_cls: 3x3 (h/16), 3x3 (h/16), 3x3 (h/32), 1x1 (h/32), each with ReLU, then 1x1 to the two scores.
+        _cls0 = new Conv2D<T>(outs[3], h / 16, kernelSize: 3, padding: 1);
+        _cls2 = new Conv2D<T>(h / 16, h / 16, kernelSize: 3, padding: 1);
+        _cls4 = new Conv2D<T>(h / 16, h / 32, kernelSize: 3, padding: 1);
+        _cls6 = new Conv2D<T>(h / 32, h / 32, kernelSize: 1);
+        _regionHead = new Conv2D<T>(h / 32, 1, kernelSize: 1);
+        _affinityHead = new Conv2D<T>(h / 32, 1, kernelSize: 1);
     }
 
     private static int GetHiddenDim(ModelSize size) => size switch
@@ -89,31 +125,106 @@ public partial class CRAFT<T> : TextDetectorBase<T>
     };
 
     /// <inheritdoc/>
+    public override void SetTrainingMode(bool training)
+    {
+        base.SetTrainingMode(training);
+        if (_up4FuseNorm is null) return;
+        foreach (var merge in Merges)
+        {
+            merge.ReduceNorm.SetTrainingMode(training);
+            merge.FuseNorm.SetTrainingMode(training);
+        }
+    }
+
+    /// <inheritdoc/>
     protected override List<Tensor<T>> Forward(Tensor<T> input)
     {
         // Extract multi-scale backbone features
         var features = EnsureBackbone.ExtractFeatures(input);
-        // The decoder reads five taps (fc7, relu5_3, relu4_3, relu3_3, relu2_2). Checked here rather than in the
+        // The decoder reads five taps (fc7, conv5_2, conv4_2, conv3_2, conv2_2). Checked here rather than in the
         // constructor because Backbone is a protected field a derived detector can replace afterwards.
         if (features.Count < 5)
             throw new InvalidOperationException(
                 $"CRAFT's decoder needs five backbone feature maps, but {Backbone?.GetType().Name ?? "the backbone"} "
                 + $"returned {features.Count}.");
 
-        // U-Net decoder: fc7 with relu5_3 (both stride 16), then relu4_3, relu3_3 and relu2_2.
-        var x = ApplyReLU(_upConv1.Forward(UpsampleAndConcat(features[^1], features[^2])));
-        x = ApplyReLU(_upConv2.Forward(UpsampleAndConcat(x, features[^3])));
-        x = ApplyReLU(_upConv3.Forward(UpsampleAndConcat(x, features[^4])));
-        x = ApplyReLU(_upConv4.Forward(UpsampleAndConcat(x, features[^5])));
+        // craft.py: y = upconv1(cat(fc7, conv5_2)); then for each finer tap, y = upconv(cat(interpolate(y), tap)).
+        var merges = Merges;
+        var y = DoubleConv(merges[0], CvTensorOps<T>.ConcatChannels(features[^1], features[^2]));
+        y = DoubleConv(merges[1], UpsampleAndConcat(y, features[^3]));
+        y = DoubleConv(merges[2], UpsampleAndConcat(y, features[^4]));
+        y = DoubleConv(merges[3], UpsampleAndConcat(y, features[^5]));
 
-        // Predict region and affinity scores
-        var regionScore = _regionHead.Forward(x);
-        regionScore = ApplySigmoid(regionScore);
+        foreach (var conv in ClassifierConvolutions) y = ApplyReLU(conv.Forward(y));
 
-        var affinityScore = _affinityHead.Forward(x);
-        affinityScore = ApplySigmoid(affinityScore);
+        // The region and affinity scores are conv_cls's raw outputs: the reference has no sigmoid, and its
+        // thresholds (text 0.7, low text 0.4, link 0.4) read these maps directly.
+        return new List<Tensor<T>> { _regionHead.Forward(y), _affinityHead.Forward(y) };
+    }
 
-        return new List<Tensor<T>> { regionScore, affinityScore };
+    private Tensor<T> DoubleConv((Conv2D<T> Reduce, BatchNorm2D<T> ReduceNorm, Conv2D<T> Fuse, BatchNorm2D<T> FuseNorm) merge,
+        Tensor<T> x)
+    {
+        x = ApplyReLU(merge.ReduceNorm.Forward(merge.Reduce.Forward(x)));
+        return ApplyReLU(merge.FuseNorm.Forward(merge.Fuse.Forward(x)));
+    }
+
+    /// <summary>The region and affinity maps <c>[B, 1, H/2, W/2]</c> of images <c>[B, 3, H, W]</c>.</summary>
+    internal List<Tensor<T>> Maps(Tensor<T> images) => Forward(images);
+
+    /// <summary>
+    /// Loads a CRAFT-pytorch state dict (<c>basenet.slice1.0.weight</c> ... <c>upconv1.conv.0.weight</c> ...
+    /// <c>conv_cls.8.weight</c>, without the <c>module.</c> prefix DataParallel adds) into the layers.
+    /// </summary>
+    internal void LoadTorchWeights(Func<string, int[], double[]> read)
+        => LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource.From(read));
+
+    /// <summary>Loads a CRAFT-pytorch state dict straight from <paramref name="source"/> into the layers.</summary>
+    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source)
+    {
+        // The lazy convolutions size themselves on their first forward.
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+            Forward(new Tensor<T>(new[] { 1, 3, 32, 32 }));
+        ((VGG16BNBackbone<T>)EnsureBackbone).LoadTorchWeights(source.WithPrefix("basenet."));
+
+        void Conv(Conv2D<T> conv, string name, int outputs, int inputs, int kernel)
+            => AiDotNet.TextToSpeech.CodecBased.TorchParameters.Conv2d(conv.Layer, source, name + ".weight",
+                new[] { outputs, inputs, kernel, kernel }, name + ".bias");
+        void Norm(BatchNorm2D<T> norm, string name, int channels)
+            => AiDotNet.TextToSpeech.CodecBased.TorchParameters.BatchNorm(norm.Layer, source, name + ".", channels);
+
+        int h = _hiddenDim;
+        var c = EnsureBackbone.OutputChannels;
+        int[] mids = { h, h / 2, h / 4, h / 8 };
+        int[] outs = { h / 2, h / 4, h / 8, h / 16 };
+        int[] inputs = { c[4] + c[3], outs[0] + c[2], outs[1] + c[1], outs[2] + c[0] };
+        var merges = Merges;
+        for (int i = 0; i < merges.Length; i++)
+        {
+            string prefix = $"upconv{i + 1}.conv.";
+            Conv(merges[i].Reduce, prefix + "0", mids[i], inputs[i], 1);
+            Norm(merges[i].ReduceNorm, prefix + "1", mids[i]);
+            Conv(merges[i].Fuse, prefix + "3", outs[i], mids[i], 3);
+            Norm(merges[i].FuseNorm, prefix + "4", outs[i]);
+        }
+        Conv(_cls0, "conv_cls.0", h / 16, outs[3], 3);
+        Conv(_cls2, "conv_cls.2", h / 16, h / 16, 3);
+        Conv(_cls4, "conv_cls.4", h / 32, h / 16, 3);
+        Conv(_cls6, "conv_cls.6", h / 32, h / 32, 1);
+
+        // conv_cls.8 is [2, h/32, 1, 1]: row 0 is the region score, row 1 the affinity score.
+        int width = h / 32;
+        var weight = source.Read("conv_cls.8.weight", new[] { 2, width, 1, 1 });
+        var bias = source.Read("conv_cls.8.bias", new[] { 2 });
+        foreach (var (head, row) in new[] { (_regionHead, 0), (_affinityHead, 1) })
+        {
+            var rowWeight = weight.Skip(row * width).Take(width).ToArray();
+            var rowBias = new[] { bias[row] };
+            var rowSource = AiDotNet.ModelLoading.TorchTensorSource.From(
+                (name, _) => name == "weight" ? rowWeight : rowBias);
+            AiDotNet.TextToSpeech.CodecBased.TorchParameters.Conv2d(head.Layer, rowSource, "weight",
+                new[] { 1, width, 1, 1 }, "bias");
+        }
     }
 
     /// <inheritdoc/>
@@ -314,12 +425,11 @@ public partial class CRAFT<T> : TextDetectorBase<T>
     /// <inheritdoc/>
     protected override long GetHeadParameterCount()
     {
-        return _upConv1.GetParameterCount() +
-               _upConv2.GetParameterCount() +
-               _upConv3.GetParameterCount() +
-               _upConv4.GetParameterCount() +
-               _regionHead.GetParameterCount() +
-               _affinityHead.GetParameterCount();
+        return Merges.Sum(m => m.Reduce.GetParameterCount() + m.ReduceNorm.GetParameterCount()
+                               + m.Fuse.GetParameterCount() + m.FuseNorm.GetParameterCount())
+               + ClassifierConvolutions.Sum(conv => conv.GetParameterCount())
+               + _regionHead.GetParameterCount()
+               + _affinityHead.GetParameterCount();
     }
 
     /// <inheritdoc/>
@@ -349,9 +459,9 @@ public partial class CRAFT<T> : TextDetectorBase<T>
         }
 
         int version = reader.ReadInt32();
-        if (version != 2)
+        if (version != 3)
         {
-            throw new InvalidDataException($"Unsupported CRAFT model version: {version}. Version 1 files use the former ResNet backbone layout, which cannot be read as the current one; re-save or re-export the weights with this version.");
+            throw new InvalidDataException($"Unsupported CRAFT model version: {version}. Version 1 files use the former ResNet backbone layout and version 2 files the former single-convolution decoder, neither of which can be read as the current CRAFT U-network; re-save or re-export the weights with this version.");
         }
 
         string name = reader.ReadString();
@@ -371,12 +481,7 @@ public partial class CRAFT<T> : TextDetectorBase<T>
 
         // Read component weights
         EnsureBackbone.ReadParameters(reader);
-        _upConv1.ReadParameters(reader);
-        _upConv2.ReadParameters(reader);
-        _upConv3.ReadParameters(reader);
-        _upConv4.ReadParameters(reader);
-        _regionHead.ReadParameters(reader);
-        _affinityHead.ReadParameters(reader);
+        foreach (var (_, read) in HeadParts()) read(reader);
     }
 
     /// <inheritdoc/>
@@ -387,18 +492,27 @@ public partial class CRAFT<T> : TextDetectorBase<T>
 
         // Write header
         writer.Write(0x43524146); // "CRAF" in ASCII
-        writer.Write(2); // Version 2: VGG16-BN backbone and the revised decoder
+        writer.Write(3); // Version 3: VGG16-BN backbone cut as CRAFT's basenet, and the CRAFT U-network decoder
         writer.Write(Name);
         writer.Write(_hiddenDim);
 
         // Write component weights
         EnsureBackbone.WriteParameters(writer);
-        _upConv1.WriteParameters(writer);
-        _upConv2.WriteParameters(writer);
-        _upConv3.WriteParameters(writer);
-        _upConv4.WriteParameters(writer);
-        _regionHead.WriteParameters(writer);
-        _affinityHead.WriteParameters(writer);
+        foreach (var (write, _) in HeadParts()) write(writer);
+    }
+
+    private IEnumerable<(Action<BinaryWriter> Write, Action<BinaryReader> Read)> HeadParts()
+    {
+        foreach (var (reduce, reduceNorm, fuse, fuseNorm) in Merges)
+        {
+            yield return (reduce.WriteParameters, reduce.ReadParameters);
+            yield return (reduceNorm.WriteParameters, reduceNorm.ReadParameters);
+            yield return (fuse.WriteParameters, fuse.ReadParameters);
+            yield return (fuseNorm.WriteParameters, fuseNorm.ReadParameters);
+        }
+        foreach (var conv in ClassifierConvolutions) yield return (conv.WriteParameters, conv.ReadParameters);
+        yield return (_regionHead.WriteParameters, _regionHead.ReadParameters);
+        yield return (_affinityHead.WriteParameters, _affinityHead.ReadParameters);
     }
 
     /// <summary>
@@ -412,25 +526,16 @@ public partial class CRAFT<T> : TextDetectorBase<T>
     /// </remarks>
     private Tensor<T> ApplyReLU(Tensor<T> x) => Engine.ReLU(x);
 
-    /// <summary>
-    /// Elementwise Sigmoid, delegated to the engine.
-    /// </summary>
-    /// <remarks>
-    /// This was a scalar loop that read each element out to <c>double</c> and wrote a fresh
-    /// tensor. Arithmetically identical, but it severed the autodiff tape: the gradient chain
-    /// stopped here, so every trainable layer UPSTREAM of this call received no gradient and
-    /// silently never trained. The engine op records itself on the tape.
-    /// </remarks>
-    private Tensor<T> ApplySigmoid(Tensor<T> x) => Engine.Sigmoid(x);
-
     private Tensor<T> UpsampleAndConcat(Tensor<T> x, Tensor<T> skip)
         // Upsample to the skip connection's resolution, then stack along channels. Tape-visible, so
         // the decoder's gradient reaches the backbone through every skip.
         => CvTensorOps<T>.ConcatChannels(BilinearUpsample(x, skip.Shape[2], skip.Shape[3]), skip);
 
     private Tensor<T> BilinearUpsample(Tensor<T> x, int targetH, int targetW)
-        // Asymmetric bilinear (src = dst * in / out, no half-pixel offset), as the loop it replaces.
-        => CvTensorOps<T>.ResizeBilinearAsymmetric(x, targetH, targetW);
+        // craft.py's F.interpolate(mode='bilinear', align_corners=False): the half-pixel source mapping
+        // (dst + 0.5) * in / out - 0.5, not the asymmetric dst * in / out, which shifted every heat map by half
+        // an input pixel per upsampling.
+        => AiDotNet.ComputerVision.Segmentation.SpatialResampling.Resize(Engine, x, targetH, targetW);
 
     private List<List<(int H, int W)>> FindConnectedComponents(bool[,] mask, int height, int width)
     {

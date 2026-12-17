@@ -1,0 +1,80 @@
+using System;
+using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.VisionLanguage.Editing;
+using Xunit;
+
+namespace AiDotNet.Tests.ComputerVision;
+
+/// <summary>
+/// Issue #3028 items 1-2: Emu Edit and SmartEdit condition every denoising step on the source latent (extra U-Net
+/// channels) and the encoded instruction (cross-attention), as InstructPix2Pix, Emu Edit and SmartEdit do and as MGIE
+/// already did. Sampling is seeded, so the same model, image and instruction reproduce exactly; a different
+/// instruction or a different image must change the edit, and a cross-attention width other than the latent width
+/// must not throw.
+/// </summary>
+public class InstructionEditConditioningTests
+{
+    private static Tensor<double> Image(int seed)
+    {
+        var x = new Tensor<double>(new[] { 3, 16, 16 });
+        var rng = new Random(seed);
+        for (int i = 0; i < x.Length; i++) x[i] = rng.NextDouble() * 2 - 1;
+        return x;
+    }
+
+    private static double MaxAbsDiff(Tensor<double> a, Tensor<double> b)
+    {
+        Assert.Equal(a.Shape.ToArray(), b.Shape.ToArray());
+        double m = 0;
+        for (int i = 0; i < a.Length; i++) m = Math.Max(m, Math.Abs(a[i] - b[i]));
+        return m;
+    }
+
+    private static EmuEditOptions EmuOptions(int crossAttentionDim) => new()
+    {
+        UNetBaseChannels = 32, UNetChannelMultipliers = new[] { 1, 1 }, UNetNumResBlocks = 1, UNetAttentionResolutions = new[] { 1 },
+        CrossAttentionDim = crossAttentionDim, NumHeads = 2, EditHeadLayers = 1, VaeBaseChannels = 32, VaeChannelMultipliers = new[] { 1, 1 },
+        VaeNumResBlocksPerLevel = 1, ImageSize = 16, OutputImageSize = 16, NumDiffusionSteps = 2, VocabSize = 512, MaxSequenceLength = 32,
+    };
+
+    private static SmartEditOptions SmartOptions(int crossAttentionDim) => new()
+    {
+        UNetBaseChannels = 32, UNetChannelMultipliers = new[] { 1, 1 }, UNetNumResBlocks = 1, UNetAttentionResolutions = new[] { 1 },
+        CrossAttentionDim = crossAttentionDim, NumHeads = 2, EditHeadLayers = 1, VaeBaseChannels = 32, VaeChannelMultipliers = new[] { 1, 1 },
+        VaeNumResBlocksPerLevel = 1, ImageSize = 16, OutputImageSize = 16, NumDiffusionSteps = 2, VocabSize = 512, MaxSequenceLength = 32,
+    };
+
+    [Theory(Timeout = 600000)]
+    [InlineData(8)]
+    [InlineData(32)]
+    public async System.Threading.Tasks.Task EmuEdit_UsesImageAndInstruction(int crossAttentionDim)
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var m = new EmuEdit<double>(options: EmuOptions(crossAttentionDim), seed: 3);
+        var a = m.EditImage(Image(1), "make the sky red");
+        var again = m.EditImage(Image(1), "make the sky red");
+        var b = m.EditImage(Image(1), "turn the dog into a cat");
+        var c = m.EditImage(Image(2), "make the sky red");
+        Assert.Equal(new[] { 3, 16, 16 }, a.Shape.ToArray());
+        Assert.Equal(0.0, MaxAbsDiff(a, again));
+        Assert.True(MaxAbsDiff(a, b) > 0, "the instruction must change the edit");
+        Assert.True(MaxAbsDiff(a, c) > 0, "the source image must change the edit");
+    }
+
+    [Theory(Timeout = 600000)]
+    [InlineData(8)]
+    [InlineData(32)]
+    public async System.Threading.Tasks.Task SmartEdit_UsesImageAndInstruction(int crossAttentionDim)
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var m = new SmartEdit<double>(options: SmartOptions(crossAttentionDim), seed: 3);
+        var a = m.EditImage(Image(1), "make the sky red");
+        var again = m.EditImage(Image(1), "make the sky red");
+        var b = m.EditImage(Image(1), "turn the dog into a cat");
+        var c = m.EditImage(Image(2), "make the sky red");
+        Assert.Equal(new[] { 3, 16, 16 }, a.Shape.ToArray());
+        Assert.Equal(0.0, MaxAbsDiff(a, again));
+        Assert.True(MaxAbsDiff(a, b) > 0, "the instruction must change the edit");
+        Assert.True(MaxAbsDiff(a, c) > 0, "the source image must change the edit");
+    }
+}

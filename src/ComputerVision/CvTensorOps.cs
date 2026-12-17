@@ -637,8 +637,10 @@ internal static class CvTensorOps<T>
 
     /// <summary>
     /// Swin patch merging on a <c>[N, H, W, C]</c> map: zero-pads odd sides to even, then
-    /// concatenates each 2x2 quad's tokens along channels in the order (r0,c0), (r0,c1), (r1,c0),
-    /// (r1,c1), giving <c>[N, (H/2)*(W/2), 4C]</c> with quads in row-major order.
+    /// concatenates each 2x2 quad's tokens along channels in Swin's order x0 = (r0,c0), x1 = (r1,c0),
+    /// x2 = (r0,c1), x3 = (r1,c1) (Liu et al. 2021; transformers <c>SwinPatchMerging</c>), giving
+    /// <c>[N, (H/2)*(W/2), 4C]</c> with quads in row-major order. The channel order is what a reference
+    /// checkpoint's merge LayerNorm and reduction weights are laid out for.
     /// </summary>
     public static Tensor<T> PatchMerge2x2(Tensor<T> x)
     {
@@ -646,7 +648,7 @@ internal static class CvTensorOps<T>
         var padded = ZeroPadBottomRight(x, h & 1, w & 1);
         int newH = (h + (h & 1)) / 2, newW = (w + (w & 1)) / 2;
         var quads = Engine.Reshape(padded, new[] { n, newH, 2, newW, 2, c });
-        var ordered = Engine.TensorPermute(quads, new[] { 0, 1, 3, 2, 4, 5 });    // [N, newH, newW, 2, 2, C]
+        var ordered = Engine.TensorPermute(quads, new[] { 0, 1, 3, 4, 2, 5 });    // [N, newH, newW, col, row, C]
         return Engine.Reshape(ordered, new[] { n, newH * newW, 4 * c });
     }
 

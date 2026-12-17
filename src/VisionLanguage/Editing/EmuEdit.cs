@@ -78,6 +78,9 @@ public partial class EmuEdit<T> : LatentDiffusionModelBase<T>, IImageEditingVLM<
     /// <summary>16 noisy latent channels plus 16 channels of the encoded source image.</summary>
     private const int INPUT_CHANNELS = 32;
 
+    /// <summary>Emu Edit's sixteen editing and recognition tasks, each with a learned task embedding (Sec. 3.2).</summary>
+    private const int EmuTaskCount = 16;
+
     #endregion
 
     #region Fields
@@ -87,10 +90,10 @@ public partial class EmuEdit<T> : LatentDiffusionModelBase<T>, IImageEditingVLM<
     private StandardVAE<T> _vae;
 
     /// <summary>
-    /// The stage that turns the instruction into editing guidance. Depth comes from
-    /// <c>EditHeadLayers</c>; width is the U-Net's cross-attention width.
+    /// The instruction path: token and position embeddings, the edit head (depth <c>EditHeadLayers</c>, width the
+    /// U-Net's cross-attention width) and the learned task embedding appended to its tokens.
     /// </summary>
-    private readonly List<TransformerEncoderBlock<T>> _editHead = new();
+    private InstructionEditGuidance<T> _guidance;
 
     #endregion
 
@@ -159,7 +162,7 @@ public partial class EmuEdit<T> : LatentDiffusionModelBase<T>, IImageEditingVLM<
         InitializeComponents(unet, vae, seed);
     }
 
-    [MemberNotNull(nameof(_unet), nameof(_vae))]
+    [MemberNotNull(nameof(_unet), nameof(_vae), nameof(_guidance))]
     private void InitializeComponents(UNetNoisePredictor<T>? unet, StandardVAE<T>? vae, int? seed)
     {
         _unet = unet ?? new UNetNoisePredictor<T>(
@@ -182,14 +185,9 @@ public partial class EmuEdit<T> : LatentDiffusionModelBase<T>, IImageEditingVLM<
             latentScaleFactor: 0.18215,
             seed: seed);
 
-        for (int i = 0; i < _editOptions.EditHeadLayers; i++)
-        {
-            _editHead.Add(new TransformerEncoderBlock<T>(
-                hiddenSize: _editOptions.CrossAttentionDim,
-                numHeads: _editOptions.NumHeads,
-                ffnDim: _editOptions.CrossAttentionDim * 4,
-                dropoutRate: _editOptions.DropoutRate));
-        }
+        _guidance = new InstructionEditGuidance<T>(_editOptions.VocabSize, _editOptions.MaxSequenceLength,
+            _editOptions.CrossAttentionDim, _editOptions.NumHeads, _editOptions.EditHeadLayers,
+            _editOptions.DropoutRate, taskCount: EmuTaskCount);
     }
 
     /// <inheritdoc />
@@ -198,27 +196,20 @@ public partial class EmuEdit<T> : LatentDiffusionModelBase<T>, IImageEditingVLM<
         base.RegisterComponents();
         RegisterParameterComponent(_unet);
         RegisterParameterComponent(_vae);
-        foreach (var block in _editHead)
+        RegisterParameterComponent(_guidance.TokenEmbedding);
+        RegisterParameterComponent(_guidance.PositionEmbedding);
+        foreach (var block in _guidance.Blocks)
         {
             RegisterParameterComponent(block);
         }
+
+        RegisterParameterComponent(_guidance.TaskClassifier);
+        RegisterParameterComponent(_guidance.TaskEmbedding);
     }
 
     #endregion
 
     #region IImageEditingVLM
-
-    /// <summary>Turns instruction tokens into the context the denoiser attends to.</summary>
-    private Tensor<T> ApplyEditHead(Tensor<T> tokens)
-    {
-        var guidance = tokens;
-        foreach (var block in _editHead)
-        {
-            guidance = block.Forward(guidance);
-        }
-
-        return guidance;
-    }
 
     /// <inheritdoc />
     public Tensor<T> EncodeImage(Tensor<T> image)
@@ -236,10 +227,17 @@ public partial class EmuEdit<T> : LatentDiffusionModelBase<T>, IImageEditingVLM<
         if (instruction is null)
             throw new ArgumentNullException(nameof(instruction));
 
-        var sourceLatent = EncodeToLatent(image);
-        _ = ApplyEditHead(sourceLatent);
-        var edited = Generate(sourceLatent.Shape.ToArray(), _editOptions.NumDiffusionSteps);
-        return DecodeFromLatent(edited);
+        // Both inputs condition every step (InstructPix2Pix, Sec. 3.2): the source latent is concatenated to the
+        // noisy latent as the U-Net's extra input channels, and the denoiser cross-attends to the edit-head output
+        // computed from the instruction tokens. Previously the edit-head output was discarded, the instruction was never
+        // tokenized and sampling started from noise alone, so every image and instruction gave the same result.
+        var sourceLatent = InstructionEditGuidance<T>.SourceLatent(Engine, _vae, image, _editOptions.OutputImageSize);
+        var (guidance, nullGuidance) = _guidance.Encode(Engine, instruction, sourceLatent.Shape[0]);
+        var edited = GenerateConditioned(sourceLatent.Shape.ToArray(), _editOptions.NumDiffusionSteps, seed: null,
+            standardNoise: null, InstructionEditGuidance<T>.GuidedPrediction(Engine, _unet, sourceLatent, guidance,
+                nullGuidance, _editOptions.GuidanceScale));
+        var decoded = DecodeFromLatent(edited);
+        return image.Rank == 3 ? Engine.Reshape(decoded, new[] { decoded.Shape[1], decoded.Shape[2], decoded.Shape[3] }) : decoded;
     }
 
     #endregion
