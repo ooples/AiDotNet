@@ -20,8 +20,8 @@ public class SurvivalFairnessReferenceValueIssue2931And2920Tests
         double[] xs = { 2, 1, 1, 0.5, 0.5, 0.5, 0, 0.2 };
         for (int i = 0; i < 8; i++) x[i, 0] = xs[i];
 
-        // One gradient step from zero: beta > 0, so the risk order is the x order.
-        var cox = new CoxProportionalHazards<double>(0.01, 1, 1e-9, 0, 1);
+        // One Newton step from zero: beta > 0, so the risk order is the x order.
+        var cox = new CoxProportionalHazards<double>(1, 1e-9, 0, 1);
         cox.FitSurvival(x, t, e);
 
         // lifelines concordance_index(t, -x, e) = 17.5 / 20.

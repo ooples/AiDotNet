@@ -28475,6 +28475,13 @@ AiDotNet.Safety.Text.ClassifierToxicityDetector<T>.ClassifierToxicityDetector(do
 *REMOVED*AiDotNet.Safety.Audio.WatermarkDeepfakeDetector<T>.WatermarkDeepfakeDetector(double threshold = 0.5, int sampleRate = 16000) -> void
 AiDotNet.Safety.Audio.WatermarkDeepfakeDetector<T>.WatermarkDeepfakeDetector(double threshold = 0.5, int sampleRate = 16000, System.Collections.Generic.IReadOnlyList<AiDotNet.Safety.Watermarking.IAudioWatermarker<T>!>? watermarkers = null) -> void
 AiDotNet.PhysicsInformed.NeuralOperators.GraphNeuralOperator<T>.SetAdjacencyMatrix(AiDotNet.Tensors.LinearAlgebra.Tensor<T>? adjacencyMatrix) -> void
+*REMOVED*AiDotNet.Clustering.Options.OnlineKMeansOptions<T>.LearningRate.get -> double
+AiDotNet.Clustering.Options.OnlineKMeansOptions<T>.LearningRate.get -> double?
+*REMOVED*AiDotNet.SurvivalAnalysis.CoxProportionalHazards<T>.CoxProportionalHazards(double learningRate = 0.01, int maxIterations = 1000, double tolerance = 1E-06, double l2Penalty = 0, int? seed = null) -> void
+AiDotNet.SurvivalAnalysis.CoxProportionalHazards<T>.CoxProportionalHazards(int maxIterations = 100, double tolerance = 1E-06, double l2Penalty = 0, int? seed = null, AiDotNet.Enums.CoxTieMethod ties = AiDotNet.Enums.CoxTieMethod.Efron) -> void
+AiDotNet.Enums.CoxTieMethod
+AiDotNet.Enums.CoxTieMethod.Breslow = 1 -> AiDotNet.Enums.CoxTieMethod
+AiDotNet.Enums.CoxTieMethod.Efron = 0 -> AiDotNet.Enums.CoxTieMethod
 *REMOVED*AiDotNet.AnomalyDetection.DistanceBased.LDCOFDetector<T>.LDCOFDetector(int numClusters = 8, int numNeighbors = 10, double contamination = 0.1, int randomSeed = 42) -> void
 *REMOVED*AiDotNet.AnomalyDetection.DistanceBased.LDCOFDetector<T>.NumNeighbors.get -> int
 AiDotNet.AnomalyDetection.DistanceBased.LDCOFDetector<T>.Alpha.get -> double
@@ -28507,6 +28514,8 @@ AiDotNet.CurriculumLearning.Schedulers.PolynomialScheduler<T>.PolynomialSchedule
 AiDotNet.CurriculumLearning.Schedulers.StepScheduler<T>.StepScheduler(int totalEpochs, int numSteps = 5, double? minFraction = null, double? maxFraction = null) -> void
 *REMOVED*AiDotNet.UncertaintyQuantification.Calibration.TemperatureScaling<T>.Calibrate(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! logits, AiDotNet.Tensors.LinearAlgebra.Vector<int>! labels, double learningRate = 0.01, int maxIterations = 100) -> void
 AiDotNet.UncertaintyQuantification.Calibration.TemperatureScaling<T>.Calibrate(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! logits, AiDotNet.Tensors.LinearAlgebra.Vector<int>! labels, int maxIterations = 100) -> void
+AiDotNet.Models.Options.LinearClassifierOptions<T>.L1Ratio.get -> double
+AiDotNet.Models.Options.LinearClassifierOptions<T>.L1Ratio.set -> void
 override AiDotNet.Models.VectorModel<T>.Deserialize(byte[]! data) -> void
 override AiDotNet.Models.VectorModel<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 *REMOVED*AiDotNet.Agentic.Models.Local.TokenizerGenerationAdapter.TokenizerGenerationAdapter(AiDotNet.Tokenization.Interfaces.ITokenizer! tokenizer) -> void
@@ -28517,3 +28526,5 @@ AiDotNet.Agentic.Models.Local.LocalEngineOptions.StopTokenIds.get -> System.Coll
 AiDotNet.Agentic.Models.Local.LocalEngineOptions.StopTokenIds.set -> void
 AiDotNet.Agentic.Models.Local.LocalEngineOptions.Validate() -> void
 AiDotNet.ModelLoading.Pretrained.HuggingFaceConfig.EosTokenIds.get -> System.Collections.Generic.IReadOnlyList<int>!
+AiDotNet.Models.Options.GeneticAlgorithmOptimizerOptions<T, TInput, TOutput>.MaxGenerationsWithoutImprovement.get -> int
+AiDotNet.Models.Options.GeneticAlgorithmOptimizerOptions<T, TInput, TOutput>.MaxGenerationsWithoutImprovement.set -> void

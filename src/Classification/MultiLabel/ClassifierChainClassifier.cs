@@ -440,7 +440,7 @@ public partial class ClassifierChainClassifier<T> : MultiLabelClassifierBase<T>
             {
                 // Probability of positive class
                 var labelProbs = probabilisticClassifier.PredictProbabilities(augmentedX);
-                prob = labelProbs.GetColumn(labelProbs.Columns > 1 ? 1 : 0);
+                prob = PositiveClassProbability.Extract(classifier, labelProbs);
             }
             else
             {

@@ -411,12 +411,16 @@ public partial class OrdinalRegression<T> : ClassifierBase<T>, IProbabilisticCla
         var features = FeatureBlock(x);
         var cumulative = CumulativeProbabilities(features);
 
-        // Padded cumulative probabilities [0, P(Y≤0), ..., P(Y≤K-2), 1] and sigmoid' terms c(1-c)
+        // Padded cumulative probabilities [0, P(Y≤0), ..., P(Y≤K-2), 1] and link densities F'(α_k - η), which are
+        // zero at the two open ends. The density belongs to the chosen link: the logistic c(1-c) shortcut is
+        // only right for the logit, and with it the probit / cloglog line search stopped short of the MLE.
         var zeros = new Tensor<T>(new[] { n, 1 });
         var ones = new Tensor<T>(new[] { n, 1 });
         engine.TensorFill(ones, NumOps.One);
         var padded = engine.TensorConcatenate(new[] { zeros, cumulative, ones }, 1).Reshape(n * (k + 1));
-        var gammas = engine.TensorMultiply(padded, engine.ScalarMinusTensor(NumOps.One, padded));
+        var densities = LinkDensity(LinearPredictors(features));
+        var gammas = engine.TensorConcatenate(new[] { zeros, densities, new Tensor<T>(new[] { n, 1 }) }, 1)
+            .Reshape(n * (k + 1));
 
         // Row-wise picks at the sample's class: lo = P(Y ≤ y-1), hi = P(Y ≤ y)
         var classIndices = GetClassIndexTensor(y);
@@ -430,7 +434,7 @@ public partial class OrdinalRegression<T> : ClassifierBase<T>, IProbabilisticCla
             Tolerance(1e-10), NumOps.FromDouble(1.0 - 1e-10));
         T logLikelihood = engine.TensorSum(engine.TensorLog(classProbs));
 
-        // dP(Y=y)/dη = -sigmoid'(α_y - η) + sigmoid'(α_{y-1} - η) (end terms are zero)
+        // dP(Y=y)/dη = -F'(α_y - η) + F'(α_{y-1} - η) (end terms are zero)
         var gammaLo = engine.TensorGather(gammas, lo, 0);
         var gammaHi = engine.TensorGather(gammas, hi, 0);
         var coeffFactor = engine.TensorDivide(engine.TensorSubtract(gammaLo, gammaHi), classProbs);
@@ -438,7 +442,7 @@ public partial class OrdinalRegression<T> : ClassifierBase<T>, IProbabilisticCla
         // Gradient for coefficients: dL/dβ_j = Σ_i (1/P(Y=yi)) × dP(Y=yi)/dη × x_ij
         var coeffGradient = engine.TensorMatMul(engine.TensorTranspose(features), coeffFactor.Reshape(n, 1)).Reshape(NumFeatures);
 
-        // Gradient for thresholds: +sigmoid'(α_y - η)/P at α_y, -sigmoid'(α_{y-1} - η)/P at α_{y-1}
+        // Gradient for thresholds: +F'(α_y - η)/P at α_y, -F'(α_{y-1} - η)/P at α_{y-1}
         var padIndex = engine.TensorSubtract(lo, rowStarts);
         var threshGradient = new Tensor<T>(new[] { k + 1 });
         threshGradient = engine.TensorScatterAdd(threshGradient, engine.TensorAddScalar(padIndex, 1),
@@ -463,13 +467,21 @@ public partial class OrdinalRegression<T> : ClassifierBase<T>, IProbabilisticCla
     /// </summary>
     private Tensor<T> CumulativeProbabilities(Tensor<T> features)
     {
+        return ApplyLink(LinearPredictors(features));
+    }
+
+    /// <summary>
+    /// [rows, K-1] link arguments α_k - β^T x.
+    /// </summary>
+    private Tensor<T> LinearPredictors(Tensor<T> features)
+    {
         var engine = Engine;
         int n = features.Shape[0];
         var eta = NumFeatures == 0
             ? new Tensor<T>(new[] { n, 1 })
             : engine.TensorMatMul(features, FitToLength(_coefficients, NumFeatures).AsTensor().Reshape(NumFeatures, 1));
         var thresholds = FitToLength(_thresholds, Math.Max(0, NumClasses - 1)).AsTensor().Reshape(1, Math.Max(0, NumClasses - 1));
-        return ApplyLink(engine.TensorSubtract(thresholds, eta));
+        return engine.TensorSubtract(thresholds, eta);
     }
 
     /// <summary>
@@ -499,67 +511,59 @@ public partial class OrdinalRegression<T> : ClassifierBase<T>, IProbabilisticCla
     }
 
     /// <summary>
-    /// Computes the standard normal cumulative distribution function.
+    /// Computes the standard normal cumulative distribution function Φ(x) element-wise.
     /// </summary>
-    /// <param name="x">The input value.</param>
-    /// <returns>The probability P(Z ≤ x) where Z is standard normal.</returns>
+    /// <param name="x">The input values.</param>
+    /// <returns>The probabilities P(Z ≤ x) where Z is standard normal.</returns>
     /// <remarks>
-    /// <para>
-    /// Uses the error function approximation for computing the normal CDF.
-    /// </para>
-    /// <para>
-    /// For Beginners:
-    /// This is a mathematical function that gives the probability of a standard normal
-    /// variable being less than or equal to x. Used for the probit link function.
-    /// </para>
+    /// Evaluated from the double-precision complementary error function, so the probit likelihood and its
+    /// gradient agree with statsmodels / scipy to machine precision (the former Abramowitz-Stegun 7.1.26
+    /// polynomial had an absolute error of 1.5e-7).
     /// </remarks>
     private Tensor<T> NormalCdf(Tensor<T> x)
     {
-        // Approximation using error function: 0.5 * (1 + erf(x / sqrt(2)))
-        var engine = Engine;
-        var erf = Erf(engine.TensorDivideScalar(x, NumOps.FromDouble(Math.Sqrt(2.0))));
-        return engine.TensorMultiplyScalar(engine.TensorAddScalar(erf, NumOps.One), NumOps.FromDouble(0.5));
+        return MapDouble(x, StatisticalSpecialFunctions.NormalCdf);
     }
 
     /// <summary>
-    /// Computes the error function approximation.
+    /// Derivative of the link's cumulative distribution F at <paramref name="linearPredictor"/> (α_k - η).
     /// </summary>
-    /// <param name="x">The input value.</param>
-    /// <returns>The error function value.</returns>
-    private Tensor<T> Erf(Tensor<T> x)
+    /// <remarks>
+    /// Logit: F'(z) = σ(z)(1 - σ(z)); Probit: F'(z) = φ(z) = exp(-z²/2)/√(2π);
+    /// complementary log-log (Gumbel-min, F(z) = 1 - exp(-e^z)): F'(z) = e^z exp(-e^z).
+    /// </remarks>
+    private Tensor<T> LinkDensity(Tensor<T> linearPredictor)
     {
-        // Horner form coefficients for approximation (Abramowitz and Stegun 7.1.26)
         var engine = Engine;
-        T a1 = NumOps.FromDouble(0.254829592);
-        T a2 = NumOps.FromDouble(-0.284496736);
-        T a3 = NumOps.FromDouble(1.421413741);
-        T a4 = NumOps.FromDouble(-1.453152027);
-        T a5 = NumOps.FromDouble(1.061405429);
-        T p = NumOps.FromDouble(0.3275911);
-
-        // sign = -1 for x < 0, +1 otherwise
-        var sign = engine.ScalarMinusTensor(NumOps.One,
-            engine.TensorMultiplyScalar(engine.TensorLessThan(x, NumOps.Zero), NumOps.FromDouble(2.0)));
-        var ax = engine.TensorAbs(x);
-        var t = engine.TensorDivide(Ones(ax), engine.TensorAddScalar(engine.TensorMultiplyScalar(ax, p), NumOps.One));
-
-        // y = 1 - (((((a5 t + a4) t) + a3) t + a2) t + a1) t exp(-x^2)
-        var poly = engine.TensorAddScalar(engine.TensorMultiplyScalar(t, a5), a4);
-        poly = engine.TensorAddScalar(engine.TensorMultiply(poly, t), a3);
-        poly = engine.TensorAddScalar(engine.TensorMultiply(poly, t), a2);
-        poly = engine.TensorAddScalar(engine.TensorMultiply(poly, t), a1);
-        var tail = engine.TensorMultiply(engine.TensorMultiply(poly, t), engine.TensorExp(engine.TensorNegate(engine.TensorMultiply(ax, ax))));
-        return engine.TensorMultiply(sign, engine.ScalarMinusTensor(NumOps.One, tail));
+        switch (_options.LinkFunction)
+        {
+            case OrdinalLinkFunction.Probit:
+                return MapDouble(linearPredictor, z => Math.Exp(-0.5 * z * z) / Math.Sqrt(2.0 * Math.PI));
+            case OrdinalLinkFunction.ComplementaryLogLog:
+                return MapDouble(linearPredictor, z =>
+                {
+                    double ez = Math.Exp(z);
+                    return double.IsInfinity(ez) ? 0.0 : ez * Math.Exp(-ez);
+                });
+            default:
+                var sigmoid = engine.TensorSigmoid(linearPredictor);
+                return engine.TensorMultiply(sigmoid, engine.ScalarMinusTensor(NumOps.One, sigmoid));
+        }
     }
 
     /// <summary>
-    /// A tensor of ones shaped like <paramref name="like"/>.
+    /// Applies a scalar double function to every element of <paramref name="values"/>.
     /// </summary>
-    private Tensor<T> Ones(Tensor<T> like)
+    private static Tensor<T> MapDouble(Tensor<T> values, Func<double, double> map)
     {
-        var ones = new Tensor<T>(like.Shape.ToArray());
-        Engine.TensorFill(ones, NumOps.One);
-        return ones;
+        var shape = values.Shape.ToArray();
+        double[] data = values.Contiguous().Cast<double>().ToArray();
+        for (int i = 0; i < data.Length; i++)
+        {
+            data[i] = map(data[i]);
+        }
+
+        return new Vector<double>(data).AsTensor().Cast<T>().Reshape(shape);
     }
 
     /// <summary>

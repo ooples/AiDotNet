@@ -248,8 +248,10 @@ public partial class SUBCLU<T> : ClusteringBase<T>
         ValidateIsTrained();
         ValidatePredictInput(x);
 
-        // Normalize prediction input using the same parameters as training
-        if (_normMeans is not null && _normStds is not null && !ReferenceEquals(x, TrainingDataRef))
+        // Normalize prediction input using the same parameters as training. Every input is standardized,
+        // including the very matrix passed to Train: the clusters live in z-score space, so skipping the
+        // transform for the training matrix compared raw values with standardized core points (issue #2971).
+        if (_normMeans is not null && _normStds is not null)
         {
             x = ClusteringTensorOps.Standardize(x, _normMeans, _normStds);
         }

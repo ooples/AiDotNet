@@ -273,7 +273,7 @@ public partial class OneVsRestClassifier<T> : MetaClassifierBase<T>
         {
             // Get probability of positive class (class 1)
             var probs = probClassifier.PredictProbabilities(input);
-            return probs.GetColumn(probs.Columns > 1 ? 1 : 0);
+            return PositiveClassProbability.Extract(estimator, probs);
         }
 
         // Fall back to binary predictions
