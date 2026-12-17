@@ -2910,7 +2910,6 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.NeuralNetworks.XLSTMLanguageModel`1::MaxGradNorm", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.NeuralNetworks.XLSTMLanguageModel`1::MaxSequenceLength", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.NeuralNetworks.XLSTMLanguageModel`1::StateDimension", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.NeuralNetworks.Zamba2LanguageModel`1::AttentionInterval", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.NeuralNetworks.Zamba2LanguageModel`1::EncoderLayerCount", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.NeuralNetworks.Zamba2LanguageModel`1::ExpandFactor", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.NeuralNetworks.Zamba2LanguageModel`1::FfnMultiplier", OptionSensitivityOutcome.Insensitive },
