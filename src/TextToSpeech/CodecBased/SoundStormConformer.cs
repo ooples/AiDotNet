@@ -542,9 +542,8 @@ internal sealed class SoundStormConformer<T>
     // RotaryEmbedding: inv_freq = θ^(−2i/d); freqs = [t · inv_freq, t · inv_freq] over the head width.
     private static (Tensor<T> Cos, Tensor<T> Sin) Rotary(int time, int headDim)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
-        var cos = new Tensor<T>(new[] { time, headDim });
-        var sin = new Tensor<T>(new[] { time, headDim });
+        var cos = new double[time * headDim];
+        var sin = new double[time * headDim];
         int half = headDim / 2;
         for (int t = 0; t < time; t++)
             for (int i = 0; i < half; i++)
@@ -553,10 +552,11 @@ internal sealed class SoundStormConformer<T>
                 // model's precision.
                 float inverseFrequency = 1.0f / (float)Math.Pow(10000.0, 2f * i / headDim);
                 double angle = t * (double)inverseFrequency;
-                cos[t, i] = cos[t, i + half] = ops.FromDouble(Math.Cos(angle));
-                sin[t, i] = sin[t, i + half] = ops.FromDouble(Math.Sin(angle));
+                cos[t * headDim + i] = cos[t * headDim + i + half] = Math.Cos(angle);
+                sin[t * headDim + i] = sin[t * headDim + i + half] = Math.Sin(angle);
             }
-        return (cos, sin);
+        return (new Tensor<T>(ConversionsHelper.FromDoubles<T>(cos), new[] { time, headDim }),
+            new Tensor<T>(ConversionsHelper.FromDoubles<T>(sin), new[] { time, headDim }));
     }
 
     /// <summary>Loads the Conformer's parameters from a PyTorch state dict under <paramref name="prefix"/>

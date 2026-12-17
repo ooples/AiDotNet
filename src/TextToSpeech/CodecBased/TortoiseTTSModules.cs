@@ -539,18 +539,20 @@ internal sealed class TortoiseUnivNet<T>
         var mel = _engine.Reshape(_engine.TensorTranspose(melRows), new[] { 1, _options.MelChannels, frames });
         if (extra > 0)
         {
-            var silence = new Tensor<T>(new[] { 1, _options.MelChannels, extra });
-            for (int i = 0; i < silence.Length; i++) silence[i] = TortoiseOps<T>.NumOps.FromDouble(Math.Log(1e-5));
+            var silenceValues = new T[_options.MelChannels * extra];
+            silenceValues.AsSpan().Fill(TortoiseOps<T>.NumOps.FromDouble(Math.Log(1e-5)));
+            var silence = new Tensor<T>(silenceValues, new[] { 1, _options.MelChannels, extra });
             mel = _engine.TensorConcatenate(new[] { mel, silence }, 2);
         }
-        var noise = new Tensor<T>(new[] { 1, _options.UnivNetNoiseDim, mel.Shape[2] });
-        for (int i = 0; i < noise.Length; i += 2)
+        var draws = new double[_options.UnivNetNoiseDim * mel.Shape[2]];
+        for (int i = 0; i < draws.Length; i += 2)
         {
             double radius = Math.Sqrt(-2 * Math.Log(Math.Max(1e-12, 1 - random.NextDouble())));
             double angle = 2 * Math.PI * random.NextDouble();
-            noise[i] = TortoiseOps<T>.NumOps.FromDouble(radius * Math.Cos(angle));
-            if (i + 1 < noise.Length) noise[i + 1] = TortoiseOps<T>.NumOps.FromDouble(radius * Math.Sin(angle));
+            draws[i] = radius * Math.Cos(angle);
+            if (i + 1 < draws.Length) draws[i + 1] = radius * Math.Sin(angle);
         }
+        var noise = new Tensor<T>(ConversionsHelper.FromDoubles<T>(draws), new[] { 1, _options.UnivNetNoiseDim, mel.Shape[2] });
         var wave = _engine.Reshape(_generator.Forward(mel, noise), new[] { mel.Shape[2] * _options.HopSize });
         int keep = frames * _options.HopSize;
         return _engine.TensorSlice(wave, new[] { 0 }, new[] { keep });

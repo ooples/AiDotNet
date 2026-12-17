@@ -194,11 +194,11 @@ internal sealed class ChatTtsGroupedFsq<T>
         for (int g = 0; g < Groups; g++)
         {
             var slice = _engine.TensorSlice(features, new[] { 0, g * perGroup }, new[] { frames, perGroup });
-            var projected = ProjectIn[g].Forward(slice);                                                    // [T, d]
+            var projected = ConversionsHelper.ToDoubles<T>(ProjectIn[g].Forward(slice).ToArray());          // [T, d]
             for (int t = 0; t < frames; t++)
             {
                 var residual = new double[d];
-                for (int k = 0; k < d; k++) residual[k] = Bound(NumOps.ToDouble(projected[t, k]), k);
+                for (int k = 0; k < d; k++) residual[k] = Bound(projected[t * d + k], k);
                 for (int r = 0; r < Residuals; r++)
                 {
                     int index = 0;
@@ -217,6 +217,21 @@ internal sealed class ChatTtsGroupedFsq<T>
         return codes;
     }
 
+    // Stage r's level values (digit − half) / half · scale for column `column` of the codes, as [T, d].
+    private void FillStage(int[,] codes, int column, int r, double[] stage)
+    {
+        int frames = codes.GetLength(0), d = _levels.Length;
+        for (int t = 0; t < frames; t++)
+        {
+            int index = codes[t, column];
+            for (int k = 0; k < d; k++)
+            {
+                int half = _levels[k] / 2, digit = index / _basis[k] % _levels[k];
+                stage[t * d + k] = (digit - half) / (double)half * Scale(r, k);
+            }
+        }
+    }
+
     /// <summary>The features <c>[T, Dim]</c> of codes <c>[T, G · R]</c> (<c>get_output_from_indices</c>).</summary>
     public Tensor<T> Decode(int[,] codes)
     {
@@ -226,20 +241,24 @@ internal sealed class ChatTtsGroupedFsq<T>
         var outputs = new List<Tensor<T>>();
         for (int g = 0; g < Groups; g++)
         {
-            var summed = new Tensor<T>(new[] { frames, d });
             for (int t = 0; t < frames; t++)
                 for (int r = 0; r < Residuals; r++)
                 {
                     int index = codes[t, g * Residuals + r];
                     if (index < 0 || index >= CodebookSize)
                         throw new ArgumentOutOfRangeException(nameof(codes), $"Codes lie in [0, {CodebookSize}).");
-                    for (int k = 0; k < d; k++)
-                    {
-                        int half = _levels[k] / 2, digit = index / _basis[k] % _levels[k];
-                        summed[t, k] = NumOps.Add(summed[t, k], NumOps.FromDouble((digit - half) / (double)half * Scale(r, k)));
-                    }
                 }
-            outputs.Add(ProjectOut[g].Forward(summed));
+            // Each stage's level values in T, added stage by stage as the per-element sum adds them.
+            var summed = new T[frames * d];
+            var stage = new double[frames * d];
+            var stageValues = new T[frames * d];
+            for (int r = 0; r < Residuals; r++)
+            {
+                FillStage(codes, g * Residuals + r, r, stage);
+                ConversionsHelper.FromDoubles<T>(stage, stageValues);
+                NumOps.Add(summed, stageValues, summed);
+            }
+            outputs.Add(ProjectOut[g].Forward(new Tensor<T>(summed, new[] { frames, d })));
         }
         return _engine.TensorConcatenate(outputs.ToArray(), 1);
     }
