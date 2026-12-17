@@ -65991,6 +65991,7 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.AnomalyDetection.NeuralNetwork.AnoGANDetector`1.#ctor(System.Int32,System.Int32,System.Int32,System.Double,System.Int32,System.Double,System.Int32)</Target>
+    <Target>M:AiDotNet.Models.Options.CSDIOptions`1.get_BetaSchedule</Target>
     <Target>M:AiDotNet.ComputerVision.Detection.ObjectDetection.YOLO.YoloStagedBackboneBase`1.#ctor(System.String,System.Int32)</Target>
     <Target>M:AiDotNet.NeuralNetworks.Tabular.GANDALFBase`1.GetGatingWeights</Target>
     <Left>lib/net10.0/AiDotNet.dll</Left>
@@ -66000,6 +66001,7 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.AnomalyDetection.NeuralNetwork.AnoGANDetector`1.#ctor(System.Int32,System.Int32,System.Int32,System.Double,System.Int32,System.Double,System.Int32)</Target>
+    <Target>M:AiDotNet.Models.Options.CSDIOptions`1.get_BetaSchedule</Target>
     <Target>M:AiDotNet.ComputerVision.Detection.ObjectDetection.YOLO.YoloStagedBackboneBase`1.#ctor(System.String,System.Int32)</Target>
     <Left>lib/net471/AiDotNet.dll</Left>
     <Right>lib/net471/AiDotNet.dll</Right>
@@ -66037,6 +66039,7 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.AnomalyDetection.NeuralNetwork.AnoGANDetector`1.#ctor(System.Int32,System.Int32,System.Int32,System.Double,System.Int32,System.Double,System.Int32)</Target>
+    <Target>M:AiDotNet.Models.Options.CSDIOptions`1.get_BetaSchedule</Target>
     <Target>M:AiDotNet.ComputerVision.Segmentation.PointCloud.ConcertoOptions.get_ModelSize</Target>
     <Target>M:AiDotNet.NeuralNetworks.Tabular.GANDALFBase`1.GetGatingWeights</Target>
     <Left>lib/net471/AiDotNet.dll</Left>
@@ -66046,6 +66049,7 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.Models.Options.MisGANOptions`1.get_MissingRate</Target>
+    <Target>M:AiDotNet.Models.Options.CSDIOptions`1.set_BetaSchedule(System.String)</Target>
     <Target>M:AiDotNet.NeuralNetworks.Tabular.GANDALFBase`1.get_NumTrees</Target>
     <Left>lib/net10.0/AiDotNet.dll</Left>
     <Right>lib/net10.0/AiDotNet.dll</Right>
@@ -66054,6 +66058,7 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.Models.Options.MisGANOptions`1.get_MissingRate</Target>
+    <Target>M:AiDotNet.Models.Options.CSDIOptions`1.set_BetaSchedule(System.String)</Target>
     <Target>M:AiDotNet.ComputerVision.Segmentation.PointCloud.ConcertoOptions.get_ModelSize</Target>
     <Left>lib/net471/AiDotNet.dll</Left>
     <Right>lib/net471/AiDotNet.dll</Right>
@@ -66070,6 +66075,7 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.Models.Options.MisGANOptions`1.get_MissingRate</Target>
+    <Target>M:AiDotNet.Models.Options.CSDIOptions`1.set_BetaSchedule(System.String)</Target>
     <Target>M:AiDotNet.ComputerVision.Segmentation.PointCloud.ConcertoOptions.set_ModelSize(AiDotNet.Enums.ConcertoModelSize)</Target>
     <Target>M:AiDotNet.NeuralNetworks.Tabular.GANDALFBase`1.get_NumTrees</Target>
     <Left>lib/net471/AiDotNet.dll</Left>
@@ -66079,6 +66085,7 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.Models.Options.MisGANOptions`1.set_MissingRate(System.Double)</Target>
+    <Target>M:AiDotNet.Models.Options.TSDiffOptions`1.get_BetaSchedule</Target>
     <Target>M:AiDotNet.NeuralNetworks.Tabular.GANDALFBase`1.get_TreeDepth</Target>
     <Left>lib/net10.0/AiDotNet.dll</Left>
     <Right>lib/net10.0/AiDotNet.dll</Right>
@@ -66087,6 +66094,7 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.Models.Options.MisGANOptions`1.set_MissingRate(System.Double)</Target>
+    <Target>M:AiDotNet.Models.Options.TSDiffOptions`1.get_BetaSchedule</Target>
     <Target>M:AiDotNet.ComputerVision.Segmentation.PointCloud.ConcertoOptions.set_ModelSize(AiDotNet.Enums.ConcertoModelSize)</Target>
     <Left>lib/net471/AiDotNet.dll</Left>
     <Right>lib/net471/AiDotNet.dll</Right>
@@ -66103,6 +66111,7 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.Models.Options.MisGANOptions`1.set_MissingRate(System.Double)</Target>
+    <Target>M:AiDotNet.Models.Options.TSDiffOptions`1.get_BetaSchedule</Target>
     <Target>M:AiDotNet.Helpers.LayerHelper`1.CreateConcertoDecoderLayers(System.Int32,System.Int32,System.Int32,System.Int32,System.Int32)</Target>
     <Target>M:AiDotNet.NeuralNetworks.Tabular.GANDALFBase`1.get_TreeDepth</Target>
     <Left>lib/net471/AiDotNet.dll</Left>
@@ -66112,6 +66121,7 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.NeuralNetworks.BigGAN`1.set_UseSelfAttention(System.Boolean)</Target>
+    <Target>M:AiDotNet.Models.Options.TSDiffOptions`1.set_BetaSchedule(System.String)</Target>
     <Target>M:AiDotNet.NeuralNetworks.Layers.SSM.MambaBlock`1.#ctor(System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,AiDotNet.Interfaces.IActivationFunction{`0},AiDotNet.Initialization.IInitializationStrategy{`0},System.Double,System.Double)</Target>
     <Left>lib/net10.0/AiDotNet.dll</Left>
     <Right>lib/net10.0/AiDotNet.dll</Right>
@@ -66120,6 +66130,7 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.NeuralNetworks.BigGAN`1.set_UseSelfAttention(System.Boolean)</Target>
+    <Target>M:AiDotNet.Models.Options.TSDiffOptions`1.set_BetaSchedule(System.String)</Target>
     <Target>M:AiDotNet.Helpers.LayerHelper`1.CreateConcertoDecoderLayers(System.Int32,System.Int32,System.Int32,System.Int32,System.Int32)</Target>
     <Left>lib/net471/AiDotNet.dll</Left>
     <Right>lib/net471/AiDotNet.dll</Right>
@@ -66136,6 +66147,7 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.NeuralNetworks.BigGAN`1.set_UseSelfAttention(System.Boolean)</Target>
+    <Target>M:AiDotNet.Models.Options.TSDiffOptions`1.set_BetaSchedule(System.String)</Target>
     <Target>M:AiDotNet.Helpers.LayerHelper`1.CreateConcertoEncoderLayers(System.Int32,System.Int32,System.Int32,System.Int32[],System.Int32[],System.Double)</Target>
     <Target>M:AiDotNet.NeuralNetworks.Layers.SSM.MambaBlock`1.#ctor(System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,AiDotNet.Interfaces.IActivationFunction{`0},AiDotNet.Initialization.IInitializationStrategy{`0},System.Double,System.Double)</Target>
     <Left>lib/net471/AiDotNet.dll</Left>
@@ -66145,6 +66157,7 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.NeuralNetworks.BigGAN`1.set_UseSpectralNormalization(System.Boolean)</Target>
+    <Target>M:AiDotNet.Finance.Graph.STGNN`1.get_GraphConvType</Target>
     <Target>M:AiDotNet.Helpers.LayerHelper`1.CreateDefaultMRLLayers(System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Int32)</Target>
     <Left>lib/net10.0/AiDotNet.dll</Left>
     <Right>lib/net10.0/AiDotNet.dll</Right>
@@ -66153,6 +66166,7 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.NeuralNetworks.BigGAN`1.set_UseSpectralNormalization(System.Boolean)</Target>
+    <Target>M:AiDotNet.Finance.Graph.STGNN`1.get_GraphConvType</Target>
     <Left>lib/net8.0/AiDotNet.dll</Left>
     <Right>lib/net8.0/AiDotNet.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
@@ -66160,6 +66174,7 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.NeuralNetworks.BigGAN`1.set_UseSpectralNormalization(System.Boolean)</Target>
+    <Target>M:AiDotNet.Finance.Graph.STGNN`1.get_GraphConvType</Target>
     <Target>M:AiDotNet.Helpers.LayerHelper`1.CreateConcertoEncoderLayers(System.Int32,System.Int32,System.Int32,System.Int32[],System.Int32[],System.Double)</Target>
     <Target>M:AiDotNet.Helpers.LayerHelper`1.CreateDefaultMRLLayers(System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Int32)</Target>
     <Left>lib/net471/AiDotNet.dll</Left>
@@ -66169,6 +66184,7 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.NeuralNetworks.SAGAN`1.set_UseSpectralNormalization(System.Boolean)</Target>
+    <Target>M:AiDotNet.Models.Options.STGNNOptions`1.get_GraphConvType</Target>
     <Target>M:AiDotNet.Helpers.LayerHelper`1.CreateConcertoEncoderLayers(System.Int32,System.Int32,System.Int32,System.Int32[],System.Int32[],System.Double)</Target>
     <Target>M:AiDotNet.Helpers.LayerHelper`1.CreateDefaultMRLLayers(System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Int32)</Target>
     <Left>lib/net8.0/AiDotNet.dll</Left>
@@ -66185,6 +66201,14 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.NeuralNetworks.SAGAN`1.set_UseSpectralNormalization(System.Boolean)</Target>
+    <Target>M:AiDotNet.Models.Options.STGNNOptions`1.get_GraphConvType</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Models.Options.STGNNOptions`1.get_GraphConvType</Target>
     <Target>M:AiDotNet.NeuralNetworks.Tabular.GANDALFBase`1.ComputeGating(AiDotNet.Tensors.LinearAlgebra.Tensor{`0})</Target>
     <Left>lib/net471/AiDotNet.dll</Left>
     <Right>lib/net471/AiDotNet.dll</Right>
@@ -66192,6 +66216,7 @@
   </Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Models.Options.STGNNOptions`1.set_GraphConvType(System.String)</Target>
     <Target>M:AiDotNet.NeuralNetworks.Tabular.GANDALFBase`1.ComputeGating(AiDotNet.Tensors.LinearAlgebra.Tensor{`0})</Target>
     <Left>lib/net8.0/AiDotNet.dll</Left>
     <Right>lib/net8.0/AiDotNet.dll</Right>
@@ -66207,6 +66232,14 @@
   </Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Models.Options.STGNNOptions`1.set_GraphConvType(System.String)</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Models.Options.STGNNOptions`1.set_GraphConvType(System.String)</Target>
     <Target>M:AiDotNet.NeuralNetworks.Tabular.GANDALFBase`1.ComputeTreeRouting(AiDotNet.Tensors.LinearAlgebra.Tensor{`0},System.Int32)</Target>
     <Left>lib/net471/AiDotNet.dll</Left>
     <Right>lib/net471/AiDotNet.dll</Right>
@@ -66214,6 +66247,7 @@
   </Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Models.Options.DeepStateOptions`1.get_StateDimension</Target>
     <Target>M:AiDotNet.NeuralNetworks.Tabular.GANDALFBase`1.ComputeTreeRouting(AiDotNet.Tensors.LinearAlgebra.Tensor{`0},System.Int32)</Target>
     <Left>lib/net8.0/AiDotNet.dll</Left>
     <Right>lib/net8.0/AiDotNet.dll</Right>
@@ -66228,6 +66262,14 @@
   </Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Models.Options.DeepStateOptions`1.get_StateDimension</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Models.Options.DeepStateOptions`1.get_StateDimension</Target>
     <Target>M:AiDotNet.NeuralNetworks.Tabular.GANDALFBase`1.ComputeTreeOutput(AiDotNet.Tensors.LinearAlgebra.Tensor{`0},System.Int32)</Target>
     <Left>lib/net471/AiDotNet.dll</Left>
     <Right>lib/net471/AiDotNet.dll</Right>
@@ -66235,6 +66277,105 @@
   </Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Models.Options.DeepStateOptions`1.set_StateDimension(System.Int32)</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Models.Options.DeepStateOptions`1.set_StateDimension(System.Int32)</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Models.Options.DeepStateOptions`1.set_StateDimension(System.Int32)</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Helpers.LayerHelper`1.CreateDefaultDeepStateLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture{`0},System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Double)</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Helpers.LayerHelper`1.CreateDefaultDeepStateLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture{`0},System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Double)</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Helpers.LayerHelper`1.CreateDefaultDeepStateLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture{`0},System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Double)</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Helpers.LayerHelper`1.CreateDefaultDeepStateLayers(System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Double)</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Helpers.LayerHelper`1.CreateDefaultDeepStateLayers(System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Double)</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Helpers.LayerHelper`1.CreateDefaultDeepStateLayers(System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Double)</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.MetaLearning.Options.OpenMAMLPlusOptions`3.get_InitialNoveltyThreshold</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.MetaLearning.Options.OpenMAMLPlusOptions`3.get_InitialNoveltyThreshold</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.MetaLearning.Options.OpenMAMLPlusOptions`3.get_InitialNoveltyThreshold</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.MetaLearning.Options.OpenMAMLPlusOptions`3.set_InitialNoveltyThreshold</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.MetaLearning.Options.OpenMAMLPlusOptions`3.set_InitialNoveltyThreshold</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.MetaLearning.Options.OpenMAMLPlusOptions`3.set_InitialNoveltyThreshold</Target>
     <Target>M:AiDotNet.NeuralNetworks.Tabular.GANDALFBase`1.ComputeTreeOutput(AiDotNet.Tensors.LinearAlgebra.Tensor{`0},System.Int32)</Target>
     <Left>lib/net8.0/AiDotNet.dll</Left>
     <Right>lib/net8.0/AiDotNet.dll</Right>

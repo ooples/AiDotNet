@@ -329,11 +329,11 @@ public class ProxyZKPVerifier<T> : Infrastructure.FederatedLearningComponentBase
         foreach (var key in sortedKeys)
         {
             writer.Write(key);
-            var values = update[key];
+            var values = ConversionsHelper.ToDoubles<T>(update[key]);
             writer.Write(values.Length);
-            for (int i = 0; i < values.Length; i++)
+            foreach (double value in values)
             {
-                writer.Write(NumOps.ToDouble(values[i]));
+                writer.Write(value);
             }
         }
 

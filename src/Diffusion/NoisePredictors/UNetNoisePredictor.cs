@@ -1773,9 +1773,11 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         if (layer == null) return;
         var layerParams = layer.GetParameters();
         var newParams = new Vector<T>(layerParams.Length);
-        for (int i = 0; i < layerParams.Length && index < parameters.Length; i++)
+        int copied = Math.Max(0, Math.Min(layerParams.Length, parameters.Length - index));
+        if (copied > 0)
         {
-            newParams[i] = parameters[index++];
+            parameters.AsSpan().Slice(index, copied).CopyTo(newParams.AsWritableSpan());
+            index += copied;
         }
         layer.SetParameters(newParams);
     }
@@ -1948,22 +1950,18 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         var decoderGrad = new Tensor<T>([batch, decoderChannels, height, width]);
         var skipGrad = new Tensor<T>([batch, skipChannels, height, width]);
 
+        // Per batch item the decoder channels and the skip channels are each one contiguous run of the source.
+        var source = grad.Contiguous();
+        var src = source.AsSpan();
+        var decoderDst = decoderGrad.AsWritableSpan();
+        var skipDst = skipGrad.AsWritableSpan();
+        int decoderRun = decoderChannels * spatialSize;
+        int skipRun = skipChannels * spatialSize;
         for (int b = 0; b < batch; b++)
         {
-            for (int c = 0; c < decoderChannels; c++)
-            {
-                int srcOffset = ((b * totalChannels) + c) * spatialSize;
-                int dstOffset = ((b * decoderChannels) + c) * spatialSize;
-                for (int s = 0; s < spatialSize; s++)
-                    decoderGrad[dstOffset + s] = grad[srcOffset + s];
-            }
-            for (int c = 0; c < skipChannels; c++)
-            {
-                int srcOffset = ((b * totalChannels) + decoderChannels + c) * spatialSize;
-                int dstOffset = ((b * skipChannels) + c) * spatialSize;
-                for (int s = 0; s < spatialSize; s++)
-                    skipGrad[dstOffset + s] = grad[srcOffset + s];
-            }
+            int batchOffset = b * totalChannels * spatialSize;
+            src.Slice(batchOffset, decoderRun).CopyTo(decoderDst.Slice(b * decoderRun, decoderRun));
+            src.Slice(batchOffset + decoderRun, skipRun).CopyTo(skipDst.Slice(b * skipRun, skipRun));
         }
 
         return (decoderGrad, skipGrad);
@@ -2004,8 +2002,9 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
                     }
                     else
                     {
-                        for (int i = 0; i < accumulated.Length && i < timeGrad.Length; i++)
-                            accumulated[i] = numOps.Add(accumulated[i], timeGrad[i]);
+                        int n = Math.Min(accumulated.Length, timeGrad.Length);
+                        var target = accumulated.AsWritableSpan().Slice(0, n);
+                        numOps.Add(target, timeGrad.AsSpan().Slice(0, n), target);
                     }
                 }
             }
@@ -2041,11 +2040,12 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
 
         var gradients = new Vector<T>(totalCount);
         int idx = 0;
+        var gradientSpan = gradients.AsWritableSpan();
         for (int v = 0; v < layerGrads.Count; v++)
         {
             var g = layerGrads[v];
-            for (int i = 0; i < g.Length; i++)
-                gradients[idx++] = g[i];
+            g.AsSpan().CopyTo(gradientSpan.Slice(idx, g.Length));
+            idx += g.Length;
         }
 
         return gradients;

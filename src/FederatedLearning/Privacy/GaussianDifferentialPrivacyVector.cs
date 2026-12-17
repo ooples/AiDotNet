@@ -70,11 +70,14 @@ public sealed class GaussianDifferentialPrivacyVector<T> : PrivacyMechanismBase<
         double sigma = (_clipNorm / epsilon) * Math.Sqrt(2.0 * Math.Log(1.25 / delta));
         lock (_sync)
         {
-            for (int i = 0; i < noisy.Length; i++)
+            var noise = new double[noisy.Length];
+            for (int i = 0; i < noise.Length; i++)
             {
-                double noise = GenerateGaussianNoise(0.0, sigma);
-                noisy[i] = NumOps.Add(noisy[i], NumOps.FromDouble(noise));
+                noise[i] = GenerateGaussianNoise(0.0, sigma);
             }
+
+            var values = noisy.AsWritableSpan();
+            NumOps.Add(values, ConversionsHelper.FromDoubles<T>(noise), values);
 
             _privacyBudgetConsumed += epsilon;
         }

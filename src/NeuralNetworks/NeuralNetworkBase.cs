@@ -15735,9 +15735,14 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         }
 
         var packed = Training.StepInputPacking<T>.Pack(data as Tensor<T>[] ?? data.ToArray());
+        // A compiled plan is cached by its input and target shapes, but the packed row's shape is only the total length:
+        // two layouts of the same length ([2, 8] + [2, 3] and [1, 16] + [1, 6]) would share a plan whose slices were
+        // traced for the first. The target, which the loss never reads, carries the layout instead: a [1, k] row whose
+        // k numbers this model's distinct layouts, so each layout gets its own plan and a repeated one reuses its plan.
+        var layoutTarget = new Tensor<T>(new[] { 1, DeclaredObjectiveLayoutCode(shapes) });
         return TrainCustomTapeStep(
             packed,
-            packed,
+            layoutTarget,
             step =>
             {
                 var views = new Tensor<T>[shapes.Length];
@@ -15749,6 +15754,22 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             objective.Optimizer,
             objective.Parameters,
             sessionPerOptimizer: true);
+    }
+
+    private Dictionary<string, int>? _declaredObjectiveLayouts;
+
+    // 1, 2, ... for each distinct list of part shapes a declared objective has packed on this model.
+    private int DeclaredObjectiveLayoutCode(int[][] shapes)
+    {
+        string layout = string.Join(";", shapes.Select(shape => string.Join(",", shape)));
+        _declaredObjectiveLayouts ??= new Dictionary<string, int>(StringComparer.Ordinal);
+        if (!_declaredObjectiveLayouts.TryGetValue(layout, out int code))
+        {
+            code = _declaredObjectiveLayouts.Count + 1;
+            _declaredObjectiveLayouts[layout] = code;
+        }
+
+        return code;
     }
 
     // The fused sessions of declared objectives, one per optimizer they step. A model's objectives (a critic and
