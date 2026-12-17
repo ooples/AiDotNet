@@ -1,0 +1,159 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using AiDotNet.ComputerVision.Segmentation.Medical;
+using AiDotNet.Enums;
+using AiDotNet.ModelLoading;
+using AiDotNet.NeuralNetworks;
+using AiDotNet.Tensors.LinearAlgebra;
+using Xunit;
+
+namespace AiDotNet.Tests.ComputerVision;
+
+/// <summary>
+/// The medical U-Nets against their official implementations (tools/reference-data/medical_unet_reference.py): each
+/// network is built with the reference package, every state-dict tensor is filled from the same formula on both sides
+/// (a 32-bit hash of the tensor's name and index, scaled by its role), and the float64 forward pass on a fixed input
+/// must reproduce the reference logits.
+/// <list type="bullet">
+/// <item>NnUNet (2D and 3D): dynamic_network_architectures' <c>PlainConvUNet</c>, the nnU-Net default network, with
+/// the nnU-Net plan for the patch, including the deep-supervision outputs.</item>
+/// </list>
+/// </summary>
+public class MedicalUNetReferenceTests
+{
+    private const double Tolerance = 1e-8;
+
+    private static readonly Lazy<JsonElement> Data = new(() =>
+    {
+        const string name = "medical_unet_reference.json";
+        string relative = Path.Combine("ComputerVision", "ReferenceData", name);
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "tests", "AiDotNet.Tests", relative))) dir = dir.Parent;
+        string path = Path.Combine(dir?.FullName ?? throw new FileNotFoundException(name), "tests", "AiDotNet.Tests", relative);
+        return JsonDocument.Parse(File.ReadAllText(path)).RootElement;
+    });
+
+    private static JsonElement Model(string name) => Data.Value.GetProperty("models").GetProperty(name);
+
+    private static double[] Values(JsonElement e) => e.EnumerateArray().Select(v => v.GetDouble()).ToArray();
+
+    private static int[] Ints(JsonElement e) => e.EnumerateArray().Select(v => v.GetInt32()).ToArray();
+
+    // sum((i + 1) * ord(c)) mod 9973, as the generator's name_hash.
+    private static uint NameHash(string name)
+    {
+        long h = 0;
+        for (int i = 0; i < name.Length; i++) h += (i + 1) * (long)name[i];
+        return (uint)(h % 9973);
+    }
+
+    // The generator's uniform(): a murmur3-style 32-bit mix of (index, name), mapped to [-1, 1).
+    private static double Uniform(uint nameHash, int index)
+    {
+        uint x = unchecked((uint)index * 0x9E3779B1u + nameHash * 0x85EBCA77u);
+        x ^= x >> 16;
+        x = unchecked(x * 0x85EBCA6Bu);
+        x ^= x >> 13;
+        x = unchecked(x * 0xC2B2AE35u);
+        x ^= x >> 16;
+        return x / 2147483648.0 - 1.0;
+    }
+
+    // The generator's value(): norm scales near 1, biases small, other weights uniform with variance gain^2 / fan_in.
+    private static double[] Weights(string name, int[] shape, double gain)
+    {
+        int count = shape.Aggregate(1, (a, b) => a * b);
+        int fanIn = shape.Length > 1 ? shape.Skip(1).Aggregate(1, (a, b) => a * b) : 1;
+        uint hash = NameHash(name);
+        var values = new double[count];
+        for (int j = 0; j < count; j++)
+        {
+            double u = Uniform(hash, j);
+            values[j] = name.EndsWith("norm.weight", StringComparison.Ordinal) ? 1.0 + 0.2 * u
+                : name.EndsWith(".bias", StringComparison.Ordinal) ? 0.1 * u
+                : gain * Math.Sqrt(3.0 / fanIn) * u;
+        }
+        return values;
+    }
+
+    // The generator's sample_input(): 0.5 + 0.5 sin(0.1 i + 0.3) over the flat index.
+    private static Tensor<double> Input(int[] shape)
+    {
+        int count = shape.Aggregate(1, (a, b) => a * b);
+        var values = new double[count];
+        for (int i = 0; i < count; i++) values[i] = 0.5 + 0.5 * Math.Sin(0.1 * i + 0.3);
+        return new Tensor<double>(values, shape);
+    }
+
+    private static NeuralNetworkArchitecture<double> Architecture(int size, int channels, int classes) =>
+        new(InputType.ThreeDimensional, NeuralNetworkTaskType.MultiClassClassification, NetworkComplexity.Deep,
+            inputSize: 0, inputHeight: size, inputWidth: size, inputDepth: channels, outputSize: classes);
+
+    private static void AssertMatches(string label, JsonElement expected, Tensor<double> actual, double tolerance)
+    {
+        Assert.Equal(Ints(expected.GetProperty("shape")), actual.Shape.ToArray());
+        double[] values = actual.Contiguous().ToArray();
+        int stride = Data.Value.GetProperty("sample_stride").GetInt32();
+        double[] samples = Values(expected.GetProperty("samples"));
+        double scale = Math.Max(1.0, values.Max(v => Math.Abs(v)));
+        for (int k = 0; k < samples.Length; k++)
+            Assert.True(Math.Abs(samples[k] - values[k * stride]) <= tolerance * scale,
+                $"{label}[{k * stride}]: reference {samples[k]:R}, AiDotNet {values[k * stride]:R}.");
+        double sum = expected.GetProperty("sum").GetDouble(), absSum = expected.GetProperty("abs_sum").GetDouble();
+        Assert.True(Math.Abs(sum - values.Sum()) <= tolerance * Math.Max(1.0, absSum), $"{label} sum: reference {sum:R}, AiDotNet {values.Sum():R}.");
+        Assert.True(Math.Abs(absSum - values.Sum(v => Math.Abs(v))) <= tolerance * Math.Max(1.0, absSum),
+            $"{label} |sum|: reference {absSum:R}, AiDotNet {values.Sum(v => Math.Abs(v)):R}.");
+    }
+
+    [Theory]
+    [InlineData("NnUNet2D", NnUNetModelSize.UNet2D)]
+    [InlineData("NnUNet3D", NnUNetModelSize.UNet3DFull)]
+    public void NnUNet_MatchesPlainConvUNet(string name, NnUNetModelSize size)
+    {
+        var expected = Model(name);
+        int[] inputShape = Ints(expected.GetProperty("input_shape"));
+        int channels = inputShape[1], side = inputShape[inputShape.Length - 1];
+        int classes = expected.GetProperty("output").GetProperty("shape")[1].GetInt32();
+        var model = new NnUNet<double>(Architecture(side, channels, classes),
+            options: new NnUNetOptions { NumClasses = classes, ModelSize = size });
+
+        // The 3D transposed convolution projects to out·8 channels with a bias per projected channel (PyTorch has one
+        // per output channel), so it holds 7 more biases per output channel.
+        long extra = 0;
+        if (size != NnUNetModelSize.UNet2D)
+        {
+            var features = model.Network.Features;
+            for (int s = 0; s < features.Length - 1; s++) extra += 7L * features[s];
+        }
+        Assert.Equal(expected.GetProperty("parameter_count").GetInt64() + extra, model.ParameterCount);
+
+        double gain = expected.GetProperty("gain").GetDouble();
+        model.LoadTorchWeights(TorchTensorSource.From((n, shape) => Weights(n, shape, gain)));
+        var input = Input(inputShape);
+        var outputs = model.Network.ForwardDeepSupervision(input);
+        AssertMatches(name, expected.GetProperty("output"), outputs[0], Tolerance);
+        var deep = expected.GetProperty("deep_supervision").EnumerateArray().ToArray();
+        Assert.Equal(deep.Length + 1, outputs.Count);
+        for (int i = 0; i < deep.Length; i++) AssertMatches($"{name} deep supervision {i + 1}", deep[i], outputs[i + 1], Tolerance);
+
+        // Predict runs the same network, with or without the batch axis.
+        AssertMatches($"{name} Predict", expected.GetProperty("output"), model.Predict(input), Tolerance);
+        var single = model.Predict(new Tensor<double>(input.Contiguous().ToArray(), inputShape.Skip(1).ToArray()));
+        Assert.Equal(inputShape.Skip(1).Select((d, i) => i == 0 ? classes : d), single.Shape.ToArray());
+    }
+
+    [Fact]
+    public void NnUNet_PlansLikeTheNnUNetPlanner()
+    {
+        // 256x256 2D: six halvings down to 4, widths capped at 512.
+        var (features2d, strides2d, _, _) = PlainConvUNet<double>.Plan(2, new[] { 256, 256 });
+        Assert.Equal(new[] { 32, 64, 128, 256, 512, 512, 512 }, features2d);
+        Assert.Equal(new[] { 1, 2, 2, 2, 2, 2, 2 }, strides2d);
+        // 128^3 3D: five halvings, widths capped at 320.
+        var (features3d, _, _, _) = PlainConvUNet<double>.Plan(3, new[] { 128, 128 });
+        Assert.Equal(new[] { 32, 64, 128, 256, 320, 320 }, features3d);
+    }
+}

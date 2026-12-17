@@ -216,7 +216,8 @@ public class SegmentationModelSizeVariationTests : IDisposable
     {
         var model = new NnUNet<float>(Arch(), options: new NnUNetOptions { NumClasses = 5, ModelSize = size });
         Assert.True(model.ParameterCount > 0);
-        var output = model.Predict(Rand(1, 3, 32, 32));
+        // The 3D configurations segment volumes [B, C, D, H, W].
+        var output = size == NnUNetModelSize.UNet2D ? model.Predict(Rand(1, 3, 32, 32)) : model.Predict(Rand(1, 3, 16, 32, 32));
         Assert.True(output.Length > 0);
     }
 

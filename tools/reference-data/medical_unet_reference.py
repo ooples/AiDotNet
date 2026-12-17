@@ -1,0 +1,119 @@
+"""Reference outputs for the medical U-Nets (MedicalUNetReferenceTests).
+
+Builds each network with its official implementation, fills every state-dict tensor from the formula below (the C#
+test regenerates the same values by name), runs it in float64 eval mode on a fixed input and records the logits.
+
+- NnUNet2D / NnUNet3D: dynamic_network_architectures' PlainConvUNet (the nnU-Net default network) with the plan the
+  nnU-Net planner gives an isotropic patch (2D 32x32: 4 stages of 32-256 channels; 3D 16^3: 3 stages of 32-128),
+  instance norm (eps 1e-5, affine), LeakyReLU(0.01), conv bias, deep supervision. The deep-supervision outputs are
+  recorded too.
+
+Run with the packages in F:/refvenv: python tools/reference-data/medical_unet_reference.py
+"""
+import json
+import math
+import os
+
+import numpy as np
+import torch
+
+REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+OUT = os.path.join(REPO, "tests", "AiDotNet.Tests", "ComputerVision", "ReferenceData", "medical_unet_reference.json")
+SAMPLE_STRIDE = 7
+
+
+def name_hash(name):
+    return sum((i + 1) * ord(ch) for i, ch in enumerate(name)) % 9973
+
+
+def uniform(name, count):
+    """A 32-bit integer hash of (name, flat index) mapped to [-1, 1): exact in any language."""
+    mask = np.uint64(0xFFFFFFFF)
+    x = (np.arange(count, dtype=np.uint64) * np.uint64(0x9E3779B1) + np.uint64(name_hash(name)) * np.uint64(0x85EBCA77)) & mask
+    x ^= x >> np.uint64(16)
+    x = (x * np.uint64(0x85EBCA6B)) & mask
+    x ^= x >> np.uint64(13)
+    x = (x * np.uint64(0xC2B2AE35)) & mask
+    x ^= x >> np.uint64(16)
+    return torch.from_numpy(x.astype(np.float64) / 2147483648.0 - 1.0)
+
+
+def value(name, shape, gain):
+    """The test's weight formula: a hash of the name and flat index, scaled by the tensor's role."""
+    u = uniform(name, math.prod(shape))
+    if name.endswith("norm.weight"):
+        v = 1.0 + 0.2 * u
+    elif name.endswith(".bias"):
+        v = 0.1 * u
+    else:
+        fan_in = math.prod(shape[1:]) if len(shape) > 1 else 1
+        v = gain * math.sqrt(3.0 / fan_in) * u
+    return v.reshape(shape)
+
+
+def fill(model, gain):
+    # named_parameters() lists each shared tensor once, under its first name: ConvDropoutNormReLU's all_modules.* and
+    # the decoder's reference to the encoder alias tensors registered earlier (conv/norm, encoder.*).
+    with torch.no_grad():
+        for name, tensor in list(model.named_parameters()) + list(model.named_buffers()):
+            if tensor.dtype.is_floating_point:
+                tensor.copy_(value(name, list(tensor.shape), gain))
+    return model
+
+
+def sample_input(shape):
+    i = torch.arange(math.prod(shape), dtype=torch.float64)
+    return (0.5 + 0.5 * torch.sin(0.1 * i + 0.3)).reshape(shape)
+
+
+def nnunet(dims, side, channels, classes):
+    from dynamic_network_architectures.architectures.unet import PlainConvUNet
+    pools = 0
+    while (side >> pools) % 2 == 0 and (side >> (pools + 1)) >= 4:
+        pools += 1
+    stages = pools + 1
+    cap = 512 if dims == 2 else 320
+    conv = torch.nn.Conv2d if dims == 2 else torch.nn.Conv3d
+    norm = torch.nn.InstanceNorm2d if dims == 2 else torch.nn.InstanceNorm3d
+    model = PlainConvUNet(channels, stages, [min(32 * 2 ** s, cap) for s in range(stages)], conv, 3,
+                          [1] + [2] * (stages - 1), 2, classes, 2, True, norm, {"eps": 1e-5, "affine": True},
+                          None, None, torch.nn.LeakyReLU, {"inplace": True}, deep_supervision=True)
+    return model
+
+
+MODELS = {
+    "NnUNet2D": dict(build=lambda: nnunet(2, 32, 2, 3), input=[1, 2, 32, 32], gain=1.0),
+    "NnUNet3D": dict(build=lambda: nnunet(3, 16, 2, 3), input=[1, 2, 16, 16, 16], gain=1.0),
+}
+
+
+def record(output):
+    flat = output.reshape(-1)
+    return {"shape": list(output.shape), "sum": float(flat.sum()), "abs_sum": float(flat.abs().sum()),
+            "samples": [float(v) for v in flat[::SAMPLE_STRIDE]]}
+
+
+def main():
+    torch.set_grad_enabled(False)
+    torch.set_default_dtype(torch.float64)
+    data = {"generator": "tools/reference-data/medical_unet_reference.py", "torch": torch.__version__,
+            "sample_stride": SAMPLE_STRIDE, "models": {}}
+    for name, spec in MODELS.items():
+        model = fill(spec["build"]().double().eval(), spec["gain"])
+        x = sample_input(spec["input"])
+        outputs = model(x)
+        if isinstance(outputs, (list, tuple)):
+            main_output, extra = outputs[0], list(outputs[1:])
+        else:
+            main_output, extra = outputs, []
+        entry = {"input_shape": spec["input"], "gain": spec["gain"],
+                 "parameter_count": sum(p.numel() for p in model.parameters()),
+                 "output": record(main_output), "deep_supervision": [record(o) for o in extra]}
+        data["models"][name] = entry
+        print(name, entry["output"]["shape"], entry["output"]["abs_sum"], entry["parameter_count"])
+    with open(OUT, "w", encoding="utf-8", newline="\n") as handle:
+        json.dump(data, handle)
+
+
+if __name__ == "__main__":
+    main()

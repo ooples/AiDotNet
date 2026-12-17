@@ -1,4 +1,4 @@
-using AiDotNet.ComputerVision.Segmentation.PointCloud;
+﻿using AiDotNet.ComputerVision.Segmentation.PointCloud;
 using AiDotNet.ComputerVision.Segmentation.Medical;
 using AiDotNet.Enums;
 using AiDotNet.NeuralNetworks;
@@ -231,7 +231,7 @@ public class PointCloudMedicalSegmentationIntegrationTests
     {
         var model = new NnUNet<double>(Arch(), options: new NnUNetOptions { ModelSize = NnUNetModelSize.UNet2D });
         var output = model.Predict(Rand(1, 3, 32, 32));
-        Assert.Equal(new[] { 1, 14, 1, 1 }, output.Shape.ToArray());
+        Assert.Equal(new[] { 1, 14, 32, 32 }, output.Shape.ToArray());
         Assert.All(output.ToArray(), v => Assert.True(!double.IsNaN(v) && !double.IsInfinity(v)));
     }
 
