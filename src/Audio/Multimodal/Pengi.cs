@@ -92,9 +92,15 @@ public partial class Pengi<T> : AudioNeuralNetworkBase<T>, IAudioLanguageModel<T
 
     #region Constructors
 
+    /// <summary>Creates the model without a text conditioner, so prompts are not encoded by a learned text model;
+    /// see the overload taking <c>textConditioner</c>.</summary>
+    public Pengi(NeuralNetworkArchitecture<T> architecture, string modelPath, PengiOptions? options = null)
+        : this(architecture, modelPath, options, textConditioner: null)
+    {
+    }
+
     /// <summary>Creates a Pengi model in ONNX inference mode.</summary>
-    public Pengi(NeuralNetworkArchitecture<T> architecture, string modelPath, PengiOptions? options = null,
-        IConditioningModule<T>? textConditioner = null)
+    public Pengi(NeuralNetworkArchitecture<T> architecture, string modelPath, PengiOptions? options, IConditioningModule<T>? textConditioner)
         : base(architecture)
     {
         _options = options ?? new PengiOptions();
@@ -109,10 +115,15 @@ public partial class Pengi<T> : AudioNeuralNetworkBase<T>, IAudioLanguageModel<T
         InitializeLayers();
     }
 
+    /// <summary>Creates the model without a text conditioner, so prompts are not encoded by a learned text model;
+    /// see the overload taking <c>textConditioner</c>.</summary>
+    public Pengi(NeuralNetworkArchitecture<T> architecture, PengiOptions? options = null, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
+        : this(architecture, options, optimizer, textConditioner: null)
+    {
+    }
+
     /// <summary>Creates a Pengi model in native training mode.</summary>
-    public Pengi(NeuralNetworkArchitecture<T> architecture, PengiOptions? options = null,
-        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
-        IConditioningModule<T>? textConditioner = null)
+    public Pengi(NeuralNetworkArchitecture<T> architecture, PengiOptions? options, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer, IConditioningModule<T>? textConditioner)
         : base(architecture)
     {
         _options = options ?? new PengiOptions();

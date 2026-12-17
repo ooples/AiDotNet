@@ -83,11 +83,17 @@ public partial class Qwen2Audio<T> : AudioNeuralNetworkBase<T>, IAudioLanguageMo
 
     #region Constructors
 
+    /// <summary>Creates the model without a text conditioner, so prompts are not encoded by a learned text model;
+    /// see the overload taking <c>textConditioner</c>.</summary>
+    public Qwen2Audio(NeuralNetworkArchitecture<T> architecture, string modelPath, Qwen2AudioOptions? options = null)
+        : this(architecture, modelPath, options, textConditioner: null)
+    {
+    }
+
     /// <summary>
     /// Creates a Qwen2-Audio model in ONNX inference mode.
     /// </summary>
-    public Qwen2Audio(NeuralNetworkArchitecture<T> architecture, string modelPath, Qwen2AudioOptions? options = null,
-        IConditioningModule<T>? textConditioner = null)
+    public Qwen2Audio(NeuralNetworkArchitecture<T> architecture, string modelPath, Qwen2AudioOptions? options, IConditioningModule<T>? textConditioner)
         : base(architecture)
     {
         _options = options ?? new Qwen2AudioOptions();
@@ -102,12 +108,17 @@ public partial class Qwen2Audio<T> : AudioNeuralNetworkBase<T>, IAudioLanguageMo
         InitializeLayers();
     }
 
+    /// <summary>Creates the model without a text conditioner, so prompts are not encoded by a learned text model;
+    /// see the overload taking <c>textConditioner</c>.</summary>
+    public Qwen2Audio(NeuralNetworkArchitecture<T> architecture, Qwen2AudioOptions? options = null, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
+        : this(architecture, options, optimizer, textConditioner: null)
+    {
+    }
+
     /// <summary>
     /// Creates a Qwen2-Audio model in native training mode.
     /// </summary>
-    public Qwen2Audio(NeuralNetworkArchitecture<T> architecture, Qwen2AudioOptions? options = null,
-        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
-        IConditioningModule<T>? textConditioner = null)
+    public Qwen2Audio(NeuralNetworkArchitecture<T> architecture, Qwen2AudioOptions? options, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer, IConditioningModule<T>? textConditioner)
         : base(architecture)
     {
         _options = options ?? new Qwen2AudioOptions();

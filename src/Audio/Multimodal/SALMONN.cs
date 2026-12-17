@@ -85,11 +85,17 @@ public partial class SALMONN<T> : AudioNeuralNetworkBase<T>, IAudioLanguageModel
 
     #region Constructors
 
+    /// <summary>Creates the model without a text conditioner, so prompts are not encoded by a learned text model;
+    /// see the overload taking <c>textConditioner</c>.</summary>
+    public SALMONN(NeuralNetworkArchitecture<T> architecture, string modelPath, SALMONNOptions? options = null)
+        : this(architecture, modelPath, options, textConditioner: null)
+    {
+    }
+
     /// <summary>
     /// Creates a SALMONN model in ONNX inference mode.
     /// </summary>
-    public SALMONN(NeuralNetworkArchitecture<T> architecture, string modelPath, SALMONNOptions? options = null,
-        IConditioningModule<T>? textConditioner = null)
+    public SALMONN(NeuralNetworkArchitecture<T> architecture, string modelPath, SALMONNOptions? options, IConditioningModule<T>? textConditioner)
         : base(architecture)
     {
         _options = options ?? new SALMONNOptions();
@@ -112,9 +118,14 @@ public partial class SALMONN<T> : AudioNeuralNetworkBase<T>, IAudioLanguageModel
     // Q-Former + LoRA on a Vicuna backbone). AudioNeuralNetworkBase defaults to MeanSquaredErrorLoss,
     // which this model silently inherited, so it was descending MSE on token LOGITS — an objective
     // the paper never uses. The head emits raw logits, so use the fused log-softmax/NLL form.
-    public SALMONN(NeuralNetworkArchitecture<T> architecture, SALMONNOptions? options = null,
-        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
-        IConditioningModule<T>? textConditioner = null)
+    /// <summary>Creates the model without a text conditioner, so prompts are not encoded by a learned text model;
+    /// see the overload taking <c>textConditioner</c>.</summary>
+    public SALMONN(NeuralNetworkArchitecture<T> architecture, SALMONNOptions? options = null, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
+        : this(architecture, options, optimizer, textConditioner: null)
+    {
+    }
+
+    public SALMONN(NeuralNetworkArchitecture<T> architecture, SALMONNOptions? options, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer, IConditioningModule<T>? textConditioner)
         : base(architecture, new AiDotNet.LossFunctions.CrossEntropyWithLogitsLoss<T>())
     {
         _options = options ?? new SALMONNOptions();

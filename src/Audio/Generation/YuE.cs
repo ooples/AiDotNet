@@ -93,11 +93,17 @@ public partial class YuE<T> : AudioNeuralNetworkBase<T>, IAudioGenerator<T>
 
     #region Constructors
 
+    /// <summary>Creates the model without a text conditioner, so prompts are not encoded by a learned text model;
+    /// see the overload taking <c>textConditioner</c>.</summary>
+    public YuE(NeuralNetworkArchitecture<T> architecture, string modelPath, YuEOptions? options = null)
+        : this(architecture, modelPath, options, textConditioner: null)
+    {
+    }
+
     /// <summary>
     /// Creates a YuE model in ONNX inference mode.
     /// </summary>
-    public YuE(NeuralNetworkArchitecture<T> architecture, string modelPath, YuEOptions? options = null,
-        IConditioningModule<T>? textConditioner = null)
+    public YuE(NeuralNetworkArchitecture<T> architecture, string modelPath, YuEOptions? options, IConditioningModule<T>? textConditioner)
         : base(architecture)
     {
         _options = options ?? new YuEOptions();
@@ -111,12 +117,17 @@ public partial class YuE<T> : AudioNeuralNetworkBase<T>, IAudioGenerator<T>
         InitializeLayers();
     }
 
+    /// <summary>Creates the model without a text conditioner, so prompts are not encoded by a learned text model;
+    /// see the overload taking <c>textConditioner</c>.</summary>
+    public YuE(NeuralNetworkArchitecture<T> architecture, YuEOptions? options = null, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
+        : this(architecture, options, optimizer, textConditioner: null)
+    {
+    }
+
     /// <summary>
     /// Creates a YuE model in native training mode.
     /// </summary>
-    public YuE(NeuralNetworkArchitecture<T> architecture, YuEOptions? options = null,
-        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
-        IConditioningModule<T>? textConditioner = null)
+    public YuE(NeuralNetworkArchitecture<T> architecture, YuEOptions? options, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer, IConditioningModule<T>? textConditioner)
         : base(architecture)
     {
         _options = options ?? new YuEOptions();

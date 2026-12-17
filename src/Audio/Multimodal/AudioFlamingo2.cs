@@ -89,9 +89,15 @@ public partial class AudioFlamingo2<T> : AudioNeuralNetworkBase<T>, IAudioLangua
 
     #region Constructors
 
+    /// <summary>Creates the model without a text conditioner, so prompts are not encoded by a learned text model;
+    /// see the overload taking <c>textConditioner</c>.</summary>
+    public AudioFlamingo2(NeuralNetworkArchitecture<T> architecture, string modelPath, AudioFlamingo2Options? options = null)
+        : this(architecture, modelPath, options, textConditioner: null)
+    {
+    }
+
     /// <summary>Creates an Audio Flamingo 2 model in ONNX inference mode.</summary>
-    public AudioFlamingo2(NeuralNetworkArchitecture<T> architecture, string modelPath, AudioFlamingo2Options? options = null,
-        IConditioningModule<T>? textConditioner = null)
+    public AudioFlamingo2(NeuralNetworkArchitecture<T> architecture, string modelPath, AudioFlamingo2Options? options, IConditioningModule<T>? textConditioner)
         : base(architecture)
     {
         _options = options ?? new AudioFlamingo2Options();
@@ -106,10 +112,15 @@ public partial class AudioFlamingo2<T> : AudioNeuralNetworkBase<T>, IAudioLangua
         InitializeLayers();
     }
 
+    /// <summary>Creates the model without a text conditioner, so prompts are not encoded by a learned text model;
+    /// see the overload taking <c>textConditioner</c>.</summary>
+    public AudioFlamingo2(NeuralNetworkArchitecture<T> architecture, AudioFlamingo2Options? options = null, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
+        : this(architecture, options, optimizer, textConditioner: null)
+    {
+    }
+
     /// <summary>Creates an Audio Flamingo 2 model in native training mode.</summary>
-    public AudioFlamingo2(NeuralNetworkArchitecture<T> architecture, AudioFlamingo2Options? options = null,
-        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
-        IConditioningModule<T>? textConditioner = null)
+    public AudioFlamingo2(NeuralNetworkArchitecture<T> architecture, AudioFlamingo2Options? options, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer, IConditioningModule<T>? textConditioner)
         : base(architecture)
     {
         _options = options ?? new AudioFlamingo2Options();

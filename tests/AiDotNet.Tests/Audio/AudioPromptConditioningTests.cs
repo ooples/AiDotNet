@@ -135,13 +135,13 @@ namespace AiDotNet.Tests.Audio
             var arch = Architecture();
             Action build = name switch
             {
-                "ACEStep" => () => _ = new ACEStep<float>(arch, new ACEStepOptions(), textConditioner: conditioner),
-                "YuE" => () => _ = new YuE<float>(arch, new YuEOptions(), textConditioner: conditioner),
-                "AudioFlamingo2" => () => _ = new AudioFlamingo2<float>(arch, new AudioFlamingo2Options(), textConditioner: conditioner),
-                "MusicFlamingo" => () => _ = new MusicFlamingo<float>(arch, new MusicFlamingoOptions(), textConditioner: conditioner),
-                "Pengi" => () => _ = new Pengi<float>(arch, new PengiOptions(), textConditioner: conditioner),
-                "Qwen2Audio" => () => _ = new Qwen2Audio<float>(arch, new Qwen2AudioOptions(), textConditioner: conditioner),
-                "SALMONN" => () => _ = new SALMONN<float>(arch, new SALMONNOptions(), textConditioner: conditioner),
+                "ACEStep" => () => _ = new ACEStep<float>(arch, new ACEStepOptions(), optimizer: null, textConditioner: conditioner),
+                "YuE" => () => _ = new YuE<float>(arch, new YuEOptions(), optimizer: null, textConditioner: conditioner),
+                "AudioFlamingo2" => () => _ = new AudioFlamingo2<float>(arch, new AudioFlamingo2Options(), optimizer: null, textConditioner: conditioner),
+                "MusicFlamingo" => () => _ = new MusicFlamingo<float>(arch, new MusicFlamingoOptions(), optimizer: null, textConditioner: conditioner),
+                "Pengi" => () => _ = new Pengi<float>(arch, new PengiOptions(), optimizer: null, textConditioner: conditioner),
+                "Qwen2Audio" => () => _ = new Qwen2Audio<float>(arch, new Qwen2AudioOptions(), optimizer: null, textConditioner: conditioner),
+                "SALMONN" => () => _ = new SALMONN<float>(arch, new SALMONNOptions(), optimizer: null, textConditioner: conditioner),
                 _ => throw new ArgumentOutOfRangeException(nameof(name)),
             };
 

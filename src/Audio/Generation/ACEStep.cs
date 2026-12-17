@@ -97,9 +97,15 @@ public partial class ACEStep<T> : AudioNeuralNetworkBase<T>, IAudioGenerator<T>
 
     #region Constructors
 
+    /// <summary>Creates the model without a text conditioner, so prompts are not encoded by a learned text model;
+    /// see the overload taking <c>textConditioner</c>.</summary>
+    public ACEStep(NeuralNetworkArchitecture<T> architecture, string modelPath, ACEStepOptions? options = null)
+        : this(architecture, modelPath, options, textConditioner: null)
+    {
+    }
+
     /// <summary>Creates an ACE-Step model in ONNX inference mode.</summary>
-    public ACEStep(NeuralNetworkArchitecture<T> architecture, string modelPath, ACEStepOptions? options = null,
-        IConditioningModule<T>? textConditioner = null)
+    public ACEStep(NeuralNetworkArchitecture<T> architecture, string modelPath, ACEStepOptions? options, IConditioningModule<T>? textConditioner)
         : base(architecture)
     {
         _options = options ?? new ACEStepOptions();
@@ -113,10 +119,15 @@ public partial class ACEStep<T> : AudioNeuralNetworkBase<T>, IAudioGenerator<T>
         InitializeLayers();
     }
 
+    /// <summary>Creates the model without a text conditioner, so prompts are not encoded by a learned text model;
+    /// see the overload taking <c>textConditioner</c>.</summary>
+    public ACEStep(NeuralNetworkArchitecture<T> architecture, ACEStepOptions? options = null, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
+        : this(architecture, options, optimizer, textConditioner: null)
+    {
+    }
+
     /// <summary>Creates an ACE-Step model in native training mode.</summary>
-    public ACEStep(NeuralNetworkArchitecture<T> architecture, ACEStepOptions? options = null,
-        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
-        IConditioningModule<T>? textConditioner = null)
+    public ACEStep(NeuralNetworkArchitecture<T> architecture, ACEStepOptions? options, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer, IConditioningModule<T>? textConditioner)
         : base(architecture)
     {
         _options = options ?? new ACEStepOptions();
