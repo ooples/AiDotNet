@@ -28559,3 +28559,7 @@ AiDotNet.NeuralNetworks.Options.BigGANOptions.UseSpectralNormalization.get -> bo
 AiDotNet.NeuralNetworks.Options.BigGANOptions.UseSpectralNormalization.set -> void
 AiDotNet.NeuralNetworks.Options.SAGANOptions.UseSpectralNormalization.get -> bool
 AiDotNet.NeuralNetworks.Options.SAGANOptions.UseSpectralNormalization.set -> void
+override AiDotNet.NeuralNetworks.BigGAN<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+override AiDotNet.NeuralNetworks.BigGAN<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
+override AiDotNet.NeuralNetworks.BigGAN<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
+override AiDotNet.NeuralNetworks.BigGAN<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
