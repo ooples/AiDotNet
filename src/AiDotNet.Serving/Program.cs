@@ -65,6 +65,7 @@ public class Program
         var securityOptions = new ServingSecurityOptions();
         builder.Configuration.GetSection(ServingSecurityOptions.SectionName).Bind(securityOptions);
         securityOptions.Validate();
+        builder.Services.AddServingRateLimiting(securityOptions.RateLimiting);
 
         // ServingSecurity:ApiKeys:HeaderName is the API key header setting. The legacy
         // ApiKeyAuthenticationOptions section still overrides it so existing deployments keep working.
@@ -407,6 +408,9 @@ public class Program
         }
 
         app.UseCors();
+        // Before authentication, so the optional global limit also caps the cost of failed API-key checks.
+        // Endpoint policies still resolve: the host routes before this middleware runs.
+        app.UseRateLimiter();
         app.UseAuthentication();
         app.UseMiddleware<ServingRequestContextMiddleware>();
         app.UseAuthorization();

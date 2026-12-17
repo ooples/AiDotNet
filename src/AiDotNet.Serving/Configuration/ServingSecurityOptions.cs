@@ -35,6 +35,12 @@ public sealed class ServingSecurityOptions
     public AdminAuthorizationOptions Admin { get; set; } = new();
 
     /// <summary>
+    /// Gets or sets the rate limits: per-client limits on the anonymous license validation endpoint (on by default)
+    /// and, optionally, on every request.
+    /// </summary>
+    public ServingRateLimitingOptions RateLimiting { get; set; } = new();
+
+    /// <summary>
     /// Validates every subsection and throws <see cref="InvalidOperationException"/> naming the first invalid
     /// setting.
     /// </summary>
@@ -44,5 +50,11 @@ public sealed class ServingSecurityOptions
         JwtAuthentication.Validate($"{SectionName}:{nameof(JwtAuthentication)}");
         Jwt.Validate($"{SectionName}:{nameof(Jwt)}");
         Admin.Validate($"{SectionName}:{nameof(Admin)}");
+        if (RateLimiting is null)
+        {
+            throw new InvalidOperationException($"{SectionName}:{nameof(RateLimiting)} must be set.");
+        }
+
+        RateLimiting.Validate($"{SectionName}:{nameof(RateLimiting)}");
     }
 }

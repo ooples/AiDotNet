@@ -83,6 +83,23 @@ updates, and run status and artifacts are limited to the creator, joined callers
 receive the model weights, so only callers whose tier may download the model artifact (Pro and up) or administrators
 can create runs.
 
+### Rate Limiting
+
+Sliding-window limits per client IP address. A rejected request gets `429 Too Many Requests` and a `Retry-After`
+header. Every value is validated at startup.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `ServingSecurity__RateLimiting__LicenseValidation__Enabled` | `true` | Limit `POST /api/licenses/validate`, the anonymous endpoint where the license key is the only credential |
+| `ServingSecurity__RateLimiting__LicenseValidation__PermitLimit` | `30` | Requests per client per window |
+| `ServingSecurity__RateLimiting__LicenseValidation__Window` | `00:01:00` | Window length (greater than zero, at most one day) |
+| `ServingSecurity__RateLimiting__LicenseValidation__SegmentsPerWindow` | `6` | Segments the window slides by |
+| `ServingSecurity__RateLimiting__LicenseValidation__QueueLimit` | `0` | Requests over the limit that wait instead of being rejected |
+| `ServingSecurity__RateLimiting__Global__Enabled` | `false` | Limit every request (except `/health`) before authentication runs. The other `Global__*` settings mirror the ones above (default 600 per minute) |
+
+The client is identified by `HttpContext.Connection.RemoteIpAddress`. Behind a reverse proxy, configure forwarded
+headers (`ForwardedHeadersOptions`) before turning on the global limit, or every client shares the proxy's bucket.
+
 ### Model Serving
 
 | Variable | Required | Description |
