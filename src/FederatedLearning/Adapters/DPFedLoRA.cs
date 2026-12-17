@@ -248,12 +248,15 @@ public class DPFedLoRA<T> : Infrastructure.FederatedLearningComponentBase<T>, IF
             _roundCounter++;
             double noiseStd = _noiseMultiplier * _clipNorm * largestShare;
 
+            var noise = new double[adapterLen];
             for (int i = 0; i < adapterLen; i++)
             {
                 // Box-Muller transform for Gaussian noise.
-                double noise = noiseStd * SeededNoiseTensors.NextStandardNormal(rng);
-                aggregated[i] = NumOps.Add(aggregated[i], NumOps.FromDouble(noise));
+                noise[i] = noiseStd * SeededNoiseTensors.NextStandardNormal(rng);
             }
+
+            var values = aggregated.AsWritableSpan();
+            NumOps.Add(values, ConversionsHelper.FromDoubles<T>(noise), values);
 
             // Track cumulative privacy cost via Renyi DP accounting.
             AccumulatePrivacyCost(n);

@@ -20,10 +20,8 @@ internal static class OptionsFidelityBaselines
         {
             // Initial gate rollout on PR2294: these options already existed before the gate was merged.
             // Preserve the known debt here; new options must be consumed, and resolved entries must be removed.
-            "AiDotNet.Models.Options.CSDIOptions<T>.BetaSchedule",
             "AiDotNet.Models.Options.CSDIOptions<T>.FeatureEmbeddingDim",
             "AiDotNet.Models.Options.CSDIOptions<T>.UseAttention",
-            "AiDotNet.Models.Options.TSDiffOptions<T>.BetaSchedule",
             "AiDotNet.Models.Options.TSDiffOptions<T>.UseObservationGuidance",
             "AiDotNet.Models.Options.TSDiffOptions<T>.UseSelfGuidance",
             "AiDotNet.TextToSpeech.CodecBased.FireRedTTSOptions.Vocoder",
