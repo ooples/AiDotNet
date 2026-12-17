@@ -107,7 +107,8 @@ public partial class SambaLanguageModel<T> : TokenLanguageModelLayoutBase<T>
         else
         {
             Layers.AddRange(LayerHelper<T>.CreateSambaLayers(
-                _vocabSize, _modelDimension, _numLayers, _stateDimension, _attentionInterval, _maxSeqLength));
+                _vocabSize, _modelDimension, _numLayers, _stateDimension, _attentionInterval, _maxSeqLength,
+                _options.NumHeads, _options.SlidingWindowSize));
         }
     }
 

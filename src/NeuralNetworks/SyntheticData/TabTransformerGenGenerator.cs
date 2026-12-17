@@ -466,8 +466,6 @@ public partial class TabTransformerGenGenerator<T> : NeuralSyntheticTabularGener
     /// </summary>
     private Tensor<T> RunForward(Tensor<T> input)
     {
-        int embDim = _options.EmbeddingDimension;
-
         // Before Fit() supplies real column metadata, adapt the default
         // (width-1-per-feature) column layout to the actual input length so the
         // model works as a generic network for any 1-D input — the generated
@@ -476,20 +474,44 @@ public partial class TabTransformerGenGenerator<T> : NeuralSyntheticTabularGener
         // not fitted and the width genuinely differs; within a single test the
         // input length is constant, so this rebuilds at most once (on the first
         // forward) and stays stable through training.
-        if (!IsFitted && input.Length != _dataWidth)
+        // Sized from the feature (last) axis: a [batch, width] input is batch rows of width features.
+        int features = SyntheticTensorOps<T>.FeatureCount(input);
+        if (!IsFitted && features != _dataWidth)
         {
-            _numColumns = Math.Max(1, input.Length);
+            _numColumns = Math.Max(1, features);
             _colWidths.Clear();
             for (int c = 0; c < _numColumns; c++) _colWidths.Add(1);
             _dataWidth = _numColumns;
             BuildFromConstructionSequence(() => BuildLayers());
         }
 
-        // Canonicalise the input to a flat [dataWidth] vector (callers pass
-        // either [dataWidth] or a unit-batched [1, dataWidth]).
-        var flat = input.Rank == 1 && input.Length == _dataWidth
-            ? input
-            : Engine.Reshape(input, new[] { _dataWidth });
+        if (input.Rank <= 1)
+        {
+            return RunRow(input.Length == _dataWidth ? input : Engine.Reshape(input, new[] { _dataWidth }));
+        }
+
+        // [batch, width] in, [batch, width] out: every row runs the column-token transformer on its own.
+        var rows = SyntheticTensorOps<T>.AsRows(input, _dataWidth);
+        int count = rows.Shape[0];
+        if (count == 0)
+        {
+            return SyntheticTensorOps<T>.RestoreRows(new Tensor<T>(new[] { 0, _dataWidth }), input);
+        }
+
+        var outputs = new Tensor<T>[count];
+        for (int r = 0; r < count; r++)
+        {
+            outputs[r] = Engine.Reshape(RunRow(Engine.TensorSliceAxis(rows, axis: 0, index: r)), new[] { 1, _dataWidth });
+        }
+
+        var stacked = count == 1 ? outputs[0] : Engine.TensorConcatenate(outputs, axis: 0);
+        return SyntheticTensorOps<T>.RestoreRows(stacked, input);
+    }
+
+    /// <summary>The column-token transformer over one [dataWidth] row, returning the reconstructed [dataWidth] row.</summary>
+    private Tensor<T> RunRow(Tensor<T> flat)
+    {
+        int embDim = _options.EmbeddingDimension;
 
         // 1) Embed each column into the shared embedding space and stack the
         //    per-column embeddings into a [numColumns, embDim] token sequence.

@@ -189,9 +189,10 @@ public partial class Wav2Vec2<T> : AudioNeuralNetworkBase<T>, IAudioFoundationMo
         if (layerWeights is not null && layerWeights.Length != count)
             throw new ArgumentException($"Give one weight per encoder layer ({count}).", nameof(layerWeights));
         Tensor<T>? sum = null;
+        var uniform = NumOps.FromDouble(1.0 / count);
         for (int i = 0; i < count; i++)
         {
-            var term = Engine.TensorMultiplyScalar(states[i + 1], layerWeights is null ? NumOps.FromDouble(1.0 / count) : layerWeights[i]);
+            var term = Engine.TensorMultiplyScalar(states[i + 1], layerWeights is null ? uniform : layerWeights[i]);
             sum = sum is null ? term : Engine.TensorAdd(sum, term);
         }
         return Unbatch(audio, sum!);

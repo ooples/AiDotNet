@@ -64,19 +64,19 @@ internal sealed class StyleTtsFrontEnd<T>
         if (_melBasis is null)
         {
             var basis = MelFilterbanks.Htk(o.SampleRate, o.FftSize, o.MelChannels, 0.0, Math.Floor(o.SampleRate / 2.0));
-            _melBasis = new Tensor<T>(new[] { o.MelChannels, o.FftSize / 2 + 1 });
-            for (int m = 0; m < o.MelChannels; m++)
-                for (int k = 0; k < o.FftSize / 2 + 1; k++) _melBasis[m, k] = NumOps.FromDouble(basis[m, k]);
+            // The filterbank is [mels, fft / 2 + 1], row-major like the tensor.
+            var flat = new double[o.MelChannels * (o.FftSize / 2 + 1)];
+            Buffer.BlockCopy(basis, 0, flat, 0, flat.Length * sizeof(double));
+            _melBasis = new Tensor<T>(ConversionsHelper.FromDoubles<T>(flat), new[] { o.MelChannels, o.FftSize / 2 + 1 });
         }
         using var _ = new NoGradScope<T>();
         var (re, im) = _stft.Forward(_engine.Reshape(audio, new[] { audio.Length }));
         int bins = re.Shape[1], frames = re.Shape[2];
         var power = _engine.TensorAdd(_engine.TensorMultiply(re, re), _engine.TensorMultiply(im, im));
         var mel = _engine.TensorMatMul(_melBasis, _engine.Reshape(power, new[] { bins, frames }));
-        var result = new Tensor<T>(new[] { o.MelChannels, frames });
-        for (int i = 0; i < result.Length; i++)
-            result[i] = NumOps.FromDouble((Math.Log(1e-5 + NumOps.ToDouble(mel[i])) - o.MelMean) / o.MelStd);
-        return result;
+        var values = ConversionsHelper.ToDoubles<T>(mel.ToArray());
+        for (int i = 0; i < values.Length; i++) values[i] = (Math.Log(1e-5 + values[i]) - o.MelMean) / o.MelStd;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), new[] { o.MelChannels, frames });
     }
 
     /// <summary>The energy of each frame of a normalized mel spectrogram <c>[mels, frames]</c>: the log of the L2 norm of
@@ -84,17 +84,18 @@ internal sealed class StyleTtsFrontEnd<T>
     internal Tensor<T> LogNorm(Tensor<T> mel)
     {
         int mels = mel.Shape[0], frames = mel.Shape[1];
-        var result = new Tensor<T>(new[] { 1, frames });
+        var values = ConversionsHelper.ToDoubles<T>(mel.ToArray());
+        var norms = new double[frames];
         for (int f = 0; f < frames; f++)
         {
             double sum = 0;
             for (int m = 0; m < mels; m++)
             {
-                double v = Math.Exp(NumOps.ToDouble(mel[m, f]) * _options.MelStd + _options.MelMean);
+                double v = Math.Exp(values[m * frames + f] * _options.MelStd + _options.MelMean);
                 sum += v * v;
             }
-            result[0, f] = NumOps.FromDouble(Math.Log(Math.Sqrt(sum)));
+            norms[f] = Math.Log(Math.Sqrt(sum));
         }
-        return result;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(norms), new[] { 1, frames });
     }
 }

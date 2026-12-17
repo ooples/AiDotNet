@@ -67,13 +67,15 @@ public partial class GroupedQueryAttentionLayer<T>
     /// <para><b>For Beginners:</b> When a model writes text one word at a time, each new word only needs its own
     /// keys and values computed; the earlier words' ones are remembered here instead of being recomputed every time.</para>
     /// </remarks>
-    /// <exception cref="NotSupportedException">The layer uses an ALiBi positional bias.</exception>
+    /// <exception cref="NotSupportedException">The layer uses an ALiBi positional bias or a sliding window.</exception>
     public Tensor<T> Step(Tensor<T> input, GroupedQueryAttentionStepState<T> state)
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
         if (state is null) throw new ArgumentNullException(nameof(state));
         if (_alibiLayer is not null)
             throw new NotSupportedException("Step does not support an ALiBi positional bias; use Forward over the whole sequence.");
+        if (_slidingWindowSize > 0)
+            throw new NotSupportedException("Step does not support sliding-window attention; use Forward over the whole sequence.");
         EnsureWeightsMaterialized();
         int b = state.BatchSize, d = _embeddingDimension;
         bool rank3 = input.Shape.Length == 3 && input.Shape[2] == d && input.Shape[1] > 0;

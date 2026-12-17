@@ -194,16 +194,19 @@ internal sealed class CamPlusPlusEncoder<T>
         int segments = (t + seg - 1) / seg;
         // avg_pool1d(kernel = stride = 100, ceil_mode) then each segment's mean repeated over its frames; the global mean
         // is added in the same matrix: averaging [T, S] then spreading [S, T].
-        var average = new Tensor<T>(new[] { t, segments + 1 });
-        var spread = new Tensor<T>(new[] { segments + 1, t });
+        int columns = segments + 1;
+        var averageValues = new double[t * columns];
+        var spreadValues = new double[columns * t];
         for (int i = 0; i < t; i++)
         {
             int s = i / seg, length = Math.Min(seg, t - s * seg);
-            average[i, s] = NumOps.FromDouble(1.0 / length);
-            average[i, segments] = NumOps.FromDouble(1.0 / t);
-            spread[s, i] = NumOps.One;
-            spread[segments, i] = NumOps.One;
+            averageValues[i * columns + s] = 1.0 / length;
+            averageValues[i * columns + segments] = 1.0 / t;
+            spreadValues[s * t + i] = 1.0;
+            spreadValues[segments * t + i] = 1.0;
         }
+        var average = new Tensor<T>(ConversionsHelper.FromDoubles<T>(averageValues), new[] { t, columns });
+        var spread = new Tensor<T>(ConversionsHelper.FromDoubles<T>(spreadValues), new[] { columns, t });
         var pooled = _engine.TensorMatMul(_engine.TensorMatMul(_engine.Reshape(x, new[] { b * c, t }), average), spread);
         return _engine.Reshape(pooled, new[] { b, c, t });
     }

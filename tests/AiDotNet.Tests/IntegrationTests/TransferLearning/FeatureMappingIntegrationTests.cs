@@ -337,27 +337,42 @@ public class FeatureMappingIntegrationTests
 
     #region Edge Case Tests
 
-    [Fact(Timeout = 120000)]
-    public async Task LinearFeatureMapper_SingleRow_HandlesGracefully()
+    [Theory(Timeout = 120000)]
+    [InlineData(1, 1)]
+    [InlineData(1, 3)]
+    [InlineData(3, 1)]
+    public async Task LinearFeatureMapper_SingleRowDomain_IsRejected(int sourceRows, int targetRows)
     {
-        // Arrange
+        await Task.Yield();
+        // A covariance needs at least two samples per domain; one row in either domain cannot define its axes.
         var mapper = new LinearFeatureMapper<double>();
-        var sourceData = new Matrix<double>(new double[,]
-        {
-            { 1.0, 2.0, 3.0 }
-        });
-        var targetData = new Matrix<double>(new double[,]
-        {
-            { 1.0, 2.0 }
-        });
+        var sourceData = new Matrix<double>(sourceRows, 3);
+        var targetData = new Matrix<double>(targetRows, 2);
+        for (int i = 0; i < sourceRows; i++) for (int j = 0; j < 3; j++) sourceData[i, j] = i + 0.5 * j;
+        for (int i = 0; i < targetRows; i++) for (int j = 0; j < 2; j++) targetData[i, j] = 2 * i - j;
 
-        // Act - Should not throw
+        Assert.Throws<ArgumentException>(() => mapper.Train(sourceData, targetData));
+        Assert.False(mapper.IsTrained);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task LinearFeatureMapper_ExtremeVarianceRatio_KeepsAFiniteScale()
+    {
+        await Task.Yield();
+        // Source variance ~2e-200, target ~2e200: t / s = 1e400 overflows a double, while the scale sqrt(t) / sqrt(s)
+        // = 1e200 does not.
+        var mapper = new LinearFeatureMapper<double>();
+        var sourceData = new Matrix<double>(new double[,] { { -1e-100 }, { 1e-100 } });
+        var targetData = new Matrix<double>(new double[,] { { -1e100 }, { 1e100 } });
+
         mapper.Train(sourceData, targetData);
-        var mapped = mapper.MapToTarget(sourceData, 2);
+        var mapped = mapper.MapToTarget(sourceData, 1);
 
-        // Assert
-        Assert.Equal(1, mapped.Rows);
-        Assert.Equal(2, mapped.Columns);
+        for (int i = 0; i < 2; i++)
+        {
+            Assert.False(double.IsNaN(mapped[i, 0]) || double.IsInfinity(mapped[i, 0]), $"row {i}: {mapped[i, 0]}");
+            Assert.Equal(1.0, Math.Abs(mapped[i, 0]) / 1e100, 9);
+        }
     }
 
     [Fact(Timeout = 120000)]

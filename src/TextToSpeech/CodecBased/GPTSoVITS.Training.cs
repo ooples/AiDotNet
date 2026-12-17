@@ -92,9 +92,10 @@ public partial class GPTSoVITS<T>
         {
             int vocabulary = TextToSemantic.Configuration.PhonemeVocab;
             r.Phones = new int[sample.Tokens.Length];
+            var tokenValues = ConversionsHelper.ToDoubles<T>(sample.Tokens.ToArray());
             for (int i = 0; i < r.Phones.Length; i++)
             {
-                r.Phones[i] = (int)Math.Round(Ops.ToDouble(sample.Tokens.GetFlat(i)));
+                r.Phones[i] = (int)Math.Round(tokenValues[i]);
                 if (r.Phones[i] < 0 || r.Phones[i] >= vocabulary)
                     throw new ArgumentOutOfRangeException(nameof(sample), $"Without Text, the sample's Tokens are phone ids in [0, {vocabulary}).");
             }
@@ -212,8 +213,9 @@ public partial class GPTSoVITS<T>
     {
         var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(seed);
         int frames = r.Spectrogram.Shape[2];
-        var noise = new Tensor<T>(new[] { 1, _options.InterChannels, frames });
-        for (int i = 0; i < noise.Length; i++) noise.SetFlat(i, Ops.FromDouble(AiDotNet.TextToSpeech.Latest.IndexTtsOps.Gaussian(random)));
+        var draws = new double[_options.InterChannels * frames];
+        for (int i = 0; i < draws.Length; i++) draws[i] = AiDotNet.TextToSpeech.Latest.IndexTtsOps.Gaussian(random);
+        var noise = new Tensor<T>(ConversionsHelper.FromDoubles<T>(draws), new[] { 1, _options.InterChannels, frames });
         return SoVits.Forward(r.Ssl, r.Spectrogram, r.Phones, r.SpeakerEmbedding, SegmentFrames, freezeQuantizer: true, noise, random);
     }
 

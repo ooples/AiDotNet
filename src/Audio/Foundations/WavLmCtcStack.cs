@@ -72,6 +72,7 @@ internal sealed class WavLmCtcStack<T>
         int rows = single ? 1 : waveform.Shape[0], samples = waveform.Length / rows;
         int length = Math.Max(samples, ReceptiveField);
         var outputs = new Tensor<T>[rows];
+        Tensor<T>? contiguous = null;
         for (int r = 0; r < rows; r++)
         {
             Tensor<T> row;
@@ -82,7 +83,8 @@ internal sealed class WavLmCtcStack<T>
             else
             {
                 row = new Tensor<T>(new[] { length });
-                for (int i = 0; i < samples; i++) row[i] = waveform[r * samples + i];
+                contiguous ??= waveform.Contiguous();
+                contiguous.AsSpan().Slice(r * samples, samples).CopyTo(row.AsWritableSpan());
             }
             var hidden = Network.HiddenStates(row, regularization)[^1];                                     // [frames, H]
             if (regularization is { } reg && finalDropout > 0)

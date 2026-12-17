@@ -231,9 +231,10 @@ public partial class Vevo<T> : TtsModelBase<T>
         if (tensor.Length > _options.MaxTextLength)
             throw new ArgumentException($"The input contains {tensor.Length} phones; the configured limit is {_options.MaxTextLength}.", name);
         var ids = new int[tensor.Length];
+        var values = ConversionsHelper.ToDoubles<T>(tensor.ToArray());
         for (int i = 0; i < ids.Length; i++)
         {
-            ids[i] = (int)Math.Round(Ops.ToDouble(tensor.GetFlat(i)));
+            ids[i] = (int)Math.Round(values[i]);
             if (ids[i] < 0 || ids[i] >= _options.PhoneVocabulary)
                 throw new ArgumentOutOfRangeException(name, $"Phone ids lie in [0, {_options.PhoneVocabulary}).");
         }
@@ -242,9 +243,9 @@ public partial class Vevo<T> : TtsModelBase<T>
 
     // ---------------------------------------------------------------- audio features
 
-    private static double[] Doubles(Tensor<T> audio) => audio.ToArray().Select(v => Ops.ToDouble(v)).ToArray();
+    private static double[] Doubles(Tensor<T> audio) => ConversionsHelper.ToDoubles<T>(audio.ToArray());
 
-    private static Tensor<T> Wave(double[] samples) => new(new[] { samples.Length }, new Vector<T>(samples.Select(v => Ops.FromDouble(v)).ToArray()));
+    private static Tensor<T> Wave(double[] samples) => new(new[] { samples.Length }, Vector<T>.Wrap(ConversionsHelper.FromDoubles<T>(samples)));
 
     /// <summary>A recording at the model's rate as <c>load_wav</c> makes it (librosa's soxr resampling).</summary>
     internal Tensor<T> AtModelRate(Tensor<T> recording, int sampleRate) =>
@@ -367,8 +368,9 @@ public partial class Vevo<T> : TtsModelBase<T>
         var prompt = MelOf(timbre);
         int target = condition.Shape[0] - prompt.Shape[0];
         if (target < 1) throw new InvalidOperationException("Nothing to generate: the timbre reference's mel is as long as the whole condition.");
-        var noise = new Tensor<T>(new[] { target, o.MelChannels });
-        for (int i = 0; i < noise.Length; i++) noise[i] = Ops.FromDouble(IndexTtsOps.Gaussian(random));
+        var draws = new double[target * o.MelChannels];
+        for (int i = 0; i < draws.Length; i++) draws[i] = IndexTtsOps.Gaussian(random);
+        var noise = new Tensor<T>(ConversionsHelper.FromDoubles<T>(draws), new[] { target, o.MelChannels });
         var mel = Flow.Solve(condition, prompt, noise, o.FlowSteps, o.Guidance, o.GuidanceRescale);
         var wave = Vocoder.Forward(Engine.Reshape(Engine.TensorTranspose(mel), new[] { 1, o.MelChannels, target }));
         return Wave(Doubles(wave));

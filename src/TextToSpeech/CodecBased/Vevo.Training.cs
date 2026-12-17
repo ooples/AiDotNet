@@ -132,8 +132,9 @@ public partial class Vevo<T>
                 bool drop = random.NextDouble() <= Flow.Configuration.PromptDropProbability;
                 int low = Math.Min(frames / 4, 5), high = (int)(frames * 0.4);
                 int prompt = high > low ? low + random.Next(high - low) : low;
-                var noise = new Tensor<T>(new[] { frames, o.MelChannels });
-                for (int i = 0; i < noise.Length; i++) noise[i] = Ops.FromDouble(Latest.IndexTtsOps.Gaussian(random));
+                var draws = new double[frames * o.MelChannels];
+                for (int i = 0; i < draws.Length; i++) draws[i] = Latest.IndexTtsOps.Gaussian(random);
+                var noise = new Tensor<T>(ConversionsHelper.FromDoubles<T>(draws), new[] { frames, o.MelChannels });
                 return () => Flow.Loss(mel, codes, t, drop, prompt, noise, training);
             }
         }

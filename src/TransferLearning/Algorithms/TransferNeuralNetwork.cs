@@ -101,8 +101,8 @@ public class TransferNeuralNetwork<T> : TransferLearningBase<T, Matrix<T>, Vecto
                 "use the public Transfer() method with source data for automatic training.");
         }
 
-        // Get source model's feature dimension
-        int sourceFeatures = InterfaceGuard.FeatureAware(sourceModel).GetActiveFeatureIndices().Count();
+        // The width the source model was trained on (what its Predict reads), not its active-feature count.
+        int sourceFeatures = SourceInputWidth(sourceModel);
 
         // Map target data to source feature space
         Matrix<T> mappedTargetData = FeatureMapper.MapToSource(targetData, sourceFeatures);
@@ -159,8 +159,9 @@ public class TransferNeuralNetwork<T> : TransferLearningBase<T, Matrix<T>, Vecto
             FeatureMapper.Train(sourceData, targetData);
         }
 
-        // Step 2: Get dimensions
-        int sourceFeatures = InterfaceGuard.FeatureAware(sourceModel).GetActiveFeatureIndices().Count();
+        // Step 2: The width the source model was trained on: the source data's columns (the active-feature count is
+        // smaller whenever a feature goes unused, and the mapper was trained to produce the full width).
+        int sourceFeatures = SourceInputWidth(sourceModel, sourceData.Columns);
 
         // Step 3: Map target data to source feature space
         Matrix<T> mappedTargetData = FeatureMapper.MapToSource(targetData, sourceFeatures);

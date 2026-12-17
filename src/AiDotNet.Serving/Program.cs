@@ -27,9 +27,30 @@ namespace AiDotNet.Serving;
 /// </summary>
 public class Program
 {
-    public static void Main(string[] args)
+    public static void Main(string[] args) => Run(args, Array.Empty<AiDotNet.Serving.Security.Secrets.ISecretProvider>());
+
+    /// <summary>
+    /// Runs the serving host with extra secret providers: a host that keeps its secrets in a vault references them as
+    /// <c>secret://&lt;Scheme&gt;/&lt;name&gt;</c> and passes a provider for that scheme here. <c>env</c> and
+    /// <c>file</c> are built in.
+    /// </summary>
+    /// <param name="args">The command-line arguments.</param>
+    /// <param name="secretProviders">Providers for schemes other than <c>env</c> and <c>file</c>.</param>
+    public static void Run(string[] args, IReadOnlyList<AiDotNet.Serving.Security.Secrets.ISecretProvider> secretProviders)
     {
+        if (secretProviders is null) throw new ArgumentNullException(nameof(secretProviders));
         var builder = WebApplication.CreateBuilder(args);
+
+        // Secret references (secret://env/NAME, secret://file/name) are resolved before any setting is read, and
+        // the resolved values are layered over the configuration, so every consumer sees the secret itself.
+        var secretsOptions = new ServingSecretsOptions();
+        builder.Configuration.GetSection($"{ServingSecurityOptions.SectionName}:Secrets").Bind(secretsOptions);
+        var resolvedSecrets = new AiDotNet.Serving.Security.Secrets.ServingSecretResolver(secretsOptions, secretProviders)
+            .Resolve(builder.Configuration);
+        if (resolvedSecrets.Count > 0)
+        {
+            builder.Configuration.AddInMemoryCollection(resolvedSecrets);
+        }
 
         // The program-synthesis endpoints validate code and build syntax trees with TreeSitter, which left the core
         // package for the opt-in AiDotNet.CodeAnalysis.TreeSitter package (#2393). Register it as an application would.
@@ -65,6 +86,28 @@ public class Program
         var securityOptions = new ServingSecurityOptions();
         builder.Configuration.GetSection(ServingSecurityOptions.SectionName).Bind(securityOptions);
         securityOptions.Validate();
+        builder.Services.AddServingRateLimiting(securityOptions.RateLimiting);
+        var forwardedHeaders = securityOptions.ForwardedHeaders;
+        if (forwardedHeaders.Enabled)
+        {
+            builder.Services.Configure<Microsoft.AspNetCore.Builder.ForwardedHeadersOptions>(options =>
+            {
+                options.ForwardedHeaders = Microsoft.AspNetCore.HttpOverrides.ForwardedHeaders.XForwardedFor;
+                options.ForwardLimit = forwardedHeaders.ForwardLimit;
+                // Only the configured proxies are trusted: drop the framework's implicit loopback entries.
+                options.KnownProxies.Clear();
+                options.KnownIPNetworks.Clear();
+                foreach (var proxy in forwardedHeaders.ParsedProxies())
+                {
+                    options.KnownProxies.Add(proxy);
+                }
+
+                foreach (var network in forwardedHeaders.ParsedNetworks())
+                {
+                    options.KnownIPNetworks.Add(network);
+                }
+            });
+        }
 
         // ServingSecurity:ApiKeys:HeaderName is the API key header setting. The legacy
         // ApiKeyAuthenticationOptions section still overrides it so existing deployments keep working.
@@ -187,7 +230,8 @@ public class Program
                 // ServingSecurity:Jwt:TierClaimType "tier" match the token's own claim names.
                 options.MapInboundClaims = false;
 
-                byte[]? signingKey = jwtOptions.GetSigningKeyBytes();
+                // The current key and the previous keys still accepted during a rotation.
+                var signingKeys = jwtOptions.GetAllSigningKeyBytes();
                 options.TokenValidationParameters = new TokenValidationParameters
                 {
                     ValidateIssuer = true,
@@ -196,7 +240,9 @@ public class Program
                     ValidAudience = jwtOptions.Audience,
                     ValidateLifetime = true,
                     ValidateIssuerSigningKey = true,
-                    IssuerSigningKey = signingKey is null ? null : new SymmetricSecurityKey(signingKey)
+                    IssuerSigningKeys = signingKeys.Count == 0
+                        ? null
+                        : signingKeys.Select(key => (SecurityKey)new SymmetricSecurityKey(key)).ToList()
                 };
             });
         }
@@ -406,7 +452,16 @@ public class Program
             });
         }
 
+        if (forwardedHeaders.Enabled)
+        {
+            // First, so the rate limiter, logging and everything after see the client address from a trusted proxy.
+            app.UseForwardedHeaders();
+        }
+
         app.UseCors();
+        // Before authentication, so the optional global limit also caps the cost of failed API-key checks.
+        // Endpoint policies still resolve: the host routes before this middleware runs.
+        app.UseRateLimiter();
         app.UseAuthentication();
         app.UseMiddleware<ServingRequestContextMiddleware>();
         app.UseAuthorization();

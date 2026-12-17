@@ -223,9 +223,10 @@ internal sealed class WavLmNetwork<T>
     /// <summary>The relative position bias <c>[heads, L, L]</c> of key − query, from the first layer's table.</summary>
     private Tensor<T> PositionBias(int length)
     {
-        var buckets = new Tensor<T>(new[] { length * length });
+        var bucketValues = new double[length * length];
         for (int i = 0; i < length; i++)
-            for (int j = 0; j < length; j++) buckets[i * length + j] = NumOps.FromDouble(Bucket(j - i));
+            for (int j = 0; j < length; j++) bucketValues[i * length + j] = Bucket(j - i);
+        var buckets = new Tensor<T>(ConversionsHelper.FromDoubles<T>(bucketValues), new[] { length * length });
         var values = RelativeEmbedding.Forward(buckets);                                                        // [L·L, heads]
         return _engine.Reshape(_engine.TensorTranspose(values), new[] { Configuration.Heads, length, length });
     }
@@ -244,13 +245,16 @@ internal sealed class WavLmNetwork<T>
         var masked = new bool[length];
         foreach (var start in Enumerable.Range(0, length - span + 1).OrderBy(_ => r.Random.Next()).Take(spans))
             for (int t = start; t < start + span; t++) masked[t] = true;
-        var keep = new Tensor<T>(new[] { length, 1 });
-        var replace = new Tensor<T>(new[] { length, 1 });
+        T one = NumOps.One, zero = NumOps.Zero;
+        var keepValues = new T[length];
+        var replaceValues = new T[length];
         for (int t = 0; t < length; t++)
         {
-            keep[t, 0] = masked[t] ? NumOps.Zero : NumOps.One;
-            replace[t, 0] = masked[t] ? NumOps.One : NumOps.Zero;
+            keepValues[t] = masked[t] ? zero : one;
+            replaceValues[t] = masked[t] ? one : zero;
         }
+        var keep = new Tensor<T>(keepValues, new[] { length, 1 });
+        var replace = new Tensor<T>(replaceValues, new[] { length, 1 });
         var embedding = (MaskEmbedding ?? throw new InvalidOperationException("The network has no mask embedding."))
             .Forward(new Tensor<T>(new[] { 1, 1 }, new Vector<T>(new[] { NumOps.One })));                     // [1, H]
         return _engine.TensorAdd(_engine.TensorMultiply(hidden, _engine.TensorTile(keep, new[] { 1, width })),
@@ -361,7 +365,8 @@ internal sealed class WavLmNetwork<T>
         int perGroup = c.HiddenSize / c.PositionalConvGroups, kernel = c.PositionalConvKernel;
         var direction = Gaussian(c.HiddenSize * perGroup * kernel, 2 * Math.Sqrt(1.0 / ((double)kernel * c.HiddenSize)));
         var (pv, pg, pb) = PositionalConv.WeightNormParameters;
-        for (int i = 0; i < direction.Length; i++) pv[i] = NumOps.FromDouble(direction[i]);
+        ConversionsHelper.FromDoubles<T>(direction, pv.AsWritableSpan().Slice(0, direction.Length));
+        var magnitudes = new double[kernel];
         for (int t = 0; t < kernel; t++)
         {
             double sum = 0;
@@ -371,9 +376,10 @@ internal sealed class WavLmNetwork<T>
                     double d = direction[(o * perGroup + j) * kernel + t];
                     sum += d * d;
                 }
-            pg[t] = NumOps.FromDouble(Math.Sqrt(sum));
+            magnitudes[t] = Math.Sqrt(sum);
         }
-        for (int i = 0; i < c.HiddenSize; i++) pb[i] = NumOps.Zero;
+        ConversionsHelper.FromDoubles<T>(magnitudes, pg.AsWritableSpan().Slice(0, kernel));
+        pb.AsWritableSpan().Slice(0, c.HiddenSize).Fill(NumOps.Zero);
         _engine.InvalidatePersistentTensor(pv);
         _engine.InvalidatePersistentTensor(pg);
         _engine.InvalidatePersistentTensor(pb);
