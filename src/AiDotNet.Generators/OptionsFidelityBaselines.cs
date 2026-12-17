@@ -415,8 +415,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.TSMixerOptions<T>.UseBatchNorm",
             "AiDotNet.Models.Options.TabNetOptions<T>.EnablePreTraining",
             "AiDotNet.Models.Options.TabNetOptions<T>.PreTrainingMaskingRatio",
-            "AiDotNet.Models.Options.TemporalFusionTransformerOptions<T>.TimeVaryingKnownSize",
-            "AiDotNet.Models.Options.TemporalFusionTransformerOptions<T>.TimeVaryingUnknownSize",
             "AiDotNet.Models.Options.TemporalGCNOptions<T>.DropoutRate",
             "AiDotNet.Models.Options.TimeMoEOptions<T>.RouterAuxLossWeight",
             "AiDotNet.Models.Options.TimeSeriesClassifierOptions<T>.NormalizeSequences",
