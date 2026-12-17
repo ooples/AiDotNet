@@ -317,6 +317,12 @@ public partial class DevNetDetector<T> : AnomalyDetectorBase<T>
         // RMSprop (alpha 0.99, eps 1e-8, weight decay 1e-6), the optimizer of the reference implementation
         var state = new RmsPropState(engine, NumOps);
 
+        // Scalars used inside the batch loop, converted to T once: the margin a, and the batch sizes that occur
+        // (full batches and the final partial batch of an unsupervised epoch).
+        T margin = NumOps.FromDouble(_marginScale);
+        T fullBatchCount = NumOps.FromDouble(batchSize);
+        T lastBatchCount = NumOps.FromDouble(n % batchSize == 0 ? batchSize : n % batchSize);
+
         for (int epoch = 0; epoch < _epochs; epoch++)
         {
             var indices = Enumerable.Range(0, n).OrderBy(_ => _random.NextDouble()).ToArray();
@@ -364,12 +370,13 @@ public partial class DevNetDetector<T> : AnomalyDetectorBase<T>
                 var y = new Tensor<T>(yValues, new[] { actualBatchSize, 1 });
                 var dev = engine.TensorDivideScalar(engine.TensorSubtractScalar(score, refMean), refStd);
                 var inlierGrad = engine.TensorMultiply(engine.TensorSign(dev), engine.TensorSubtractScalar(y, NumOps.One));
-                var belowMargin = engine.TensorLessThan(dev, NumOps.FromDouble(_marginScale));
+                var belowMargin = engine.TensorLessThan(dev, margin);
                 var outlierGrad = engine.TensorMultiply(y, belowMargin);
                 // inlierGrad currently holds sign(dev) * (y - 1) = -(1 - y) sign(dev)
+                T batchCount = actualBatchSize == batchSize ? fullBatchCount : lastBatchCount;
                 var dScore = engine.TensorDivideScalar(
-                    engine.TensorNegate(engine.TensorAdd(inlierGrad, outlierGrad)),
-                    NumOps.FromDouble(NumOps.ToDouble(refStd) * actualBatchSize));
+                    engine.TensorDivideScalar(engine.TensorNegate(engine.TensorAdd(inlierGrad, outlierGrad)), refStd),
+                    batchCount);
 
                 var w2 = Tensor<T>.FromMatrix(_w2);
                 var w3 = Tensor<T>.FromMatrix(_w3);
