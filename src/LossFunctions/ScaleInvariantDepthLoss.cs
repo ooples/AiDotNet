@@ -43,22 +43,11 @@ public class ScaleInvariantDepthLoss<T> : LossFunctionBase<T>
     {
         ValidateVectorLengths(predicted, actual);
 
-        int n = predicted.Length;
-        // Log difference
-        T logOffset = NumOps.FromDouble(1e-8);
-        var predLog = Engine.TensorLog(Engine.TensorAddScalar(predicted.AsTensor(), logOffset));
-        var actLog = Engine.TensorLog(Engine.TensorAddScalar(actual.AsTensor(), logOffset));
-        var diff = Engine.TensorSubtract(predLog, actLog);
-
-        T sum = Engine.TensorSum(Engine.TensorMultiply(diff, diff));
-        T sumDiff = Engine.TensorSum(diff);
-
-        // Scale-invariant loss: (1/n) * sum(d^2) - (lambda/n^2) * sum(d)^2
-        T count = NumOps.FromDouble(n);
-        T meanSquared = NumOps.Divide(sum, count);
-        T meanDiff = NumOps.Divide(sumDiff, count);
-
-        return NumOps.Subtract(meanSquared, NumOps.Multiply(NumOps.FromDouble(_lambda), NumOps.Multiply(meanDiff, meanDiff)));
+        // The reported loss is the trained loss: one implementation, one log guard (log|x + 1e-7|). The two used to
+        // guard differently (log(x + 1e-8) here), so for zero or negative predictions they disagreed by orders of
+        // magnitude.
+        var loss = ComputeTapeLoss(predicted.AsTensor(), actual.AsTensor());
+        return loss.Length == 0 ? NumOps.Zero : loss.GetFlat(0);
     }
 
     /// <inheritdoc />

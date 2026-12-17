@@ -177,6 +177,36 @@ public abstract partial class NeckBase<T> : ModelBase<T, Tensor<T>, Tensor<T>>
     }
 
     /// <summary>
+    /// Applies a square convolution with "same" padding for odd kernels (<c>k / 2</c>) and the given stride.
+    /// </summary>
+    /// <param name="input">Input feature map [N, C_in, H, W].</param>
+    /// <param name="weights">Convolution weights [C_out, C_in, k, k].</param>
+    /// <param name="bias">Optional bias [C_out].</param>
+    /// <param name="stride">The stride on both spatial axes.</param>
+    /// <returns>Feature map [N, C_out, ceil(H / stride), ceil(W / stride)].</returns>
+    private protected Tensor<T> ConvKxK(Tensor<T> input, Tensor<T> weights, Tensor<T>? bias = null, int stride = 1)
+    {
+        int pad = weights.Shape[2] / 2;
+        var output = Engine.Conv2D(input, weights, new[] { stride, stride }, new[] { pad, pad }, new[] { 1, 1 });
+        return bias is null ? output : Engine.TensorChannelBiasAdd(output, bias);
+    }
+
+    /// <summary>
+    /// Fills a convolution kernel with He-uniform values, fan-in being every dimension after the first
+    /// (<c>C_in * k * k</c> for a [C_out, C_in, k, k] kernel, <c>k * k</c> for a depthwise [C, 1, k, k] one).
+    /// </summary>
+    private protected void InitializeHeUniform(Tensor<T> weights, Random random)
+    {
+        int fanIn = 1;
+        for (int d = 1; d < weights.Shape.Length; d++) fanIn *= weights.Shape[d];
+        double scale = Math.Sqrt(2.0 / Math.Max(1, fanIn));
+        var values = new double[weights.Length];
+        for (int i = 0; i < values.Length; i++) values[i] = random.NextDouble() * 2 * scale - scale;
+        var typed = new Vector<T>(Array.ConvertAll(values, v => NumOps.FromDouble(v)));
+        typed.AsSpan().CopyTo(weights.AsWritableSpan());
+    }
+
+    /// <summary>
     /// Adds two feature maps element-wise.
     /// </summary>
     /// <param name="a">First feature map.</param>
