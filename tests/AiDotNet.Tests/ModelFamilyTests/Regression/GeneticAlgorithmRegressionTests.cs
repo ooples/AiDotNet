@@ -28,13 +28,16 @@ public class GeneticAlgorithmRegressionTests : RegressionModelTestBase
     /// is the generating function, and the elitist GA minimizing squared error must converge to it.
     /// </summary>
     /// <remarks>
-    /// The tolerance is the GA's own resolution, not exactness: after 500 generations of Gaussian mutation the
-    /// coefficients sit within about 2e-3 of the optimum (measured: slopes 2.0009 and -1.0011, intercept 0.9992),
-    /// so held-out predictions on [-1, 1]^2 are within 0.01. Before the fix the evolved solution was discarded and
+    /// The tolerance is the GA's own resolution, not exactness. The run is given a fixed budget of 1,000 generations
+    /// with the stagnation stop disabled (MaxGenerationsWithoutImprovement = MaxGenerations): the default stop after 20
+    /// generations without improvement ended runs after 25-162 generations with probe errors up to 0.085. A port of
+    /// this exact algorithm (standardized features and target, genes [b1, b2, intercept], 30 validation rows as the
+    /// fitness set) run over 400 seeds on two data draws gave a worst probe error of 0.0036 (p99 0.0019) at this budget,
+    /// so 0.01 holds with a factor of about three to spare. Before the fix the evolved solution was discarded and
     /// replaced by a least-squares refit on the first 70% of the rows, and a lower-is-better run stopped after its
     /// first generation because the default fitness threshold (double.MaxValue) was always "reached".
     /// </remarks>
-    [Fact(Timeout = 120000)]
+    [Fact(Timeout = 300000)]
     public async Task NoiseFreeLinearTarget_ConvergesToClosedForm()
     {
         await Task.Yield();
@@ -50,8 +53,9 @@ public class GeneticAlgorithmRegressionTests : RegressionModelTestBase
 
         var model = new GeneticAlgorithmRegression<double>(null, new GeneticAlgorithmOptimizerOptions<double, Matrix<double>, Vector<double>>
         {
-            MaxGenerations = 500,
-            MaxIterations = 500,
+            MaxGenerations = 1000,
+            MaxGenerationsWithoutImprovement = 1000,
+            MaxIterations = 1000,
             Seed = 0
         });
         model.Train(x, y);

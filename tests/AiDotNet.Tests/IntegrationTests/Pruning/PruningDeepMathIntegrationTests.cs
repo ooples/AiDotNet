@@ -1005,12 +1005,13 @@ public class PruningDeepMathIntegrationTests
             if (Math.Abs(weights[i]) < Tolerance) round1Zeros++;
         Assert.Equal(3, round1Zeros);
 
-        // Round 2: 30% of remaining non-zero (7 remaining)
+        // Round 2: the schedule raises the TOTAL sparsity to 50%. The target counts every weight,
+        // including the 3 already-zero ones (torch l1_unstructured semantics, issue #2912).
         var scores2 = strategy.ComputeImportanceScores(weights);
-        var mask2 = strategy.CreateMask(scores2, 0.3);
+        var mask2 = strategy.CreateMask(scores2, 0.5);
         strategy.ApplyPruning(weights, mask2);
 
-        // Round(7 * 0.3) = 2 more pruned: 0.4, 0.5
+        // Round(10 * 0.5) = 5 pruned in total: the 3 zeros plus 0.4, 0.5
         int round2Zeros = 0;
         for (int i = 0; i < weights.Length; i++)
             if (Math.Abs(weights[i]) < Tolerance) round2Zeros++;

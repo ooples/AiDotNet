@@ -372,7 +372,7 @@ public class SurvivalAnalysisExtendedIntegrationTests
         // When higher x1 → shorter survival (higher risk), beta1 should be positive
         var (x, times, events) = CreateCovariateData(100, 0.5, 42);
         var cox = new CoxProportionalHazards<double>(
-            learningRate: 0.01, maxIterations: 500, seed: 42);
+            maxIterations: 500, seed: 42);
         cox.FitSurvival(x, times, events);
 
         var coefficients = cox.GetCoefficients();
@@ -390,7 +390,7 @@ public class SurvivalAnalysisExtendedIntegrationTests
     {
         var (x, times, events) = CreateCovariateData(100, 0.5, 42);
         var cox = new CoxProportionalHazards<double>(
-            learningRate: 0.01, maxIterations: 500, seed: 42);
+            maxIterations: 500, seed: 42);
         cox.FitSurvival(x, times, events);
 
         // Subject with high risk factor
@@ -416,7 +416,7 @@ public class SurvivalAnalysisExtendedIntegrationTests
     {
         var (x, times, events) = CreateCovariateData(100, 0.5, 42);
         var cox = new CoxProportionalHazards<double>(
-            learningRate: 0.01, maxIterations: 500, seed: 42);
+            maxIterations: 500, seed: 42);
         cox.FitSurvival(x, times, events);
 
         var highRisk = new Matrix<double>(1, 2);
@@ -441,7 +441,7 @@ public class SurvivalAnalysisExtendedIntegrationTests
     {
         var (x, times, events) = CreateCovariateData(100, 0.5, 42);
         var cox = new CoxProportionalHazards<double>(
-            learningRate: 0.01, maxIterations: 500, seed: 42);
+            maxIterations: 500, seed: 42);
         cox.FitSurvival(x, times, events);
 
         var coefficients = cox.GetCoefficients();
@@ -462,7 +462,7 @@ public class SurvivalAnalysisExtendedIntegrationTests
     {
         var (x, times, events) = CreateCovariateData(100, 0.5, 42);
         var cox = new CoxProportionalHazards<double>(
-            learningRate: 0.01, maxIterations: 500, seed: 42);
+            maxIterations: 500, seed: 42);
         cox.FitSurvival(x, times, events);
 
         var coefs = cox.GetCoefficients();
@@ -482,11 +482,11 @@ public class SurvivalAnalysisExtendedIntegrationTests
         var (x, times, events) = CreateCovariateData(100, 0.5, 42);
 
         var coxNoReg = new CoxProportionalHazards<double>(
-            learningRate: 0.01, maxIterations: 500, l2Penalty: 0.0, seed: 42);
+            maxIterations: 500, l2Penalty: 0.0, seed: 42);
         coxNoReg.FitSurvival(x, times, events);
 
         var coxReg = new CoxProportionalHazards<double>(
-            learningRate: 0.01, maxIterations: 500, l2Penalty: 1.0, seed: 42);
+            maxIterations: 500, l2Penalty: 1.0, seed: 42);
         coxReg.FitSurvival(x, times, events);
 
         var coefsNoReg = coxNoReg.GetCoefficients();
@@ -1112,7 +1112,7 @@ public class SurvivalAnalysisExtendedIntegrationTests
     {
         var (x, times, events) = CreateCovariateData(50, 0.5, 42);
         var cox = new CoxProportionalHazards<double>(
-            learningRate: 0.01, maxIterations: 200, seed: 42);
+            maxIterations: 200, seed: 42);
         cox.FitSurvival(x, times, events);
 
         // Zero features → linear predictor = 0 → HR = exp(0) = 1

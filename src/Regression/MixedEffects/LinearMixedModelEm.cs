@@ -207,6 +207,14 @@ internal static class LinearMixedModelEm<T>
     }
 
     /// <summary>
+    /// The marginal (restricted, when <paramref name="reml"/>) log-likelihood of the groups at the variance components
+    /// (<paramref name="sigma2"/>, <paramref name="d"/>), with the fixed effects at their generalized-least-squares value:
+    /// log N(y | X beta, V) with V_g = Z_g D Z_g' + sigma2 I, plus the REML term for the integrated fixed effects.
+    /// </summary>
+    public static T LogLikelihood(IReadOnlyList<MixedModelGroup<T>> groups, int p, int q, bool reml, T sigma2, Matrix<T> d)
+        => Evaluate(groups, p, q, reml, sigma2, d).LogLikelihood;
+
+    /// <summary>
     /// The E-step quantities and the (restricted) log-likelihood at one (sigma2, D).
     /// </summary>
     private sealed class Step
