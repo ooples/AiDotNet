@@ -252,14 +252,15 @@ internal sealed class MoshiTransformer<T>
                     drop > 0 ? _engine.TensorSlice(v, new[] { 0, drop, 0 }, new[] { heads, keep, hd }) : v);
             }
             int keys = k.Shape[1];
-            var bias = new Tensor<T>(new[] { 1, l, keys });
+            var biasValues = new T[l * keys];
             var blocked = NumOps.FromDouble(double.NegativeInfinity);
             for (int qi = 0; qi < l; qi++)
                 for (int ki = 0; ki < keys; ki++)
                 {
                     int delta = (past + qi) - ki;
-                    if (delta < 0 || (c.Context > 0 && delta >= c.Context)) bias[0, qi, ki] = blocked;
+                    if (delta < 0 || (c.Context > 0 && delta >= c.Context)) biasValues[qi * keys + ki] = blocked;
                 }
+            var bias = new Tensor<T>(biasValues, new[] { 1, l, keys });
             var scores = _engine.TensorMultiplyScalar(_engine.BatchMatMul(q, _engine.TensorPermute(k, new[] { 0, 2, 1 })), NumOps.FromDouble(1.0 / Math.Sqrt(hd)));
             scores = _engine.TensorAdd(scores, _engine.TensorBroadcastTo(bias, new[] { heads, l, keys }));
             var context = _engine.Reshape(_engine.TensorPermute(_engine.BatchMatMul(_engine.Softmax(scores, axis: 2), v), new[] { 1, 0, 2 }), new[] { l, c.Dim });

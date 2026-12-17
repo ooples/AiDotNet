@@ -315,8 +315,8 @@ internal sealed class SonarExpressive<T>
     private static double[] Guided(Tensor<T> conditional, Tensor<T> unconditional, int row, int from, int to, double scale)
     {
         var values = new double[to - from];
-        var cond = ConversionsHelper.ToDoubles<T>(conditional.ToArray().AsSpan(row * conditional.Shape[1] + from, to - from));
-        var uncond = ConversionsHelper.ToDoubles<T>(unconditional.ToArray().AsSpan(row * unconditional.Shape[1] + from, to - from));
+        var cond = ConversionsHelper.ToDoubles<T>(conditional.Contiguous().AsSpan().Slice(row * conditional.Shape[1] + from, to - from));
+        var uncond = ConversionsHelper.ToDoubles<T>(unconditional.Contiguous().AsSpan().Slice(row * unconditional.Shape[1] + from, to - from));
         for (int i = 0; i < values.Length; i++) values[i] = uncond[i] + scale * (cond[i] - uncond[i]);
         return values;
     }
