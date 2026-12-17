@@ -1,3 +1,6 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Clustering.Interfaces;
 using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -28,8 +31,96 @@ internal static class ClusteringTensorOps
     /// <summary>Squared Euclidean distance between the paired rows of two [p, d] tensors, returned as [p].</summary>
     internal static Tensor<T> RowSquaredEuclidean<T>(Tensor<T> a, Tensor<T> b)
     {
+        if (a.IsContiguous && b.IsContiguous && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int rows = a.Shape[0];
+            int cols = a.Shape[1];
+            var result = new Tensor<T>(new[] { rows });
+            if (rows == 0 || cols == 0) return result;
+            if (typeof(T) == typeof(double))
+            {
+                ref double aRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(a.AsSpan()));
+                ref double bRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(b.AsSpan()));
+                ref double rRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int r = 0; r < rows; r++)
+                {
+                    int off = r * cols;
+                    double sum = 0.0;
+                    for (int c = 0; c < cols; c++)
+                    {
+                        double d = Unsafe.Add(ref aRef, off + c) - Unsafe.Add(ref bRef, off + c);
+                        sum += d * d;
+                    }
+                    Unsafe.Add(ref rRef, r) = sum;
+                }
+                return result;
+            }
+            else
+            {
+                ref float aRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(a.AsSpan()));
+                ref float bRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(b.AsSpan()));
+                ref float rRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int r = 0; r < rows; r++)
+                {
+                    int off = r * cols;
+                    float sum = 0.0f;
+                    for (int c = 0; c < cols; c++)
+                    {
+                        float d = Unsafe.Add(ref aRef, off + c) - Unsafe.Add(ref bRef, off + c);
+                        sum += d * d;
+                    }
+                    Unsafe.Add(ref rRef, r) = sum;
+                }
+                return result;
+            }
+        }
+
         var engine = Engine;
         return engine.ReduceSum(engine.TensorSquare(engine.TensorSubtract(a, b)), new[] { 1 }, false);
+    }
+
+    private static double ScaledEuclideanDouble(ref double aRef, int aOff, ref double bRef, int bOff, int cols)
+    {
+        double scale = 0.0;
+        for (int c = 0; c < cols; c++)
+        {
+            double d = Unsafe.Add(ref aRef, aOff + c) - Unsafe.Add(ref bRef, bOff + c);
+            if (double.IsNaN(d)) return double.NaN;
+            double ad = Math.Abs(d);
+            if (ad > scale) scale = ad;
+        }
+        if (scale == 0.0) return 0.0;
+        if (double.IsInfinity(scale)) return double.PositiveInfinity;
+        double inv = 1.0 / scale;
+        double sum = 0.0;
+        for (int c = 0; c < cols; c++)
+        {
+            double u = (Unsafe.Add(ref aRef, aOff + c) - Unsafe.Add(ref bRef, bOff + c)) * inv;
+            sum += u * u;
+        }
+        return scale * Math.Sqrt(sum);
+    }
+
+    private static float ScaledEuclideanFloat(ref float aRef, int aOff, ref float bRef, int bOff, int cols)
+    {
+        float scale = 0.0f;
+        for (int c = 0; c < cols; c++)
+        {
+            float d = Unsafe.Add(ref aRef, aOff + c) - Unsafe.Add(ref bRef, bOff + c);
+            if (float.IsNaN(d)) return float.NaN;
+            float ad = Math.Abs(d);
+            if (ad > scale) scale = ad;
+        }
+        if (scale == 0.0f) return 0.0f;
+        if (float.IsInfinity(scale)) return float.PositiveInfinity;
+        float inv = 1.0f / scale;
+        double sum = 0.0;
+        for (int c = 0; c < cols; c++)
+        {
+            float u = (Unsafe.Add(ref aRef, aOff + c) - Unsafe.Add(ref bRef, bOff + c)) * inv;
+            sum += u * u;
+        }
+        return scale * (float)Math.Sqrt(sum);
     }
 
     /// <summary>Euclidean distance between the paired rows of two [p, d] tensors, returned as [p].</summary>
@@ -40,6 +131,56 @@ internal static class ClusteringTensorOps
     /// </remarks>
     internal static Tensor<T> RowEuclidean<T>(Tensor<T> a, Tensor<T> b)
     {
+        if (a.IsContiguous && b.IsContiguous && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int p = a.Shape[0];
+            int cols = a.Shape[1];
+            var result = new Tensor<T>(new[] { p });
+            if (p == 0 || cols == 0) return result;
+            if (typeof(T) == typeof(double))
+            {
+                ref double aRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(a.AsSpan()));
+                ref double bRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(b.AsSpan()));
+                ref double rRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int r = 0; r < p; r++)
+                {
+                    int off = r * cols;
+                    double sum = 0.0;
+                    for (int c = 0; c < cols; c++)
+                    {
+                        double d = Unsafe.Add(ref aRef, off + c) - Unsafe.Add(ref bRef, off + c);
+                        sum += d * d;
+                    }
+                    double val = Math.Sqrt(sum);
+                    Unsafe.Add(ref rRef, r) = (double.IsNaN(val) || double.IsInfinity(val))
+                        ? ScaledEuclideanDouble(ref aRef, off, ref bRef, off, cols)
+                        : val;
+                }
+                return result;
+            }
+            else
+            {
+                ref float aRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(a.AsSpan()));
+                ref float bRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(b.AsSpan()));
+                ref float rRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int r = 0; r < p; r++)
+                {
+                    int off = r * cols;
+                    float sum = 0.0f;
+                    for (int c = 0; c < cols; c++)
+                    {
+                        float d = Unsafe.Add(ref aRef, off + c) - Unsafe.Add(ref bRef, off + c);
+                        sum += d * d;
+                    }
+                    float val = (float)Math.Sqrt(sum);
+                    Unsafe.Add(ref rRef, r) = (float.IsNaN(val) || float.IsInfinity(val))
+                        ? ScaledEuclideanFloat(ref aRef, off, ref bRef, off, cols)
+                        : val;
+                }
+                return result;
+            }
+        }
+
         var engine = Engine;
         var direct = engine.TensorSqrt(RowSquaredEuclidean(a, b));
         if (direct.Length == 0 || !HasNonFinite(direct))
@@ -60,11 +201,74 @@ internal static class ClusteringTensorOps
 
     /// <summary>True when any entry of the tensor is NaN or infinite.</summary>
     private static bool HasNonFinite<T>(Tensor<T> t)
-        => Engine.TensorMaskedSelect(t, Engine.TensorLogicalNot(Engine.TensorIsFinite(t))).Length > 0;
+    {
+        if (t.Length == 0) return false;
+        if (t.IsContiguous && typeof(T) == typeof(double))
+        {
+            ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(t.AsSpan()));
+            int n = t.Length;
+            for (int i = 0; i < n; i++)
+            {
+                double v = Unsafe.Add(ref sRef, i);
+                if (double.IsNaN(v) || double.IsInfinity(v)) return true;
+            }
+            return false;
+        }
+        if (t.IsContiguous && typeof(T) == typeof(float))
+        {
+            ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(t.AsSpan()));
+            int n = t.Length;
+            for (int i = 0; i < n; i++)
+            {
+                float v = Unsafe.Add(ref sRef, i);
+                if (float.IsNaN(v) || float.IsInfinity(v)) return true;
+            }
+            return false;
+        }
+        return Engine.TensorMaskedSelect(t, Engine.TensorLogicalNot(Engine.TensorIsFinite(t))).Length > 0;
+    }
 
     /// <summary>Manhattan (L1) distance between the paired rows of two [p, d] tensors, returned as [p].</summary>
     internal static Tensor<T> RowManhattan<T>(Tensor<T> a, Tensor<T> b)
     {
+        if (a.IsContiguous && b.IsContiguous && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int rows = a.Shape[0];
+            int cols = a.Shape[1];
+            var result = new Tensor<T>(new[] { rows });
+            if (rows == 0 || cols == 0) return result;
+            if (typeof(T) == typeof(double))
+            {
+                ref double aRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(a.AsSpan()));
+                ref double bRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(b.AsSpan()));
+                ref double rRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int r = 0; r < rows; r++)
+                {
+                    int off = r * cols;
+                    double sum = 0.0;
+                    for (int c = 0; c < cols; c++)
+                        sum += Math.Abs(Unsafe.Add(ref aRef, off + c) - Unsafe.Add(ref bRef, off + c));
+                    Unsafe.Add(ref rRef, r) = sum;
+                }
+                return result;
+            }
+            else
+            {
+                ref float aRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(a.AsSpan()));
+                ref float bRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(b.AsSpan()));
+                ref float rRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int r = 0; r < rows; r++)
+                {
+                    int off = r * cols;
+                    float sum = 0.0f;
+                    for (int c = 0; c < cols; c++)
+                        sum += Math.Abs(Unsafe.Add(ref aRef, off + c) - Unsafe.Add(ref bRef, off + c));
+                    Unsafe.Add(ref rRef, r) = sum;
+                }
+                return result;
+            }
+        }
+
         var engine = Engine;
         return engine.ReduceSum(engine.TensorAbs(engine.TensorSubtract(a, b)), new[] { 1 }, false);
     }
@@ -75,6 +279,50 @@ internal static class ClusteringTensorOps
         if (a.Shape[1] == 0)
         {
             return Tensor<T>.CreateZeros(new[] { a.Shape[0] });
+        }
+
+        if (a.IsContiguous && b.IsContiguous && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int rows = a.Shape[0];
+            int cols = a.Shape[1];
+            var result = new Tensor<T>(new[] { rows });
+            if (rows == 0) return result;
+            if (typeof(T) == typeof(double))
+            {
+                ref double aRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(a.AsSpan()));
+                ref double bRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(b.AsSpan()));
+                ref double rRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int r = 0; r < rows; r++)
+                {
+                    int off = r * cols;
+                    double max = Math.Abs(Unsafe.Add(ref aRef, off) - Unsafe.Add(ref bRef, off));
+                    for (int c = 1; c < cols; c++)
+                    {
+                        double d = Math.Abs(Unsafe.Add(ref aRef, off + c) - Unsafe.Add(ref bRef, off + c));
+                        if (d > max || double.IsNaN(d)) max = d;
+                    }
+                    Unsafe.Add(ref rRef, r) = max;
+                }
+                return result;
+            }
+            else
+            {
+                ref float aRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(a.AsSpan()));
+                ref float bRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(b.AsSpan()));
+                ref float rRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int r = 0; r < rows; r++)
+                {
+                    int off = r * cols;
+                    float max = Math.Abs(Unsafe.Add(ref aRef, off) - Unsafe.Add(ref bRef, off));
+                    for (int c = 1; c < cols; c++)
+                    {
+                        float d = Math.Abs(Unsafe.Add(ref aRef, off + c) - Unsafe.Add(ref bRef, off + c));
+                        if (d > max || float.IsNaN(d)) max = d;
+                    }
+                    Unsafe.Add(ref rRef, r) = max;
+                }
+                return result;
+            }
         }
 
         var engine = Engine;
@@ -138,6 +386,72 @@ internal static class ClusteringTensorOps
             return nearest;
         }
 
+        if (typeof(T) == typeof(double))
+        {
+            ref double xRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x.AsSpan()));
+            ref double yRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(y.AsSpan()));
+            for (int i = 0; i < n; i++)
+            {
+                int xOff = i * d;
+                int bestIdx = 0;
+                double bestDist = double.PositiveInfinity;
+                for (int j = 0; j < m; j++)
+                {
+                    int yOff = j * d;
+                    double sum = 0.0;
+                    for (int c = 0; c < d; c++)
+                    {
+                        double diff = Unsafe.Add(ref xRef, xOff + c) - Unsafe.Add(ref yRef, yOff + c);
+                        sum += diff * diff;
+                    }
+                    double dist = (double.IsNaN(sum) || double.IsInfinity(sum))
+                        ? ScaledEuclideanDouble(ref xRef, xOff, ref yRef, yOff, d)
+                        : Math.Sqrt(sum);
+                    if (double.IsNaN(dist)) dist = double.PositiveInfinity;
+                    if (dist < bestDist)
+                    {
+                        bestDist = dist;
+                        bestIdx = j;
+                    }
+                }
+                nearest[i] = bestIdx;
+            }
+            return nearest;
+        }
+
+        if (typeof(T) == typeof(float))
+        {
+            ref float xRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x.AsSpan()));
+            ref float yRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(y.AsSpan()));
+            for (int i = 0; i < n; i++)
+            {
+                int xOff = i * d;
+                int bestIdx = 0;
+                float bestDist = float.PositiveInfinity;
+                for (int j = 0; j < m; j++)
+                {
+                    int yOff = j * d;
+                    float sum = 0.0f;
+                    for (int c = 0; c < d; c++)
+                    {
+                        float diff = Unsafe.Add(ref xRef, xOff + c) - Unsafe.Add(ref yRef, yOff + c);
+                        sum += diff * diff;
+                    }
+                    float dist = (float.IsNaN(sum) || float.IsInfinity(sum))
+                        ? ScaledEuclideanFloat(ref xRef, xOff, ref yRef, yOff, d)
+                        : (float)Math.Sqrt(sum);
+                    if (float.IsNaN(dist)) dist = float.PositiveInfinity;
+                    if (dist < bestDist)
+                    {
+                        bestDist = dist;
+                        bestIdx = j;
+                    }
+                }
+                nearest[i] = bestIdx;
+            }
+            return nearest;
+        }
+
         var engine = Engine;
         var xt = ToTensor(x);
         var yt = ToTensor(y);
@@ -186,16 +500,100 @@ internal static class ClusteringTensorOps
     /// <summary>Index of the smallest entry in every row (first one on ties; NaN entries are never chosen).</summary>
     internal static int[] ArgMinRows<T>(Matrix<T> values)
     {
-        if (values.Rows == 0)
+        int rows = values.Rows;
+        if (rows == 0)
         {
             return Array.Empty<int>();
+        }
+
+        int cols = values.Columns;
+        if (typeof(T) == typeof(double))
+        {
+            var result = new int[rows];
+            ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(values.AsSpan()));
+            for (int r = 0; r < rows; r++)
+            {
+                int off = r * cols;
+                int bestIdx = 0;
+                double bestVal = double.PositiveInfinity;
+                for (int c = 0; c < cols; c++)
+                {
+                    double v = Unsafe.Add(ref sRef, off + c);
+                    if (v < bestVal)
+                    {
+                        bestVal = v;
+                        bestIdx = c;
+                    }
+                }
+                result[r] = bestIdx;
+            }
+            return result;
+        }
+
+        if (typeof(T) == typeof(float))
+        {
+            var result = new int[rows];
+            ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(values.AsSpan()));
+            for (int r = 0; r < rows; r++)
+            {
+                int off = r * cols;
+                int bestIdx = 0;
+                float bestVal = float.PositiveInfinity;
+                for (int c = 0; c < cols; c++)
+                {
+                    float v = Unsafe.Add(ref sRef, off + c);
+                    if (v < bestVal)
+                    {
+                        bestVal = v;
+                        bestIdx = c;
+                    }
+                }
+                result[r] = bestIdx;
+            }
+            return result;
         }
 
         return Engine.TensorArgMin(NanToInfinity(ToTensor(values)), 1).ToArray();
     }
 
     /// <summary>Index of the smallest entry of a non-empty vector (first one on ties; NaN entries are never chosen).</summary>
-    internal static int ArgMin<T>(Vector<T> values) => Engine.TensorArgMin(NanToInfinity(values.AsTensor()), 0).ToArray()[0];
+    internal static int ArgMin<T>(Vector<T> values)
+    {
+        int n = values.Length;
+        if (typeof(T) == typeof(double) && n > 0)
+        {
+            ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(values.AsSpan()));
+            int bestIdx = 0;
+            double bestVal = double.PositiveInfinity;
+            for (int i = 0; i < n; i++)
+            {
+                double v = Unsafe.Add(ref sRef, i);
+                if (v < bestVal)
+                {
+                    bestVal = v;
+                    bestIdx = i;
+                }
+            }
+            return bestIdx;
+        }
+        if (typeof(T) == typeof(float) && n > 0)
+        {
+            ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(values.AsSpan()));
+            int bestIdx = 0;
+            float bestVal = float.PositiveInfinity;
+            for (int i = 0; i < n; i++)
+            {
+                float v = Unsafe.Add(ref sRef, i);
+                if (v < bestVal)
+                {
+                    bestVal = v;
+                    bestIdx = i;
+                }
+            }
+            return bestIdx;
+        }
+        return Engine.TensorArgMin(NanToInfinity(values.AsTensor()), 0).ToArray()[0];
+    }
 
     /// <summary>
     /// Replaces NaN with +infinity. The loops the argmin helpers replaced compared with a strict <c>&lt;</c> from
@@ -211,7 +609,43 @@ internal static class ClusteringTensorOps
     }
 
     /// <summary>Index of the largest entry of a non-empty vector (first one on ties).</summary>
-    internal static int ArgMax<T>(Vector<T> values) => Engine.TensorArgMax(values.AsTensor(), 0).ToArray()[0];
+    internal static int ArgMax<T>(Vector<T> values)
+    {
+        int n = values.Length;
+        if (typeof(T) == typeof(double) && n > 0)
+        {
+            ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(values.AsSpan()));
+            int bestIdx = 0;
+            double bestVal = sRef;
+            for (int i = 1; i < n; i++)
+            {
+                double v = Unsafe.Add(ref sRef, i);
+                if (v > bestVal)
+                {
+                    bestVal = v;
+                    bestIdx = i;
+                }
+            }
+            return bestIdx;
+        }
+        if (typeof(T) == typeof(float) && n > 0)
+        {
+            ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(values.AsSpan()));
+            int bestIdx = 0;
+            float bestVal = sRef;
+            for (int i = 1; i < n; i++)
+            {
+                float v = Unsafe.Add(ref sRef, i);
+                if (v > bestVal)
+                {
+                    bestVal = v;
+                    bestIdx = i;
+                }
+            }
+            return bestIdx;
+        }
+        return Engine.TensorArgMax(values.AsTensor(), 0).ToArray()[0];
+    }
 
     /// <summary>Largest entry of the vector, or zero when it is empty or every entry is negative.</summary>
     internal static T MaxOrZero<T>(Vector<T> values)
@@ -255,6 +689,24 @@ internal static class ClusteringTensorOps
             return Array.Empty<int>();
         }
 
+        if (typeof(T) == typeof(double))
+        {
+            var result = new int[n];
+            ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(integralValues.AsSpan()));
+            for (int i = 0; i < n; i++)
+                result[i] = (int)Math.Floor(Unsafe.Add(ref sRef, i));
+            return result;
+        }
+
+        if (typeof(T) == typeof(float))
+        {
+            var result = new int[n];
+            ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(integralValues.AsSpan()));
+            for (int i = 0; i < n; i++)
+                result[i] = (int)Math.Floor(Unsafe.Add(ref sRef, i));
+            return result;
+        }
+
         return Engine.TensorFloor(integralValues.AsTensor()).Contiguous().Cast<int>().ToArray();
     }
 
@@ -293,15 +745,32 @@ internal static class ClusteringTensorOps
     /// <summary>Converts integer values (labels, indices) to a <typeparamref name="T"/> vector with one bulk gather.</summary>
     internal static Vector<T> FromIntArray<T>(int[] values)
     {
-        if (values.Length == 0)
+        int n = values.Length;
+        if (n == 0)
         {
             return new Vector<T>(0);
+        }
+
+        if (typeof(T) == typeof(double))
+        {
+            var result = new Vector<T>(n);
+            ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            for (int i = 0; i < n; i++) Unsafe.Add(ref dRef, i) = values[i];
+            return result;
+        }
+
+        if (typeof(T) == typeof(float))
+        {
+            var result = new Vector<T>(n);
+            ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            for (int i = 0; i < n; i++) Unsafe.Add(ref dRef, i) = values[i];
+            return result;
         }
 
         // A direct per-value conversion: a gather from a [min, max] lookup table would be sized by the range of
         // the ids (unbounded for sparse labels), and a ramp in T cannot represent integers above 2048 in half
         // precision.
-        return new Tensor<int>((int[])values.Clone(), new[] { values.Length }).Cast<T>().ToVector();
+        return new Tensor<int>((int[])values.Clone(), new[] { n }).Cast<T>().ToVector();
     }
 
     /// <summary>Number of ids equal to each slot 0..k-1; ids outside [0, k) are not counted.</summary>
@@ -587,6 +1056,32 @@ internal static class ClusteringTensorOps
             return false;
         }
 
+        if (typeof(T) == typeof(double))
+        {
+            var span = m.AsSpan();
+            ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(span));
+            int n = span.Length;
+            for (int i = 0; i < n; i++)
+            {
+                double v = Unsafe.Add(ref sRef, i);
+                if (double.IsNaN(v) || double.IsInfinity(v)) return true;
+            }
+            return false;
+        }
+
+        if (typeof(T) == typeof(float))
+        {
+            var span = m.AsSpan();
+            ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(span));
+            int n = span.Length;
+            for (int i = 0; i < n; i++)
+            {
+                float v = Unsafe.Add(ref sRef, i);
+                if (float.IsNaN(v) || float.IsInfinity(v)) return true;
+            }
+            return false;
+        }
+
         var engine = Engine;
         var t = ToTensor(m);
         return engine.TensorMaskedSelect(t, engine.TensorLogicalNot(engine.TensorIsFinite(t))).Length > 0;
@@ -602,13 +1097,90 @@ internal static class ClusteringTensorOps
         return position >= 0 ? position : 0;
     }
 
+    private static int LowerBound(double[] cumulative, int length, double threshold)
+    {
+        int lo = 0;
+        int hi = length;
+        while (lo < hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            if (cumulative[mid] < threshold) lo = mid + 1;
+            else hi = mid;
+        }
+        return lo;
+    }
+
+    private static int LowerBound(float[] cumulative, int length, float threshold)
+    {
+        int lo = 0;
+        int hi = length;
+        while (lo < hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            if (cumulative[mid] < threshold) lo = mid + 1;
+            else hi = mid;
+        }
+        return lo;
+    }
+
     /// <summary>As <see cref="SampleProportional"/>, but returns -1 when no running sum reaches the threshold.</summary>
     internal static int SampleProportionalOrNone<T>(Vector<T> weights, Random random)
     {
-        if (weights.Length == 0)
+        int n = weights.Length;
+        if (n == 0)
         {
             random.NextDouble();
             return -1;
+        }
+
+        if (typeof(T) == typeof(double))
+        {
+            double[] cum = ArrayPool<double>.Shared.Rent(n);
+            try
+            {
+                ref double wRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(weights.AsSpan()));
+                double running = 0.0;
+                double total = double.NegativeInfinity;
+                for (int i = 0; i < n; i++)
+                {
+                    running += Unsafe.Add(ref wRef, i);
+                    cum[i] = running;
+                    if (running > total || i == 0) total = running;
+                }
+                double threshold = random.NextDouble() * total;
+                if (double.IsNaN(threshold)) return -1;
+                int pos = LowerBound(cum, n, threshold);
+                return pos < n ? pos : -1;
+            }
+            finally
+            {
+                ArrayPool<double>.Shared.Return(cum);
+            }
+        }
+
+        if (typeof(T) == typeof(float))
+        {
+            float[] cum = ArrayPool<float>.Shared.Rent(n);
+            try
+            {
+                ref float wRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(weights.AsSpan()));
+                float running = 0.0f;
+                float total = float.NegativeInfinity;
+                for (int i = 0; i < n; i++)
+                {
+                    running += Unsafe.Add(ref wRef, i);
+                    cum[i] = running;
+                    if (running > total || i == 0) total = running;
+                }
+                float threshold = (float)random.NextDouble() * total;
+                if (float.IsNaN(threshold)) return -1;
+                int pos = LowerBound(cum, n, threshold);
+                return pos < n ? pos : -1;
+            }
+            finally
+            {
+                ArrayPool<float>.Shared.Return(cum);
+            }
         }
 
         var engine = Engine;
@@ -616,10 +1188,10 @@ internal static class ClusteringTensorOps
         var cumulative = engine.TensorCumSum(weights.AsTensor(), 0);
 
         // The weights are non-negative, so the running sum ends at its maximum.
-        T total = engine.TensorMaxValue(cumulative);
-        T threshold = numOps.Multiply(numOps.FromDouble(random.NextDouble()), total);
-        int position = engine.TensorSearchSorted(cumulative, Vector<T>.FromArray(new[] { threshold }).AsTensor(), false).ToArray()[0];
-        return position < weights.Length ? position : -1;
+        T tot = engine.TensorMaxValue(cumulative);
+        T thr = numOps.Multiply(numOps.FromDouble(random.NextDouble()), tot);
+        int position = engine.TensorSearchSorted(cumulative, Vector<T>.FromArray(new[] { thr }).AsTensor(), false).ToArray()[0];
+        return position < n ? position : -1;
     }
 
     /// <summary>
@@ -630,19 +1202,76 @@ internal static class ClusteringTensorOps
     internal static int[] SampleProportionalMany<T>(Vector<T> weights, Random random, int count)
     {
         var draws = new int[count];
-        if (weights.Length == 0)
+        int n = weights.Length;
+        if (n == 0)
         {
             for (int t = 0; t < count; t++) random.NextDouble();
             return draws;
         }
 
+        if (typeof(T) == typeof(double))
+        {
+            double[] cum = ArrayPool<double>.Shared.Rent(n);
+            try
+            {
+                ref double wRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(weights.AsSpan()));
+                double running = 0.0;
+                double total = double.NegativeInfinity;
+                for (int i = 0; i < n; i++)
+                {
+                    running += Unsafe.Add(ref wRef, i);
+                    cum[i] = running;
+                    if (running > total || i == 0) total = running;
+                }
+                for (int t = 0; t < count; t++)
+                {
+                    double threshold = random.NextDouble() * total;
+                    int pos = double.IsNaN(threshold) ? n : LowerBound(cum, n, threshold);
+                    draws[t] = pos < n ? pos : 0;
+                }
+                return draws;
+            }
+            finally
+            {
+                ArrayPool<double>.Shared.Return(cum);
+            }
+        }
+
+        if (typeof(T) == typeof(float))
+        {
+            float[] cum = ArrayPool<float>.Shared.Rent(n);
+            try
+            {
+                ref float wRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(weights.AsSpan()));
+                float running = 0.0f;
+                float total = float.NegativeInfinity;
+                for (int i = 0; i < n; i++)
+                {
+                    running += Unsafe.Add(ref wRef, i);
+                    cum[i] = running;
+                    if (running > total || i == 0) total = running;
+                }
+                for (int t = 0; t < count; t++)
+                {
+                    float threshold = (float)random.NextDouble() * total;
+                    int pos = float.IsNaN(threshold) ? n : LowerBound(cum, n, threshold);
+                    draws[t] = pos < n ? pos : 0;
+                }
+                return draws;
+            }
+            finally
+            {
+                ArrayPool<float>.Shared.Return(cum);
+            }
+        }
+
         var cumulative = Engine.TensorCumSum(weights.AsTensor(), 0);
 
         // The weights are non-negative, so the running sum ends at its maximum.
-        T total = Engine.TensorMaxValue(cumulative);
+        T tot = Engine.TensorMaxValue(cumulative);
         for (int t = 0; t < count; t++)
         {
-            draws[t] = FirstReaching(cumulative, total, random.NextDouble());
+            draws[t] = FirstReaching(cumulative, tot, random.NextDouble());
         }
 
         return draws;

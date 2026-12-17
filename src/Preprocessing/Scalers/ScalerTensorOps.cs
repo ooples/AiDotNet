@@ -1,3 +1,6 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Tensors;
 using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -19,10 +22,12 @@ internal static class ScalerTensorOps
     /// <summary>A 0/1 tensor [numColumns] that is 1 for the given column positions.</summary>
     public static Tensor<T> ColumnMask<T>(int numColumns, int[] columns)
     {
-        var flags = new int[numColumns];
+        var result = new Tensor<T>(new[] { numColumns });
+        var span = result.AsWritableSpan();
+        T one = MathHelper.GetNumericOperations<T>().One;
         foreach (int column in columns)
-            flags[column] = 1;
-        return new Tensor<int>(flags, new[] { numColumns }).Cast<T>();
+            span[column] = one;
+        return result;
     }
 
     /// <summary>
@@ -32,8 +37,12 @@ internal static class ScalerTensorOps
         Engine.TensorWhere(mask, values, PreprocessingTensorOps.Filled(values.Shape.ToArray(), fallback)).ToVector();
 
     /// <summary>A vector of <paramref name="length"/> copies of <paramref name="value"/>.</summary>
-    public static Vector<T> FilledVector<T>(int length, T value) =>
-        PreprocessingTensorOps.Filled(new[] { length }, value).ToVector();
+    public static Vector<T> FilledVector<T>(int length, T value)
+    {
+        var result = new Vector<T>(length);
+        result.AsWritableSpan().Fill(value);
+        return result;
+    }
 
     /// <summary>Broadcasts a [p] row to an [n, p] tensor.</summary>
     public static Tensor<T> BroadcastRow<T>(Tensor<T> row, int rows) =>
@@ -57,24 +66,104 @@ internal static class ScalerTensorOps
     public static Matrix<T> ShiftThenScale<T>(Matrix<T> data, Vector<T> shift, Vector<T> scale)
     {
         EnsureColumnCount(data, shift.Length);
-        if (data.Rows == 0 || data.Columns == 0)
-            return new Matrix<T>(data.Rows, data.Columns);
+        int rows = data.Rows;
+        int cols = data.Columns;
+        if (rows == 0 || cols == 0)
+            return new Matrix<T>(rows, cols);
+
+        if (typeof(T) == typeof(double))
+        {
+            var result = new Matrix<T>(rows, cols);
+            ref double srcRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            ref double dstRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            ref double shRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(shift.AsSpan()));
+            ref double scRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scale.AsSpan()));
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOffset = r * cols;
+                for (int c = 0; c < cols; c++)
+                {
+                    Unsafe.Add(ref dstRef, rowOffset + c) =
+                        (Unsafe.Add(ref srcRef, rowOffset + c) - Unsafe.Add(ref shRef, c)) / Unsafe.Add(ref scRef, c);
+                }
+            }
+            return result;
+        }
+
+        if (typeof(T) == typeof(float))
+        {
+            var result = new Matrix<T>(rows, cols);
+            ref float srcRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            ref float dstRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            ref float shRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(shift.AsSpan()));
+            ref float scRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scale.AsSpan()));
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOffset = r * cols;
+                for (int c = 0; c < cols; c++)
+                {
+                    Unsafe.Add(ref dstRef, rowOffset + c) =
+                        (Unsafe.Add(ref srcRef, rowOffset + c) - Unsafe.Add(ref shRef, c)) / Unsafe.Add(ref scRef, c);
+                }
+            }
+            return result;
+        }
 
         var x = Tensor<T>.FromMatrix(data);
-        var centered = Engine.TensorSubtract(x, BroadcastRow(shift, data.Rows));
-        return Engine.TensorDivide(centered, BroadcastRow(scale, data.Rows)).ToMatrix();
+        var centered = Engine.TensorSubtract(x, BroadcastRow(shift, rows));
+        return Engine.TensorDivide(centered, BroadcastRow(scale, rows)).ToMatrix();
     }
 
     /// <summary><c>x * scale + shift</c> column-wise (the inverse of <see cref="ShiftThenScale{T}"/>).</summary>
     public static Matrix<T> ScaleThenShift<T>(Matrix<T> data, Vector<T> scale, Vector<T> shift)
     {
         EnsureColumnCount(data, shift.Length);
-        if (data.Rows == 0 || data.Columns == 0)
-            return new Matrix<T>(data.Rows, data.Columns);
+        int rows = data.Rows;
+        int cols = data.Columns;
+        if (rows == 0 || cols == 0)
+            return new Matrix<T>(rows, cols);
+
+        if (typeof(T) == typeof(double))
+        {
+            var result = new Matrix<T>(rows, cols);
+            ref double srcRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            ref double dstRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            ref double scRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scale.AsSpan()));
+            ref double shRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(shift.AsSpan()));
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOffset = r * cols;
+                for (int c = 0; c < cols; c++)
+                {
+                    Unsafe.Add(ref dstRef, rowOffset + c) =
+                        Unsafe.Add(ref srcRef, rowOffset + c) * Unsafe.Add(ref scRef, c) + Unsafe.Add(ref shRef, c);
+                }
+            }
+            return result;
+        }
+
+        if (typeof(T) == typeof(float))
+        {
+            var result = new Matrix<T>(rows, cols);
+            ref float srcRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            ref float dstRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            ref float scRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scale.AsSpan()));
+            ref float shRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(shift.AsSpan()));
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOffset = r * cols;
+                for (int c = 0; c < cols; c++)
+                {
+                    Unsafe.Add(ref dstRef, rowOffset + c) =
+                        Unsafe.Add(ref srcRef, rowOffset + c) * Unsafe.Add(ref scRef, c) + Unsafe.Add(ref shRef, c);
+                }
+            }
+            return result;
+        }
 
         var x = Tensor<T>.FromMatrix(data);
-        var scaled = Engine.TensorMultiply(x, BroadcastRow(scale, data.Rows));
-        return Engine.TensorAdd(scaled, BroadcastRow(shift, data.Rows)).ToMatrix();
+        var scaled = Engine.TensorMultiply(x, BroadcastRow(scale, rows));
+        return Engine.TensorAdd(scaled, BroadcastRow(shift, rows)).ToMatrix();
     }
 
     /// <summary>
@@ -119,8 +208,62 @@ internal static class ScalerTensorOps
     internal static bool ReducesInDouble<T>() => typeof(T) == typeof(Half) || typeof(T) == typeof(float);
 
     /// <summary>Number of non-NaN entries per column of an [n, p] tensor, as [p] (counted in int).</summary>
-    public static Tensor<T> NanColumnCount<T>(Tensor<T> x) =>
-        new Tensor<int>(CountPerColumn(PreprocessingTensorOps.OneMinus(NanMask(x))), new[] { x.Shape[1] }).Cast<T>();
+    public static Tensor<T> NanColumnCount<T>(Tensor<T> x)
+    {
+        if (x.IsContiguous && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int rows = x.Shape[0];
+            int cols = x.Shape[1];
+            var result = new Tensor<T>(new[] { cols });
+            if (rows == 0 || cols == 0)
+                return result;
+
+            int[] counts = ArrayPool<int>.Shared.Rent(cols);
+            try
+            {
+                Array.Clear(counts, 0, cols);
+                if (typeof(T) == typeof(double))
+                {
+                    ref double srcRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x.AsSpan()));
+                    for (int r = 0; r < rows; r++)
+                    {
+                        int rowOffset = r * cols;
+                        for (int c = 0; c < cols; c++)
+                        {
+                            if (!double.IsNaN(Unsafe.Add(ref srcRef, rowOffset + c)))
+                                counts[c]++;
+                        }
+                    }
+                    ref double dstRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    for (int c = 0; c < cols; c++)
+                        Unsafe.Add(ref dstRef, c) = counts[c];
+                }
+                else
+                {
+                    ref float srcRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x.AsSpan()));
+                    for (int r = 0; r < rows; r++)
+                    {
+                        int rowOffset = r * cols;
+                        for (int c = 0; c < cols; c++)
+                        {
+                            if (!float.IsNaN(Unsafe.Add(ref srcRef, rowOffset + c)))
+                                counts[c]++;
+                        }
+                    }
+                    ref float dstRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    for (int c = 0; c < cols; c++)
+                        Unsafe.Add(ref dstRef, c) = counts[c];
+                }
+                return result;
+            }
+            finally
+            {
+                ArrayPool<int>.Shared.Return(counts);
+            }
+        }
+
+        return new Tensor<int>(CountPerColumn(PreprocessingTensorOps.OneMinus(NanMask(x))), new[] { x.Shape[1] }).Cast<T>();
+    }
 
     /// <summary>Mean of the non-NaN entries per column (NaN for an all-NaN column), as [p], accumulated in float64 for Half and float.</summary>
     public static Tensor<T> NanColumnMean<T>(Tensor<T> x) =>
@@ -169,6 +312,11 @@ internal static class ScalerTensorOps
     /// </summary>
     public static (Tensor<T> Mean, Tensor<T> Std, Tensor<T> Constant) NanColumnMoments<T>(Tensor<T> x)
     {
+        if (x.IsContiguous && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return NanColumnMomentsContiguous(x);
+        }
+
         if (ReducesInDouble<T>())
         {
             var (mean, std, constant) = NanColumnMomentsCore(x.Cast<double>());
@@ -176,6 +324,136 @@ internal static class ScalerTensorOps
         }
 
         return NanColumnMomentsCore(x);
+    }
+
+    private static (Tensor<T> Mean, Tensor<T> Std, Tensor<T> Constant) NanColumnMomentsContiguous<T>(Tensor<T> x)
+    {
+        int rows = x.Shape[0];
+        int cols = x.Shape[1];
+        var meanTensor = new Tensor<T>(new[] { cols });
+        var stdTensor = new Tensor<T>(new[] { cols });
+        var constTensor = new Tensor<T>(new[] { cols });
+        if (cols == 0)
+            return (meanTensor, stdTensor, constTensor);
+
+        double[] sums = ArrayPool<double>.Shared.Rent(cols);
+        double[] means = ArrayPool<double>.Shared.Rent(cols);
+        double[] sqSums = ArrayPool<double>.Shared.Rent(cols);
+        int[] counts = ArrayPool<int>.Shared.Rent(cols);
+        try
+        {
+            Array.Clear(sums, 0, cols);
+            Array.Clear(sqSums, 0, cols);
+            Array.Clear(counts, 0, cols);
+
+            if (typeof(T) == typeof(double))
+            {
+                ref double srcRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x.AsSpan()));
+                for (int r = 0; r < rows; r++)
+                {
+                    int rowOffset = r * cols;
+                    for (int c = 0; c < cols; c++)
+                    {
+                        double v = Unsafe.Add(ref srcRef, rowOffset + c);
+                        if (!double.IsNaN(v))
+                        {
+                            sums[c] += v;
+                            counts[c]++;
+                        }
+                    }
+                }
+
+                for (int c = 0; c < cols; c++)
+                    means[c] = counts[c] > 0 ? sums[c] / counts[c] : double.NaN;
+
+                for (int r = 0; r < rows; r++)
+                {
+                    int rowOffset = r * cols;
+                    for (int c = 0; c < cols; c++)
+                    {
+                        double v = Unsafe.Add(ref srcRef, rowOffset + c);
+                        if (!double.IsNaN(v))
+                        {
+                            double d = v - means[c];
+                            sqSums[c] += d * d;
+                        }
+                    }
+                }
+
+                ref double mDst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(meanTensor.AsWritableSpan()));
+                ref double sDst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(stdTensor.AsWritableSpan()));
+                ref double kDst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(constTensor.AsWritableSpan()));
+                for (int c = 0; c < cols; c++)
+                {
+                    int cnt = counts[c];
+                    double m = means[c];
+                    double varVal = cnt > 0 ? sqSums[c] / cnt : double.NaN;
+                    double nEps = cnt * Float64Epsilon;
+                    double bound = nEps * varVal + (nEps * m) * (nEps * m);
+                    Unsafe.Add(ref mDst, c) = m;
+                    Unsafe.Add(ref sDst, c) = varVal > 0.0 ? Math.Sqrt(varVal) : 0.0;
+                    Unsafe.Add(ref kDst, c) = varVal <= bound ? 1.0 : 0.0;
+                }
+            }
+            else
+            {
+                ref float srcRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x.AsSpan()));
+                for (int r = 0; r < rows; r++)
+                {
+                    int rowOffset = r * cols;
+                    for (int c = 0; c < cols; c++)
+                    {
+                        float fv = Unsafe.Add(ref srcRef, rowOffset + c);
+                        if (!float.IsNaN(fv))
+                        {
+                            sums[c] += fv;
+                            counts[c]++;
+                        }
+                    }
+                }
+
+                for (int c = 0; c < cols; c++)
+                    means[c] = counts[c] > 0 ? sums[c] / counts[c] : double.NaN;
+
+                for (int r = 0; r < rows; r++)
+                {
+                    int rowOffset = r * cols;
+                    for (int c = 0; c < cols; c++)
+                    {
+                        float fv = Unsafe.Add(ref srcRef, rowOffset + c);
+                        if (!float.IsNaN(fv))
+                        {
+                            double d = fv - means[c];
+                            sqSums[c] += d * d;
+                        }
+                    }
+                }
+
+                ref float mDst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(meanTensor.AsWritableSpan()));
+                ref float sDst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(stdTensor.AsWritableSpan()));
+                ref float kDst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(constTensor.AsWritableSpan()));
+                for (int c = 0; c < cols; c++)
+                {
+                    int cnt = counts[c];
+                    double m = means[c];
+                    double varVal = cnt > 0 ? sqSums[c] / cnt : double.NaN;
+                    double nEps = cnt * Float64Epsilon;
+                    double bound = nEps * varVal + (nEps * m) * (nEps * m);
+                    Unsafe.Add(ref mDst, c) = (float)m;
+                    Unsafe.Add(ref sDst, c) = varVal > 0.0 ? (float)Math.Sqrt(varVal) : 0.0f;
+                    Unsafe.Add(ref kDst, c) = varVal <= bound ? 1.0f : 0.0f;
+                }
+            }
+
+            return (meanTensor, stdTensor, constTensor);
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(sums);
+            ArrayPool<double>.Shared.Return(means);
+            ArrayPool<double>.Shared.Return(sqSums);
+            ArrayPool<int>.Shared.Return(counts);
+        }
     }
 
     private static (Tensor<TW> Mean, Tensor<TW> Std, Tensor<TW> Constant) NanColumnMomentsCore<TW>(Tensor<TW> x)
@@ -189,12 +467,100 @@ internal static class ScalerTensorOps
     }
 
     /// <summary>Maximum of the non-NaN entries per column, as [p] (the type's minimum for an all-NaN column).</summary>
-    public static Tensor<T> NanColumnMax<T>(Tensor<T> x) =>
-        Engine.ReduceMax(FillNan(x, MathHelper.GetNumericOperations<T>().MinValue), new[] { 0 }, false);
+    public static Tensor<T> NanColumnMax<T>(Tensor<T> x)
+    {
+        if (x.IsContiguous && typeof(T) == typeof(double))
+        {
+            int rows = x.Shape[0];
+            int cols = x.Shape[1];
+            var result = new Tensor<T>(new[] { cols });
+            if (cols == 0) return result;
+            ref double dstRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            for (int c = 0; c < cols; c++) Unsafe.Add(ref dstRef, c) = double.MinValue;
+            ref double srcRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x.AsSpan()));
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOffset = r * cols;
+                for (int c = 0; c < cols; c++)
+                {
+                    double v = Unsafe.Add(ref srcRef, rowOffset + c);
+                    if (v > Unsafe.Add(ref dstRef, c)) Unsafe.Add(ref dstRef, c) = v;
+                }
+            }
+            return result;
+        }
+
+        if (x.IsContiguous && typeof(T) == typeof(float))
+        {
+            int rows = x.Shape[0];
+            int cols = x.Shape[1];
+            var result = new Tensor<T>(new[] { cols });
+            if (cols == 0) return result;
+            ref float dstRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            for (int c = 0; c < cols; c++) Unsafe.Add(ref dstRef, c) = float.MinValue;
+            ref float srcRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x.AsSpan()));
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOffset = r * cols;
+                for (int c = 0; c < cols; c++)
+                {
+                    float v = Unsafe.Add(ref srcRef, rowOffset + c);
+                    if (v > Unsafe.Add(ref dstRef, c)) Unsafe.Add(ref dstRef, c) = v;
+                }
+            }
+            return result;
+        }
+
+        return Engine.ReduceMax(FillNan(x, MathHelper.GetNumericOperations<T>().MinValue), new[] { 0 }, false);
+    }
 
     /// <summary>Minimum of the non-NaN entries per column, as [p] (the type's maximum for an all-NaN column).</summary>
-    public static Tensor<T> NanColumnMin<T>(Tensor<T> x) =>
-        PreprocessingTensorOps.ColumnMin(FillNan(x, MathHelper.GetNumericOperations<T>().MaxValue));
+    public static Tensor<T> NanColumnMin<T>(Tensor<T> x)
+    {
+        if (x.IsContiguous && typeof(T) == typeof(double))
+        {
+            int rows = x.Shape[0];
+            int cols = x.Shape[1];
+            var result = new Tensor<T>(new[] { cols });
+            if (cols == 0) return result;
+            ref double dstRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            for (int c = 0; c < cols; c++) Unsafe.Add(ref dstRef, c) = double.MaxValue;
+            ref double srcRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x.AsSpan()));
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOffset = r * cols;
+                for (int c = 0; c < cols; c++)
+                {
+                    double v = Unsafe.Add(ref srcRef, rowOffset + c);
+                    if (v < Unsafe.Add(ref dstRef, c)) Unsafe.Add(ref dstRef, c) = v;
+                }
+            }
+            return result;
+        }
+
+        if (x.IsContiguous && typeof(T) == typeof(float))
+        {
+            int rows = x.Shape[0];
+            int cols = x.Shape[1];
+            var result = new Tensor<T>(new[] { cols });
+            if (cols == 0) return result;
+            ref float dstRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            for (int c = 0; c < cols; c++) Unsafe.Add(ref dstRef, c) = float.MaxValue;
+            ref float srcRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x.AsSpan()));
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOffset = r * cols;
+                for (int c = 0; c < cols; c++)
+                {
+                    float v = Unsafe.Add(ref srcRef, rowOffset + c);
+                    if (v < Unsafe.Add(ref dstRef, c)) Unsafe.Add(ref dstRef, c) = v;
+                }
+            }
+            return result;
+        }
+
+        return PreprocessingTensorOps.ColumnMin(FillNan(x, MathHelper.GetNumericOperations<T>().MaxValue));
+    }
 
     /// <summary>
     /// scikit-learn's <c>_is_constant_feature</c>: a column is constant when its variance is within the
@@ -241,6 +607,53 @@ internal static class ScalerTensorOps
     public static Tensor<T> ClipColumns<T>(Tensor<T> x, Vector<T> lower, Vector<T> upper)
     {
         int rows = x.Shape[0];
+        int cols = x.Shape[1];
+        if (x.IsContiguous && typeof(T) == typeof(double))
+        {
+            var result = new Tensor<T>(new[] { rows, cols });
+            ref double srcRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x.AsSpan()));
+            ref double dstRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            ref double loRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(lower.AsSpan()));
+            ref double hiRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(upper.AsSpan()));
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOffset = r * cols;
+                for (int c = 0; c < cols; c++)
+                {
+                    double v = Unsafe.Add(ref srcRef, rowOffset + c);
+                    double hi = Unsafe.Add(ref hiRef, c);
+                    double lo = Unsafe.Add(ref loRef, c);
+                    if (v > hi) v = hi;
+                    if (v < lo) v = lo;
+                    Unsafe.Add(ref dstRef, rowOffset + c) = v;
+                }
+            }
+            return result;
+        }
+
+        if (x.IsContiguous && typeof(T) == typeof(float))
+        {
+            var result = new Tensor<T>(new[] { rows, cols });
+            ref float srcRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x.AsSpan()));
+            ref float dstRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            ref float loRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(lower.AsSpan()));
+            ref float hiRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(upper.AsSpan()));
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOffset = r * cols;
+                for (int c = 0; c < cols; c++)
+                {
+                    float v = Unsafe.Add(ref srcRef, rowOffset + c);
+                    float hi = Unsafe.Add(ref hiRef, c);
+                    float lo = Unsafe.Add(ref loRef, c);
+                    if (v > hi) v = hi;
+                    if (v < lo) v = lo;
+                    Unsafe.Add(ref dstRef, rowOffset + c) = v;
+                }
+            }
+            return result;
+        }
+
         var low = BroadcastRow(lower, rows);
         var high = BroadcastRow(upper, rows);
         var raised = Engine.TensorWhere(Engine.TensorGreaterThan(x, high), high, x);
@@ -275,10 +688,47 @@ internal static class ScalerTensorOps
     /// Number of non-zero entries in each column of a 0/1 [n, p] mask. The mask is summed as int: a sum in T
     /// stops counting at 2048 for Half (2048 + 1 rounds back to 2048).
     /// </summary>
-    public static int[] CountPerColumn<T>(Tensor<T> mask) =>
-        mask.Shape[0] == 0
-            ? new int[mask.Shape[1]]
-            : Engine.ReduceSum(mask.Cast<int>(), new[] { 0 }, false).AsSpan().ToArray();
+    public static int[] CountPerColumn<T>(Tensor<T> mask)
+    {
+        int rows = mask.Shape[0];
+        int cols = mask.Shape[1];
+        if (rows == 0)
+            return new int[cols];
+
+        if (mask.IsContiguous && typeof(T) == typeof(double))
+        {
+            var counts = new int[cols];
+            ref double srcRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(mask.AsSpan()));
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOffset = r * cols;
+                for (int c = 0; c < cols; c++)
+                {
+                    if (Unsafe.Add(ref srcRef, rowOffset + c) != 0.0)
+                        counts[c]++;
+                }
+            }
+            return counts;
+        }
+
+        if (mask.IsContiguous && typeof(T) == typeof(float))
+        {
+            var counts = new int[cols];
+            ref float srcRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(mask.AsSpan()));
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOffset = r * cols;
+                for (int c = 0; c < cols; c++)
+                {
+                    if (Unsafe.Add(ref srcRef, rowOffset + c) != 0.0f)
+                        counts[c]++;
+                }
+            }
+            return counts;
+        }
+
+        return Engine.ReduceSum(mask.Cast<int>(), new[] { 0 }, false).AsSpan().ToArray();
+    }
 
     /// <summary>
     /// The most frequent non-NaN value of every column in <paramref name="columns"/> (scipy / scikit-learn's mode:

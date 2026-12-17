@@ -1,3 +1,4 @@
+using System.Buffers;
 using AiDotNet.Clustering.Interfaces;
 using AiDotNet.Clustering.Base;
 using AiDotNet.Tensors.Engines;
@@ -74,9 +75,26 @@ public abstract class DistanceMetricBase<T> : IDistanceMetric<T>
     public virtual Matrix<T> ComputePairwise(Matrix<T> data)
     {
         // Distances above the diagonal mirrored below it, with a zero diagonal.
-        var full = Tensor<T>.FromMatrix(ComputePairwise(data, data));
-        var upper = Engine.TensorTriu(full, 1);
-        return Engine.TensorAdd(upper, Engine.TensorTranspose(upper)).ToMatrix();
+        int n = data.Rows;
+        var full = ComputePairwise(data, data);
+        if (n == 0)
+        {
+            return full;
+        }
+
+        T zero = NumOps.Zero;
+        var span = full.AsWritableSpan();
+        for (int i = 0; i < n; i++)
+        {
+            int rowOffset = i * n;
+            span[rowOffset + i] = zero;
+            for (int j = i + 1; j < n; j++)
+            {
+                span[j * n + i] = span[rowOffset + j];
+            }
+        }
+
+        return full;
     }
 
     /// <inheritdoc />
@@ -104,9 +122,41 @@ public abstract class DistanceMetricBase<T> : IDistanceMetric<T>
     /// </remarks>
     protected virtual Tensor<T> ComputeRowPairs(Tensor<T> a, Tensor<T> b)
     {
-        var left = a.ToMatrix();
-        var right = b.ToMatrix();
-        return Vector<T>.FromEnumerable(left.GetRows().Zip(right.GetRows(), Compute)).AsTensor();
+        int rows = a.Shape[0];
+        int cols = a.Shape[1];
+        if (rows == 0)
+        {
+            return new Tensor<T>(new[] { 0 });
+        }
+
+        var aContig = a.IsContiguous ? a : a.Contiguous();
+        var bContig = b.IsContiguous ? b : b.Contiguous();
+        var aSpan = aContig.AsSpan();
+        var bSpan = bContig.AsSpan();
+        var result = new Tensor<T>(new[] { rows });
+        var rSpan = result.AsWritableSpan();
+
+        T[] leftBuf = ArrayPool<T>.Shared.Rent(cols);
+        T[] rightBuf = ArrayPool<T>.Shared.Rent(cols);
+        try
+        {
+            var leftVec = Vector<T>.Wrap(leftBuf, 0, cols);
+            var rightVec = Vector<T>.Wrap(rightBuf, 0, cols);
+            for (int r = 0; r < rows; r++)
+            {
+                int offset = r * cols;
+                aSpan.Slice(offset, cols).CopyTo(leftBuf.AsSpan(0, cols));
+                bSpan.Slice(offset, cols).CopyTo(rightBuf.AsSpan(0, cols));
+                rSpan[r] = Compute(leftVec, rightVec);
+            }
+        }
+        finally
+        {
+            ArrayPool<T>.Shared.Return(leftBuf);
+            ArrayPool<T>.Shared.Return(rightBuf);
+        }
+
+        return result;
     }
 
     /// <summary>
