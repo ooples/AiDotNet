@@ -69,14 +69,14 @@ public class HeavyTimeoutScalingExecutorTests
     }
 
     // #1622: generated classes measured fast enough on the nightly heavy lane to run in the PR gate again. Each
-    // one's slowest test took at most 9 s on two consecutive green nightly runs against the gate's 120 s budget
+    // one's slowest test took at most 41 s on two consecutive green nightly runs against the gate's 120 s budget
     // (the measurements are recorded beside TestScaffoldGenerator.HeavyTimeoutTestClassNames). Putting one back
     // in that set would hide it from every pull request again, so that has to be a deliberate edit here too.
     public static IEnumerable<object[]> GraduatedGeneratedClasses() => new[]
     {
         "KimiVL", "KimiVLThinking", "TrOCR", "MiniGPTv2", "MiniGPT4", "LLaVANeuralNetwork", "MPLUGOwl2", "MPLUGOwl3",
         "Llama32Vision", "MemFlow", "LegalBERTNER", "DocPedia", "MedSAM", "MetaCLIP", "InternViT", "IDEFICS",
-        "InternVideo2",
+        "InternVideo2", "MelBandRoFormer", "OMGSeg", "MaskDINO",
     }.Select(name => new object[] { name });
 
     [Theory]

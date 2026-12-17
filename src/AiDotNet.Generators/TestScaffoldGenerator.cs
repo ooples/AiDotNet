@@ -972,17 +972,19 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal)
     {
         // GRADUATION (#1622). Every class below now runs with a bounded CI fixture (see its constructor
-        // branch), so the tag is the only thing still keeping it out of the PR gate. Seventeen classes were
+        // branch), so the tag is the only thing still keeping it out of the PR gate. Twenty classes were
         // measured on two consecutive green nightly runs of this lane (49225383864 on 2026-12-14 and
-        // 49476955750 on 2026-12-15, ubuntu-latest, one class per process): KimiVL, KimiVLThinking, TrOCR,
-        // MiniGPTv2, MiniGPT4, LLaVANeuralNetwork, MPLUGOwl2, MPLUGOwl3, Llama32Vision, MemFlow,
-        // LegalBERTNER, DocPedia, MedSAM, MetaCLIP, InternViT, IDEFICS and InternVideo2 all passed every
-        // test, with the slowest single test at 9 s and the slowest whole class at 20 s against the PR
-        // gate's 120 s [Fact(Timeout)]. They were removed from this set and run in the default lane again,
-        // with unchanged fixtures, iteration counts and timeouts; the per-entry notes below record why each
-        // was tagged at paper scale. The entries that remain were not graduated because their slowest test
-        // reached 22-143 s in the same runs (KMaXDeepLab, MiDaS, LXMERT, CascadeRCNN, MaskDINO, OMGSeg,
-        // MelBandRoFormer) or because those runs did not report them (METER, MedSAM2, LISA).
+        // 49476955750 on 2026-12-15, ubuntu-latest, one class per process, serialized like the PR gate's
+        // generated shards): KimiVL, KimiVLThinking, TrOCR, MiniGPTv2, MiniGPT4, LLaVANeuralNetwork,
+        // MPLUGOwl2, MPLUGOwl3, Llama32Vision, MemFlow, LegalBERTNER, DocPedia, MedSAM, MetaCLIP, InternViT,
+        // IDEFICS and InternVideo2 passed every test with the slowest single test at 9 s; MelBandRoFormer,
+        // OMGSeg and MaskDINO passed every test with the slowest (LossStrictlyDecreasesOnMemorizationTask)
+        // at 21-41 s, all against the PR gate's 120 s [Fact(Timeout)]. They were removed from this
+        // set and run in the default lane again, with unchanged fixtures, iteration counts and
+        // timeouts; the per-entry notes below record why each was tagged at paper scale. The entries that
+        // remain were not graduated because their slowest test reached 62-143 s in the same runs
+        // (KMaXDeepLab, MiDaS, LXMERT, CascadeRCNN) or because those runs did not report them (METER,
+        // MedSAM2, LISA).
         // HeavyTimeoutScalingExecutorTests.GraduatedGeneratedClasses_CarryNoHeavyTimeoutTrait pins the list.
         // KimiVL / KimiVLThinking (Kimi-VL, Moonshot 2025): 16B-parameter Mixture-of-Experts VLM (2B active) at its paper
         // defaults (MoonViT encoder + MoE reasoning LM). Verified locally on the CI-matched serial J-M
@@ -1055,7 +1057,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         // fixture (ngf 4, discriminators at a sixteenth) runs its 37 invariants in 113 s on net10.0 Release,
         // the slowest (LossStrictlyDecreasesOnMemorizationTask) in 48 s against the 120 s gate. The tag hid
         // its training from the PR gate, the way it hid FastSpeech2's (#2093).
-        "MelBandRoFormer",
+        // Graduated to the PR gate (#1622); see the note at the top of this set.
         // InternViT: InternViT-6B vision encoder — default config is EmbeddingDim 3200, 48 transformer
         // layers, 25 heads (Chen et al. 2024, InternVL). A single fp32 CPU forward over 112px/14px = 64
         // patch tokens through 48 layers of 3200-dim O(n^2) attention inherently exceeds the 120s per-test
@@ -1101,14 +1103,14 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         // Segmentation/Foundation namespace). The training invariants exceed the 120s per-test timeout
         // on CPU (verified: MoreData_ShouldNotDegrade times out). Genuine foundation-scale compute —
         // same heavy lane as the other foundation models.
-        "MaskDINO",
+        // Graduated to the PR gate (#1622); see the note at the top of this set.
         // OMGSeg: OMG-Seg unified segmentation foundation model (Li 2024) — same Segmentation/Foundation
         // class as MaskDINO. Its smallest configuration is OMGSegModelSize.Base (~70M params); there is no
         // sub-Base variant to smoke-scale the backbone down to, and reducing numClasses/numQueries/spatial
         // leaves the heavy backbone (the actual bottleneck), so MoreData_ShouldNotDegrade times out at
         // 120s on CPU (verified from the Generated N-P shard). Genuine foundation-scale compute — nightly
         // heavy lane, matching its MaskDINO sibling.
-        "OMGSeg",
+        // Graduated to the PR gate (#1622); see the note at the top of this set.
     };
 
     /// <summary>
