@@ -147,9 +147,11 @@ public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape,
 
     // The posterior of the last training forward, read by the training loss for its KL term.
     [Scratch]
+    [KeepsActivation("Read by the training loss's KL term after ForwardForTraining returns, not by a manual backward; it is written only on the training path.")]
     private Tensor<T>? _trainingPosteriorMean;
 
     [Scratch]
+    [KeepsActivation("Read by the training loss's KL term after ForwardForTraining returns, not by a manual backward; it is written only on the training path.")]
     private Tensor<T>? _trainingPosteriorLogVariance;
 
     /// <summary>The optimizer <see cref="Train"/> steps, built on first use; its moments are keyed by weight tensor.</summary>

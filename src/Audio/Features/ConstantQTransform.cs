@@ -47,7 +47,7 @@ namespace AiDotNet.Audio.Features;
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("An Efficient Algorithm for the Calculation of a Constant Q Transform", "https://doi.org/10.1121/1.404385", Year = 1992, Authors = "Judith C. Brown, Miller S. Puckette")]
-public class ConstantQTransform<T> : ModelBase<T, Tensor<T>, Tensor<T>>
+public partial class ConstantQTransform<T> : ModelBase<T, Tensor<T>, Tensor<T>>
 {
     // NumOps inherited from ModelBase
     private readonly int _sampleRate;
@@ -59,7 +59,11 @@ public class ConstantQTransform<T> : ModelBase<T, Tensor<T>, Tensor<T>>
     private readonly double[] _frequencies;
     private readonly int[] _windowLengths;
     private readonly int _frameLength;
+    // Fixed analysis kernel, rebuilt from the constructor arguments: not trained, not saved.
+    [Scratch]
     private readonly Tensor<double> _kernelReal;
+    // Fixed analysis kernel, rebuilt from the constructor arguments: not trained, not saved.
+    [Scratch]
     private readonly Tensor<double> _kernelImag;
     private readonly double _q;
 

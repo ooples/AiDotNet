@@ -245,7 +245,7 @@ public partial class PANNs<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
     {
         var frontEnd = _logMelFrontEnd ?? throw new InvalidOperationException("The log-mel front end is not initialized.");
         if (audio is null) throw new ArgumentNullException(nameof(audio));
-        var shape = audio.Shape.ToArray();
+        var shape = audio.Shape;
         if (shape.Length == 0 || audio.Length == 0) throw new ArgumentException("Audio must contain samples.", nameof(audio));
         int samples = shape[shape.Length - 1];
         int rows = audio.Length / samples;
