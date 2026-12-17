@@ -391,37 +391,12 @@ public partial class DEVA<T> : Common.VideoSegmentationBase<T>
     }
 
     /// <summary>
-    /// XMem memory reading: the affinity of memory pixel <c>i</c> to query pixel <c>j</c> is the negative squared
-    /// L2 distance of their keys, <c>(2 k_i . q_j - |k_i|^2) / sqrt(Ck)</c> (the <c>|q_j|^2</c> term cancels in the
-    /// softmax); each query pixel reads a softmax over its <see cref="DEVAOptions.MemoryTopK"/> highest affinities,
-    /// exactly that many even when affinities tie. Affinities and weights are computed in double.
+    /// XMem memory reading (see <see cref="Common.VideoTrackingOps.ReadMemory{T}"/>): the top-k softmax over the
+    /// negative squared L2 key distances, read out through the memory values.
     /// </summary>
     /// <returns>Object probabilities <c>[O, h*w]</c> read from the memory values.</returns>
     internal static Tensor<T> ReadMemory(Tensor<T> memoryKeys, Tensor<T> memoryValues, Tensor<T> queryKey, int topK)
-    {
-        var engine = AiDotNetEngine.Current;
-        int ck = memoryKeys.Shape[0], m = memoryKeys.Shape[1], hw = queryKey.Shape[1], o = memoryValues.Shape[0];
-        // In double: for Half, a 64-channel key of 32s has a dot product and squared norm of 65536, past Half's range
-        // before the 1/sqrt(Ck) scale applies, so the affinities (and their softmax) would be infinite or NaN.
-        var keys = memoryKeys.Cast<double>();
-        var query = queryKey.Cast<double>();
-        var dot = engine.TensorMatMul(engine.TensorTranspose(keys), query);                                // [M, HW]
-        var keyNorm = engine.Reshape(engine.ReduceSum(engine.TensorSquare(keys), new[] { 0 }, false), new[] { m, 1 });
-        var affinity = engine.TensorMultiplyScalar(
-            engine.TensorSubtract(engine.TensorMultiplyScalar(dot, 2.0), engine.TensorBroadcastTo(keyNorm, new[] { m, hw })),
-            1.0 / Math.Sqrt(ck));
-        // Exactly the k selected memory pixels: thresholding at the kth value would keep every pixel tied with it.
-        int k = Math.Min(topK, m);
-        var top = engine.TensorTopK(affinity, k, 0, out Tensor<int> selected);                               // [k, HW]
-        var weights = engine.TensorSoftmax(top, 0);                                                          // [k, HW]
-        var valuesByPixel = engine.TensorTranspose(memoryValues.Cast<double>());                             // [M, O]
-        var gathered = engine.Reshape(
-            engine.TensorIndexSelect(valuesByPixel, engine.Reshape(selected, new[] { k * hw }), 0), new[] { k, hw, o });
-        var read = engine.ReduceSum(
-            engine.TensorMultiply(gathered, engine.TensorBroadcastTo(engine.Reshape(weights, new[] { k, hw, 1 }), new[] { k, hw, o })),
-            new[] { 0 }, false);                                                                             // [HW, O]
-        return engine.TensorTranspose(read).Cast<T>();                                                       // [O, HW]
-    }
+        => Common.VideoTrackingOps.ReadMemory(memoryKeys, memoryValues, queryKey, topK);
 
     /// <summary>
     /// XMem's soft aggregation: the background probability is <c>prod_o (1 - p_o)</c>, and background plus objects

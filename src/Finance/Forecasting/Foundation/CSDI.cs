@@ -106,6 +106,7 @@ public partial class CSDI<T> : TimeSeriesFoundationModelBase<T>, ITrainingObject
     private double _dropout;
     private double _betaStart;
     private double _betaEnd;
+    private BetaSchedule _betaSchedule;
 
     // DDPM noise schedule (precomputed as generic vectors)
     [Buffer]
@@ -207,6 +208,7 @@ public partial class CSDI<T> : TimeSeriesFoundationModelBase<T>, ITrainingObject
         _dropout = options.DropoutRate;
         _betaStart = options.BetaStart;
         _betaEnd = options.BetaEnd;
+        _betaSchedule = options.BetaSchedule;
         _numSamples = Math.Max(1, options.NumSamples);
         _seed = options.Seed;
         ComputeNoiseSchedule();
@@ -223,14 +225,9 @@ public partial class CSDI<T> : TimeSeriesFoundationModelBase<T>, ITrainingObject
         _sqrtAlphasCumprod = new Vector<T>(_numDiffusionSteps);
         _sqrtOneMinusAlphasCumprod = new Vector<T>(_numDiffusionSteps);
         T one = NumOps.One;
-        T betaStartT = NumOps.FromDouble(_betaStart);
-        T betaRangeT = NumOps.FromDouble(_betaEnd - _betaStart);
-        T maxDenom = NumOps.FromDouble(Math.Max(1, _numDiffusionSteps - 1));
-
-        // Linear betas start + range * t / max(1, n - 1), then alpha-bar as the running product of alphas.
+        // The betas of the configured schedule, then alpha-bar as the running product of alphas.
         using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        var steps = Engine.TensorArange<T>(0, _numDiffusionSteps, 1);
-        var betas = Engine.TensorAddScalar(Engine.TensorDivideScalar(Engine.TensorMultiplyScalar(steps, betaRangeT), maxDenom), betaStartT);
+        var betas = DiffusionBetaSchedules.Compute<T>(_betaSchedule, _betaStart, _betaEnd, _numDiffusionSteps);
         var alphas = Engine.TensorSubtract(Engine.TensorFullLike(betas, one), betas);
         var alphasCumprod = Engine.TensorCumProd(alphas, 0);
         _betas = betas.ToVector();
@@ -557,7 +554,7 @@ public partial class CSDI<T> : TimeSeriesFoundationModelBase<T>, ITrainingObject
     {
         // The native core treats its input as ONE series, so a [B, L, F] batch is forecast row by row: one forecast
         // per row, each equal to that row's forecast alone (#3004 item 5).
-        if (_useNativeMode && historicalData is not null && historicalData.Rank == 3 && historicalData.Shape[0] > 1)
+        if (_useNativeMode && historicalData.Rank == 3 && historicalData.Shape[0] > 1)
             return PredictEachRow(historicalData, row => ForecastCore(row, quantiles));
 
         if (quantiles is not null && quantiles.Length > 0)

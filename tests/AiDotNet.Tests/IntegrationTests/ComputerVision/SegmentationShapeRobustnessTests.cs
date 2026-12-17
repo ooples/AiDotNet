@@ -669,14 +669,14 @@ public class SegmentationShapeRobustnessTests : IDisposable
     }
 
     [Theory]
-    [InlineData(new[] { 3, 32, 32 })]
-    [InlineData(new[] { 1, 3, 32, 32 })]
+    [InlineData(new[] { 24, 9 })]
+    [InlineData(new[] { 1, 24, 9 })]
+    [InlineData(new[] { 2, 24, 9 })]
     public void Concerto_Predict_DifferentRanks_ReturnsOutput(int[] shape)
     {
-        var model = new Concerto<float>(Arch(), options: new ConcertoOptions { NumClasses = 5, ModelSize = ConcertoModelSize.Base });
+        var model = new Concerto<float>(Arch(), options: AiDotNet.Tests.ComputerVision.PointCloud.PointCloudTestOptions.SmallConcerto(5));
         var output = model.Predict(Rand(shape));
-        Assert.NotNull(output);
-        Assert.True(output.Length > 0);
+        Assert.Equal(shape.Take(shape.Length - 1).Concat(new[] { 5 }).ToArray(), output.Shape.ToArray());
     }
 
     #endregion

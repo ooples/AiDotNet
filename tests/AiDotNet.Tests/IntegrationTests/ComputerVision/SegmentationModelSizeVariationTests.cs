@@ -383,15 +383,14 @@ public class SegmentationModelSizeVariationTests : IDisposable
         Assert.Equal(new[] { 1, 24, 5 }, output.Shape.ToArray());
     }
 
-    [Theory]
-    [InlineData(ConcertoModelSize.Base)]
-    [InlineData(ConcertoModelSize.Large)]
-    public void Concerto_AllModelSizes_ConstructAndPredict(ConcertoModelSize size)
+    [Fact]
+    public void Concerto_CiScaleConfig_ConstructAndPredict()
     {
-        var model = new Concerto<float>(Arch(), options: new ConcertoOptions { NumClasses = 5, ModelSize = size });
+        // Concerto is sized by its PTv3 stage arrays, like Sonata, not a size enum.
+        var model = new Concerto<float>(Arch(), options: AiDotNet.Tests.ComputerVision.PointCloud.PointCloudTestOptions.SmallConcerto(5));
         Assert.True(model.ParameterCount > 0);
-        var output = model.Predict(Rand(1, 3, 32, 32));
-        Assert.True(output.Length > 0);
+        var output = model.Predict(Rand(1, 24, 9));
+        Assert.Equal(new[] { 1, 24, 5 }, output.Shape.ToArray());
     }
 
     #endregion

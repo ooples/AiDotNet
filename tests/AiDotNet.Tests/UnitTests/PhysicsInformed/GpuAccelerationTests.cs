@@ -54,92 +54,20 @@ public class GpuAccelerationTests
     #region GpuPINNTrainingOptions Tests
 
     [Fact(Timeout = 60000)]
-    public async Task GpuPINNTrainingOptions_Default_HasCorrectSettings()
-    {
-        // Arrange & Act
-        var options = GpuPINNTrainingOptions.Default;
-
-        // Assert
-        Assert.True(options.EnableGpu);
-        Assert.Equal(1024, options.BatchSizeGpu);
-        Assert.True(options.ParallelDerivativeComputation);
-        Assert.Equal(1000, options.MinPointsForGpu);
-        Assert.True(options.AsyncTransfers);
-        Assert.False(options.UseMixedPrecision);
-        Assert.True(options.UsePinnedMemory);
-        Assert.False(options.VerboseLogging);
-        Assert.Equal(2, options.NumStreams);
-    }
-
-    [Fact(Timeout = 60000)]
-    public async Task GpuPINNTrainingOptions_HighEnd_HasAggressiveSettings()
-    {
-        // Arrange & Act
-        var options = GpuPINNTrainingOptions.HighEnd;
-
-        // Assert
-        Assert.True(options.EnableGpu);
-        Assert.Equal(4096, options.BatchSizeGpu);
-        Assert.True(options.ParallelDerivativeComputation);
-        Assert.True(options.UseMixedPrecision);
-        Assert.Equal(4, options.NumStreams);
-        Assert.Equal(GpuUsageLevel.Aggressive, options.GpuConfig.UsageLevel);
-    }
-
-    [Fact(Timeout = 60000)]
-    public async Task GpuPINNTrainingOptions_LowMemory_HasConservativeSettings()
-    {
-        // Arrange & Act
-        var options = GpuPINNTrainingOptions.LowMemory;
-
-        // Assert
-        Assert.True(options.EnableGpu);
-        Assert.Equal(256, options.BatchSizeGpu);
-        Assert.True(options.ParallelDerivativeComputation);
-        Assert.False(options.UseMixedPrecision);
-        Assert.False(options.UsePinnedMemory);
-        Assert.Equal(1, options.NumStreams);
-        Assert.Equal(GpuUsageLevel.Conservative, options.GpuConfig.UsageLevel);
-    }
-
-    [Fact(Timeout = 60000)]
-    public async Task GpuPINNTrainingOptions_CpuOnly_DisablesGpu()
-    {
-        // Arrange & Act
-        var options = GpuPINNTrainingOptions.CpuOnly;
-
-        // Assert
-        Assert.False(options.EnableGpu);
-        Assert.Equal(GpuDeviceType.CPU, options.GpuConfig.DeviceType);
-    }
-
-    [Fact(Timeout = 60000)]
     public async Task GpuPINNTrainingOptions_CustomSettings_AppliesCorrectly()
     {
-        // Arrange & Act
+        await Task.Yield();
+
+        // Arrange & Act: EnableGpu set explicitly (the disabled case is covered by the integration tests).
         var options = new GpuPINNTrainingOptions
         {
             EnableGpu = true,
-            BatchSizeGpu = 2048,
-            ParallelDerivativeComputation = false,
-            MinPointsForGpu = 5000,
-            AsyncTransfers = false,
-            UseMixedPrecision = true,
-            UsePinnedMemory = false,
-            VerboseLogging = true,
-            NumStreams = 8
+            VerboseLogging = true
         };
 
         // Assert
         Assert.True(options.EnableGpu);
-        Assert.Equal(2048, options.BatchSizeGpu);
-        Assert.False(options.ParallelDerivativeComputation);
-        Assert.Equal(5000, options.MinPointsForGpu);
-        Assert.False(options.AsyncTransfers);
-        Assert.True(options.UseMixedPrecision);
-        Assert.False(options.UsePinnedMemory);
         Assert.True(options.VerboseLogging);
-        Assert.Equal(8, options.NumStreams);
     }
 
     #endregion
@@ -254,7 +182,7 @@ public class GpuAccelerationTests
 
         var options = new GpuPINNTrainingOptions
         {
-            BatchSizeGpu = 512,
+            EnableGpu = false,
             VerboseLogging = true
         };
 
@@ -262,7 +190,7 @@ public class GpuAccelerationTests
         var trainer = new GpuPINNTrainer<double>(pinn, options);
 
         // Assert
-        Assert.Equal(512, trainer.Options.BatchSizeGpu);
+        Assert.False(trainer.Options.EnableGpu);
         Assert.True(trainer.Options.VerboseLogging);
     }
 
@@ -295,15 +223,15 @@ public class GpuAccelerationTests
         var trainer = new GpuPINNTrainer<double>(pinn);
         var newOptions = new GpuPINNTrainingOptions
         {
-            BatchSizeGpu = 2048,
-            EnableGpu = false
+            EnableGpu = false,
+            VerboseLogging = true
         };
 
         // Act
         trainer.UpdateOptions(newOptions);
 
         // Assert
-        Assert.Equal(2048, trainer.Options.BatchSizeGpu);
+        Assert.True(trainer.Options.VerboseLogging);
         Assert.False(trainer.Options.EnableGpu);
     }
 
@@ -350,7 +278,7 @@ public class GpuAccelerationTests
 
         var pinn = new PhysicsInformedNeuralNetwork<double>(architecture, pde, boundaryConditions, options: new PhysicsInformedNeuralNetworkOptions { NumCollocationPoints = 100 });
 
-        var trainer = new GpuPINNTrainer<double>(pinn, GpuPINNTrainingOptions.CpuOnly);
+        var trainer = new GpuPINNTrainer<double>(pinn, new GpuPINNTrainingOptions { EnableGpu = false });
 
         // Act
         var result = trainer.TryInitializeGpu();

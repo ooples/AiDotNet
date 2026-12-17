@@ -624,8 +624,15 @@ public partial class SceneTextReader<T> : ModelBase<T, Tensor<T>, Tensor<T>>
         return output;
     }
 
-    /// <inheritdoc />
-    public override void Train(Tensor<T> input, Tensor<T> expectedOutput) { }
+    /// <summary>
+    /// Not supported: the detector and the recognizer need different targets (text maps and character
+    /// sequences), which a single expected-output tensor cannot carry. Train each component on its own data.
+    /// </summary>
+    /// <exception cref="NotSupportedException">Always.</exception>
+    public override void Train(Tensor<T> input, Tensor<T> expectedOutput)
+        => throw new NotSupportedException(
+            "SceneTextReader is an inference pipeline: train its text detector and recognizer separately (they need "
+            + "text-map and character-sequence targets), then compose them.");
 
     /// <inheritdoc />
     public override ILossFunction<T> DefaultLossFunction => new MeanSquaredErrorLoss<T>();

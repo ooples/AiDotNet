@@ -117,8 +117,9 @@ public class EvaluationMetricsTests
         double result = wer.ComputeBatch(hypotheses, references);
 
         // Assert
-        // First pair: 0, Second pair: 0.25, Average: 0.125
-        Assert.Equal(0.125, result, 6);
+        // Corpus-level WER, as jiwer.wer(references, hypotheses) computes it: total edits / total
+        // reference words = (0 + 1) / (2 + 4). jiwer 4.x gives 0.16666666666666666.
+        Assert.Equal(1.0 / 6.0, result, 6);
     }
 
     [Fact(Timeout = 60000)]

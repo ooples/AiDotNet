@@ -99,6 +99,12 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     private ConvolutionalLayer<T>? _outputConv;
 
     /// <summary>
+    /// GroupNorm over the last decoder feature map, followed by SiLU, ahead of <see cref="_outputConv"/>: LDM's
+    /// UNetModel.out = Sequential(normalization(ch), SiLU(), conv_nd(...)), diffusers' conv_norm_out + conv_act.
+    /// </summary>
+    private GroupNormalizationLayer<T>? _outputNorm;
+
+    /// <summary>
     /// Time embedding MLP.
     /// </summary>
     private DenseLayer<T>? _timeEmbedMlp1;
@@ -216,7 +222,12 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     /// <param name="baseChannels">Base channel count (default: 320 for SD).</param>
     /// <param name="channelMultipliers">Channel multipliers per level (default: [1, 2, 4, 4]).</param>
     /// <param name="numResBlocks">Number of residual blocks per level (default: 2).</param>
-    /// <param name="attentionResolutions">Resolution indices for attention (default: [1, 2, 3]).</param>
+    /// <param name="attentionResolutions">
+    /// The downsampling factors at which the U-Net attends, as LDM's <c>attention_resolutions</c>: level l of the
+    /// encoder and decoder (feature maps 2^l times smaller than the input) has self- and cross-attention when 2^l is
+    /// in the list. Default [4, 2, 1]: Stable Diffusion's attention at levels 0, 1 and 2 and none at the lowest level.
+    /// Each factor must be a power of two that one of the U-Net's levels reaches.
+    /// </param>
     /// <param name="contextDim">Context dimension for cross-attention (default: 768 for CLIP).</param>
     /// <param name="numHeads">Number of attention heads (default: 8).</param>
     /// <param name="inputHeight">Latent spatial height (default: 64 for SD 512/8).</param>
@@ -278,7 +289,8 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         _baseChannels = baseChannels;
         _channelMultipliers = channelMultipliers ?? [1, 2, 4, 4];
         _numResBlocks = numResBlocks;
-        _attentionResolutions = attentionResolutions ?? [1, 2, 3];
+        _attentionResolutions = attentionResolutions ?? [4, 2, 1];
+        ValidateAttentionResolutions(_attentionResolutions, _channelMultipliers.Length);
         _contextDim = contextDim;
         _numHeads = numHeads;
         _timeEmbeddingDim = baseChannels * 4;
@@ -347,8 +359,11 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         // exact shapes without allocating values, so metadata stays cheap while the shared layer
         // lifecycle can materialize reads/restores without a dummy forward.
         _inputConv = CreateInputConv();
-        _timeEmbedMlp1 = CreateTimeEmbeddingProjection();
-        _timeEmbedMlp2 = CreateTimeEmbeddingProjection();
+        _timeEmbedMlp1 = CreateTimeEmbeddingProjection(first: true);
+        _timeEmbedMlp2 = CreateTimeEmbeddingProjection(first: false);
+        int outputNormChannels = _baseChannels * _channelMultipliers[0];
+        _outputNorm = new GroupNormalizationLayer<T>(
+            DiffusionResBlock<T>.ComputeNumGroups(outputNormChannels, 32), outputNormChannels, 1e-5);
         // The output conv starts at zero, as in Ho et al. (init_scale=0.) and LDM (zero_module): an untrained
         // predictor predicts zero noise instead of a random field, which is the MSE-optimal start.
         _outputConv = ConvolutionalLayer<T>.WithInputDepth(
@@ -389,14 +404,41 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         _layersInitialized = true;
     }
 
+    /// <summary>
+    /// Whether encoder/decoder level <paramref name="level"/> attends: its downsampling factor 2^level is one of the
+    /// attention resolutions (LDM's <c>ds in attention_resolutions</c>). The list used to be read as level indices,
+    /// so the LDM configurations' [4, 2, 1] gave levels 1 and 2 attention, none at full resolution, and the 4 was
+    /// silently dropped.
+    /// </summary>
+    private bool AttendsAtLevel(int level) => Array.IndexOf(_attentionResolutions, 1 << level) >= 0;
+
+    private static void ValidateAttentionResolutions(int[] resolutions, int levels)
+    {
+        int deepest = 1 << Math.Max(0, levels - 1);
+        foreach (int factor in resolutions)
+        {
+            if (factor <= 0 || (factor & (factor - 1)) != 0 || factor > deepest)
+                throw new ArgumentOutOfRangeException(nameof(resolutions),
+                    $"Attention resolution {factor} is not a downsampling factor of this U-Net: with {levels} levels the " +
+                    $"factors are 1, 2, ..., {deepest} (LDM attention_resolutions).");
+        }
+    }
+
     private ConvolutionalLayer<T> CreateInputConv() =>
         LazyConv2D(
             _inputChannels, _inputHeight, _inputHeight, _baseChannels,
             kernelSize: 3, stride: 1, padding: 1,
             activation: new IdentityActivation<T>());
 
-    private DenseLayer<T> CreateTimeEmbeddingProjection() =>
-        LazyDense(_timeEmbeddingDim, _timeEmbeddingDim, new ReLUActivation<T>());
+    /// <summary>
+    /// The time-embedding MLP, W2 SiLU(W1 e(t)) (LDM's time_embed = Sequential(linear, SiLU, linear), diffusers'
+    /// TimestepEmbedding(act_fn="silu")): SiLU after the first projection and none after the second. Each res block
+    /// applies its own SiLU before its time projection. Both projections used to end in ReLU, which zeroed every
+    /// negative time channel.
+    /// </summary>
+    private DenseLayer<T> CreateTimeEmbeddingProjection(bool first) =>
+        LazyDense(_timeEmbeddingDim, _timeEmbeddingDim,
+            first ? new SiLUActivation<T>() : new IdentityActivation<T>());
 
     /// <summary>
     /// Creates industry-standard encoder blocks based on the Stable Diffusion U-Net.
@@ -408,7 +450,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         for (int level = 0; level < _channelMultipliers.Length; level++)
         {
             var outChannels = _baseChannels * _channelMultipliers[level];
-            var useAttention = Array.IndexOf(_attentionResolutions, level) >= 0;
+            var useAttention = AttendsAtLevel(level);
 
             for (int block = 0; block < _numResBlocks; block++)
             {
@@ -468,7 +510,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         for (int level = _channelMultipliers.Length - 1; level >= 0; level--)
         {
             var outChannels = _baseChannels * _channelMultipliers[level];
-            var useAttention = Array.IndexOf(_attentionResolutions, level) >= 0;
+            var useAttention = AttendsAtLevel(level);
 
             // Each level has _numResBlocks decoder blocks that consume skip connections
             // from the matching encoder level (same spatial resolution)
@@ -671,7 +713,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
             throw new InvalidOperationException(
                 "A ControlNet copies the U-Net's encoder, so it needs a U-Net whose encoder and middle blocks have the " +
                 "standard layout of its sizes; this one was built from custom blocks or architecture layers.");
-        return (CreateInputConv(), CreateTimeEmbeddingProjection(), CreateTimeEmbeddingProjection(), encoder, middle);
+        return (CreateInputConv(), CreateTimeEmbeddingProjection(first: true), CreateTimeEmbeddingProjection(first: false), encoder, middle);
     }
 
     /// <summary>
@@ -1096,6 +1138,10 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         return streaming is null ? output : streaming.Complete(output);
     }
 
+    /// <summary>SiLU(GroupNorm(h)): the normalization and activation ahead of the output convolution.</summary>
+    private Tensor<T> ApplyOutputNorm(Tensor<T> x) =>
+        _outputNorm is null ? x : Engine.Swish(_outputNorm.Forward(x));
+
     /// <summary>
     /// Projects the sinusoidal timestep embedding through the MLP.
     /// </summary>
@@ -1191,7 +1237,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
             }
         }
 
-        x = _outputConv.Forward(x);
+        x = _outputConv.Forward(ApplyOutputNorm(x));
         return (x, skips);
     }
 
@@ -1322,8 +1368,8 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
             }
         }
 
-        // Output convolution
-        x = _outputConv.Forward(x);
+        // Output GroupNorm + SiLU, then the output convolution
+        x = _outputConv.Forward(ApplyOutputNorm(x));
         Tick("output_conv");
 
         return x;
@@ -1689,6 +1735,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
                 yield return layer;
         }
 
+        yield return _outputNorm;
         yield return _outputConv;
     }
 
@@ -1726,9 +1773,11 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         if (layer == null) return;
         var layerParams = layer.GetParameters();
         var newParams = new Vector<T>(layerParams.Length);
-        for (int i = 0; i < layerParams.Length && index < parameters.Length; i++)
+        int copied = Math.Max(0, Math.Min(layerParams.Length, parameters.Length - index));
+        if (copied > 0)
         {
-            newParams[i] = parameters[index++];
+            parameters.AsSpan().Slice(index, copied).CopyTo(newParams.AsWritableSpan());
+            index += copied;
         }
         layer.SetParameters(newParams);
     }
@@ -1901,22 +1950,18 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         var decoderGrad = new Tensor<T>([batch, decoderChannels, height, width]);
         var skipGrad = new Tensor<T>([batch, skipChannels, height, width]);
 
+        // Per batch item the decoder channels and the skip channels are each one contiguous run of the source.
+        var source = grad.Contiguous();
+        var src = source.AsSpan();
+        var decoderDst = decoderGrad.AsWritableSpan();
+        var skipDst = skipGrad.AsWritableSpan();
+        int decoderRun = decoderChannels * spatialSize;
+        int skipRun = skipChannels * spatialSize;
         for (int b = 0; b < batch; b++)
         {
-            for (int c = 0; c < decoderChannels; c++)
-            {
-                int srcOffset = ((b * totalChannels) + c) * spatialSize;
-                int dstOffset = ((b * decoderChannels) + c) * spatialSize;
-                for (int s = 0; s < spatialSize; s++)
-                    decoderGrad[dstOffset + s] = grad[srcOffset + s];
-            }
-            for (int c = 0; c < skipChannels; c++)
-            {
-                int srcOffset = ((b * totalChannels) + decoderChannels + c) * spatialSize;
-                int dstOffset = ((b * skipChannels) + c) * spatialSize;
-                for (int s = 0; s < spatialSize; s++)
-                    skipGrad[dstOffset + s] = grad[srcOffset + s];
-            }
+            int batchOffset = b * totalChannels * spatialSize;
+            src.Slice(batchOffset, decoderRun).CopyTo(decoderDst.Slice(b * decoderRun, decoderRun));
+            src.Slice(batchOffset + decoderRun, skipRun).CopyTo(skipDst.Slice(b * skipRun, skipRun));
         }
 
         return (decoderGrad, skipGrad);
@@ -1957,8 +2002,9 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
                     }
                     else
                     {
-                        for (int i = 0; i < accumulated.Length && i < timeGrad.Length; i++)
-                            accumulated[i] = numOps.Add(accumulated[i], timeGrad[i]);
+                        int n = Math.Min(accumulated.Length, timeGrad.Length);
+                        var target = accumulated.AsWritableSpan().Slice(0, n);
+                        numOps.Add(target, timeGrad.AsSpan().Slice(0, n), target);
                     }
                 }
             }
@@ -1989,15 +2035,17 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         for (int i = 0; i < _decoderBlocks.Count; i++)
             CollectBlockGradients(layerGrads, ref totalCount, _decoderBlocks[i]);
 
+        CollectLayerGradients(layerGrads, ref totalCount, _outputNorm);
         CollectLayerGradients(layerGrads, ref totalCount, _outputConv);
 
         var gradients = new Vector<T>(totalCount);
         int idx = 0;
+        var gradientSpan = gradients.AsWritableSpan();
         for (int v = 0; v < layerGrads.Count; v++)
         {
             var g = layerGrads[v];
-            for (int i = 0; i < g.Length; i++)
-                gradients[idx++] = g[i];
+            g.AsSpan().CopyTo(gradientSpan.Slice(idx, g.Length));
+            idx += g.Length;
         }
 
         return gradients;

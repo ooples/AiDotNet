@@ -92,4 +92,50 @@ public class PortfolioRebalanceReferenceTests
         Assert.Equal(0.0, positions[1]);
         Assert.Equal(50_000.0, Convert.ToDouble(info["cash"]), 6);
     }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void Resubmitting_the_observed_weight_after_a_price_move_does_not_trade()
+    {
+        // 1,000 cash, one asset at 100, then 200. Step 0 targets 50%: 5 units and 499.5 cash after the 0.1% cost.
+        // The next observation reads the book marked at 200, weight 1000 / 1499.5 (about 2/3). Sending that weight
+        // back must leave the book alone. Sizing from the previous bar's NAV (999.5) wanted about 3.33 units, so it
+        // sold 1.67 units no rebalance asked for and paid the cost on them.
+        var prices = new List<double[]> { new[] { 100.0, 100.0, 200.0, 200.0, 200.0, 200.0 } }; // trading starts at row windowSize
+        var env = new PortfolioManagerEnvironment<double>(
+            prices, null, windowSize: 1, initialCapital: 1000.0, reward: new TotalReturnReward(),
+            maxLeverage: 1.0, transactionCost: 0.001, slippageCoefficient: 0.0, annualBorrowCost: 0.0,
+            annualHoldingCost: 0.0, allowShortSelling: true);
+
+        env.Reset();
+        var (observation, _, _, info) = env.Step(new Vector<double>(new[] { 0.5 }));
+        double unitsBefore = ((Vector<double>)info["positions"])[0];
+        double observedWeight = observation[observation.Length - 2];
+        Assert.Equal(5.0 * 200.0 / (5.0 * 200.0 + 499.5), observedWeight, 9); // 5 units, 1000 - 500.5 cash
+
+        var (_, _, _, after) = env.Step(new Vector<double>(new[] { observedWeight }));
+
+        Assert.Equal(unitsBefore, ((Vector<double>)after["positions"])[0], 9);
+        Assert.Equal(0.0, env.LastTurnover, 9);
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void A_target_weight_is_sized_against_the_book_marked_at_the_trade_price()
+    {
+        // Same path; at 200 the book is worth 1,500 (5 units + 500 cash). Asking for 100% must hold 1500 / 200 = 7.5
+        // units (less the cost of the 2.5 bought), not the 1000 / 200 = 5 units the previous bar's NAV implied.
+        var prices = new List<double[]> { new[] { 100.0, 100.0, 200.0, 200.0, 200.0 } }; // trading starts at row windowSize
+        var env = new PortfolioManagerEnvironment<double>(
+            prices, null, windowSize: 1, initialCapital: 1000.0, reward: new TotalReturnReward(),
+            maxLeverage: 1.0, transactionCost: 0.0, slippageCoefficient: 0.0, annualBorrowCost: 0.0,
+            annualHoldingCost: 0.0, allowShortSelling: true);
+
+        env.Reset();
+        env.Step(new Vector<double>(new[] { 0.5 }));
+        var (_, _, _, info) = env.Step(new Vector<double>(new[] { 1.0 }));
+
+        Assert.Equal(7.5, ((Vector<double>)info["positions"])[0], 9);
+        Assert.Equal(0.0, Convert.ToDouble(info["cash"]), 9);
+    }
 }
