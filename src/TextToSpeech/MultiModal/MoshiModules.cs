@@ -88,7 +88,7 @@ internal sealed class MoshiTransformer<T>
     private void Fill(BiasFreeLinearLayer<T> holder, double value)
     {
         var w = holder.Weights;
-        for (int i = 0; i < w.Length; i++) w[i] = NumOps.FromDouble(value);
+        w.AsWritableSpan().Fill(NumOps.FromDouble(value));
         _engine.InvalidatePersistentTensor(w);
     }
 
@@ -137,11 +137,12 @@ internal sealed class MoshiTransformer<T>
         var c = Configuration;
         if (c.Rotary) throw new NotSupportedException("Batched sequences are the Depth Transformer's, which has no rotary embedding.");
         int steps = x.Shape[0], l = x.Shape[1], heads = c.Heads, hd = c.Dim / heads, batch = l * heads;
-        var bias = new Tensor<T>(new[] { 1, steps, steps });
+        var biasValues = new T[steps * steps];
         var blocked = NumOps.FromDouble(double.NegativeInfinity);
         for (int qi = 0; qi < steps; qi++)
             for (int ki = 0; ki < steps; ki++)
-                if (ki > qi || (c.Context > 0 && qi - ki >= c.Context)) bias[0, qi, ki] = blocked;
+                if (ki > qi || (c.Context > 0 && qi - ki >= c.Context)) biasValues[qi * steps + ki] = blocked;
+        var bias = new Tensor<T>(biasValues, new[] { 1, steps, steps });
         var mask = _engine.TensorBroadcastTo(bias, new[] { batch, steps, steps });
         var scale = NumOps.FromDouble(1.0 / Math.Sqrt(hd));
         foreach (var layer in Layers)
@@ -185,15 +186,17 @@ internal sealed class MoshiTransformer<T>
     private Tensor<T> Rotate(Tensor<T> x, int offset)
     {
         int h = x.Shape[0], l = x.Shape[1], hd = x.Shape[2], half = hd / 2;
-        var cos = new Tensor<T>(new[] { 1, l, half, 1 });
-        var sin = new Tensor<T>(new[] { 1, l, half, 1 });
+        var cosValues = new double[l * half];
+        var sinValues = new double[l * half];
         for (int t = 0; t < l; t++)
             for (int d = 0; d < half; d++)
             {
                 double angle = (offset + t) * Math.Exp(-Math.Log(Configuration.RopeMaxPeriod) * 2.0 * d / hd);
-                cos[0, t, d, 0] = NumOps.FromDouble(Math.Cos(angle));
-                sin[0, t, d, 0] = NumOps.FromDouble(Math.Sin(angle));
+                cosValues[t * half + d] = Math.Cos(angle);
+                sinValues[t * half + d] = Math.Sin(angle);
             }
+        var cos = new Tensor<T>(ConversionsHelper.FromDoubles<T>(cosValues), new[] { 1, l, half, 1 });
+        var sin = new Tensor<T>(ConversionsHelper.FromDoubles<T>(sinValues), new[] { 1, l, half, 1 });
         var pairs = _engine.Reshape(x, new[] { h, l, half, 2 });
         var real = _engine.TensorSlice(pairs, new[] { 0, 0, 0, 0 }, new[] { h, l, half, 1 });
         var imaginary = _engine.TensorSlice(pairs, new[] { 0, 0, 0, 1 }, new[] { h, l, half, 1 });

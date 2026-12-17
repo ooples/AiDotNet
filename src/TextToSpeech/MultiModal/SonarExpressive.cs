@@ -139,15 +139,15 @@ internal sealed class SonarExpressive<T>
     private Tensor<T> Positions(int length)
     {
         int d = Configuration.Width, half = d / 2;
-        var p = new Tensor<T>(new[] { length, d });
+        var values = new double[length * d];
         for (int t = 0; t < length; t++)
             for (int i = 0; i < half; i++)
             {
                 double angle = t / Math.Pow(10000, 2.0 * i / d);
-                p[t, 2 * i] = NumOps.FromDouble(Math.Sin(angle));
-                p[t, 2 * i + 1] = NumOps.FromDouble(Math.Cos(angle));
+                values[t * d + 2 * i] = Math.Sin(angle);
+                values[t * d + 2 * i + 1] = Math.Cos(angle);
             }
-        return p;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), new[] { length, d });
     }
 
     private Tensor<T> Ids(IReadOnlyList<int> ids)
@@ -177,9 +177,10 @@ internal sealed class SonarExpressive<T>
             NumOps.FromDouble(1.0 / Math.Sqrt(e)));
         if (causal)
         {
-            var mask = new Tensor<T>(new[] { 1, length, keys });
-            for (int i = 0; i < length; i++)
-                for (int j = i + 1; j < keys; j++) mask[0, i, j] = NumOps.FromDouble(-1e9);
+            var maskValues = new T[length * keys];
+            var blocked = NumOps.FromDouble(-1e9);
+            for (int i = 0; i < length && i + 1 < keys; i++) maskValues.AsSpan(i * keys + i + 1, keys - i - 1).Fill(blocked);
+            var mask = new Tensor<T>(maskValues, new[] { 1, length, keys });
             scores = _engine.TensorAdd(scores, _engine.TensorBroadcastTo(mask, new[] { heads, length, keys }));
         }
         var context = _engine.BatchMatMul(_engine.Softmax(scores, axis: 2), Heads(v, memory, keys));
@@ -314,11 +315,9 @@ internal sealed class SonarExpressive<T>
     private static double[] Guided(Tensor<T> conditional, Tensor<T> unconditional, int row, int from, int to, double scale)
     {
         var values = new double[to - from];
-        for (int i = from; i < to; i++)
-        {
-            double u = NumOps.ToDouble(unconditional[row, i]);
-            values[i - from] = u + scale * (NumOps.ToDouble(conditional[row, i]) - u);
-        }
+        var cond = ConversionsHelper.ToDoubles<T>(conditional.ToArray().AsSpan(row * conditional.Shape[1] + from, to - from));
+        var uncond = ConversionsHelper.ToDoubles<T>(unconditional.ToArray().AsSpan(row * unconditional.Shape[1] + from, to - from));
+        for (int i = 0; i < values.Length; i++) values[i] = uncond[i] + scale * (cond[i] - uncond[i]);
         return values;
     }
 
