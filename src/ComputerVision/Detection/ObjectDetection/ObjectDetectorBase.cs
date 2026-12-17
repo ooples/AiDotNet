@@ -286,8 +286,13 @@ public abstract partial class ObjectDetectorBase<T> : VisionTaskModelBase<T>
         // No early return for an empty DataOutputIndices: PadRows' padding rows must still leave the loss.
         _rawStepPredictionCount = -1;
         NoteResolvedInput(input);
-        var prediction = CvTensorOps<T>.ConcatenateTrainableOutputs(
-            Forward(input), DataOutputIndices, RawStepTarget, out int predictionCount);
+        // A one-image forward (a two-stage RoI head) runs per image here too, so the step's layout is Predict's.
+        int predictionCount;
+        var prediction = ForwardHandlesOneImage
+            ? CvTensorOps<T>.ConcatenateTrainableOutputsPerImage(
+                input, Forward, DataOutputIndices, RawStepTarget, out predictionCount)
+            : CvTensorOps<T>.ConcatenateTrainableOutputs(
+                Forward(input), DataOutputIndices, RawStepTarget, out predictionCount);
         if (predictionCount != prediction.Length)
             _rawStepPredictionCount = predictionCount;
         return prediction;
@@ -338,7 +343,32 @@ public abstract partial class ObjectDetectorBase<T> : VisionTaskModelBase<T>
         base.SetTrainingMode(training);
         Backbone?.SetTrainingMode(training);
         Neck?.SetTrainingMode(training);
+        SetHeadTrainingMode(training);
     }
+
+    /// <summary>
+    /// Switches the detection head(s) between training and inference behaviour (batch-norm statistics). Heads built
+    /// from plain convolutions have nothing to switch; heads with batch norms override this.
+    /// </summary>
+    /// <param name="training">True for training mode, false for inference.</param>
+    private protected virtual void SetHeadTrainingMode(bool training)
+    {
+    }
+
+    /// <summary>
+    /// Non-Maximum Suppression as configured by <see cref="ObjectDetectionOptions{T}.AgnosticNms"/>: per class by
+    /// default (torchvision <c>batched_nms</c>, ultralytics <c>agnostic=False</c>), across classes when asked.
+    /// </summary>
+    /// <param name="detections">Candidate detections of one image.</param>
+    /// <param name="iouThreshold">IoU above which the lower-scored box is suppressed.</param>
+    /// <returns>The kept detections, highest confidence first.</returns>
+    private protected List<Detection<T>> ApplyNms(List<Detection<T>> detections, double iouThreshold)
+    {
+        var nms = _postProcessNms;
+        return Options.AgnosticNms ? nms.Apply(detections, iouThreshold) : nms.ApplyClassAware(detections, iouThreshold);
+    }
+
+    private readonly NMS<T> _postProcessNms = new NMS<T>();
 
     /// <summary>
     /// Loads pre-trained weights from a file or URL.
@@ -535,8 +565,16 @@ public abstract partial class ObjectDetectorBase<T> : VisionTaskModelBase<T>
     public override Tensor<T> Predict(Tensor<T> input)
     {
         NoteResolvedInput(input);
-        return CvTensorOps<T>.ConcatenateOutputs(Forward(input));
+        return ForwardHandlesOneImage
+            ? CvTensorOps<T>.ConcatenateOutputsPerImage(input, Forward)
+            : CvTensorOps<T>.ConcatenateOutputs(Forward(input));
     }
+
+    /// <summary>
+    /// True for a detector whose <see cref="Forward"/> handles one image (a two-stage RoI head), so
+    /// <see cref="Predict"/> runs it per image and returns one row per image.
+    /// </summary>
+    internal virtual bool ForwardHandlesOneImage => false;
 
     #endregion
 

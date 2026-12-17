@@ -64,7 +64,6 @@ public partial class CascadeRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingM
     private readonly int _roiOutputSize;
     private readonly int _numStages;
     private readonly double[] _iouThresholds;
-    private readonly NMS<T> _nms;
 
     /// <inheritdoc/>
     public override string Name => $"Cascade-RCNN-{Options.Size}";
@@ -102,7 +101,6 @@ public partial class CascadeRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingM
             _stages.Add(new CascadeStage<T>(roiFeatureSize, 1024, options.NumClasses + 1));
         }
 
-        _nms = new NMS<T>();
         _detectionLoss = new AiDotNet.ComputerVision.Detection.Losses.TwoStageDetectionLoss<T>(options.NumClasses, numStages,
             options.TwoStageLoss ?? ReferenceLossOptions(numStages));
     }
@@ -154,6 +152,9 @@ public partial class CascadeRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingM
     protected override IReadOnlyCollection<int> DataOutputIndices => ReceivedBoxesOutput;
 
     private static readonly int[] ReceivedBoxesOutput = { 2 };
+
+    /// <summary>The RoI head classifies one image's proposals, so Predict runs the forward per image (#2988).</summary>
+    internal override bool ForwardHandlesOneImage => true;
 
     /// <inheritdoc/>
     protected override List<Tensor<T>> Forward(Tensor<T> input)
@@ -439,7 +440,7 @@ public partial class CascadeRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingM
         }
 
         // Apply NMS
-        var nmsResults = _nms.Apply(candidateDetections, nmsThreshold);
+        var nmsResults = ApplyNms(candidateDetections, nmsThreshold);
 
         if (nmsResults.Count > Options.MaxDetections)
         {
@@ -464,6 +465,9 @@ public partial class CascadeRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingM
     public override Task LoadWeightsAsync(string pathOrUrl, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        // A fresh instance sizes its shape-deferred head/neck weights on the probe first, as Deserialize does,
+        // so the values read below land in the layers the first prediction uses.
+        EnsureDeferredShapesResolved();
 
         using var stream = File.OpenRead(pathOrUrl);
         using var reader = new BinaryReader(stream);

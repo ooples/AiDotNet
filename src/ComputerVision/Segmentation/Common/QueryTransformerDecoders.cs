@@ -579,9 +579,11 @@ internal static class Mask2FormerTransformerDecoder
     }
 
     /// <summary>
-    /// DETR/Mask2Former's 2-D sine positional encoding <c>[h * w, d]</c> (<c>PositionEmbeddingSine</c>, normalize=True,
-    /// scale 2 pi, temperature 10000): the first <c>d / 2</c> channels encode the row, the rest the column, alternating
-    /// sin and cos. An odd <paramref name="d"/> keeps the first <paramref name="d"/> of <c>2 ceil(d / 2)</c> channels.
+    /// Mask2Former's 2-D sine positional encoding <c>[h * w, d]</c> (<c>mask2former/modeling/transformer_decoder/
+    /// position_encoding.py</c>, <c>PositionEmbeddingSine</c>, normalize=True, scale 2 pi, temperature 10000): the first
+    /// <c>d / 2</c> channels encode the row, the rest the column, alternating sin and cos. Unlike DETR's
+    /// <c>(y + 1) / H</c>, Mask2Former normalizes with <c>(y_embed - 0.5) / (y_embed[-1] + eps)</c>, i.e.
+    /// <c>(y + 0.5) / (H + eps)</c>, so pretrained Mask2Former / ODISE decoders see their training positions. An odd <paramref name="d"/> keeps the first <paramref name="d"/> of <c>2 ceil(d / 2)</c> channels.
     /// </summary>
     internal static Tensor<T> SinePositionEmbedding<T>(int d, int height, int width)
     {
@@ -592,8 +594,8 @@ internal static class Mask2FormerTransformerDecoder
         {
             for (int x = 0; x < width; x++)
             {
-                double yEmbed = (y + 1) / (height + eps) * scale;
-                double xEmbed = (x + 1) / (width + eps) * scale;
+                double yEmbed = (y + 1 - 0.5) / (height + eps) * scale;
+                double xEmbed = (x + 1 - 0.5) / (width + eps) * scale;
                 int row = (y * width + x) * d;
                 for (int c = 0; c < d; c++)
                 {

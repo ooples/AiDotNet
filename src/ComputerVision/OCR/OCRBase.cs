@@ -325,7 +325,7 @@ public abstract class OCRBase<T> : VisionTaskModelBase<T>, AiDotNet.Interfaces.I
 
         // Maintain aspect ratio
         int targetW = (int)Math.Round((double)srcW / srcH * targetH);
-        targetW = Math.Min(targetW, Options.MaxRecognitionWidth);
+        targetW = Math.Max(1, Math.Min(targetW, Options.MaxRecognitionWidth));
 
         // Resize
         var resized = ResizeBilinear(crop, targetH, targetW);
@@ -337,7 +337,29 @@ public abstract class OCRBase<T> : VisionTaskModelBase<T>, AiDotNet.Interfaces.I
             resized[i] = NumOps.FromDouble(val * 2.0 - 1.0);
         }
 
-        return resized;
+        // A recognizer's CNN halves the width several times, so a crop narrower than about a quarter of its height
+        // cannot pass through it. Pad narrow crops on the right to a square (RecognitionHeight wide), replicating the
+        // last column as the reference CRNN pipelines do (clovaai deep-text-recognition-benchmark, NormalizePAD).
+        int minWidth = Math.Min(targetH, Options.MaxRecognitionWidth);
+        return targetW >= minWidth ? resized : PadWidthReplicate(resized, minWidth);
+    }
+
+    /// <summary>Pads <c>[N, C, H, W]</c> on the right to <paramref name="width"/> by repeating the last column.</summary>
+    internal static Tensor<T> PadWidthReplicate(Tensor<T> input, int width)
+    {
+        int n = input.Shape[0], c = input.Shape[1], h = input.Shape[2], w = input.Shape[3];
+        var output = new Tensor<T>(new[] { n, c, h, width });
+        var src = input.AsSpan();
+        var dst = output.AsWritableSpan();
+        for (int row = 0; row < n * c * h; row++)
+        {
+            var srcRow = src.Slice(row * w, w);
+            var dstRow = dst.Slice(row * width, width);
+            srcRow.CopyTo(dstRow);
+            dstRow.Slice(w).Fill(srcRow[w - 1]);
+        }
+
+        return output;
     }
 
     /// <summary>
