@@ -237,6 +237,60 @@ public class SyntheticSchemaAndRowwiseFixTests
                 Assert.Equal(a[i, j], b[i, j]);
     }
 
+    private static TabLLMGenGenerator<double> SmallTabLLMGen() =>
+        new(Architecture(3), new TabLLMGenOptions<double>
+        {
+            Seed = 42, EmbeddingDimension = 16, NumHeads = 2, NumLayers = 1, FeedForwardDimension = 32,
+            BatchSize = 50, NumBins = 20, LearningRate = 1e-2, Temperature = 1.0, DropoutRate = 0.0,
+            SchemaTokensPerColumn = 2,
+        });
+
+    /// <summary>
+    /// TabLLMGen's Fit tokenized the rows and then ran an empty training loop, so Generate sampled from the random
+    /// initial network. It now trains the causal transformer on the teacher-forced next-token cross entropy of the
+    /// value tokens (GReaT, Borisov et al. 2023), whose minimizer is the data distribution: column 0 uniform over
+    /// {0, 1, 2} and column 1 equal to column 0.
+    /// </summary>
+    [Fact(Timeout = 300000)]
+    public async System.Threading.Tasks.Task TabLLMGen_LearnsTheMarginalAndTheDependencyOnEarlierColumns()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var (data, columns) = CopyTable();
+        var generator = SmallTabLLMGen();
+        generator.Fit(data, columns, 40);
+        var generated = generator.Generate(300);
+
+        int agree = 0;
+        var counts = new int[3];
+        for (int i = 0; i < generated.Rows; i++)
+        {
+            Assert.Contains(generated[i, 0], new[] { 0.0, 1.0, 2.0 });
+            counts[(int)generated[i, 0]]++;
+            if (generated[i, 1] == generated[i, 0]) agree++;
+        }
+
+        foreach (int count in counts) Assert.InRange(count / 300.0, 0.2, 0.47);
+        Assert.True(agree >= 0.8 * generated.Rows, $"column 1 matched column 0 in only {agree} of {generated.Rows} rows");
+        AssertDiscreteColumn(generated, 2, 0, 10);
+    }
+
+    [Fact(Timeout = 300000)]
+    public async System.Threading.Tasks.Task TabLLMGen_SameSeed_GivesTheSameRows()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var (data, columns) = CopyTable();
+        var first = SmallTabLLMGen();
+        first.Fit(data, columns, 3);
+        var second = SmallTabLLMGen();
+        second.Fit(data, columns, 3);
+
+        var a = first.Generate(50);
+        var b = second.Generate(50);
+        for (int i = 0; i < a.Rows; i++)
+            for (int j = 0; j < a.Columns; j++)
+                Assert.Equal(a[i, j], b[i, j]);
+    }
+
     public static IEnumerable<object[]> RowwiseGenerators()
     {
         yield return new object[] { "AutoDiffTab" };
