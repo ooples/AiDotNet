@@ -115,8 +115,7 @@ public partial class FinBERT<T> : FinancialBertModelBase<T>
         Options = _options;
         _options.Validate();
         _optimizer = optimizer
-            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-            ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
+            ?? CreateRecipeOptimizer();
         InitializeLayers();
     }
 
@@ -139,8 +138,7 @@ public partial class FinBERT<T> : FinancialBertModelBase<T>
         Options = _options;
         _options.Validate();
         _optimizer = optimizer
-            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-            ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
+            ?? CreateRecipeOptimizer();
         InitializeLayers();
     }
 

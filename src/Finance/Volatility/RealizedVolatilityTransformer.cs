@@ -127,14 +127,7 @@ public partial class RealizedVolatilityTransformer<T> : FinancialModelBase<T>, I
 
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
         _optimizer = optimizer
-            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-            ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(
-            this,
-            new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
-            {
-                InitialLearningRate = _options.LearningRate,
-                UseAMSGrad = false,
-            });
+            ?? CreateRecipeOptimizer(_options.LearningRate);
 
         InitializeLayers();
     }
@@ -170,14 +163,7 @@ public partial class RealizedVolatilityTransformer<T> : FinancialModelBase<T>, I
 
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
         _optimizer = optimizer
-            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-            ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(
-            this,
-            new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
-            {
-                InitialLearningRate = _options.LearningRate,
-                UseAMSGrad = false,
-            });
+            ?? CreateRecipeOptimizer(_options.LearningRate);
 
         InitializeLayers();
     }
