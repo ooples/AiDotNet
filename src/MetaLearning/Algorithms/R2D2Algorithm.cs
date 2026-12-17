@@ -134,6 +134,9 @@ public partial class R2D2Algorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
     /// </remarks>
     private double _lambda;
 
+    /// <inheritdoc/>
+    public override MetaLearningAlgorithmType AlgorithmType => MetaLearningAlgorithmType.R2D2;
+
     /// <summary>
     /// Trains the embedding network through the ridge-regression head (Bertinetto et al. 2019): each episode solves
     /// the ridge problem on its support embeddings, scores its queries with <c>alpha * Q W + beta</c>, and
