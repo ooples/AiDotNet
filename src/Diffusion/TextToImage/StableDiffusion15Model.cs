@@ -367,7 +367,7 @@ public partial class StableDiffusion15Model<T> : LatentDiffusionModelBase<T>
             baseChannels: PredictorSize.BaseChannels ?? 320,
             channelMultipliers: [1, 2, 4, 4],
             numResBlocks: PredictorSize.NumResBlocks ?? 2,
-            attentionResolutions: [1, 2, 3],
+            attentionResolutions: [4, 2, 1],
             contextDim: SD15_CROSS_ATTENTION_DIM,
             seed: seed,
             numHeads: PredictorSize.NumHeads ?? 8);

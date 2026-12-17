@@ -190,7 +190,7 @@ public partial class DDPMModel<T> : DiffusionModelBase<T>
             baseChannels: PredictorSize.BaseChannels ?? 128,
             channelMultipliers: [1, 2, 2, 2],
             numResBlocks: PredictorSize.NumResBlocks ?? 2,
-            attentionResolutions: [1],  // Attention at 16×16 (after first downsample)
+            attentionResolutions: [2],  // Attention at 16×16 (downsampling factor 2)
             contextDim: 0,  // No cross-attention (unconditional DDPM)
             numHeads: PredictorSize.NumHeads ?? 4,
             inputHeight: imageSize,
