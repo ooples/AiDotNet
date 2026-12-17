@@ -333,7 +333,11 @@ internal static class MaskSetPredictionLoss
             var matchedLogProbability = engine.ReduceSum(
                 engine.TensorMultiply(engine.TensorMatMul(querySelect, logProbability), classSelect), new[] { 1 }, false); // [P]
             var matchedProbability = engine.TensorExp(matchedLogProbability);
-            var softMasks = engine.TensorSoftmax(logits, 0);
+            // Both normalizations run over the clusters (axis 0 of [N, HW]). They are taken over the last axis of the
+            // transposed logits instead, where the engine's softmax walks contiguous rows; over axis 0 it strode the
+            // whole [N, HW] block once per pixel, which was a third of a kMaX-DeepLab training step (#1622).
+            var logitsByPixel = engine.TensorTranspose(logits);                                                // [HW, N]
+            var softMasks = engine.TensorTranspose(engine.TensorSoftmax(logitsByPixel, 1));                   // [N, HW]
             var dice = Dice(engine.TensorMatMul(querySelect, softMasks), y, 0.0, DiceEpsilon);                                   // [P]
             var positive = engine.TensorDivide(engine.ReduceSum(engine.TensorNegate(engine.TensorAdd(
                 engine.TensorMultiply(engine.StopGradient(matchedProbability), dice),
@@ -354,7 +358,7 @@ internal static class MaskSetPredictionLoss
             // Counted in int: the 0/1 sum in T stops at 2048 in Half.
             int coveredPixels = Math.Max(1, engine.TensorSum(y.Cast<int>()));
             var maskId = engine.TensorNegate(
-                WideMean(engine.TensorMultiply(pixelTarget, engine.TensorLogSoftmax(logits, 0)), coveredPixels));
+                WideMean(engine.TensorMultiply(pixelTarget, engine.TensorTranspose(engine.TensorLogSoftmax(logitsByPixel, 1))), coveredPixels));
 
             imageLoss = engine.TensorAdd(
                 engine.TensorMultiplyScalar(panopticQuality, panopticQualityWeight),
