@@ -378,11 +378,13 @@ public partial class GriffinLim<T>
     {
         var phase = new Tensor<T>(new[] { numFrames, numFreqs });
 
-        for (int i = 0; i < phase.Data.Length; i++)
+        var values = new double[phase.Data.Length];
+        for (int i = 0; i < values.Length; i++)
         {
-            double randomPhase = (_random.NextDouble() * 2.0 - 1.0) * Math.PI;
-            phase.Data.Span[i] = NumOps.FromDouble(randomPhase);
+            values[i] = (_random.NextDouble() * 2.0 - 1.0) * Math.PI;
         }
+
+        ConversionsHelper.FromDoubles<T>(values, phase.Data.Span);
 
         return phase;
     }

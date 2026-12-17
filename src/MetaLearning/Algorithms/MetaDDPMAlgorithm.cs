@@ -67,12 +67,9 @@ public partial class MetaDDPMAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
 
     private readonly MetaDDPMOptions<T, TInput, TOutput> _algoOptions;
 
-    private readonly Vector<T> _betas;
-    private readonly Vector<T> _alphas;
     private readonly Vector<T> _alphasCumprod;
     private readonly Vector<T> _sqrtAlphasCumprod;
     private readonly Vector<T> _sqrtOneMinusAlphasCumprod;
-    private readonly Vector<T> _posteriorVariance;
 
     /// <summary>Denoiser (noise predictor) parameters.</summary>
     [AiDotNet.Attributes.TrainableParameter]
@@ -125,19 +122,9 @@ public partial class MetaDDPMAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
         var alphas = Engine.TensorSubtract(ones, betas);
         var alphasCumprod = Engine.TensorCumProd(alphas, 0);
         var oneMinusCumprod = Engine.TensorSubtract(ones, alphasCumprod);
-        _betas = betas.ToVector();
-        _alphas = alphas.ToVector();
         _alphasCumprod = alphasCumprod.ToVector();
         _sqrtAlphasCumprod = Engine.TensorSqrt(alphasCumprod).ToVector();
         _sqrtOneMinusAlphasCumprod = Engine.TensorSqrt(oneMinusCumprod).ToVector();
-
-        // Posterior variance: β̃_t = β_t * (1 - ᾱ_{t-1}) / (1 - ᾱ_t), and 0 at t = 0 (where 1 - ᾱ_{-1} is taken as 0)
-        var oneMinusPrevious = _numTimesteps == 1
-            ? new Vector<T>(1)
-            : Vector<T>.Concatenate(new Vector<T>(1), oneMinusCumprod.ToVector().GetSubVector(0, _numTimesteps - 1));
-        _posteriorVariance = Engine.Divide(
-            Engine.Multiply(_betas, oneMinusPrevious),
-            Engine.Add(oneMinusCumprod.ToVector(), Engine.Fill(_numTimesteps, NumOps.FromDouble(1e-10))));
 
         SizeForMetaModel();
     }
@@ -254,42 +241,26 @@ public partial class MetaDDPMAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
     }
 
     /// <summary>
-    /// Full DDPM sampling (reverse process) with standard variance.
+    /// Strided DDPM sampling (reverse process): timesteps T-1, T-1-s, ... with the respaced coefficients and posterior
+    /// variance of each jump, and no noise after the last jump (<see cref="RespacedDiffusion{T}"/>).
     /// </summary>
+    /// <remarks>
+    /// Each jump of s steps used the single-step beta_t, alpha_t and posterior variance and added noise after the last
+    /// jump too, so even a perfect noise predictor left about 48% of the starting noise in the sample (#3034).
+    /// </remarks>
     private Vector<T> SampleDDPM(Vector<T> condition, int numSteps)
     {
         var wt = SampleGaussian(_compressedDim);
-        int stepSize = Math.Max(1, _numTimesteps / Math.Max(numSteps, 1));
+        int stepSize = RespacedDiffusion<T>.Stride(_numTimesteps, numSteps);
 
-        for (int step = _numTimesteps - 1; step >= 0; step -= stepSize)
+        for (int t = _numTimesteps - 1; t >= 0; t -= stepSize)
         {
-            int t = step;
             var predictedNoise = PredictNoise(wt, condition, t, useEma: true);
-            wt = PosteriorStep(wt, predictedNoise, t);
+            wt = RespacedDiffusion<T>.Step(wt, predictedNoise, _alphasCumprod, t, stepSize, posteriorVariance: true,
+                SampleGaussian);
         }
 
         return wt;
-    }
-
-    /// <summary>
-    /// The posterior mean μ_θ = (1/√α_t)(w_t - β_t/(√(1-ᾱ_t) + 1e-10) * ε_θ), plus √β̃_t z for t &gt; 0.
-    /// </summary>
-    private Vector<T> PosteriorStep(Vector<T> wt, Vector<T> predictedNoise, int t)
-    {
-        T sqrtAlpha = NumOps.Sqrt(_alphas[t]);
-        T betaOverSqrt = NumOps.Divide(_betas[t], NumOps.Add(_sqrtOneMinusAlphasCumprod[t], NumOps.FromDouble(1e-10)));
-
-        var next = Engine.Divide(Engine.Subtract(wt, Engine.Multiply(predictedNoise, betaOverSqrt)), sqrtAlpha);
-
-        // Add noise with posterior variance (except at t=0)
-        if (t > 0)
-        {
-            T sigma = NumOps.Sqrt(_posteriorVariance[t]);
-            var z = SampleGaussian(_compressedDim);
-            next = Engine.Add(next, Engine.Multiply(z, sigma));
-        }
-
-        return next;
     }
 
     private Vector<T> ComputeTargetDelta(Vector<T> baseParams, IMetaLearningTask<T, TInput, TOutput> task)

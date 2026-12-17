@@ -110,8 +110,10 @@ internal sealed class CodecMelScale<T>
         _stft = new FramedComplexStft<T>(engine, fftSize, hopSize, fftSize, normalized);
         var fb = CodecSignal.HtkMelFilterbank(_stft.Bins, fMin, fMax ?? sampleRate / 2.0, mels, sampleRate);
         _filterbank = new Tensor<T>(new[] { _stft.Bins, mels });
+        var weights = new double[_stft.Bins * mels];
         for (int k = 0; k < _stft.Bins; k++)
-            for (int m = 0; m < mels; m++) _filterbank[k, m] = ops.FromDouble(fb[k, m]);
+            for (int m = 0; m < mels; m++) weights[k * mels + m] = fb[k, m];
+        ConversionsHelper.FromDoubles<T>(weights, _filterbank.AsWritableSpan());
     }
 
     /// <summary>The mel power spectrogram <c>[frames, mels]</c> of <paramref name="audio"/> <c>[samples]</c>.</summary>

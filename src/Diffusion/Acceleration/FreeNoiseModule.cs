@@ -108,10 +108,18 @@ public class FreeNoiseModule<T>
 
         // Fill base window with random noise
         int baseElements = Math.Min(targetFrames, _windowSize) * elementsPerFrame;
+        var noiseSpan = noise.AsWritableSpan();
+        var baseDraws = new double[baseElements];
         for (int i = 0; i < baseElements; i++)
         {
-            noise[i] = NumOps.FromDouble(SampleGaussian());
+            baseDraws[i] = SampleGaussian();
         }
+
+        ConversionsHelper.FromDoubles<T>(baseDraws, noiseSpan.Slice(0, baseElements));
+
+        // The base window as stored in T: the extended frames blend these rounded values.
+        var storedBase = ConversionsHelper.ToDoubles<T>(noiseSpan.Slice(0, baseElements));
+        var blendedFrame = new double[elementsPerFrame];
 
         // For extended frames, use stride-shifted noise from the base window.
         // Each stride-length block maps to a shifted region of the base noise,
@@ -127,11 +135,12 @@ public class FreeNoiseModule<T>
 
             for (int j = 0; j < elementsPerFrame; j++)
             {
-                double baseVal = NumOps.ToDouble(noise[sourceOffset + j]);
+                double baseVal = storedBase[sourceOffset + j];
                 double freshVal = SampleGaussian();
-                double blended = _blendRatio * baseVal + (1.0 - _blendRatio) * freshVal;
-                noise[frameOffset + j] = NumOps.FromDouble(blended);
+                blendedFrame[j] = _blendRatio * baseVal + (1.0 - _blendRatio) * freshVal;
             }
+
+            ConversionsHelper.FromDoubles<T>(blendedFrame, noiseSpan.Slice(frameOffset, elementsPerFrame));
         }
 
         _baseNoise = noise;

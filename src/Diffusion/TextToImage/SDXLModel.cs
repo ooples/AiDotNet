@@ -1396,10 +1396,7 @@ public class SDXLRefiner<T>
         var noise = new Tensor<T>(shape);
         var span = noise.AsWritableSpan();
 
-        for (int i = 0; i < span.Length; i++)
-        {
-            span[i] = NumOps.FromDouble(rng.NextGaussian());
-        }
+        SeededNoiseTensors.WriteNextGaussian(span, rng);
 
         return noise;
     }

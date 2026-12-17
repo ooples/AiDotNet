@@ -74,19 +74,29 @@ public class DFedAvgMProtocol<T> : Infrastructure.FederatedLearningComponentBase
         }
         var averaged = new Dictionary<string, T[]>(currentModel.Count);
 
+        // Each neighbor's normalized mixing weight, converted to T once for all layers.
+        var neighborIds = mixingWeights.Keys.ToArray();
+        var normalizedWeights = new double[neighborIds.Length];
+        for (int k = 0; k < neighborIds.Length; k++)
+        {
+            normalizedWeights[k] = mixingWeights[neighborIds[k]] / totalWeight;
+        }
+
+        var neighborWeights = ConversionsHelper.FromDoubles<T>(normalizedWeights);
+
         foreach (var layerName in layerNames)
         {
             var result = new T[currentModel[layerName].Length];
             Vector<T>.Wrap(result).Fill(NumOps.Zero);
 
-            foreach (var (neighborId, nw) in mixingWeights)
+            for (int k = 0; k < neighborIds.Length; k++)
             {
-                if (!neighborModels.TryGetValue(neighborId, out var neighborModel))
+                if (!neighborModels.TryGetValue(neighborIds[k], out var neighborModel))
                 {
                     continue;
                 }
 
-                var w = NumOps.FromDouble(nw / totalWeight);
+                var w = neighborWeights[k];
                 var np = neighborModel[layerName];
                 Engine.Add(Vector<T>.Wrap(result), Engine.Multiply(Vector<T>.Wrap(np, 0, result.Length), w))
                     .AsSpan().CopyTo(result);
