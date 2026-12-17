@@ -321,11 +321,14 @@ public partial class MemoryNetwork<T> : SequenceModelLayoutBase<T>
         // Convert memory matrix to tensor for memory-augmented layers
         var memoryTensor = Tensor<T>.FromMatrix(_memory);
 
-        // Flow through all layers sequentially
-        Tensor<T> current = input;
+        // The sentence encoder (the layers before the first memory operation) turns the question into one query
+        // vector, so the network gives one answer per question.
+        int firstMemoryLayer = FirstMemoryLayerIndex();
+        Tensor<T> current = firstMemoryLayer > 0 ? EncodeSentence(input, firstMemoryLayer) : input;
 
-        foreach (var layer in Layers)
+        for (int index = Math.Max(0, firstMemoryLayer); index < Layers.Count; index++)
         {
+            var layer = Layers[index];
             if (layer is MemoryReadLayer<T> memoryReadLayer)
             {
                 // A custom architecture may start directly with a memory operation. The default
@@ -357,20 +360,42 @@ public partial class MemoryNetwork<T> : SequenceModelLayoutBase<T>
     }
 
     /// <summary>
-    /// Encodes the input using the input encoding layers.
+    /// The index of the first memory read or write layer, or -1 when the architecture has none.
     /// </summary>
-    /// <param name="input">The input tensor to encode.</param>
-    /// <returns>The encoded input tensor.</returns>
-    private Tensor<T> EncodeInput(Tensor<T> input)
+    private int FirstMemoryLayerIndex()
     {
-        // Use the first quarter of layers for input encoding
-        int encodingLayerCount = Layers.Count / 4;
-
-        Tensor<T> current = input;
-        for (int i = 0; i < encodingLayerCount; i++)
+        for (int i = 0; i < Layers.Count; i++)
         {
-            current = Layers[i].Forward(current);
+            if (Layers[i] is MemoryReadLayer<T> || Layers[i] is MemoryWriteLayer<T>)
+                return i;
         }
+
+        return -1;
+    }
+
+    /// <summary>
+    /// Encodes a sentence (a fact or a question) into one vector per sentence: the bag-of-words sum
+    /// <c>m = Σ_j A x_j</c> of its token embeddings (Sukhbaatar et al. 2015, Sec. 4.1).
+    /// </summary>
+    /// <param name="sentence">Token ids: <c>[L]</c> for one sentence or <c>[B, L]</c> for a batch.</param>
+    /// <param name="encoderLayerCount">How many leading layers form the encoder (those before the first memory layer).</param>
+    /// <returns>The sentence vectors, <c>[B, E]</c> (<c>[1, E]</c> for a single sentence).</returns>
+    /// <remarks>
+    /// When the encoder adds a feature axis (an embedding lookup turns <c>[L]</c> into <c>[L, E]</c>), the token axis
+    /// is summed out. An encoder that does not add an axis (a custom dense encoder over a feature vector) already
+    /// yields one vector per sentence and is used as is.
+    /// </remarks>
+    private Tensor<T> EncodeSentence(Tensor<T> sentence, int encoderLayerCount)
+    {
+        Tensor<T> current = sentence;
+        for (int i = 0; i < encoderLayerCount; i++)
+            current = Layers[i].Forward(current);
+
+        if (current.Rank == sentence.Rank + 1)
+            current = Engine.ReduceSum(current, new[] { sentence.Rank - 1 }, keepDims: false);
+
+        if (current.Rank == 1)
+            current = current.Reshape([1, current.Shape[0]]);
 
         return current;
     }
@@ -791,16 +816,31 @@ public partial class MemoryNetwork<T> : SequenceModelLayoutBase<T>
     /// </remarks>
     public void StoreFact(Tensor<T> fact)
     {
-        // Encode the fact
-        Tensor<T> encoded = EncodeInput(fact);
+        if (fact is null) throw new ArgumentNullException(nameof(fact));
+        int firstMemoryLayer = FirstMemoryLayerIndex();
+        if (firstMemoryLayer < 1)
+            throw new InvalidOperationException(
+                "StoreFact needs a sentence encoder (at least one layer before the first memory layer).");
 
-        // Write it to the least used slot: usage is each memory row's squared L2 norm (first on ties).
+        // One memory vector per fact: the bag-of-words sum of the fact's token embeddings. A [B, L] batch stores B facts.
+        Tensor<T> encoded = EncodeSentence(fact, firstMemoryLayer);
+        int count = Math.Min(_embeddingSize, encoded.Shape[1]);
+
+        // The slots are ranked once, before any write, from least to most used: usage is each memory row's squared L2
+        // norm, first on ties. The batch's facts take the slots in that order, each slot once, so a fact cannot land
+        // on a slot an earlier fact of the same batch just filled (a fact with a small norm would otherwise remain
+        // the least used row and be overwritten). Only a batch larger than the memory wraps around the ranking.
         var memory = Tensor<T>.FromMatrix(_memory);
-        var usage = Engine.ReduceSum(Engine.TensorMultiply(memory, memory), new[] { 1 }, false);
-        int leastUsedSlot = Engine.TensorArgMin(usage, 0).ToArray()[0];
-
-        // Store the encoded fact (overwrite)
-        WriteMemoryRow(leastUsedSlot, encoded, NumOps.Zero, NumOps.One, Math.Min(_embeddingSize, encoded.Shape[1]));
+        var usage = Engine.ReduceSum(Engine.TensorMultiply(memory, memory), new[] { 1 }, false).Cast<double>().ToArray();
+        var slotOrder = Enumerable.Range(0, usage.Length).OrderBy(slot => usage[slot]).ToArray();
+        if (slotOrder.Length == 0)
+            throw new InvalidOperationException("The memory has no slots to store a fact in.");
+        for (int row = 0; row < encoded.Shape[0]; row++)
+        {
+            WriteMemoryRow(slotOrder[row % slotOrder.Length],
+                Engine.TensorSlice(encoded, new[] { row, 0 }, new[] { 1, encoded.Shape[1] }),
+                NumOps.Zero, NumOps.One, count);
+        }
     }
 
     /// <summary>

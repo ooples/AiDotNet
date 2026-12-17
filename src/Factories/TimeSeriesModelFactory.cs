@@ -92,6 +92,37 @@ public class TimeSeriesModelFactory<T, TInput, TOutput>
     /// <returns>Model-specific options if conversion is needed, or the original options if already correct type.</returns>
     private static TimeSeriesRegressionOptions<T> ConvertToModelSpecificOptions(TimeSeriesModelType modelType, TimeSeriesRegressionOptions<T> options)
     {
+        var converted = ConvertStructuralOptions(modelType, options);
+        if (ReferenceEquals(converted, options))
+        {
+            return converted;
+        }
+
+        // The model-specific options above carry the structural settings each model maps in its own way. The settings
+        // every time series model shares are carried over as they are: dropping them made Trend, LossFunction,
+        // MaxPredictionAbsValue and the early-stopping settings silently do nothing for any model built from base
+        // options (TimeSeriesRegression's inner model, for one).
+        converted.Trend = options.Trend;
+        converted.LossFunction = options.LossFunction;
+        converted.MaxPredictionAbsValue = options.MaxPredictionAbsValue;
+        converted.MaxTrainingTimeSeconds = options.MaxTrainingTimeSeconds;
+        converted.UseEarlyStopping = options.UseEarlyStopping;
+        converted.EarlyStoppingPatience = options.EarlyStoppingPatience;
+        converted.EarlyStoppingMinDelta = options.EarlyStoppingMinDelta;
+        converted.Seed = options.Seed;
+
+        // ARIMA's deterministic part is its constant (the level, or the drift once differenced): Trend = None asks for
+        // no deterministic part at all.
+        if (converted is ARIMAOptions<T> arima && options.Trend == AiDotNet.Enums.AutoRegressiveTrend.None)
+        {
+            arima.FitIntercept = false;
+        }
+
+        return converted;
+    }
+
+    private static TimeSeriesRegressionOptions<T> ConvertStructuralOptions(TimeSeriesModelType modelType, TimeSeriesRegressionOptions<T> options)
+    {
         // If options is already the correct specific type, return as-is
         return modelType switch
         {

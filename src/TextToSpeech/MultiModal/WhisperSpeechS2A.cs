@@ -123,7 +123,9 @@ internal sealed class WhisperSpeechS2A<T>
         void Fill(BiasFreeLinearLayer<T> table, double std)
         {
             var values = table.Weights;
-            for (int i = 0; i < values.Length; i++) values[i] = NumOps.FromDouble(WhisperSpeechOps.TruncatedNormal(random, std));
+            var draws = new double[values.Length];
+            for (int i = 0; i < draws.Length; i++) draws[i] = WhisperSpeechOps.TruncatedNormal(random, std);
+            ConversionsHelper.FromDoubles<T>(draws, values.AsWritableSpan());
             _engine.InvalidatePersistentTensor(values);
         }
         // Drawn straight into the layer, weights then biases, as the release draws them.
@@ -172,7 +174,8 @@ internal sealed class WhisperSpeechS2A<T>
         x = EncoderNorm.Forward(x);
         // F.normalize(speaker): x / max(‖x‖, 1e-12).
         var s = _engine.Reshape(speaker, new[] { 1, c.SpeakerWidth });
-        double norm = Math.Sqrt(Enumerable.Range(0, c.SpeakerWidth).Sum(i => Math.Pow(NumOps.ToDouble(s[0, i]), 2)));
+        var speakerValues = ConversionsHelper.ToDoubles<T>(s.ToArray());
+        double norm = Math.Sqrt(Enumerable.Range(0, c.SpeakerWidth).Sum(i => Math.Pow(speakerValues[i], 2)));
         s = _engine.TensorMultiplyScalar(s, NumOps.FromDouble(1.0 / Math.Max(norm, 1e-12)));
         var condition = SpeakerToHidden is not null ? SpeakerToHidden.Forward(s) : s;
         if (c.Conditioned)
@@ -243,9 +246,11 @@ internal sealed class WhisperSpeechS2A<T>
             var rows = _engine.Reshape(_engine.TensorSlice(logits, new[] { q, 0, 0 }, new[] { 1, n - 1, vocabulary }), new[] { n - 1, vocabulary });
             var log = _engine.TensorLogSoftmax(rows, axis: 1);
             int scored = Enumerable.Range(1, n - 1).Count(t => acoustic[q][t] != c.AcousticCodes);
-            var picks = new Tensor<T>(log._shape);
+            var pickValues = new T[(n - 1) * vocabulary];
+            var weight = NumOps.FromDouble(-1.0 / Math.Max(1, scored));
             for (int t = 1; t < n; t++)
-                if (acoustic[q][t] != c.AcousticCodes) picks[t - 1, acoustic[q][t]] = NumOps.FromDouble(-1.0 / Math.Max(1, scored));
+                if (acoustic[q][t] != c.AcousticCodes) pickValues[(t - 1) * vocabulary + acoustic[q][t]] = weight;
+            var picks = new Tensor<T>(pickValues, log._shape);
             var term = _engine.ReduceSum(_engine.TensorMultiply(log, picks), new[] { 0, 1 }, false);
             total = total is null ? term : _engine.TensorAdd(total, term);
         }
@@ -288,8 +293,8 @@ internal sealed class WhisperSpeechS2A<T>
             var result = new int[c.Quantizers];
             for (int q = 0; q < c.Quantizers; q++)
             {
-                var row = new double[vocabulary];
-                for (int v = 0; v < vocabulary; v++) row[v] = NumOps.ToDouble(logits[q, last, v]) / Math.Max(temperature, 1e-5);
+                var row = ConversionsHelper.ToDoubles<T>(_engine.TensorSlice(logits, new[] { q, last, 0 }, new[] { 1, 1, vocabulary }).ToArray());
+                for (int v = 0; v < vocabulary; v++) row[v] /= Math.Max(temperature, 1e-5);
                 if (topK is int k && k < vocabulary)
                 {
                     double pivot = row.OrderByDescending(v => v).ElementAt(k - 1);

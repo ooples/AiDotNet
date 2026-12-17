@@ -130,11 +130,9 @@ public class GANDALFOptions<T> : RiskModelOptions<T>
     // GandalfGFLULayer always gates. Neither has an ungated path, and adding one would produce a
     // model that is not GANDALF while appearing to be one.
 
-    /// <summary>
-    /// Gets or sets the initialization scale for tree parameters.
-    /// </summary>
-    /// <value>The initialization scale, defaulting to 0.01.</value>
-    public double InitScale { get; set; } = 0.01;
+    // InitScale was declared here with a remark about scaling split and leaf initialization, but the GFLU backbone
+    // (GandalfGFLULayer) has no such parameters and never read it. The reference GANDALF (pytorch_tabular GFLUs)
+    // uses the default nn.Linear initialization with no gain option, so the option is deleted rather than wired.
 
     /// <summary>
     /// Gets or sets the weight decay for regularization.

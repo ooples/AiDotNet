@@ -143,42 +143,30 @@ public partial class DARTRegression<T> : AsyncDecisionTreeRegressionBase<T>
             // Fit new tree to residuals
             var newTree = FitTree(x, residuals, sampleIndices, featureIndices, 0);
 
-            // Compute normalization factor
-            T normFactor = ComputeNormalizationFactor(droppedIndices);
-            T lr = NumOps.FromDouble(_options.LearningRate);
-
-            // Update tree weights based on normalization
-            if (_options.Normalization == DARTNormalization.Tree)
+            // Normalize as the DART paper (Rashmi and Gilad-Bachrach 2015, section 2) and LightGBM do for Tree:
+            // the new tree approximates the k dropped trees together, so it gets lr / (k + 1) and every dropped tree
+            // is scaled by k / (k + 1). Forest follows XGBoost's normalize_type = "forest": the new tree gets
+            // lr / (1 + lr) and every dropped tree is scaled by 1 / (1 + lr). A round that drops nothing is plain
+            // boosting: the new tree gets lr.
+            int k = droppedIndices.Length;
+            double lr = _options.LearningRate;
+            double newWeight = lr;
+            if (k > 0)
             {
-                // Scale dropped trees
-                ScaleTreeWeights(droppedIndices, normFactor);
-                // New tree gets weight based on learning rate and norm factor
-                T newWeight = NumOps.Multiply(lr, normFactor);
-                _trees.Add(newTree);
-                _treeWeights.Add(newWeight);
-            }
-            else // Forest normalization
-            {
-                T droppedSum = droppedIndices.Length == 0
-                    ? NumOps.Zero
-                    : engine.Sum(RegressionEngineOps.Gather(new Vector<T>(_treeWeights), droppedIndices));
-                T forestNorm = NumOps.GreaterThan(droppedSum, NumOps.Zero)
-                    ? NumOps.Divide(droppedSum, NumOps.Add(droppedSum, lr))
-                    : NumOps.One;
-
-                ScaleTreeWeights(droppedIndices, forestNorm);
-
-                T newWeight = lr;
-                if (NumOps.GreaterThan(droppedSum, NumOps.Zero))
+                if (_options.Normalization == DARTNormalization.Tree)
                 {
-                    newWeight = NumOps.Multiply(
-                        NumOps.Divide(lr, NumOps.Add(droppedSum, lr)),
-                        droppedSum);
+                    ScaleTreeWeights(droppedIndices, NumOps.FromDouble(k / (k + 1.0)));
+                    newWeight = lr / (k + 1.0);
                 }
-
-                _trees.Add(newTree);
-                _treeWeights.Add(newWeight);
+                else
+                {
+                    ScaleTreeWeights(droppedIndices, NumOps.FromDouble(1.0 / (1.0 + lr)));
+                    newWeight = lr / (1.0 + lr);
+                }
             }
+
+            _trees.Add(newTree);
+            _treeWeights.Add(NumOps.FromDouble(newWeight));
         }
 
         await CalculateFeatureImportancesAsync(x.Columns).ConfigureAwait(false);
@@ -242,21 +230,29 @@ public partial class DARTRegression<T> : AsyncDecisionTreeRegressionBase<T>
     }
 
     /// <summary>
-    /// Selects trees to drop for this iteration.
+    /// Selects the trees to drop for this iteration.
     /// </summary>
+    /// <remarks>
+    /// The constant base prediction (tree 0) is never dropped, as XGBoost never drops its base score. Every other
+    /// tree is dropped independently with its drop probability, unless the whole round skips dropout, which happens
+    /// with probability <see cref="DARTOptions.SkipDropRate"/> (XGBoost and LightGBM skip_drop).
+    /// </remarks>
     private (int[] dropped, int[] kept) SelectDroppedTrees(int iteration)
     {
         var dropped = new List<int>();
-        var kept = new List<int>();
+        var kept = new List<int> { 0 };
 
-        // Skip dropout for first few iterations
         if (iteration < _options.SkipDropoutIterations || _trees.Count <= 1)
         {
             return ([], Enumerable.Range(0, _trees.Count).ToArray());
         }
 
-        // Apply dropout
-        for (int t = 0; t < _trees.Count; t++)
+        if (_options.SkipDropRate > 0 && _random.NextDouble() < _options.SkipDropRate)
+        {
+            return ([], Enumerable.Range(0, _trees.Count).ToArray());
+        }
+
+        for (int t = 1; t < _trees.Count; t++)
         {
             double dropProb = GetDropProbability(t);
 
@@ -270,10 +266,10 @@ public partial class DARTRegression<T> : AsyncDecisionTreeRegressionBase<T>
             }
         }
 
-        // OneDrop: ensure at least one tree is dropped
-        if (_options.OneDrop && dropped.Count == 0 && _trees.Count > 0)
+        // OneDrop: ensure at least one boosted tree is dropped
+        if (_options.OneDrop && dropped.Count == 0)
         {
-            int dropIdx = _random.Next(_trees.Count);
+            int dropIdx = 1 + _random.Next(_trees.Count - 1);
             dropped.Add(dropIdx);
             kept.Remove(dropIdx);
         }
@@ -288,7 +284,9 @@ public partial class DARTRegression<T> : AsyncDecisionTreeRegressionBase<T>
     {
         if (_options.DropoutMode == DARTDropoutMode.Weighted)
         {
-            T maxWeight = AiDotNetEngine.Current.TensorMaxValue(Tensor<T>.FromVector(new Vector<T>(_treeWeights)));
+            // The base prediction is never dropped, so only the boosted trees' weights set the scale.
+            T maxWeight = AiDotNetEngine.Current.TensorMaxValue(
+                Tensor<T>.FromVector(new Vector<T>(_treeWeights).GetSubVector(1, _treeWeights.Count - 1)));
             double maxW = NumOps.ToDouble(maxWeight);
             return maxW > 0 ? _options.DropoutRate * NumOps.ToDouble(_treeWeights[treeIndex]) / maxW : _options.DropoutRate;
         }
@@ -299,21 +297,6 @@ public partial class DARTRegression<T> : AsyncDecisionTreeRegressionBase<T>
             DARTDropoutMode.Age => _options.DropoutRate * (1.0 - (double)treeIndex / _trees.Count),
             _ => _options.DropoutRate
         };
-    }
-
-    /// <summary>
-    /// Computes normalization factor for dropout.
-    /// </summary>
-    private T ComputeNormalizationFactor(int[] droppedIndices)
-    {
-        if (droppedIndices.Length == 0)
-        {
-            return NumOps.One;
-        }
-
-        return NumOps.Divide(
-            NumOps.FromDouble(droppedIndices.Length),
-            NumOps.FromDouble(droppedIndices.Length + 1));
     }
 
     /// <summary>

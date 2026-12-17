@@ -498,9 +498,11 @@ public partial class StyleTTSZS<T> : TtsModelBase<T>, IEndToEndTts<T>
 
     private Tensor<T> Gaussian(int[] shape, Random random)
     {
-        var t = new Tensor<T>(shape);
-        for (int i = 0; i < t.Length; i++) t[i] = NumOps.FromDouble(StyleTts2StyleDiffusion<T>.Gaussian(random));
-        return t;
+        int count = 1;
+        foreach (int size in shape) count *= size;
+        var values = new double[count];
+        for (int i = 0; i < count; i++) values[i] = StyleTts2StyleDiffusion<T>.Gaussian(random);
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), shape);
     }
 
     // ---------------------------------------------------------------- pretrained components

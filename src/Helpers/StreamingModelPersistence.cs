@@ -164,6 +164,10 @@ internal static class StreamingModelPersistence
                     "This model file is encrypted. Load it with ModelLoader.Load and the license key it was saved with.");
             payloadStart = info.HeaderLength;
             payloadLength = info.PayloadLength;
+            using (var digestWindow = new PayloadWindowStream(file, payloadStart, payloadLength))
+            {
+                ModelFileHeader.VerifyPayloadDigest(info, digestWindow);
+            }
         }
         else if (allowHeaderless)
         {

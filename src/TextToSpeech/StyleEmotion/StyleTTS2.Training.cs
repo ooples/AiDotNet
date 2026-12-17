@@ -147,7 +147,7 @@ public partial class StyleTTS2<T>
     {
         int pad = _options.WavePadding, length = audio.Length;
         var wave = new Tensor<T>(new[] { length + 2 * pad });
-        for (int i = 0; i < length; i++) wave[pad + i] = audio[i];
+        audio.ToArray().AsSpan().CopyTo(wave.AsWritableSpan().Slice(pad, length));
         return wave;
     }
 
@@ -179,17 +179,18 @@ public partial class StyleTTS2<T>
 
     private Tensor<T> FromMatrix(double[,] m)
     {
-        var t = new Tensor<T>(new[] { m.GetLength(0), m.GetLength(1) });
-        for (int i = 0; i < m.GetLength(0); i++)
-            for (int j = 0; j < m.GetLength(1); j++) t[i, j] = NumOps.FromDouble(m[i, j]);
-        return t;
+        // A double[,] is stored row-major, the tensor's own order.
+        var flat = new double[m.Length];
+        Buffer.BlockCopy(m, 0, flat, 0, flat.Length * sizeof(double));
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(flat), new[] { m.GetLength(0), m.GetLength(1) });
     }
 
     private double[,] ToMatrix(Tensor<T> tensor)
     {
+        if (tensor.Rank != 2) throw new ArgumentException("Expected a matrix.", nameof(tensor));
         var m = new double[tensor.Shape[0], tensor.Shape[1]];
-        for (int i = 0; i < m.GetLength(0); i++)
-            for (int j = 0; j < m.GetLength(1); j++) m[i, j] = NumOps.ToDouble(tensor[i, j]);
+        var flat = ConversionsHelper.ToDoubles<T>(tensor.ToArray());
+        Buffer.BlockCopy(flat, 0, m, 0, flat.Length * sizeof(double));
         return m;
     }
 
@@ -307,8 +308,10 @@ public partial class StyleTTS2<T>
         if (!TmaActive) return Total((mel, o.MelLossWeight));
         int length = p.Ids.Length, tokens = o.VocabSize;
         var logits = Engine.TensorSlice(pass.Logits, new[] { 0, 0 }, new[] { length, tokens });
-        var selection = new Tensor<T>(new[] { length, tokens });
-        for (int i = 0; i < length; i++) selection[i, p.Ids[i]] = NumOps.FromDouble(-1.0 / length);
+        var selectionValues = new T[length * tokens];
+        T weight = NumOps.FromDouble(-1.0 / length);
+        for (int i = 0; i < length; i++) selectionValues[i * tokens + p.Ids[i]] = weight;
+        var selection = new Tensor<T>(selectionValues, new[] { length, tokens });
         var s2s = Engine.ReduceSum(Engine.TensorMultiply(Engine.TensorLogSoftmax(logits, axis: -1), selection), new[] { 0, 1 }, keepDims: false);
         var mono = Scaled(Losses.L1(pass.Soft, FromMatrix(pass.Hard)), 10.0);
         var slm = Losses.SlmFeatureMatching(SlmNetwork, p.Wave, pass.Wave);

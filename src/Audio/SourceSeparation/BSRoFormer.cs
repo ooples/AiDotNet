@@ -174,25 +174,7 @@ public partial class BSRoFormer<T> : AudioNeuralNetworkBase<T>, IMusicSourceSepa
     /// <inheritdoc />
     public Tensor<T> Remix(SourceSeparationResult<T> separationResult, IReadOnlyDictionary<string, double> sourceVolumes)
     {
-        int len = 0;
-        foreach (var s in separationResult.Sources.Values) { if (s.Length > len) len = s.Length; }
-        var output = new Tensor<T>([len]);
-        foreach (var kvp in separationResult.Sources)
-        {
-            double vol = sourceVolumes.TryGetValue(kvp.Key, out var v) ? v : 1.0;
-            if (kvp.Value.Length == output.Length && kvp.Value.Rank == output.Rank)
-            {
-                var scaled = Engine.TensorMultiplyScalar(kvp.Value, NumOps.FromDouble(vol));
-                output = Engine.TensorAdd(output, scaled);
-            }
-            else
-            {
-                T volT = NumOps.FromDouble(vol);
-                for (int i = 0; i < kvp.Value.Length && i < output.Length; i++)
-                    output[i] = NumOps.Add(output[i], NumOps.Multiply(kvp.Value[i], volT));
-            }
-        }
-        return output;
+        return AudioEngineOps.Remix(Engine, separationResult, sourceVolumes);
     }
 
     #endregion

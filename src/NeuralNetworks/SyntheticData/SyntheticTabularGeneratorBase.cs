@@ -106,7 +106,10 @@ public abstract class SyntheticTabularGeneratorBase<T> : ISyntheticTabularGenera
             throw new ArgumentOutOfRangeException(nameof(numSamples), "Number of samples must be positive.");
         }
 
-        return GenerateInternal(numSamples, conditionColumn, conditionValue);
+        // Discrete columns come back as integers inside the training range, whatever the subclass sampled
+        // (SDV rounds and clips integer columns the same way).
+        return SyntheticTensorOps<T>.RoundAndClipDiscreteColumns(
+            GenerateInternal(numSamples, conditionColumn, conditionValue), _columns);
     }
 
     /// <summary>

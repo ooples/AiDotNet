@@ -165,7 +165,7 @@ internal sealed class AudioPalmCore<T>
 
     // ---------------------------------------------------------------- audio tokens
 
-    private static double[] Doubles(Tensor<T> audio) => audio.ToArray().Select(v => Ops.ToDouble(v)).ToArray();
+    private static double[] Doubles(Tensor<T> audio) => ConversionsHelper.ToDoubles<T>(audio.ToArray());
 
     /// <summary>The embeddings <c>[frames, d]</c> k-means clusters: the w2v-BERT semantic block output (AudioLM's
     /// layer, not normalized, section 3.1) or the w2v-BERT 2.0 hidden state W2vBert2Layer.</summary>
@@ -186,9 +186,10 @@ internal sealed class AudioPalmCore<T>
         }
         int frames = hidden.Shape[hidden.Rank - 2], d = hidden.Shape[hidden.Rank - 1];
         hidden = _engine.Reshape(hidden, new[] { frames, d });
+        // A double[,] is stored row-major, the order of the [frames, d] states.
         var rows = new double[frames, d];
-        for (int t = 0; t < frames; t++)
-            for (int i = 0; i < d; i++) rows[t, i] = Ops.ToDouble(hidden[t, i]);
+        var values = ConversionsHelper.ToDoubles<T>(hidden.ToArray());
+        Buffer.BlockCopy(values, 0, rows, 0, frames * d * sizeof(double));
         return rows;
     }
 
@@ -201,16 +202,18 @@ internal sealed class AudioPalmCore<T>
         if (all.Count == 0) throw new ArgumentException("No recordings.", nameof(recordings));
         int d = all[0].GetLength(1), frames = all.Sum(r => r.GetLength(0)), row = 0;
         if (frames < _o.AudioTokens) throw new ArgumentException($"{frames} frames cannot form {_o.AudioTokens} clusters.", nameof(recordings));
-        var data = new Matrix<T>(frames, d);
+        var flat = new double[frames * d];
         foreach (var r in all)
             for (int t = 0; t < r.GetLength(0); t++, row++)
-                for (int i = 0; i < d; i++) data[row, i] = Ops.FromDouble(r[t, i]);
+                for (int i = 0; i < d; i++) flat[row * d + i] = r[t, i];
+        var data = new Matrix<T>(frames, d);
+        ConversionsHelper.FromDoubles<T>(flat, data.AsWritableSpan());
         var clusters = new KMeans<T>(new KMeansOptions<T> { NumClusters = _o.AudioTokens, Seed = _o.TrainingSeed });
         clusters.Train(data, new Vector<T>(data.Rows));
         var centers = clusters.ClusterCenters ?? throw new InvalidOperationException("k-means produced no centers.");
         var codebook = new double[centers.Rows, centers.Columns];
-        for (int k = 0; k < centers.Rows; k++)
-            for (int i = 0; i < centers.Columns; i++) codebook[k, i] = Ops.ToDouble(centers[k, i]);
+        var centerValues = ConversionsHelper.ToDoubles<T>(centers.AsSpan().Slice(0, centers.Rows * centers.Columns));
+        Buffer.BlockCopy(centerValues, 0, codebook, 0, centerValues.Length * sizeof(double));
         LoadSpeechTokenizerCodebook(codebook);
     }
 
@@ -233,9 +236,10 @@ internal sealed class AudioPalmCore<T>
         var values = Codebook.GetParameters();
         int k = _o.AudioTokens, d = _embeddingDim;
         var codebook = new double[k, d];
+        var stored = ConversionsHelper.ToDoubles<T>(values.AsSpan().Slice(0, k * d));
         bool fitted = false;
         for (int c = 0; c < k; c++)
-            for (int i = 0; i < d; i++) fitted |= (codebook[c, i] = Ops.ToDouble(values[c * d + i])) != 0;
+            for (int i = 0; i < d; i++) fitted |= (codebook[c, i] = stored[c * d + i]) != 0;
         if (!fitted) throw new InvalidOperationException("Fit (FitSpeechTokenizer) or set (LoadSpeechTokenizerCodebook) the codebook first.");
         var rows = Embeddings(recording);
         int frames = rows.GetLength(0);
@@ -298,9 +302,10 @@ internal sealed class AudioPalmCore<T>
         int vocabulary = Vocabulary, best = -1;
         double bestValue = double.NegativeInfinity;
         var values = new double[vocabulary];
+        var scores = ConversionsHelper.ToDoubles<T>(logits.ToArray());
         for (int id = 0; id < vocabulary; id++)
         {
-            values[id] = Allowed(id) ? Ops.ToDouble(logits.GetFlat(id)) : double.NegativeInfinity;
+            values[id] = Allowed(id) ? scores[id] : double.NegativeInfinity;
             if (values[id] > bestValue)
             {
                 bestValue = values[id];
@@ -341,9 +346,9 @@ internal sealed class AudioPalmCore<T>
         int samples = (int)Math.Round(_o.VoicePromptSeconds * _o.SampleRate);
         var source = Doubles(recording);
         if (source.Length == 0) throw new ArgumentException("The voice recording is empty.", nameof(recording));
-        var prompt = new Tensor<T>(new[] { samples });
-        for (int i = 0; i < samples; i++) prompt[i] = Ops.FromDouble(source[i % source.Length]);
-        return prompt;
+        var repeated = new double[samples];
+        for (int i = 0; i < samples; i++) repeated[i] = source[i % source.Length];
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(repeated), new[] { samples });
     }
 
     /// <summary>Renders audio token codes to a 16 kHz waveform, continuing the voice prompt of

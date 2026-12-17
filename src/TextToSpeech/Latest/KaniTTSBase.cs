@@ -236,9 +236,11 @@ public abstract partial class KaniTTSBase<T> : TtsModelBase<T>, ICodecTts<T>
     {
         if (tokens.Rank != 2 || tokens.Shape[0] != _options.Codebooks)
             throw new ArgumentException($"Codes are [{_options.Codebooks}, frames].", nameof(tokens));
-        var codes = new int[tokens.Shape[0], tokens.Shape[1]];
+        int frames = tokens.Shape[1];
+        var codes = new int[tokens.Shape[0], frames];
+        var values = ConversionsHelper.ToDoubles<T>(tokens.ToArray());
         for (int q = 0; q < codes.GetLength(0); q++)
-            for (int t = 0; t < codes.GetLength(1); t++) codes[q, t] = (int)Math.Round(NumOps.ToDouble(tokens[q, t]));
+            for (int t = 0; t < frames; t++) codes[q, t] = (int)Math.Round(values[q * frames + t]);
         return codes;
     }
 
@@ -247,9 +249,11 @@ public abstract partial class KaniTTSBase<T> : TtsModelBase<T>, ICodecTts<T>
     {
         if (tokens.Rank != 2 || tokens.Shape[1] != _options.Codebooks)
             throw new ArgumentException($"A sample's codec tokens are [frames, {_options.Codebooks}].", nameof(tokens));
-        var codes = new int[tokens.Shape[1], tokens.Shape[0]];
+        int books = tokens.Shape[1];
+        var codes = new int[books, tokens.Shape[0]];
+        var values = ConversionsHelper.ToDoubles<T>(tokens.ToArray());
         for (int t = 0; t < tokens.Shape[0]; t++)
-            for (int q = 0; q < tokens.Shape[1]; q++) codes[q, t] = (int)Math.Round(NumOps.ToDouble(tokens[t, q]));
+            for (int q = 0; q < books; q++) codes[q, t] = (int)Math.Round(values[t * books + q]);
         return codes;
     }
 
@@ -262,11 +266,11 @@ public abstract partial class KaniTTSBase<T> : TtsModelBase<T>, ICodecTts<T>
         if (!HasPaperLayers) return base.PreprocessText(text);
         var ids = Tokenizer.Encode(text);
         if (ids.Length == 0) throw new ArgumentException("The text has no tokens.", nameof(text));
-        return new Tensor<T>(new[] { ids.Length }, new Vector<T>(ids.Select(i => NumOps.FromDouble(i)).ToArray()));
+        return TtsIdTensors.From<T>(ids);
     }
 
     private string TextOf(Tensor<T> ids) =>
-        Tokenizer.Decode(ids.ToArray().Select(v => (int)Math.Round(NumOps.ToDouble(v))), skipSpecial: true);
+        Tokenizer.Decode(ConversionsHelper.ToDoubles<T>(ids.ToArray()).Select(v => (int)Math.Round(v)), skipSpecial: true);
 
     /// <summary>The prefix synthesis puts before the text ("prefix: text"): <see cref="Speaker"/>, or the voice's
     /// speaker's name; KaniTTS 2 puts a language tag there.</summary>
@@ -304,7 +308,7 @@ public abstract partial class KaniTTSBase<T> : TtsModelBase<T>, ICodecTts<T>
         if (IsOnnxMode && OnnxModel is not null) return OnnxModel.Run(input);
         if (!HasPaperLayers) return base.PredictCore(input);
         if (input.Length == 0) throw new ArgumentException("There is no text.", nameof(input));
-        if (input.ToArray().Any(v => NumOps.ToDouble(v) < 0 || NumOps.ToDouble(v) >= _options.TextVocabulary))
+        if (ConversionsHelper.ToDoubles<T>(input.ToArray()).Any(v => v < 0 || v >= _options.TextVocabulary))
             throw new ArgumentOutOfRangeException(nameof(input), $"Text ids lie in [0, {_options.TextVocabulary}).");
         var prompt = PromptIds(TextOf(input), SynthesisPrefix());
         var generated = Generate(prompt, AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.SamplingSeed), SynthesisSpeakerEmbedding());

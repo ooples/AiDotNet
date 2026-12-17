@@ -317,9 +317,12 @@ public partial class SpiritLM<T>
         int frames = Math.Min(codes.Length, Math.Max(1, _options.VocoderSegmentSize / hop));
         int start = random.Next(codes.Length - frames + 1);
         int[] Cut(int[] values) => values.Skip(start).Take(frames).ToArray();
-        var real = new Tensor<T>(new[] { frames * hop });
-        for (int i = 0; i < real.Length; i++)
-            real[i] = start * hop + i < recording.Length ? recording.GetFlat(start * hop + i) : Ops.Zero;
+        var realValues = new T[frames * hop];
+        realValues.AsSpan().Fill(Ops.Zero);
+        int available = Math.Max(0, Math.Min(realValues.Length, recording.Length - start * hop));
+        // Contiguous() is the tensor itself unless it is a view, so only the selected crop is copied.
+        if (available > 0) recording.Contiguous().AsSpan().Slice(start * hop, available).CopyTo(realValues);
+        var real = new Tensor<T>(realValues, new[] { frames * hop });
         return (Cut(codes), framePitch is null ? null : Cut(framePitch), frameStyle is null ? null : Cut(frameStyle), real);
     }
 

@@ -212,14 +212,18 @@ internal sealed class Wav2Vec2BertNetwork<T>
         Tensor<T>? keep = null, bias = null;
         if (mask is not null && mask.Any(m => !m))
         {
-            keep = new Tensor<T>(new[] { length, Configuration.HiddenSize });
-            bias = new Tensor<T>(new[] { 1, length, length });
+            int hiddenSize = Configuration.HiddenSize;
+            var keepValues = new T[length * hiddenSize];
+            var biasValues = new T[length * length];
             var blocked = NumOps.FromDouble(typeof(T) == typeof(float) ? float.MinValue : double.MinValue);
+            T one = NumOps.One, zero = NumOps.Zero;
             for (int r = 0; r < length; r++)
             {
-                for (int c = 0; c < Configuration.HiddenSize; c++) keep[r, c] = mask[r] ? NumOps.One : NumOps.Zero;
-                if (!mask[r]) for (int q = 0; q < length; q++) bias[0, q, r] = blocked;
+                keepValues.AsSpan(r * hiddenSize, hiddenSize).Fill(mask[r] ? one : zero);
+                if (!mask[r]) for (int q = 0; q < length; q++) biasValues[q * length + r] = blocked;
             }
+            keep = new Tensor<T>(keepValues, new[] { length, hiddenSize });
+            bias = new Tensor<T>(biasValues, new[] { 1, length, length });
             hidden = _engine.TensorMultiply(hidden, keep);
         }
         var distances = Distances(length);
@@ -237,11 +241,11 @@ internal sealed class Wav2Vec2BertNetwork<T>
     private Tensor<int> Distances(int length)
     {
         int left = Configuration.LeftMaxPositions, right = Configuration.RightMaxPositions, p = left + right + 1;
-        var index = new Tensor<int>(new[] { length * length });
+        var index = new int[length * length];
         for (int i = 0; i < length; i++)
             for (int j = 0; j < length; j++)
                 index[i * length + j] = i * p + Math.Min(Math.Max(j - i, -left), right) + left;
-        return index;
+        return new Tensor<int>(index, new[] { length * length });
     }
 
     private Tensor<T> Swish(Tensor<T> x) => _engine.TensorMultiply(x, _engine.Sigmoid(x));

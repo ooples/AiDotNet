@@ -100,7 +100,8 @@ public partial class GriffinLanguageModel<T> : TokenLanguageModelLayoutBase<T>
         {
             Layers.AddRange(LayerHelper<T>.CreateGriffinLayers(
                 _vocabSize, _modelDimension, _numLayers, _maxSeqLength,
-                _recurrenceDimension));
+                _recurrenceDimension, _options.NumHeads, _options.AttentionInterval,
+                _options.LocalAttentionWindowSize));
         }
     }
 
