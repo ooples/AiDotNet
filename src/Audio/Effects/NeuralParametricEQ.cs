@@ -217,14 +217,15 @@ public partial class NeuralParametricEQ<T> : AudioNeuralNetworkBase<T>, IAudioEn
 
         // Parse band parameters from network output
         var bands = new (double freq, double gainDb, double q)[numBands];
+        var paramValues = ConversionsHelper.ToDoubles<T>(eqParams.ToArray());
         for (int b = 0; b < numBands; b++)
         {
             int offset = b * paramsPerBand;
             if (offset + 2 < eqParams.Length)
             {
-                double freqNorm = NumOps.ToDouble(eqParams[offset]);
-                double gainNorm = NumOps.ToDouble(eqParams[offset + 1]);
-                double qNorm = NumOps.ToDouble(eqParams[offset + 2]);
+                double freqNorm = paramValues[offset];
+                double gainNorm = paramValues[offset + 1];
+                double qNorm = paramValues[offset + 2];
                 // Map normalized outputs to EQ parameter ranges, clamped to Nyquist
                 double nyquist = Math.Max(20.0, _options.SampleRate * 0.5);
                 double freq = Math.Min(20.0 * Math.Pow(1000.0, Math.Max(0, Math.Min(1, (freqNorm + 1) / 2.0))), nyquist * 0.95);
@@ -235,9 +236,7 @@ public partial class NeuralParametricEQ<T> : AudioNeuralNetworkBase<T>, IAudioEn
         }
 
         // Apply cascaded biquad peaking EQ filters
-        var result = new double[audio.Length];
-        for (int i = 0; i < audio.Length; i++)
-            result[i] = NumOps.ToDouble(audio[i]);
+        var result = ConversionsHelper.ToDoubles<T>(audio.ToArray());
 
         double sr = _options.SampleRate;
         foreach (var (freq, gainDb, q) in bands)
@@ -271,8 +270,9 @@ public partial class NeuralParametricEQ<T> : AudioNeuralNetworkBase<T>, IAudioEn
         }
 
         var output = new Tensor<T>([audio.Length]);
-        for (int i = 0; i < audio.Length; i++)
-            output[i] = NumOps.FromDouble(Math.Max(-1.0, Math.Min(1.0, result[i])));
+        for (int i = 0; i < result.Length; i++)
+            result[i] = Math.Max(-1.0, Math.Min(1.0, result[i]));
+        ConversionsHelper.FromDoubles<T>(result, output.AsWritableSpan());
         return output;
     }
 

@@ -218,9 +218,8 @@ public partial class CNAPAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
             var taskModel = CloneModel();
             ApplyFastWeights(taskModel, fastWeights);
 
-            // Step 4: Evaluate on query set
-            var queryPredictions = taskModel.Predict(task.QueryInput);
-            T taskLoss = ComputeLossFromOutput(queryPredictions, task.QueryOutput);
+            // Step 4: Evaluate on query set, through the class-mean head for a classification task
+            T taskLoss = TaskQueryLoss(taskModel, task);
             totalLoss = NumOps.Add(totalLoss, taskLoss);
 
             // Step 5: Compute gradients for encoder and adaptation network
@@ -339,62 +338,90 @@ public partial class CNAPAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
         _currentTaskRepresentation = taskRepresentation;
         _currentFastWeights = fastWeights;
 
-        return adaptedModel;
+        // Classification: the classifier is built from the class means of the adapted support features
+        // (Requeima et al. 2019, section 3.2). Any other task returns the adapted network itself.
+        var head = BuildClassMeanHead(adaptedModel, task);
+        return head is null ? adaptedModel : new CNAPAdaptedModel<T, TInput, TOutput>(adaptedModel, head);
     }
 
     /// <summary>
-    /// Encodes support set data into a task representation vector.
+    /// Encodes support set data into a task representation vector, pooled over every support example.
     /// </summary>
     /// <param name="supportInput">The support set inputs.</param>
     /// <param name="supportOutput">The support set outputs.</param>
     /// <returns>A vector representing the task's characteristics.</returns>
     /// <remarks>
     /// <para>
-    /// The encoder processes each (input, output) pair and aggregates them into
-    /// a single task representation using either mean pooling or attention.
+    /// Each support example is encoded as its residual (target minus the base model's prediction, or the prediction
+    /// itself when targets and predictions do not line up), and the encodings are mean-pooled over the support set,
+    /// as CNAPs pools its context encodings (Requeima et al. 2019). The pooled vector is cut or padded (with its mean)
+    /// to RepresentationDimension and passed through the learned encoder transform.
+    /// </para>
+    /// <para>
+    /// This used to read the first RepresentationDimension values of the flattened residual, which with a
+    /// representation as wide as one example is the first support example alone (#3034).
     /// </para>
     /// </remarks>
     private Vector<T> EncodeTask(TInput supportInput, TOutput supportOutput)
     {
-        // Simplified encoding: use model to extract features and aggregate
-        // In a full implementation, this would use a dedicated encoder network
+        int representationDim = _cnapOptions.RepresentationDimension;
+        var predictions = ClassifierOutputs<T>.AsRows(MetaModel.Predict(supportInput));
+        int rows = predictions.Shape[0];
+        int width = predictions.Shape[1];
 
-        var representation = new Vector<T>(_cnapOptions.RepresentationDimension);
-
-        // Get predictions from support input to understand task structure
-        var predictions = MetaModel.Predict(supportInput);
-
-        // Compute simple task representation from prediction-target differences
-        // This captures what the task requires the model to learn
-        var predictionVector = ConvertToVector(predictions);
-        var targetVector = ConvertToVector(supportOutput);
-
-        if (predictionVector != null && targetVector != null)
+        Tensor<T> encodings = predictions;
+        if (rows > 0)
         {
-            int minLen = Math.Min(Math.Min(predictionVector.Length, targetVector.Length), _cnapOptions.RepresentationDimension);
-            int representationDim = _cnapOptions.RepresentationDimension;
-
-            // Encode difference between prediction and target
-            var diff = minLen > 0
-                ? Engine.Subtract(targetVector.GetSubVector(0, minLen), predictionVector.GetSubVector(0, minLen))
-                : new Vector<T>(0);
-
-            // Fill remaining dimensions with aggregated statistics
-            if (minLen < representationDim)
-            {
-                var fill = Engine.Fill(representationDim - minLen, ComputeMeanPartial(diff, minLen));
-                representation = minLen > 0 ? Vector<T>.Concatenate(diff, fill) : fill;
-            }
-            else
-            {
-                representation = diff;
-            }
+            var targets = ClassifierOutputs<T>.AsRows(supportOutput);
+            if (targets.Shape[0] == rows && targets.Shape[1] == width)
+                encodings = Engine.TensorSubtract(targets, predictions);
+            else if (_cnapOptions.UseClassMeanHead && CNAPClassMeanHead<T>.TryOneHot(supportOutput, rows, width, out var oneHot))
+                encodings = Engine.TensorSubtract(oneHot, predictions);
         }
 
-        // Apply learned encoder transformation
-        representation = ApplyEncoderTransform(representation);
+        var pooled = rows == 0
+            ? new Vector<T>(width)
+            : Engine.ReduceMean(encodings, new[] { 0 }, keepDims: false).ToVector();
 
-        return representation;
+        Vector<T> representation;
+        if (pooled.Length >= representationDim)
+        {
+            representation = pooled.Length == representationDim ? pooled : pooled.GetSubVector(0, representationDim);
+        }
+        else
+        {
+            var fill = Engine.Fill(representationDim - pooled.Length, ComputeMeanPartial(pooled, pooled.Length));
+            representation = pooled.Length > 0 ? Vector<T>.Concatenate(pooled, fill) : fill;
+        }
+
+        // Apply learned encoder transform
+        return ApplyEncoderTransform(representation);
+    }
+
+    /// <summary>
+    /// The class-mean head of a fast-weight-adapted model on the task's support set, or null for a regression task
+    /// (<see cref="CNAPOptions{T, TInput, TOutput}.UseClassMeanHead"/> off) or support labels that are not class labels.
+    /// The task type comes from the options, not from the label values: whole-number regression targets are not classes.
+    /// </summary>
+    private CNAPClassMeanHead<T>? BuildClassMeanHead(IFullModel<T, TInput, TOutput> taskModel, IMetaLearningTask<T, TInput, TOutput> task)
+    {
+        if (!_cnapOptions.UseClassMeanHead) return null;
+        var supportFeatures = ClassifierOutputs<T>.AsRows(taskModel.Predict(task.SupportInput));
+        return CNAPClassMeanHead<T>.TryOneHot(task.SupportOutput, supportFeatures.Shape[0], null, out var oneHot)
+            ? CNAPClassMeanHead<T>.Build(supportFeatures, oneHot)
+            : null;
+    }
+
+    /// <summary>
+    /// The task model's query loss: the configured loss of the class-mean head's probabilities for a classification
+    /// task, otherwise the configured loss of the model's own output.
+    /// </summary>
+    private T TaskQueryLoss(IFullModel<T, TInput, TOutput> taskModel, IMetaLearningTask<T, TInput, TOutput> task)
+    {
+        var head = BuildClassMeanHead(taskModel, task);
+        if (head is null) return ComputeLossFromOutput(taskModel.Predict(task.QueryInput), task.QueryOutput);
+        var features = ClassifierOutputs<T>.AsRows(taskModel.Predict(task.QueryInput));
+        return new CNAPClassMeanHeadLoss<T>(head, LossFunction).Value(features, task.QueryOutput);
     }
 
     /// <summary>
@@ -566,8 +593,7 @@ public partial class CNAPAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
             var perturbedWeights = GenerateFastWeights(perturbedRep);
             var perturbedModel = CloneModel();
             ApplyFastWeights(perturbedModel, perturbedWeights);
-            var perturbedPred = perturbedModel.Predict(task.QueryInput);
-            T perturbedLoss = ComputeLossFromOutput(perturbedPred, task.QueryOutput);
+            T perturbedLoss = TaskQueryLoss(perturbedModel, task);
 
             // Compute gradient with scale factor
             encoderGradients[idx] = FiniteDifference(perturbedLoss, currentLoss, epsilon, encoderScaleFactor);
@@ -592,8 +618,7 @@ public partial class CNAPAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
             var perturbedWeights = GenerateFastWeights(taskRepresentation);
             var perturbedModel = CloneModel();
             ApplyFastWeights(perturbedModel, perturbedWeights);
-            var perturbedPred = perturbedModel.Predict(task.QueryInput);
-            T perturbedLoss = ComputeLossFromOutput(perturbedPred, task.QueryOutput);
+            T perturbedLoss = TaskQueryLoss(perturbedModel, task);
 
             // Compute gradient with scale factor
             adaptationGradients[idx] = FiniteDifference(perturbedLoss, currentLoss, epsilon, adaptScaleFactor);
@@ -625,8 +650,11 @@ public partial class CNAPAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
             var fastWeights = GenerateFastWeights(taskRep);
             ApplyFastWeights(taskModel, fastWeights);
 
-            // Compute gradients on query set
-            var gradients = ComputeGradients(taskModel, task.QueryInput, task.QueryOutput);
+            // Compute gradients on query set, through the class-mean head for a classification task
+            var head = BuildClassMeanHead(taskModel, task);
+            var gradients = head is null
+                ? ComputeGradients(taskModel, task.QueryInput, task.QueryOutput)
+                : ClassMeanEpisodeGradients(taskModel, task, head);
 
             if (accumulatedGradients == null)
             {
@@ -645,6 +673,40 @@ public partial class CNAPAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
         }
 
         return accumulatedGradients;
+    }
+
+    /// <summary>
+    /// The base-model gradient of a classification task's query loss, with the class means differentiated too: the
+    /// support and query inputs run as one stacked batch, and the loss rebuilds the means from the support rows on the
+    /// tape (<see cref="CNAPClassMeanHead{T}.EpisodeProbabilities"/>). The query loss <see cref="TaskQueryLoss"/>
+    /// reports depends on the parameters through both, so a gradient of the queries against frozen means is not its
+    /// gradient.
+    /// </summary>
+    private Vector<T> ClassMeanEpisodeGradients(
+        IFullModel<T, TInput, TOutput> taskModel, IMetaLearningTask<T, TInput, TOutput> task, CNAPClassMeanHead<T> head)
+    {
+        Tensor<T> supportOneHot, queryOneHot;
+        int supportRows, queryRows;
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        {
+            supportRows = ClassifierOutputs<T>.AsRows(taskModel.Predict(task.SupportInput)).Shape[0];
+            queryRows = ClassifierOutputs<T>.AsRows(taskModel.Predict(task.QueryInput)).Shape[0];
+        }
+
+        if (!CNAPClassMeanHead<T>.TryOneHot(task.SupportOutput, supportRows, head.Classes, out supportOneHot))
+            throw new ArgumentException("The support labels are not class labels.", nameof(task));
+        if (!CNAPClassMeanHead<T>.TryOneHot(task.QueryOutput, queryRows, head.Classes, out queryOneHot))
+            throw new ArgumentException(
+                $"The query labels are not class labels for {queryRows} examples over the support set's {head.Classes} classes.",
+                nameof(task));
+
+        var stackedInput = ClassifierOutputs<T>.StackRows(task.SupportInput, task.QueryInput);
+        var stackedTarget = ClassifierOutputs<T>.ToOutput<TOutput>(new Tensor<T>(new[] { supportRows + queryRows, 1 }));
+        var episodeLoss = new EmbeddingClassificationLoss<T>(
+            features => CNAPClassMeanHead<T>.EpisodeProbabilities(features, supportOneHot, supportRows),
+            LossFunction,
+            queryOneHot);
+        return ComputeGradients(taskModel, stackedInput, stackedTarget, episodeLoss);
     }
 
     /// <summary>

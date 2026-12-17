@@ -103,11 +103,17 @@ public class OptiGradTrustAggregationStrategy<T> : ParameterDictionaryAggregatio
         var meanFlat = new Vector<T>(totalParams);
         var clientFlats = new Vector<T>[n];
 
+        var meanWeights = new double[n];
         for (int c = 0; c < n; c++)
         {
-            double w = clientWeights.TryGetValue(clientIds[c], out var cw) ? cw / totalWeight : 1.0 / n;
+            meanWeights[c] = clientWeights.TryGetValue(clientIds[c], out var cw) ? cw / totalWeight : 1.0 / n;
+        }
+
+        var meanWeightsT = ConversionsHelper.FromDoubles<T>(meanWeights);
+        for (int c = 0; c < n; c++)
+        {
             clientFlats[c] = FlattenLayers(clientModels[clientIds[c]], layerNames, totalParams);
-            meanFlat = Engine.Add(meanFlat, Engine.Multiply(clientFlats[c], NumOps.FromDouble(w)));
+            meanFlat = Engine.Add(meanFlat, Engine.Multiply(clientFlats[c], meanWeightsT[c]));
         }
 
         double meanNorm = Math.Sqrt(FederatedReductions.SquaredNorm(meanFlat));
@@ -142,12 +148,11 @@ public class OptiGradTrustAggregationStrategy<T> : ParameterDictionaryAggregatio
         for (int c = 0; c < n; c++)
         {
             double repWeight = repSum > 0 ? _reputations[clientIds[c]] / repSum : 1.0 / n;
-            var rw = NumOps.FromDouble(repWeight);
             var clientModel = clientModels[clientIds[c]];
 
             foreach (var layerName in layerNames)
             {
-                AddScaledInto(result[layerName], clientModel[layerName], rw);
+                AddScaledInto(result[layerName], clientModel[layerName], repWeight);
             }
         }
 

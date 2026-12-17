@@ -501,9 +501,8 @@ public partial class CCDM<T> : TimeSeriesFoundationModelBase<T>, ITrainingObject
     /// the context is centred and scaled by its own mean and standard deviation over time.
     /// </summary>
     public override Tensor<T> ApplyInstanceNormalization(Tensor<T> input)
-        => NormalizePerFeatureOnTape(
-            _numFeatures == 1 ? Engine.Reshape(input, new[] { input.Length, 1 }) : input,
-            DefaultRevInEpsilon, out _, out _);
+        // Per instance: a [batch, steps, features] input is normalized row by row, never pooled over the batch (#3027).
+        => NormalizePerInstanceFeatureOnTape(input, _numFeatures, DefaultRevInEpsilon, out _, out _);
 
     /// <inheritdoc />
     public override Dictionary<string, T> GetFinancialMetrics() { T lastLoss = LastLoss is not null ? LastLoss : NumOps.Zero; return new Dictionary<string, T> { ["ContextLength"] = NumOps.FromDouble(_contextLength), ["ForecastHorizon"] = NumOps.FromDouble(_forecastHorizon), ["LastLoss"] = lastLoss }; }

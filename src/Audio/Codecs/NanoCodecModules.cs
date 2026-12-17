@@ -372,6 +372,7 @@ internal sealed class NanoCodecQuantizer<T>
         int dims = _c.QuantizerLevels.Length, frames = codes.GetLength(1);
         if (codes.GetLength(0) != _c.QuantizerGroups) throw new ArgumentException($"Expected {_c.QuantizerGroups} codebooks.", nameof(codes));
         var output = new Tensor<T>(new[] { 1, _c.EncodedDim, frames });
+        var values = new double[output.Length];
         for (int g = 0; g < _c.QuantizerGroups; g++)
             for (int t = 0; t < frames; t++)
             {
@@ -382,10 +383,11 @@ internal sealed class NanoCodecQuantizer<T>
                 {
                     int levels = _c.QuantizerLevels[d], half = levels / 2;
                     int digit = index / radix % levels;
-                    output[0, g * dims + d, t] = NumOps.FromDouble((digit - half) / (double)half);
+                    values[(g * dims + d) * frames + t] = (digit - half) / (double)half;
                     radix *= levels;
                 }
             }
+        ConversionsHelper.FromDoubles<T>(values, output.AsWritableSpan());
         return output;
     }
 }

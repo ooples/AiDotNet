@@ -413,10 +413,9 @@ public sealed partial class TimestepDependentLora<T> : IParameterSource<T>, IPar
         // paper. Ascending order, so the leading directions the rank mask keeps carry the smaller
         // scales — matching the paper's use of the TRAILING (least-dominant) triplet.
         var seedMatrix = new Matrix<T>(rank, rank);
-        for (int i = 0; i < rank; i++)
-        {
-            for (int j = 0; j < rank; j++) seedMatrix[i, j] = Ops.FromDouble(NextGaussian(random) * stdDev);
-        }
+        var seedValues = new double[rank * rank];
+        for (int i = 0; i < seedValues.Length; i++) seedValues[i] = NextGaussian(random) * stdDev;
+        ConversionsHelper.FromDoubles<T>(seedValues, seedMatrix.AsWritableSpan());
 
         var spectrum = new SvdDecomposition<T>(seedMatrix).S;
         // SvdDecomposition orders descending; reverse so index 0 is the smallest.
@@ -441,10 +440,9 @@ public sealed partial class TimestepDependentLora<T> : IParameterSource<T>, IPar
         // Seeded Gaussian draws, row-major in master's order, one per element (no engine op consumes a caller
         // Random).
         var gaussian = new Matrix<T>(rows, columns);
-        for (int r = 0; r < rows; r++)
-        {
-            for (int c = 0; c < columns; c++) gaussian[r, c] = Ops.FromDouble(NextGaussian(random));
-        }
+        var draws = new double[rows * columns];
+        for (int i = 0; i < draws.Length; i++) draws[i] = NextGaussian(random);
+        ConversionsHelper.FromDoubles<T>(draws, gaussian.AsWritableSpan());
 
         // Modified Gram-Schmidt: subtract the projections on the accepted rows one at a time, then normalize.
         // rank <= min(inputDim, outputDim) is enforced in the constructor, so a degenerate row here means
