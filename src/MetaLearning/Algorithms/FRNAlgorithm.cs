@@ -1,3 +1,5 @@
+﻿using AiDotNet.Tensors.Engines.Autodiff;
+using System.Linq;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
@@ -167,7 +169,10 @@ public partial class FRNAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInpu
         return x;
     }
 
-    /// <inheritdoc/>
+    /// <summary>
+    /// Trains the embedding network through the algorithm's head: each episode's queries are scored against its
+    /// support set and the query cross-entropy is backpropagated into the network.
+    /// </summary>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)
     {
         var metaGradients = new List<Vector<T>>();
@@ -177,169 +182,32 @@ public partial class FRNAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInpu
         foreach (var task in taskBatch.Tasks)
         {
             ParamModel.SetParameters(initParams);
-            var queryLoss = ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput);
-            losses.Add(queryLoss);
-            metaGradients.Add(ClipGradients(ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput)));
+            var (loss, gradient) = FewShotHeadEpisode(task, TrainingHead);
+            losses.Add(loss);
+            metaGradients.Add(ClipGradients(gradient));
         }
 
         ApplyOuterUpdate(initParams, metaGradients, _frnOptions.OuterLearningRate);
-
         return ComputeMean(losses);
     }
 
-    /// <inheritdoc/>
+    /// <summary>
+    /// Adapts by storing the support embeddings; the adapted model applies the head, with the settings captured now, to the query
+    /// embeddings, one score column per support class.
+    /// </summary>
     public override IModel<TInput, TOutput, ModelMetadata<T>> Adapt(IMetaLearningTask<T, TInput, TOutput> task)
     {
-        var currentParams = ParamModel.GetParameters();
-
-        // Extract support features for reconstruction
-        var supportPred = MetaModel.Predict(task.SupportInput);
-        var supportFeatures = ConvertToVector(supportPred);
-
-        // Extract query features
-        var queryPred = MetaModel.Predict(task.QueryInput);
-        var queryFeatures = ConvertToVector(queryPred);
-
-        // Compute reconstruction-based classification weights
-        // For each query, find the reconstruction error from support features
-        Vector<T>? reconstructionWeights = null;
-        if (supportFeatures != null && queryFeatures != null)
-        {
-            reconstructionWeights = ComputeReconstructionWeights(supportFeatures, queryFeatures);
-        }
-
-        // Compute modulation from reconstruction weight magnitudes
-        Vector<T>? modulationFactors = null;
-        if (reconstructionWeights != null && reconstructionWeights.Length > 0)
-        {
-            modulationFactors = ParameterModulation.MeanAbsGate(Engine, reconstructionWeights);
-        }
-
-        return new FRNModel<T, TInput, TOutput>(
-            MetaModel, currentParams, supportFeatures, reconstructionWeights,
-            _frnOptions.ReconstructionLambda, modulationFactors);
+        if (task == null) throw new ArgumentNullException(nameof(task));
+        double lambda = _frnOptions.ReconstructionLambda;
+        return new FewShotHeadModel<T, TInput, TOutput>(MetaModel, task.SupportInput, task.SupportOutput,
+            (support, query) => FewShotHeads<T>.ReconstructionDistance(support, query, lambda, 1.0));
     }
 
     /// <summary>
-    /// Computes reconstruction-based classification weights for query features.
-    /// Splits the flat feature vectors into per-example multi-dimensional feature vectors
-    /// (using NumComponents to determine the number of support examples), then computes
-    /// ridge regression reconstruction error for each query example.
+    /// Feature-map reconstruction (Wertheimer et al. 2021): each class's support embeddings reconstruct the query by
+    /// ridge regression, and the logit is the negative reconstruction error.
     /// </summary>
-    /// <param name="supportFeatures">Support set features (flattened: NumComponents * featureDim).</param>
-    /// <param name="queryFeatures">Query set features (flattened).</param>
-    /// <returns>Reconstruction weights (sigmoid of negative errors) for classification.</returns>
-    private Vector<T> ComputeReconstructionWeights(Vector<T> supportFeatures, Vector<T> queryFeatures)
-    {
-        int numComponents = _frnOptions.NumComponents;
+    private Tensor<T> TrainingHead(FewShotSupport<T> support, Tensor<T> query)
+        => FewShotHeads<T>.ReconstructionDistance(support, query, _frnOptions.ReconstructionLambda, 1.0);
 
-        // Split support features into per-example multi-dimensional vectors
-        // Each support example has featureDim = supportFeatures.Length / numComponents dimensions
-        int featureDim = Math.Max(supportFeatures.Length / Math.Max(numComponents, 1), 1);
-        int actualComponents = Math.Min(numComponents, supportFeatures.Length / Math.Max(featureDim, 1));
-        actualComponents = Math.Max(actualComponents, 1);
-
-        // S [n, featureDim]: a shorter last example is zero-padded, which leaves every dot product unchanged
-        var (support, _, n) = ExampleRows.Split(Engine, supportFeatures, actualComponents, featureDim);
-        if (n == 0)
-        {
-            return Engine.Fill(queryFeatures.Length, NumOps.FromDouble(0.5));
-        }
-
-        // Split query features into per-example vectors using the same feature dimension
-        int numQueries = Math.Max(queryFeatures.Length / Math.Max(featureDim, 1), 1);
-        var (queries, queryMask, queryCount) = ExampleRows.Split(Engine, queryFeatures, numQueries, featureDim);
-        if (queryCount == 0)
-        {
-            return new Vector<T>(numQueries);
-        }
-
-        // Ridge regression for every query at once: (S S^T + lambda I) W = S Q^T, error_q = ||q - W_q^T S||^2 over
-        // the query's own entries (lower = better match)
-        var gram = Engine.TensorAdd(
-            Engine.TensorMatMul(support, Engine.TensorTranspose(support)),
-            Engine.TensorMultiplyScalar(Engine.TensorEye<T>(n), NumOps.FromDouble(_frnOptions.ReconstructionLambda)));
-        var coefficients = ExampleRows.SolveSymmetricPositiveDefinite(
-            gram, Engine.TensorMatMul(support, Engine.TensorTranspose(queries)));
-        var reconstructed = Engine.TensorMatMul(Engine.TensorTranspose(coefficients), support);
-        var residual = Engine.TensorMultiply(Engine.TensorSubtract(queries, reconstructed), queryMask);
-        var errors = Engine.ReduceSum(Engine.TensorSquare(residual), new[] { 1 }, false);
-
-        // Convert error to weight via sigmoid of negative error (scaled by feature dim)
-        var weights = Engine.TensorSigmoid(
-            Engine.TensorMultiplyScalar(errors, NumOps.FromDouble(-1.0 / Math.Max(featureDim, 1)))).ToVector();
-        return queryCount == numQueries
-            ? weights
-            : Vector<T>.Concatenate(weights, new Vector<T>(numQueries - queryCount));
-    }
-
-}
-
-/// <summary>Adapted model wrapper for FRN with reconstruction-based classification.</summary>
-/// <remarks>
-/// <para><b>For Beginners:</b> This model classifies queries by asking "which class's
-/// support features can best reconstruct this query?" Lower reconstruction error
-/// means a better match. The support features and reconstruction weights from
-/// adaptation are stored for reference.
-/// </para>
-/// </remarks>
-internal class FRNModel<T, TInput, TOutput> : IModel<TInput, TOutput, ModelMetadata<T>>, IAdaptedMetaModel<T>
-{
-    private readonly IFullModel<T, TInput, TOutput> _model;
-    private readonly Vector<T> _backboneParams;
-    private readonly Vector<T>? _supportFeatures;
-    private readonly Vector<T>? _reconstructionWeights;
-    private readonly double _lambda;
-    // Not readonly: a readonly Vector<T> field is not persisted by the generated model state, and these
-    // factors belong in the adapted model's checkpoint as the double[] they replace did.
-    private Vector<T>? _modulationFactors;
-
-    /// <inheritdoc/>
-    public Vector<T>? AdaptedSupportFeatures => _supportFeatures;
-
-    /// <inheritdoc/>
-    public Vector<T>? ParameterModulationFactors => _modulationFactors;
-
-    /// <inheritdoc/>
-    public ModelMetadata<T> Metadata { get; } = new ModelMetadata<T>();
-
-    public FRNModel(
-        IFullModel<T, TInput, TOutput> model,
-        Vector<T> backboneParams,
-        Vector<T>? supportFeatures,
-        Vector<T>? reconstructionWeights,
-        double lambda,
-        Vector<T>? modulationFactors)
-    {
-        // Predict pushes the adapted parameters into this model, so it is a copy: holding the meta-learner's
-        // MetaModel would let every prediction overwrite the meta-model.
-        _model = (model ?? throw new ArgumentNullException(nameof(model))).Clone();
-        _backboneParams = backboneParams;
-        _supportFeatures = supportFeatures;
-        _reconstructionWeights = reconstructionWeights;
-        _lambda = lambda;
-        _modulationFactors = modulationFactors;
-    }
-
-    /// <inheritdoc/>
-    public TOutput Predict(TInput input)
-    {
-        if (_modulationFactors != null && _modulationFactors.Length > 0)
-        {
-            var modulated = ParameterModulation.Apply(AiDotNetEngine.Current, _backboneParams, _modulationFactors);
-            InterfaceGuard.Parameterizable(_model).SetParameters(modulated);
-        }
-        else
-        {
-            InterfaceGuard.Parameterizable(_model).SetParameters(_backboneParams);
-        }
-        return _model.Predict(input);
-    }
-
-    /// <summary>Training not supported on adapted models.</summary>
-    public void Train(TInput inputs, TOutput targets) =>
-        throw new NotSupportedException("Adapted meta-learning models do not support direct training. Use the meta-learning algorithm's MetaTrain method instead.");
-
-    /// <inheritdoc/>
-    public ModelMetadata<T> GetModelMetadata() => Metadata;
 }

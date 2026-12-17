@@ -1,3 +1,5 @@
+﻿using AiDotNet.Tensors.Engines.Autodiff;
+using System.Linq;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
@@ -61,12 +63,12 @@ public partial class MetaBaselineAlgorithm<T, TInput, TOutput> : MetaLearnerBase
             optimizerUse: MetaLearnerOptimizerUse.Outer)
     { _metaBaselineOptions = options; }
 
-    /// <inheritdoc/>
+    /// <summary>
+    /// Trains the embedding network through the algorithm's head: each episode's queries are scored against its
+    /// support set and the query cross-entropy is backpropagated into the network.
+    /// </summary>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)
     {
-        if (taskBatch.Tasks.Length == 0)
-            return NumOps.Zero;
-
         var metaGradients = new List<Vector<T>>();
         var losses = new List<T>();
         var initParams = ParamModel.GetParameters();
@@ -74,97 +76,29 @@ public partial class MetaBaselineAlgorithm<T, TInput, TOutput> : MetaLearnerBase
         foreach (var task in taskBatch.Tasks)
         {
             ParamModel.SetParameters(initParams);
-            var queryLoss = ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput);
-            losses.Add(queryLoss);
-            metaGradients.Add(ClipGradients(ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput)));
+            var (loss, gradient) = FewShotHeadEpisode(task, TrainingHead);
+            losses.Add(loss);
+            metaGradients.Add(ClipGradients(gradient));
         }
 
         ApplyOuterUpdate(initParams, metaGradients, _metaBaselineOptions.OuterLearningRate);
         return ComputeMean(losses);
     }
 
-    /// <summary>L2-normalizes a feature vector for cosine similarity computation.</summary>
-    private Vector<T>? NormalizeVector(Vector<T>? features)
-    {
-        if (features == null || features.Length == 0) return features;
-        return VectorHelper.Normalize(features);
-    }
-
-    /// <inheritdoc/>
+    /// <summary>
+    /// Adapts by storing the support embeddings; the adapted model applies the head, with the settings captured now, to the query
+    /// embeddings, one score column per support class.
+    /// </summary>
     public override IModel<TInput, TOutput, ModelMetadata<T>> Adapt(IMetaLearningTask<T, TInput, TOutput> task)
     {
-        var currentParams = ParamModel.GetParameters();
-
-        // Extract and L2-normalize support features for cosine-similarity classification
-        var supportPred = MetaModel.Predict(task.SupportInput);
-        var supportFeatures = ConvertToVector(supportPred);
-        var normalizedSupport = NormalizeVector(supportFeatures);
-
-        // Compute modulation: cosine normalization changes feature magnitudes
-        Vector<T>? modulationFactors = null;
-        if (supportFeatures != null && normalizedSupport != null)
-        {
-            modulationFactors = ParameterModulation.MeanClampedRatio(Engine, supportFeatures, normalizedSupport, 0.5, 2.0, 1e-10);
-        }
-
-        return new MetaBaselineModel<T, TInput, TOutput>(
-            MetaModel, currentParams, normalizedSupport,
-            _metaBaselineOptions.Temperature, modulationFactors);
+        if (task == null) throw new ArgumentNullException(nameof(task));
+        double temperature = _metaBaselineOptions.Temperature;
+        return new FewShotHeadModel<T, TInput, TOutput>(MetaModel, task.SupportInput, task.SupportOutput,
+            (support, query) => FewShotHeads<T>.Cosine(query, support.Prototypes(), temperature));
     }
 
-}
+    /// <summary>Cosine similarity to the class centroids, scaled by the temperature (Chen et al. 2021, eq. 1).</summary>
+    private Tensor<T> TrainingHead(FewShotSupport<T> support, Tensor<T> query)
+        => FewShotHeads<T>.Cosine(query, support.Prototypes(), _metaBaselineOptions.Temperature);
 
-/// <summary>Adapted model wrapper for Meta-Baseline with cosine-similarity classification.</summary>
-internal class MetaBaselineModel<T, TInput, TOutput> : IModel<TInput, TOutput, ModelMetadata<T>>, IAdaptedMetaModel<T>
-{
-    private readonly IFullModel<T, TInput, TOutput> _model;
-    private readonly Vector<T> _params;
-    private readonly Vector<T>? _supportPrototypes;
-    private readonly double _temperature;
-    // Not readonly: a readonly Vector<T> field is not persisted by the generated model state, and these
-    // factors belong in the adapted model's checkpoint as the double[] they replace did.
-    private Vector<T>? _modulationFactors;
-
-    /// <inheritdoc/>
-    public Vector<T>? AdaptedSupportFeatures => _supportPrototypes;
-
-    /// <inheritdoc/>
-    public Vector<T>? ParameterModulationFactors => _modulationFactors;
-
-    /// <inheritdoc/>
-    public ModelMetadata<T> Metadata { get; } = new ModelMetadata<T>();
-
-    public MetaBaselineModel(IFullModel<T, TInput, TOutput> model, Vector<T> p,
-        Vector<T>? supportPrototypes, double temperature, Vector<T>? modulationFactors)
-    {
-        // Predict pushes the adapted parameters into this model, so it is a copy: holding the meta-learner's
-        // MetaModel would let every prediction overwrite the meta-model.
-        _model = (model ?? throw new ArgumentNullException(nameof(model))).Clone();
-        _params = p;
-        _supportPrototypes = supportPrototypes;
-        _temperature = Math.Max(temperature, 1e-10);
-        _modulationFactors = modulationFactors;
-    }
-
-    /// <inheritdoc/>
-    public TOutput Predict(TInput input)
-    {
-        if (_modulationFactors != null && _modulationFactors.Length > 0)
-        {
-            var modulated = ParameterModulation.Apply(AiDotNetEngine.Current, _params, _modulationFactors);
-            InterfaceGuard.Parameterizable(_model).SetParameters(modulated);
-        }
-        else
-        {
-            InterfaceGuard.Parameterizable(_model).SetParameters(_params);
-        }
-        return _model.Predict(input);
-    }
-
-    /// <summary>Training not supported on adapted models.</summary>
-    public void Train(TInput inputs, TOutput targets) =>
-        throw new NotSupportedException("Adapted meta-learning models do not support direct training. Use the meta-learning algorithm's MetaTrain method instead.");
-
-    /// <inheritdoc/>
-    public ModelMetadata<T> GetModelMetadata() => Metadata;
 }

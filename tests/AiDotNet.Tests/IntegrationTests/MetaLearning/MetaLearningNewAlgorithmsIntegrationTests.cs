@@ -464,7 +464,6 @@ public class MetaLearningNewAlgorithmsIntegrationTests
             NumTCFilters = 4,
             NumBlocks = 1,
             MaxSequenceLength = 20,
-            DropoutRate = 0.0
         };
 
         var algorithm = new SNAILAlgorithm<double, Matrix<double>, Vector<double>>(options);
@@ -522,7 +521,6 @@ public class MetaLearningNewAlgorithmsIntegrationTests
             OuterLearningRate = 0.01,
             NumTransformerHeads = 1,
             NumTransformerLayers = 1,
-            ContrastiveWeight = 0.5,
             Temperature = 64.0
         };
 
@@ -553,13 +551,53 @@ public class MetaLearningNewAlgorithmsIntegrationTests
         var algorithm = new FEATAlgorithm<double, Matrix<double>, Vector<double>>(options);
         options.NumTransformerLayers = 0;
 
-        var expected = new[] { 0.5, -1.25, 2.0 };
-        var prototypes = new Vector<double>((double[])expected.Clone());
+        var expected = new[] { 0.5, -1.25, 2.0, 0.75, 0.0, -3.0 };
+        var prototypes = new Tensor<double>((double[])expected.Clone(), new[] { 2, 3 });
         var adapted = algorithm.AdaptPrototypes(prototypes);
 
-        // Fixed expected values, so an in-place change to the returned vector cannot pass by comparing it with itself.
-        Assert.Equal(expected, adapted.ToArray());
-        Assert.Equal(expected, prototypes.ToArray());
+        // Fixed expected values, so an in-place change to the returned tensor cannot pass by comparing it with itself.
+        Assert.Equal(expected, adapted.ToVector().ToArray());
+        Assert.Equal(expected, prototypes.ToVector().ToArray());
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task FEAT_AdaptPrototypes_MatchesPyTorchAttentionBlock()
+    {
+        // One post-norm block, 2 heads of width 2 over 4-dimensional prototypes:
+        // LayerNorm(x + concat_h(softmax(x Wq_h (x Wk_h)^T / sqrt 2) x Wv_h) Wo + bo). The parameters, laid out as
+        // Wq, Wk, Wv, Wo [4, 4], bo, gain, shift [1, 4], are 0.1 cos(k); the expected rows come from
+        // torch.nn.functional.scaled_dot_product_attention and layer_norm (torch 2.15, float64).
+        var model = new LinearVectorModel(4);
+        var options = new FEATOptions<double, Matrix<double>, Vector<double>>(model)
+        {
+            NumTransformerHeads = 2,
+            NumTransformerLayers = 1,
+            TransformerDim = 2
+        };
+        var algorithm = new FEATAlgorithm<double, Matrix<double>, Vector<double>>(options);
+        var x = new double[12];
+        for (int i = 0; i < 3; i++)
+            for (int j = 0; j < 4; j++)
+                x[i * 4 + j] = 0.5 * Math.Sin(3 * i + j);
+        var prototypes = new Tensor<double>(x, new[] { 3, 4 });
+        algorithm.AdaptPrototypes(prototypes);
+        var weights = new double[76];
+        for (int k = 0; k < weights.Length; k++) weights[k] = 0.1 * Math.Cos(k);
+        var field = typeof(FEATAlgorithm<double, Matrix<double>, Vector<double>>).GetField(
+            "_transformerParams", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("_transformerParams");
+        Assert.Equal(weights.Length, ((Vector<double>)(field.GetValue(algorithm) ?? throw new InvalidOperationException())).Length);
+        field.SetValue(algorithm, new Vector<double>(weights));
+
+        var adapted = algorithm.AdaptPrototypes(prototypes).ToVector().ToArray();
+
+        var expected = new[]
+        {
+            -0.13791244624049476, 0.02858067267572975, 0.07850264366464207, 0.12497575709744133,
+            -0.032082911265853484, -0.13462975412816394, -0.05685848125059835, 0.08245864564750949,
+            -0.16420265571483883, -0.023545216180389114, 0.09140498993617827, 0.09659783106651859
+        };
+        for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], adapted[i], 10);
     }
 
     [Fact(Timeout = 120000)]
@@ -569,9 +607,6 @@ public class MetaLearningNewAlgorithmsIntegrationTests
         var options = new DeepEMDOptions<double, Matrix<double>, Vector<double>>(model)
         {
             OuterLearningRate = 0.01,
-            NumNodes = 3,
-            SinkhornIterations = 5,
-            SinkhornRegularization = 0.01,
             Temperature = 12.5
         };
 
@@ -926,9 +961,6 @@ public class MetaLearningNewAlgorithmsIntegrationTests
         var options = new DeepEMDOptions<double, Matrix<double>, Vector<double>>(model)
         {
             OuterLearningRate = 0.01,
-            NumNodes = 3,
-            SinkhornIterations = 3,
-            SinkhornRegularization = 0.01,
             Temperature = 12.5
         };
 
@@ -1087,8 +1119,6 @@ public class MetaLearningNewAlgorithmsIntegrationTests
         var options = new DeepEMDOptions<double, Matrix<double>, Vector<double>>(model)
         {
             OuterLearningRate = 0.01,
-            NumNodes = 3,
-            SinkhornIterations = 3,
             Temperature = 12.5
         };
 
@@ -1221,7 +1251,6 @@ public class MetaLearningNewAlgorithmsIntegrationTests
             NumTCFilters = 4,
             NumBlocks = 1,
             MaxSequenceLength = 20,
-            DropoutRate = 0.0
         };
 
         var algorithm = new SNAILAlgorithm<double, Matrix<double>, Vector<double>>(options);
