@@ -1,3 +1,5 @@
+﻿using AiDotNet.Tensors.Engines.Autodiff;
+using System.Linq;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
@@ -103,190 +105,87 @@ public partial class HyperShotAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T,
             optimizerUse: MetaLearnerOptimizerUse.Outer)
     {
         _hyperShotOptions = options;
-        InitializeHypernetwork();
     }
 
-    /// <summary>Initializes the kernel hypernetwork parameters.</summary>
-    private void InitializeHypernetwork()
+    /// <summary>The hypernetwork's layout for the current embedding width.</summary>
+    [AiDotNet.Attributes.Scratch]
+    private HeadLayout? _layout;
+
+    /// <summary>
+    /// The kernel hypernetwork for embedding width <c>d</c>: <c>ReLU(mean(S) W1 + b1) W2 + b2</c>, hidden width
+    /// <see cref="HyperShotOptions{T, TInput, TOutput}.HypernetHiddenDim"/>, emitting <c>d</c> per-feature log scales and
+    /// one log noise for the kernel.
+    /// </summary>
+    private protected override void AllocateHead(int[] layout)
     {
-        int hiddenDim = _hyperShotOptions.HypernetHiddenDim;
-        // Input stats -> hidden -> kernel parameters
-        int totalParams = hiddenDim * hiddenDim + hiddenDim + hiddenDim * hiddenDim + hiddenDim;
-        _hypernetParams = new Vector<T>(totalParams);
-        double scale = Math.Sqrt(2.0 / hiddenDim);
-        for (int i = 0; i < totalParams; i++)
-        {
-            _hypernetParams[i] = NumOps.FromDouble((RandomGenerator.NextDouble() - 0.5) * 2.0 * scale);
-        }
+        int width = layout[0];
+        var head = new HeadLayout();
+        HeadOps<T>.AddMlp(head, width, Math.Max(1, _hyperShotOptions.HypernetHiddenDim), width + 1, hiddenLayers: 1);
+        _layout = head;
+        _hypernetParams = head.Initialize<T>(RandomGenerator);
     }
 
-    /// <inheritdoc/>
+    /// <summary>
+    /// Trains the embedding network and the kernel hypernetwork together (Sendera et al. 2023): the hypernetwork reads
+    /// the support set and generates the kernel; kernel ridge regression of the one-hot support labels with that kernel
+    /// scores the queries; the query loss is backpropagated into the network and the hypernetwork.
+    /// </summary>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)
     {
-        var metaGradients = new List<Vector<T>>();
-        var losses = new List<T>();
-        var initParams = ParamModel.GetParameters();
-
-        foreach (var task in taskBatch.Tasks)
-        {
-            ParamModel.SetParameters(initParams);
-            var queryLoss = ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput);
-            losses.Add(queryLoss);
-            metaGradients.Add(ClipGradients(ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput)));
-        }
-
-        // Update backbone
-        ApplyOuterUpdate(initParams, metaGradients, _hyperShotOptions.OuterLearningRate);
-
-        // Update hypernetwork via SPSA
-        UpdateAuxiliaryParamsSPSA(taskBatch, ref _hypernetParams, _hyperShotOptions.OuterLearningRate, ComputeAuxLoss);
-
-        return ComputeMean(losses);
+        EnsureEmbeddingHead(taskBatch);
+        var layout = _layout ?? throw new InvalidOperationException("The hypernetwork was not allocated.");
+        string kernel = _hyperShotOptions.KernelType;
+        var (loss, head) = MetaTrainThroughHead(
+            taskBatch, _hyperShotOptions.OuterLearningRate, new[] { _hypernetParams },
+            p => (support, query) => Head(support, query, layout.Split(p[0]), kernel));
+        _hypernetParams = head[0];
+        return loss;
     }
 
     /// <summary>
-    /// Computes the average loss over a task batch using the kernel hypernetwork.
-    /// Called by SPSA to measure how perturbed hypernet params affect loss.
+    /// Adapts by generating the kernel from the support set with a copy of the trained hypernetwork; the adapted model
+    /// scores queries by kernel ridge regression on the support labels, one column per support class.
     /// </summary>
-    private double ComputeAuxLoss(TaskBatch<T, TInput, TOutput> taskBatch)
-    {
-        var initParams = ParamModel.GetParameters();
-        double totalLoss = 0;
-
-        foreach (var task in taskBatch.Tasks)
-        {
-            ParamModel.SetParameters(initParams);
-
-            var supportPred = MetaModel.Predict(task.SupportInput);
-            var supportFeatures = ConvertToVector(supportPred);
-            var generatedKernel = GenerateKernelFromSupport(supportFeatures);
-
-            if (supportFeatures != null && generatedKernel != null)
-            {
-                ParameterModulation.ScaleByMeanClampedRatio(Engine, ParamModel, supportFeatures, generatedKernel, 0.5, 2.0, 1e-10);
-            }
-
-            totalLoss += NumOps.ToDouble(ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput));
-        }
-
-        ParamModel.SetParameters(initParams);
-        return totalLoss / Math.Max(taskBatch.Tasks.Length, 1);
-    }
-
-    /// <summary>
-    /// Generates task-specific kernel parameters from support set statistics using the hypernetwork.
-    /// </summary>
-    /// <param name="supportFeatures">Support set features.</param>
-    /// <returns>Generated kernel parameters (length scale, bandwidth, etc.).</returns>
-    private Vector<T>? GenerateKernelFromSupport(Vector<T>? supportFeatures)
-    {
-        if (supportFeatures == null || supportFeatures.Length == 0)
-            return null;
-
-        // Compute support set statistics (mean, population variance)
-        int n = supportFeatures.Length;
-        T mean = Engine.Mean(supportFeatures);
-        var centered = Engine.Subtract(supportFeatures, Engine.Fill(n, mean));
-        T variance = NumOps.Divide(Engine.DotProduct(centered, centered), NumOps.FromDouble(n));
-
-        // Pass statistics through hypernetwork (simple MLP). Element i reads w1, w2, b, w3, b2 in order from the
-        // hypernetwork parameters; once they run out every read takes its default (0.01, 0.01, 0, 0.01, 0).
-        T small = NumOps.FromDouble(0.01);
-        var table = ParameterModulation.DefaultedTable(
-            Engine, _hypernetParams, n, new Vector<T>(new[] { small, small, NumOps.Zero, small, NumOps.Zero }));
-
-        // Hidden layer: ReLU(w1 * mean + w2 * var + b)
-        var hidden = Engine.TensorMax(Tensor<T>.FromVector(Engine.Add(Engine.Add(
-            Engine.Multiply(ParameterModulation.Column(Engine, table, 0), mean),
-            Engine.Multiply(ParameterModulation.Column(Engine, table, 1), variance)),
-            ParameterModulation.Column(Engine, table, 2))), NumOps.Zero).ToVector();
-
-        // Output layer: w3 * hidden + b2, then a sigmoid scale (bounded to [0, 1]) on each support feature
-        var kernelVal = Engine.Add(
-            Engine.Multiply(ParameterModulation.Column(Engine, table, 3), hidden),
-            ParameterModulation.Column(Engine, table, 4));
-        return Engine.Multiply(supportFeatures, Engine.Sigmoid(kernelVal));
-    }
-
-    /// <inheritdoc/>
     public override IModel<TInput, TOutput, ModelMetadata<T>> Adapt(IMetaLearningTask<T, TInput, TOutput> task)
     {
-        var currentParams = ParamModel.GetParameters();
-
-        // Extract support features
-        var supportPred = MetaModel.Predict(task.SupportInput);
-        var supportFeatures = ConvertToVector(supportPred);
-
-        // Generate task-specific kernel parameters from support statistics
-        var generatedKernel = GenerateKernelFromSupport(supportFeatures);
-
-        // Compute modulation from kernel vs raw support features
-        Vector<T>? modulationFactors = null;
-        if (supportFeatures != null && generatedKernel != null)
-        {
-            modulationFactors = ParameterModulation.MeanClampedRatio(Engine, supportFeatures, generatedKernel, 0.5, 2.0, 1e-10);
-        }
-
-        return new HyperShotModel<T, TInput, TOutput>(MetaModel, currentParams, generatedKernel, modulationFactors);
+        if (task == null) throw new ArgumentNullException(nameof(task));
+        EnsureHeadLayout(EmbeddingWidth(task.SupportInput));
+        var layout = _layout ?? throw new InvalidOperationException("The hypernetwork was not allocated.");
+        var weights = layout.Split(Tensor<T>.FromVector(_hypernetParams.Clone()));
+        string kernel = _hyperShotOptions.KernelType;
+        return new FewShotHeadModel<T, TInput, TOutput>(MetaModel, task.SupportInput, task.SupportOutput,
+            (support, query) => Head(support, query, weights, kernel));
     }
 
-}
-
-/// <summary>Adapted model wrapper for HyperShot with task-specific kernel.</summary>
-/// <remarks>
-/// <para><b>For Beginners:</b> This model uses a kernel that was generated specifically
-/// for this task by a hypernetwork. The hypernetwork analyzed the support set statistics
-/// (mean, variance) and produced kernel parameters tailored to this task's structure.
-/// </para>
-/// </remarks>
-internal class HyperShotModel<T, TInput, TOutput> : IModel<TInput, TOutput, ModelMetadata<T>>, IAdaptedMetaModel<T>
-{
-    private readonly IFullModel<T, TInput, TOutput> _model;
-    private readonly Vector<T> _backboneParams;
-    private readonly Vector<T>? _generatedKernel;
-    // Not readonly: a readonly Vector<T> field is not persisted by the generated model state, and these
-    // factors belong in the adapted model's checkpoint as the double[] they replace did.
-    private Vector<T>? _modulationFactors;
-
-    /// <inheritdoc/>
-    public Vector<T>? AdaptedSupportFeatures => _generatedKernel;
-
-    /// <inheritdoc/>
-    public Vector<T>? ParameterModulationFactors => _modulationFactors;
-
-    /// <inheritdoc/>
-    public ModelMetadata<T> Metadata { get; } = new ModelMetadata<T>();
-
-    public HyperShotModel(IFullModel<T, TInput, TOutput> model, Vector<T> backboneParams,
-        Vector<T>? generatedKernel, Vector<T>? modulationFactors)
+    /// <summary>
+    /// The generated kernel classifier: per-feature scales <c>s = exp(o[:d])</c> and noise <c>0.1 exp(o[d])</c> from the
+    /// hypernetwork output <c>o</c> on the mean support embedding; an RBF kernel <c>exp(-||s.a - s.b||^2 / 2)</c> or the
+    /// linear kernel <c>(s.a).(s.b)</c>; kernel ridge regression onto the one-hot support labels.
+    /// </summary>
+    private static Tensor<T> Head(FewShotSupport<T> support, Tensor<T> query, Tensor<T>[] weights, string kernelType)
     {
-        // Predict pushes the adapted parameters into this model, so it is a copy: holding the meta-learner's
-        // MetaModel would let every prediction overwrite the meta-model.
-        _model = (model ?? throw new ArgumentNullException(nameof(model))).Clone();
-        _backboneParams = backboneParams;
-        _generatedKernel = generatedKernel;
-        _modulationFactors = modulationFactors;
-    }
-
-    /// <inheritdoc/>
-    public TOutput Predict(TInput input)
-    {
-        if (_modulationFactors != null && _modulationFactors.Length > 0)
+        var engine = AiDotNetEngine.Current;
+        var ops = MathHelper.GetNumericOperations<T>();
+        int width = support.Embeddings.Shape[1];
+        var summary = engine.ReduceMean(support.Embeddings, new[] { 0 }, keepDims: true);
+        var output = HeadOps<T>.Mlp(summary, weights, 0, hiddenLayers: 1);
+        var scales = engine.TensorExp(engine.TensorSlice(output, new[] { 0, 0 }, new[] { 1, width }));
+        var noise = engine.TensorMultiplyScalar(engine.TensorExp(engine.TensorSlice(output, new[] { 0, width }, new[] { 1, 1 })), ops.FromDouble(0.1));
+        var s = engine.TensorMultiply(support.Embeddings, engine.TensorBroadcastTo(scales, support.Embeddings._shape));
+        var q = engine.TensorMultiply(query, engine.TensorBroadcastTo(scales, query._shape));
+        Tensor<T> supportKernel, crossKernel;
+        if (string.Equals(kernelType, "linear", StringComparison.OrdinalIgnoreCase))
         {
-            var modulated = ParameterModulation.Apply(AiDotNetEngine.Current, _backboneParams, _modulationFactors);
-            InterfaceGuard.Parameterizable(_model).SetParameters(modulated);
+            supportKernel = engine.TensorMatMul(s, engine.TensorTranspose(s));
+            crossKernel = engine.TensorMatMul(q, engine.TensorTranspose(s));
         }
         else
         {
-            InterfaceGuard.Parameterizable(_model).SetParameters(_backboneParams);
+            var half = ops.FromDouble(0.5);
+            supportKernel = engine.TensorExp(engine.TensorMultiplyScalar(FewShotHeads<T>.NegativeSquaredDistance(s, s), half));
+            crossKernel = engine.TensorExp(engine.TensorMultiplyScalar(FewShotHeads<T>.NegativeSquaredDistance(q, s), half));
         }
-        return _model.Predict(input);
+
+        return FewShotHeads<T>.KernelRidge(support, supportKernel, crossKernel, noise, 1.0);
     }
-
-    /// <summary>Training not supported on adapted models.</summary>
-    public void Train(TInput inputs, TOutput targets) =>
-        throw new NotSupportedException("Adapted meta-learning models do not support direct training. Use the meta-learning algorithm's MetaTrain method instead.");
-
-    /// <inheritdoc/>
-    public ModelMetadata<T> GetModelMetadata() => Metadata;
 }
