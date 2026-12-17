@@ -415,7 +415,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
                 target.Add(new UNetBlock
                 {
                     ResBlock = CreateResBlock(inChannels, outChannels, spatialSize),
-                    AttentionBlock = useAttention ? CreateAttentionBlock(outChannels, spatialSize) : null,
+                    AttentionBlock = useAttention && _contextDim == 0 ? CreateAttentionBlock(outChannels, spatialSize) : null,
                     CrossAttentionBlock = useAttention && _contextDim > 0 ? CreateCrossAttentionBlock(outChannels, spatialSize) : null,
                     AttentionChannels = outChannels
                 });
@@ -446,7 +446,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         target.Add(new UNetBlock
         {
             ResBlock = CreateResBlock(channels, channels, bottleneckSpatial),
-            AttentionBlock = CreateAttentionBlock(channels, bottleneckSpatial),
+            AttentionBlock = _contextDim == 0 ? CreateAttentionBlock(channels, bottleneckSpatial) : null,
             CrossAttentionBlock = _contextDim > 0 ? CreateCrossAttentionBlock(channels, bottleneckSpatial) : null,
             AttentionChannels = channels
         });
@@ -479,7 +479,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
                 _decoderBlocks.Add(new UNetBlock
                 {
                     ResBlock = CreateResBlock(inChannels + skipChannels, outChannels, spatialSize),
-                    AttentionBlock = useAttention ? CreateAttentionBlock(outChannels, spatialSize) : null,
+                    AttentionBlock = useAttention && _contextDim == 0 ? CreateAttentionBlock(outChannels, spatialSize) : null,
                     CrossAttentionBlock = useAttention && _contextDim > 0 ? CreateCrossAttentionBlock(outChannels, spatialSize) : null,
                     AttentionChannels = outChannels
                 });
@@ -763,7 +763,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
 
             x = ApplyResBlock(block.ResBlock, x, timeEmbed);
             if (block.AttentionBlock != null) x = block.AttentionBlock.Forward(x);
-            if (block.CrossAttentionBlock != null && conditioning != null)
+            if (block.CrossAttentionBlock != null)
                 x = ApplyCrossAttention(block.CrossAttentionBlock, x, conditioning);
             skips.Add(x);
         }
@@ -772,7 +772,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         {
             x = ApplyResBlock(block.ResBlock, x, timeEmbed);
             if (block.AttentionBlock != null) x = block.AttentionBlock.Forward(x);
-            if (block.CrossAttentionBlock != null && conditioning != null)
+            if (block.CrossAttentionBlock != null)
                 x = ApplyCrossAttention(block.CrossAttentionBlock, x, conditioning);
         }
 
@@ -1148,7 +1148,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
             {
                 x = ApplyResBlock(block.ResBlock, x, timeEmbed);
                 if (block.AttentionBlock != null) x = block.AttentionBlock.Forward(x);
-                if (block.CrossAttentionBlock != null && conditioning != null)
+                if (block.CrossAttentionBlock != null)
                     x = ApplyCrossAttention(block.CrossAttentionBlock, x, conditioning);
                 // A ControlNet residual reaches the decoder through the skip; the encoder continues unchanged.
                 skips.Add(skipResiduals is null
@@ -1162,7 +1162,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
             var block = _middleBlocks[i];
             x = ApplyResBlock(block.ResBlock, x, timeEmbed);
             if (block.AttentionBlock != null) x = block.AttentionBlock.Forward(x);
-            if (block.CrossAttentionBlock != null && conditioning != null)
+            if (block.CrossAttentionBlock != null)
                 x = ApplyCrossAttention(block.CrossAttentionBlock, x, conditioning);
         }
 
@@ -1186,7 +1186,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
                 }
                 x = ApplyResBlock(block.ResBlock, x, timeEmbed);
                 if (block.AttentionBlock != null) x = block.AttentionBlock.Forward(x);
-                if (block.CrossAttentionBlock != null && conditioning != null)
+                if (block.CrossAttentionBlock != null)
                     x = ApplyCrossAttention(block.CrossAttentionBlock, x, conditioning);
             }
         }
@@ -1260,7 +1260,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
                     x = block.AttentionBlock.Forward(x);
                     Tick($"enc[{i}].attn");
                 }
-                if (block.CrossAttentionBlock != null && conditioning != null)
+                if (block.CrossAttentionBlock != null)
                 {
                     x = ApplyCrossAttention(block.CrossAttentionBlock, x, conditioning);
                     Tick($"enc[{i}].xattn");
@@ -1280,7 +1280,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
                 x = block.AttentionBlock.Forward(x);
                 Tick($"mid[{i}].attn");
             }
-            if (block.CrossAttentionBlock != null && conditioning != null)
+            if (block.CrossAttentionBlock != null)
             {
                 x = ApplyCrossAttention(block.CrossAttentionBlock, x, conditioning);
                 Tick($"mid[{i}].xattn");
@@ -1314,7 +1314,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
                     x = block.AttentionBlock.Forward(x);
                     Tick($"dec[{i}].attn");
                 }
-                if (block.CrossAttentionBlock != null && conditioning != null)
+                if (block.CrossAttentionBlock != null)
                 {
                     x = ApplyCrossAttention(block.CrossAttentionBlock, x, conditioning);
                     Tick($"dec[{i}].xattn");
@@ -1352,9 +1352,13 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     /// <param name="x">Spatial features [batch, channels, height, width].</param>
     /// <param name="conditioning">Text embeddings [batch, seq_len, context_dim].</param>
     /// <returns>Attended spatial features with same shape as x.</returns>
-    private Tensor<T> ApplyCrossAttention(ILayer<T>? crossAttn, Tensor<T> x, Tensor<T> conditioning)
+    private Tensor<T> ApplyCrossAttention(ILayer<T>? crossAttn, Tensor<T> x, Tensor<T>? conditioning)
     {
         if (crossAttn == null) return x;
+
+        // A Transformer2DModel block (self-attention, cross-attention, feed-forward) runs without conditioning too,
+        // skipping only its cross-attention; a bare cross-attention has nothing to attend to and is skipped.
+        if (conditioning is null && !RunsWithoutConditioning(crossAttn)) return x;
 
         // CrossAttentionLayer handles:
         // - Query: spatial features from x (reshaped internally)
@@ -1377,6 +1381,8 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
             return diffusionCrossAttn.ForwardWithContext(x, conditioning);
         }
 
+        if (conditioning is null) return x;
+
         // CrossAttentionLayer has Forward(input, context) overload
         if (crossAttn is CrossAttentionLayer<T> crossAttnLayer)
         {
@@ -1386,6 +1392,11 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         // Fallback for other layers
         return crossAttn.Forward(x);
     }
+
+    private static bool RunsWithoutConditioning(ILayer<T> block)
+        => block is IAttentionBlockDecorator<T> decorator
+            ? RunsWithoutConditioning(decorator.Inner)
+            : block is DiffusionCrossAttention<T> { IsTransformerBlock: true };
 
     // Pooled output buffers for the channel-concat skip merges. Each
     // entry corresponds to one decoder skip-merge position; sized to the
@@ -1579,7 +1590,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
             contextDim: _contextDim,
             numHeads: _numHeads,
             spatialSize: spatialSize,
-            residualLayerNorm: true);
+            transformerBlock: true);
     }
 
     private ILayer<T> CreateDownsample(int channels, int spatialSize)

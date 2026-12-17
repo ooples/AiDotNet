@@ -379,21 +379,46 @@ public partial class DiffusionCrossAttention<T> : LayerBase<T>, IShapeContract
     /// </summary>
     private readonly int _spatialSize;
 
-    /// <summary>
-    /// The LayerNorm in front of the attention when the layer is a residual block; null when it is attention alone.
-    /// </summary>
-    /// <remarks>
-    /// Declared before the attention so the parameters keep the reference order: norm2, then attn2.
-    /// </remarks>
-    private readonly LayerNormalizationLayer<T>? _norm;
+    // The Transformer2DModel parts (null when the layer is attention alone), declared in diffusers' parameter
+    // order: norm, proj_in, transformer_blocks.0.{norm1, attn1, norm2, attn2, norm3, ff}, proj_out.
+
+    /// <summary>The GroupNorm (32 groups, eps 1e-6) in front of the block.</summary>
+    private readonly GroupNormalizationLayer<T>? _groupNorm;
+
+    /// <summary>proj_in: the linear map into the tokens.</summary>
+    private readonly DenseLayer<T>? _projIn;
+
+    /// <summary>norm1: the LayerNorm before the self-attention.</summary>
+    private readonly LayerNormalizationLayer<T>? _norm1;
+
+    /// <summary>attn1: the self-attention.</summary>
+    private readonly CrossAttentionLayer<T>? _selfAttention;
+
+    /// <summary>norm2: the LayerNorm before the cross-attention.</summary>
+    private readonly LayerNormalizationLayer<T>? _norm2;
 
     /// <summary>
-    /// Cross-attention layer.
+    /// Cross-attention layer (attn2 of the transformer block).
     /// </summary>
     private readonly CrossAttentionLayer<T> _crossAttention;
 
-    /// <summary>Construction state: the 'residualLayerNorm' the layer was built with.</summary>
-    private readonly bool _residualLayerNorm;
+    /// <summary>norm3: the LayerNorm before the feed-forward.</summary>
+    private readonly LayerNormalizationLayer<T>? _norm3;
+
+    /// <summary>ff.net.0.proj: the GEGLU projection to twice the 4x hidden width.</summary>
+    private readonly DenseLayer<T>? _feedForwardIn;
+
+    /// <summary>ff.net.2: the projection back from the 4x hidden width.</summary>
+    private readonly DenseLayer<T>? _feedForwardOut;
+
+    /// <summary>proj_out: the linear map out of the tokens.</summary>
+    private readonly DenseLayer<T>? _projOut;
+
+    /// <summary>Construction state: the 'transformerBlock' the layer was built with.</summary>
+    private readonly bool _transformerBlock;
+
+    /// <summary>Whether the layer is a whole Transformer2DModel block (which also runs without a context).</summary>
+    internal bool IsTransformerBlock => _transformerBlock;
 
     /// <inheritdoc />
     public override bool SupportsTraining => true;
@@ -415,18 +440,20 @@ public partial class DiffusionCrossAttention<T> : LayerBase<T>, IShapeContract
     /// <param name="contextDim">Dimension of context (text embedding).</param>
     /// <param name="numHeads">Number of attention heads.</param>
     /// <param name="spatialSize">Spatial size of input feature maps.</param>
-    /// <param name="residualLayerNorm">
-    /// Whether the layer is the whole cross-attention sub-block of diffusers' <c>BasicTransformerBlock</c>:
-    /// <c>x + attn2(norm2(x), context)</c>, a LayerNorm (eps 1e-5) before the attention and the input added back.
-    /// This is the form a U-Net needs, so its features survive the attention. Without it the layer is the
-    /// attention alone, for a caller that adds its own normalization and residual.
+    /// <param name="transformerBlock">
+    /// Whether the layer is a whole diffusers <c>Transformer2DModel</c> (one layer, linear projections), the
+    /// Stable Diffusion U-Net attention block: GroupNorm(32, eps 1e-6), proj_in, a <c>BasicTransformerBlock</c>
+    /// (x + attn1(norm1(x)); x + attn2(norm2(x), context); x + GEGLU feed-forward(norm3(x)), LayerNorms eps
+    /// 1e-5, feed-forward width 4x), proj_out, and the input added back. Takes [B, C, H, W]. Without a context the
+    /// cross-attention step is skipped. Without this flag the layer is the cross-attention alone, for a caller that
+    /// adds its own normalization and residual.
     /// </param>
     public DiffusionCrossAttention(
         int queryDim,
         int contextDim,
         int numHeads = 8,
         int spatialSize = 64,
-        bool residualLayerNorm = false)
+        bool transformerBlock = false)
         : base(
             new[] { 1, spatialSize * spatialSize, queryDim },
             new[] { 1, spatialSize * spatialSize, queryDim })
@@ -443,9 +470,22 @@ public partial class DiffusionCrossAttention<T> : LayerBase<T>, IShapeContract
 
         int sequenceLength = spatialSize * spatialSize;
 
-        _residualLayerNorm = residualLayerNorm;
-        if (residualLayerNorm)
-            _norm = new LayerNormalizationLayer<T>(queryDim, 1e-5);
+        _transformerBlock = transformerBlock;
+        if (transformerBlock)
+        {
+            var identity = (IActivationFunction<T>)new IdentityActivation<T>();
+            _groupNorm = new GroupNormalizationLayer<T>(
+                NoisePredictors.DiffusionResBlock<T>.ComputeNumGroups(queryDim, 32), queryDim, 1e-6);
+            _projIn = new DenseLayer<T>(queryDim, identity);
+            _norm1 = new LayerNormalizationLayer<T>(queryDim, 1e-5);
+            _selfAttention = new CrossAttentionLayer<T>(
+                queryDim: queryDim, contextDim: queryDim, headCount: numHeads, sequenceLength: sequenceLength);
+            _norm2 = new LayerNormalizationLayer<T>(queryDim, 1e-5);
+            _norm3 = new LayerNormalizationLayer<T>(queryDim, 1e-5);
+            _feedForwardIn = new DenseLayer<T>(queryDim * 8, identity);
+            _feedForwardOut = new DenseLayer<T>(queryDim, identity);
+            _projOut = new DenseLayer<T>(queryDim, identity);
+        }
 
         _crossAttention = new CrossAttentionLayer<T>(
             queryDim: queryDim,
@@ -473,6 +513,9 @@ public partial class DiffusionCrossAttention<T> : LayerBase<T>, IShapeContract
     /// <returns>Output tensor of the same shape as input.</returns>
     public Tensor<T> ForwardWithContext(Tensor<T> input, Tensor<T>? context)
     {
+        if (_transformerBlock)
+            return ForwardTransformerBlock(input, context);
+
         bool isImageFormat = input.Shape.Length == 4;
         int batchSize, sequenceLength, channels;
         Tensor<T> x;
@@ -497,21 +540,17 @@ public partial class DiffusionCrossAttention<T> : LayerBase<T>, IShapeContract
             x = input;
         }
 
-        // Perform cross-attention (on the LayerNorm of the tokens in residual form)
-        var query = _norm is not null ? _norm.Forward(x) : x;
+        // Perform cross-attention
         Tensor<T> output;
         if (context != null)
         {
-            output = _crossAttention.Forward(query, context);
+            output = _crossAttention.Forward(x, context);
         }
         else
         {
             // Self-attention fallback when no context
-            output = _crossAttention.Forward(query, query);
+            output = _crossAttention.Forward(x, x);
         }
-
-        if (_norm is not null)
-            output = Engine.TensorAdd(x, output);
 
         if (isImageFormat)
         {
@@ -525,14 +564,58 @@ public partial class DiffusionCrossAttention<T> : LayerBase<T>, IShapeContract
     }
 
     /// <summary>
+    /// diffusers' <c>Transformer2DModel</c> forward (one <c>BasicTransformerBlock</c>, linear projections).
+    /// </summary>
+    private Tensor<T> ForwardTransformerBlock(Tensor<T> input, Tensor<T>? context)
+    {
+        if (_groupNorm is null || _projIn is null || _norm1 is null || _selfAttention is null || _norm2 is null
+            || _norm3 is null || _feedForwardIn is null || _feedForwardOut is null || _projOut is null)
+            throw new InvalidOperationException("The transformer block's layers are not initialized.");
+        if (input.Shape.Length != 4)
+            throw new ArgumentException(
+                $"A transformer attention block takes [batch, channels, height, width]; got rank {input.Shape.Length}.",
+                nameof(input));
+
+        int batch = input.Shape[0], channels = input.Shape[1], height = input.Shape[2], width = input.Shape[3];
+        var normalized = _groupNorm.Forward(input);
+        var tokens = Engine.Reshape(Engine.TensorPermute(normalized, new[] { 0, 2, 3, 1 }),
+            new[] { batch, height * width, channels });
+        var x = _projIn.Forward(tokens);
+
+        var selfQuery = _norm1.Forward(x);
+        x = Engine.TensorAdd(x, _selfAttention.Forward(selfQuery, selfQuery));
+        if (context is not null)
+            x = Engine.TensorAdd(x, _crossAttention.Forward(_norm2.Forward(x), context));
+
+        // GEGLU (diffusers GEGLU): the first half times the exact GELU of the second.
+        var projected = _feedForwardIn.Forward(_norm3.Forward(x));
+        int hidden = projected.Shape[2] / 2;
+        var gated = Engine.TensorMultiply(Engine.TensorNarrow(projected, 2, 0, hidden),
+            AiDotNet.Helpers.ActivationHelper.ExactGelu(Engine.TensorNarrow(projected, 2, hidden, hidden), Engine));
+        x = Engine.TensorAdd(x, _feedForwardOut.Forward(gated));
+
+        var image = Engine.TensorPermute(Engine.Reshape(_projOut.Forward(x), new[] { batch, height, width, channels }),
+            new[] { 0, 3, 1, 2 });
+        return Engine.TensorAdd(image, input);
+    }
+
+    /// <summary>
     /// Propagates eval/training mode to the nested cross-attention sublayer so inference
     /// uses the GPU-resident fast path rather than the allocating tape/training branch.
     /// </summary>
     public override void SetTrainingMode(bool isTraining)
     {
         base.SetTrainingMode(isTraining);
-        _norm?.SetTrainingMode(isTraining);
+        _groupNorm?.SetTrainingMode(isTraining);
+        _projIn?.SetTrainingMode(isTraining);
+        _norm1?.SetTrainingMode(isTraining);
+        _selfAttention?.SetTrainingMode(isTraining);
+        _norm2?.SetTrainingMode(isTraining);
         _crossAttention.SetTrainingMode(isTraining);
+        _norm3?.SetTrainingMode(isTraining);
+        _feedForwardIn?.SetTrainingMode(isTraining);
+        _feedForwardOut?.SetTrainingMode(isTraining);
+        _projOut?.SetTrainingMode(isTraining);
     }
 
     /// <summary>
@@ -540,8 +623,16 @@ public partial class DiffusionCrossAttention<T> : LayerBase<T>, IShapeContract
     /// </summary>
     public override void UpdateParameters(T learningRate)
     {
-        _norm?.UpdateParameters(learningRate);
+        _groupNorm?.UpdateParameters(learningRate);
+        _projIn?.UpdateParameters(learningRate);
+        _norm1?.UpdateParameters(learningRate);
+        _selfAttention?.UpdateParameters(learningRate);
+        _norm2?.UpdateParameters(learningRate);
         _crossAttention.UpdateParameters(learningRate);
+        _norm3?.UpdateParameters(learningRate);
+        _feedForwardIn?.UpdateParameters(learningRate);
+        _feedForwardOut?.UpdateParameters(learningRate);
+        _projOut?.UpdateParameters(learningRate);
     }
 
     /// <summary>
@@ -549,8 +640,16 @@ public partial class DiffusionCrossAttention<T> : LayerBase<T>, IShapeContract
     /// </summary>
     public override void ResetState()
     {
-        _norm?.ResetState();
+        _groupNorm?.ResetState();
+        _projIn?.ResetState();
+        _norm1?.ResetState();
+        _selfAttention?.ResetState();
+        _norm2?.ResetState();
         _crossAttention.ResetState();
+        _norm3?.ResetState();
+        _feedForwardIn?.ResetState();
+        _feedForwardOut?.ResetState();
+        _projOut?.ResetState();
     }
 
 
