@@ -122,8 +122,16 @@ internal sealed class MegaTts2Quantizer<T>
     {
         Tensor<T> table;
         using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
-            table = Codebook.Forward(new Tensor<T>(new[] { Codes }, new Vector<T>(Enumerable.Range(0, Codes).Select(i => NumOps.FromDouble(i)).ToArray())));
-        return table.ToArray().Select(v => NumOps.ToDouble(v)).ToArray();
+            table = Codebook.Forward(AllCodeIds());
+        return ConversionsHelper.ToDoubles<T>(table.ToArray());
+    }
+
+    // The ids 0 … Codes − 1 as a [Codes] tensor.
+    private Tensor<T> AllCodeIds()
+    {
+        var ids = new double[Codes];
+        for (int i = 0; i < Codes; i++) ids[i] = i;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(ids), new[] { Codes });
     }
 
     // F.normalize: x / max(‖x‖, 1e-12).
@@ -196,13 +204,13 @@ internal sealed class MegaTts2Quantizer<T>
     public int[] Encode(Tensor<T> x)
     {
         int n = x.Shape[1];
-        return Nearest(Similarities(x.ToArray().Select(v => NumOps.ToDouble(v)).ToArray(), n));
+        return Nearest(Similarities(ConversionsHelper.ToDoubles<T>(x.ToArray()), n));
     }
 
     /// <summary>The codebook vectors <c>[1, N, d]</c> of codes.</summary>
     public Tensor<T> Lookup(IReadOnlyList<int> codes)
     {
-        var ids = new Tensor<T>(new[] { codes.Count }, new Vector<T>(codes.Select(c => NumOps.FromDouble(c)).ToArray()));
+        var ids = new Tensor<T>(ConversionsHelper.FromDoubles<T>(codes.Select(c => (double)c).ToArray()), new[] { codes.Count });
         return _engine.Reshape(Codebook.Forward(ids), new[] { 1, codes.Count, Dimension });
     }
 
@@ -214,7 +222,7 @@ internal sealed class MegaTts2Quantizer<T>
     public (Tensor<T> Quantized, int[] Codes, Tensor<T> Loss) Forward(Tensor<T> x, bool training, Random random)
     {
         int n = x.Shape[1];
-        var allCodeIds = new Tensor<T>(new[] { Codes }, new Vector<T>(Enumerable.Range(0, Codes).Select(i => NumOps.FromDouble(i)).ToArray()));
+        var allCodeIds = AllCodeIds();
         var tableBefore = _engine.Reshape(Codebook.Forward(allCodeIds), new[] { Codes, Dimension });
         _activeRandom = random;
         var oneHot = AiDotNet.Training.CompiledStepHostValue<T>.ComputeStateful(

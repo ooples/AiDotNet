@@ -283,8 +283,9 @@ internal sealed class SpeechT5Quantizer<T>
         if (training && random is not null)
         {
             // F.gumbel_softmax(hard=True): the argmax of the noised soft sample, with its gradient (y_hard − sg(y) + y).
-            var noise = new Tensor<T>(new[] { t * _groups, _vars });
-            for (int i = 0; i < noise.Length; i++) noise[i] = NumOps.FromDouble(-Math.Log(-Math.Log(Math.Max(random.NextDouble(), 1e-300))));
+            var draws = new double[t * _groups * _vars];
+            for (int i = 0; i < draws.Length; i++) draws[i] = -Math.Log(-Math.Log(Math.Max(random.NextDouble(), 1e-300)));
+            var noise = new Tensor<T>(ConversionsHelper.FromDoubles<T>(draws), new[] { t * _groups, _vars });
             var soft = _engine.Softmax(_engine.TensorMultiplyScalar(_engine.TensorAdd(logits, noise), NumOps.FromDouble(1.0 / Temperature)), axis: 1);
             var hard = OneHot(soft);
             onehot = _engine.TensorAdd(_engine.TensorSubtract(hard, _engine.StopGradient(soft)), soft);
@@ -306,15 +307,17 @@ internal sealed class SpeechT5Quantizer<T>
     private Tensor<T> OneHot(Tensor<T> scores)
     {
         int rows = scores.Shape[0], cols = scores.Shape[1];
-        var onehot = new Tensor<T>(new[] { rows, cols });
+        var values = ConversionsHelper.ToDoubles<T>(scores.ToArray());
+        var onehot = new T[rows * cols];
+        T one = NumOps.One;
         for (int r = 0; r < rows; r++)
         {
             int best = 0;
             for (int c = 1; c < cols; c++)
-                if (NumOps.ToDouble(scores[r, c]) > NumOps.ToDouble(scores[r, best])) best = c;
-            onehot[r, best] = NumOps.One;
+                if (values[r * cols + c] > values[r * cols + best]) best = c;
+            onehot[r * cols + best] = one;
         }
-        return onehot;
+        return new Tensor<T>(onehot, new[] { rows, cols });
     }
 
     /// <summary>The diversity term <c>(GV − perplexity) / GV</c>.</summary>

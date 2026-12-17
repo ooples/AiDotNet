@@ -106,9 +106,7 @@ internal sealed class GptSoVitsQuantizer<T>
 
     private Tensor<T> Codebook()
     {
-        var t = new Tensor<T>(new[] { _bins, _dim });
-        for (int i = 0; i < Embed.Length; i++) t.SetFlat(i, NumOps.FromDouble(Embed[i]));
-        return t;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(Embed), new[] { _bins, _dim });
     }
 
     /// <summary>The nearest code of each frame of <paramref name="x"/> <c>[1, dim, T]</c> (<c>quantize</c>: the argmax of
@@ -116,6 +114,7 @@ internal sealed class GptSoVitsQuantizer<T>
     public int[] Encode(Tensor<T> x)
     {
         int t = x.Shape[2];
+        var frames = ConversionsHelper.ToDoubles<T>(x.ToArray());                                    // [1, dim, T]
         var codes = new int[t];
         var norms = new double[_bins];
         for (int b = 0; b < _bins; b++)
@@ -123,12 +122,12 @@ internal sealed class GptSoVitsQuantizer<T>
         for (int i = 0; i < t; i++)
         {
             double xx = 0;
-            for (int d = 0; d < _dim; d++) { double v = NumOps.ToDouble(x[0, d, i]); xx += v * v; }
+            for (int d = 0; d < _dim; d++) { double v = frames[d * t + i]; xx += v * v; }
             double best = double.NegativeInfinity;
             for (int b = 0; b < _bins; b++)
             {
                 double dot = 0;
-                for (int d = 0; d < _dim; d++) dot += NumOps.ToDouble(x[0, d, i]) * Embed[b * _dim + d];
+                for (int d = 0; d < _dim; d++) dot += frames[d * t + i] * Embed[b * _dim + d];
                 double score = -(xx - 2 * dot + norms[b]);
                 if (score > best) { best = score; codes[i] = b; }
             }
@@ -245,7 +244,13 @@ internal sealed class GptSoVitsQuantizer<T>
         int t = x.Shape[2];
         var samples = new List<double[]>();
         var indices = t > 10_000 ? SampleVectors(t, 10_000, random) : Enumerable.Range(0, t).ToArray();
-        foreach (int i in indices) samples.Add(Enumerable.Range(0, _dim).Select(d => NumOps.ToDouble(x[0, d, i])).ToArray());
+        var frames = ConversionsHelper.ToDoubles<T>(x.ToArray());                                    // [1, dim, T]
+        foreach (int i in indices)
+        {
+            var sample = new double[_dim];
+            for (int d = 0; d < _dim; d++) sample[d] = frames[d * t + i];
+            samples.Add(sample);
+        }
         var means = SampleVectors(samples.Count, _bins, random).Select(i => (double[])samples[i].Clone()).ToArray();
         var buckets = new int[samples.Count];
         for (int iteration = 0; iteration < 50; iteration++)
