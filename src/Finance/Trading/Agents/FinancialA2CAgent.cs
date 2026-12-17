@@ -133,6 +133,8 @@ public partial class FinancialA2CAgent<T> : TradingAgentBase<T>, IGradientComput
         // move to a rollout held in _policyRuntime.Pending; the two networks still need owning.
         Networks.Add(_actor);
         Networks.Add(_critic);
+        UseConfiguredLearningRate(_actor);
+        UseConfiguredLearningRate(_critic);
     }
 
     /// <summary>
@@ -142,8 +144,9 @@ public partial class FinancialA2CAgent<T> : TradingAgentBase<T>, IGradientComput
 
     /// <summary>
     /// Environment steps collected before each update, from
-    /// <see cref="FinancialA2CAgentOptions{T}.NSteps"/> (its own definition: "number of steps between
-    /// updates"). Falls back to the batch size when the options object carries no A2C section.
+    /// <see cref="FinancialA2CAgentOptions{T}.NSteps"/> per environment stream, times
+    /// <see cref="FinancialA2CAgentOptions{T}.NumEnvironments"/> interleaved streams (a rollout of NSteps steps of
+    /// every environment). Falls back to the batch size when the options object carries no A2C section.
     /// </summary>
     /// <remarks>
     /// Clamped by the pending-rollout capacity for the same reason <see cref="TradingAgentBase{T}.IsInWarmup"/>
@@ -154,7 +157,7 @@ public partial class FinancialA2CAgent<T> : TradingAgentBase<T>, IGradientComput
     /// </remarks>
     private int StepsPerUpdate => Math.Min(
         TradingOptions is FinancialA2CAgentOptions<T> a2cOptions
-            ? Math.Max(1, a2cOptions.NSteps)
+            ? Math.Max(1, a2cOptions.NSteps) * Math.Max(1, a2cOptions.NumEnvironments)
             : Math.Max(1, TradingOptions.BatchSize),
         Math.Max(1, TradingOptions.ReplayBufferSize));
 
