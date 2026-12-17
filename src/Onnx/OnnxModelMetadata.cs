@@ -43,6 +43,13 @@ public class OnnxModelMetadata : IOnnxModelMetadata
     /// </summary>
     public IReadOnlyDictionary<string, string> CustomMetadata { get; init; } =
         new Dictionary<string, string>();
+
+    /// <summary>
+    /// Gets the model card read from the file: name, version, description, SPDX license, authors, tags, element type
+    /// and the remaining <c>metadata_props</c> as properties. AiDotNet writes it on ONNX export; for a file from
+    /// another tool, entries that do not parse stay in <see cref="AiDotNet.Helpers.ModelFileMetadata.Properties"/>.
+    /// </summary>
+    public AiDotNet.Helpers.ModelFileMetadata ModelCard { get; init; } = AiDotNet.Helpers.ModelFileMetadata.None;
 }
 
 /// <summary>

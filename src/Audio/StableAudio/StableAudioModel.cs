@@ -810,10 +810,7 @@ public partial class StableAudioModel<T> : AudioNeuralNetworkBase<T>, IAudioGene
         var shape = new int[] { 1, latentChannels, numChannels, numFrames };
         var latents = new Tensor<T>(shape);
 
-        for (int i = 0; i < latents.Length; i++)
-        {
-            latents.SetFlat(i, NumOps.FromDouble(random.NextGaussian()));
-        }
+        SeededNoiseTensors.WriteNextGaussian<T>(latents.AsWritableSpan(), random);
 
         return latents;
     }

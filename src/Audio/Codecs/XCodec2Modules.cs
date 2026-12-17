@@ -117,11 +117,8 @@ internal sealed partial class XCodec2SnakeBetaLayer<T> : LayerBase<T>
     internal void Load(double[] alpha, double[] beta)
     {
         if (alpha.Length != _channels || beta.Length != _channels) throw new ArgumentException($"Expected {_channels} values each.");
-        for (int c = 0; c < _channels; c++)
-        {
-            _logAlpha[c] = NumOps.FromDouble(alpha[c]);
-            _logBeta[c] = NumOps.FromDouble(beta[c]);
-        }
+        ConversionsHelper.FromDoubles<T>(alpha, _logAlpha.AsWritableSpan().Slice(0, _channels));
+        ConversionsHelper.FromDoubles<T>(beta, _logBeta.AsWritableSpan().Slice(0, _channels));
         Engine.InvalidatePersistentTensor(_logAlpha);
         Engine.InvalidatePersistentTensor(_logBeta);
     }

@@ -113,11 +113,12 @@ internal sealed class UnivNetLvcBlock<T>
         // The predictor lays a layer's kernel out as [in, out, k] (view(batch, layers, in, out, k, frames)); the batched
         // product needs rows in (k, in) order with out as columns: row (j · in + i) · out + o reads ((i · out + o) · k + j).
         int c = channels, o2 = 2 * channels, k = kernelSize;
-        _kernelOrder = new Tensor<int>(new[] { c * o2 * k });
+        var order = new int[c * o2 * k];
         for (int j = 0; j < k; j++)
             for (int i = 0; i < c; i++)
                 for (int o = 0; o < o2; o++)
-                    _kernelOrder[(j * c + i) * o2 + o] = (i * o2 + o) * k + j;
+                    order[(j * c + i) * o2 + o] = (i * o2 + o) * k + j;
+        _kernelOrder = new Tensor<int>(order, new[] { order.Length });
     }
 
     /// <summary>The stack's output <c>[1, channels, T · stride]</c> for its input <c>[1, channels, T]</c> and the mel
@@ -155,11 +156,12 @@ internal sealed class UnivNetLvcBlock<T>
         if (length != frames * _hop)
             throw new InvalidOperationException($"The input has {length} samples; {frames} frames of {_hop} need {frames * _hop}.");
         var padded = _engine.TensorTranspose(_engine.Reshape(VocoderOps.ZeroPad(_engine, x, pad, pad), new[] { c, length + 2 * pad }));   // [T + 2p, c]
-        var index = new Tensor<int>(new[] { frames * _hop * k });
+        var taps = new int[frames * _hop * k];
         for (int l = 0; l < frames; l++)
             for (int h = 0; h < _hop; h++)
                 for (int j = 0; j < k; j++)
-                    index[(l * _hop + h) * k + j] = l * _hop + h + j;
+                    taps[(l * _hop + h) * k + j] = l * _hop + h + j;
+        var index = new Tensor<int>(taps, new[] { taps.Length });
         var windows = _engine.Reshape(_engine.TensorIndexSelect(padded, index, 0), new[] { frames, _hop, k * c });             // [L, hop, k·c]
         var weights = _engine.Reshape(_engine.TensorTranspose(_engine.TensorIndexSelect(kernel, _kernelOrder, 0)), new[] { frames, k * c, o2 });
         var y = _engine.BatchMatMul(windows, weights);                                                                        // [L, hop, 2c]
@@ -244,15 +246,17 @@ internal sealed class MultiResolutionSpectrogramDiscriminators<T>
         {
             int fft = fftSizes[r], win = windowSizes[r], bins = fft / 2 + 1, offset = (fft - win) / 2;
             // torch.stft without a window uses ones of the window length, zero-padded to the FFT size.
-            var cos = new Tensor<T>(new[] { fft, bins });
-            var sin = new Tensor<T>(new[] { fft, bins });
+            var cosValues = new double[fft * bins];
+            var sinValues = new double[fft * bins];
             for (int n = 0; n < win; n++)
                 for (int k = 0; k < bins; k++)
                 {
                     double a = 2 * Math.PI * (offset + n) * k / fft;
-                    cos[offset + n, k] = NumOps.FromDouble(Math.Cos(a));
-                    sin[offset + n, k] = NumOps.FromDouble(-Math.Sin(a));
+                    cosValues[(offset + n) * bins + k] = Math.Cos(a);
+                    sinValues[(offset + n) * bins + k] = -Math.Sin(a);
                 }
+            var cos = new Tensor<T>(ConversionsHelper.FromDoubles<T>(cosValues), new[] { fft, bins });
+            var sin = new Tensor<T>(ConversionsHelper.FromDoubles<T>(sinValues), new[] { fft, bins });
             var convs = new List<Conv2DLayer<T>>
             {
                 Add(new Conv2DLayer<T>(1, channels, 3, 9, 1, 1, 1, 4, true, ConvolutionNormalization.Weight)),
@@ -303,10 +307,11 @@ internal sealed class MultiResolutionSpectrogramDiscriminators<T>
         foreach (var (fft, hop, cos, sin, convs, post) in _discriminators)
         {
             int pad = (fft - hop) / 2, total = length + 2 * pad, frames = 1 + (total - fft) / hop;
-            var index = new Tensor<int>(new[] { frames * fft });
+            var rows = new int[frames * fft];
             for (int f = 0; f < frames; f++)
                 for (int n = 0; n < fft; n++)
-                    index[f * fft + n] = DifferentiableMel<T>.Reflect(f * hop + n - pad, length);
+                    rows[f * fft + n] = DifferentiableMel<T>.Reflect(f * hop + n - pad, length);
+            var index = new Tensor<int>(rows, new[] { rows.Length });
             var framed = _engine.Reshape(_engine.TensorIndexSelect(_engine.Reshape(audio, new[] { length, 1 }), index, 0), new[] { frames, fft });
             var re = _engine.TensorMatMul(framed, cos);
             var im = _engine.TensorMatMul(framed, sin);

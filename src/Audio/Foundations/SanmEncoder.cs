@@ -140,11 +140,8 @@ internal sealed class SanmEncoder<T>
         var stacked = _engine.Reshape(gathered, new[] { frames, c.InputSize });
         var shiftTensor = new Tensor<T>(new[] { 1, c.InputSize });
         var scaleTensor = new Tensor<T>(new[] { 1, c.InputSize });
-        for (int k = 0; k < c.InputSize; k++)
-        {
-            shiftTensor[0, k] = NumOps.FromDouble(_shift[k]);
-            scaleTensor[0, k] = NumOps.FromDouble(_scale[k]);
-        }
+        ConversionsHelper.FromDoubles<T>(new ReadOnlySpan<double>(_shift, 0, c.InputSize), shiftTensor.AsWritableSpan());
+        ConversionsHelper.FromDoubles<T>(new ReadOnlySpan<double>(_scale, 0, c.InputSize), scaleTensor.AsWritableSpan());
         var shifted = _engine.TensorAdd(stacked, _engine.TensorBroadcastTo(shiftTensor, new[] { frames, c.InputSize }));
         return _engine.TensorMultiply(shifted, _engine.TensorBroadcastTo(scaleTensor, new[] { frames, c.InputSize }));
     }
@@ -166,15 +163,16 @@ internal sealed class SanmEncoder<T>
     internal Tensor<T> AddPositions(Tensor<T> x, int start)
     {
         int length = x.Shape[0], input = x.Shape[1], half = input / 2;
-        var positions = new Tensor<T>(new[] { length, input });
+        var positionValues = new double[length * input];
         double increment = Math.Log(10000.0) / (input / 2.0 - 1);
         for (int t = 0; t < length; t++)
             for (int k = 0; k < half; k++)
             {
                 double scaled = (start + t + 1) * Math.Exp(-increment * k);
-                positions[t, k] = NumOps.FromDouble(Math.Sin(scaled));
-                positions[t, half + k] = NumOps.FromDouble(Math.Cos(scaled));
+                positionValues[t * input + k] = Math.Sin(scaled);
+                positionValues[t * input + half + k] = Math.Cos(scaled);
             }
+        var positions = new Tensor<T>(ConversionsHelper.FromDoubles<T>(positionValues), new[] { length, input });
         return _engine.TensorAdd(x, positions);
     }
 

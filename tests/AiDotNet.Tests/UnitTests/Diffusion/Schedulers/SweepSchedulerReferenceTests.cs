@@ -1040,4 +1040,27 @@ public class SweepSchedulerReferenceTests
             sum += f(from + (i * step)) * (i % 2 == 1 ? 4 : 2);
         return sum * step / 3.0;
     }
+
+    [Theory]
+    [InlineData(BetaSchedule.Linear)]
+    [InlineData(BetaSchedule.ScaledLinear)]
+    public void LinearBetaSchedules_MatchThePerStepFloatFormula(BetaSchedule schedule)
+    {
+        const int steps = 1000;
+        float start = 0.00085f, end = 0.012f;
+        var scheduler = new DDPMScheduler<float>(new SchedulerConfig<float>(steps, start, end, schedule));
+
+        float from = schedule == BetaSchedule.Linear ? start : (float)Math.Sqrt(start);
+        float to = schedule == BetaSchedule.Linear ? end : (float)Math.Sqrt(end);
+        float delta = to - from, stepsMinusOne = steps - 1;
+        float cumulative = 1f;
+        for (int i = 0; i < steps; i++)
+        {
+            float ratio = (float)i / stepsMinusOne;
+            float value = from + delta * ratio;
+            float beta = schedule == BetaSchedule.Linear ? value : value * value;
+            cumulative *= 1f - beta;
+            Assert.Equal(cumulative, scheduler.GetAlphaCumulativeProduct(i));
+        }
+    }
 }

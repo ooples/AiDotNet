@@ -152,9 +152,7 @@ internal sealed class StyleTts2StyleDenoiser<T>
     public Tensor<T> Unconditional(int length)
     {
         if (length > MaxLength) throw new ArgumentException($"At most {MaxLength} tokens.", nameof(length));
-        var positions = new Tensor<T>(new[] { length });
-        for (int i = 0; i < length; i++) positions[i] = NumOps.FromDouble(i);
-        return FixedEmbedding.Forward(positions);
+        return FixedEmbedding.Forward(TtsIdTensors.From<T>(Enumerable.Range(0, length).ToArray()));
     }
 
     private Tensor<T> MappingOf(double time, Tensor<T>? style)
@@ -274,25 +272,49 @@ internal sealed class StyleTts2StyleDiffusion<T>
     {
         var sigmas = KarrasSchedule(steps, sigmaMin, sigmaMax, rho);
         var x = _engine.TensorMultiplyScalar(noise, NumOps.FromDouble(sigmas[0]));
-        for (int i = 0; i < steps - 1; i++)
+        // Each step's ancestral split (up, down, midpoint) and its scalars, converted once.
+        int count = Math.Max(steps - 1, 0);
+        var mids = new double[count];
+        var inverseSigma = new double[count];
+        var toMid = new double[count];
+        var inverseMid = new double[count];
+        var toDown = new double[count];
+        var ups = new double[count];
+        for (int i = 0; i < count; i++)
         {
             double sigma = sigmas[i], next = sigmas[i + 1];
             double up = Math.Sqrt(next * next * (sigma * sigma - next * next) / (sigma * sigma));
             double down = Math.Sqrt(next * next - up * up), mid = (sigma + down) / 2;
+            mids[i] = mid;
+            inverseSigma[i] = 1.0 / sigma;
+            toMid[i] = mid - sigma;
+            inverseMid[i] = 1.0 / mid;
+            toDown[i] = down - sigma;
+            ups[i] = up;
+        }
+        var inverseSigmaScale = ConversionsHelper.FromDoubles<T>(inverseSigma);
+        var toMidScale = ConversionsHelper.FromDoubles<T>(toMid);
+        var inverseMidScale = ConversionsHelper.FromDoubles<T>(inverseMid);
+        var toDownScale = ConversionsHelper.FromDoubles<T>(toDown);
+        var upScale = ConversionsHelper.FromDoubles<T>(ups);
+        for (int i = 0; i < count; i++)
+        {
+            double sigma = sigmas[i], mid = mids[i];
             var d = _engine.TensorMultiplyScalar(_engine.TensorSubtract(x, Denoise(x, sigma, embedding, style, embeddingScale, maskProbability, random)),
-                NumOps.FromDouble(1.0 / sigma));
-            var xMid = _engine.TensorAdd(x, _engine.TensorMultiplyScalar(d, NumOps.FromDouble(mid - sigma)));
+                inverseSigmaScale[i]);
+            var xMid = _engine.TensorAdd(x, _engine.TensorMultiplyScalar(d, toMidScale[i]));
             var dMid = _engine.TensorMultiplyScalar(_engine.TensorSubtract(xMid, Denoise(xMid, mid, embedding, style, embeddingScale, maskProbability, random)),
-                NumOps.FromDouble(1.0 / mid));
-            x = _engine.TensorAdd(x, _engine.TensorMultiplyScalar(dMid, NumOps.FromDouble(down - sigma)));
+                inverseMidScale[i]);
+            x = _engine.TensorAdd(x, _engine.TensorMultiplyScalar(dMid, toDownScale[i]));
             Tensor<T> fresh;
             if (stepNoise is not null) fresh = stepNoise(i);
             else
             {
-                fresh = new Tensor<T>(x._shape);
-                for (int j = 0; j < fresh.Length; j++) fresh[j] = NumOps.FromDouble(Gaussian(random));
+                var draws = new double[x.Length];
+                for (int j = 0; j < draws.Length; j++) draws[j] = Gaussian(random);
+                fresh = new Tensor<T>(ConversionsHelper.FromDoubles<T>(draws), x._shape);
             }
-            x = _engine.TensorAdd(x, _engine.TensorMultiplyScalar(fresh, NumOps.FromDouble(up)));
+            x = _engine.TensorAdd(x, _engine.TensorMultiplyScalar(fresh, upScale[i]));
         }
         return x;
     }
@@ -305,8 +327,9 @@ internal sealed class StyleTts2StyleDiffusion<T>
     public Tensor<T> Loss(Tensor<T> target, Tensor<T> embedding, Tensor<T>? style, double maskProbability, Random random)
     {
         double sigma = Math.Exp(LogSigmaMean + LogSigmaStd * Gaussian(random));
-        var noise = new Tensor<T>(target._shape);
-        for (int j = 0; j < noise.Length; j++) noise[j] = NumOps.FromDouble(Gaussian(random));
+        var draws = new double[target.Length];
+        for (int j = 0; j < draws.Length; j++) draws[j] = Gaussian(random);
+        var noise = new Tensor<T>(ConversionsHelper.FromDoubles<T>(draws), target._shape);
         if (maskProbability > 0 && random.NextDouble() < maskProbability) embedding = Denoiser.Unconditional(embedding.Shape[0]);
         return Loss(target, embedding, style, sigma, noise);
     }

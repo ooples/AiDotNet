@@ -35,13 +35,10 @@ internal sealed class AntiAliasedSnake<T>
         owned.Add(_snake = activation);
         Activation = activation;
         var filter = KaiserSinc(0.25, 0.3, Taps);
-        _upFilter = new Tensor<T>(new[] { 1, 1, 1, Taps });
-        _downFilter = new Tensor<T>(new[] { 1, 1, 1, Taps });
-        for (int i = 0; i < Taps; i++)
-        {
-            _upFilter[0, 0, 0, i] = NumOps.FromDouble(2 * filter[i]);
-            _downFilter[0, 0, 0, i] = NumOps.FromDouble(filter[i]);
-        }
+        var up = new double[Taps];
+        for (int i = 0; i < Taps; i++) up[i] = 2 * filter[i];
+        _upFilter = new Tensor<T>(ConversionsHelper.FromDoubles<T>(up), new[] { 1, 1, 1, Taps });
+        _downFilter = new Tensor<T>(ConversionsHelper.FromDoubles<T>(filter), new[] { 1, 1, 1, Taps });
     }
 
     /// <summary>The wrapped per-channel activation.</summary>
@@ -52,12 +49,11 @@ internal sealed class AntiAliasedSnake<T>
     internal void LoadFilters(double[] up, double[] down)
     {
         if (up.Length != Taps || down.Length != Taps) throw new InvalidDataException($"BigVGAN's filters have {Taps} taps.");
-        for (int i = 0; i < Taps; i++)
-        {
-            // UpSample1d convolves with ratio · filter.
-            _upFilter[0, 0, 0, i] = NumOps.FromDouble(2 * up[i]);
-            _downFilter[0, 0, 0, i] = NumOps.FromDouble(down[i]);
-        }
+        // UpSample1d convolves with ratio · filter.
+        var scaled = new double[Taps];
+        for (int i = 0; i < Taps; i++) scaled[i] = 2 * up[i];
+        ConversionsHelper.FromDoubles<T>(scaled, _upFilter.AsWritableSpan());
+        ConversionsHelper.FromDoubles<T>(down, _downFilter.AsWritableSpan());
     }
 
     internal static double[] KaiserSinc(double cutoff, double halfWidth, int kernel)
@@ -99,8 +95,9 @@ internal sealed class AntiAliasedSnake<T>
     private Tensor<T> ReplicatePad(Tensor<T> x, int left, int right)
     {
         int c = x.Shape[0], t = x.Shape[3];
-        var index = new Tensor<int>(new[] { t + left + right });
-        for (int i = 0; i < index.Length; i++) index[i] = Math.Min(Math.Max(i - left, 0), t - 1);
+        var positions = new int[t + left + right];
+        for (int i = 0; i < positions.Length; i++) positions[i] = Math.Min(Math.Max(i - left, 0), t - 1);
+        var index = new Tensor<int>(positions, new[] { positions.Length });
         var rows = _engine.TensorIndexSelect(_engine.TensorTranspose(_engine.Reshape(x, new[] { c, t })), index, 0);
         return _engine.Reshape(_engine.TensorTranspose(rows), new[] { c, 1, 1, t + left + right });
     }
