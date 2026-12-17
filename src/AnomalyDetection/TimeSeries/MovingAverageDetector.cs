@@ -32,7 +32,12 @@ namespace AiDotNet.AnomalyDetection.TimeSeries;
 /// <b>When to use:</b>
 /// - Simple time series without complex patterns
 /// - As a baseline method
-/// - Real-time anomaly detection (streaming data)
+/// </para>
+/// <para>
+/// <b>Limitation (streaming):</b> scoring is per call. Each <c>ScoreAnomalies</c> call scores only the rows it
+/// receives, with windows drawn from those rows alone, so a call with at most <c>windowSize</c> rows always scores
+/// every row 0 and flags nothing. To score a stream, pass each new point together with at least the
+/// <c>windowSize</c> points before it, and read the scores of the new points.
 /// </para>
 /// <para>
 /// <b>Industry Standard Defaults:</b>

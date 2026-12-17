@@ -646,6 +646,38 @@ public sealed class ParameterComponentRegistry<T> : IParameterManifestProvider
                     "architecture; retrain the model and save it again.");
             }
 
+            if (requireEverySlot)
+            {
+                // The other direction: a saved slot this model has no place for (a checkpoint with more layers than
+                // the live model) would be dropped silently, and the model would predict without those weights.
+                var live = new HashSet<string>(StringComparer.Ordinal);
+                for (int entryIndex = 0; entryIndex < target.Entries.Count; entryIndex++)
+                {
+                    var item = target.Entries[entryIndex];
+                    live.Add(item.Entry.StableId);
+                    for (int slotIndex = 0; slotIndex < item.LocalSlots.Count; slotIndex++)
+                    {
+                        var localSlot = item.LocalSlots[slotIndex];
+                        live.Add(localSlot.StableId == "$" ? item.Entry.StableId : item.Entry.StableId + "/" + localSlot.StableId);
+                    }
+                }
+
+                var discarded = new List<string>();
+                foreach (var saved in checkpointLayout.Slots)
+                {
+                    if (saved.ParameterCount is long savedCount && savedCount > 0 && !live.Contains(saved.StableId))
+                        discarded.Add(saved.StableId);
+                }
+
+                if (discarded.Count > 0)
+                {
+                    throw new System.IO.InvalidDataException(
+                        $"The checkpoint holds parameters this model has no place for: {string.Join(", ", discarded)}. " +
+                        "It was probably saved with a different architecture (for example more layers); build the model " +
+                        "with the checkpoint's configuration, or retrain it and save it again.");
+                }
+            }
+
             for (int i = 0; i < pending.Count; i++)
                 pending[i].Source.SetParameters(pending[i].Payload);
         }

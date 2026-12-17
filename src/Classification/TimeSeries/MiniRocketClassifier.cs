@@ -138,7 +138,14 @@ public partial class MiniRocketClassifier<T> : ClassifierBase<T>, ITimeSeriesCla
             && _channelMasks.TrueForAll(mask => mask.Shape.Length == 2 && mask.Shape[0] == NumChannels);
         if (fitted && !subsetsMatch)
         {
+            // Unfit the model on the fields the prediction and transform guards check, so a failed load cannot
+            // leave an instance that still predicts (from this or an earlier fit); refitting regenerates them all.
             _isFitted = false;
+            _dilations = null;
+            _featuresPerDilation = null;
+            _biases = null;
+            _weights = null;
+            _channelMasks = null;
             throw new System.IO.InvalidDataException(
                 $"This MiniRocket checkpoint (layout {savedLayout}) was fitted on {NumChannels} channels but does not " +
                 "carry their random channel subsets (it was saved before they were stored), so they cannot be " +

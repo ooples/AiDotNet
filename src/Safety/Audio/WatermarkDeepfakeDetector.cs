@@ -116,7 +116,11 @@ public class WatermarkDeepfakeDetector<T> : AudioSafetyModuleBase<T>
 
         // Digital silence carries no evidence of anything: no mark, and no absence of one.
         double peak = NumOps.ToDouble(SafetyTensorOps<T>.ScanMax(engine.TensorAbs(audio)));
-        if (double.IsNaN(peak) || double.IsInfinity(peak))
+        // Every sample must be finite: the peak alone cannot tell, because the scan propagates only some NaNs (a NaN
+        // after the first sample can leave a peak of zero). A sum of magnitudes in double is NaN or infinite exactly
+        // when some sample is (finite samples of any T cannot overflow a double sum).
+        double magnitudeSum = engine.TensorSum(engine.TensorAbs(audio.Cast<double>()));
+        if (double.IsNaN(peak) || double.IsInfinity(peak) || double.IsNaN(magnitudeSum) || double.IsInfinity(magnitudeSum))
         {
             throw new ArgumentException("Audio contains a non-finite sample (NaN or infinity).", nameof(audioSamples));
         }

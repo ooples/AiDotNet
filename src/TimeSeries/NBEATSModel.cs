@@ -80,6 +80,14 @@ public partial class NBEATSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFunct
     public void SetLossFunction(ILossFunction<T> lossFunction) => ApplyLossFunction(lossFunction);
 
     private readonly NBEATSModelOptions<T> _options;
+
+    /// <summary>
+    /// Every parameter slot must come from the checkpoint, and every saved slot must have a place here. The
+    /// seasonality stacks' theta width changed (Fourier harmonics instead of the polynomial width), so an older
+    /// interpretable checkpoint does not fit this layout; it is refused with the mismatched slots named rather than
+    /// loaded with those stacks left at their initialization.
+    /// </summary>
+    private protected override bool RequiresEveryParameterSlotOnRestore => true;
     private readonly List<NBEATSBlock<T>> _blocks;
 
     /// <summary>
