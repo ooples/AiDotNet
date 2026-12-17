@@ -23236,6 +23236,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// </remarks>
     private void WriteNetworkPayloadUnchecked(Stream destination)
     {
+        // A model that builds its layers on first use builds them now, so the layer walk below sees them.
+        EnsureParametersReady();
         // Record where layer-to-layer references point (a tied LM head's embedding) before this graph is copied.
         BindLayerGraphReferences();
         // MATERIALIZE BEFORE WRITING, so the saved form is not a function of the source's
@@ -23520,6 +23522,9 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         int layerCount = reader.ReadInt32();
         if (layerCount < 0) throw new InvalidDataException("Serialized network declares a negative layer count.");
 
+        // A model that builds its layers on first use builds them first, so the restore reuses (and its own fields
+        // keep pointing at) those layer instances instead of a later build appending a second set.
+        EnsureParametersReady();
         var previousLayers = _layers.ToArray();
         ClearLayers();
 

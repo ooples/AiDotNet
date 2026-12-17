@@ -88,15 +88,15 @@ public class S4Options<T> : TimeSeriesRegressionOptions<T>
     }
 
     /// <summary>
-    /// Gets or sets the peak learning rate for the model's default Adam optimizer.
+    /// Gets or sets the peak learning rate of the model's default optimizer (the paper's LAMB recipe).
     /// </summary>
-    /// <value>The learning rate, defaulting to 0.001 — the value used throughout the S4 paper.</value>
+    /// <value>The learning rate, defaulting to 0.005 — Gu et al. 2022, Sec. 4 (LAMB at 0.005).</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> How big a step the optimizer takes each update. Larger is faster
-    /// but less stable; the paper's 0.001 is a good starting point.
+    /// but less stable; the paper's 0.005 is the default.
     /// </para>
     /// </remarks>
-    public double LearningRate { get; set; } = 0.001;
+    public double LearningRate { get; set; } = 0.005;
 
     /// <summary>
     /// Gets or sets the number of optimizer steps over which the learning rate ramps linearly from
