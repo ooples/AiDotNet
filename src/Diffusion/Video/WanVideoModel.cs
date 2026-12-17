@@ -257,14 +257,8 @@ public partial class WanVideoModel<T> : VideoDiffusionModelBase<T>
         int defaultFPS = DEFAULT_FPS,
         int? seed = null)
         : base(
-            options ?? new DiffusionModelOptions<T>
-            {
-                TrainTimesteps = 1000,
-                BetaStart = 0.0001,
-                BetaEnd = 0.02,
-                BetaSchedule = BetaSchedule.Linear
-            },
-            scheduler ?? new FlowMatchingScheduler<T>(SchedulerConfig<T>.CreateDefault()),
+            options ?? CreateDefaultOptions(),
+            scheduler ?? new FlowMatchingScheduler<T>((options ?? CreateDefaultOptions()).CreateSchedulerConfig()),
             defaultNumFrames,
             defaultFPS,
             architecture)
@@ -410,4 +404,16 @@ public partial class WanVideoModel<T> : VideoDiffusionModelBase<T>
     }
 
     #endregion
+
+    /// <summary>
+    /// The checkpoint's noise process (Wan-AI/Wan2.1-T2V-14B-Diffusers: flow_prediction (velocity) on flow sigmas, flow shift 3.0).
+    /// </summary>
+    private static DiffusionModelOptions<T> CreateDefaultOptions() => new DiffusionModelOptions<T>
+        {
+            TrainTimesteps = 1000,
+            BetaStart = 0.0001,
+            BetaEnd = 0.02,
+            BetaSchedule = BetaSchedule.Linear,
+            PredictionType = DiffusionPredictionType.VPrediction
+        };
 }

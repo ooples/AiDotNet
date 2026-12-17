@@ -1,0 +1,93 @@
+using System;
+using System.Collections.Generic;
+using AiDotNet.Diffusion;
+using AiDotNet.Diffusion.Schedulers;
+using AiDotNet.Diffusion.Video;
+using AiDotNet.Enums;
+using Xunit;
+
+namespace AiDotNet.Tests.UnitTests.Diffusion.PaperFidelity;
+
+/// <summary>
+/// Issue #3098: each video model's default scheduler samples the noise process of its reference checkpoint
+/// (<c>scheduler/scheduler_config.json</c> of the diffusers checkpoint, or the paper's training objective).
+/// </summary>
+public class VideoCheckpointNoiseProcessDefaultsTests
+{
+    public static IEnumerable<object[]> FlowModels() => new[]
+    {
+        new object[] { "HunyuanVideo", (Func<DiffusionModelBase<float>>)(() => new HunyuanVideoModel<float>()) },
+        new object[] { "HunyuanVideo15", (Func<DiffusionModelBase<float>>)(() => new HunyuanVideo15Model<float>()) },
+        new object[] { "SkyReelsV1", (Func<DiffusionModelBase<float>>)(() => new SkyReelsV1Model<float>()) },
+        new object[] { "LTXVideo", (Func<DiffusionModelBase<float>>)(() => new LTXVideoModel<float>()) },
+        new object[] { "Wan21", (Func<DiffusionModelBase<float>>)(() => new Wan21Model<float>()) },
+        new object[] { "WanVideo", (Func<DiffusionModelBase<float>>)(() => new WanVideoModel<float>()) },
+        new object[] { "Wan22", (Func<DiffusionModelBase<float>>)(() => new Wan22Model<float>()) },
+        new object[] { "Mochi1", (Func<DiffusionModelBase<float>>)(() => new Mochi1Model<float>()) },
+        new object[] { "Mochi1Preview", (Func<DiffusionModelBase<float>>)(() => new Mochi1PreviewModel<float>()) },
+        new object[] { "OpenSora", (Func<DiffusionModelBase<float>>)(() => new OpenSoraModel<float>()) },
+        new object[] { "OpenSora13", (Func<DiffusionModelBase<float>>)(() => new OpenSora13Model<float>()) },
+        new object[] { "OpenSora2", (Func<DiffusionModelBase<float>>)(() => new OpenSora2Model<float>()) },
+        new object[] { "StepVideo", (Func<DiffusionModelBase<float>>)(() => new StepVideoModel<float>()) },
+        new object[] { "PyramidFlow", (Func<DiffusionModelBase<float>>)(() => new PyramidFlowModel<float>()) },
+        new object[] { "MAGI1", (Func<DiffusionModelBase<float>>)(() => new MAGI1Model<float>()) },
+        new object[] { "MovieGen", (Func<DiffusionModelBase<float>>)(() => new MovieGenModel<float>()) },
+    };
+
+    [Theory]
+    [MemberData(nameof(FlowModels))]
+    public void FlowModels_PredictVelocityOnTheFlowPath(string name, Func<DiffusionModelBase<float>> create)
+    {
+        // Rectified-flow / flow-matching checkpoints predict the velocity, not the noise.
+        using var model = create();
+        Assert.True(model.Scheduler is FlowMatchingScheduler<float>, name);
+        Assert.Equal(DiffusionPredictionType.VPrediction, model.Scheduler.Config.PredictionType);
+    }
+
+    private static void AssertVp(DiffusionModelBase<float> model, BetaSchedule schedule, double betaStart, double betaEnd,
+        DiffusionPredictionType prediction)
+    {
+        var c = model.Scheduler.Config;
+        Assert.Equal(1000, c.TrainTimesteps);
+        Assert.Equal(schedule, c.BetaSchedule);
+        Assert.Equal(betaStart, Convert.ToDouble(c.BetaStart), 6);
+        Assert.Equal(betaEnd, Convert.ToDouble(c.BetaEnd), 6);
+        Assert.Equal(prediction, c.PredictionType);
+    }
+
+    [Fact]
+    public void CogVideoX_IsVpScaledLinearWithVPrediction()
+    {
+        // THUDM/CogVideoX-5b: CogVideoXDDIMScheduler, scaled_linear 0.00085 to 0.012, v_prediction.
+        using var model = new CogVideoModel<float>();
+        Assert.IsType<DDIMScheduler<float>>(model.Scheduler);
+        AssertVp(model, BetaSchedule.ScaledLinear, 0.00085, 0.012, DiffusionPredictionType.VPrediction);
+    }
+
+    [Fact]
+    public void CogVideoX15_IsVpScaledLinearWithVPrediction()
+    {
+        // THUDM/CogVideoX1.5-5B: CogVideoXDDIMScheduler, scaled_linear 0.00085 to 0.012, v_prediction (not a flow).
+        using var model = new CogVideoX15Model<float>();
+        Assert.IsType<DDIMScheduler<float>>(model.Scheduler);
+        AssertVp(model, BetaSchedule.ScaledLinear, 0.00085, 0.012, DiffusionPredictionType.VPrediction);
+    }
+
+    [Fact]
+    public void Allegro_IsEulerAncestralLinearEpsilon()
+    {
+        // rhymes-ai/Allegro: EulerAncestralDiscreteScheduler, linear 0.0001 to 0.02, epsilon (not a flow).
+        using var model = new AllegroModel<float>();
+        Assert.IsType<EulerAncestralDiscreteScheduler<float>>(model.Scheduler);
+        AssertVp(model, BetaSchedule.Linear, 0.0001, 0.02, DiffusionPredictionType.Epsilon);
+    }
+
+    [Fact]
+    public void Latte_IsDdimLinearEpsilon()
+    {
+        // maxin-cn/Latte-1: DDIMScheduler, linear 0.0001 to 0.02, epsilon.
+        using var model = new LatteModel<float>();
+        Assert.IsType<DDIMScheduler<float>>(model.Scheduler);
+        AssertVp(model, BetaSchedule.Linear, 0.0001, 0.02, DiffusionPredictionType.Epsilon);
+    }
+}
