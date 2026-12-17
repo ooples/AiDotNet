@@ -199,9 +199,6 @@ public partial class UpscaleAVideoModel<T> : VideoDiffusionModelBase<T>
     /// <summary>Stable Diffusion x4-upscaler VAE scaling factor.</summary>
     public const double ReferenceLatentScaleFactor = 0.08333;
 
-    /// <summary>Maximum low-resolution noise level used by the reference pipeline.</summary>
-    public const int ReferenceMaximumNoiseLevel = 350;
-
     #endregion
 
     #region Fields
@@ -221,6 +218,9 @@ public partial class UpscaleAVideoModel<T> : VideoDiffusionModelBase<T>
     /// Optional conditioning module for guided video super-resolution.
     /// </summary>
     private readonly IConditioningModule<T>? _conditioner;
+
+    /// <summary>The largest accepted low-resolution noise level (<see cref="UpscaleAVideoOptions{T}.MaxNoiseLevel"/>).</summary>
+    private readonly int _maxNoiseLevel;
 
     /// <summary>
     /// The released checkpoint's <c>low_res_scheduler</c> (DDPMScheduler, scaled_linear 0.0001-0.02, epsilon), which
@@ -320,11 +320,11 @@ public partial class UpscaleAVideoModel<T> : VideoDiffusionModelBase<T>
     /// </summary>
     /// <param name="architecture">Optional neural network architecture for custom layer configuration.</param>
     /// <param name="options">
-    /// Diffusion model options. If null, uses Upscale-A-Video defaults:
-    /// scaled linear beta [0.00085, 0.012], 1000 timesteps.
+    /// Upscale-A-Video options. If null, uses the release's defaults: DDIM, linear beta [0.0001, 0.02] over 1000
+    /// timesteps, v-prediction, steps_offset 1, maximum noise level 200.
     /// </param>
     /// <param name="scheduler">
-    /// Noise scheduler. If null, uses DDIM with SD settings for efficient video inference.
+    /// Noise scheduler. If null, uses DDIM built from <paramref name="options"/>, as the release.
     /// </param>
     /// <param name="videoUNet">Custom Video U-Net. If null, creates the standard temporal U-Net.</param>
     /// <param name="temporalVAE">Custom Temporal VAE. If null, creates the standard temporal VAE.</param>
@@ -334,7 +334,7 @@ public partial class UpscaleAVideoModel<T> : VideoDiffusionModelBase<T>
     /// <param name="seed">Optional random seed for reproducibility.</param>
     public UpscaleAVideoModel(
         NeuralNetworkArchitecture<T>? architecture = null,
-        DiffusionModelOptions<T>? options = null,
+        UpscaleAVideoOptions<T>? options = null,
         INoiseScheduler<T>? scheduler = null,
         VideoUNetPredictor<T>? videoUNet = null,
         TemporalVAE<T>? temporalVAE = null,
@@ -353,6 +353,7 @@ public partial class UpscaleAVideoModel<T> : VideoDiffusionModelBase<T>
     {
         _conditioner = conditioner;
         _seed = seed;
+        _maxNoiseLevel = ((UpscaleAVideoOptions<T>)DiffusionOptions).MaxNoiseLevel;
 
         if (videoUNet is not null || temporalVAE is not null)
             InitializeLayers(videoUNet, temporalVAE, seed);
@@ -362,20 +363,9 @@ public partial class UpscaleAVideoModel<T> : VideoDiffusionModelBase<T>
 
     #region Layer Initialization
 
-    private static DiffusionModelOptions<T> CreateSeededOptions(DiffusionModelOptions<T>? options, int? seed)
+    private static UpscaleAVideoOptions<T> CreateSeededOptions(UpscaleAVideoOptions<T>? options, int? seed)
     {
-        var configured = options is null
-            ? new DiffusionModelOptions<T>
-            {
-                TrainTimesteps = 1000,
-                BetaStart = 0.0001,
-                BetaEnd = 0.02,
-                BetaSchedule = BetaSchedule.Linear,
-                PredictionType = DiffusionPredictionType.VPrediction,
-                TimestepSpacing = TimestepSpacing.Leading,
-                StepsOffset = 1
-            }
-            : new DiffusionModelOptions<T>(options);
+        var configured = options is null ? new UpscaleAVideoOptions<T>() : new UpscaleAVideoOptions<T>(options);
         // The base owns training timestep/noise sampling. Seed it before its
         // constructor creates that stream, as well as seeding the child weights.
         configured.Seed = seed ?? configured.Seed;
@@ -458,7 +448,7 @@ public partial class UpscaleAVideoModel<T> : VideoDiffusionModelBase<T>
     /// <param name="lowResolutionVideo">Low-resolution conditioning video in [C,H,W], [F,C,H,W], or [B,F,C,H,W] layout.</param>
     /// <param name="highResolutionVideo">Four-times-larger clean target in the corresponding layout.</param>
     /// <param name="prompt">Text condition associated with the training clip.</param>
-    /// <param name="noiseLevel">SD x4 degradation-noise class label in [0,350].</param>
+    /// <param name="noiseLevel">Low-resolution noise level (the noise-level class label), in [0, <see cref="UpscaleAVideoOptions{T}.MaxNoiseLevel"/>] (default 200).</param>
     /// <remarks>
     /// Upscale-A-Video does not train the denoiser against the low-resolution RGB tensor. The
     /// clean target is the temporal-VAE latent of the high-resolution video. Scheduler noise is
@@ -477,9 +467,9 @@ public partial class UpscaleAVideoModel<T> : VideoDiffusionModelBase<T>
             throw new ArgumentNullException(nameof(highResolutionVideo));
         if (prompt is null)
             throw new ArgumentNullException(nameof(prompt));
-        if ((uint)noiseLevel > ReferenceMaximumNoiseLevel)
+        if ((uint)noiseLevel > (uint)_maxNoiseLevel)
             throw new ArgumentOutOfRangeException(nameof(noiseLevel), noiseLevel,
-                $"Noise level must be in [0, {ReferenceMaximumNoiseLevel}].");
+                $"Noise level must be in [0, {_maxNoiseLevel}] (UpscaleAVideoOptions.MaxNoiseLevel).");
 
         lock (_trainingContextLock)
         {
@@ -620,7 +610,7 @@ public partial class UpscaleAVideoModel<T> : VideoDiffusionModelBase<T>
     /// <param name="numInferenceSteps">DDIM denoising steps.</param>
     /// <param name="guidanceScale">Classifier-free guidance scale.</param>
     /// <param name="seed">Optional deterministic inference seed.</param>
-    /// <param name="noiseLevel">Stable Diffusion x4 degradation/noise class in [0, 350].</param>
+    /// <param name="noiseLevel">Low-resolution noise level (the noise-level class label), in [0, <see cref="UpscaleAVideoOptions{T}.MaxNoiseLevel"/>] (default 200).</param>
     /// <param name="temporalWindowSize">Number of frames processed per temporal window.</param>
     /// <param name="temporalWindowOverlap">Number of frames shared by adjacent windows.</param>
     /// <param name="forwardFlows">Optional forward optical flows; must be supplied with <paramref name="backwardFlows"/>.</param>
@@ -654,9 +644,9 @@ public partial class UpscaleAVideoModel<T> : VideoDiffusionModelBase<T>
             throw new ArgumentException("Upscale-A-Video expects [C,H,W], [F,C,H,W], or [B,F,C,H,W] input.", nameof(lowResolutionVideo));
         if (numInferenceSteps <= 0)
             throw new ArgumentOutOfRangeException(nameof(numInferenceSteps));
-        if ((uint)noiseLevel > ReferenceMaximumNoiseLevel)
+        if ((uint)noiseLevel > (uint)_maxNoiseLevel)
             throw new ArgumentOutOfRangeException(nameof(noiseLevel), noiseLevel,
-                $"Noise level must be in [0, {ReferenceMaximumNoiseLevel}].");
+                $"Noise level must be in [0, {_maxNoiseLevel}] (UpscaleAVideoOptions.MaxNoiseLevel).");
         if (temporalWindowSize <= 0)
             throw new ArgumentOutOfRangeException(nameof(temporalWindowSize));
         if (temporalWindowOverlap < 0 || temporalWindowOverlap >= temporalWindowSize)

@@ -8,7 +8,7 @@ public class UpscaleAVideoSeedTests
 {
     private sealed class Probe : UpscaleAVideoModel<double>
     {
-        public Probe(int? seed, DiffusionModelOptions<double>? options = null) : base(options: options, seed: seed) { }
+        public Probe(int? seed, UpscaleAVideoOptions<double>? options = null) : base(options: options, seed: seed) { }
         public double[] DrawTrainingNoise() => Enumerable.Range(0, 8).Select(_ => RandomGenerator.NextDouble()).ToArray();
     }
 
@@ -29,7 +29,7 @@ public class UpscaleAVideoSeedTests
     [Fact]
     public void ExplicitSeedOverridesCopiedOptionsWithoutMutatingCaller()
     {
-        var options = new DiffusionModelOptions<double> { Seed = 7 };
+        var options = new UpscaleAVideoOptions<double> { Seed = 7 };
         using var explicitSeed = new Probe(42, options);
         using var expected = new Probe(42);
         using var optionsSeed = new Probe(null, options);

@@ -28927,3 +28927,11 @@ override AiDotNet.Diffusion.Schedulers.DPMSolverV3Scheduler<T>.SetTimesteps(int 
 override AiDotNet.Diffusion.Schedulers.DPMSolverV3Scheduler<T>.GetState() -> System.Collections.Generic.Dictionary<string!, object!>!
 override AiDotNet.Diffusion.Schedulers.DPMSolverV3Scheduler<T>.LoadState(System.Collections.Generic.Dictionary<string!, object!>! state) -> void
 override AiDotNet.Video.FrameInterpolation.FILM<T>.ResolveLazyLayerShapes() -> void
+*REMOVED*const AiDotNet.Diffusion.SuperResolution.UpscaleAVideoModel<T>.ReferenceMaximumNoiseLevel = 350 -> int
+*REMOVED*AiDotNet.Diffusion.SuperResolution.UpscaleAVideoModel<T>.UpscaleAVideoModel(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Models.Options.DiffusionModelOptions<T>? options = null, AiDotNet.Interfaces.INoiseScheduler<T>? scheduler = null, AiDotNet.Diffusion.NoisePredictors.VideoUNetPredictor<T>? videoUNet = null, AiDotNet.Diffusion.VAE.TemporalVAE<T>? temporalVAE = null, AiDotNet.Interfaces.IConditioningModule<T>? conditioner = null, int defaultNumFrames = 8, int defaultFPS = 24, int? seed = null) -> void
+AiDotNet.Diffusion.SuperResolution.UpscaleAVideoModel<T>.UpscaleAVideoModel(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Diffusion.SuperResolution.UpscaleAVideoOptions<T>? options = null, AiDotNet.Interfaces.INoiseScheduler<T>? scheduler = null, AiDotNet.Diffusion.NoisePredictors.VideoUNetPredictor<T>? videoUNet = null, AiDotNet.Diffusion.VAE.TemporalVAE<T>? temporalVAE = null, AiDotNet.Interfaces.IConditioningModule<T>? conditioner = null, int defaultNumFrames = 8, int defaultFPS = 24, int? seed = null) -> void
+AiDotNet.Diffusion.SuperResolution.UpscaleAVideoOptions<T>
+AiDotNet.Diffusion.SuperResolution.UpscaleAVideoOptions<T>.UpscaleAVideoOptions() -> void
+AiDotNet.Diffusion.SuperResolution.UpscaleAVideoOptions<T>.UpscaleAVideoOptions(AiDotNet.Diffusion.SuperResolution.UpscaleAVideoOptions<T>! other) -> void
+AiDotNet.Diffusion.SuperResolution.UpscaleAVideoOptions<T>.MaxNoiseLevel.get -> int
+AiDotNet.Diffusion.SuperResolution.UpscaleAVideoOptions<T>.MaxNoiseLevel.set -> void

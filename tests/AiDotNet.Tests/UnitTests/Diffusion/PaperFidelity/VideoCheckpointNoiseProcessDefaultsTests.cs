@@ -86,6 +86,31 @@ public class VideoCheckpointNoiseProcessDefaultsTests
     }
 
     [Fact]
+    public void UpscaleAVideo_MaxNoiseLevelIsTheReleases200AndCustomizable()
+    {
+        // The release's model_index.json: max_noise_level 200.
+        Assert.Equal(200, new UpscaleAVideoOptions<float>().MaxNoiseLevel);
+        Assert.Throws<ArgumentOutOfRangeException>(() => new UpscaleAVideoOptions<float> { MaxNoiseLevel = -1 });
+        Assert.Throws<ArgumentOutOfRangeException>(() => new UpscaleAVideoOptions<float> { MaxNoiseLevel = 1000 });
+
+        var input = new AiDotNet.Tensors.LinearAlgebra.Tensor<float>(new[] { 3, 8, 8 });
+        using var released = new UpscaleAVideoModel<float>(options: SmallUpscaleOptions(200));
+        var rejected = Assert.Throws<ArgumentOutOfRangeException>(() => released.Upscale(input, numInferenceSteps: 1, noiseLevel: 201));
+        Assert.Equal("noiseLevel", rejected.ParamName);
+
+        // A raised bound accepts the level: validation passes and the call stops only at the missing text encoder.
+        using var raised = new UpscaleAVideoModel<float>(options: SmallUpscaleOptions(350));
+        Assert.Throws<InvalidOperationException>(() => raised.Upscale(input, numInferenceSteps: 1, noiseLevel: 300));
+    }
+
+    private static UpscaleAVideoOptions<float> SmallUpscaleOptions(int maxNoiseLevel) => new()
+    {
+        MaxNoiseLevel = maxNoiseLevel,
+        NoisePredictor = new AiDotNet.Models.Options.DiffusionNoisePredictorOptions { BaseChannels = 32, NumResBlocks = 1, NumHeads = 2 },
+        Vae = new AiDotNet.Models.Options.DiffusionVaeOptions { BaseChannels = 32, NumResBlocksPerLevel = 1, NumTemporalLayers = 1 },
+    };
+
+    [Fact]
     public void CogVideoX_IsVpScaledLinearWithVPrediction()
     {
         // THUDM/CogVideoX-5b: CogVideoXDDIMScheduler, scaled_linear 0.00085 to 0.012, v_prediction.
