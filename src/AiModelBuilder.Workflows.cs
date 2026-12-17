@@ -1820,6 +1820,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// <inheritdoc/>
     public IAiModelBuilder<T, TInput, TOutput> ConfigureExport(ExportConfig? config = null)
     {
+        config?.Validate();
         _exportConfig = config;
         return this;
     }

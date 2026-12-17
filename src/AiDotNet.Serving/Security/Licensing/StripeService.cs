@@ -119,6 +119,41 @@ internal sealed class StripeService : IStripeService
         return session.Url;
     }
 
+    /// <summary>
+    /// Verifies the webhook signature against the current signing secret, then against each previous one still
+    /// accepted during a rotation (<see cref="StripeOptions.PreviousWebhookSigningSecrets"/>). Each attempt is the full
+    /// Stripe check (HMAC and timestamp tolerance); the first failure is rethrown when none matches.
+    /// </summary>
+    internal Event ConstructVerifiedEvent(string json, string signature) => ConstructVerifiedEvent(_options, json, signature);
+
+    /// <summary>
+    /// The event, verified against the current webhook signing secret or any previous one still listed; the first
+    /// verification failure when none matches.
+    /// </summary>
+    internal static Event ConstructVerifiedEvent(StripeOptions options, string json, string signature)
+    {
+        StripeException? firstFailure = null;
+        foreach (string secret in options.WebhookSecrets())
+        {
+            try
+            {
+                return EventUtility.ConstructEvent(json, signature, secret);
+            }
+            catch (StripeException ex)
+            {
+                firstFailure ??= ex;
+            }
+        }
+
+        if (firstFailure is not null)
+        {
+            throw firstFailure;
+        }
+
+        // No secret configured: let Stripe's own check reject the event, as before rotation support.
+        return EventUtility.ConstructEvent(json, signature, options.WebhookSigningSecret);
+    }
+
     public async Task HandleWebhookAsync(string json, string signature, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(json))
@@ -131,7 +166,7 @@ internal sealed class StripeService : IStripeService
             throw new ArgumentException("Stripe signature header is required.", nameof(signature));
         }
 
-        var stripeEvent = EventUtility.ConstructEvent(json, signature, _options.WebhookSigningSecret);
+        var stripeEvent = ConstructVerifiedEvent(json, signature);
 
         _logger.LogInformation("Processing Stripe webhook event {EventType} ({EventId})", stripeEvent.Type, stripeEvent.Id);
 

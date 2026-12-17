@@ -223,7 +223,8 @@ public partial class HopfieldNetwork<T> : VectorModelLayoutBase<T>
     /// This method trains the Hopfield network using the Hebbian learning rule, which adjusts the weights
     /// based on the correlation between pattern elements. For each pattern, the method updates the weight
     /// matrix by adding the product of each pair of elements. After processing all patterns, the weights
-    /// are normalized by dividing by the number of patterns to improve recall performance.
+    /// are divided by the number of patterns, so the result is W = (1/P) sum_p p p^T with a zero diagonal.
+    /// Each call replaces the stored memory with the given patterns; the random initial weights are discarded.
     /// </para>
     /// <para><b>For Beginners:</b> This teaches the network to remember a set of patterns.
     /// 
@@ -244,12 +245,15 @@ public partial class HopfieldNetwork<T> : VectorModelLayoutBase<T>
     /// </remarks>
     public void Train(List<Vector<T>> patterns)
     {
-        if (_size == 0)
+        if (patterns is null) throw new ArgumentNullException(nameof(patterns));
+        if (_size == 0 || patterns.Count == 0)
             return;
 
-        // Hebbian rule: w_ij += p_i * p_j for i != j, pattern by pattern (the diagonal is never touched).
+        // Hebbian storage (Hopfield 1982): W = (1/P) sum_p p p^T with a zero diagonal. The sum starts from zero:
+        // the random initialization is only a pre-training state and is not part of the stored memory, and a
+        // second call replaces the memory rather than dividing the earlier patterns by P again.
         var offDiagonal = Engine.TensorEquals(Engine.TensorEye<T>(_size), NumOps.Zero);
-        var accumulated = _weights;
+        var accumulated = new Tensor<T>([_size, _size]);
         foreach (var pattern in patterns)
         {
             var column = Tensor<T>.FromVector(pattern.GetSubVector(0, _size));
@@ -257,7 +261,7 @@ public partial class HopfieldNetwork<T> : VectorModelLayoutBase<T>
             accumulated = Engine.TensorWhere(offDiagonal, Engine.TensorAdd(accumulated, outer), accumulated);
         }
 
-        // Normalize weights
+        // Average over the P stored patterns.
         Engine.TensorDivideScalar(accumulated, NumOps.FromDouble(patterns.Count)).CopyTo(_weights.AsWritableSpan());
     }
 
@@ -468,6 +472,17 @@ public partial class HopfieldNetwork<T> : VectorModelLayoutBase<T>
         // Handle 1D input: treat as single pattern
         if (input.Rank == 1)
             input = input.Reshape([1, input.Shape[0]]);
+
+        // Hebbian storage replaces the memory with the patterns it is given. When this step is one batch of a fit
+        // (the optimizer's or the facade's minibatch loop), storing only the batch would let the last batch erase
+        // every earlier one, so the whole training set the fit batches is stored instead: the result is the same
+        // for any batch size.
+        if (TrainingSetInput is Tensor<T> trainingSet && !ReferenceEquals(trainingSet, input))
+        {
+            var whole = trainingSet.Rank == 1 ? trainingSet.Reshape([1, trainingSet.Shape[0]]) : trainingSet;
+            if (whole.Rank == 2 && whole.Shape[1] == input.Shape[1])
+                input = whole;
+        }
 
         // Extract patterns and normalize to bipolar [-1, +1] range.
         // Hopfield networks learn bipolar patterns via Hebbian rule.

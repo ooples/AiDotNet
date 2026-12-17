@@ -25,6 +25,11 @@ public readonly struct LayerStateBag
 {
     private const string LayerObjectPrefix = "aidotnet-layer-v1:";
     private const string LayerCollectionPrefix = "aidotnet-layer-list-v1:";
+
+    // An element of a layer collection that is the SAME instance as an earlier element (tied weights, e.g.
+    // Zamba's one attention block reused at every attention position) is written as this prefix plus the
+    // earlier index, so the rebuilt collection shares one instance instead of untying it into copies.
+    private const string LayerCollectionBackReferencePrefix = "aidotnet-layer-ref-v1:";
     private readonly Dictionary<string, object>? _values;
     private readonly string _layerName;
 
@@ -628,7 +633,16 @@ public readonly struct LayerStateBag
         {
             writer.Write(layers.Count);
             for (int i = 0; i < layers.Count; i++)
-                writer.Write(FormatCloneObject(layers[i]));
+            {
+                int earlier = -1;
+                for (int j = 0; j < i; j++)
+                {
+                    if (ReferenceEquals(layers[j], layers[i])) { earlier = j; break; }
+                }
+                writer.Write(earlier >= 0
+                    ? LayerCollectionBackReferencePrefix + earlier.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                    : FormatCloneObject(layers[i]));
+            }
             writer.Flush();
         }
         return LayerCollectionPrefix + Convert.ToBase64String(stream.ToArray());
@@ -660,6 +674,16 @@ public readonly struct LayerStateBag
         for (int i = 0; i < count; i++)
         {
             string item = reader.ReadString();
+            if (item.StartsWith(LayerCollectionBackReferencePrefix, StringComparison.Ordinal))
+            {
+                if (!int.TryParse(item.Substring(LayerCollectionBackReferencePrefix.Length),
+                        System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture,
+                        out int earlier)
+                    || earlier < 0 || earlier >= i)
+                    throw new InvalidDataException("Construction-layer collection has an invalid back-reference.");
+                list.Add(list[earlier]);
+                continue;
+            }
             if (!item.StartsWith(LayerObjectPrefix, StringComparison.Ordinal))
                 throw new InvalidDataException("Construction-layer collection contains a non-layer payload.");
             list.Add(RestoreLayerConstructionObject(

@@ -313,18 +313,21 @@ public partial class RadialBasisFunctionNetwork<T> : VectorModelLayoutBase<T>
         var inputShape = input._shape;
         var expectedShape = Architecture.GetInputShape();
 
-        // Ensure input has correct shape
-        if (inputShape.Length != expectedShape.Length)
+        // A single sample has the architecture's input shape; a batch adds one leading axis ([n, d] for [d]),
+        // as in every other NeuralNetworkBase model and as Train already accepts.
+        int batchAxes = inputShape.Length - expectedShape.Length;
+        if (batchAxes != 0 && batchAxes != 1)
         {
-            throw new ArgumentException($"Input tensor has wrong number of dimensions. Expected {expectedShape.Length}, got {inputShape.Length}.");
+            throw new ArgumentException(
+                $"Input tensor has wrong number of dimensions. Expected {expectedShape.Length} (one sample) or {expectedShape.Length + 1} (a batch), got {inputShape.Length}.");
         }
 
-        // Check if dimensions match
-        for (int i = 0; i < inputShape.Length; i++)
+        // Check the per-sample dimensions
+        for (int i = 0; i < expectedShape.Length; i++)
         {
-            if (inputShape[i] != expectedShape[i])
+            if (inputShape[i + batchAxes] != expectedShape[i])
             {
-                throw new ArgumentException($"Input dimension mismatch at index {i}. Expected {expectedShape[i]}, got {inputShape[i]}.");
+                throw new ArgumentException($"Input dimension mismatch at index {i + batchAxes}. Expected {expectedShape[i]}, got {inputShape[i + batchAxes]}.");
             }
         }
 

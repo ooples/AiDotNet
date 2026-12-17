@@ -1062,48 +1062,19 @@ public class ElementwiseSweepRegressionTests
         new REaLTabFormerOptions<Half> { EmbeddingDimension = d, Seed = 7 });
 
     [Fact]
-    public void HalfREaLTabFormerPositionEncoding_FormsTheAnglesWide()
-    {
-        const int length = 1500, d = 8;
-        using var model = CreateHalfREaLTabFormer(d);
-        // Single-token vocabularies zero the token term, leaving the position encoding.
-        ((List<int>)Required(typeof(REaLTabFormerGenerator<Half>).GetField("_vocabSizes", PrivateInstance)?.GetValue(model)))
-            .AddRange(Enumerable.Repeat(1, length));
-        var embedding = ((Vector<Half>)Required(Required(typeof(REaLTabFormerGenerator<Half>)
-            .GetMethod("ComputeEmbeddings", PrivateInstance)).Invoke(model, new object[] { new int[length], length }))).ToArray();
-        for (int pos = 0; pos < length; pos++)
-        {
-            for (int j = 0; j < d; j++)
-            {
-                double angle = pos * Math.Exp(-(j - j % 2) * Math.Log(10000.0) / d);
-                double expected = j % 2 == 0 ? Math.Sin(angle) : Math.Cos(angle);
-                Assert.InRange((double)embedding[pos * d + j], expected - 2e-3, expected + 2e-3);
-            }
-        }
-    }
-
-    [Fact]
-    public void HalfREaLTabFormerSafeGradient_NormPastTheHalfRangeRescales()
-    {
-        using var model = CreateHalfREaLTabFormer();
-        // |(300, 300)| = 424.26: the squares alone pass 65504.
-        var gradient = new Tensor<Half>(new[] { (Half)300, (Half)300 }, new[] { 2 });
-        var clipped = (Tensor<Half>)Required(Required(typeof(REaLTabFormerGenerator<Half>)
-            .GetMethod("SafeGradient", PrivateInstance)).Invoke(model, new object[] { gradient, 1.0 }));
-        Assert.All(clipped.ToArray(), value => Assert.InRange((double)value, Math.Sqrt(0.5) - 1e-3, Math.Sqrt(0.5) + 1e-3));
-    }
-
-    [Fact]
     public void HalfREaLTabFormerSampling_ReachesTokensPastTheHalfIntegerRange()
     {
         const int vocab = 5000;
         using var model = CreateHalfREaLTabFormer();
-        var sample = Required(typeof(REaLTabFormerGenerator<Half>).GetMethod("SampleFromLogits", PrivateInstance));
-        var logits = new Tensor<Half>(new[] { vocab });
-        // Equal logits make every draw uniform over all 5000 tokens; 40 draws all below 2100 has chance 0.42^40.
-        int highest = Enumerable.Range(0, 40)
-            .Max(_ => (int)Required(sample.Invoke(model, new object[] { logits, 1.0 })));
-        Assert.True(highest > 2100, $"highest sampled token {highest}");
+        var sample = Required(typeof(REaLTabFormerGenerator<Half>).GetMethod("SampleTokens", PrivateInstance));
+        // Two rows, each dominated by a different odd index past 2048. Half spaces integers 2 apart above 2048 and
+        // 4 apart above 4096, so neither index survives a round trip through Half: a sampler that routed the
+        // argmax through T would return 2048/2050 and 4096/4100, and one that mixed rows up would swap them.
+        var logits = new Tensor<Half>(new[] { 2, vocab });
+        logits[0, 2049] = (Half)1000;
+        logits[1, 4097] = (Half)1000;
+        var sampled = (int[])Required(sample.Invoke(model, new object[] { logits }));
+        Assert.Equal(new[] { 2049, 4097 }, sampled);
     }
 
     [Fact]

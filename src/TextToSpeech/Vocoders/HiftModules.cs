@@ -124,15 +124,16 @@ internal sealed class HiftGenerator<T>
         // scipy.signal.get_window("hann", n_fft, fftbins=True), the periodic window, is the STFT basis's window below.
         _istft = new InverseStft<T>(engine, c.FftSize, c.HopSize, c.FftSize);
         int bins = c.FftSize / 2 + 1;
-        _stftBasis = new Tensor<T>(new[] { 2 * bins, 1, 1, c.FftSize });
+        var basis = new double[2 * bins * c.FftSize];
         for (int k = 0; k < bins; k++)
             for (int n = 0; n < c.FftSize; n++)
             {
                 double w = 0.5 - 0.5 * Math.Cos(2.0 * Math.PI * n / c.FftSize), a = 2.0 * Math.PI * k * n / c.FftSize;
-                _stftBasis[k, 0, 0, n] = NumOps.FromDouble(w * Math.Cos(a));
+                basis[k * c.FftSize + n] = w * Math.Cos(a);
                 // The DC and Nyquist bins' imaginary parts are exactly zero.
-                _stftBasis[bins + k, 0, 0, n] = NumOps.FromDouble(k == 0 || 2 * k == c.FftSize ? 0.0 : -w * Math.Sin(a));
+                basis[(bins + k) * c.FftSize + n] = k == 0 || 2 * k == c.FftSize ? 0.0 : -w * Math.Sin(a);
             }
+        _stftBasis = new Tensor<T>(ConversionsHelper.FromDoubles<T>(basis), new[] { 2 * bins, 1, 1, c.FftSize });
     }
 
     public HiftConfiguration Configuration { get; }
