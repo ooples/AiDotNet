@@ -28564,3 +28564,9 @@ AiDotNet.Deployment.Configuration.ExportConfig.Properties.set -> void
 AiDotNet.Deployment.Configuration.ExportConfig.Tags.get -> System.Collections.Generic.List<string!>!
 AiDotNet.Deployment.Configuration.ExportConfig.Tags.set -> void
 AiDotNet.Deployment.Configuration.ExportConfig.Validate() -> void
+AiDotNet.Onnx.OnnxExportOptions.MetadataProps.get -> System.Collections.Generic.IReadOnlyDictionary<string!, string!>?
+AiDotNet.Onnx.OnnxExportOptions.MetadataProps.init -> void
+AiDotNet.Onnx.OnnxExportOptions.ModelVersion.get -> long
+AiDotNet.Onnx.OnnxExportOptions.ModelVersion.init -> void
+AiDotNet.Onnx.OnnxModelMetadata.ModelCard.get -> AiDotNet.Helpers.ModelFileMetadata!
+AiDotNet.Onnx.OnnxModelMetadata.ModelCard.init -> void

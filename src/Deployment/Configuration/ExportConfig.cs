@@ -177,6 +177,10 @@ public class ExportConfig
         {
             if (string.IsNullOrWhiteSpace(pair.Key))
                 throw new ArgumentException("Property keys cannot be empty.", nameof(Properties));
+            if (AiDotNet.Onnx.OnnxModelCard.ReservedKeys.Contains(pair.Key))
+                throw new ArgumentException(
+                    $"Property key '{pair.Key}' is reserved for the model card field of the same name; set that field instead.",
+                    nameof(Properties));
             if (pair.Value is null)
                 throw new ArgumentException($"Property '{pair.Key}' has a null value.", nameof(Properties));
         }
