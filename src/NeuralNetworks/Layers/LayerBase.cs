@@ -3023,6 +3023,13 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     internal virtual string? CompiledTrainingGraphBreakReason => null;
 
     /// <summary>
+    /// Sub-layers whose tables are indexed by position (sequence position, 2-D coordinate) rather than by token. Optimizers
+    /// that treat token embeddings specially (Muon's <c>OrthogonalizeEmbeddingAndHead</c>) keep these on their elementwise
+    /// step whatever the layer types are named. Empty by default.
+    /// </summary>
+    internal virtual IEnumerable<ILayer<T>> PositionIndexedSubLayers => Array.Empty<ILayer<T>>();
+
+    /// <summary>
     /// Why this layer's inference forward cannot be traced once and replayed, or null when it can.
     /// </summary>
     /// <remarks>

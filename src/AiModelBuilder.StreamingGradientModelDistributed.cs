@@ -366,12 +366,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// that step marks an epoch, so without this a per-epoch schedule (cosine annealing over epochs, step decay)
     /// stayed at its initial rate for the whole streaming run. Distillation trains at a fixed rate.
     /// </remarks>
-    private void EndStreamingGradientModelEpoch()
+    /// <param name="epochLoss">The epoch's mean training loss, which a metric-driven schedule (reduce-on-plateau) steps
+    /// on; null when the epoch trained no batch. Step- and epoch-count schedules ignore it.</param>
+    private void EndStreamingGradientModelEpoch(double? epochLoss)
     {
         if (_knowledgeDistillationOptions is null
             && _optimizer is Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput> gradientOptimizer)
         {
-            gradientOptimizer.OnEpochEnd();
+            if (epochLoss is double metric) gradientOptimizer.OnEpochEnd(metric);
+            else gradientOptimizer.OnEpochEnd();
         }
     }
 

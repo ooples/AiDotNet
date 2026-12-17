@@ -1528,7 +1528,17 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         using var noScope = AiDotNet.Tensors.Engines.TensorScope.Suspend();
         using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        var total = AiDotNet.Tensors.Engines.AiDotNetEngine.Current.TensorAdd(sum, loss);
+        Tensor<T> total;
+        try
+        {
+            total = AiDotNet.Tensors.Engines.AiDotNetEngine.Current.TensorAdd(sum, loss);
+        }
+        catch
+        {
+            // The previous sum stays the caller's (its slot is unchanged); the incoming loss was handed over, so release it.
+            loss.Dispose();
+            throw;
+        }
         sum.Dispose();
         loss.Dispose();
         return total;
@@ -1544,9 +1554,32 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (deferredSum is null) return total;
         var sum = deferredSum;
         deferredSum = null;
-        T value = sum.GetFlat(0);
-        sum.Dispose();
+        T value;
+        try
+        {
+            value = sum.GetFlat(0);
+        }
+        finally
+        {
+            // The slot was cleared above, so a failed read must release the detached sum here.
+            sum.Dispose();
+        }
         return MathHelper.GetNumericOperations<T>().Add(total, value);
+    }
+
+    /// <summary>Runs an action once when disposed: releases an epoch's unsettled device loss sum on any exit.</summary>
+    private sealed class DeferredLossRelease : IDisposable
+    {
+        private Action? _release;
+
+        public DeferredLossRelease(Action release) => _release = release;
+
+        public void Dispose()
+        {
+            var release = _release;
+            _release = null;
+            release?.Invoke();
+        }
     }
 
     private static T AddLossScalars(T a, T b)

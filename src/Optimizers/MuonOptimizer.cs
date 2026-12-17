@@ -388,12 +388,18 @@ public class MuonOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<T, T
         T ta = numOps.FromDouble(a);
         T tb = numOps.FromDouble(b);
         T tc = numOps.FromDouble(c);
+        // Each iteration's temporaries (the Gram stack, its square, the polynomial, the next iterate) live in their own
+        // scope and are released before the next iteration; the iterate is written back into x, the one stack that
+        // survives. Inside the step's scope they otherwise all stayed allocated until the step ended: five iterations
+        // over 48 stacked 1024x1024 float matrices kept several GiB alive at once.
         for (int k = 0; k < steps; k++)
         {
+            using var iteration = AiDotNet.Tensors.Engines.TensorScope.Begin();
             var gram = engine.TensorBatchMatMul(x, engine.TensorPermute(x, new[] { 0, 2, 1 }));
             var gramSq = engine.TensorBatchMatMul(gram, gram);
             var poly = engine.TensorAdd(engine.TensorMultiplyScalar(gram, tb), engine.TensorMultiplyScalar(gramSq, tc));
-            x = engine.TensorAdd(engine.TensorMultiplyScalar(x, ta), engine.TensorBatchMatMul(poly, x));
+            var next = engine.TensorAdd(engine.TensorMultiplyScalar(x, ta), engine.TensorBatchMatMul(poly, x));
+            engine.TensorCopy(next, x);
         }
 
         return x;

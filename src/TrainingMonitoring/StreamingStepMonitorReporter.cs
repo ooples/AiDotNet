@@ -18,7 +18,7 @@ namespace AiDotNet.TrainingMonitoring;
 /// synchronizes a device. Resource usage is sampled on a reporting step once the wall-time interval has elapsed.
 /// </remarks>
 /// <typeparam name="T">The numeric type of the monitor's metric values.</typeparam>
-internal sealed class StreamingStepMonitorReporter<T>
+internal sealed class StreamingStepMonitorReporter<T> : IDisposable
 {
     private const double BytesPerMegabyte = 1024.0 * 1024.0;
 
@@ -39,8 +39,13 @@ internal sealed class StreamingStepMonitorReporter<T>
     // Step losses still on the device (a compiled step's loss, copied so the next step cannot overwrite it), with the
     // update count each stands for. Read when the window reports: reading each step's loss as it ran made the host wait
     // for the device on every step, so it could not prepare the next step while the device ran this one.
-    private Tensor<T>? _windowDeferredLossSum;   // sum over the window's deferred steps of loss * updates
+    // The update-weighted mean of the window's deferred step losses, kept as a running mean so no narrow-type sum is
+    // formed: two finite float losses near float.MaxValue have a finite mean but an infinite float sum. Widened to double
+    // (times the count) when the window reports.
+    private Tensor<T>? _windowDeferredLossMean;
+    private long _windowDeferredCount;           // updates the running mean covers
     private Tensor<T>? _lastDeferredLoss;        // the latest deferred step's loss
+    private bool _disposed;
     // Optimizer updates since the last report: step_ms is per update, and a step trained one sample at a time is several.
     private long _windowUpdates;
     // The global step of the previous OnStep: a step that advanced several global steps (a distillation batch whose
@@ -146,18 +151,33 @@ internal sealed class StreamingStepMonitorReporter<T>
             return;
 
         // The window reports: its device-held losses are read now, once per report rather than once per step.
-        if (_windowDeferredLossSum is { } deferredSum)
+        // Ownership is cleared before the read, and the tensors released whether or not the read succeeds.
+        if (_windowDeferredLossMean is { } deferredMean)
         {
-            _windowLossSum += _numOps.ToDouble(deferredSum.GetFlat(0));
-            deferredSum.Dispose();
-            _windowDeferredLossSum = null;
+            _windowDeferredLossMean = null;
+            long deferredCount = _windowDeferredCount;
+            _windowDeferredCount = 0;
+            try
+            {
+                _windowLossSum += _numOps.ToDouble(deferredMean.GetFlat(0)) * deferredCount;
+            }
+            finally
+            {
+                deferredMean.Dispose();
+            }
         }
 
         if (_lastDeferredLoss is { } lastDeferred)
         {
-            if (ReferenceEquals(lastDeferred, deferredStepLoss)) stepLoss = lastDeferred.GetFlat(0);
-            lastDeferred.Dispose();
             _lastDeferredLoss = null;
+            try
+            {
+                if (ReferenceEquals(lastDeferred, deferredStepLoss)) stepLoss = lastDeferred.GetFlat(0);
+            }
+            finally
+            {
+                lastDeferred.Dispose();
+            }
         }
 
         long now = Stopwatch.GetTimestamp();
@@ -229,20 +249,50 @@ internal sealed class StreamingStepMonitorReporter<T>
         using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
         var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
-        var weighted = optimizerUpdates == 1 ? loss : engine.TensorMultiplyScalar(loss, _numOps.FromDouble(optimizerUpdates));
-        if (_windowDeferredLossSum is { } previous)
+        try
         {
-            _windowDeferredLossSum = engine.TensorAdd(previous, weighted);
-            previous.Dispose();
+            long count = _windowDeferredCount + optimizerUpdates;
+            if (_windowDeferredLossMean is { } mean)
+            {
+                // mean += (loss - mean) * updates / count: never forms the sum, so it cannot overflow where the mean is finite.
+                var diff = engine.TensorSubtract(loss, mean);
+                var scaled = engine.TensorMultiplyScalar(diff, _numOps.FromDouble(optimizerUpdates / (double)count));
+                var next = engine.TensorAdd(mean, scaled);
+                diff.Dispose();
+                scaled.Dispose();
+                mean.Dispose();
+                _windowDeferredLossMean = next;
+            }
+            else
+            {
+                _windowDeferredLossMean = engine.TensorAddScalar(loss, _numOps.Zero);
+            }
+            _windowDeferredCount = count;
         }
-        else
+        catch
         {
-            _windowDeferredLossSum = ReferenceEquals(weighted, loss) ? engine.TensorAddScalar(loss, _numOps.Zero) : weighted;
+            // The reporter owns the loss from the call on: release it rather than leak it on a failed update.
+            loss.Dispose();
+            throw;
         }
 
-        if (!ReferenceEquals(weighted, loss) && !ReferenceEquals(weighted, _windowDeferredLossSum)) weighted.Dispose();
         _lastDeferredLoss?.Dispose();
         _lastDeferredLoss = loss;
+    }
+
+    /// <summary>
+    /// Releases the device losses of a window that has not reported (training ended between reports, or a callback
+    /// threw). Epoch ends do not call this: a window can span epochs.
+    /// </summary>
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _windowDeferredLossMean?.Dispose();
+        _windowDeferredLossMean = null;
+        _windowDeferredCount = 0;
+        _lastDeferredLoss?.Dispose();
+        _lastDeferredLoss = null;
     }
 
     /// <summary>

@@ -18032,6 +18032,11 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         var varianceReductionOptimizer = resolvedOptimizer as Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>;
         varianceReductionOptimizer?.RequireVarianceReductionEpochAnnounced();
         bool varianceReductionActive = varianceReductionOptimizer is { VarianceReductionActive: true };
+        Training.CompiledStepRandom<T>.CaptureScope? varianceReductionDraws = null;
+        if (_distributedCoordinator is not null && varianceReductionOptimizer is { UsesLayerStatistics: true })
+            throw new NotSupportedException(
+                $"{varianceReductionOptimizer.GetType().Name} computes its update from each rank's own layer statistics, " +
+                "so data-parallel replicas would apply different updates; it does not support distributed training.");
         if (varianceReductionActive && (creditRuleActive || StreamingTraining == StreamingTrainingMode.ForceOn))
             throw new NotSupportedException(
                 "Variance reduction cannot be combined with a non-backprop credit rule or StreamingTrainingMode.ForceOn.");
@@ -18583,6 +18588,9 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             {
             stepTape = new GradientTape<T>(Training.TrainingTapeOptions.Step);
             LastTrainingRoute = "eager tape";
+            // Variance reduction runs a second forward of this batch at the anchor weights; it replays this forward's
+            // random draws (dropout masks, per-step counters) so the gradient pair differs only by the weights.
+            if (varianceReductionActive) varianceReductionDraws = Training.CompiledStepRandom<T>.CaptureDraws();
             try
             {
             if (FusedReadoutForTraining() is { } fusedReadout)
@@ -18619,6 +18627,11 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 // later work on this thread recording onto it.
                 stepTape.Dispose();
                 throw;
+            }
+            finally
+            {
+                // Closes the capture (its draws stay readable) so nothing after the forward is recorded into it.
+                varianceReductionDraws?.Dispose();
             }
             }
             using var tape = stepTape;
@@ -18828,7 +18841,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             // The optimizer's regularization goes on the side of the clips its RegularizationOrder chooses.
             // Variance reduction (SVRG): g <- g + g_full - g_anchor, before the regularization and every clip below.
             if (varianceReductionActive && varianceReductionOptimizer is not null && !mpSkipOptimizerStep)
-                ApplyVarianceReductionStepCorrection(varianceReductionOptimizer, input, expected, trainableParams, grads);
+                ApplyVarianceReductionStepCorrection(varianceReductionOptimizer, input, expected, trainableParams, grads,
+                    varianceReductionDraws);
 
             double maxGradNorm = EffectiveMaxGradNormValue;
             double groupClipNorm = EffectiveGlobalGradNormClip(opt, maxGradNorm);

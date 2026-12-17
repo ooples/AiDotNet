@@ -176,6 +176,10 @@ public class ExactWriteOptimizerOptions<T, TInput, TOutput> : AdamWOptimizerOpti
                 $"Epsilon rounds to zero in {typeof(T).Name}, the precision the update runs in; use a value it can represent.");
         if (WeightDecay < 0.0 || double.IsNaN(WeightDecay) || double.IsInfinity(WeightDecay))
             throw new ArgumentOutOfRangeException(nameof(WeightDecay), WeightDecay, "WeightDecay must be finite and non-negative.");
+        // SVRG's anchor pass is a second backward in every step, so the captured statistics would not describe the
+        // corrected gradient.
+        if (VarianceReduction is not null)
+            throw new ArgumentException("VarianceReduction is not supported: the exact write needs the statistics of the one backward that produced the step's gradient.");
         if (WeightDecayMask is not null || LearningRateMask is not null)
             throw new ArgumentException("Parameter masks are not supported: the exact-write step partitions the parameter list itself.");
     }

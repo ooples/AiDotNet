@@ -37,6 +37,7 @@ public class InjectedSublayerBlockRoundTripTests
     {
         var attention = new GroupedQueryAttentionLayer<double>(
             sequenceLength: SequenceCapacity, embeddingDimension: Hidden, numHeads: 2, numKVHeads: 1,
+            activationFunction: null, initializationStrategy: null, deferAllocation: false, headDimension: null,
             useProjectionBias: projectionBias, attnLogitSoftcap: softcap, useCausalMask: causal,
             useOutputBias: outputBias);
         attention.ConfigurePositionalEncoding(PositionalEncodingType.Rotary, ropeTheta: 500000.0, maxSequenceLength: 16);
@@ -262,10 +263,13 @@ public class InjectedSublayerBlockRoundTripTests
         var block = new PreLNTransformerBlock<double>(Hidden, 16, Attention(), new SiLUActivation<double>(), gated: true);
         block.SetTrainingMode(false);
         _ = block.Forward(Input());
+        // A legacy payload has neither the handwritten PascalCase keys nor the generated camelCase ones, and no generated
+        // attention construction blob (which would let the generated factory restore the new configuration).
         var metadata = block.GetMetadata()
-            .Where(pair => pair.Key != "FfnBiasMode" && pair.Key != "Attn.UseOutputBias")
+            .Where(pair => !IsPostBiasOptionKey(pair.Key))
             .ToDictionary(pair => pair.Key, pair => (object)pair.Value);
-        Assert.Equal(block.GetMetadata().Count - 2, metadata.Count);
+        Assert.DoesNotContain(metadata.Keys, IsPostBiasOptionKey);
+        Assert.Contains("Attn.LayerType", metadata.Keys);
 
         var restored = Assert.IsType<PreLNTransformerBlock<double>>(DeserializationHelper.CreateLayerFromType<double>(
             typeof(PreLNTransformerBlock<double>).Name, block.GetInputShape(), block.GetOutputShape(), metadata));
@@ -278,6 +282,14 @@ public class InjectedSublayerBlockRoundTripTests
         restored.SetParameters(weights);
         Assert.True(MaxAbsDifference(block.Forward(Input()), restored.Forward(Input())) < 1e-12);
     }
+
+    // Keys a block written before the bias options existed could not have had: either casing of the two bias options
+    // (handwritten "FfnBiasMode"/"Attn.UseOutputBias", generated "ffnBiasMode"/"Attn.useOutputBias") and the generated
+    // construction blob of the attention sublayer.
+    private static bool IsPostBiasOptionKey(string key)
+        => string.Equals(key, "FfnBiasMode", StringComparison.OrdinalIgnoreCase)
+           || string.Equals(key, "Attn.UseOutputBias", StringComparison.OrdinalIgnoreCase)
+           || string.Equals(key, "attention", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// The attention output bias is a real parameter when on (a nonzero bias shifts every output) and absent when off.

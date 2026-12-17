@@ -48,11 +48,26 @@ public abstract partial class NeuralNetworkBase<T>
     {
         var loss = LossFunction as LossFunctions.LossFunctionBase<T>
             ?? throw new InvalidOperationException("Variance reduction needs a LossFunctionBase<T> loss for tape gradients.");
-        using var tape = new GradientTape<T>(new GradientTapeOptions { Persistent = false });
-        var lossTensor = VarianceReductionObjective(input, expected, loss);
-        var gradients = tape.ComputeGradients(lossTensor, sources: parameters);
-        SparseEmbeddingOptimizerHelpers.MaterializeSparseGradients(parameters, gradients, Engine);
-        consume(gradients);
+        // Neither the refresh nor the anchor pass is a training step: registered buffers (BatchNorm running statistics)
+        // it updates are restored afterwards, as a detached training forward does. Training mode stays on, so
+        // normalization still uses the batch's statistics.
+        var buffers = new List<Tensor<T>>();
+        foreach (var layer in Layers) CollectSnapshotBuffers(layer, buffers);
+        Tensor<T>[] saved;
+        using (AiDotNet.Tensors.Engines.TensorScope.Suspend())
+            saved = Training.TensorCheckpoint<T>.Capture(buffers);
+        try
+        {
+            using var tape = new GradientTape<T>(new GradientTapeOptions { Persistent = false });
+            var lossTensor = VarianceReductionObjective(input, expected, loss);
+            var gradients = tape.ComputeGradients(lossTensor, sources: parameters);
+            SparseEmbeddingOptimizerHelpers.MaterializeSparseGradients(parameters, gradients, Engine);
+            consume(gradients);
+        }
+        finally
+        {
+            Training.TensorCheckpoint<T>.Restore(buffers, saved);
+        }
     }
 
     /// <summary>
@@ -66,7 +81,8 @@ public abstract partial class NeuralNetworkBase<T>
         Tensor<T> input,
         Tensor<T> expected,
         IReadOnlyList<Tensor<T>> parameters,
-        Dictionary<Tensor<T>, Tensor<T>> gradients)
+        Dictionary<Tensor<T>, Tensor<T>> gradients,
+        Training.CompiledStepRandom<T>.CaptureScope? liveDraws = null)
     {
         if (optimizer is null) throw new ArgumentNullException(nameof(optimizer));
         if (gradients is null) throw new ArgumentNullException(nameof(gradients));
@@ -84,8 +100,11 @@ public abstract partial class NeuralNetworkBase<T>
         AiDotNet.NeuralNetworks.Layers.DerivedTensorCacheGeneration.NoteMutatedMany(parameters);
         try
         {
-            ComputeVarianceReductionGradients(input, expected, parameters,
-                anchorGradients => optimizer.ApplyVarianceReductionCorrection(gradients, anchorGradients));
+            // The live forward's draws, replayed: the same dropout masks at the anchor weights, so g - g_anchor removes
+            // noise instead of adding an independent mask's.
+            using (liveDraws is null ? null : Training.CompiledStepRandom<T>.ReplayDraws(liveDraws))
+                ComputeVarianceReductionGradients(input, expected, parameters,
+                    anchorGradients => optimizer.ApplyVarianceReductionCorrection(gradients, anchorGradients));
         }
         finally
         {
@@ -125,6 +144,10 @@ public abstract partial class NeuralNetworkBase<T>
         private IReadOnlyList<Tensor<T>>? _parameters;
         private Tensor<T>[]? _sums;
         private long _samples;
+        private long _batches;
+        private int _firstBatchSize;
+        // Null until batches of different sizes appear; then whether the loss sums over the batch instead of averaging.
+        private bool? _sumReduced;
         private bool _completed;
         private bool _disposed;
 
@@ -137,7 +160,12 @@ public abstract partial class NeuralNetworkBase<T>
             network.SetTrainingMode(true);
         }
 
-        /// <summary>Adds one batch's mean-loss gradient, weighted by its <paramref name="sampleCount"/> samples.</summary>
+        /// <summary>
+        /// Adds one batch's gradient. The full gradient is the expected step gradient over the epoch's batches: for a
+        /// mean-reduced loss the sample-weighted mean of the batch gradients, for a sum-reduced loss (whose batch gradient
+        /// grows with the batch) their unweighted mean. With equal batches the two agree; the first batch of another size
+        /// decides which the loss is (<see cref="LossSumsOverBatch"/>).
+        /// </summary>
         internal void Accumulate(Tensor<T> input, Tensor<T> target, int sampleCount)
         {
             if (_completed || _disposed) throw new InvalidOperationException("The refresh has already ended.");
@@ -189,7 +217,19 @@ public abstract partial class NeuralNetworkBase<T>
 
             var tracked = _parameters;
             var accumulators = _sums ?? throw new InvalidOperationException("The refresh has no accumulators.");
-            var weight = network.NumOps.FromDouble(sampleCount);
+            if (_batches == 0) _firstBatchSize = sampleCount;
+            else if (_sumReduced is null && sampleCount != _firstBatchSize)
+            {
+                _sumReduced = LossSumsOverBatch(input, target);
+                if (_sumReduced == true)
+                {
+                    // Every earlier batch had the first batch's size and was weighted by it: back to unit weights.
+                    var unweight = network.NumOps.FromDouble(1.0 / _firstBatchSize);
+                    using var noGrad = new NoGradScope<T>();
+                    foreach (var sum in accumulators) network.Engine.TensorMultiplyScalarInPlace(sum, unweight);
+                }
+            }
+            var weight = network.NumOps.FromDouble(_sumReduced == true ? 1 : sampleCount);
             network.ComputeVarianceReductionGradients(input, target, tracked, gradients =>
             {
                 using var noGrad = new NoGradScope<T>();
@@ -202,6 +242,43 @@ public abstract partial class NeuralNetworkBase<T>
                 }
             });
             _samples += sampleCount;
+            _batches++;
+        }
+
+        /// <summary>
+        /// Whether the training loss sums over the batch rather than averaging: the loss of the batch stacked with a copy
+        /// of itself is twice the batch's loss for a sum and equal to it for a mean. Evaluated in inference mode without
+        /// gradients, so dropout draws nothing and normalization layers neither use nor update batch statistics.
+        /// </summary>
+        private bool LossSumsOverBatch(Tensor<T> input, Tensor<T> target)
+        {
+            var network = _network;
+            var loss = network.LossFunction as LossFunctions.LossFunctionBase<T>
+                ?? throw new InvalidOperationException("Variance reduction needs a LossFunctionBase<T> loss for tape gradients.");
+            network.SetTrainingMode(false);
+            try
+            {
+                using var noGrad = new NoGradScope<T>();
+                double Loss(Tensor<T> x, Tensor<T> y)
+                {
+                    var output = network.ForwardForTraining(x);
+                    var value = loss.ComputeTapeLoss(output, network.AlignTargetToOutputShape(output, y));
+                    return network.NumOps.ToDouble(value.GetFlat(0));
+                }
+
+                double single = Loss(input, target);
+                double doubled = Loss(network.Engine.TensorConcatenate(new[] { input, input }, 0),
+                    network.Engine.TensorConcatenate(new[] { target, target }, 0));
+                if (double.IsNaN(single) || double.IsNaN(doubled) || double.IsInfinity(single) || double.IsInfinity(doubled))
+                    throw new InvalidOperationException(
+                        "Variance reduction could not determine the loss reduction for batches of different sizes: the loss is not finite.");
+                // Mean: doubled == single; sum: doubled == 2 single. A zero loss is the same either way.
+                return Math.Abs(doubled - 2 * single) < Math.Abs(doubled - single);
+            }
+            finally
+            {
+                network.SetTrainingMode(true);
+            }
         }
 
         /// <summary>Installs the current parameters as the anchor and the accumulated mean as its full gradient.</summary>
@@ -217,7 +294,7 @@ public abstract partial class NeuralNetworkBase<T>
             using (AiDotNet.Tensors.Helpers.TensorArena.Suspend())
             using (new NoGradScope<T>())
             {
-                var inverse = _network.NumOps.FromDouble(1.0 / _samples);
+                var inverse = _network.NumOps.FromDouble(1.0 / (_sumReduced == true ? _batches : _samples));
                 for (int i = 0; i < sums.Length; i++)
                     _network.Engine.TensorMultiplyScalarInPlace(sums[i], inverse);
                 var anchor = Training.TensorCheckpoint<T>.Capture(parameters);

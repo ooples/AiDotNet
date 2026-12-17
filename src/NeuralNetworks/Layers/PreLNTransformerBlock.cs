@@ -160,10 +160,28 @@ public partial class PreLNTransformerBlock<T> : LayerBase<T>, IShapeContract
         int hiddenSize,
         int ffnDim,
         LayerBase<T> attention,
-        IActivationFunction<T>? ffnActivation = null,
-        bool gated = false,
-        BiasMode ffnBiasMode = BiasMode.Auto)
+        IActivationFunction<T>? ffnActivation,
+        bool gated,
+        BiasMode ffnBiasMode)
         : this(hiddenSize, ffnDim, attention, ffnActivation, gated, DefaultNormEpsilon, ffnBiasMode)
+    {
+    }
+
+    /// <summary>
+    /// Initialises a pre-LN transformer block whose FFN projections keep their biases (<see cref="BiasMode.Auto"/>).
+    /// </summary>
+    /// <param name="hiddenSize">Input/output feature dimension.</param>
+    /// <param name="ffnDim">Hidden dimension of the FFN.</param>
+    /// <param name="attention">Pre-constructed self-attention sublayer.</param>
+    /// <param name="ffnActivation">FFN activation function, or null for the default.</param>
+    /// <param name="gated">Whether the FFN is gated (SwiGLU/GeGLU).</param>
+    public PreLNTransformerBlock(
+        int hiddenSize,
+        int ffnDim,
+        LayerBase<T> attention,
+        IActivationFunction<T>? ffnActivation = null,
+        bool gated = false)
+        : this(hiddenSize, ffnDim, attention, ffnActivation, gated, BiasMode.Auto)
     {
     }
 

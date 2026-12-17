@@ -164,8 +164,9 @@ public class MuonOptimizerOptions<T, TInput, TOutput> : GradientBasedOptimizerOp
     /// A tied embedding/head table is then one orthogonalized matrix.
     /// </para>
     /// <para>
-    /// Learned positional tables (layers whose type name contains "Positional") keep the AdamW step either way: they
-    /// are indexed by position, not by token.
+    /// Learned positional tables keep the AdamW step either way: they are indexed by position, not by token. These are
+    /// layers whose type name contains "Positional", and the position-indexed tables a composite embedding declares
+    /// (LayoutLM's 1-D position and 2-D box-coordinate tables).
     /// </para>
     /// </remarks>
     public bool OrthogonalizeEmbeddingAndHead { get; set; }

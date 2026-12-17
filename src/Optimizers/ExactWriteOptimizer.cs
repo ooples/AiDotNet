@@ -52,6 +52,8 @@ namespace AiDotNet.Optimizers;
 public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput, TOutput>, Fused.IFusedOptimizerSpec
 {
     private const int OutputFactorMaxDim = 512;
+    // Lower bound on mean(diag A): far below any input second moment of real data, and its inverse ridge stays finite in float.
+    private const double ZeroInputFactorFloor = 1e-20;
     private const int OutputFactorRefreshEvery = 20;
     private const double OutputFactorDamping = 0.1;
     private const int WarmupRefreshMultiple = 10;
@@ -196,6 +198,16 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
         _adamParameters.Clear();
         foreach (var p in context.Parameters)
         {
+            // The exact write is the least-squares solution for the one backward that produced this step's gradient. When
+            // several backwards reached the capture in one step (gradient accumulation over micro-batches, or a second
+            // gradient pass in the same step) the statistics no longer describe the gradient, and the step is refused
+            // before anything changes rather than silently given AdamW's update.
+            if (p.Rank == 2 && capture is not null && capture.Statistics.TryGetValue(p, out var seen)
+                && seen.Step == capture.StepIndex && seen.CaptureCount > 1)
+                throw new NotSupportedException(
+                    $"ExactWriteOptimizer needs the layer statistics of exactly one backward per step, but {seen.CaptureCount} " +
+                    "backwards reached the capture in this step (gradient accumulation over micro-batches or a second " +
+                    "gradient pass). Train with one batch per optimizer step.");
             // Statistics warm-up: no capture existed during this step's backward (the first step, or the first after a
             // restore, whose capture Step opens only now), so a matrix that will take the exact write is left unchanged
             // rather than given an AdamW step. A matrix too wide for the output factor always takes AdamW, from step one.
@@ -404,7 +416,11 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
         }
 
         // lambda = t0 mean(diag A) / t, hbar = mean(diag A) + lambda   (device scalars)
-        var meanDiag = MeanDiagonal(st.A, inF);
+        // Floored: an all-zero input history (a valid all-zero batch on the first captured step) has mean(diag A) = 0,
+        // which left the ridge at zero (no positive-definite factor to invert) and rsc = 0/0. With the floor the factor
+        // is a positive ridge; a zero input gives a zero dL/dW, so the write is a finite zero, and the warm-up refreshes
+        // every step, so the next batch with data replaces that inverse.
+        var meanDiag = e.TensorMax(MeanDiagonal(st.A, inF), NumOps.FromDouble(ZeroInputFactorFloor));
         var stepCount = e.TensorAddScalar(st.StepCount ?? throw new InvalidOperationException("Missing step count."), NumOps.One);
         e.TensorCopy(stepCount, st.StepCount);
         var lambda = e.TensorMultiply(meanDiag, e.TensorMultiplyScalar(e.TensorReciprocal(stepCount), NumOps.FromDouble(t0)));
@@ -558,13 +574,22 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
     private void BindRestoredLayers(IReadOnlyList<Tensor<T>> parameters)
     {
         if (_restoredLayers.Count == 0) return;
+        // Every match is validated before any is bound, so a mismatch leaves no partly bound state behind.
+        var matches = new List<(Tensor<T> Weight, int Index, LayerState State)>();
         foreach (var p in parameters)
         {
             if (!TryGetTapeParameterIndex(p, out int index) || !_restoredLayers.TryGetValue(index, out var st)) continue;
-            if (p.Rank != 2 || st.A.Shape[0] != p.Shape[0])
+            // The input factor fixes the input dimension; the output factor and its inverse, once formed, the output one.
+            int? outputs = st.SInv?.Shape[0] ?? st.S?.Shape[0];
+            if (p.Rank != 2 || st.A.Shape[0] != p.Shape[0] || (outputs is int o && o != p.Shape[1]))
                 throw new InvalidOperationException(
-                    $"Restored exact-write state for parameter {index} is for a {st.A.Shape[0]}-input layer, but that parameter has shape [{string.Join(", ", p._shape)}].");
-            _layers[p] = st;
+                    $"Restored exact-write state for parameter {index} is for a [{st.A.Shape[0]}, {(outputs is int known ? known.ToString(System.Globalization.CultureInfo.InvariantCulture) : "?")}] " +
+                    $"weight, but that parameter has shape [{string.Join(", ", p._shape)}].");
+            matches.Add((p, index, st));
+        }
+        foreach (var (weight, index, st) in matches)
+        {
+            _layers[weight] = st;
             _restoredLayers.Remove(index);
         }
     }
