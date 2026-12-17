@@ -374,13 +374,43 @@ public partial class GraphGenerationModel<T> : GraphModelLayoutBase<T>
     public (Tensor<T> mean, Tensor<T> logVar) Encode(Tensor<T> nodeFeatures, Tensor<T> adjacencyMatrix)
     {
         _cachedAdjacencyMatrix = adjacencyMatrix;
+        return EncodePropagated(nodeFeatures, NormalizedPropagationMatrix(adjacencyMatrix));
+    }
 
-        // Set adjacency matrix on all graph layers
+    /// <summary>
+    /// The VGAE propagation matrix (Kipf and Welling 2016): Â = D̃^-1/2 (A + I) D̃^-1/2, with D̃ the degree matrix of
+    /// A + I.
+    /// </summary>
+    /// <remarks>
+    /// Every encoder layer propagates with Â, so each node keeps its own features (the self-loops) and activations do
+    /// not scale with degree. The raw 0/1 adjacency used to reach the layers unnormalized.
+    /// </remarks>
+    internal Tensor<T> NormalizedPropagationMatrix(Tensor<T> adjacencyMatrix)
+    {
+        int numNodes = adjacencyMatrix.Shape[0];
+        var withSelfLoops = Engine.TensorAdd(adjacencyMatrix, Engine.TensorEye<T>(numNodes));
+        var degree = Engine.ReduceSum(withSelfLoops, new[] { 1 }, keepDims: true);              // [n, 1]
+        var inverseSqrtDegree = Engine.TensorReciprocal(Engine.TensorSqrt(degree));             // [n, 1]
+        // D^-1/2 Ã D^-1/2 = (d d^T) ⊙ Ã with d the inverse square-root degrees.
+        var outer = Engine.TensorMatMul(inverseSqrtDegree, Engine.Reshape(inverseSqrtDegree, new[] { 1, numNodes }));
+        return Engine.TensorMultiply(withSelfLoops, outer);
+    }
+
+    /// <summary>
+    /// The encoder given the propagation matrix Â: H = GCN layers over Â, then μ = Â H W_μ and log σ² = Â H W_σ.
+    /// </summary>
+    /// <remarks>
+    /// The heads are graph convolutions too (Kipf and Welling 2016, eq. 4: μ = GCN_μ(X, A)); they used to be plain
+    /// projections that ignored the graph.
+    /// </remarks>
+    private (Tensor<T> mean, Tensor<T> logVar) EncodePropagated(Tensor<T> nodeFeatures, Tensor<T> propagation)
+    {
+        // Set the propagation matrix on all graph layers
         foreach (var layer in Layers)
         {
             if (layer is IGraphConvolutionLayer<T> graphLayer)
             {
-                graphLayer.SetAdjacencyMatrix(adjacencyMatrix);
+                graphLayer.SetAdjacencyMatrix(propagation);
             }
         }
 
@@ -393,10 +423,9 @@ public partial class GraphGenerationModel<T> : GraphModelLayoutBase<T>
 
         _lastEncoderOutput = hidden;
 
-        // Project to mean and log-variance
-        int numNodes = hidden.Shape[0];
-        _lastMean = Engine.TensorMatMul(hidden, _meanWeights);
-        _lastLogVar = Engine.TensorMatMul(hidden, _logVarWeights);
+        // Graph-convolutional heads: Â (H W)
+        _lastMean = Engine.TensorMatMul(propagation, Engine.TensorMatMul(hidden, _meanWeights));
+        _lastLogVar = Engine.TensorMatMul(propagation, Engine.TensorMatMul(hidden, _logVarWeights));
 
         return (_lastMean, _lastLogVar);
     }
@@ -576,8 +605,11 @@ public partial class GraphGenerationModel<T> : GraphModelLayoutBase<T>
             NumOps.Add(sumExpLogVar, sumMeanSquared),
             NumOps.Add(n, sumLogVar));
 
+        // The negative ELBO averaged over the N^2 adjacency entries, as the reconstruction term is (the authors' gae
+        // code: KL / N^2). Dividing by N * latentDim weighted the KL differently from the reconstruction.
         T kl = NumOps.Multiply(NumOps.FromDouble(0.5), sum);
-        return NumOps.Divide(kl, n);
+        int numNodes = _lastMean.Shape[0];
+        return NumOps.Divide(kl, NumOps.FromDouble((double)numNodes * numNodes));
     }
 
     // UpdateParameters restated the base verbatim; ModelBase routes it to SetParameters.
@@ -836,12 +868,6 @@ public partial class GraphGenerationModel<T> : GraphModelLayoutBase<T>
         // returning that tensor directly skips the mean projection and decoder and
         // therefore has the wrong [nodes, hiddenDim] contract. Keep the encoder on
         // the GPU, then finish this model-specific pipeline with Engine operations.
-        foreach (var layer in Layers)
-        {
-            if (layer is IGraphConvolutionLayer<T> graphLayer)
-                graphLayer.SetAdjacencyMatrix(adjacencyMatrix);
-        }
-
         // Encode → use mean (deterministic) → decode
         var (mean, _) = Encode(input, adjacencyMatrix);
         return Decode(mean);
@@ -861,14 +887,11 @@ public partial class GraphGenerationModel<T> : GraphModelLayoutBase<T>
         if (_autoAdjacencyMatrix != null && _autoAdjacencyMatrix.Shape[0] == numNodes)
             return _autoAdjacencyMatrix;
 
-        // Predict(Tensor) has no adjacency argument. Use self-loops only as the
-        // neutral fallback, so the Kipf-Welling propagation A*X*W degenerates to
-        // a per-node transform and remains sensitive to the supplied features.
-        // A complete all-ones graph is not neutral here: the GCN layers apply
-        // unnormalized adjacency multiplication, so two encoder layers amplify
-        // activations by numNodes^2 and saturate sigmoid(Z*Z^T) to a constant.
-        // Call Forward(nodeFeatures, adjacencyMatrix) when graph structure is
-        // available; that explicit matrix continues to drive the encoder.
+        // Predict(Tensor) has no adjacency argument. Use the self-loop graph I as the
+        // neutral fallback: its propagation matrix D^-1/2 (I + I) D^-1/2 is the
+        // identity, so the encoder is a per-node transform that stays sensitive to
+        // the supplied features. Call Forward(nodeFeatures, adjacencyMatrix) when
+        // graph structure is available; that explicit matrix drives the encoder.
         var adj = Engine.TensorEye<T>(numNodes);
 
         _autoAdjacencyMatrix = adj;
@@ -912,8 +935,9 @@ public partial class GraphGenerationModel<T> : GraphModelLayoutBase<T>
                 new[] { input, adjacencyMatrix, epsilon },
                 data =>
                 {
-                    using var stepGraph = AiDotNet.NeuralNetworks.Layers.GraphStepAdjacency<T>.Enter(data[1]);
-                    var (mean, logVar) = Encode(data[0], data[1]);
+                    var propagation = NormalizedPropagationMatrix(data[1]);
+                    using var stepGraph = AiDotNet.NeuralNetworks.Layers.GraphStepAdjacency<T>.Enter(propagation);
+                    var (mean, logVar) = EncodePropagated(data[0], propagation);
                     var reconstructed = Decode(ReparameterizeWith(mean, logVar, data[2]));
                     return ElboLoss(reconstructed, data[1], mean, logVar);
                 })
@@ -921,10 +945,11 @@ public partial class GraphGenerationModel<T> : GraphModelLayoutBase<T>
                 AfterStep = () =>
                 {
                     _cachedAdjacencyMatrix = adjacencyMatrix;
+                    var restored = NormalizedPropagationMatrix(adjacencyMatrix);
                     foreach (var layer in Layers)
                     {
                         if (layer is IGraphConvolutionLayer<T> graphLayer)
-                            graphLayer.SetAdjacencyMatrix(adjacencyMatrix);
+                            graphLayer.SetAdjacencyMatrix(restored);
                     }
                 },
             },
@@ -941,14 +966,16 @@ public partial class GraphGenerationModel<T> : GraphModelLayoutBase<T>
         var expPlusMeanSq = Engine.TensorAdd<T>(Engine.TensorExp(logVar), Engine.TensorMultiply<T>(mean, mean));
         var klTerms = Engine.TensorSubtract<T>(Engine.TensorAddScalar<T>(expPlusMeanSq, NumOps.FromDouble(-1.0)), logVar);
         var klSum = Engine.ReduceSum<T>(klTerms, Enumerable.Range(0, klTerms.Shape.Length).ToArray(), keepDims: false);
-        // Averaged per element to match ComputeKLDivergence() / ComputeLoss(); without it larger graphs scale the KL
-        // term linearly while the reconstruction term stays averaged.
-        var klLoss = Engine.TensorMultiplyScalar<T>(klSum, NumOps.FromDouble(0.5 / Math.Max(1, mean.Length)));
+        // Over the N^2 adjacency entries the reconstruction term averages, as ComputeKLDivergence() does: the negative
+        // ELBO per entry (the authors' gae code).
+        double numNodes = Math.Max(1, mean.Shape[0]);
+        var klLoss = Engine.TensorMultiplyScalar<T>(klSum, NumOps.FromDouble(0.5 / (numNodes * numNodes)));
         var kWeighted = Engine.TensorMultiplyScalar<T>(klLoss, NumOps.FromDouble(KLWeight));
         // Normalize shapes to [1] so BCE (which may return [1]) and the reduce-all KL (which returns []) add.
         var reconLoss1D = reconLoss.Shape.Length == 0 ? Engine.Reshape(reconLoss, new[] { 1 }) : reconLoss;
         var kWeighted1D = kWeighted.Shape.Length == 0 ? Engine.Reshape(kWeighted, new[] { 1 }) : kWeighted;
-        return Engine.TensorAdd<T>(reconLoss1D, kWeighted1D);    }
+        return Engine.TensorAdd<T>(reconLoss1D, kWeighted1D);
+    }
 
     /// <summary>
     /// Gets the intermediate activations from each layer, ensuring adjacency is set.
@@ -959,7 +986,7 @@ public partial class GraphGenerationModel<T> : GraphModelLayoutBase<T>
             input = input.Reshape([1, input.Shape[0]]);
 
         int numNodes = input.Shape[0];
-        var adjacencyMatrix = EnsureAdjacencyMatrix(numNodes);
+        var adjacencyMatrix = NormalizedPropagationMatrix(EnsureAdjacencyMatrix(numNodes));
 
         foreach (var layer in Layers)
         {
