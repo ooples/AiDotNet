@@ -130,9 +130,9 @@ internal sealed class TortoiseClvpTower<T>
             var scores = _engine.TensorMultiplyScalar(_engine.BatchMatMul(q, _engine.TensorPermute(k, new[] { 0, 2, 1 })),
                 TortoiseOps<T>.NumOps.FromDouble(1.0 / Math.Sqrt(HeadDim)));
             var maskValues = new T[_heads * n * n];
-            var hidden = TortoiseOps<T>.NumOps.FromDouble(-1e9);
+            var masked = TortoiseOps<T>.NumOps.FromDouble(-1e9);
             for (int i = 0; i < n; i++) for (int j = 0; j < n; j++)
-                if (!keep[i] || !keep[j]) maskValues[i * n + j] = hidden;
+                if (!keep[i] || !keep[j]) maskValues[i * n + j] = masked;
             for (int h = 1; h < _heads; h++) Array.Copy(maskValues, 0, maskValues, h * n * n, n * n);
             var mask = new Tensor<T>(maskValues, new[] { _heads, n, n });
             var weights = TortoiseOps<T>.Dropout(_engine, _engine.Softmax(_engine.TensorAdd(scores, mask), 2), 0.1, training, random);

@@ -47,6 +47,8 @@ internal sealed class UniAudioCriticSpectrogram<T>
         _mel = new Tensor<T>(ConversionsHelper.FromDoubles<T>(mel), new[] { _bins, _bins });
     }
 
+    private static T N(double value) => UniAudioOps<T>.NumOps.FromDouble(value);
+
     internal Tensor<T> Forward(Tensor<T> audio)
     {
         int length = audio.Length;
