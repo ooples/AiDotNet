@@ -56,34 +56,39 @@ internal static class SoftSplatOps
     /// </summary>
     internal static Tensor<T> SplatCorners<T>(IEngine engine, Tensor<T> x, Tensor<T> flow, Func<Tensor<T>, Tensor<T>, Tensor<T>[]> cornerWeights)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
         int n = x.Shape[0], c = x.Shape[1], h = x.Shape[2], w = x.Shape[3], plane = h * w, total = n * plane;
-        var flowValues = flow.ToArray();
-        var floorX = new Tensor<T>(new[] { n, 1, h, w });
-        var floorY = new Tensor<T>(new[] { n, 1, h, w });
-        var baseX = new Tensor<T>(new[] { n, 1, h, w });
-        var baseY = new Tensor<T>(new[] { n, 1, h, w });
-        var indices = new Tensor<int>(new[] { 4 * total });
+        var flowValues = ConversionsHelper.ToDoubles<T>(flow.ToArray());
+        var floorXValues = new double[total];
+        var floorYValues = new double[total];
+        var baseXValues = new double[total];
+        var baseYValues = new double[total];
+        var targets = new int[4 * total];
         for (int b = 0; b < n; b++)
             for (int y = 0; y < h; y++)
                 for (int xx = 0; xx < w; xx++)
                 {
                     int p = (b * h + y) * w + xx;
-                    double fx = xx + ops.ToDouble(flowValues[(b * 2 * h + y) * w + xx]);
-                    double fy = y + ops.ToDouble(flowValues[((b * 2 + 1) * h + y) * w + xx]);
-                    baseX[p] = ops.FromDouble(xx);
-                    baseY[p] = ops.FromDouble(y);
+                    double fx = xx + flowValues[(b * 2 * h + y) * w + xx];
+                    double fy = y + flowValues[((b * 2 + 1) * h + y) * w + xx];
+                    baseXValues[p] = xx;
+                    baseYValues[p] = y;
                     bool finite = !double.IsNaN(fx) && !double.IsInfinity(fx) && !double.IsNaN(fy) && !double.IsInfinity(fy);
                     int nx = finite ? (int)Math.Floor(fx) : 0, ny = finite ? (int)Math.Floor(fy) : 0;
-                    floorX[p] = ops.FromDouble(nx);
-                    floorY[p] = ops.FromDouble(ny);
+                    floorXValues[p] = nx;
+                    floorYValues[p] = ny;
                     for (int corner = 0; corner < 4; corner++)
                     {
                         int tx = nx + (corner & 1), ty = ny + (corner >> 1);
                         bool landed = finite && tx >= 0 && tx < w && ty >= 0 && ty < h;
-                        indices[corner * total + p] = landed ? b * plane + ty * w + tx : total;
+                        targets[corner * total + p] = landed ? b * plane + ty * w + tx : total;
                     }
                 }
+        var pixelShape = new[] { n, 1, h, w };
+        var floorX = new Tensor<T>(ConversionsHelper.FromDoubles<T>(floorXValues), pixelShape);
+        var floorY = new Tensor<T>(ConversionsHelper.FromDoubles<T>(floorYValues), pixelShape);
+        var baseX = new Tensor<T>(ConversionsHelper.FromDoubles<T>(baseXValues), pixelShape);
+        var baseY = new Tensor<T>(ConversionsHelper.FromDoubles<T>(baseYValues), pixelShape);
+        var indices = new Tensor<int>(targets, new[] { 4 * total });
         var fracX = engine.TensorSubtract(engine.TensorAdd(baseX, engine.TensorNarrow(flow, 1, 0, 1)), floorX);
         var fracY = engine.TensorSubtract(engine.TensorAdd(baseY, engine.TensorNarrow(flow, 1, 1, 1)), floorY);
         // Northwest, northeast, southwest, southeast, matching the corner order of the indices.
