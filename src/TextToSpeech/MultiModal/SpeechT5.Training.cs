@@ -128,12 +128,13 @@ public partial class SpeechT5<T>
         int frames = codes.Shape[0], sets = codes.Rank == 1 ? 1 : codes.Shape[1];
         if (sets != _options.HubertClasses.Length) throw new ArgumentException($"Give {_options.HubertClasses.Length} label sets.");
         var labels = new int[sets][];
+        var values = ConversionsHelper.ToDoubles<T>(codes.ToArray());
         for (int s = 0; s < sets; s++)
         {
             labels[s] = new int[frames];
             for (int f = 0; f < frames; f++)
             {
-                int label = (int)Math.Round(Ops.ToDouble(codes.GetFlat(f * sets + s)));
+                int label = (int)Math.Round(values[f * sets + s]);
                 if (label < 0 || label >= _options.HubertClasses[s]) throw new ArgumentException($"HuBERT labels of set {s} lie in [0, {_options.HubertClasses[s]}).");
                 labels[s][f] = label;
             }

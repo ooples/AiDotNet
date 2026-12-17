@@ -12,9 +12,9 @@ internal sealed class MetaVoiceSincFastResample<T>
     private readonly Tensor<T> _kernel;
     internal MetaVoiceSincFastResample(IEngine engine)
     {
-        _engine = engine; var numeric = MathHelper.GetNumericOperations<T>();
+        _engine = engine;
         var values = typeof(T) == typeof(float) ? MetaVoiceSincFastCoefficients.SinglePrecision : MetaVoiceSincFastCoefficients.DoublePrecision;
-        _kernel = new Tensor<T>(new[] { 2, 1, 1, 35 }, new Vector<T>(values.Select(x => numeric.FromDouble(x))));
+        _kernel = new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), new[] { 2, 1, 1, 35 });
     }
 
     internal Tensor<T> Forward(Tensor<T> audio)

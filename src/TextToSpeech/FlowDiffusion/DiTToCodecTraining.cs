@@ -204,8 +204,11 @@ internal sealed class DiTToCodecTrainer<T>
         var inputs = new int[labels.Length]; Array.Copy(labels, 0, inputs, 1, labels.Length - 1);
         // No NoGradScope here: fixed decoder parameters still transmit gradients to f(z) and the speech encoder.
         var logits = SemanticDecoder.Decode(IndexTtsOps.Ids<T>(inputs), Projection.Forward(latents), false, new Random(0));
-        var targets = new Tensor<T>(logits.Shape.ToArray());
-        for (int i = 0; i < labels.Length; i++) targets[i, labels[i]] = Ops.FromDouble(-1.0 / labels.Length);
+        int width = logits.Shape[1];
+        var targetValues = new T[logits.Length];
+        var weight = Ops.FromDouble(-1.0 / labels.Length);
+        for (int i = 0; i < labels.Length; i++) targetValues[i * width + labels[i]] = weight;
+        var targets = new Tensor<T>(targetValues, logits.Shape.ToArray());
         return _engine.ReduceSum(_engine.TensorMultiply(_engine.TensorLogSoftmax(logits, -1), targets), new[] { 0, 1 }, false);
     }
 }

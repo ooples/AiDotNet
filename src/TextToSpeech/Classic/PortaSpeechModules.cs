@@ -219,8 +219,9 @@ internal sealed class PortaSpeechVariationalGenerator<T>
     private Tensor<T> Flip(Tensor<T> x)
     {
         int channels = x.Shape[1], time = x.Shape[2];
-        var index = new Tensor<int>(new[] { channels });
-        for (int c = 0; c < channels; c++) index[c] = channels - 1 - c;
+        var reversed = new int[channels];
+        for (int c = 0; c < channels; c++) reversed[c] = channels - 1 - c;
+        var index = new Tensor<int>(reversed, new[] { channels });
         var flipped = _engine.TensorIndexSelect(_engine.Reshape(x, new[] { channels, time }), index, 0);
         return _engine.Reshape(flipped, new[] { 1, channels, time });
     }

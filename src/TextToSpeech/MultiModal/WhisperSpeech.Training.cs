@@ -175,15 +175,15 @@ public partial class WhisperSpeech<T>
         var rates = new List<T>();
         var decays = new List<T>();
         foreach (var (layer, scale, decayed) in Groups(stage))
+        {
+            T rate = Ops.FromDouble(scale), decay = decayed ? Ops.One : Ops.Zero;
             foreach (var p in Parameters(layer))
             {
                 parameters.Add(p);
-                for (int i = 0; i < p.Length; i++)
-                {
-                    rates.Add(Ops.FromDouble(scale));
-                    decays.Add(decayed ? Ops.One : Ops.Zero);
-                }
+                rates.AddRange(Enumerable.Repeat(rate, p.Length));
+                decays.AddRange(Enumerable.Repeat(decay, p.Length));
             }
+        }
         var options = (AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>)optimizer.GetOptions();
         options.LearningRateMask = new Vector<T>(rates.ToArray());
         options.WeightDecayMask = new Vector<T>(decays.ToArray());
