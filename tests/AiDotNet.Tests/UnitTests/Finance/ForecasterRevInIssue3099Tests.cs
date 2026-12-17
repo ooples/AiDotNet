@@ -61,4 +61,37 @@ public class ForecasterRevInIssue3099Tests
             Assert.True(Math.Abs(100 * a[i] + 50 - b[i]) < 1e-4 * Math.Max(1, Math.Abs(b[i])),
                 $"{name}[{i}]: P(100x + 50) = {b[i]}, 100 P(x) + 50 = {100 * a[i] + 50}");
     }
+
+    private static TimesFM<double> TimesFm(int horizon) => new(Arch(), new TimesFMOptions<double>
+    {
+        ContextLength = 16, ForecastHorizon = horizon, PatchLength = 4, OutputPatchLength = 4, HiddenDimension = 8,
+        NumLayers = 1, NumHeads = 2, DropoutRate = 0, Seed = 3,
+    });
+
+    /// <summary>
+    /// Issue #3099 item 3: TimesFM's forecast of H &lt;= OutputPatchLength is the first H values of the last token's
+    /// output patch (it took the last H), and a longer horizon continues autoregressively from it.
+    /// </summary>
+    [Fact]
+    public void TimesFM_ForecastsFromTheStartOfTheOutputPatch_ThenAutoregressively()
+    {
+        var x = Window(S);
+        var two = TimesFm(2);
+        var four = TimesFm(4);
+        var six = TimesFm(6);
+        foreach (var m in new[] { two, four, six }) m.SetTrainingMode(false);
+        Assert.Equal(two.GetParameters().ToArray(), four.GetParameters().ToArray());
+        Assert.Equal(four.GetParameters().ToArray(), six.GetParameters().ToArray());
+
+        var p2 = two.Predict(x);
+        var p4 = four.Predict(x);
+        var p6 = six.Predict(x);
+        Assert.Equal(new[] { 2, 2 }, p2.Shape.ToArray());
+        Assert.Equal(new[] { 2, 6 }, p6.Shape.ToArray());
+        for (int b = 0; b < 2; b++)
+        {
+            for (int h = 0; h < 2; h++) Assert.Equal(p4[b, h], p2[b, h], 12);
+            for (int h = 0; h < 4; h++) Assert.Equal(p4[b, h], p6[b, h], 12);
+        }
+    }
 }
