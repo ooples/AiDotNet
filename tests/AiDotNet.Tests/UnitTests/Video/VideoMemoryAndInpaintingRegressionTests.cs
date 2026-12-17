@@ -10,6 +10,8 @@ using AiDotNet.Video.Inpainting;
 using AiDotNet.Video.Matting;
 using AiDotNet.Video.Options;
 using AiDotNet.Video.Restoration;
+using AiDotNet.Video.Segmentation;
+using AiDotNet.Video.Understanding;
 using Xunit;
 
 namespace AiDotNet.Tests.UnitTests.Video;
@@ -251,5 +253,74 @@ public class VideoMemoryAndInpaintingRegressionTests
 
         Assert.Equal(new[] { 1, 2, 3, 32, 32 }, output.Shape.ToArray());
         for (int i = 0; i < single.Length; i++) Assert.Equal(single[i], output[i], 10);
+    }
+
+    // ---- Items 2-3: Cutie reads content-dependent memory; XMem and Cutie return the first-frame mask exactly ----
+
+    private static NeuralNetworkArchitecture<double> SegArch(int size) => new(
+        inputType: InputType.ThreeDimensional, taskType: NeuralNetworkTaskType.BinaryClassification,
+        inputHeight: size, inputWidth: size, inputDepth: 3, outputSize: 1);
+
+    private static Tensor<double> DiskMask(int size)
+    {
+        // A disk is not aligned to the stride-16 grid, so snapping it to the feature grid changes hundreds of pixels.
+        var mask = new Tensor<double>(new[] { 1, size, size });
+        for (int y = 0; y < size; y++)
+            for (int x = 0; x < size; x++)
+                if ((y - 27.3) * (y - 27.3) + (x - 35.1) * (x - 35.1) < 19.0 * 19.0) mask[0, y, x] = 1.0;
+        return mask;
+    }
+
+    [Fact]
+    public void XMem_ReturnsTheFirstFrameMaskExactly()
+    {
+        var model = new XMem<double>(SegArch(64), new XMemOptions { NumFeatures = 16 });
+        var frames = Enumerable.Range(0, 2).Select(i => Random(20 + i, 3, 64, 64)).ToList();
+        var mask = DiskMask(64);
+
+        var masks = model.TrackObjectLongTerm(frames, mask);
+
+        for (int i = 0; i < mask.Length; i++) Assert.Equal(mask[i], masks[0][i]);
+    }
+
+    [Fact]
+    public void Cutie_ReturnsTheFirstFrameMaskExactly_AndLaterMasksDependOnTheFrame()
+    {
+        var model = new Cutie<double>(SegArch(64), options: new CutieOptions { NumFeatures = 16, MemorySize = 4 });
+        var mask = DiskMask(64);
+        var first = Random(30, 3, 64, 64);
+
+        var a = model.TrackObject(new List<Tensor<double>> { first, Random(31, 3, 64, 64) }, mask);
+        var b = model.TrackObject(new List<Tensor<double>> { first, Random(32, 3, 64, 64) }, mask);
+
+        for (int i = 0; i < mask.Length; i++) Assert.Equal(mask[i], a[0][i]);
+
+        // With one memory frame the old per-pixel softmax over memory frames had weight 1, so frame 1's mask was the
+        // same whatever its content.
+        double diff = 0;
+        for (int i = 0; i < a[1].Length; i++) diff = Math.Max(diff, Math.Abs(a[1][i] - b[1][i]));
+        Assert.True(diff > 1e-12, "Frame 1's mask must depend on frame 1's content.");
+    }
+
+    // ---- Item 5: InternVideo2 mixes frames and pools to one clip embedding ----
+
+    [Fact]
+    public void InternVideo2_EncodeVideo_PoolsToOneEmbeddingThatDependsOnEveryFrame()
+    {
+        var model = new InternVideo2<double>(
+            new NeuralNetworkArchitecture<double>(InputType.ThreeDimensional, NeuralNetworkTaskType.Regression,
+                inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 32),
+            new InternVideo2Options { EmbedDim = 32, NumHeads = 2, NumEncoderLayers = 1, NumFrames = 4, PatchSize = 8 });
+        var clip = Random(40, 4, 3, 32, 32);
+        var changed = clip.Clone();
+        for (int i = 3 * 3 * 32 * 32; i < changed.Length; i++) changed[i] = 1.0 - changed[i];   // invert frame 3
+
+        var a = model.EncodeVideo(clip);   // was [4, 32, 1, 512]: one token map per frame
+        var b = model.EncodeVideo(changed);
+
+        Assert.Equal(1, a.Rank);
+        double diff = 0;
+        for (int i = 0; i < a.Length; i++) diff = Math.Max(diff, Math.Abs(a[i] - b[i]));
+        Assert.True(diff > 1e-12);
     }
 }
