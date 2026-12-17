@@ -670,6 +670,17 @@ public abstract class TabNetBase<T>
     public void SetTrainingMode(bool isTraining)
     {
         _isTraining = isTraining;
+        // The initial ghost batch norm normalizes the raw input; left in training mode it would keep
+        // using the current batch's statistics at inference and make a row's prediction batch-dependent.
+        _initialBN.SetTrainingMode(isTraining);
+        foreach (var fc in _sharedFCLayers)
+        {
+            fc.SetTrainingMode(isTraining);
+        }
+        foreach (var bn in _sharedBNLayers)
+        {
+            bn.SetTrainingMode(isTraining);
+        }
         foreach (var ft in _featureTransformers)
         {
             ft.SetTrainingMode(isTraining);

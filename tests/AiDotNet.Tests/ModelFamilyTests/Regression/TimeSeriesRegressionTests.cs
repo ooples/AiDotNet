@@ -110,4 +110,142 @@ public class TimeSeriesRegressionTests : RegressionModelTestBase
         Assert.Equal(1.924855169, model.Coefficients[0], 3);
         Assert.Equal(-1.6707354976, model.Coefficients[1], 3);
     }
+
+    // Issue #3012 data: y = 2 + 0.05 t + 1.5 x + AR(1) noise; train on the first 100 points, forecast the last 20.
+    private static (Matrix<double> TrainX, Vector<double> TrainY, Matrix<double> TestX) TrendingSeries()
+    {
+        var random = new Random(7);
+        var x = new Matrix<double>(120, 1);
+        var y = new Vector<double>(120);
+        double eta = 0.0;
+        for (int t = 0; t < 120; t++)
+        {
+            eta = 0.5 * eta + 0.3 * (random.NextDouble() - 0.5);
+            x[t, 0] = Math.Sin(0.3 * t) + 0.5 * Math.Cos(0.07 * t);
+            y[t] = 2.0 + 0.05 * t + 1.5 * x[t, 0] + eta;
+        }
+
+        var trainY = new Vector<double>(100);
+        for (int t = 0; t < 100; t++) trainY[t] = y[t];
+        return (x.GetSubMatrix(0, 0, 100, 1), trainY, x.GetSubMatrix(100, 0, 20, 1));
+    }
+
+    private static Vector<double> Forecast(Action<TimeSeriesRegressionOptions<double>> configure)
+    {
+        var (trainX, trainY, testX) = TrendingSeries();
+        var options = new TimeSeriesRegressionOptions<double>();
+        configure(options);
+        var model = new TimeSeriesRegression<double>(options);
+        model.Train(trainX, trainY);
+        return model.Predict(testX);
+    }
+
+    private static double MaxAbsDifference(Vector<double> a, Vector<double> b)
+    {
+        double max = 0;
+        for (int i = 0; i < a.Length; i++) max = Math.Max(max, Math.Abs(a[i] - b[i]));
+        return max;
+    }
+
+    [Fact]
+    public void MaxPredictionAbsValue_CapsEveryForecast()
+    {
+        var uncapped = Forecast(_ => { });
+        var capped = Forecast(o => o.MaxPredictionAbsValue = 1.0);
+
+        // The forecasts run about 5 to 10, so every one is cut to the cap (TimeSeriesModelBase.GuardPrediction's rule).
+        Assert.All(Enumerable.Range(0, uncapped.Length), i => Assert.True(uncapped[i] > 1.0));
+        Assert.All(Enumerable.Range(0, capped.Length), i => Assert.Equal(1.0, capped[i], 12));
+    }
+
+    [Fact]
+    public void MaxPredictionAbsValue_CapsTheCombinedForecastNotTheErrorComponent()
+    {
+        // No lags, so a capped forecast is not fed back: each capped forecast must be the uncapped combined
+        // forecast (ARIMA error component + regression part) clamped once. Capping the ARIMA component before
+        // the regression part is added gives a different, possibly sign-flipped, value.
+        var uncapped = Forecast(o => { o.LagOrder = 0; o.IncludeTrend = false; });
+        var capped = Forecast(o => { o.LagOrder = 0; o.IncludeTrend = false; o.MaxPredictionAbsValue = 7.0; });
+        for (int i = 0; i < uncapped.Length; i++)
+            Assert.Equal(Math.Max(-7.0, Math.Min(7.0, uncapped[i])), capped[i], 10);
+    }
+
+    [Fact]
+    public void Trend_Constant_KeepsTheForecastClockApartFromTheFeatures()
+    {
+        // Feature 0 is t itself; with no trend column it must stay a regressor, not become the inner ARIMA's time
+        // index, so a forecast row whose feature is -1 (before the training start) is still a valid forecast.
+        var x = new Matrix<double>(60, 1);
+        var y = new Vector<double>(60);
+        for (int t = 0; t < 60; t++)
+        {
+            x[t, 0] = t;
+            y[t] = 1.0 + 0.2 * t + 0.3 * Math.Sin(0.9 * t);
+        }
+
+        var model = new TimeSeriesRegression<double>(new TimeSeriesRegressionOptions<double>
+        {
+            LagOrder = 0, IncludeTrend = true, Trend = AutoRegressiveTrend.Constant,
+        });
+        model.Train(x, y);
+        var future = new Matrix<double>(2, 1);
+        future[0, 0] = -1.0;
+        future[1, 0] = 61.0;
+        var forecast = model.Predict(future);
+        Assert.All(Enumerable.Range(0, 2), i => Assert.False(double.IsNaN(forecast[i]) || double.IsInfinity(forecast[i]), $"forecast {i} = {forecast[i]}"));
+        // The regression on the feature carries the slope: the two forecasts differ by about 0.2 * 62.
+        Assert.InRange(forecast[1] - forecast[0], 0.2 * 62 - 2.0, 0.2 * 62 + 2.0);
+    }
+
+    [Fact]
+    public void Deserialize_ReadsThePayloadWrittenBeforeTheTrendField()
+    {
+        var (trainX, trainY, testX) = TrendingSeries();
+        var model = new TimeSeriesRegression<double>(new TimeSeriesRegressionOptions<double>());
+        model.Train(trainX, trainY);
+        var expected = model.Predict(testX);
+
+        // The earlier layout: base payload, LagOrder, IncludeTrend, SeasonalPeriod, AutocorrelationCorrection,
+        // ModelType, then straight to the inner model's byte count (no marker, no Trend).
+        byte[] current = model.Serialize();
+        int baseLength = BitConverter.ToInt32(current, 0);
+        int trendFieldStart = sizeof(int) + baseLength + sizeof(int) + 1 + sizeof(int) + 1 + sizeof(int);
+        Assert.Equal(-2, BitConverter.ToInt32(current, trendFieldStart));
+        var legacy = current.Take(trendFieldStart).Concat(current.Skip(trendFieldStart + 2 * sizeof(int))).ToArray();
+
+        var restored = new TimeSeriesRegression<double>(new TimeSeriesRegressionOptions<double>());
+        restored.Deserialize(legacy);
+        Assert.True(MaxAbsDifference(expected, restored.Predict(testX)) < 1e-12);
+    }
+
+    [Fact]
+    public void Trend_SelectsTheDeterministicPart()
+    {
+        var auto = Forecast(o => o.IncludeTrend = true);
+        var linear = Forecast(o => { o.IncludeTrend = false; o.Trend = AutoRegressiveTrend.ConstantAndLinear; });
+        var constant = Forecast(o => { o.IncludeTrend = true; o.Trend = AutoRegressiveTrend.Constant; });
+        var none = Forecast(o => o.Trend = AutoRegressiveTrend.None);
+        var noTrendColumn = Forecast(o => o.IncludeTrend = false);
+
+        // ConstantAndLinear adds the trend column whatever IncludeTrend says; Constant drops it.
+        Assert.True(MaxAbsDifference(auto, linear) < 1e-9);
+        Assert.True(MaxAbsDifference(constant, noTrendColumn) < 1e-9);
+        Assert.True(MaxAbsDifference(auto, constant) > 1e-3);
+
+        // None also drops the level (the inner ARIMA fits no constant).
+        Assert.True(MaxAbsDifference(none, constant) > 1e-6);
+    }
+
+    [Fact]
+    public void SettingsTheClosedFormFitCannotHonor_AreRejected()
+    {
+        Assert.Throws<ArgumentException>(() => Forecast(o => o.UseEarlyStopping = true));
+        Assert.Throws<ArgumentException>(() => Forecast(o => o.LossFunction = new AiDotNet.LossFunctions.MeanAbsoluteErrorLoss<double>()));
+        Assert.Throws<ArgumentException>(() => Forecast(o => o.NumFeatures = 5));
+
+        // The squared-error loss is what the fit already minimizes, and a matching feature count is fine.
+        var baseline = Forecast(_ => { });
+        Assert.True(MaxAbsDifference(baseline, Forecast(o => o.LossFunction = new AiDotNet.LossFunctions.MeanSquaredErrorLoss<double>())) < 1e-12);
+        Assert.True(MaxAbsDifference(baseline, Forecast(o => o.NumFeatures = 1)) < 1e-12);
+    }
 }

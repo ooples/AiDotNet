@@ -119,9 +119,10 @@ public partial class GraphClassificationModel<T> : GraphModelLayoutBase<T>
     // regenerated whenever the input node count changes so a later Predict /
     // Train on a different-sized graph doesn't run against a stale identity.
     private bool _usesFallbackAdjacency;
-    [Scratch]
-    private Tensor<T>? _nodeEmbeddings;
-    private int[]? _maxPoolingIndices; // Cached indices for max pooling backward pass
+    // Layers[0, _nodeLayerCount) are the node-level GNN stack. With attention pooling, Layers[_nodeLayerCount] is the
+    // gate network (node embedding -> 1 score); the layers after it are the graph-level readout head applied to the
+    // pooled embedding (PyG global_*_pool followed by Linear(embeddingDim, numClasses)).
+    private int _nodeLayerCount;
 
 
     /// <summary>
@@ -250,17 +251,34 @@ public partial class GraphClassificationModel<T> : GraphModelLayoutBase<T>
     /// </summary>
     protected override void InitializeLayers()
     {
-        if (Architecture.Layers is not null && Architecture.Layers.Count > 0)
+        bool customLayers = Architecture.Layers is not null && Architecture.Layers.Count > 0;
+        if (customLayers && Architecture.Layers is not null)
         {
+            // Custom layers are the node-level stack; their last layer's output is pooled and returned as is.
             Layers.AddRange(Architecture.Layers);
             ValidateCustomLayers(Layers);
         }
         else
         {
-            // Create default graph classification layers using LayerHelper
-            // Note: Pooling is handled separately in Forward, not as a layer
+            // Default node-level GNN stack (GCN layers ending at EmbeddingDim).
             Layers.AddRange(LayerHelper<T>.CreateDefaultGraphClassificationLayers(
                 Architecture, HiddenDim, EmbeddingDim, NumGnnLayers, DropoutRate));
+        }
+
+        _nodeLayerCount = Layers.Count;
+
+        if (_poolingType == GraphPooling.Attention)
+        {
+            // Gate network of the attentional readout (Li et al. 2016, "Gated Graph Sequence Neural Networks", eq. 7;
+            // PyG AttentionalAggregation): one score per node, softmax-normalized over the graph's nodes.
+            Layers.Add(new DenseLayer<T>(1, (IActivationFunction<T>)new IdentityActivation<T>()));
+        }
+
+        if (!customLayers)
+        {
+            // Graph-level classification head: pooled embedding -> NumClasses raw logits (PyG global_mean_pool +
+            // Linear). CrossEntropyWithLogitsLoss applies the softmax.
+            Layers.Add(new DenseLayer<T>(NumClasses, (IActivationFunction<T>)new IdentityActivation<T>()));
         }
     }
 
@@ -288,7 +306,7 @@ public partial class GraphClassificationModel<T> : GraphModelLayoutBase<T>
     /// Performs a forward pass through the network.
     /// </summary>
     /// <param name="nodeFeatures">Node feature tensor [num_nodes, input_features].</param>
-    /// <returns>Output predictions [num_classes].</returns>
+    /// <returns>Raw class logits [1, num_classes] (with custom layers: the pooled output of the last layer).</returns>
     public Tensor<T> Forward(Tensor<T> nodeFeatures)
     {
         if (_cachedAdjacencyMatrix is null)
@@ -297,18 +315,24 @@ public partial class GraphClassificationModel<T> : GraphModelLayoutBase<T>
                 "Adjacency matrix must be set before forward pass. Call SetAdjacencyMatrix() first.");
         }
 
-        // Step 1: Node-level processing through GNN layers
+        // Step 1: Node-level processing through the GNN layers
         var current = nodeFeatures;
-        foreach (var layer in Layers)
+        for (int i = 0; i < _nodeLayerCount; i++)
         {
-            current = layer.Forward(current);
+            current = Layers[i].Forward(current);
         }
-        // Read only by the pooling backward.
-        ManualBackwardCache<T>.SaveForBackward(IsTrainingMode, ref _nodeEmbeddings, current);
 
-        // Step 2: Pool node embeddings to graph embedding. Step 3, the classification softmax, is
-        // done in the loss computation.
-        return PoolGraph(current);
+        // Step 2: Pool the node embeddings to one graph embedding [1, embeddingDim].
+        var graphEmbedding = PoolGraph(current);
+
+        // Step 3: Graph-level readout head -> class logits. The softmax is done in the loss.
+        int readoutStart = _poolingType == GraphPooling.Attention ? _nodeLayerCount + 1 : _nodeLayerCount;
+        for (int i = readoutStart; i < Layers.Count; i++)
+        {
+            graphEmbedding = Layers[i].Forward(graphEmbedding);
+        }
+
+        return graphEmbedding;
     }
 
     /// <summary>
@@ -320,77 +344,28 @@ public partial class GraphClassificationModel<T> : GraphModelLayoutBase<T>
     {
         int numNodes = nodeEmbeddings.Shape[0];
 
-        // Vectorized pooling using Engine operations
+        // Every readout is an Engine op over the node axis, so the autodiff tape carries its gradient.
         switch (_poolingType)
         {
-            case GraphPooling.Mean:
-                // Vectorized mean pooling: reduce along node dimension and divide by count
-                var sum = Engine.ReduceSum(nodeEmbeddings, [0], keepDims: true);
-                _maxPoolingIndices = null; // Not needed for mean pooling
-                return Engine.TensorDivideScalar(sum, NumOps.FromDouble(numNodes));
-
             case GraphPooling.Max:
-                // Vectorized max pooling: reduce max along node dimension
-                // Store indices for backward pass
-                var maxResult = Engine.ReduceMax(nodeEmbeddings, [0], keepDims: true, out int[] maxIndices);
-                _maxPoolingIndices = maxIndices;
-                return maxResult;
+                return Engine.ReduceMax(nodeEmbeddings, [0], keepDims: true, out _);
 
             case GraphPooling.Sum:
-                // Vectorized sum pooling: reduce along node dimension
-                _maxPoolingIndices = null; // Not needed for sum pooling
                 return Engine.ReduceSum(nodeEmbeddings, [0], keepDims: true);
 
             case GraphPooling.Attention:
-                // Simplified attention pooling (uniform weights = mean)
-                var attSum = Engine.ReduceSum(nodeEmbeddings, [0], keepDims: true);
-                _maxPoolingIndices = null; // Not needed for attention pooling
-                return Engine.TensorDivideScalar(attSum, NumOps.FromDouble(numNodes));
+            {
+                // Attentional readout r = sum_i softmax_i(gate(h_i)) * h_i (Li et al. 2016 eq. 7; PyG
+                // AttentionalAggregation with gate_nn = Linear(embeddingDim, 1) and nn = identity).
+                var scores = Layers[_nodeLayerCount].Forward(nodeEmbeddings);   // [numNodes, 1]
+                var weights = Engine.Softmax(scores, 0);                          // over the nodes
+                return Engine.ReduceSum(Engine.TensorMultiply(nodeEmbeddings, weights), [0], keepDims: true);
+            }
 
-            default:
-                // Fallback to mean pooling
-                var defaultSum = Engine.ReduceSum(nodeEmbeddings, [0], keepDims: true);
-                _maxPoolingIndices = null;
-                return Engine.TensorDivideScalar(defaultSum, NumOps.FromDouble(numNodes));
-        }
-    }
-
-    private Tensor<T> BackpropPooling(Tensor<T> gradGraphEmb)
-    {
-        if (_nodeEmbeddings is null)
-        {
-            throw new InvalidOperationException("Forward pass must be called before backward.");
-        }
-
-        int numNodes = _nodeEmbeddings.Shape[0];
-        int embDim = _nodeEmbeddings.Shape[1];
-        int[] inputShape = [numNodes, embDim];
-
-        switch (_poolingType)
-        {
             case GraphPooling.Mean:
-                // Vectorized: gradient divided by numNodes then tiled to all nodes
-                var scaledGrad = Engine.TensorDivideScalar(gradGraphEmb, NumOps.FromDouble(numNodes));
-                // Tile [1, embDim] -> [numNodes, embDim] by repeating numNodes times along axis 0
-                return Engine.TensorTile(scaledGrad, [numNodes, 1]);
-
-            case GraphPooling.Max:
-                // Max pooling backward: use ReduceMaxBackward with cached indices
-                if (_maxPoolingIndices is null)
-                {
-                    throw new InvalidOperationException("Max pooling indices not cached from forward pass.");
-                }
-                return Engine.ReduceMaxBackward(gradGraphEmb, _maxPoolingIndices, inputShape);
-
-            case GraphPooling.Sum:
-                // Sum pooling backward: gradient is copied to all nodes
-                return Engine.TensorTile(gradGraphEmb, [numNodes, 1]);
-
-            case GraphPooling.Attention:
             default:
-                // For simplified attention (uniform weights = mean), same as mean backward
-                var attScaledGrad = Engine.TensorDivideScalar(gradGraphEmb, NumOps.FromDouble(numNodes));
-                return Engine.TensorTile(attScaledGrad, [numNodes, 1]);
+                return Engine.TensorDivideScalar(
+                    Engine.ReduceSum(nodeEmbeddings, [0], keepDims: true), NumOps.FromDouble(numNodes));
         }
     }
 
@@ -401,7 +376,8 @@ public partial class GraphClassificationModel<T> : GraphModelLayoutBase<T>
     /// </summary>
     /// <param name="task">The graph classification task with training/validation/test graphs.</param>
     /// <param name="epochs">Number of training epochs.</param>
-    /// <param name="learningRate">Learning rate for optimization.</param>
+    /// <param name="learningRate">Retained for API compatibility; the model's configured optimizer governs the step
+    /// size (as in <c>NodeClassificationModel.TrainOnTask</c>).</param>
     /// <returns>Training history with loss and accuracy per epoch.</returns>
     public Dictionary<string, List<double>> TrainOnTask(
         GraphClassificationTask<T> task,
@@ -415,22 +391,19 @@ public partial class GraphClassificationModel<T> : GraphModelLayoutBase<T>
             ["val_accuracy"] = new List<double>()
         };
 
-        var lr = NumOps.FromDouble(learningRate);
         var trainGraphCount = NumOps.FromDouble(Math.Max(task.TrainGraphs.Count, 1));
 
         for (int epoch = 0; epoch < epochs; epoch++)
         {
-            // Set all layers to training mode
-            foreach (var layer in Layers)
-            {
-                layer.SetTrainingMode(true);
-            }
-
             // Sum of label * log(prob) per graph; the cross-entropy is its negation
             var graphLogLikelihoods = new T[task.TrainGraphs.Count];
             int correctTrain = 0;
 
-            // Training loop - process each graph
+            // One optimizer step per training graph (a graph is one example of graph classification).
+            // Train runs the tape backward through the head, the readout and the GNN layers and steps the
+            // model's configured optimizer - the same path as Train(input, target). (learningRate is retained
+            // for API compatibility, as in NodeClassificationModel.TrainOnTask; the configured optimizer
+            // governs the step size.)
             for (int i = 0; i < task.TrainGraphs.Count; i++)
             {
                 var graph = task.TrainGraphs[i];
@@ -440,28 +413,19 @@ public partial class GraphClassificationModel<T> : GraphModelLayoutBase<T>
                 }
 
                 SetAdjacencyMatrix(graph.AdjacencyMatrix);
+                Train(graph.NodeFeatures, LabelRow(task.TrainLabels, i));
+            }
+
+            // Loss and accuracy from clean inference-mode forwards with the updated parameters.
+            SetTrainingMode(false);
+            for (int i = 0; i < task.TrainGraphs.Count; i++)
+            {
+                var graph = task.TrainGraphs[i];
+                SetAdjacencyMatrix(graph.AdjacencyMatrix ?? throw new ArgumentException($"Training graph {i} must have an adjacency matrix."));
                 var logits = Forward(graph.NodeFeatures);
-
-                // Apply softmax to get probabilities
-                var probs = Softmax(logits);
-
-                // Compute cross-entropy loss: -sum(label * log(max(prob, 1e-10)))
                 graphLogLikelihoods[i] = LabelLogLikelihood(
-                    Engine.TensorNarrow(probs, 1, 0, NumClasses), LabelRow(task.TrainLabels, i));
-
-                // Accuracy
-                int predictedClass = GetPredictedClass(logits);
-                int trueClass = GetTrueClass(task.TrainLabels, i);
-                if (predictedClass == trueClass) correctTrain++;
-
-                // Backward pass - gradient of cross-entropy with softmax is (prob - label)
-                var gradient = ComputeGradient(probs, task.TrainLabels, i);
-
-                // Update parameters
-                foreach (var layer in Layers)
-                {
-                    layer.UpdateParameters(lr);
-                }
+                    Engine.TensorNarrow(Softmax(logits), 1, 0, NumClasses), LabelRow(task.TrainLabels, i));
+                if (GetPredictedClass(logits) == GetTrueClass(task.TrainLabels, i)) correctTrain++;
             }
 
             // Mean over graphs, dividing before the sum so a Half total cannot overflow
@@ -565,12 +529,6 @@ public partial class GraphClassificationModel<T> : GraphModelLayoutBase<T>
 
     private Tensor<T> LabelRow(Tensor<T> labels, int graphIdx)
         => Engine.TensorNarrow(Engine.TensorNarrow(labels, 0, graphIdx, 1), 1, 0, NumClasses);
-
-    private Tensor<T> ComputeGradient(Tensor<T> probs, Tensor<T> labels, int graphIdx)
-    {
-        // Vectorized: gradient of cross-entropy with softmax is (prob - label)
-        return Engine.TensorSubtract<T>(probs, LabelRow(labels, graphIdx));
-    }
 
     private Tensor<T> Softmax(Tensor<T> logits)
     {
@@ -678,6 +636,23 @@ public partial class GraphClassificationModel<T> : GraphModelLayoutBase<T>
 
         SetAdjacencyMatrix(Engine.TensorEye<T>(numNodes));
         _usesFallbackAdjacency = true;
+    }
+
+    /// <summary>
+    /// Tape-recorded training forward over the model's real topology: the node-level layers, the graph readout
+    /// (including the attentional gate, which scores nodes and is not a predecessor of the head), then the head.
+    /// </summary>
+    /// <remarks>
+    /// The inherited training forward chains every layer in order. Here that would feed node embeddings straight
+    /// into the head without pooling, and with attention pooling hand the gate's one-column output to the head,
+    /// whose lazily sized weights would then be resized to the wrong input width.
+    /// </remarks>
+    public override Tensor<T> ForwardForTraining(Tensor<T> input)
+    {
+        MarkTrainingForwardOutsideOwnStep();
+        EnsureLayerRandomSeedsWired();
+        EnsureDefaultAdjacencyForInput(input);
+        return Forward(input);
     }
 
     /// <inheritdoc/>

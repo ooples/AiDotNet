@@ -29,6 +29,10 @@ public enum GraphPooling
     /// <summary>Sum all node embeddings, so larger graphs produce larger values.</summary>
     Sum,
 
-    /// <summary>Weighted average with learned attention over the nodes.</summary>
+    /// <summary>
+    /// Weighted average with learned attention over the nodes: a gate network scores each node, the scores are
+    /// softmax-normalized over the graph, and the node embeddings are summed with those weights (Li et al. 2016,
+    /// "Gated Graph Sequence Neural Networks"; PyTorch Geometric <c>AttentionalAggregation</c>).
+    /// </summary>
     Attention
 }

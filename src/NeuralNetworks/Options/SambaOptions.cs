@@ -41,14 +41,25 @@ public class SambaOptions : SequenceModelOptions
         NumLayers = 8;
         StateDimension = 16;
         AttentionInterval = 2;
+        NumHeads = 8;
         MaxSequenceLength = 512;
     }
+
+    /// <summary>
+    /// Gets or sets how many keys each sliding-window attention query sees, its own position included.
+    /// </summary>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Samba's attention layers only look back this many tokens; older
+    /// context reaches them through the Mamba layers. Ren et al. (2024) use 2048.</para>
+    /// </remarks>
+    public int SlidingWindowSize { get; set; } = 2048;
 
     /// <summary>Initializes an instance by copying every declared and inherited setting.</summary>
     /// <param name="other">The source options.</param>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="other"/> is null.</exception>
     public SambaOptions(SambaOptions other) : base(other)
     {
+        SlidingWindowSize = other.SlidingWindowSize;
     }
 
     /// <summary>
@@ -60,7 +71,11 @@ public class SambaOptions : SequenceModelOptions
     /// </exception>
     public void Validate()
     {
-        ValidateCore(requiresHeads: false, requiresState: true);
+        ValidateCore(requiresHeads: true, requiresState: true);
+        if (ModelDimension % NumHeads != 0)
+            throw new ArgumentException(
+                $"ModelDimension ({ModelDimension}) must be divisible by NumHeads ({NumHeads}).", nameof(NumHeads));
+        Require(SlidingWindowSize, nameof(SlidingWindowSize));
         Require(AttentionInterval, nameof(AttentionInterval));
     }
 }

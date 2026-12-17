@@ -823,10 +823,31 @@ public partial class RWKV7Block<T> : LayerBase<T>, IShapeContract
     }
 
     /// <summary>
+    /// Drops the streaming caches (WKV state and both token-shift tokens) when they were produced by a call with a
+    /// different batch size than <paramref name="batchSize"/>.
+    /// </summary>
+    private void DiscardCarriedStateFromAnotherBatch(int batchSize)
+    {
+        bool fromAnotherBatch =
+            (_prevToken != null && _prevToken.Length != batchSize * _modelDimension)
+            || (_prevChannelToken != null && _prevChannelToken.Length != batchSize * _modelDimension)
+            || (_recurrentState != null && _recurrentState.Length != batchSize * _numHeads * _headDimension * _headDimension);
+        if (!fromAnotherBatch) return;
+        _recurrentState = null;
+        _prevToken = null;
+        _prevChannelToken = null;
+    }
+
+    /// <summary>
     /// Time mixing forward with WKV-7 dynamic state evolution kernel.
     /// </summary>
     private Tensor<T> TimeMixingForward(Tensor<T> x, int batchSize, int seqLen)
     {
+        // The carried streaming state belongs to the batch that produced it. A call with a different batch size
+        // cannot continue that stream, so it starts from a zero shift and a zero state rather than reshaping
+        // another batch's last token (and WKV state) into this one, which threw for every batch-size change.
+        DiscardCarriedStateFromAnotherBatch(batchSize);
+
         // State: [batch, numHeads, headDim, headDim] - matrix-valued per head.
         // Statefulness is for autoregressive streaming inference only; in training each
         // sequence is independent, so start from a fresh zero state every Forward (otherwise
