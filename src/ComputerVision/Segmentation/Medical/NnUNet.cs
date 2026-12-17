@@ -47,9 +47,11 @@ namespace AiDotNet.ComputerVision.Segmentation.Medical;
 /// more often). The default is <see cref="NnUNetModelSize.UNet3DFull"/>, the configuration nnU-Net uses for volumes.
 /// </para>
 /// <para>
-/// Not covered: nnU-Net's data fingerprinting, preprocessing, patch sampling, sliding-window inference and its
-/// Dice + cross-entropy deep-supervision training loss; <c>Train</c> fits the full-resolution logits with the
-/// configured loss.
+/// Training uses nnU-Net v2's default loss unless another is given: soft Dice over the foreground classes (batch Dice,
+/// smoothing 1e-5) plus cross-entropy, on every decoder output with weights <c>1 / 2^i</c> (the lowest resolution's
+/// 0, normalized), each against the target downsampled the way nnU-Net does. Targets are one-hot <c>[classes, ...]</c>
+/// or class labels. Not covered: nnU-Net's data fingerprinting, preprocessing, patch sampling, sliding-window inference
+/// and its SGD (Nesterov momentum 0.99, poly schedule) training recipe.
 /// </para>
 /// <para>
 /// <b>Reference:</b> Isensee et al., "nnU-Net: a self-configuring method for deep learning-based biomedical image segmentation", Nature Methods 2021.
@@ -78,7 +80,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Medical;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("nnU-Net: a self-configuring method for deep learning-based biomedical image segmentation", "https://doi.org/10.1038/s41592-020-01008-z", Year = 2021, Authors = "Fabian Isensee, Paul F. Jaeger, Simon A. A. Kohl, Jens Petersen, Klaus H. Maier-Hein")]
-public partial class NnUNet<T> : Common.MedicalSegmentationBase<T>
+public partial class NnUNet<T> : Common.MedicalSegmentationBase<T>, ITrainingObjectiveProvider<T>
 {
     private readonly NnUNetOptions _options;
 
@@ -114,7 +116,10 @@ public partial class NnUNet<T> : Common.MedicalSegmentationBase<T>
     /// </summary>
     /// <param name="architecture">Neural network architecture defining input dimensions.</param>
     /// <param name="optimizer">Gradient-based optimizer (default: AdamW).</param>
-    /// <param name="lossFunction">Loss function (default: CrossEntropyWithLogitsLoss).</param>
+    /// <param name="lossFunction">
+    /// Loss function (default: nnU-Net's Dice + cross-entropy loss, applied to every decoder output with nnU-Net's
+    /// deep-supervision weights; binary cross-entropy for a single class).
+    /// </param>
     /// <param name="options">Optional model options.</param>
     /// <remarks>
     /// <para>
@@ -127,7 +132,8 @@ public partial class NnUNet<T> : Common.MedicalSegmentationBase<T>
         NnUNetOptions? options = null)
         // `optimizer` is passed straight through - INCLUDING null. The base resolves the default
         // AdamW lazily via CreateDefaultOptimizer(), which a base-constructor argument cannot do.
-        : base(architecture, optimizer, lossFunction, (options ??= new NnUNetOptions()).NumClasses, ModalitiesSupported)
+        : base(architecture, optimizer, lossFunction ?? DefaultTrainingLoss(options ??= new NnUNetOptions()),
+            (options ??= new NnUNetOptions()).NumClasses, ModalitiesSupported)
     {
         options.Validate();
         _options = options; Options = _options;
@@ -184,6 +190,50 @@ public partial class NnUNet<T> : Common.MedicalSegmentationBase<T>
     #endregion
 
     #region Private Methods
+    // nnU-Net's Dice + cross-entropy, which needs a foreground class; null leaves the family default (binary
+    // cross-entropy) for a single class. Batch Dice is the planner's setting for 2D and for 3D full resolution.
+    private static ILossFunction<T>? DefaultTrainingLoss(NnUNetOptions options)
+        => options.NumClasses >= 2
+            ? new NnUNetDiceCrossEntropyLoss<T>(options.ModelSize == NnUNetModelSize.UNet2D ? 2 : 3, options.NumClasses)
+            : null;
+
+    /// <summary>
+    /// With nnU-Net's loss, a training step fits every decoder output (deep supervision); any other loss trains the
+    /// full-resolution logits.
+    /// </summary>
+    protected override IReadOnlyList<AiDotNet.Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> target)
+        => _useNativeMode && LossFunction is NnUNetDiceCrossEntropyLoss<T> loss
+            ? new[] { new AiDotNet.Training.TrainingObjective<T>(new[] { input, target }, data => DeepSupervisionLoss(loss, data[0], data[1])) }
+            : null;
+
+    // The deep-supervised loss of one (input, target) pair; an unbatched input and its target gain a batch axis.
+    internal Tensor<T> DeepSupervisionLoss(NnUNetDiceCrossEntropyLoss<T> loss, Tensor<T> input, Tensor<T> target)
+    {
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        if (target is null) throw new ArgumentNullException(nameof(target));
+        if (input.Rank == SpatialDims + 1)
+        {
+            input = Engine.Reshape(input, new[] { 1 }.Concat(input.Shape.ToArray()).ToArray());
+            target = Engine.Reshape(target, new[] { 1 }.Concat(target.Shape.ToArray()).ToArray());
+        }
+
+        return loss.DeepSupervised(Network.ForwardDeepSupervision(input), target);
+    }
+
+    TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
+
+    Tensor<T> ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
+
+    /// <inheritdoc />
+    /// <remarks>The objective a training step minimizes: the deep-supervised nnU-Net loss, or the configured loss.</remarks>
+    T ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
+    {
+        if (!(_useNativeMode && LossFunction is NnUNetDiceCrossEntropyLoss<T> loss))
+            return EvaluateTrainingObjective(input, target);
+        using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        return DeepSupervisionLoss(loss, input, target).ToArray()[0];
+    }
+
     /// <summary>Loads a <c>PlainConvUNet.state_dict()</c> (an nnU-Net checkpoint's <c>network_weights</c>).</summary>
     internal void LoadTorchWeights(TorchTensorSource source) => Network.LoadTorchWeights(source);
 

@@ -6,7 +6,11 @@ test regenerates the same values by name), runs it in float64 eval mode on a fix
 - NnUNet2D / NnUNet3D: dynamic_network_architectures' PlainConvUNet (the nnU-Net default network) with the plan the
   nnU-Net planner gives an isotropic patch (2D 32x32: 4 stages of 32-256 channels; 3D 16^3: 3 stages of 32-128),
   instance norm (eps 1e-5, affine), LeakyReLU(0.01), conv bias, deep supervision. The deep-supervision outputs are
-  recorded too.
+  recorded too, and so is nnU-Net v2's training loss (nnunetv2 2.9.0's DC_and_CE_loss with MemoryEfficientSoftDiceLoss,
+  smooth 1e-5, do_bg False, wrapped in DeepSupervisionWrapper with the weights nnUNetTrainer._build_loss gives) on a
+  batch of two samples, with and without batch Dice. The targets for the lower-resolution outputs are downsampled as
+  batchgeneratorsv2's DownsampleSegForDSTransform does (every k-th voxel from k // 2). The Dice sums run in float64
+  rather than float32 so the comparison can be tight. Set NNUNETV2_SRC to the extracted nnunetv2-2.9.0 sdist.
 - MedNeXt2D / MedNeXt2DBaseK5 / MedNeXt3D: nnunet_mednext's MedNeXt (create_mednext_v1 sizes: S with k3 in 2D and 3D,
   B with k5 in 2D), deep supervision on. Its unused dummy_tensor parameter is not part of the network.
 - UMambaBot2D / UMambaEnc2D / UMambaBot3D: the official U-Mamba networks (bowang-lab/U-Mamba umamba/nnunetv2/nets/
@@ -154,6 +158,44 @@ MODELS = {
 }
 
 
+def loss_samples(dims, channels, classes):
+    """Batch-of-two input and class labels [2, 1, ...] for the training-loss check."""
+    side = 32 if dims == 2 else 16
+    shape = [2, channels] + [side] * dims
+    i = torch.arange(2 * side ** dims, dtype=torch.float64)
+    labels = torch.floor(i * 7 / 5) % classes
+    return sample_input(shape), labels.reshape([2, 1] + [side] * dims)
+
+
+def nnunet_loss(model, x, labels, classes, batch_dice):
+    import sys
+    sys.path.insert(0, os.environ["NNUNETV2_SRC"])
+    import types
+    from nnunetv2.training.loss import dice as dice_module
+    from nnunetv2.training.loss.compound_losses import DC_and_CE_loss
+    from nnunetv2.training.loss.deep_supervision import DeepSupervisionWrapper
+    # MemoryEfficientSoftDiceLoss sums in float32; run those sums in float64 like the rest of the reference.
+    proxy = types.SimpleNamespace(**{k: getattr(torch, k) for k in dir(torch) if not k.startswith("__")})
+    proxy.float32 = torch.float64
+    dice_module.torch = proxy
+    try:
+        outputs = model(x)
+        weights = np.array([1 / (2 ** i) for i in range(len(outputs))])
+        weights[-1] = 0
+        weights = weights / weights.sum()
+        loss = DeepSupervisionWrapper(DC_and_CE_loss({"batch_dice": batch_dice, "smooth": 1e-5, "do_bg": False,
+                                                      "ddp": False}, {}, weight_ce=1, weight_dice=1,
+                                                     ignore_label=None, dice_class=dice_module.MemoryEfficientSoftDiceLoss),
+                                      weights)
+        targets = []
+        for o in outputs:
+            ks = [labels.shape[a] // o.shape[a] for a in range(2, labels.ndim)]
+            targets.append(labels[(slice(None), slice(None)) + tuple(slice(k // 2, None, k) for k in ks)].contiguous())
+        return float(loss(outputs, targets)), [float(w) for w in weights]
+    finally:
+        dice_module.torch = torch
+
+
 def record(output):
     flat = output.reshape(-1)
     return {"shape": list(output.shape), "sum": float(flat.sum()), "abs_sum": float(flat.abs().sum()),
@@ -182,6 +224,16 @@ def main():
         entry = {"input_shape": spec["input"], "gain": spec["gain"],
                  "parameter_count": sum(p.numel() for n, p in model.named_parameters() if n != "dummy_tensor"),
                  "output": record(main_output), "deep_supervision": [record(o) for o in extra]}
+        if name.startswith("NnUNet"):
+            dims = len(spec["input"]) - 2
+            classes = main_output.shape[1]
+            lx, labels = loss_samples(dims, spec["input"][1], classes)
+            entry["training_loss"] = {"input_shape": list(lx.shape), "label_rule": "floor(i * 7 / 5) % classes"}
+            for batch_dice in (True, False):
+                value_, weights = nnunet_loss(model, lx, labels, classes, batch_dice)
+                entry["training_loss"]["batch_dice" if batch_dice else "sample_dice"] = value_
+                entry["training_loss"]["weights"] = weights
+            print(name, "loss", entry["training_loss"])
         data["models"][name] = entry
         print(name, entry["output"]["shape"], entry["output"]["abs_sum"], entry["parameter_count"])
     with open(OUT, "w", encoding="utf-8", newline="\n") as handle:
