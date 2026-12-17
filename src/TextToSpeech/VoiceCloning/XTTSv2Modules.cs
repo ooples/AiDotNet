@@ -575,17 +575,19 @@ internal sealed class XttsWaveformDecoder<T>
     {
         int sourceFrames = input.Shape[0], channels = input.Shape[1];
         int frames = Math.Max(1, (int)Math.Floor(sourceFrames * scale));
-        var leftIndices = new Tensor<int>(new[] { frames });
-        var rightIndices = new Tensor<int>(new[] { frames });
-        var weights = new Tensor<T>(new[] { frames, channels });
+        var lefts = new int[frames];
+        var rights = new int[frames];
+        var fractions = new double[frames * channels];
         for (int t = 0; t < frames; t++)
         {
             double position = MathPolyfill.Clamp((t + 0.5) / scale - 0.5, 0, sourceFrames - 1);
             int left = (int)Math.Floor(position), right = Math.Min(sourceFrames - 1, left + 1);
-            double fraction = position - left;
-            leftIndices[t] = left; rightIndices[t] = right;
-            for (int c = 0; c < channels; c++) weights[t, c] = XttsOps<T>.NumOps.FromDouble(fraction);
+            lefts[t] = left; rights[t] = right;
+            fractions.AsSpan(t * channels, channels).Fill(position - left);
         }
+        var leftIndices = new Tensor<int>(lefts, new[] { frames });
+        var rightIndices = new Tensor<int>(rights, new[] { frames });
+        var weights = new Tensor<T>(ConversionsHelper.FromDoubles<T>(fractions), new[] { frames, channels });
         var leftRows = _engine.TensorIndexSelect(input, leftIndices, 0);
         var rightRows = _engine.TensorIndexSelect(input, rightIndices, 0);
         return _engine.TensorAdd(leftRows, _engine.TensorMultiply(_engine.TensorSubtract(rightRows, leftRows), weights));

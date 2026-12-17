@@ -19,8 +19,7 @@ internal sealed class MetaVoiceBandFilters<T>
             .Select(i => 700 * (Math.Pow(10, highMel * i / bands / 2595) - 1) / sampleRate).ToArray();
         _half = (int)(4 / cutoffs[0]);
         int kernel = 2 * _half + 1;
-        _filters = new Tensor<T>(new[] { bands - 1, 1, 1, kernel });
-        var numeric = MathHelper.GetNumericOperations<T>();
+        var filters = new double[(bands - 1) * kernel];
         for (int band = 0; band < bands - 1; band++)
         {
             var values = new double[kernel]; double sum = 0;
@@ -31,8 +30,9 @@ internal sealed class MetaVoiceBandFilters<T>
                 values[tap] = 2 * cutoffs[band] * window * (phase == 0 ? 1 : Math.Sin(phase) / phase);
                 sum += values[tap];
             }
-            for (int tap = 0; tap < kernel; tap++) _filters[band * kernel + tap] = numeric.FromDouble(values[tap] / sum);
+            for (int tap = 0; tap < kernel; tap++) filters[band * kernel + tap] = values[tap] / sum;
         }
+        _filters = new Tensor<T>(ConversionsHelper.FromDoubles<T>(filters), new[] { bands - 1, 1, 1, kernel });
     }
 
     public int[] TorchFilterShape => new[] { _bands - 1, 1, 2 * _half + 1 };
@@ -40,8 +40,8 @@ internal sealed class MetaVoiceBandFilters<T>
     public void LoadFilters(double[] values)
     {
         if (values.Length != _filters.Length) throw new ArgumentException("Julius low-pass buffer size differs.", nameof(values));
-        var numeric = MathHelper.GetNumericOperations<T>();
-        for (int i = 0; i < values.Length; i++) _filters[i] = numeric.FromDouble(values[i]);
+        if (!_filters.IsContiguous) throw new InvalidOperationException("The filter bank is a contiguous tensor.");
+        ConversionsHelper.FromDoubles<T>(values, _filters.AsWritableSpan());
         _engine.InvalidatePersistentTensor(_filters);
     }
 

@@ -57,8 +57,9 @@ internal sealed class OpenVoiceNative<T>
         int time = spectrumRows.Shape[0];
         var speaker = _reference.Forward(_engine.Reshape(referenceRows, new[] { 1, referenceRows.Shape[0], _fft / 2 + 1 }));
         var spectrum = _engine.Reshape(_engine.TensorTranspose(spectrumRows), new[] { 1, _fft / 2 + 1, time });
-        var mask = new Tensor<T>(new[] { 1, 1, time }); var numeric = MathHelper.GetNumericOperations<T>();
-        for (int i = 0; i < time; i++) mask[i] = numeric.One;
+        var maskValues = new T[time];
+        maskValues.AsSpan().Fill(MathHelper.GetNumericOperations<T>().One);
+        var mask = new Tensor<T>(maskValues, new[] { 1, 1, time });
         return _converter.TrainingForward(spectrum, mask, _engine.Reshape(speaker, new[] { 1, _speakerChannels, 1 }), noise, start, frames);
     }
 
@@ -70,9 +71,9 @@ internal sealed class OpenVoiceNative<T>
         var rows = _analysis.Magnitude(_engine.Reshape(audio, new[] { audio.Length }), 1e-6);
         int frames = rows.Shape[0];
         var spectrogram = _engine.Reshape(_engine.TensorTranspose(rows), new[] { 1, _fft / 2 + 1, frames });
-        var mask = new Tensor<T>(new[] { 1, 1, frames });
-        var operations = MathHelper.GetNumericOperations<T>();
-        for (int i = 0; i < mask.Length; i++) mask[i] = operations.One;
+        var maskValues = new T[frames];
+        maskValues.AsSpan().Fill(MathHelper.GetNumericOperations<T>().One);
+        var mask = new Tensor<T>(maskValues, new[] { 1, 1, frames });
         noise ??= tau == 0 ? new Tensor<T>(new[] { 1, _latent, frames })
             : new Tensor<T>(new[] { 1, _latent, frames }, TorchParameters.Gaussian<T>(_random, _latent * frames, 1));
         var result = _converter.Convert(spectrogram, mask,
@@ -101,9 +102,8 @@ internal sealed class OpenVoiceNative<T>
     internal static Tensor<T> Resample(Tensor<T> audio, int inputRate)
     {
         if (inputRate == 22050) return audio;
-        var operations = MathHelper.GetNumericOperations<T>();
-        var values = SoxrResampler.LibrosaResample(audio.ToArray().Select(x => operations.ToDouble(x)).ToArray(), inputRate, 22050);
-        return new Tensor<T>(new[] { values.Length }, new Vector<T>(values.Select(x => operations.FromDouble(x))));
+        var values = SoxrResampler.LibrosaResample(ConversionsHelper.ToDoubles<T>(audio.ToArray()), inputRate, 22050);
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), new[] { values.Length });
     }
 
     private void ValidateAudio(Tensor<T> audio)
