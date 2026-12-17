@@ -7,12 +7,20 @@ using AiDotNet.Models.Parameters;
 namespace AiDotNet.TimeSeries;
 
 /// <summary>
-/// TiDE — Time-series Dense Encoder (Das et al., TMLR 2023). A pure-MLP forecaster: a ReLU encoder maps the
-/// input window to a latent, a decoder projects it to the forecast, and a linear residual skips the window
-/// straight to the output. Despite using no attention it matches or beats transformers on long-horizon
-/// benchmarks at far lower cost — a strong, current member of the SOTA panel. Implemented with explicit
-/// forward + manual backprop (a 1-hidden-layer ReLU MLP + linear skip), so every gradient is exact.
+/// TiDE — Time-series Dense Encoder (Das et al., TMLR 2023). A pure-MLP forecaster: a dense residual encoder maps the
+/// lookback window to a latent, a dense residual decoder expands it into a vector for every one of the H horizon
+/// steps, a temporal decoder shared across the steps maps each vector to its forecast, and a global linear residual
+/// maps the window straight to the H outputs. Despite using no attention it matches or beats transformers on
+/// long-horizon benchmarks at far lower cost.
 /// </summary>
+/// <remarks>
+/// <para>
+/// The layout is the reference implementation's (Darts <c>TiDEModel</c>) for a univariate series without covariates
+/// and with its defaults: one encoder and one decoder residual block (Dense-ReLU-Dense-Dropout plus a linear skip,
+/// no layer norm), the temporal decoder residual block, and the lookback skip. It trains with Adam on the mean
+/// squared error of every horizon step, with exact hand-written gradients.
+/// </para>
+/// </remarks>
 /// <typeparam name="T">Numeric type (float/double).</typeparam>
 [ModelDomain(ModelDomain.TimeSeries)]
 [ModelCategory(ModelCategory.TimeSeriesModel)]
@@ -25,22 +33,37 @@ public partial class TiDEModel<T> : TimeSeriesModelBase<T>
 {
     private readonly TiDEOptions<T> _options;
     private readonly Random _random;
-    private readonly int _l;
-    private readonly int _h;
+    private readonly int _l;      // lookback L
+    private readonly int _h;      // hidden width of the encoder and decoder
+    private readonly int _horizon; // H
+    private readonly int _p;      // decoder output width per step
+    private readonly int _ht;     // temporal decoder hidden width
 
-    // Encoder: hidden = ReLU(W1·x + b1). Decoder: out = W2·hidden + b2. Linear skip: + Wr·x + br.
-    [TrainableParameter]
-    private readonly Tensor<T> _w1; // [H, L]
-    [TrainableParameter]
-    private readonly Tensor<T> _b1; // [H]
-    [TrainableParameter]
-    private readonly Tensor<T> _w2; // [H]
-    [TrainableParameter]
-    private T _b2;
-    [TrainableParameter]
-    private readonly Tensor<T> _wr; // [L]
-    [TrainableParameter]
-    private T _br;
+    // Every weight is stored [in, out] and applied as x @ W + b, as torch.nn.Linear's weight transposed.
+    // Encoder residual block, L -> h.
+    [TrainableParameter] private readonly Tensor<T> _encW1; // [L, h]
+    [TrainableParameter] private readonly Tensor<T> _encB1; // [h]
+    [TrainableParameter] private readonly Tensor<T> _encW2; // [h, h]
+    [TrainableParameter] private readonly Tensor<T> _encB2; // [h]
+    [TrainableParameter] private readonly Tensor<T> _encWs; // [L, h]
+    [TrainableParameter] private readonly Tensor<T> _encBs; // [h]
+    // Decoder residual block, h -> H p.
+    [TrainableParameter] private readonly Tensor<T> _decW1; // [h, h]
+    [TrainableParameter] private readonly Tensor<T> _decB1; // [h]
+    [TrainableParameter] private readonly Tensor<T> _decW2; // [h, H p]
+    [TrainableParameter] private readonly Tensor<T> _decB2; // [H p]
+    [TrainableParameter] private readonly Tensor<T> _decWs; // [h, H p]
+    [TrainableParameter] private readonly Tensor<T> _decBs; // [H p]
+    // Temporal decoder residual block, p -> 1, shared by the H steps.
+    [TrainableParameter] private readonly Tensor<T> _tmpW1; // [p, ht]
+    [TrainableParameter] private readonly Tensor<T> _tmpB1; // [ht]
+    [TrainableParameter] private readonly Tensor<T> _tmpW2; // [ht, 1]
+    [TrainableParameter] private readonly Tensor<T> _tmpB2; // [1]
+    [TrainableParameter] private readonly Tensor<T> _tmpWs; // [p, 1]
+    [TrainableParameter] private readonly Tensor<T> _tmpBs; // [1]
+    // Global lookback residual, L -> H.
+    [TrainableParameter] private readonly Tensor<T> _skipW; // [L, H]
+    [TrainableParameter] private readonly Tensor<T> _skipB; // [H]
 
     // TiDE's reference implementation optionally normalizes each series before
     // the dense encoder and restores its scale after decoding. This supervised
@@ -60,33 +83,65 @@ public partial class TiDEModel<T> : TimeSeriesModelBase<T>
     {
         _options = options;
         Options = _options;
+        if (_options.ForecastHorizon < 1)
+            throw new ArgumentOutOfRangeException(nameof(options), "TiDEOptions.ForecastHorizon must be at least 1.");
+        if (_options.DecoderOutputDim < 1)
+            throw new ArgumentOutOfRangeException(nameof(options), "TiDEOptions.DecoderOutputDim must be at least 1.");
+        if (_options.TemporalDecoderHiddenSize < 1)
+            throw new ArgumentOutOfRangeException(nameof(options), "TiDEOptions.TemporalDecoderHiddenSize must be at least 1.");
+        if (double.IsNaN(_options.DropoutRate) || _options.DropoutRate < 0 || _options.DropoutRate >= 1)
+            throw new ArgumentOutOfRangeException(nameof(options), "TiDEOptions.DropoutRate must be in [0, 1).");
+
         _random = RandomHelper.CreateSeededRandom(SeedOr(42));
         _l = Math.Max(2, _options.LookbackWindow);
         _h = Math.Max(1, _options.HiddenSize);
+        _horizon = _options.ForecastHorizon;
+        _p = _options.DecoderOutputDim;
+        _ht = _options.TemporalDecoderHiddenSize;
 
-        _b1 = new Tensor<T>(new[] { _h });
-        _b2 = NumOps.Zero;
-        _br = NumOps.Zero;
         _inputMeans = new Tensor<T>(new[] { _l });
         _inputStds = Tensor<T>.FromVector(Engine.Fill(_l, NumOps.One));
         _targetMean = NumOps.Zero;
         _targetStd = NumOps.One;
 
-        // He init for ReLU. Row i of the draws holds W1 row i followed by W2[i]: the seeded stream is consumed
-        // in the same order as drawing each W1 row and then its decoder weight.
-        T s1 = NumOps.FromDouble(Math.Sqrt(2.0 / _l));
-        T s2 = NumOps.FromDouble(Math.Sqrt(1.0 / _h));
-        var draws = Engine.TensorSubtractScalar(
-            Engine.TensorMultiplyScalar(Tensor<T>.CreateRandom(_random, _h, _l + 1), NumOps.FromDouble(2.0)),
-            NumOps.One);
+        // torch.nn.Linear's default initialization (Darts builds every layer with it): weight and bias both
+        // U(-1/sqrt(fan_in), 1/sqrt(fan_in)).
+        (_encW1, _encB1) = Linear(_l, _h);
+        (_encW2, _encB2) = Linear(_h, _h);
+        (_encWs, _encBs) = Linear(_l, _h);
+        (_decW1, _decB1) = Linear(_h, _h);
+        (_decW2, _decB2) = Linear(_h, _horizon * _p);
+        (_decWs, _decBs) = Linear(_h, _horizon * _p);
+        (_tmpW1, _tmpB1) = Linear(_p, _ht);
+        (_tmpW2, _tmpB2) = Linear(_ht, 1);
+        (_tmpWs, _tmpBs) = Linear(_p, 1);
+        (_skipW, _skipB) = Linear(_l, _horizon);
+    }
+
+    private (Tensor<T> Weight, Tensor<T> Bias) Linear(int fanIn, int fanOut)
+    {
+        double bound = 1.0 / Math.Sqrt(fanIn);
         // The weights outlive any caller's TensorArena, which would reissue an engine result's buffer after
         // Reset/Dispose, so each is kept in storage of its own.
-        _w1 = ArenaOwnership.Owned(Engine.TensorMultiplyScalar(Engine.TensorSlice(draws, new[] { 0, 0 }, new[] { _h, _l }), s1));
-        _w2 = ArenaOwnership.Owned(Engine.TensorMultiplyScalar(
-            Engine.TensorSlice(draws, new[] { 0, _l }, new[] { _h, 1 }), s2).Reshape(new[] { _h }));
-
-        _wr = Tensor<T>.FromVector(Engine.Fill(_l, NumOps.FromDouble(1.0 / _l))); // skip starts as a moving average
+        return (ArenaOwnership.Owned(Uniform(new[] { fanIn, fanOut }, bound)), ArenaOwnership.Owned(Uniform(new[] { fanOut }, bound)));
     }
+
+    private Tensor<T> Uniform(int[] shape, double bound)
+    {
+        int count = 1;
+        foreach (int d in shape) count *= d;
+        var unit = Tensor<T>.CreateRandom(_random, 1, count); // U[0, 1)
+        return Engine.TensorSubtractScalar(Engine.TensorMultiplyScalar(unit, NumOps.FromDouble(2 * bound)), NumOps.FromDouble(bound))
+            .Reshape(shape);
+    }
+
+    private IReadOnlyList<Tensor<T>> Weights() => new[]
+    {
+        _encW1, _encB1, _encW2, _encB2, _encWs, _encBs,
+        _decW1, _decB1, _decW2, _decB2, _decWs, _decBs,
+        _tmpW1, _tmpB1, _tmpW2, _tmpB2, _tmpWs, _tmpBs,
+        _skipW, _skipB,
+    };
 
     private bool IsFiniteValue(T v) => !NumOps.IsNaN(v) && !NumOps.IsInfinity(v);
 
@@ -115,19 +170,114 @@ public partial class TiDEModel<T> : TimeSeriesModelBase<T>
     private Tensor<T> PositivePart(Tensor<T> z)
         => Engine.TensorWhere(Engine.TensorGreaterThan(z, NumOps.Zero), z, Engine.TensorZerosLike(z));
 
-    /// <summary>Hidden activations ([batch, H]) and normalized predictions ([batch, 1]) of normalized windows.</summary>
-    private (Tensor<T> Hidden, Tensor<T> Pred) Forward(Tensor<T> x)
+    private Tensor<T> Affine(Tensor<T> x, Tensor<T> w, Tensor<T> b)
+    {
+        int rows = x.Shape[0], cols = w.Shape[1];
+        return Engine.TensorAdd(Engine.TensorMatMul(x, w), Engine.TensorBroadcastTo(b.Reshape(new[] { 1, cols }), new[] { rows, cols }));
+    }
+
+    /// <summary>The activations one residual block keeps for its backward pass.</summary>
+    private sealed class BlockCache
+    {
+        public BlockCache(Tensor<T> input, Tensor<T> preActivation, Tensor<T> hidden, Tensor<T>? dropMask)
+        {
+            Input = input;
+            PreActivation = preActivation;
+            Hidden = hidden;
+            DropMask = dropMask;
+        }
+
+        public Tensor<T> Input { get; }
+        public Tensor<T> PreActivation { get; }
+        public Tensor<T> Hidden { get; }
+        public Tensor<T>? DropMask { get; }
+    }
+
+    /// <summary>
+    /// Darts' <c>_ResidualBlock</c> without layer norm: Dropout(ReLU(x W1 + b1) W2 + b2) + (x Ws + bs). The dropout mask
+    /// (already scaled by 1 / (1 - rate)) is drawn only while training.
+    /// </summary>
+    private (Tensor<T> Output, BlockCache Cache) Block(Tensor<T> x, Tensor<T> w1, Tensor<T> b1, Tensor<T> w2, Tensor<T> b2,
+        Tensor<T> ws, Tensor<T> bs, bool training)
+    {
+        var pre = Affine(x, w1, b1);
+        var hidden = PositivePart(pre);
+        var dense = Affine(hidden, w2, b2);
+        Tensor<T>? mask = null;
+        if (training && _options.DropoutRate > 0)
+        {
+            var draws = Tensor<T>.CreateRandom(_random, dense.Shape[0], dense.Shape[1]);
+            mask = Engine.TensorWhere(Engine.TensorGreaterThan(draws, NumOps.FromDouble(_options.DropoutRate)),
+                Engine.TensorAddScalar(Engine.TensorZerosLike(dense), NumOps.FromDouble(1.0 / (1.0 - _options.DropoutRate))),
+                Engine.TensorZerosLike(dense));
+            dense = Engine.TensorMultiply(dense, mask);
+        }
+
+        return (Engine.TensorAdd(dense, Affine(x, ws, bs)), new BlockCache(x, pre, hidden, mask));
+    }
+
+    /// <summary>
+    /// Backward of <see cref="Block"/>: writes the weight gradients at <paramref name="grads"/>[offset..offset+5] and
+    /// returns the gradient of the block's input.
+    /// </summary>
+    private Tensor<T> BlockBackward(Tensor<T> dOut, BlockCache cache, Tensor<T> w1, Tensor<T> w2, Tensor<T> ws,
+        Tensor<T>[] grads, int offset)
+    {
+        var dDense = cache.DropMask is null ? dOut : Engine.TensorMultiply(dOut, cache.DropMask);
+        var xT = Engine.TensorTranspose(cache.Input);
+        grads[offset + 4] = Engine.TensorMatMul(xT, dOut);
+        grads[offset + 5] = Engine.ReduceSum(dOut, new[] { 0 }, keepDims: false);
+        grads[offset + 2] = Engine.TensorMatMul(Engine.TensorTranspose(cache.Hidden), dDense);
+        grads[offset + 3] = Engine.ReduceSum(dDense, new[] { 0 }, keepDims: false);
+        var dHidden = Engine.TensorMatMul(dDense, Engine.TensorTranspose(w2));
+        var dPre = Engine.TensorWhere(Engine.TensorGreaterThan(cache.PreActivation, NumOps.Zero), dHidden, Engine.TensorZerosLike(dHidden));
+        grads[offset] = Engine.TensorMatMul(xT, dPre);
+        grads[offset + 1] = Engine.ReduceSum(dPre, new[] { 0 }, keepDims: false);
+        return Engine.TensorAdd(
+            Engine.TensorMatMul(dOut, Engine.TensorTranspose(ws)),
+            Engine.TensorMatMul(dPre, Engine.TensorTranspose(w1)));
+    }
+
+    private sealed class ForwardCache
+    {
+        public ForwardCache(BlockCache encoder, BlockCache decoder, BlockCache temporal, Tensor<T> window)
+        {
+            Encoder = encoder;
+            Decoder = decoder;
+            Temporal = temporal;
+            Window = window;
+        }
+
+        public BlockCache Encoder { get; }
+        public BlockCache Decoder { get; }
+        public BlockCache Temporal { get; }
+        public Tensor<T> Window { get; }
+    }
+
+    /// <summary>Normalized forecasts ([batch, H]) of normalized windows ([batch, L]).</summary>
+    private (Tensor<T> Prediction, ForwardCache Cache) Forward(Tensor<T> x, bool training)
     {
         int batch = x.Shape[0];
-        var z = Engine.TensorAdd(
-            Engine.TensorMatMul(x, Engine.TensorTranspose(_w1)),
-            Engine.TensorBroadcastTo(_b1.Reshape(new[] { 1, _h }), new[] { batch, _h }));
-        var hidden = PositivePart(z);
+        var (encoded, enc) = Block(x, _encW1, _encB1, _encW2, _encB2, _encWs, _encBs, training);
+        var (decoded, dec) = Block(encoded, _decW1, _decB1, _decW2, _decB2, _decWs, _decBs, training);
+        // [batch, H p] -> [batch H, p]: row b H + k is step k's decoder vector (Darts' view(batch, H, -1)).
+        var steps = decoded.Reshape(new[] { batch * _horizon, _p });
+        var (temporal, tmp) = Block(steps, _tmpW1, _tmpB1, _tmpW2, _tmpB2, _tmpWs, _tmpBs, training);
+        var prediction = Engine.TensorAdd(temporal.Reshape(new[] { batch, _horizon }), Affine(x, _skipW, _skipB));
+        return (prediction, new ForwardCache(enc, dec, tmp, x));
+    }
 
-        var pred = Engine.TensorAdd(
-            Engine.TensorMatMul(hidden, _w2.Reshape(new[] { _h, 1 })),
-            Engine.TensorMatMul(x, _wr.Reshape(new[] { _l, 1 })));
-        return (hidden, Engine.TensorAddScalar(pred, NumOps.Add(_b2, _br)));
+    /// <summary>Gradients of every weight, in <see cref="Weights"/> order, for the prediction gradient <paramref name="dPrediction"/>.</summary>
+    private Tensor<T>[] Backward(Tensor<T> dPrediction, ForwardCache cache)
+    {
+        int batch = dPrediction.Shape[0];
+        var grads = new Tensor<T>[20];
+        grads[18] = Engine.TensorMatMul(Engine.TensorTranspose(cache.Window), dPrediction);
+        grads[19] = Engine.ReduceSum(dPrediction, new[] { 0 }, keepDims: false);
+        var dSteps = BlockBackward(dPrediction.Reshape(new[] { batch * _horizon, 1 }), cache.Temporal, _tmpW1, _tmpW2, _tmpWs, grads, 12);
+        var dEncoded = BlockBackward(dSteps.Reshape(new[] { batch, _horizon * _p }), cache.Decoder, _decW1, _decW2, _decWs, grads, 6);
+        BlockBackward(dEncoded, cache.Encoder, _encW1, _encW2, _encWs, grads, 0);
+        return grads;
     }
 
     private Tensor<T> NormalizeWindow(Tensor<T> x)
@@ -196,8 +346,14 @@ public partial class TiDEModel<T> : TimeSeriesModelBase<T>
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// Trained on a series (a one-column time index), the window before observation t learns the H values from t on
+    /// (the steps past the end of the series have no target and are left out of the loss). Trained on a matrix of
+    /// windows, each row has one target, its next value, so only the first horizon step is supervised.
+    /// </remarks>
     protected override void TrainCore(Matrix<T> x, Vector<T> y)
     {
+        bool series = x.Columns == 1 && _l > 1 && y.Length >= 2;
         (x, y) = SeriesWindows(x, y, _l);
         int n = x.Rows;
         var windows = Window(Tensor<T>.FromMatrix(x));
@@ -206,53 +362,96 @@ public partial class TiDEModel<T> : TimeSeriesModelBase<T>
         FitNormalization(windows, targets);
         var normalizedWindows = NormalizeWindow(windows);
 
-        // Filtering the statistics alone does not keep a NaN label out of the gradient: that row's error
-        // would still be NaN and would poison every weight it touches. Such rows are skipped (zero error).
-        var keep = FiniteMask(targets);
-        var normalizedTargets = Engine.TensorDivideScalar(Engine.TensorSubtractScalar(targets, _targetMean), _targetStd);
+        // Step k of row i is the target of row i + k on a series (consecutive rows are consecutive times), and has
+        // none on a matrix of independent windows. Non-finite targets are left out as well: filtering the statistics
+        // alone would not keep a NaN label out of the gradient.
+        var finite = FiniteMask(targets).Reshape(new[] { n });
+        var values = Engine.TensorDivideScalar(Engine.TensorSubtractScalar(ZeroNonFinite(targets), _targetMean), _targetStd).Reshape(new[] { n });
+        var stepTargets = new Tensor<T>[_horizon];
+        var stepMasks = new Tensor<T>[_horizon];
+        for (int k = 0; k < _horizon; k++)
+        {
+            int available = series ? Math.Max(0, n - k) : (k == 0 ? n : 0);
+            stepTargets[k] = Shifted(values, series ? k : 0, available, n);
+            stepMasks[k] = Shifted(finite, series ? k : 0, available, n);
+        }
 
+        var normalizedTargets = Engine.TensorStack(stepTargets, 1); // [n, H]
+        var keep = Engine.TensorStack(stepMasks, 1);                 // [n, H], 1 where step k of row i has a target
+
+        var weights = Weights();
+        // The moments are kept in double whatever T is: in Half, v = (1 - beta2) g^2 and eps = 1e-8 underflow to 0
+        // for |g| below about 0.005, which froze those weights (the zero-denominator guard then gave no step).
+        Tensor<double>[] firstMoments, secondMoments;
+        using (AiDotNet.Tensors.Helpers.TensorArena.Suspend())
+        {
+            firstMoments = weights.Select(w => new Tensor<double>(w.Shape.ToArray())).ToArray();
+            secondMoments = weights.Select(w => new Tensor<double>(w.Shape.ToArray())).ToArray();
+        }
+        int step = 0;
+        int batchSize = Math.Max(1, _options.BatchSize);
         for (int epoch = 0; epoch < _options.Epochs; epoch++)
         {
             TrainingCancellationToken.ThrowIfCancellationRequested();
             var order = Enumerable.Range(0, n).OrderBy(_ => _random.Next()).ToArray();
 
-            for (int batchStart = 0; batchStart < n; batchStart += _options.BatchSize)
+            for (int batchStart = 0; batchStart < n; batchStart += batchSize)
             {
-                int batchEnd = Math.Min(batchStart + _options.BatchSize, n);
+                int batchEnd = Math.Min(batchStart + batchSize, n);
                 var batch = new Tensor<int>(new[] { batchEnd - batchStart }, new Vector<int>(
                     new ArraySegment<int>(order, batchStart, batchEnd - batchStart)));
-                TrainBatch(normalizedWindows, normalizedTargets, Engine.TensorIndexSelect(keep, batch, 0), batch);
+                var mask = Engine.TensorIndexSelect(keep, batch, 0);
+                double count = Engine.TensorSum(mask.Cast<double>());
+                if (count <= 0) continue;
+
+                var (prediction, cache) = Forward(Engine.TensorIndexSelect(normalizedWindows, batch, 0), training: true);
+                // d/dpred of the mean squared error over the supervised (row, step) entries.
+                var error = Engine.TensorMultiply(
+                    Engine.TensorSubtract(prediction, Engine.TensorIndexSelect(normalizedTargets, batch, 0)), mask);
+                var grads = Backward(Engine.TensorMultiplyScalar(error, NumOps.FromDouble(2.0 / count)), cache);
+                AdamStep(weights, grads, firstMoments, secondMoments, ++step);
             }
         }
-
     }
 
-    /// <summary>One SGD step on the mean MSE gradient of the rows at <paramref name="batch"/>.</summary>
-    private void TrainBatch(Tensor<T> windows, Tensor<T> targets, Tensor<T> keep, Tensor<int> batch)
+    /// <summary>The <paramref name="available"/> values of <paramref name="values"/> from <paramref name="start"/>, zero-padded to <paramref name="length"/>.</summary>
+    private Tensor<T> Shifted(Tensor<T> values, int start, int available, int length)
     {
-        int bs = batch.Length;
-        var xv = Engine.TensorIndexSelect(windows, batch, 0);
-        var (hidden, pred) = Forward(xv);
-        var raw = Engine.TensorSubtract(pred, Engine.TensorIndexSelect(targets, batch, 0)); // dMSE/dpred
-        var err = Engine.TensorWhere(keep, raw, Engine.TensorZerosLike(raw));
+        if (available <= 0) return new Tensor<T>(new[] { length });
+        var head = Engine.TensorSlice(values, new[] { start }, new[] { available });
+        return available == length ? head : Engine.TensorConcatenate(new[] { head, new Tensor<T>(new[] { length - available }) }, 0);
+    }
 
-        // ReLU derivative: dz = hidden > 0 ? err * w2 : 0.
-        var errTimesW2 = Engine.TensorMatMul(err, _w2.Reshape(new[] { 1, _h }));
-        var dz = Engine.TensorWhere(Engine.TensorGreaterThan(hidden, NumOps.Zero), errTimesW2, Engine.TensorZerosLike(errTimesW2));
+    /// <summary>
+    /// A checkpoint must fill every weight slot: one saved before TiDE was rebuilt on the paper's encoder and decoder
+    /// shares none of its slots, and restoring it leniently returned an untrained network marked as trained.
+    /// </summary>
+    private protected override bool RequiresEveryParameterSlotOnRestore => true;
 
-        T inv = NumOps.FromDouble(bs > 0 ? _options.LearningRate / bs : 0.0);
-        T errSum = Engine.TensorSum(err);
-        _b2 = NumOps.Subtract(_b2, NumOps.Multiply(inv, errSum));
-        _br = NumOps.Subtract(_br, NumOps.Multiply(inv, errSum));
-
-        var gWr = Engine.TensorMatMul(Engine.TensorTranspose(xv), err).Reshape(new[] { _l });
-        var gW2 = Engine.TensorMatMul(Engine.TensorTranspose(hidden), err).Reshape(new[] { _h });
-        var gB1 = Engine.ReduceSum(dz, new[] { 0 }, keepDims: false);
-        var gW1 = Engine.TensorMatMul(Engine.TensorTranspose(dz), xv);
-        Engine.TensorSubtractInPlace(_wr, Engine.TensorMultiplyScalar(gWr, inv));
-        Engine.TensorSubtractInPlace(_w2, Engine.TensorMultiplyScalar(gW2, inv));
-        Engine.TensorSubtractInPlace(_b1, Engine.TensorMultiplyScalar(gB1, inv));
-        Engine.TensorSubtractInPlace(_w1, Engine.TensorMultiplyScalar(gW1, inv));
+    /// <summary>
+    /// One Adam update (Kingma and Ba 2015, torch.optim.Adam defaults: beta1 0.9, beta2 0.999, eps 1e-8, no weight
+    /// decay) of every weight, in place.
+    /// </summary>
+    private void AdamStep(IReadOnlyList<Tensor<T>> weights, Tensor<T>[] grads, Tensor<double>[] m, Tensor<double>[] v, int step)
+    {
+        // Outside Train's arena: the moments must outlive the step, and the step's temporaries must be collectable
+        // rather than held in the arena until training returns (they grew with the number of updates).
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+        const double Beta1 = 0.9, Beta2 = 0.999, Eps = 1e-8;
+        double stepSize = _options.LearningRate / (1 - Math.Pow(Beta1, step));
+        double sqrtCorrection2 = Math.Sqrt(1 - Math.Pow(Beta2, step));
+        var engine = Engine;
+        for (int i = 0; i < weights.Count; i++)
+        {
+            var g = grads[i].Cast<double>();
+            m[i] = engine.TensorAdd(engine.TensorMultiplyScalar(m[i], Beta1), engine.TensorMultiplyScalar(g, 1 - Beta1));
+            v[i] = engine.TensorAdd(engine.TensorMultiplyScalar(v[i], Beta2), engine.TensorMultiplyScalar(engine.TensorMultiply(g, g), 1 - Beta2));
+            // theta -= lr / (1 - beta1^t) * m / (sqrt(v) / sqrt(1 - beta2^t) + eps), torch's ordering, in double; only
+            // the step is rounded to T.
+            var denominator = engine.TensorAddScalar(engine.TensorDivideScalar(engine.TensorSqrt(v[i]), sqrtCorrection2), Eps);
+            var update = engine.TensorMultiplyScalar(engine.TensorDivide(m[i], denominator), stepSize);
+            Engine.TensorSubtractInPlace(weights[i], update.Cast<T>());
+        }
     }
 
     /// <inheritdoc />
@@ -262,10 +461,14 @@ public partial class TiDEModel<T> : TimeSeriesModelBase<T>
     /// matrix of windows gets the value after each row.
     /// </remarks>
     public override Vector<T> Predict(Matrix<T> input) =>
-        TryForecastSeriesWindows(input, _l, PredictWindow, out var forecasts) ? forecasts : base.Predict(input);
+        TryForecastSeriesWindows(input, _l, PredictWindow, out var forecasts, PredictHorizon) ? forecasts : base.Predict(input);
 
     /// <inheritdoc />
-    public override Vector<T> Forecast(Vector<T> history, int steps) => ForecastFromWindows(history, steps, _l, PredictWindow);
+    /// <remarks>
+    /// The decoder emits <see cref="TiDEOptions{T}.ForecastHorizon"/> steps from one window, so a forecast is a run of
+    /// those blocks, each continuing from the history and the blocks before it.
+    /// </remarks>
+    public override Vector<T> Forecast(Vector<T> history, int steps) => ForecastBlocksFromWindows(history, steps, _l, PredictHorizon);
 
     /// <inheritdoc />
     /// <param name="input">A window of the most recent values, oldest first, taken to end where training ended (the network reads its last LookbackWindow values; a shorter window is padded). It is not lag features: use <c>Forecast(history, steps)</c> for several steps after a history.</param>
@@ -283,18 +486,23 @@ public partial class TiDEModel<T> : TimeSeriesModelBase<T>
     // The value after a window in the model's own terms (the fitted trend taken out), in the same terms.
     private T PredictWindow(Vector<T> input)
     {
-        var xv = NormalizeWindow(Window(Tensor<T>.FromVector(input, new[] { 1, input.Length })));
-        var (_, normalizedPrediction) = Forward(xv);
-        T pred = NumOps.Add(NumOps.Multiply(normalizedPrediction[0, 0], _targetStd), _targetMean);
+        T pred = PredictHorizonRaw(input)[0, 0];
         // The finiteness check runs on the value in T: every double from about 3.4e38 up is finite yet
         // overflows to Infinity in float, so only a check after the arithmetic in T is sufficient.
         // GuardPrediction then still runs, as a second line of defence for the recursive-forecast path.
         return GuardPrediction(IsFiniteValue(pred) ? pred : NumOps.Zero);
     }
 
+    // The H values after a window, in the model's own terms.
+    private Vector<T> PredictHorizon(Vector<T> input) => PredictHorizonRaw(input).ToVector();
 
-
-
+    // [1, H] forecasts of a window, denormalized.
+    private Tensor<T> PredictHorizonRaw(Vector<T> input)
+    {
+        var xv = NormalizeWindow(Window(Tensor<T>.FromVector(input, new[] { 1, input.Length })));
+        var (normalized, _) = Forward(xv, training: false);
+        return Engine.TensorAddScalar(Engine.TensorMultiplyScalar(normalized, _targetStd), _targetMean);
+    }
 
     /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()
@@ -302,7 +510,7 @@ public partial class TiDEModel<T> : TimeSeriesModelBase<T>
         return new ModelMetadata<T>
         {
             Name = "TiDE",
-            Description = "Time-series Dense Encoder — pure-MLP encoder/decoder + linear residual (Das et al. 2023)",
+            Description = "Time-series Dense Encoder — dense residual encoder/decoder, temporal decoder and lookback residual over an H-step horizon (Das et al. 2023)",
             Complexity = ParameterCount,
             FeatureCount = _options.LookbackWindow,
             AdditionalInfo = new Dictionary<string, object>
@@ -310,6 +518,8 @@ public partial class TiDEModel<T> : TimeSeriesModelBase<T>
                 { "LookbackWindow", _options.LookbackWindow },
                 { "HiddenSize", _options.HiddenSize },
                 { "ForecastHorizon", _options.ForecastHorizon },
+                { "DecoderOutputDim", _options.DecoderOutputDim },
+                { "TemporalDecoderHiddenSize", _options.TemporalDecoderHiddenSize },
             },
         };
     }
