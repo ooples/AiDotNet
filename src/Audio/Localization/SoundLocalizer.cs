@@ -218,6 +218,9 @@ public class SoundLocalizer<T> : IDisposable
         int frameSize = _options.FrameSize;
         int numFrames = audioChannels[0].Length / frameSize;
         var covarianceMatrix = new Complex[_numMicrophones, _numMicrophones];
+        // Each channel is made contiguous once, not once per frame.
+        var channels = new Tensor<T>[_numMicrophones];
+        for (int mic = 0; mic < _numMicrophones; mic++) channels[mic] = audioChannels[mic].Contiguous();
 
         // Compute spatial covariance matrix
         for (int frame = 0; frame < numFrames; frame++)
@@ -226,7 +229,7 @@ public class SoundLocalizer<T> : IDisposable
 
             for (int mic = 0; mic < _numMicrophones; mic++)
             {
-                fftOutputs[mic] = ComputeFrameFft(audioChannels[mic], frame * frameSize, frameSize);
+                fftOutputs[mic] = ComputeFrameFft(channels[mic], frame * frameSize, frameSize);
             }
 
             // Update covariance matrix
@@ -430,11 +433,12 @@ public class SoundLocalizer<T> : IDisposable
         return engine.TensorRoll(correlation, [fftSize / 2], [0]).Cast<double>().ToArray();
     }
 
+    /// <remarks><paramref name="channel"/> must be contiguous (the caller makes it so once per channel).</remarks>
     private Complex[] ComputeFrameFft(Tensor<T> channel, int start, int size)
     {
         var fft = new Complex[size];
         int count = Math.Max(0, Math.Min(size, channel.Length - start));
-        var samples = count > 0 ? ConversionsHelper.ToDoubles<T>(channel.Contiguous().AsSpan().Slice(start, count)) : Array.Empty<double>();
+        var samples = count > 0 ? ConversionsHelper.ToDoubles<T>(channel.AsSpan().Slice(start, count)) : Array.Empty<double>();
 
         for (int i = 0; i < samples.Length; i++)
         {
