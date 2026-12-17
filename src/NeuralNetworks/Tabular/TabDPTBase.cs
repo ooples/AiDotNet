@@ -262,7 +262,7 @@ public abstract class TabDPTBase<T> : IParameterSource<T>
         // Apply feature-wise attention if enabled
         if (_featureAttention != null)
         {
-            transformerOutput = _featureAttention.Forward(transformerOutput);
+            transformerOutput = _featureAttention.Forward(transformerOutput, batchSize, sequenceLength);
         }
 
         // The row representation is its [CLS] token (position 0), as in FT-Transformer.
@@ -795,21 +795,35 @@ public abstract class TabDPTBase<T> : IParameterSource<T>
             return weights;
         }
 
-        public Tensor<TBlock> Forward(Tensor<TBlock> input)
+        /// <summary>
+        /// Residual multi-head self-attention across the column tokens of each row:
+        /// <c>x + MHA(x) W_O</c> with <c>MHA = concat_h softmax(Q_h K_hᵀ / sqrt(d_h)) V_h</c> (Vaswani et al. 2017), where
+        /// Q, K and V are the token projections. Scores are [batch, heads, tokens, tokens], so columns of one row
+        /// interact and rows never do. The 0.02-scale init keeps the block close to the identity at the start.
+        /// </summary>
+        /// <param name="input">Tokens flattened to [batchSize * sequenceLength, embeddingDim], row-major by row.</param>
+        /// <param name="batchSize">Number of rows.</param>
+        /// <param name="sequenceLength">Tokens per row ([CLS] plus one per column).</param>
+        public Tensor<TBlock> Forward(Tensor<TBlock> input, int batchSize, int sequenceLength)
         {
-            // For feature attention, we transpose and apply attention across features
-            // This is a simplified implementation
-            return input;
-        }
+            var eng = AiDotNetEngine.Current;
+            int headDim = _embeddingDim / _numHeads;
+            var headShape = new[] { batchSize, sequenceLength, _numHeads, headDim };
+            var permutation = new[] { 0, 2, 1, 3 };
+            var q = eng.TensorPermute(eng.Reshape(eng.TensorMatMul(input, _featureQuery), headShape), permutation);
+            var k = eng.TensorPermute(eng.Reshape(eng.TensorMatMul(input, _featureKey), headShape), permutation);
+            var v = eng.TensorPermute(eng.Reshape(eng.TensorMatMul(input, _featureValue), headShape), permutation);
 
-        public Tensor<TBlock> Backward(Tensor<TBlock> gradient)
-        {
-            return gradient;
+            var context = eng.ScaledDotProductAttention(q, k, v, mask: null,
+                scale: 1.0 / Math.Sqrt(headDim), out _);
+            var merged = eng.Reshape(eng.TensorPermute(context, permutation),
+                new[] { batchSize * sequenceLength, _embeddingDim });
+            return eng.TensorAdd(input, eng.TensorMatMul(merged, _featureOutput));
         }
 
         public void UpdateParameters(TBlock learningRate)
         {
-            // Parameters updated during backward pass
+            // The projections are trained by the tape step (TrainableTensors); there is no separate gradient buffer.
         }
 
         public void ResetState()

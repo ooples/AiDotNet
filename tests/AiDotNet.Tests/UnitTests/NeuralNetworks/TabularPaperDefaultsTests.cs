@@ -212,4 +212,89 @@ public class TabularPaperDefaultsTests
         for (int step = 0; step < 5; step++) model.TrainStep(x, targets, 0.05);
         AssertBatchIndependent(t => model.PredictProbabilities(t), x, 5);
     }
+
+    /// <summary>
+    /// TabDPT's feature-attention block (on by default) returned its input unchanged, so its parameters were
+    /// counted and trained but did nothing. It is now residual multi-head self-attention across the column tokens
+    /// of each row, x + concat_h softmax(Q_h K_hᵀ / sqrt(d_h)) V_h W_O (Vaswani et al. 2017). The expected values
+    /// here are that formula evaluated directly on the block's own weights.
+    /// </summary>
+    [Fact]
+    public void TabDPT_FeatureAttention_IsResidualMultiHeadAttentionOverEachRowsTokens()
+    {
+        var model = new TabDPTRegression<double>(2, options: new TabDPTOptions<double>
+        {
+            Seed = 7, EmbeddingDimension = 4, NumHeads = 2, NumLayers = 1, OutputHeadDimensions = new[] { 4 },
+            UseFeatureAttention = true,
+        });
+        var field = typeof(TabDPTBase<double>).GetField("_featureAttention",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+        Assert.NotNull(field);
+        object block = field?.GetValue(model) ?? throw new InvalidOperationException("feature attention missing");
+        var source = Assert.IsAssignableFrom<AiDotNet.Interfaces.IParameterSource<double>>(block);
+
+        // Larger, distinct weights so the attention is far from uniform: Q, K, V, O, each [4, 4] row-major.
+        const int e = 4, heads = 2, hd = 2, batch = 2, seq = 3;
+        var weights = new double[4 * e * e];
+        for (int i = 0; i < weights.Length; i++) weights[i] = Math.Sin(0.7 * i + 0.3) * 0.8;
+        source.SetParameters(new AiDotNet.Tensors.LinearAlgebra.Vector<double>(weights));
+
+        var inputValues = new double[batch * seq * e];
+        for (int i = 0; i < inputValues.Length; i++) inputValues[i] = Math.Cos(1.3 * i) * 1.5;
+        var input = new Tensor<double>(inputValues, new[] { batch * seq, e });
+
+        var forward = block.GetType().GetMethod("Forward", new[] { typeof(Tensor<double>), typeof(int), typeof(int) });
+        Assert.NotNull(forward);
+        var output = Assert.IsType<Tensor<double>>(forward?.Invoke(block, new object[] { input, batch, seq }));
+
+        double W(int m, int r, int c) => weights[m * e * e + r * e + c];
+        double[] Project(int m, int token)
+        {
+            var result = new double[e];
+            for (int c = 0; c < e; c++)
+                for (int r = 0; r < e; r++) result[c] += inputValues[token * e + r] * W(m, r, c);
+            return result;
+        }
+
+        for (int b = 0; b < batch; b++)
+        {
+            for (int i = 0; i < seq; i++)
+            {
+                var merged = new double[e];
+                var qi = Project(0, b * seq + i);
+                for (int h = 0; h < heads; h++)
+                {
+                    var scores = new double[seq];
+                    for (int j = 0; j < seq; j++)
+                    {
+                        var kj = Project(1, b * seq + j);
+                        for (int d = 0; d < hd; d++) scores[j] += qi[h * hd + d] * kj[h * hd + d];
+                        scores[j] /= Math.Sqrt(hd);
+                    }
+                    double max = scores.Max(), sum = 0;
+                    for (int j = 0; j < seq; j++) { scores[j] = Math.Exp(scores[j] - max); sum += scores[j]; }
+                    for (int j = 0; j < seq; j++)
+                    {
+                        var vj = Project(2, b * seq + j);
+                        for (int d = 0; d < hd; d++) merged[h * hd + d] += scores[j] / sum * vj[h * hd + d];
+                    }
+                }
+
+                for (int c = 0; c < e; c++)
+                {
+                    double expected = inputValues[(b * seq + i) * e + c];
+                    for (int r = 0; r < e; r++) expected += merged[r] * W(3, r, c);
+                    Assert.Equal(expected, output[b * seq + i, c], 10);
+                }
+            }
+        }
+
+        // And the block reaches the prediction: changing only its weights changes the output.
+        var x = new Tensor<double>(new[] { 0.5, -1.0, 1.5, 0.25 }, new[] { 2, 2 });
+        var before = model.Predict(x).ToArray();
+        for (int i = 0; i < weights.Length; i++) weights[i] *= -1.5;
+        source.SetParameters(new AiDotNet.Tensors.LinearAlgebra.Vector<double>(weights));
+        var after = model.Predict(x).ToArray();
+        Assert.True(before.Zip(after, (p, q) => Math.Abs(p - q)).Max() > 1e-6);
+    }
 }
