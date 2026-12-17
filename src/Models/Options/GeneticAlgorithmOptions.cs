@@ -30,6 +30,7 @@ public class GeneticAlgorithmOptimizerOptions<T, TInput, TOutput> : Optimization
         : base(other ?? throw new ArgumentNullException(nameof(other)))
     {
         MaxGenerations = other.MaxGenerations;
+        MaxGenerationsWithoutImprovement = other.MaxGenerationsWithoutImprovement;
         PopulationSize = other.PopulationSize;
         MinPopulationSize = other.MinPopulationSize;
         MaxPopulationSize = other.MaxPopulationSize;
@@ -61,6 +62,22 @@ public class GeneticAlgorithmOptimizerOptions<T, TInput, TOutput> : Optimization
     /// take longer to compute.</para>
     /// </remarks>
     public int MaxGenerations { get; set; } = 50;
+
+    /// <summary>
+    /// Gets or sets how many consecutive generations without an improvement of the best fitness end the evolution.
+    /// </summary>
+    /// <value>The stagnation limit, defaulting to 20.</value>
+    /// <remarks>
+    /// <para>
+    /// The evolution stops at whichever comes first: <see cref="MaxGenerations"/> or this many generations in a row
+    /// with no better individual. Set it to <see cref="MaxGenerations"/> or more to always run the full budget. It
+    /// used to be fixed at 20 inside the genetic algorithm, so raising MaxGenerations alone could not lengthen a run
+    /// that had stalled briefly.
+    /// </para>
+    /// <para><b>For Beginners:</b> Evolution often finds no better solution for a few generations and then improves
+    /// again. This is how patient the algorithm is before it gives up.</para>
+    /// </remarks>
+    public int MaxGenerationsWithoutImprovement { get; set; } = 20;
 
     /// <summary>
     /// Gets or sets the size of the population for genetic and evolutionary algorithms.

@@ -216,15 +216,9 @@ public partial class ExtremelyRandomizedTreesRegression<T> : AsyncDecisionTreeRe
             var treeRandom = RandomHelper.CreateSeededRandom(treeSeed);
             // Extremely randomized trees: random thresholds, grown on the whole training set. This used to grow
             // ordinary best-split trees on bootstrap samples -- a random forest under another name.
-            var tree = new DecisionTreeRegression<T>(new DecisionTreeOptions
-            {
-                MaxDepth = _options.MaxDepth,
-                MinSamplesSplit = _options.MinSamplesSplit,
-                MinSamplesLeaf = _options.MinSamplesLeaf,
-                MinImpurityDecrease = _options.MinImpurityDecrease,
-                MaxFeatures = _options.MaxFeatures,
-                Seed = treeRandom.Next()
-            }, Regularization)
+            // Every inherited tree option reaches the trees (the split criterion was dropped); a non-default criterion
+            // draws its random thresholds in the tree's generic builder.
+            var tree = new DecisionTreeRegression<T>(_options.CreateMemberTreeOptions(treeRandom.Next()), Regularization)
             {
                 UseRandomThresholds = true
             };

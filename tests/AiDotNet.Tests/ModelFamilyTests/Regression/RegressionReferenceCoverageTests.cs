@@ -34,9 +34,10 @@ public class RegressionReferenceCoverageTests
         new Dictionary<string, (string, string)>(StringComparer.Ordinal)
         {
             ["ExplainableBoostingMachineRegression"] = (
-                "AiDotNet's cyclic per-bin boosting is not InterpretML's bagged shallow-tree boosting, so no library "
-                + "computes the same answer; the closed form of K cyclic rounds on one binned feature is checked.",
-                "ExplainableBoostingMachineRegressionTests.CyclicBinBoosting_MatchesClosedForm"),
+                "InterpretML is not available to the fixture generator, and its bagged boosting (outer bags, greedy "
+                + "rounds) is not reproduced step for step; the closed form of K cyclic shallow-tree rounds on one binned "
+                + "feature is checked.",
+                "ExplainableBoostingMachineRegressionTests.CyclicShallowTreeBoosting_MatchesClosedForm"),
             ["GeneticAlgorithmRegression"] = (
                 "No scikit-learn, statsmodels or SciPy estimator runs a genetic algorithm over linear coefficients; on a "
                 + "noise-free linear target the elitist GA must converge to the closed-form least-squares fit.",

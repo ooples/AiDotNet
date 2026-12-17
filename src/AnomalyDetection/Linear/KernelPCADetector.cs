@@ -66,6 +66,10 @@ public partial class KernelPCADetector<T> : AnomalyDetectorBase<T>
     [Buffer]
     private Vector<T>? _mean; // For centering
 
+    // Kernel size from which Fit computes the leading eigenpairs with the truncated Krylov solver instead of a
+    // full eigendecomposition (tests lower it to compare the two paths).
+    internal int TruncatedEigenMinSize { get; set; } = AnomalyTensorOps.TruncatedEigenMinSize;
+
     /// <summary>
     /// Type of kernel function.
     /// </summary>
@@ -136,10 +140,12 @@ public partial class KernelPCADetector<T> : AnomalyDetectorBase<T>
         _kernelMatrix = centeredKernel.ToMatrix();
         _mean = rowMeans.ToVector();
 
-        // Eigendecomposition: the leading eigenpairs (at most 50) down to the first eigenvalue below 1e-10
-        var (allValues, allVectors) = AnomalyTensorOps.SymmetricEigenDescending(centeredKernel);
+        // Eigendecomposition: the leading eigenpairs (at most 50) down to the first eigenvalue below 1e-10. Only
+        // those are computed (a truncated Krylov solver for large n), not the full n x n decomposition.
         int maxComponents = Math.Min(n, 50);
-        var leading = engine.TensorSlice(allValues, new[] { 0 }, new[] { maxComponents });
+        var (allValues, allVectors) = AnomalyTensorOps.LeadingSymmetricEigenDescending(centeredKernel, maxComponents,
+            TruncatedEigenMinSize);
+        var leading = allValues;
         var belowFloor = engine.TensorLessThan(leading, NumOps.FromDouble(1e-10));
         int kept = NumOps.GreaterThan(engine.TensorSum(belowFloor), NumOps.Zero)
             ? AnomalyTensorOps.FirstArgMax(belowFloor)
