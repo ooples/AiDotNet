@@ -461,12 +461,19 @@ internal static class MaskSetPredictionLoss
     /// The cross-entropy <c>CE_j = -sum_k W[k, j] log softmax_k(f_k . f_j / tau)</c> of every column <c>f_j</c> of
     /// <paramref name="f"/> <c>[D, S]</c> against the same-segment target <c>W[k, j] = (y^T y)[k, j] * inverse[j]</c>,
     /// recorded on the tape as one node. Forward and backward walk <see cref="SimilarityColumnBlock"/> columns at a
-    /// time through reused <c>[S, 256]</c> blocks (the similarity, the target), so a call allocates a few MB however
+    /// time through reused <c>[256, S]</c> blocks (the similarity, the target), so a call allocates a few MB however
     /// large S is. Each block's log-softmax is taken over its shifted logits, so the loss keeps its precision at any
     /// temperature. The backward recomputes each block's softmax <c>P</c>; the similarity gradient of column <c>j</c>
     /// is <c>g_j (P[:, j] w_j - W[:, j]) / tau</c> with <c>w_j = sum_k W[k, j]</c>, which adds <c>f B</c> to the
-    /// block's own columns and <c>B f_J^T</c> to the transposed gradient of every column.
+    /// block's own columns and <c>f_J B^T</c> to the gradient of every column.
     /// </summary>
+    /// <remarks>
+    /// Each block holds its columns as ROWS, <c>[n, S]</c> (the similarity is symmetric, so row <c>j</c> of the block is
+    /// column <c>j</c> of the similarity), and the softmax runs over the contiguous last axis. The earlier <c>[S, n]</c>
+    /// layout took the softmax over axis 0, a stride-256 walk of 4096 elements per column: a CI CPU-sampling trace of
+    /// one kMaX-DeepLab training test (#1622) put that forward log-softmax and backward softmax at 6.4 s of the 11.5 s
+    /// training step, against 1.2 s for all of this loss's matrix products.
+    /// </remarks>
     /// <param name="f">The sampled features <c>[D, S]</c>.</param>
     /// <param name="y">The sampled segment masks <c>[M, S]</c>, a constant of the loss.</param>
     /// <param name="inverse">The reciprocal of each column's clamped target total <c>[S]</c>, a constant of the loss.</param>
@@ -483,59 +490,62 @@ internal static class MaskSetPredictionLoss
         var engine = AiDotNetEngine.Current;
         var scale = MathHelper.GetNumericOperations<T>().FromDouble(1.0 / temperature);
         var masksByColumn = engine.TensorTranspose(y).Contiguous();                                           // [S, M]
+        var yRows = y.Contiguous();                                                                            // [M, S]
         Tensor<T> crossEntropy;
         using (new NoGradScope<T>())
         {
-            var rows = engine.TensorTranspose(f).Contiguous();                                                // [S, D]
+            var featureRows = engine.TensorTranspose(f).Contiguous();                                         // [S, D]
+            var features = f.Contiguous();                                                                     // [D, S]
             var parts = new List<Tensor<T>>();
             Tensor<T>? block = null, target = null;
             for (int start = 0; start < s; start += SimilarityColumnBlock)
             {
                 int n = Math.Min(SimilarityColumnBlock, s - start);
-                block = SimilarityBlock(engine, rows, f, start, n, scale, block);                           // [S, n]
-                target = TargetBlock(engine, masksByColumn, y, inverse, start, n, target);                  // [S, n]
-                engine.LogSoftmaxInto(block, block, 0);
+                block = SimilarityBlock(engine, featureRows, features, start, n, scale, block);              // [n, S]
+                target = TargetBlock(engine, masksByColumn, yRows, inverse, start, n, target);              // [n, S]
+                engine.LogSoftmaxInto(block, block, 1);
                 engine.TensorMultiplyInPlace(block, target);
-                parts.Add(engine.TensorNegate(engine.ReduceSum(block, new[] { 0 }, false)));
+                parts.Add(engine.TensorNegate(engine.ReduceSum(block, new[] { 1 }, false)));
             }
             crossEntropy = parts.Count == 1 ? parts[0] : engine.TensorConcatenate(parts.ToArray(), 0);
         }
 
         DifferentiableOps.RecordUnary("KMaXSimilarityCrossEntropy", crossEntropy, f, (gradOutput, inputs, _, _, eng, grads) =>
         {
-            var x = inputs[0];
-            var rows = eng.TensorTranspose(x).Contiguous();                                                   // [S, D]
-            var transposedGradient = new Tensor<T>(new[] { s, d });                                           // [S, D]
-            var contribution = new Tensor<T>(new[] { s, d });
-            var ownColumns = new List<Tensor<T>>();
+            var input = inputs[0];
+            var x = input.Contiguous();                                                                        // [D, S]
+            var featureRows = eng.TensorTranspose(x).Contiguous();                                            // [S, D]
+            var gradient = new Tensor<T>(new[] { d, s });                                                      // [D, S]
+            var contribution = new Tensor<T>(new[] { d, s });
+            var ownRows = new List<Tensor<T>>();
             Tensor<T>? block = null, target = null;
             for (int start = 0; start < s; start += SimilarityColumnBlock)
             {
                 int n = Math.Min(SimilarityColumnBlock, s - start);
-                block = SimilarityBlock(eng, rows, x, start, n, scale, block);                              // [S, n]
-                target = TargetBlock(eng, masksByColumn, y, inverse, start, n, target);                     // [S, n]
-                eng.SoftmaxInto(block, block, 0);
-                // B = P * (w_J g_J / tau) - W * (g_J / tau): rows of column weights scale every row of the block.
+                block = SimilarityBlock(eng, featureRows, x, start, n, scale, block);                       // [n, S]
+                target = TargetBlock(eng, masksByColumn, yRows, inverse, start, n, target);                 // [n, S]
+                eng.SoftmaxInto(block, block, 1);
+                // B^T = P * (w_J g_J / tau) - W * (g_J / tau): column weights scale every row of the block.
                 var scaledGradient = eng.Reshape(
-                    eng.TensorMultiplyScalar(eng.TensorSlice(gradOutput, new[] { start }, new[] { n }), scale), new[] { 1, n });
-                var targetTotals = eng.ReduceSum(target, new[] { 0 }, true);                                 // [1, n]
+                    eng.TensorMultiplyScalar(eng.TensorSlice(gradOutput, new[] { start }, new[] { n }), scale), new[] { n, 1 });
+                var targetTotals = eng.ReduceSum(target, new[] { 1 }, true);                                 // [n, 1]
                 eng.TensorBroadcastMultiplyInto(block, block, eng.TensorMultiply(targetTotals, scaledGradient));
                 eng.TensorBroadcastMultiplyInto(target, target, scaledGradient);
-                eng.TensorSubtractInPlace(block, target);
-                var columns = eng.TensorSlice(x, new[] { 0, start }, new[] { d, n });                       // [D, n]
-                eng.MatMulInto(contribution, block, eng.TensorTranspose(columns).Contiguous());             // [S, D]
-                eng.TensorAddInPlace(transposedGradient, contribution);
-                ownColumns.Add(eng.TensorMatMul(x, block));                                                   // [D, n]
+                eng.TensorSubtractInPlace(block, target);                                                     // B^T [n, S]
+                var columns = eng.TensorSlice(x, new[] { 0, start }, new[] { d, n }).Contiguous();          // f_J [D, n]
+                eng.MatMulInto(contribution, columns, block);                                                 // [D, S]
+                eng.TensorAddInPlace(gradient, contribution);
+                ownRows.Add(eng.TensorMatMul(block, featureRows));                                           // (f B)^T [n, D]
             }
 
-            var own = ownColumns.Count == 1 ? ownColumns[0] : eng.TensorConcatenate(ownColumns.ToArray(), 1);
-            DifferentiableOps.AccumulateGrad(grads, x, eng.TensorAdd(eng.TensorTranspose(transposedGradient), own), eng);
+            var own = ownRows.Count == 1 ? ownRows[0] : eng.TensorConcatenate(ownRows.ToArray(), 0);         // [S, D]
+            DifferentiableOps.AccumulateGrad(grads, input, eng.TensorAdd(gradient, eng.TensorTranspose(own)), eng);
         });
         return crossEntropy;
     }
 
     /// <summary>
-    /// The target columns <c>[start, start + n)</c>, <c>(y^T y_J) * inverse_J</c> <c>[S, n]</c>, written into
+    /// The target columns <c>[start, start + n)</c> as rows, <c>inverse_J * (y_J^T y)</c> <c>[n, S]</c>, written into
     /// <paramref name="reuse"/> when it has that shape.
     /// </summary>
     private static Tensor<T> TargetBlock<T>(
@@ -543,24 +553,24 @@ internal static class MaskSetPredictionLoss
         Tensor<T>? reuse)
     {
         int s = masksByColumn.Shape[0], m = masksByColumn.Shape[1];
-        var block = reuse is not null && reuse.Shape[0] == s && reuse.Shape[1] == n ? reuse : new Tensor<T>(new[] { s, n });
-        engine.MatMulInto(block, masksByColumn, engine.TensorSlice(y, new[] { 0, start }, new[] { m, n }).Contiguous());
+        var block = reuse is not null && reuse.Shape[0] == n && reuse.Shape[1] == s ? reuse : new Tensor<T>(new[] { n, s });
+        engine.MatMulInto(block, engine.TensorSlice(masksByColumn, new[] { start, 0 }, new[] { n, m }).Contiguous(), y);
         engine.TensorBroadcastMultiplyInto(block, block,
-            engine.Reshape(engine.TensorSlice(inverse, new[] { start }, new[] { n }), new[] { 1, n }));
+            engine.Reshape(engine.TensorSlice(inverse, new[] { start }, new[] { n }), new[] { n, 1 }));
         return block;
     }
 
     /// <summary>
-    /// The similarity columns <c>[start, start + n)</c> divided by tau, <c>[S, n]</c>, written into
-    /// <paramref name="reuse"/> when it has that shape.
+    /// The similarity columns <c>[start, start + n)</c> divided by tau, as rows <c>[n, S]</c> (the similarity is
+    /// symmetric), written into <paramref name="reuse"/> when it has that shape.
     /// </summary>
     private static Tensor<T> SimilarityBlock<T>(
-        AiDotNet.Tensors.Engines.IEngine engine, Tensor<T> rows, Tensor<T> f, int start, int n, T scale, Tensor<T>? reuse)
+        AiDotNet.Tensors.Engines.IEngine engine, Tensor<T> featureRows, Tensor<T> f, int start, int n, T scale, Tensor<T>? reuse)
     {
-        int s = rows.Shape[0], d = rows.Shape[1];
-        var block = reuse is not null && reuse.Shape[0] == s && reuse.Shape[1] == n ? reuse : new Tensor<T>(new[] { s, n });
-        var columns = engine.TensorMultiplyScalar(engine.TensorSlice(f, new[] { 0, start }, new[] { d, n }), scale); // [D, n]
-        engine.MatMulInto(block, rows, columns);
+        int s = featureRows.Shape[0], d = featureRows.Shape[1];
+        var block = reuse is not null && reuse.Shape[0] == n && reuse.Shape[1] == s ? reuse : new Tensor<T>(new[] { n, s });
+        var rows = engine.TensorMultiplyScalar(engine.TensorSlice(featureRows, new[] { start, 0 }, new[] { n, d }), scale); // [n, D]
+        engine.MatMulInto(block, rows, f);
         return block;
     }
 
