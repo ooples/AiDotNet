@@ -67,7 +67,7 @@ public partial class ResNet<T> : NeuralNetworkBase<T>, IDetectionBackbone<T>
     /// connected layer), producing the C2–C5 feature pyramid.
     /// </summary>
     public ResNet(ResNetBackboneOptions? options = null)
-        : base(DetectionBackboneArchitecture<T>.Create((options ??= new ResNetBackboneOptions()).InChannels),
+        : base(DetectionBackboneArchitecture<T>.Create((options ??= new ResNetBackboneOptions()).InChannels, options.Seed),
               new MeanSquaredErrorLoss<T>())
     {
         _variant = options.Variant;
