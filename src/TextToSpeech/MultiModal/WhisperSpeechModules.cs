@@ -85,15 +85,17 @@ internal sealed class WhisperSpeechAttention<T>
         if (!rope) return h;
         // Rotary: inv_freq 10000^(−2i/dk), angles position · inv_freq duplicated for both halves; x·cos + rotate_half(x)·sin.
         int half = dk / 2;
-        var cos = new Tensor<T>(new[] { 1, length, dk });
-        var sin = new Tensor<T>(new[] { 1, length, dk });
+        var cosValues = new double[length * dk];
+        var sinValues = new double[length * dk];
         for (int t = 0; t < length; t++)
             for (int i = 0; i < half; i++)
             {
                 double angle = positions[t] * (double)subsampling * (1.0 / Math.Pow(10000, 2.0 * i / dk));
-                cos[0, t, i] = cos[0, t, i + half] = NumOps.FromDouble(Math.Cos(angle));
-                sin[0, t, i] = sin[0, t, i + half] = NumOps.FromDouble(Math.Sin(angle));
+                cosValues[t * dk + i] = cosValues[t * dk + i + half] = Math.Cos(angle);
+                sinValues[t * dk + i] = sinValues[t * dk + i + half] = Math.Sin(angle);
             }
+        var cos = new Tensor<T>(ConversionsHelper.FromDoubles<T>(cosValues), new[] { 1, length, dk });
+        var sin = new Tensor<T>(ConversionsHelper.FromDoubles<T>(sinValues), new[] { 1, length, dk });
         var shape = h.Shape.ToArray();
         var first = _engine.TensorSlice(h, new[] { 0, 0, 0 }, new[] { _heads, length, half });
         var second = _engine.TensorSlice(h, new[] { 0, 0, half }, new[] { _heads, length, half });
@@ -139,11 +141,14 @@ internal sealed class WhisperSpeechAttention<T>
         if (causal)
         {
             // Key j is visible to the query at position p when j ≤ p (the cache's keys are positions 0 … keys − 1).
-            var mask = new Tensor<T>(new[] { 1, length, keys });
+            var maskValues = new T[length * keys];
             var blocked = NumOps.FromDouble(double.NegativeInfinity);
             for (int i = 0; i < length; i++)
-                for (int j = 0; j < keys; j++)
-                    if (j > queryPositions[i]) mask[0, i, j] = blocked;
+            {
+                int visible = Math.Max(0, Math.Min(keys, queryPositions[i] + 1));
+                maskValues.AsSpan(i * keys + visible, keys - visible).Fill(blocked);
+            }
+            var mask = new Tensor<T>(maskValues, new[] { 1, length, keys });
             scores = _engine.TensorAdd(scores, _engine.TensorBroadcastTo(mask, new[] { _heads, length, keys }));
         }
         var weights = _engine.Softmax(scores, axis: 2);
