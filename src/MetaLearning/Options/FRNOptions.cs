@@ -82,9 +82,6 @@ public class FRNOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOptions<
     /// <summary>Gets or sets the reconstruction regularization parameter (lambda).</summary>
     /// <value>Default is 0.01. Prevents degenerate reconstruction solutions.</value>
     public double ReconstructionLambda { get; set; } = 0.01;
-    /// <summary>Gets or sets the number of reconstruction components per class.</summary>
-    /// <value>Default is 5 (one per support example in 5-shot).</value>
-    public int NumComponents { get; set; } = 5;
     #endregion
 
     #region Constructors
@@ -105,7 +102,7 @@ public class FRNOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOptions<
         GradientClipThreshold = GradientClipThreshold, RandomSeed = RandomSeed, EvaluationTasks = EvaluationTasks,
         EvaluationFrequency = EvaluationFrequency, EnableCheckpointing = EnableCheckpointing,
         CheckpointFrequency = CheckpointFrequency, UseFirstOrder = UseFirstOrder,
-        ReconstructionLambda = ReconstructionLambda, NumComponents = NumComponents
+        ReconstructionLambda = ReconstructionLambda
     };
     #endregion
 }

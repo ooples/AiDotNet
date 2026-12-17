@@ -72,6 +72,55 @@ internal static class ClassifierOutputs<T>
         return flat;
     }
 
+    /// <summary>The number of examples (rows) in a learner input: a matrix's rows or a tensor's leading dimension.</summary>
+    /// <exception cref="NotSupportedException">The input is neither a matrix, a tensor nor a vector.</exception>
+    internal static int RowCount(object? input) => input switch
+    {
+        Matrix<T> matrix => matrix.Rows,
+        Tensor<T> tensor => tensor.Shape.Length == 0 ? 0 : tensor.Shape[0],
+        Vector<T> vector => vector.Length,
+        _ => throw new NotSupportedException(
+            $"Cannot count the examples of '{input?.GetType().Name ?? "null"}'. Use Matrix<T> or Tensor<T> inputs."),
+    };
+
+    /// <summary>
+    /// One class index per example for <paramref name="rows"/> examples. Labels arrive either as one index per row (a
+    /// vector, a <c>[rows]</c> or <c>[rows, 1]</c> tensor, a one-column matrix) or one-hot (<c>[rows, classes]</c>,
+    /// every entry 0 or 1 and exactly one 1 per row), which <c>MetaLearningTask</c> documents; a one-hot row becomes
+    /// the index of its active column.
+    /// </summary>
+    /// <exception cref="ArgumentException">
+    /// The labels are neither one index per row nor one-hot rows for <paramref name="rows"/> examples, or an index is
+    /// not a whole non-negative number.
+    /// </exception>
+    internal static int[] ClassIds(object? labels, int rows, string parameterName = "labels")
+    {
+        var flat = FlatLabels(labels);
+        var engine = AiDotNetEngine.Current;
+        if (flat.Length == rows)
+        {
+            ValidateLabels(flat, int.MaxValue);
+            return engine.TensorRound(flat).Cast<int>().ToArray();
+        }
+
+        if (rows > 0 && flat.Length % rows == 0)
+        {
+            int classes = flat.Length / rows;
+            var table = flat.Cast<double>().Reshape(rows, classes);
+            var isZero = engine.TensorEquals(table, 0.0);
+            var isOne = engine.TensorEquals(table, 1.0);
+            bool binary = engine.TensorSum(engine.TensorAdd(isZero, isOne)) == flat.Length;
+            var ones = engine.ReduceSum(isOne, new[] { 1 }, keepDims: false);
+            bool oneActivePerRow = binary && engine.TensorMinValue(ones) == 1.0 && engine.TensorMaxValue(ones) == 1.0;
+            if (oneActivePerRow)
+                return engine.TensorArgMax(table, 1).ToArray();
+        }
+
+        throw new ArgumentException(
+            $"{flat.Length} label values do not describe {rows} examples: give one class index per example or one "
+            + "one-hot row per example.", parameterName);
+    }
+
     /// <summary>The labels as one <c>[rows]</c> tensor, not yet validated.</summary>
     private static Tensor<T> FlatLabels(object? labels)
     {
