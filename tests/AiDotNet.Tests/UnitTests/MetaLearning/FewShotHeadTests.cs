@@ -336,6 +336,103 @@ public class FewShotHeadTests
         Assert.True(up[0] > up[1] && down[1] > down[0], $"up {up[0]},{up[1]} down {down[0]},{down[1]}");
     }
 
+    [Fact]
+    [Trait("category", "unit")]
+    public void FRN_reconstructs_each_spatial_descriptor_of_the_query()
+    {
+        // Two locations of two channels per example. Class 0's descriptors span the plane, class 1's only the (1, 1)
+        // direction. The query's descriptors (1, 0) and (0, 1) are reconstructed exactly by class 0 only; pooled into one
+        // location they would both be multiples of (1, 1) and the classes would tie.
+        var embeddings = Rows(2, 4, 1, 0, 0, 1, 1, 1, 2, 2);
+        int[] labels = { 0, 1 };
+        var support = new FewShotSupport<double>(embeddings, labels, PrototypeEpisode<double>.Build(labels, Array.Empty<int>()), new[] { 2, 2 });
+        Assert.Equal(2, support.LocationsPerExample);
+        var scores = FewShotHeads<double>.ReconstructionDistance(support, Rows(1, 4, 1, 0, 0, 1), 0.01, 1.0);
+        Assert.True(scores[0, 0] > scores[0, 1] + 0.4, $"class 0 {scores[0, 0]}, class 1 {scores[0, 1]}");
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void SimpleShot_CL2N_mean_is_frozen_at_adaptation()
+    {
+        // CL2N centres on the support mean, fixed when the model adapts: a query's scores do not depend on which other
+        // queries are predicted with it.
+        var learner = new SimpleShotAlgorithm<double, Matrix<double>, Tensor<double>>(
+            new SimpleShotOptions<double, Matrix<double>, Tensor<double>>(Identity()) { NormalizationType = "CL2N" });
+        var head = Assert.IsType<FewShotHeadModel<double, Matrix<double>, Tensor<double>>>(learner.Adapt(Task(Labels)));
+        var all = head.Logits(new Matrix<double>(QueryX));
+        var alone = head.Logits(new Matrix<double>(new[,] { { QueryX[0, 0], QueryX[0, 1], QueryX[0, 2] } }));
+        for (int c = 0; c < 3; c++) Assert.Equal(all[0, c], alone[0, c], 12);
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void Head_training_rejects_labels_that_do_not_match_the_rows()
+    {
+        var learner = new SimpleShotAlgorithm<double, Matrix<double>, Tensor<double>>(
+            new SimpleShotOptions<double, Matrix<double>, Tensor<double>>(TapeIdentity()));
+        var task = Task(Labels);
+        task.SupportSetY = new Tensor<double>(new[] { 5 }, new Vector<double>(new double[] { 0, 0, 1, 1, 2 }));
+        Assert.Throws<ArgumentException>(() => learner.MetaTrain(new TaskBatch<double, Matrix<double>, Tensor<double>>(new[] { task })));
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void Head_training_uses_the_configured_loss()
+    {
+        double Loss(AiDotNet.Interfaces.ILossFunction<double>? loss)
+        {
+            var learner = new SimpleShotAlgorithm<double, Matrix<double>, Tensor<double>>(
+                new SimpleShotOptions<double, Matrix<double>, Tensor<double>>(TapeIdentity()) { LossFunction = loss });
+            return learner.MetaTrain(new TaskBatch<double, Matrix<double>, Tensor<double>>(new[] { Task(Labels) }));
+        }
+
+        double crossEntropy = Loss(new AiDotNet.LossFunctions.CrossEntropyWithLogitsLoss<double>());
+        double squared = Loss(new AiDotNet.LossFunctions.MeanSquaredErrorLoss<double>());
+        Assert.True(Math.Abs(crossEntropy - squared) > 1e-9, $"the configured loss is ignored: {crossEntropy} vs {squared}");
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void EPNet_accepts_one_hot_targets()
+    {
+        // One-hot rows describe the same episode as class indices, so meta-training gives the same loss.
+        double Loss(Func<double[], Tensor<double>> encode)
+        {
+            var learner = new EPNetAlgorithm<double, Matrix<double>, Tensor<double>>(
+                new EPNetOptions<double, Matrix<double>, Tensor<double>>(TapeIdentity()) { NumNeighbors = 2 });
+            var task = Task(Labels);
+            task.SupportSetY = encode(Labels);
+            task.QuerySetY = encode(new double[] { 0, 1, 2, 0, 1, 2 });
+            return learner.MetaTrain(new TaskBatch<double, Matrix<double>, Tensor<double>>(new[] { task }));
+        }
+
+        double indices = Loss(l => new Tensor<double>(new[] { l.Length }, new Vector<double>(l)));
+        double oneHot = Loss(l => new Tensor<double>(new[] { l.Length, 3 },
+            new Vector<double>(l.SelectMany(c => Enumerable.Range(0, 3).Select(k => k == (int)c ? 1.0 : 0.0)).ToArray())));
+        Assert.Equal(indices, oneHot, 10);
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void Predicted_class_vectors_are_scored_row_by_row()
+    {
+        // A Vector output carries one predicted class per row; the loss is the fraction of rows predicted wrongly.
+        var predicted = new Vector<double>(new double[] { 0, 1, 2, 2 });
+        var expected = new Vector<double>(new double[] { 0, 1, 1, 2 });
+        double loss = ClassifierOutputs<double>.ProbabilityLoss(new AiDotNet.LossFunctions.CrossEntropyWithLogitsLoss<double>(), predicted, expected);
+        Assert.Equal(0.25, loss, 12);
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void OpenMAML_reports_no_modulation_it_does_not_apply()
+    {
+        var model = new LinearVectorModel(3);
+        var adapted = new OpenMAMLModel<double, Matrix<double>, Vector<double>>(model, model.GetParameters(), null);
+        Assert.Null(adapted.ParameterModulationFactors);
+    }
+
     public static TheoryData<string> HeadAlgorithms() => new() { "MetaBaseline", "LaplacianShot", "TIM", "PTMAP", "FRN" };
 
     private static IMetaLearner<double, Matrix<double>, Tensor<double>> Create(string name) => name switch
