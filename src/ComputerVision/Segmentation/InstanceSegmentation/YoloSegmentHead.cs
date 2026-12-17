@@ -118,7 +118,7 @@ internal sealed class YoloSegmentHead<T>
             layers.AddRange(_semantic);
         }
         _protoCv1 = new YoloConv<T>(prototypeWidth, 3);
-        _protoUpsample = new DeconvolutionalLayer<T>(prototypeWidth, 2, 2, 0, new IdentityActivation<T>());
+        _protoUpsample = new DeconvolutionalLayer<T>(prototypeWidth, 2, 2, 0, (IActivationFunction<T>)new IdentityActivation<T>());
         _protoCv2 = new YoloConv<T>(prototypeWidth, 3);
         _protoCv3 = new YoloConv<T>(numMasks, 1);
         layers.Add(_protoCv1);

@@ -168,6 +168,9 @@ internal partial class A2C2fBlock<T> : LayerBase<T>, IShapeContract
     private readonly int _depth;
     private readonly bool _areaAttention;
     private readonly int _blocksPerStage;
+    private readonly int _area;
+    private readonly bool _residual;
+    private readonly double _mlpRatio;
     private readonly YoloConv<T> _cv1;
     private readonly List<LayerBase<T>> _blocks;
     private readonly YoloConv<T> _cv2;
@@ -187,6 +190,9 @@ internal partial class A2C2fBlock<T> : LayerBase<T>, IShapeContract
         _depth = Math.Max(1, depth);
         _areaAttention = areaAttention;
         _blocksPerStage = areaAttention ? 2 : 1;
+        _area = area;
+        _residual = residual;
+        _mlpRatio = mlpRatio;
         _cv1 = new YoloConv<T>(Math.Max(1, hidden));
         _blocks = new List<LayerBase<T>>();
         for (int i = 0; i < _depth; i++)

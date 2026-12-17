@@ -109,7 +109,8 @@ public partial class C3k2Block<T> : LayerBase<T>, IShapeContract
     private readonly YoloConv<T> _cv1a;
     private readonly YoloConv<T> _cv1b;
     private readonly List<LayerBase<T>> _blocks;
-    private readonly List<PSABlock<T>> _attention;
+    private readonly bool _attention;
+    private readonly List<PSABlock<T>> _attentionBlocks;
     private readonly YoloConv<T> _cv2;
 
     /// <summary>Creates the block.</summary>
@@ -135,7 +136,8 @@ public partial class C3k2Block<T> : LayerBase<T>, IShapeContract
             // default e = 0.5; only C2f and C3k pass e = 1.0. YoloBottleneck defaults to 1.0 (the C2f case).
             .Select(_ => c3k && !attention ? (LayerBase<T>)new C3kBlock<T>(hidden, 2, shortcut) : new YoloBottleneck<T>(hidden, shortcut, expansion: 0.5))
             .ToList();
-        _attention = attention
+        _attention = attention;
+        _attentionBlocks = attention
             ? _blocks.Select(_ => new PSABlock<T>(hidden, Math.Max(1, hidden / 64))).ToList()
             : new List<PSABlock<T>>();
         _cv2 = new YoloConv<T>(outChannels);
@@ -147,7 +149,7 @@ public partial class C3k2Block<T> : LayerBase<T>, IShapeContract
         for (int i = 0; i < _blocks.Count; i++)
         {
             yield return _blocks[i];
-            if (_attention.Count > 0) yield return _attention[i];
+            if (_attentionBlocks.Count > 0) yield return _attentionBlocks[i];
         }
         yield return _cv2;
     }
@@ -175,7 +177,7 @@ public partial class C3k2Block<T> : LayerBase<T>, IShapeContract
         for (int i = 0; i < _blocks.Count; i++)
         {
             var y = _blocks[i].Forward(parts[^1]);
-            parts.Add(_attention.Count > 0 ? _attention[i].Forward(y) : y);
+            parts.Add(_attentionBlocks.Count > 0 ? _attentionBlocks[i].Forward(y) : y);
         }
         return _cv2.Forward(AiDotNetEngine.Current.TensorConcatenate(parts.ToArray(), axis: 1));
     }
@@ -198,14 +200,14 @@ public partial class C3k2Block<T> : LayerBase<T>, IShapeContract
         for (int i = 0; i < _blocks.Count; i++)
         {
             // The attention variant is Sequential(Bottleneck, PSABlock): its children are m.i.0 and m.i.1.
-            string name = _attention.Count > 0 ? $"{prefix}.m.{i}.0" : $"{prefix}.m.{i}";
+            string name = _attentionBlocks.Count > 0 ? $"{prefix}.m.{i}.0" : $"{prefix}.m.{i}";
             switch (_blocks[i])
             {
                 case C3kBlock<T> c3k: c3k.LoadTorchWeights(source, name); break;
                 case YoloBottleneck<T> bottleneck: bottleneck.LoadTorchWeights(source, name); break;
                 default: throw new InvalidOperationException($"C3k2 holds an unexpected {_blocks[i].GetType().Name}.");
             }
-            if (_attention.Count > 0) _attention[i].LoadTorchWeights(source, $"{prefix}.m.{i}.1");
+            if (_attentionBlocks.Count > 0) _attentionBlocks[i].LoadTorchWeights(source, $"{prefix}.m.{i}.1");
         }
         _cv2.LoadTorchWeights(source, prefix + ".cv2");
     }

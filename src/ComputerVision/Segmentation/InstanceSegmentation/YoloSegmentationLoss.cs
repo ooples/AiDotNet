@@ -571,8 +571,8 @@ internal sealed class YoloSegmentationLoss<T>
             interX[p] = Math.Min(h3, t3) - Math.Max(h1, t1) > 0 ? 1 : 0;
             interY[p] = Math.Min(h4, t4) - Math.Max(h2, t2) > 0 ? 1 : 0;
             double w1 = h3 - h1, hh1 = h4 - h2 + IouEpsilon, w2 = t3 - t1, hh2 = t4 - t2 + IouEpsilon;
-            double inter = Math.Max(Math.Min(h3, t3) - Math.Max(h1, t1), 0) * Math.Max(Math.Min(h4, t4) - Math.Max(h2, t2), 0);
-            double iou = inter / (w1 * hh1 + w2 * hh2 - inter + IouEpsilon);
+            double overlap = Math.Max(Math.Min(h3, t3) - Math.Max(h1, t1), 0) * Math.Max(Math.Min(h4, t4) - Math.Max(h2, t2), 0);
+            double iou = overlap / (w1 * hh1 + w2 * hh2 - overlap + IouEpsilon);
             double angle = Math.Atan(w2 / hh2) - Math.Atan(w1 / hh1);
             double v = 4 / (Math.PI * Math.PI) * angle * angle;
             alpha[p] = v / (v - iou + (1 + IouEpsilon));

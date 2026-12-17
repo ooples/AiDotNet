@@ -288,6 +288,7 @@ public partial class SPPFLayer<T> : LayerBase<T>, IShapeContract
     private readonly YoloConv<T> _cv1;
     private readonly YoloConv<T> _cv2;
     private readonly int _poolSize;
+    private readonly bool _activateReduction;
     private readonly bool _shortcut;
 
     /// <summary>Creates an SPPF from <paramref name="inChannels"/> to <paramref name="outChannels"/>.</summary>
@@ -308,6 +309,7 @@ public partial class SPPFLayer<T> : LayerBase<T>, IShapeContract
         _cv1 = new YoloConv<T>(Math.Max(1, inChannels / 2), act: activateReduction);
         _cv2 = new YoloConv<T>(outChannels);
         _poolSize = poolSize;
+        _activateReduction = activateReduction;
         _shortcut = shortcut && inChannels == outChannels;
     }
 
