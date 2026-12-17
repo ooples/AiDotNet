@@ -28882,3 +28882,13 @@ AiDotNet.Onnx.OnnxExportOptions.ModelVersion.get -> long
 AiDotNet.Onnx.OnnxExportOptions.ModelVersion.init -> void
 AiDotNet.Onnx.OnnxModelMetadata.ModelCard.get -> AiDotNet.Helpers.ModelFileMetadata!
 AiDotNet.Onnx.OnnxModelMetadata.ModelCard.init -> void
+override AiDotNet.NeuralNetworks.GloVe<T>.ValidateLossFunctionOverride(AiDotNet.Interfaces.ILossFunction<T>! lossFunction) -> void
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV5Layer<T>.OnRandomSeedAssigned() -> void
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV6Layer<T>.OnRandomSeedAssigned() -> void
+override AiDotNet.NeuralNetworks.SyntheticData.REaLTabFormerGenerator<T>.Dispose(bool disposing) -> void
+override AiDotNet.NeuralNetworks.Tasks.Graph.GraphClassificationModel<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+static AiDotNet.TransferLearning.Algorithms.TransferLearningBase<T, TInput, TOutput>.SourceInputWidth(object! sourceModel, int? sourceDataColumns = null) -> int
+override AiDotNet.MetaLearning.Algorithms.SNAILAlgorithm<T, TInput, TOutput>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+*REMOVED*override AiDotNet.MetaLearning.Algorithms.NeuralProcessBase<T, TInput, TOutput>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+*REMOVED*AiDotNet.MetaLearning.Options.R2D2Options<T, TInput, TOutput>.EmbeddingDimension.get -> int
+*REMOVED*AiDotNet.MetaLearning.Options.R2D2Options<T, TInput, TOutput>.EmbeddingDimension.set -> void

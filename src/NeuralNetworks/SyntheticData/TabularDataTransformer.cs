@@ -335,13 +335,15 @@ public class TabularDataTransformer<T> : IModelSerializer
 
         int continuousCount = reader.ReadInt32();
         var fittedDiscrete = new bool?[continuousCount];
+        T zero = NumOps.Zero;
+        var comparer = EqualityComparer<T>.Default;
         for (int i = 0; i < continuousCount; i++)
         {
             var means = Tensor<T>.FromVector(AuxLayerSerialization.ReadElements<T>(reader));
             var stds = Tensor<T>.FromVector(AuxLayerSerialization.ReadElements<T>(reader));
             var weights = Tensor<T>.FromVector(AuxLayerSerialization.ReadElements<T>(reader));
             var bounds = AuxLayerSerialization.ReadElements<T>(reader).ToArray();
-            if (bounds.Length >= 3) fittedDiscrete[i] = !NumOps.Equals(bounds[2], NumOps.Zero);
+            if (bounds.Length >= 3) fittedDiscrete[i] = !comparer.Equals(bounds[2], zero);
             _continuousColumnInfos.Add(new VGMColumnInfo(means, stds, weights, fittedDiscrete[i] ?? false, bounds[0], bounds[1]));
         }
 
