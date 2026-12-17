@@ -67,9 +67,11 @@ internal sealed class SpeechBrainXVector<T>
     {
         var features = Features(wave);
         int frames = features.GetLength(0);
-        var x = new Tensor<T>(new[] { 1, _c.Mels, frames });
+        int mels = _c.Mels;
+        var channelMajor = new double[mels * frames];
         for (int f = 0; f < frames; f++)
-            for (int m = 0; m < _c.Mels; m++) x[0, m, f] = NumOps.FromDouble(features[f, m]);
+            for (int m = 0; m < mels; m++) channelMajor[m * frames + f] = features[f, m];
+        var x = new Tensor<T>(ConversionsHelper.FromDoubles<T>(channelMajor), new[] { 1, mels, frames });
         for (int i = 0; i < Blocks.Count; i++)
         {
             var (conv, norm) = Blocks[i];
@@ -91,8 +93,9 @@ internal sealed class SpeechBrainXVector<T>
             double lo = g.Min();
             var shifted = g.Select(v => v - lo).ToArray();
             double hi = shifted.Max();
-            var offset = new Tensor<T>(new[] { c });
-            for (int i = 0; i < c; i++) offset[i] = NumOps.FromDouble(1e-5 * ((1 - 9) * (shifted[i] / hi) + 9));
+            var offsetValues = new double[c];
+            for (int i = 0; i < c; i++) offsetValues[i] = 1e-5 * ((1 - 9) * (shifted[i] / hi) + 9);
+            var offset = new Tensor<T>(ConversionsHelper.FromDoubles<T>(offsetValues), new[] { c });
             mean = _engine.TensorAdd(mean, offset);
         }
         std = _engine.TensorAddScalar(std, NumOps.FromDouble(1e-5));
