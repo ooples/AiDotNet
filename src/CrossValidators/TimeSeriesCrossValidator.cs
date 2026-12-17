@@ -62,6 +62,7 @@ public class TimeSeriesCrossValidator<T, TInput, TOutput> : CrossValidatorBase<T
     /// <param name="validationSize">The size of the validation set.</param>
     /// <param name="step">The step size for expanding the training set.</param>
     /// <param name="options">The options for cross-validation. If null, default options are used.</param>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="step"/> is not positive.</exception>
     /// <remarks>
     /// <para>
     /// This constructor initializes the TimeSeriesCrossValidator with the provided parameters and options.
@@ -79,6 +80,12 @@ public class TimeSeriesCrossValidator<T, TInput, TOutput> : CrossValidatorBase<T
     public TimeSeriesCrossValidator(int initialTrainSize, int validationSize, int step, CrossValidationOptions? options = null)
         : base(options ?? new())
     {
+        // A step of 0 (or less) never advances the training window, so fold enumeration would never end.
+        if (step <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(step), step, "The step must be positive.");
+        }
+
         _initialTrainSize = initialTrainSize;
         _validationSize = validationSize;
         _step = step;
@@ -148,7 +155,7 @@ public class TimeSeriesCrossValidator<T, TInput, TOutput> : CrossValidatorBase<T
     {
         int totalSamples = InputHelper<T, TInput>.GetBatchSize(X);
 
-        for (int trainEnd = _initialTrainSize; trainEnd < totalSamples - _validationSize; trainEnd += _step)
+        for (int trainEnd = _initialTrainSize; trainEnd <= totalSamples - _validationSize; trainEnd += _step)
         {
             int[] trainIndices = [.. Enumerable.Range(0, trainEnd)];
             int[] validationIndices = [.. Enumerable.Range(trainEnd, _validationSize)];

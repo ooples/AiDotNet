@@ -242,8 +242,10 @@ public partial class RandomForestClassifier<T> : EnsembleClassifierBase<T>, ITre
         var trees = new FlatDecisionTree<T>[Estimators.Count];
         for (int t = 0; t < trees.Length; t++)
         {
-            // A tree of another type (or not yet trained) takes the general path, which reports it.
+            // A tree of another type (or not yet trained) takes the general path, which reports it, as does a tree
+            // whose bootstrap missed a class (its leaves have fewer columns; the general path aligns them).
             if (Estimators[t].GetType() != typeof(DecisionTreeClassifier<T>)
+                || Estimators[t].ClassLabels?.Length != NumClasses
                 || ((DecisionTreeClassifier<T>)Estimators[t]).Flatten() is not { } flat)
             {
                 return base.PredictProbabilities(input);

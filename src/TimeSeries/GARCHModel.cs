@@ -1089,10 +1089,14 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
             "use Predict with the times to forecast, or a mean model derived from TimeSeriesModelBase.");
     }
 
+    // Predict(history, horizon) is Forecast(history, horizon): PredictSingle does not take a history (it takes the mean model's input),
+    // so the generic recursion, which hands PredictSingle the history, is not this model's history prediction.
+    private protected override bool LookbackPredictIsForecast => true;
+
     /// <summary>
     /// Predicts a single value based on the input vector.
     /// </summary>
-    /// <param name="input">The input vector containing features for the prediction.</param>
+    /// <param name="input">The input of the mean model's own <c>PredictSingle</c>, in the layout that model documents (for the default ARIMA mean model, recent values of the series, newest first). The returned value is the conditional mean.</param>
     /// <returns>The predicted value for the given input.</returns>
     /// <remarks>
     /// <para>

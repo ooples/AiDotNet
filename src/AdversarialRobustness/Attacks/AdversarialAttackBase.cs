@@ -417,6 +417,37 @@ public abstract partial class AdversarialAttackBase<T, TInput, TOutput> : IAdver
     }
 
     /// <summary>
+    /// The label a loss-gradient attack differentiates against: the true label for an untargeted attack, or for a
+    /// targeted one the one-hot vector of <see cref="AdversarialAttackOptions{T}.TargetClass"/> with the length of
+    /// the model output (Kurakin et al. 2016; cleverhans fast_gradient_method(y=target, targeted=True)).
+    /// </summary>
+    /// <remarks>
+    /// A targeted attack descends the loss against the target, so the caller steps along -sign(gradient) (or
+    /// -gradient / ||gradient||_2). Descending the loss against the true label instead moves the input toward the
+    /// true class, the opposite of the attack.
+    /// </remarks>
+    private protected Vector<T> AttackLabel(Vector<T> trueLabel)
+    {
+        if (!Options.IsTargeted)
+        {
+            return trueLabel;
+        }
+
+        int classCount = trueLabel.Length;
+        if (Options.TargetClass < 0 || Options.TargetClass >= classCount)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(AdversarialAttackOptions<T>.TargetClass),
+                Options.TargetClass,
+                $"The target class must be a class index of the model output, in [0, {classCount}).");
+        }
+
+        var target = new Vector<T>(classCount);
+        target[Options.TargetClass] = NumOps.One;
+        return target;
+    }
+
+    /// <summary>
     /// Index of the largest entry (first one on ties), or 0 for an empty vector.
     /// </summary>
     protected int ArgMaxIndex(Vector<T> values)

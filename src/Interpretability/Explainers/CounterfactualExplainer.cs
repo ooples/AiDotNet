@@ -173,6 +173,12 @@ public class CounterfactualExplainer<T> : ILocalExplainer<T, CounterfactualExpla
         CounterfactualExplanation<T>? bestResult = null;
         double bestDistance = double.MaxValue;
 
+        // The closest failed attempt across restarts: the one whose prediction got furthest toward the target, then
+        // the nearest to the instance. It is returned, marked invalid, when no restart reaches the target.
+        T[]? bestAttempt = null;
+        double bestAttemptProgress = double.NegativeInfinity, bestAttemptDistance = double.MaxValue;
+        bool targetIsHigh = targetValue >= _targetThreshold;
+
         // Try multiple random restarts with different feature subsets
         int numRestarts = Math.Min(10, (int)Math.Pow(2, Math.Min(_numFeatures, 5)));
 
@@ -186,6 +192,7 @@ public class CounterfactualExplainer<T> : ILocalExplainer<T, CounterfactualExpla
             var mutableFeatures = SelectMutableFeatures(rand);
 
             // Optimization loop
+            bool reached = false;
             for (int iter = 0; iter < _maxIterations; iter++)
             {
                 var cfMatrix = CreateSingleRowMatrix(new Vector<T>(counterfactual));
@@ -202,48 +209,79 @@ public class CounterfactualExplainer<T> : ILocalExplainer<T, CounterfactualExpla
                     if (distance < bestDistance)
                     {
                         bestDistance = distance;
-                        bestResult = CreateExplanation(instance, new Vector<T>(counterfactual), originalPred, new Vector<T>(new[] { currentPred }));
+                        bestResult = CreateExplanation(instance, new Vector<T>(counterfactual), originalPred,
+                            new Vector<T>(new[] { currentPred }), isValid: true);
                     }
+                    reached = true;
                     break;
                 }
 
-                // Gradient-free optimization: try small perturbations
+                // Gradient-free coordinate search: step each feature both ways and keep the direction that moves the
+                // prediction toward the target. The direction has to come from the feature's effect, not from the
+                // target class alone: a feature with a negative effect must decrease to raise the prediction.
                 foreach (int f in mutableFeatures)
                 {
                     double originalVal = NumOps.ToDouble(counterfactual[f]);
-
-                    // Try positive perturbation
                     double delta = _stepSize * (1 + rand.NextDouble());
-                    double newVal = originalVal + delta * (targetValue >= _targetThreshold ? 1 : -1);
-                    newVal = ClipToRange(newVal, f);
+                    double bestVal = originalVal, bestValue = currentValue, bestImprovement = 0;
 
-                    counterfactual[f] = NumOps.FromDouble(newVal);
-                    var testMatrix = CreateSingleRowMatrix(new Vector<T>(counterfactual));
-                    var testPred = _predictFunction(testMatrix)[0];
-                    double testValue = NumOps.ToDouble(testPred);
-
-                    // Check if this moves us closer to target
-                    double improvement = (targetValue >= _targetThreshold)
-                        ? testValue - currentValue
-                        : currentValue - testValue;
-
-                    if (improvement <= 0)
+                    foreach (int direction in new[] { 1, -1 })
                     {
-                        // Revert if no improvement
-                        counterfactual[f] = NumOps.FromDouble(originalVal);
+                        double newVal = ClipToRange(originalVal + direction * delta, f);
+                        counterfactual[f] = NumOps.FromDouble(newVal);
+
+                        var testMatrix = CreateSingleRowMatrix(new Vector<T>(counterfactual));
+                        double testValue = NumOps.ToDouble(_predictFunction(testMatrix)[0]);
+
+                        // Check if this moves us closer to target
+                        double improvement = (targetValue >= _targetThreshold)
+                            ? testValue - currentValue
+                            : currentValue - testValue;
+
+                        if (improvement > bestImprovement)
+                        {
+                            bestImprovement = improvement;
+                            bestVal = newVal;
+                            bestValue = testValue;
+                        }
                     }
+
+                    // Keep the better step, or revert when neither direction helps.
+                    counterfactual[f] = NumOps.FromDouble(bestVal);
+                    currentValue = bestValue;
+
+                    // Stop as soon as this coordinate reaches the target, so no further feature is changed than needed.
+                    if (ReachesTarget(targetValue, currentValue))
+                    {
+                        RecordIfCloser(instance, counterfactual, originalPred, ref bestDistance, ref bestResult);
+                        reached = true;
+                        break;
+                    }
+                }
+
+                if (reached) break;
+            }
+
+            if (!reached && bestResult is null)
+            {
+                double finalValue = PredictFirstOutput(counterfactual);
+                double progress = targetIsHigh ? finalValue : -finalValue;
+                double distance = ComputeDistance(instance, new Vector<T>(counterfactual));
+                if (progress > bestAttemptProgress || (progress == bestAttemptProgress && distance < bestAttemptDistance))
+                {
+                    bestAttemptProgress = progress;
+                    bestAttemptDistance = distance;
+                    bestAttempt = (T[])counterfactual.Clone();
                 }
             }
         }
 
-        // If no counterfactual found, return best attempt
-        if (bestResult == null)
-        {
-            bestResult = CreateExplanation(instance, new Vector<T>(counterfactual),
-                originalPred, _predictFunction(CreateSingleRowMatrix(new Vector<T>(counterfactual))));
-        }
+        if (bestResult is not null) return bestResult;
 
-        return bestResult;
+        // No restart flipped the prediction: return the closest attempt, marked invalid.
+        var attempt = new Vector<T>(bestAttempt ?? counterfactual);
+        return CreateExplanation(instance, attempt, originalPred,
+            _predictFunction(CreateSingleRowMatrix(attempt)), isValid: false);
     }
 
     /// <inheritdoc/>
@@ -305,7 +343,8 @@ public class CounterfactualExplainer<T> : ILocalExplainer<T, CounterfactualExpla
         Vector<T> original,
         Vector<T> counterfactual,
         Vector<T> originalPred,
-        Vector<T> counterfactualPred)
+        Vector<T> counterfactualPred,
+        bool isValid)
     {
         // Features whose value moved by more than 1e-6, with the signed change.
         var engine = AiDotNetEngine.Current;
@@ -324,8 +363,32 @@ public class CounterfactualExplainer<T> : ILocalExplainer<T, CounterfactualExpla
             CounterfactualPrediction = Tensor<T>.FromVector(counterfactualPred, new[] { counterfactualPred.Length }),
             FeatureChanges = featureChanges,
             Distance = VectorHelper.EuclideanDistance(original, counterfactual),
-            MaxChanges = _maxChanges
+            MaxChanges = _maxChanges,
+            IsValid = isValid
         };
+    }
+
+    /// <summary>Whether a prediction is on the target's side of the threshold.</summary>
+    private bool ReachesTarget(double targetValue, double value)
+        => targetValue >= _targetThreshold ? value >= _targetThreshold : value < _targetThreshold;
+
+    /// <summary>Records <paramref name="counterfactual"/> as the valid result when it is nearer the instance than the best so far.</summary>
+    private void RecordIfCloser(Vector<T> instance, T[] counterfactual, Vector<T> originalPred,
+        ref double bestDistance, ref CounterfactualExplanation<T>? bestResult)
+    {
+        var candidate = new Vector<T>((T[])counterfactual.Clone());
+        double distance = ComputeDistance(instance, candidate);
+        if (distance >= bestDistance) return;
+        bestDistance = distance;
+        bestResult = CreateExplanation(instance, candidate, originalPred,
+            _predictFunction(CreateSingleRowMatrix(candidate)), isValid: true);
+    }
+
+    /// <summary>The first output of the model for a single input row.</summary>
+    private double PredictFirstOutput(T[] row)
+    {
+        var prediction = _predictFunction(CreateSingleRowMatrix(new Vector<T>(row)));
+        return NumOps.ToDouble(prediction[0]);
     }
 
     private Matrix<T> CreateSingleRowMatrix(Vector<T> row)

@@ -13,9 +13,10 @@ namespace AiDotNet.NeuralNetworks.Layers;
 /// between query position i and key position j is: bias[h, i, j] = -slope_h * |i - j|.
 /// </para>
 /// <para>
-/// Per-head slopes follow a geometric sequence: slope_h = 2^(-8/numHeads * (h+1)).
-/// This ensures different heads attend at different distance scales, from very local
-/// to broader context.
+/// Per-head slopes follow a geometric sequence: slope_h = 2^(-8/numHeads * (h+1)) when numHeads is a power of two.
+/// For other head counts the slopes of the largest power of two c &lt;= numHeads are followed by every other slope
+/// of 2c, as in the paper and the Hugging Face BLOOM/MPT/Falcon <c>build_alibi_tensor</c>. This ensures
+/// different heads attend at different distance scales, from very local to broader context.
 /// </para>
 /// <para><b>For Beginners:</b> ALiBi is a simple way to encode position in attention.
 ///
@@ -64,7 +65,7 @@ public partial class ALiBiPositionalBiasLayer<T> : LayerBase<T>, IShapeContract
     private readonly int _maxSequenceLength;
 
     /// <summary>
-    /// Pre-computed per-head slopes: slope_h = 2^(-8/numHeads * (h+1)).
+    /// Pre-computed per-head slopes (see <see cref="AlibiSlopeHelper.ComputeSlopes"/>).
     /// Shape: [numHeads].
     /// </summary>
     private readonly Tensor<T> _slopes;
@@ -108,13 +109,11 @@ public partial class ALiBiPositionalBiasLayer<T> : LayerBase<T>, IShapeContract
         _numHeads = numHeads;
         _maxSequenceLength = maxSequenceLength;
 
-        // Compute per-head slopes: slope_h = 2^(-8/numHeads * (h+1))
-        // Evaluated as a power of two in double and rounded once to T, so the slopes are the exact
-        // powers of two of the paper (an exp of an arange in T drifts, and in Half rounds the exponent).
-        var exponents = Engine.TensorMultiplyScalar(Engine.TensorArange<double>(1, numHeads + 1), -8.0 / numHeads);
-        var twos = new Tensor<double>(new[] { numHeads });
-        twos.Fill(2.0);
-        _slopes = Engine.TensorPower(twos, exponents).Cast<T>();
+        // Per-head slopes of Press et al.: the geometric sequence 2^(-8(h+1)/n) when n is a power of two, otherwise
+        // the slopes of the largest power of two c <= n followed by every other slope of 2c (build_alibi_tensor).
+        // Evaluated in double and rounded once to T, so the slopes are the exact powers of two of the paper.
+        var slopeValues = AlibiSlopeHelper.ComputeSlopes(numHeads);
+        _slopes = new Tensor<double>(new[] { numHeads }, new Vector<double>(slopeValues)).Cast<T>();
         RegisterBuffer(_slopes, nameof(_slopes));
     }
 

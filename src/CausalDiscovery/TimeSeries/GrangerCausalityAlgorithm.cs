@@ -79,10 +79,10 @@ public class GrangerCausalityAlgorithm<T> : TimeSeriesCausalBase<T>
         if (effectiveN <= 2 * MaxLag + 1)
         {
             // Not enough data for Granger test — return empty graph
-            return new Matrix<T>(d, d);
+            return ReportLagged(NewLaggedGraph(d));
         }
 
-        var W = new Matrix<T>(d, d);
+        var lagged = NewLaggedGraph(d);
 
         for (int target = 0; target < d; target++)
         {
@@ -116,10 +116,7 @@ public class GrangerCausalityAlgorithm<T> : TimeSeriesCausalBase<T>
                             double pValue = FDistributionSurvivalFunction(fStat, q, dfResidual);
 
                             if (pValue <= _significanceLevel)
-                            {
-                                double rSquaredImprovement = (rssRestricted - rssUnrestricted) / rssRestricted;
-                                W[cause, target] = NumOps.FromDouble(rSquaredImprovement);
-                            }
+                                ReportLags(lagged, data, target, cause, effectiveN, (rssRestricted - rssUnrestricted) / rssRestricted);
                         }
                     }
                     else if (rssRestricted > 1e-10)
@@ -129,9 +126,7 @@ public class GrangerCausalityAlgorithm<T> : TimeSeriesCausalBase<T>
                         // variable is strongly predictive.
                         double rSquaredImprovement = (rssRestricted - rssUnrestricted) / rssRestricted;
                         if (rSquaredImprovement > 0.01)
-                        {
-                            W[cause, target] = NumOps.FromDouble(Math.Min(rSquaredImprovement, 1.0));
-                        }
+                            ReportLags(lagged, data, target, cause, effectiveN, Math.Min(rSquaredImprovement, 1.0));
                     }
                     else
                     {
@@ -141,15 +136,107 @@ public class GrangerCausalityAlgorithm<T> : TimeSeriesCausalBase<T>
                         // record an edge with the correlation magnitude as weight.
                         double crossCorr = ComputeLaggedCrossCorrelation(data, cause, target, MaxLag);
                         if (Math.Abs(crossCorr) > 0.5)
-                        {
-                            W[cause, target] = NumOps.FromDouble(Math.Abs(crossCorr));
-                        }
+                            ReportLags(lagged, data, target, cause, effectiveN, Math.Abs(crossCorr));
                     }
                 }
             }
         }
 
-        return W;
+        return ReportLagged(lagged);
+    }
+
+    /// <summary>
+    /// Records the lags of a pair whose joint test found that <paramref name="cause"/> Granger-causes
+    /// <paramref name="target"/>: each lag τ of the unrestricted regression (target on its own lags, the cause's
+    /// lags and an intercept) whose coefficient's two-sided t-test has p ≤ the significance level becomes the
+    /// link X_cause(t - τ) → X_target(t) weighted by that coefficient; when no single lag is significant (the
+    /// lags share the effect), the lag with the smallest p-value is recorded, weighted by its coefficient or,
+    /// when that is exactly zero (an exact fit carried by the target's own lags), by
+    /// <paramref name="pairStrength"/>, the strength of the joint test.
+    /// </summary>
+    private void ReportLags(LaggedCausalGraph<T> lagged, Matrix<T> data, int target, int cause, int effectiveN,
+        double pairStrength)
+    {
+        int lag = MaxLag;
+        int p = 2 * lag + 1;
+        var (design, y) = GrangerDesign(data, target, cause, lag, effectiveN);
+        var designT = Engine.TensorTranspose(design);
+        var gram = CausalTensorHelpers.ToDoubles(CausalTensorHelpers.Symmetrize(Engine.TensorMatMul(designT, design)));
+        var xty = CausalTensorHelpers.ToDoubles(Engine.TensorMatMul(designT, y));
+        var designValues = CausalTensorHelpers.ToDoubles(design);
+        var yValues = CausalTensorHelpers.ToDoubles(y);
+
+        var gramMatrix = new double[p, p];
+        for (int a = 0; a < p; a++)
+            for (int b = 0; b < p; b++)
+                gramMatrix[a, b] = gram[a * p + b];
+        var beta = CausalTensorHelpers.SolveRegularized(gramMatrix, xty);
+
+        double rss = 0;
+        for (int t = 0; t < effectiveN; t++)
+        {
+            double fitted = 0;
+            for (int c = 0; c < p; c++) fitted += designValues[t * p + c] * beta[c];
+            double residual = yValues[t] - fitted;
+            rss += residual * residual;
+        }
+
+        int dfResidual = effectiveN - p;
+        double sigma2 = dfResidual > 0 ? rss / dfResidual : 0;
+        var pValues = new double[lag];
+        int best = 0;
+        for (int l = 0; l < lag; l++)
+        {
+            // Var(beta_c) = sigma² [(X'X)^-1]_cc, from the solve (X'X) v = e_c
+            int column = lag + l;
+            var unit = new double[p];
+            unit[column] = 1;
+            double inverseDiagonal = CausalTensorHelpers.SolveRegularized(gramMatrix, unit)[column];
+            double se = Math.Sqrt(Math.Max(sigma2 * inverseDiagonal, 0));
+            double coefficient = beta[column];
+            pValues[l] = se > 0 && dfResidual > 0
+                ? Math.Min(1.0, 2.0 * StatisticalSpecialFunctions.StudentTSurvival(Math.Abs(coefficient / se), dfResidual))
+                : coefficient != 0 ? 0.0 : 1.0;
+            if (double.IsNaN(pValues[l])) pValues[l] = 1.0;
+            if (pValues[l] < pValues[best]) best = l;
+        }
+
+        bool any = false;
+        for (int l = 0; l < lag; l++)
+        {
+            double coefficient = beta[lag + l];
+            if (pValues[l] > _significanceLevel || coefficient == 0 || double.IsNaN(coefficient) || double.IsInfinity(coefficient))
+                continue;
+            lagged.SetLink(cause, target, l + 1, coefficient, pValues[l]);
+            any = true;
+        }
+
+        if (any) return;
+        double bestCoefficient = beta[lag + best];
+        double weight = bestCoefficient != 0 && !double.IsNaN(bestCoefficient) && !double.IsInfinity(bestCoefficient)
+            ? bestCoefficient
+            : pairStrength;
+        if (weight != 0 && !double.IsNaN(weight) && !double.IsInfinity(weight))
+            lagged.SetLink(cause, target, best + 1, weight, pValues[best]);
+    }
+
+    /// <summary>
+    /// The unrestricted Granger design [effectiveN x (2 lag + 1)]: target lags 1..lag (column l = lag l + 1),
+    /// cause lags 1..lag (column lag + l = lag l + 1) and an intercept, with the response [effectiveN x 1].
+    /// </summary>
+    private (Tensor<T> Design, Tensor<T> Response) GrangerDesign(Matrix<T> data, int target, int cause, int lag, int effectiveN)
+    {
+        var targetColumn = Engine.GetColumn(data, target).AsTensor().Reshape(new[] { data.Rows, 1 });
+        var causeColumn = Engine.GetColumn(data, cause).AsTensor().Reshape(new[] { data.Rows, 1 });
+        var y = Engine.TensorSlice(targetColumn, new[] { lag, 0 }, new[] { effectiveN, 1 });
+        var columns = new Tensor<T>[2 * lag + 1];
+        for (int l = 0; l < lag; l++)
+        {
+            columns[l] = Engine.TensorSlice(targetColumn, new[] { lag - l - 1, 0 }, new[] { effectiveN, 1 });
+            columns[lag + l] = Engine.TensorSlice(causeColumn, new[] { lag - l - 1, 0 }, new[] { effectiveN, 1 });
+        }
+        columns[2 * lag] = Engine.TensorOnesLike(y); // intercept
+        return (Engine.TensorConcatenate(columns, 1), y);
     }
 
     private double ComputeARModelRSS(Matrix<T> data, int target, int lag, int effectiveN)
@@ -169,17 +256,7 @@ public class GrangerCausalityAlgorithm<T> : TimeSeriesCausalBase<T>
     private double ComputeGrangerRSS(Matrix<T> data, int target, int cause, int lag, int effectiveN)
     {
         // Design: [effectiveN x (2*lag + 1)] — target lags + cause lags + intercept
-        var targetColumn = Engine.GetColumn(data, target).AsTensor().Reshape(new[] { data.Rows, 1 });
-        var causeColumn = Engine.GetColumn(data, cause).AsTensor().Reshape(new[] { data.Rows, 1 });
-        var y = Engine.TensorSlice(targetColumn, new[] { lag, 0 }, new[] { effectiveN, 1 });
-        var columns = new Tensor<T>[2 * lag + 1];
-        for (int l = 0; l < lag; l++)
-        {
-            columns[l] = Engine.TensorSlice(targetColumn, new[] { lag - l - 1, 0 }, new[] { effectiveN, 1 });
-            columns[lag + l] = Engine.TensorSlice(causeColumn, new[] { lag - l - 1, 0 }, new[] { effectiveN, 1 });
-        }
-        columns[2 * lag] = Engine.TensorOnesLike(y); // intercept
-        var design = Engine.TensorConcatenate(columns, 1);
+        var (design, y) = GrangerDesign(data, target, cause, lag, effectiveN);
 
         return ComputeRSS(design.ToMatrix(), y.Reshape(new[] { effectiveN }).ToVector(), effectiveN, 2 * lag + 1);
     }

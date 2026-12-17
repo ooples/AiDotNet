@@ -204,14 +204,19 @@ public partial class CogView4Model<T> : LatentDiffusionModelBase<T>
         // CogView4 (Zhipu 2024) uses an SDXL-style 16-channel VAE (cf. paper
         // §3.2 / model card: the bilingual T2I pipeline runs the DiT/SiT-style
         // backbone on 16-channel latents). Predictor input slot must match.
-        _predictor = predictor ?? new SiTPredictor<T>(inputChannels: COGVIEW_LATENT_CHANNELS, seed: seed);
+        _predictor = predictor ?? new SiTPredictor<T>(
+            inputChannels: COGVIEW_LATENT_CHANNELS,
+            seed: seed,
+            hiddenSize: PredictorSize.HiddenSize ?? 1152,
+            numLayers: PredictorSize.NumLayers ?? 28,
+            numHeads: PredictorSize.NumHeads ?? 16);
 
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,
             latentChannels: COGVIEW_LATENT_CHANNELS,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: [1, 2, 4, 4],
-            numResBlocksPerLevel: 2,
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
             seed: seed);
     }
 

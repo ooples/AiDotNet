@@ -35,10 +35,9 @@ public class LayerSeedScopeRootModelTests
         ["AiDotNet.ComputerVision.Detection.ObjectDetection.YOLO.YOLOv8Neck`1"] = "YOLOv8, YOLOv10 (ObjectDetectorBase)",
         ["AiDotNet.ComputerVision.Detection.ObjectDetection.YOLO.YOLOv9Neck`1"] = "YOLOv9 (ObjectDetectorBase)",
         ["AiDotNet.ComputerVision.Detection.ObjectDetection.YOLO.YOLOv11Neck`1"] = "YOLOv11 (ObjectDetectorBase)",
-        ["AiDotNet.Diffusion.Control.ControlNetEncoder`1"] = "the ControlNet diffusion models (DiffusionModelBase)",
         ["AiDotNet.Diffusion.Control.ImageEncoder`1"] = "IPAdapterModel, Zero123Model (DiffusionModelBase)",
         ["AiDotNet.Diffusion.Control.ImageProjector`1"] = "IPAdapterModel (DiffusionModelBase)",
-        ["AiDotNet.Diffusion.ThreeD.CameraPoseEncoder`1"] = "Zero123Model (DiffusionModelBase)",
+        ["AiDotNet.Diffusion.ThreeD.Zero123CameraProjection`1"] = "Zero123Model (DiffusionModelBase)",
         ["AiDotNet.Diffusion.ThreeD.NeRFNetwork`1"] = "DreamFusionModel (DiffusionModelBase)",
         ["AiDotNet.ComputerVision.Detection.ObjectDetection.RCNN.RPN`1"] =
             "FasterRCNN, CascadeRCNN (ObjectDetectorBase); MaskRCNN (InstanceSegmenterBase); CUPS's CascadeMaskRCNNHead (NeuralNetworkBase)",

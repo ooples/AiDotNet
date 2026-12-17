@@ -40,9 +40,9 @@ public class SlowFastSampler : IVideoFrameSampler
         }
         else
         {
-            double slowStep = (double)(totalFrames - 1) / (slowCount - 1);
+            // Exact integer arithmetic so the last frame is always reachable (a double step truncates below it).
             for (int i = 0; i < slowCount; i++)
-                indices[i] = Math.Min((int)(i * slowStep), totalFrames - 1);
+                indices[i] = (int)((long)i * (totalFrames - 1) / (slowCount - 1));
         }
 
         // Fill fast pathway
@@ -52,9 +52,8 @@ public class SlowFastSampler : IVideoFrameSampler
         }
         else
         {
-            double fastStep = (double)(totalFrames - 1) / (fastCount - 1);
             for (int i = 0; i < fastCount; i++)
-                indices[slowCount + i] = Math.Min((int)(i * fastStep), totalFrames - 1);
+                indices[slowCount + i] = (int)((long)i * (totalFrames - 1) / (fastCount - 1));
         }
 
         return indices;

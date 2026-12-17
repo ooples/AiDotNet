@@ -340,7 +340,9 @@ public partial class CachedMultiHeadAttention<T> : LayerBase<T>, IShapeContract
         // Apply RoPE with position offset for incremental decoding
         if (_ropeLayer != null)
         {
-            int startPosition = _cache.CurrentLength;
+            // The absolute position of the first new token: under a sliding window the stored length stops at
+            // WindowSize after eviction, but positions keep advancing (Mistral-style sliding-window attention).
+            int startPosition = _cache.GetLayerPosition(_layerIndex);
             (queries, newKeys) = _ropeLayer.ApplyRoPE(queries, newKeys, startPosition);
         }
 

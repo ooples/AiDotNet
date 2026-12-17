@@ -127,11 +127,124 @@ public sealed class EGarchModel<T> : ClassicalVolatilityModelBase<T>
     }
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// <para>E[σ²] of the stationary process: the h → ∞ limit of <see cref="ForecastVariancePath"/>'s closed form,
+    /// exp(ω/(1−β)) · Π_(i≥0) E[exp(β^i·g(z))]. It is not exp(ω/(1−β)): that is the exponential of the long-run
+    /// mean of ln σ², which Jensen's inequality and the variance of the shock g(z) put below E[σ²].</para>
+    /// <para>For |β| ≥ 1 the log-variance is not stationary and the variance has no finite mean: the result is
+    /// the cap on ln σ² (exp of 709.68).</para>
+    /// </remarks>
     protected override T UnconditionalVariance(Vector<T> p)
     {
-        T lnVar = NumOps.Divide(p[0], Garch11Model<T>.Floor(NumOps.Subtract(NumOps.One, p[3]), 1e-9));
-        T limit = NumOps.FromDouble(50.0);
-        return NumOps.Exp(NumOps.LessThan(lnVar, limit) ? lnVar : limit); // guard overflow
+        double omega = NumOps.ToDouble(p[0]);
+        double alpha = NumOps.ToDouble(p[1]);
+        double gamma = NumOps.ToDouble(p[2]);
+        double beta = NumOps.ToDouble(p[3]);
+        return NumOps.FromDouble(Math.Exp(Math.Min(LogUnconditionalVariance(omega, alpha, gamma, beta), LogVarianceMax)));
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// <para>Nelson (1991), Gaussian z. Unrolling ln σ²_(T+h) = ω + β·ln σ²_(T+h−1) + g(z_(T+h−1)) from T+1, with
+    /// g(z) = α(|z| − √(2/π)) + γz and the future shocks independent standard normals:</para>
+    /// <code>E[σ²_(T+h)] = (σ²_(T+1))^(β^(h−1)) · exp(ω·Σ_(i&lt;h−1) β^i) · Π_(i&lt;h−1) E[exp(β^i·g(z))]</code>
+    /// <para>with E[exp(c·g(z))] = exp(−cα√(2/π))·[e^((c(α+γ))²/2)·Φ(c(α+γ)) + e^((c(α−γ))²/2)·Φ(c(α−γ))]. The
+    /// log-variance reverts geometrically at rate β; the variance does not, so the GARCH-style linear reversion the
+    /// base class applies underestimates every horizon past the first.</para>
+    /// <para>Evaluated in log space, in double: h = 1 is σ²_(T+1) itself, and each further horizon adds one term to
+    /// the running sum. As in the variance path, ln σ² is capped at ln(double.MaxValue) − 0.1.</para>
+    /// </remarks>
+    protected override Tensor<T> ForecastVariancePath(T nextVariance, Vector<T> p, int steps)
+    {
+        double omega = NumOps.ToDouble(p[0]);
+        double alpha = NumOps.ToDouble(p[1]);
+        double gamma = NumOps.ToDouble(p[2]);
+        double beta = NumOps.ToDouble(p[3]);
+        double first = NumOps.ToDouble(nextVariance);
+        double logFirst = Math.Log(first > 0.0 ? first : 1e-18);
+
+        var variance = new double[steps];
+        variance[0] = first;
+
+        // ln E[σ²_(T+h)] = β^(h−1)·ln σ²_(T+1) + Σ_(i<h−1) (ω·β^i + ln E[exp(β^i·g(z))]).
+        double accumulated = 0.0;
+        double betaPower = 1.0; // β^(i) for the term i = h − 1 added at index h
+        for (int h = 1; h < steps; h++)
+        {
+            accumulated += (omega * betaPower) + LogExpectedExpShock(betaPower, alpha, gamma);
+            betaPower *= beta;
+            // betaPower is now β^h: the exponent on σ²_(T+1) at index h (horizon h + 1).
+            variance[h] = Math.Exp(Math.Min((betaPower * logFirst) + accumulated, LogVarianceMax));
+        }
+
+        return new Tensor<double>(variance, new[] { steps }).Cast<T>();
+    }
+
+    /// <summary>ln E[exp(c·g(z))] for z ~ N(0, 1) and g(z) = α(|z| − √(2/π)) + γz.</summary>
+    /// <remarks>
+    /// E[exp(c·g(z))] = exp(−cα√(2/π))·[e^(a²/2)·Φ(a) + e^(b²/2)·Φ(b)], a = c(α+γ), b = c(α−γ): the z &gt; 0 half
+    /// is E[e^(az); z &gt; 0] = e^(a²/2)Φ(a) and the z &lt; 0 half E[e^(−bz); z &lt; 0] = e^(b²/2)Φ(b). The two are
+    /// combined in log space so a large exponent cannot overflow before the sum.
+    /// </remarks>
+    private static double LogExpectedExpShock(double c, double alpha, double gamma)
+    {
+        double a = c * (alpha + gamma);
+        double b = c * (alpha - gamma);
+        double logA = (0.5 * a * a) + LogNormalCdf(a);
+        double logB = (0.5 * b * b) + LogNormalCdf(b);
+        double high = Math.Max(logA, logB);
+        double low = Math.Min(logA, logB);
+        double logSum = double.IsNegativeInfinity(high)
+            ? double.NegativeInfinity
+            : high + Math.Log(1.0 + Math.Exp(low - high));
+        return (-c * alpha * ExpAbsZ) + logSum;
+    }
+
+    /// <summary>ln Φ(x), finite far into the lower tail where Φ itself underflows.</summary>
+    private static double LogNormalCdf(double x)
+    {
+        if (x > -30.0)
+        {
+            return Math.Log(AiDotNet.Helpers.StatisticalSpecialFunctions.NormalCdf(x));
+        }
+
+        // Mills-ratio asymptote: Φ(x) ≈ φ(x)/|x| · (1 − 1/x² + 3/x⁴) for x → −∞.
+        double inverseSquare = 1.0 / (x * x);
+        return (-0.5 * x * x) - Math.Log(-x) - (0.5 * Math.Log(2.0 * Math.PI))
+            + Math.Log(1.0 - inverseSquare + (3.0 * inverseSquare * inverseSquare));
+    }
+
+    /// <summary>
+    /// ln E[σ²] of the stationary EGARCH(1,1): ω/(1−β) + Σ_(i≥0) ln E[exp(β^i·g(z))], or the cap on ln σ² when
+    /// |β| ≥ 1 (no stationary mean).
+    /// </summary>
+    /// <remarks>
+    /// The terms are summed exactly while |β^i| ≥ 1e-6. Below that the second-order expansion
+    /// ln E[exp(c·g)] = c²·Var(g)/2 + O(c³), Var(g) = α²(1 − 2/π) + γ² (E[g] = 0 and Cov(|z|, z) = 0), is exact to
+    /// about 1e-18 per term, and its geometric tail Var(g)/2 · β^(2k)/(1 − β²) closes the sum.
+    /// </remarks>
+    private static double LogUnconditionalVariance(double omega, double alpha, double gamma, double beta)
+    {
+        if (!(Math.Abs(beta) < 1.0))
+        {
+            return LogVarianceMax;
+        }
+
+        const double tailThreshold = 1e-6;
+        const int maxTerms = 2_000_000; // reached only for |β| > 0.999993
+        double sum = omega / (1.0 - beta);
+        double power = 1.0;
+        int terms = 0;
+        while (Math.Abs(power) >= tailThreshold && terms < maxTerms)
+        {
+            sum += LogExpectedExpShock(power, alpha, gamma);
+            power *= beta;
+            terms++;
+        }
+
+        double shockVariance = (alpha * alpha * (1.0 - (ExpAbsZ * ExpAbsZ))) + (gamma * gamma);
+        sum += 0.5 * shockVariance * power * power / (1.0 - (beta * beta));
+        return sum;
     }
 
     /// <inheritdoc/>

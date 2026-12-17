@@ -701,6 +701,9 @@ internal static class LstmInitialization<T>
     public static (Tensor<T> InputWeights, Tensor<T> HiddenWeights, Tensor<T> Bias) Create(
         IEngine engine, int inputSize, int hiddenSize, Random random)
     {
+        // Weights are persistent model state: build them outside any active TensorArena (a model constructed or
+        // retrained inside a caller's arena would otherwise hold weights the arena reissues after Reset/Dispose).
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         var numOps = MathHelper.GetNumericOperations<T>();
         var inputWeights = Uniform(engine, new[] { 4 * hiddenSize, inputSize }, Math.Sqrt(2.0 / (inputSize + hiddenSize)), random);
         var hiddenWeights = Uniform(engine, new[] { 4 * hiddenSize, hiddenSize }, Math.Sqrt(2.0 / (2 * hiddenSize)), random);
@@ -718,6 +721,7 @@ internal static class LstmInitialization<T>
     /// <summary>(u · 2 − 1) · stddev with u uniform in [0, 1), drawn in row-major order.</summary>
     public static Tensor<T> Uniform(IEngine engine, int[] shape, double stddev, Random random)
     {
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         var numOps = MathHelper.GetNumericOperations<T>();
         return engine.TensorMultiplyScalar(
             engine.TensorSubtractScalar(

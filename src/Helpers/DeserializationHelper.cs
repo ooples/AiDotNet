@@ -3095,6 +3095,8 @@ public static class DeserializationHelper
                 int positionalMaxG = TryGetInt(additionalParams, "PositionalMaxSequenceLength") ?? seqLen;
                 var cfgMethod = type.GetMethod("ConfigurePositionalEncoding");
                 cfgMethod?.Invoke(instance, new object[] { peG, ropeThetaG, positionalMaxG });
+                if (peG == Enums.PositionalEncodingType.Rotary)
+                    RestoreRotaryScaling(instance, additionalParams);
             }
 
             if (instance is NeuralNetworks.Layers.GroupedQueryAttentionLayer<T> gqaG)
@@ -4838,6 +4840,20 @@ public static class DeserializationHelper
             ?? TryGetInt(additionalParams, "SequenceLength")
             ?? 2048;
         configure.Invoke(layer, new object[] { positionalType, ropeTheta, maxSequenceLength });
+        if (positionalType == Enums.PositionalEncodingType.Rotary)
+            RestoreRotaryScaling(layer, additionalParams);
+    }
+
+    /// <summary>
+    /// Re-applies a persisted Hugging Face <c>rope_scaling</c> rule (llama3, longrope, yarn, ...) to a layer whose RoPE was
+    /// just configured, so a clone or reload keeps the checkpoint's scaled frequencies instead of plain RoPE.
+    /// </summary>
+    private static void RestoreRotaryScaling(object? layer, Dictionary<string, object>? additionalParams)
+    {
+        string? serialized = TryGetString(additionalParams, NeuralNetworks.Layers.RotaryScaling.MetadataKey);
+        if (string.IsNullOrWhiteSpace(serialized) || layer is not NeuralNetworks.Layers.IRotaryScalingHost host)
+            return;
+        host.ConfigureRotaryScaling(new NeuralNetworks.Layers.RotaryScaling(serialized ?? string.Empty));
     }
 
     /// <summary>

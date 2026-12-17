@@ -2512,6 +2512,10 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
                 slot.WriteScalar(i, parameters[offset++]);
             }
         }
+
+        // The inference gate's value memo is keyed by the input and the structure version, not the weights:
+        // drop it so the next accelerated prediction reflects the restored parameters.
+        _inferenceGate.Clear();
     }
 
     /// <summary>

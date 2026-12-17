@@ -26,10 +26,11 @@ public class Solarize<T> : ImageAugmenterBase<T>
         double maxVal = data.IsNormalized ? 1.0 : 255.0;
         double thresh = Threshold * maxVal;
 
-        // Pixels above the threshold are inverted; the rest are kept
+        // Pixels at or above the threshold are inverted; the rest are kept (PIL ImageOps.solarize and
+        // torchvision F.solarize both use >=)
         var engine = Engine;
         var image = data.ToPlanarTensor();
-        var above = engine.TensorGreaterThan(image, NumOps.FromDouble(thresh));
+        var above = engine.ScalarMinusTensor(NumOps.One, engine.TensorLessThan(image, NumOps.FromDouble(thresh)));
         var inverted = engine.ScalarMinusTensor(NumOps.FromDouble(maxVal), image);
         result.SetFromPlanarTensor(engine.TensorWhere(above, inverted, image));
 

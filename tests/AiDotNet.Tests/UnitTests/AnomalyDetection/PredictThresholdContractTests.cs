@@ -15,7 +15,7 @@ namespace AiDotNet.Tests.UnitTests.AnomalyDetection;
 /// </summary>
 /// <remarks>
 /// Expected values from NumPy 2 / SciPy on ReferenceData/seeds.csv, transcribing each detector's score
-/// (Threshold = the 21st largest training score, ceil(0.1 * 210) = 21; flagged = score &gt; Threshold):
+/// (Threshold = np.percentile(score, 90), pyod's threshold_, issue #3007; flagged = score &gt; Threshold, 21 rows):
 /// <code>
 /// z   = np.max(np.abs(X - X.mean(0)) / X.std(0), 1)                       # ZScore (population std)
 /// med = np.median(X, 0); mad = np.median(np.abs(X - med), 0)
@@ -63,14 +63,14 @@ public class PredictThresholdContractTests
     private static (IAnomalyDetector<double> Detector, double Threshold, int[] Flagged) Create(string name) => name switch
     {
         // Old Predict (|z| > 3.0) flagged 2 rows
-        "ZScore" => (new ZScoreDetector<double>(), 2.1141430341259304,
-            new[] { 77, 87, 88, 90, 94, 97, 108, 141, 145, 149, 151, 157, 158, 170, 174, 185, 186, 188, 203, 207 }),
+        "ZScore" => (new ZScoreDetector<double>(), 2.0817798812465553,
+            new[] { 77, 87, 88, 90, 94, 97, 108, 114, 141, 145, 149, 151, 157, 158, 170, 174, 185, 186, 188, 203, 207 }),
         // Old Predict (|modified z| > 3.5) flagged none
-        "ModifiedZScore" => (new ModifiedZScoreDetector<double>(), 2.5800266159695813,
-            new[] { 77, 78, 83, 87, 88, 89, 90, 94, 96, 97, 98, 108, 114, 119, 149, 157, 158, 174, 203, 207 }),
+        "ModifiedZScore" => (new ModifiedZScoreDetector<double>(), 2.562356340526733,
+            new[] { 77, 78, 83, 87, 88, 89, 90, 94, 96, 97, 98, 103, 108, 114, 119, 149, 157, 158, 174, 203, 207 }),
         // Old Predict (D^2 > Wilson-Hilferty chi-square(7) 95% critical value) flagged 14
-        "ChiSquare" => (new ChiSquareDetector<double>(), 12.250753948395413,
-            new[] { 3, 24, 59, 76, 77, 82, 88, 89, 94, 97, 108, 113, 114, 122, 124, 149, 157, 170, 203, 207 }),
+        "ChiSquare" => (new ChiSquareDetector<double>(), 12.162282342880866,
+            new[] { 3, 24, 59, 76, 77, 82, 88, 89, 94, 97, 108, 113, 114, 120, 122, 124, 149, 157, 170, 203, 207 }),
         // 200 rows score 0 (inside the band of every feature), so Threshold is 0 and the 10 positive rows are
         // flagged; old Predict (Q > Q critical) flagged none
         "DixonQTest" => (new DixonQTestDetector<double>(), 0.0,

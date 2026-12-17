@@ -86,6 +86,12 @@ public class CausalDiscoveryResult<T>
     public Dictionary<string, double>? AdditionalMetrics { get; }
 
     /// <summary>
+    /// Gets the lag-resolved graph (links X_i(t - τ) → X_j(t) with marks, weights and p-values) when a
+    /// time-series algorithm produced the result, otherwise null. <see cref="Graph"/> is its summary graph.
+    /// </summary>
+    public LaggedCausalGraph<T>? LaggedGraph { get; internal set; }
+
+    /// <summary>
     /// Initializes a new CausalDiscoveryResult with full convergence metrics.
     /// </summary>
     public CausalDiscoveryResult(

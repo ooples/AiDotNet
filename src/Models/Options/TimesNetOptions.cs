@@ -194,6 +194,8 @@ public class TimesNetOptions<T> : ModelOptions
             errors.Add("LearningRate must be positive.");
         if (SequenceLength < TopK)
             errors.Add("SequenceLength must be at least TopK.");
+        if (TopK > (SequenceLength + PredictionHorizon) / 2)
+            errors.Add("TopK must not exceed (SequenceLength + PredictionHorizon) / 2, the number of non-zero FFT frequencies of the series the TimesBlocks see.");
         if (PredictionHorizon < 1)
             errors.Add("PredictionHorizon must be at least 1.");
         if (NumFeatures < 1)

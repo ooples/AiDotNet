@@ -193,8 +193,9 @@ public partial class MoRAAdapter<T> : LoRAAdapterBase<T>
             _squareRank = dimension;
         }
 
+        // M starts at zero (the MoRA reference implementation calls nn.init.zeros_ on it), playing the
+        // role of LoRA's zero B: the adapter is exactly the base layer until training moves M.
         _matrixM = new Tensor<T>([_squareRank, _squareRank]);
-        InitializeMatrixM();
 
         _compressionMatrix = GenerateOrthogonalMatrix(dimension, _squareRank);
         _decompressionMatrix = _compressionMatrix.Transpose();
@@ -202,19 +203,6 @@ public partial class MoRAAdapter<T> : LoRAAdapterBase<T>
         // MoRA uses its square factor and fixed projection buffers instead of the standard LoRA
         // child. The generator exposes all three without a flat shadow snapshot.
         FreezeSubLayerParameters(_loraLayer);
-    }
-
-    private void InitializeMatrixM()
-    {
-        T stddev = NumOps.Sqrt(NumOps.Divide(NumOps.One, NumOps.FromDouble(_squareRank)));
-
-        for (int i = 0; i < _matrixM.Shape[0]; i++)
-        {
-            for (int j = 0; j < _matrixM.Shape[1]; j++)
-            {
-                _matrixM[i, j] = NumOps.Multiply(NumOps.FromDouble(Random.NextGaussian()), stddev);
-            }
-        }
     }
 
     private Matrix<T> GenerateOrthogonalMatrix(int rows, int cols)

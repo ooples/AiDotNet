@@ -378,14 +378,13 @@ public class OnnxSymbolicAxisRuntimeTests
             "GetWeights() / GetBiases() reflection path likely threw silently " +
             "or skipped initializer emission.");
 
-        // dense_0_weights is the initializer name OnnxExporter assigns to
-        // the first DenseLayer's weight tensor (see OnnxExporter
-        // dense_{nodeIndex}_weights / _bias). If the GetWeights() reflection
-        // returned null or the Tensor<T>-shape branch failed to walk the
-        // weight tensor, this name never enters the graph and the assertion
-        // helper fails with the protobuf-framing error message.
-        AssertLengthPrefixedNameInBytes(onnxBytes, "dense_0_weights");
-        AssertLengthPrefixedNameInBytes(onnxBytes, "dense_0_bias");
+        // OnnxExporter writes each layer through its ConvertToOnnx (issue #2948);
+        // DenseLayer names its initializers dense_W_N / dense_B_N from the
+        // graph builder's counter, so the first Dense layer's weight and bias
+        // are dense_W_0 and dense_B_1. If the weights were not written, these
+        // names never enter the graph and the assertion helper fails.
+        AssertLengthPrefixedNameInBytes(onnxBytes, "dense_W_0");
+        AssertLengthPrefixedNameInBytes(onnxBytes, "dense_B_1");
     }
 
     /// <summary>

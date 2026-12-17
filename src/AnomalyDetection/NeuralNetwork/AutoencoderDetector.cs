@@ -50,6 +50,10 @@ namespace AiDotNet.AnomalyDetection.NeuralNetwork;
 [ResearchPaper("Reducing the Dimensionality of Data with Neural Networks", "https://doi.org/10.1126/science.1127647")]
 public partial class AutoencoderDetector<T> : AnomalyDetectorBase<T>
 {
+    /// <inheritdoc/>
+    /// <remarks>Version 1: the network trains on and scores rows standardized with the training mean and std.</remarks>
+    private protected override int ScoringVersion => 1;
+
     private readonly int _encodingDim;
     private readonly int _epochs;
     private readonly double _learningRate;
@@ -64,6 +68,14 @@ public partial class AutoencoderDetector<T> : AnomalyDetectorBase<T>
     private Matrix<T>? _decoderWeights;
     [AiDotNet.Attributes.TrainableParameter]
     private Vector<T>? _decoderBias;
+
+    // Per-feature training mean and standard deviation: the network trains on and scores standardized rows
+    // (pyod's AutoEncoder standardizes by default), so the ranking does not depend on feature units and SGD
+    // stays stable when features are in the tens or thousands.
+    [Buffer]
+    private Vector<T>? _dataMeans;
+    [Buffer]
+    private Vector<T>? _dataStds;
 
     private int _inputDim;
 
@@ -168,11 +180,18 @@ public partial class AutoencoderDetector<T> : AnomalyDetectorBase<T>
         _inputDim = X.Columns;
         int effectiveEncodingDim = EffectiveEncodingDim();
 
+        // Standardize with the training mean and population std (std below 1e-10 replaced by 1)
+        var values = AnomalyTensorOps.ToTensor(X);
+        var (std, mean) = Engine.TensorStdMean(values, new[] { 0 }, 0, false);
+        var tiny = Engine.TensorLessThan(std, NumOps.FromDouble(1e-10));
+        _dataMeans = mean.ToVector();
+        _dataStds = Engine.TensorWhere(tiny, Tensor<T>.CreateOnes(new[] { X.Columns }), std).ToVector();
+
         // Initialize weights using Xavier initialization
         InitializeWeights(_inputDim, effectiveEncodingDim);
 
-        // Train the autoencoder
-        Train(X);
+        // Train the autoencoder on the standardized rows
+        Train(Standardize(values).ToMatrix());
 
         // Calculate reconstruction errors for training data to set threshold
         var trainingScores = ScoreAnomaliesInternal(X);
@@ -201,10 +220,23 @@ public partial class AutoencoderDetector<T> : AnomalyDetectorBase<T>
 
         // Mean squared reconstruction error per row: higher reconstruction error = more anomalous
         var engine = Engine;
-        var input = AnomalyTensorOps.ToTensor(X);
+        var input = Standardize(AnomalyTensorOps.ToTensor(X));
         var (_, _, reconstruction) = ForwardPass(input);
         return engine.TensorDivideScalar(engine.ReduceSum(engine.TensorSquare(engine.TensorSubtract(input, reconstruction)),
             new[] { 1 }, false), NumOps.FromDouble(X.Columns)).ToVector();
+    }
+
+    // (x - training mean) / training std per feature; identity when no statistics were recorded.
+    private Tensor<T> Standardize(Tensor<T> values)
+    {
+        var means = _dataMeans;
+        var stds = _dataStds;
+        if (means is null || stds is null)
+        {
+            return values;
+        }
+
+        return AnomalyTensorOps.DivideRow(AnomalyTensorOps.SubtractRow(values, means.AsTensor()), stds.AsTensor());
     }
 
     // The encoder width: the configured one, or half the input width (at least 1) when none was configured.
@@ -368,7 +400,7 @@ public partial class AutoencoderDetector<T> : AnomalyDetectorBase<T>
             throw new InvalidOperationException("Weights not initialized.");
         }
 
-        var (_, activated, _) = ForwardPass(AnomalyTensorOps.ToTensor(X));
+        var (_, activated, _) = ForwardPass(Standardize(AnomalyTensorOps.ToTensor(X)));
         return activated.ToMatrix();
     }
 }

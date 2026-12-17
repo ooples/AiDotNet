@@ -249,6 +249,7 @@ public partial class AnoGANDetector<T> : AnomalyDetectorBase<T>
         int batchSize = Math.Min(32, n);
         var values = AnomalyTensorOps.ToTensor(data);
         T lr = NumOps.FromDouble(_learningRate);
+        var w = LoadWeights();
 
         for (int epoch = 0; epoch < _epochs; epoch++)
         {
@@ -261,22 +262,66 @@ public partial class AnoGANDetector<T> : AnomalyDetectorBase<T>
                 // Train Discriminator: one SGD step per sample (real row, then a fake row generated from a
                 // fresh latent code). The generator does not change during this phase, so the fakes are
                 // generated together from latent codes drawn in sample order.
-                var (_, _, fakeBatch) = Generate(SampleLatent(actualBatchSize));
+                var (_, _, fakeBatch) = Generate(w, SampleLatent(actualBatchSize));
                 for (int b = 0; b < actualBatchSize; b++)
                 {
                     var realData = AnomalyTensorOps.SelectRows(values, new[] { indices[batch + b] });
                     var fakeData = AnomalyTensorOps.SelectRows(fakeBatch, new[] { b });
-                    UpdateDiscriminator(realData, fakeData, lr);
+                    UpdateDiscriminator(w, realData, fakeData, lr);
                 }
 
                 // Train Generator: one SGD step per sample, latent codes drawn in sample order
                 var latentBatch = SampleLatent(actualBatchSize);
                 for (int b = 0; b < actualBatchSize; b++)
                 {
-                    UpdateGenerator(AnomalyTensorOps.SelectRows(latentBatch, new[] { b }), lr);
+                    UpdateGenerator(w, AnomalyTensorOps.SelectRows(latentBatch, new[] { b }), lr);
                 }
             }
         }
+
+        StoreWeights(w);
+    }
+
+    // The generator and discriminator weights as tensors. Training and the latent search run on one such copy,
+    // taken from the [TrainableParameter] matrices once per Fit or scoring call; training writes it back once at
+    // the end. Converting every weight to and from a Matrix on every per-sample SGD step was most of Fit's time.
+    private sealed class Weights
+    {
+        public Tensor<T> GenW1 = null!, GenB1 = null!, GenW2 = null!, GenB2 = null!, GenW3 = null!, GenB3 = null!;
+        public Tensor<T> DiscW1 = null!, DiscB1 = null!, DiscW2 = null!, DiscB2 = null!, DiscW3 = null!, DiscB3 = null!;
+    }
+
+    private Weights LoadWeights()
+    {
+        if (_genW1 == null || _genB1 == null || _genW2 == null || _genB2 == null || _genW3 == null || _genB3 == null)
+        {
+            throw new InvalidOperationException("Generator weights not initialized.");
+        }
+
+        if (_discW1 == null || _discB1 == null || _discW2 == null || _discB2 == null || _discW3 == null || _discB3 == null)
+        {
+            throw new InvalidOperationException("Discriminator weights not initialized.");
+        }
+
+        return new Weights
+        {
+            GenW1 = Tensor<T>.FromMatrix(_genW1), GenB1 = _genB1.AsTensor(),
+            GenW2 = Tensor<T>.FromMatrix(_genW2), GenB2 = _genB2.AsTensor(),
+            GenW3 = Tensor<T>.FromMatrix(_genW3), GenB3 = _genB3.AsTensor(),
+            DiscW1 = Tensor<T>.FromMatrix(_discW1), DiscB1 = _discB1.AsTensor(),
+            DiscW2 = Tensor<T>.FromMatrix(_discW2), DiscB2 = _discB2.AsTensor(),
+            DiscW3 = Tensor<T>.FromMatrix(_discW3), DiscB3 = _discB3.AsTensor(),
+        };
+    }
+
+    private void StoreWeights(Weights w)
+    {
+        _genW1 = w.GenW1.ToMatrix(); _genB1 = w.GenB1.ToVector();
+        _genW2 = w.GenW2.ToMatrix(); _genB2 = w.GenB2.ToVector();
+        _genW3 = w.GenW3.ToMatrix(); _genB3 = w.GenB3.ToVector();
+        _discW1 = w.DiscW1.ToMatrix(); _discB1 = w.DiscB1.ToVector();
+        _discW2 = w.DiscW2.ToMatrix(); _discB2 = w.DiscB2.ToVector();
+        _discW3 = w.DiscW3.ToMatrix(); _discB3 = w.DiscB3.ToVector();
     }
 
     // [rows, latentDim] standard normal latent codes from the model's shared random stream.
@@ -317,59 +362,33 @@ public partial class AnoGANDetector<T> : AnomalyDetectorBase<T>
 
     // Batched generator: h1 = LeakyReLU(z genW1 + genB1), h2 = LeakyReLU(h1 genW2 + genB2),
     // output = tanh(h2 genW3 + genB3).
-    private (Tensor<T> h1, Tensor<T> h2, Tensor<T> output) Generate(Tensor<T> z)
+    private (Tensor<T> h1, Tensor<T> h2, Tensor<T> output) Generate(Weights w, Tensor<T> z)
     {
-        var genW1 = _genW1;
-        var genB1 = _genB1;
-        var genW2 = _genW2;
-        var genB2 = _genB2;
-        var genW3 = _genW3;
-        var genB3 = _genB3;
-
-        if (genW1 == null || genB1 == null || genW2 == null || genB2 == null ||
-            genW3 == null || genB3 == null)
-        {
-            throw new InvalidOperationException("Generator weights not initialized.");
-        }
-
         var engine = Engine;
         T leakyAlpha = NumOps.FromDouble(0.2);
-        var h1 = engine.LeakyReLU(Affine(z, genW1, genB1), leakyAlpha);
-        var h2 = engine.LeakyReLU(Affine(h1, genW2, genB2), leakyAlpha);
-        var output = engine.Tanh(Affine(h2, genW3, genB3));
+        var h1 = engine.LeakyReLU(Affine(z, w.GenW1, w.GenB1), leakyAlpha);
+        var h2 = engine.LeakyReLU(Affine(h1, w.GenW2, w.GenB2), leakyAlpha);
+        var output = engine.Tanh(Affine(h2, w.GenW3, w.GenB3));
         return (h1, h2, output);
     }
 
     // Batched discriminator: h1 = LeakyReLU(x discW1 + discB1), h2 = LeakyReLU(h1 discW2 + discB2) (the
     // features), output = sigmoid(h2 discW3 + discB3) = 1 / (1 + exp(-pre)), [rows, 1].
-    private (Tensor<T> h1, Tensor<T> h2, Tensor<T> output) Discriminate(Tensor<T> x)
+    private (Tensor<T> h1, Tensor<T> h2, Tensor<T> output) Discriminate(Weights w, Tensor<T> x)
     {
-        var discW1 = _discW1;
-        var discB1 = _discB1;
-        var discW2 = _discW2;
-        var discB2 = _discB2;
-        var discW3 = _discW3;
-        var discB3 = _discB3;
-
-        if (discW1 == null || discB1 == null || discW2 == null || discB2 == null ||
-            discW3 == null || discB3 == null)
-        {
-            throw new InvalidOperationException("Discriminator weights not initialized.");
-        }
-
         var engine = Engine;
         T leakyAlpha = NumOps.FromDouble(0.2);
-        var h1 = engine.LeakyReLU(Affine(x, discW1, discB1), leakyAlpha);
-        var h2 = engine.LeakyReLU(Affine(h1, discW2, discB2), leakyAlpha);
+        var h1 = engine.LeakyReLU(Affine(x, w.DiscW1, w.DiscB1), leakyAlpha);
+        var h2 = engine.LeakyReLU(Affine(h1, w.DiscW2, w.DiscB2), leakyAlpha);
         var output = engine.TensorReciprocal(engine.TensorAddScalar(
-            engine.TensorExp(engine.TensorNegate(Affine(h2, discW3, discB3))), NumOps.One));
+            engine.TensorExp(engine.TensorNegate(Affine(h2, w.DiscW3, w.DiscB3))), NumOps.One));
         return (h1, h2, output);
     }
 
     // input W + b (bias broadcast over the rows)
-    private Tensor<T> Affine(Tensor<T> input, Matrix<T> weights, Vector<T> bias)
-        => Engine.TensorAdd(Engine.TensorMatMul(input, Tensor<T>.FromMatrix(weights)),
-            AnomalyTensorOps.BroadcastRow(bias.AsTensor(), input.Shape[0]));
+    private Tensor<T> Affine(Tensor<T> input, Tensor<T> weights, Tensor<T> bias)
+        => Engine.TensorAdd(Engine.TensorMatMul(input, weights),
+            AnomalyTensorOps.BroadcastRow(bias, input.Shape[0]));
 
     // LeakyReLU derivative from the activation (post-activation sign == pre-activation sign): 0.2 where
     // negative, 1 elsewhere.
@@ -381,112 +400,81 @@ public partial class AnoGANDetector<T> : AnomalyDetectorBase<T>
     private Tensor<T> Step(Tensor<T> weights, Tensor<T> gradients, T lr)
         => Engine.TensorSubtract(weights, Engine.TensorMultiplyScalar(gradients, lr));
 
-    private void UpdateDiscriminator(Tensor<T> realData, Tensor<T> fakeData, T lr)
+    private void UpdateDiscriminator(Weights w, Tensor<T> realData, Tensor<T> fakeData, T lr)
     {
         // Forward pass for real data with cache
-        var (realH1, realH2, realOut) = Discriminate(realData);
+        var (realH1, realH2, realOut) = Discriminate(w, realData);
         // Forward pass for fake data with cache
-        var (fakeH1, fakeH2, fakeOut) = Discriminate(fakeData);
+        var (fakeH1, fakeH2, fakeOut) = Discriminate(w, fakeData);
 
         // Binary cross-entropy gradients
         var dRealOut = Engine.TensorSubtractScalar(realOut, NumOps.One);
         var dFakeOut = fakeOut;
 
         // Backprop through discriminator for real data
-        BackpropDiscriminator(realData, realH1, realH2, dRealOut, lr);
+        BackpropDiscriminator(w, realData, realH1, realH2, dRealOut, lr);
         // Backprop through discriminator for fake data
-        BackpropDiscriminator(fakeData, fakeH1, fakeH2, dFakeOut, lr);
+        BackpropDiscriminator(w, fakeData, fakeH1, fakeH2, dFakeOut, lr);
     }
 
     // Gradients of the discriminator output (seed dOut, [rows, 1]) computed with the current weights,
     // then W -= lr * dW for every layer.
-    private void BackpropDiscriminator(Tensor<T> x, Tensor<T> h1, Tensor<T> h2, Tensor<T> dOut, T lr)
+    private void BackpropDiscriminator(Weights w, Tensor<T> x, Tensor<T> h1, Tensor<T> h2, Tensor<T> dOut, T lr)
     {
-        var discW1 = _discW1;
-        var discB1 = _discB1;
-        var discW2 = _discW2;
-        var discB2 = _discB2;
-        var discW3 = _discW3;
-        var discB3 = _discB3;
-
-        if (discW1 == null || discB1 == null || discW2 == null || discB2 == null ||
-            discW3 == null || discB3 == null)
-        {
-            throw new InvalidOperationException("Discriminator weights not initialized.");
-        }
-
         var engine = Engine;
         var axis0 = new[] { 0 };
-        var w2Tensor = Tensor<T>.FromMatrix(discW2);
-        var w3Tensor = Tensor<T>.FromMatrix(discW3);
 
         // === Phase 1: Compute ALL gradients using original weights ===
-        var dH2 = engine.TensorMultiply(engine.TensorMatMul(dOut, engine.TensorTranspose(w3Tensor)), LeakySlope(h2));
-        var dH1 = engine.TensorMultiply(engine.TensorMatMul(dH2, engine.TensorTranspose(w2Tensor)), LeakySlope(h1));
+        var dH2 = engine.TensorMultiply(engine.TensorMatMul(dOut, engine.TensorTranspose(w.DiscW3)), LeakySlope(h2));
+        var dH1 = engine.TensorMultiply(engine.TensorMatMul(dH2, engine.TensorTranspose(w.DiscW2)), LeakySlope(h1));
 
         // === Phase 2: Compute weight gradients and apply updates ===
-        _discW3 = Step(w3Tensor, engine.TensorMatMul(engine.TensorTranspose(h2), dOut), lr).ToMatrix();
-        _discB3 = Step(discB3.AsTensor(), engine.ReduceSum(dOut, axis0, false), lr).ToVector();
-        _discW2 = Step(w2Tensor, engine.TensorMatMul(engine.TensorTranspose(h1), dH2), lr).ToMatrix();
-        _discB2 = Step(discB2.AsTensor(), engine.ReduceSum(dH2, axis0, false), lr).ToVector();
-        _discW1 = Step(Tensor<T>.FromMatrix(discW1), engine.TensorMatMul(engine.TensorTranspose(x), dH1), lr).ToMatrix();
-        _discB1 = Step(discB1.AsTensor(), engine.ReduceSum(dH1, axis0, false), lr).ToVector();
+        w.DiscW3 = Step(w.DiscW3, engine.TensorMatMul(engine.TensorTranspose(h2), dOut), lr);
+        w.DiscB3 = Step(w.DiscB3, engine.ReduceSum(dOut, axis0, false), lr);
+        w.DiscW2 = Step(w.DiscW2, engine.TensorMatMul(engine.TensorTranspose(h1), dH2), lr);
+        w.DiscB2 = Step(w.DiscB2, engine.ReduceSum(dH2, axis0, false), lr);
+        w.DiscW1 = Step(w.DiscW1, engine.TensorMatMul(engine.TensorTranspose(x), dH1), lr);
+        w.DiscB1 = Step(w.DiscB1, engine.ReduceSum(dH1, axis0, false), lr);
     }
 
-    private void UpdateGenerator(Tensor<T> z, T lr)
+    private void UpdateGenerator(Weights w, Tensor<T> z, T lr)
     {
         // Forward pass through generator with cache
-        var (h1, h2, fakeData) = Generate(z);
+        var (h1, h2, fakeData) = Generate(w, z);
 
         // Forward pass through discriminator
-        var (discH1, discH2, fakeOut) = Discriminate(fakeData);
+        var (discH1, discH2, fakeOut) = Discriminate(w, fakeData);
 
         // Generator wants discriminator to output 1 for fake
         var dOut = Engine.TensorSubtractScalar(fakeOut, NumOps.One);
 
         // Backprop through discriminator to get gradient w.r.t. fakeData
-        var discW3 = _discW3 ?? throw new InvalidOperationException("Discriminator weights not initialized.");
-        var dFakeData = DiscriminatorInputGradient(discH1, discH2,
-            Engine.TensorMatMul(dOut, Engine.TensorTranspose(Tensor<T>.FromMatrix(discW3))));
+        var dFakeData = DiscriminatorInputGradient(w, discH1, discH2,
+            Engine.TensorMatMul(dOut, Engine.TensorTranspose(w.DiscW3)));
 
         // Backprop through generator
-        BackpropGenerator(z, h1, h2, fakeData, dFakeData, lr);
+        BackpropGenerator(w, z, h1, h2, fakeData, dFakeData, lr);
     }
 
     // Gradients of the generator output (seed dOutput through the tanh) computed with the current weights,
     // then W -= lr * dW for every layer.
-    private void BackpropGenerator(Tensor<T> z, Tensor<T> h1, Tensor<T> h2, Tensor<T> output, Tensor<T> dOutput, T lr)
+    private void BackpropGenerator(Weights w, Tensor<T> z, Tensor<T> h1, Tensor<T> h2, Tensor<T> output, Tensor<T> dOutput, T lr)
     {
-        var genW1 = _genW1;
-        var genB1 = _genB1;
-        var genW2 = _genW2;
-        var genB2 = _genB2;
-        var genW3 = _genW3;
-        var genB3 = _genB3;
-
-        if (genW1 == null || genB1 == null || genW2 == null || genB2 == null ||
-            genW3 == null || genB3 == null)
-        {
-            throw new InvalidOperationException("Generator weights not initialized.");
-        }
-
         var engine = Engine;
         var axis0 = new[] { 0 };
-        var w2Tensor = Tensor<T>.FromMatrix(genW2);
-        var w3Tensor = Tensor<T>.FromMatrix(genW3);
 
         // === Phase 1: Compute ALL gradients using original weights ===
         var dOutputPre = TanhGradient(output, dOutput);
-        var dH2 = engine.TensorMultiply(engine.TensorMatMul(dOutputPre, engine.TensorTranspose(w3Tensor)), LeakySlope(h2));
-        var dH1 = engine.TensorMultiply(engine.TensorMatMul(dH2, engine.TensorTranspose(w2Tensor)), LeakySlope(h1));
+        var dH2 = engine.TensorMultiply(engine.TensorMatMul(dOutputPre, engine.TensorTranspose(w.GenW3)), LeakySlope(h2));
+        var dH1 = engine.TensorMultiply(engine.TensorMatMul(dH2, engine.TensorTranspose(w.GenW2)), LeakySlope(h1));
 
         // === Phase 2: Compute weight gradients and apply updates ===
-        _genW3 = Step(w3Tensor, engine.TensorMatMul(engine.TensorTranspose(h2), dOutputPre), lr).ToMatrix();
-        _genB3 = Step(genB3.AsTensor(), engine.ReduceSum(dOutputPre, axis0, false), lr).ToVector();
-        _genW2 = Step(w2Tensor, engine.TensorMatMul(engine.TensorTranspose(h1), dH2), lr).ToMatrix();
-        _genB2 = Step(genB2.AsTensor(), engine.ReduceSum(dH2, axis0, false), lr).ToVector();
-        _genW1 = Step(Tensor<T>.FromMatrix(genW1), engine.TensorMatMul(engine.TensorTranspose(z), dH1), lr).ToMatrix();
-        _genB1 = Step(genB1.AsTensor(), engine.ReduceSum(dH1, axis0, false), lr).ToVector();
+        w.GenW3 = Step(w.GenW3, engine.TensorMatMul(engine.TensorTranspose(h2), dOutputPre), lr);
+        w.GenB3 = Step(w.GenB3, engine.ReduceSum(dOutputPre, axis0, false), lr);
+        w.GenW2 = Step(w.GenW2, engine.TensorMatMul(engine.TensorTranspose(h1), dH2), lr);
+        w.GenB2 = Step(w.GenB2, engine.ReduceSum(dH2, axis0, false), lr);
+        w.GenW1 = Step(w.GenW1, engine.TensorMatMul(engine.TensorTranspose(z), dH1), lr);
+        w.GenB1 = Step(w.GenB1, engine.ReduceSum(dH1, axis0, false), lr);
     }
 
     // Gradient through the tanh output layer: dOutput * (1 - output^2).
@@ -497,40 +485,25 @@ public partial class AnoGANDetector<T> : AnomalyDetectorBase<T>
     /// Gradient of a loss w.r.t. the generator input z, given its gradient <paramref name="dOutput"/> w.r.t.
     /// the generator output: h1 = LeakyReLU(z·W1+b1), h2 = LeakyReLU(h1·W2+b2), out = tanh(h2·W3+b3).
     /// </summary>
-    private Tensor<T> GeneratorInputGradient(Tensor<T> h1, Tensor<T> h2, Tensor<T> output, Tensor<T> dOutput)
+    private Tensor<T> GeneratorInputGradient(Weights w, Tensor<T> h1, Tensor<T> h2, Tensor<T> output, Tensor<T> dOutput)
     {
-        var genW1 = _genW1;
-        var genW2 = _genW2;
-        var genW3 = _genW3;
-        if (genW1 == null || genW2 == null || genW3 == null)
-        {
-            throw new InvalidOperationException("Generator weights not initialized.");
-        }
-
         var engine = Engine;
         var dPre3 = TanhGradient(output, dOutput);
-        var dH2 = engine.TensorMultiply(engine.TensorMatMul(dPre3, engine.TensorTranspose(Tensor<T>.FromMatrix(genW3))), LeakySlope(h2));
-        var dH1 = engine.TensorMultiply(engine.TensorMatMul(dH2, engine.TensorTranspose(Tensor<T>.FromMatrix(genW2))), LeakySlope(h1));
-        return engine.TensorMatMul(dH1, engine.TensorTranspose(Tensor<T>.FromMatrix(genW1)));
+        var dH2 = engine.TensorMultiply(engine.TensorMatMul(dPre3, engine.TensorTranspose(w.GenW3)), LeakySlope(h2));
+        var dH1 = engine.TensorMultiply(engine.TensorMatMul(dH2, engine.TensorTranspose(w.GenW2)), LeakySlope(h1));
+        return engine.TensorMatMul(dH1, engine.TensorTranspose(w.GenW1));
     }
 
     /// <summary>
     /// Gradient w.r.t. the discriminator input, given the gradient <paramref name="dH2Seed"/> w.r.t. the
     /// post-activation features h2 (LeakyReLU derivatives on h2 and h1, then through W2 and W1).
     /// </summary>
-    private Tensor<T> DiscriminatorInputGradient(Tensor<T> h1, Tensor<T> h2, Tensor<T> dH2Seed)
+    private Tensor<T> DiscriminatorInputGradient(Weights w, Tensor<T> h1, Tensor<T> h2, Tensor<T> dH2Seed)
     {
-        var discW1 = _discW1;
-        var discW2 = _discW2;
-        if (discW1 == null || discW2 == null)
-        {
-            throw new InvalidOperationException("Discriminator weights not initialized.");
-        }
-
         var engine = Engine;
         var dH2 = engine.TensorMultiply(dH2Seed, LeakySlope(h2));
-        var dH1 = engine.TensorMultiply(engine.TensorMatMul(dH2, engine.TensorTranspose(Tensor<T>.FromMatrix(discW2))), LeakySlope(h1));
-        return engine.TensorMatMul(dH1, engine.TensorTranspose(Tensor<T>.FromMatrix(discW1)));
+        var dH1 = engine.TensorMultiply(engine.TensorMatMul(dH2, engine.TensorTranspose(w.DiscW2)), LeakySlope(h1));
+        return engine.TensorMatMul(dH1, engine.TensorTranspose(w.DiscW1));
     }
 
     /// <inheritdoc/>
@@ -566,13 +539,14 @@ public partial class AnoGANDetector<T> : AnomalyDetectorBase<T>
         // therefore depends only on the row and the fitted model, not on its position in X or on the other
         // rows. Query rows are searched in bounded blocks so only [block, width] activations are live at once.
         var restarts = SampleLatent(RandomHelper.CreateSeededRandom(_randomSeed), LatentRestarts);
+        var w = LoadWeights();
         long perRow = 4L * LatentRestarts * (_inputDim + _latentDim + _hiddenDim);
-        return AnomalyTensorOps.MapRowBlocks(x, perRow, block => ScoreBlock(block, restarts)).ToVector();
+        return AnomalyTensorOps.MapRowBlocks(x, perRow, block => ScoreBlock(w, block, restarts)).ToVector();
     }
 
     // Latent search (Schlegl et al. 2017) for one block of normalized query rows from every restart code;
     // returns, per row, the lowest loss over the restarts and the steps.
-    private Tensor<T> ScoreBlock(Tensor<T> rows, Tensor<T> restarts)
+    private Tensor<T> ScoreBlock(Weights w, Tensor<T> rows, Tensor<T> restarts)
     {
         var engine = Engine;
         int queries = rows.Shape[0];
@@ -591,13 +565,13 @@ public partial class AnoGANDetector<T> : AnomalyDetectorBase<T>
         var axis1 = new[] { 1 };
 
         // Discriminator features of the real input are constant across steps (x is fixed).
-        var (_, featReal, _) = Discriminate(x);
+        var (_, featReal, _) = Discriminate(w, x);
 
         for (int step = 0; step < _inferenceSteps; step++)
         {
             // Forward with cached activations for the analytic backward pass.
-            var (gH1, gH2, xGen) = Generate(z);
-            var (discH1, featGen, _) = Discriminate(xGen);
+            var (gH1, gH2, xGen) = Generate(w, z);
+            var (discH1, featGen, _) = Discriminate(w, xGen);
 
             // Loss = ||x - xGen||^2 + 0.1 * ||featReal - featGen||^2 (feature matching)
             var reconLoss = engine.ReduceSum(engine.TensorSquare(engine.TensorSubtract(x, xGen)), axis1, false);
@@ -614,11 +588,11 @@ public partial class AnoGANDetector<T> : AnomalyDetectorBase<T>
             // flowed back through the discriminator's hidden layers to xGen and added.
             var dxGen = engine.TensorAdd(
                 engine.TensorMultiplyScalar(engine.TensorSubtract(xGen, x), two),
-                DiscriminatorInputGradient(discH1, featGen,
+                DiscriminatorInputGradient(w, discH1, featGen,
                     engine.TensorMultiplyScalar(engine.TensorSubtract(featGen, featReal), featureGradientWeight)));
 
             // Backprop dxGen through the generator to obtain dLoss/dz.
-            var dz = GeneratorInputGradient(gH1, gH2, xGen, dxGen);
+            var dz = GeneratorInputGradient(w, gH1, gH2, xGen, dxGen);
 
             // Gradient descent on z with L2 regularization.
             z = engine.TensorSubtract(z, engine.TensorMultiplyScalar(

@@ -28,6 +28,8 @@ public class COPKMeansTests : ClusteringModelTestBase
         => new COPKMeans<double>(new COPKMeansOptions<double>
         {
             NumClusters = 3, MaxIterations = 300, Seed = seed,
+            // active_semi_clustering runs a single k-means++ start; match it rather than keep the best of 10.
+            NumInitializations = 1,
             MustLink = Pairs(reference, "mustLink"), CannotLink = Pairs(reference, "cannotLink")
         });
 

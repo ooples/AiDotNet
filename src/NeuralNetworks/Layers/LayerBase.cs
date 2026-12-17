@@ -977,6 +977,20 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     /// </remarks>
     internal bool RandomSeedCameFromConstructionScope { get; private set; }
 
+    /// <summary>
+    /// Snapshots this layer's own random progress (its seeded stream and per-step draw counter) so a diagnostic that
+    /// runs forwards can put it back afterwards. The thread-shared stream of an unseeded layer is not captured.
+    /// </summary>
+    internal (Random? SeededRandom, long? DrawCounter) CaptureRandomState()
+        => (_seededRandom is null ? null : LayerCloning.CloneRandom(_seededRandom), StochasticDrawCounter);
+
+    /// <summary>Restores a snapshot taken by <see cref="CaptureRandomState"/>.</summary>
+    internal void RestoreRandomState((Random? SeededRandom, long? DrawCounter) state)
+    {
+        _seededRandom = state.SeededRandom is null ? null : LayerCloning.CloneRandom(state.SeededRandom);
+        if (state.DrawCounter is long counter) StochasticDrawCounter = counter;
+    }
+
     /// <summary>Copies base-owned stochastic progress into a reconstructed clone.</summary>
     internal void CopyBaseRandomStateTo(LayerBase<T> clone, bool shareRandomState)
     {
@@ -7345,7 +7359,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
                 return;
             }
 
-            _tensor.Contiguous().AsSpan().CopyTo(destination);
+            (_tensor.IsContiguous ? _tensor : _tensor.Contiguous()).AsSpan().CopyTo(destination);
         }
 
         /// <summary>
@@ -7831,6 +7845,33 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     /// </summary>
     internal int ParameterVectorLength => FillParameters(null, 0);
 
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, bool> s_usesBaseGetParameters = new();
+
+    internal bool UsesBaseGetParametersMethod()
+    {
+        return s_usesBaseGetParameters.GetOrAdd(GetType(), static runtimeType =>
+        {
+            var method = runtimeType.GetMethod(
+                nameof(GetParameters),
+                System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance,
+                binder: null,
+                types: Type.EmptyTypes,
+                modifiers: null);
+            return method?.DeclaringType == typeof(LayerBase<T>);
+        });
+    }
+
+    internal int MeasureParametersForDirectCopy()
+    {
+        EnsureParametersMaterialized();
+        return FillParameters(null, 0);
+    }
+
+    internal int CopyParametersInto(Vector<T> dest, int offset)
+    {
+        return FillParameters(dest, offset);
+    }
+
     /// <summary>
     /// Appends this layer's slice of the flat parameter vector as segments, in exactly the order
     /// <see cref="FillParameters"/> writes them: own trainable tensors and buffers, then sublayers recursively,
@@ -7859,6 +7900,51 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
                 layerBase.AppendFlatParameterLayout(segments);
             else
                 segments.Add((null, sub.GetParameters().Length, false));
+        }
+    }
+
+    /// <summary>
+    /// The axis of <paramref name="parameter"/>, one of this layer's own weight tensors, that indexes the layer's
+    /// output channels: what per-channel quantization gives one scale each. The default follows the library's dense
+    /// convention, <c>[in, out]</c> for a rank-2 weight (axis 1) and <c>[outC, inC, ...]</c> for a kernel (axis 0).
+    /// Layers that store weights another way (<c>[out, in]</c> linear and recurrent weights, transposed-convolution
+    /// kernels <c>[inC, outC, ...]</c>) override it. Returns -1 for tensors without an output-channel axis.
+    /// </summary>
+    internal virtual int OutputChannelAxis(Tensor<T> parameter)
+        => parameter.Shape.Length switch
+        {
+            < 2 => -1,
+            2 => 1,
+            _ => 0,
+        };
+
+    /// <summary>
+    /// <see cref="AppendFlatParameterLayout"/> with each segment's output-channel axis as its owning layer declares
+    /// it (<see cref="OutputChannelAxis"/>); -1 where the segment has no tensor or no such axis.
+    /// </summary>
+    internal void AppendFlatParameterChannelLayout(List<(Tensor<T>? Tensor, int Length, int ChannelAxis)> segments)
+    {
+        var components = GetOrderedParameterComponents();
+        for (int i = 0; i < components.Length; i++)
+        {
+            var component = components[i];
+            if (component.Kind is DeclaredParameterComponentKind.Trainable
+                or DeclaredParameterComponentKind.Buffer)
+            {
+                var tensor = component.LowPrecisionTensor is null ? component.Tensor : null;
+                int axis = tensor is not null && component.Kind == DeclaredParameterComponentKind.Trainable
+                    ? OutputChannelAxis(tensor)
+                    : -1;
+                segments.Add((tensor, ParameterComponentScalarCount(component), axis));
+                continue;
+            }
+
+            var sub = component.Layer;
+            if (sub is null || IsSubLayerParameterFrozen(sub)) continue;
+            if (sub is LayerBase<T> layerBase)
+                layerBase.AppendFlatParameterChannelLayout(segments);
+            else
+                segments.Add((null, sub.GetParameters().Length, -1));
         }
     }
 
@@ -9852,6 +9938,27 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     private double? _maxLearningRate;
 
     /// <summary>
+    /// Learning-rate factors for slices of this layer's OWN flat parameter vector (offset and length into
+    /// <see cref="GetParameters"/>), applied on top of <see cref="LearningRateScale"/>; null for none.
+    /// </summary>
+    /// <remarks>
+    /// The per-tensor form of PyTorch's <c>param_groups</c>, for layers whose tensors need different rates
+    /// (LoRA+ trains the B factor at <c>ratio x</c> the rate of A; Hayou et al. 2024). A layer that returns
+    /// segments must call <see cref="NoteLearningRatePolicyChanged"/> whenever they change.
+    /// </remarks>
+    internal virtual IReadOnlyList<(int Offset, int Length, double Factor)>? OwnParameterLearningRateSegments => null;
+
+    /// <summary>
+    /// Invalidates cached learning-rate policy walks after a change to <see cref="OwnParameterLearningRateSegments"/>.
+    /// </summary>
+    internal static void NoteLearningRatePolicyChanged() =>
+        System.Threading.Interlocked.Increment(ref s_learningRatePolicyEpoch);
+
+    /// <summary>Whether this layer declares any learning-rate policy of its own (scale, cap or segments).</summary>
+    internal bool DeclaresLearningRatePolicy =>
+        _learningRateScale != 1.0 || _maxLearningRate.HasValue || OwnParameterLearningRateSegments is { Count: > 0 };
+
+    /// <summary>
     /// Gets the number of tensors held by this layer's base registration list.
     /// </summary>
     /// <remarks>
@@ -10601,6 +10708,44 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
         Engine.InvalidatePersistentTensor(tensor);
         InvalidateDerivedParameterCaches();
         DerivedTensorCacheGeneration.NoteMutated(tensor);
+    }
+
+    /// <summary>
+    /// This layer's OWN trainable tensors (not its sub-layers'), materialized first, in registration order.
+    /// </summary>
+    /// <remarks>
+    /// Named-weight loading (<see cref="AiDotNet.ModelLoading.ParameterRegistry{T}"/>) reads these for layers whose
+    /// <see cref="GetWeights"/> is not overridden: a convolution registers [kernel, bias] and a normalization layer
+    /// [gamma, beta], which is PyTorch's (weight, bias) order for both.
+    /// </remarks>
+    internal IReadOnlyList<Tensor<T>> GetOwnTrainableTensorsForWeightLoading()
+    {
+        EnsureParametersMaterialized();
+        return _registeredTensors;
+    }
+
+    /// <summary>
+    /// Overwrites, in place, the values of the own trainable tensor at <paramref name="index"/> (in the order
+    /// <see cref="GetOwnTrainableTensorsForWeightLoading"/> returns) and tells the engine and the derived caches.
+    /// </summary>
+    /// <param name="index">Position of the tensor among this layer's own registered tensors.</param>
+    /// <param name="values">The new values, in the tensor's row-major order.</param>
+    internal void OverwriteOwnTrainableTensor(int index, ReadOnlySpan<T> values)
+    {
+        EnsureParametersMaterialized();
+        if (index < 0 || index >= _registeredTensors.Count)
+            throw new ArgumentOutOfRangeException(nameof(index), index,
+                $"{GetType().Name} has {_registeredTensors.Count} registered parameter tensors.");
+
+        var target = _registeredTensors[index];
+        if (values.Length != target.Length)
+            throw new ArgumentException(
+                $"{GetType().Name} parameter {index} holds {target.Length} values but {values.Length} were given.",
+                nameof(values));
+
+        values.CopyTo(target.AsWritableSpan());
+        InvalidateTrainableParameter(target);
+        BumpParameterEpoch();
     }
 
     #region Derived Parameter Caching
@@ -11664,11 +11809,32 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
         AiDotNet.Onnx.OnnxGraphBuilder builder,
         AiDotNet.Onnx.OnnxLayerInputs inputs)
     {
-        throw new AiDotNet.Onnx.OnnxExportUnsupportedException(
-            GetType().Name,
-            "Add a ConvertToOnnx override to this layer type, or use the legacy " +
-            "AiDotNet.Onnx.OnnxExporter for the subset of layers it supports.");
+        if (builder is null) throw new ArgumentNullException(nameof(builder));
+        if (inputs is null) throw new ArgumentNullException(nameof(inputs));
+
+        return ConvertToOnnxCore(builder, inputs)
+            ?? throw new AiDotNet.Onnx.OnnxExportUnsupportedException(
+                GetType().Name,
+                "Add a ConvertToOnnx override to this layer type.");
     }
+
+    /// <summary>
+    /// The library's own converters for layer types whose public <see cref="ConvertToOnnx"/> is inherited from this
+    /// class. Returns <see langword="null"/> when the layer has no ONNX mapping, which makes
+    /// <see cref="ConvertToOnnx"/> throw <see cref="AiDotNet.Onnx.OnnxExportUnsupportedException"/>.
+    /// </summary>
+    /// <param name="builder">Graph the layer writes its nodes into.</param>
+    /// <param name="inputs">Named tensors flowing into this layer.</param>
+    internal virtual AiDotNet.Onnx.OnnxLayerOutputs? ConvertToOnnxCore(
+        AiDotNet.Onnx.OnnxGraphBuilder builder,
+        AiDotNet.Onnx.OnnxLayerInputs inputs) => null;
+
+    /// <summary>
+    /// The activation the forward pass applies: the vector activation when the layer has one, otherwise the scalar
+    /// activation (the same precedence as <c>ApplyActivation</c>). ONNX converters export this one, so a layer built
+    /// with a vector activation such as Softmax does not lose it.
+    /// </summary>
+    internal object? ActiveActivationForExport => VectorActivation ?? (object?)ScalarActivation;
 
     #endregion
 

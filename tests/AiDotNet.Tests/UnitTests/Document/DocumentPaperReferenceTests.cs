@@ -392,7 +392,9 @@ public sealed class DocumentPaperReferenceTests
             inputHeight: 4, inputWidth: 8, outputSize: 4),
             new LayoutGraphOptions { NodeDim = 8, EdgeDim = 8, GraphLayers = 1, NumClasses = 4, MaxNodes = 8 });
         var logits = new Tensor<double>(new[] { 2, 4 }, new Vector<double>(new[] { 2.0, 0, 0, 0, 0, 0, 0, 1.0 }));
-        var order = model.PredictReadingOrder(logits);
+        // Node 0 is the upper line, node 1 the lower one (normalized x1, y1, x2, y2).
+        var boxes = new Tensor<double>(new[] { 2, 4 }, new Vector<double>(new[] { 0.1, 0.1, 0.9, 0.2, 0.1, 0.5, 0.9, 0.6 }));
+        var order = model.PredictReadingOrder(logits, boxes);
 
         Assert.Equal(new[] { 0, 1 }, order.Select(e => e.ElementIndex).ToArray());
         Assert.Equal(Math.Exp(2) / (Math.Exp(2) + 3), order[0].Confidence, 12);

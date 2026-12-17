@@ -262,7 +262,27 @@ public class GradientBasedOptimizerOptions<T, TInput, TOutput> : OptimizationAlg
     /// implicit default is weight decay the caller never asked for, and under Adam even a 0.01 L2 term becomes a
     /// near-full learning-rate step on every parameter, frozen ones included.
     /// </summary>
-    internal bool RegularizationExplicitlySet { get; private set; }
+    internal bool RegularizationExplicitlySet
+    {
+        get => _regularizationExplicitlySet || DefaultRegularizationWasChanged(_regularization);
+        private set => _regularizationExplicitlySet = value;
+    }
+
+    private bool _regularizationExplicitlySet;
+
+    /// <summary>
+    /// True when <paramref name="regularization"/> is the options' default L2 whose settings a caller changed in place
+    /// (for example <c>Regularization.GetOptions().Strength = 0.05</c>). Such a caller chose the regularization as
+    /// surely as one who assigned it, so it counts as explicitly set; only the untouched default L2(0.01) does not.
+    /// </summary>
+    internal static bool DefaultRegularizationWasChanged(IRegularization<T, TInput, TOutput> regularization)
+    {
+        if (regularization is not L2Regularization<T, TInput, TOutput> l2) return false;
+        var options = l2.GetOptions();
+        return options.Type != RegularizationType.L2
+            || options.Strength != L2Regularization<T, TInput, TOutput>.DefaultStrength
+            || options.L1Ratio != 0.0;
+    }
 
     /// <summary>
     /// A configuration clone assigns <see cref="Regularization"/> through its setter, which would mark even the untouched

@@ -213,6 +213,21 @@ public class IntegerDistribution : ParameterDistribution
         var stepIndex = random.Next(0, numSteps + 1);
         return Min + stepIndex * Step;
     }
+
+    /// <summary>The largest grid index: grid points are <c>Min + k * Step</c> for k = 0 .. GridSteps.</summary>
+    internal int GridSteps => Max <= Min ? 0 : (Max - Min) / Math.Max(1, Step);
+
+    /// <summary>
+    /// Snaps a value to the nearest point of the step grid, <c>Min + Step * round((value - Min) / Step)</c>, clamped
+    /// to [Min, largest grid point &lt;= Max] (optuna <c>IntDistribution(step=...)</c>).
+    /// </summary>
+    internal int SnapToGrid(double value)
+    {
+        int step = Math.Max(1, Step);
+        double index = Math.Round((value - Min) / step, MidpointRounding.AwayFromZero);
+        index = Math.Max(0, Math.Min(GridSteps, index));
+        return Min + (int)index * step;
+    }
 }
 
 /// <summary>

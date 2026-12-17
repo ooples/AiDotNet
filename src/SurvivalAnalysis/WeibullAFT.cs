@@ -136,14 +136,10 @@ public partial class WeibullAFT<T> : SurvivalModelBase<T>
     /// Fits the Weibull AFT model by maximizing the log-likelihood.
     /// </summary>
     /// <remarks>
-    /// Uses gradient ascent with Armijo backtracking line search to guarantee
-    /// monotonic likelihood increase. Plain gradient ascent on the Weibull AFT
-    /// likelihood is unstable because the gradient contains exp(z) terms that
-    /// blow up when z &gt; 0 — the original lr=0.1 step diverged the parameters to
-    /// ~1e4 magnitudes on standard test data (Intercept exploded from ~2 to
-    /// ~9000), making S(t) collapse to 1 for every finite t. The line search
-    /// guarantees the next parameter set produces a non-decreasing log-
-    /// likelihood, which is the textbook stability guarantee for AFT MLE.
+    /// Newton-Raphson with step halving (see <see cref="SurvivalMaximumLikelihood"/>), as lifelines'
+    /// WeibullAFTFitter does. Newton is affine-invariant, so unstandardized covariates converge in about ten
+    /// iterations; the first-order ascent this replaces needed thousands and its default 100 iterations stopped far
+    /// from the MLE (issue #2967).
     /// </remarks>
     protected override void FitSurvivalCore(Matrix<T> x, Vector<T> times, Vector<int> events)
     {
@@ -151,63 +147,28 @@ public partial class WeibullAFT<T> : SurvivalModelBase<T>
         int p = x.Columns;
         var engine = AiDotNetEngine.Current;
 
-        // Initialize parameters
-        Coefficients = new Vector<T>(p);
-        Intercept = NumOps.Zero;
-        Scale = NumOps.One;
+        // Newton-Raphson on the exact censored log-likelihood over [intercept, coefficients, log sigma] (the
+        // parametrization lifelines fits).
+        var logTimes = engine.TensorLog(engine.TensorClampMin(times.AsTensor(), NumOps.FromDouble(1e-10)))
+            .Cast<double>().ToArray();
+        var likelihood = new AftLogLikelihood(Tensor<T>.FromMatrix(x).Cast<double>().ToArray(), n, p, logTimes,
+            events.ToArray(), AftErrorDistribution.ExtremeValue);
+        var theta = SurvivalMaximumLikelihood.Maximize(likelihood.Evaluate, likelihood.Start(), MaxIterations, Tolerance);
 
-        // Convert times to log scale
-        var logTimes = engine.TensorLog(engine.TensorClampMin(times.AsTensor(), NumOps.FromDouble(1e-10)));
-
-        // Initial intercept = mean of log times (location estimate).
-        // Initial scale uses the moment-matching estimate for the Gumbel
-        // distribution of z = (logT - η)/σ in the Weibull AFT family:
-        // Var(z) = π²/6 ⇒ σ ≈ sqrt(6/π²) * sd(log times). Clamped away from
-        // zero so the first gradient evaluation doesn't blow up.
-        T mean = engine.TensorMean(logTimes);
-        Intercept = mean;
-        var centered = engine.TensorAddScalar(logTimes, NumOps.Negate(mean));
-        T sumSq = engine.TensorSum(engine.TensorMultiply(centered, centered));
-        T sdLogTimes = NumOps.Sqrt(NumOps.Divide(sumSq, NumOps.FromDouble(Math.Max(1, n - 1))));
-        Scale = MathHelper.Max(NumOps.FromDouble(0.1), NumOps.Multiply(sdLogTimes, NumOps.FromDouble(Math.Sqrt(6.0) / Math.PI)));
-
-        var design = Tensor<T>.FromMatrix(x);
-        var eventMask = engine.TensorEquals(events.AsTensor().Cast<T>(), NumOps.One);
-        T prevLogLik = ComputeLogLikelihood(design, logTimes, eventMask, Intercept, Scale, Coefficients);
-
-        for (int iter = 0; iter < MaxIterations; iter++)
+        // Validate the scale in the model's own numeric type before storing anything: prediction divides by it.
+        var fittedScale = NumOps.FromDouble(Math.Exp(theta[p + 1]));
+        double storedScale = NumOps.ToDouble(fittedScale);
+        if (!AftLogLikelihood.IsUsableLogScale(theta[p + 1]) || !(storedScale > 0.0) || double.IsInfinity(storedScale))
         {
-            // Compute gradients at the current parameters, averaged per sample so step sizes don't
-            // scale with n.
-            var (gradIntercept, gradScale, gradBeta) = ComputeGradient(design, logTimes, eventMask);
-
-            // Armijo backtracking line search: start at step=1, halve until
-            // the new log-likelihood is strictly greater than the current one
-            // (or step underflows). Guarantees monotonic improvement on a
-            // concave objective.
-            if (GradientIsNegligible(gradIntercept, gradScale, gradBeta)) break;
-
-            double step = 1.0;
-            var trial = TryStep(design, logTimes, eventMask, step, gradIntercept, gradScale, gradBeta, prevLogLik);
-            for (int backtrack = 1; backtrack < 30 && !trial.Improves; backtrack++)
-            {
-                step *= 0.5;
-                trial = TryStep(design, logTimes, eventMask, step, gradIntercept, gradScale, gradBeta, prevLogLik);
-            }
-
-            if (!trial.Improves) break;
-
-            Intercept = trial.Intercept;
-            Scale = trial.Scale;
-            Coefficients = trial.Coefficients;
-
-            bool converged = HasConverged(trial.LogLik, prevLogLik);
-            prevLogLik = trial.LogLik;
-            if (converged)
-            {
-                break;
-            }
+            throw new InvalidOperationException(
+                $"The fit produced a scale of {storedScale}, which is not a usable positive finite value; the data " +
+                "give no finite maximum likelihood estimate of the scale (for example, every log time fitted exactly).");
         }
+
+        Intercept = NumOps.FromDouble(theta[0]);
+        Scale = fittedScale;
+        Coefficients = new Tensor<double>(new[] { p }, new Vector<double>(theta.Skip(1).Take(p).ToArray()))
+            .Cast<T>().ToVector();
 
         // Store event times for prediction
         TrainedEventTimes = GetUniqueEventTimes(times, events);
@@ -217,100 +178,6 @@ public partial class WeibullAFT<T> : SurvivalModelBase<T>
         {
             BaselineSurvivalFunction = WeibullSurvival(TrainedEventTimes.AsTensor(), NumOps.Exp(Intercept)).ToVector();
         }
-    }
-
-    private T ComputeLogLikelihood(Tensor<T> design, Tensor<T> logTimes, Tensor<T> eventMask, T intercept, T scale, Vector<T> coeffs)
-    {
-        var engine = AiDotNetEngine.Current;
-        var z = ClippedResidual(design, logTimes, intercept, scale, coeffs);
-        var expZ = engine.TensorExp(z);
-
-        // log density (event): z - log(sigma) - exp(z); log survival (censored): -exp(z)
-        var eventTerms = engine.TensorAddScalar(engine.TensorSubtract(z, expZ), NumOps.Negate(NumOps.Log(scale)));
-        return engine.TensorSum(engine.TensorWhere(eventMask, eventTerms, engine.TensorNegate(expZ)));
-    }
-
-    /// <summary>
-    /// Computes z = (log t - eta) / sigma clipped to [-30, 30] so exp(z) stays in [1e-13, 1e13] and the
-    /// gradient terms don't overflow on extreme outliers.
-    /// </summary>
-    private Tensor<T> ClippedResidual(Tensor<T> design, Tensor<T> logTimes, T intercept, T scale, Vector<T> coeffs)
-    {
-        var engine = AiDotNetEngine.Current;
-        var eta = LinearPredictor(design, coeffs, intercept);
-        return engine.TensorClamp(engine.TensorDivideScalar(engine.TensorSubtract(logTimes, eta), scale),
-            NumOps.FromDouble(-30.0), NumOps.FromDouble(30.0));
-    }
-
-    /// <summary>
-    /// Computes the per-sample average gradient of the log-likelihood with respect to the intercept, the
-    /// scale and the coefficients.
-    /// </summary>
-    private (T GradIntercept, T GradScale, Vector<T> GradBeta) ComputeGradient(
-        Tensor<T> design, Tensor<T> logTimes, Tensor<T> eventMask)
-    {
-        var engine = AiDotNetEngine.Current;
-        int n = design.Shape[0];
-        var coefficients = Coefficients ?? new Vector<T>(design.Shape[1]);
-        var z = ClippedResidual(design, logTimes, Intercept, Scale, coefficients);
-        var expZ = engine.TensorExp(z);
-
-        // Event: d/d(eta) = -(1 - exp z)/sigma, d/d(sigma) = -(z (1 - exp z) + 1)/sigma.
-        // Censored: d/d(eta) = exp z/sigma, d/d(sigma) = z exp z/sigma.
-        var zExpZ = engine.TensorMultiply(z, expZ);
-        var muTerms = engine.TensorWhere(eventMask, engine.TensorAddScalar(expZ, NumOps.Negate(NumOps.One)), expZ);
-        var scaleTerms = engine.TensorWhere(eventMask,
-            engine.TensorSubtract(zExpZ, engine.TensorAddScalar(z, NumOps.One)),
-            zExpZ);
-
-        // Average per-sample so step sizes don't scale with n.
-        T denominator = NumOps.Multiply(Scale, NumOps.FromDouble(n));
-        T gradIntercept = NumOps.Divide(engine.TensorSum(muTerms), denominator);
-        T gradScale = NumOps.Divide(engine.TensorSum(scaleTerms), denominator);
-        var gradBeta = engine.TensorDivideScalar(
-            engine.TensorMatMul(muTerms.Reshape(new[] { 1, n }), design), denominator).ToVector();
-
-        return (gradIntercept, gradScale, gradBeta);
-    }
-
-    /// <summary>
-    /// True when the squared gradient norm is below Tolerance squared.
-    /// </summary>
-    private bool GradientIsNegligible(T gradIntercept, T gradScale, Vector<T> gradBeta)
-    {
-        T gradNormSq = NumOps.Add(
-            NumOps.Add(NumOps.Multiply(gradIntercept, gradIntercept), NumOps.Multiply(gradScale, gradScale)),
-            AiDotNetEngine.Current.DotProduct(gradBeta, gradBeta));
-        return NumOps.LessThan(gradNormSq, NumOps.FromDouble(Tolerance * Tolerance));
-    }
-
-    /// <summary>
-    /// True when the log-likelihood moved by less than the tolerance.
-    /// </summary>
-    private bool HasConverged(T logLik, T prevLogLik)
-    {
-        return NumOps.LessThan(NumOps.Abs(NumOps.Subtract(logLik, prevLogLik)), NumOps.FromDouble(Tolerance));
-    }
-
-    /// <summary>
-    /// Evaluates the parameters one gradient step of the given size away, and whether they improve the
-    /// log-likelihood by more than 1e-12 relative.
-    /// </summary>
-    private (T Intercept, T Scale, Vector<T> Coefficients, T LogLik, bool Improves) TryStep(
-        Tensor<T> design, Tensor<T> logTimes, Tensor<T> eventMask, double step,
-        T gradIntercept, T gradScale, Vector<T> gradBeta, T prevLogLik)
-    {
-        var engine = AiDotNetEngine.Current;
-        T stepT = NumOps.FromDouble(step);
-        var coefficients = Coefficients ?? new Vector<T>(gradBeta.Length);
-
-        T newIntercept = NumOps.Add(Intercept, NumOps.Multiply(stepT, gradIntercept));
-        T newScale = MathHelper.Max(NumOps.FromDouble(0.01), NumOps.Add(Scale, NumOps.Multiply(stepT, gradScale)));
-        var newBeta = engine.Add(coefficients, engine.Multiply(gradBeta, stepT));
-        T newLogLik = ComputeLogLikelihood(design, logTimes, eventMask, newIntercept, newScale, newBeta);
-
-        T threshold = NumOps.Add(prevLogLik, NumOps.Multiply(NumOps.FromDouble(1e-12), NumOps.Abs(prevLogLik)));
-        return (newIntercept, newScale, newBeta, newLogLik, NumOps.GreaterThan(newLogLik, threshold));
     }
 
     /// <summary>

@@ -457,6 +457,12 @@ public class ModelStateGenerator : IIncrementalGenerator
                 continue;
             }
 
+            // [RequiredState]: a payload without this entry is rejected on load instead of restoring without it.
+            if (member.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "AiDotNet.Attributes.RequiredStateAttribute"))
+            {
+                call = $"{call} state.RequiredInPayload(\"{type.Name}.{member.Name}\");";
+            }
+
             members.Add((member.Name, call));
             hasExplicitState |= annotated;
         }

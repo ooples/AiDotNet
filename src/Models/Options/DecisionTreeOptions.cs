@@ -159,4 +159,30 @@ public class DecisionTreeOptions : ModelOptions
     /// </para>
     /// </remarks>
     public double SoftTreeTemperature { get; set; } = 1.0;
+    /// <summary>
+    /// The options of one member tree of an ensemble built from these options: every decision-tree setting
+    /// (depth, split and leaf sizes, feature fraction, minimum impurity decrease, split criterion, soft-tree mode and
+    /// temperature) copied, and the given seed.
+    /// </summary>
+    /// <remarks>
+    /// Ensembles whose options inherit from <see cref="DecisionTreeOptions"/> build their trees through this one copy,
+    /// so an inherited setting cannot be silently dropped (AdaBoost.R2 lost MinSamplesLeaf, MinImpurityDecrease and
+    /// UseSoftTree; quantile forests MinImpurityDecrease; extra trees the split criterion).
+    /// </remarks>
+    /// <param name="seed">The member tree's seed.</param>
+    internal DecisionTreeOptions CreateMemberTreeOptions(int? seed)
+    {
+        return new DecisionTreeOptions
+        {
+            MaxDepth = MaxDepth,
+            MinSamplesSplit = MinSamplesSplit,
+            MinSamplesLeaf = MinSamplesLeaf,
+            MaxFeatures = MaxFeatures,
+            MinImpurityDecrease = MinImpurityDecrease,
+            SplitCriterion = SplitCriterion,
+            UseSoftTree = UseSoftTree,
+            SoftTreeTemperature = SoftTreeTemperature,
+            Seed = seed
+        };
+    }
 }

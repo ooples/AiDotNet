@@ -199,7 +199,7 @@ public partial class MultiOutputClassifier<T> : MetaClassifierBase<T>
             {
                 // Use probability of positive class (column 1 for binary classifiers)
                 var probs = probClassifier.PredictProbabilities(input);
-                predictions[c] = AtLeast(probs.GetColumn(probs.Columns > 1 ? 1 : 0), half);
+                predictions[c] = AtLeast(PositiveClassProbability.Extract(_classifiers[c], probs), half);
             }
             else
             {
@@ -230,7 +230,7 @@ public partial class MultiOutputClassifier<T> : MetaClassifierBase<T>
             if (_classifiers[c] is IProbabilisticClassifier<T> probClassifier)
             {
                 var labelProbs = probClassifier.PredictProbabilities(input);
-                probs[c] = labelProbs.GetColumn(labelProbs.Columns > 1 ? 1 : 0);
+                probs[c] = PositiveClassProbability.Extract(_classifiers[c], labelProbs);
             }
             else
             {

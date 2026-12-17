@@ -117,7 +117,6 @@ public class AudioIntegrationTests
         var options = new ChromaOptions();
         Assert.True(options.Normalize);
         Assert.Equal(440.0, options.TuningFrequency);
-        Assert.Equal(7, options.NumOctaves);
     }
 
     [Fact(Timeout = 120000)]
@@ -133,12 +132,10 @@ public class AudioIntegrationTests
         var options = new ChromaOptions
         {
             Normalize = false,
-            TuningFrequency = 432.0,
-            NumOctaves = 5
+            TuningFrequency = 432.0
         };
         Assert.False(options.Normalize);
         Assert.Equal(432.0, options.TuningFrequency);
-        Assert.Equal(5, options.NumOctaves);
     }
 
     #endregion

@@ -13,8 +13,25 @@ namespace AiDotNet.Tokenization.Algorithms
     /// </summary>
     public class UnigramTokenizer : TokenizerBase
     {
+        /// <summary>
+        /// Penalty subtracted from the lowest piece score to score an unknown character, as in SentencePiece
+        /// (<c>kUnkPenalty</c>) and Hugging Face <c>tokenizers</c> (<c>K_UNK_PENALTY</c>).
+        /// </summary>
+        private const double UnkPenalty = 10.0;
+
         private readonly Dictionary<string, double> _tokenScores;
         private readonly int _maxTokenLength;
+        private readonly double _unkScore;
+
+        // Metaspace pre-tokenizer settings from a tokenizer.json; null replacement keeps the legacy behavior
+        // (spaces become U+2581 with no prefix and no word split).
+        private readonly string? _metaspaceReplacement;
+        private readonly bool _metaspacePrependPrefix;
+        private readonly bool _metaspaceSplit;
+
+        // Specials the tokenizer.json post-processor wraps around a single sequence; null uses the base policy.
+        private readonly IReadOnlyList<string>? _postProcessorPrefix;
+        private readonly IReadOnlyList<string>? _postProcessorSuffix;
 
         /// <summary>
         /// Creates a new unigram tokenizer.
@@ -29,6 +46,41 @@ namespace AiDotNet.Tokenization.Algorithms
             Guard.NotNull(tokenScores);
             _tokenScores = tokenScores;
             _maxTokenLength = maxTokenLength;
+            _unkScore = (tokenScores.Count > 0 ? tokenScores.Values.Min() : 0.0) - UnkPenalty;
+        }
+
+        /// <summary>
+        /// Creates a unigram tokenizer that reproduces a tokenizer.json pipeline: the Metaspace pre-tokenizer
+        /// and the specials its post-processor adds.
+        /// </summary>
+        /// <param name="vocabulary">The vocabulary.</param>
+        /// <param name="tokenScores">The piece log-probabilities.</param>
+        /// <param name="specialTokens">The special tokens.</param>
+        /// <param name="maxTokenLength">The longest piece, in UTF-16 code units.</param>
+        /// <param name="metaspaceReplacement">The Metaspace replacement string, or null when there is no Metaspace pre-tokenizer.</param>
+        /// <param name="metaspacePrependPrefix">Whether Metaspace prepends the replacement (prepend_scheme always/first, or add_prefix_space).</param>
+        /// <param name="metaspaceSplit">Whether Metaspace splits the text into words at each replacement.</param>
+        /// <param name="postProcessorPrefix">Specials the post-processor puts before the sequence.</param>
+        /// <param name="postProcessorSuffix">Specials the post-processor puts after the sequence.</param>
+        internal UnigramTokenizer(
+            IVocabulary vocabulary,
+            Dictionary<string, double> tokenScores,
+            SpecialTokens specialTokens,
+            int maxTokenLength,
+            string? metaspaceReplacement,
+            bool metaspacePrependPrefix,
+            bool metaspaceSplit,
+            IReadOnlyList<string> postProcessorPrefix,
+            IReadOnlyList<string> postProcessorSuffix)
+            : this(vocabulary, tokenScores, specialTokens, maxTokenLength)
+        {
+            Guard.NotNull(postProcessorPrefix);
+            Guard.NotNull(postProcessorSuffix);
+            _metaspaceReplacement = string.IsNullOrEmpty(metaspaceReplacement) ? null : metaspaceReplacement;
+            _metaspacePrependPrefix = metaspacePrependPrefix;
+            _metaspaceSplit = metaspaceSplit;
+            _postProcessorPrefix = postProcessorPrefix;
+            _postProcessorSuffix = postProcessorSuffix;
         }
 
         /// <summary>
@@ -39,44 +91,124 @@ namespace AiDotNet.Tokenization.Algorithms
             if (string.IsNullOrEmpty(text))
                 return new List<string>();
 
-            var normalizedText = text.Replace(" ", "\u2581");
-            return ViterbiSegment(normalizedText);
+            if (_metaspaceReplacement is null)
+            {
+                return ViterbiSegment(text.Replace(" ", "\u2581"));
+            }
+
+            // Hugging Face Metaspace: replace spaces, prepend the replacement unless the text already starts
+            // with it, then (split = true) cut before every replacement so pieces never span words.
+            string replacement = _metaspaceReplacement;
+            var normalized = text.Replace(" ", replacement);
+            if (_metaspacePrependPrefix && !normalized.StartsWith(replacement, StringComparison.Ordinal))
+                normalized = replacement + normalized;
+
+            if (!_metaspaceSplit)
+                return ViterbiSegment(normalized);
+
+            var tokens = new List<string>();
+            int wordStart = 0;
+            while (wordStart < normalized.Length)
+            {
+                int next = normalized.IndexOf(replacement, wordStart + 1, StringComparison.Ordinal);
+                int wordEnd = next < 0 ? normalized.Length : next;
+                tokens.AddRange(ViterbiSegment(normalized.Substring(wordStart, wordEnd - wordStart)));
+                wordStart = wordEnd;
+            }
+
+            return tokens;
         }
 
+        /// <inheritdoc />
+        protected override List<string> AddSpecialTokensToSequence(List<string> tokens)
+        {
+            if (_postProcessorPrefix is null || _postProcessorSuffix is null)
+                return base.AddSpecialTokensToSequence(tokens);
+
+            var result = new List<string>(_postProcessorPrefix.Count + tokens.Count + _postProcessorSuffix.Count);
+            result.AddRange(_postProcessorPrefix);
+            result.AddRange(tokens);
+            result.AddRange(_postProcessorSuffix);
+            return result;
+        }
+
+        /// <inheritdoc />
+        protected override int SpecialTokensAddedCount =>
+            _postProcessorPrefix is null || _postProcessorSuffix is null
+                ? base.SpecialTokensAddedCount
+                : _postProcessorPrefix.Count + _postProcessorSuffix.Count;
+
+        /// <summary>
+        /// Viterbi over the unigram lattice, as SentencePiece and Hugging Face <c>tokenizers</c> build it: the
+        /// candidates at each position are the vocabulary pieces starting there, plus an unknown piece of a single
+        /// character (scored min score - 10) only when no single-character piece covers that character. A
+        /// multi-character out-of-vocabulary substring is never a candidate. Consecutive unknown characters are
+        /// fused into one unknown token (the <c>fuse_unk</c> behavior of the Hugging Face Unigram model).
+        /// </summary>
         private List<string> ViterbiSegment(string text)
         {
             int n = text.Length;
-            var best = new (double score, int prev)[n + 1];
-            best[0] = (0.0, -1);
-
+            var bestScore = new double[n + 1];
+            var bestPrev = new int[n + 1];
+            var bestIsUnk = new bool[n + 1];
             for (int i = 1; i <= n; i++)
             {
-                best[i] = (double.NegativeInfinity, -1);
+                bestScore[i] = double.NegativeInfinity;
+                bestPrev[i] = -1;
+            }
 
-                int maxLen = Math.Min(i, _maxTokenLength);
+            for (int start = 0; start < n; start++)
+            {
+                if (double.IsNegativeInfinity(bestScore[start]))
+                    continue; // inside a surrogate pair
+
+                int charLength = char.IsHighSurrogate(text[start]) && start + 1 < n && char.IsLowSurrogate(text[start + 1]) ? 2 : 1;
+                bool hasSingleCharPiece = false;
+
+                int maxLen = Math.Min(n - start, _maxTokenLength);
                 for (int len = 1; len <= maxLen; len++)
                 {
-                    int start = i - len;
-                    string token = text.Substring(start, len);
+                    if (!_tokenScores.TryGetValue(text.Substring(start, len), out double score))
+                        continue;
 
-                    double tokenScore = _tokenScores.TryGetValue(token, out double score) ? score : -100.0;
-                    double totalScore = best[start].score + tokenScore;
+                    if (len == charLength)
+                        hasSingleCharPiece = true;
 
-                    if (totalScore > best[i].score)
-                        best[i] = (totalScore, start);
+                    double total = bestScore[start] + score;
+                    if (total > bestScore[start + len])
+                    {
+                        bestScore[start + len] = total;
+                        bestPrev[start + len] = start;
+                        bestIsUnk[start + len] = false;
+                    }
                 }
 
-                if (double.IsNegativeInfinity(best[i].score))
-                    best[i] = (best[i - 1].score - 10.0, i - 1);
+                if (!hasSingleCharPiece)
+                {
+                    double total = bestScore[start] + _unkScore;
+                    if (total > bestScore[start + charLength])
+                    {
+                        bestScore[start + charLength] = total;
+                        bestPrev[start + charLength] = start;
+                        bestIsUnk[start + charLength] = true;
+                    }
+                }
             }
 
             var tokens = new List<string>();
+            bool previousWasUnk = false;
             int pos = n;
             while (pos > 0)
             {
-                int prevPos = best[pos].prev;
+                int prevPos = bestPrev[pos];
                 string token = text.Substring(prevPos, pos - prevPos);
-                tokens.Add(Vocabulary.ContainsToken(token) ? token : SpecialTokens.UnkToken);
+                bool isUnk = bestIsUnk[pos] || !Vocabulary.ContainsToken(token);
+                if (!isUnk)
+                    tokens.Add(token);
+                else if (!previousWasUnk)
+                    tokens.Add(SpecialTokens.UnkToken);
+
+                previousWasUnk = isUnk;
                 pos = prevPos;
             }
 

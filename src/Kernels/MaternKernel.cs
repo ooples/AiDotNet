@@ -204,188 +204,35 @@ public class MaternKernel<T> : IKernelFunction<T>
     /// <returns>The kernel value.</returns>
     private double ComputeMatern(double r)
     {
-        if (r < 1e-10)
+        // Only an exact zero distance takes the limit: for small ν the kernel is still far below the variance at
+        // distances a fixed cutoff would treat as zero.
+        if (r <= 0.0)
         {
             return _variance;
         }
 
-        // General case using Bessel function approximation
+        // General case through the log of the Bessel function
         return ComputeGeneralMatern(r / _lengthScale);
     }
 
     /// <summary>
-    /// Computes the general Matérn function using Bessel function approximation.
+    /// Computes the general Matérn function k(r) = σ² 2^(1-ν)/Γ(ν) (√(2ν) r/ℓ)^ν K_ν(√(2ν) r/ℓ)
+    /// (scikit-learn's <c>Matern</c> for ν outside {1/2, 3/2, 5/2}).
     /// </summary>
     private double ComputeGeneralMatern(double scaledR)
     {
-        double sqrt2NuR = Math.Sqrt(2.0 * _nu) * scaledR;
+        double z = Math.Sqrt(2.0 * _nu) * scaledR;
 
-        if (sqrt2NuR < 1e-10)
+        if (z <= 0.0)
         {
             return _variance;
         }
 
-        // Use asymptotic expansion for modified Bessel function K_nu
-        // For moderate arguments, use polynomial approximation
-        double besselK = ApproximateBesselK(_nu, sqrt2NuR);
-        double factor = Math.Pow(2.0, 1.0 - _nu) / GammaFunction(_nu);
-        double powerTerm = Math.Pow(sqrt2NuR, _nu);
-
-        return _variance * factor * powerTerm * besselK;
-    }
-
-    /// <summary>
-    /// Approximates the modified Bessel function K_nu(x).
-    /// </summary>
-    private static double ApproximateBesselK(double nu, double x)
-    {
-        if (x < 0.01)
-        {
-            // Small x approximation
-            if (Math.Abs(nu) < 0.01)
-            {
-                return -Math.Log(x / 2) - 0.5772156649; // Euler-Mascheroni
-            }
-            else
-            {
-                return 0.5 * GammaFunction(nu) * Math.Pow(x / 2, -nu);
-            }
-        }
-        else if (x > 10)
-        {
-            // Large x asymptotic expansion
-            return Math.Sqrt(Math.PI / (2 * x)) * Math.Exp(-x) *
-                   (1 + (4 * nu * nu - 1) / (8 * x));
-        }
-        else
-        {
-            // Intermediate: use Miller's algorithm or series
-            return BesselKMiller(nu, x);
-        }
-    }
-
-    /// <summary>
-    /// Miller's algorithm for modified Bessel function K_nu.
-    /// </summary>
-    private static double BesselKMiller(double nu, double x)
-    {
-        // For non-integer nu, use relation between K_nu and K_{-nu}
-        // K_nu = K_{-nu} (symmetry)
-
-        // Guard against integer nu which causes sin(π*nu) = 0
-        double nuRounded = Math.Round(nu);
-        if (Math.Abs(nu - nuRounded) < 1e-10)
-        {
-            // For integer nu, fall back to asymptotic expansion (always valid for moderate x)
-            // This avoids the sin(π*nu) = 0 singularity
-            return Math.Sqrt(Math.PI / (2 * x)) * Math.Exp(-x) *
-                   (1 + (4 * nu * nu - 1) / (8 * x));
-        }
-
-        // Use recurrence relation and continued fraction
-        // This is a simplified implementation
-
-        // For half-integer nu, there are closed forms
-        double halfNu = nu - Math.Floor(nu);
-        if (Math.Abs(halfNu - 0.5) < 0.01)
-        {
-            int n = (int)Math.Floor(nu);
-            return BesselKHalfInteger(n, x);
-        }
-
-        // General approximation using series
-        double sum = 0;
-        double term = 1;
-        double gamma0 = GammaFunction(nu);
-        double gamma1 = GammaFunction(-nu);
-        double x2 = x * x / 4;
-
-        for (int k = 0; k < 50; k++)
-        {
-            if (k > 0)
-            {
-                term *= x2 / (k * (k + nu)) * (k - 1 + nu > 0 ? 1 : -1);
-            }
-            sum += term;
-            if (Math.Abs(term) < 1e-15 * Math.Abs(sum))
-                break;
-        }
-
-        return Math.PI / (2 * Math.Sin(Math.PI * nu)) *
-               (Math.Pow(x / 2, -nu) * gamma0 - Math.Pow(x / 2, nu) / gamma1) * sum;
-    }
-
-    /// <summary>
-    /// Computes K_{n+1/2} using closed form for half-integer orders.
-    /// </summary>
-    private static double BesselKHalfInteger(int n, double x)
-    {
-        // K_{1/2}(x) = sqrt(pi/(2x)) * exp(-x)
-        double k0 = Math.Sqrt(Math.PI / (2 * x)) * Math.Exp(-x);
-
-        if (n == 0)
-            return k0;
-
-        // K_{3/2}(x) = sqrt(pi/(2x)) * exp(-x) * (1 + 1/x)
-        double k1 = k0 * (1 + 1 / x);
-
-        if (n == 1)
-            return k1;
-
-        // Use recurrence: K_{n+1}(x) = K_{n-1}(x) + (2n/x) * K_n(x)
-        double kPrev = k0;
-        double kCurr = k1;
-
-        for (int i = 1; i < n; i++)
-        {
-            double kNext = kPrev + (2.0 * (i + 0.5) / x) * kCurr;
-            kPrev = kCurr;
-            kCurr = kNext;
-        }
-
-        return kCurr;
-    }
-
-    /// <summary>
-    /// Approximates the Gamma function.
-    /// </summary>
-    private static double GammaFunction(double z)
-    {
-        if (z <= 0)
-        {
-            // Use reflection formula for negative values
-            return Math.PI / (Math.Sin(Math.PI * z) * GammaFunction(1 - z));
-        }
-
-        // Use Stirling's approximation for large z
-        if (z > 10)
-        {
-            return Math.Sqrt(2 * Math.PI / z) * Math.Pow(z / Math.E, z) *
-                   (1 + 1 / (12 * z) + 1 / (288 * z * z));
-        }
-
-        // Use Lanczos approximation for small z
-        double[] g = { 1.000000000000000174663, 5716.400188274341379136,
-            -14815.30426768413909044, 14291.49277657478554025,
-            -6348.160217641458813289, 1301.608286058321874105,
-            -108.1767053514369634679, 2.605696505611755827729,
-            -0.7423452510201416151527e-2, 0.5384136432509564062961e-7,
-            -0.4023533141268236372067e-8 };
-
-        if (z < 0.5)
-        {
-            return Math.PI / (Math.Sin(Math.PI * z) * GammaFunction(1 - z));
-        }
-
-        z -= 1;
-        double x = g[0];
-        for (int i = 1; i < 11; i++)
-        {
-            x += g[i] / (z + i);
-        }
-
-        double t = z + 10.5;
-        return Math.Sqrt(2 * Math.PI) * Math.Pow(t, z + 0.5) * Math.Exp(-t) * x;
+        // Combined in log space, signal variance included: z^ν and K_ν(z) can each overflow or underflow on
+        // their own (small z with large ν, or large z) while the kernel value is representable.
+        double logValue = (1.0 - _nu) * Math.Log(2.0) - StatisticalSpecialFunctions.LogGamma(_nu)
+                          + _nu * Math.Log(z) + StatisticalSpecialFunctions.LogBesselK(_nu, z);
+        return _variance > 0.0 ? Math.Exp(logValue + Math.Log(_variance)) : _variance * Math.Exp(logValue);
     }
 
     /// <summary>

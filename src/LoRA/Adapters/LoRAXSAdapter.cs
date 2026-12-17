@@ -251,8 +251,10 @@ public partial class LoRAXSAdapter<T> : LoRAAdapterBase<T>
     public LoRAXSAdapter(ILayer<T> baseLayer, int rank, double alpha = -1, bool freezeBaseLayer = true)
         : base(baseLayer, rank, alpha, freezeBaseLayer: true) // Always freeze base layer for LoRA-XS
     {
-        // Initialize trainable R matrix to identity (neutral starting point)
-        _trainableR = Tensor<T>.FromMatrix(Matrix<T>.CreateIdentity(rank));
+        // R starts at zero (Balazy et al. 2024 draw it from N(0, sigma^2) with a tiny sigma): the adapter
+        // adds U_r S_r R V_r^T on top of the full base W, so R = I would add the top-r principal
+        // component a second time instead of starting from the pretrained layer.
+        _trainableR = new Tensor<T>([rank, rank]);
 
 
         _initializedFromSVD = false;
@@ -275,7 +277,7 @@ public partial class LoRAXSAdapter<T> : LoRAAdapterBase<T>
     /// 1. Computes full SVD: W = U Σ V^T
     /// 2. Extracts top-r components: U_r (outputSize × r), Σ_r (r diagonal values), V_r^T (r × inputSize)
     /// 3. Freezes U_r, Σ_r, and V_r^T as orthonormal bases
-    /// 4. Initializes trainable R matrix to identity (neutral transformation)
+    /// 4. Initializes trainable R matrix to zero (the adapted layer starts equal to W)
     /// 5. During training: only R is updated, U/Σ/V remain frozen
     /// </para>
     /// <para><b>For Beginners:</b> This is where LoRA-XS gets initialized properly!
@@ -331,6 +333,10 @@ public partial class LoRAXSAdapter<T> : LoRAAdapterBase<T>
 
         // Extract V_r^T: top-r right singular vectors (rows of V^T)
         _frozenVt = Tensor<T>.FromMatrix(svd.Vt.GetSubMatrix(0, 0, rank, inputSize));
+
+        // Restart R at zero (in place: the registered trainable tensor keeps its identity) so the
+        // adapted layer equals the pretrained W right after initialization.
+        _trainableR.AsWritableSpan().Clear();
 
         _initializedFromSVD = true;
     }

@@ -156,7 +156,7 @@ public partial class RoSAAdapter<T> : LoRAAdapterBase<T>
     /// <para>
     /// The constructor initializes the RoSA adapter by:
     /// 1. Setting up the standard LoRA components (via base constructor)
-    /// 2. Initializing the sparse weight matrix (starts with small random values)
+    /// 2. Initializing the sparse weight matrix (starts at zero, so the adapter starts as the base layer)
     /// 3. Applying initial pruning to enforce sparsity
     /// </para>
     /// <para>
@@ -199,37 +199,11 @@ public partial class RoSAAdapter<T> : LoRAAdapterBase<T>
         int outputSize = GetOutputLayerShape().RequireConcrete("Sizing a LoRA adapter's low-rank factors")[0];
         _sparseWeights = new Tensor<T>([outputSize, inputSize]);
 
-        // Initialize with small random values (will be pruned)
-        InitializeSparseWeights();
-
-        // Apply initial pruning to enforce sparsity
-        PruneSparseWeights();
+        // The sparse values start at zero (Nikdan et al. 2024), like the low-rank B factor, so a freshly
+        // wrapped layer computes exactly the base layer. Training fills them in and PruneSparseWeights
+        // keeps the top (1 - SparsityRatio) magnitudes.
 
         // The generated manifest appends the sparse tensor after the inherited LoRA factors.
-    }
-
-    /// <summary>
-    /// Initializes sparse weights with small random values.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// The sparse weights are initialized with small random values drawn from a
-    /// normal distribution with standard deviation 0.01. These values will be
-    /// pruned based on magnitude to enforce sparsity.
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b> This gives the sparse component a random starting point.
-    /// Most of these values will be pruned (set to zero) immediately, but this
-    /// initialization ensures we start with a diverse set of potential patterns.
-    /// </para>
-    /// </remarks>
-    private void InitializeSparseWeights()
-    {
-        // Small random initialization, N(0, 0.01). The generator is unseeded, so drawing the
-        // whole tensor at once keeps the same distribution.
-        Tensor<T> init = Engine.TensorRandomNormal<T>(
-            _sparseWeights.Shape.ToArray(), NumOps.Zero, NumOps.FromDouble(0.01));
-        init.AsSpan().CopyTo(_sparseWeights.AsWritableSpan());
     }
 
     /// <summary>

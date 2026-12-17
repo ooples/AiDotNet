@@ -129,10 +129,11 @@ public sealed class FinancialA2COnPolicyTests
         // Identical seeds and identical data; only the declared number of interleaved streams differs.
         // With one stream the n-step return chains straight down the list; with two, each stream is
         // chained separately, so the returns — and therefore the update — must differ.
-        using var single = CreateAgent(seed: 54, nSteps: 8, environments: 1);
+        // A rollout is NSteps per stream times NumEnvironments streams, so both agents collect 16 transitions.
+        using var single = CreateAgent(seed: 54, nSteps: 16, environments: 1);
         using var interleaved = CreateAgent(seed: 54, nSteps: 8, environments: 2);
 
-        for (int i = 0; i < 8; i++)
+        for (int i = 0; i < 16; i++)
         {
             Store(single, i);
             Store(interleaved, i);

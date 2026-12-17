@@ -106,12 +106,17 @@ public abstract class UndersamplingBase<T> : IResamplingStrategy<T>
     /// </remarks>
     public virtual (Matrix<T> resampledX, Vector<T> resampledY) Resample(Matrix<T> x, Vector<T> y)
     {
-        // Analyze class distribution
+        // Analyze class distribution. imbalanced-learn's sampling_strategy="auto" ("not minority"): every class
+        // except the minority class is undersampled, every class stays in the output, and balanced input is
+        // returned unchanged (each class already has the target count) instead of failing.
+        if (x is null) throw new ArgumentNullException(nameof(x));
+        if (y is null) throw new ArgumentNullException(nameof(y));
+        if (x.Rows != y.Length)
+        {
+            throw new ArgumentException($"The features have {x.Rows} rows but there are {y.Length} labels.", nameof(y));
+        }
+
         var classCounts = GetClassCounts(y);
-        int minorityCount = classCounts.Values.Min();
-        T minorityClass = classCounts.First(kvp => kvp.Value == minorityCount).Key;
-        T majorityClass = classCounts.First(kvp => kvp.Value != minorityCount).Key;
-        int majorityCount = classCounts[majorityClass];
 
         // Initialize statistics
         LastStatistics = new ResamplingStatistics<T>
@@ -124,43 +129,50 @@ public abstract class UndersamplingBase<T> : IResamplingStrategy<T>
             LastStatistics.OriginalClassCounts[kvp.Key] = kvp.Value;
         }
 
-        // Calculate target majority count
+        if (classCounts.Count == 0)
+        {
+            LastStatistics.TotalResampledSamples = 0;
+            return (x, y);
+        }
+
+        T minorityClass = ResamplingTensorOps.MinorityClass(classCounts);
+        int minorityCount = classCounts[minorityClass];
+
+        // Calculate target count of every non-minority class
         // imbalanced-learn (float sampling_strategy): int(n_minority / sampling_strategy), truncated
         int targetMajorityCount = (int)(minorityCount / SamplingStrategy);
-        int samplesToRemove = Math.Max(0, majorityCount - targetMajorityCount);
 
-        // Get indices
         var minorityIndices = GetClassIndices(y, minorityClass);
-        var majorityIndices = GetClassIndices(y, majorityClass);
+        var indicesToKeep = new List<int>(minorityIndices);
+        LastStatistics.SamplesAddedPerClass[minorityClass] = 0;
+        LastStatistics.SamplesRemovedPerClass[minorityClass] = 0;
+        LastStatistics.ResampledClassCounts[minorityClass] = minorityIndices.Count;
 
-        // Select majority samples to keep
-        List<int> majorityIndicesToKeep;
-        if (samplesToRemove > 0 && majorityIndices.Count > targetMajorityCount)
+        foreach (var kvp in classCounts)
         {
-            majorityIndicesToKeep = SelectSamplesToKeep(x, y, majorityIndices, minorityIndices, targetMajorityCount);
-        }
-        else
-        {
-            majorityIndicesToKeep = majorityIndices;
+            if (EqualityComparer<T>.Default.Equals(kvp.Key, minorityClass))
+            {
+                continue;
+            }
+
+            var classIndices = GetClassIndices(y, kvp.Key);
+
+            // Select this class's samples to keep
+            List<int> classIndicesToKeep = classIndices.Count > targetMajorityCount
+                ? SelectSamplesToKeep(x, y, classIndices, minorityIndices, targetMajorityCount)
+                : classIndices;
+
+            indicesToKeep.AddRange(classIndicesToKeep);
+            LastStatistics.SamplesAddedPerClass[kvp.Key] = 0;
+            LastStatistics.SamplesRemovedPerClass[kvp.Key] = classIndices.Count - classIndicesToKeep.Count;
+            LastStatistics.ResampledClassCounts[kvp.Key] = classIndicesToKeep.Count;
         }
 
-        // Combine indices to keep
-        var indicesToKeep = new List<int>();
-        indicesToKeep.AddRange(minorityIndices);
-        indicesToKeep.AddRange(majorityIndicesToKeep);
         indicesToKeep.Sort();
 
         // Build result matrices
         var (resampledX, resampledY) = ResamplingTensorOps.KeepRows(x, y, indicesToKeep.ToArray());
-
-        // Update statistics
         LastStatistics.TotalResampledSamples = resampledX.Rows;
-        LastStatistics.SamplesAddedPerClass[minorityClass] = 0;
-        LastStatistics.SamplesAddedPerClass[majorityClass] = 0;
-        LastStatistics.SamplesRemovedPerClass[minorityClass] = 0;
-        LastStatistics.SamplesRemovedPerClass[majorityClass] = majorityIndices.Count - majorityIndicesToKeep.Count;
-        LastStatistics.ResampledClassCounts[minorityClass] = minorityIndices.Count;
-        LastStatistics.ResampledClassCounts[majorityClass] = majorityIndicesToKeep.Count;
 
         return (resampledX, resampledY);
     }

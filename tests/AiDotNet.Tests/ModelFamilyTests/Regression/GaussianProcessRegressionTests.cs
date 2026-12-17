@@ -8,6 +8,10 @@ namespace AiDotNet.Tests.ModelFamilyTests.Regression;
 
 public class GaussianProcessRegressionTests : RegressionModelTestBase
 {
+    /// <summary>Not equivariant under a shift of the targets (issue #2809); see the reason.</summary>
+    protected override TargetEquivariance TranslationEquivariance => TargetEquivariance.NotEquivariant(
+        "The Gaussian-process prior has mean zero, so a target shifted away from zero is pulled back towards it between and beyond the training points");
+
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
         => new GaussianProcessRegression<double>();
 

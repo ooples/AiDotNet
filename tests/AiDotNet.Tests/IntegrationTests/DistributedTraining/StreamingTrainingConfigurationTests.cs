@@ -203,7 +203,8 @@ public sealed partial class StreamingTrainingConfigurationTests
         IGradientBasedOptimizer<float, Tensor<float>, Tensor<float>> optimizer,
         ILayer<float>? hiddenLayer = null,
         ILossFunction<float>? lossFunction = null,
-        bool eagerAccumulation = false)
+        bool eagerAccumulation = false,
+        int? randomSeed = null)
     {
         var layers = new List<ILayer<float>>
         {
@@ -217,6 +218,11 @@ public sealed partial class StreamingTrainingConfigurationTests
             inputSize: InDim,
             outputSize: OutDim,
             layers: layers);
+        if (randomSeed is int seed)
+        {
+            architecture.RandomSeed = seed;
+        }
+
         var network = eagerAccumulation
             ? new EagerFeedForwardNetwork(architecture, optimizer, lossFunction ?? new MeanSquaredErrorLoss<float>())
             : new FeedForwardNeuralNetwork<float>(

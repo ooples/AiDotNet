@@ -238,6 +238,14 @@ internal class ContinuousBatcher<T> : IDisposable
         if (request == null)
             throw new ArgumentNullException(nameof(request));
 
+        // Rejected here, before the request can join a batch, so an invalid value fails only this caller.
+        float repetitionPenalty = request.RepetitionPenalty;
+        if (!(repetitionPenalty > 0f) || float.IsInfinity(repetitionPenalty))
+        {
+            throw new ArgumentOutOfRangeException(nameof(request), repetitionPenalty,
+                "GenerationRequest.RepetitionPenalty must be a positive, finite number.");
+        }
+
         var sequence = new SequenceState<T>(request);
         var tcs = new TaskCompletionSource<GenerationResult<T>>(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -1264,7 +1272,8 @@ internal class ContinuousBatcher<T> : IDisposable
                 InferenceDiagnostics.RecordDecision("Serving.ContinuousBatching", "SpeculativeDecoding", enabled: false, reason: reason);
                 return false;
             }
-            if (seq.Request.FrequencyPenalty != 0f || seq.Request.PresencePenalty != 0f || seq.Request.LogitBias is { Count: > 0 })
+            if (seq.Request.FrequencyPenalty != 0f || seq.Request.PresencePenalty != 0f || seq.Request.RepetitionPenalty != 1f
+                || seq.Request.LogitBias is { Count: > 0 })
             {
                 reason = "PenaltyOrLogitBias";
                 InferenceDiagnostics.RecordDecision("Serving.ContinuousBatching", "SpeculativeDecoding", enabled: false, reason: reason);
@@ -1549,6 +1558,26 @@ internal class ContinuousBatcher<T> : IDisposable
             lastLogits[i] = Convert.ToSingle(logits[indices]);
         }
 
+        // Repetition penalty (Keskar et al. 2019, CTRL; Hugging Face RepetitionPenaltyLogitsProcessor): every token
+        // already in the sequence (prompt and generated) has a positive logit divided by the penalty and a negative
+        // logit multiplied by it, so a penalty above 1 always makes a repeat less likely. Each token is penalized
+        // once however often it appeared. The penalty was validated when the request was submitted. The adjustment is
+        // done in double and saturated to the finite float range, so a tiny penalty cannot turn a logit into +inf
+        // (whose max subtraction in the softmax below would give NaN).
+        if (request.RepetitionPenalty != 1f)
+        {
+            double penalty = request.RepetitionPenalty;
+            var seen = new HashSet<int>();
+            foreach (int t in sequence.TokenIds)
+            {
+                if (t >= 0 && t < vocabSize && seen.Add(t))
+                {
+                    double adjusted = lastLogits[t] < 0f ? lastLogits[t] * penalty : lastLogits[t] / penalty;
+                    lastLogits[t] = (float)Math.Max(-float.MaxValue, Math.Min(float.MaxValue, adjusted));
+                }
+            }
+        }
+
         // Repetition control (OpenAI frequency_penalty / presence_penalty): reduce a token's logit by
         // presence (once if it has appeared) + frequency × (times it has appeared) in the text so far.
         if (request.FrequencyPenalty != 0f || request.PresencePenalty != 0f)
@@ -1620,45 +1649,29 @@ internal class ContinuousBatcher<T> : IDisposable
             return Finalize(best);
         }
 
-        // Apply temperature
-        if (request.Temperature != 1.0f)
-        {
-            for (int i = 0; i < vocabSize; i++)
-            {
-                lastLogits[i] /= request.Temperature;
-            }
-        }
-
-        // Convert to probabilities (softmax)
-        float maxLogit = lastLogits.Max();
-        float sumExp = 0;
+        // Temperature and softmax in double: a large finite logit divided by a temperature below 1 can exceed the float
+        // range, and the max subtraction must stay finite. Only the normalized probabilities are narrowed to float.
+        double inverseTemperature = 1.0 / request.Temperature;
+        double maxScaled = double.NegativeInfinity;
         for (int i = 0; i < vocabSize; i++)
         {
-            lastLogits[i] = (float)Math.Exp(lastLogits[i] - maxLogit);
-            sumExp += lastLogits[i];
+            maxScaled = Math.Max(maxScaled, lastLogits[i] * inverseTemperature);
         }
+
+        var probabilities = new double[vocabSize];
+        double sumExp = 0;
         for (int i = 0; i < vocabSize; i++)
         {
-            lastLogits[i] /= sumExp;
+            probabilities[i] = Math.Exp(lastLogits[i] * inverseTemperature - maxScaled);
+            sumExp += probabilities[i];
         }
 
-        // Apply min-p: drop tokens below minP × the top token's probability, then renormalize.
-        if (request.MinP > 0.0f)
+        for (int i = 0; i < vocabSize; i++)
         {
-            ApplyMinP(lastLogits, request.MinP);
+            lastLogits[i] = (float)(probabilities[i] / sumExp);
         }
 
-        // Apply top-p (nucleus) sampling
-        if (request.TopP < 1.0f)
-        {
-            ApplyTopP(lastLogits, request.TopP);
-        }
-
-        // Apply top-k sampling
-        if (request.TopK > 0)
-        {
-            ApplyTopK(lastLogits, request.TopK);
-        }
+        ApplySamplingFilters(lastLogits, request.TopK, request.TopP, request.MinP);
 
         // Sample from the per-sequence deterministic RNG (seeded from the request) so identical seeded
         // requests are reproducible and concurrent sequences don't share RNG state.
@@ -1795,6 +1808,32 @@ internal class ContinuousBatcher<T> : IDisposable
         sequence.LogProbs.Add(entry);
     }
 
+    /// <summary>
+    /// Applies the top-k, top-p and min-p filters to a probability vector in place, in the transformers order.
+    /// </summary>
+    internal static void ApplySamplingFilters(float[] probs, int topK, float topP, float minP)
+    {
+        // Filters run in the Hugging Face transformers warper order: top-k, then top-p over the renormalized top-k
+        // survivors, then min-p. (Top-p before top-k would measure the nucleus over the full distribution, counting
+        // mass outside the top k, and keep more tokens than transformers, vLLM and llama.cpp.)
+        if (topK > 0)
+        {
+            ApplyTopK(probs, topK);
+        }
+
+        // Top-p (nucleus): the smallest set of most probable tokens whose mass is at least TopP.
+        if (topP < 1.0f)
+        {
+            ApplyTopP(probs, topP);
+        }
+
+        // Min-p: drop tokens below minP × the top token's probability, then renormalize.
+        if (minP > 0.0f)
+        {
+            ApplyMinP(probs, minP);
+        }
+    }
+
     private static void ApplyMinP(float[] probs, float minP)
     {
         float max = 0f;
@@ -1827,7 +1866,9 @@ internal class ContinuousBatcher<T> : IDisposable
         for (int i = 0; i < indices.Length; i++)
         {
             cumSum += probs[indices[i]];
-            if (cumSum > topP)
+            // Keep the smallest prefix whose mass is at least topP (transformers TopPLogitsWarper removes tokens
+            // whose ascending cumulative mass is <= 1 - top_p), so a head summing to exactly topP stops here.
+            if (cumSum >= topP)
             {
                 cutoff = i + 1;
                 break;

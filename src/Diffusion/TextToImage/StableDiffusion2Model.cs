@@ -233,21 +233,22 @@ public partial class StableDiffusion2Model<T> : LatentDiffusionModelBase<T>
             architecture: Architecture,
             inputChannels: SD2_LATENT_CHANNELS,
             outputChannels: SD2_LATENT_CHANNELS,
-            baseChannels: 320,
+            baseChannels: PredictorSize.BaseChannels ?? 320,
             channelMultipliers: [1, 2, 4, 4],
-            numResBlocks: 2,
+            numResBlocks: PredictorSize.NumResBlocks ?? 2,
             attentionResolutions: [4, 2, 1],
             contextDim: SD2_CROSS_ATTENTION_DIM,
-            seed: seed);
+            seed: seed,
+            numHeads: PredictorSize.NumHeads ?? 8);
 
         // Use custom VAE from user, or create industry-standard SD 2.x VAE
         // VAE architecture is the same as SD 1.5
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,
             latentChannels: SD2_LATENT_CHANNELS,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: [1, 2, 4, 4],
-            numResBlocksPerLevel: 2,
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
             latentScaleFactor: 0.18215,
             seed: seed);
     }

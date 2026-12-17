@@ -157,8 +157,15 @@ public sealed class SequentialMinimalOptimizationSolver<T>
         }
 
         // Q_ij = y_i · y_j · K(point(i), point(j)).
+        var labelArray = labels.ToArray();
         T Q(int i, int j) => NumOps.Multiply(
-            NumOps.Multiply(labels[i], labels[j]), kernel(kernelIndex(i), kernelIndex(j)));
+            NumOps.Multiply(labelArray[i], labelArray[j]), kernel(kernelIndex(i), kernelIndex(j)));
+
+        // Rows of Q are computed once and kept, up to the configured memory (LIBSVM's kernel cache): an iteration
+        // reads the rows of its two multipliers, and the same multipliers come back again and again, so without the
+        // cache every entry of Q was evaluated more than once (1.5 to 2.4 * n^2 kernel calls, #2952). Q is symmetric
+        // (K is, and the labels are +-1), so row i also serves column i.
+        var rows = new KernelRowCache(n, _options.KernelCacheMegabytes, Q);
 
         // Gradient of the dual: G_i = Σ_j Q_ij·α_j + p_i. This is the quantity every decision
         // below is made from, and it is what generalizes the classification "error" to the other
@@ -173,8 +180,7 @@ public sealed class SequentialMinimalOptimizationSolver<T>
             var startingAlphas = new Tensor<T>(new[] { n }, new Vector<T>(alphas));
             foreach (int j in Engine.TensorNonzero(Engine.TensorNotEquals(startingAlphas, NumOps.Zero)).ToArray())
             {
-                var column = new T[n];
-                for (int i = 0; i < n; i++) column[i] = Q(i, j);
+                var column = rows.Row(j);
                 gradientTensor = Engine.TensorAdd(
                     gradientTensor, Engine.TensorMultiplyScalar(new Tensor<T>(new[] { n }, new Vector<T>(column)), alphas[j]));
             }
@@ -192,23 +198,61 @@ public sealed class SequentialMinimalOptimizationSolver<T>
         for (int t = 0; t < n; t++) diagonalEntries[t] = Q(t, t);
         double[] diagonal = ToDoubles(diagonalEntries);
 
+        // LIBSVM's shrinking: every min(n, 1000) iterations the multipliers that sit at a bound and cannot be chosen
+        // by the working-set rule are set aside, and selection runs over the rest. The gradient here is kept exact
+        // for every multiplier (each step updates it in full from the cached rows), so un-shrinking needs no
+        // gradient reconstruction; it happens once the violation falls below 10 * tolerance, as in LIBSVM, and again
+        // when the shrunk problem is solved, to confirm the whole problem is.
+        bool sameLabel = _options.RestrictPairsToSameLabel;
+        bool[]? active = _options.Shrinking && n > 0 ? new bool[n] : null;
+        if (active is not null)
+        {
+            for (int t = 0; t < n; t++) active[t] = true;
+        }
+
+        int activeCount = n;
+        int counter = Math.Min(n, 1000);
+        bool unshrunk = false;
+
         while (iterations < _options.MaxIterations)
         {
+            if (active is not null && --counter == 0)
+            {
+                counter = Math.Min(n, 1000);
+                activeCount = Shrink(
+                    ToDoubles(alphas), labelDoubles, ToDoubles(gradient), upperValues, active, sameLabel,
+                    _options.Tolerance, ref unshrunk);
+            }
+
             var pair = SelectWorkingSet(
-                ToDoubles(alphas), labelDoubles, ToDoubles(gradient), upperValues, diagonal, Q, n,
-                _options.RestrictPairsToSameLabel);
+                ToDoubles(alphas), labelDoubles, ToDoubles(gradient), upperValues, diagonal, rows, n, sameLabel, active);
 
             // LIBSVM's stopping rule: stop once the maximal violation is below the tolerance, or when no
             // pair can decrease the objective at all.
             if (!pair.Found || pair.Gap < _options.Tolerance)
             {
-                break;
+                if (active is null || activeCount == n)
+                {
+                    break;
+                }
+
+                // The shrunk problem is solved; the whole one may not be.
+                for (int t = 0; t < n; t++) active[t] = true;
+                activeCount = n;
+                pair = SelectWorkingSet(
+                    ToDoubles(alphas), labelDoubles, ToDoubles(gradient), upperValues, diagonal, rows, n, sameLabel, active);
+                if (!pair.Found || pair.Gap < _options.Tolerance)
+                {
+                    break;
+                }
+
+                counter = 1;
             }
 
             int i = pair.Up;
             int j = pair.Down;
 
-            if (!TakeStep(i, j, Q, alphas, labels, gradient, upperBounds, epsilon, n))
+            if (!TakeStep(i, j, diagonalEntries, rows, alphas, labels, gradient, upperBounds, epsilon, n))
             {
                 break;
             }
@@ -227,6 +271,86 @@ public sealed class SequentialMinimalOptimizationSolver<T>
         }
 
         return (result, ComputeBias(alphas, labels, gradient, upperBounds, n), iterations);
+    }
+
+    /// <summary>
+    /// LIBSVM's <c>do_shrinking</c> (and <c>Solver_NU::do_shrinking</c> when <paramref name="sameLabel"/>): marks
+    /// inactive every active multiplier at a bound whose gradient says the working-set rule cannot pick it, after
+    /// re-activating everything once the violation first falls to 10 * <paramref name="tolerance"/>.
+    /// </summary>
+    /// <returns>The number of active multipliers.</returns>
+    private static int Shrink(
+        double[] alpha, double[] y, double[] g, double[] upper, bool[] active, bool sameLabel, double tolerance,
+        ref bool unshrunk)
+    {
+        int n = alpha.Length;
+
+        // gmax1/gmax2: the largest violations that can move up / down (per label for nu: 1, 2 positive; 4, 3 negative).
+        double gmax1 = double.NegativeInfinity, gmax2 = double.NegativeInfinity;
+        double gmax3 = double.NegativeInfinity, gmax4 = double.NegativeInfinity;
+        for (int t = 0; t < n; t++)
+        {
+            if (!active[t]) continue;
+            bool atUpper = alpha[t] >= upper[t];
+            bool atLower = alpha[t] <= 0.0;
+            bool positive = y[t] > 0.0;
+            if (sameLabel)
+            {
+                if (!atUpper)
+                {
+                    if (positive) gmax1 = Math.Max(gmax1, -g[t]);
+                    else gmax4 = Math.Max(gmax4, -g[t]);
+                }
+
+                if (!atLower)
+                {
+                    if (positive) gmax2 = Math.Max(gmax2, g[t]);
+                    else gmax3 = Math.Max(gmax3, g[t]);
+                }
+            }
+            else if (positive)
+            {
+                if (!atUpper) gmax1 = Math.Max(gmax1, -g[t]);
+                if (!atLower) gmax2 = Math.Max(gmax2, g[t]);
+            }
+            else
+            {
+                if (!atUpper) gmax2 = Math.Max(gmax2, -g[t]);
+                if (!atLower) gmax1 = Math.Max(gmax1, g[t]);
+            }
+        }
+
+        double gap = sameLabel ? Math.Max(gmax1 + gmax2, gmax3 + gmax4) : gmax1 + gmax2;
+        if (!unshrunk && gap <= tolerance * 10.0)
+        {
+            unshrunk = true;
+            for (int t = 0; t < n; t++) active[t] = true;
+        }
+
+        int count = 0;
+        for (int t = 0; t < n; t++)
+        {
+            if (!active[t]) continue;
+            bool positive = y[t] > 0.0;
+            bool shrunk;
+            if (alpha[t] >= upper[t])
+            {
+                shrunk = positive ? -g[t] > gmax1 : -g[t] > (sameLabel ? gmax4 : gmax2);
+            }
+            else if (alpha[t] <= 0.0)
+            {
+                shrunk = positive ? g[t] > gmax2 : g[t] > (sameLabel ? gmax3 : gmax1);
+            }
+            else
+            {
+                shrunk = false;
+            }
+
+            if (shrunk) active[t] = false;
+            else count++;
+        }
+
+        return count;
     }
 
     /// <summary>
@@ -249,7 +373,7 @@ public sealed class SequentialMinimalOptimizationSolver<T>
     /// </remarks>
     private static (int Up, int Down, double Gap, bool Found) SelectWorkingSet(
         double[] alpha, double[] y, double[] g, double[] upper, double[] diagonal,
-        Func<int, int, T> q, int n, bool sameLabel)
+        KernelRowCache q, int n, bool sameLabel, bool[]? active)
     {
         if (n == 0) return (-1, -1, 0.0, false);
 
@@ -258,6 +382,7 @@ public sealed class SequentialMinimalOptimizationSolver<T>
         double maxPositive = double.NegativeInfinity, maxNegative = double.NegativeInfinity;
         for (int t = 0; t < n; t++)
         {
+            if (active is not null && !active[t]) continue;
             bool positive = y[t] > 0.0;
             bool canIncrease = positive ? alpha[t] < upper[t] : alpha[t] > 0.0;
             if (!canIncrease) continue;
@@ -272,8 +397,8 @@ public sealed class SequentialMinimalOptimizationSolver<T>
             }
         }
 
-        double[]? rowPositive = upPositive >= 0 ? KernelRow(q, upPositive, n) : null;
-        double[]? rowNegative = sameLabel && upNegative >= 0 ? KernelRow(q, upNegative, n) : null;
+        double[]? rowPositive = upPositive >= 0 ? q.RowAsDoubles(upPositive) : null;
+        double[]? rowNegative = sameLabel && upNegative >= 0 ? q.RowAsDoubles(upNegative) : null;
 
         // Second multiplier: the largest objective decrease -b^2/a among those that can decrease.
         int down = -1;
@@ -281,6 +406,7 @@ public sealed class SequentialMinimalOptimizationSolver<T>
         double minPositive = double.NegativeInfinity, minNegative = double.NegativeInfinity;
         for (int t = 0; t < n; t++)
         {
+            if (active is not null && !active[t]) continue;
             bool positive = y[t] > 0.0;
             bool canDecrease = positive ? alpha[t] > 0.0 : alpha[t] < upper[t];
             if (!canDecrease) continue;
@@ -321,14 +447,6 @@ public sealed class SequentialMinimalOptimizationSolver<T>
         return (up, down, gap, true);
     }
 
-    // Q_it for every t, as doubles.
-    private static double[] KernelRow(Func<int, int, T> q, int i, int n)
-    {
-        var row = new T[n];
-        for (int t = 0; t < n; t++) row[t] = q(i, t);
-        return ToDoubles(row);
-    }
-
     private static double[] ToDoubles(T[] values)
         => new Tensor<T>(new[] { values.Length }, new Vector<T>(values)).Cast<double>().ToArray();
 
@@ -337,13 +455,21 @@ public sealed class SequentialMinimalOptimizationSolver<T>
         => Engine.TensorNegate(Engine.TensorMultiply(y, new Tensor<T>(new[] { n }, new Vector<T>(gradient))));
 
     /// <summary>
+    /// Whether a step moves a multiplier onto its lower (0) or upper bound when it was not already there.
+    /// </summary>
+    private static bool ReachesNewBound(T oldAlpha, T newAlpha, T upperBound)
+        => (NumOps.Equals(newAlpha, NumOps.Zero) && !NumOps.Equals(oldAlpha, NumOps.Zero))
+            || (NumOps.Equals(newAlpha, upperBound) && !NumOps.Equals(oldAlpha, upperBound));
+
+    /// <summary>
     /// Optimizes one pair exactly and updates the gradient incrementally.
     /// </summary>
     /// <returns><c>false</c> when the step is too small to represent progress.</returns>
     private bool TakeStep(
         int i,
         int j,
-        Func<int, int, T> q,
+        T[] diagonal,
+        KernelRowCache rows,
         T[] alphas,
         Vector<T> labels,
         T[] gradient,
@@ -366,11 +492,14 @@ public sealed class SequentialMinimalOptimizationSolver<T>
         //
         // A non-positive value after that means the kernel is genuinely not positive definite;
         // LIBSVM substitutes a small positive number so the step stays well defined.
+        // Both rows are held for the whole step (the cache never evicts the two most recent rows).
+        T[] columnI = rows.Row(i);
+        T[] columnJ = rows.Row(j);
         T curvature = NumOps.Subtract(
-            NumOps.Add(q(i, i), q(j, j)),
+            NumOps.Add(diagonal[i], diagonal[j]),
             NumOps.Multiply(
                 NumOps.FromDouble(2.0),
-                NumOps.Multiply(NumOps.Multiply(yi, yj), q(i, j))));
+                NumOps.Multiply(NumOps.Multiply(yi, yj), columnI[j])));
 
         if (!NumOps.GreaterThan(curvature, NumOps.Zero))
         {
@@ -447,8 +576,15 @@ public sealed class SequentialMinimalOptimizationSolver<T>
         T changeI = NumOps.Subtract(newAlphaI, oldAlphaI);
         T changeJ = NumOps.Subtract(newAlphaJ, oldAlphaJ);
 
+        // A sub-epsilon step is noise unless it puts a multiplier onto a bound it was not on. Earlier steps can
+        // leave a rounding residue (1.7e-18 where 0 was meant); working-set selection still sees that multiplier
+        // as free and picks it, and the step that clears it is tiny. Rejecting that step ended the whole solve
+        // with the violation still 4x the tolerance (Iris nu-SVC, 0.018 off scikit-learn's decision values).
+        // LIBSVM takes the step, which moves the multiplier to its bound and out of the working set.
         if (NumOps.LessThan(NumOps.Abs(changeI), epsilon)
-            && NumOps.LessThan(NumOps.Abs(changeJ), epsilon))
+            && NumOps.LessThan(NumOps.Abs(changeJ), epsilon)
+            && !ReachesNewBound(oldAlphaI, newAlphaI, ci)
+            && !ReachesNewBound(oldAlphaJ, newAlphaJ, cj))
         {
             return false;
         }
@@ -457,15 +593,7 @@ public sealed class SequentialMinimalOptimizationSolver<T>
         alphas[j] = newAlphaJ;
 
         // Incremental gradient update — the reason each iteration costs O(n) rather than O(n²).
-        // The kernel is read in the same order as before (column i then column j for each k).
-        var columnI = new T[n];
-        var columnJ = new T[n];
-        for (int k = 0; k < n; k++)
-        {
-            columnI[k] = q(k, i);
-            columnJ[k] = q(k, j);
-        }
-
+        // Column i of the symmetric Q is its row i.
         var change = Engine.TensorAdd(
             Engine.TensorMultiplyScalar(new Tensor<T>(new[] { n }, new Vector<T>(columnI)), changeI),
             Engine.TensorMultiplyScalar(new Tensor<T>(new[] { n }, new Vector<T>(columnJ)), changeJ));
@@ -596,4 +724,92 @@ public sealed class SequentialMinimalOptimizationSolver<T>
     private static T Max(T left, T right) => NumOps.GreaterThan(left, right) ? left : right;
 
     private static T Clamp(T value, T low, T high) => Min(Max(value, low), high);
+    /// <summary>
+    /// Rows of Q kept in least-recently-used order within a memory budget, each with its double copy for the
+    /// working-set selection. Arrays of evicted rows are reused, so a solve allocates only while the cache fills.
+    /// </summary>
+    private sealed class KernelRowCache
+    {
+        private readonly int _n;
+        private readonly int _capacity;
+        private readonly Func<int, int, T> _q;
+        private readonly Dictionary<int, LinkedListNode<Entry>> _byRow = new();
+        private readonly LinkedList<Entry> _recency = new();
+
+        private sealed class Entry
+        {
+            internal Entry(int row, T[] values, double[] doubles)
+            {
+                Row = row;
+                Values = values;
+                Doubles = doubles;
+            }
+
+            internal int Row;
+            internal readonly T[] Values;
+            internal readonly double[] Doubles;
+        }
+
+        internal KernelRowCache(int n, double megabytes, Func<int, int, T> q)
+        {
+            _n = n;
+            _q = q;
+            // Bytes per cached row: the T values and their double copy.
+            long perRow = Math.Max(1L, (long)n * (ElementBytes() + sizeof(double)));
+            double budget = double.IsNaN(megabytes) || megabytes < 0.0 ? 0.0 : megabytes * 1024.0 * 1024.0;
+            long rows = (long)Math.Min(budget / perRow, int.MaxValue);
+            // Two rows are always kept: a step reads the rows of both of its multipliers at once.
+            _capacity = (int)Math.Max(2L, Math.Min(rows, Math.Max(n, 2)));
+        }
+
+        internal T[] Row(int i) => Fetch(i).Values;
+
+        internal double[] RowAsDoubles(int i) => Fetch(i).Doubles;
+
+        private Entry Fetch(int i)
+        {
+            if (_byRow.TryGetValue(i, out var node))
+            {
+                if (!ReferenceEquals(_recency.First, node))
+                {
+                    _recency.Remove(node);
+                    _recency.AddFirst(node);
+                }
+
+                return node.Value;
+            }
+
+            Entry entry;
+            if (_byRow.Count >= _capacity && _recency.Last is { } oldest)
+            {
+                _recency.RemoveLast();
+                _byRow.Remove(oldest.Value.Row);
+                entry = oldest.Value;
+                entry.Row = i;
+                node = oldest;
+            }
+            else
+            {
+                entry = new Entry(i, new T[_n], new double[_n]);
+                node = new LinkedListNode<Entry>(entry);
+            }
+
+            var values = entry.Values;
+            for (int t = 0; t < _n; t++) values[t] = _q(i, t);
+            if (_n > 0)
+            {
+                new Tensor<T>(new[] { _n }, new Vector<T>(values)).Cast<double>().AsSpan().CopyTo(entry.Doubles);
+            }
+
+            _recency.AddFirst(node);
+            _byRow[i] = node;
+            return entry;
+        }
+
+        private static int ElementBytes()
+            => typeof(T) == typeof(float) || typeof(T) == typeof(int) ? 4
+                : typeof(T) == typeof(decimal) ? 16
+                : typeof(T) == typeof(Half) ? 2
+                : 8;
+    }
 }

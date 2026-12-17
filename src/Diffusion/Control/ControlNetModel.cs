@@ -52,10 +52,10 @@ namespace AiDotNet.Diffusion.Control;
 /// </para>
 /// <para>
 /// Technical details:
-/// - ControlNet is a "zero convolution" architecture
-/// - Copies encoder weights from base model
-/// - Adds control signal via residual connections
-/// - Can be combined: multi-ControlNet stacking
+/// - A trainable copy of the U-Net's encoder and middle block reads the noisy latent, timestep, text and control image
+/// - Its outputs pass through zero-initialized 1x1 convolutions and are added to the locked U-Net's skip connections
+///   and middle block, so the control acts inside the U-Net (an untrained ControlNet changes nothing)
+/// - Can be combined: multi-ControlNet stacking (residuals of several ControlNets are summed)
 /// - Supports conditioning strength adjustment (0-1)
 ///
 /// Reference: Zhang et al., "Adding Conditional Control to Text-to-Image Diffusion Models", 2023
@@ -89,7 +89,7 @@ namespace AiDotNet.Diffusion.Control;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("Adding Conditional Control to Text-to-Image Diffusion Models", "https://arxiv.org/abs/2302.05543", Year = 2023, Authors = "Zhang et al.")]
-public partial class ControlNetModel<T> : LatentDiffusionModelBase<T>
+public partial class ControlNetModel<T> : LatentDiffusionModelBase<T>, AiDotNet.Models.IConfigurationCopyCompletion
 {
     /// <inheritdoc />
     /// <remarks>Registration order is serialization order, and matches the
@@ -97,6 +97,9 @@ public partial class ControlNetModel<T> : LatentDiffusionModelBase<T>
     protected override void RegisterComponents()
     {
         RegisterParameterComponent(_baseUNet);
+        RegisterParameterComponent(_controlNet);
+        foreach (var type in _additionalControlTypes)
+            RegisterParameterComponent($"controlnet/{type}", _additionalControlNets[type]);
     }
 
     #region Constants
@@ -127,14 +130,21 @@ public partial class ControlNetModel<T> : LatentDiffusionModelBase<T>
     private UNetNoisePredictor<T> _baseUNet;
 
     /// <summary>
-    /// The ControlNet encoder blocks for the primary control type.
+    /// The ControlNet for this model's control type: the trainable encoder copy, control-image encoder and zero
+    /// convolutions (Zhang et al. 2023, section 3.2).
     /// </summary>
-    private ControlNetEncoder<T> _controlNetEncoder;
+    private ControlNetBranch<T> _controlNet;
 
     /// <summary>
-    /// Cache of encoders by control type for multi-control generation.
+    /// The further control types this model holds a ControlNet for (Multi-ControlNet), without the primary type.
     /// </summary>
-    private Dictionary<ControlType, ControlNetEncoder<T>> _encoderCache;
+    private readonly ControlType[] _additionalControlTypes;
+
+    /// <summary>
+    /// The ControlNets for <see cref="_additionalControlTypes"/>. Built with the model, so they are part of its
+    /// parameters: saved, loaded and cloned with it.
+    /// </summary>
+    private Dictionary<ControlType, ControlNetBranch<T>> _additionalControlNets;
 
     /// <summary>
     /// The VAE for encoding/decoding.
@@ -206,6 +216,10 @@ public partial class ControlNetModel<T> : LatentDiffusionModelBase<T>
     /// <param name="vae">Optional custom VAE.</param>
     /// <param name="conditioner">Optional conditioning module for text encoding.</param>
     /// <param name="controlType">The type of control signal.</param>
+    /// <param name="additionalControlTypes">
+    /// Further control types to hold a ControlNet for, for <see cref="GenerateWithMultiControl"/>. Each is a full
+    /// ControlNet with its own weights, as in Multi-ControlNet.
+    /// </param>
     /// <param name="seed">Optional random seed for reproducibility.</param>
     public ControlNetModel(
         NeuralNetworkArchitecture<T>? architecture = null,
@@ -215,6 +229,7 @@ public partial class ControlNetModel<T> : LatentDiffusionModelBase<T>
         StandardVAE<T>? vae = null,
         IConditioningModule<T>? conditioner = null,
         ControlType controlType = ControlType.Canny,
+        ControlType[]? additionalControlTypes = null,
         int? seed = null)
         : base(
             options ?? new DiffusionModelOptions<T>
@@ -231,6 +246,9 @@ public partial class ControlNetModel<T> : LatentDiffusionModelBase<T>
         _controlType = controlType;
         _conditioner = conditioner;
         _controlChannels = GetControlChannels(controlType);
+        _additionalControlTypes = additionalControlTypes is null
+            ? Array.Empty<ControlType>()
+            : additionalControlTypes.Where(type => type != controlType).Distinct().ToArray();
 
         InitializeLayers(baseUNet, vae, seed);
     }
@@ -240,40 +258,36 @@ public partial class ControlNetModel<T> : LatentDiffusionModelBase<T>
     #region Layer Initialization
 
     /// <summary>
-    /// Initializes the U-Net, VAE, and ControlNet encoder layers.
+    /// Initializes the U-Net, the VAE and the ControlNets.
     /// </summary>
-    [MemberNotNull(nameof(_baseUNet), nameof(_vae), nameof(_controlNetEncoder), nameof(_encoderCache))]
+    [MemberNotNull(nameof(_baseUNet), nameof(_vae), nameof(_controlNet), nameof(_additionalControlNets))]
     private void InitializeLayers(UNetNoisePredictor<T>? baseUNet, StandardVAE<T>? vae, int? seed)
     {
         _baseUNet = baseUNet ?? new UNetNoisePredictor<T>(
             architecture: Architecture,
             inputChannels: CN_LATENT_CHANNELS,
             outputChannels: CN_LATENT_CHANNELS,
-            baseChannels: 320,
+            baseChannels: PredictorSize.BaseChannels ?? 320,
             channelMultipliers: new[] { 1, 2, 4, 4 },
-            numResBlocks: 2,
+            numResBlocks: PredictorSize.NumResBlocks ?? 2,
             attentionResolutions: new[] { 4, 2, 1 },
             contextDim: 768,
-            seed: seed);
+            seed: seed,
+            numHeads: PredictorSize.NumHeads ?? 8);
 
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,
             latentChannels: CN_LATENT_CHANNELS,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: new[] { 1, 2, 4, 4 },
-            numResBlocksPerLevel: 2,
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
             seed: seed);
 
-        _controlNetEncoder = new ControlNetEncoder<T>(
-            inputChannels: _controlChannels,
-            baseChannels: 320,
-            channelMultipliers: new[] { 1, 2, 4, 4 },
-            seed: seed);
-
-        _encoderCache = new Dictionary<ControlType, ControlNetEncoder<T>>
-        {
-            { _controlType, _controlNetEncoder }
-        };
+        // Each ControlNet copies the U-Net's encoder topology, so it takes its sizes from the U-Net it controls.
+        _controlNet = new ControlNetBranch<T>(_baseUNet, _controlChannels);
+        _additionalControlNets = new Dictionary<ControlType, ControlNetBranch<T>>();
+        foreach (var type in _additionalControlTypes)
+            _additionalControlNets[type] = new ControlNetBranch<T>(_baseUNet, GetControlChannels(type));
     }
 
     #endregion
@@ -281,7 +295,7 @@ public partial class ControlNetModel<T> : LatentDiffusionModelBase<T>
     /// <summary>
     /// Gets the number of input channels for a control type.
     /// </summary>
-    private static int GetControlChannels(ControlType type)
+    internal static int GetControlChannels(ControlType type)
     {
         return type switch
         {
@@ -299,28 +313,18 @@ public partial class ControlNetModel<T> : LatentDiffusionModelBase<T>
     }
 
     /// <summary>
-    /// Gets or creates a cached encoder for the specified control type.
-    /// This ensures encoders are reused and their trained weights are preserved.
+    /// The ControlNet for <paramref name="controlType"/>.
     /// </summary>
-    /// <param name="controlType">The type of control signal.</param>
-    /// <returns>A cached or newly created encoder for the control type.</returns>
-    internal ControlNetEncoder<T> GetOrCreateEncoder(ControlType controlType)
+    /// <exception cref="ArgumentException">The model holds no ControlNet for that type.</exception>
+    internal ControlNetBranch<T> ControlNetFor(ControlType controlType)
     {
-        if (_encoderCache.TryGetValue(controlType, out var encoder))
-        {
-            return encoder;
-        }
-
-        // Create a new encoder for this control type and cache it
-        // Built on first use: draw its layer seeds from this model's construction sequence
-        ControlNetEncoder<T>? newEncoder = null;
-        BuildFromConstructionSequence(() => newEncoder = new ControlNetEncoder<T>(
-            inputChannels: GetControlChannels(controlType),
-            baseChannels: 320,
-            channelMultipliers: new[] { 1, 2, 4, 4 }));
-
-        _encoderCache[controlType] = newEncoder!;
-        return newEncoder!;
+        if (controlType == _controlType) return _controlNet;
+        if (_additionalControlNets.TryGetValue(controlType, out var branch)) return branch;
+        throw new ArgumentException(
+            $"This model holds a ControlNet for {_controlType}" +
+            (_additionalControlTypes.Length > 0 ? $" and {string.Join(", ", _additionalControlTypes)}" : string.Empty) +
+            $", not {controlType}. Pass the type in additionalControlTypes when constructing the model.",
+            nameof(controlType));
     }
 
     /// <summary>
@@ -348,81 +352,9 @@ public partial class ControlNetModel<T> : LatentDiffusionModelBase<T>
         int? seed = null)
     {
         var effectiveStrength = conditioningStrength ?? _conditioningStrength;
-
-        // Encode control image
-        var controlFeatures = _controlNetEncoder.Encode(controlImage);
-
-        // Scale control features by conditioning strength
-        if (Math.Abs(effectiveStrength - 1.0) > 1e-6)
-        {
-            for (int i = 0; i < controlFeatures.Count; i++)
-            {
-                controlFeatures[i] = ScaleTensor(controlFeatures[i], effectiveStrength);
-            }
-        }
-
-        // Get text conditioning
-        Tensor<T>? promptEmbedding = null;
-        Tensor<T>? negativeEmbedding = null;
-        var effectiveGuidanceScale = guidanceScale ?? GuidanceScale;
-
-        if (_conditioner != null)
-        {
-            var promptTokens = _conditioner.Tokenize(prompt);
-            promptEmbedding = _conditioner.EncodeText(promptTokens);
-
-            if (effectiveGuidanceScale > 1.0)
-            {
-                if (!string.IsNullOrEmpty(negativePrompt))
-                {
-                    var negTokens = _conditioner.Tokenize(negativePrompt ?? string.Empty);
-                    negativeEmbedding = _conditioner.EncodeText(negTokens);
-                }
-                else
-                {
-                    negativeEmbedding = _conditioner.GetUnconditionalEmbedding(1);
-                }
-            }
-        }
-
-        // Calculate latent dimensions
-        var latentHeight = height / CN_VAE_SCALE_FACTOR;
-        var latentWidth = width / CN_VAE_SCALE_FACTOR;
-        var latentShape = new[] { 1, CN_LATENT_CHANNELS, latentHeight, latentWidth };
-
-        // Initialize noise
-        var rng = CreateInferenceRng(seed);
-        var latents = SampleNoiseTensor(latentShape, rng);
-
-        // Set up scheduler
-        Scheduler.SetTimesteps(numInferenceSteps);
-
-        // Denoising loop with control
-        foreach (var timestep in Scheduler.Timesteps)
-        {
-            Tensor<T> noisePrediction;
-
-            if (effectiveGuidanceScale > 1.0 && negativeEmbedding != null && promptEmbedding != null)
-            {
-                // Classifier-free guidance with control
-                var condPred = PredictWithControl(latents, timestep, promptEmbedding, controlFeatures);
-                var uncondPred = PredictWithControl(latents, timestep, negativeEmbedding, controlFeatures);
-                noisePrediction = ApplyGuidance(uncondPred, condPred, effectiveGuidanceScale);
-            }
-            else
-            {
-                noisePrediction = PredictWithControl(latents, timestep, promptEmbedding, controlFeatures);
-            }
-
-            // Scheduler step
-            var latentVector = latents.ToVector();
-            var noiseVector = noisePrediction.ToVector();
-            latentVector = Scheduler.Step(noiseVector, timestep, latentVector, NumOps.Zero);
-            latents = new Tensor<T>(latentShape, latentVector);
-        }
-
-        // Decode to image
-        return DecodeFromLatent(latents);
+        var controls = new[] { (_controlNet, _controlNet.EncodeHint(controlImage), effectiveStrength) };
+        return GenerateWithControls(
+            prompt, controls, negativePrompt, width, height, numInferenceSteps, guidanceScale, seed);
     }
 
     /// <summary>
@@ -465,55 +397,24 @@ public partial class ControlNetModel<T> : LatentDiffusionModelBase<T>
         // Default strengths to 1.0
         var strengths = conditioningStrengths ?? Enumerable.Repeat(1.0, controlImages.Length).ToArray();
 
-        // Encode all control images and combine features
-        var combinedFeatures = new List<Tensor<T>>();
-        var isFirst = true;
-
+        // One ControlNet per control image; their residuals are summed at every step (Multi-ControlNet).
+        var controls = new (ControlNetBranch<T> Branch, Tensor<T> Hint, double Strength)[controlImages.Length];
         for (int i = 0; i < controlImages.Length; i++)
         {
-            // Use cached encoder to preserve trained weights
-            var encoder = GetOrCreateEncoder(controlTypes[i]);
-            var features = encoder.Encode(controlImages[i]);
-
-            // Scale by strength
-            for (int j = 0; j < features.Count; j++)
-            {
-                features[j] = ScaleTensor(features[j], strengths[i]);
-            }
-
-            if (isFirst)
-            {
-                combinedFeatures = features;
-                isFirst = false;
-            }
-            else
-            {
-                // Add features from additional controls
-                for (int j = 0; j < combinedFeatures.Count && j < features.Count; j++)
-                {
-                    combinedFeatures[j] = AddTensors(combinedFeatures[j], features[j]);
-                }
-            }
+            var branch = ControlNetFor(controlTypes[i]);
+            controls[i] = (branch, branch.EncodeHint(controlImages[i]), strengths[i]);
         }
 
-        // Continue with standard generation using combined features
-        return GenerateWithControlFeatures(
-            prompt,
-            combinedFeatures,
-            negativePrompt,
-            width,
-            height,
-            numInferenceSteps,
-            guidanceScale,
-            seed);
+        return GenerateWithControls(
+            prompt, controls, negativePrompt, width, height, numInferenceSteps, guidanceScale, seed);
     }
 
     /// <summary>
-    /// Generates an image using pre-computed control features.
+    /// Generates an image with the given ControlNets, each with its encoded control image and strength.
     /// </summary>
-    private Tensor<T> GenerateWithControlFeatures(
+    private Tensor<T> GenerateWithControls(
         string prompt,
-        List<Tensor<T>> controlFeatures,
+        IReadOnlyList<(ControlNetBranch<T> Branch, Tensor<T> Hint, double Strength)> controls,
         string? negativePrompt,
         int width,
         int height,
@@ -564,13 +465,13 @@ public partial class ControlNetModel<T> : LatentDiffusionModelBase<T>
 
             if (effectiveGuidanceScale > 1.0 && negativeEmbedding != null && promptEmbedding != null)
             {
-                var condPred = PredictWithControl(latents, timestep, promptEmbedding, controlFeatures);
-                var uncondPred = PredictWithControl(latents, timestep, negativeEmbedding, controlFeatures);
+                var condPred = PredictWithControl(latents, timestep, promptEmbedding, controls);
+                var uncondPred = PredictWithControl(latents, timestep, negativeEmbedding, controls);
                 noisePrediction = ApplyGuidance(uncondPred, condPred, effectiveGuidanceScale);
             }
             else
             {
-                noisePrediction = PredictWithControl(latents, timestep, promptEmbedding, controlFeatures);
+                noisePrediction = PredictWithControl(latents, timestep, promptEmbedding, controls);
             }
 
             var latentVector = latents.ToVector();
@@ -583,27 +484,69 @@ public partial class ControlNetModel<T> : LatentDiffusionModelBase<T>
     }
 
     /// <summary>
-    /// Predicts noise with control signal integration.
+    /// Predicts noise with the ControlNets' residuals injected into the U-Net (Zhang et al. 2023, section 3.3).
     /// </summary>
+    /// <remarks>
+    /// Each ControlNet runs its encoder copy on the same noisy latent, timestep and text as the U-Net, with its encoded
+    /// control image; its zero-convolution outputs, scaled by its strength, are added to the U-Net's skip connections
+    /// and middle-block output. Several ControlNets' residuals are summed.
+    /// </remarks>
     private Tensor<T> PredictWithControl(
         Tensor<T> latents,
         int timestep,
         Tensor<T>? conditioning,
-        List<Tensor<T>> controlFeatures)
+        IReadOnlyList<(ControlNetBranch<T> Branch, Tensor<T> Hint, double Strength)> controls)
     {
-        // Get base prediction
-        var basePrediction = _baseUNet.PredictNoise(latents, timestep, conditioning);
-
-        // Add control features (residual connection)
-        // In practice, this would inject at various U-Net levels
-        // Simplified version: add scaled control to output
-        if (controlFeatures.Count > 0)
+        List<Tensor<T>>? skips = null;
+        Tensor<T>? middle = null;
+        foreach (var (branch, hint, strength) in controls)
         {
-            var controlSum = controlFeatures[controlFeatures.Count - 1];
-            basePrediction = AddTensors(basePrediction, controlSum);
+            var (branchSkips, branchMiddle) = branch.ComputeResiduals(_baseUNet, latents, timestep, conditioning, hint);
+            if (Math.Abs(strength - 1.0) > 1e-12)
+            {
+                for (int i = 0; i < branchSkips.Count; i++) branchSkips[i] = ScaleTensor(branchSkips[i], strength);
+                branchMiddle = ScaleTensor(branchMiddle, strength);
+            }
+
+            if (skips is null || middle is null)
+            {
+                skips = branchSkips;
+                middle = branchMiddle;
+                continue;
+            }
+
+            for (int i = 0; i < skips.Count; i++) skips[i] = AddTensors(skips[i], branchSkips[i]);
+            middle = AddTensors(middle, branchMiddle);
         }
 
-        return basePrediction;
+        return skips is null || middle is null
+            ? _baseUNet.PredictNoise(latents, timestep, conditioning)
+            : _baseUNet.PredictNoiseWithControlResiduals(latents, timestep, conditioning, skips, middle);
+    }
+
+    /// <summary>
+    /// Predicts noise for one denoising step with this model's ControlNet and <paramref name="controlImage"/>.
+    /// </summary>
+    internal Tensor<T> PredictNoiseWithControl(
+        Tensor<T> noisyLatent, int timestep, Tensor<T>? conditioning, Tensor<T> controlImage, double strength = 1.0)
+        => PredictWithControl(
+            noisyLatent, timestep, conditioning,
+            new[] { (_controlNet, _controlNet.EncodeHint(controlImage), strength) });
+
+    /// <summary>The ControlNet for this model's control type.</summary>
+    internal ControlNetBranch<T> PrimaryControlNet => _controlNet;
+
+    /// <summary>
+    /// Carries each ControlNet's initialized state to a clone. The weights move through the base clone, but a ControlNet
+    /// copies the U-Net's encoder on first use (section 3.2): without the state, a clone of a trained model, whose branch
+    /// tensors are shared rather than set, would replace them with the U-Net's on its first use.
+    /// </summary>
+    void AiDotNet.Models.IConfigurationCopyCompletion.CompleteConfigurationCopy(object source)
+    {
+        var from = (ControlNetModel<T>)source;
+        _controlNet.IsInitialized = from._controlNet.IsInitialized;
+        foreach (var type in _additionalControlTypes)
+            _additionalControlNets[type].IsInitialized = from._additionalControlNets[type].IsInitialized;
     }
 
     /// <summary>
@@ -738,6 +681,9 @@ public class ControlNetEncoder<T> : IParameterSource<T>, AiDotNet.Models.Paramet
         int imageSize = 64,
         int? seed = null)
     {
+        // No model builds this encoder any more (the ControlNet models use ControlNetBranch), so it arms its own
+        // seed sequence: equal seeds give equal layers whatever the thread built last.
+        LayerInitializationSeedScope.ResetForModelConstruction(seed);
         _inputChannels = inputChannels;
         _baseChannels = baseChannels;
         _channelMultipliers = channelMultipliers;
