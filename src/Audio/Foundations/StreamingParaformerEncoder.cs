@@ -198,9 +198,9 @@ internal sealed class StreamingParaformerEncoder<T>
     {
         var (shift, scale) = Encoder.Normalization;
         int dim = Encoder.Configuration.InputSize;
-        var features = new Tensor<T>(new[] { rows.Count, dim });
+        var values = new double[rows.Count * dim];
         for (int r = 0; r < rows.Count; r++)
-            for (int k = 0; k < dim; k++) features[r, k] = NumOps.FromDouble((rows[r][k] + shift[k]) * scale[k]);
-        return features;
+            for (int k = 0; k < dim; k++) values[r * dim + k] = (rows[r][k] + shift[k]) * scale[k];
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), new[] { rows.Count, dim });
     }
 }

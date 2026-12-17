@@ -448,8 +448,9 @@ public partial class StyleTTS2<T> : TtsModelBase<T>, IEndToEndTts<T>
             var ids = ToIds(input, nameof(input));
             Tensor<T>? reference = _options.Multispeaker ? ReferenceStyle(MelsFirst(RequireVoice().Reference!)) : null;
             var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.SamplingSeed);
-            var noise = new Tensor<T>(new[] { 1, 2 * _options.StyleDim });
-            for (int i = 0; i < noise.Length; i++) noise[i] = NumOps.FromDouble(StyleTts2StyleDiffusion<T>.Gaussian(random));
+            var noiseValues = new double[2 * _options.StyleDim];
+            for (int i = 0; i < noiseValues.Length; i++) noiseValues[i] = StyleTts2StyleDiffusion<T>.Gaussian(random);
+            var noise = new Tensor<T>(ConversionsHelper.FromDoubles<T>(noiseValues), new[] { 1, 2 * _options.StyleDim });
             return SynthesizeWave(ids, reference, noise, random);
         }
         finally

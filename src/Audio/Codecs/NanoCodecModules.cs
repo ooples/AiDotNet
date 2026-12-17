@@ -342,7 +342,7 @@ internal sealed class NanoCodecQuantizer<T>
     {
         int dims = _c.QuantizerLevels.Length, frames = encoding.Shape[2];
         var codes = new int[_c.QuantizerGroups, frames];
-        var values = encoding.ToArray();
+        var values = ConversionsHelper.ToDoubles<T>(encoding.ToArray());
         for (int g = 0; g < _c.QuantizerGroups; g++)
             for (int t = 0; t < frames; t++)
             {
@@ -353,7 +353,7 @@ internal sealed class NanoCodecQuantizer<T>
                     double scale = (levels - 1) / 2.0 * (1 - _c.QuantizerEpsilon);
                     double offset = levels % 2 == 0 ? 0.5 : 0;
                     double shift = Math.Tan(offset / scale);
-                    double x = NumOps.ToDouble(values[(g * dims + d) * frames + t]);
+                    double x = values[(g * dims + d) * frames + t];
                     double compressed = scale * Math.Tanh(x + shift) - offset;
                     // torch.round rounds half to even; codes / ⌊L/2⌋ then back: the digit is the rounded value plus ⌊L/2⌋.
                     int digit = (int)Math.Round(compressed, MidpointRounding.ToEven) + levels / 2;

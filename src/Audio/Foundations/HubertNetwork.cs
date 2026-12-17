@@ -132,14 +132,17 @@ internal sealed class HubertNetwork<T>
         if (padded is not null)
         {
             var mask = FitPaddingMask(padded, frames);
-            var keep = new Tensor<T>(new[] { frames, 1 });
-            keyBias = new Tensor<T>(new[] { frames, frames });
+            T zero = NumOps.Zero, one = NumOps.One, blocked = NumOps.FromDouble(double.NegativeInfinity);
+            var keepValues = new T[frames];
+            var biasValues = new T[frames * frames];
             for (int t = 0; t < frames; t++)
             {
-                keep[t, 0] = mask[t] ? NumOps.Zero : NumOps.One;
+                keepValues[t] = mask[t] ? zero : one;
                 if (mask[t])
-                    for (int q = 0; q < frames; q++) keyBias[q, t] = NumOps.FromDouble(double.NegativeInfinity);
+                    for (int q = 0; q < frames; q++) biasValues[q * frames + t] = blocked;
             }
+            var keep = new Tensor<T>(keepValues, new[] { frames, 1 });
+            keyBias = new Tensor<T>(biasValues, new[] { frames, frames });
             hidden = _engine.TensorMultiply(hidden, _engine.TensorTile(keep, new[] { 1, hidden.Shape[1] }));
         }
         hidden = _engine.TensorAdd(hidden, ActivationHelper.ExactGelu(Positional(hidden), _engine));
@@ -280,18 +283,20 @@ internal sealed class HubertNetwork<T>
         var c = Configuration;
         int perGroup = c.HiddenSize / c.PositionalConvGroups, k = c.PositionalConvKernel;
         var (v, g, _) = PositionalConv.WeightNormParameters;
-        var direction = v.AsSpan();
+        var direction = ConversionsHelper.ToDoubles<T>(v.AsSpan());
+        var magnitudes = new double[k];
         for (int t = 0; t < k; t++)
         {
             double sum = 0;
             for (int o = 0; o < c.HiddenSize; o++)
                 for (int i = 0; i < perGroup; i++)
                 {
-                    double d = NumOps.ToDouble(direction[(o * perGroup + i) * k + t]);
+                    double d = direction[(o * perGroup + i) * k + t];
                     sum += d * d;
                 }
-            g[t] = NumOps.FromDouble(Math.Sqrt(sum));
+            magnitudes[t] = Math.Sqrt(sum);
         }
+        ConversionsHelper.FromDoubles<T>(magnitudes, g.AsWritableSpan().Slice(0, k));
         _engine.InvalidatePersistentTensor(g);
     }
 
@@ -301,7 +306,8 @@ internal sealed class HubertNetwork<T>
         var c = Configuration;
         int perGroup = c.HiddenSize / c.PositionalConvGroups, k = c.PositionalConvKernel;
         var (v, g, b) = PositionalConv.WeightNormParameters;
-        for (int i = 0; i < direction.Length; i++) v[i] = NumOps.FromDouble(direction[i]);
+        ConversionsHelper.FromDoubles<T>(direction, v.AsWritableSpan().Slice(0, direction.Length));
+        var magnitudes = new double[k];
         for (int t = 0; t < k; t++)
         {
             double value;
@@ -317,9 +323,10 @@ internal sealed class HubertNetwork<T>
                     }
                 value = Math.Sqrt(sum);
             }
-            g[t] = NumOps.FromDouble(value);
+            magnitudes[t] = value;
         }
-        for (int i = 0; i < bias.Length; i++) b[i] = NumOps.FromDouble(bias[i]);
+        ConversionsHelper.FromDoubles<T>(magnitudes, g.AsWritableSpan().Slice(0, k));
+        ConversionsHelper.FromDoubles<T>(bias, b.AsWritableSpan().Slice(0, bias.Length));
         _engine.InvalidatePersistentTensor(v);
         _engine.InvalidatePersistentTensor(g);
         _engine.InvalidatePersistentTensor(b);

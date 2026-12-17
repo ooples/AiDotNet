@@ -96,11 +96,7 @@ public abstract class PitchDetectorBase<T> : IPitchDetector<T>
     public virtual (T Pitch, T Confidence)? DetectPitchWithConfidence(Tensor<T> audioFrame)
     {
         var samples = audioFrame.ToVector().ToArray();
-        var doubleSamples = new double[samples.Length];
-        for (int i = 0; i < samples.Length; i++)
-        {
-            doubleSamples[i] = NumOps.ToDouble(samples[i]);
-        }
+        var doubleSamples = ConversionsHelper.ToDoubles<T>(samples);
 
         var result = DetectPitchInternal(doubleSamples);
         if (result.HasValue)
@@ -138,11 +134,7 @@ public abstract class PitchDetectorBase<T> : IPitchDetector<T>
 
         for (int i = 0; i + frameSamples <= samples.Length; i += hopSamples)
         {
-            var frame = new double[frameSamples];
-            for (int j = 0; j < frameSamples; j++)
-            {
-                frame[j] = NumOps.ToDouble(samples[i + j]);
-            }
+            var frame = ConversionsHelper.ToDoubles<T>(new ReadOnlySpan<T>(samples, i, frameSamples));
 
             var result = DetectPitchInternal(frame);
             double time = (double)i / SampleRate;

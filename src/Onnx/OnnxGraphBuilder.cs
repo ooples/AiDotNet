@@ -111,6 +111,24 @@ public sealed class OnnxGraphBuilder
         {
             model.DocString = _options.ModelDescription;
         }
+        if (_options.ModelVersion < 0)
+        {
+            throw new InvalidOperationException($"OnnxExportOptions.ModelVersion must not be negative, got {_options.ModelVersion}.");
+        }
+
+        model.ModelVersion = _options.ModelVersion;
+        if (_options.MetadataProps is { } props)
+        {
+            foreach (var key in props.Keys.OrderBy(k => k, StringComparer.Ordinal))
+            {
+                if (string.IsNullOrEmpty(key))
+                {
+                    throw new InvalidOperationException("OnnxExportOptions.MetadataProps cannot contain an empty key.");
+                }
+
+                model.MetadataProps.Add(new StringStringEntryProto { Key = key, Value = props[key] ?? string.Empty });
+            }
+        }
         model.OpsetImport.Add(new OperatorSetIdProto { Domain = "", Version = _options.OpsetVersion });
         foreach (var opset in _extraOpsets)
         {

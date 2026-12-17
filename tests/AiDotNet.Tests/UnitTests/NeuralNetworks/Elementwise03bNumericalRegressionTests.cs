@@ -83,7 +83,7 @@ public class Elementwise03bNumericalRegressionTests
         {
             NumTrees = 1, TreeDepth = 1, LeafDimension = 2,
             GatingHiddenDimension = 2, NumGatingLayers = 1,
-            DropoutRate = 0, UseBatchNorm = false, InitScale = 0.1
+            DropoutRate = 0, UseBatchNorm = false
         };
         var model = new GANDALFClassifier<Half>(2, 2, options);
         var head = (FullyConnectedLayer<Half>)model.GetType().GetField("_classificationHead", PrivateInstance)!.GetValue(model)!;

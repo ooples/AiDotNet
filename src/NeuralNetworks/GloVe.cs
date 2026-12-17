@@ -57,7 +57,7 @@ namespace AiDotNet.NeuralNetworks
     [ModelComplexity(ModelComplexity.Low)]
     [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
     [ResearchPaper("GloVe: Global Vectors for Word Representation", "https://nlp.stanford.edu/pubs/glove.pdf", Year = 2014, Authors = "Jeffrey Pennington, Richard Socher, Christopher D. Manning")]
-    public partial class GloVe<T> : TextEmbeddingModelLayoutBase<T>, IEmbeddingModel<T>
+    public partial class GloVe<T> : TextEmbeddingModelLayoutBase<T>, IEmbeddingModel<T>, ITrainingObjectiveProvider<T>
     {
         private readonly GloVeOptions _options;
 
@@ -228,6 +228,8 @@ namespace AiDotNet.NeuralNetworks
             _vocabSize = _options.VocabSize;
             _embeddingDimension = _options.EmbeddingDimension;
             _maxTokens = _options.MaxSequenceLength;
+            if (lossFunction is not null && lossFunction is not MeanSquaredErrorLoss<T>)
+                throw new ArgumentException(UnsupportedLossMessage(lossFunction), nameof(lossFunction));
             _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
             // Paper-faithful default: Pennington et al. 2014, Section 4.4
             // ("Model Analysis: Vector Length and Context Size") — "we use
@@ -338,44 +340,178 @@ namespace AiDotNet.NeuralNetworks
 
         /// <inheritdoc />
         /// <remarks>
-        /// Tape-tracked training forward implements the FULL Pennington et al.
-        /// 2014 GloVe objective (paper Eq. 8):
-        ///   J = Σ f(X_ij) · (w_i^T · w̃_j + b_i + b̃_j − log X_ij)²
-        /// so gradients flow back into all four parameter components: W, W̃,
-        /// b, and b̃. Without including b and b̃ in the training forward (the
-        /// previous behaviour), Layers[2] and Layers[3] sat in the trainable
-        /// parameter set, were serialized, consumed optimizer state, and yet
-        /// received exactly zero gradient — silently freezing half of the
-        /// model. The training step here computes the per-token sum
-        ///   y_i = (W[i] + W̃[i]) · 1 + (b[i] + b̃[i])
-        /// which is the diagonal projection of the paper's full pair-loss:
-        /// the loss function (typically MSE against log-cooccurrence targets)
-        /// then drives the joint gradient. A dedicated co-occurrence-pair
-        /// trainer (full Eq. 8 with X_ij sampling) is a separate work item;
-        /// this change ensures the existing single-pass trainer at least
-        /// touches every declared parameter, which is the actual review
-        /// concern.
+        /// The four tables are paper components, not a layer chain, so a forward over a token sequence is the
+        /// inference vector <c>W[i] + W̃[i]</c> (<see cref="Forward"/>). Training does not regress this forward on a
+        /// target: <see cref="DefineTrainingObjectives"/> fits Eq. 8 over the corpus's co-occurrence counts.
         /// </remarks>
-        public override Tensor<T> ForwardForTraining(Tensor<T> input)
+        public override Tensor<T> ForwardForTraining(Tensor<T> input) => Forward(input);
+
+        /// <summary>
+        /// The GloVe training step: the weighted least-squares regression of Pennington et al. 2014, Eq. 8, over the
+        /// co-occurrence counts of the corpus in <paramref name="input"/>.
+        /// </summary>
+        /// <remarks>
+        /// <para>
+        /// <paramref name="input"/> is the corpus as token ids: a rank-1 sentence or a batch of sentences (one per row of
+        /// the first axis). The co-occurrence matrix is built as the Stanford <c>cooccur</c> tool builds it with a
+        /// symmetric window: each pair of words <c>d ≤ WindowSize</c> positions apart in a sentence adds <c>1/d</c> to
+        /// both <c>X_ij</c> and <c>X_ji</c>. The loss sums over the nonzero entries
+        /// <c>J = Σ f(X_ij) (w_iᵀ w̃_j + b_i + b̃_j − log X_ij)²</c> with <c>f(x) = min(1, (x / XMax)^Alpha)</c>.
+        /// The objective is self-supervised and reads no target.
+        /// </para>
+        /// </remarks>
+        protected override IReadOnlyList<Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> target)
         {
-            // GPU fast-path is fine for inference but the training forward
-            // must keep the b / b̃ adds tape-tracked, so go direct.
-            var w = Layers[0].Forward(input);
-            var wTilde = Layers[1].Forward(input);
-            var sumW = Engine.TensorAdd(w, wTilde);
-            // b and b̃ are 1-D bias-style "layers": their Forward(input)
-            // returns a per-token scalar of shape [seqLen, 1] (a literal
-            // bias term per word, per Pennington et al. 2014). To add them
-            // to the [seqLen, embeddingDim] sumW we need broadcasting
-            // along the embedding axis — strict TensorAdd requires identical
-            // shapes and throws "Tensor shapes must match. Got [4, 100] and
-            // [4, 1]", which was cascade-failing 11 GloVeTests. Use
-            // TensorAdd: it's tape-tracked (same as TensorAdd) and
-            // expands the [seqLen, 1] bias across the embedding dim.
-            var b = Layers[2].Forward(input);
-            var bTilde = Layers[3].Forward(input);
-            var withBias = Engine.TensorAdd(sumW, b);
-            return Engine.TensorAdd(withBias, bTilde);
+            var data = BuildCooccurrenceData(input);
+            return new[]
+            {
+                new Training.TrainingObjective<T>(data, ObjectiveLoss)
+                {
+                    Optimizer = _optimizer,
+                    Parameters = () => Training.TapeTrainingStep<T>.CollectParameters(Layers, LayerStructureVersion),
+                },
+            };
+        }
+
+        /// <summary>
+        /// GloVe's objective is fixed: Eq. 8, a weighted least-squares regression on log co-occurrence counts. Only the
+        /// squared-error loss describes it; any other loss would be accepted and then ignored by the training step.
+        /// </summary>
+        protected override void ValidateLossFunctionOverride(ILossFunction<T> lossFunction)
+        {
+            if (lossFunction is not MeanSquaredErrorLoss<T>)
+                throw new ArgumentException(UnsupportedLossMessage(lossFunction), nameof(lossFunction));
+        }
+
+        private static string UnsupportedLossMessage(ILossFunction<T> lossFunction)
+            => $"GloVe trains on its weighted least-squares objective (Pennington et al. 2014, Eq. 8); "
+               + $"{lossFunction.GetType().Name} cannot replace it. Use MeanSquaredErrorLoss or no loss.";
+
+        TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.SelfSupervised;
+
+        Tensor<T> ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
+
+        T ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
+        {
+            using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+            return ObjectiveLoss(BuildCooccurrenceData(input)).ToArray()[0];
+        }
+
+        /// <summary>
+        /// The nonzero co-occurrence entries as four aligned <c>[N]</c> tensors: the word ids <c>i</c>, the context
+        /// ids <c>j</c>, <c>log X_ij</c> and the weights <c>f(X_ij)</c>, in ascending <c>(i, j)</c> order.
+        /// </summary>
+        private Tensor<T>[] BuildCooccurrenceData(Tensor<T> input)
+        {
+            var counts = CountCooccurrences(WordEmbeddingCorpus.ReadSentences(input, _vocabSize, nameof(input)));
+
+            // Eq. 8 regresses on the corpus counts X_ij. When the optimizer (or the facade's training loop) hands this
+            // step a batch of the corpus's sentences, the batch's own counts are partial: two copies of a sentence
+            // split across batches would each count X_ij = 1 where the corpus has 2. The pairs this batch contains
+            // are therefore fitted with their corpus-wide counts, so the objective does not change with the batch size.
+            if (NeuralNetworkBase<T>.TrainingSetInput is Tensor<T> corpus && !ReferenceEquals(corpus, input))
+            {
+                var global = CorpusCounts(corpus);
+                var batchPairs = new List<long>(counts.Keys);
+                foreach (long key in batchPairs)
+                {
+                    if (global.TryGetValue(key, out double corpusCount)) counts[key] = corpusCount;
+                }
+            }
+
+            return CooccurrenceTensors(counts, nameof(input));
+        }
+
+        // The corpus-wide counts of the training set the current fit batches, computed once per corpus.
+        [AiDotNet.Attributes.Scratch]
+        private WeakReference<Tensor<T>>? _countedCorpus;
+
+        [AiDotNet.Attributes.Scratch]
+        private SortedDictionary<long, double>? _corpusCounts;
+
+        private SortedDictionary<long, double> CorpusCounts(Tensor<T> corpus)
+        {
+            if (_corpusCounts is not null && _countedCorpus is not null
+                && _countedCorpus.TryGetTarget(out var counted) && ReferenceEquals(counted, corpus))
+            {
+                return _corpusCounts;
+            }
+
+            var counts = CountCooccurrences(WordEmbeddingCorpus.ReadSentences(corpus, _vocabSize, "corpus"));
+            _countedCorpus = new WeakReference<Tensor<T>>(corpus);
+            _corpusCounts = counts;
+            return counts;
+        }
+
+        /// <summary>
+        /// The co-occurrence counts of <paramref name="sentences"/>, keyed by <c>i * vocab + j</c>: each pair of words
+        /// <c>d ≤ WindowSize</c> positions apart adds <c>1/d</c> to both <c>X_ij</c> and <c>X_ji</c>.
+        /// </summary>
+        private SortedDictionary<long, double> CountCooccurrences(int[][] sentences)
+        {
+            int window = _options.WindowSize;
+            var counts = new SortedDictionary<long, double>();
+            foreach (var sentence in sentences)
+            {
+                for (int j = 0; j < sentence.Length; j++)
+                {
+                    for (int d = 1; d <= window && j - d >= 0; d++)
+                    {
+                        double increment = 1.0 / d;
+                        long forward = (long)sentence[j] * _vocabSize + sentence[j - d];
+                        long backward = (long)sentence[j - d] * _vocabSize + sentence[j];
+                        counts.TryGetValue(forward, out double xf);
+                        counts[forward] = xf + increment;
+                        counts.TryGetValue(backward, out double xb);
+                        counts[backward] = xb + increment;
+                    }
+                }
+            }
+
+            return counts;
+        }
+
+        /// <summary>The nonzero entries of <paramref name="counts"/> as Eq. 8's aligned tensors.</summary>
+        private Tensor<T>[] CooccurrenceTensors(SortedDictionary<long, double> counts, string paramName)
+        {
+            int n = counts.Count;
+            if (n == 0)
+                throw new ArgumentException("GloVe needs a sentence of at least two tokens to count a co-occurrence.", paramName);
+
+            var words = new int[n];
+            var contexts = new int[n];
+            var logCounts = new double[n];
+            var weights = new double[n];
+            int k = 0;
+            foreach (var entry in counts)
+            {
+                words[k] = (int)(entry.Key / _vocabSize);
+                contexts[k] = (int)(entry.Key % _vocabSize);
+                logCounts[k] = Math.Log(entry.Value);
+                weights[k] = entry.Value < _options.XMax ? Math.Pow(entry.Value / _options.XMax, _options.Alpha) : 1.0;
+                k++;
+            }
+
+            return new[]
+            {
+                new Tensor<int>(words, [n]).Cast<T>(),
+                new Tensor<int>(contexts, [n]).Cast<T>(),
+                new Tensor<double>(logCounts, [n]).Cast<T>(),
+                new Tensor<double>(weights, [n]).Cast<T>(),
+            };
+        }
+
+        /// <summary>Eq. 8: <c>Σ f(X_ij) (w_iᵀ w̃_j + b_i + b̃_j − log X_ij)²</c> over <see cref="BuildCooccurrenceData"/>'s entries.</summary>
+        private Tensor<T> ObjectiveLoss(IReadOnlyList<Tensor<T>> data)
+        {
+            var w = Layers[0].Forward(data[0]);                       // [N, d]  w_i
+            var wTilde = Layers[1].Forward(data[1]);                  // [N, d]  w̃_j
+            var b = Engine.ReduceSum(Layers[2].Forward(data[0]), new[] { 1 }, keepDims: false);      // [N]  b_i
+            var bTilde = Engine.ReduceSum(Layers[3].Forward(data[1]), new[] { 1 }, keepDims: false); // [N]  b̃_j
+            var dot = Engine.ReduceSum(Engine.TensorMultiply(w, wTilde), new[] { 1 }, keepDims: false);
+            var residual = Engine.TensorSubtract(Engine.TensorAdd(Engine.TensorAdd(dot, b), bTilde), data[2]);
+            var weighted = Engine.TensorMultiply(data[3], Engine.TensorMultiply(residual, residual));
+            return Engine.ReduceSum(weighted, new[] { 0 }, keepDims: false);
         }
 
     // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks

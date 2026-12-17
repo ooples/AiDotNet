@@ -105,11 +105,11 @@ internal sealed class ERes2NetV2Encoder<T>
         {
             var values = (_initialization is { } random ? AiDotNet.TextToSpeech.Latest.IndexTtsOps.Uniform(random, outputs * fanIn, fanIn) : null)
                 ?? throw new KeyNotFoundException($"The ERes2NetV2 checkpoint has no '{name}.weight'.");
-            weight = new Tensor<T>(shape, new Vector<T>(values.Select(v => NumOps.FromDouble(v)).ToArray()));
+            weight = new Tensor<T>(shape, Vector<T>.Wrap(ConversionsHelper.FromDoubles<T>(values)));
         }
         _weights[name + ".weight"] = weight;
         var bias = read.TryRead(name + ".bias");
-        if (bias is not null) _weights[name + ".bias"] = new Tensor<T>(new[] { 1, outputs, 1, 1 }, new Vector<T>(bias.Select(v => NumOps.FromDouble(v)).ToArray()));
+        if (bias is not null) _weights[name + ".bias"] = new Tensor<T>(new[] { 1, outputs, 1, 1 }, Vector<T>.Wrap(ConversionsHelper.FromDoubles<T>(bias)));
     }
 
     // BatchNorm2d in evaluation: y = (x − mean)/√(var + 1e-5)·γ + β, kept as one scale and shift per channel.
@@ -122,16 +122,16 @@ internal sealed class ERes2NetV2Encoder<T>
         var beta = Require("bias");
         var mean = Require("running_mean");
         var variance = Require("running_var");
-        var scale = new T[channels];
-        var shift = new T[channels];
+        var scale = new double[channels];
+        var shift = new double[channels];
         for (int c = 0; c < channels; c++)
         {
             double s = gamma[c] / Math.Sqrt(variance[c] + 1e-5);
-            scale[c] = NumOps.FromDouble(s);
-            shift[c] = NumOps.FromDouble(beta[c] - mean[c] * s);
+            scale[c] = s;
+            shift[c] = beta[c] - mean[c] * s;
         }
-        _weights[name + ".scale"] = new Tensor<T>(new[] { 1, channels, 1, 1 }, new Vector<T>(scale));
-        _weights[name + ".shift"] = new Tensor<T>(new[] { 1, channels, 1, 1 }, new Vector<T>(shift));
+        _weights[name + ".scale"] = new Tensor<T>(new[] { 1, channels, 1, 1 }, Vector<T>.Wrap(ConversionsHelper.FromDoubles<T>(scale)));
+        _weights[name + ".shift"] = new Tensor<T>(new[] { 1, channels, 1, 1 }, Vector<T>.Wrap(ConversionsHelper.FromDoubles<T>(shift)));
     }
 
     private void Fusion(string name, int channels, AiDotNet.ModelLoading.TorchTensorSource read)

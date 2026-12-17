@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Models.Options;
 
 namespace AiDotNet.NeuralNetworks.Options;
@@ -30,6 +31,28 @@ public class GloVeOptions : EmbeddingModelOptions
         MaxGradNorm = 1.0;
     }
 
+    /// <summary>
+    /// Gets or sets how many words on each side of a word are counted as its co-occurring context (10 by default, the
+    /// symmetric 10-word window of Pennington et al. 2014, Sec. 4.2). A pair <c>d</c> words apart adds <c>1/d</c> to
+    /// the co-occurrence count, as in the Stanford <c>cooccur</c> tool.
+    /// </summary>
+    [PaperDefault(10, Source = "Pennington et al. 2014, Sec. 4.2: a context window of ten words to the left and ten words to the right, with decreasing weighting 1/d")]
+    public int WindowSize { get; set; } = 10;
+
+    /// <summary>
+    /// Gets or sets the count <c>x_max</c> at which the weighting <c>f(x) = (x / x_max)^alpha</c> saturates at 1
+    /// (100 by default, Pennington et al. 2014, Eq. 9).
+    /// </summary>
+    [PaperDefault(100.0, Source = "Pennington et al. 2014, Sec. 4.2: x_max = 100 for all experiments")]
+    public double XMax { get; set; } = 100.0;
+
+    /// <summary>
+    /// Gets or sets the exponent <c>alpha</c> of the weighting <c>f(x) = (x / x_max)^alpha</c> (0.75 by default,
+    /// Pennington et al. 2014, Eq. 9).
+    /// </summary>
+    [PaperDefault(0.75, Source = "Pennington et al. 2014, Sec. 3 and 4.2: alpha = 3/4 for all experiments")]
+    public double Alpha { get; set; } = 0.75;
+
 
     /// <summary>
     /// Throws if a value this model requires has been left unset or is not positive.
@@ -40,5 +63,8 @@ public class GloVeOptions : EmbeddingModelOptions
     public void Validate()
     {
         ValidateCore();
+        Require(WindowSize, nameof(WindowSize));
+        Require(XMax, nameof(XMax));
+        Require(Alpha, nameof(Alpha));
     }
 }

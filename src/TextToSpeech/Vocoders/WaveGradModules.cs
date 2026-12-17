@@ -195,14 +195,14 @@ internal sealed class WaveGradNetwork<T>
     private Tensor<T> Encoding(int channels, double level)
     {
         int count = channels / 2;
-        var e = new Tensor<T>(new[] { 1, channels, 1 });
+        var e = new double[channels];
         for (int i = 0; i < count; i++)
         {
             double v = _levelScale * level * Math.Exp(-Math.Log(1e4) * i / count);
-            e[0, i, 0] = NumOps.FromDouble(Math.Sin(v));
-            e[0, count + i, 0] = NumOps.FromDouble(Math.Cos(v));
+            e[i] = Math.Sin(v);
+            e[count + i] = Math.Cos(v);
         }
-        return e;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(e), new[] { 1, channels, 1 });
     }
 
     private Tensor<T> Affine(Tensor<T> x, (Tensor<T> Shift, Tensor<T> Scale) film)

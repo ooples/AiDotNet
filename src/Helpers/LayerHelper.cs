@@ -11614,8 +11614,8 @@ public static partial class LayerHelper<T>
     /// chaining their <c>Forward</c> calls would be meaningless. The GloVe model's
     /// <c>Forward</c> method consumes them as paper components: it returns
     /// <c>W[input] + W̃[input]</c> at inference (paper Section 4.3 footnote 5),
-    /// and a future pair-objective trainer would compute
-    /// <c>dot(W[i], W̃[j]) + b[i] + b̃[j]</c> per Eq. 8.
+    /// and its training objective computes
+    /// <c>dot(W[i], W̃[j]) + b[i] + b̃[j]</c> per Eq. 8 over the co-occurrence counts.
     /// </para>
     /// <para>
     /// <b>For Beginners:</b> GloVe creates word embeddings by learning from the co-occurrence
@@ -17362,7 +17362,6 @@ public static partial class LayerHelper<T>
     /// <param name="numGatingLayers">Number of gating network hidden layers (default: 2).</param>
     /// <param name="leafDimension">Output dimension per leaf node (default: 1).</param>
     /// <param name="temperature">Temperature for soft tree decisions (default: 1.0).</param>
-    /// <param name="initScale">Initialization scale for tree parameters (default: 0.01).</param>
     /// <param name="useBatchNorm">Whether to use batch normalization (default: true).</param>
     /// <param name="dropoutRate">Dropout rate for regularization (default: 0.1).</param>
     /// <returns>A collection of layers forming the GANDALF network.</returns>
@@ -17394,7 +17393,6 @@ public static partial class LayerHelper<T>
         int numGatingLayers = 2,
         int leafDimension = 1,
         double temperature = 1.0,
-        double initScale = 0.01,
         bool useBatchNorm = true,
         double dropoutRate = 0.1)
     {
@@ -31278,7 +31276,8 @@ public static partial class LayerHelper<T>
 
     /// <summary>
     /// Creates layers for the Mamba-2 language model architecture.
-    /// Architecture: EmbeddingLayer + N x Mamba2Block + LayerNormalization + DenseLayer (LM head).
+    /// Architecture: EmbeddingLayer + HybridBlockScheduler (N pre-norm residual Mamba2Blocks,
+    /// h = h + Mamba2(RMSNorm(h))) + LayerNormalization + DenseLayer (LM head).
     /// </summary>
     public static IEnumerable<ILayer<T>> CreateMamba2Layers(
         int vocabSize = 50277,
@@ -31289,8 +31288,15 @@ public static partial class LayerHelper<T>
         int maxSeqLength = 512)
     {
         yield return new EmbeddingLayer<T>(vocabSize, modelDimension);
+        // Mamba2Block is the bare mixer (no residual, like the reference Mamba2 module), so the stack needs
+        // the reference model's pre-norm residual wiring, h = h + Mixer(RMSNorm(h)) (mamba_ssm Block /
+        // MixerModel). Stacked bare, every block shrank the signal and the logits stopped depending on the
+        // input with depth (issue #3003: identical logits for every input at the default 24 layers).
+        var mamba2Blocks = new ILayer<T>[numLayers];
         for (int i = 0; i < numLayers; i++)
-            yield return new Mamba2Block<T>(maxSeqLength, modelDimension, stateDimension, numHeads);
+            mamba2Blocks[i] = new Mamba2Block<T>(maxSeqLength, modelDimension, stateDimension, numHeads);
+        yield return new HybridBlockScheduler<T>(maxSeqLength, mamba2Blocks, new bool[numLayers],
+            HybridSchedulePattern.Custom, modelDimension);
         yield return new LayerNormalizationLayer<T>();
         yield return new DenseLayer<T>(vocabSize, (IActivationFunction<T>?)null);
     }
@@ -31319,7 +31325,7 @@ public static partial class LayerHelper<T>
 
     /// <summary>
     /// Creates layers for the Eagle (RWKV-5) language model architecture.
-    /// Architecture: EmbeddingLayer + N x RWKVLayer + LayerNormalization + DenseLayer (LM head).
+    /// Architecture: EmbeddingLayer + N x RWKV5Layer (multi-head matrix-valued state) + LayerNormalization + DenseLayer (LM head).
     /// </summary>
     public static IEnumerable<ILayer<T>> CreateEagleLayers(
         int vocabSize = 65536,
@@ -31330,14 +31336,14 @@ public static partial class LayerHelper<T>
     {
         yield return new EmbeddingLayer<T>(vocabSize, modelDimension);
         for (int i = 0; i < numLayers; i++)
-            yield return new RWKVLayer<T>(maxSeqLength, modelDimension, numHeads);
+            yield return new RWKV5Layer<T>(maxSeqLength, modelDimension, numHeads);
         yield return new LayerNormalizationLayer<T>();
         yield return new DenseLayer<T>(vocabSize, (IActivationFunction<T>?)null);
     }
 
     /// <summary>
     /// Creates layers for the Finch (RWKV-6) language model architecture.
-    /// Architecture: EmbeddingLayer + N x RWKVLayer + LayerNormalization + DenseLayer (LM head).
+    /// Architecture: EmbeddingLayer + N x RWKV6Layer (data-dependent token shift and decay) + LayerNormalization + DenseLayer (LM head).
     /// </summary>
     public static IEnumerable<ILayer<T>> CreateFinchLayers(
         int vocabSize = 65536,
@@ -31348,7 +31354,7 @@ public static partial class LayerHelper<T>
     {
         yield return new EmbeddingLayer<T>(vocabSize, modelDimension);
         for (int i = 0; i < numLayers; i++)
-            yield return new RWKVLayer<T>(maxSeqLength, modelDimension, numHeads);
+            yield return new RWKV6Layer<T>(maxSeqLength, modelDimension, numHeads);
         yield return new LayerNormalizationLayer<T>();
         yield return new DenseLayer<T>(vocabSize, (IActivationFunction<T>?)null);
     }
@@ -31419,7 +31425,8 @@ public static partial class LayerHelper<T>
 
     /// <summary>
     /// Creates layers for the GatedDeltaNet language model architecture.
-    /// Architecture: EmbeddingLayer + N x GatedDeltaNetLayer + LayerNormalization + DenseLayer (LM head).
+    /// Architecture: EmbeddingLayer + HybridBlockScheduler (N pre-norm residual GatedDeltaNetLayers,
+    /// h = h + GatedDeltaNet(RMSNorm(h))) + LayerNormalization + DenseLayer (LM head).
     /// </summary>
     public static IEnumerable<ILayer<T>> CreateGatedDeltaNetLayers(
         int vocabSize = 50277,
@@ -31429,8 +31436,14 @@ public static partial class LayerHelper<T>
         int maxSeqLength = 512)
     {
         yield return new EmbeddingLayer<T>(vocabSize, modelDimension);
+        // GatedDeltaNetLayer is the bare token mixer (no residual, like fla's GatedDeltaNet), so the stack
+        // needs the reference pre-norm residual wiring h = h + Mixer(RMSNorm(h)) (fla GatedDeltaNetBlock).
+        // Stacked bare, the signal collapsed with depth (issue #3003: logits std 5e-147 at 4 layers).
+        var gdnBlocks = new ILayer<T>[numLayers];
         for (int i = 0; i < numLayers; i++)
-            yield return new GatedDeltaNetLayer<T>(maxSeqLength, modelDimension, numHeads);
+            gdnBlocks[i] = new GatedDeltaNetLayer<T>(maxSeqLength, modelDimension, numHeads);
+        yield return new HybridBlockScheduler<T>(maxSeqLength, gdnBlocks, new bool[numLayers],
+            HybridSchedulePattern.Custom, modelDimension);
         yield return new LayerNormalizationLayer<T>();
         // RAW LOGITS: GatedDeltaNetLanguageModel's default loss is CrossEntropyWithLogitsLoss, which
         // applies log-softmax internally. A SoftmaxActivation head here made the objective
@@ -31442,20 +31455,49 @@ public static partial class LayerHelper<T>
     }
 
     /// <summary>
-    /// Creates layers for the Griffin language model architecture.
-    /// Architecture: EmbeddingLayer + N x RealGatedLinearRecurrenceLayer + LayerNormalization + DenseLayer (LM head).
+    /// Creates layers for the Griffin language model architecture (De et al. 2024).
+    /// Architecture: EmbeddingLayer + N blocks + LayerNormalization + DenseLayer (LM head), where every
+    /// <paramref name="attentionInterval"/>-th block is causal local (sliding-window) multi-query attention
+    /// in a pre-norm residual block and the others are RealGatedLinearRecurrenceLayer (RG-LRU) blocks.
+    /// The paper's pattern, two recurrent blocks per attention block, is <paramref name="attentionInterval"/> = 3.
     /// </summary>
+    /// <param name="vocabSize">Vocabulary size.</param>
+    /// <param name="modelDimension">Model width.</param>
+    /// <param name="numLayers">Total number of blocks (recurrent plus attention).</param>
+    /// <param name="maxSeqLength">Maximum sequence length.</param>
+    /// <param name="recurrenceDimension">RG-LRU width.</param>
+    /// <param name="numHeads">Query heads of the local attention (one shared key/value head: MQA).</param>
+    /// <param name="attentionInterval">Every this-many-th block is local attention; 0 or less builds none (Hawk).</param>
+    /// <param name="localAttentionWindowSize">Keys each query sees, its own position included (paper: 1024).</param>
     public static IEnumerable<ILayer<T>> CreateGriffinLayers(
         int vocabSize = 256000,
         int modelDimension = 2048,
         int numLayers = 24,
         int maxSeqLength = 2048,
-        int recurrenceDimension = 2560)
+        int recurrenceDimension = 2560,
+        int numHeads = 16,
+        int attentionInterval = 3,
+        int localAttentionWindowSize = 1024)
     {
         yield return new EmbeddingLayer<T>(vocabSize, modelDimension);
         for (int i = 0; i < numLayers; i++)
-            yield return new RealGatedLinearRecurrenceLayer<T>(
-                maxSeqLength, modelDimension, recurrenceDimension);
+        {
+            bool attnHere = attentionInterval > 0 && (i + 1) % attentionInterval == 0;
+            if (!attnHere)
+            {
+                // RG-LRU block (carries its own residual skip).
+                yield return new RealGatedLinearRecurrenceLayer<T>(
+                    maxSeqLength, modelDimension, recurrenceDimension);
+                continue;
+            }
+
+            // Local MQA attention block: h = h + LocalAttention(RMSNorm(h)).
+            var localAttention = new GroupedQueryAttentionLayer<T>(
+                maxSeqLength, modelDimension, numHeads, numKVHeads: 1,
+                useCausalMask: true, slidingWindowSize: localAttentionWindowSize);
+            yield return new HybridBlockScheduler<T>(maxSeqLength, new ILayer<T>[] { localAttention },
+                new[] { true }, HybridSchedulePattern.Custom, modelDimension);
+        }
         yield return new LayerNormalizationLayer<T>();
         // Return raw logits and fuse log-softmax with cross-entropy in the model loss.
         yield return new DenseLayer<T>(vocabSize, (IActivationFunction<T>?)null);
@@ -31519,20 +31561,22 @@ public static partial class LayerHelper<T>
         int numLayers = 4,
         int stateDimension = 16,
         int attentionInterval = 4,
-        int maxSeqLength = 512)
+        int maxSeqLength = 512,
+        int numHeads = 8)
     {
         yield return new EmbeddingLayer<T>(vocabSize, modelDimension);
 
-        // Lieber et al. 2024 §3 — Jamba is mostly Mamba with full attention
-        // every `attentionInterval`-th block. Construct the actual attention
-        // layer (not a Mamba placeholder) at those positions.
+        // Lieber et al. 2024 §3 — Jamba is mostly Mamba with full causal softmax
+        // attention every `attentionInterval`-th block (no positional encoding:
+        // the Mamba layers supply position).
         var blocks = new ILayer<T>[numLayers];
         var isAttn = new bool[numLayers];
         for (int i = 0; i < numLayers; i++)
         {
             bool attnHere = attentionInterval > 0 && (i + 1) % attentionInterval == 0;
             blocks[i] = attnHere
-                ? new GatedLinearAttentionLayer<T>(maxSeqLength, modelDimension)
+                ? new GroupedQueryAttentionLayer<T>(maxSeqLength, modelDimension, numHeads, numHeads,
+                    useCausalMask: true)
                 : new MambaBlock<T>(maxSeqLength, modelDimension, stateDimension);
             isAttn[i] = attnHere;
         }
@@ -31553,19 +31597,22 @@ public static partial class LayerHelper<T>
         int numLayers = 4,
         int stateDimension = 16,
         int attentionInterval = 2,
-        int maxSeqLength = 512)
+        int maxSeqLength = 512,
+        int numHeads = 8,
+        int slidingWindowSize = 2048)
     {
         yield return new EmbeddingLayer<T>(vocabSize, modelDimension);
 
-        // Ren et al. 2024 — Samba alternates Mamba and (sliding-window)
-        // attention. We use GatedLinearAttention as the attention primitive.
+        // Ren et al. 2024 — Samba interleaves Mamba with causal sliding-window
+        // softmax attention (window 2048 in the paper).
         var blocks = new ILayer<T>[numLayers];
         var isAttn = new bool[numLayers];
         for (int i = 0; i < numLayers; i++)
         {
             bool attnHere = attentionInterval > 0 && (i + 1) % attentionInterval == 0;
             blocks[i] = attnHere
-                ? new GatedLinearAttentionLayer<T>(maxSeqLength, modelDimension)
+                ? new GroupedQueryAttentionLayer<T>(maxSeqLength, modelDimension, numHeads, numHeads,
+                    useCausalMask: true, slidingWindowSize: slidingWindowSize)
                 : new MambaBlock<T>(maxSeqLength, modelDimension, stateDimension);
             isAttn[i] = attnHere;
         }
@@ -31586,21 +31633,26 @@ public static partial class LayerHelper<T>
         int numLayers = 4,
         int stateDimension = 16,
         int attentionInterval = 4,
-        int maxSeqLength = 512)
+        int maxSeqLength = 512,
+        int numHeads = 8)
     {
         yield return new EmbeddingLayer<T>(vocabSize, modelDimension);
 
-        // Glorioso et al. 2024 — Zamba interleaves Mamba with shared attention.
-        // We instantiate attention blocks at every Nth position; true weight
-        // sharing across them would need explicit parameter tying — tracked
-        // separately (see HybridBlockScheduler.CreateZambaSchedule comment).
+        // Glorioso et al. 2024 — Zamba interleaves Mamba with ONE global causal
+        // softmax attention block whose weights are shared: the same instance
+        // is placed at every attention position (each position keeps its own
+        // pre-norm). The gradient tape accumulates the gradient from every use.
+        // Created at the first attention position (and reused after), so a schedule with no
+        // attention position allocates no attention weights.
+        GroupedQueryAttentionLayer<T>? sharedAttention = null;
         var blocks = new ILayer<T>[numLayers];
         var isAttn = new bool[numLayers];
         for (int i = 0; i < numLayers; i++)
         {
             bool attnHere = attentionInterval > 0 && (i + 1) % attentionInterval == 0;
             blocks[i] = attnHere
-                ? new GatedLinearAttentionLayer<T>(maxSeqLength, modelDimension)
+                ? sharedAttention ??= new GroupedQueryAttentionLayer<T>(maxSeqLength, modelDimension,
+                    numHeads, numHeads, useCausalMask: true)
                 : new MambaBlock<T>(maxSeqLength, modelDimension, stateDimension);
             isAttn[i] = attnHere;
         }
@@ -31685,10 +31737,18 @@ public static partial class LayerHelper<T>
             yield return new DenseLayer<T>(lmHiddenDim, (IActivationFunction<T>?)null);
         }
 
-        // Gated cross-attention layers
+        // GATED XATTN-DENSE blocks (Alayrac et al. 2022, Sec. 2.2), five layers each:
+        //   y = x + tanh(a_xattn) * xattn(x, v);  y = y + tanh(a_dense) * ffw(y)
+        // with both alphas initialized to 0, so the untrained model equals the language model alone.
         int gatedCrossAttnCount = numLmLayers / 4;
         for (int i = 0; i < gatedCrossAttnCount; i++)
+        {
             yield return new CrossAttentionLayer<T>(lmHiddenDim, lmHiddenDim, numHeads);
+            yield return new TanhGateLayer<T>(0.0);
+            yield return new DenseLayer<T>(lmFfnDim, (IActivationFunction<T>)new GELUActivation<T>());
+            yield return new DenseLayer<T>(lmHiddenDim, (IActivationFunction<T>?)null);
+            yield return new TanhGateLayer<T>(0.0);
+        }
 
         // Text token embedding
         yield return LayerGraphContract.FromExternalInput(
