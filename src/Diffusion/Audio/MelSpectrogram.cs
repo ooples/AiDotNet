@@ -227,11 +227,9 @@ public partial class MelSpectrogram<T>
         using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
         _melFilterbank = CreateMelFilterbank(nMels, _nFft, sampleRate, _fMin, _fMax);
 
-        // Create window tensor for direct IEngine operations
-        var window = windowFunction ?? new HanningWindow<T>();
-        var windowVector = window.Create(_nFft);
-        var windowData = windowVector.AsSpan().Slice(0, _nFft).ToArray();
-        _windowTensor = new Tensor<T>(windowData, new[] { _nFft });
+        // The fused engine path takes the STFT's own window (the periodic Hann by default), so both paths window the
+        // frames identically.
+        _windowTensor = _stft.WindowTensor ?? throw new InvalidOperationException("The STFT has no window.");
     }
 
     /// <summary>

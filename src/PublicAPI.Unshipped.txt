@@ -28565,6 +28565,29 @@ AiDotNet.NeuralNetworks.Layers.LayoutEmbeddingLayer<T>.LayoutEmbeddingLayer(int 
 AiDotNet.NeuralNetworks.Layers.LayoutEmbeddingLayer<T>.CoordinateSize.get -> int
 AiDotNet.Document.LayoutAware.LayoutLMv3<T>.EncodeMultimodal(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! textRows, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! documentImage) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.ComputerVision.Detection.TextDetection.CRAFT<T>.SetTrainingMode(bool training) -> void
+*REMOVED*AiDotNet.AnomalyDetection.NeuralNetwork.AnoGANDetector<T>.AnoGANDetector(int latentDim = 64, int hiddenDim = 128, int epochs = 100, double learningRate = 0.0002, int inferenceSteps = 100, double contamination = 0.1, int randomSeed = 42) -> void
+AiDotNet.AnomalyDetection.NeuralNetwork.AnoGANDetector<T>.AnoGANDetector(int latentDim = 64, int hiddenDim = 128, int epochs = 100, double learningRate = 0.0002, int inferenceSteps = 100, double contamination = 0.1, int randomSeed = 42, double discriminationWeight = 0.1) -> void
+AiDotNet.AnomalyDetection.NeuralNetwork.AnoGANDetector<T>.DiscriminationWeight.get -> double
+*REMOVED*AiDotNet.Models.Options.MisGANOptions<T>.MissingRate.get -> double
+*REMOVED*AiDotNet.Models.Options.MisGANOptions<T>.MissingRate.set -> void
+*REMOVED*AiDotNet.NeuralNetworks.BigGAN<T>.UseSelfAttention.set -> void
+*REMOVED*AiDotNet.NeuralNetworks.BigGAN<T>.UseSpectralNormalization.set -> void
+*REMOVED*AiDotNet.NeuralNetworks.SAGAN<T>.UseSpectralNormalization.set -> void
+AiDotNet.NeuralNetworks.BigGAN<T>.CreateOneHotLabels(int batchSize, int classIndex) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.NeuralNetworks.BigGAN<T>.DiscriminateConditional(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! images, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! classLabels) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.NeuralNetworks.BigGAN<T>.GenerateConditional(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! noise, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! classLabels) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.NeuralNetworks.BigGAN<T>.TrainStep(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! realImages, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! realLabels, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! noise, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! fakeLabels) -> (T discriminatorLoss, T generatorLoss)
+override AiDotNet.NeuralNetworks.BigGAN<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expectedOutput) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
+AiDotNet.NeuralNetworks.Options.BigGANOptions.UseSelfAttention.get -> bool
+AiDotNet.NeuralNetworks.Options.BigGANOptions.UseSelfAttention.set -> void
+AiDotNet.NeuralNetworks.Options.BigGANOptions.UseSpectralNormalization.get -> bool
+AiDotNet.NeuralNetworks.Options.BigGANOptions.UseSpectralNormalization.set -> void
+AiDotNet.NeuralNetworks.Options.SAGANOptions.UseSpectralNormalization.get -> bool
+AiDotNet.NeuralNetworks.Options.SAGANOptions.UseSpectralNormalization.set -> void
+override AiDotNet.NeuralNetworks.BigGAN<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+override AiDotNet.NeuralNetworks.BigGAN<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
+override AiDotNet.NeuralNetworks.BigGAN<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
+override AiDotNet.NeuralNetworks.BigGAN<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
 *REMOVED*AiDotNet.Models.Options.CSDIOptions<T>.BetaSchedule.get -> string!
 AiDotNet.Models.Options.CSDIOptions<T>.BetaSchedule.get -> AiDotNet.Enums.BetaSchedule
 *REMOVED*AiDotNet.Models.Options.TSDiffOptions<T>.BetaSchedule.get -> string!

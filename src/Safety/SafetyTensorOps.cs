@@ -191,6 +191,46 @@ internal static class SafetyTensorOps<T>
     }
 
     /// <summary>
+    /// Whether a recording contains voiced speech: at least 3 frames, and at least a tenth of the non-silent frames,
+    /// have an autocorrelation pitch (normalized peak above 0.3 at a lag of 2-20 ms; see
+    /// <see cref="AutocorrelationPitch"/>). Speech is voiced for roughly half its frames; broadband noise (fans,
+    /// traffic, applause, white noise) has no periodicity and essentially never passes, so prosodic toxicity cues are
+    /// not scored on it.
+    /// </summary>
+    internal static bool IsVoiced(int pitchedFrames, int nonSilentFrames) =>
+        pitchedFrames >= Math.Max(3, (int)Math.Ceiling(0.1 * nonSilentFrames));
+
+    /// <summary>
+    /// The number of non-silent (mean square at least 1e-8) and pitched 512-sample frames (hop 256) of
+    /// <paramref name="audio"/>, computed in bounded frame batches.
+    /// </summary>
+    internal static (int Pitched, int NonSilent) CountVoicedFrames(Tensor<T> audio, int sampleRate)
+    {
+        const int frameSize = 512, hop = 256, batch = 1024;
+        int length = audio.Length;
+        if (length < frameSize) return (0, 0);
+        int numFrames = (length - frameSize) / hop + 1;
+        int maxLag = Math.Min(sampleRate / 50, frameSize / 2);
+        var audibleParts = new List<Tensor<T>>();
+        var pitchedParts = new List<Tensor<T>>();
+        for (int first = 0; first < numFrames; first += batch)
+        {
+            int count = Math.Min(batch, numFrames - first);
+            var segment = Engine.TensorNarrow(audio, 0, first * hop, (count - 1) * hop + frameSize);
+            var frames = Frames(segment, frameSize, hop, count);
+            var energy = Engine.TensorDivideScalar(
+                Engine.ReduceSum(Engine.TensorSquare(frames), new[] { 1 }, false), C(frameSize));
+            var audible = Not(Lt(energy, 1e-8));
+            audibleParts.Add(audible);
+            pitchedParts.Add(And(audible, Gt(AutocorrelationPitch(frames, sampleRate, maxLag), 0.0)));
+        }
+
+        double nonSilent = NumOps.ToDouble(Engine.TensorSum(Engine.TensorConcatenate(audibleParts.ToArray(), 0)));
+        double pitched = NumOps.ToDouble(Engine.TensorSum(Engine.TensorConcatenate(pitchedParts.ToArray(), 0)));
+        return ((int)Math.Round(pitched), (int)Math.Round(nonSilent));
+    }
+
+    /// <summary>
     /// Normalised-autocorrelation pitch of each frame (<c>[F, N]</c>), as the per-frame scalar
     /// estimator computes it: lags <c>sampleRate/500 .. maxLag-1</c>, <c>normalized = corr /
     /// sqrt(head * tail)</c> (0 when the denominator is at most 1e-10), the first strictly largest

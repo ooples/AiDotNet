@@ -180,6 +180,8 @@ public abstract partial class SpeakerRecognitionBase<T> : AudioNeuralNetworkBase
         var options = new MfccOptions
         {
             SampleRate = sampleRate,
+            // At least as many mel bands as coefficients: a DCT over fewer bands only repeats them.
+            NumMels = Math.Max(40, numCoeffs),
             NumCoefficients = numCoeffs
         };
         return new MfccExtractor<T>(options);
@@ -206,6 +208,7 @@ public abstract partial class SpeakerRecognitionBase<T> : AudioNeuralNetworkBase
         return new MfccExtractor<T>(new MfccOptions
         {
             SampleRate = options.SampleRate,
+            NumMels = Math.Max(40, options.NumMfcc),
             NumCoefficients = options.NumMfcc,
             FftSize = options.FftSize,
             HopLength = options.HopLength

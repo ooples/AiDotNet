@@ -24,6 +24,7 @@ namespace AiDotNet.Safety.Audio;
 /// </para>
 /// <para>
 /// <b>Detection approach:</b>
+/// 0. Voicing gate — no speech recognition runs; audio without voiced (pitched) frames is not speech and is never flagged
 /// 1. Energy analysis — sudden loud bursts can indicate shouting/aggression
 /// 2. Speaking rate estimation — very rapid speech can correlate with agitation
 /// 3. Dynamic range — extreme variation in volume may indicate emotional distress
@@ -90,6 +91,15 @@ public class TranscriptionToxicityDetector<T> : AudioSafetyModuleBase<T>
         if (audioSamples.Length == 0)
         {
             return findings;
+        }
+
+        // The score reads loudness, energy variance, zero-crossing rate and dynamic range as signs of aggressive
+        // speech, so it is only meaningful on speech. Audio without voiced (pitched) frames is not speech, and loud
+        // broadband sound (white noise, applause, traffic, a fan) used to be reported as harassment.
+        using (new NoGradScope<T>())
+        {
+            var (pitched, nonSilent) = SafetyTensorOps<T>.CountVoicedFrames(SafetyTensorOps<T>.AsTensor(audioSamples), sampleRate);
+            if (!SafetyTensorOps<T>.IsVoiced(pitched, nonSilent)) return findings;
         }
 
         var features = ComputeAcousticFeatures(audioSamples, sampleRate);
