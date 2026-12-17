@@ -250,7 +250,8 @@ public partial class HunyuanVideoModel<T> : VideoDiffusionModelBase<T>
         int? seed = null)
         : base(
             options ?? CreateDefaultOptions(),
-            scheduler ?? new FlowMatchingScheduler<T>((options ?? CreateDefaultOptions()).CreateSchedulerConfig()),
+            // The checkpoint's timestep shift (hunyuanvideo-community/HunyuanVideo: shift 7.0).
+            scheduler ?? new FlowMatchingScheduler<T>((options ?? CreateDefaultOptions()).CreateSchedulerConfig(), shift: 7.0),
             defaultNumFrames,
             defaultFPS,
             architecture)

@@ -110,6 +110,52 @@ public sealed class SchedulerConfig<T>
     /// </remarks>
     public DiffusionPredictionType PredictionType { get; }
 
+    private int _stepsOffset;
+    private double _snrShiftScale = 1.0;
+
+    /// <summary>
+    /// Gets whether the noise schedule is rescaled to zero terminal SNR (diffusers' <c>rescale_betas_zero_snr</c>;
+    /// Lin et al. 2024, Algorithm 1): sqrt(alpha_cumprod) is shifted so the last training step is pure noise and
+    /// scaled so the first is unchanged. Default false.
+    /// </summary>
+    /// <remarks>
+    /// Schedulers that work in sigma space (Euler, DPM-Solver, UniPC, ...) cannot represent an infinite terminal
+    /// sigma, so, as diffusers does, they set the last alpha_cumprod to 2^-24; DDIM and DDPM keep the exact zero.
+    /// </remarks>
+    public bool RescaleBetasZeroSnr { get; init; }
+
+    /// <summary>
+    /// Gets how the inference timesteps are spread over the training timesteps (diffusers' <c>timestep_spacing</c>).
+    /// Default <see cref="TimestepSpacing.Trailing"/>.
+    /// </summary>
+    public TimestepSpacing TimestepSpacing { get; init; } = TimestepSpacing.Trailing;
+
+    /// <summary>
+    /// Gets the offset added to every <see cref="TimestepSpacing.Leading"/> timestep (diffusers' <c>steps_offset</c>;
+    /// Stable Diffusion checkpoints use 1). Default 0.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">The offset is negative.</exception>
+    public int StepsOffset
+    {
+        get => _stepsOffset;
+        init => _stepsOffset = value >= 0
+            ? value
+            : throw new ArgumentOutOfRangeException(nameof(StepsOffset), value, "The steps offset cannot be negative.");
+    }
+
+    /// <summary>
+    /// Gets the SNR shift scale s of CogVideoX's scheduler (diffusers' <c>snr_shift_scale</c>): alpha_cumprod becomes
+    /// alpha_cumprod / (s + (1 - s) * alpha_cumprod), dividing the SNR by s. Default 1 (no shift).
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">The scale is not a positive finite number.</exception>
+    public double SnrShiftScale
+    {
+        get => _snrShiftScale;
+        init => _snrShiftScale = value > 0 && !double.IsInfinity(value)
+            ? value
+            : throw new ArgumentOutOfRangeException(nameof(SnrShiftScale), value, "The SNR shift scale must be a positive finite number.");
+    }
+
     /// <summary>
     /// Initializes a new scheduler configuration.
     /// </summary>

@@ -380,7 +380,9 @@ public partial class KandinskyModel<T> : LatentDiffusionModelBase<T>
                 BetaEnd = 0.012,
                 BetaSchedule = BetaSchedule.Linear,
                 PredictionType = DiffusionPredictionType.Epsilon,
-                ClipSample = true
+                ClipSample = true,
+                TimestepSpacing = TimestepSpacing.Leading,
+                StepsOffset = 1
             }
         : new DiffusionModelOptions<T>
             {
@@ -389,6 +391,8 @@ public partial class KandinskyModel<T> : LatentDiffusionModelBase<T>
                 BetaEnd = 0.012,
                 BetaSchedule = BetaSchedule.SquaredCosine,
                 PredictionType = DiffusionPredictionType.Epsilon,
-                ClipSample = true
+                ClipSample = true,
+                TimestepSpacing = TimestepSpacing.Leading,
+                StepsOffset = 1
             };
 }

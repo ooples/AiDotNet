@@ -167,6 +167,7 @@ public partial class AllegroModel<T> : VideoDiffusionModelBase<T>
             BetaStart = 0.0001,
             BetaEnd = 0.02,
             BetaSchedule = BetaSchedule.Linear,
-            PredictionType = DiffusionPredictionType.Epsilon
+            PredictionType = DiffusionPredictionType.Epsilon,
+            TimestepSpacing = TimestepSpacing.Linspace
         };
 }

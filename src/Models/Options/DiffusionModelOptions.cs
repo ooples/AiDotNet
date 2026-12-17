@@ -52,6 +52,10 @@ public class DiffusionModelOptions<T> : ModelOptions
         BetaSchedule = other.BetaSchedule;
         PredictionType = other.PredictionType;
         ClipSample = other.ClipSample;
+        RescaleBetasZeroSnr = other.RescaleBetasZeroSnr;
+        TimestepSpacing = other.TimestepSpacing;
+        StepsOffset = other.StepsOffset;
+        SnrShiftScale = other.SnrShiftScale;
         DefaultInferenceSteps = other.DefaultInferenceSteps;
         LossFunction = other.LossFunction;
         UseGpuExecutionGraph = other.UseGpuExecutionGraph;
@@ -266,6 +270,28 @@ public class DiffusionModelOptions<T> : ModelOptions
     public bool ClipSample { get; set; } = false;
 
     /// <summary>
+    /// Gets or sets whether the noise schedule is rescaled to zero terminal SNR (diffusers' <c>rescale_betas_zero_snr</c>).
+    /// Default false; see <see cref="AiDotNet.Diffusion.Schedulers.SchedulerConfig{T}.RescaleBetasZeroSnr"/>.
+    /// </summary>
+    public bool RescaleBetasZeroSnr { get; set; } = false;
+
+    /// <summary>
+    /// Gets or sets how inference timesteps are spread over the training timesteps (diffusers' <c>timestep_spacing</c>).
+    /// Default <see cref="TimestepSpacing.Trailing"/>.
+    /// </summary>
+    public TimestepSpacing TimestepSpacing { get; set; } = TimestepSpacing.Trailing;
+
+    /// <summary>
+    /// Gets or sets the offset added to every leading-spaced timestep (diffusers' <c>steps_offset</c>). Default 0.
+    /// </summary>
+    public int StepsOffset { get; set; } = 0;
+
+    /// <summary>
+    /// Gets or sets CogVideoX's SNR shift scale (diffusers' <c>snr_shift_scale</c>). Default 1 (no shift).
+    /// </summary>
+    public double SnrShiftScale { get; set; } = 1.0;
+
+    /// <summary>
     /// Gets or sets the default number of inference steps for generation.
     /// </summary>
     /// <value>The number of inference steps, defaulting to 10.</value>
@@ -345,6 +371,12 @@ public class DiffusionModelOptions<T> : ModelOptions
             betaEnd: ops.FromDouble(BetaEnd),
             betaSchedule: BetaSchedule,
             clipSample: ClipSample,
-            predictionType: PredictionType);
+            predictionType: PredictionType)
+        {
+            RescaleBetasZeroSnr = RescaleBetasZeroSnr,
+            TimestepSpacing = TimestepSpacing,
+            StepsOffset = StepsOffset,
+            SnrShiftScale = SnrShiftScale,
+        };
     }
 }

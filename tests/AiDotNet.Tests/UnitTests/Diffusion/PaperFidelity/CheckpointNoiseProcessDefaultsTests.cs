@@ -32,6 +32,7 @@ public class CheckpointNoiseProcessDefaultsTests
         using var model = new PixArtModel<float>();
         Assert.IsType<DPMSolverMultistepScheduler<float>>(model.Scheduler);
         AssertVp(model.Scheduler, 1000, BetaSchedule.Linear, 0.0001, 0.02, DiffusionPredictionType.Epsilon);
+        Assert.Equal(TimestepSpacing.Linspace, model.Scheduler.Config.TimestepSpacing);
     }
 
     [Fact]
@@ -49,6 +50,8 @@ public class CheckpointNoiseProcessDefaultsTests
         // Tencent-Hunyuan/HunyuanDiT-v1.2-Diffusers: scaled_linear 0.00085 to 0.018, v_prediction.
         using var model = new HunyuanDiTModel<float>();
         AssertVp(model.Scheduler, 1000, BetaSchedule.ScaledLinear, 0.00085, 0.018, DiffusionPredictionType.VPrediction);
+        Assert.Equal(TimestepSpacing.Leading, model.Scheduler.Config.TimestepSpacing);
+        Assert.Equal(1, model.Scheduler.Config.StepsOffset);
     }
 
     [Fact]
@@ -58,6 +61,8 @@ public class CheckpointNoiseProcessDefaultsTests
         using var model = new KolorsModel<float>();
         Assert.IsType<EulerDiscreteScheduler<float>>(model.Scheduler);
         AssertVp(model.Scheduler, 1100, BetaSchedule.ScaledLinear, 0.00085, 0.014, DiffusionPredictionType.Epsilon);
+        Assert.Equal(TimestepSpacing.Leading, model.Scheduler.Config.TimestepSpacing);
+        Assert.Equal(1, model.Scheduler.Config.StepsOffset);
     }
 
     [Fact]

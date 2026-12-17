@@ -107,7 +107,8 @@ public partial class HunyuanVideo15Model<T> : VideoDiffusionModelBase<T>
         int defaultFPS = DEFAULT_FPS)
         : base(
             options ?? CreateDefaultOptions(),
-            scheduler ?? new FlowMatchingScheduler<T>((options ?? CreateDefaultOptions()).CreateSchedulerConfig()),
+            // The checkpoint's timestep shift (HunyuanVideo-1.5-Diffusers-480p_t2v: shift 5.0).
+            scheduler ?? new FlowMatchingScheduler<T>((options ?? CreateDefaultOptions()).CreateSchedulerConfig(), shift: 5.0),
             defaultNumFrames,
             defaultFPS,
             architecture)

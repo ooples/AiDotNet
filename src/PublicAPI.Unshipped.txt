@@ -28869,3 +28869,28 @@ static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultGANDALFLayers(AiDotNet.Neura
 *REMOVED*override AiDotNet.MetaLearning.Algorithms.ANPAlgorithm<T, TInput, TOutput>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
 *REMOVED*override AiDotNet.MetaLearning.Algorithms.TETNPAlgorithm<T, TInput, TOutput>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
 override AiDotNet.MetaLearning.Algorithms.NeuralProcessBase<T, TInput, TOutput>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+AiDotNet.Diffusion.Schedulers.FlowMatchingScheduler<T>.FlowMatchingScheduler(AiDotNet.Diffusion.Schedulers.SchedulerConfig<T>! config, double shift = 1, bool useDynamicShifting = false, double baseShift = 0.5, double maxShift = 1.15, int baseImageSequenceLength = 256, int maxImageSequenceLength = 4096, AiDotNet.Enums.FlowMatchingDynamicShiftRule dynamicShiftRule = AiDotNet.Enums.FlowMatchingDynamicShiftRule.Linear, double? shiftTerminal = null) -> void
+AiDotNet.Enums.FlowMatchingDynamicShiftRule
+AiDotNet.Enums.FlowMatchingDynamicShiftRule.Flux2Empirical = 1 -> AiDotNet.Enums.FlowMatchingDynamicShiftRule
+AiDotNet.Enums.FlowMatchingDynamicShiftRule.Linear = 0 -> AiDotNet.Enums.FlowMatchingDynamicShiftRule
+AiDotNet.Enums.FlowMatchingDynamicShiftRule.SquareRootLinearTimeShift = 2 -> AiDotNet.Enums.FlowMatchingDynamicShiftRule
+AiDotNet.Enums.TimestepSpacing
+AiDotNet.Enums.TimestepSpacing.Leading = 0 -> AiDotNet.Enums.TimestepSpacing
+AiDotNet.Enums.TimestepSpacing.Linspace = 1 -> AiDotNet.Enums.TimestepSpacing
+AiDotNet.Enums.TimestepSpacing.Trailing = 2 -> AiDotNet.Enums.TimestepSpacing
+AiDotNet.Diffusion.Schedulers.SchedulerConfig<T>.RescaleBetasZeroSnr.get -> bool
+AiDotNet.Diffusion.Schedulers.SchedulerConfig<T>.RescaleBetasZeroSnr.init -> void
+AiDotNet.Diffusion.Schedulers.SchedulerConfig<T>.TimestepSpacing.get -> AiDotNet.Enums.TimestepSpacing
+AiDotNet.Diffusion.Schedulers.SchedulerConfig<T>.TimestepSpacing.init -> void
+AiDotNet.Diffusion.Schedulers.SchedulerConfig<T>.StepsOffset.get -> int
+AiDotNet.Diffusion.Schedulers.SchedulerConfig<T>.StepsOffset.init -> void
+AiDotNet.Diffusion.Schedulers.SchedulerConfig<T>.SnrShiftScale.get -> double
+AiDotNet.Diffusion.Schedulers.SchedulerConfig<T>.SnrShiftScale.init -> void
+AiDotNet.Models.Options.DiffusionModelOptions<T>.RescaleBetasZeroSnr.get -> bool
+AiDotNet.Models.Options.DiffusionModelOptions<T>.RescaleBetasZeroSnr.set -> void
+AiDotNet.Models.Options.DiffusionModelOptions<T>.TimestepSpacing.get -> AiDotNet.Enums.TimestepSpacing
+AiDotNet.Models.Options.DiffusionModelOptions<T>.TimestepSpacing.set -> void
+AiDotNet.Models.Options.DiffusionModelOptions<T>.StepsOffset.get -> int
+AiDotNet.Models.Options.DiffusionModelOptions<T>.StepsOffset.set -> void
+AiDotNet.Models.Options.DiffusionModelOptions<T>.SnrShiftScale.get -> double
+AiDotNet.Models.Options.DiffusionModelOptions<T>.SnrShiftScale.set -> void

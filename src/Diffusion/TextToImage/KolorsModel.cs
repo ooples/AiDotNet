@@ -248,6 +248,8 @@ public partial class KolorsModel<T> : LatentDiffusionModelBase<T>
             BetaStart = 0.00085,
             BetaEnd = 0.014,
             BetaSchedule = BetaSchedule.ScaledLinear,
-            PredictionType = DiffusionPredictionType.Epsilon
+            PredictionType = DiffusionPredictionType.Epsilon,
+            TimestepSpacing = TimestepSpacing.Leading,
+            StepsOffset = 1
         };
 }

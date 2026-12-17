@@ -250,7 +250,8 @@ public partial class LTXVideoModel<T> : VideoDiffusionModelBase<T>
         int? seed = null)
         : base(
             options ?? CreateDefaultOptions(),
-            scheduler ?? new FlowMatchingScheduler<T>((options ?? CreateDefaultOptions()).CreateSchedulerConfig()),
+            // The checkpoint's timestep shift (Lightricks/LTX-Video: dynamic shifting, mu from the latent token count, base 0.95 at 1024 tokens, max 2.05 at 4096, shift_terminal 0.1).
+            scheduler ?? new FlowMatchingScheduler<T>((options ?? CreateDefaultOptions()).CreateSchedulerConfig(), useDynamicShifting: true, baseShift: 0.95, maxShift: 2.05, baseImageSequenceLength: 1024, maxImageSequenceLength: 4096, shiftTerminal: 0.1),
             defaultNumFrames,
             defaultFPS,
             architecture)

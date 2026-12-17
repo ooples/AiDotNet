@@ -38,6 +38,10 @@ namespace AiDotNet.Diffusion.Schedulers;
 [PipelineStage(PipelineStage.Training)]
 public sealed class DDIMScheduler<T> : NoiseSchedulerBase<T>
 {
+    /// <inheritdoc />
+    /// <remarks>diffusers keeps the exact zero terminal alpha_cumprod for this scheduler.</remarks>
+    private protected override bool KeepsZeroTerminalSnr => true;
+
     /// <summary>
     /// Initializes a new instance of the DDIM scheduler.
     /// </summary>

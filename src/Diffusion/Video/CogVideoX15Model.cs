@@ -169,6 +169,8 @@ public partial class CogVideoX15Model<T> : VideoDiffusionModelBase<T>
             BetaStart = 0.00085,
             BetaEnd = 0.012,
             BetaSchedule = BetaSchedule.ScaledLinear,
-            PredictionType = DiffusionPredictionType.VPrediction
+            PredictionType = DiffusionPredictionType.VPrediction,
+            TimestepSpacing = TimestepSpacing.Trailing,
+            RescaleBetasZeroSnr = true
         };
 }

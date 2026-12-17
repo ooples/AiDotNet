@@ -464,7 +464,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         var latents = SampleNoiseTensor(latentShape, rng);
 
         // Set up scheduler; sigma-space schedulers start from noise of standard deviation sigma_max
-        Scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, latents._shape);
         latents = ScaleInitialNoise(latents);
 
         // Denoising loop
@@ -545,7 +545,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         }
 
         // Calculate starting timestep based on strength
-        Scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, latents._shape);
         var startStep = (int)(numInferenceSteps * (1.0 - strength));
 
         // If startStep equals numInferenceSteps, there's nothing to denoise
@@ -640,7 +640,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         var latents = SampleNoiseTensor(latentShape, rng);
 
         // Set up scheduler; sigma-space schedulers start from noise of standard deviation sigma_max
-        Scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, latents._shape);
         latents = ScaleInitialNoise(latents);
 
         // Denoising loop
@@ -715,7 +715,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
 
         var rng = CreateInferenceRng(seed);
         var latents = SampleNoiseTensor(latentShape, rng);
-        Scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, latents._shape);
         latents = ScaleInitialNoise(latents);
 
         foreach (var timestep in Scheduler.Timesteps)

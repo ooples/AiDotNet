@@ -62,6 +62,11 @@ public class VideoCheckpointNoiseProcessDefaultsTests
         using var model = new CogVideoModel<float>();
         Assert.IsType<DDIMScheduler<float>>(model.Scheduler);
         AssertVp(model, BetaSchedule.ScaledLinear, 0.00085, 0.012, DiffusionPredictionType.VPrediction);
+        Assert.True(model.Scheduler.Config.RescaleBetasZeroSnr);
+        Assert.Equal(TimestepSpacing.Trailing, model.Scheduler.Config.TimestepSpacing);
+        Assert.Equal(1.0, model.Scheduler.Config.SnrShiftScale);
+        using var twoB = new CogVideoModel<float>(variant: "2B");
+        Assert.Equal(3.0, twoB.Scheduler.Config.SnrShiftScale);
     }
 
     [Fact]
@@ -71,6 +76,8 @@ public class VideoCheckpointNoiseProcessDefaultsTests
         using var model = new CogVideoX15Model<float>();
         Assert.IsType<DDIMScheduler<float>>(model.Scheduler);
         AssertVp(model, BetaSchedule.ScaledLinear, 0.00085, 0.012, DiffusionPredictionType.VPrediction);
+        Assert.True(model.Scheduler.Config.RescaleBetasZeroSnr);
+        Assert.Equal(TimestepSpacing.Trailing, model.Scheduler.Config.TimestepSpacing);
     }
 
     [Fact]
@@ -80,6 +87,7 @@ public class VideoCheckpointNoiseProcessDefaultsTests
         using var model = new AllegroModel<float>();
         Assert.IsType<EulerAncestralDiscreteScheduler<float>>(model.Scheduler);
         AssertVp(model, BetaSchedule.Linear, 0.0001, 0.02, DiffusionPredictionType.Epsilon);
+        Assert.Equal(TimestepSpacing.Linspace, model.Scheduler.Config.TimestepSpacing);
     }
 
     [Fact]
@@ -89,5 +97,6 @@ public class VideoCheckpointNoiseProcessDefaultsTests
         using var model = new LatteModel<float>();
         Assert.IsType<DDIMScheduler<float>>(model.Scheduler);
         AssertVp(model, BetaSchedule.Linear, 0.0001, 0.02, DiffusionPredictionType.Epsilon);
+        Assert.Equal(TimestepSpacing.Leading, model.Scheduler.Config.TimestepSpacing);
     }
 }

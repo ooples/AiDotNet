@@ -883,7 +883,7 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
 
         Vector<T> sample = ResolveInitialSample(shape, numInferenceSteps, seed, initialSample, totalElements);
 
-        _scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, shape);
         var inputScaling = SchedulerInputScaling;
         if (inputScaling is not null)
             sample = Engine.Multiply(sample, inputScaling.InitialNoiseSigma);
@@ -1110,6 +1110,37 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
         return sanitizedCount;
     }
 
+    /// <summary>
+    /// Sets the scheduler's inference timesteps for a sample of <paramref name="sampleShape"/>. A scheduler with
+    /// resolution-dependent timestep shifting (diffusers' <c>use_dynamic_shifting</c>) first reads the sample's token
+    /// count (<see cref="LatentTokenCount"/>), as diffusers' pipelines compute <c>image_seq_len</c> for <c>mu</c>.
+    /// </summary>
+    private protected void SetSchedulerTimesteps(int numInferenceSteps, int[] sampleShape)
+    {
+        if (_scheduler is IImageSequenceLengthAware sequenceAware && sampleShape.Length >= 2)
+            sequenceAware.SetImageSequenceLength(LatentTokenCount(sampleShape));
+        _scheduler.SetTimesteps(numInferenceSteps);
+    }
+
+    /// <summary>
+    /// The number of tokens the denoiser reads from a latent of <paramref name="sampleShape"/>:
+    /// (height / <see cref="LatentPatchSize"/>) x (width / <see cref="LatentPatchSize"/>), times the frame count of a
+    /// rank-5 video latent [batch, frames, channels, height, width] (LTX-Video's <c>video_sequence_length</c>).
+    /// </summary>
+    private protected virtual int LatentTokenCount(int[] sampleShape)
+    {
+        int patch = Math.Max(1, LatentPatchSize);
+        int rank = sampleShape.Length;
+        int tokens = Math.Max(1, sampleShape[rank - 2] / patch) * Math.Max(1, sampleShape[rank - 1] / patch);
+        return rank == 5 ? tokens * Math.Max(1, sampleShape[1]) : tokens;
+    }
+
+    /// <summary>
+    /// The side of the square latent patch the denoiser reads as one token (2 for FLUX's and CogView4's packed
+    /// latents); the token count of a sample is what resolution-dependent timestep shifting reads.
+    /// </summary>
+    private protected virtual int LatentPatchSize => 1;
+
     protected virtual Tensor<T> Generate(int[] shape, int numInferenceSteps, int? seed, Vector<T>? initialSample)
         => GenerateCore(shape, numInferenceSteps, seed, initialSample, conditionalPrediction: null);
 
@@ -1142,7 +1173,7 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
         Vector<T> sample = ResolveInitialSample(shape, numInferenceSteps, seed, initialSample, totalElements);
 
         // Set up the scheduler for inference
-        _scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, shape);
 
         // Sigma-space schedulers start from noise of standard deviation sigma_max and take the denoiser input
         // scaled back to unit variance (diffusers' init_noise_sigma and scale_model_input), on every path.

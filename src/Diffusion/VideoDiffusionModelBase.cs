@@ -154,7 +154,7 @@ public abstract partial class VideoDiffusionModelBase<T> : LatentDiffusionModelB
         var latents = DiffusionNoiseHelper<T>.SampleGaussian(videoLatentShape, rng);
 
         // Set up scheduler
-        Scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, latents._shape);
         if (ConditionsOnFirstLatentFrame && Scheduler.Timesteps.Length > 0)
         {
             // A predictor that denoises frames separately cannot carry the image from the first frame to the others,
@@ -239,7 +239,7 @@ public abstract partial class VideoDiffusionModelBase<T> : LatentDiffusionModelB
         var latents = DiffusionNoiseHelper<T>.SampleGaussian(videoLatentShape, rng);
 
         // Set up scheduler; sigma-space schedulers start from noise of standard deviation sigma_max
-        Scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, latents._shape);
         latents = ScaleInitialNoise(latents);
 
         // Denoising loop
@@ -309,7 +309,7 @@ public abstract partial class VideoDiffusionModelBase<T> : LatentDiffusionModelB
         }
 
         // Calculate starting timestep based on strength
-        Scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, latents._shape);
         var startStep = (int)(numInferenceSteps * (1.0 - strength));
         var startTimestep = Scheduler.Timesteps.Skip(startStep).First();
 

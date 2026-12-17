@@ -258,6 +258,8 @@ public partial class HunyuanDiTModel<T> : LatentDiffusionModelBase<T>
             BetaStart = 0.00085,
             BetaEnd = 0.018,
             BetaSchedule = BetaSchedule.ScaledLinear,
-            PredictionType = DiffusionPredictionType.VPrediction
+            PredictionType = DiffusionPredictionType.VPrediction,
+            TimestepSpacing = TimestepSpacing.Leading,
+            StepsOffset = 1
         };
 }

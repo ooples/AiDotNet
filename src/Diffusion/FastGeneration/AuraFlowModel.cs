@@ -124,7 +124,12 @@ public partial class AuraFlowModel<T> : LatentDiffusionModelBase<T>
         : base(
             options ?? CreateDefaultOptions(),
             // fal/AuraFlow samples a rectified flow with velocity prediction (FlowMatchEulerDiscreteScheduler).
-            scheduler ?? new FlowMatchingScheduler<T>((options ?? CreateDefaultOptions()).CreateSchedulerConfig()),
+            // The checkpoint's timestep shift (fal/AuraFlow: shift 1.73).
+            scheduler ?? new FlowMatchingScheduler<T>((options ?? CreateDefaultOptions()).CreateSchedulerConfig(), shift: 1.73)
+            {
+                // The AuraFlow pipeline lets the scheduler build its own grid (set_timesteps without sigmas).
+                SigmaGrid = FlowMatchingSigmaGrid.SchedulerDefault,
+            },
             architecture)
     {
         _conditioner = conditioner;
