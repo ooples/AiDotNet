@@ -122,12 +122,11 @@ public partial class QuantumNeuralNetwork<T> : VectorModelLayoutBase<T>
     public QuantumNeuralNetwork(NeuralNetworkArchitecture<T> architecture, int numQubits,
         PreprocessingPipeline<T, Tensor<T>, Tensor<T>>? preprocessingPipeline = null, ILossFunction<T>? lossFunction = null,
         QuantumNeuralNetworkOptions? options = null) :
-        // The layer chain emits amplitudes and Predict reports the Born-rule
-        // measurement amplitude². Train on the measured (probability) objective via
-        // a loss that folds in the square, so the tape optimises exactly what
-        // inference reports (a plain MSE on amplitudes optimises the wrong thing —
-        // see BornRuleMseLoss and QuantumNeuralNetwork.Train).
-        base(architecture, lossFunction ?? new AiDotNet.LossFunctions.BornRuleMseLoss<T>())
+        // The quantum layers measure their own circuits (QuantumLayer returns |U psi|^2), and the classical
+        // readout head's output is what Predict returns, unsquared. So the default loss is the task's ordinary
+        // loss on that readout, as for any other network. (The former default, BornRuleMseLoss, squared the
+        // readout to match a Predict that ran the Born rule on it a second time.)
+        base(architecture, lossFunction ?? DefaultLoss(architecture))
     {
         _options = options ?? new QuantumNeuralNetworkOptions();
         Options = _options;
@@ -135,6 +134,21 @@ public partial class QuantumNeuralNetwork<T> : VectorModelLayoutBase<T>
         _preprocessingPipeline = preprocessingPipeline;
 
         InitializeLayers();
+    }
+
+    /// <summary>
+    /// The default loss for the head the network will have. The generated quantum stack ends in softmax for multi-class
+    /// and sigmoid for binary classification (probability losses), and in identity for every other task, whose raw
+    /// readout takes the with-logits form of the task's loss (a probability cross-entropy on raw scores clamps them
+    /// and takes their logs). Supplied layers define their own head, so they keep the task's probability loss.
+    /// </summary>
+    private static ILossFunction<T> DefaultLoss(NeuralNetworkArchitecture<T> architecture)
+    {
+        if (architecture.Layers is { Count: > 0 }
+            || architecture.TaskType is Enums.NeuralNetworkTaskType.MultiClassClassification
+                or Enums.NeuralNetworkTaskType.BinaryClassification)
+            return NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType);
+        return NeuralNetworkHelper<T>.GetDefaultLogitsLossFunction(architecture.TaskType);
     }
 
     /// <summary>
@@ -214,19 +228,17 @@ public partial class QuantumNeuralNetwork<T> : VectorModelLayoutBase<T>
 
         return Accelerate(input, () =>
         {
-            // Simulate quantum state preparation
-            var quantumState = PrepareQuantumState(workingInput);
-
-            // Apply quantum layers
+            // Amplitude-encode the input, then run the layers on its (real) amplitudes, exactly as training does
+            // (PrepareTrainingPair). The quantum layers measure their own circuits; what the last layer returns is
+            // the classical readout (regression values or logits), not a quantum state. Running the Born rule on it
+            // (as this used to) returned y_i^2, so a regression network could never predict a negative value.
+            var output = ExtractRealPart(PrepareQuantumState(workingInput));
             foreach (var layer in Layers)
             {
-                var realInput = ExtractRealPart(quantumState);
-                var realOutput = layer.Forward(realInput);
-                quantumState = ConvertToComplexTensor(realOutput);
+                output = layer.Forward(output);
             }
 
-            // Measure the quantum state to get classical output
-            return MeasureQuantumState(quantumState);
+            return Engine.Reshape(output, new[] { output.Length });
         });
     }
 
@@ -321,7 +333,7 @@ public partial class QuantumNeuralNetwork<T> : VectorModelLayoutBase<T>
         // directly as the amplitudes — this is what Qiskit's `initialize` and PennyLane's
         // `AmplitudeEmbedding` do. It is total on real inputs (no NaN for any finite vector), keeps
         // the sign information that Sqrt discarded, and guarantees sum |psi_i|^2 == 1, so
-        // MeasureQuantumState returns a genuine probability distribution.
+        // the encoded amplitudes form a genuine probability distribution.
         // Scale by the largest magnitude before squaring. Squaring a finite float/double near its
         // maximum can overflow even though the input itself is valid; normalizing by that overflowed
         // norm collapses every amplitude to zero. The scaled values are bounded by one, so both the
@@ -362,28 +374,6 @@ public partial class QuantumNeuralNetwork<T> : VectorModelLayoutBase<T>
     }
 
     /// <summary>
-    /// Measures the quantum state to produce a classical output.
-    /// </summary>
-    /// <param name="quantumState">The quantum state to measure.</param>
-    /// <returns>A classical tensor representing the measurement outcome.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method simulates the measurement of a quantum state, collapsing the superposition
-    /// into classical probabilities. It calculates the magnitude squared of each complex amplitude.
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b> This is like "asking" the quantum system for an answer we can understand.
-    /// It converts the special quantum information back into regular numbers we can use.
-    /// </para>
-    /// </remarks>
-    private Tensor<T> MeasureQuantumState(Tensor<Complex<T>> quantumState)
-    {
-        // |amplitude|^2 = re^2 + im^2 per basis state (Born rule).
-        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
-            return Engine.Reshape(Engine.NativeComplexMagnitudeSquared(quantumState), new[] { quantumState.Length });
-    }
-
-    /// <summary>
     /// Updates the parameters of the quantum neural network layers based on calculated gradients.
     /// </summary>
     /// <param name="gradients">A list of gradient tensors for each layer.</param>
@@ -410,28 +400,6 @@ public partial class QuantumNeuralNetwork<T> : VectorModelLayoutBase<T>
     }
 
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _trainOptimizer;
-
-    /// <summary>
-    /// Converts a real-valued tensor to a complex-valued tensor.
-    /// </summary>
-    /// <param name="realTensor">The real-valued tensor to convert.</param>
-    /// <returns>A complex-valued tensor with zero imaginary parts.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method creates a new complex tensor where each element's real part is set to the
-    /// corresponding value from the input tensor, and the imaginary part is set to zero.
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b> This is like adding an extra dimension to our numbers. It turns
-    /// regular numbers into complex numbers, which are needed for quantum calculations.
-    /// </para>
-    /// </remarks>
-    private Tensor<Complex<T>> ConvertToComplexTensor(Tensor<T> realTensor)
-    {
-        // Fresh, detached tensor as before.
-        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
-            return Engine.TensorComplex(realTensor, new Tensor<T>(realTensor._shape));
-    }
 
     /// <summary>
     /// Calculates the loss between the predicted output and the expected output.
