@@ -486,11 +486,13 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>
         // Propagate from neighbors
         var propagated = PropagateFromNeighbors(features, neighbors);
 
-        // Fuse propagated and current features
-        var fused = ConcatenateChannels(features, propagated);
+        // Fuse propagated and current features before EVERY propagation conv, as the training graph does with its
+        // self-propagation: each conv takes 2 * NumFeatures channels. Concatenating only before the first one fed the
+        // second conv NumFeatures channels, so whichever path ran first fixed a width the other path then broke.
+        var fused = features;
         foreach (var layer in _propagation)
         {
-            fused = layer.Forward(fused);
+            fused = layer.Forward(ConcatenateChannels(fused, propagated));
             fused = ApplyReLU(fused);
         }
 

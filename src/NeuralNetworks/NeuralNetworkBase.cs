@@ -11506,11 +11506,23 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             + "restore the mode before returning.");
     }
 
+    /// <summary>
+    /// Records that a training forward ran outside this network's own training step. Such a forward belongs to
+    /// someone else's objective, whose compiled plan may hold this network's parameter tensors, so from then on a
+    /// training step must leave their storage as it is (no shared flat-buffer views installed over them).
+    /// </summary>
+    /// <remarks>
+    /// <see cref="ForwardForTraining"/> calls this first; an override that runs its own training forward without
+    /// calling the base method must call it too, or an outside objective's bindings can be broken by a later step.
+    /// </remarks>
+    private protected void MarkTrainingForwardOutsideOwnStep()
+    {
+        if (System.Threading.Volatile.Read(ref _trainInFlight) == 0) _parametersReadOutsideOwnStep = true;
+    }
+
     public virtual Tensor<T> ForwardForTraining(Tensor<T> input)
     {
-        // Outside this network's own step the forward belongs to someone else's objective, whose compiled plan may hold
-        // this network's parameter tensors; from now on a training step must leave their storage as it is.
-        if (System.Threading.Volatile.Read(ref _trainInFlight) == 0) _parametersReadOutsideOwnStep = true;
+        MarkTrainingForwardOutsideOwnStep();
 
         // The checkpointed forward's auxiliary term belongs to the forward that produced it and the objective after it.
         // A step that threw between the two (its loss failed) left it in the slot; a later forward that produces no

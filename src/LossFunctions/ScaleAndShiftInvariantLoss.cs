@@ -44,7 +44,8 @@ public class ScaleAndShiftInvariantLoss<T> : LossFunctionBase<T>
     /// <param name="scales">Number of gradient-matching scales (MiDaS: 4).</param>
     public ScaleAndShiftInvariantLoss(double alpha = 0.5, int scales = 4)
     {
-        if (alpha < 0 || double.IsNaN(alpha)) throw new ArgumentOutOfRangeException(nameof(alpha), "alpha must be non-negative.");
+        if (!(alpha >= 0) || double.IsInfinity(alpha))
+            throw new ArgumentOutOfRangeException(nameof(alpha), "alpha must be finite and non-negative.");
         if (scales < 1) throw new ArgumentOutOfRangeException(nameof(scales), "At least one scale is required.");
         _alpha = alpha;
         _scales = scales;
@@ -74,19 +75,31 @@ public class ScaleAndShiftInvariantLoss<T> : LossFunctionBase<T>
         var fullShape = new[] { batch, height, width };
         var spatial = new[] { 1, 2 };
 
-        // Normal equations of argmin_{s,t} sum (s d + t - d*)^2 (compute_scale_and_shift with an all-ones mask).
-        var a00 = Engine.ReduceSum(Engine.TensorMultiply(images, images), spatial, keepDims: true);
-        var a01 = Engine.ReduceSum(images, spatial, keepDims: true);
-        var b0 = Engine.ReduceSum(Engine.TensorMultiply(images, targets), spatial, keepDims: true);
-        var b1 = Engine.ReduceSum(targets, spatial, keepDims: true);
-        T count = NumOps.FromDouble((double)height * width);
-        var a11 = Tensor<T>.CreateDefault(a01._shape, count); // sum of the all-ones mask: M
-        var det = Engine.TensorSubtract(Engine.TensorMultiply(a00, a11), Engine.TensorMultiply(a01, a01));
-        // A constant prediction has det = 0 and no unique alignment; the reference sets s = t = 0 there. The tiny
-        // offset keeps that case finite (s, t -> 0 with a constant prediction) and is negligible otherwise.
-        var safeDet = Engine.TensorAddScalar(det, NumOps.FromDouble(1e-12));
-        var scale = Engine.TensorDivide(Engine.TensorSubtract(Engine.TensorMultiply(a11, b0), Engine.TensorMultiply(a01, b1)), safeDet);
-        var shift = Engine.TensorDivide(Engine.TensorSubtract(Engine.TensorMultiply(a00, b1), Engine.TensorMultiply(a01, b0)), safeDet);
+        // argmin_{s,t} sum (s d + t - d*)^2 (compute_scale_and_shift with an all-ones mask), solved from centered
+        // values: s = cov(d, d*) / var(d), t = mean(d*) - s mean(d). This is the normal-equation solution, but the
+        // raw form M sum(d^2) - sum(d)^2 cancels catastrophically for predictions with a large offset (d = 1e8 + [0, 1,
+        // 2] gave determinant 0 where the exact value is 6).
+        T inverseCount = NumOps.FromDouble(1.0 / ((double)height * width));
+        var meanPrediction = Engine.TensorMultiplyScalar(Engine.ReduceSum(images, spatial, keepDims: true), inverseCount);
+        var meanTarget = Engine.TensorMultiplyScalar(Engine.ReduceSum(targets, spatial, keepDims: true), inverseCount);
+        var centeredPrediction = Engine.TensorSubtract(images, Engine.TensorBroadcastTo(meanPrediction, fullShape));
+        var centeredTarget = Engine.TensorSubtract(targets, Engine.TensorBroadcastTo(meanTarget, fullShape));
+        var variance = Engine.ReduceSum(Engine.TensorMultiply(centeredPrediction, centeredPrediction), spatial, keepDims: true);
+        var covariance = Engine.ReduceSum(Engine.TensorMultiply(centeredPrediction, centeredTarget), spatial, keepDims: true);
+
+        // The determinant M^2 var(d) is zero exactly when the prediction is constant, i.e. max == min - tested exactly,
+        // with no absolute offset that would distort a valid but tiny-variance fit (d = 1e-8 [1, 2, 3] is exact). The
+        // reference sets s = t = 0 in such singular lanes; elsewhere the variance is used as it is.
+        var minusOne = NumOps.FromDouble(-1.0);
+        var largest = Engine.ReduceMax(images, spatial, true, out _);
+        var smallest = Engine.TensorMultiplyScalar(
+            Engine.ReduceMax(Engine.TensorMultiplyScalar(images, minusOne), spatial, true, out _), minusOne);
+        var constant = Engine.StopGradient(Engine.TensorEquals(largest, smallest));
+        var valid = Engine.TensorSubtract(Tensor<T>.CreateDefault(constant._shape, NumOps.One), constant);
+        var safeVariance = Engine.TensorAdd(variance, constant);
+        var scale = Engine.TensorMultiply(Engine.TensorDivide(covariance, safeVariance), valid);
+        var shift = Engine.TensorMultiply(
+            Engine.TensorSubtract(meanTarget, Engine.TensorMultiply(scale, meanPrediction)), valid);
 
         var aligned = Engine.TensorAdd(
             Engine.TensorMultiply(Engine.TensorBroadcastTo(Engine.Reshape(scale, imageShape), fullShape), images),
@@ -112,9 +125,13 @@ public class ScaleAndShiftInvariantLoss<T> : LossFunctionBase<T>
     {
         Tensor<T>? total = null;
         var allAxes = new[] { 0, 1, 2 };
-        for (int k = 0; k < _scales; k++)
+        int fullHeight = residual.Shape[1], fullWidth = residual.Shape[2];
+        // Once a level is a single pixel every coarser level is too and has no spatial difference to match, so the
+        // pyramid stops there - which also keeps the stride 2^k far from int overflow for any scale count.
+        for (int k = 0; k < _scales && k < 31; k++)
         {
             int step = 1 << k;
+            if ((fullHeight + step - 1) / step <= 1 && (fullWidth + step - 1) / step <= 1) break;
             var level = Subsample(residual, step);
             int batch = level.Shape[0], height = level.Shape[1], width = level.Shape[2];
             double pixels = (double)batch * height * width;

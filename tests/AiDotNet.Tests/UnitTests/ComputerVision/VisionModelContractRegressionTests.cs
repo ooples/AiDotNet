@@ -39,11 +39,12 @@ public class VisionModelContractRegressionTests
         // One block, dim 8, 2 heads, window 4, 8x8 tokens. In the shifted block token (0, 0) and tokens (7, 7) and
         // (0, 7) share a window after the roll but belong to different sub-regions: Swin's mask keeps them apart, so
         // changing token (0, 0) must leave both outputs exactly unchanged (it used to move them by 0.135 and 0.094).
-        // Without shift they are in different windows anyway.
+        // Without shift they are in different windows anyway. Only channel 0 is perturbed: a uniform offset across
+        // all channels would be removed by the pre-attention LayerNorm and never reach attention at all.
         var block = new SwinTransformerBlock<double>(8, 2, 4, shift);
         var x = Rand(3, 1, 64, 8);
         var xp = Rand(3, 1, 64, 8);
-        for (int c = 0; c < 8; c++) xp[0, 0, c] += 0.75;
+        xp[0, 0, 0] += 0.75;
 
         var y = block.Forward(x, 8, 8);
         var yp = block.Forward(xp, 8, 8);
@@ -54,10 +55,35 @@ public class VisionModelContractRegressionTests
             Assert.Equal(y[0, 7, c], yp[0, 7, c], 14);
         }
 
-        // Token (0, 0) itself does change.
-        double self = 0;
-        for (int c = 0; c < 8; c++) self = Math.Max(self, Math.Abs(y[0, 0, c] - yp[0, 0, c]));
+        // Token (0, 0) itself does change, and so does token (1, 1), which shares its window and sub-region in both
+        // configurations: the perturbation really reaches attention.
+        double self = 0, neighbour = 0;
+        for (int c = 0; c < 8; c++)
+        {
+            self = Math.Max(self, Math.Abs(y[0, 0, c] - yp[0, 0, c]));
+            neighbour = Math.Max(neighbour, Math.Abs(y[0, 9, c] - yp[0, 9, c]));
+        }
         Assert.True(self > 1e-6);
+        Assert.True(neighbour > 1e-6, $"allowed neighbour (1, 1) did not change ({neighbour})");
+    }
+
+    [Fact]
+    public void SwinBlock_NonWindowMultipleGrid_ShiftedNeighboursStillAttend()
+    {
+        // 6x6 tokens, window 4, shift 2: the reference pads to 8x8 BEFORE the roll and masks that padded map. Tokens
+        // (3, 0) and (4, 0) are vertical neighbours that land in one window and one sub-region there. Rolling the
+        // unpadded 6x6 map and masking with padded-map boundaries put them in different sub-regions instead.
+        var block = new SwinTransformerBlock<double>(8, 2, 4, 2);
+        var x = Rand(5, 1, 36, 8);
+        var xp = Rand(5, 1, 36, 8);
+        xp[0, 3 * 6 + 0, 0] += 0.75;
+
+        var y = block.Forward(x, 6, 6);
+        var yp = block.Forward(xp, 6, 6);
+
+        double neighbour = 0;
+        for (int c = 0; c < 8; c++) neighbour = Math.Max(neighbour, Math.Abs(y[0, 4 * 6 + 0, c] - yp[0, 4 * 6 + 0, c]));
+        Assert.True(neighbour > 1e-6, $"neighbour (4, 0) was masked off from (3, 0) ({neighbour})");
     }
 
     // ---- 2. Registered parameter components survive save/load ----

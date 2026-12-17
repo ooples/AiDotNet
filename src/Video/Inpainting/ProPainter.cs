@@ -502,7 +502,9 @@ public partial class ProPainter<T> : VideoInpaintingBase<T>
     /// <summary>
     /// Fills hole pixels from flow-warped neighbors. <paramref name="prevKnown"/> / <paramref name="nextKnown"/> are
     /// the neighbors' known-pixel planes <c>1 - mask</c> warped with the same flow (zero padding), so a sample is
-    /// usable when its warped known value exceeds 0.5: inside the frame and not inside the neighbor's own hole.
+    /// usable only when its warped known value is 1: every pixel of its bilinear footprint is inside the frame and
+    /// outside the neighbor's own hole. A partly masked footprint (say 75% known) would copy 25% of the removed object
+    /// into the hole and then clear the hole, so the decoder could never replace it; such pixels stay holes.
     /// Returns the propagated frame and the remaining hole mask <c>[B, 1, H, W]</c>.
     /// </summary>
     internal (Tensor<T> Frame, Tensor<T> Mask) PropagateFromNeighbors(
@@ -512,9 +514,11 @@ public partial class ProPainter<T> : VideoInpaintingBase<T>
     {
         int batch = frame.Shape[0], channels = frame.Shape[1], height = frame.Shape[2], width = frame.Shape[3];
         var half = NumOps.FromDouble(0.5);
+        // "Fully known" up to the rounding of the bilinear weights' sum (Half's spacing below 1 is ~4.9e-4).
+        var fullWeight = NumOps.FromDouble(typeof(T) == typeof(Half) ? 1.0 - 1e-3 : 1.0 - 1e-6);
         var hole = Engine.TensorGreaterThan(MaskPlane(mask, batch, 1, height, width), half);
-        var prevValid = Engine.TensorGreaterThan(MaskPlane(prevKnown, batch, 1, height, width), half);
-        var nextValid = Engine.TensorGreaterThan(MaskPlane(nextKnown, batch, 1, height, width), half);
+        var prevValid = Engine.TensorGreaterThan(MaskPlane(prevKnown, batch, 1, height, width), fullWeight);
+        var nextValid = Engine.TensorGreaterThan(MaskPlane(nextKnown, batch, 1, height, width), fullWeight);
         var ones = Engine.TensorOnesLike(Engine.TensorNarrow(frame, 1, 0, 1));
         var zeros = Engine.TensorZerosLike(ones);
 

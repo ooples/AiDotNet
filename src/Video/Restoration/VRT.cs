@@ -432,8 +432,16 @@ public partial class VRT<T> : VideoSuperResolutionBase<T>
     }
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// The native path runs this model's own graph rather than the base layer walk, so it records the outside-step
+    /// read itself, exactly as the base method does before its forward.
+    /// </remarks>
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
-        => _useNativeMode ? Forward(input) : base.ForwardForTraining(input);
+    {
+        if (!_useNativeMode) return base.ForwardForTraining(input);
+        MarkTrainingForwardOutsideOwnStep();
+        return Forward(input);
+    }
 
     /// <summary>
     /// Performs inference using the ONNX model.

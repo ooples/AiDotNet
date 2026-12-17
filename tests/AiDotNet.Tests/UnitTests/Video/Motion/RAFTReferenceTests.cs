@@ -22,8 +22,10 @@ public class RAFTReferenceTests
         new RAFTOptions { NumFeatures = numFeatures, NumIterations = 1, CorrelationLevels = 4, CorrelationRadius = 4 });
 
     [Fact(Timeout = 120000)]
-    public void Correlation_MatchesTorchvisionCorrBlock()
+    public async System.Threading.Tasks.Task Correlation_MatchesTorchvisionCorrBlock()
     {
+        // xUnit 2.9 only enforces Timeout on async tests (a synchronous one fails before it runs).
+        await System.Threading.Tasks.Task.Yield();
         const int C = 8, H = 16, W = 16;
         var fmap1 = new Tensor<double>([1, C, H, W]);
         var fmap2 = new Tensor<double>([1, C, H, W]);
@@ -75,8 +77,10 @@ public class RAFTReferenceTests
     }
 
     [Fact(Timeout = 120000)]
-    public void ConvGru_MatchesTorchvisionConvGRU()
+    public async System.Threading.Tasks.Task ConvGru_MatchesTorchvisionConvGRU()
     {
+        // xUnit 2.9 only enforces Timeout on async tests (a synchronous one fails before it runs).
+        await System.Threading.Tasks.Task.Yield();
         const int Hidden = 4, Input = 10, H = 5, W = 6;
         var model = CreateModel(Hidden);
         var h = new Tensor<double>([1, Hidden, H, W]);

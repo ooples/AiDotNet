@@ -494,7 +494,10 @@ internal class SwinTransformerBlock<T>
     private readonly int _headDim;
     private readonly int _windowSize;
     private readonly int _shiftSize;
-    private readonly Dictionary<(int H, int W), Tensor<T>> _shiftMaskCache = new();
+    // The shifted-window mask for the most recent padded map size only: a model fed many image sizes would
+    // otherwise keep one mask per size alive for its whole lifetime.
+    private (int H, int W) _shiftMaskSize;
+    private Tensor<T>? _shiftMask;
     private readonly double _scale;
 
     private readonly SwinLayerNorm<T> _norm1;
@@ -616,14 +619,25 @@ internal class SwinTransformerBlock<T>
     {
         int batch = x.Shape[0];
         var spatial = ReshapeToSpatial(x, batch, h, w, _dim);
+
+        // Pad to a window multiple BEFORE the cyclic shift, as the reference block does (F.pad, then torch.roll on
+        // the Hp x Wp map, with attn_mask built for Hp x Wp): the roll, the windows and the mask then share one
+        // geometry. Rolling the unpadded map instead put true neighbours on different sides of the mask's slice
+        // boundaries whenever H or W was not a multiple of the window.
+        int hp = (h + _windowSize - 1) / _windowSize * _windowSize;
+        int wp = (w + _windowSize - 1) / _windowSize * _windowSize;
+        bool padded = hp != h || wp != w;
+        if (padded) spatial = CvTensorOps<T>.ZeroPadBottomRight(spatial, hp - h, wp - w);
         if (_shiftSize > 0) spatial = CyclicShift(spatial, -_shiftSize);
 
         var (windows, numWindowsH, numWindowsW) = WindowPartition(spatial);
-        var shiftMask = _shiftSize > 0 ? ShiftedWindowMask(h, w, numWindowsH, numWindowsW, batch) : null;
+        var shiftMask = _shiftSize > 0 ? ShiftedWindowMask(hp, wp, numWindowsH, numWindowsW, batch) : null;
         var attnOut = WindowedSelfAttention(windows, shiftMask);
-        var merged = WindowReverse(attnOut, numWindowsH, numWindowsW, batch, h, w);
+        var merged = WindowReverse(attnOut, numWindowsH, numWindowsW, batch, hp, wp);
 
         if (_shiftSize > 0) merged = CyclicShift(merged, _shiftSize);
+        if (padded)
+            merged = AiDotNetEngine.Current.TensorSlice(merged, new[] { 0, 0, 0, 0 }, new[] { batch, h, w, _dim });
         return ReshapeToSequence(merged);
     }
 
@@ -647,22 +661,23 @@ internal class SwinTransformerBlock<T>
     /// configuration"; <c>SwinTransformerBlock.attn_mask</c> in microsoft/Swin-Transformer): after the cyclic shift a
     /// window can hold tokens from up to four sub-regions that were not adjacent in the image. Tokens of different
     /// sub-regions get -100 added to their score, so the wrapped-around bottom/right tokens never attend to the
-    /// top/left ones. Returned as <c>[batch * nW, 1, N, N]</c> (built once per map size).
+    /// top/left ones. <paramref name="hp"/> x <paramref name="wp"/> is the window-aligned (padded) map the shift was
+    /// applied to. Returned as <c>[batch * nW, 1, N, N]</c> (rebuilt only when the map size changes).
     /// </summary>
-    private Tensor<T> ShiftedWindowMask(int h, int w, int numWindowsH, int numWindowsW, int batch)
+    private Tensor<T> ShiftedWindowMask(int hp, int wp, int numWindowsH, int numWindowsW, int batch)
     {
-        if (!_shiftMaskCache.TryGetValue((h, w), out var perImage))
+        var perImage = _shiftMask;
+        if (perImage is null || _shiftMaskSize != (hp, wp))
         {
             int ws = _windowSize, n = ws * ws, nW = numWindowsH * numWindowsW;
-            int hp = numWindowsH * ws, wp = numWindowsW * ws;
 
-            // Region ids on the shifted map: slices [0, H - ws), [H - ws, H - shift), [H - shift, ...) per axis.
-            // Zero-padded rows/columns past the map continue the last slice.
+            // Region ids on the shifted padded map: slices [0, Hp - ws), [Hp - ws, Hp - shift), [Hp - shift, Hp)
+            // per axis, exactly the reference's h_slices / w_slices over Hp x Wp.
             int Region(int i, int size) => i < size - ws ? 0 : i < size - _shiftSize ? 1 : 2;
             var region = new int[hp * wp];
             for (int y = 0; y < hp; y++)
                 for (int x = 0; x < wp; x++)
-                    region[y * wp + x] = Region(y, h) * 3 + Region(x, w);
+                    region[y * wp + x] = Region(y, hp) * 3 + Region(x, wp);
 
             var values = new double[nW * n * n];
             for (int wy = 0; wy < numWindowsH; wy++)
@@ -681,7 +696,8 @@ internal class SwinTransformerBlock<T>
                 }
 
             perImage = new Tensor<double>(new[] { 1, nW, 1, n, n }, new Vector<double>(values)).Cast<T>();
-            _shiftMaskCache[(h, w)] = perImage;
+            _shiftMask = perImage;
+            _shiftMaskSize = (hp, wp);
         }
 
         var engine = AiDotNetEngine.Current;

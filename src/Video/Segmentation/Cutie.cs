@@ -687,11 +687,32 @@ public partial class Cutie<T> : NeuralNetworkBase<T>
         var memoryKeys = Engine.TensorConcatenate(keys, 2);                                     // [B, C, N]
         var memoryValues = Engine.TensorConcatenate(values, 2);                                 // [B, Cv, N]
         T scale = NumOps.FromDouble(1.0 / Math.Sqrt(channels));
-        var scores = ComputeFiniteMemoryAttentionScore(query, memoryKeys, scale);               // [B, HW, N]
-        var weights = Engine.Softmax(scores, axis: -1);
-        var read = Engine.BatchMatMul(weights, Engine.TensorPermute(memoryValues, [0, 2, 1])); // [B, HW, Cv]
+        int pixels = height * width, memoryPixels = memoryKeys.Shape[2];
+        var queryTokens = Engine.TensorPermute(Engine.Reshape(query, [batch, channels, pixels]), [0, 2, 1]); // [B, HW, C]
+        var valuesByToken = Engine.TensorPermute(memoryValues, [0, 2, 1]);                      // [B, N, Cv]
+
+        // Query pixels in blocks: each query pixel's softmax runs over its own row of scores only, so blocks give the
+        // same readout as one [B, HW, N] score tensor - which at 480x854 with a 50-entry bank was 131 million scores
+        // (525 MB in float) and at 1080p exceeded the tensor length limit.
+        int block = (int)Math.Max(1, Math.Min(pixels, MemoryScoreBlockElements / Math.Max(1L, (long)batch * memoryPixels)));
+        var reads = new List<Tensor<T>>((pixels + block - 1) / block);
+        for (int start = 0; start < pixels; start += block)
+        {
+            int count = Math.Min(block, pixels - start);
+            var queryBlock = count == pixels
+                ? queryTokens
+                : Engine.TensorSlice(queryTokens, [0, start, 0], [batch, count, channels]);     // [B, b, C]
+            var scores = ComputeFiniteMemoryAttentionScoreForTokens(queryBlock, memoryKeys, scale); // [B, b, N]
+            var weights = Engine.Softmax(scores, axis: -1);
+            reads.Add(Engine.BatchMatMul(weights, valuesByToken));                              // [B, b, Cv]
+        }
+
+        var read = reads.Count == 1 ? reads[0] : Engine.TensorConcatenate(reads.ToArray(), 1); // [B, HW, Cv]
         return Engine.Reshape(Engine.TensorPermute(read, [0, 2, 1]), [batch, valueChannels, height, width]);
     }
+
+    /// <summary>The most query-by-memory scores <see cref="ReadMemory"/> materializes at once (4M per block).</summary>
+    internal const long MemoryScoreBlockElements = 4L * 1024 * 1024;
 
     /// <summary>A memory map <c>[b, C, h, w]</c> as tokens <c>[B, C, h*w]</c>; a single-sample memory serves every sample.</summary>
     private Tensor<T> MemoryTokens(Tensor<T> map, int batch, int channels)
@@ -719,6 +740,15 @@ public partial class Cutie<T> : NeuralNetworkBase<T>
     {
         int batch = query.Shape[0], channels = query.Shape[1], pixels = query.Shape[2] * query.Shape[3];
         var queryTokens = Engine.TensorPermute(Engine.Reshape(query, [batch, channels, pixels]), [0, 2, 1]);
+        return ComputeFiniteMemoryAttentionScoreForTokens(queryTokens, keys, scale);
+    }
+
+    /// <summary>
+    /// <see cref="ComputeFiniteMemoryAttentionScore"/> for query pixels already laid out as tokens <c>[B, P, C]</c>,
+    /// returning <c>[B, P, N]</c>; <see cref="ReadMemory"/> calls it on one block of query pixels at a time.
+    /// </summary>
+    internal Tensor<T> ComputeFiniteMemoryAttentionScoreForTokens(Tensor<T> queryTokens, Tensor<T> keys, T scale)
+    {
         var score = Engine.TensorMultiplyScalar(Engine.BatchMatMul(queryTokens, keys), scale);
         // A compiled training step traces the score and does not read it on the host, so the check runs eagerly only.
         if (score.LazySource is { IsRealized: false }) return score;

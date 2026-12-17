@@ -36,6 +36,10 @@ public class PointCloudReferenceRegressionTests
     public void TNet_OrthogonalityRegularizer_IsFrobeniusDeviation()
     {
         var tnet = new TNetLayer<double>(3, 3, new[] { 8 }, new[] { 8 });
+        // Warm-up forward first: the final regressor resolves its input width lazily, so before it the parameter
+        // vector does not contain its weights and perturbing it would leave A at the identity (zero penalty).
+        tnet.Forward(Cloud(32, 2));
+        _ = tnet.TakeOrthogonalityRegularizer();
         var p = tnet.GetParameters();
         var r = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(4);
         for (int i = 0; i < p.Length; i++) p[i] = r.NextDouble() - 0.5;

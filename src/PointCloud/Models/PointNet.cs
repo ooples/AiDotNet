@@ -385,6 +385,23 @@ public partial class PointNet<T> : NeuralNetworkBase<T>, IPointCloudModel<T>, IP
 
     /// <inheritdoc />
     /// <remarks>
+    /// A T-Net's orthogonality term belongs to the training forward that produced it. One left in a T-Net by an
+    /// earlier training forward whose objective never consumed it is discarded here, before this forward runs: the
+    /// checkpointed forward reads pending auxiliary terms before its own segments, so a stale term would otherwise
+    /// join this step's objective. The eager forward overwrites the slot anyway, so it is unchanged.
+    /// </remarks>
+    public override Tensor<T> ForwardForTraining(Tensor<T> input)
+    {
+        foreach (var layer in Layers)
+        {
+            if (layer is TNetLayer<T> tnet) tnet.TakeOrthogonalityRegularizer();
+        }
+
+        return base.ForwardForTraining(input);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
     /// PointNet's training objective is the classification loss plus
     /// <c>FeatureTransformRegularizationWeight * ||I - A A^T||_F^2</c> for the feature transform <c>A</c>
     /// (Qi et al. 2017, Sec. 4.2; 0.001 in the reference). The term is produced on the tape by the feature

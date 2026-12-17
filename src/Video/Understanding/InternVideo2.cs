@@ -488,12 +488,14 @@ public partial class InternVideo2<T> : NeuralNetworkBase<T>
         }
         else
         {
-            // A caller-supplied stack: run it per frame up to the projection, then pool the clip's frames.
+            // A caller-supplied stack: run ALL of it on every frame, then average the clip's finished frame embeddings.
+            // Stopping before the last layer assumed it was a projection; a stack ending in GlobalPoolingLayer was then
+            // flattened before its spatial pooling and embedded raw pixels. A single frame gives exactly its own output.
             var x = flat;
-            for (int i = 0; i < Layers.Count - 1; i++) x = Layers[i].Forward(x);
+            foreach (var layer in Layers) x = layer.Forward(x);
             int perFrame = x.Length / (clips * frames);
             pooled = Engine.ReduceMean(Engine.Reshape(x, [clips, frames, perFrame]), [1], false);
-            projectionIndex = Layers.Count - 1;
+            projectionIndex = -1;
         }
 
         var embedding = projectionIndex >= 0 ? Layers[projectionIndex].Forward(pooled) : pooled;
@@ -524,6 +526,10 @@ public partial class InternVideo2<T> : NeuralNetworkBase<T>
     private bool TryGetDefaultLayout(out List<(int Spatial, int Temporal, int Expand, int Contract)> blocks)
     {
         blocks = new List<(int, int, int, int)>();
+        // Only the factory's own stack has this topology. A caller-supplied list can match the counts and endpoints
+        // ([Conv, Flatten, Dense, Dense, GlobalPooling, Dense] with one block does) while its middle is something
+        // else entirely, so caller stacks always take the sequential per-frame path.
+        if (Architecture.Layers is { Count: > 0 }) return false;
         int index = 1;
         for (int i = 0; i < _numEncoderLayers; i++)
         {

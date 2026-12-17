@@ -352,7 +352,7 @@ public partial class Concerto<T> : Common.SemanticSegmentationBase<T>
     {
         var encoder = Encoder ?? throw new InvalidOperationException(
             "Pretraining needs the built-in Concerto encoder, not custom architecture layers.");
-        var (level, _, _) = encoder.PrepareInput(input, IsTrainingMode);
+        var (level, _, _, voxelInverse) = encoder.PrepareInput(input, IsTrainingMode);
         var levels = encoder.Encode(level, IsTrainingMode);
         int steps = Math.Max(0, Math.Min(upcastLevel, levels.Count - 1));
         var current = encoder.UpCast(levels, steps);
@@ -367,7 +367,8 @@ public partial class Concerto<T> : Common.SemanticSegmentationBase<T>
             current = current.Parent;
         }
 
-        return features;
+        // Points that shared a voxel were encoded once, as their voxel (see PrepareInput): each takes its voxel's row.
+        return voxelInverse is null ? features : Engine.TensorIndexSelect(features, PtOps.Indices(voxelInverse), 0);
     }
 
     /// <summary>

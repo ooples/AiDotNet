@@ -286,8 +286,13 @@ public abstract partial class ObjectDetectorBase<T> : VisionTaskModelBase<T>
         // No early return for an empty DataOutputIndices: PadRows' padding rows must still leave the loss.
         _rawStepPredictionCount = -1;
         NoteResolvedInput(input);
-        var prediction = CvTensorOps<T>.ConcatenateTrainableOutputs(
-            Forward(input), DataOutputIndices, RawStepTarget, out int predictionCount);
+        // A one-image forward (a two-stage RoI head) runs per image here too, so the step's layout is Predict's.
+        int predictionCount;
+        var prediction = ForwardHandlesOneImage
+            ? CvTensorOps<T>.ConcatenateTrainableOutputsPerImage(
+                input, Forward, DataOutputIndices, RawStepTarget, out predictionCount)
+            : CvTensorOps<T>.ConcatenateTrainableOutputs(
+                Forward(input), DataOutputIndices, RawStepTarget, out predictionCount);
         if (predictionCount != prediction.Length)
             _rawStepPredictionCount = predictionCount;
         return prediction;

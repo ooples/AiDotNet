@@ -9376,7 +9376,7 @@ public static partial class LayerHelper<T>
     /// already reduced and the lateral is the channel-mapping part: a 1x1 convolution to <c>2 * beta * C</c>
     /// channels at the shared spatial resolution, followed by ReLU.
     /// </remarks>
-    public static IEnumerable<ILayer<T>> CreateSlowFastLateralLayers(int fastChannels = 8)
+    internal static IEnumerable<ILayer<T>> CreateSlowFastLateralLayers(int fastChannels = 8)
     {
         if (fastChannels <= 0) throw new ArgumentOutOfRangeException(nameof(fastChannels));
         for (int stage = 0; stage < 3; stage++)
@@ -27877,10 +27877,25 @@ public static partial class LayerHelper<T>
     /// mask token) whose features are up-cast to full resolution, then a linear probe
     /// <c>Linear(sum(enc_channels), num_classes)</c> producing per-point logits.
     /// </summary>
+    /// <param name="options">
+    /// The Concerto configuration: input channels, grid size, encoder strides/depths/channels/heads/patch sizes,
+    /// MLP ratio, drop-path rate, serialization curves and seed.
+    /// </param>
+    /// <param name="numClasses">The number of classes the linear probe scores for every point.</param>
+    /// <returns>The PTv3 encoder, then the linear probe.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="options"/> is null.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="numClasses"/> is not positive.</exception>
     /// <remarks>
+    /// <para>
     /// Concerto (arXiv:2510.23607) pretrains the same backbone as Sonata, so a point cloud
     /// <c>[..., points, InputChannels]</c> (xyz first) becomes <c>[..., points, numClasses]</c>, one row of
-    /// logits per point and equivariant to the order of the points.
+    /// logits per point and equivariant to the order of the points: points that share a grid voxel are merged
+    /// (averaged) before serialization and receive their voxel's logits.
+    /// </para>
+    /// <para><b>For Beginners:</b> The encoder turns every 3D point into a feature vector that summarizes its
+    /// neighbourhood at several scales; the probe is one linear layer that turns each feature vector into a score per
+    /// class. Pretraining improves the encoder, and the probe is what a downstream segmentation task trains.
+    /// </para>
     /// </remarks>
     internal static IEnumerable<ILayer<T>> CreateDefaultConcertoLayers(
         AiDotNet.ComputerVision.Segmentation.PointCloud.ConcertoOptions options, int numClasses)
@@ -27888,12 +27903,16 @@ public static partial class LayerHelper<T>
         if (options is null) throw new ArgumentNullException(nameof(options));
         if (numClasses <= 0) throw new ArgumentOutOfRangeException(nameof(numClasses), numClasses, "At least one class is required.");
         var o = options;
-        var encoder = new AiDotNet.ComputerVision.Segmentation.PointCloud.PointTransformerV3Encoder<T>(
+
+        // === Encoder: Sonata's encoder-only PTv3 m2 backbone, features up-cast to every point ===
+        yield return new AiDotNet.ComputerVision.Segmentation.PointCloud.PointTransformerV3Encoder<T>(
             o.InputChannels, true, o.GridSize, o.Strides, o.EncoderDepths, o.EncoderChannels, o.EncoderNumHeads,
             o.EncoderPatchSizes, null, null, null, null, o.MlpRatio, o.DropPathRate, o.EnableConditionalPositionalEncoding,
             o.PreNorm, o.ShuffleOrders, new AiDotNet.ComputerVision.Segmentation.PointCloud.SpaceFillingCurveSet(o.SerializationCurves),
             PointTransformerV3Revision.M2Sonata, true, false, o.Seed);
-        return new ILayer<T>[] { encoder, new DenseLayer<T>(numClasses, (IActivationFunction<T>?)null) };
+
+        // === Head: linear probe Linear(sum(enc_channels), num_classes), per-point logits ===
+        yield return new DenseLayer<T>(numClasses, (IActivationFunction<T>?)null);
     }
 
     #endregion

@@ -2437,17 +2437,23 @@ public static class DeserializationHelper
             {
                 pcFeatures = outputShape[^1];
             }
+            // A layer that drops leading channels (PointNet++'s centroid xyz) pools the output width, not the input's.
+            int pcDropped = TryGetInt(additionalParams, "PC_LeadingChannelsDropped") ?? 0;
+            if (pcDropped > 0 && outputShape is { Length: > 0 } && outputShape[^1] > 0)
+            {
+                pcFeatures = outputShape[^1];
+            }
             if (pcFeatures <= 0)
             {
                 throw new InvalidOperationException(
                     "PointCloud MaxPoolingLayer deserialize: cannot determine channel count from shape.");
             }
-            var pcCtor = type.GetConstructor(new[] { typeof(int) });
+            var pcCtor = type.GetConstructor(new[] { typeof(int), typeof(int) });
             if (pcCtor is null)
             {
-                throw new MissingLayerCtorException("Cannot find PointCloud MaxPoolingLayer(int) constructor.");
+                throw new MissingLayerCtorException("Cannot find PointCloud MaxPoolingLayer(int, int) constructor.");
             }
-            instance = pcCtor.Invoke(new object?[] { pcFeatures });
+            instance = pcCtor.Invoke(new object?[] { pcFeatures, pcDropped });
         }
         else if (genericDef == typeof(AiDotNet.NeuralNetworks.Layers.MaxPoolingLayer<>) ||
                  (openGenericType.FullName != null && openGenericType.FullName.EndsWith(".NeuralNetworks.Layers.MaxPoolingLayer`1")))

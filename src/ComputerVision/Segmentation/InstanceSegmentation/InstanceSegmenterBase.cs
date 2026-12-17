@@ -301,10 +301,15 @@ public abstract partial class InstanceSegmenterBase<T> : ModelBase<T, Tensor<T>,
         {
             // The mean runs over the predictions only: the padding rows of the per-RoI heads and the data outputs
             // carry the target's values, and counting them made the loss depend on how many proposals survived NMS.
+            // A one-image forward (a two-stage RoI head) runs per image here too, so the step's layout is Predict's.
             int predictionCount = -1;
             RecordTrainingLoss(TensorModelTrainer<T>.Step(
                 this, input, expectedOutput, NumOps.FromDouble(TrainingLearningRate),
-                x => CvTensorOps<T>.ConcatenateTrainableOutputs(Forward(x), DataOutputIndices, expectedOutput, out predictionCount),
+                x => ForwardHandlesOneImage
+                    ? CvTensorOps<T>.ConcatenateTrainableOutputsPerImage(
+                        x, Forward, DataOutputIndices, expectedOutput, out predictionCount)
+                    : CvTensorOps<T>.ConcatenateTrainableOutputs(
+                        Forward(x), DataOutputIndices, expectedOutput, out predictionCount),
                 (predicted, target) => CvTensorOps<T>.MeanSquaredErrorOverPredictions(predicted, target, predictionCount)));
         }
         finally

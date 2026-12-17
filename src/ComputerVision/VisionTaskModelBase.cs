@@ -266,6 +266,17 @@ public abstract class VisionTaskModelBase<T> : ModelBase<T, Tensor<T>, Tensor<T>
     // the original, so fine-tuning a clone rewrote the source's weights. ModelBase rebuilds the model from its
     // recorded constructor and reloads state, which is correct.
 
+    /// <summary>
+    /// Resolves shape-deferred layers on <see cref="DeferredParameterProbeShape"/> unless an input has already done so:
+    /// the step <see cref="Serialize"/>, <see cref="Deserialize(byte[])"/> and every weight loader take before reading
+    /// or writing parameters, so values are never poured into placeholders that the first prediction replaces.
+    /// </summary>
+    private protected void EnsureDeferredShapesResolved()
+    {
+        if (_resolvedInputShape is null)
+            Predict(new Tensor<T>(DeferredParameterProbeShape));
+    }
+
     /// <summary>Records the input shape on the first forward pass.</summary>
     protected void NoteResolvedInput(Tensor<T> input)
     {
@@ -307,8 +318,7 @@ public abstract class VisionTaskModelBase<T> : ModelBase<T, Tensor<T>, Tensor<T>
     /// </remarks>
     public override byte[] Serialize()
     {
-        if (_resolvedInputShape is null)
-            Predict(new Tensor<T>(DeferredParameterProbeShape));
+        EnsureDeferredShapesResolved();
         return base.Serialize();
     }
 
@@ -323,8 +333,7 @@ public abstract class VisionTaskModelBase<T> : ModelBase<T, Tensor<T>, Tensor<T>
     public override void Deserialize(byte[] data)
     {
         if (data is null) throw new ArgumentNullException(nameof(data));
-        if (_resolvedInputShape is null)
-            Predict(new Tensor<T>(DeferredParameterProbeShape));
+        EnsureDeferredShapesResolved();
         base.Deserialize(data);
     }
 

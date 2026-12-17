@@ -346,10 +346,12 @@ public partial class PointNetPlusPlus<T> : NeuralNetworkBase<T>, IPointCloudMode
             inputChannels = saLayer.OutputChannels;
         }
 
-        // The global feature pools the last level's FEATURES; its centroid coordinates are dropped
-        // first (DropCoordinates), so the classifier stays invariant to translating the cloud.
+        // The global feature pools the last level's FEATURES; the pooling layer drops its centroid coordinates
+        // first, so the classifier stays invariant to translating the cloud. Keeping the drop inside a layer makes
+        // the classifier one plain layer chain, which the base training forward (and gradient checkpointing) walks.
         inputChannels -= SetAbstractionLayer<T>.CoordinateChannels;
-        AddLayerToCollection(new AiDotNet.PointCloud.Layers.MaxPoolingLayer<T>(inputChannels));
+        AddLayerToCollection(new AiDotNet.PointCloud.Layers.MaxPoolingLayer<T>(
+            inputChannels, SetAbstractionLayer<T>.CoordinateChannels));
 
         int classifierInput = inputChannels;
         if (_classifierChannels.Length == 0)
@@ -399,7 +401,7 @@ public partial class PointNetPlusPlus<T> : NeuralNetworkBase<T>, IPointCloudMode
         // Forward through all layers
         for (int i = 0; i < Layers.Count; i++)
         {
-            if (i > 0 && Layers[i - 1] is SetAbstractionLayer<T> && Layers[i] is not SetAbstractionLayer<T>)
+            if (DropsCoordinatesBefore(i))
             {
                 x = DropCoordinates(x);
             }
@@ -418,11 +420,92 @@ public partial class PointNetPlusPlus<T> : NeuralNetworkBase<T>, IPointCloudMode
 
     /// <inheritdoc />
     /// <remarks>
-    /// The training forward is <see cref="ForwardWithMemory"/>: the set-abstraction output carries its
-    /// centroid coordinates, which must be dropped before global pooling, so the plain sequential layer
-    /// walk the base would run is not this network's graph.
+    /// The built-in graph drops the last level's centroid xyz inside its pooling layer, so it is a plain layer chain
+    /// and trains through the base forward, gradient checkpointing included. Only a custom layer stack that follows a
+    /// set-abstraction level with a layer that does not drop the coordinates itself needs the manual drop of
+    /// <see cref="ForwardWithMemory"/>.
     /// </remarks>
-    public override Tensor<T> ForwardForTraining(Tensor<T> input) => ForwardWithMemory(input);
+    public override Tensor<T> ForwardForTraining(Tensor<T> input)
+    {
+        for (int i = 0; i < Layers.Count; i++)
+        {
+            if (DropsCoordinatesBefore(i)) return ForwardWithMemory(input);
+        }
+
+        return base.ForwardForTraining(input);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// <para>
+    /// Set-abstraction levels now pass their centroid xyz in front of their features, so a level reads
+    /// <c>3 + C</c> channels from the level before it. A multi-level checkpoint saved before that change declares each
+    /// later level with the old <c>C</c>-channel input; its weights were trained on the old geometry (later levels
+    /// grouped on learned activations rather than coordinates), so no mapping onto the new graph exists.
+    /// </para>
+    /// <para>
+    /// Such a checkpoint is rejected with <see cref="InvalidDataException"/>, and the model is put back to the state
+    /// it had before the call. To recover, retrain (or fine-tune from scratch) on this version and save again.
+    /// Single-level checkpoints and checkpoints from this version load unchanged.
+    /// </para>
+    /// </remarks>
+    public override void Deserialize(Stream source)
+    {
+        byte[]? live = null;
+        try
+        {
+            live = Serialize();
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException or ArgumentException)
+        {
+            // A model that cannot serialize yet (nothing resolved) has no live state worth restoring.
+        }
+
+        base.Deserialize(source);
+        if (LegacySetAbstractionLayout() is not { } problem) return;
+
+        if (live is not null)
+        {
+            using var restore = new MemoryStream(live, writable: false);
+            base.Deserialize(restore);
+        }
+
+        throw new InvalidDataException(problem);
+    }
+
+    /// <summary>
+    /// Describes the first pair of consecutive set-abstraction levels whose channel counts disagree - the signature of
+    /// a checkpoint written before levels carried their centroid xyz - or returns null when the chain is consistent.
+    /// </summary>
+    private string? LegacySetAbstractionLayout()
+    {
+        for (int i = 1; i < Layers.Count; i++)
+        {
+            if (Layers[i - 1] is not SetAbstractionLayer<T> previous || Layers[i] is not SetAbstractionLayer<T> next)
+                continue;
+
+            int produced = previous.GetOutputShape()[^1];
+            int expected = next.GetInputShape()[^1];
+            if (produced == expected) continue;
+
+            return $"This PointNet++ checkpoint predates set-abstraction levels carrying their centroid coordinates: "
+                + $"layer {i} expects {expected} input channels but layer {i - 1} produces {produced} "
+                + $"({SetAbstractionLayer<T>.CoordinateChannels} xyz + features). Its weights were trained on the old "
+                + "geometry and cannot be migrated; retrain the model on this version and save it again.";
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// True when layer <paramref name="index"/> follows a set-abstraction level but neither is one nor drops the
+    /// level's centroid xyz itself, so the forward has to drop them first.
+    /// </summary>
+    private bool DropsCoordinatesBefore(int index)
+        => index > 0
+           && Layers[index - 1] is SetAbstractionLayer<T>
+           && Layers[index] is not SetAbstractionLayer<T>
+           && Layers[index] is not AiDotNet.PointCloud.Layers.MaxPoolingLayer<T> { LeadingChannelsDropped: > 0 };
 
     /// <summary>
     /// Removes the leading xyz channels of a set-abstraction output <c>[M, 3 + C]</c>, leaving the features.
@@ -508,6 +591,12 @@ public partial class PointNetPlusPlus<T> : NeuralNetworkBase<T>, IPointCloudMode
         if (_setAbstractionLayers.Count == 0)
         {
             throw new InvalidOperationException("Segmentation needs the built-in set-abstraction hierarchy.");
+        }
+        if (pointCloud.Shape[0] == 0)
+        {
+            // A fresh and a reused instance must answer alike: there is no point to label and no centroid to
+            // interpolate from, and the set-abstraction levels would otherwise expose an earlier call's coordinates.
+            throw new ArgumentException("Segmentation needs at least one point.", nameof(pointCloud));
         }
 
         bool originalMode = IsTrainingMode;
@@ -633,7 +722,9 @@ public partial class PointNetPlusPlus<T> : NeuralNetworkBase<T>, IPointCloudMode
             Engine.TensorGather(targetXyz, targetIndex, axis: 0),
             Engine.TensorGather(sourceXyz, neighborIndex, axis: 0));
         var squared = Engine.ReduceSum(Engine.TensorMultiply(offsets, offsets), [1], keepDims: true); // [n*k, 1]
-        var clamped = Engine.TensorMax(squared, NumOps.FromDouble(1e-10));
+        // Floored so a target sitting on a coarse point gets a finite weight; 1e-10 rounds to zero in Half, where the
+        // reciprocal became infinite and the normalization infinity / infinity = NaN, so Half floors at its smallest normal.
+        var clamped = Engine.TensorMax(squared, AiDotNet.Extensions.MatrixExtensions.SafeTolerance<T>(1e-10));
         var ones = new Tensor<T>([n * k, 1]);
         ones.Fill(NumOps.One);
         var inverse = Engine.Reshape(Engine.TensorDivide(ones, clamped), [n, k, 1]);
@@ -1321,6 +1412,11 @@ public partial class SetAbstractionLayer<T> : LayerBase<T>, IShapeContract
         int numPoints = input.Shape[0];
         if (numPoints == 0)
         {
+            // Nothing was sampled: drop the previous call's coordinates so no caller can read them as this call's.
+            _inputCoordinates = null;
+            _centroidCoordinates = null;
+            _centroidIndices = null;
+            _lastCentroidPositions = null;
             return new Tensor<T>([], [0, _outputChannels]);
         }
 
