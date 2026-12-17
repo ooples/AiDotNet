@@ -75,6 +75,8 @@ internal sealed class MegaTtsVectorQuantizer<T>
         int b = x.Shape[0], l = x.Shape[1];
         Tensor<T> table;
         using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>()) table = Table;
+        var rows = ConversionsHelper.ToDoubles<T>(x.ToArray());                                   // [b, l, Dimension]
+        var codewords = ConversionsHelper.ToDoubles<T>(table.ToArray());                          // [Codes, Dimension]
         var codes = new int[b, l];
         for (int i = 0; i < b; i++)
             for (int j = 0; j < l; j++)
@@ -85,7 +87,7 @@ internal sealed class MegaTtsVectorQuantizer<T>
                     double distance = 0;
                     for (int d = 0; d < Dimension; d++)
                     {
-                        double diff = NumOps.ToDouble(x[i, j, d]) - NumOps.ToDouble(table[c, d]);
+                        double diff = rows[(i * l + j) * Dimension + d] - codewords[c * Dimension + d];
                         distance += diff * diff;
                     }
                     if (distance < best) { best = distance; codes[i, j] = c; }

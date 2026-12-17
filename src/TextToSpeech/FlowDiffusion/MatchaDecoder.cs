@@ -285,11 +285,9 @@ internal sealed partial class SnakeBetaLayer<T> : LayerBase<T>, IShapeContract
     internal void LoadTorch(double[] weight, double[] bias, double[] alpha, double[] beta)
     {
         _projection.LoadTorch(weight, bias);
-        for (int c = 0; c < _outFeatures; c++)
-        {
-            _logAlpha[c] = NumOps.FromDouble(alpha[c]);
-            _logBeta[c] = NumOps.FromDouble(beta[c]);
-        }
+        if (!_logAlpha.IsContiguous || !_logBeta.IsContiguous) throw new InvalidOperationException("The Snake parameters are contiguous tensors.");
+        ConversionsHelper.FromDoubles<T>(alpha.AsSpan(0, _outFeatures), _logAlpha.AsWritableSpan().Slice(0, _outFeatures));
+        ConversionsHelper.FromDoubles<T>(beta.AsSpan(0, _outFeatures), _logBeta.AsWritableSpan().Slice(0, _outFeatures));
         Engine.InvalidatePersistentTensor(_logAlpha);
         Engine.InvalidatePersistentTensor(_logBeta);
     }

@@ -172,13 +172,14 @@ internal sealed class IndexTtsTimestepEmbedder<T>
     public Tensor<T> Forward(double t)
     {
         int half = Frequencies / 2;
-        var e = new Tensor<T>(new[] { 1, Frequencies });
+        var values = new double[Frequencies];
         for (int k = 0; k < half; k++)
         {
             double angle = 1000 * t * Math.Exp(-Math.Log(10000) * k / half);
-            e[0, k] = NumOps.FromDouble(Math.Cos(angle));
-            e[0, half + k] = NumOps.FromDouble(Math.Sin(angle));
+            values[k] = Math.Cos(angle);
+            values[half + k] = Math.Sin(angle);
         }
+        var e = new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), new[] { 1, Frequencies });
         return Mlp2.Forward(_engine.Swish(Mlp1.Forward(e)));
     }
 
@@ -276,16 +277,18 @@ internal sealed class IndexTtsDiT<T>
     /// <summary>The rotary tables <c>[T, dk/2]</c> (cos, sin) of positions 0 … T−1 with base 10⁴.</summary>
     private (Tensor<T> Cos, Tensor<T> Sin) Rotary(int frames, int dk)
     {
-        var cos = new Tensor<T>(new[] { frames, dk / 2 });
-        var sin = new Tensor<T>(new[] { frames, dk / 2 });
+        int half = dk / 2;
+        var cos = new double[frames * half];
+        var sin = new double[frames * half];
         for (int p = 0; p < frames; p++)
-            for (int k = 0; k < dk / 2; k++)
+            for (int k = 0; k < half; k++)
             {
                 double angle = p / Math.Pow(10000, 2.0 * k / dk);
-                cos[p, k] = NumOps.FromDouble(Math.Cos(angle));
-                sin[p, k] = NumOps.FromDouble(Math.Sin(angle));
+                cos[p * half + k] = Math.Cos(angle);
+                sin[p * half + k] = Math.Sin(angle);
             }
-        return (cos, sin);
+        return (new Tensor<T>(ConversionsHelper.FromDoubles<T>(cos), new[] { frames, half }),
+            new Tensor<T>(ConversionsHelper.FromDoubles<T>(sin), new[] { frames, half }));
     }
 
     /// <summary>gpt-fast's <c>apply_rotary_emb</c> on <c>[heads, T, dk]</c>: consecutive pairs as complex numbers.</summary>
@@ -460,13 +463,19 @@ internal sealed class IndexTtsSemanticToMel<T>
     /// conditioned on <c>[prompt condition; target condition]</c>, the prompt mel <c>[P, mel]</c> and the style, guided
     /// by <c>(1 + r)·v − r·v_uncond</c>; the prompt region of the state stays zero.
     /// </summary>
+    // A [total, mels] mask, one on rows first … total − 1 and zero above them.
+    private static T[] RowsFromOne(int first, int total, int mels)
+    {
+        var values = new T[total * mels];
+        if (first < total) values.AsSpan(Math.Max(0, first) * mels).Fill(NumOps.One);
+        return values;
+    }
+
     public Tensor<T> Solve(Tensor<T> condition, Tensor<T> promptMel, Tensor<T> style, Tensor<T> noise, int steps, double guidance)
     {
         int total = condition.Shape[0], prompt = promptMel.Shape[0], mels = Configuration.MelChannels;
         var promptX = _engine.TensorConcatenate(new[] { promptMel, new Tensor<T>(new[] { total - prompt, mels }) }, 0);
-        var keep = new Tensor<T>(new[] { total, mels });
-        for (int i = prompt; i < total; i++)
-            for (int m = 0; m < mels; m++) keep[i, m] = NumOps.One;
+        var keep = new Tensor<T>(RowsFromOne(prompt, total, mels), new[] { total, mels });
         var x = _engine.TensorMultiply(noise, keep);
         var zeroPrompt = new Tensor<T>(promptX.Shape.ToArray());
         var zeroStyle = new Tensor<T>(style.Shape.ToArray());
@@ -498,11 +507,10 @@ internal sealed class IndexTtsSemanticToMel<T>
         var c = Configuration;
         int total = mel.Shape[0], mels = c.MelChannels;
         double t = random.NextDouble();
-        var z = new Tensor<T>(new[] { total, mels });
-        for (int i = 0; i < z.Length; i++) z[i] = NumOps.FromDouble(IndexTtsOps.Gaussian(random));
-        var target = new Tensor<T>(new[] { total, mels });
-        for (int i = prompt; i < total; i++)
-            for (int m = 0; m < mels; m++) target[i, m] = NumOps.One;
+        var draws = new double[total * mels];
+        for (int i = 0; i < draws.Length; i++) draws[i] = IndexTtsOps.Gaussian(random);
+        var z = new Tensor<T>(ConversionsHelper.FromDoubles<T>(draws), new[] { total, mels });
+        var target = new Tensor<T>(RowsFromOne(prompt, total, mels), new[] { total, mels });
         var y = _engine.TensorAdd(_engine.TensorMultiplyScalar(z, NumOps.FromDouble(1 - (1 - SigmaMin) * t)), _engine.TensorMultiplyScalar(mel, NumOps.FromDouble(t)));
         y = _engine.TensorMultiply(y, target);
         var u = _engine.TensorSubtract(mel, _engine.TensorMultiplyScalar(z, NumOps.FromDouble(1 - SigmaMin)));
