@@ -359,9 +359,11 @@ public partial class MusicGenModel<T> : AudioNeuralNetworkBase<T>, IAudioGenerat
         }
         else
         {
-            var oneHot = new Tensor<T>(new[] { frames, MusicGenChroma.Bins });
+            int bins = MusicGenChroma.Bins;
+            var values = new double[frames * bins];
             for (int f = 0; f < frames; f++)
-                for (int c = 0; c < MusicGenChroma.Bins; c++) oneHot[f, c] = NumOps.FromDouble(chroma[f, c]);
+                for (int c = 0; c < bins; c++) values[f * bins + c] = chroma[f, c];
+            var oneHot = new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), new[] { frames, bins });
             EnsureBuilt();
             melody = (_melodyProjection ?? throw new InvalidOperationException("The melody projection is not built.")).Forward(oneHot);
         }
@@ -371,7 +373,7 @@ public partial class MusicGenModel<T> : AudioNeuralNetworkBase<T>, IAudioGenerat
     /// <summary>The one-hot chromagram of a waveform (§2.3).</summary>
     private double[,] Chroma(Tensor<T> audio)
     {
-        var values = audio.ToVector().ToArray().Select(v => NumOps.ToDouble(v)).ToArray();
+        var values = ConversionsHelper.ToDoubles<T>(audio.ToVector().ToArray());
         // Several channels [C, samples] are mixed down to mono, as audiocraft's convert_audio does.
         int channels = audio.Rank == 2 ? audio.Shape[0] : 1, length = values.Length / channels;
         var flat = new double[length];
@@ -446,10 +448,11 @@ public partial class MusicGenModel<T> : AudioNeuralNetworkBase<T>, IAudioGenerat
             if (codes.Rank != 2 || codes.Shape[1] != k)
                 throw new ArgumentException($"MusicGen codes are [frames, {k}], got [{string.Join(", ", codes.Shape)}].", nameof(codes));
             var byCodebook = new int[k, codes.Shape[0]];
+            var codeValues = ConversionsHelper.ToDoubles<T>(codes.ToArray());
             for (int f = 0; f < codes.Shape[0]; f++)
                 for (int q = 0; q < k; q++)
                 {
-                    int code = (int)Math.Round(NumOps.ToDouble(codes[f, q]));
+                    int code = (int)Math.Round(codeValues[f * k + q]);
                     if (code < 0 || code >= n) throw new ArgumentOutOfRangeException(nameof(codes), $"Codes lie in [0, {n}).");
                     byCodebook[q, f] = code;
                 }
@@ -650,16 +653,24 @@ public partial class MusicGenModel<T> : AudioNeuralNetworkBase<T>, IAudioGenerat
         if (_ema is null)
         {
             _ema = new Dictionary<Tensor<T>, double[]>(TensorReferenceComparer<Tensor<T>>.Instance);
-            foreach (var p in parameters) _ema[p] = p.ToVector().ToArray().Select(v => NumOps.ToDouble(v)).ToArray();
+            foreach (var p in parameters) _ema[p] = ConversionsHelper.ToDoubles<T>(p.ToVector().ToArray());
             _emaCount = 0;
         }
         _emaCount = _emaCount * _options.EmaDecay + 1;
         double w = 1 / _emaCount;
+        // Convert in fixed-size chunks through one reusable buffer, so an update allocates no model-sized arrays.
+        const int ChunkSize = 4096;
+        var current = new double[ChunkSize];
         foreach (var p in parameters)
         {
             var shadow = _ema[p];
-            var span = p.AsSpan();
-            for (int i = 0; i < shadow.Length; i++) shadow[i] = shadow[i] * (1 - w) + NumOps.ToDouble(span[i]) * w;
+            var values = p.AsSpan();
+            for (int start = 0; start < shadow.Length; start += ChunkSize)
+            {
+                int length = Math.Min(ChunkSize, shadow.Length - start);
+                ConversionsHelper.ToDoubles<T>(values.Slice(start, length), current.AsSpan(0, length));
+                for (int i = 0; i < length; i++) shadow[start + i] = shadow[start + i] * (1 - w) + current[i] * w;
+            }
         }
     }
 
@@ -672,7 +683,7 @@ public partial class MusicGenModel<T> : AudioNeuralNetworkBase<T>, IAudioGenerat
         {
             var span = p.AsWritableSpan();
             saved.Add((p, span.ToArray()));
-            for (int i = 0; i < span.Length; i++) span[i] = NumOps.FromDouble(shadow[i]);
+            ConversionsHelper.FromDoubles<T>(new ReadOnlySpan<double>(shadow, 0, span.Length), span);
             Engine.InvalidatePersistentTensor(p);
         }
         try
