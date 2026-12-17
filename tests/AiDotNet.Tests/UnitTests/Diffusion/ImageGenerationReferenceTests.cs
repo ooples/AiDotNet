@@ -37,52 +37,70 @@ public class ImageGenerationReferenceTests
     private static Tensor<double> Field(object owner, string name)
         => Assert.IsType<Tensor<double>>(owner.GetType().GetField(name, Private)?.GetValue(owner));
 
-    // Bug 1. diffusers' BasicTransformerBlock cross-attention sub-block, x + attn2(norm2(x), context):
-    //   torch.set_default_dtype(torch.float64); C, Cc = 8, 6
-    //   x = [sin(0.7j + 0.3)] as [1, 8, 2, 2]; ctx = [cos(0.45j)] as [1, 3, 6]
-    //   fill(shape, c) = [0.3 sin(0.37j + c)] (AiDotNet [in, out] layout, so torch weight = fill(...).T)
-    //   Wq, Wk, Wv, Wo = fill((8,8),.1), fill((6,8),.2), fill((6,8),.3), fill((8,8),.4); bo = [0.02j - 0.05]
-    //   ln = nn.LayerNorm(8, eps=1e-5), weight [1 + 0.1 sin(j+1)], bias [0.05 cos(j+1)]
-    //   attn = diffusers Attention(query_dim=8, cross_attention_dim=6, heads=2, dim_head=4, bias=False, out_bias=True)
-    //   tok = x.permute(0,2,3,1).reshape(1,4,8); y = (attn(ln(tok), encoder_hidden_states=ctx) + tok)
-    //   y.reshape(1,2,2,8).permute(0,3,1,2).flatten()
-    private static readonly double[] CrossAttentionBlockReference =
+    // Bug 1. diffusers Transformer2DModel (the Stable Diffusion U-Net attention block) with copied weights:
+    //   torch.set_default_dtype(torch.float64); C, Cc, H = 16, 6, 2
+    //   m = Transformer2DModel(num_attention_heads=2, attention_head_dim=8, in_channels=16, cross_attention_dim=6,
+    //       norm_num_groups=16, use_linear_projection=True, num_layers=1)   # GEGLU feed-forward, LayerNorm eps 1e-5
+    //   tensor number k (in diffusers parameter order: norm, proj_in, norm1, attn1 q/k/v/out(+bias), norm2, attn2,
+    //   norm3, ff.net.0.proj, ff.net.2, proj_out; weight then bias) holds 0.2 sin(0.13 j + 0.7 k), plus 1 for norm
+    //   weights; linear weights are filled in AiDotNet's [in, out] layout, so torch weight = that.T
+    //   x = [sin(0.7j + 0.3)] as [1, 16, 2, 2]; ctx = [cos(0.45j)] as [1, 3, 6]
+    //   m(x, encoder_hidden_states=ctx).sample.flatten()
+    private static readonly double[] TransformerBlockReference =
     {
-        0.246035408422674, 0.793099708727423, 0.944640976949836, 0.628940272617696, 0.00867192073032663,
-        -0.642531064101712, -1.00496098261529, -0.909220340191004, -0.389815665453527, 0.298657404104937,
-        0.842251003854174, 0.983776690872339, 0.664803786411817, 0.0300710101721362, -0.614256585749398,
-        -0.966931672798965, -0.854738906910914, -0.334117432851927, 0.357178002571524, 0.892210487102659,
-        1.02762085914029, 0.694012887771331, 0.0565963688086999, -0.586426518609697, -0.921841923977645,
-        -0.80301464827377, -0.274732819862769, 0.413399181770265, 0.952293937473383, 1.06934339981098,
-        0.724589833234173, 0.0796256296305013,
+        0.148916744344087, 0.620037028490448, 0.744326539830093, 0.462401426226774,
+        -0.0954276813354247, -0.824153522320779, -1.21747160924938, -1.09135272104269,
+        -0.49897770811705, 0.111966803277615, 0.621941211698819, 0.790132402246043,
+        0.551886719076559, -0.158710000937921, -0.838263838075626, -1.1681276757994,
+        -0.970641501344274, -0.522529035724269, 0.133181363281164, 0.68716385039758,
+        0.909082257279624, 0.507946517138638, -0.164150847495261, -0.792008491322986,
+        -1.04294398440599, -0.985182889610284, -0.489510972197225, 0.21010655497197,
+        0.828569503158964, 0.892277664930964, 0.517957235480024, -0.119118195177999,
+        -0.669573090094083, -1.05064655638862, -0.948591247401277, -0.412099636626269,
+        0.361225462203307, 0.841123650836694, 0.921977024454509, 0.565157317507685,
+        -0.00275487164877371, -0.668831170133617, -1.01618319624401, -0.881944764939791,
+        -0.267434144356101, 0.399150831284342, 0.88971495013513, 0.973150521212,
+        0.674042881567804, 0.0112177534965968, -0.637831302692777, -0.968116371808921,
+        -0.759539756669059, -0.212656605481966, 0.460318642444269, 0.942727494420087,
+        1.07228518177624, 0.706720468221547, 0.0414347932740116, -0.610700540359047,
+        -0.879626456646303, -0.697708369845836, -0.148953261008678, 0.508652981748385,
     };
 
     [Fact]
-    public void Residual_cross_attention_matches_diffusers_basic_transformer_block()
+    public void Transformer_attention_block_matches_diffusers_transformer_2d_model()
     {
-        var layer = new DiffusionCrossAttention<double>(queryDim: 8, contextDim: 6, numHeads: 2, spatialSize: 2,
-            residualLayerNorm: true);
-        var x = Ramp(new[] { 1, 8, 2, 2 }, j => Math.Sin(0.7 * j + 0.3));
+        var layer = new DiffusionCrossAttention<double>(queryDim: 16, contextDim: 6, numHeads: 2, spatialSize: 2,
+            transformerBlock: true);
+        var x = Ramp(new[] { 1, 16, 2, 2 }, j => Math.Sin(0.7 * j + 0.3));
         var context = Ramp(new[] { 1, 3, 6 }, j => Math.Cos(0.45 * j));
         _ = layer.ForwardWithContext(x, context); // materializes the lazy projections
 
-        var norm = Assert.IsType<LayerNormalizationLayer<double>>(
-            typeof(DiffusionCrossAttention<double>).GetField("_norm", Private)?.GetValue(layer));
-        Fill(Field(norm, "_gamma"), j => 1 + 0.1 * Math.Sin(j + 1));
-        Fill(Field(norm, "_beta"), j => 0.05 * Math.Cos(j + 1));
-        var attention = Assert.IsType<CrossAttentionLayer<double>>(
-            typeof(DiffusionCrossAttention<double>).GetField("_crossAttention", Private)?.GetValue(layer));
-        Fill(Field(attention, "_queryWeights"), j => 0.3 * Math.Sin(0.37 * j + 0.1));
-        Fill(Field(attention, "_keyWeights"), j => 0.3 * Math.Sin(0.37 * j + 0.2));
-        Fill(Field(attention, "_valueWeights"), j => 0.3 * Math.Sin(0.37 * j + 0.3));
-        Fill(Field(attention, "_outputWeights"), j => 0.3 * Math.Sin(0.37 * j + 0.4));
-        Fill(Field(attention, "_outputBias"), j => 0.02 * j - 0.05);
+        int k = 0;
+        void Next(Tensor<double> tensor, double offset = 0)
+        {
+            int index = k++;
+            Fill(tensor, j => offset + 0.2 * Math.Sin(0.13 * j + 0.7 * index));
+        }
+        object Part(string name) => Assert.IsAssignableFrom<object>(
+            typeof(DiffusionCrossAttention<double>).GetField(name, Private)?.GetValue(layer));
+        void Norm(string name) { var n = Part(name); Next(Field(n, "_gamma"), 1); Next(Field(n, "_beta")); }
+        void Linear(string name) { var d = Part(name); Next(Field(d, "_weights")); Next(Field(d, "_biases")); }
+        void Attention(string name)
+        {
+            var a = Part(name);
+            Next(Field(a, "_queryWeights")); Next(Field(a, "_keyWeights")); Next(Field(a, "_valueWeights"));
+            Next(Field(a, "_outputWeights")); Next(Field(a, "_outputBias"));
+        }
+        Norm("_groupNorm"); Linear("_projIn"); Norm("_norm1"); Attention("_selfAttention"); Norm("_norm2");
+        Attention("_crossAttention"); Norm("_norm3"); Linear("_feedForwardIn"); Linear("_feedForwardOut");
+        Linear("_projOut");
+        Assert.Equal(26, k);
 
         var actual = layer.ForwardWithContext(x, context).ToArray();
 
-        Assert.Equal(CrossAttentionBlockReference.Length, actual.Length);
+        Assert.Equal(TransformerBlockReference.Length, actual.Length);
         for (int i = 0; i < actual.Length; i++)
-            Assert.Equal(CrossAttentionBlockReference[i], actual[i], 1e-10);
+            Assert.Equal(TransformerBlockReference[i], actual[i], 1e-10);
     }
 
     [Fact]
@@ -186,6 +204,55 @@ public class ImageGenerationReferenceTests
         var actual = sample.ToArray();
         for (int i = 0; i < actual.Length; i++)
             Assert.Equal(ShiftedEulerReference[i], actual[i], 1e-12);
+    }
+
+    // Bug 4, FLUX's resolution-dependent shift. diffusers FlowMatchEulerDiscreteScheduler(use_dynamic_shifting=True,
+    // base_shift=0.5, max_shift=1.15, base_image_seq_len=256, max_image_seq_len=4096) on the same base grid:
+    //   mu = calculate_shift(1024, 256, 4096, 0.5, 1.15)   # 0.63; 1024 tokens = a 64x64 latent in 2x2 patches
+    //   sch.set_timesteps(sigmas=[k / 999 for k in (999, 749, 500, 250)], mu=mu)  # 1.0, 0.84906, 0.65294, 0.38526, 0
+    //   x = [1.3, -0.7, 0.2, 2.1]; for t in sch.timesteps: x = sch.step(0.3 * x + 0.1, t, x).prev_sample
+    // diffusers' float32 sigmas give 0.860432161780603, -0.601321529344637, 0.0564676902032325, 1.44513377369193; the
+    // values below keep time_shift(mu, 1, t) in float64.
+    private static readonly double[] DynamicShiftEulerReference =
+        { 0.860432254234885, -0.601321526460892, 0.0564676748522073, 1.4451337665132 };
+
+    [Fact]
+    public void Flow_matching_dynamic_shift_matches_diffusers_for_the_sample_token_count()
+    {
+        var scheduler = new FlowMatchingScheduler<double>(SchedulerConfig<double>.CreateRectifiedFlow(),
+            useDynamicShifting: true, baseShift: 0.5, maxShift: 1.15, baseImageSequenceLength: 256,
+            maxImageSequenceLength: 4096);
+        Assert.Throws<InvalidOperationException>(() => scheduler.SetTimesteps(4));
+
+        var aware = typeof(FlowMatchingScheduler<double>).GetInterfaces().Single(i => i.Name == "IImageSequenceLengthAware");
+        aware.GetMethod("SetImageSequenceLength")?.Invoke(scheduler, new object[] { 1024 });
+        scheduler.SetTimesteps(4);
+        Assert.Equal(new[] { 999, 848, 652, 385 }, scheduler.Timesteps);
+
+        var sample = new Vector<double>(new[] { 1.3, -0.7, 0.2, 2.1 });
+        foreach (int t in scheduler.Timesteps)
+        {
+            var velocity = new Vector<double>(sample.ToArray().Select(v => 0.3 * v + 0.1).ToArray());
+            sample = scheduler.Step(velocity, t, sample, 0.0);
+        }
+
+        var actual = sample.ToArray();
+        for (int i = 0; i < actual.Length; i++)
+            Assert.Equal(DynamicShiftEulerReference[i], actual[i], 1e-12);
+    }
+
+    [Fact]
+    public void Flux_sets_the_shift_from_the_latent_it_generates()
+    {
+        // A 64x64 FLUX.1 latent is 32x32 = 1024 packed tokens, so its schedule is the one above; 128x128 (4096 tokens,
+        // diffusers mu = 1.15) shifts further.
+        var model = new Flux1Model<float>();
+        var setTimesteps = typeof(AiDotNet.Diffusion.DiffusionModelBase<float>).GetMethod("SetSchedulerTimesteps", Private);
+        Assert.NotNull(setTimesteps);
+        setTimesteps?.Invoke(model, new object[] { 4, new[] { 1, 16, 64, 64 } });
+        Assert.Equal(new[] { 999, 848, 652, 385 }, model.Scheduler.Timesteps);
+        setTimesteps?.Invoke(model, new object[] { 4, new[] { 1, 16, 128, 128 } });
+        Assert.Equal(new[] { 999, 904, 759, 513 }, model.Scheduler.Timesteps);
     }
 
     [Fact]

@@ -28470,6 +28470,6 @@ AiDotNet.Agentic.Models.Local.LocalEngineOptions.StopTokenIds.get -> System.Coll
 AiDotNet.Agentic.Models.Local.LocalEngineOptions.StopTokenIds.set -> void
 AiDotNet.Agentic.Models.Local.LocalEngineOptions.Validate() -> void
 AiDotNet.ModelLoading.Pretrained.HuggingFaceConfig.EosTokenIds.get -> System.Collections.Generic.IReadOnlyList<int>!
-AiDotNet.Diffusion.Attention.DiffusionCrossAttention<T>.DiffusionCrossAttention(int queryDim, int contextDim, int numHeads = 8, int spatialSize = 64, bool residualLayerNorm = false) -> void
+AiDotNet.Diffusion.Attention.DiffusionCrossAttention<T>.DiffusionCrossAttention(int queryDim, int contextDim, int numHeads = 8, int spatialSize = 64, bool transformerBlock = false) -> void
 *REMOVED*AiDotNet.Diffusion.Attention.DiffusionCrossAttention<T>.DiffusionCrossAttention(int queryDim, int contextDim, int numHeads = 8, int spatialSize = 64) -> void
-AiDotNet.Diffusion.Schedulers.FlowMatchingScheduler<T>.FlowMatchingScheduler(AiDotNet.Diffusion.Schedulers.SchedulerConfig<T>! config, double shift) -> void
+AiDotNet.Diffusion.Schedulers.FlowMatchingScheduler<T>.FlowMatchingScheduler(AiDotNet.Diffusion.Schedulers.SchedulerConfig<T>! config, double shift = 1, bool useDynamicShifting = false, double baseShift = 0.5, double maxShift = 1.15, int baseImageSequenceLength = 256, int maxImageSequenceLength = 4096) -> void

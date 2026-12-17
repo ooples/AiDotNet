@@ -141,6 +141,9 @@ public partial class Flux2Model<T> : LatentDiffusionModelBase<T>
     /// <inheritdoc />
     public override IVAEModel<T> VAE => _vae;
 
+    /// <summary>FLUX.2 packs 2x2 latent patches into one token; resolution-dependent shifting counts those tokens.</summary>
+    private protected override int LatentPatchSize => 2;
+
     /// <inheritdoc />
     public override IConditioningModule<T>? Conditioner => _conditioner;
 
@@ -191,8 +194,10 @@ public partial class Flux2Model<T> : LatentDiffusionModelBase<T>
                 BetaEnd = 1.0,
                 BetaSchedule = BetaSchedule.Linear
             },
-            // Rectified-flow Euler sampling as the reference pipeline: exp(mu) for FLUX.2's resolution-dependent shift at the default 1024x1024, 50 steps (4096 image tokens: mu = 2.0234, diffusers Flux2Pipeline compute_empirical_mu).
-            scheduler ?? new FlowMatchingScheduler<T>(SchedulerConfig<T>.CreateRectifiedFlow(), shift: 7.563629420981297),
+            // Rectified-flow Euler sampling with FLUX.2's resolution-dependent shift (diffusers use_dynamic_shifting:
+            // mu = calculate_shift(image_seq_len, 256, 4096, 0.5, 1.15), image_seq_len the packed 2x2 latent tokens).
+            scheduler ?? new FlowMatchingScheduler<T>(SchedulerConfig<T>.CreateRectifiedFlow(), useDynamicShifting: true,
+                baseShift: 0.5, maxShift: 1.15, baseImageSequenceLength: 256, maxImageSequenceLength: 4096),
             architecture)
     {
         _conditioner = conditioner;

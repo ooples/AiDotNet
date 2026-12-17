@@ -438,7 +438,7 @@ public class TimestepDependentLoraTests : IDisposable
                 Enumerable.Range(0, 256).Select(i => (float)Math.Cos(i * 0.2)).ToArray())));
 
     [Fact]
-    public void Unconditional_model_steps_train_self_attention_and_leave_unused_cross_attention_unchanged()
+    public void Unconditional_model_steps_train_the_transformer_attention_blocks()
     {
         using var model = SmallModel();
         model.TrainingSampleSpace = AiDotNet.Enums.DiffusionTrainingSampleSpace.Latent;
@@ -448,7 +448,9 @@ public class TimestepDependentLoraTests : IDisposable
         var warmup = model.PredictNoise(input, 0).ToArray();
         Assert.All(warmup, value => Assert.True(!float.IsNaN(value) && !float.IsInfinity(value)));
         Assert.Contains(warmup, value => value != 0);
-        Assert.Equal(3, model.Adapters.Count(adapter => adapter.Inner is AiDotNet.Diffusion.Attention.DiffusionAttention<float>));
+        // A conditioned U-Net's attention levels are diffusers Transformer2DModel blocks (self-attention, cross-attention,
+        // feed-forward), with no separate self-attention block; without conditioning they run all but the cross-attention.
+        Assert.Equal(0, model.Adapters.Count(adapter => adapter.Inner is AiDotNet.Diffusion.Attention.DiffusionAttention<float>));
         Assert.Equal(3, model.Adapters.Count(adapter => adapter.Inner is AiDotNet.Diffusion.Attention.DiffusionCrossAttention<float>));
         var chunks = model.Adapters.Select(adapter => adapter.Adapter.GetParameterStateChunks().ToArray()).ToArray();
         var before = chunks.Select(row => row.Select(chunk => chunk.Tensor.ToArray()).ToArray()).ToArray();
@@ -457,7 +459,7 @@ public class TimestepDependentLoraTests : IDisposable
         for (int step = 0; step < 3; step++) model.Train(input, target);
         for (int adapter = 0; adapter < chunks.Length; adapter++)
         {
-            bool active = model.Adapters[adapter].Inner is AiDotNet.Diffusion.Attention.DiffusionAttention<float>;
+            bool active = model.Adapters[adapter].Inner is AiDotNet.Diffusion.Attention.DiffusionCrossAttention<float>;
             for (int factor = 0; factor < 3; factor++)
             {
                 bool unchanged = before[adapter][factor].SequenceEqual(chunks[adapter][factor].Tensor.ToArray());
