@@ -339,13 +339,15 @@ public partial class DAMVSR<T> : VideoSuperResolutionBase<T>, ITrainingObjective
 
     private Tensor<T> Gaussian(int[] shape, Random random)
     {
-        var t = new Tensor<T>(shape);
-        for (int i = 0; i < t.Length; i++)
+        int count = 1;
+        foreach (int extent in shape) count *= extent;
+        var draws = new double[count];
+        for (int i = 0; i < count; i++)
         {
             double u1 = 1.0 - random.NextDouble(), u2 = random.NextDouble();
-            t[i] = NumOps.FromDouble(Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2.0 * Math.PI * u2));
+            draws[i] = Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2.0 * Math.PI * u2);
         }
-        return t;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(draws), shape);
     }
 
     // Images [N, 3, H, W] in [-1, 1] to the posterior mode, unscaled: [N, 4, H / f, W / f].
@@ -475,8 +477,10 @@ public partial class DAMVSR<T> : VideoSuperResolutionBase<T>, ITrainingObjective
         int s = x.Shape[0], f = x.Shape[1], heads = map.Shape[0] / s;
         var v = Layers[projections.Value].Forward(x);
         int inner = v.Shape[2], hd = inner / heads;
-        var flip = new Tensor<T>(new[] { 1, f, f });
-        for (int i = 0; i < f; i++) flip[i * f + (f - 1 - i)] = NumOps.One;
+        var flipValues = new T[f * f];
+        T one = NumOps.One;
+        for (int i = 0; i < f; i++) flipValues[i * f + (f - 1 - i)] = one;
+        var flip = new Tensor<T>(flipValues, new[] { 1, f, f });
         var flips = Engine.TensorBroadcastTo(flip, new[] { s * heads, f, f });
         var rotated = Engine.TensorBatchMatMul(Engine.TensorBatchMatMul(flips, map), flips);
         var vh = Engine.Reshape(Engine.TensorPermute(Engine.Reshape(v, new[] { s, f, heads, hd }), new[] { 0, 2, 1, 3 }), new[] { s * heads, f, hd });
@@ -513,6 +517,15 @@ public partial class DAMVSR<T> : VideoSuperResolutionBase<T>, ITrainingObjective
         int start = SdeditStart(steps);
         var z0 = Engine.TensorMultiplyScalar(EncodeLatent(lowUp), NumOps.FromDouble(_options.LatentScale));
         var z = Engine.TensorAdd(z0, Engine.TensorMultiplyScalar(Gaussian(z0.Shape.ToArray(), random), NumOps.FromDouble(sigmas[start])));
+        // Every step's 1 / σ and σ_next − σ, in T.
+        var stepScalars = new double[2 * Math.Max(0, steps - start)];
+        for (int i = start; i < steps; i++)
+        {
+            stepScalars[2 * (i - start)] = 1.0 / sigmas[i];
+            stepScalars[2 * (i - start) + 1] = sigmas[i + 1] - sigmas[i];
+        }
+        var stepValues = ConversionsHelper.FromDoubles<T>(stepScalars);
+        var half = NumOps.FromDouble(0.5);
         for (int i = start; i < steps; i++)
         {
             double sigma = sigmas[i];
@@ -522,10 +535,10 @@ public partial class DAMVSR<T> : VideoSuperResolutionBase<T>, ITrainingObjective
             {
                 var reversed = ReverseFrames(z, frames);
                 var back = Denoised(reversed, ModelOutput(reversed, sigma, backward, ReplayMaps(maps)), sigma);
-                denoised = Engine.TensorMultiplyScalar(Engine.TensorAdd(denoised, ReverseFrames(back, frames)), NumOps.FromDouble(0.5));
+                denoised = Engine.TensorMultiplyScalar(Engine.TensorAdd(denoised, ReverseFrames(back, frames)), half);
             }
-            var slope = Engine.TensorMultiplyScalar(Engine.TensorSubtract(z, denoised), NumOps.FromDouble(1.0 / sigma));
-            z = Engine.TensorAdd(z, Engine.TensorMultiplyScalar(slope, NumOps.FromDouble(sigmas[i + 1] - sigma)));
+            var slope = Engine.TensorMultiplyScalar(Engine.TensorSubtract(z, denoised), stepValues[2 * (i - start)]);
+            z = Engine.TensorAdd(z, Engine.TensorMultiplyScalar(slope, stepValues[2 * (i - start) + 1]));
         }
         return z;
     }
@@ -753,13 +766,15 @@ public partial class DAMVSR<T> : VideoSuperResolutionBase<T>, ITrainingObjective
             return Mse(decoded, Engine.Reshape(high, new[] { high.Shape[0] * frames, 3, high.Shape[3], high.Shape[4] }))[0];
         }
 
-        double total = 0;
+        var losses = new List<T>(3);
         foreach (double z in new[] { -0.9674, 0.0, 0.9674 })
         {
             var random = RandomHelper.CreateSeededRandom(1729);
             var example = BuildExample(low, high, Math.Exp(_options.TrainingSigmaMean + _options.TrainingSigmaStd * z), random);
-            total += NumOps.ToDouble((stage == 0 ? ForwardLoss(example) : BackwardLoss(example))[0]);
+            losses.Add((stage == 0 ? ForwardLoss(example) : BackwardLoss(example)).ToArray()[0]);
         }
+        double total = 0;
+        foreach (double loss in ConversionsHelper.ToDoubles<T>(losses.ToArray())) total += loss;
         return NumOps.FromDouble(total / 3);
     }
 

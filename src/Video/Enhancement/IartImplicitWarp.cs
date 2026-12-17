@@ -78,28 +78,34 @@ internal sealed class IartImplicitWarp<T> : IPsrtFrameAligner<T>
         int pixels = n * h * w;
 
         // Integer corners and the constant part of the offset, from the flow's values (floor has no gradient).
-        var index = new Tensor<int>(new[] { pixels * Neighbours });
-        var restY = new Tensor<T>(new[] { pixels, 1 });
-        var restX = new Tensor<T>(new[] { pixels, 1 });
+        var flowValues = ConversionsHelper.ToDoubles<T>(flow.ToArray());
+        var corners = new int[pixels * Neighbours];
+        var restYValues = new double[pixels];
+        var restXValues = new double[pixels];
         for (int b = 0; b < n; b++)
             for (int y = 0; y < h; y++)
                 for (int x = 0; x < w; x++)
                 {
                     int p = (b * h + y) * w + x;
-                    double fx = x + ops.ToDouble(flow[((b * 2) * h + y) * w + x]);
-                    double fy = y + ops.ToDouble(flow[((b * 2 + 1) * h + y) * w + x]);
+                    double fx = x + flowValues[((b * 2) * h + y) * w + x];
+                    double fy = y + flowValues[((b * 2 + 1) * h + y) * w + x];
                     int iy = (int)Math.Floor(fy), ix = (int)Math.Floor(fx);
-                    restY[p] = ops.FromDouble(y - iy);
-                    restX[p] = ops.FromDouble(x - ix);
+                    restYValues[p] = y - iy;
+                    restXValues[p] = x - ix;
                     for (int k = 0; k < Neighbours; k++)
-                        index[p * Neighbours + k] = (b * h + Math.Min(Math.Max(iy + k / Window, 0), h - 1)) * w
+                        corners[p * Neighbours + k] = (b * h + Math.Min(Math.Max(iy + k / Window, 0), h - 1)) * w
                             + Math.Min(Math.Max(ix + k % Window, 0), w - 1);
                 }
+        var index = new Tensor<int>(corners, new[] { pixels * Neighbours });
+        var restY = new Tensor<T>(ConversionsHelper.FromDoubles<T>(restYValues), new[] { pixels, 1 });
+        var restX = new Tensor<T>(ConversionsHelper.FromDoubles<T>(restXValues), new[] { pixels, 1 });
 
         var rows = engine.Reshape(engine.TensorPermute(propagated, new[] { 0, 2, 3, 1 }), new[] { pixels, c });
-        var windowCode = new Tensor<T>(new[] { pixels, Neighbours, c });
-        for (int p = 0; p < pixels; p++)
-            for (int j = 0; j < Neighbours * c; j++) windowCode[p * Neighbours * c + j] = ops.FromDouble(_windowCode[j]);
+        // The window code, the same for every pixel.
+        var code = ConversionsHelper.FromDoubles<T>(_windowCode.AsSpan(0, Neighbours * c).ToArray());
+        var windowValues = new T[pixels * Neighbours * c];
+        for (int p = 0; p < pixels; p++) Array.Copy(code, 0, windowValues, p * code.Length, code.Length);
+        var windowCode = new Tensor<T>(windowValues, new[] { pixels, Neighbours, c });
         var neighbours = engine.TensorAdd(engine.Reshape(engine.TensorIndexSelectDiff(rows, index, 0), new[] { pixels, Neighbours, c }), windowCode);
 
         // Sub-pixel offset = (pixel + flow) - floor, differentiable in the flow.
@@ -126,16 +132,27 @@ internal sealed class IartImplicitWarp<T> : IPsrtFrameAligner<T>
     {
         var ops = MathHelper.GetNumericOperations<T>();
         int features = _dim / 2;
-        var rate = new Tensor<T>(new[] { 1, features });
-        var even = new Tensor<T>(new[] { pixels, features });
-        var odd = new Tensor<T>(new[] { pixels, features });
-        for (int i = 0; i < features; i++) rate[i] = ops.FromDouble(2 * Math.PI / (Window + 1e-6) * _frequency[i]);
+        var rates = new double[features];
+        for (int i = 0; i < features; i++) rates[i] = 2 * Math.PI / (Window + 1e-6) * _frequency[i];
+        var rate = new Tensor<T>(ConversionsHelper.FromDoubles<T>(rates), new[] { 1, features });
+        // Even features take the sine, odd ones the cosine.
+        var evenRow = new T[features];
+        var oddRow = new T[features];
+        T one = ops.One, zero = ops.Zero;
+        for (int i = 0; i < features; i++)
+        {
+            evenRow[i] = i % 2 == 0 ? one : zero;
+            oddRow[i] = i % 2 == 0 ? zero : one;
+        }
+        var evenValues = new T[pixels * features];
+        var oddValues = new T[pixels * features];
         for (int p = 0; p < pixels; p++)
-            for (int i = 0; i < features; i++)
-            {
-                even[p * features + i] = i % 2 == 0 ? ops.One : ops.Zero;
-                odd[p * features + i] = i % 2 == 0 ? ops.Zero : ops.One;
-            }
+        {
+            Array.Copy(evenRow, 0, evenValues, p * features, features);
+            Array.Copy(oddRow, 0, oddValues, p * features, features);
+        }
+        var even = new Tensor<T>(evenValues, new[] { pixels, features });
+        var odd = new Tensor<T>(oddValues, new[] { pixels, features });
         var angle = engine.TensorMatMul(offset, rate);
         return engine.TensorAdd(engine.TensorMultiply(engine.TensorSin(angle), even), engine.TensorMultiply(engine.TensorCos(angle), odd));
     }

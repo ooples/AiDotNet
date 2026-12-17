@@ -512,6 +512,9 @@ public partial class ABINet<T> : DocumentNeuralNetworkBase<T>, ITextRecognizer<T
 
         int seqLen = Math.Min(output.Shape[0], MaxSequenceLength);
         int vocabSize = output.Shape.Length > 1 ? output.Shape[1] : _charset.Length + 1;
+        if (output.Shape.Length != 2)
+            throw new ArgumentException($"ABINet decoding needs [steps, classes] logits; got rank {output.Shape.Length}.", nameof(output));
+        var logits = ConversionsHelper.ToDoubles<T>(output.ToArray());
 
         for (int t = 0; t < seqLen; t++)
         {
@@ -519,7 +522,7 @@ public partial class ABINet<T> : DocumentNeuralNetworkBase<T>, ITextRecognizer<T
             int maxIdx = 0;
             for (int c = 0; c < vocabSize; c++)
             {
-                double val = NumOps.ToDouble(output[t, c]);
+                double val = logits[t * vocabSize + c];
                 if (val > maxVal) { maxVal = val; maxIdx = c; }
             }
 
@@ -566,15 +569,10 @@ public partial class ABINet<T> : DocumentNeuralNetworkBase<T>, ITextRecognizer<T
                 alignCorners: false);
         }
 
-        var normalized = new Tensor<T>(processed._shape);
+        var values = ConversionsHelper.ToDoubles<T>(processed.Data.Span);
+        for (int i = 0; i < values.Length; i++) values[i] = (values[i] / 255.0 - 0.5) / 0.5;
 
-        for (int i = 0; i < processed.Data.Length; i++)
-        {
-            double val = NumOps.ToDouble(processed.Data.Span[i]);
-            normalized.Data.Span[i] = NumOps.FromDouble((val / 255.0 - 0.5) / 0.5);
-        }
-
-        return normalized;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), processed._shape);
     }
 
     #endregion

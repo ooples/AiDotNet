@@ -302,17 +302,14 @@ public partial class BayesianDenseLayer<T> : LayerBase<T>, IBayesianLayer<T>, IS
     private void FillSampleEpsilon()
     {
         _sampledWeightEpsilon ??= new Tensor<T>([_outputSize, _inputSize]);
-        for (int i = 0; i < _outputSize; i++)
-        {
-            for (int j = 0; j < _inputSize; j++)
-            {
-                _sampledWeightEpsilon[i, j] = NumOps.FromDouble(NextGaussian());
-            }
-        }
+        var weightDraws = new double[_outputSize * _inputSize];
+        for (int i = 0; i < weightDraws.Length; i++) weightDraws[i] = NextGaussian();
+        ConversionsHelper.FromDoubles<T>(weightDraws, _sampledWeightEpsilon.AsWritableSpan());
 
         _sampledBiasEpsilon ??= new Tensor<T>([_outputSize]);
-        for (int i = 0; i < _outputSize; i++)
-            _sampledBiasEpsilon[i] = NumOps.FromDouble(NextGaussian());
+        var biasDraws = new double[_outputSize];
+        for (int i = 0; i < biasDraws.Length; i++) biasDraws[i] = NextGaussian();
+        ConversionsHelper.FromDoubles<T>(biasDraws, _sampledBiasEpsilon.AsWritableSpan());
 
         // A compiled tape retains these epsilon tensors by reference. Notify
         // persistent-device backends after in-place refresh so replay observes
@@ -598,13 +595,11 @@ public partial class BayesianDenseLayer<T> : LayerBase<T>, IBayesianLayer<T>, IS
     private void FillWeightMeans()
     {
         var scale = Math.Sqrt(2.0 / (_inputSize + _outputSize));
-        for (int i = 0; i < _outputSize; i++)
-        {
-            for (int j = 0; j < _inputSize; j++)
-            {
-                _weightMean[i, j] = NumOps.FromDouble(NextGaussian(0, scale));
-            }
-        }
+        var draws = new double[_outputSize * _inputSize];
+        for (int i = 0; i < draws.Length; i++) draws[i] = NextGaussian(0, scale);
+        ConversionsHelper.FromDoubles<T>(draws, _weightMean.AsWritableSpan());
+        // The deferred re-seed path refills an existing parameter in place: tell persistent-device backends.
+        Engine.InvalidatePersistentTensor(_weightMean);
     }
 
     private double NextGaussian(double mean = 0.0, double stdDev = 1.0)

@@ -103,11 +103,12 @@ internal static class RealisLoss
         // high-pass kernel's sign only flips a band's sign, which its squared error does not see.
         var bands = new[] { Band(1, 1, 1), Band(-1, 1, -1), Band(1, -1, -1), Band(-1, -1, 1) };
         Tensor<T>? loss = null;
+        var bandWeights = ConversionsHelper.FromDoubles<T>(weights.Take(bands.Length).ToArray());
         for (int k = 0; k < bands.Length; k++)
         {
             var squared = engine.TensorSquare(bands[k]);
             var term = engine.TensorMultiplyScalar(engine.ReduceMean(squared, Enumerable.Range(0, squared.Rank).ToArray(), false),
-                ops.FromDouble(weights[k]));
+                bandWeights[k]);
             loss = loss is null ? term : engine.TensorAdd(loss, term);
         }
         return loss ?? new Tensor<T>(new[] { 1 });
@@ -160,20 +161,22 @@ internal static class RealisLoss
             ops.FromDouble(1e-12)));
 
         // The orientation bins, read on the host: atan2(gy, gx) in degrees modulo 180, cut into equal bins.
-        var mask = new Tensor<T>(new[] { n, hc, wc, bins });
+        var maskValues = new T[n * hc * wc * bins];
         using (new NoGradScope<T>())
         {
-            var gyValues = gy.IsContiguous ? gy : gy.Contiguous();
-            var gxValues = gx.IsContiguous ? gx : gx.Contiguous();
+            var gyValues = ConversionsHelper.ToDoubles<T>(gy.ToArray());
+            var gxValues = ConversionsHelper.ToDoubles<T>(gx.ToArray());
+            T one = ops.One;
             for (int i = 0; i < n * hc * wc; i++)
             {
-                double angle = Math.Atan2(ops.ToDouble(gyValues[i]), ops.ToDouble(gxValues[i])) * 180.0 / Math.PI;
+                double angle = Math.Atan2(gyValues[i], gxValues[i]) * 180.0 / Math.PI;
                 angle %= 180.0;
                 if (angle < 0) angle += 180.0;
                 int bin = Math.Min(bins - 1, (int)(angle / (180.0 / bins)));
-                mask[i * bins + bin] = ops.One;
+                maskValues[i * bins + bin] = one;
             }
         }
+        var mask = new Tensor<T>(maskValues, new[] { n, hc, wc, bins });
         var voted = engine.TensorMultiply(engine.TensorBroadcastTo(engine.Reshape(magnitude, new[] { n, hc, wc, 1 }), new[] { n, hc, wc, bins }), mask);
         var cells = engine.ReduceMean(engine.Reshape(voted, new[] { n, cellsY, cell, cellsX, cell, bins }), new[] { 2, 4 }, false);
 

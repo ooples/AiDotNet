@@ -158,7 +158,7 @@ public sealed class VectorFieldParameterSource<T> : IVariableLengthParameterSour
         var current = _get();
         if (current is null) return new Vector<T>(0);
         var result = new Vector<T>(current.Length);
-        for (int i = 0; i < current.Length; i++) result[i] = current[i];
+        current.AsSpan().CopyTo(result.AsWritableSpan());
         return result;
     }
 
@@ -315,7 +315,6 @@ public sealed class SerializedObjectParameterSource<T> :
     private readonly Func<object?> _get;
     private readonly Action<object?> _set;
     private readonly Type _stateType;
-    private readonly INumericOperations<T> _numOps = MathHelper.GetNumericOperations<T>();
 
     /// <summary>Creates a source over one assignable fitted-state member.</summary>
     public SerializedObjectParameterSource(
@@ -356,10 +355,9 @@ public sealed class SerializedObjectParameterSource<T> :
         var bytes = SerializeCurrent();
         if (bytes is null) return new Vector<T>(0);
 
-        var result = new Vector<T>(bytes.Length);
-        for (int i = 0; i < bytes.Length; i++)
-            result[i] = _numOps.FromDouble(bytes[i]);
-        return result;
+        var values = new double[bytes.Length];
+        for (int i = 0; i < bytes.Length; i++) values[i] = bytes[i];
+        return new Vector<T>(ConversionsHelper.FromDoubles<T>(values));
     }
 
     /// <inheritdoc />
@@ -373,9 +371,10 @@ public sealed class SerializedObjectParameterSource<T> :
         }
 
         var bytes = new byte[parameters.Length];
-        for (int i = 0; i < parameters.Length; i++)
+        var values = ConversionsHelper.ToDoubles<T>(parameters.AsSpan());
+        for (int i = 0; i < values.Length; i++)
         {
-            double value = _numOps.ToDouble(parameters[i]);
+            double value = values[i];
             double integral = Math.Round(value);
             // AiDotNet targets net471, where double.IsFinite is unavailable.
             if (double.IsNaN(value) || double.IsInfinity(value)
@@ -492,9 +491,11 @@ public sealed class TensorListParameterSource<T> : IParameterSource<T>, IParamet
     {
         var result = new Vector<T>(checked((int)ParameterCount));
         int idx = 0;
+        var destination = result.AsWritableSpan();
         foreach (var t in Tensors())
         {
-            for (int i = 0; i < t.Length; i++) result[idx++] = t[i];
+            t.ToArray().AsSpan().CopyTo(destination.Slice(idx));
+            idx += t.Length;
         }
         return result;
     }
@@ -509,9 +510,11 @@ public sealed class TensorListParameterSource<T> : IParameterSource<T>, IParamet
                 $"Expected exactly {expected} values for the tensor lists, got {parameters.Length}.",
                 nameof(parameters));
         int idx = 0;
+        var source = parameters.AsSpan();
         foreach (var t in Tensors())
         {
-            for (int i = 0; i < t.Length; i++) t[i] = parameters[idx++];
+            source.Slice(idx, t.Length).CopyTo(t.AsWritableSpan());
+            idx += t.Length;
         }
     }
 

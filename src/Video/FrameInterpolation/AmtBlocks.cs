@@ -127,16 +127,16 @@ internal static class AmtOps
     /// <summary>coords_grid: [B, 2, h, w] holding each pixel's (x, y).</summary>
     internal static Tensor<T> CoordsGrid<T>(int batch, int height, int width)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
-        var grid = new Tensor<T>(new[] { batch, 2, height, width });
+        var grid = new double[batch * 2 * height * width];
+        int plane = height * width;
         for (int b = 0; b < batch; b++)
             for (int y = 0; y < height; y++)
                 for (int x = 0; x < width; x++)
                 {
-                    grid[b, 0, y, x] = ops.FromDouble(x);
-                    grid[b, 1, y, x] = ops.FromDouble(y);
+                    grid[2 * b * plane + y * width + x] = x;
+                    grid[(2 * b + 1) * plane + y * width + x] = y;
                 }
-        return grid;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(grid), new[] { batch, 2, height, width });
     }
 
     /// <summary>
@@ -172,26 +172,35 @@ internal static class AmtOps
         var ops = MathHelper.GetNumericOperations<T>();
         int b = coords.Shape[0], h = coords.Shape[2], w = coords.Shape[3], k = 2 * radius + 1;
         var points = engine.Reshape(engine.TensorPermute(coords, new[] { 0, 2, 3, 1 }), new[] { b * h * w, 1, 1, 2 });
-        var delta = new Tensor<T>(new[] { 1, k, k, 2 });
+        var deltaValues = new double[k * k * 2];
         for (int i = 0; i < k; i++)
             for (int j = 0; j < k; j++)
             {
-                delta[0, i, j, 0] = ops.FromDouble(i - radius);
-                delta[0, i, j, 1] = ops.FromDouble(j - radius);
+                deltaValues[(i * k + j) * 2] = i - radius;
+                deltaValues[(i * k + j) * 2 + 1] = j - radius;
             }
+        var delta = new Tensor<T>(ConversionsHelper.FromDoubles<T>(deltaValues), new[] { 1, k, k, 2 });
         var windowShape = new[] { b * h * w, k, k, 2 };
         var levels = new Tensor<T>[pyramid.Length];
+        // Per level: the centroid's 1 / 2^level, then bilinear_sampler's 2 / (W − 1) and 2 / (H − 1)
+        // (a one-pixel level is guarded against the release's division by zero).
+        var levelScalars = new double[3 * pyramid.Length];
+        for (int level = 0; level < pyramid.Length; level++)
+        {
+            levelScalars[3 * level] = 1.0 / (1 << level);
+            levelScalars[3 * level + 1] = 2.0 / Math.Max(1, pyramid[level].Shape[3] - 1);
+            levelScalars[3 * level + 2] = 2.0 / Math.Max(1, pyramid[level].Shape[2] - 1);
+        }
+        var levelValues = ConversionsHelper.FromDoubles<T>(levelScalars);
+        var minusOne = ops.FromDouble(-1.0);
         for (int level = 0; level < pyramid.Length; level++)
         {
             var volume = pyramid[level];
-            int lh = volume.Shape[2], lw = volume.Shape[3];
-            var centroid = engine.TensorMultiplyScalar(points, ops.FromDouble(1.0 / (1 << level)));
+            var centroid = engine.TensorMultiplyScalar(points, levelValues[3 * level]);
             var window = engine.TensorAdd(engine.TensorBroadcastTo(centroid, windowShape), engine.TensorBroadcastTo(delta, windowShape));
-            // bilinear_sampler: 2x / (W − 1) − 1 (a one-pixel level is guarded against the release's division by zero).
-            var scale = new Tensor<T>(new[] { 1, 1, 1, 2 });
-            scale[0] = ops.FromDouble(2.0 / Math.Max(1, lw - 1));
-            scale[1] = ops.FromDouble(2.0 / Math.Max(1, lh - 1));
-            var grid = engine.TensorAddScalar(engine.TensorMultiply(window, engine.TensorBroadcastTo(scale, windowShape)), ops.FromDouble(-1.0));
+            // bilinear_sampler: 2x / (W − 1) − 1.
+            var scale = new Tensor<T>(new[] { levelValues[3 * level + 1], levelValues[3 * level + 2] }, new[] { 1, 1, 1, 2 });
+            var grid = engine.TensorAddScalar(engine.TensorMultiply(window, engine.TensorBroadcastTo(scale, windowShape)), minusOne);
             var sampled = engine.GridSample(volume, grid, GridSampleMode.Bilinear, GridSamplePadding.Zeros, true);
             levels[level] = engine.TensorPermute(engine.Reshape(sampled, new[] { b, h, w, k * k }), new[] { 0, 3, 1, 2 });
         }
@@ -212,8 +221,10 @@ internal static class AmtOps
     {
         var ops = MathHelper.GetNumericOperations<T>();
         var gray = engine.ReduceMean(image, new[] { 1 }, true);
-        var identity = new Tensor<T>(new[] { 49, 1, 7, 7 });
-        for (int k = 0; k < 49; k++) identity[k * 49 + k] = ops.One;
+        var identityValues = new T[49 * 49];
+        T one = ops.One;
+        for (int k = 0; k < 49; k++) identityValues[k * 49 + k] = one;
+        var identity = new Tensor<T>(identityValues, new[] { 49, 1, 7, 7 });
         var difference = engine.TensorSubtract(engine.Conv2D(gray, identity, new[] { 1, 1 }, new[] { 3, 3 }, new[] { 1, 1 }),
             engine.TensorBroadcastTo(gray, new[] { gray.Shape[0], 49, gray.Shape[2], gray.Shape[3] }));
         return engine.TensorDivide(difference, engine.TensorSqrt(engine.TensorAddScalar(engine.TensorSquare(difference), ops.FromDouble(0.81))));
@@ -230,11 +241,12 @@ internal static class AmtOps
         var squared = engine.TensorSquare(diff);
         var dist = engine.ReduceMean(engine.TensorDivide(squared, engine.TensorAddScalar(squared, ops.FromDouble(0.1))), new[] { 1 }, true);
         int n = dist.Shape[0], h = dist.Shape[2], w = dist.Shape[3];
-        var mask = new Tensor<T>(dist._shape);
+        var maskValues = new T[dist.Length];
+        T one = ops.One;
         for (int b = 0; b < n; b++)
             for (int y = 3; y < h - 3; y++)
-                for (int x = 3; x < w - 3; x++)
-                    mask[(b * h + y) * w + x] = ops.One;
+                if (w > 6) maskValues.AsSpan((b * h + y) * w + 3, w - 6).Fill(one);
+        var mask = new Tensor<T>(maskValues, dist._shape);
         return engine.ReduceMean(engine.TensorMultiply(dist, mask), new[] { 0, 1, 2, 3 }, false);
     }
 }

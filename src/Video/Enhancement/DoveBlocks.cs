@@ -19,11 +19,10 @@ internal static class CogVideoXRope
     /// <summary>The cosines and sines [1, T·H·W, headDim] for a (frames, height, width) token grid in that order.</summary>
     internal static (Tensor<T> Cos, Tensor<T> Sin) Build<T>(int headDim, int frames, int height, int width)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
         int dt = headDim / 4, dh = headDim / 8 * 3;
         int tokens = frames * height * width;
-        var cos = new Tensor<T>(new[] { 1, tokens, headDim });
-        var sin = new Tensor<T>(new[] { 1, tokens, headDim });
+        var cos = new double[tokens * headDim];
+        var sin = new double[tokens * headDim];
         for (int t = 0; t < frames; t++)
             for (int h = 0; h < height; h++)
                 for (int w = 0; w < width; w++)
@@ -37,14 +36,15 @@ internal static class CogVideoXRope
                             double angle = position / Math.Pow(10000.0, 2.0 * j / dim);
                             for (int r = 0; r < 2; r++)
                             {
-                                cos[row + offset + 2 * j + r] = ops.FromDouble(Math.Cos(angle));
-                                sin[row + offset + 2 * j + r] = ops.FromDouble(Math.Sin(angle));
+                                cos[row + offset + 2 * j + r] = Math.Cos(angle);
+                                sin[row + offset + 2 * j + r] = Math.Sin(angle);
                             }
                         }
                         offset += dim;
                     }
                 }
-        return (cos, sin);
+        var shape = new[] { 1, tokens, headDim };
+        return (new Tensor<T>(ConversionsHelper.FromDoubles<T>(cos), shape), new Tensor<T>(ConversionsHelper.FromDoubles<T>(sin), shape));
     }
 
     /// <summary>diffusers <c>apply_rotary_emb(use_real_unbind_dim=-1)</c> on [S, N, headDim]: adjacent pairs rotate.</summary>
@@ -298,10 +298,11 @@ internal sealed class DistsBlock<T>
     {
         var ops = MathHelper.GetNumericOperations<T>();
         int n = x.Shape[0], c = x.Shape[1], h = x.Shape[2], w = x.Shape[3];
-        var kernel = new Tensor<T>(new[] { 1, 1, 3, 3 });
         var g = new[] { 0.5, 1.0, 0.5 };
+        var taps = new double[9];
         for (int i = 0; i < 3; i++)
-            for (int j = 0; j < 3; j++) kernel[i * 3 + j] = ops.FromDouble(g[i] * g[j] / 4.0);
+            for (int j = 0; j < 3; j++) taps[i * 3 + j] = g[i] * g[j] / 4.0;
+        var kernel = new Tensor<T>(ConversionsHelper.FromDoubles<T>(taps), new[] { 1, 1, 3, 3 });
         var squared = engine.Reshape(engine.TensorSquare(x), new[] { n * c, 1, h, w });
         var pooled = engine.Conv2D(squared, kernel, new[] { 2, 2 }, new[] { 1, 1 }, new[] { 1, 1 });
         pooled = engine.TensorSqrt(engine.TensorAddScalar(pooled, ops.FromDouble(1e-12)));
@@ -310,11 +311,14 @@ internal sealed class DistsBlock<T>
 
     private List<Tensor<T>> Features(IEngine engine, IReadOnlyList<ILayer<T>> layers, Tensor<T> images)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
+        var normalization = ConversionsHelper.FromDoubles<T>(new[]
+        {
+            1.0 / Std[0], 1.0 / Std[1], 1.0 / Std[2], -Mean[0] / Std[0], -Mean[1] / Std[1], -Mean[2] / Std[2],
+        });
         var channels = new Tensor<T>[3];
         for (int c = 0; c < 3; c++)
-            channels[c] = engine.TensorAddScalar(engine.TensorMultiplyScalar(engine.TensorNarrow(images, 1, c, 1), ops.FromDouble(1.0 / Std[c])),
-                ops.FromDouble(-Mean[c] / Std[c]));
+            channels[c] = engine.TensorAddScalar(engine.TensorMultiplyScalar(engine.TensorNarrow(images, 1, c, 1), normalization[c]),
+                normalization[3 + c]);
         var x = engine.TensorConcatenate(channels, 1);
         var features = new List<Tensor<T>> { x };
         int stage = 0;

@@ -111,19 +111,18 @@ internal sealed class TtvsrBackbone<T>
     // F.adaptive_avg_pool2d(flow, (h/s, w/s)) / s for one batch item, on the host.
     private (double[] X, double[] Y) TokenFlow(Tensor<T> flow, int item, int h, int w)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
         int hs = h / _stride, ws = w / _stride;
         var fx = new double[hs * ws];
         var fy = new double[hs * ws];
-        var data = flow.Data.Span;
         int plane = h * w, baseIndex = item * 2 * plane;
+        var data = ConversionsHelper.ToDoubles<T>(flow.Data.Span.Slice(baseIndex, 2 * plane));   // this item's x and y planes
         double norm = 1.0 / (_stride * (double)_stride * _stride);
         for (int y = 0; y < h; y++)
             for (int x = 0; x < w; x++)
             {
                 int t = (y / _stride) * ws + x / _stride;
-                fx[t] += ops.ToDouble(data[baseIndex + y * w + x]) * norm;
-                fy[t] += ops.ToDouble(data[baseIndex + plane + y * w + x]) * norm;
+                fx[t] += data[y * w + x] * norm;
+                fy[t] += data[plane + y * w + x] * norm;
             }
         return (fx, fy);
     }
@@ -164,7 +163,6 @@ internal sealed class TtvsrBackbone<T>
     /// </summary>
     private Tensor<T> Attend(IEngine engine, IReadOnlyList<ILayer<T>> layers, Tensor<T> current, Tensor<T> anchor, TrajectoryMemory memory)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
         int n = anchor.Shape[0], h = anchor.Shape[2], w = anchor.Shape[3];
         int hs = h / _stride, ws = w / _stride, hw = hs * ws, rows = n * hw, frames = memory.Tokens.Count;
 
@@ -191,16 +189,16 @@ internal sealed class TtvsrBackbone<T>
         var stacked = engine.TensorConcatenate(similarities, 0);
 
         // torch.max over keyframes: the winner per row (host), and its similarity on the tape.
-        var values = stacked.Data.Span;
+        var values = ConversionsHelper.ToDoubles<T>(stacked.Data.Span.Slice(0, frames * rows));
         var best = new int[rows];
         var flat = new int[rows];
         for (int r = 0; r < rows; r++)
         {
             int arg = 0;
-            double top = ops.ToDouble(values[r]);
+            double top = values[r];
             for (int j = 1; j < frames; j++)
             {
-                double v = ops.ToDouble(values[j * rows + r]);
+                double v = values[j * rows + r];
                 if (v > top)
                 {
                     top = v;
@@ -229,9 +227,7 @@ internal sealed class TtvsrBackbone<T>
 
     private static Tensor<int> IndexTensor(int[] indices)
     {
-        var tensor = new Tensor<int>(new[] { indices.Length });
-        for (int i = 0; i < indices.Length; i++) tensor[i] = indices[i];
-        return tensor;
+        return new Tensor<int>((int[])indices.Clone(), new[] { indices.Length });
     }
 
     /// <summary>TTVSRNet.forward: clips [N, T, 3, H, W] in [0, 1] (H, W multiples of the stride) to [N, T, 3, 4H, 4W].</summary>
