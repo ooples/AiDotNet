@@ -274,19 +274,23 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
     /// </summary>
     private IEnumerable<LayerBase<T>> AuxiliaryParameterLayers()
     {
-        if (_tokenEmbedding is not null) yield return _tokenEmbedding;
-        if (_positionEmbedding is not null) yield return _positionEmbedding;
+        // A list, not an iterator: these layers are independent owners of parameters, not a sequential stack, and the
+        // port-contract analyzer reads consecutive yields as one.
+        var layers = new List<LayerBase<T>>();
+        if (_tokenEmbedding is not null) layers.Add(_tokenEmbedding);
+        if (_positionEmbedding is not null) layers.Add(_positionEmbedding);
         for (int l = 0; l < _attentionQueryLayers.Count; l++)
         {
-            yield return _attentionQueryLayers[l];
-            yield return _attentionKeyLayers[l];
-            yield return _attentionValueLayers[l];
-            yield return _attentionOutputLayers[l];
-            if (l < _ffnLayer1s.Count && !ContainsReference(Layers, _ffnLayer1s[l])) yield return _ffnLayer1s[l];
-            if (l < _ffnLayer2s.Count && !ContainsReference(Layers, _ffnLayer2s[l])) yield return _ffnLayer2s[l];
+            layers.Add(_attentionQueryLayers[l]);
+            layers.Add(_attentionKeyLayers[l]);
+            layers.Add(_attentionValueLayers[l]);
+            layers.Add(_attentionOutputLayers[l]);
+            if (l < _ffnLayer1s.Count && !ContainsReference(Layers, _ffnLayer1s[l])) layers.Add(_ffnLayer1s[l]);
+            if (l < _ffnLayer2s.Count && !ContainsReference(Layers, _ffnLayer2s[l])) layers.Add(_ffnLayer2s[l]);
         }
 
-        foreach (var head in _outputHeads) yield return head;
+        layers.AddRange(_outputHeads);
+        return layers;
     }
 
     private static bool ContainsReference(IEnumerable<ILayer<T>> layers, ILayer<T> candidate)

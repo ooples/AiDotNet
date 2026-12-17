@@ -120,6 +120,9 @@ public partial class GraphIsomorphismLayer<T> : LayerBase<T>, IGraphConvolutionL
     [TrainableParameter(Role = PersistentTensorRole.Other, Condition = nameof(_learnEpsilon))]
     private Tensor<T> _epsilon;
 
+    /// <summary>The current epsilon, read back as the <c>epsilon</c> constructor argument when the layer is saved.</summary>
+    private double Epsilon => NumOps.ToDouble(_epsilon[0]);
+
     /// <summary>
     /// The adjacency matrix defining graph structure.
     /// </summary>
