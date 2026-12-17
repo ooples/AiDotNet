@@ -78,7 +78,7 @@ internal sealed class MaskGctSemanticCodec<T>
         _encoder = new VocosGenerator<T>(engine, initialization, hidden, dim, intermediate, layers, 2, 1, withHead: false);
         owner.AddRange(_encoder.Layers);
         owner.Add(_project = new DenseLayer<T>(hidden, (IActivationFunction<T>)new IdentityActivation<T>()));
-        TorchParameters.Linear(engine, _project, dim, hidden, TorchParameters.Gaussian<T>(initialization, dim * hidden, 0.02).Select(v => NumOps.ToDouble(v)).ToArray(), null);
+        TorchParameters.Linear(engine, _project, dim, hidden, ConversionsHelper.ToDoubles<T>(TorchParameters.Gaussian<T>(initialization, dim * hidden, 0.02).ToArray()), null);
         owner.Add(_quantizer = new FactorizedVectorQuantizerLayer<T>(hidden, 1, codes, codeDim, lossesOnRawVectors: true));
         _mean = new double[hidden];
         _std = Enumerable.Repeat(1.0, hidden).ToArray();
@@ -92,10 +92,12 @@ internal sealed class MaskGctSemanticCodec<T>
     public Tensor<T> Normalize(Tensor<T> hidden)
     {
         int frames = hidden.Shape[0];
-        var normalized = new Tensor<T>(new[] { frames, _hidden });
+        var values = ConversionsHelper.ToDoubles<T>(hidden.ToArray());
+        int width = hidden.Shape[1];
+        var normalized = new double[frames * _hidden];
         for (int t = 0; t < frames; t++)
-            for (int c = 0; c < _hidden; c++) normalized[t, c] = NumOps.FromDouble((NumOps.ToDouble(hidden[t, c]) - _mean[c]) / _std[c]);
-        return normalized;
+            for (int c = 0; c < _hidden; c++) normalized[t * _hidden + c] = (values[t * width + c] - _mean[c]) / _std[c];
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(normalized), new[] { frames, _hidden });
     }
 
     /// <summary>The quantized features <c>[frames, hidden]</c> of codes (<c>quantizer.vq2emb</c>: the code vectors

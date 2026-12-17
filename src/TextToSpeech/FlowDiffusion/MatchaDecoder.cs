@@ -29,11 +29,17 @@ internal static class KaimingInit
         var ops = MathHelper.GetNumericOperations<T>();
         var gradients = layer.GetParameterGradients();
         if (gradients.Length != weight.Length + bias.Length) return;
+        var gradientValues = gradients.ToArray();
         int k = 0;
         foreach (var tensor in new[] { weight, bias })
         {
-            for (int i = 0; i < tensor.Length; i++, k++)
-                tensor[i] = ops.Subtract(tensor[i], ops.Multiply(learningRate, gradients[k]));
+            // θ ← θ − lr · g, element by element in T, written into the parameter tensor itself.
+            if (!tensor.IsContiguous) throw new InvalidOperationException("The parameters are contiguous tensors.");
+            var values = tensor.AsWritableSpan();
+            var step = new T[tensor.Length];
+            ops.MultiplyScalar(gradientValues.AsSpan(k, tensor.Length), learningRate, step);
+            ops.Subtract(values, step, values);
+            k += tensor.Length;
             AiDotNetEngine.Current.InvalidatePersistentTensor(tensor);
         }
     }
