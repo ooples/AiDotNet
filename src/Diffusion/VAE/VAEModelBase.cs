@@ -191,8 +191,8 @@ public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape,
     /// </summary>
     /// <param name="image">The caller's image. It is never written to.</param>
     /// <param name="eagerEncode">The eager encoder body. It must read its input ONLY from its argument, never from
-    /// <paramref name="image"/>: the argument is a host-owned copy, and the compiled plan's input leaf is the tensor the
-    /// trace read.</param>
+    /// <paramref name="image"/>: while tracing, the argument is a host-owned copy, and the compiled plan's input leaf is
+    /// the tensor the trace read.</param>
     /// <remarks>
     /// The plan records the tensor the trace reads as its input buffer, and every later replay copies the new input
     /// into that buffer (<c>SetInputs</c>). Tracing against the caller's own tensor therefore made each later encode at
@@ -202,14 +202,13 @@ public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape,
     protected Tensor<T> EncodeCompiled(Tensor<T> image, Func<Tensor<T>, Tensor<T>> eagerEncode)
         => RunCompiled(_encoderCompileHost, image, eagerEncode);
 
-    // Runs the eager body on the tape, or through the compile host on a host-owned copy of the input.
+    // Runs the eager body on the tape, or through the compile host, whose trace reads a host-owned copy of the input.
     private Tensor<T> RunCompiled(AiDotNet.NeuralNetworks.CompiledModelHost<T> host, Tensor<T> input, Func<Tensor<T>, Tensor<T>> eager)
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
         if (eager is null) throw new ArgumentNullException(nameof(eager));
         if (IsRecordingGradients) return eager(input);
-        var owned = input.Clone();
-        return DetachPlanOutput(host.Predict(owned, _vaeStructureVersion, () => eager(owned)));
+        return DetachPlanOutput(host.Predict(input, _vaeStructureVersion, eager));
     }
 
     private async System.Threading.Tasks.ValueTask<Tensor<T>> RunCompiledAsync(
@@ -221,8 +220,7 @@ public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape,
         if (input is null) throw new ArgumentNullException(nameof(input));
         if (eager is null) throw new ArgumentNullException(nameof(eager));
         if (IsRecordingGradients) return eager(input);
-        var owned = input.Clone();
-        var output = await host.PredictAsync(owned, _vaeStructureVersion, () => eager(owned), cancellationToken).ConfigureAwait(false);
+        var output = await host.PredictAsync(input, _vaeStructureVersion, eager, cancellationToken).ConfigureAwait(false);
         return DetachPlanOutput(output);
     }
 

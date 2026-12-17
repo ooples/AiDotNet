@@ -243,4 +243,57 @@ public class VaeIssue3011Tests
         var decoded = vae.Decode(latent);
         Assert.Equal(new[] { 1, 3, 6, 16, 16 }, decoded.Shape.ToArray());
     }
+
+    /// <summary>
+    /// Follow-up to #3011, at the root: every CompiledModelHost caller that traced a closure over the caller's tensor
+    /// (TextConditioningBase, VAEEncoder/VAEDecoder, the noise predictors, VAEModelBase) made the plan's input leaf the
+    /// caller's tensor, so a replay at the same shape copied the new input into it. The input-taking overloads trace a
+    /// host-owned copy: the caller's tensors are never written, and every replay still reflects its own input.
+    /// </summary>
+    [Fact(Timeout = 120000)]
+    public async Task CompiledModelHost_InputTakingForward_NeverWritesTheCallersTensor()
+    {
+        await Task.Yield();
+        var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+        using var host = new AiDotNet.NeuralNetworks.CompiledModelHost<double>(modelIdentity: nameof(VaeIssue3011Tests));
+        Func<Tensor<double>, Tensor<double>> forward = x => engine.TensorAddScalar(engine.TensorMultiplyScalar(x, 2.0), 1.0);
+        var a = Uniform(11, 2, 8);
+        var b = Uniform(12, 2, 8);
+        var c = Uniform(13, 2, 8);
+        var aCopy = a.Clone();
+        var bCopy = b.Clone();
+
+        var ya = host.Predict(a, 0, forward).Clone();
+        var yb = host.Predict(b, 0, forward).Clone();
+        var yc = host.Predict(c, 0, forward).Clone();
+
+        AssertEqual(aCopy, a, 0.0, "a after later calls");
+        AssertEqual(bCopy, b, 0.0, "b after later calls");
+        AssertEqual(forward(aCopy), ya, 1e-12, "f(a)");
+        AssertEqual(forward(bCopy), yb, 1e-12, "f(b)");
+        AssertEqual(forward(c), yc, 1e-12, "f(c)");
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task CompiledModelHost_MultiInputForward_NeverWritesTheCallersTensors()
+    {
+        await Task.Yield();
+        var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+        using var host = new AiDotNet.NeuralNetworks.CompiledModelHost<double>(modelIdentity: nameof(VaeIssue3011Tests) + ".Multi");
+        Func<System.Collections.Generic.IReadOnlyList<Tensor<double>>, Tensor<double>> forward =
+            x => engine.TensorAdd(engine.TensorMultiplyScalar(x[0], 3.0), x[1]);
+        var a0 = Uniform(21, 2, 8);
+        var a1 = Uniform(22, 2, 8);
+        var b0 = Uniform(23, 2, 8);
+        var b1 = Uniform(24, 2, 8);
+        var a0Copy = a0.Clone();
+        var a1Copy = a1.Clone();
+
+        host.Predict(new[] { a0, a1 }, 0, forward);
+        var yb = host.Predict(new[] { b0, b1 }, 0, forward).Clone();
+
+        AssertEqual(a0Copy, a0, 0.0, "a0 after a later call");
+        AssertEqual(a1Copy, a1, 0.0, "a1 after a later call");
+        AssertEqual(forward(new[] { b0, b1 }), yb, 1e-12, "f(b)");
+    }
 }

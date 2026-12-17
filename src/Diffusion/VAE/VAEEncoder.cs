@@ -410,7 +410,7 @@ public partial class VAEEncoder<T> : LayerBase<T>, IShapeContract
     /// <returns>Concatenated mean and log variance [batch, 2*latentChannels, H/f, W/f].</returns>
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
     {
-        return EnsureCompileHost().Predict(input, _compileStructureVersion, () => ForwardEager(input));
+        return EnsureCompileHost().Predict(input, _compileStructureVersion, ForwardEager);
     }
 
     /// <summary>
@@ -487,7 +487,7 @@ public partial class VAEEncoder<T> : LayerBase<T>, IShapeContract
         System.Threading.CancellationToken cancellationToken = default)
     {
         return EnsureCompileHost().PredictAsync(
-            input, _compileStructureVersion, () => ForwardEager(input), cancellationToken);
+            input, _compileStructureVersion, ForwardEager, cancellationToken);
     }
 
     /// <summary>
