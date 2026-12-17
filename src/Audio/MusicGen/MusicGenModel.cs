@@ -113,8 +113,32 @@ public partial class MusicGenModel<T> : AudioNeuralNetworkBase<T>, IAudioGenerat
         _suppliedOptimizer = optimizer;
         _trainingRandom = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 0);
         base.SampleRate = _options.Codec.SampleRate;
-        InitializeLayers();
+        if (_options.ChromaWindow < 2 || (_options.ChromaWindow & (_options.ChromaWindow - 1)) != 0)
+            throw new ArgumentOutOfRangeException(nameof(options), "The chroma FFT window must be a power of two, at least two.");
+        if (_options.ChromaHop <= 0)
+            throw new ArgumentOutOfRangeException(nameof(options), "The chroma hop must be positive.");
+        // The networks are built, and their weights allocated and initialized, on first use (EnsureBuilt): the
+        // paper-size language model and text encoder hold hundreds of millions of weights, and a caller that only
+        // reads the options or configures the model should not pay for them.
     }
+
+    /// <summary>
+    /// Builds the networks on first use, from the construction seed sequence, so the weights are the ones an
+    /// eager build would have drawn. Idempotent.
+    /// </summary>
+    private void EnsureBuilt()
+    {
+        if (_codec is not null) return;
+        ThrowIfDisposed();
+        BuildFromConstructionSequence(InitializeLayers);
+        InvalidateParameterCountCache();
+    }
+
+    /// <inheritdoc />
+    protected override void EnsureParametersReady() => EnsureBuilt();
+
+    /// <summary>Whether the networks have been built, for tests.</summary>
+    internal bool IsBuiltForTests => _codec is not null;
 
     // ------------------------------------------------------------------ configuration
 
@@ -138,7 +162,14 @@ public partial class MusicGenModel<T> : AudioNeuralNetworkBase<T>, IAudioGenerat
     public new int SampleRate => _options.Codec.SampleRate;
 
     /// <summary>The codec's frames per second (50).</summary>
-    public double FrameRate => (double)SampleRate / _hopLength;
+    public double FrameRate
+    {
+        get
+        {
+            EnsureBuilt();
+            return (double)SampleRate / _hopLength;
+        }
+    }
 
     /// <inheritdoc />
     public double MaxDurationSeconds => _options.DurationSeconds;
@@ -158,7 +189,14 @@ public partial class MusicGenModel<T> : AudioNeuralNetworkBase<T>, IAudioGenerat
     /// <inheritdoc />
     public new bool IsOnnxMode => false;
 
-    private MusicGenCore<T> Core => _core ?? throw new InvalidOperationException("The language model is not built.");
+    private MusicGenCore<T> Core
+    {
+        get
+        {
+            EnsureBuilt();
+            return _core ?? throw new InvalidOperationException("The language model is not built.");
+        }
+    }
 
     /// <summary>The language model, for tests.</summary>
     internal MusicGenCore<T> CoreForTests => Core;
@@ -184,19 +222,38 @@ public partial class MusicGenModel<T> : AudioNeuralNetworkBase<T>, IAudioGenerat
     /// <summary>The prefix of token ids and a melody, for tests.</summary>
     internal Tensor<T> MelodyConditionForTests(Tensor<T>? tokens, Tensor<T>? melody) =>
         Condition(tokens, melody is null ? null : Chroma(melody), false, AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(0));
-    private T5Seq2Seq<T> TextEncoder => _textEncoder ?? throw new InvalidOperationException("The text encoder is not built.");
-    private DenseLayer<T> Projection => _projection ?? throw new InvalidOperationException("The text projection is not built.");
-    private AudioCodecLayer<T> Codec => _codec ?? throw new InvalidOperationException("The codec is not built.");
+    private T5Seq2Seq<T> TextEncoder
+    {
+        get
+        {
+            EnsureBuilt();
+            return _textEncoder ?? throw new InvalidOperationException("The text encoder is not built.");
+        }
+    }
+
+    private DenseLayer<T> Projection
+    {
+        get
+        {
+            EnsureBuilt();
+            return _projection ?? throw new InvalidOperationException("The text projection is not built.");
+        }
+    }
+
+    private AudioCodecLayer<T> Codec
+    {
+        get
+        {
+            EnsureBuilt();
+            return _codec ?? throw new InvalidOperationException("The codec is not built.");
+        }
+    }
 
     /// <inheritdoc />
     protected override void InitializeLayers()
     {
-        if (_core is not null) return;
+        if (_codec is not null) return;
         var o = _options;
-        if (o.ChromaWindow < 2 || (o.ChromaWindow & (o.ChromaWindow - 1)) != 0)
-            throw new ArgumentOutOfRangeException(nameof(o.ChromaWindow), "The chroma FFT window must be a power of two, at least two.");
-        if (o.ChromaHop <= 0)
-            throw new ArgumentOutOfRangeException(nameof(o.ChromaHop), "The chroma hop must be positive.");
         var (d, heads, layers) = Dimensions;
         var initialization = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(Architecture.RandomSeed ?? o.Seed ?? 0);
         _core = new MusicGenCore<T>(Engine, _lmLayers, new MusicGenConfiguration(o.ResolveDelays().Length, o.Codec.CodebookSize, d,
@@ -255,6 +312,7 @@ public partial class MusicGenModel<T> : AudioNeuralNetworkBase<T>, IAudioGenerat
 
     private IEnumerable<LayerBase<T>> TrainableLayers()
     {
+        EnsureBuilt();
         foreach (var layer in _lmLayers) yield return layer;
         if (_projection is not null) yield return _projection;
         if (_melodyProjection is not null) yield return _melodyProjection;
@@ -304,6 +362,7 @@ public partial class MusicGenModel<T> : AudioNeuralNetworkBase<T>, IAudioGenerat
             var oneHot = new Tensor<T>(new[] { frames, MusicGenChroma.Bins });
             for (int f = 0; f < frames; f++)
                 for (int c = 0; c < MusicGenChroma.Bins; c++) oneHot[f, c] = NumOps.FromDouble(chroma[f, c]);
+            EnsureBuilt();
             melody = (_melodyProjection ?? throw new InvalidOperationException("The melody projection is not built.")).Forward(oneHot);
         }
         return Engine.TensorConcatenate(new[] { text, melody }, 0);
