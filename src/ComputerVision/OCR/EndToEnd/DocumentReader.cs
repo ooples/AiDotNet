@@ -389,22 +389,26 @@ public partial class DocumentReader<T> : ModelBase<T, Tensor<T>, Tensor<T>>
         if (words.Count == 0)
             return new Tensor<T>([0, 6]);
 
-        var output = new Tensor<T>([words.Count, 6]);
+        // Text lengths convert to T in one pass; the rest are already T and are laid out row-major.
+        var lengths = new Tensor<double>(words.Select(w => (double)w.Text.Length).ToArray(), [words.Count])
+            .Cast<T>().ToArray();
+        var rows = new T[words.Count * 6];
         for (int i = 0; i < words.Count; i++)
         {
             var word = words[i];
-            output[i, 0] = word.Confidence;
-            output[i, 1] = NumOps.FromDouble(word.Text.Length);
+            int row = i * 6;
+            rows[row] = word.Confidence;
+            rows[row + 1] = lengths[i];
             if (word.Box is not null)
             {
-                output[i, 2] = word.Box.X1;
-                output[i, 3] = word.Box.Y1;
-                output[i, 4] = word.Box.X2;
-                output[i, 5] = word.Box.Y2;
+                rows[row + 2] = word.Box.X1;
+                rows[row + 3] = word.Box.Y1;
+                rows[row + 4] = word.Box.X2;
+                rows[row + 5] = word.Box.Y2;
             }
         }
 
-        return output;
+        return new Tensor<T>(rows, [words.Count, 6]);
     }
 
     /// <summary>

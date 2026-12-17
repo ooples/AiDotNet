@@ -221,8 +221,6 @@ public partial class PointNetPlusPlus<T> : NeuralNetworkBase<T>, IPointCloudMode
     /// <param name="samplingRates">Number of points to sample at each hierarchy level.</param>
     /// <param name="searchRadii">Search radius for finding neighbors at each level.</param>
     /// <param name="mlpDimensions">MLP layer dimensions for each set abstraction level.</param>
-    /// <param name="neighborSamples">Neighbors grouped around each centroid at each level; null uses
-    /// <c>32 * 2^level</c> (32, 64, 128, ...), the reference configuration's progression.</param>
     /// <param name="lossFunction">Optional loss function for training.</param>
     /// <remarks>
     /// <b>For Beginners:</b> Creates a PointNet++ model with hierarchical feature learning.
@@ -253,7 +251,6 @@ public partial class PointNetPlusPlus<T> : NeuralNetworkBase<T>, IPointCloudMode
         int[] samplingRates,
         double[] searchRadii,
         int[][] mlpDimensions,
-        int[]? neighborSamples = null,
         ILossFunction<T>? lossFunction = null)
         : this(new PointNetPlusPlusOptions
         {
@@ -262,8 +259,9 @@ public partial class PointNetPlusPlus<T> : NeuralNetworkBase<T>, IPointCloudMode
             SearchRadii = searchRadii,
             MlpDimensions = mlpDimensions,
             // The options default holds exactly three levels, so a hierarchy of any other depth used to
-            // fail validation ("NeighborSamples must have the same length as SamplingRates").
-            NeighborSamples = neighborSamples ?? DefaultNeighborSamples(samplingRates)
+            // fail validation ("NeighborSamples must have the same length as SamplingRates"). Custom
+            // neighbor counts go through the options constructor (PointNetPlusPlusOptions.NeighborSamples).
+            NeighborSamples = DefaultNeighborSamples(samplingRates)
         },
             lossFunction)
     {

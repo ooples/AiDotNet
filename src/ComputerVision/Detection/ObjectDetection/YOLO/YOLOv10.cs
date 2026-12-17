@@ -277,9 +277,15 @@ public partial class YOLOv10<T> : ObjectDetectorBase<T>, IDetectionTrainingModel
     /// </summary>
     internal List<Detection<T>> SelectGlobalTopK(List<Detection<T>> detections, int maxTotal)
     {
-        return detections
-            .OrderByDescending(d => NumOps.ToDouble(d.Confidence))
-            .Take(Math.Max(0, maxTotal))
+        if (detections.Count == 0 || maxTotal <= 0) return new List<Detection<T>>();
+
+        // One conversion pass for every score, then a stable descending sort (ties keep anchor order).
+        var scores = new Tensor<T>(detections.Select(d => d.Confidence).ToArray(), [detections.Count])
+            .Cast<double>().ToArray();
+        return Enumerable.Range(0, detections.Count)
+            .OrderByDescending(i => scores[i])
+            .Take(maxTotal)
+            .Select(i => detections[i])
             .ToList();
     }
 

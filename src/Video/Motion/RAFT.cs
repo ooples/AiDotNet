@@ -538,18 +538,18 @@ public partial class RAFT<T> : OpticalFlowBase<T>
             double unitY = levelHeight > 1 ? 2.0 / (levelHeight - 1) : 0.0;
 
             // Window offsets in normalized units: [1, window, window, 1], (i, j) -> dy = i - r, dx = j - r.
-            var offsetX = new Tensor<T>([1, window, window, 1]);
-            var offsetY = new Tensor<T>([1, window, window, 1]);
-            var ox = offsetX.Data.Span;
-            var oy = offsetY.Data.Span;
+            var ox = new double[window * window];
+            var oy = new double[window * window];
             for (int i = 0; i < window; i++)
             {
                 for (int j = 0; j < window; j++)
                 {
-                    ox[i * window + j] = NumOps.FromDouble((j - radius) * unitX);
-                    oy[i * window + j] = NumOps.FromDouble((i - radius) * unitY);
+                    ox[i * window + j] = (j - radius) * unitX;
+                    oy[i * window + j] = (i - radius) * unitY;
                 }
             }
+            var offsetX = new Tensor<double>(ox, [1, window, window, 1]).Cast<T>();
+            var offsetY = new Tensor<double>(oy, [1, window, window, 1]).Cast<T>();
 
             var centerX = Engine.TensorAddScalar(Engine.TensorMultiplyScalar(targetX, NumOps.FromDouble(scale * unitX)),
                 NumOps.FromDouble(levelWidth > 1 ? -1.0 : 0.0));
