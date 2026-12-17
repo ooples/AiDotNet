@@ -66,6 +66,32 @@ public class MemoryNetworkSentenceEncodingTests
     }
 
     [Fact]
+    public void StoreFact_BatchTakesDistinctSlots()
+    {
+        // Two one-word facts in one [2, L] batch. Their encodings can have a smaller norm than the untouched slots,
+        // so ranking the slots again after the first write would pick the slot it just filled. Each fact takes its own.
+        var network = NewNetwork();
+        var memoryField = typeof(MemoryNetwork<double>).GetField("_memory",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        Assert.NotNull(memoryField);
+        Matrix<double> Memory() => (Matrix<double>)(memoryField?.GetValue(network) ?? throw new InvalidOperationException("_memory"));
+        var before = Memory().Clone();
+
+        network.StoreFact(new Tensor<double>(new double[] { 5, 0, 0, 0, 6, 0, 0, 0 }, new[] { 2, 4 }));
+
+        var after = Memory();
+        int changedRows = 0;
+        for (int r = 0; r < after.Rows; r++)
+        {
+            bool changed = false;
+            for (int c = 0; c < after.Columns; c++) changed |= Math.Abs(after[r, c] - before[r, c]) > 0;
+            if (changed) changedRows++;
+        }
+
+        Assert.Equal(2, changedRows);
+    }
+
+    [Fact]
     public void FactAndQuestionEncodings_AreOrderFreeSums()
     {
         var a = NewNetwork();

@@ -71,7 +71,7 @@ namespace AiDotNet.NeuralNetworks;
                         + "over the first 5000 steps and is then held constant -- the paper states it "
                         + "observed no improvement from decaying it, so the constant tail is the stated "
                         + "choice rather than an omission.")]
-public partial class FlamingoNeuralNetwork<T> : MultimodalModelLayoutBase<T>, IFlamingoModel<T>
+public partial class FlamingoNeuralNetwork<T> : MultimodalModelLayoutBase<T>, IFlamingoModel<T>, IRecognitionTrainingModel<T>
 {
     private readonly FlamingoOptions _options;
 
@@ -947,20 +947,7 @@ public partial class FlamingoNeuralNetwork<T> : MultimodalModelLayoutBase<T>, IF
                     throw new InvalidOperationException("Generation requires at least one prompt token.");
                 }
                 int seqLen = contextIds.Count;
-                var embeddings = EmbedTextTokens(contextIds);
-
-                var current = embeddings;
-                int gatedAttnIdx = 0;
-                for (int layer = 0; layer < _numLmLayers && layer < _languageModelLayers.Count; layer++)
-                {
-                    if (layer % 4 == 0 && gatedAttnIdx < _gatedCrossAttentionLayers.Count)
-                    {
-                        current = ApplyGatedCrossAttentionDense(gatedAttnIdx, current, combinedImageFeatures);
-                        gatedAttnIdx++;
-                    }
-
-                    current = _languageModelLayers[layer].Forward(current);
-                }
+                var current = LanguageModelStates(contextIds, combinedImageFeatures);
 
                 // A fresh copy of the last position's first _lmHiddenDim features
                 int currentColumns = current.Shape[1];
@@ -1029,6 +1016,102 @@ public partial class FlamingoNeuralNetwork<T> : MultimodalModelLayoutBase<T>, IF
     private Tensor<T> AddTensors(Tensor<T> a, Tensor<T> b)
     {
         return Engine.TensorAdd(a, b);
+    }
+
+    /// <summary>
+    /// The language model's states over <paramref name="tokenIds"/> conditioned on <paramref name="visual"/>: text
+    /// embeddings, then the LM layers with a GATED XATTN-DENSE block before every fourth one (Alayrac et al. 2022,
+    /// Sec. 2.2). Shared by generation and the captioning objective, so training runs the very branch that decodes.
+    /// </summary>
+    private Tensor<T> LanguageModelStates(IReadOnlyList<int> tokenIds, Tensor<T> visual)
+    {
+        var current = EmbedTextTokens(tokenIds);
+        int gatedAttnIdx = 0;
+        for (int layer = 0; layer < _numLmLayers && layer < _languageModelLayers.Count; layer++)
+        {
+            if (layer % 4 == 0 && gatedAttnIdx < _gatedCrossAttentionLayers.Count)
+            {
+                current = ApplyGatedCrossAttentionDense(gatedAttnIdx, current, visual);
+                gatedAttnIdx++;
+            }
+
+            current = _languageModelLayers[layer].Forward(current);
+        }
+
+        return current;
+    }
+
+    /// <summary>
+    /// Trains the image-conditioned language model on image/caption pairs: Flamingo's objective (Alayrac et al.
+    /// 2022, Sec. 3), the next-token cross-entropy of each caption given the image, through the same perceiver,
+    /// gated cross-attention, language-model layers and output projection that generation runs. The tanh gates
+    /// start at 0 and open only through this objective; the perceiver-feature objective of
+    /// <see cref="ForwardForTraining"/> never reaches them.
+    /// </summary>
+    /// <param name="images">The images, <c>[batch, channels, height, width]</c> or one <c>[channels, height, width]</c>.</param>
+    /// <param name="transcriptions">One caption per image.</param>
+    public void TrainRecognition(Tensor<T> images, IReadOnlyList<string> transcriptions)
+    {
+        if (images is null) throw new ArgumentNullException(nameof(images));
+        if (transcriptions is null) throw new ArgumentNullException(nameof(transcriptions));
+        int batch = images.Rank == 4 ? images.Shape[0] : 1;
+        if (transcriptions.Count != batch)
+            throw new ArgumentException($"{transcriptions.Count} captions for a batch of {batch} images.", nameof(transcriptions));
+        var outputProjection = _outputProjection
+            ?? throw new InvalidOperationException("Output projection must be initialized before Flamingo can train on captions.");
+
+        EnsureLayerRandomSeedsWired();
+        var optimizer = ResolveCustomStepOptimizer(null);
+        bool wasTraining = IsTrainingMode;
+        SetTrainingMode(true);
+        try
+        {
+            for (int b = 0; b < batch; b++)
+            {
+                var image = images.Rank == 4
+                    ? Engine.Reshape(Engine.TensorSlice(images, [b, 0, 0, 0], [1, images.Shape[1], images.Shape[2], images.Shape[3]]),
+                        [images.Shape[1], images.Shape[2], images.Shape[3]])
+                    : images;
+                var ids = _tokenizer.Encode(transcriptions[b] ?? throw new ArgumentException("Captions cannot be null.", nameof(transcriptions)),
+                    new AiDotNet.Tokenization.Models.EncodingOptions { MaxLength = _maxSequenceLength, Truncation = true, AddSpecialTokens = true }).TokenIds;
+                if (ids.Count < 2)
+                    throw new ArgumentException($"Caption {b} encodes to fewer than two tokens; there is no next token to predict.", nameof(transcriptions));
+
+                var parameters = AiDotNet.Training.TapeTrainingStep<T>.CollectParameters(Layers);
+                LastLoss = AiDotNet.Training.TapeTrainingStepper<T>.EagerObjectiveStep(
+                    parameters, () => CaptionLoss(image, ids, outputProjection), optimizer);
+            }
+        }
+        finally
+        {
+            SetTrainingMode(wasTraining);
+        }
+    }
+
+    /// <summary>Mean next-token cross entropy of <paramref name="ids"/> given the image, teacher-forced.</summary>
+    private Tensor<T> CaptionLoss(Tensor<T> image, IReadOnlyList<int> ids, ILayer<T> outputProjection)
+    {
+        var visual = ExtractPerceiverFeatures(image);
+        int steps = ids.Count - 1;
+        var context = new List<int>(steps);
+        for (int i = 0; i < steps; i++) context.Add(ids[i]);
+
+        var states = LanguageModelStates(context, visual);
+        var hidden = states.Shape[1] == _lmHiddenDim ? states : Engine.TensorNarrow(states, 1, 0, _lmHiddenDim);
+        var logits = outputProjection.Forward(hidden);                                  // [steps, vocab]
+        int vocab = logits.Shape[1];
+        var next = new int[steps];
+        for (int i = 0; i < steps; i++)
+        {
+            next[i] = ids[i + 1];
+            if (next[i] < 0 || next[i] >= vocab)
+                throw new ArgumentException($"Token id {next[i]} is outside the output vocabulary ({vocab}).");
+        }
+
+        var targets = Engine.TensorOneHot<T>(new Tensor<int>(next, [steps]), vocab);
+        var logLikelihood = Engine.ReduceSum(
+            Engine.TensorMultiply(targets, Engine.TensorLogSoftmax(logits, 1)), new[] { 0, 1 }, keepDims: false);
+        return Engine.TensorMultiplyScalar(logLikelihood, NumOps.FromDouble(-1.0 / steps));
     }
 
     /// <summary>

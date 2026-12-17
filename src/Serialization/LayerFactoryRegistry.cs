@@ -169,22 +169,10 @@ public static class LayerFactoryRegistry<T>
                     continue;
                 }
 
-                if (state.Has(name))
+                if (state.Has(name) && TryRead(state, name, p.ParameterType, out var value))
                 {
-                    if (TryRead(state, name, p.ParameterType, out var value))
-                    {
-                        args[i] = value;
-                        continue;
-                    }
-
-                    // A saved scalar that does not parse is corrupt metadata, not an absent value:
-                    // substituting the signature default would rebuild a different layer (e.g. a
-                    // malformed sliding-window size silently becoming 0 = full attention).
-                    if (IsScalarStateType(p.ParameterType))
-                    {
-                        usable = false;
-                        continue;
-                    }
+                    args[i] = value;
+                    continue;
                 }
 
                 // An absent optional argument takes the default its signature declares, never
@@ -209,12 +197,6 @@ public static class LayerFactoryRegistry<T>
         }
 
         return false;
-    }
-
-    private static bool IsScalarStateType(Type target)
-    {
-        var type = Nullable.GetUnderlyingType(target) ?? target;
-        return type.IsPrimitive || type.IsEnum || type == typeof(string) || type == typeof(decimal);
     }
 
     private static bool IsActivation(Type type)

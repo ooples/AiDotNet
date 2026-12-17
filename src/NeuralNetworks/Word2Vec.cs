@@ -127,11 +127,6 @@ namespace AiDotNet.NeuralNetworks
         private int _maxTokens;
 
         /// <summary>
-        /// The loss function used to measure how well the model is learning.
-        /// </summary>
-        private ILossFunction<T> _lossFunction;
-
-        /// <summary>
         /// The optimization algorithm used to update the model's parameters.
         /// </summary>
         private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
@@ -202,7 +197,6 @@ namespace AiDotNet.NeuralNetworks
             _windowSize = _options.WindowSize;
             _maxTokens = _options.MaxSequenceLength;
             _type = _options.Type;
-            _lossFunction = lossFunction ?? new CategoricalCrossEntropyLoss<T>();
             // Mikolov et al. 2013 (the Word2Vec paper) explicitly use stochastic
             // gradient descent with an initial learning rate of 0.025 (linear
             // decay) — NOT Adam, and the paper does NOT prescribe global-norm
@@ -359,9 +353,8 @@ namespace AiDotNet.NeuralNetworks
         }
 
         /// <summary>
-        /// The step's data. Skip-gram: the distinct center ids <c>[U]</c> and their context distributions <c>[U, V]</c>,
-        /// each row the center's context counts scaled by <c>U / P</c> so the mean over rows of the cross-entropy equals
-        /// the mean over the <c>P</c> pairs. CBOW: the context ids <c>[P, 2W]</c> (padded with id 0), the averaging
+        /// The step's data. Skip-gram: the center id of each of the <c>P</c> (center, context) pairs <c>[P]</c> and the
+        /// one-hot contexts <c>[P, V]</c>. CBOW: the context ids <c>[P, 2W]</c> (padded with id 0), the averaging
         /// weights <c>[P, 2W, E]</c> (<c>1 / count</c> on a real context word, 0 on padding) and the one-hot centers <c>[P, V]</c>.
         /// </summary>
         private Tensor<T>[] BuildObjectiveData(Tensor<T> input)
@@ -425,11 +418,11 @@ namespace AiDotNet.NeuralNetworks
                 };
             }
 
-            // Skip-gram: count every (center, context) pair, grouped by center.
-            var rowOf = new Dictionary<int, int>();
-            var rowCenters = new List<int>();
-            var counts = new List<Dictionary<int, int>>();
-            long pairs = 0;
+            // Skip-gram: one one-hot row per (center, context) pair, so the loss's mean weighs every pair equally. Grouping
+            // the pairs by center (one row of context counts per center) is exact only for a loss linear in its target:
+            // label smoothing, for one, adds its term once per row, which would weigh distinct centers equally instead.
+            var pairCenters = new List<int>();
+            var pairContexts = new List<int>();
             foreach (var sentence in sentences)
             {
                 for (int t = 0; t < sentence.Length; t++)
@@ -438,41 +431,26 @@ namespace AiDotNet.NeuralNetworks
                     for (int c = lo; c <= hi; c++)
                     {
                         if (c == t) continue;
-                        if (!rowOf.TryGetValue(sentence[t], out int row))
-                        {
-                            row = rowCenters.Count;
-                            rowOf[sentence[t]] = row;
-                            rowCenters.Add(sentence[t]);
-                            counts.Add(new Dictionary<int, int>());
-                        }
-
-                        counts[row].TryGetValue(sentence[c], out int n);
-                        counts[row][sentence[c]] = n + 1;
-                        pairs++;
+                        pairCenters.Add(sentence[t]);
+                        pairContexts.Add(sentence[c]);
                     }
                 }
             }
 
-            if (pairs == 0)
+            int pairCount = pairCenters.Count;
+            if (pairCount == 0)
                 throw new ArgumentException("Word2Vec needs a sentence of at least two tokens to form a context window.", nameof(input));
-
-            int rows = rowCenters.Count;
-            double scale = (double)rows / pairs;
-            var distribution = new double[rows * _vocabSize];
-            for (int r = 0; r < rows; r++)
-            {
-                foreach (var entry in counts[r])
-                    distribution[r * _vocabSize + entry.Key] = entry.Value * scale;
-            }
-
+            var oneHotContexts = new double[pairCount * _vocabSize];
+            for (int p = 0; p < pairCount; p++)
+                oneHotContexts[p * _vocabSize + pairContexts[p]] = 1.0;
             return new[]
             {
-                new Tensor<int>(rowCenters.ToArray(), [rows]).Cast<T>(),
-                new Tensor<double>(distribution, [rows, _vocabSize]).Cast<T>(),
+                new Tensor<int>(pairCenters.ToArray(), [pairCount]).Cast<T>(),
+                new Tensor<double>(oneHotContexts, [pairCount, _vocabSize]).Cast<T>(),
             };
         }
 
-        /// <summary>The cross-entropy of the vocabulary softmax on <see cref="BuildObjectiveData"/>'s data.</summary>
+        /// <summary>The configured loss of the vocabulary softmax on <see cref="BuildObjectiveData"/>'s data.</summary>
         private Tensor<T> ObjectiveLoss(IReadOnlyList<Tensor<T>> data)
         {
             Tensor<T> hidden;
@@ -491,9 +469,11 @@ namespace AiDotNet.NeuralNetworks
             for (int i = 1; i < Layers.Count; i++)
                 probabilities = Layers[i].Forward(probabilities);
 
-            if (_lossFunction is not LossFunctionBase<T> loss)
+            // The loss selected through the facade (ConfigureLossFunction / SetLossFunction) or the constructor.
+            var configured = DefaultLossFunction;
+            if (configured is not LossFunctionBase<T> loss)
                 throw new NotSupportedException(
-                    $"Word2Vec trains through a tape loss; {_lossFunction.GetType().Name} does not derive from LossFunctionBase<T>.");
+                    $"Word2Vec trains through a tape loss; {configured.GetType().Name} does not derive from LossFunctionBase<T>.");
             return loss.ComputeTapeLoss(probabilities, data[data.Count - 1]);
         }
 

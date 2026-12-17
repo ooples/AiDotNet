@@ -7549,32 +7549,48 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// Sets <see cref="TrainingSetExamples"/> until the returned scope is disposed. <paramref name="fit"/> identifies
     /// the fit (the same object for every batch of one fit), so the data-parallel total is summed once per fit.
     /// </summary>
-    internal static IDisposable ScopeTrainingSetExamples(int? examples, object? fit = null)
+    internal static IDisposable ScopeTrainingSetExamples(int? examples, object? fit = null, object? input = null)
     {
-        var previous = (s_trainingSetExamples, s_trainingSetFit);
+        var previous = (s_trainingSetExamples, s_trainingSetFit, s_trainingSetInput);
         if (examples is > 0)
         {
             s_trainingSetExamples = examples;
             s_trainingSetFit = fit;
+            s_trainingSetInput = input;
         }
 
-        return new TrainingSetExamplesScope(previous.s_trainingSetExamples, previous.s_trainingSetFit);
+        return new TrainingSetExamplesScope(previous.s_trainingSetExamples, previous.s_trainingSetFit, previous.s_trainingSetInput);
     }
+
+    // The inputs of the training set the current fit draws its batches from; see TrainingSetInput.
+    [ThreadStatic]
+    private static object? s_trainingSetInput;
+
+    /// <summary>
+    /// The inputs of the training set the current fit draws its batches from (the optimizer's or the facade loop's
+    /// whole <c>X</c>), set around each batch step; null outside such a fit. A model whose objective is defined over
+    /// the whole training set rather than over a batch -- GloVe's corpus co-occurrence counts, a Hopfield network's
+    /// Hebbian sums over every stored pattern -- reads it so its result does not depend on the batch size.
+    /// </summary>
+    internal static object? TrainingSetInput => s_trainingSetInput;
 
     private sealed class TrainingSetExamplesScope : IDisposable
     {
         private readonly int? _previous;
         private readonly object? _previousFit;
-        public TrainingSetExamplesScope(int? previous, object? previousFit)
+        private readonly object? _previousInput;
+        public TrainingSetExamplesScope(int? previous, object? previousFit, object? previousInput)
         {
             _previous = previous;
             _previousFit = previousFit;
+            _previousInput = previousInput;
         }
 
         public void Dispose()
         {
             s_trainingSetExamples = _previous;
             s_trainingSetFit = _previousFit;
+            s_trainingSetInput = _previousInput;
         }
     }
 
@@ -15795,12 +15811,19 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 Guard.NotNull(objective);
                 var owner = objective.Network ?? this;
                 T loss = default!;
+                // The caller's optimizer (TryTrainStepWithOptimizer) outranks every configured one on this network; an
+                // objective another network owns (a GAN's generator and discriminator) resolves its optimizer on that
+                // owner, so the override is scoped there too for the objective's step, and restored after it.
+                var ownerPrevious = owner._externalStepOptimizer;
+                bool scopeOwner = !ReferenceEquals(owner, this) && _externalStepOptimizer is not null;
+                if (scopeOwner) owner._externalStepOptimizer = _externalStepOptimizer;
                 try
                 {
                     owner.RunWithOptimizerStepHooks(() => loss = owner.TrainDeclaredObjective(objective));
                 }
                 finally
                 {
+                    if (scopeOwner) owner._externalStepOptimizer = ownerPrevious;
                     objective.AfterStep?.Invoke();
                 }
 

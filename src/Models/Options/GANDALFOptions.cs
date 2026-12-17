@@ -130,9 +130,17 @@ public class GANDALFOptions<T> : RiskModelOptions<T>
     // GandalfGFLULayer always gates. Neither has an ungated path, and adding one would produce a
     // model that is not GANDALF while appearing to be one.
 
-    // InitScale was declared here with a remark about scaling split and leaf initialization, but the GFLU backbone
-    // (GandalfGFLULayer) has no such parameters and never read it. The reference GANDALF (pytorch_tabular GFLUs)
-    // uses the default nn.Linear initialization with no gain option, so the option is deleted rather than wired.
+    /// <summary>
+    /// Gets or sets the gain on the standard linear-layer initialization of the tree parameters.
+    /// </summary>
+    /// <value>The gain, defaulting to 1.0 (the standard initialization).</value>
+    /// <remarks>
+    /// Split weights and biases are drawn from U(-g/sqrt(numFeatures), g/sqrt(numFeatures)) and leaf values from
+    /// U(-g/sqrt(numLeaves), g/sqrt(numLeaves)), the default <c>torch.nn.Linear</c> initialization the reference
+    /// GANDALF (pytorch_tabular) uses for its layers, with g = InitScale. A gain far below 1 (the old 0.01) leaves
+    /// every split near 0.5 and every leaf near 0, so the gradients reaching the splits vanish and nothing trains.
+    /// </remarks>
+    public double InitScale { get; set; } = 1.0;
 
     /// <summary>
     /// Gets or sets the weight decay for regularization.

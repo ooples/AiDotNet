@@ -100,6 +100,18 @@ public class SuperLearnerTests : RegressionModelTestBase
     // Stratification on binned targets as scikit-learn's StratifiedKFold over the labels "rank // NumFolds": every
     // consecutive block of NumFolds samples in target order lands in NumFolds distinct folds (sl_ref.py checks the
     // same property for StratifiedKFold on this target).
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(1, true)]
+    [InlineData(-3, false)]
+    public void GenerateFoldIndices_RejectsFewerThanTwoFolds(int numFolds, bool stratified)
+    {
+        var learner = new SuperLearner<double>(
+            new IFullModel<double, Matrix<double>, Vector<double>>[] { new RidgeRegression<double>() },
+            new SuperLearnerOptions { NumFolds = numFolds, UseStratifiedFolds = stratified, Seed = 0 });
+        Assert.Throws<InvalidOperationException>(() => learner.GenerateFoldIndices(new Vector<double>(new[] { 1.0, 2.0, 3.0 })));
+    }
+
     [Fact]
     public void UseStratifiedFolds_DealsEachTargetBinAcrossAllFolds()
     {

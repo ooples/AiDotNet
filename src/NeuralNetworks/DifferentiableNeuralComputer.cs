@@ -390,6 +390,23 @@ public partial class DifferentiableNeuralComputer<T> : SequenceModelLayoutBase<T
     private Tensor<T>? _controllerCell;
 
     /// <summary>
+    /// True while a multi-step training sequence runs: the carried state (controller hidden and cell, memory, read
+    /// vectors) then stays on the tape across the sequence's timesteps, so a loss on a later output backpropagates
+    /// through time to earlier steps (Graves et al. 2016 train the DNC by BPTT over each sequence). Between
+    /// independent sequences the state is reset, which is where the graph is cut.
+    /// </summary>
+    [Scratch]
+    private bool _connectSequenceState;
+
+    /// <summary>The tape-connected memory M_t carried to the next step of a training sequence.</summary>
+    [Scratch]
+    private Tensor<T>? _carriedMemory;
+
+    /// <summary>The tape-connected read vectors [1, R*W] carried to the next step of a training sequence.</summary>
+    [Scratch]
+    private Tensor<T>? _carriedReadVectors;
+
+    /// <summary>
     /// Whether InitializeLayers built the DEFAULT recurrent controller, and therefore whether the
     /// first layer's output is this model's LSTM gate block.
     /// </summary>
@@ -928,7 +945,9 @@ public partial class DifferentiableNeuralComputer<T> : SequenceModelLayoutBase<T
     private Tensor<T> ForwardBatched(Tensor<T> input, bool isTraining)
     {
         int expectedWidth = Architecture.CalculatedInputSize;
-        if (expectedWidth <= 0 || input.Length == expectedWidth || _suppressMemoryReset)
+        // The single-example shortcut covers [features] and [1, features] only: an explicit sequence tensor such as
+        // [1, 1, features] takes the batched path below, which restores its [batch, steps, outputSize] shape.
+        if (expectedWidth <= 0 || _suppressMemoryReset || (input.Length == expectedWidth && input.Rank <= 2))
         {
             // A single example, or one timestep of a sequence ProcessSequence is carrying.
             if (expectedWidth > 0 && input.Length != expectedWidth)
@@ -941,7 +960,9 @@ public partial class DifferentiableNeuralComputer<T> : SequenceModelLayoutBase<T
         // The trailing axes that hold one example's features; the leading axes index examples (and steps).
         int exampleAxes = 0;
         long trailing = 1;
-        for (int axis = input.Rank - 1; axis >= 0 && trailing < expectedWidth; axis--)
+        // At least one trailing axis is always the feature axis: with one feature per timestep the product already
+        // equals the width before any axis is taken, which left [batch, steps, 1] with three leading axes.
+        for (int axis = input.Rank - 1; axis >= 0 && (exampleAxes == 0 || trailing < expectedWidth); axis--)
         {
             trailing *= input.Shape[axis];
             exampleAxes++;
@@ -973,6 +994,7 @@ public partial class DifferentiableNeuralComputer<T> : SequenceModelLayoutBase<T
                 }
 
                 _suppressMemoryReset = true;
+                _connectSequenceState = isTraining && steps > 1;
 
                 var stepOutputs = new Tensor<T>[steps];
                 for (int t = 0; t < steps; t++)
@@ -983,6 +1005,7 @@ public partial class DifferentiableNeuralComputer<T> : SequenceModelLayoutBase<T
                 }
 
                 _suppressMemoryReset = previousSuppress;
+                _connectSequenceState = false;
                 var sequence = steps == 1 ? stepOutputs[0] : Engine.TensorConcatenate(stepOutputs, axis: 0);
                 sequenceOutputs[b] = leadingAxes == 2
                     ? Engine.Reshape(sequence, [1, steps, sequence.Shape[sequence.Rank - 1]])
@@ -992,6 +1015,9 @@ public partial class DifferentiableNeuralComputer<T> : SequenceModelLayoutBase<T
         finally
         {
             _suppressMemoryReset = previousSuppress;
+            _connectSequenceState = false;
+            _carriedMemory = null;
+            _carriedReadVectors = null;
         }
 
         return batchSize == 1 ? sequenceOutputs[0] : Engine.TensorConcatenate(sequenceOutputs, axis: 0);
@@ -1261,7 +1287,9 @@ public partial class DifferentiableNeuralComputer<T> : SequenceModelLayoutBase<T
         int modesBase = readOff + r * (w + 1);
 
         // Carried memory state M_{t-1} as a tape leaf (detached values from the previous step / reset).
-        Tensor<T> memory = MemoryToLeaf();                                            // [N,W]
+        Tensor<T> memory = _connectSequenceState && _carriedMemory is not null
+            ? _carriedMemory                                                          // BPTT within a training sequence
+            : MemoryToLeaf();                                                         // [N,W]
 
         // ---- write addressing: usage → allocation (detached bookkeeping, Graves §2.1.1–2.1.2) ----
         // Retention ψ_t = ∏_i (1 − f^i_t w^{r,i}_{t-1});  u_t = (u_{t-1} + w^w_{t-1} − u_{t-1}∘w^w_{t-1}) ∘ ψ_t.
@@ -1364,7 +1392,14 @@ public partial class DifferentiableNeuralComputer<T> : SequenceModelLayoutBase<T
         MirrorMemoryState(memoryAfter, usage, wwNew, precNew, linkNew, readWeightVals);
         UpdateReadVectorState(readVecs);
 
-        return r == 1 ? readVecs[0] : Engine.TensorConcatenate(readVecs.ToArray(), axis: 1); // [1, R*W]
+        var readVectors = r == 1 ? readVecs[0] : Engine.TensorConcatenate(readVecs.ToArray(), axis: 1); // [1, R*W]
+        if (_connectSequenceState)
+        {
+            _carriedMemory = memoryAfter;
+            _carriedReadVectors = readVectors;
+        }
+
+        return readVectors;
     }
 
     /// <summary>
@@ -1555,7 +1590,13 @@ public partial class DifferentiableNeuralComputer<T> : SequenceModelLayoutBase<T
         // the previous step's graph alive through this concat, so a sequence would accumulate one
         // graph per timestep and backpropagate through all of them while the cell half stopped at
         // one step -- neither truncated recurrence nor full BPTT, and unbounded in memory.
-        var previousHidden = Engine.StopGradient(_controllerHidden ?? ZeroControllerState());
+        // Within a multi-step training sequence both halves stay attached instead (full BPTT over the sequence).
+        var carriedHidden = _controllerHidden ?? ZeroControllerState();
+        var previousHidden = _connectSequenceState ? carriedHidden : Engine.StopGradient(carriedHidden);
+        if (_connectSequenceState && _carriedReadVectors is not null && _carriedReadVectors.Length == readVecLen)
+        {
+            readVecTensor = Engine.Reshape(_carriedReadVectors, [1, readVecLen]);
+        }
 
         return Engine.TensorConcatenate(new[] { inputFlat, readVecTensor, previousHidden }, axis: 1);
     }
@@ -1625,7 +1666,8 @@ public partial class DifferentiableNeuralComputer<T> : SequenceModelLayoutBase<T
     /// </remarks>
     private Tensor<T> ApplyControllerCell(Tensor<T> gates)
     {
-        Tensor<T> previousCell = Engine.StopGradient(_controllerCell ?? ZeroControllerState());
+        var carriedCell = _controllerCell ?? ZeroControllerState();
+        Tensor<T> previousCell = _connectSequenceState ? carriedCell : Engine.StopGradient(carriedCell);
         Tensor<T> hidden = LstmGateDispatch<T>.Forward(Engine, gates, previousCell, out var cell);
 
         _controllerCell = cell;
@@ -1786,6 +1828,8 @@ public partial class DifferentiableNeuralComputer<T> : SequenceModelLayoutBase<T
 
         // Reset read vectors
         _readVectors.Clear();
+        _carriedMemory = null;
+        _carriedReadVectors = null;
     }
 
     /// <summary>

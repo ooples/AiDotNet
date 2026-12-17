@@ -825,13 +825,20 @@ public partial class MemoryNetwork<T> : SequenceModelLayoutBase<T>
         // One memory vector per fact: the bag-of-words sum of the fact's token embeddings. A [B, L] batch stores B facts.
         Tensor<T> encoded = EncodeSentence(fact, firstMemoryLayer);
         int count = Math.Min(_embeddingSize, encoded.Shape[1]);
+
+        // The slots are ranked once, before any write, from least to most used: usage is each memory row's squared L2
+        // norm, first on ties. The batch's facts take the slots in that order, each slot once, so a fact cannot land
+        // on a slot an earlier fact of the same batch just filled (a fact with a small norm would otherwise remain
+        // the least used row and be overwritten). Only a batch larger than the memory wraps around the ranking.
+        var memory = Tensor<T>.FromMatrix(_memory);
+        var usage = Engine.ReduceSum(Engine.TensorMultiply(memory, memory), new[] { 1 }, false).Cast<double>().ToArray();
+        var slotOrder = Enumerable.Range(0, usage.Length).OrderBy(slot => usage[slot]).ToArray();
+        if (slotOrder.Length == 0)
+            throw new InvalidOperationException("The memory has no slots to store a fact in.");
         for (int row = 0; row < encoded.Shape[0]; row++)
         {
-            // Write it to the least used slot: usage is each memory row's squared L2 norm (first on ties).
-            var memory = Tensor<T>.FromMatrix(_memory);
-            var usage = Engine.ReduceSum(Engine.TensorMultiply(memory, memory), new[] { 1 }, false);
-            int leastUsedSlot = Engine.TensorArgMin(usage, 0).ToArray()[0];
-            WriteMemoryRow(leastUsedSlot, Engine.TensorSlice(encoded, new[] { row, 0 }, new[] { 1, encoded.Shape[1] }),
+            WriteMemoryRow(slotOrder[row % slotOrder.Length],
+                Engine.TensorSlice(encoded, new[] { row, 0 }, new[] { 1, encoded.Shape[1] }),
                 NumOps.Zero, NumOps.One, count);
         }
     }

@@ -228,6 +228,8 @@ namespace AiDotNet.NeuralNetworks
             _vocabSize = _options.VocabSize;
             _embeddingDimension = _options.EmbeddingDimension;
             _maxTokens = _options.MaxSequenceLength;
+            if (lossFunction is not null && lossFunction is not MeanSquaredErrorLoss<T>)
+                throw new ArgumentException(UnsupportedLossMessage(lossFunction), nameof(lossFunction));
             _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
             // Paper-faithful default: Pennington et al. 2014, Section 4.4
             // ("Model Analysis: Vector Length and Context Size") — "we use
@@ -371,6 +373,20 @@ namespace AiDotNet.NeuralNetworks
             };
         }
 
+        /// <summary>
+        /// GloVe's objective is fixed: Eq. 8, a weighted least-squares regression on log co-occurrence counts. Only the
+        /// squared-error loss describes it; any other loss would be accepted and then ignored by the training step.
+        /// </summary>
+        protected override void ValidateLossFunctionOverride(ILossFunction<T> lossFunction)
+        {
+            if (lossFunction is not MeanSquaredErrorLoss<T>)
+                throw new ArgumentException(UnsupportedLossMessage(lossFunction), nameof(lossFunction));
+        }
+
+        private static string UnsupportedLossMessage(ILossFunction<T> lossFunction)
+            => $"GloVe trains on its weighted least-squares objective (Pennington et al. 2014, Eq. 8); "
+               + $"{lossFunction.GetType().Name} cannot replace it. Use MeanSquaredErrorLoss or no loss.";
+
         TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.SelfSupervised;
 
         Tensor<T> ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
@@ -387,7 +403,52 @@ namespace AiDotNet.NeuralNetworks
         /// </summary>
         private Tensor<T>[] BuildCooccurrenceData(Tensor<T> input)
         {
-            var sentences = WordEmbeddingCorpus.ReadSentences(input, _vocabSize, nameof(input));
+            var counts = CountCooccurrences(WordEmbeddingCorpus.ReadSentences(input, _vocabSize, nameof(input)));
+
+            // Eq. 8 regresses on the corpus counts X_ij. When the optimizer (or the facade's training loop) hands this
+            // step a batch of the corpus's sentences, the batch's own counts are partial: two copies of a sentence
+            // split across batches would each count X_ij = 1 where the corpus has 2. The pairs this batch contains
+            // are therefore fitted with their corpus-wide counts, so the objective does not change with the batch size.
+            if (NeuralNetworkBase<T>.TrainingSetInput is Tensor<T> corpus && !ReferenceEquals(corpus, input))
+            {
+                var global = CorpusCounts(corpus);
+                var batchPairs = new List<long>(counts.Keys);
+                foreach (long key in batchPairs)
+                {
+                    if (global.TryGetValue(key, out double corpusCount)) counts[key] = corpusCount;
+                }
+            }
+
+            return CooccurrenceTensors(counts, nameof(input));
+        }
+
+        // The corpus-wide counts of the training set the current fit batches, computed once per corpus.
+        [AiDotNet.Attributes.Scratch]
+        private WeakReference<Tensor<T>>? _countedCorpus;
+
+        [AiDotNet.Attributes.Scratch]
+        private SortedDictionary<long, double>? _corpusCounts;
+
+        private SortedDictionary<long, double> CorpusCounts(Tensor<T> corpus)
+        {
+            if (_corpusCounts is not null && _countedCorpus is not null
+                && _countedCorpus.TryGetTarget(out var counted) && ReferenceEquals(counted, corpus))
+            {
+                return _corpusCounts;
+            }
+
+            var counts = CountCooccurrences(WordEmbeddingCorpus.ReadSentences(corpus, _vocabSize, "corpus"));
+            _countedCorpus = new WeakReference<Tensor<T>>(corpus);
+            _corpusCounts = counts;
+            return counts;
+        }
+
+        /// <summary>
+        /// The co-occurrence counts of <paramref name="sentences"/>, keyed by <c>i * vocab + j</c>: each pair of words
+        /// <c>d ≤ WindowSize</c> positions apart adds <c>1/d</c> to both <c>X_ij</c> and <c>X_ji</c>.
+        /// </summary>
+        private SortedDictionary<long, double> CountCooccurrences(int[][] sentences)
+        {
             int window = _options.WindowSize;
             var counts = new SortedDictionary<long, double>();
             foreach (var sentence in sentences)
@@ -407,9 +468,15 @@ namespace AiDotNet.NeuralNetworks
                 }
             }
 
+            return counts;
+        }
+
+        /// <summary>The nonzero entries of <paramref name="counts"/> as Eq. 8's aligned tensors.</summary>
+        private Tensor<T>[] CooccurrenceTensors(SortedDictionary<long, double> counts, string paramName)
+        {
             int n = counts.Count;
             if (n == 0)
-                throw new ArgumentException("GloVe needs a sentence of at least two tokens to count a co-occurrence.", nameof(input));
+                throw new ArgumentException("GloVe needs a sentence of at least two tokens to count a co-occurrence.", paramName);
 
             var words = new int[n];
             var contexts = new int[n];

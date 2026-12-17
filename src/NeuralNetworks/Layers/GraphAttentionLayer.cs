@@ -394,10 +394,16 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
         Tensor<T> activatedOutput;
 
         // Attention dropout (Velickovic et al. 2018 §3.3) acts on the normalized coefficients. The edge-list kernel
-        // has no dropout, so a training forward with dropout takes the masked/CSR attention below over the adjacency
-        // the edge list defines - the same coefficients, dropout included, as the dense-adjacency path.
+        // has no dropout, so a training forward with dropout computes the same per-edge attention with Engine ops
+        // over the edge list (EdgeListAttentionWithDropout): O(edges * heads) memory, never an [N, N] adjacency, and
+        // each listed edge - a repeated pair included - is its own softmax term, exactly as in the kernel.
         bool edgeListDropout = _useSparseAggregation && _edgeSourceIndices != null && _edgeTargetIndices != null
             && _dropoutRate > 0.0 && IsTrainingMode;
+        if (edgeListDropout)
+        {
+            var edgeOutput = EdgeListAttentionWithDropout(processInput, effectiveWeights, batchSize, numNodes);
+            return RestoreDenseOutputRank(ApplyActivation(edgeOutput), rank, numNodes);
+        }
 
         if (_useSparseAggregation && _edgeSourceIndices != null && _edgeTargetIndices != null && !edgeListDropout)
         {
@@ -467,7 +473,7 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
         // softmax over neighbours; dropout on the normalized coefficients, §3.3) but expresses
         // every step with Engine ops that reference the ACTUAL parameter tensors, so autodiff
         // derives exact gradients for _weights, _attentionWeights and _bias.
-        var adjacency = edgeListDropout ? EdgeListAdjacency(numNodes) : _adjacencyMatrix;
+        var adjacency = _adjacencyMatrix;
         bool adjacency2D = (adjacency ?? throw new InvalidOperationException("adjacency is null where it is required.")).Shape.Length == 2;
         T maskNegInf = NumOps.FromDouble(-1e9);
 
@@ -634,57 +640,103 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
     private int _csrGraphSourceVersion;
 
     /// <summary>
-    /// The nonzero pattern of <paramref name="adjacency"/> for the sparse attention kernel, or null when some node has
-    /// no edge (the dense path, which zeroes an isolated node's aggregation, handles that graph).
+    /// GAT attention over the edge list with dropout on the normalized coefficients, <c>[batch, nodes, combined]</c>
+    /// before the activation: per edge <c>(source j, target i)</c>, <c>e = LeakyReLU(a_self·Wh_i + a_neigh·Wh_j)</c>,
+    /// a softmax over the target's incoming edges, inverted dropout on each coefficient, and a scatter-add of the
+    /// weighted source features. Every listed edge is its own term (a repeated pair counts once per copy, as in the
+    /// sparse kernel), and the work and memory are O(edges * heads * features), never O(nodes^2).
     /// </summary>
-    // The [nodes, nodes] adjacency an edge list defines (adjacency[target, source] != 0), rebuilt only when the edge
-    // list or the node count changes.
-    [Scratch]
-    private Tensor<T>? _edgeListAdjacency;
-    [Scratch]
-    private Tensor<int>? _edgeListAdjacencySource;
-    [Scratch]
-    private Tensor<int>? _edgeListAdjacencyTarget;
-    private int _edgeListAdjacencyVersion;
-
-    /// <summary>The dense adjacency of the edge list: edge (source j, target i) is entry [i, j].</summary>
-    private Tensor<T> EdgeListAdjacency(int numNodes)
+    private Tensor<T> EdgeListAttentionWithDropout(Tensor<T> processInput, Tensor<T> effectiveWeights, int batchSize, int numNodes)
     {
         var sources = _edgeSourceIndices ?? throw new InvalidOperationException("Edge list is not set.");
         var targets = _edgeTargetIndices ?? throw new InvalidOperationException("Edge list is not set.");
-        int version = unchecked(sources.StorageMutationVersion * 397 + targets.StorageMutationVersion);
-        if (_edgeListAdjacency is not null && ReferenceEquals(sources, _edgeListAdjacencySource)
-            && ReferenceEquals(targets, _edgeListAdjacencyTarget) && version == _edgeListAdjacencyVersion
-            && _edgeListAdjacency.Shape[0] == numNodes)
-        {
-            return _edgeListAdjacency;
-        }
-
         var src = sources.ToArray();
         var dst = targets.ToArray();
-        var flat = new int[src.Length];
-        for (int e = 0; e < src.Length; e++)
+        int edges = src.Length;
+        for (int e = 0; e < edges; e++)
         {
             if ((uint)src[e] >= (uint)numNodes || (uint)dst[e] >= (uint)numNodes)
                 throw new ArgumentException($"Edge {e} ({src[e]} -> {dst[e]}) is outside the graph's {numNodes} nodes.");
-            flat[e] = dst[e] * numNodes + src[e];
         }
 
-        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        // Wh for every head at once: [B*N, in] @ [in, H*F] -> [B, N, H, F].
+        var allHeadWeights = _numHeads == 1
+            ? Engine.Reshape(effectiveWeights, [_inputFeatures, _outputFeatures])
+            : Engine.Reshape(Engine.TensorPermute(effectiveWeights, [1, 0, 2]), [_inputFeatures, _numHeads * _outputFeatures]);
+        var transformed = Engine.Reshape(
+            Engine.TensorMatMul(Engine.Reshape(processInput, [batchSize * numNodes, _inputFeatures]), allHeadWeights),
+            [batchSize, numNodes, _numHeads, _outputFeatures]);
+        var attnSelf = Engine.Reshape(
+            Engine.TensorSlice(_attentionWeights, [0, 0], [_numHeads, _outputFeatures]), [1, 1, _numHeads, _outputFeatures]);
+        var attnNeigh = Engine.Reshape(
+            Engine.TensorSlice(_attentionWeights, [0, _outputFeatures], [_numHeads, _outputFeatures]), [1, 1, _numHeads, _outputFeatures]);
+        var selfScores = Engine.ReduceSum(Engine.TensorMultiply(transformed, attnSelf), new[] { 3 }, keepDims: false);   // [B, N, H]
+        var neighScores = Engine.ReduceSum(Engine.TensorMultiply(transformed, attnNeigh), new[] { 3 }, keepDims: false); // [B, N, H]
+
+        var sourceIndex = new Tensor<int>(src, [edges]);
+        var targetIndex = new Tensor<int>(dst, [edges]);
+        var perGraph = new Tensor<T>[batchSize];
+        for (int b = 0; b < batchSize; b++)
         {
-            // Edge counts per entry; the attention mask and the CSR pattern read only which entries are non-zero.
-            var counts = Engine.TensorIndexAdd(new Tensor<T>([numNodes * numNodes]), 0,
-                new Tensor<int>(flat, new[] { flat.Length }),
-                Tensor<T>.CreateDefault(new[] { flat.Length }, NumOps.One));
-            _edgeListAdjacency = Engine.Reshape(counts, [numNodes, numNodes]);
+            var self = Engine.Reshape(Engine.TensorSlice(selfScores, [b, 0, 0], [1, numNodes, _numHeads]), [numNodes, _numHeads]);
+            var neigh = Engine.Reshape(Engine.TensorSlice(neighScores, [b, 0, 0], [1, numNodes, _numHeads]), [numNodes, _numHeads]);
+            var wh = Engine.Reshape(
+                Engine.TensorSlice(transformed, [b, 0, 0, 0], [1, numNodes, _numHeads, _outputFeatures]),
+                [numNodes, _numHeads, _outputFeatures]);
+
+            var scores = Engine.LeakyReLU(
+                Engine.TensorAdd(Engine.TensorGather(self, targetIndex, axis: 0), Engine.TensorGather(neigh, sourceIndex, axis: 0)),
+                _alpha);                                                                                          // [E, H]
+
+            // The softmax is invariant to a per-target constant, so each target's maximum is subtracted as a constant
+            // (off the tape) for stability; it does not change the coefficients or their gradient.
+            var shift = TargetMaxShift(scores, dst, numNodes);
+            var exps = Engine.TensorExp(Engine.TensorSubtract(scores, shift));                                    // [E, H]
+            var totals = Engine.TensorScatterAdd(new Tensor<T>([numNodes, _numHeads]), targetIndex, exps, axis: 0); // [N, H]
+            var coeff = Engine.TensorDivide(exps, Engine.TensorGather(totals, targetIndex, axis: 0));              // [E, H]
+            coeff = Engine.TensorMultiply(coeff,
+                AiDotNet.Training.CompiledStepRandom<T>.InvertedDropoutMask([edges, _numHeads], _random, _dropoutRate));
+
+            var messages = Engine.TensorMultiply(
+                Engine.TensorGather(wh, sourceIndex, axis: 0), Engine.Reshape(coeff, [edges, _numHeads, 1]));     // [E, H, F]
+            var aggregated = Engine.TensorScatterAdd(
+                new Tensor<T>([numNodes, _numHeads, _outputFeatures]), targetIndex, messages, axis: 0);           // [N, H, F]
+            perGraph[b] = Engine.Reshape(
+                _concatenateHeads || _numHeads == 1
+                    ? Engine.Reshape(aggregated, [numNodes, _combinedOutputFeatures])
+                    : Engine.ReduceMean(aggregated, new[] { 1 }, keepDims: false),
+                [1, numNodes, _combinedOutputFeatures]);
         }
 
-        _edgeListAdjacencySource = sources;
-        _edgeListAdjacencyTarget = targets;
-        _edgeListAdjacencyVersion = version;
-        return _edgeListAdjacency;
+        var combined = batchSize == 1 ? perGraph[0] : Engine.Concat(perGraph, 0);
+        return Engine.TensorAdd(combined, Engine.Reshape(_bias, [1, 1, _combinedOutputFeatures]));
     }
 
+    /// <summary>Per edge and head, the maximum score over the edge's target's incoming edges, as a constant [E, H] tensor.</summary>
+    private Tensor<T> TargetMaxShift(Tensor<T> scores, int[] targets, int numNodes)
+    {
+        using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        int edges = targets.Length;
+        var values = scores.Cast<double>().ToArray();
+        var max = new double[numNodes * _numHeads];
+        for (int i = 0; i < max.Length; i++) max[i] = double.NegativeInfinity;
+        for (int e = 0; e < edges; e++)
+        {
+            int row = targets[e] * _numHeads;
+            for (int h = 0; h < _numHeads; h++)
+                max[row + h] = Math.Max(max[row + h], values[e * _numHeads + h]);
+        }
+
+        var shift = new double[edges * _numHeads];
+        for (int e = 0; e < edges; e++)
+            Array.Copy(max, targets[e] * _numHeads, shift, e * _numHeads, _numHeads);
+        return new Tensor<double>(shift, [edges, _numHeads]).Cast<T>();
+    }
+
+    /// <summary>
+    /// The nonzero pattern of <paramref name="adjacency"/> for the sparse attention kernel, or null when some node has
+    /// no edge (the dense path, which zeroes an isolated node's aggregation, handles that graph).
+    /// </summary>
     private object? GetCsrGraph(Tensor<T> adjacency, CsrAttentionOperations<T> csr)
     {
         // The storage epoch, not Version: Version does not advance for a write made in inference mode or through

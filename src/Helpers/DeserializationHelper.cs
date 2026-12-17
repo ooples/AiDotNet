@@ -360,6 +360,14 @@ public static class DeserializationHelper
             if (genericDefForValidation.Name == "NHiTSStackTensor`1")
                 ReadNHiTSDropoutRate(additionalParams);
 
+            // The same for grouped-query attention's optional integers: a malformed sliding-window size must not
+            // become the default 0 (full attention), nor a malformed head dimension the derived one.
+            if (genericDefForValidation.Name == "GroupedQueryAttentionLayer`1")
+            {
+                _ = OptionalInt(additionalParams, "SlidingWindowSize", genericDefForValidation.Name);
+                _ = OptionalInt(additionalParams, "HeadDimension", genericDefForValidation.Name);
+            }
+
             if (AiDotNet.Serialization.LayerFactoryRegistry<T>.TryCreate(
                     closedLayerType,
                     genericDefForValidation,
@@ -4313,15 +4321,6 @@ public static class DeserializationHelper
     }
 
     /// <summary>
-    /// Reads a metadata value that fixes a layer's parameter count, failing when it is absent.
-    /// </summary>
-    /// <remarks>
-    /// The distinction that matters: a BEHAVIOURAL default such as a dropout rate can be substituted
-    /// safely, because the rebuilt layer still has the same weight shapes. A STRUCTURAL value cannot
-    /// -- defaulting it produces a layer of a different size, and the failure then arrives later as
-    /// an opaque parameter-count mismatch, or not at all if the counts happen to line up.
-    /// </remarks>
-    /// <summary>
     /// Reads an optional integer: <c>null</c> when the key is absent, the value when it parses, and an
     /// exception when it is present but malformed (a corrupt payload must not fall back to a default).
     /// </summary>
@@ -4334,6 +4333,15 @@ public static class DeserializationHelper
                 $"{layerName} deserialization found malformed '{key}' metadata ('{raw}'); expected an integer.");
     }
 
+    /// <summary>
+    /// Reads a metadata value that fixes a layer's parameter count, failing when it is absent.
+    /// </summary>
+    /// <remarks>
+    /// The distinction that matters: a BEHAVIOURAL default such as a dropout rate can be substituted
+    /// safely, because the rebuilt layer still has the same weight shapes. A STRUCTURAL value cannot
+    /// -- defaulting it produces a layer of a different size, and the failure then arrives later as
+    /// an opaque parameter-count mismatch, or not at all if the counts happen to line up.
+    /// </remarks>
     private static int RequireInt(Dictionary<string, object>? additionalParams, string key, string layerName)
         => TryGetInt(additionalParams, key)
             ?? throw new InvalidOperationException(

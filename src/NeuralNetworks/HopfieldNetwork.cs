@@ -473,6 +473,17 @@ public partial class HopfieldNetwork<T> : VectorModelLayoutBase<T>
         if (input.Rank == 1)
             input = input.Reshape([1, input.Shape[0]]);
 
+        // Hebbian storage replaces the memory with the patterns it is given. When this step is one batch of a fit
+        // (the optimizer's or the facade's minibatch loop), storing only the batch would let the last batch erase
+        // every earlier one, so the whole training set the fit batches is stored instead: the result is the same
+        // for any batch size.
+        if (TrainingSetInput is Tensor<T> trainingSet && !ReferenceEquals(trainingSet, input))
+        {
+            var whole = trainingSet.Rank == 1 ? trainingSet.Reshape([1, trainingSet.Shape[0]]) : trainingSet;
+            if (whole.Rank == 2 && whole.Shape[1] == input.Shape[1])
+                input = whole;
+        }
+
         // Extract patterns and normalize to bipolar [-1, +1] range.
         // Hopfield networks learn bipolar patterns via Hebbian rule.
         var two = NumOps.FromDouble(2.0);

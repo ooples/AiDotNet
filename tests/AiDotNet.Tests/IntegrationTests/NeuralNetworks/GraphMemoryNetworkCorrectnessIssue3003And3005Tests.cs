@@ -113,8 +113,9 @@ public class GraphMemoryNetworkCorrectnessIssue3003And3005Tests
     // Reference: scratchpad script graph_readout_ref.py, PyTorch Geometric 2.8.1 in float64:
     // GCNConv(normalize=False, add_self_loops=False) x2 with ReLU between, global_mean_pool, Linear(6, 3).
     [Fact(Timeout = 120000)]
-    public void GraphClassification_MeanPooling_HasLinearHeadToNumClasses_MatchesPyG()
+    public async System.Threading.Tasks.Task GraphClassification_MeanPooling_HasLinearHeadToNumClasses_MatchesPyG()
     {
+        await System.Threading.Tasks.Task.Yield();
         var model = BuildGraphClassifier(GraphPooling.Mean);
         var logits = model.Predict(NodeFeatures());
 
@@ -124,8 +125,9 @@ public class GraphMemoryNetworkCorrectnessIssue3003And3005Tests
 
     // Reference: same script, AttentionalAggregation(gate_nn=Linear(6, 1)) in place of global_mean_pool.
     [Fact(Timeout = 120000)]
-    public void GraphClassification_AttentionPooling_IsGatedSoftmaxReadout_MatchesPyG()
+    public async System.Threading.Tasks.Task GraphClassification_AttentionPooling_IsGatedSoftmaxReadout_MatchesPyG()
     {
+        await System.Threading.Tasks.Task.Yield();
         var model = BuildGraphClassifier(GraphPooling.Attention);
         var logits = model.Predict(NodeFeatures());
 
@@ -133,9 +135,34 @@ public class GraphMemoryNetworkCorrectnessIssue3003And3005Tests
         AssertClose(new[] { 0.20997420508971648, 0.15868962868785721, 0.06724530740721653 }, logits, 1e-12);
     }
 
-    [Fact(Timeout = 120000)]
-    public void GraphClassification_AttentionPooling_TrainsTheGate()
+    [Theory(Timeout = 120000)]
+    [InlineData(GraphPooling.Mean)]
+    [InlineData(GraphPooling.Attention)]
+    public async System.Threading.Tasks.Task GraphClassification_TrainingForward_RunsTheReadoutTopology(GraphPooling pooling)
     {
+        await System.Threading.Tasks.Task.Yield();
+        // The training forward pools the node embeddings (through the gate for attention) before the head, exactly as
+        // Predict does; chaining the layers in order would hand the head node rows or the gate's one-column scores.
+        var model = BuildGraphClassifier(pooling);
+        var head = model.Layers[model.Layers.Count - 1];
+        var headBefore = head.GetParameters();
+        var expected = model.Predict(NodeFeatures());
+
+        model.SetTrainingMode(true);
+        var training = model.ForwardForTraining(NodeFeatures());
+        model.SetTrainingMode(false);
+
+        Assert.Equal(expected.Shape.ToArray(), training.Shape.ToArray());
+        AssertClose(expected.ToArray(), training, 1e-12);
+        var headAfter = head.GetParameters();
+        Assert.Equal(headBefore.Length, headAfter.Length);
+        for (int i = 0; i < headBefore.Length; i++) Assert.Equal(headBefore[i], headAfter[i]);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async System.Threading.Tasks.Task GraphClassification_AttentionPooling_TrainsTheGate()
+    {
+        await System.Threading.Tasks.Task.Yield();
         var model = BuildGraphClassifier(GraphPooling.Attention);
         var gateBefore = model.Layers[3].GetParameters();
         var target = new Tensor<double>([1, Classes]);
@@ -163,8 +190,9 @@ public class GraphMemoryNetworkCorrectnessIssue3003And3005Tests
     [Theory(Timeout = 120000)]
     [InlineData(false)]
     [InlineData(true)]
-    public void GraphAttentionLayer_SetEdges_EqualsDenseAdjacencyPath(bool batched)
+    public async System.Threading.Tasks.Task GraphAttentionLayer_SetEdges_EqualsDenseAdjacencyPath(bool batched)
     {
+        await System.Threading.Tasks.Task.Yield();
         const int gatNodes = 6;
         var dense = new GraphAttentionLayer<double>(4, 3, numHeads: 2,
             activationFunction: new IdentityActivation<double>(), concatenateHeads: true);
@@ -192,8 +220,36 @@ public class GraphMemoryNetworkCorrectnessIssue3003And3005Tests
     }
 
     [Fact(Timeout = 120000)]
-    public void GraphAttentionLayer_SetEdges_AppliesAttentionDropoutInTraining()
+    public async System.Threading.Tasks.Task GraphAttentionLayer_SetEdges_DropoutRouteWeighsRepeatedEdgesLikeTheKernel()
     {
+        await System.Threading.Tasks.Task.Yield();
+        // A repeated (source, target) pair is one softmax term per copy in the edge-list kernel. The training route
+        // with dropout must weigh it the same way: with a vanishing dropout rate (nothing is dropped and the scale is
+        // 1 to 1e-15) the two routes agree.
+        const int gatNodes = 6;
+        var sources = System.Linq.Enumerable.ToArray(System.Linq.Enumerable.Concat(EdgeSources, new[] { 0, 0, 3 }));
+        var targets = System.Linq.Enumerable.ToArray(System.Linq.Enumerable.Concat(EdgeTargets, new[] { 1, 1, 4 }));
+        var layer = new GraphAttentionLayer<double>(4, 3, numHeads: 2, dropoutRate: 1e-15,
+            activationFunction: new IdentityActivation<double>(), concatenateHeads: true);
+        layer.SetEdges(IntTensor(sources), IntTensor(targets));
+        var input = new Tensor<double>([2, gatNodes, 4]);
+        for (int i = 0; i < input.Length; i++) input.SetFlat(i, Math.Sin(0.29 * i + 0.4));
+
+        layer.SetTrainingMode(false);
+        var kernel = layer.Forward(input);
+        layer.SetTrainingMode(true);
+        var dropoutRoute = layer.Forward(input);
+
+        Assert.Equal(kernel.Shape.ToArray(), dropoutRoute.Shape.ToArray());
+        for (int i = 0; i < kernel.Length; i++)
+            Assert.True(Math.Abs(kernel.GetFlat(i) - dropoutRoute.GetFlat(i)) <= 1e-12,
+                $"index {i}: kernel {kernel.GetFlat(i):R}, dropout route {dropoutRoute.GetFlat(i):R}");
+    }
+
+    [Fact(Timeout = 120000)]
+    public async System.Threading.Tasks.Task GraphAttentionLayer_SetEdges_AppliesAttentionDropoutInTraining()
+    {
+        await System.Threading.Tasks.Task.Yield();
         const int gatNodes = 6;
         var layer = new GraphAttentionLayer<double>(4, 3, numHeads: 2, dropoutRate: 0.5,
             activationFunction: new IdentityActivation<double>(), concatenateHeads: true);
@@ -214,8 +270,9 @@ public class GraphMemoryNetworkCorrectnessIssue3003And3005Tests
     }
 
     [Fact(Timeout = 120000)]
-    public void GraphClassification_TrainOnTask_UpdatesParametersAndLowersLoss()
+    public async System.Threading.Tasks.Task GraphClassification_TrainOnTask_UpdatesParametersAndLowersLoss()
     {
+        await System.Threading.Tasks.Task.Yield();
         var model = BuildGraphClassifier(GraphPooling.Mean);
         var task = new GraphClassificationTask<double>();
         var labels = new Tensor<double>([2, Classes]);
@@ -241,8 +298,9 @@ public class GraphMemoryNetworkCorrectnessIssue3003And3005Tests
     }
 
     [Fact(Timeout = 120000)]
-    public void HopeNetwork_DefaultOptions_RoundTripsThroughSerialize()
+    public async System.Threading.Tasks.Task HopeNetwork_DefaultOptions_RoundTripsThroughSerialize()
     {
+        await System.Threading.Tasks.Task.Yield();
         var arch = new NeuralNetworkArchitecture<double>(InputType.OneDimensional,
             NeuralNetworkTaskType.MultiClassClassification, NetworkComplexity.Simple, inputSize: 16, outputSize: 4);
         var original = new HopeNetwork<double>(arch);
@@ -273,8 +331,9 @@ public class GraphMemoryNetworkCorrectnessIssue3003And3005Tests
     }
 
     [Fact(Timeout = 120000)]
-    public void DifferentiableNeuralComputer_Batch_GivesOneIndependentOutputPerRow()
+    public async System.Threading.Tasks.Task DifferentiableNeuralComputer_Batch_GivesOneIndependentOutputPerRow()
     {
+        await System.Threading.Tasks.Task.Yield();
         var dnc = BuildDnc();
         var a = dnc.Predict(Row(0));
         var b = dnc.Predict(Row(1));
@@ -298,8 +357,74 @@ public class GraphMemoryNetworkCorrectnessIssue3003And3005Tests
     }
 
     [Fact(Timeout = 120000)]
-    public void DifferentiableNeuralComputer_SequenceBatch_CarriesMemoryWithinEachSequenceOnly()
+    public async System.Threading.Tasks.Task DifferentiableNeuralComputer_SingletonSequence_KeepsItsSequenceAxis()
     {
+        await System.Threading.Tasks.Task.Yield();
+        var dnc = BuildDnc();
+        var row = Row(0);
+        var sequence = new Tensor<double>([1, 1, 4]);
+        for (int i = 0; i < 4; i++) sequence[0, 0, i] = row[0, i];
+
+        var expected = dnc.Predict(row);
+        var output = dnc.ForwardForTraining(sequence);
+
+        // [batch, steps, features] in, [batch, steps, outputSize] out, even for one step of one sequence.
+        Assert.Equal(new[] { 1, 1, 2 }, output.Shape.ToArray());
+        for (int j = 0; j < 2; j++) Assert.Equal(expected[0, j], output[0, 0, j], 12);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async System.Threading.Tasks.Task DifferentiableNeuralComputer_OneFeaturePerStep_AcceptsSequenceBatches()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var arch = new NeuralNetworkArchitecture<double>(InputType.OneDimensional,
+            NeuralNetworkTaskType.Regression, NetworkComplexity.Simple, inputSize: 1, outputSize: 2);
+        var dnc = new DifferentiableNeuralComputer<double>(arch, memorySize: 6, memoryWordSize: 4, controllerSize: 8,
+            readHeads: 2, activationFunction: (IActivationFunction<double>?)null);
+
+        var sequences = new Tensor<double>([2, 3, 1]);
+        for (int i = 0; i < sequences.Length; i++) sequences[i / 3, i % 3, 0] = Math.Sin(0.7 * i);
+        Assert.Equal(new[] { 2, 3, 2 }, dnc.Predict(sequences).Shape.ToArray());
+
+        // [batch, 1] is a batch of one-step examples, not one sequence.
+        var batch = new Tensor<double>([2, 1]);
+        batch[0, 0] = 0.3;
+        batch[1, 0] = -0.4;
+        Assert.Equal(new[] { 2, 2 }, dnc.Predict(batch).Shape.ToArray());
+    }
+
+    [Fact(Timeout = 120000)]
+    public async System.Threading.Tasks.Task DifferentiableNeuralComputer_TrainingSequence_BackpropagatesThroughTime()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var dnc = BuildDnc();
+        var input = new Tensor<double>([1, 2, 4]);
+        for (int t = 0; t < 2; t++)
+            for (int i = 0; i < 4; i++)
+                input[0, t, i] = Row(t)[0, i];
+
+        // A loss on the SECOND output only. Step 0's input reaches it solely through the carried controller state,
+        // memory and read vectors, so its gradient is zero exactly when that state is detached between timesteps.
+        var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+        Dictionary<Tensor<double>, Tensor<double>> grads;
+        using (var tape = new AiDotNet.Tensors.Engines.Autodiff.GradientTape<double>())
+        {
+            var output = dnc.ForwardForTraining(input);
+            var second = engine.TensorSlice(output, new[] { 0, 1, 0 }, new[] { 1, 1, 2 });
+            var loss = engine.ReduceSum(second, new[] { 0, 1, 2 }, keepDims: false);
+            grads = tape.ComputeGradients(loss, sources: new[] { input });
+        }
+
+        Assert.True(grads.TryGetValue(input, out var gradient), "no gradient reached the input");
+        double firstStep = 0;
+        for (int i = 0; i < 4; i++) firstStep += Math.Abs(gradient[0, 0, i]);
+        Assert.True(firstStep > 1e-10, $"d loss(step 1) / d input(step 0) = {firstStep}: the carried state was detached");
+    }
+
+    [Fact(Timeout = 120000)]
+    public async System.Threading.Tasks.Task DifferentiableNeuralComputer_SequenceBatch_CarriesMemoryWithinEachSequenceOnly()
+    {
+        await System.Threading.Tasks.Task.Yield();
         var dnc = BuildDnc();
         var steps = new List<Tensor<double>> { Row(0), Row(1), Row(2) };
         var expected = dnc.ProcessSequence(steps);
@@ -321,8 +446,9 @@ public class GraphMemoryNetworkCorrectnessIssue3003And3005Tests
     }
 
     [Fact(Timeout = 120000)]
-    public void DifferentiableNeuralComputer_WrongInputWidth_Throws()
+    public async System.Threading.Tasks.Task DifferentiableNeuralComputer_WrongInputWidth_Throws()
     {
+        await System.Threading.Tasks.Task.Yield();
         var dnc = BuildDnc();
         Assert.Throws<ArgumentException>(() => dnc.Predict(Row(0, width: 8)));
     }

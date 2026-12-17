@@ -76,6 +76,33 @@ public class WordEmbeddingObjectiveTests
         Assert.Equal(expectedLossAfterStep, model.GetLastLoss(), Tolerance);
     }
 
+    // torch reference (scratch script pr3017-w2v_ref.py, float64): the skip-gram setup above with label smoothing 0.2
+    // applied to each (center, context) one-hot pair, mean over pairs. Loss before and after one SGD step.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Word2Vec_LabelSmoothedLoss_WeighsEveryPairEqually(bool setThroughFacadeSetter)
+    {
+        const int vocab = 7, dim = 3;
+        var corpus = Ids(0, 1, 2, 3, 4, 5, 6, 1, 2);
+        var architecture = new NeuralNetworkArchitecture<double>(
+            InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: corpus.Length, outputSize: vocab);
+        var smoothed = new AiDotNet.LossFunctions.CategoricalCrossEntropyLoss<double>(0.2);
+        var model = new Word2Vec<double>(architecture,
+            new Word2VecOptions { VocabSize = vocab, EmbeddingDimension = dim, WindowSize = 2, Type = Word2VecType.SkipGram, MaxGradNorm = 1e9 },
+            optimizer: Sgd(0.1), lossFunction: setThroughFacadeSetter ? null : smoothed);
+        // ConfigureLossFunction installs the loss through SetLossFunction; training must use it.
+        if (setThroughFacadeSetter) model.SetLossFunction(smoothed);
+
+        var output = model.Predict(corpus);
+        model.SetParameters(ReferenceParameters(model.ParameterCount));
+        var unusedTarget = new Tensor<double>(output.Shape.ToArray());
+        model.Train(corpus, unusedTarget);
+        Assert.Equal(1.9678912535162445, model.GetLastLoss(), Tolerance);
+        model.Train(corpus, unusedTarget);
+        Assert.Equal(1.9660124539062833, model.GetLastLoss(), Tolerance);
+    }
+
     [Fact]
     public void Word2Vec_SkipGramAndCbowTrainDifferentObjectives()
     {
@@ -161,6 +188,63 @@ public class WordEmbeddingObjectiveTests
         var trained = Assert.IsAssignableFrom<ITrainingObjectiveProvider<double>>(result.Model);
         double after = trained.EvaluateTrainingObjective(trainX, trainY);
         Assert.True(after < 0.5 * before, $"The GloVe objective went from {before} to {after} through BuildAsync.");
+    }
+
+    [Fact]
+    public void GloVe_BatchOfACorpus_RegressesOnTheCorpusCounts()
+    {
+        // Eq. 8 regresses on the corpus's X_ij. A batch holding one of two identical sentences sees X_ij = 1 where
+        // the corpus has 2; within a fit the batch's pairs are fitted with the corpus counts, so the step equals the
+        // one taken on a batch that does carry both copies.
+        const int vocab = 5, dim = 3;
+        var sentence = new double[] { 0, 1, 2, 3, 4 };
+        var corpus = new Tensor<double>(sentence.Concat(sentence).ToArray(), new[] { 2, 5 });
+        var oneCopy = new Tensor<double>(sentence, new[] { 1, 5 });
+
+        GloVe<double> Model()
+        {
+            var architecture = new NeuralNetworkArchitecture<double>(
+                InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 5, outputSize: dim);
+            var model = new GloVe<double>(architecture,
+                new GloVeOptions { VocabSize = vocab, EmbeddingDimension = dim, WindowSize = 2, XMax = 10.0, MaxGradNorm = 1e9 },
+                optimizer: Sgd(0.01));
+            model.Predict(oneCopy);
+            model.SetParameters(ReferenceParameters(model.ParameterCount));
+            return model;
+        }
+
+        var whole = Model();
+        whole.Train(corpus, new Tensor<double>(new[] { 2, 5, dim }));
+
+        var batched = Model();
+        using (NeuralNetworkBase<double>.ScopeTrainingSetExamples(2, new object(), corpus))
+            batched.Train(oneCopy, new Tensor<double>(new[] { 1, 5, dim }));
+
+        Assert.Equal(whole.GetLastLoss(), batched.GetLastLoss(), Tolerance);
+        Assert.True(MaxAbsDiff(whole.GetParameters(), batched.GetParameters()) < Tolerance);
+    }
+
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(double.NegativeInfinity)]
+    public void Corpus_RejectsNonFiniteTokenIds(double bad)
+    {
+        var corpus = new Tensor<double>(new[] { 0.0, bad, 1.0 }, new[] { 3 });
+        Assert.Throws<ArgumentOutOfRangeException>(() => WordEmbeddingCorpus.ReadSentences(corpus, 5, "input"));
+    }
+
+    [Fact]
+    public void GloVe_RejectsALossItsObjectiveWouldIgnore()
+    {
+        var architecture = new NeuralNetworkArchitecture<double>(
+            InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 4, outputSize: 3);
+        Assert.Throws<ArgumentException>(() => new GloVe<double>(architecture,
+            new GloVeOptions { VocabSize = 5, EmbeddingDimension = 3 },
+            lossFunction: new AiDotNet.LossFunctions.CrossEntropyLoss<double>()));
+
+        var model = new GloVe<double>(architecture, new GloVeOptions { VocabSize = 5, EmbeddingDimension = 3 });
+        Assert.Throws<ArgumentException>(() => model.SetLossFunction(new AiDotNet.LossFunctions.HuberLoss<double>()));
     }
 
     private static double MaxAbsDiff(Vector<double> a, Vector<double> b)

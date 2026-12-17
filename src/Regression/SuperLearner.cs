@@ -389,6 +389,10 @@ public partial class SuperLearner<T> : NonLinearRegressionBase<T>
     {
         int n = y.Length;
         int numFolds = _options.NumFolds;
+        // K-fold cross-validation needs at least two folds (each fold trains on the others). Zero would also never
+        // advance the stratified binning loop below.
+        if (numFolds < 2)
+            throw new InvalidOperationException($"SuperLearnerOptions.NumFolds must be at least 2; it is {numFolds}.");
         var indices = Enumerable.Range(0, n).ToArray();
 
         // Shuffle

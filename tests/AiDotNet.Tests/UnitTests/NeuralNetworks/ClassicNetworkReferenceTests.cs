@@ -128,6 +128,100 @@ public class ClassicNetworkReferenceTests
         }
     }
 
+    [Fact]
+    public void TabDpt_RejectsABackboneWithNoTokenMixing()
+    {
+        // NumLayers = 0 without feature attention leaves the [CLS] readout identical for every row.
+        Assert.Throws<ArgumentException>(() => new TabDPTRegression<double>(6, 1,
+            new AiDotNet.Models.Options.TabDPTOptions<double> { EmbeddingDimension = 8, NumHeads = 4, NumLayers = 0, UseFeatureAttention = false }));
+        Assert.Throws<ArgumentException>(() => new TabDPTClassifier<double>(6, 3,
+            new AiDotNet.Models.Options.TabDPTOptions<double> { EmbeddingDimension = 8, NumHeads = 4, NumLayers = 0, UseFeatureAttention = false }));
+        // Feature attention alone still mixes the tokens.
+        _ = new TabDPTRegression<double>(6, 1,
+            new AiDotNet.Models.Options.TabDPTOptions<double> { EmbeddingDimension = 8, NumHeads = 4, NumLayers = 0, UseFeatureAttention = true });
+    }
+
+    [Fact]
+    public void Pix2Pix_CallerOptimizer_StepsBothObjectiveOwners()
+    {
+        // An optimizer driving the model (TryTrainStepWithOptimizer, as Optimize does) takes every step, including
+        // the objectives the generator and the discriminator own. A learning rate of 1e-300 leaves both networks
+        // where they were; their own Adam optimizers would move them.
+        NeuralNetworkArchitecture<double> Dense(AiDotNet.Enums.NeuralNetworkTaskType task, int input, int hidden, int output,
+            AiDotNet.Interfaces.IActivationFunction<double> head) => new(
+            inputType: AiDotNet.Enums.InputType.OneDimensional, taskType: task, inputSize: input, outputSize: output,
+            layers: new System.Collections.Generic.List<AiDotNet.Interfaces.ILayer<double>>
+            {
+                new DenseLayer<double>(hidden, (AiDotNet.Interfaces.IActivationFunction<double>)new AiDotNet.ActivationFunctions.LeakyReLUActivation<double>()),
+                new DenseLayer<double>(output, head),
+            });
+        Tensor<double> Rows(int rows, int columns, int seed)
+        {
+            var rng = new Random(seed);
+            return new Tensor<double>(Enumerable.Range(0, rows * columns).Select(_ => rng.NextDouble() * 2 - 1).ToArray(), new[] { rows, columns });
+        }
+
+        double[] Snapshot(NeuralNetworkBase<double> network)
+        {
+            network.MaterializeParameters();
+            var parameters = network.GetParameters();
+            return Enumerable.Range(0, parameters.Length).Select(i => parameters[i]).ToArray();
+        }
+
+        var pix2pix = new Pix2Pix<double>(
+            Dense(AiDotNet.Enums.NeuralNetworkTaskType.Generative, 16, 32, 4, new AiDotNet.ActivationFunctions.TanhActivation<double>()),
+            Dense(AiDotNet.Enums.NeuralNetworkTaskType.Regression, 20, 32, 1, new AiDotNet.ActivationFunctions.IdentityActivation<double>()),
+            AiDotNet.Enums.InputType.OneDimensional);
+        var generatorBefore = Snapshot(pix2pix.Generator);
+        var discriminatorBefore = Snapshot(pix2pix.Discriminator);
+        var frozen = new AiDotNet.Optimizers.StochasticGradientDescentOptimizer<double, Tensor<double>, Tensor<double>>(null,
+            new AiDotNet.Models.Options.StochasticGradientDescentOptimizerOptions<double, Tensor<double>, Tensor<double>>
+            {
+                InitialLearningRate = 1e-300,
+                UseAdaptiveLearningRate = false,
+                EnableGradientClipping = false,
+            });
+
+        Assert.True(pix2pix.TryTrainStepWithOptimizer(Rows(4, 16, 41), Rows(4, 4, 42), frozen, out string? reason), reason);
+
+        foreach (var (name, before, network) in new[]
+        {
+            ("generator", generatorBefore, pix2pix.Generator),
+            ("discriminator", discriminatorBefore, pix2pix.Discriminator),
+        })
+        {
+            var after = Snapshot(network);
+            double change = 0;
+            for (int i = 0; i < after.Length; i++) change = Math.Max(change, Math.Abs(after[i] - before[i]));
+            Assert.True(change < 1e-100, $"The {name} stepped with its own optimizer (max change {change}).");
+        }
+    }
+
+    [Fact]
+    public void Hopfield_MinibatchOfAFit_StoresTheWholeTrainingSet()
+    {
+        // The [0,1] rows map to the two bipolar patterns above (x = (p + 1) / 2). A fit that hands the network one
+        // row per batch must still store both patterns: the last batch may not replace the first.
+        var rows = new Tensor<double>(new double[]
+        {
+            1, 0, 1, 0, 1, 0, 1, 0,
+            1, 1, 1, 1, 0, 0, 0, 0,
+        }, new[] { 2, 8 });
+        var hopfield = new HopfieldNetwork<double>(Architecture(8, 8), 8);
+        using (NeuralNetworkBase<double>.ScopeTrainingSetExamples(2, new object(), rows))
+        {
+            for (int r = 0; r < 2; r++)
+            {
+                var row = new Tensor<double>(Enumerable.Range(0, 8).Select(c => rows[r, c]).ToArray(), new[] { 1, 8 });
+                hopfield.Train(row, row);
+            }
+        }
+
+        var weights = Values(Field<Tensor<double>>(hopfield, "_weights"));
+        for (int i = 0; i < weights.Length; i++)
+            Assert.Equal(HebbianReference[i], weights[i], 12);
+    }
+
     // Item 8: entmax_alpha([x, 0])[0] and its derivative from the entmax package (entmax15, sparsemax,
     // entmax_bisect(alpha=1.25, n_iter=100)) with torch autograd, float64 (scratch script entmoid_ref.py).
     private static readonly double[] EntmoidInputs = { -2.5, -1.0, -0.5, 0.0, 0.3, 0.5, 1.0, 1.7, 2.5 };

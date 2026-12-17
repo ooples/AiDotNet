@@ -178,6 +178,7 @@ public partial class GANDALFNetwork<T> : TabularNeuralNetworkBase<T>
                 numGatingLayers: _options.NumGatingLayers,
                 leafDimension: _options.LeafDimension,
                 temperature: _options.Temperature,
+                initScale: _options.InitScale,
                 useBatchNorm: _options.UseBatchNorm,
                 dropoutRate: _options.DropoutRate));
         }

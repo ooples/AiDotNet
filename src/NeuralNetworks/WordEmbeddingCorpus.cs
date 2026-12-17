@@ -34,7 +34,9 @@ internal static class WordEmbeddingCorpus
             {
                 double value = flat[r * length + t];
                 double rounded = Math.Round(value);
-                if (Math.Abs(value - rounded) > 1e-6 || rounded < 0 || rounded >= vocabSize)
+                // NaN and infinities fail every comparison below, so they are rejected first.
+                if (double.IsNaN(value) || double.IsInfinity(value)
+                    || Math.Abs(value - rounded) > 1e-6 || rounded < 0 || rounded >= vocabSize)
                     throw new ArgumentOutOfRangeException(paramName,
                         $"Token ids must be integers in [0, {vocabSize}); got {value} at sentence {r}, position {t}.");
                 sentence[t] = (int)rounded;

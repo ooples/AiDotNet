@@ -293,7 +293,9 @@ public class LinearFeatureMapper<T> : IFeatureMapper<T>
                 break;
             }
 
-            scales.Add(_numOps.FromDouble(Math.Sqrt(t / s)));
+            // sqrt(t) / sqrt(s), not sqrt(t / s): the quotient t / s can leave the double range (2e200 / 2e-200)
+            // while the scale itself (1e200) is representable.
+            scales.Add(_numOps.FromDouble(Math.Sqrt(t) / Math.Sqrt(s)));
             confidence += Math.Sqrt(s / sourceTotal * (t / targetTotal));
         }
 

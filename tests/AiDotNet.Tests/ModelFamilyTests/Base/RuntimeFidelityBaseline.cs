@@ -2740,6 +2740,7 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.NeuralNetworks.Tabular.GANDALFNetwork`1::DropoutRate", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.NeuralNetworks.Tabular.GANDALFNetwork`1::EncoderLayerCount", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.NeuralNetworks.Tabular.GANDALFNetwork`1::GatingHiddenDimension", OptionSensitivityOutcome.Insensitive },
+            { "AiDotNet.NeuralNetworks.Tabular.GANDALFNetwork`1::InitScale", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.NeuralNetworks.Tabular.GANDALFNetwork`1::LeafDimension", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.NeuralNetworks.Tabular.GANDALFNetwork`1::MaxGradNorm", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.NeuralNetworks.Tabular.GANDALFNetwork`1::NumFeatures", OptionSensitivityOutcome.Insensitive },

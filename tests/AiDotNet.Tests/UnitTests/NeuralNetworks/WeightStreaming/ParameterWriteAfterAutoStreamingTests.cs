@@ -54,8 +54,9 @@ public class ParameterWriteAfterAutoStreamingTests : IDisposable
     }
 
     [Fact(Timeout = 120000)]
-    public void Float_SetParametersAfterAutoStreamedPredict_WritesExactValues()
+    public async System.Threading.Tasks.Task Float_SetParametersAfterAutoStreamedPredict_WritesExactValues()
     {
+        await System.Threading.Tasks.Task.Yield();
         var model = Build<float>();
         model.ApplyAutoDetectThresholdOverride(1);
         var input = Input(v => (float)v);
@@ -78,8 +79,9 @@ public class ParameterWriteAfterAutoStreamingTests : IDisposable
     }
 
     [Fact(Timeout = 120000)]
-    public void Double_AutoStreamedPredict_MatchesTheInMemoryModelExactly()
+    public async System.Threading.Tasks.Task Double_AutoStreamedPredict_MatchesTheInMemoryModelExactly()
     {
+        await System.Threading.Tasks.Task.Yield();
         var streamed = Build<double>();
         var reference = Build<double>();
         reference.DisableAutoStreaming();

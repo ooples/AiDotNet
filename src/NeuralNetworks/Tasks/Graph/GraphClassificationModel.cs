@@ -638,6 +638,23 @@ public partial class GraphClassificationModel<T> : GraphModelLayoutBase<T>
         _usesFallbackAdjacency = true;
     }
 
+    /// <summary>
+    /// Tape-recorded training forward over the model's real topology: the node-level layers, the graph readout
+    /// (including the attentional gate, which scores nodes and is not a predecessor of the head), then the head.
+    /// </summary>
+    /// <remarks>
+    /// The inherited training forward chains every layer in order. Here that would feed node embeddings straight
+    /// into the head without pooling, and with attention pooling hand the gate's one-column output to the head,
+    /// whose lazily sized weights would then be resized to the wrong input width.
+    /// </remarks>
+    public override Tensor<T> ForwardForTraining(Tensor<T> input)
+    {
+        MarkTrainingForwardOutsideOwnStep();
+        EnsureLayerRandomSeedsWired();
+        EnsureDefaultAdjacencyForInput(input);
+        return Forward(input);
+    }
+
     /// <inheritdoc/>
     /// <remarks>
     /// Trains over the input's graph with the configured tape loss. It needs a tape-differentiable loss: substituting one

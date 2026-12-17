@@ -184,7 +184,7 @@ public partial class TimeSeriesRegression<T> : RegressionBase<T>
         : base(options, regularization)
     {
         _options = options;
-        _timeSeriesModel = CreateErrorModel(options);
+        _timeSeriesModel = TimeSeriesModelFactory<T, Matrix<T>, Vector<T>>.CreateModel(options.ModelType, options);
         _quasiDifferenceRho = NumOps.Zero;
     }
 
@@ -433,18 +433,6 @@ public partial class TimeSeriesRegression<T> : RegressionBase<T>
     /// </summary>
     private Matrix<T> InnerModelInput(Matrix<T> design, int clockStart)
         => InnerModelIsUnivariate ? TrendColumn(design.Rows, clockStart).ToMatrix() : design;
-
-    /// <summary>
-    /// The inner error model. MaxPredictionAbsValue bounds the combined forecast (error component plus regression
-    /// part), which Predict clamps; the component itself keeps only its own numerical guard, so a large error
-    /// component is not shrunk before it meets a regression term of the opposite sign.
-    /// </summary>
-    private static ITimeSeriesModel<T> CreateErrorModel(TimeSeriesRegressionOptions<T> options)
-    {
-        var model = TimeSeriesModelFactory<T, Matrix<T>, Vector<T>>.CreateModel(options.ModelType, options);
-        if (model is AiDotNet.TimeSeries.TimeSeriesModelBase<T> component) component.IsCombinedComponent = true;
-        return model;
-    }
 
     /// <summary>The fitted design's predictions for the rows of <paramref name="x"/>: the inner model's, plus the
     /// regression part when there is one.</summary>
@@ -1166,7 +1154,7 @@ public partial class TimeSeriesRegression<T> : RegressionBase<T>
             // state restores this child in place, so the child must already be the type that wrote it. Restoring an
             // AutoRegressive payload into the ARIMA model a default-constructed instance holds is refused by ARIMA's
             // state-format check (and would otherwise read another model's bytes).
-            _timeSeriesModel = CreateErrorModel(_options);
+            _timeSeriesModel = TimeSeriesModelFactory<T, Matrix<T>, Vector<T>>.CreateModel(_options.ModelType, _options);
             base.Deserialize(baseData);
 
             // Deserialize the time series model

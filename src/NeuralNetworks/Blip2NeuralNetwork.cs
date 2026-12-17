@@ -1041,7 +1041,12 @@ public partial class Blip2NeuralNetwork<T> : MultimodalModelLayoutBase<T>, IBlip
     /// </summary>
     private Vector<T> GetTextEmbeddingNative(string text)
     {
-        var encoded = _tokenizer.Encode(text);
+        // Bounded like the ONNX path (and BLIP-2's max_txt_len): the Q-Former text path self-attends over every
+        // token, so an unbounded input would allocate seq^2 attention scores per head.
+        var encoded = _tokenizer.Encode(text, new EncodingOptions
+        {
+            MaxLength = _maxSequenceLength, Truncation = true, AddSpecialTokens = true
+        });
         var inputIds = encoded.TokenIds;
 
         if (_textTokenEmbedding is null)

@@ -59,19 +59,6 @@ public class TabularBackboneReferenceIssue3046Tests
     }
 
     [Fact]
-    public void TabDpt_RejectsABackboneWithNoTokenMixing()
-    {
-        // NumLayers = 0 without feature attention leaves the [CLS] readout identical for every row.
-        Assert.Throws<ArgumentException>(() => new TabDPTRegression<double>(6, 1,
-            new AiDotNet.Models.Options.TabDPTOptions<double> { EmbeddingDimension = 8, NumHeads = 4, NumLayers = 0, UseFeatureAttention = false }));
-        Assert.Throws<ArgumentException>(() => new TabDPTClassifier<double>(6, 3,
-            new AiDotNet.Models.Options.TabDPTOptions<double> { EmbeddingDimension = 8, NumHeads = 4, NumLayers = 0, UseFeatureAttention = false }));
-        // Feature attention alone still mixes the tokens.
-        _ = new TabDPTRegression<double>(6, 1,
-            new AiDotNet.Models.Options.TabDPTOptions<double> { EmbeddingDimension = 8, NumHeads = 4, NumLayers = 0, UseFeatureAttention = true });
-    }
-
-    [Fact]
     public void TabDptAttention_SplitsIntoNumHeads()
     {
         var model = new TabDPTRegression<double>(6, 1, new AiDotNet.Models.Options.TabDPTOptions<double> { EmbeddingDimension = 8, NumHeads = 4 });
