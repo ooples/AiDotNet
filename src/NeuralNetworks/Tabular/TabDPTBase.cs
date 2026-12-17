@@ -550,6 +550,13 @@ public abstract class TabDPTBase<T> : IParameterSource<T>
             double initScale,
             Random random)
         {
+            if (numHeads <= 0 || embeddingDim % numHeads != 0)
+            {
+                throw new ArgumentException(
+                    $"EmbeddingDimension ({embeddingDim}) must be a positive multiple of NumHeads ({numHeads}).",
+                    nameof(numHeads));
+            }
+
             _embeddingDim = embeddingDim;
             _numHeads = numHeads;
             _headDim = embeddingDim / numHeads;
@@ -650,6 +657,12 @@ public abstract class TabDPTBase<T> : IParameterSource<T>
             return output;
         }
 
+        /// <summary>
+        /// Multi-head self-attention over the rows: each of the <c>NumHeads</c> heads attends over its own
+        /// <c>EmbeddingDimension / NumHeads</c> slice, and the heads are concatenated back (Vaswani et al. 2017; torch
+        /// <c>nn.MultiheadAttention</c>). This used to run ONE attention over the whole embedding while scaling by
+        /// <c>1/sqrt(headDim)</c>, so <c>NumHeads</c> only changed the temperature.
+        /// </summary>
         private Tensor<TBlock> ComputeAttention(Tensor<TBlock> query, Tensor<TBlock> key, Tensor<TBlock> value, int batchSize)
         {
             var eng = AiDotNetEngine.Current;
@@ -659,16 +672,23 @@ public abstract class TabDPTBase<T> : IParameterSource<T>
             var k = TabularMetrics.Flat(key, count).Reshape(batchSize, _embeddingDim);
             var v = TabularMetrics.Flat(value, count).Reshape(batchSize, _embeddingDim);
 
-            // Compute attention scores: Q * K^T / sqrt(d_k)
-            var scores = TensorTapeOps.TapeMultiplyScalar(eng, eng.TensorMatMul(q, eng.TensorTranspose(k)), scale);
+            // Split into heads: [rows, embedding] -> [heads, rows, headDim]
+            Tensor<TBlock> Split(Tensor<TBlock> x) => eng.TensorPermute(
+                eng.Reshape(x, new[] { batchSize, _numHeads, _headDim }), new[] { 1, 0, 2 });
+            var qh = Split(q);
+            var kh = Split(k);
+            var vh = Split(v);
 
-            // Apply softmax over each row
+            // Per-head scores Q_h K_h^T / sqrt(d_head): [heads, rows, rows]
+            var scores = TensorTapeOps.TapeMultiplyScalar(
+                eng, eng.TensorBatchMatMul(qh, eng.TensorPermute(kh, new[] { 0, 2, 1 })), scale);
             scores = eng.Softmax(scores, -1);
 
             _attentionScoresCache = scores;
 
-            // Compute output: softmax(scores) * V
-            return eng.TensorMatMul(scores, v).Reshape(batchSize, _embeddingDim);
+            // softmax(scores) V per head, then the heads concatenated back to [rows, embedding]
+            var attended = eng.TensorBatchMatMul(scores, vh);
+            return eng.Reshape(eng.TensorPermute(attended, new[] { 1, 0, 2 }), new[] { batchSize, _embeddingDim });
         }
 
         private static Tensor<TBlock> MatMul(Tensor<TBlock> input, Tensor<TBlock> weights)

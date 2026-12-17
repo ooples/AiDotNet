@@ -44,7 +44,7 @@ namespace AiDotNet.NeuralNetworks.Layers;
 [LayerProperty(IsTrainable = true, Cost = ComputeCost.High, TestInputShape = "2, 4, 8", TestConstructorArgs = "8, 2, 0.0")]
 [TensorLayout(TensorAxis.Batch, TensorAxis.Other, TensorAxis.Features,
     Direction = TensorLayoutDirection.Input,
-    Note = "Field embeddings; attention runs across the BATCH axis, one problem per field.")]
+    Note = "Field embeddings; attention runs across the BATCH axis over each row's concatenated fields.")]
 [TensorLayout(TensorAxis.Batch, TensorAxis.Other, TensorAxis.Features,
     Direction = TensorLayoutDirection.Output)]
 [AutoParameters]
@@ -147,28 +147,51 @@ public partial class IntersampleAttentionLayer<T> : LayerBase<T>, IShapeContract
         var k = Engine.Reshape(_keyProjection.Forward(flat), new[] { batchSize, numFeatures, embDim });
         var v = Engine.Reshape(_valueProjection.Forward(flat), new[] { batchSize, numFeatures, embDim });
 
-        // Intersample attention attends ACROSS samples for each feature independently
-        // (SAINT's row attention, Somepalli et al. 2021). Arrange as
-        // [feature, head, sample, headDim] so the scaled-dot-product primitive treats
-        // `feature` as the batch of independent attention problems, `sample` as the
-        // sequence, and runs multi-head attention across the samples.
-        var qh = Engine.TensorPermute(Engine.Reshape(q, new[] { batchSize, numFeatures, _numHeads, _headDim }), new[] { 1, 2, 0, 3 });
-        var kh = Engine.TensorPermute(Engine.Reshape(k, new[] { batchSize, numFeatures, _numHeads, _headDim }), new[] { 1, 2, 0, 3 });
-        var vh = Engine.TensorPermute(Engine.Reshape(v, new[] { batchSize, numFeatures, _numHeads, _headDim }), new[] { 1, 2, 0, 3 });
-
-        var context = Engine.ScaledDotProductAttention(
-            qh, kh, vh, mask: null, scale: 1.0 / Math.Sqrt(_headDim), out _);
-
-        // context is [feature, head, sample, headDim]; restore [batch(sample), feature, embed].
-        var merged = Engine.Reshape(
-            Engine.TensorPermute(context, new[] { 2, 0, 1, 3 }),
-            new[] { batchSize * numFeatures, embDim });
+        // Intersample attention (SAINT, Somepalli et al. 2021, sec. 3): each row's feature embeddings are
+        // concatenated into one n*d vector and attention runs across the rows over those vectors (the reference
+        // code's rearrange 'b n d -> 1 b (n d)'), with the per-token projections acting block-diagonally on the
+        // concatenation. This used to run n independent attentions, one per feature.
+        var context = RowAttention(Engine, q, k, v, _numHeads);
+        var merged = Engine.Reshape(context, new[] { batchSize * numFeatures, embDim });
         var projected = Engine.Reshape(_outputProjection.Forward(merged), new[] { batchSize, numFeatures, embDim });
 
         // Residual connection and layer normalization over the embedding axis.
         var output = AddResidualAndNormalize(input, projected, batchSize, numFeatures, embDim);
 
         return output;
+    }
+
+    /// <summary>
+    /// SAINT's intersample attention on projected queries, keys and values <c>[rows, features, d]</c>: every row's
+    /// <c>features * d</c> values are one token, the rows are the sequence, and the <paramref name="numHeads"/> heads
+    /// split that concatenated vector into contiguous chunks of <c>features * d / numHeads</c>
+    /// (einops <c>'b n (h d) -> b h n d'</c> on the concatenated row), each scaled by <c>1/sqrt(chunk)</c>.
+    /// Returns the context in the same <c>[rows, features, d]</c> layout.
+    /// </summary>
+    internal static Tensor<T> RowAttention(IEngine engine, Tensor<T> q, Tensor<T> k, Tensor<T> v, int numHeads)
+    {
+        int rows = q.Shape[0];
+        int width = q.Length / Math.Max(1, rows);
+        if (numHeads <= 0 || width % numHeads != 0)
+        {
+            throw new ArgumentException(
+                $"The concatenated row width ({width}) must be a positive multiple of the head count ({numHeads}).",
+                nameof(numHeads));
+        }
+
+        int chunk = width / numHeads;
+        Tensor<T> Heads(Tensor<T> x) => engine.Reshape(
+            engine.TensorPermute(engine.Reshape(x, new[] { rows, numHeads, chunk }), new[] { 1, 0, 2 }),
+            new[] { 1, numHeads, rows, chunk });
+
+        var context = engine.ScaledDotProductAttention(
+            Heads(q), Heads(k), Heads(v), mask: null, scale: 1.0 / Math.Sqrt(chunk), out _);
+
+        // [1, heads, rows, chunk] -> [rows, heads * chunk] (the heads concatenated back) -> the input's layout
+        var merged = engine.Reshape(
+            engine.TensorPermute(engine.Reshape(context, new[] { numHeads, rows, chunk }), new[] { 1, 0, 2 }),
+            new[] { rows, width });
+        return engine.Reshape(merged, q._shape);
     }
 
     private Tensor<T> AddResidualAndNormalize(Tensor<T> residual, Tensor<T> output,

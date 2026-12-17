@@ -86,6 +86,10 @@ public abstract partial class TabTransformerBase<T> : IParameterSource<T>
     // Final layer norm
     private readonly LayerNormalizationLayer<T>? _finalLayerNorm;
 
+    // Layer normalization of the continuous features before they join the MLP input (Huang et al. 2020, sec. 2:
+    // "x_cont ... normalized with layer normalization"). Null when there are no continuous features.
+    private readonly LayerNormalizationLayer<T>? _continuousLayerNorm;
+
     // MLP layers for combined features
     private readonly List<FullyConnectedLayer<T>> _mlpLayers;
 
@@ -142,6 +146,8 @@ public abstract partial class TabTransformerBase<T> : IParameterSource<T>
                 registry.Register($"00000002/{i:D8}", _encoderLayers[i]);
 
             registry.Register("00000003/finalNorm", _finalLayerNorm);
+            if (_continuousLayerNorm != null)
+                registry.Register("00000003/continuousNorm", _continuousLayerNorm);
 
             for (int i = 0; i < _mlpLayers.Count; i++)
                 registry.Register($"00000004/{i:D8}", _mlpLayers[i]);
@@ -228,6 +234,12 @@ public abstract partial class TabTransformerBase<T> : IParameterSource<T>
         if (Options.UseLayerNorm)
         {
             _finalLayerNorm = new LayerNormalizationLayer<T>(Options.EmbeddingDimension);
+        }
+
+        // Continuous-feature layer normalization (learnable gamma/beta, torch's eps 1e-5)
+        if (NumNumericalFeatures > 0)
+        {
+            _continuousLayerNorm = new LayerNormalizationLayer<T>(NumNumericalFeatures, 1e-5);
         }
 
         // Initialize MLP layers
@@ -331,15 +343,22 @@ public abstract partial class TabTransformerBase<T> : IParameterSource<T>
             int flatCatDim = NumCategoricalFeatures * Options.EmbeddingDimension;
             var flattenedCat = transformedCat.Reshape(batchSize, flatCatDim);
 
-            // Step 5: Concatenate with numerical features
-            var numerical = TabularMetrics.Flat(numericalFeatures, batchSize * NumNumericalFeatures)
-                .Reshape(batchSize, NumNumericalFeatures);
-            combinedFeatures = Engine.TensorConcatenate(new[] { flattenedCat, numerical }, 1);
+            // Step 5: Concatenate with the layer-normalized numerical features
+            if (NumNumericalFeatures > 0)
+            {
+                var numerical = NormalizeContinuous(TabularMetrics.Flat(numericalFeatures, batchSize * NumNumericalFeatures)
+                    .Reshape(batchSize, NumNumericalFeatures));
+                combinedFeatures = Engine.TensorConcatenate(new[] { flattenedCat, numerical }, 1);
+            }
+            else
+            {
+                combinedFeatures = flattenedCat;
+            }
         }
         else
         {
-            // No categorical features, just use numerical
-            combinedFeatures = numericalFeatures;
+            // No categorical features: the MLP sees the layer-normalized numerical features alone
+            combinedFeatures = NormalizeContinuous(numericalFeatures);
         }
 
         // Step 6: Pass through MLP layers
@@ -351,6 +370,12 @@ public abstract partial class TabTransformerBase<T> : IParameterSource<T>
 
         return mlpOutput;
     }
+
+    /// <summary>
+    /// Layer-normalizes the continuous features (Huang et al. 2020, sec. 2). The MLP used to receive them raw.
+    /// </summary>
+    private Tensor<T> NormalizeContinuous(Tensor<T> numerical)
+        => _continuousLayerNorm is null ? numerical : _continuousLayerNorm.Forward(numerical);
 
     /// <summary>
     /// Updates all parameters using the calculated gradients.
@@ -380,8 +405,9 @@ public abstract partial class TabTransformerBase<T> : IParameterSource<T>
             layer.UpdateParameters(learningRate);
         }
 
-        // Update layer norm
+        // Update layer norms
         _finalLayerNorm?.UpdateParameters(learningRate);
+        _continuousLayerNorm?.UpdateParameters(learningRate);
 
         // Update MLP layers
         foreach (var layer in _mlpLayers)
@@ -400,6 +426,7 @@ public abstract partial class TabTransformerBase<T> : IParameterSource<T>
         var layers = new List<ILayer<T>>();
         layers.AddRange(_encoderLayers);
         if (_finalLayerNorm != null) layers.Add(_finalLayerNorm);
+        if (_continuousLayerNorm != null) layers.Add(_continuousLayerNorm);
         layers.AddRange(_mlpLayers);
         layers.AddRange(GetExtraTrainableLayers().OfType<ILayer<T>>());
         tensors.AddRange(TabularTraining.LayerTensors(layers));
@@ -436,6 +463,7 @@ public abstract partial class TabTransformerBase<T> : IParameterSource<T>
         foreach (var layer in _encoderLayers)
             layer.ResetState();
         _finalLayerNorm?.ResetState();
+        _continuousLayerNorm?.ResetState();
         foreach (var layer in _mlpLayers)
             layer.ResetState();
     }
