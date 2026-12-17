@@ -78,6 +78,19 @@ def contamination_labels(scores, contamination=0.1):
     return np.where(scores > threshold, -1.0, 1.0)
 
 
+# Provenance-only fields a stored case may carry (for example "generated_with" when one case was regenerated with a
+# library version other than the pinned ones). They record how the numbers were produced, not the numbers, so
+# verification ignores them; --write regenerates every case with the pinned versions and drops them.
+PROVENANCE_FIELDS = ("generated_with",)
+
+
+def without_provenance(fixture):
+    """The fixture with provenance-only fields removed from every case, for the reproducibility comparison."""
+    cases = {name: {k: v for k, v in body.items() if k not in PROVENANCE_FIELDS}
+             for name, body in fixture.get("cases", {}).items()}
+    return {**fixture, "cases": cases}
+
+
 def case(detector, series, dataset, reference, scores, labels, tolerance, **parameters):
     return {"detector": detector, "dataset": dataset, "reference": reference, "series": as_list(series),
             "parameters": parameters, "score": as_list(scores), "labels": as_list(labels),
@@ -317,7 +330,7 @@ def main():
         return
     with open(path) as handle:
         stored = json.load(handle)
-    if stored != json.loads(text):
+    if without_provenance(stored) != json.loads(text):
         sys.exit("the stored fixture differs from a fresh run; regenerate with --write")
     print("the stored fixture is reproduced")
 

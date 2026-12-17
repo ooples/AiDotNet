@@ -263,23 +263,23 @@ public class WatermarkVoiceProtector<T> : AudioSafetyModuleBase<T>
             var frames = engine.TensorMultiply(SafetyTensorOps<T>.Frames(segment, frameSize, hopSize, count), window);
             SafetyTensorOps<T>.Dft(frames, out var real, out _);
 
-            var band = engine.TensorNarrow(real, 1, lowBin, bins).Contiguous();
+            // The band energy, the per-frame scale and the weights run in double: in a narrow T a squared bin overflows
+            // (Half past 65504, so a bin above about 256 from a loud clip), which made the frame's RMS infinite, every
+            // ratio zero and the frame silently drop out of detection. A batch also sums up to FrameBatch * bins
+            // weights, which can exceed a narrow T, so both reductions are double too.
+            var band = engine.TensorNarrow(real, 1, lowBin, bins).Contiguous().Cast<double>();
             var grid = new[] { count, bins };
             var rms = engine.TensorSqrt(engine.ReduceMean(engine.TensorSquare(band), new[] { 1 }, true));
-            var voiced = SafetyTensorOps<T>.Gt(rms, 1e-12);
-            var scale = engine.TensorBroadcastTo(SafetyTensorOps<T>.Where(voiced, rms, 1.0), grid);
+            var voiced = SafetyTensorOps<double>.Gt(rms, 1e-12);
+            var scale = engine.TensorBroadcastTo(SafetyTensorOps<double>.Where(voiced, rms, 1.0), grid);
             var ratio = engine.TensorDivide(band, scale);
-            var clipped = SafetyTensorOps<T>.Where(SafetyTensorOps<T>.Gt(ratio, 3.0), 3.0,
-                SafetyTensorOps<T>.Where(SafetyTensorOps<T>.Lt(ratio, -3.0), -3.0, ratio));
+            var clipped = SafetyTensorOps<double>.Where(SafetyTensorOps<double>.Gt(ratio, 3.0), 3.0,
+                SafetyTensorOps<double>.Where(SafetyTensorOps<double>.Lt(ratio, -3.0), -3.0, ratio));
             var weights = engine.TensorMultiply(clipped, engine.TensorBroadcastTo(voiced, grid));
 
-            // The weights are clipped to [-3, 3], but a batch sums up to FrameBatch * bins of them, which can exceed a
-            // narrow T (Half overflows past 65504 and would turn the energy into +Infinity and z into 0), so both
-            // reductions run in double.
             var chips = ChipValues(_watermarkKey, lowBin, bins, count, first);
-            var weights64 = weights.Cast<double>();
-            numerator += engine.TensorSum(engine.TensorMultiply(weights64, chips.Cast<double>()));
-            energy += engine.TensorSum(engine.TensorSquare(weights64));
+            numerator += engine.TensorSum(engine.TensorMultiply(weights, chips.Cast<double>()));
+            energy += engine.TensorSum(engine.TensorSquare(weights));
         }
 
         return WatermarkStatistics.CorrelationZ(numerator, energy);
