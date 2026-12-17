@@ -110,7 +110,7 @@ with the values that differ. A mismatch exits with code 1.
 ## Segmentation references
 
 The segmentation generators (`medical_unet_reference.py`, `swinunetr_reference.py`, `transunet_reference.py`,
-`universeg_reference.py`, `vimunet_reference.py`, `yolo_seg_reference.py`) run in their own environment, built with
+`universeg_reference.py`, `vimunet_reference.py`, `yolo_seg_reference.py`, `medsegdiffv2_reference.py`) run in their own environment, built with
 the PyTorch release their fixtures record (`"torch": "2.15.0+cpu"`) rather than the shared `requirements.txt` pin.
 Every package goes in with `--no-deps`, so nothing upgrades numpy or torch behind the pins:
 
@@ -137,7 +137,7 @@ set UMAMBA_NETS=C:\src\U-Mamba\umamba\nnunetv2\nets
 ```
 
 The other generators download the upstream files they need at the commits pinned in each script (Beckschen/TransUNet,
-JJGO/UniverSeg, constantinpape/torch-em and hustvl/Vim). Every generator writes its fixture atomically (a temporary
+JJGO/UniverSeg, constantinpape/torch-em, hustvl/Vim and, for `medsegdiffv2_reference.py`, KidsWithTokens/MedSegDiff). Every generator writes its fixture atomically (a temporary
 file, then a rename), so an interrupted run leaves the committed fixture intact.
 
 ## Regenerate a fixture

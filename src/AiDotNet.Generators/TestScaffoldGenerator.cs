@@ -8333,16 +8333,19 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "EncoderDim = 8, NumEncoderLayers = 1, DecoderDim = 8, NumDecoderLayers = 1, NumAttentionHeads = 2, " +
                     "NumMels = 16, VocabSize = 16, MaxTextLength = 6, Seed = 5 })";
             }
-            else if (model.ClassName == "MedSegDiffV2" && model.TypeParameterCount == 1)
+            else if ((model.ClassName == "MedSegDiffV2" || model.ClassName == "MedSegDiffV2Segmentation") && model.TypeParameterCount == 1)
             {
-                // MedSegDiffV2 (Wu et al. 2023): diffusion medical segmentation — production U-Net over large
-                // images OOMs. It sizes from Architecture.InputHeight, so a 32x32 input exercises the full
-                // diffusion U-Net + head at bounded scale. Paper defaults unchanged. (#1789)
+                // MedSegDiff-V2 (Wu et al. 2024): the repository's diffusion UNet (128 channels, six levels at 256
+                // pixels, 1000 steps, a five-sample ensemble) is far beyond a unit-test budget. A 32x32 input with a
+                // 32-channel, two-level UNet, four diffusion steps and one sample runs the same network and sampler.
+                string options = model.ClassName == "MedSegDiffV2"
+                    ? "AiDotNet.ComputerVision.Segmentation.Medical.MedSegDiffV2Options"
+                    : "AiDotNet.ComputerVision.Segmentation.Diffusion.MedSegDiffV2SegmentationOptions";
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiClassClassification, " +
-                    "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 2), " +
-                    "options: new AiDotNet.ComputerVision.Segmentation.Medical.MedSegDiffV2Options { NumClasses = 2 })";
+                    "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 1), " +
+                    $"options: new {options} {{ NumClasses = 1, ModelChannels = 32, ChannelMultipliers = new[] {{ 1, 2 }}, ResBlocksPerLevel = 1, DiffusionSteps = 4, EnsembleSize = 1 }})";
             }
             else if (model.ClassName == "MoG" && model.TypeParameterCount == 1)
             {
