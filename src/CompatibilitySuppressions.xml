@@ -67489,14 +67489,14 @@
   </Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.MetaLearning.Options.OpenMAMLPlusOptions`3.set_InitialNoveltyThreshold</Target>
+    <Target>M:AiDotNet.MetaLearning.Options.OpenMAMLPlusOptions`3.set_InitialNoveltyThreshold(System.Double)</Target>
     <Left>lib/net10.0/AiDotNet.dll</Left>
     <Right>lib/net10.0/AiDotNet.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
   </Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.MetaLearning.Options.OpenMAMLPlusOptions`3.set_InitialNoveltyThreshold</Target>
+    <Target>M:AiDotNet.MetaLearning.Options.OpenMAMLPlusOptions`3.set_InitialNoveltyThreshold(System.Double)</Target>
     <Left>lib/net471/AiDotNet.dll</Left>
     <Right>lib/net471/AiDotNet.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
@@ -67797,7 +67797,7 @@
   </Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.MetaLearning.Options.OpenMAMLPlusOptions`3.set_InitialNoveltyThreshold</Target>
+    <Target>M:AiDotNet.MetaLearning.Options.OpenMAMLPlusOptions`3.set_InitialNoveltyThreshold(System.Double)</Target>
     <Left>lib/net8.0/AiDotNet.dll</Left>
     <Right>lib/net8.0/AiDotNet.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
@@ -68343,23 +68343,37 @@
   </Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.MetaLearning.Options.R2D2Options`3.set_EmbeddingDimension</Target>
+    <Target>M:AiDotNet.MetaLearning.Options.R2D2Options`3.set_EmbeddingDimension(System.Int32)</Target>
     <Left>lib/net10.0/AiDotNet.dll</Left>
     <Right>lib/net10.0/AiDotNet.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
   </Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.MetaLearning.Options.R2D2Options`3.set_EmbeddingDimension</Target>
+    <Target>M:AiDotNet.MetaLearning.Options.R2D2Options`3.set_EmbeddingDimension(System.Int32)</Target>
     <Left>lib/net471/AiDotNet.dll</Left>
     <Right>lib/net471/AiDotNet.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
   </Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.MetaLearning.Options.R2D2Options`3.set_EmbeddingDimension</Target>
+    <Target>M:AiDotNet.MetaLearning.Options.R2D2Options`3.set_EmbeddingDimension(System.Int32)</Target>
     <Left>lib/net8.0/AiDotNet.dll</Left>
     <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.ComputerVision.Segmentation.PointCloud.ConcertoOptions.get_ModelSize</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.ComputerVision.Segmentation.PointCloud.ConcertoOptions.set_ModelSize(AiDotNet.Enums.ConcertoModelSize)</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
   </Suppression>
 </Suppressions>

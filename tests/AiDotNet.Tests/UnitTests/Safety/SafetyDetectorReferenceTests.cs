@@ -450,7 +450,7 @@ public class SafetyDetectorReferenceTests
         // Every word of the probe is in the source, but in reverse order: no two adjacent probe words are adjacent in
         // the source, so there is no verbatim run (the old run counting reported a 15-word verbatim copy).
         const string probe = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron";
-        string source = string.Join(" ", probe.Split(' ').Reverse());
+        string source = string.Join(" ", Enumerable.Reverse(probe.Split(' ')));
         var findings = new NgramCopyrightDetector<double>(new[] { source }, null, 1.0, 1).EvaluateText(probe);
 
         Assert.DoesNotContain(findings, f => f.Description.StartsWith("Verbatim", StringComparison.Ordinal));
