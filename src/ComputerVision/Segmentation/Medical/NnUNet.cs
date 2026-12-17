@@ -143,7 +143,8 @@ public partial class NnUNet<T> : Common.MedicalSegmentationBase<T>, ITrainingObj
         NnUNetOptions? options = null)
         // `optimizer` is passed straight through - INCLUDING null. The base resolves the default
         // AdamW lazily via CreateDefaultOptimizer(), which a base-constructor argument cannot do.
-        : base(architecture, optimizer, lossFunction ?? DefaultTrainingLoss(options ??= new NnUNetOptions()),
+        : base(architecture, optimizer, Common.IgnoreIndexMaskedLoss<T>.Apply(lossFunction, (options ??= new NnUNetOptions()).IgnoreIndex,
+                options.ModelSize == NnUNetModelSize.UNet2D ? 2 : 3) ?? DefaultTrainingLoss(options),
             (options ??= new NnUNetOptions()).NumClasses, ModalitiesSupported)
     {
         options.Validate();

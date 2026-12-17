@@ -26,7 +26,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Medical;
 /// </para>
 /// </remarks>
 /// <typeparam name="T">The numeric type.</typeparam>
-internal sealed class NnUNetDiceCrossEntropyLoss<T> : LossFunctionBase<T>
+internal sealed class NnUNetDiceCrossEntropyLoss<T> : LossFunctionBase<T>, Common.IIgnoreIndexLoss
 {
     /// <summary>The Dice smoothing nnU-Net's trainer uses.</summary>
     internal const double Smooth = 1e-5;
@@ -56,7 +56,7 @@ internal sealed class NnUNetDiceCrossEntropyLoss<T> : LossFunctionBase<T>
     /// sums see the probabilities and the target multiplied by the mask (<c>MemoryEfficientSoftDiceLoss</c>'s
     /// <c>loss_mask</c>).
     /// </summary>
-    internal int? IgnoreIndex { get; }
+    public int? IgnoreIndex { get; }
 
     internal int SpatialDims { get; }
 

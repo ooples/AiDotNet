@@ -15,7 +15,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Medical;
 /// are left out: the cross-entropy is averaged over the other pixels (torch's <c>ignore_index</c>) and the Dice sums
 /// see the probabilities and the target zeroed there (MONAI's masked Dice).
 /// </remarks>
-internal sealed class TransUNetDiceCrossEntropyLoss<T> : LossFunctionBase<T>
+internal sealed class TransUNetDiceCrossEntropyLoss<T> : LossFunctionBase<T>, Common.IIgnoreIndexLoss
 {
     /// <summary>The Dice smoothing term (1e-5).</summary>
     internal const double Smooth = 1e-5;
@@ -30,7 +30,7 @@ internal sealed class TransUNetDiceCrossEntropyLoss<T> : LossFunctionBase<T>
     }
 
     /// <summary>The label whose pixels the loss leaves out, or null.</summary>
-    internal int? IgnoreIndex { get; }
+    public int? IgnoreIndex { get; }
 
     /// <summary>The number of classes.</summary>
     internal int NumClasses { get; }

@@ -32,7 +32,7 @@ namespace AiDotNet.LossFunctions;
 [LossTask(LossTask.SemanticSegmentation)]
 [LossTask(LossTask.InstanceSegmentation)]
 [LossProperty(IsNonNegative = true, ZeroForIdentical = false, HandlesImbalancedData = true, RequiresProbabilityInputs = true, TestInputFormat = LossTestInputFormat.SegmentationMask, ExpectedOutput = OutputType.Probabilities)]
-public class ChannelwiseDiceLoss<T> : LossFunctionBase<T>
+public class ChannelwiseDiceLoss<T> : LossFunctionBase<T>, AiDotNet.ComputerVision.Segmentation.Common.IIgnoreIndexLoss
 {
     private readonly double _epsilon;
     private readonly bool _averageChannels;
@@ -61,6 +61,8 @@ public class ChannelwiseDiceLoss<T> : LossFunctionBase<T>
     }
 
     /// <summary>The class label whose pixels a class-label target leaves out, or null.</summary>
+    int? AiDotNet.ComputerVision.Segmentation.Common.IIgnoreIndexLoss.IgnoreIndex => _ignoreIndex;
+
     internal int? IgnoreIndex => _ignoreIndex;
 
     /// <inheritdoc />

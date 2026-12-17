@@ -118,7 +118,7 @@ public partial class TransUNet<T> : Common.MedicalSegmentationBase<T>
         TransUNetOptions? options = null)
         // `optimizer` is passed straight through - INCLUDING null. The base resolves the default
         // AdamW lazily via CreateDefaultOptimizer(), which a base-constructor argument cannot do.
-        : base(architecture, optimizer, lossFunction ?? DefaultTrainingLoss(options ??= new TransUNetOptions()),
+        : base(architecture, optimizer, Common.IgnoreIndexMaskedLoss<T>.Apply(lossFunction, (options ??= new TransUNetOptions()).IgnoreIndex, 2) ?? DefaultTrainingLoss(options),
             (options ??= new TransUNetOptions()).NumClasses, ModalitiesSupported)
     {
         options.Validate();
@@ -187,7 +187,7 @@ public partial class TransUNet<T> : Common.MedicalSegmentationBase<T>
             preparedTarget = Engine.Reshape(preparedTarget, new[] { 1, preparedTarget.Shape[0], preparedTarget.Shape[1] });
         if (Common.SegmentationTargets.IsClassLabels(preparedTarget, 2, _numClasses))
             Common.SegmentationTargets.ValidateClassLabels(preparedTarget, _numClasses, nameof(target),
-                (LossFunction as TransUNetDiceCrossEntropyLoss<T>)?.IgnoreIndex);
+                _options.IgnoreIndex);
         return (preparedInput, preparedTarget);
     }
 

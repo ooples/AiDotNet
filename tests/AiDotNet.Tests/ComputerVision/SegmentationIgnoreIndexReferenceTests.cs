@@ -130,6 +130,60 @@ public class SegmentationIgnoreIndexReferenceTests
     }
 
     [Fact]
+    public void CustomLoss_SeesThePredictionAndTargetMaskedAtIgnoredPixels()
+    {
+        // MONAI's MaskedLoss: the wrapped loss gets the prediction and the one-hot target multiplied by the mask.
+        var data = Case("TransUNet", "Ignore255");
+        var (logits, labels) = Inputs(data);
+        int[] shape = logits.Shape.ToArray();
+        int classes = shape[1], plane = shape[2] * shape[3];
+        var p = logits.ToArray();
+        var l = labels.ToArray();
+        var maskedPrediction = new double[p.Length];
+        var maskedTarget = new double[p.Length];
+        for (int b = 0; b < shape[0]; b++)
+            for (int c = 0; c < classes; c++)
+                for (int i = 0; i < plane; i++)
+                {
+                    double label = l[b * plane + i];
+                    int at = (b * classes + c) * plane + i;
+                    bool kept = label != 255;
+                    maskedPrediction[at] = kept ? p[at] : 0.0;
+                    maskedTarget[at] = kept && label == c ? 1.0 : 0.0;
+                }
+        var mse = new MeanSquaredErrorLoss<double>();
+        double expected = mse.ComputeTapeLoss(new Tensor<double>(maskedPrediction, shape), new Tensor<double>(maskedTarget, shape)).ToArray()[0];
+        var wrapped = IgnoreIndexMaskedLoss<double>.Apply(mse, 255, 2);
+        Assert.IsType<IgnoreIndexMaskedLoss<double>>(wrapped);
+        AssertClose(expected, wrapped?.ComputeTapeLoss(logits, labels).ToArray()[0] ?? double.NaN, "custom loss");
+        // A loss that already ignores the same label is not wrapped again; nothing to ignore leaves the loss as it is.
+        var aware = new ChannelwiseDiceLoss<double>(ignoreIndex: 255);
+        Assert.Same(aware, IgnoreIndexMaskedLoss<double>.Apply(aware, 255, 2));
+        Assert.Same(mse, IgnoreIndexMaskedLoss<double>.Apply(mse, null, 2));
+        // Labels that name no class are still rejected.
+        var bad = labels.ToArray();
+        bad[0] = 7;
+        Assert.Throws<ArgumentException>(() => wrapped?.ComputeTapeLoss(logits, new Tensor<double>(bad, labels.Shape.ToArray())));
+    }
+
+    [Fact]
+    public void Model_WithCustomLoss_AppliesTheIgnoreIndexToIt()
+    {
+        var model = new TransUNet<double>(new NeuralNetworkArchitecture<double>(InputType.ThreeDimensional,
+                NeuralNetworkTaskType.MultiClassClassification, NetworkComplexity.Deep, inputSize: 0, inputHeight: 32,
+                inputWidth: 32, inputDepth: 1, outputSize: 3),
+            lossFunction: new MeanSquaredErrorLoss<double>(),
+            options: new TransUNetOptions { NumClasses = 3, HiddenSize = 32, TransformerLayers = 1, AttentionHeads = 4, MlpSize = 64, IgnoreIndex = 255 });
+        var wrapped = Assert.IsType<IgnoreIndexMaskedLoss<double>>(model.DefaultLossFunction);
+        Assert.IsType<MeanSquaredErrorLoss<double>>(wrapped.Inner);
+        var input = new Tensor<double>(Enumerable.Range(0, 32 * 32).Select(i => 0.5 + 0.5 * Math.Sin(0.1 * i + 0.3)).ToArray(), new[] { 1, 1, 32, 32 });
+        var labels = Enumerable.Range(0, 32 * 32).Select(i => i % 4 == 1 ? 255.0 : i * 7 / 5 % 3).ToArray();
+        model.Train(input, new Tensor<double>(labels, new[] { 1, 32, 32 }));
+        labels[5] = 3.0;
+        Assert.Throws<ArgumentException>(() => model.Train(input, new Tensor<double>(labels, new[] { 1, 32, 32 })));
+    }
+
+    [Fact]
     public void ValidateClassLabels_AcceptsTheIgnoredLabelOnly()
     {
         var labels = new Tensor<double>(new[] { 0.0, 1.0, 255.0, 2.0 }, new[] { 1, 4 });

@@ -84,9 +84,10 @@ public abstract class SegmentationModelOptions : ModelHyperparameterOptions
     /// ignore label.
     /// </para>
     /// <para>
-    /// Only models trained with a class-label loss read it: TransUNet, Swin UNETR, nnU-Net and ViM-UNet, with at least two
-    /// classes and their default loss. Every other segmentation model rejects a non-null value in <c>Validate()</c>, since
-    /// its loss would not see the labels; a loss passed to a model's constructor is not given it.
+    /// Only models trained on class labels read it: TransUNet, Swin UNETR, nnU-Net and ViM-UNet, with at least two
+    /// classes. Their default losses leave the label out themselves; a loss passed to the constructor is wrapped so it
+    /// receives the prediction and the one-hot target zeroed at the ignored pixels (MONAI's <c>MaskedLoss</c>). Every
+    /// other segmentation model rejects a non-null value in <c>Validate()</c>, since its targets are not class labels.
     /// </para>
     /// </remarks>
     [AiDotNet.Attributes.OptionBehaviourExempt("The ignored label only changes training on targets that contain it, which the generated class-label fixtures do not; models whose losses do not read class labels reject a non-null value. The label-loss reference tests cover it.")]

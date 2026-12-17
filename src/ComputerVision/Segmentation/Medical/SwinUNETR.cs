@@ -135,7 +135,8 @@ public partial class SwinUNETR<T> : Common.MedicalSegmentationBase<T>
         SwinUNETROptions? options = null)
         // `optimizer` is passed straight through - INCLUDING null. The base resolves the default
         // lazily via CreateDefaultOptimizer(), overridden below to keep the paper's AdamW recipe.
-        : base(architecture, optimizer, lossFunction ?? DefaultTrainingLoss(options = Snapshot(options)),
+        : base(architecture, optimizer, Common.IgnoreIndexMaskedLoss<T>.Apply(lossFunction, (options = Snapshot(options)).IgnoreIndex, options.SpatialDimensions)
+                ?? DefaultTrainingLoss(options),
             (options = Snapshot(options)).NumClasses, ModalitiesSupported)
     {
         _options = options; Options = _options;
@@ -338,7 +339,7 @@ public partial class SwinUNETR<T> : Common.MedicalSegmentationBase<T>
         }
         if (Common.SegmentationTargets.IsClassLabels(target, SpatialDims, _numClasses))
             Common.SegmentationTargets.ValidateClassLabels(target, _numClasses, nameof(target),
-                (LossFunction as SwinUNETRDiceCrossEntropyLoss<T>)?.IgnoreIndex);
+                _options.IgnoreIndex);
         return target;
     }
     #endregion

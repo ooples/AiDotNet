@@ -118,7 +118,8 @@ public partial class ViMUNet<T> : Common.SemanticSegmentationBase<T>
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null,
         ViMUNetOptions? options = null)
-        : base(architecture, optimizer, lossFunction ?? new ChannelwiseDiceLoss<T>(spatialDimensions: 2, ignoreIndex: (options ??= new ViMUNetOptions()).IgnoreIndex),
+        : base(architecture, optimizer, Common.IgnoreIndexMaskedLoss<T>.Apply(lossFunction, (options ??= new ViMUNetOptions()).IgnoreIndex, 2)
+            ?? new ChannelwiseDiceLoss<T>(spatialDimensions: 2, ignoreIndex: options.IgnoreIndex),
             (options ??= new ViMUNetOptions()).NumClasses)
     {
         options.Validate();

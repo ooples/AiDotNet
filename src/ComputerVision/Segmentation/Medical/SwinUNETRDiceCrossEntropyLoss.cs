@@ -14,7 +14,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Medical;
 /// spatial axes; the target is one-hot (or class probabilities) of the same shape, or class labels <c>[B, ...]</c> or
 /// <c>[B, 1, ...]</c>.
 /// </remarks>
-internal sealed class SwinUNETRDiceCrossEntropyLoss<T> : LossFunctionBase<T>
+internal sealed class SwinUNETRDiceCrossEntropyLoss<T> : LossFunctionBase<T>, Common.IIgnoreIndexLoss
 {
     /// <summary>The Dice denominator's smoothing term (<c>smooth_dr</c>, 1e-6); the numerator has none.</summary>
     internal const double SmoothDenominator = 1e-6;
@@ -32,7 +32,7 @@ internal sealed class SwinUNETRDiceCrossEntropyLoss<T> : LossFunctionBase<T>
     /// <summary>The label whose voxels the loss leaves out (the cross-entropy averages over the others, torch's
     /// <c>ignore_index</c>; the Dice sums see the probabilities and the target zeroed there, MONAI's masked Dice), or
     /// null.</summary>
-    internal int? IgnoreIndex { get; }
+    public int? IgnoreIndex { get; }
 
     /// <summary>The number of spatial axes.</summary>
     internal int SpatialDims { get; }
