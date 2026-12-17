@@ -7,6 +7,7 @@ using AiDotNet.MetaLearning.Data;
 using AiDotNet.MetaLearning.Options;
 using AiDotNet.Models;
 using AiDotNet.Models.Results;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Data.Structures;
 
@@ -46,8 +47,8 @@ namespace AiDotNet.MetaLearning.Algorithms;
 ///     novel = H(p) > τ
 ///
 /// Outer loop:
-///   Update θ_0, α via meta-gradients
-///   Update τ via SPSA on entropy-based loss
+///   Update θ_0 along the first-order gradient of L_total + λ_H H(p)
+///   Update α via SPSA
 ///
 /// Entropy regularization: encourage low entropy for known classes
 ///   L_entropy = mean(H(p)) for correctly classified samples
@@ -123,6 +124,12 @@ public partial class OpenMAMLPlusAlgorithm<T, TInput, TOutput> : MetaLearnerBase
     }
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// The meta-gradient is the first-order gradient of the whole documented objective,
+    /// <c>L_q(theta_K) + w_ms * mean_k L_q(theta_k) + lambda_H * H(f(x_q; theta_K))</c>: the final query loss, the
+    /// multi-step query losses at the intermediate inner steps, and the prediction entropy. Only the first used to
+    /// reach the update; the other two were added to the reported loss alone (#3034).
+    /// </remarks>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)
     {
         if (taskBatch == null) throw new ArgumentNullException(nameof(taskBatch));
@@ -132,63 +139,61 @@ public partial class OpenMAMLPlusAlgorithm<T, TInput, TOutput> : MetaLearnerBase
         var losses = new List<T>();
         var metaGradients = new List<Vector<T>>();
         var initParams = ParamModel.GetParameters();
+        var entropyLoss = new PredictionEntropyLoss<T>();
 
         foreach (var task in taskBatch.Tasks)
         {
-            var adaptedParams = new Vector<T>(_paramDim);
-            for (int d = 0; d < _paramDim; d++) adaptedParams[d] = initParams[d];
+            var adaptedParams = initParams.GetSubVector(0, _paramDim);
 
             var multiStepLosses = new List<T>();
+            var multiStepGradients = new List<Vector<T>>();
 
             // Inner loop with per-parameter LR (MAML++ style)
             for (int step = 0; step < _algoOptions.AdaptationSteps; step++)
             {
                 ParamModel.SetParameters(adaptedParams);
                 var grad = ClipGradients(ComputeGradients(MetaModel, task.SupportInput, task.SupportOutput));
+                adaptedParams = InnerStep(adaptedParams, grad, step);
 
-                // Element-wise learning rate application
-                if (_algoOptions.LearnPerParamLR)
-                {
-                    for (int d = 0; d < _paramDim; d++)
-                    {
-                        double lr = Math.Abs(NumOps.ToDouble(_perParamLR[d])); // Ensure positive
-                        adaptedParams[d] = NumOps.Subtract(adaptedParams[d], NumOps.FromDouble(lr * NumOps.ToDouble(grad[d])));
-                    }
-                }
-                else
-                {
-                    adaptedParams = ApplyInnerGradients(adaptedParams, grad, _algoOptions.InnerLearningRate, step == 0);
-                }
-
-                // Multi-step loss: evaluate at each intermediate step
+                // Multi-step loss: the query loss at each intermediate step, with its gradient
                 if (step < _algoOptions.AdaptationSteps - 1)
                 {
                     ParamModel.SetParameters(adaptedParams);
-                    var intermediateLoss = ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput);
-                    multiStepLosses.Add(intermediateLoss);
+                    multiStepLosses.Add(ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput));
+                    if (_algoOptions.MultiStepLossWeight != 0)
+                        multiStepGradients.Add(ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput));
                 }
             }
 
             // Final step query loss
             ParamModel.SetParameters(adaptedParams);
-            var finalLoss = ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput);
+            var queryPrediction = MetaModel.Predict(task.QueryInput);
+            var finalLoss = ComputeLossFromOutput(queryPrediction, task.QueryOutput);
+            var metaGradient = ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput);
 
             // Multi-step loss: final + weighted intermediate
             var totalTaskLoss = finalLoss;
             if (multiStepLosses.Count > 0)
             {
-                var intermediateAvg = ComputeMean(multiStepLosses);
-                totalTaskLoss = NumOps.Add(finalLoss,
-                    NumOps.Multiply(NumOps.FromDouble(_algoOptions.MultiStepLossWeight), intermediateAvg));
+                var weight = NumOps.FromDouble(_algoOptions.MultiStepLossWeight);
+                totalTaskLoss = NumOps.Add(finalLoss, NumOps.Multiply(weight, ComputeMean(multiStepLosses)));
+                if (multiStepGradients.Count > 0)
+                    metaGradient = Engine.Add(metaGradient, Engine.Multiply(AverageVectors(multiStepGradients), weight));
             }
 
-            // Entropy regularization on predictions
-            var queryPred = ConvertToVector(MetaModel.Predict(task.QueryInput)) ?? new Vector<T>(1);
+            // Entropy regularization on the final predictions
+            var queryPred = ConvertToVector(queryPrediction) ?? new Vector<T>(1);
             double entropy = ComputePredictionEntropy(queryPred);
             totalTaskLoss = NumOps.Add(totalTaskLoss, NumOps.FromDouble(_algoOptions.EntropyRegWeight * entropy));
+            if (_algoOptions.EntropyRegWeight != 0)
+            {
+                var entropyGradient = ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput, entropyLoss);
+                metaGradient = Engine.Add(metaGradient,
+                    Engine.Multiply(entropyGradient, NumOps.FromDouble(_algoOptions.EntropyRegWeight)));
+            }
 
             losses.Add(totalTaskLoss);
-            metaGradients.Add(ClipGradients(ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput)));
+            metaGradients.Add(ClipGradients(metaGradient));
         }
 
         // Outer loop
@@ -198,48 +203,49 @@ public partial class OpenMAMLPlusAlgorithm<T, TInput, TOutput> : MetaLearnerBase
         if (_algoOptions.LearnPerParamLR)
             UpdateAuxiliaryParamsSPSA(taskBatch, ref _perParamLR, _algoOptions.OuterLearningRate * 0.01, ComputeOpenMAMLLoss);
 
-        // Update novelty threshold via SPSA
-        UpdateAuxiliaryParamsSPSA(taskBatch, ref _noveltyThreshold, _algoOptions.OuterLearningRate * 0.1, ComputeOpenMAMLLoss);
-
         return ComputeMean(losses);
     }
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// The adapted model is the plain inner-loop result. Adapt used to multiply the second half of the flat
+    /// parameter vector by sigmoid(novelty threshold), about 0.731, which shrank ordinary weights and biases and
+    /// detected nothing (#3034). Open-set rejection compares a prediction's entropy with the threshold instead
+    /// (see <see cref="IsNovel"/>); it never changes the weights.
+    /// </remarks>
     public override IModel<TInput, TOutput, ModelMetadata<T>> Adapt(IMetaLearningTask<T, TInput, TOutput> task)
     {
         if (task == null) throw new ArgumentNullException(nameof(task));
         var initParams = ParamModel.GetParameters();
-        var adaptedParams = new Vector<T>(_paramDim);
-        for (int d = 0; d < _paramDim; d++) adaptedParams[d] = initParams[d];
+        var adaptedParams = initParams.GetSubVector(0, _paramDim);
 
         for (int step = 0; step < _algoOptions.AdaptationSteps; step++)
         {
             ParamModel.SetParameters(adaptedParams);
             var grad = ClipGradients(ComputeGradients(MetaModel, task.SupportInput, task.SupportOutput));
-
-            if (_algoOptions.LearnPerParamLR)
-            {
-                for (int d = 0; d < _paramDim; d++)
-                {
-                    double lr = Math.Abs(NumOps.ToDouble(_perParamLR[d]));
-                    adaptedParams[d] = NumOps.Subtract(adaptedParams[d], NumOps.FromDouble(lr * NumOps.ToDouble(grad[d])));
-                }
-            }
-            else
-            {
-                adaptedParams = ApplyInnerGradients(adaptedParams, grad, _algoOptions.InnerLearningRate, step == 0);
-            }
+            adaptedParams = InnerStep(adaptedParams, grad, step);
         }
 
-        // Modulate adapted parameters based on novelty: parameters in the latter half
-        // of the network are scaled proportionally to the novelty score (sigmoid of threshold).
-        T noveltyGate = ScalarSigmoid(_noveltyThreshold[0]);
-        int midpoint = _paramDim / 2;
-        var modulationFactors = Vector<T>.Concatenate(
-            Engine.Fill(midpoint, NumOps.One), Engine.Fill(_paramDim - midpoint, noveltyGate));
-
         ParamModel.SetParameters(initParams);
-        return new AdaptedMetaModel<T, TInput, TOutput>(MetaModel, adaptedParams, modulationFactors: modulationFactors);
+        return new AdaptedMetaModel<T, TInput, TOutput>(MetaModel, adaptedParams);
+    }
+
+    /// <summary>
+    /// Open-set decision: whether a prediction's entropy <c>H(softmax(prediction))</c> exceeds the novelty threshold.
+    /// </summary>
+    internal bool IsNovel(Vector<T> prediction) => ComputePredictionEntropy(prediction) > NumOps.ToDouble(_noveltyThreshold[0]);
+
+    /// <summary>
+    /// One inner step: <c>theta - |alpha| (.) grad</c> with the learned per-parameter rates, or the configured inner
+    /// optimizer's step.
+    /// </summary>
+    private Vector<T> InnerStep(Vector<T> parameters, Vector<T> gradient, int step)
+    {
+        if (!_algoOptions.LearnPerParamLR)
+            return ApplyInnerGradients(parameters, gradient, _algoOptions.InnerLearningRate, step == 0);
+
+        var rates = Engine.Abs(_perParamLR);
+        return Engine.Subtract(parameters, Engine.Multiply(rates, gradient.GetSubVector(0, _paramDim)));
     }
 
     /// <summary>
@@ -249,18 +255,7 @@ public partial class OpenMAMLPlusAlgorithm<T, TInput, TOutput> : MetaLearnerBase
     private double ComputePredictionEntropy(Vector<T> prediction)
     {
         if (prediction.Length == 0) return 0;
-
-        // Softmax via Engine (SIMD), then entropy
-        var probs = Softmax(prediction);
-        double entropy = 0;
-        for (int i = 0; i < probs.Length; i++)
-        {
-            double p = NumOps.ToDouble(probs[i]);
-            if (p > 1e-10)
-                entropy -= p * Math.Log(p);
-        }
-
-        return entropy;
+        return NumOps.ToDouble(PredictionEntropyLoss<T>.EntropyValue(Tensor<T>.FromVector(prediction)));
     }
 
     private double ComputeOpenMAMLLoss(TaskBatch<T, TInput, TOutput> taskBatch)
@@ -270,25 +265,13 @@ public partial class OpenMAMLPlusAlgorithm<T, TInput, TOutput> : MetaLearnerBase
 
         foreach (var task in taskBatch.Tasks)
         {
-            var adaptedParams = new Vector<T>(_paramDim);
-            for (int d = 0; d < _paramDim; d++) adaptedParams[d] = initParams[d];
+            var adaptedParams = initParams.GetSubVector(0, _paramDim);
 
             for (int step = 0; step < _algoOptions.AdaptationSteps; step++)
             {
                 ParamModel.SetParameters(adaptedParams);
                 var grad = ComputeGradients(MetaModel, task.SupportInput, task.SupportOutput);
-                if (_algoOptions.LearnPerParamLR)
-                {
-                    for (int d = 0; d < _paramDim; d++)
-                    {
-                        double lr = Math.Abs(NumOps.ToDouble(_perParamLR[d]));
-                        adaptedParams[d] = NumOps.Subtract(adaptedParams[d], NumOps.FromDouble(lr * NumOps.ToDouble(grad[d])));
-                    }
-                }
-                else
-                {
-                    adaptedParams = ApplyInnerGradients(adaptedParams, grad, _algoOptions.InnerLearningRate, step == 0);
-                }
+                adaptedParams = InnerStep(adaptedParams, grad, step);
             }
 
             ParamModel.SetParameters(adaptedParams);
@@ -300,5 +283,48 @@ public partial class OpenMAMLPlusAlgorithm<T, TInput, TOutput> : MetaLearnerBase
 
         ParamModel.SetParameters(initParams);
         return totalLoss / Math.Max(taskBatch.Tasks.Length, 1);
+    }
+}
+
+/// <summary>
+/// The entropy <c>H(softmax(z)) = -sum_i p_i log p_i</c> of a prediction read as one flat logit vector, as a loss
+/// whose target is ignored, so the entropy regulariser's gradient can be taken like any other loss's.
+/// </summary>
+internal sealed class PredictionEntropyLoss<T> : ILossFunction<T>
+{
+    private static readonly INumericOperations<T> Ops = MathHelper.GetNumericOperations<T>();
+
+    /// <summary>The entropy of the flattened logits, reduced to a scalar tensor (recorded on a live tape).</summary>
+    internal static Tensor<T> Entropy(Tensor<T> logits)
+    {
+        var engine = AiDotNetEngine.Current;
+        var flat = engine.Reshape(logits, new[] { logits.Length });
+        var logProbabilities = engine.TensorLogSoftmax(flat, 0);
+        var plogp = engine.TensorMultiply(engine.TensorExp(logProbabilities), logProbabilities);
+        return engine.TensorNegate(engine.ReduceSum(plogp, new[] { 0 }, keepDims: false));
+    }
+
+    /// <summary>The entropy of the flattened logits as a number.</summary>
+    internal static T EntropyValue(Tensor<T> logits)
+    {
+        using var noGrad = new NoGradScope<T>();
+        return AiDotNetEngine.Current.TensorSum(Entropy(logits));
+    }
+
+    public T CalculateLoss(Vector<T> predicted, Vector<T> actual)
+        => predicted.Length == 0 ? Ops.Zero : EntropyValue(Tensor<T>.FromVector(predicted));
+
+    public Tensor<T> ComputeTapeLoss(Tensor<T> predicted, Tensor<T> target) => Entropy(predicted);
+
+    public (T Loss, Tensor<T> Gradient) CalculateLossAndGradientGpu(Tensor<T> predicted, Tensor<T> actual)
+    {
+        // dH/dz_i = -p_i (log p_i + H).
+        var engine = AiDotNetEngine.Current;
+        var flat = engine.Reshape(predicted, new[] { predicted.Length });
+        var logProbabilities = engine.TensorLogSoftmax(flat, 0);
+        var probabilities = engine.TensorExp(logProbabilities);
+        T entropy = Ops.Negate(engine.TensorSum(engine.TensorMultiply(probabilities, logProbabilities)));
+        var gradient = engine.TensorNegate(engine.TensorMultiply(probabilities, engine.TensorAddScalar(logProbabilities, entropy)));
+        return (entropy, engine.Reshape(gradient, predicted.Shape.ToArray()));
     }
 }

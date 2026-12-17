@@ -271,8 +271,15 @@ public partial class LFTAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInpu
                     StepHeadInPlace(_metricHead, headGrad);
                 }
 
-                losses?.Add(TransformedQueryLoss(task));
-                metaGradients.Add(ClipGradients(ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput)));
+                // The outer objective is the head-composed query loss, the same composition the inner steps use:
+                // differentiating the configured loss against the raw encoder output left the head out of the
+                // meta-gradient entirely (#3034).
+                var queryHeadLoss = new MbPAHeadLoss<T>(
+                    _metricHead, _algoOptions.FeatureDimension, _algoOptions.OutputDimension,
+                    MbPAOutputDistribution.Categorical);
+                losses?.Add(TransformedQueryLoss(task, queryHeadLoss));
+                metaGradients.Add(ClipGradients(
+                    ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput, queryHeadLoss)));
             }
 
             ApplyOuterUpdate(initParams, metaGradients, _algoOptions.OuterLearningRate);
@@ -446,15 +453,31 @@ public partial class LFTAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInpu
     /// <summary>
     /// Encodes each example of a batch, applying the transformation when it is active.
     /// </summary>
+    /// <remarks>
+    /// The batch is encoded in one forward pass and split into rows; only an encoder whose output does not come
+    /// back as one row per example is run example by example.
+    /// </remarks>
     private List<Vector<T>> EncodeWithOptionalTransform(TInput inputs)
     {
         int batch = MbPAConversions<T>.GetBatchSize(inputs);
         var features = new List<Vector<T>>(batch);
+        Tensor<T>? rows = null;
+        if (batch > 1)
+        {
+            var output = MetaModel.Predict(inputs);
+            if (output is Tensor<T> or Matrix<T> or Vector<T>)
+            {
+                var asRows = ClassifierOutputs<T>.AsRows(output);
+                if (asRows.Shape[0] == batch) rows = asRows;
+            }
+        }
+
         for (int i = 0; i < batch; i++)
         {
-            var single = MbPAConversions<T>.SliceExample(inputs, i);
-            var encoded = MbPAConversions<T>.ResizeTo(
-                ConvertToVector(MetaModel.Predict(single)), _algoOptions.FeatureDimension);
+            Vector<T>? raw = rows is null
+                ? ConvertToVector(MetaModel.Predict(MbPAConversions<T>.SliceExample(inputs, i)))
+                : Engine.TensorSlice(rows, new[] { i, 0 }, new[] { 1, rows.Shape[1] }).ToVector();
+            var encoded = MbPAConversions<T>.ResizeTo(raw, _algoOptions.FeatureDimension);
             features.Add(TransformationActive ? _transformation.Apply(encoded) : encoded);
         }
         return features;
@@ -472,43 +495,22 @@ public partial class LFTAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInpu
     }
 
     /// <summary>
-    /// Query loss with the feature-wise transformation applied to the encoder's output.
+    /// The head-composed query loss the meta-gradient is taken of: the metric head's categorical cross-entropy on the
+    /// encoder's query features, with the feature-wise transformation applied when it is active.
     /// </summary>
-    private T TransformedQueryLoss(IMetaLearningTask<T, TInput, TOutput> task)
+    /// <remarks>
+    /// This used to feed the transformed raw features to the probability loss as if they were class probabilities,
+    /// reading one-hot label rows as class indices and log-clamping negative features to log(1e-12), which gave
+    /// values such as 319 that are not a loss of anything the model computes (#3034).
+    /// </remarks>
+    private T TransformedQueryLoss(IMetaLearningTask<T, TInput, TOutput> task, MbPAHeadLoss<T> headLoss)
     {
-        var prediction = MetaModel.Predict(task.QueryInput);
-        if (!TransformationActive) return ComputeLossFromOutput(prediction, task.QueryOutput);
-
-        var features = ConvertToVector(prediction);
-        if (features is null) return ComputeLossFromOutput(prediction, task.QueryOutput);
-
-        var transformed = _transformation.Apply(features);
-        var asOutput = ConvertVectorToOutput(transformed, prediction);
-        return ComputeLossFromOutput(asOutput, task.QueryOutput);
-    }
-
-    /// <summary>
-    /// Packs a transformed feature vector back into the model's output type, preserving the
-    /// original when the shape cannot be reconstructed.
-    /// </summary>
-    private TOutput ConvertVectorToOutput(Vector<T> values, TOutput template)
-    {
-        if (template is Vector<T>) return (TOutput)(object)values;
-
-        if (template is Tensor<T> tensor)
-        {
-            // The first n entries from the values, the rest kept from the template
-            int length = tensor.Length;
-            int n = Math.Min(values.Length, length);
-            var original = tensor.ToVector();
-            Vector<T> packed;
-            if (n == length) packed = values.Length == length ? values.Clone() : values.GetSubVector(0, length);
-            else if (n == 0) packed = original;
-            else packed = Vector<T>.Concatenate(values.GetSubVector(0, n), original.GetSubVector(n, length - n));
-            return (TOutput)(object)Tensor<T>.FromVector(packed, tensor._shape);
-        }
-
-        return template;
+        var features = EncodeWithOptionalTransform(task.QueryInput);
+        if (features.Count == 0) return NumOps.Zero;
+        var targets = TargetVectors(task.QueryOutput, features.Count);
+        return headLoss.CalculateLoss(
+            Engine.TensorConcatenate(features.Select(f => Tensor<T>.FromVector(f)).ToArray(), 0).ToVector(),
+            Engine.TensorConcatenate(targets.Select(t => Tensor<T>.FromVector(t)).ToArray(), 0).ToVector());
     }
 
     #endregion
