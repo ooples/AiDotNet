@@ -771,19 +771,22 @@ internal sealed class GptSoVitsTextEncoder<T>
     internal static Tensor<T> LinearResize(IEngine engine, Tensor<T> x, int size)
     {
         int t = x.Shape[2];
-        var lower = new Tensor<int>(new[] { size });
-        var upper = new Tensor<int>(new[] { size });
-        var weight = new Tensor<T>(new[] { 1, 1, size });
+        var lowers = new int[size];
+        var uppers = new int[size];
+        var fractions = new double[size];
         double scale = (double)t / size;
         for (int i = 0; i < size; i++)
         {
             double source = Math.Max((i + 0.5) * scale - 0.5, 0);
             int l = Math.Min((int)Math.Floor(source), t - 1);
             int u = Math.Min(l + 1, t - 1);
-            lower[i] = l;
-            upper[i] = u;
-            weight[0, 0, i] = NumOps.FromDouble(source - l);
+            lowers[i] = l;
+            uppers[i] = u;
+            fractions[i] = source - l;
         }
+        var lower = new Tensor<int>(lowers, new[] { size });
+        var upper = new Tensor<int>(uppers, new[] { size });
+        var weight = new Tensor<T>(ConversionsHelper.FromDoubles<T>(fractions), new[] { 1, 1, size });
         var w = engine.TensorBroadcastTo(weight, new[] { 1, x.Shape[1], size });
         var a = TimeSelect(engine, x, lower);
         var b = TimeSelect(engine, x, upper);

@@ -357,14 +357,16 @@ internal sealed class ChatTtsDvaeEncoder<T>
         _mels = mels;
         Dim = dim;
         Quantizer = quantizer;
-        _window = new Tensor<T>(new[] { fftSize });
         // torch.hann_window: the periodic window.
-        for (int i = 0; i < fftSize; i++) _window[i] = NumOps.FromDouble(0.5 - 0.5 * Math.Cos(2.0 * Math.PI * i / fftSize));
+        var window = new double[fftSize];
+        for (int i = 0; i < fftSize; i++) window[i] = 0.5 - 0.5 * Math.Cos(2.0 * Math.PI * i / fftSize);
+        _window = new Tensor<T>(ConversionsHelper.FromDoubles<T>(window), new[] { fftSize });
         var weights = MelFilterbanks.Htk(sampleRate, fftSize, mels, 0.0, sampleRate / 2.0);
         int bins = fftSize / 2 + 1;
-        _filterbank = new Tensor<T>(new[] { bins, mels });
+        var filterbank = new double[bins * mels];
         for (int m = 0; m < mels; m++)
-            for (int k = 0; k < bins; k++) _filterbank[k, m] = NumOps.FromDouble(weights[m, k]);
+            for (int k = 0; k < bins; k++) filterbank[k * mels + m] = weights[m, k];
+        _filterbank = new Tensor<T>(ConversionsHelper.FromDoubles<T>(filterbank), new[] { bins, mels });
         Downsample1 = new NormedConv1DLayer<T>(mels, dim, 3, 1, 1, 1, 1, false, ConvolutionNormalization.None);
         Downsample2 = new NormedConv1DLayer<T>(dim, dim, 4, 2, 1, 1, 1, false, ConvolutionNormalization.None);
         layers.Add(Downsample1);

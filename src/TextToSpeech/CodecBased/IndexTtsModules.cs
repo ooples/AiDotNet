@@ -266,7 +266,8 @@ internal sealed class IndexTtsDvae<T>
         var z = Encode(mel);                                                                     // [n, dim]
         var embed = _engine.Reshape(IndexTtsOps.Value(Codebook), new[] { c.CodebookDim, c.Tokens });
         var cross = _engine.TensorMatMul(z, embed);                                              // [n, tokens]
-        var norms = _engine.ReduceSum(_engine.TensorMultiply(embed, embed), new[] { 0 }, keepDims: false);
+        var norms = ConversionsHelper.ToDoubles<T>(_engine.ReduceSum(_engine.TensorMultiply(embed, embed), new[] { 0 }, keepDims: false).ToArray());
+        var crossValues = ConversionsHelper.ToDoubles<T>(cross.ToArray());
         int n = z.Shape[0];
         var codes = new int[n];
         for (int i = 0; i < n; i++)
@@ -275,7 +276,7 @@ internal sealed class IndexTtsDvae<T>
             for (int t = 0; t < c.Tokens; t++)
             {
                 // |z|² is the same for every entry, so the order of |e|² − 2 z·e decides.
-                double distance = NumOps.ToDouble(norms[t]) - 2 * NumOps.ToDouble(cross[i, t]);
+                double distance = norms[t] - 2 * crossValues[i * c.Tokens + t];
                 if (distance < best)
                 {
                     best = distance;
