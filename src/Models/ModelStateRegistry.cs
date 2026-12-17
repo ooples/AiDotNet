@@ -167,6 +167,15 @@ public static class ModelStateEnvelope
                     else state.ReadBeforeParameters(reader);
                 }
             }
+            else if (restoreAfterParameters != false)
+            {
+                // A payload older than every declared entry still owes its layout migrations.
+                state?.RestoreAbsentAfterParameters();
+            }
+        }
+        else if (restoreAfterParameters != false)
+        {
+            state?.RestoreAbsentAfterParameters();
         }
 
         payload.Position = 0;
@@ -262,20 +271,27 @@ public static class ModelStateEnvelope
     internal static byte[] ExtractOwnedAfterParameters<T>(ModelStateRegistry<T> state, byte[] payload)
         => Extract(state, payload, restoreAfterParameters: true);
 
+    private static byte[] WithoutBlock<T>(ModelStateRegistry<T> state, byte[] payload, bool? restoreAfterParameters)
+    {
+        if (restoreAfterParameters != false) state?.RestoreAbsentAfterParameters();
+        return payload;
+    }
+
     private static byte[] Extract<T>(
         ModelStateRegistry<T> state,
         byte[] payload,
         bool? restoreAfterParameters)
     {
         if (payload is null) throw new ArgumentNullException(nameof(payload));
-        if (payload.Length < TrailerLength) return payload;
+        // A payload older than every declared entry carries no block, and still owes its layout migrations.
+        if (payload.Length < TrailerLength) return WithoutBlock(state, payload, restoreAfterParameters);
 
         int magic = BitConverter.ToInt32(payload, payload.Length - sizeof(int));
-        if (magic != Magic) return payload;
+        if (magic != Magic) return WithoutBlock(state, payload, restoreAfterParameters);
 
         int blockLength = BitConverter.ToInt32(payload, payload.Length - TrailerLength);
         int innerLength = payload.Length - TrailerLength - blockLength;
-        if (blockLength < 0 || innerLength < 0) return payload;
+        if (blockLength < 0 || innerLength < 0) return WithoutBlock(state, payload, restoreAfterParameters);
 
         if (state is not null && state.Count > 0)
         {
@@ -3270,9 +3286,10 @@ public sealed class ModelStateRegistry<T>
                     "version of the model. Refit the model and save it again.");
             }
 
-            // Entries the payload predates install their absent meaning (a layout-version migration). Only in the
-            // explicit after-parameters phase: the migration may rewrite restored parameters, which exist only then.
-            if (restoreAfterParameters == true)
+            // Entries the payload predates install their absent meaning (a layout-version migration), after every
+            // staged entry. Never in the before-parameters phase: the migration may rewrite restored parameters,
+            // which exist only after it (a single-phase read restores everything, so it runs there too).
+            if (restoreAfterParameters != false)
             {
                 foreach (var entry in _entries)
                 {

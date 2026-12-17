@@ -187,27 +187,38 @@ namespace AiDotNet.PhysicsInformed.NeuralOperators
             Layers.Add(new FullyConnectedLayer<T>(_hiddenDim, _outputDim, (IActivationFunction<T>?)null));
         }
 
-        /// <summary>
-        /// Migrates a checkpoint saved before the pointwise output projection existed (its layer list holds only the
-        /// graph layers, whose last output was the model's output) onto the current layout.
-        /// </summary>
-        /// <remarks>
-        /// Such a model's output width was the hidden width, so when this model's output width equals it the projection
-        /// is appended as the identity map: the restored model predicts exactly what the saved one did. Any other width
-        /// has no faithful projection and is rejected with an <see cref="System.IO.InvalidDataException"/> that asks for
-        /// a refit, instead of restoring a model whose first Predict throws.
-        /// </remarks>
-        protected override void DeserializeNetworkSpecificData(System.IO.BinaryReader reader)
-        {
-            base.DeserializeNetworkSpecificData(reader);
+        private const int OutputProjectionLayoutVersion = 1;
 
+        /// <inheritdoc />
+        /// <remarks>
+        /// Declares the checkpoint layout version. A checkpoint saved before the pointwise output projection existed
+        /// (version 0) holds only the graph layers, whose last output was the model's output; the migration maps it
+        /// onto the current layout.
+        /// </remarks>
+        protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+        {
+            base.RegisterState(state);
+            state.DeclareLayoutVersion(
+                "GraphNeuralOperator.$outputProjectionLayout", OutputProjectionLayoutVersion, MigrateOutputProjectionLayout);
+        }
+
+        /// <summary>
+        /// Runs after the layers have been restored. A layer list of graph layers only (the layout before the output
+        /// projection) had the hidden width as its output width, so when this model's output width equals it the
+        /// projection is appended as the identity map and the restored model predicts exactly what the saved one did.
+        /// Any other width has no faithful projection and is rejected with an
+        /// <see cref="System.IO.InvalidDataException"/> that asks for a refit, instead of restoring a model whose first
+        /// Predict throws. The structural check runs for every saved version.
+        /// </summary>
+        private void MigrateOutputProjectionLayout(int savedLayout)
+        {
             if (Layers.Count > 0 && Layers[Layers.Count - 1] is FullyConnectedLayer<T>) return;
 
             if (Layers.Count != _numMessagePassingLayers || !Layers.TrueForAll(layer => layer is GraphConvolutionalLayer<T>))
             {
                 throw new System.IO.InvalidDataException(
-                    $"The checkpoint's {Layers.Count} layer(s) are neither the current layout ({_numMessagePassingLayers} " +
-                    "graph layers and an output projection) nor the earlier one (graph layers only).");
+                    $"The checkpoint's {Layers.Count} layer(s) (layout {savedLayout}) are neither the current layout " +
+                    $"({_numMessagePassingLayers} graph layers and an output projection) nor the earlier one (graph layers only).");
             }
 
             if (_outputDim != _hiddenDim)

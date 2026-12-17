@@ -100,36 +100,45 @@ public partial class MiniRocketClassifier<T> : ClassifierBase<T>, ITimeSeriesCla
     private List<Tensor<T>>? _channelMasks;
     private bool _isFitted;
 
+    private const int ChannelLayoutVersion = 1;
+
     /// <inheritdoc/>
     /// <remarks>
-    /// A checkpoint saved before the channel subsets were persisted carries no entry for them. For a model fitted on
-    /// one channel that is no loss: a single channel draws no subsets (every kernel reads channel 0, the univariate
-    /// transform), so the absent entry means exactly that, and the model loads and predicts as it was saved. A model
-    /// fitted on several channels cannot be recovered (its random subsets were never stored), so it is rejected with an
-    /// <see cref="System.IO.InvalidDataException"/> asking for a refit, rather than restored as a model that refuses
-    /// every multichannel input or reads channel 0 only.
+    /// Declares the checkpoint layout version. A checkpoint saved before the channel subsets were persisted (version 0)
+    /// carries no entry for them. For a model fitted on one channel that is no loss: a single channel draws no
+    /// subsets (every kernel reads channel 0, the univariate transform), so the migration installs exactly that and
+    /// the model loads and predicts as it was saved. A model fitted on several channels cannot be recovered (its random
+    /// subsets were never stored), so its load is refused with an <see cref="System.IO.InvalidDataException"/> asking
+    /// for a refit, rather than restored as a model that refuses every multichannel input or reads channel 0 only.
     /// </remarks>
-    public override void Deserialize(byte[] modelData)
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
-        // Absent from the checkpoint must mean "no subsets", never this instance's previous fit.
-        var previousMasks = _channelMasks;
-        _channelMasks = null;
-        try
+        base.RegisterState(state);
+        state.DeclareLayoutVersion("MiniRocketClassifier.$channelLayout", ChannelLayoutVersion, MigrateChannelLayout);
+    }
+
+    // Runs after every other entry has been restored. The structural check runs for every saved version, so a
+    // payload whose subsets entry is missing is caught whatever version it declares.
+    private void MigrateChannelLayout(int savedLayout)
+    {
+        if (NumChannels <= 1)
         {
-            base.Deserialize(modelData);
-        }
-        catch
-        {
-            _channelMasks = previousMasks;
-            throw;
+            // One channel: no subsets, never an instance's earlier multichannel ones.
+            _channelMasks = null;
+            return;
         }
 
-        if (_dilations is not null && NumChannels > 1 && _channelMasks is null)
+        bool fitted = _dilations is not null;
+        bool subsetsMatch = _channelMasks is not null && _dilations is not null
+            && _channelMasks.Count == _dilations.Length
+            && _channelMasks.TrueForAll(mask => mask.Shape.Length == 2 && mask.Shape[0] == NumChannels);
+        if (fitted && !subsetsMatch)
         {
             _isFitted = false;
             throw new System.IO.InvalidDataException(
-                $"This MiniRocket checkpoint was fitted on {NumChannels} channels but was saved before the random " +
-                "channel subsets were stored, so they cannot be restored. Refit the model and save it again.");
+                $"This MiniRocket checkpoint (layout {savedLayout}) was fitted on {NumChannels} channels but does not " +
+                "carry their random channel subsets (it was saved before they were stored), so they cannot be " +
+                "restored. Refit the model and save it again.");
         }
     }
 
