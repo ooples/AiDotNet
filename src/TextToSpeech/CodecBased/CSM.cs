@@ -257,9 +257,21 @@ public partial class CSM<T> : TtsModelBase<T>, ICodecTts<T>
         foreach (var layer in new[] { _textEmbeddings!, _audioEmbeddings!, _projection!, _codebook0Head! }.Concat(_audioHeads))
         {
             var weights = layer.Weights;
-            for (int i = 0; i < weights.Length; i++) weights[i] = Ops.FromDouble(Normal());
+            WriteDraws(weights, Normal);
             Engine.InvalidatePersistentTensor(weights);
         }
+    }
+
+    /// <summary>
+    /// Writes <paramref name="draw"/>'s values, in flat order, into the parameter tensor itself (nn.init.normal_ is
+    /// in place, so the layer keeps the tensor it registered).
+    /// </summary>
+    internal static void WriteDraws(Tensor<T> weights, Func<double> draw)
+    {
+        if (!weights.IsContiguous) throw new InvalidOperationException("Initialization writes a contiguous parameter tensor.");
+        var values = new double[weights.Length];
+        for (int i = 0; i < values.Length; i++) values[i] = draw();
+        ConversionsHelper.FromDoubles<T>(values, weights.AsWritableSpan());
     }
 
     // ---------------------------------------------------------------- frames

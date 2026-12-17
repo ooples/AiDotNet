@@ -1,8 +1,11 @@
 using System;
 using System.Linq;
 using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.TextToSpeech.CodecBased;
 using AiDotNet.TextToSpeech.EndToEnd;
 using AiDotNet.TextToSpeech.Vocoders;
+using AiDotNet.VisionLanguage.VideoLanguage;
 using Xunit;
 
 namespace AiDotNet.Tests.TextToSpeech;
@@ -31,6 +34,37 @@ public class ElementWiseSweepEquivalenceTests
                 float expected = bank[k * mels + m] * (float)(2 / (Hz(m + 2) - Hz(m)));
                 Assert.Equal(expected, actual[k * mels + m]);
             }
+    }
+
+    [Fact]
+    public void CsmWriteDraws_FillsTheParameterTensorInPlaceInDrawOrder()
+    {
+        var weights = new Tensor<float>(new[] { 2, 3 });
+        var before = weights;
+        int next = 0;
+        CSM<float>.WriteDraws(weights, () => 0.1 * ++next);
+
+        Assert.Same(before, weights);
+        var values = weights.ToArray();
+        for (int i = 0; i < values.Length; i++) Assert.Equal((float)(0.1 * (i + 1)), values[i]);
+    }
+
+    [Fact]
+    public void VideoLLaMA3SpatialMerge_MatchesTheSequentialPerElementScan()
+    {
+        var input = new[] { 1f, 1.1f, 1.3f, -2f, -2.2f, 0.5f, 0.7f, 1e-9f };
+        var expected = (float[])input.Clone();
+        for (int d = 0; d < expected.Length - 1; d++)
+        {
+            double a = expected[d], b = expected[d + 1];
+            double sim = a * b / ((Math.Abs(a) + 1e-8) * (Math.Abs(b) + 1e-8));
+            if (sim > 0.85) expected[d] = expected[d + 1] = (float)((a + b) / 2.0);
+        }
+
+        var actual = (float[])input.Clone();
+        VideoLLaMA3<float>.MergeSimilarNeighbours(actual, actual.Length, 0.85);
+
+        Assert.Equal(expected, actual);
     }
 
     [Fact]
