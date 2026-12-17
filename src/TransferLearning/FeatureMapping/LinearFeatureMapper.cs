@@ -230,7 +230,7 @@ public class LinearFeatureMapper<T> : IFeatureMapper<T>
     /// <summary>
     /// Signs every column so its largest-magnitude entry is positive (scikit-learn's svd_flip on PCA components).
     /// </summary>
-    [ScalarKernel("one pass over a features-by-features eigenvector matrix, once per training: the per-column argmax "
+    [AiDotNet.Attributes.ScalarKernel("one pass over a features-by-features eigenvector matrix, once per training: the per-column argmax "
         + "and sign choice are scalar decisions over a matrix no larger than the feature count squared")]
     private Matrix<T> FlipAxisSigns(Matrix<T> axes)
     {
@@ -268,7 +268,7 @@ public class LinearFeatureMapper<T> : IFeatureMapper<T>
     /// The number of leading axes both domains vary along (at most <paramref name="maxRank"/>), the per-axis scales
     /// sqrt(l_t / l_s) on them, and the Bhattacharyya coefficient of the normalized spectra over those axes.
     /// </summary>
-    [ScalarKernel("a handful of scalar decisions over two eigenvalue lists no longer than the feature count, once "
+    [AiDotNet.Attributes.ScalarKernel("a handful of scalar decisions over two eigenvalue lists no longer than the feature count, once "
         + "per training")]
     private (int Rank, Vector<T> Scales, double Confidence) AlignSpectra(Vector<T> sourceVariances, Vector<T> targetVariances, int maxRank)
     {

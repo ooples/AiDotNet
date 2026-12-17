@@ -22,8 +22,8 @@ namespace AiDotNet.NeuralNetworks.Layers.SSM;
 ///     k_t = W_k * (mu_k * x_t + (1-mu_k) * x_{t-1})      // Key
 ///     v_t = W_v * (mu_v * x_t + (1-mu_v) * x_{t-1})      // Value
 ///     w = exp(time_decay)                                  // learned static per-channel decay rate
-///     wkv_t = (sum_{i<t} exp(-(t-1-i)*w + k_i) * v_i + exp(u + k_t) * v_t)
-///           / (sum_{i<t} exp(-(t-1-i)*w + k_i) + exp(u + k_t))
+///     wkv_t = (sum_{i&lt;t} exp(-(t-1-i)*w + k_i) * v_i + exp(u + k_t) * v_t)
+///           / (sum_{i&lt;t} exp(-(t-1-i)*w + k_i) + exp(u + k_t))
 ///     output_t = sigmoid(r_t) * wkv_t
 ///
 ///   Channel Mixing (FFN replacement):

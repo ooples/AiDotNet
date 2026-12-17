@@ -105,7 +105,8 @@ public partial class TimeGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
     private Vector<T> _columnRange = new Vector<T>(0);
 
     // Sorted distinct training values of each categorical column (empty for numerical columns): a generated
-    // categorical value is decoded to the nearest of them.
+    // categorical value is decoded to the nearest of them. Fitted from the data, persisted, never trained.
+    [FittedParameter]
     private List<Vector<T>> _categoryLevels = new();
     private Random _random;
 
