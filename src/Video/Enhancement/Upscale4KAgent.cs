@@ -484,9 +484,10 @@ public partial class Upscale4KAgent<T> : VideoSuperResolutionBase<T>, ITrainingO
         if (_usingCustomLayers || !_useNativeMode) return LossFunction.ComputeTapeLoss(Predict(input), target)[0];
         var clips = AsClips(PreprocessFrames(input));
         var truth = AsClips(ExpertTarget(input, NormalizeFrames(target)));
-        T total = NumOps.Zero;
-        foreach (var expert in _experts) total = NumOps.Add(total, expert.Loss(Engine, Layers, clips, truth)[0]);
-        return total;
+        // One scalar loss per expert, summed by the engine.
+        var losses = new T[_experts.Count];
+        for (int i = 0; i < losses.Length; i++) losses[i] = _experts[i].Loss(Engine, Layers, clips, truth).AsSpan()[0];
+        return losses.Length == 0 ? NumOps.Zero : Engine.Sum(new Vector<T>(losses));
     }
 
     #endregion

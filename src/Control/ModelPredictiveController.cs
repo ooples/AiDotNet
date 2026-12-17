@@ -429,9 +429,9 @@ public sealed class ModelPredictiveController<T>
                 ? responseValues.Slice(row * _response.Columns, columnCount)
                 : new ReadOnlySpan<T>(negatedResponse, row * _response.Columns, columnCount);
             from.CopyTo(matrixValues.Slice(r * columnCount, columnCount));
-            int state = row % _stateCount;
-            minuends[r] = source == 0 ? (upperValues ?? Array.Empty<T>())[state] : predictedValues[row];
-            subtrahends[r] = source == 0 ? predictedValues[row] : (lowerValues ?? Array.Empty<T>())[state];
+            int stateIndex = row % _stateCount;
+            minuends[r] = source == 0 ? (upperValues ?? Array.Empty<T>())[stateIndex] : predictedValues[row];
+            subtrahends[r] = source == 0 ? predictedValues[row] : (lowerValues ?? Array.Empty<T>())[stateIndex];
         }
 
         return (matrix, ControlMath<T>.Subtract(new Vector<T>(minuends), new Vector<T>(subtrahends)));
