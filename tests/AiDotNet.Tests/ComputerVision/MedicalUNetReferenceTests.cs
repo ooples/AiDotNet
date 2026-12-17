@@ -20,6 +20,8 @@ namespace AiDotNet.Tests.ComputerVision;
 /// <list type="bullet">
 /// <item>NnUNet (2D and 3D): dynamic_network_architectures' <c>PlainConvUNet</c>, the nnU-Net default network, with
 /// the nnU-Net plan for the patch, including the deep-supervision outputs.</item>
+/// <item>MedNeXt (2D S and B-k5, 3D S): nnunet_mednext's <c>MedNeXt</c> from the official repository, with its
+/// deep-supervision heads.</item>
 /// </list>
 /// </summary>
 public class MedicalUNetReferenceTests
@@ -143,6 +145,31 @@ public class MedicalUNetReferenceTests
         AssertMatches($"{name} Predict", expected.GetProperty("output"), model.Predict(input), Tolerance);
         var single = model.Predict(new Tensor<double>(input.Contiguous().ToArray(), inputShape.Skip(1).ToArray()));
         Assert.Equal(inputShape.Skip(1).Select((d, i) => i == 0 ? classes : d), single.Shape.ToArray());
+    }
+
+    [Theory]
+    [InlineData("MedNeXt2D", MedNeXtModelSize.Small, 2, 3)]
+    [InlineData("MedNeXt2DBaseK5", MedNeXtModelSize.Base, 2, 5)]
+    [InlineData("MedNeXt3D", MedNeXtModelSize.Small, 3, 3)]
+    public void MedNeXt_MatchesTheOfficialImplementation(string name, MedNeXtModelSize size, int dims, int kernel)
+    {
+        var expected = Model(name);
+        int[] inputShape = Ints(expected.GetProperty("input_shape"));
+        int channels = inputShape[1], side = inputShape[inputShape.Length - 1];
+        int classes = expected.GetProperty("output").GetProperty("shape")[1].GetInt32();
+        var model = new MedNeXt<double>(Architecture(side, channels, classes),
+            options: new MedNeXtOptions { NumClasses = classes, ModelSize = size, SpatialDimensions = dims, KernelSize = kernel });
+        Assert.Equal(expected.GetProperty("parameter_count").GetInt64(), model.ParameterCount);
+
+        double gain = expected.GetProperty("gain").GetDouble();
+        model.LoadTorchWeights(TorchTensorSource.From((n, shape) => Weights(n, shape, gain)));
+        var input = Input(inputShape);
+        var outputs = model.Network.ForwardDeepSupervision(input);
+        AssertMatches(name, expected.GetProperty("output"), outputs[0], Tolerance);
+        var deep = expected.GetProperty("deep_supervision").EnumerateArray().ToArray();
+        Assert.Equal(deep.Length + 1, outputs.Count);
+        for (int i = 0; i < deep.Length; i++) AssertMatches($"{name} deep supervision {i + 1}", deep[i], outputs[i + 1], Tolerance);
+        AssertMatches($"{name} Predict", expected.GetProperty("output"), model.Predict(input), Tolerance);
     }
 
     [Fact]

@@ -72,6 +72,10 @@ internal sealed class UNetLayerFactory<T>
             case Conv3DTransposeLayer<T> up3:
                 LoadTransposed3D(source, up3, prefix, transposedStride);
                 break;
+            case DepthwiseConv3DLayer<T> depthwise:
+                CopyAll(source, prefix + ".weight", depthwise.GetKernelTensor());
+                CopyAll(source, prefix + ".bias", depthwise.GetBiasTensor());
+                break;
             case InstanceNormalizationLayer<T> norm:
                 CopyAll(source, prefix + ".weight", norm.GetGammaTensor());
                 CopyAll(source, prefix + ".bias", norm.GetBetaTensor());
@@ -80,6 +84,54 @@ internal sealed class UNetLayerFactory<T>
                 throw new NotSupportedException($"No PyTorch weight mapping for {layer.GetType().Name} at {prefix}.");
         }
     }
+
+    /// <summary>
+    /// Loads a 1x1 <c>nn.ConvTranspose*d</c> (weight <c>[in, out, 1, ...]</c>) into a 1x1 convolution
+    /// (<c>[out, in, 1, ...]</c>), which computes the same map on the same (or zero-inserted) input.
+    /// </summary>
+    internal static void LoadPointwiseTransposed(TorchTensorSource source, LayerBase<T> layer, string prefix)
+    {
+        var (kernel, bias) = KernelAndBias(layer);
+        int outputs = kernel.Shape[0], inputs = kernel.Shape[1];
+        var stored = kernel.Shape.ToArray();
+        stored[0] = inputs;
+        stored[1] = outputs;
+        var weight = source.Read(prefix + ".weight", stored);
+        var transposed = new double[weight.Length];
+        for (int i = 0; i < inputs; i++)
+            for (int o = 0; o < outputs; o++)
+                transposed[o * inputs + i] = weight[i * outputs + o];
+        Write(transposed, kernel);
+        CopyAll(source, prefix + ".bias", bias);
+    }
+
+    /// <summary>
+    /// Loads a depthwise <c>nn.ConvTranspose*d</c> (weight <c>[C, 1, k, ...]</c>) into the depthwise convolution
+    /// that computes it over the zero-inserted input: the same filters flipped along every spatial axis.
+    /// </summary>
+    internal static void LoadFlippedTransposedDepthwise(TorchTensorSource source, LayerBase<T> layer, string prefix)
+    {
+        var (kernel, bias) = KernelAndBias(layer);
+        var shape = kernel.Shape.ToArray();
+        var weight = source.Read(prefix + ".weight", shape);
+        int spatial = 1;
+        for (int a = 2; a < shape.Length; a++) spatial *= shape[a];
+        var flipped = new double[weight.Length];
+        // Reversing the flat spatial index reverses every spatial axis at once.
+        for (int c = 0; c < weight.Length / spatial; c++)
+            for (int i = 0; i < spatial; i++)
+                flipped[c * spatial + i] = weight[c * spatial + spatial - 1 - i];
+        Write(flipped, kernel);
+        CopyAll(source, prefix + ".bias", bias);
+    }
+
+    private static (Tensor<T> Kernel, Tensor<T> Bias) KernelAndBias(LayerBase<T> layer) => layer switch
+    {
+        ConvolutionalLayer<T> conv => (conv.GetFilters(), conv.GetBiases() ?? throw new InvalidOperationException("The convolution has no bias.")),
+        Conv3DLayer<T> conv3 => (conv3.GetFilters(), conv3.GetBiases()),
+        DepthwiseConv3DLayer<T> depthwise => (depthwise.GetKernelTensor(), depthwise.GetBiasTensor()),
+        _ => throw new NotSupportedException($"{layer.GetType().Name} is not a convolution."),
+    };
 
     private static void CopyAll(TorchTensorSource source, string name, Tensor<T> destination)
         => source.CopyTo(name, destination.Shape.ToArray(), destination);

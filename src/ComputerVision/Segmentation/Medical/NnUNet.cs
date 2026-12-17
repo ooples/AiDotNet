@@ -185,15 +185,7 @@ public partial class NnUNet<T> : Common.MedicalSegmentationBase<T>
 
     /// <inheritdoc />
     protected override Tensor<T> Forward(Tensor<T> input)
-    {
-        int batched = SpatialDims + 2;
-        if (input.Rank != batched && input.Rank != batched - 1)
-            throw new ArgumentException($"Input must be rank {batched - 1} or {batched} (with a batch axis).", nameof(input));
-        bool hasBatch = input.Rank == batched;
-        if (!hasBatch) input = Engine.Reshape(input, new[] { 1 }.Concat(input.Shape.ToArray()).ToArray());
-        var logits = Network.Forward(input);
-        return hasBatch ? logits : Engine.Reshape(logits, logits.Shape.ToArray().Skip(1).ToArray());
-    }
+        => MedicalUNetIO<T>.RunBatched(input, SpatialDims, Network.Forward);
 
     /// <summary>The output has the input's resolution already.</summary>
     private protected override bool ResamplesToInputResolution => false;
@@ -285,21 +277,8 @@ public partial class NnUNet<T> : Common.MedicalSegmentationBase<T>
     /// </summary>
     public override MedicalSegmentationResult<T> SegmentVolume(Tensor<T> volume)
     {
-        if (SpatialDims == 3)
-        {
-            // [C, D, H, W] through the 3D network at once.
-            var logits = Predict(volume);
-            int classes = logits.Shape[0];
-            var labels = Engine.Reshape(CvTensorOps<T>.IndicesAsValues(Engine.TensorArgMax(logits, 0), classes),
-                logits.Shape.ToArray().Skip(1).ToArray());
-            var probabilities = Engine.Softmax(logits, 0);
-            return new MedicalSegmentationResult<T>
-            {
-                Labels = labels,
-                Probabilities = probabilities,
-                Structures = Common.SegmentationStructureStatistics.Summarize(labels, probabilities),
-            };
-        }
+        // [C, D, H, W] through the 3D network at once.
+        if (SpatialDims == 3) return MedicalUNetIO<T>.VolumeResult(Predict(volume));
         if (volume.Rank <= 3)
             return SegmentSlice(volume);
         int inChannels = volume.Shape[0], depth = volume.Shape[1], h = volume.Shape[2], w = volume.Shape[3];

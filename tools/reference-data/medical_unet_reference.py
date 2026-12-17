@@ -7,6 +7,8 @@ test regenerates the same values by name), runs it in float64 eval mode on a fix
   nnU-Net planner gives an isotropic patch (2D 32x32: 4 stages of 32-256 channels; 3D 16^3: 3 stages of 32-128),
   instance norm (eps 1e-5, affine), LeakyReLU(0.01), conv bias, deep supervision. The deep-supervision outputs are
   recorded too.
+- MedNeXt2D / MedNeXt2DBaseK5 / MedNeXt3D: nnunet_mednext's MedNeXt (create_mednext_v1 sizes: S with k3 in 2D and 3D,
+  B with k5 in 2D), deep supervision on. Its unused dummy_tensor parameter is not part of the network.
 
 Run with the packages in F:/refvenv: python tools/reference-data/medical_unet_reference.py
 """
@@ -81,9 +83,23 @@ def nnunet(dims, side, channels, classes):
     return model
 
 
+def mednext(size, dims, channels, classes, kernel):
+    from nnunet_mednext.network_architecture.mednextv1.create_mednext_v1 import create_mednext_v1
+    model = create_mednext_v1(channels, classes, size, kernel_size=kernel, deep_supervision=True)
+    if dims == 2:
+        from nnunet_mednext.network_architecture.mednextv1.MedNextV1 import MedNeXt
+        exp = {"S": 2, "B": [2, 3, 4, 4, 4, 4, 4, 3, 2]}[size]
+        model = MedNeXt(in_channels=channels, n_channels=32, n_classes=classes, exp_r=exp, kernel_size=kernel,
+                        deep_supervision=True, do_res=True, do_res_up_down=True, block_counts=[2] * 9, dim="2d")
+    return model
+
+
 MODELS = {
     "NnUNet2D": dict(build=lambda: nnunet(2, 32, 2, 3), input=[1, 2, 32, 32], gain=1.0),
     "NnUNet3D": dict(build=lambda: nnunet(3, 16, 2, 3), input=[1, 2, 16, 16, 16], gain=1.0),
+    "MedNeXt2D": dict(build=lambda: mednext("S", 2, 2, 3, 3), input=[1, 2, 32, 32], gain=1.0),
+    "MedNeXt2DBaseK5": dict(build=lambda: mednext("B", 2, 2, 3, 5), input=[1, 2, 32, 32], gain=1.0),
+    "MedNeXt3D": dict(build=lambda: mednext("S", 3, 2, 3, 3), input=[1, 2, 16, 32, 32], gain=1.0),
 }
 
 
@@ -107,7 +123,7 @@ def main():
         else:
             main_output, extra = outputs, []
         entry = {"input_shape": spec["input"], "gain": spec["gain"],
-                 "parameter_count": sum(p.numel() for p in model.parameters()),
+                 "parameter_count": sum(p.numel() for n, p in model.named_parameters() if n != "dummy_tensor"),
                  "output": record(main_output), "deep_supervision": [record(o) for o in extra]}
         data["models"][name] = entry
         print(name, entry["output"]["shape"], entry["output"]["abs_sum"], entry["parameter_count"])
