@@ -90,14 +90,161 @@ public abstract class CodeModelBase<T> : NeuralNetworkBase<T>, ICodeModel<T>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
         SetTrainingMode(false);
+        using var dataFlow = ApplyDataFlowAttentionMask(input);
+        return RunLayers(input);
+    }
 
-        var output = input;
+    /// <inheritdoc />
+    /// <remarks>
+    /// An encoder-decoder (CodeT5) is not a chain: its decoder blocks read the encoder output as their
+    /// cross-attention memory and their own stream starts from the decoder token embedding. Training runs
+    /// the same walk as inference. An encoder-only model keeps the base path.
+    /// </remarks>
+    public override Tensor<T> ForwardForTraining(Tensor<T> input)
+    {
+        using var dataFlow = ApplyDataFlowAttentionMask(input);
+        if (!Layers.Any(static layer => layer is TransformerDecoderBlock<T>))
+        {
+            return base.ForwardForTraining(input);
+        }
+
+        EnsureLayerRandomSeedsWired();
+        return RunLayers(input);
+    }
+
+    /// <summary>
+    /// Runs the layers. Before the first <see cref="TransformerDecoderBlock{T}"/> the stream is the encoder
+    /// output, which becomes the cross-attention memory of every decoder block; the decoder stream itself
+    /// is the shared token embedding (the layers before the first encoder block) of the decoder input, the
+    /// input IDs shifted right by one with the start token 0 (T5 <c>_shift_right</c>, decoder start = pad = 0).
+    /// With causal self-attention, decoder position i therefore sees input tokens before i and the whole
+    /// encoded input.
+    /// </summary>
+    private Tensor<T> RunLayers(Tensor<T> input)
+    {
+        Tensor<T> output = input;
+        Tensor<T>? memory = null;
         foreach (var layer in Layers)
         {
-            output = layer.Forward(output);
+            if (layer is TransformerDecoderBlock<T> decoderBlock)
+            {
+                if (memory is null)
+                {
+                    memory = output;
+                    output = EmbedDecoderInput(input);
+                }
+
+                output = decoderBlock.Forward(output, memory);
+            }
+            else
+            {
+                output = layer.Forward(output);
+            }
         }
 
         return output;
+    }
+
+    /// <summary>
+    /// GraphCodeBERT's graph-guided masked attention (Guo et al. 2021, section 3.2): with
+    /// <see cref="CodeSynthesisArchitecture{T}.UseDataFlow"/> on, the auxiliary input of
+    /// <c>Predict(input, auxiliary)</c> / <c>Train(input, auxiliary, target)</c> is the data-flow attention
+    /// graph over the input positions, <c>[seq, seq]</c> or <c>[batch, seq, seq]</c>: entry (i, j) nonzero
+    /// means position i may attend to position j (code token to code token, a data-flow edge between two
+    /// variable nodes, or a variable node and the code token it comes from). Every encoder self-attention
+    /// gets <c>0</c> on those pairs and <c>-inf</c> elsewhere for the duration of the forward; a position may
+    /// always attend to itself. Without an auxiliary input attention is unmasked.
+    /// </summary>
+    /// <remarks>
+    /// The previous data-flow path was a graph convolution that could never be given a graph, so it always
+    /// ran with the identity adjacency and was a plain linear layer (#3009).
+    /// </remarks>
+    private IDisposable? ApplyDataFlowAttentionMask(Tensor<T> input)
+    {
+        var graph = AuxiliaryInput;
+        if (!CodeArchitecture.UseDataFlow || graph is null)
+        {
+            return null;
+        }
+
+        int seq = input.Shape[input.Rank - 1];
+        if (graph.Rank < 2 || graph.Rank > 3 || graph.Shape[graph.Rank - 1] != seq || graph.Shape[graph.Rank - 2] != seq)
+        {
+            throw new ArgumentException(
+                $"The data-flow attention graph must be [{seq}, {seq}] or [batch, {seq}, {seq}] for a {seq}-token input; " +
+                $"got [{string.Join(", ", graph.Shape.ToArray())}].");
+        }
+
+        var source = graph.IsContiguous ? graph : graph.Contiguous();
+        var allowed = new float[source.Length];
+        NumOps.ToFloatSpan(source.AsSpan(), allowed);
+        var additive = new double[allowed.Length];
+        for (int p = 0; p < allowed.Length; p++)
+        {
+            int cell = p % (seq * seq);
+            bool self = cell / seq == cell % seq;
+            additive[p] = self || allowed[p] != 0f ? 0.0 : double.NegativeInfinity;
+        }
+
+        var mask = new Tensor<double>(additive, graph.Shape.ToArray()).Cast<T>();
+        var attentions = Layers.OfType<TransformerEncoderBlock<T>>()
+            .Select(static block => block.AttentionLayer)
+            .OfType<MultiHeadAttentionLayer<T>>()
+            .ToList();
+        foreach (var attention in attentions)
+        {
+            attention.AdditiveAttentionMask = mask;
+        }
+
+        return new AttentionMaskScope(attentions);
+    }
+
+    private sealed class AttentionMaskScope : IDisposable
+    {
+        private readonly List<MultiHeadAttentionLayer<T>> _attentions;
+
+        internal AttentionMaskScope(List<MultiHeadAttentionLayer<T>> attentions) => _attentions = attentions;
+
+        public void Dispose()
+        {
+            foreach (var attention in _attentions)
+            {
+                attention.AdditiveAttentionMask = null;
+            }
+        }
+    }
+
+    private Tensor<T> EmbedDecoderInput(Tensor<T> encoderIds)
+    {
+        var ids = ShiftRight(encoderIds);
+        var embedded = ids;
+        foreach (var layer in Layers)
+        {
+            if (layer is not (EmbeddingLayer<T> or PositionalEncodingLayer<T> or DropoutLayer<T>))
+            {
+                break;
+            }
+
+            embedded = layer.Forward(embedded);
+        }
+
+        return embedded;
+    }
+
+    /// <summary>Prepends the decoder start token 0 on the time (last) axis and drops the last token.</summary>
+    private Tensor<T> ShiftRight(Tensor<T> ids)
+    {
+        int timeAxis = ids.Rank - 1;
+        int length = ids.Shape[timeAxis];
+        var startShape = ids.Shape.ToArray();
+        startShape[timeAxis] = 1;
+        var start = new Tensor<T>(startShape);
+        if (length <= 1)
+        {
+            return start;
+        }
+
+        return Engine.TensorConcatenate(new[] { start, Engine.TensorNarrow(ids, timeAxis, 0, length - 1) }, timeAxis);
     }
 
     // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
@@ -268,67 +415,83 @@ public abstract class CodeModelBase<T> : NeuralNetworkBase<T>, ICodeModel<T>
         return result.TokenIds;
     }
 
+    /// <summary>
+    /// One sequence of token IDs as a single batch item, <c>[1, seq]</c>: the layout <c>Predict</c> takes
+    /// and every layer here reads batch-first.
+    /// </summary>
+    /// <remarks>
+    /// This was <c>[seq, 1, 1]</c>, which the embedding and the encoder read as <c>seq</c> batch items of
+    /// length 1, so self-attention ran over one token and no token ever saw another (#3009).
+    /// </remarks>
     private Tensor<T> ToTokenIdTensor(List<int> tokenIds)
     {
         int seqLen = Math.Max(1, Math.Min(CodeArchitecture.MaxSequenceLength, tokenIds.Count));
-
-        var tensor = new Tensor<T>([seqLen, 1, 1]);
-        for (int i = 0; i < seqLen; i++)
+        var ids = new float[seqLen];
+        int copied = Math.Min(seqLen, tokenIds.Count);
+        for (int i = 0; i < copied; i++)
         {
-            tensor[i, 0, 0] = NumOps.FromDouble(tokenIds[i]);
+            ids[i] = tokenIds[i];
         }
 
-        return tensor;
+        var data = new T[seqLen];
+        NumOps.FromFloatSpan(ids, data);
+        return new Tensor<T>(new[] { 1, seqLen }, new Vector<T>(data));
     }
 
+    /// <summary>
+    /// Token IDs of the first batch item of a batch-first encoding: <c>[batch, seq, 1]</c> holds IDs and
+    /// <c>[batch, seq, vocab]</c> holds logits, decoded by argmax over the tokenizer's vocabulary.
+    /// </summary>
     private List<int> ExtractTokenIdsForDecode(Tensor<T> encoding)
     {
         if (encoding.Shape.Length != 3)
         {
-            throw new ArgumentException("Expected a rank-3 tensor [seq, batch, dim].", nameof(encoding));
+            throw new ArgumentException("Expected a rank-3 tensor [batch, seq, dim].", nameof(encoding));
         }
 
-        var seq = encoding.Shape[0];
-        var batch = encoding.Shape[1];
-        var dim = encoding.Shape[2];
+        int batch = encoding.Shape[0];
+        int seq = encoding.Shape[1];
+        int dim = encoding.Shape[2];
 
         if (batch <= 0)
         {
             throw new ArgumentException("Batch dimension must be >= 1.", nameof(encoding));
         }
 
+        var source = encoding.IsContiguous ? encoding : encoding.Contiguous();
+        var values = new float[seq * dim];
+        NumOps.ToFloatSpan(source.AsSpan().Slice(0, seq * dim), values);
+
+        var ids = new List<int>(seq);
         if (dim == 1)
         {
-            var ids = new List<int>(seq);
             for (int t = 0; t < seq; t++)
             {
-                ids.Add(Convert.ToInt32(encoding[t, 0, 0]));
+                ids.Add((int)Math.Round(values[t]));
             }
 
             return ids;
         }
 
-        int limit = Math.Min(dim, _tokenizer.VocabularySize);
-        var logitsIds = new List<int>(seq);
+        int limit = Math.Max(1, Math.Min(dim, _tokenizer.VocabularySize));
         for (int t = 0; t < seq; t++)
         {
+            int row = t * dim;
             int bestIndex = 0;
-            double bestValue = double.NegativeInfinity;
-
+            float bestValue = float.NegativeInfinity;
             for (int i = 0; i < limit; i++)
             {
-                var value = NumOps.ToDouble(encoding[t, 0, i]);
-                if (value > bestValue)
+                if (values[row + i] > bestValue)
                 {
-                    bestValue = value;
+                    bestValue = values[row + i];
                     bestIndex = i;
                 }
             }
 
-            logitsIds.Add(bestIndex);
+            ids.Add(bestIndex);
         }
 
-        return logitsIds;
+        return ids;
     }
 
     protected virtual CodeCompletionResult PerformCompletion(CodeCompletionRequest request)

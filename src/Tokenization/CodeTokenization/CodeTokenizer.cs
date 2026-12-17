@@ -160,34 +160,20 @@ namespace AiDotNet.Tokenization.CodeTokenization
 
             foreach (var (codeToken, start, end) in codeTokens)
             {
-                if (_keywords.Contains(codeToken))
+                foreach (var (piece, pieceStart, pieceEnd) in SplitCodeToken(codeToken, start))
                 {
-                    tokens.Add(codeToken);
-                    offsets.Add((start, end));
-                    continue;
-                }
-
-                if (_splitIdentifiers && IsIdentifier(codeToken))
-                {
-                    var parts = SplitIdentifierWithOffsets(codeToken, start);
-                    foreach (var (partToken, partStart, partEnd) in parts)
+                    if (IsWholeVocabularyToken(piece))
                     {
-                        var subTokens = _baseTokenizer.Tokenize(partToken);
-                        foreach (var subToken in subTokens)
-                        {
-                            tokens.Add(subToken);
-                            offsets.Add((partStart, partEnd));
-                        }
+                        tokens.Add(piece);
+                        offsets.Add((pieceStart, pieceEnd));
+                        continue;
                     }
 
-                    continue;
-                }
-
-                var baseTokens = _baseTokenizer.Tokenize(codeToken);
-                foreach (var baseToken in baseTokens)
-                {
-                    tokens.Add(baseToken);
-                    offsets.Add((start, end));
+                    foreach (var subToken in _baseTokenizer.Tokenize(piece))
+                    {
+                        tokens.Add(subToken);
+                        offsets.Add((pieceStart, pieceEnd));
+                    }
                 }
             }
 
@@ -298,46 +284,45 @@ namespace AiDotNet.Tokenization.CodeTokenization
                 return new List<string>();
 
             var tokens = new List<string>();
-
-            // Pre-process code: split by code structure
-            var codeTokens = PreTokenizeCode(text);
-
-            foreach (var codeToken in codeTokens)
+            foreach (var (codeToken, start, _) in PreTokenizeCodeWithOffsets(text))
             {
-                // Check if it's a keyword
-                if (_keywords.Contains(codeToken))
+                foreach (var (piece, _, _) in SplitCodeToken(codeToken, start))
                 {
-                    tokens.Add(codeToken);
-                }
-                // Check if it's an identifier that should be split
-                else if (_splitIdentifiers && IsIdentifier(codeToken))
-                {
-                    var splitTokens = SplitIdentifier(codeToken);
-                    foreach (var splitToken in splitTokens)
-                    {
-                        // Apply base tokenizer to each part
-                        tokens.AddRange(_baseTokenizer.Tokenize(splitToken));
-                    }
-                }
-                else
-                {
-                    // Use base tokenizer for other tokens
-                    tokens.AddRange(_baseTokenizer.Tokenize(codeToken));
+                    if (IsWholeVocabularyToken(piece))
+                        tokens.Add(piece);
+                    else
+                        tokens.AddRange(_baseTokenizer.Tokenize(piece));
                 }
             }
 
             return tokens;
         }
 
+        /// <summary>
+        /// The code-structure pieces of <paramref name="code"/> with their character offsets. The pieces cover
+        /// every character in order (strings, comments, identifiers, numbers, operators, delimiters, whitespace
+        /// runs, and any other single character), so the encoding is lossless.
+        /// </summary>
+        /// <remarks>
+        /// The previous pattern had no alternative for <c>:</c>, <c>@</c>, <c>?</c>, <c>$</c>, <c>\</c>, backtick
+        /// and others, and dropped whitespace, and unmatched characters were skipped silently, so
+        /// <c>if a: return b</c> and <c>if a return b</c> encoded identically (#3009).
+        /// </remarks>
         private List<(string Token, int Start, int End)> PreTokenizeCodeWithOffsets(string code)
         {
             var tokens = new List<(string, int, int)>();
+            foreach (Match match in CodePattern.Matches(code))
+            {
+                if (match.Length > 0)
+                    tokens.Add((match.Value, match.Index, match.Index + match.Length));
+            }
 
-            // Pattern for code tokenization (strings, comments, identifiers, operators, etc.)
-            // Supports multiple languages: C#, Python, JavaScript, etc.
-            var pattern = @"
+            return tokens;
+        }
+
+        private static readonly Regex CodePattern = new(@"
                 @""(?:""""|[^""])*""|           # C# verbatim strings (@""..."")
-                \$""(?:\\.|[^""\\])*""|         # C# interpolated strings ($""..."")
+                \$""(?:\\.|[^""\\])*""|        # C# interpolated strings ($""..."")
                 [rf]?""(?:\\.|[^""\\])*""|      # Python raw/f-strings and double-quoted strings
                 '(?:\\.|[^'\\])*'|              # Single-quoted strings
                 \#[^\n]*|                       # Python-style single-line comments
@@ -347,165 +332,61 @@ namespace AiDotNet.Tokenization.CodeTokenization
                 \b\d+\.?\d*\b|                  # Numbers
                 [+\-*/%=<>!&|^~]+|              # Operators
                 [{}()\[\];,.]|                  # Delimiters
-                \s+                             # Whitespace
-            ";
+                \s+|                            # Whitespace runs
+                [\s\S]                          # Any other character (:, @, ?, $, \, `, non-ASCII, ...)
+            ", RegexOptions.IgnorePatternWhitespace, RegexTimeout);
 
-            var regex = new Regex(pattern, RegexOptions.IgnorePatternWhitespace, RegexTimeout);
-            var matches = regex.Matches(code);
-
-            foreach (Match match in matches)
+        /// <summary>
+        /// Splits one pre-token into the pieces that are encoded: a keyword or other identifier the vocabulary
+        /// holds whole stays whole, an identifier is split into its sub-words when identifier splitting is on,
+        /// and anything else is one piece. The pieces always concatenate back to <paramref name="token"/>.
+        /// </summary>
+        private IEnumerable<(string Piece, int Start, int End)> SplitCodeToken(string token, int start)
+        {
+            if (_keywords.Contains(token) || !_splitIdentifiers || !IsIdentifier(token) || IsWholeVocabularyToken(token))
             {
-                var value = match.Value;
-                if (string.IsNullOrWhiteSpace(value))
-                {
-                    continue;
-                }
-
-                var trimmed = value.Trim();
-                if (trimmed.Length == 0)
-                {
-                    continue;
-                }
-
-                int leading = value.Length - value.TrimStart().Length;
-                int trailing = value.Length - value.TrimEnd().Length;
-
-                int start = match.Index + leading;
-                int end = match.Index + value.Length - trailing;
-
-                tokens.Add((trimmed, start, end));
+                yield return (token, start, start + token.Length);
+                yield break;
             }
 
-            return tokens;
+            foreach (var part in SplitIdentifierWithOffsets(token, start))
+                yield return part;
         }
 
+        /// <summary>True when the vocabulary holds <paramref name="token"/> as one multi-character entry.</summary>
+        /// <remarks>
+        /// Keywords used to be emitted whole whatever the vocabulary held; the default character vocabulary has
+        /// no entry for <c>for</c> or <c>while</c>, so every keyword became <c>[UNK]</c> (#3009). A token the
+        /// vocabulary lacks goes through the base tokenizer instead (characters for the default one).
+        /// </remarks>
+        private bool IsWholeVocabularyToken(string token)
+            => token.Length > 1 && Vocabulary.ContainsToken(token);
+
+        /// <summary>
+        /// Splits an identifier into its sub-words (snake_case separators, camelCase / PascalCase humps, digit runs)
+        /// keeping every character: underscores and digits are pieces of their own, so the pieces concatenate back to
+        /// the identifier. CodeT5's identifier-aware pre-training tags identifiers but never deletes characters.
+        /// </summary>
         private List<(string Token, int Start, int End)> SplitIdentifierWithOffsets(string identifier, int absoluteStart)
         {
             var parts = new List<(string, int, int)>();
-
-            // Handle snake_case
-            if (identifier.Contains('_'))
+            foreach (Match match in IdentifierPartPattern.Matches(identifier))
             {
-                int cursor = 0;
-                foreach (var part in identifier.Split(new[] { '_' }, StringSplitOptions.RemoveEmptyEntries))
-                {
-                    int partIndex = identifier.IndexOf(part, cursor, StringComparison.Ordinal);
-                    if (partIndex < 0)
-                    {
-                        partIndex = cursor;
-                    }
-
-                    int start = absoluteStart + partIndex;
-                    int end = start + part.Length;
-                    parts.Add((part, start, end));
-                    cursor = partIndex + part.Length;
-                }
-
-                return parts;
+                if (match.Length > 0)
+                    parts.Add((match.Value, absoluteStart + match.Index, absoluteStart + match.Index + match.Length));
             }
 
-            // Handle camelCase and PascalCase
-            var pattern = @"([A-Z]?[a-z]+|[A-Z]+(?=[A-Z][a-z]|\b))";
-            var matches = Regex.Matches(identifier, pattern, RegexOptions.None, RegexTimeout);
-
-            if (matches.Count > 0)
-            {
-                foreach (Match match in matches)
-                {
-                    if (string.IsNullOrWhiteSpace(match.Value))
-                    {
-                        continue;
-                    }
-
-                    int start = absoluteStart + match.Index;
-                    int end = start + match.Length;
-                    parts.Add((match.Value, start, end));
-                }
-
-                return parts;
-            }
-
-            // If no pattern matched, return the original identifier
-            parts.Add((identifier, absoluteStart, absoluteStart + identifier.Length));
             return parts;
         }
 
-        /// <summary>
-        /// Pre-tokenizes code by splitting on whitespace and operators while preserving strings and comments.
-        /// </summary>
-        private List<string> PreTokenizeCode(string code)
-        {
-            var tokens = new List<string>();
+        private static readonly Regex IdentifierPartPattern = new(
+            @"_+|\d+|[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|[\s\S]", RegexOptions.None, RegexTimeout);
 
-            // Pattern for code tokenization (strings, comments, identifiers, operators, etc.)
-            // Supports multiple languages: C#, Python, JavaScript, etc.
-            var pattern = @"
-                @""(?:""""|[^""])*""|           # C# verbatim strings (@""..."")
-                \$""(?:\\.|[^""\\])*""|         # C# interpolated strings ($""..."")
-                [rf]?""(?:\\.|[^""\\])*""|      # Python raw/f-strings and double-quoted strings
-                '(?:\\.|[^'\\])*'|              # Single-quoted strings
-                \#[^\n]*|                       # Python-style single-line comments
-                //[^\n]*|                       # C-style single-line comments
-                /\*[\s\S]*?\*/|                 # Multi-line comments
-                \b[a-zA-Z_][a-zA-Z0-9_]*\b|     # Identifiers
-                \b\d+\.?\d*\b|                  # Numbers
-                [+\-*/%=<>!&|^~]+|              # Operators
-                [{}()\[\];,.]|                  # Delimiters
-                \s+                             # Whitespace
-            ";
-
-            var regex = new Regex(pattern, RegexOptions.IgnorePatternWhitespace, RegexTimeout);
-            var matches = regex.Matches(code);
-
-            tokens.AddRange(matches.Cast<Match>()
-                .Select(m => m.Value)
-                .Where(token => !string.IsNullOrWhiteSpace(token))
-                .Select(token => token.Trim()));
-
-            return tokens;
-        }
-
-        /// <summary>
-        /// Checks if a token is an identifier.
-        /// </summary>
         private bool IsIdentifier(string token)
         {
             return Regex.IsMatch(token, @"^[a-zA-Z_][a-zA-Z0-9_]*$", RegexOptions.None, RegexTimeout);
         }
 
-        /// <summary>
-        /// Splits an identifier by camelCase, PascalCase, or snake_case.
-        /// </summary>
-        private List<string> SplitIdentifier(string identifier)
-        {
-            var parts = new List<string>();
-
-            // Handle snake_case
-            if (identifier.Contains('_'))
-            {
-                parts.AddRange(identifier.Split(new[] { '_' }, StringSplitOptions.RemoveEmptyEntries));
-                return parts;
-            }
-
-            // Handle camelCase and PascalCase
-            var pattern = @"([A-Z]?[a-z]+|[A-Z]+(?=[A-Z][a-z]|\b))";
-            var matches = Regex.Matches(identifier, pattern, RegexOptions.None, RegexTimeout);
-
-            if (matches.Count > 0)
-            {
-                parts.AddRange(matches.Cast<Match>()
-                    .Where(m => !string.IsNullOrWhiteSpace(m.Value))
-                    .Select(m => m.Value));
-                return parts;
-            }
-
-            // If no pattern matched, return the original identifier
-            return new List<string> { identifier };
-        }
-
-        /// <summary>
-        /// Cleans up tokens and converts them back to code.
-        /// </summary>
         protected override string CleanupTokens(List<string> tokens)
         {
             return _baseTokenizer.Decode(_baseTokenizer.ConvertTokensToIds(tokens), skipSpecialTokens: true);
