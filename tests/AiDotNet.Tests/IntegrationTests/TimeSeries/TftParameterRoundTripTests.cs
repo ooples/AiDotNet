@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using AiDotNet.Models.Options;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.TimeSeries;
@@ -44,5 +45,54 @@ public class TftParameterRoundTripTests
         double expected = trained.PredictSingle(window), actual = fresh.PredictSingle(window);
         Assert.True(Math.Abs(expected - actual) <= 1e-12 * Math.Max(1, Math.Abs(expected)),
             $"copied model predicts {actual:R}, trained model {expected:R}");
+    }
+
+    [Fact]
+    public void Checkpoint_MissingAnAttentionSlot_IsRejectedNamingTheSlot()
+    {
+        // A checkpoint whose manifest has no slot for one of this model's attention weights (as one saved before the
+        // attention stack became list members, whose weights sat under other stable IDs) must not load with that
+        // block left at its initialization: the load is refused and the error names the slot.
+        var options = new TemporalFusionTransformerOptions<double>
+        {
+            LookbackWindow = 10, HiddenSize = 8, NumAttentionHeads = 2, ForecastHorizon = 2, Epochs = 1,
+            UseEarlyStopping = false, Seed = 6,
+        };
+        int n = 40;
+        var x = new Matrix<double>(n, 1);
+        var y = new Vector<double>(n);
+        for (int i = 0; i < n; i++) { x[i, 0] = i; y[i] = Math.Sin(i * 0.3); }
+        var trained = new TemporalFusionTransformer<double>(options);
+        trained.Train(x, y);
+
+        // The slot comes from the model's own manifest, the one Serialize writes into the checkpoint.
+        var slotId = ((AiDotNet.Models.Parameters.IParameterManifestProvider)trained).ParameterLayout.Slots
+            .Select(slot => slot.StableId)
+            .FirstOrDefault(id => id.IndexOf("attention", StringComparison.OrdinalIgnoreCase) >= 0);
+        Assert.NotNull(slotId);
+        string missing = slotId ?? string.Empty;
+
+        // Drop the slot from the checkpoint by renaming its manifest entry (same length, so every offset stays
+        // valid): the checkpoint then carries those values under an ID this model does not declare.
+        var payload = trained.Serialize();
+        var name = System.Text.Encoding.UTF8.GetBytes(missing);
+        Assert.True(name.Length < 128, "a stable ID this long has a multi-byte length prefix");
+        int renamed = 0;
+        for (int i = 1; i + name.Length <= payload.Length; i++)
+        {
+            if (payload[i - 1] != name.Length) continue;
+            int j = 0;
+            while (j < name.Length && payload[i + j] == name[j]) j++;
+            if (j < name.Length) continue;
+            payload[i + name.Length - 1] = (byte)(name[name.Length - 1] == (byte)'~' ? '!' : '~');
+            renamed++;
+        }
+
+        Assert.True(renamed > 0, $"the checkpoint has no manifest entry '{missing}'");
+
+        var ex = Assert.ThrowsAny<Exception>(() => new TemporalFusionTransformer<double>(options).Deserialize(payload));
+        var messages = new System.Text.StringBuilder();
+        for (Exception? e = ex; e is not null; e = e.InnerException) messages.Append(e.Message).Append(' ');
+        Assert.Contains(missing, messages.ToString());
     }
 }

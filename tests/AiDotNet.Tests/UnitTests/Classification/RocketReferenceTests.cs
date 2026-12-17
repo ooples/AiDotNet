@@ -497,4 +497,102 @@ public class RocketReferenceTests
 
         return (max, positive / (double)outputLength);
     }
+
+    // A checkpoint as saved before the channel subsets were persisted: the same payload with the subsets' entry
+    // removed from the declared-state block (name-tagged, length-prefixed entries followed by the block length and
+    // the envelope magic, as ModelStateEnvelope.AppendOwned writes them).
+    private static byte[] WithoutStateEntry(byte[] payload, string entryName)
+    {
+        const int trailer = sizeof(int) * 2;
+        Assert.Equal(unchecked((int)0xA1D057A7), BitConverter.ToInt32(payload, payload.Length - sizeof(int)));
+        int blockLength = BitConverter.ToInt32(payload, payload.Length - trailer);
+        int innerLength = payload.Length - trailer - blockLength;
+
+        var kept = new System.Collections.Generic.List<(string Name, byte[] Bytes)>();
+        bool removed = false;
+        using (var reader = new System.IO.BinaryReader(
+                   new System.IO.MemoryStream(payload, innerLength, blockLength), System.Text.Encoding.UTF8))
+        {
+            int count = reader.ReadInt32();
+            for (int i = 0; i < count; i++)
+            {
+                string name = reader.ReadString();
+                byte[] bytes = reader.ReadBytes(reader.ReadInt32());
+                if (name == entryName) removed = true;
+                else kept.Add((name, bytes));
+            }
+        }
+
+        Assert.True(removed, $"the payload has no '{entryName}' entry");
+        using var block = new System.IO.MemoryStream();
+        using (var writer = new System.IO.BinaryWriter(block, System.Text.Encoding.UTF8, leaveOpen: true))
+        {
+            writer.Write(kept.Count);
+            foreach (var (name, bytes) in kept)
+            {
+                writer.Write(name);
+                writer.Write(bytes.Length);
+                writer.Write(bytes);
+            }
+        }
+
+        var newBlock = block.ToArray();
+        var result = new byte[innerLength + newBlock.Length + trailer];
+        Buffer.BlockCopy(payload, 0, result, 0, innerLength);
+        Buffer.BlockCopy(newBlock, 0, result, innerLength, newBlock.Length);
+        BitConverter.GetBytes(newBlock.Length).CopyTo(result, innerLength + newBlock.Length);
+        BitConverter.GetBytes(unchecked((int)0xA1D057A7)).CopyTo(result, innerLength + newBlock.Length + sizeof(int));
+        return result;
+    }
+
+    private const string ChannelMasksEntry = "MiniRocketClassifier._channelMasks";
+
+    [Fact]
+    public void MiniRocket_single_channel_checkpoint_without_channel_subsets_loads_and_predicts_as_saved()
+    {
+        const int samples = 8, length = 24;
+        var sequences = new Tensor<double>(new[] { samples, length });
+        var labels = new Vector<double>(samples);
+        for (int s = 0; s < samples; s++)
+        {
+            labels[s] = s % 2;
+            for (int t = 0; t < length; t++) sequences[s, t] = Math.Sin(0.4 * t * (1 + s % 2)) + 0.1 * s;
+        }
+
+        var options = new MiniRocketOptions<double> { Seed = 5, NumFeatures = 168 };
+        var saved = new MiniRocketClassifier<double>(options);
+        saved.TrainOnSequences(sequences, labels);
+        var expected = saved.PredictSequences(sequences).ToArray();
+        var expectedFeatures = saved.Transform(sequences);
+        var legacy = WithoutStateEntry(saved.Serialize(), ChannelMasksEntry);
+
+        var restored = new MiniRocketClassifier<double>(options);
+        restored.Deserialize(legacy);
+        Assert.Equal(expected, restored.PredictSequences(sequences).ToArray());
+        var features = restored.Transform(sequences);
+        for (int r = 0; r < features.Rows; r++)
+            for (int c = 0; c < features.Columns; c++)
+                Assert.Equal(expectedFeatures[r, c], features[r, c]);
+
+        // Loaded into an instance previously fitted on two channels, the absent entry still means "no subsets":
+        // the instance's earlier subsets must not survive into the restored single-channel model.
+        var (panel, panelY) = TwoChannelPanel();
+        var reused = new MiniRocketClassifier<double>(options);
+        reused.TrainOnSequences(Rows(panel, 0, 20), new Vector<double>(Enumerable.Range(0, 20).Select(i => panelY[i]).ToArray()));
+        reused.Deserialize(legacy);
+        Assert.Equal(expected, reused.PredictSequences(sequences).ToArray());
+    }
+
+    [Fact]
+    public void MiniRocket_multichannel_checkpoint_without_channel_subsets_is_rejected()
+    {
+        var (x, y) = TwoChannelPanel();
+        var options = new MiniRocketOptions<double> { Seed = 3, NumFeatures = 168 };
+        var saved = new MiniRocketClassifier<double>(options);
+        saved.TrainOnSequences(Rows(x, 0, 20), new Vector<double>(Enumerable.Range(0, 20).Select(i => y[i]).ToArray()));
+        var legacy = WithoutStateEntry(saved.Serialize(), ChannelMasksEntry);
+
+        var ex = Assert.Throws<System.IO.InvalidDataException>(() => new MiniRocketClassifier<double>(options).Deserialize(legacy));
+        Assert.Contains("Refit", ex.Message);
+    }
 }

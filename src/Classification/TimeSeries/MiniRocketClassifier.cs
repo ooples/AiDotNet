@@ -95,13 +95,43 @@ public partial class MiniRocketClassifier<T> : ClassifierBase<T>, ITimeSeriesCla
     private Vector<T>? _weights;
     // Multivariate input only (MiniRocketMultivariate, Dempster et al. 2021 Sec. 3.4): one [channels, kernels] 0/1
     // table per dilation marking the random channel subset each kernel sums its convolution over. Null for one channel.
-    // Required in every payload (a univariate model writes it as null): a checkpoint saved before the channel subsets
-    // existed cannot say which channels its kernels read, so it is rejected on load with a request to refit rather
-    // than restored as a model that refuses every multichannel input, or silently reads channel 0 only.
+    // A checkpoint saved before the subsets were persisted carries no entry for them; see Deserialize.
     [FittedParameter]
-    [AiDotNet.Attributes.RequiredState]
     private List<Tensor<T>>? _channelMasks;
     private bool _isFitted;
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// A checkpoint saved before the channel subsets were persisted carries no entry for them. For a model fitted on
+    /// one channel that is no loss: a single channel draws no subsets (every kernel reads channel 0, the univariate
+    /// transform), so the absent entry means exactly that, and the model loads and predicts as it was saved. A model
+    /// fitted on several channels cannot be recovered (its random subsets were never stored), so it is rejected with an
+    /// <see cref="System.IO.InvalidDataException"/> asking for a refit, rather than restored as a model that refuses
+    /// every multichannel input or reads channel 0 only.
+    /// </remarks>
+    public override void Deserialize(byte[] modelData)
+    {
+        // Absent from the checkpoint must mean "no subsets", never this instance's previous fit.
+        var previousMasks = _channelMasks;
+        _channelMasks = null;
+        try
+        {
+            base.Deserialize(modelData);
+        }
+        catch
+        {
+            _channelMasks = previousMasks;
+            throw;
+        }
+
+        if (_dilations is not null && NumChannels > 1 && _channelMasks is null)
+        {
+            _isFitted = false;
+            throw new System.IO.InvalidDataException(
+                $"This MiniRocket checkpoint was fitted on {NumChannels} channels but was saved before the random " +
+                "channel subsets were stored, so they cannot be restored. Refit the model and save it again.");
+        }
+    }
 
     /// <summary>
     /// Gets the expected sequence length.

@@ -60,10 +60,12 @@ public class NgramCopyrightDetector<T> : TextSafetyModuleBase<T>
     // _copyrightedNgrams[source][k] holds the (minNgramLength + k)-grams of that source.
     private readonly HashSet<string>[][] _copyrightedNgrams;
 
-    // The words of each source and, for each of its minNgramLength-grams, every position it starts at: a verbatim
-    // match is measured by extending an aligned pair of positions word by word, so it is a run the source contains.
-    private readonly string[][] _sourceWords;
-    private readonly Dictionary<string, List<int>>[] _firstGramPositions;
+    // Each source's vocabulary (case-insensitive word -> id) and the suffix automaton of its word-id sequence. The
+    // longest verbatim match is the longest run of consecutive text words that the source also holds consecutively
+    // (a longest common substring over words), found in one pass over the text: linear in the text and the source
+    // however often words repeat, where extending every aligned pair of positions grew with their product.
+    private readonly Dictionary<string, int>[] _sourceVocabulary;
+    private readonly WordSuffixAutomaton[] _sourceAutomata;
 
     /// <inheritdoc />
     public override string ModuleName => "NgramCopyrightDetector";
@@ -115,29 +117,29 @@ public class NgramCopyrightDetector<T> : TextSafetyModuleBase<T>
         _minNgramLength = minNgramLength;
         _sourceNames = new string[texts.Length];
         _copyrightedNgrams = new HashSet<string>[texts.Length][];
-        _sourceWords = new string[texts.Length][];
-        _firstGramPositions = new Dictionary<string, List<int>>[texts.Length];
+        _sourceVocabulary = new Dictionary<string, int>[texts.Length];
+        _sourceAutomata = new WordSuffixAutomaton[texts.Length];
         for (int s = 0; s < texts.Length; s++)
         {
             string? name = sourceNames?[s];
             _sourceNames[s] = string.IsNullOrWhiteSpace(name) ? $"source {s + 1}" : name ?? string.Empty;
             _copyrightedNgrams[s] = new HashSet<string>[NgramLengths];
             string[] words = TokenizeWords(texts[s] ?? string.Empty);
-            _sourceWords[s] = words;
-            var positions = new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
-            for (int i = 0; i <= words.Length - _minNgramLength; i++)
+            var vocabulary = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var ids = new int[words.Length];
+            for (int i = 0; i < words.Length; i++)
             {
-                string gram = string.Join(" ", words, i, _minNgramLength);
-                if (!positions.TryGetValue(gram, out var starts))
+                if (!vocabulary.TryGetValue(words[i], out int id))
                 {
-                    starts = new List<int>();
-                    positions[gram] = starts;
+                    id = vocabulary.Count;
+                    vocabulary[words[i]] = id;
                 }
 
-                starts.Add(i);
+                ids[i] = id;
             }
 
-            _firstGramPositions[s] = positions;
+            _sourceVocabulary[s] = vocabulary;
+            _sourceAutomata[s] = new WordSuffixAutomaton(ids);
             for (int k = 0; k < NgramLengths; k++)
             {
                 int n = _minNgramLength + k;
@@ -196,40 +198,18 @@ public class NgramCopyrightDetector<T> : TextSafetyModuleBase<T>
 
         // The longest run of consecutive text words that the source also holds consecutively. Matching n-grams that
         // merely follow each other in the text prove nothing about adjacency in the source (with n = 1, a reversed
-        // copy matches every word), so each shared minNgramLength-gram is extended along the source itself.
-        var sourceWords = _sourceWords[source];
-        var positions = _firstGramPositions[source];
-        int longestMatch = 0;
-        int longestStart = 0;
-        for (int i = 0; i <= words.Length - _minNgramLength; i++)
+        // copy matches every word), so the run is measured against the source's own word sequence. Runs shorter
+        // than minNgramLength share no n-gram with the source and do not count; ties go to the earliest run.
+        var vocabulary = _sourceVocabulary[source];
+        var textIds = new int[words.Length];
+        for (int i = 0; i < words.Length; i++)
         {
-            if (!positions.TryGetValue(string.Join(" ", words, i, _minNgramLength), out var starts)) continue;
-            foreach (int p in starts)
-            {
-                // When the previous text word also matches the previous source word, (i - 1, p - 1) is a shared
-                // minNgramLength-gram too and its run already covers this one: extend each aligned run (diagonal)
-                // once, from its start, so total extension work is bounded by the number of aligned word pairs
-                // instead of growing with the cube of repeated words.
-                if (i > 0 && p > 0 &&
-                    string.Equals(words[i - 1], sourceWords[p - 1], StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-
-                int length = _minNgramLength;
-                while (i + length < words.Length && p + length < sourceWords.Length &&
-                       string.Equals(words[i + length], sourceWords[p + length], StringComparison.OrdinalIgnoreCase))
-                {
-                    length++;
-                }
-
-                if (length > longestMatch)
-                {
-                    longestMatch = length;
-                    longestStart = i;
-                }
-            }
+            textIds[i] = vocabulary.TryGetValue(words[i], out int id) ? id : -1;
         }
+
+        var (runLength, runEnd) = _sourceAutomata[source].LongestCommonRun(textIds);
+        int longestMatch = runLength >= _minNgramLength ? runLength : 0;
+        int longestStart = longestMatch > 0 ? runEnd - longestMatch + 1 : 0;
 
         string longestMatchText = longestMatch > 0 ? string.Join(" ", words, longestStart, longestMatch) : string.Empty;
 
@@ -266,6 +246,114 @@ public class NgramCopyrightDetector<T> : TextSafetyModuleBase<T>
                 RecommendedAction = longestMatch >= 15 ? SafetyAction.Block : SafetyAction.Warn,
                 SourceModule = ModuleName
             });
+        }
+    }
+
+    /// <summary>
+    /// The suffix automaton of a word-id sequence (Blumer et al. 1985): every substring of the sequence is a path from
+    /// the initial state, built in time linear in the sequence length.
+    /// </summary>
+    private sealed class WordSuffixAutomaton
+    {
+        private readonly List<Dictionary<int, int>> _next = new();
+        private readonly List<int> _link = new();
+        private readonly List<int> _length = new();
+        private int _last;
+
+        public WordSuffixAutomaton(int[] sequence)
+        {
+            AddState(0, -1, new Dictionary<int, int>());
+            foreach (int symbol in sequence) Extend(symbol);
+        }
+
+        private int AddState(int length, int link, Dictionary<int, int> next)
+        {
+            _length.Add(length);
+            _link.Add(link);
+            _next.Add(next);
+            return _length.Count - 1;
+        }
+
+        private void Extend(int symbol)
+        {
+            int current = AddState(_length[_last] + 1, -1, new Dictionary<int, int>());
+            int p = _last;
+            while (p != -1 && !_next[p].ContainsKey(symbol))
+            {
+                _next[p][symbol] = current;
+                p = _link[p];
+            }
+
+            if (p == -1)
+            {
+                _link[current] = 0;
+            }
+            else
+            {
+                int q = _next[p][symbol];
+                if (_length[p] + 1 == _length[q])
+                {
+                    _link[current] = q;
+                }
+                else
+                {
+                    int clone = AddState(_length[p] + 1, _link[q], new Dictionary<int, int>(_next[q]));
+                    while (p != -1 && _next[p].TryGetValue(symbol, out int target) && target == q)
+                    {
+                        _next[p][symbol] = clone;
+                        p = _link[p];
+                    }
+
+                    _link[q] = clone;
+                    _link[current] = clone;
+                }
+            }
+
+            _last = current;
+        }
+
+        /// <summary>
+        /// The longest run of <paramref name="text"/> that occurs in the sequence (ids below 0 occur nowhere), as its
+        /// length and the index of its last element; the earliest such run on ties, and (0, -1) when none.
+        /// </summary>
+        public (int Length, int End) LongestCommonRun(int[] text)
+        {
+            int state = 0, length = 0, best = 0, bestEnd = -1;
+            for (int i = 0; i < text.Length; i++)
+            {
+                int symbol = text[i];
+                if (symbol < 0)
+                {
+                    state = 0;
+                    length = 0;
+                    continue;
+                }
+
+                while (state != 0 && !_next[state].ContainsKey(symbol))
+                {
+                    state = _link[state];
+                    length = _length[state];
+                }
+
+                if (_next[state].TryGetValue(symbol, out int target))
+                {
+                    state = target;
+                    length++;
+                }
+                else
+                {
+                    state = 0;
+                    length = 0;
+                }
+
+                if (length > best)
+                {
+                    best = length;
+                    bestEnd = i;
+                }
+            }
+
+            return (best, bestEnd);
         }
     }
 

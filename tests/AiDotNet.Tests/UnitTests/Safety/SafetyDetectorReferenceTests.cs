@@ -377,6 +377,71 @@ public class SafetyDetectorReferenceTests
 
     // ---------------------------------------------------------------- 11. NgramCopyrightDetector
 
+    // The longest run of text words the source holds consecutively, by brute force over every aligned pair: the
+    // reference the detector's linear-time search must reproduce (earliest start on ties, 0 below minNgramLength).
+    private static string BruteForceLongestRun(string[] text, string[] source, int minNgramLength)
+    {
+        int best = 0, bestStart = 0;
+        for (int i = 0; i < text.Length; i++)
+        {
+            for (int p = 0; p < source.Length; p++)
+            {
+                int length = 0;
+                while (i + length < text.Length && p + length < source.Length
+                       && string.Equals(text[i + length], source[p + length], StringComparison.OrdinalIgnoreCase))
+                {
+                    length++;
+                }
+
+                if (length > best)
+                {
+                    best = length;
+                    bestStart = i;
+                }
+            }
+        }
+
+        return best >= minNgramLength ? string.Join(" ", text, bestStart, best) : string.Empty;
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task Ngram_RepeatedWords_LongestMatchEqualsTheBruteForceRun()
+    {
+        await Task.Yield();
+        // Repeated words make many aligned candidate pairs; the reported longest match must still be the exact
+        // longest common run (here the 8 words "a b a B c a b c", matched case-insensitively).
+        const string source = "a b a b c a b c a b c d x a b";
+        const string text = "z a b a B c a b c d y a b c a b c a b";
+        var expected = BruteForceLongestRun(text.Split(' '), source.Split(' '), 2);
+        Assert.NotEqual(string.Empty, expected);
+
+        var finding = Assert.Single(
+            new NgramCopyrightDetector<double>(new[] { source }, new[] { "S" }, 0.0, 2).EvaluateText(text),
+            f => f.Description.StartsWith("Potential copyright", StringComparison.Ordinal));
+        int words = expected.Split(' ').Length;
+        Assert.Contains($"Longest match ({words} words): '{expected}'", finding.Description);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task Ngram_TwentyThousandRepeatedWords_RunsInLinearTime()
+    {
+        await Task.Yield();
+        // 20,000 identical words in both the source and the text: extending every aligned pair of positions is
+        // 4e8 pair visits (and cubic before that); the suffix-automaton search is one pass over each.
+        const int n = 20000;
+        string source = string.Join(" ", Enumerable.Repeat("the", n));
+        string text = string.Join(" ", Enumerable.Repeat("The", n));
+        var detector = new NgramCopyrightDetector<double>(new[] { source }, new[] { "S" }, 0.3, 5);
+
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var findings = detector.EvaluateText(text);
+        watch.Stop();
+
+        var verbatim = Assert.Single(findings, f => f.Description.StartsWith("Verbatim", StringComparison.Ordinal));
+        Assert.Contains($"{n} consecutive words", verbatim.Description);
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(10), $"20,000-word evaluation took {watch.Elapsed}.");
+    }
+
     [Fact(Timeout = 120000)]
     public async Task Ngram_VerbatimMatch_RequiresAdjacencyInTheSource()
     {
