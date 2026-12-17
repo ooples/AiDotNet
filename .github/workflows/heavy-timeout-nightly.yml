@@ -459,6 +459,19 @@ jobs:
           done
           ls -la "$out"
 
+      - name: Time every KMaXDeepLab test at the PR gate's settings
+        shell: bash
+        env:
+          AIDOTNET_LICENSE_KEY: ${{ secrets.AIDOTNET_LICENSE_KEY }}
+        run: |
+          # No timeout scale and the shards' 70%-of-RAM heap cap (Invoke-Shard.ps1), so these durations are the ones
+          # the PR gate would see. Untraced.
+          cap=$(awk '/MemTotal/ { printf "%x", $2 * 1024 * 0.7 }' /proc/meminfo)
+          DOTNET_GCHeapHardLimit="0x$cap" \
+            dotnet test tests/AiDotNet.Tests/AiDotNetTests.csproj -c Release --framework net10.0 --no-build --no-restore \
+              --filter 'FullyQualifiedName~ModelFamilyTests.Generated.KMaXDeepLabTests' \
+              --logger 'console;verbosity=normal' || echo "test exit $?"
+
       - name: Upload the trace
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4
