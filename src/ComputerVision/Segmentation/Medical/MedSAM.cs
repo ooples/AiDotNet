@@ -26,10 +26,12 @@ namespace AiDotNet.ComputerVision.Segmentation.Medical;
 /// against the official code:
 /// - SAM's ViT-B image encoder (16-pixel patches, 12 blocks, windowed and global attention with relative positions,
 ///   256-channel neck), SAM's prompt encoder and SAM's two-way mask decoder with a single mask output
-/// - MedSAM's inference (<c>MedSAM_Inference.py</c>): the image resized to 1024×1024 (bicubic, antialiased) and
-///   min-max normalized to [0, 1], fed to the encoder without SAM's pixel mean and std; the box scaled to the 1024
+/// - MedSAM's inference (<c>MedSAM_Inference.py</c>): the image resized to 1024×1024 as
+///   <c>skimage.transform.resize(order=3, anti_aliasing=True, preserve_range=True)</c> resizes it, and min-max normalized
+///   to [0, 1], fed to the encoder without SAM's pixel mean and std; the box scaled to the 1024
 ///   square; the 256×256 logits resized bilinearly to the image and thresholded at probability 0.5
-/// - Without a box, <see cref="SegmentSlice"/> and the forward pass prompt the whole image
+/// - <see cref="SegmentWithBox"/> takes the box prompt; without one, <see cref="SegmentSlice"/> and the forward pass
+///   prompt the whole image
 /// - Train is MedSAM's fine-tuning (<c>train_one_gpu.py</c>): the box of the ground-truth mask, each side moved out by a
 ///   random 0–20 pixels; Dice loss (sigmoid, squared denominator) plus binary cross-entropy on the full-size logits; the
 ///   prompt encoder frozen; AdamW with learning rate 1e-4 and weight decay 0.01
@@ -45,7 +47,8 @@ namespace AiDotNet.ComputerVision.Segmentation.Medical;
 ///     taskType: NeuralNetworkTaskType.BinaryClassification,
 ///     inputHeight: 1024, inputWidth: 1024, inputDepth: 3, outputSize: 1);
 /// var model = new MedSAM&lt;double&gt;(architecture);
-/// var result = model.SegmentSlice(slice);                // [3, H, W]
+/// var result = model.SegmentWithBox(slice, box);         // [3, H, W] and [x0, y0, x1, y1]
+/// var whole = model.SegmentSlice(slice);                 // the whole image as the box
 /// // Every tunable is set through the options object; these are the defaults:
 /// var custom = new MedSAM&lt;double&gt;(architecture, options: new MedSAMOptions { BoxShift = 20 });
 /// </code>
@@ -184,21 +187,6 @@ public partial class MedSAM<T> : Common.MedicalSegmentationBase<T>
         return boxes;
     }
 
-    /// <summary>
-    /// The mask logits <c>[B, 1, H, W]</c> (or <c>[1, H, W]</c>) of images prompted by boxes <c>[B, 4]</c> (x0, y0, x1,
-    /// y1 in each image's pixels), as <c>medsam_inference</c> computes them before the sigmoid.
-    /// </summary>
-    internal Tensor<T> SegmentWithBoxes(Tensor<T> images, Tensor<T> boxes)
-    {
-        bool hasBatch = images.Rank == 4;
-        var x = hasBatch ? images : AddBatchDimension(images);
-        if (boxes.Rank == 1) boxes = Engine.Reshape(boxes, new[] { 1, 4 });
-        if (boxes.Rank != 2 || boxes.Shape[0] != x.Shape[0] || boxes.Shape[1] != 4)
-            throw new ArgumentException("MedSAM takes one box [x0, y0, x1, y1] per image.", nameof(boxes));
-        var logits = Predictor.Forward(x, boxes);
-        return hasBatch ? logits : RemoveBatchDimension(logits);
-    }
-
     /// <summary>The mask logits <c>[B, 1, H, W]</c> (or <c>[1, H, W]</c>) of images prompted by their whole extent.</summary>
     protected override Tensor<T> Forward(Tensor<T> input)
     {
@@ -303,6 +291,26 @@ public partial class MedSAM<T> : Common.MedicalSegmentationBase<T>
             return Labelled(Engine.TensorSigmoid(Predict(slice)));
         var x = slice.Rank == 4 ? slice : AddBatchDimension(slice);
         return Labelled(ProbabilitiesWithBoxes(x, WholeImageBoxes(x.Shape[0], x.Shape[2], x.Shape[3])));
+    }
+
+    /// <summary>
+    /// The structure inside a bounding box, MedSAM's prompt (<c>medsam_inference</c>): the probabilities are the sigmoid of
+    /// the low-resolution logits resized bilinearly to the image, and the labels the pixels whose probability exceeds 0.5.
+    /// </summary>
+    /// <param name="image">The image <c>[C, H, W]</c> or <c>[1, C, H, W]</c>, pixel values in 0..255.</param>
+    /// <param name="box">The box <c>[4]</c>: x0, y0, x1, y1 in the image's pixels.</param>
+    /// <returns>The mask and its probabilities.</returns>
+    /// <exception cref="NotSupportedException">Thrown for a model loaded from ONNX, which takes no prompt.</exception>
+    /// <exception cref="ArgumentException">Thrown when the box does not have four values or the image is a batch.</exception>
+    public MedicalSegmentationResult<T> SegmentWithBox(Tensor<T> image, Tensor<T> box)
+    {
+        if (image is null) throw new ArgumentNullException(nameof(image));
+        if (box is null) throw new ArgumentNullException(nameof(box));
+        if (!_useNativeMode) throw new NotSupportedException("An ONNX MedSAM takes no box prompt.");
+        var x = image.Rank == 4 ? image : AddBatchDimension(image);
+        if (x.Rank != 4 || x.Shape[0] != 1) throw new ArgumentException("MedSAM segments one image [C,H,W] or [1,C,H,W].", nameof(image));
+        if (box.Length != 4) throw new ArgumentException("A box is four values: x0, y0, x1, y1.", nameof(box));
+        return Labelled(ProbabilitiesWithBoxes(x, Engine.Reshape(box, new[] { 1, 4 })));
     }
 
     private MedicalSegmentationResult<T> Labelled(Tensor<T> map)

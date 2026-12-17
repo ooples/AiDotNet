@@ -20,7 +20,8 @@ released model:
 - medsam (bowang-lab/MedSAM, segment_anything): SAM's ViT (width 32, 2 heads, 2 blocks, block 1 global), prompt encoder
   and mask decoder, run as MedSAM_Inference.py runs them on an image already at the encoder size (its skimage resize is
   then the identity): min-max normalization to [0, 1] with no pixel mean and std, a box prompt, a single mask, the
-  sigmoid of the low-resolution logits resized bilinearly to the image. The training loss is train_one_gpu.py's:
+  sigmoid of the low-resolution logits resized bilinearly to the image. Its skimage.transform.resize(order=3,
+  anti_aliasing=True, preserve_range=True) is recorded on its own, upscaling and downscaling. The training loss is train_one_gpu.py's:
   MONAI DiceLoss(sigmoid=True, squared_pred=True, reduction="mean") plus BCEWithLogitsLoss on the logits resized to the
   image, the prompt encoder frozen.
 
@@ -34,7 +35,7 @@ logit squared plus every IoU prediction squared; MedSAM's training loss), and th
 
 Usage: python sam_family_reference.py MODEL --refs DIR [--write]. DIR holds the official repositories' sources:
 MobileSAM-master, EdgeSAM-master, EfficientSAM-main, SlimSAM-master and MedSAM-main (each as downloaded from GitHub),
-read with timm installed. Default: verify; --write: regenerate
+read with timm, loralib and scikit-image installed. Default: verify; --write: regenerate
 tests/AiDotNet.Tests/ComputerVision/ReferenceData/MODEL_reference.json.
 """
 import argparse
@@ -348,7 +349,17 @@ def compute_medsam(sam, g):
     sgd(sam, loss)
     with torch.no_grad():
         after = run()[3].item()
+    # MedSAM_Inference.py's resize of an image to the encoder square, upscaling and downscaling (anti-aliased).
+    import numpy as np
+    from skimage import transform
+    resizes = []
+    for h, w, size in ((37, 53, 64), (130, 90, 64)):
+        source = np.floor(256 * torch.rand(h, w, 3, generator=g).numpy()).astype(np.uint8)
+        resized = transform.resize(source, (size, size), order=3, preserve_range=True, anti_aliasing=True)
+        resizes.append({"input": source.transpose(2, 0, 1).astype(np.float64).flatten().tolist(), "shape": [3, h, w],
+                        "size": size, "output": resized.transpose(2, 0, 1).flatten().tolist()})
     return {"state": state, "image": image.flatten().tolist(), "box": box, "mask": mask.flatten().tolist(),
+            "resizes": resizes,
             "embedding": embedding.detach().flatten().tolist(), "probability": probability.detach().flatten().tolist(),
             "logits": logits.detach().flatten().tolist(), "loss": loss.item(), "loss_after_sgd": after}
 

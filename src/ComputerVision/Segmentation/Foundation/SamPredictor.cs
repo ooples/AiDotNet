@@ -14,7 +14,8 @@ internal enum SamImageTransform
     /// square, masks bicubically resized from low resolution straight to the original size.</summary>
     SquareBilinear,
 
-    /// <summary>MedSAM's inference (<c>MedSAM_Inference.py</c>): the image bicubically resized to the square and min-max
+    /// <summary>MedSAM's inference (<c>MedSAM_Inference.py</c>): the image resized to the square as
+    /// <c>skimage.transform.resize(order=3, anti_aliasing=True, preserve_range=True)</c> resizes it, and min-max
     /// normalized to [0, 1] (no mean and std), masks bilinearly resized from low resolution straight to the original size.</summary>
     SquareMinMax,
 }
@@ -75,7 +76,7 @@ internal sealed class SamPredictor<T>
             x = _transform switch
             {
                 SamImageTransform.SquareBilinear => SpatialResampling.Resize(_engine, x, rh, rw),
-                SamImageTransform.SquareMinMax => SpatialResampling.ResizeBicubicAntialias(_engine, x, rh, rw),
+                SamImageTransform.SquareMinMax => SpatialResampling.ResizeSkimageCubic(_engine, x, rh, rw),
                 _ => SpatialResampling.ResizeAntialias(_engine, x, rh, rw),
             };
         }

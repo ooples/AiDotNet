@@ -254,6 +254,20 @@ public class SamFamilyReferenceTests
         Compare(k, layers, Run);
     }
 
+    [Fact]
+    public void MedSam_Resize_MatchesSkimage_UpscalingAndDownscaling()
+    {
+        var engine = AiDotNetEngine.Current;
+        foreach (var r in Fixture("medsam").GetProperty("resizes").EnumerateArray())
+        {
+            var shape = r.GetProperty("shape").EnumerateArray().Select(v => v.GetInt32()).ToArray();
+            int size = r.GetProperty("size").GetInt32();
+            var input = new Tensor<double>(new[] { 1 }.Concat(shape).ToArray(), new Vector<double>(Values(r.GetProperty("input"))));
+            var output = AiDotNet.ComputerVision.Segmentation.SpatialResampling.ResizeSkimageCubic(engine, input, size, size);
+            AssertClose(Values(r.GetProperty("output")), output, 1e-9, $"resize {shape[1]}x{shape[2]} to {size}");
+        }
+    }
+
     [Fact(Timeout = 300000)]
     public async Task MedSam_InferenceAndFineTuningLoss_MatchTheOfficialCode_AndAfterOneSgdStep()
     {
