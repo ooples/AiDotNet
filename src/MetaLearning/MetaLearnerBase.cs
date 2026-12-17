@@ -922,7 +922,7 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
     /// <see cref="InnerOptimizer"/> is rejected.
     /// </para>
     /// </remarks>
-    protected Vector<T> ComputeUnrolledMetaGradient(
+    private protected Vector<T> ComputeUnrolledMetaGradient(
         Vector<T> initParams,
         IMetaLearningTask<T, TInput, TOutput> task,
         double[] stepLearningRates,
@@ -1007,7 +1007,7 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
     /// (∇L(θ + εv) − ∇L(θ − εv)) / (2ε) has error O(ε²) and is exact for losses quadratic in θ. The step is scaled
     /// to the size of θ and v, with ε ≈ 1e-5 for double and 5e-3 for lower precision.
     /// </remarks>
-    protected Vector<T> HessianVectorProduct(
+    private protected Vector<T> HessianVectorProduct(
         IFullModel<T, TInput, TOutput> model,
         Vector<T> parameters,
         Vector<T> direction,
