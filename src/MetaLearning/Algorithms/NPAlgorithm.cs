@@ -1,4 +1,4 @@
-using AiDotNet.Attributes;
+﻿using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
@@ -73,62 +73,16 @@ public partial class NPAlgorithm<T, TInput, TOutput> : NeuralProcessBase<T, TInp
         _latentEncoderParams = InitializeParams(options.LatentDim * 4);
     }
 
-    /// <inheritdoc/>
-    /// <remarks>
-    /// Garnelo et al. (2018), Eq. 4: each task minimises the negative ELBO
-    /// -E_{q(z|C,T)}[log p(y_T | z, x_T)] + KL(q(z|C,T) || q(z|C)). The expectation is a Monte Carlo average over
-    /// <see cref="NPOptions{T, TInput, TOutput}.NumLatentSamples"/> reparameterised posterior draws; the decoder
-    /// (backbone) gradient covers both of its roles: the decoder path exactly and the feature path (through both
-    /// latent distributions and the KL term) by a paired perturbation over the same draws. The encoders are trained
-    /// on the full negative ELBO, with every evaluation of one SPSA step replaying the same draws.
-    /// </remarks>
+    /// <summary>
+    /// Meta-trains the conditional neural process core shared by the family (deterministic context encoder averaged
+    /// over the support set, Gaussian decoder, target negative log-likelihood).
+    /// </summary>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)
-    {
-        var losses = new List<T>();
-        var metaGradients = new List<Vector<T>>();
-        var initParams = InterfaceGuard.Parameterizable(MetaModel).GetParameters();
+        => StandardNPMetaTrain(taskBatch, _npOptions.OuterLearningRate);
 
-        foreach (var task in taskBatch.Tasks)
-        {
-            InterfaceGuard.Parameterizable(MetaModel).SetParameters(initParams);
-            var (loss, gradient) = NegativeElbo(task, initParams, withGradient: true, RandomGenerator.Next());
-            losses.Add(loss);
-            if (gradient is not null) metaGradients.Add(gradient);
-        }
-
-        ApplyOuterUpdate(initParams, metaGradients, _npOptions.OuterLearningRate);
-
-        // Update auxiliary params
-        _spsaDrawSeed = RandomGenerator.Next();
-        try
-        {
-            UpdateAuxiliaryParamsSPSA(taskBatch, ref EncoderParams, _npOptions.OuterLearningRate, ComputeAuxLoss);
-            _spsaDrawSeed = RandomGenerator.Next();
-            UpdateAuxiliaryParamsSPSA(taskBatch, ref _latentEncoderParams, _npOptions.OuterLearningRate, ComputeAuxLoss);
-        }
-        finally
-        {
-            _spsaDrawSeed = null;
-        }
-
-        return ComputeMean(losses);
-    }
-
-    /// <inheritdoc/>
+    /// <summary>Conditions the process on the support set; the adapted model predicts a mean and a positive variance.</summary>
     public override IModel<TInput, TOutput, ModelMetadata<T>> Adapt(IMetaLearningTask<T, TInput, TOutput> task)
-    {
-        var currentParams = InterfaceGuard.Parameterizable(MetaModel).GetParameters();
-
-        var supportFeatures = ConvertToVector(MetaModel.Predict(task.SupportInput));
-        var supportLabels = ConvertToVector(task.SupportOutput);
-        var contextRep = AggregateRepresentations(BuildContextRepresentations(supportFeatures, supportLabels));
-
-        var (mean, logvar) = ComputeLatentDistribution(contextRep);
-        // Use mean for deterministic prediction at adaptation time
-        var z = mean;
-
-        return new NeuralProcessModel<T, TInput, TOutput>(MetaModel, ScaleVector(currentParams, ComputeModScale(z)), contextRep);
-    }
+        => StandardNPAdapt(task);
 
     /// <summary>
     /// The task's negative ELBO and, when requested, its gradient with respect to the backbone parameters, each

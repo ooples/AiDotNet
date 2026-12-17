@@ -3419,7 +3419,6 @@
 2	ADNELEM002|AiDotNet.LossFunctions.PSNRLoss<T>.CalculateLoss(AiDotNet.Tensors.LinearAlgebra.Vector<T>, AiDotNet.Tensors.LinearAlgebra.Vector<T>)
 3	ADNELEM002|AiDotNet.MetaLearning.Algorithms.ActiveTransFSLAlgorithm<T, TInput, TOutput>.MetaTrain(AiDotNet.Data.Structures.TaskBatch<T, TInput, TOutput>)
 1	ADNELEM002|AiDotNet.MetaLearning.Algorithms.ANILAlgorithm<T, TInput, TOutput>.InitializeHeadWeights()
-2	ADNELEM002|AiDotNet.MetaLearning.Algorithms.ANPAlgorithm<T, TInput, TOutput>.MetaTrain(AiDotNet.Data.Structures.TaskBatch<T, TInput, TOutput>)
 2	ADNELEM002|AiDotNet.MetaLearning.Algorithms.ATAMLAlgorithm<T, TInput, TOutput>.EnsureTaskParameterShape(System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.IMetaLearningTask<T, TInput, TOutput>>)
 2	ADNELEM002|AiDotNet.MetaLearning.Algorithms.AutoLoRAAlgorithm<T, TInput, TOutput>.MetaTrain(AiDotNet.Data.Structures.TaskBatch<T, TInput, TOutput>)
 1	ADNELEM002|AiDotNet.MetaLearning.Algorithms.AwgimNetwork<T>.Initialize(System.Random)

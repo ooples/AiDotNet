@@ -137,4 +137,48 @@ public class FewShotHeadTests
             Assert.True(best == truth[q], $"{name}: query {q} scored as class {best}");
         }
     }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void Neural_process_predictions_follow_the_context_and_ignore_its_order()
+    {
+        var learner = new CNPAlgorithm<double, Matrix<double>, Tensor<double>>(
+            new CNPOptions<double, Matrix<double>, Tensor<double>>(Identity()) { RepresentationDim = 8 });
+        var targets = new double[] { 0.5, 0.7, -1.2, -1.0, 2.0, 2.3 };
+        MetaLearningTask<double, Matrix<double>, Tensor<double>> Regression(double[,] x, double[] y) => new()
+        {
+            SupportSetX = new Matrix<double>(x),
+            SupportSetY = new Tensor<double>(new[] { y.Length }, new Vector<double>(y)),
+            QuerySetX = new Matrix<double>(QueryX),
+            QuerySetY = new Tensor<double>(new[] { 6 }, new Vector<double>(new double[6])),
+            Name = "cnp"
+        };
+
+        var task = Regression(SupportX, targets);
+        for (int i = 0; i < 5; i++)
+            learner.MetaTrain(new TaskBatch<double, Matrix<double>, Tensor<double>>(new[] { task }));
+
+        var adapted = Assert.IsType<NeuralProcessModel<double, Matrix<double>, Tensor<double>>>(learner.Adapt(task));
+        var (mean, std) = adapted.PredictDistribution(new Matrix<double>(QueryX));
+        Assert.Equal(new[] { 6, 1 }, mean.Shape);
+        Assert.All(std.ToArray(), s => Assert.True(s > 0.0999));
+
+        // Negated context labels give a different prediction.
+        var negated = Assert.IsType<NeuralProcessModel<double, Matrix<double>, Tensor<double>>>(
+            learner.Adapt(Regression(SupportX, targets.Select(t => -t).ToArray())));
+        Assert.True(mean.ToArray().Zip(negated.PredictDistribution(new Matrix<double>(QueryX)).Mean.ToArray(), (a, b) => Math.Abs(a - b)).Max() > 1e-6);
+
+        // Reversing the context order changes nothing.
+        int n = targets.Length;
+        var reversedX = new double[n, 3];
+        for (int r = 0; r < n; r++)
+            for (int c = 0; c < 3; c++)
+                reversedX[r, c] = SupportX[n - 1 - r, c];
+        var reversed = Assert.IsType<NeuralProcessModel<double, Matrix<double>, Tensor<double>>>(
+            learner.Adapt(Regression(reversedX, targets.Reverse().ToArray())));
+        var reversedMean = reversed.PredictDistribution(new Matrix<double>(QueryX)).Mean.ToArray();
+        var original = mean.ToArray();
+        for (int q = 0; q < original.Length; q++)
+            Assert.Equal(original[q], reversedMean[q], 10);
+    }
 }

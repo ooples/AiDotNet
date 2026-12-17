@@ -1,4 +1,4 @@
-using AiDotNet.Attributes;
+﻿using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
@@ -76,55 +76,16 @@ public partial class TETNPAlgorithm<T, TInput, TOutput> : NeuralProcessBase<T, T
         _relPosParams = InitializeParams(_numHeads * relEncodingDim);
     }
 
-    /// <inheritdoc/>
+    /// <summary>
+    /// Meta-trains the conditional neural process core shared by the family (deterministic context encoder averaged
+    /// over the support set, Gaussian decoder, target negative log-likelihood).
+    /// </summary>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)
-    {
-        var losses = new List<T>();
-        var metaGradients = new List<Vector<T>>();
-        var initParams = InterfaceGuard.Parameterizable(MetaModel).GetParameters();
+        => StandardNPMetaTrain(taskBatch, _algoOptions.OuterLearningRate);
 
-        foreach (var task in taskBatch.Tasks)
-        {
-            InterfaceGuard.Parameterizable(MetaModel).SetParameters(initParams);
-            var supportFeatures = ConvertToVector(MetaModel.Predict(task.SupportInput));
-            var supportLabels = ConvertToVector(task.SupportOutput);
-
-            // 1. Encode context pairs into per-example representations
-            var contextReps = BuildContextRepresentations(supportFeatures, supportLabels, SupportRows(task.SupportInput));
-
-            // 2. Refine representations with relative-position self-attention
-            var refinedReps = ApplyRelativeSelfAttention(contextReps, task.SupportInput);
-
-            // 3. Aggregate and modulate
-            var aggRep = AggregateRepresentations(refinedReps);
-            ModulateParameters(initParams, ComputeModScale(aggRep));
-
-            // 4. Query loss (+ the optional norm-variance regularizer, off by default)
-            var queryLoss = ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput);
-            losses.Add(WithRegularizer(queryLoss, contextReps, refinedReps));
-            metaGradients.Add(ClipGradients(ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput)));
-        }
-
-        ApplyOuterUpdate(initParams, metaGradients, _algoOptions.OuterLearningRate);
-
-        UpdateAuxiliaryParamsSPSA(taskBatch, ref EncoderParams, _algoOptions.OuterLearningRate, ComputeAuxLoss);
-        UpdateAuxiliaryParamsSPSA(taskBatch, ref _relPosParams, _algoOptions.OuterLearningRate, ComputeAuxLoss);
-        return ComputeMean(losses);
-    }
-
-    /// <inheritdoc/>
+    /// <summary>Conditions the process on the support set; the adapted model predicts a mean and a positive variance.</summary>
     public override IModel<TInput, TOutput, ModelMetadata<T>> Adapt(IMetaLearningTask<T, TInput, TOutput> task)
-    {
-        var currentParams = InterfaceGuard.Parameterizable(MetaModel).GetParameters();
-        var supportFeatures = ConvertToVector(MetaModel.Predict(task.SupportInput));
-        var supportLabels = ConvertToVector(task.SupportOutput);
-
-        var contextReps = BuildContextRepresentations(supportFeatures, supportLabels, SupportRows(task.SupportInput));
-        var refinedReps = ApplyRelativeSelfAttention(contextReps, task.SupportInput);
-        var aggRep = AggregateRepresentations(refinedReps);
-
-        return new NeuralProcessModel<T, TInput, TOutput>(MetaModel, ScaleVector(currentParams, ComputeModScale(aggRep)), aggRep);
-    }
+        => StandardNPAdapt(task);
 
     /// <summary>
     /// Applies multi-head self-attention with relative positional encoding.

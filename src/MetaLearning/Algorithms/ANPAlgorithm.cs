@@ -1,4 +1,4 @@
-using AiDotNet.Attributes;
+﻿using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
@@ -55,69 +55,16 @@ public partial class ANPAlgorithm<T, TInput, TOutput> : NeuralProcessBase<T, TIn
         _attentionParams = InitializeParams(options.RepresentationDim * 2);
     }
 
-    /// <inheritdoc/>
+    /// <summary>
+    /// Meta-trains the conditional neural process core shared by the family (deterministic context encoder averaged
+    /// over the support set, Gaussian decoder, target negative log-likelihood).
+    /// </summary>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)
-    {
-        var losses = new List<T>();
-        var metaGradients = new List<Vector<T>>();
-        var initParams = InterfaceGuard.Parameterizable(MetaModel).GetParameters();
+        => StandardNPMetaTrain(taskBatch, _anpOptions.OuterLearningRate);
 
-        foreach (var task in taskBatch.Tasks)
-        {
-            InterfaceGuard.Parameterizable(MetaModel).SetParameters(initParams);
-
-            var supportFeatures = ConvertToVector(MetaModel.Predict(task.SupportInput));
-            var supportLabels = ConvertToVector(task.SupportOutput);
-            var queryFeatures = ConvertToVector(MetaModel.Predict(task.QueryInput));
-
-            // Deterministic path: cross-attention from query to context
-            var contextReps = BuildContextRepresentations(supportFeatures, supportLabels);
-            var attendedRep = CrossAttend(queryFeatures, contextReps);
-
-            // Latent path: aggregate and sample
-            var aggRep = AggregateRepresentations(contextReps);
-            var (priorMean, priorLogVar) = ComputeLatent(aggRep);
-
-            // Posterior from full set
-            var queryLabels = ConvertToVector(task.QueryOutput);
-            var fullReps = BuildContextRepresentations(
-                ConcatVectors(supportFeatures, queryFeatures),
-                ConcatVectors(supportLabels, queryLabels));
-            var fullAgg = AggregateRepresentations(fullReps);
-            var (postMean, postLogVar) = ComputeLatent(fullAgg);
-
-            var z = ReparameterizeSample(postMean, postLogVar);
-
-            // Modulate backbone with attended rep + latent
-            ModulateParameters(initParams, ComputeScale(z, attendedRep));
-
-            double reconLoss = NumOps.ToDouble(ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput));
-            double klLoss = KLDivergenceGaussian(postMean, postLogVar, priorMean, priorLogVar);
-            losses.Add(NumOps.FromDouble(reconLoss + _anpOptions.KLWeight * klLoss));
-            metaGradients.Add(ClipGradients(ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput)));
-        }
-
-        ApplyOuterUpdate(initParams, metaGradients, _anpOptions.OuterLearningRate);
-
-        UpdateAuxiliaryParamsSPSA(taskBatch, ref EncoderParams, _anpOptions.OuterLearningRate, ComputeAuxLoss);
-        UpdateAuxiliaryParamsSPSA(taskBatch, ref _attentionParams, _anpOptions.OuterLearningRate, ComputeAuxLoss);
-
-        return ComputeMean(losses);
-    }
-
-    /// <inheritdoc/>
+    /// <summary>Conditions the process on the support set; the adapted model predicts a mean and a positive variance.</summary>
     public override IModel<TInput, TOutput, ModelMetadata<T>> Adapt(IMetaLearningTask<T, TInput, TOutput> task)
-    {
-        var currentParams = InterfaceGuard.Parameterizable(MetaModel).GetParameters();
-        var supportFeatures = ConvertToVector(MetaModel.Predict(task.SupportInput));
-        var supportLabels = ConvertToVector(task.SupportOutput);
-
-        var contextReps = BuildContextRepresentations(supportFeatures, supportLabels);
-        var aggRep = AggregateRepresentations(contextReps);
-        var (mean, _) = ComputeLatent(aggRep);
-
-        return new NeuralProcessModel<T, TInput, TOutput>(MetaModel, ScaleVector(currentParams, ComputeScale(mean, aggRep)), aggRep);
-    }
+        => StandardNPAdapt(task);
 
     private Vector<T> CrossAttend(Vector<T>? queryFeatures, List<Vector<T>> contextReps)
     {
