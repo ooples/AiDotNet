@@ -25117,6 +25117,7 @@ static AiDotNet.Finance.Trading.Factors.StockformerMultiTaskLoss<T>.MaskedMae(Ai
 AiDotNet.Finance.Trading.Agents.TradingAgentBase<T>.AddGaussianExplorationNoise(AiDotNet.Tensors.LinearAlgebra.Vector<T>! action, AiDotNet.Tensors.LinearAlgebra.Vector<T>! standardDeviations) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 *REMOVED*AiDotNet.Finance.Trading.Agents.TradingAgentBase<T>.GaussianLogProbability(AiDotNet.Tensors.LinearAlgebra.Vector<T>! action, AiDotNet.Tensors.LinearAlgebra.Vector<T>! mean, System.Collections.Generic.IReadOnlyList<double>! logStds) -> double
 AiDotNet.Finance.Trading.Agents.TradingAgentBase<T>.GaussianLogProbability(AiDotNet.Tensors.LinearAlgebra.Vector<T>! action, AiDotNet.Tensors.LinearAlgebra.Vector<T>! mean, AiDotNet.Tensors.LinearAlgebra.Vector<T>! logStds) -> T
+AiDotNet.Finance.Trading.Agents.TradingAgentBase<T>.UseConfiguredLearningRate(AiDotNet.Interfaces.INeuralNetwork<T>! network) -> void
 *REMOVED*AiDotNet.Finance.Tokenization.TimeSeriesTokenizer<T>.Dequantize(int[]! tokens, double[]! binEdges) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 AiDotNet.Finance.Tokenization.TimeSeriesTokenizer<T>.Dequantize(int[]! tokens, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! binEdges) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 *REMOVED*AiDotNet.Finance.Tokenization.TimeSeriesTokenizer<T>.Quantize(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! series) -> (int[]! Tokens, double[]! BinEdges)
@@ -28555,7 +28556,6 @@ static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultRealizedVolatilityTransforme
 *REMOVED*override AiDotNet.Finance.Forecasting.Transformers.TSMixer<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 *REMOVED*override AiDotNet.Finance.Forecasting.Transformers.TSMixer<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.Finance.Forecasting.Transformers.TimesNet<T>.TryGetArchitectureInputShape() -> int[]?
-override AiDotNet.Models.VectorModel<T>.Deserialize(byte[]! data) -> void
 override AiDotNet.Models.VectorModel<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 *REMOVED*AiDotNet.Agentic.Models.Local.TokenizerGenerationAdapter.TokenizerGenerationAdapter(AiDotNet.Tokenization.Interfaces.ITokenizer! tokenizer) -> void
 AiDotNet.Agentic.Models.Local.TokenizerGenerationAdapter.TokenizerGenerationAdapter(AiDotNet.Tokenization.Interfaces.ITokenizer! tokenizer, System.Collections.Generic.IReadOnlyList<int>? stopTokenIds = null) -> void
