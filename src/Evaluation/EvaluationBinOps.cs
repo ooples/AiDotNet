@@ -1,4 +1,9 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
+using AiDotNet.Tensors.LinearAlgebra;
 
 namespace AiDotNet.Evaluation;
 
@@ -11,6 +16,73 @@ internal static class EvaluationBinOps
         Tensor<double> scores, Tensor<double> labels, int numBins)
     {
         var engine = AiDotNetEngine.Current;
+        if (engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && numBins > 0
+            && scores is not SparseTensor<double> && scores.IsContiguous && !scores.HasPendingGpuData
+            && labels is not SparseTensor<double> && labels.IsContiguous && !labels.HasPendingGpuData
+            && scores.Rank == 1 && labels.Rank == 1
+            && scores.Length == labels.Length)
+        {
+            int countTotal = scores.Length;
+            var directCounts = new double[numBins];
+            var directMeanScores = new double[numBins];
+            var directMeanLabels = new double[numBins];
+
+            if (countTotal > 0)
+            {
+                ref double sRef = ref MemoryMarshal.GetReference(scores.AsSpan());
+                ref double lRef = ref MemoryMarshal.GetReference(labels.AsSpan());
+                int lastBin = numBins - 1;
+
+                for (int i = 0; i < countTotal; i++)
+                {
+                    double s = Unsafe.Add(ref sRef, i);
+                    // Reject NaN and out-of-range values with a single branch-friendly comparison.
+                    if (!(s >= 0.0 && s <= 1.0))
+                    {
+                        continue;
+                    }
+
+                    int bin = (int)(s * numBins);
+                    if (bin > lastBin)
+                    {
+                        bin = lastBin;
+                    }
+
+                    // Match exact (double)bin / numBins and (double)(bin + 1) / numBins boundaries under FP rounding.
+                    while (bin > 0 && s < (double)bin / numBins)
+                    {
+                        bin--;
+                    }
+
+                    while (bin < lastBin && s >= (double)(bin + 1) / numBins)
+                    {
+                        bin++;
+                    }
+
+                    directCounts[bin] += 1.0;
+                    directMeanScores[bin] += s;
+                    directMeanLabels[bin] += Unsafe.Add(ref lRef, i);
+                }
+
+                for (int b = 0; b < numBins; b++)
+                {
+                    double c = directCounts[b];
+                    if (c > 0.0)
+                    {
+                        directMeanScores[b] /= c;
+                        directMeanLabels[b] /= c;
+                    }
+                }
+            }
+
+            var outShape = new[] { numBins };
+            return (new Tensor<double>(directCounts, outShape),
+                new Tensor<double>(directMeanScores, outShape),
+                new Tensor<double>(directMeanLabels, outShape));
+        }
+
         using var noGrad = new NoGradScope<double>();
         int n = scores.Length;
         var counts = new double[numBins];
