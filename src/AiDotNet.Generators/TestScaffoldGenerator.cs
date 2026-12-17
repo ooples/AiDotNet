@@ -1034,7 +1034,8 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         // k-means-attention memorization task overran even the fp32 blame-hang). A CI-smoke constructorExpr
         // could rescue several, but that per-model work is deferred; for now they run at full scale in the
         // nightly HeavyTimeout lane. Paper defaults intact and user-customizable.
-        "KMaXDeepLab", // MemFlow and LegalBERTNER graduated (#1622).
+        // MemFlow, LegalBERTNER and KMaXDeepLab graduated (#1622). KMaXDeepLab: the whole class took 8.4 min on a
+        // 4-core hosted runner at PR-gate settings, its slowest test 66 s of its 120 s budget.
         // Generated A-M shard foundation-scale training timeouts (#1719): DPT-Large depth, 768-dim VLMs.
         "METER", // MiDaS, DocPedia and LXMERT graduated (#1622).
         // Shard M MedS-Meta. These three exhausted the float -> cap -> shrink ladder, each rung
