@@ -55,6 +55,19 @@ public class MusicGenPaperTests
     }
 #endif
 
+    /// <summary>A build that fails leaves no layers behind, so retrying fails the same way instead of on a duplicate set.</summary>
+    [Fact]
+    public void FailedLazyBuild_RollsBack_SoARetryFailsTheSameWay()
+    {
+        var model = Create(o => o.Delays = new[] { 0, 1, 2 }); // 3 delayed codebooks against the codec's 4
+        var first = Assert.Throws<ArgumentException>(() => model.GetParameterCount());
+        Assert.False(model.IsBuiltForTests);
+        Assert.Empty(model.Layers);
+        var second = Assert.Throws<ArgumentException>(() => model.GetParameterCount());
+        Assert.Equal(first.Message, second.Message);
+        Assert.Empty(model.Layers);
+    }
+
     /// <summary>A model built on first use draws the same weights as one built by an earlier parameter read.</summary>
     [Fact]
     public void LazyBuild_DrawsTheSameWeights_WhicheverSurfaceBuildsIt()
@@ -68,8 +81,13 @@ public class MusicGenPaperTests
         conditioned.ConditionForTests(conditioned.TextToTokens("lofi piano"));
         Assert.True(conditioned.IsBuiltForTests);
 
+        Assert.True(count > 0);
         Assert.Equal(count, conditioned.GetParameterCount());
-        Assert.Equal(counted.GetParameters().ToArray(), conditioned.GetParameters().ToArray());
+        var countedWeights = counted.GetParameters().ToArray();
+        var conditionedWeights = conditioned.GetParameters().ToArray();
+        Assert.Equal(count, countedWeights.Length);
+        Assert.Equal(count, conditionedWeights.Length);
+        Assert.Equal(countedWeights, conditionedWeights);
     }
 
     [Theory]

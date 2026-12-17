@@ -130,7 +130,24 @@ public partial class MusicGenModel<T> : AudioNeuralNetworkBase<T>, IAudioGenerat
     {
         if (_codec is not null) return;
         ThrowIfDisposed();
-        BuildFromConstructionSequence(InitializeLayers);
+        try
+        {
+            BuildFromConstructionSequence(InitializeLayers);
+        }
+        catch
+        {
+            // A failed build leaves nothing behind, so a retry starts from empty lists instead of appending a second set.
+            _lmLayers.Clear();
+            _textLayers.Clear();
+            ClearLayers();
+            _core = null;
+            _textEncoder = null;
+            _projection = null;
+            _melodyProjection = null;
+            _codec = null;
+            throw;
+        }
+
         InvalidateParameterCountCache();
     }
 
