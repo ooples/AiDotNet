@@ -270,14 +270,10 @@ public abstract partial class OnlineLearningModelBase<T> : IOnlineLearningModel<
                 $"Number of samples in X ({x.Rows}) must match length of y ({y.Length}).");
         }
 
+        var targets = y.AsSpan().ToArray();
         for (int i = 0; i < x.Rows; i++)
         {
-            var xi = new Vector<T>(x.Columns);
-            for (int j = 0; j < x.Columns; j++)
-            {
-                xi[j] = x[i, j];
-            }
-            PartialFit(xi, y[i]);
+            PartialFit(new Vector<T>(x.GetRowSpan(i).ToArray()), targets[i]);
         }
     }
 
@@ -386,12 +382,7 @@ public abstract partial class OnlineLearningModelBase<T> : IOnlineLearningModel<
         // came back with null weights and PredictSingle threw "_weights has not been
         // initialized". Parameters are stored as double[] (via NumOps) so the JSON is
         // type-agnostic; deserialization rebuilds the Vector<T> and calls SetParameters.
-        var parameterVector = GetParameters();
-        var parameterValues = new double[parameterVector.Length];
-        for (int i = 0; i < parameterVector.Length; i++)
-        {
-            parameterValues[i] = NumOps.ToDouble(parameterVector[i]);
-        }
+        var parameterValues = ConversionsHelper.ToDoubles<T>(GetParameters().AsSpan());
 
         var modelData = new Dictionary<string, object>
         {
@@ -455,12 +446,7 @@ public abstract partial class OnlineLearningModelBase<T> : IOnlineLearningModel<
         var parameterValues = parametersToken?.ToObject<double[]>();
         if (parameterValues is { Length: > 0 })
         {
-            var parameterVector = new Vector<T>(parameterValues.Length);
-            for (int i = 0; i < parameterValues.Length; i++)
-            {
-                parameterVector[i] = NumOps.FromDouble(parameterValues[i]);
-            }
-            SetParameters(parameterVector);
+            SetParameters(new Vector<T>(ConversionsHelper.FromDoubles<T>(parameterValues)));
             SampleCount = modelDataObj["SampleCount"]?.ToObject<long>() ?? SampleCount;
         }
     }
@@ -478,17 +464,12 @@ public abstract partial class OnlineLearningModelBase<T> : IOnlineLearningModel<
     /// </summary>
     public virtual Vector<T> Predict(Matrix<T> input)
     {
-        var predictions = new Vector<T>(input.Rows);
+        var predictions = new T[input.Rows];
         for (int i = 0; i < input.Rows; i++)
         {
-            var xi = new Vector<T>(input.Columns);
-            for (int j = 0; j < input.Columns; j++)
-            {
-                xi[j] = input[i, j];
-            }
-            predictions[i] = PredictSingle(xi);
+            predictions[i] = PredictSingle(new Vector<T>(input.GetRowSpan(i).ToArray()));
         }
-        return predictions;
+        return new Vector<T>(predictions);
     }
 
     /// <summary>
