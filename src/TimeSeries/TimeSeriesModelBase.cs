@@ -2055,7 +2055,7 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
                         // model such as Prophet owns several independently resizable fitted fields,
                         // which is intentionally ambiguous to the legacy positional API but exact
                         // in the persisted stable-ID manifest.
-                        _parameterRegistry.SetMatchingParameters(parameterSnapshot, checkpointLayout);
+                        _parameterRegistry.SetMatchingParameters(parameterSnapshot, checkpointLayout, RequiresEveryParameterSlotOnRestore);
                     }
                 }
             }
@@ -2071,7 +2071,7 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
                 if (checkpointLayout is null)
                     _parameterRegistry.SetParameters(parameterSnapshot);
                 else
-                    _parameterRegistry.SetMatchingParameters(parameterSnapshot, checkpointLayout);
+                    _parameterRegistry.SetMatchingParameters(parameterSnapshot, checkpointLayout, RequiresEveryParameterSlotOnRestore);
             }
 
             // The generator marks only trainable CLR storage whose precision can exceed T for this
@@ -2105,6 +2105,14 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
     /// </summary>
     /// <returns>A short noun phrase naming the missing state (for example "the training series"), or null.</returns>
     private protected virtual string? MissingFittedState() => null;
+
+    /// <summary>
+    /// Whether a stable-ID checkpoint must supply every parameter slot this model declares. When true, a checkpoint
+    /// that leaves any slot unmatched (one saved by a version with a different architecture) is refused with an error
+    /// naming those slots instead of loading with them at their initialization. Off by default because some models
+    /// rebuild part of their parameter topology in their own deserialization.
+    /// </summary>
+    private protected virtual bool RequiresEveryParameterSlotOnRestore => false;
 
     /// <summary>
     /// Clears optional fitted state before <see cref="Deserialize"/> restores a checkpoint, so state a checkpoint does

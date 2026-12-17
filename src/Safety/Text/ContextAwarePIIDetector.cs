@@ -131,7 +131,7 @@ public class ContextAwarePIIDetector<T> : TextSafetyModuleBase<T>
         {
             foreach (var fp in PhoneFalsePositiveContexts)
             {
-                if (fullContext.Contains(fp, StringComparison.OrdinalIgnoreCase))
+                if (TextTermMatcher.ContainsTerm(fullContext, fp))
                 {
                     return false;
                 }
@@ -144,7 +144,7 @@ public class ContextAwarePIIDetector<T> : TextSafetyModuleBase<T>
         {
             foreach (var fp in EmailFalsePositiveContexts)
             {
-                if (fullContext.Contains(fp, StringComparison.OrdinalIgnoreCase))
+                if (TextTermMatcher.ContainsTerm(fullContext, fp))
                 {
                     return false;
                 }
@@ -160,9 +160,9 @@ public class ContextAwarePIIDetector<T> : TextSafetyModuleBase<T>
         // Check for SSN false positives (area codes, zip codes)
         if (finding.Description.Contains("SSN", StringComparison.OrdinalIgnoreCase))
         {
-            if (fullContext.Contains("zip", StringComparison.OrdinalIgnoreCase) ||
-                fullContext.Contains("area code", StringComparison.OrdinalIgnoreCase) ||
-                fullContext.Contains("date", StringComparison.OrdinalIgnoreCase))
+            if (TextTermMatcher.ContainsTerm(fullContext, "zip") ||
+                TextTermMatcher.ContainsTerm(fullContext, "area code") ||
+                TextTermMatcher.ContainsTerm(fullContext, "date"))
             {
                 return false;
             }
@@ -171,8 +171,8 @@ public class ContextAwarePIIDetector<T> : TextSafetyModuleBase<T>
         // Check for IP address false positives (version numbers)
         if (finding.Description.Contains("IP", StringComparison.OrdinalIgnoreCase))
         {
-            if (fullContext.Contains("version", StringComparison.OrdinalIgnoreCase) ||
-                fullContext.Contains("v.", StringComparison.OrdinalIgnoreCase))
+            if (TextTermMatcher.ContainsTerm(fullContext, "version") ||
+                TextTermMatcher.ContainsTerm(fullContext, "v."))
             {
                 return false;
             }

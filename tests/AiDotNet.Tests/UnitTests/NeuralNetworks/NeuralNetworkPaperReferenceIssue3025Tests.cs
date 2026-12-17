@@ -130,7 +130,7 @@ public class NeuralNetworkPaperReferenceIssue3025Tests
 
         foreach (var layer in dense)
         {
-            var p = new Vector<double>(layer.ParameterCount);
+            var p = new Vector<double>(checked((int)layer.ParameterCount));
             for (int k = 0; k < p.Length; k++) p[k] = 0.2 * Math.Sin(1.3 + G * k);
             layer.SetParameters(p);
         }

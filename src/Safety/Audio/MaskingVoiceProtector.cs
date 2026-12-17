@@ -112,28 +112,15 @@ public class MaskingVoiceProtector<T> : AudioSafetyModuleBase<T>
         var noiseReal = engine.TensorMultiply(noiseAmp, engine.TensorCos(phase));
         var noiseImag = engine.TensorMultiply(noiseAmp, engine.TensorSin(phase));
 
-        // Only the positive-frequency bins 1 .. halfLen-1 receive noise.
-        var dc = Tensor<T>.CreateZeros(numFrames, 1);
-        var upper = Tensor<T>.CreateZeros(numFrames, frameSize - halfLen);
-        real = engine.TensorAdd(real, engine.TensorConcatenate(new[] { dc, noiseReal, upper }, 1));
-        imag = engine.TensorAdd(imag, engine.TensorConcatenate(new[] { dc, noiseImag, upper }, 1));
+        // The noise spectrum fills bins 1 .. halfLen-1 and their conjugates, so its inverse DFT is a real signal
+        // with the full intended amplitude.
+        SafetyTensorOps<T>.HermitianBandSpectrum(noiseReal, noiseImag, 1, frameSize, out var fullReal, out var fullImag);
+        engine.IFFT(fullReal, fullImag, out var noiseFrames, out _);
 
-        // Inverse transform (real part), then window for overlap-add
-        engine.IFFT(real, imag, out var protectedFrames, out _);
-        var weighted = engine.TensorMultiply(protectedFrames, window);
-        var windowEnergy = engine.TensorBroadcastTo(
-            engine.Reshape(engine.TensorSquare(window), new[] { 1, frameSize }), new[] { numFrames, frameSize });
-
-        // Overlap-add
-        var (current, previous) = SafetyTensorOps<T>.HalfOverlapParts(weighted, length);
-        var result = engine.TensorAdd(previous, current);
-        var (currentWeight, previousWeight) = SafetyTensorOps<T>.HalfOverlapParts(windowEnergy, length);
-        var windowSum = engine.TensorAdd(previousWeight, currentWeight);
-
-        // Normalize
-        var covered = SafetyTensorOps<T>.Gt(windowSum, 1e-10);
-        var normalized = engine.TensorDivide(result, SafetyTensorOps<T>.Where(covered, windowSum, 1.0));
-        return SafetyTensorOps<T>.Where(covered, normalized, audio).ToVector();
+        // The audio is left as it is and only the noise goes through windowed overlap-add synthesis; with the
+        // window-energy floor the partly covered edges taper the noise instead of dividing it by a vanishing window.
+        var noise = SafetyTensorOps<T>.PerturbationOverlapAdd(engine.TensorMultiply(noiseFrames, window), window, length);
+        return engine.TensorAdd(audio, noise).ToVector();
     }
 
     /// <summary>
@@ -171,11 +158,18 @@ public class MaskingVoiceProtector<T> : AudioSafetyModuleBase<T>
             maxMask = engine.TensorMax(maxMask, spreading);
         }
 
-        // Absolute hearing threshold (simplified) — varies by frequency
+        // Absolute hearing threshold — varies by frequency. Terhardt's curve is in dB SPL, while the masking curve is
+        // in dB of the frame's DFT magnitude, so the threshold is mapped onto that scale: the MPEG-1 psychoacoustic
+        // model (ISO/IEC 11172-3, Annex D) places a full-scale sinusoid at 96 dB SPL, and a full-scale (amplitude 1)
+        // sinusoid has DFT magnitude sum(window) / 2 under the analysis window. Taking the dB SPL values as they
+        // were put a +58 dB floor (about 800 per bin) under every frame and blew the output up by some 80 dB.
         var freq = engine.TensorMultiplyScalar(SafetyTensorOps<T>.Range(halfLen),
             NumOps.FromDouble((double)sampleRate / frameSize));
+        double fullScaleDb = 20.0 * Math.Log10(FullScaleMagnitude(frameSize));
+        var absThresholdSpl = ComputeAbsoluteThreshold(freq);
+        var absThresholdDft = engine.TensorAddScalar(absThresholdSpl, NumOps.FromDouble(fullScaleDb - FullScaleSplDb));
         var absThreshold = engine.TensorBroadcastTo(
-            engine.Reshape(ComputeAbsoluteThreshold(freq), new[] { 1, halfLen }), new[] { frameCount, halfLen });
+            engine.Reshape(absThresholdDft, new[] { 1, halfLen }), new[] { frameCount, halfLen });
 
         // Masking threshold = max of simultaneous masking and absolute threshold
         // Subtract offset (masking is ~15 dB below masker for tonal, ~5 dB for noise)
@@ -186,8 +180,18 @@ public class MaskingVoiceProtector<T> : AudioSafetyModuleBase<T>
         return engine.TensorExp(engine.TensorMultiplyScalar(maskedThreshold, NumOps.FromDouble(Math.Log(10.0) / 20.0)));
     }
 
+    /// <summary>The sound pressure level of a full-scale sinusoid in the MPEG-1 psychoacoustic model, in dB SPL.</summary>
+    private const double FullScaleSplDb = 96.0;
+
     /// <summary>
-    /// Simplified absolute hearing threshold (ISO 226).
+    /// The DFT magnitude of a full-scale (amplitude 1) sinusoid at a bin centre under the symmetric Hann window of
+    /// <paramref name="frameSize"/> samples: sum(window) / 2 = (frameSize - 1) / 4.
+    /// </summary>
+    private static double FullScaleMagnitude(int frameSize) => (frameSize - 1) / 4.0;
+
+    /// <summary>
+    /// Terhardt's (1979) approximation of the absolute threshold of hearing, in dB SPL, clamped to [-60, 80] and 80
+    /// outside 20 Hz - 20 kHz.
     /// </summary>
     private static Tensor<T> ComputeAbsoluteThreshold(Tensor<T> freq)
     {
@@ -263,11 +267,12 @@ public class MaskingVoiceProtector<T> : AudioSafetyModuleBase<T>
         var ratio = engine.TensorDivide(mags, SafetyTensorOps<T>.Where(counted, curve, 1.0));
         var near = SafetyTensorOps<T>.And(counted,
             SafetyTensorOps<T>.And(SafetyTensorOps<T>.Gt(ratio, 0.5), SafetyTensorOps<T>.Lt(ratio, 2.0)));
-        T nearThresholdBins = engine.TensorSum(near);
-        T totalBins = engine.TensorSum(counted);
+        // Bin counts over a whole clip exceed what a narrow T (Half) counts exactly, so count in double.
+        double nearThresholdBins = engine.TensorSum(near.Cast<double>());
+        double totalBins = engine.TensorSum(counted.Cast<double>());
 
-        return NumOps.GreaterThan(totalBins, NumOps.Zero)
-            ? SafetyTensorOps<T>.MinOne(NumOps.Multiply(NumOps.Divide(nearThresholdBins, totalBins), NumOps.FromDouble(3)))
+        return totalBins > 0
+            ? NumOps.FromDouble(Math.Min(1.0, 3.0 * nearThresholdBins / totalBins))
             : NumOps.Zero;
     }
 }
