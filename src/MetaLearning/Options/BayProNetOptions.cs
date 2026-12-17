@@ -84,11 +84,6 @@ public class BayProNetOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOp
     /// </summary>
     public double KLWeight { get; set; } = 0.01;
 
-    /// <summary>
-    /// Temperature scaling for the softmax over Mahalanobis distances. Default: 1.0.
-    /// </summary>
-    public double Temperature { get; set; } = 1.0;
-
     /// <summary>Creates options for meta-learning <paramref name="metaModel"/>, with the default settings.</summary>
     /// <param name="metaModel">The model whose parameters are meta-learned.</param>
     public BayProNetOptions(IFullModel<T, TInput, TOutput> metaModel)
@@ -102,7 +97,6 @@ public class BayProNetOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOp
         AdaptationSteps > 0 &&
         MetaBatchSize > 0 &&
         EmbeddingDim > 0 &&
-        Temperature > 0 &&
         KLWeight >= 0;
     /// <inheritdoc/>
     public IMetaLearnerOptions<T> Clone() => new BayProNetOptions<T, TInput, TOutput>(MetaModel)
@@ -114,6 +108,6 @@ public class BayProNetOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOp
         EvaluationFrequency = EvaluationFrequency, EnableCheckpointing = EnableCheckpointing,
         CheckpointFrequency = CheckpointFrequency, UseFirstOrder = UseFirstOrder,
         EmbeddingDim = EmbeddingDim, InitialPrototypeLogVar = InitialPrototypeLogVar,
-        KLWeight = KLWeight, Temperature = Temperature
+        KLWeight = KLWeight
     };
 }

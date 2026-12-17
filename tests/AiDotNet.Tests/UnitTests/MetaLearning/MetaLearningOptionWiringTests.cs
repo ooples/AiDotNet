@@ -84,33 +84,36 @@ public class MetaLearningOptionWiringTests
         Assert.Equal(0.5 * (Math.Log(4.0) + 0.5 - 1.0), kl, Tolerance);
     }
 
-    private static int NPForwardPasses(int latentSamples)
+    private static double NPLoss(int latentSamples, double klWeight)
     {
-        var model = new CountingModel();
         var algorithm = new NPAlgorithm<double, Matrix<double>, Vector<double>>(
-            new NPOptions<double, Matrix<double>, Vector<double>>(model)
+            new NPOptions<double, Matrix<double>, Vector<double>>(new LinearVectorModel(3))
             {
                 LossFunction = new MeanSquaredErrorLoss<double>(),
                 NumLatentSamples = latentSamples,
+                KLWeight = klWeight,
                 RepresentationDim = 4,
                 LatentDim = 2,
                 RandomSeed = 11,
             });
-        algorithm.MetaTrain(Batch());
-        return model.Predictions;
+        return algorithm.MetaTrain(Batch());
     }
 
     [Fact]
-    public void NP_ReconstructionTerm_IsAMonteCarloAverageOverNumLatentSamples()
+    public void NP_NumLatentSamplesAndKLWeight_ReachTheElbo()
     {
-        // Garnelo et al. (2018), Eq. 4: E_{q(z|C,T)}[log p(y_T | z, x_T)] is estimated with NumLatentSamples
-        // posterior draws, each decoding the targets once, so the forward passes grow linearly with the count.
-        int one = NPForwardPasses(1);
-        int two = NPForwardPasses(2);
-        int four = NPForwardPasses(4);
+        // Garnelo et al. (2018), Eq. 4: E_{q(z|C,T)}[log p(y_T | z, x_T)] is estimated with NumLatentSamples posterior
+        // draws and the KL term is weighted by KLWeight. Same seed, same initial head: each option alone moves the loss.
+        double baseline = NPLoss(1, 1.0);
+        Assert.True(Math.Abs(NPLoss(4, 1.0) - baseline) > 1e-12, "NumLatentSamples is not read.");
+        Assert.True(Math.Abs(NPLoss(1, 0.0) - baseline) > 1e-12, "KLWeight is not read.");
+    }
 
-        Assert.True(two > one, $"NumLatentSamples is not read: {one} forward passes for 1 sample and {two} for 2.");
-        Assert.Equal(3 * (two - one), four - one);
+    [Fact]
+    public void NP_RejectsANonFiniteKLWeight()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => new NPAlgorithm<double, Matrix<double>, Vector<double>>(
+            new NPOptions<double, Matrix<double>, Vector<double>>(new LinearVectorModel(3)) { KLWeight = double.NaN }));
     }
 
     private static PACOHOptions<double, Matrix<double>, Vector<double>> PacohOptions(

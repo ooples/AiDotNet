@@ -286,11 +286,20 @@ internal class TensorEmbeddingModel : IFullModel<double, Matrix<double>, Tensor<
     private Vector<double> _parameters;
     private readonly int _inputFeatures;
     private readonly int _embeddingDim;
+    private readonly bool _tapeGradients;
 
-    public TensorEmbeddingModel(int inputFeatures, int embeddingDim)
+    /// <param name="inputFeatures">The input width.</param>
+    /// <param name="embeddingDim">The embedding width.</param>
+    /// <param name="tapeGradients">
+    /// True: <see cref="ComputeGradients"/> differentiates the given loss of the embeddings on a gradient tape, as a
+    /// real network does. False: it returns a fixed vector and ignores the loss, like a model that does not honor
+    /// the loss override.
+    /// </param>
+    public TensorEmbeddingModel(int inputFeatures, int embeddingDim, bool tapeGradients = false)
     {
         _inputFeatures = inputFeatures;
         _embeddingDim = embeddingDim;
+        _tapeGradients = tapeGradients;
         _parameters = new Vector<double>(inputFeatures * embeddingDim + embeddingDim);
         for (int i = 0; i < _parameters.Length; i++)
         {
@@ -349,14 +358,14 @@ internal class TensorEmbeddingModel : IFullModel<double, Matrix<double>, Tensor<
 
     public IFullModel<double, Matrix<double>, Tensor<double>> WithParameters(Vector<double> parameters)
     {
-        var model = new TensorEmbeddingModel(_inputFeatures, _embeddingDim);
+        var model = new TensorEmbeddingModel(_inputFeatures, _embeddingDim, _tapeGradients);
         model.SetParameters(parameters);
         return model;
     }
 
     public IFullModel<double, Matrix<double>, Tensor<double>> DeepCopy()
     {
-        var copy = new TensorEmbeddingModel(_inputFeatures, _embeddingDim);
+        var copy = new TensorEmbeddingModel(_inputFeatures, _embeddingDim, _tapeGradients);
         copy.SetParameters(_parameters);
         return copy;
     }
@@ -375,6 +384,23 @@ internal class TensorEmbeddingModel : IFullModel<double, Matrix<double>, Tensor<
 
     public Vector<double> ComputeGradients(Matrix<double> input, Tensor<double> target, ILossFunction<double>? lossFunction = null)
     {
+        if (_tapeGradients)
+        {
+            // embeddings = X W^T + b, the same function Predict computes, recorded on a tape.
+            var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+            var parameters = Tensor<double>.FromVector(_parameters.Clone());
+            using var tape = new AiDotNet.Tensors.Engines.Autodiff.GradientTape<double>();
+            int weights = _inputFeatures * _embeddingDim;
+            var w = engine.Reshape(engine.TensorSlice(parameters, new[] { 0 }, new[] { weights }), new[] { _embeddingDim, _inputFeatures });
+            var b = engine.Reshape(engine.TensorSlice(parameters, new[] { weights }, new[] { _embeddingDim }), new[] { 1, _embeddingDim });
+            var x = Tensor<double>.FromMatrix(input);
+            var embeddings = engine.TensorAdd(engine.TensorMatMul(x, engine.TensorTranspose(w)),
+                engine.TensorBroadcastTo(b, new[] { input.Rows, _embeddingDim }));
+            var loss = (lossFunction ?? DefaultLossFunction).ComputeTapeLoss(embeddings, target);
+            var tapeGradients = tape.ComputeGradients(loss, new[] { parameters });
+            return tapeGradients.TryGetValue(parameters, out var g) ? g.ToVector() : new Vector<double>(_parameters.Length);
+        }
+
         var gradients = new Vector<double>(_parameters.Length);
         for (int i = 0; i < gradients.Length; i++)
         {
