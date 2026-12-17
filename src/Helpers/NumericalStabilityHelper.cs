@@ -1,3 +1,8 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Compilation;
+
 namespace AiDotNet.Helpers;
 
 /// <summary>
@@ -187,7 +192,9 @@ public static class NumericalStabilityHelper
     /// <returns>True if any element is NaN.</returns>
     public static bool ContainsNaN<T>(Vector<T> vector)
     {
-        if (vector == null) return false;
+        if (vector == null || vector.Length == 0) return false;
+        if (typeof(T) == typeof(double)) return ContainsNaNDouble(vector.AsSpan());
+        if (typeof(T) == typeof(float)) return ContainsNaNFloat(vector.AsSpan());
 
         return CountNaN(vector) > 0;
     }
@@ -200,7 +207,9 @@ public static class NumericalStabilityHelper
     /// <returns>True if any element is infinite.</returns>
     public static bool ContainsInfinity<T>(Vector<T> vector)
     {
-        if (vector == null) return false;
+        if (vector == null || vector.Length == 0) return false;
+        if (typeof(T) == typeof(double)) return ContainsInfinityDouble(vector.AsSpan());
+        if (typeof(T) == typeof(float)) return ContainsInfinityFloat(vector.AsSpan());
 
         return CountInfinity(vector) > 0;
     }
@@ -213,6 +222,10 @@ public static class NumericalStabilityHelper
     /// <returns>True if any element is non-finite.</returns>
     public static bool ContainsNonFinite<T>(Vector<T> vector)
     {
+        if (vector == null || vector.Length == 0) return false;
+        if (typeof(T) == typeof(double)) return ContainsNonFiniteDouble(vector.AsSpan());
+        if (typeof(T) == typeof(float)) return ContainsNonFiniteFloat(vector.AsSpan());
+
         return ContainsNaN(vector) || ContainsInfinity(vector);
     }
 
@@ -224,7 +237,12 @@ public static class NumericalStabilityHelper
     /// <returns>True if any element is NaN.</returns>
     public static bool ContainsNaN<T>(Tensor<T> tensor)
     {
-        if (tensor == null) return false;
+        if (tensor == null || tensor.Length == 0) return false;
+        if (AiDotNetEngine.Current is CpuEngine && !GraphMode.IsActive && tensor is not SparseTensor<T> && tensor.IsContiguous)
+        {
+            if (typeof(T) == typeof(double)) return ContainsNaNDouble(tensor.AsSpan());
+            if (typeof(T) == typeof(float)) return ContainsNaNFloat(tensor.AsSpan());
+        }
 
         return CountMatches(AiDotNetEngine.Current.TensorIsNan(tensor)) > 0;
     }
@@ -237,7 +255,12 @@ public static class NumericalStabilityHelper
     /// <returns>True if any element is infinite.</returns>
     public static bool ContainsInfinity<T>(Tensor<T> tensor)
     {
-        if (tensor == null) return false;
+        if (tensor == null || tensor.Length == 0) return false;
+        if (AiDotNetEngine.Current is CpuEngine && !GraphMode.IsActive && tensor is not SparseTensor<T> && tensor.IsContiguous)
+        {
+            if (typeof(T) == typeof(double)) return ContainsInfinityDouble(tensor.AsSpan());
+            if (typeof(T) == typeof(float)) return ContainsInfinityFloat(tensor.AsSpan());
+        }
 
         return CountMatches(AiDotNetEngine.Current.TensorIsInf(tensor)) > 0;
     }
@@ -250,6 +273,13 @@ public static class NumericalStabilityHelper
     /// <returns>True if any element is non-finite.</returns>
     public static bool ContainsNonFinite<T>(Tensor<T> tensor)
     {
+        if (tensor == null || tensor.Length == 0) return false;
+        if (AiDotNetEngine.Current is CpuEngine && !GraphMode.IsActive && tensor is not SparseTensor<T> && tensor.IsContiguous)
+        {
+            if (typeof(T) == typeof(double)) return ContainsNonFiniteDouble(tensor.AsSpan());
+            if (typeof(T) == typeof(float)) return ContainsNonFiniteFloat(tensor.AsSpan());
+        }
+
         return ContainsNaN(tensor) || ContainsInfinity(tensor);
     }
 
@@ -266,6 +296,15 @@ public static class NumericalStabilityHelper
 
         var numOps = MathHelper.GetNumericOperations<T>();
         T replaceValue = replacement ?? numOps.Zero;
+        if (typeof(T) == typeof(double))
+        {
+            return ReplaceDouble(vector, Unsafe.As<T, double>(ref replaceValue), mode: 0);
+        }
+
+        if (typeof(T) == typeof(float))
+        {
+            return ReplaceFloat(vector, Unsafe.As<T, float>(ref replaceValue), mode: 0);
+        }
 
         var values = Tensor<T>.FromVector(vector);
         return SelectWhere(AiDotNetEngine.Current.TensorIsNan(values), Filled(values, replaceValue), values);
@@ -284,6 +323,15 @@ public static class NumericalStabilityHelper
 
         var numOps = MathHelper.GetNumericOperations<T>();
         T replaceValue = replacement ?? numOps.Zero;
+        if (typeof(T) == typeof(double))
+        {
+            return ReplaceDouble(vector, Unsafe.As<T, double>(ref replaceValue), mode: 1);
+        }
+
+        if (typeof(T) == typeof(float))
+        {
+            return ReplaceFloat(vector, Unsafe.As<T, float>(ref replaceValue), mode: 1);
+        }
 
         var values = Tensor<T>.FromVector(vector);
         return SelectWhere(AiDotNetEngine.Current.TensorIsInf(values), Filled(values, replaceValue), values);
@@ -302,6 +350,15 @@ public static class NumericalStabilityHelper
 
         var numOps = MathHelper.GetNumericOperations<T>();
         T replaceValue = replacement ?? numOps.Zero;
+        if (typeof(T) == typeof(double))
+        {
+            return ReplaceDouble(vector, Unsafe.As<T, double>(ref replaceValue), mode: 2);
+        }
+
+        if (typeof(T) == typeof(float))
+        {
+            return ReplaceFloat(vector, Unsafe.As<T, float>(ref replaceValue), mode: 2);
+        }
 
         var values = Tensor<T>.FromVector(vector);
         return SelectWhere(AiDotNetEngine.Current.TensorIsFinite(values), values, Filled(values, replaceValue));
@@ -323,6 +380,11 @@ public static class NumericalStabilityHelper
     {
         if (logits == null || logits.Length == 0)
             return logits;
+
+        if (typeof(T) == typeof(double))
+            return StableSoftmaxDouble(logits);
+        if (typeof(T) == typeof(float))
+            return StableSoftmaxFloat(logits);
 
         var numOps = MathHelper.GetNumericOperations<T>();
 
@@ -362,6 +424,11 @@ public static class NumericalStabilityHelper
         if (logits == null || logits.Length == 0)
             return logits;
 
+        if (typeof(T) == typeof(double))
+            return StableLogSoftmaxDouble(logits);
+        if (typeof(T) == typeof(float))
+            return StableLogSoftmaxFloat(logits);
+
         var numOps = MathHelper.GetNumericOperations<T>();
 
         using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
@@ -388,7 +455,9 @@ public static class NumericalStabilityHelper
     /// <returns>The count of NaN values.</returns>
     public static int CountNaN<T>(Vector<T> vector)
     {
-        if (vector == null) return 0;
+        if (vector == null || vector.Length == 0) return 0;
+        if (typeof(T) == typeof(double)) return CountNaNDouble(vector.AsSpan());
+        if (typeof(T) == typeof(float)) return CountNaNFloat(vector.AsSpan());
 
         return CountMatches(AiDotNetEngine.Current.TensorIsNan(Tensor<T>.FromVector(vector)));
     }
@@ -401,7 +470,9 @@ public static class NumericalStabilityHelper
     /// <returns>The count of infinite values.</returns>
     public static int CountInfinity<T>(Vector<T> vector)
     {
-        if (vector == null) return 0;
+        if (vector == null || vector.Length == 0) return 0;
+        if (typeof(T) == typeof(double)) return CountInfinityDouble(vector.AsSpan());
+        if (typeof(T) == typeof(float)) return CountInfinityFloat(vector.AsSpan());
 
         return CountMatches(AiDotNetEngine.Current.TensorIsInf(Tensor<T>.FromVector(vector)));
     }
@@ -449,10 +520,23 @@ public static class NumericalStabilityHelper
     /// <exception cref="ArgumentException">Thrown if the vector contains non-finite values.</exception>
     public static void AssertFinite<T>(Vector<T> vector, string paramName = "vector")
     {
-        if (vector == null) return;
+        if (vector == null || vector.Length == 0) return;
 
-        int nanCount = CountNaN(vector);
-        int infCount = CountInfinity(vector);
+        int nanCount;
+        int infCount;
+        if (typeof(T) == typeof(double))
+        {
+            CountNonFiniteDouble(vector.AsSpan(), out nanCount, out infCount);
+        }
+        else if (typeof(T) == typeof(float))
+        {
+            CountNonFiniteFloat(vector.AsSpan(), out nanCount, out infCount);
+        }
+        else
+        {
+            nanCount = CountNaN(vector);
+            infCount = CountInfinity(vector);
+        }
 
         if (nanCount > 0 || infCount > 0)
         {
@@ -477,5 +561,355 @@ public static class NumericalStabilityHelper
             throw new ArgumentException($"Tensor contains NaN values", paramName);
         if (ContainsInfinity(tensor))
             throw new ArgumentException($"Tensor contains infinite values", paramName);
+    }
+
+    private static bool ContainsNaNDouble<T>(ReadOnlySpan<T> span)
+    {
+        int n = span.Length;
+        ref double r = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(span));
+        for (int i = 0; i < n; i++)
+        {
+            if (double.IsNaN(Unsafe.Add(ref r, i))) return true;
+        }
+
+        return false;
+    }
+
+    private static bool ContainsNaNFloat<T>(ReadOnlySpan<T> span)
+    {
+        int n = span.Length;
+        ref float r = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(span));
+        for (int i = 0; i < n; i++)
+        {
+            if (float.IsNaN(Unsafe.Add(ref r, i))) return true;
+        }
+
+        return false;
+    }
+
+    private static bool ContainsInfinityDouble<T>(ReadOnlySpan<T> span)
+    {
+        int n = span.Length;
+        ref double r = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(span));
+        for (int i = 0; i < n; i++)
+        {
+            if (double.IsInfinity(Unsafe.Add(ref r, i))) return true;
+        }
+
+        return false;
+    }
+
+    private static bool ContainsInfinityFloat<T>(ReadOnlySpan<T> span)
+    {
+        int n = span.Length;
+        ref float r = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(span));
+        for (int i = 0; i < n; i++)
+        {
+            if (float.IsInfinity(Unsafe.Add(ref r, i))) return true;
+        }
+
+        return false;
+    }
+
+    private static bool ContainsNonFiniteDouble<T>(ReadOnlySpan<T> span)
+    {
+        int n = span.Length;
+        ref double r = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(span));
+        for (int i = 0; i < n; i++)
+        {
+            double v = Unsafe.Add(ref r, i);
+            if (double.IsNaN(v) || double.IsInfinity(v)) return true;
+        }
+
+        return false;
+    }
+
+    private static bool ContainsNonFiniteFloat<T>(ReadOnlySpan<T> span)
+    {
+        int n = span.Length;
+        ref float r = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(span));
+        for (int i = 0; i < n; i++)
+        {
+            float v = Unsafe.Add(ref r, i);
+            if (float.IsNaN(v) || float.IsInfinity(v)) return true;
+        }
+
+        return false;
+    }
+
+    private static int CountNaNDouble<T>(ReadOnlySpan<T> span)
+    {
+        int n = span.Length;
+        int count = 0;
+        ref double r = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(span));
+        for (int i = 0; i < n; i++)
+        {
+            if (double.IsNaN(Unsafe.Add(ref r, i))) count++;
+        }
+
+        return count;
+    }
+
+    private static int CountNaNFloat<T>(ReadOnlySpan<T> span)
+    {
+        int n = span.Length;
+        int count = 0;
+        ref float r = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(span));
+        for (int i = 0; i < n; i++)
+        {
+            if (float.IsNaN(Unsafe.Add(ref r, i))) count++;
+        }
+
+        return count;
+    }
+
+    private static int CountInfinityDouble<T>(ReadOnlySpan<T> span)
+    {
+        int n = span.Length;
+        int count = 0;
+        ref double r = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(span));
+        for (int i = 0; i < n; i++)
+        {
+            if (double.IsInfinity(Unsafe.Add(ref r, i))) count++;
+        }
+
+        return count;
+    }
+
+    private static int CountInfinityFloat<T>(ReadOnlySpan<T> span)
+    {
+        int n = span.Length;
+        int count = 0;
+        ref float r = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(span));
+        for (int i = 0; i < n; i++)
+        {
+            if (float.IsInfinity(Unsafe.Add(ref r, i))) count++;
+        }
+
+        return count;
+    }
+
+    private static void CountNonFiniteDouble<T>(ReadOnlySpan<T> span, out int nanCount, out int infCount)
+    {
+        int n = span.Length;
+        int nans = 0;
+        int infs = 0;
+        ref double r = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(span));
+        for (int i = 0; i < n; i++)
+        {
+            double v = Unsafe.Add(ref r, i);
+            if (double.IsNaN(v)) nans++;
+            else if (double.IsInfinity(v)) infs++;
+        }
+
+        nanCount = nans;
+        infCount = infs;
+    }
+
+    private static void CountNonFiniteFloat<T>(ReadOnlySpan<T> span, out int nanCount, out int infCount)
+    {
+        int n = span.Length;
+        int nans = 0;
+        int infs = 0;
+        ref float r = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(span));
+        for (int i = 0; i < n; i++)
+        {
+            float v = Unsafe.Add(ref r, i);
+            if (float.IsNaN(v)) nans++;
+            else if (float.IsInfinity(v)) infs++;
+        }
+
+        nanCount = nans;
+        infCount = infs;
+    }
+
+    private static Vector<T> ReplaceDouble<T>(Vector<T> vector, double replacement, int mode)
+    {
+        int n = vector.Length;
+        var result = new Vector<T>(n);
+        if (n == 0) return result;
+        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(vector.AsSpan()));
+        ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+        if (mode == 0)
+        {
+            for (int i = 0; i < n; i++)
+            {
+                double v = Unsafe.Add(ref src, i);
+                Unsafe.Add(ref dst, i) = double.IsNaN(v) ? replacement : v;
+            }
+        }
+        else if (mode == 1)
+        {
+            for (int i = 0; i < n; i++)
+            {
+                double v = Unsafe.Add(ref src, i);
+                Unsafe.Add(ref dst, i) = double.IsInfinity(v) ? replacement : v;
+            }
+        }
+        else
+        {
+            for (int i = 0; i < n; i++)
+            {
+                double v = Unsafe.Add(ref src, i);
+                Unsafe.Add(ref dst, i) = (double.IsNaN(v) || double.IsInfinity(v)) ? replacement : v;
+            }
+        }
+
+        return result;
+    }
+
+    private static Vector<T> ReplaceFloat<T>(Vector<T> vector, float replacement, int mode)
+    {
+        int n = vector.Length;
+        var result = new Vector<T>(n);
+        if (n == 0) return result;
+        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(vector.AsSpan()));
+        ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+        if (mode == 0)
+        {
+            for (int i = 0; i < n; i++)
+            {
+                float v = Unsafe.Add(ref src, i);
+                Unsafe.Add(ref dst, i) = float.IsNaN(v) ? replacement : v;
+            }
+        }
+        else if (mode == 1)
+        {
+            for (int i = 0; i < n; i++)
+            {
+                float v = Unsafe.Add(ref src, i);
+                Unsafe.Add(ref dst, i) = float.IsInfinity(v) ? replacement : v;
+            }
+        }
+        else
+        {
+            for (int i = 0; i < n; i++)
+            {
+                float v = Unsafe.Add(ref src, i);
+                Unsafe.Add(ref dst, i) = (float.IsNaN(v) || float.IsInfinity(v)) ? replacement : v;
+            }
+        }
+
+        return result;
+    }
+
+    private static Vector<T> StableSoftmaxDouble<T>(Vector<T> logits)
+    {
+        int n = logits.Length;
+        var result = new Vector<T>(n);
+        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(logits.AsSpan()));
+        ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+        double maxVal = Unsafe.Add(ref src, 0);
+        for (int i = 1; i < n; i++)
+        {
+            double v = Unsafe.Add(ref src, i);
+            if (v > maxVal || double.IsNaN(v)) maxVal = v;
+        }
+
+        double sum = 0.0;
+        for (int i = 0; i < n; i++)
+        {
+            double e = Math.Exp(Unsafe.Add(ref src, i) - maxVal);
+            Unsafe.Add(ref dst, i) = e;
+            sum += e;
+        }
+
+        if (sum < DefaultEpsilon) sum = DefaultEpsilon;
+        double invSum = 1.0 / sum;
+        for (int i = 0; i < n; i++)
+        {
+            Unsafe.Add(ref dst, i) *= invSum;
+        }
+
+        return result;
+    }
+
+    private static Vector<T> StableSoftmaxFloat<T>(Vector<T> logits)
+    {
+        int n = logits.Length;
+        var result = new Vector<T>(n);
+        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(logits.AsSpan()));
+        ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+        float maxVal = Unsafe.Add(ref src, 0);
+        for (int i = 1; i < n; i++)
+        {
+            float v = Unsafe.Add(ref src, i);
+            if (v > maxVal || float.IsNaN(v)) maxVal = v;
+        }
+
+        double sum = 0.0;
+        for (int i = 0; i < n; i++)
+        {
+            double e = Math.Exp((double)Unsafe.Add(ref src, i) - maxVal);
+            Unsafe.Add(ref dst, i) = (float)e;
+            sum += e;
+        }
+
+        if (sum < DefaultEpsilon) sum = DefaultEpsilon;
+        float invSum = (float)(1.0 / sum);
+        for (int i = 0; i < n; i++)
+        {
+            Unsafe.Add(ref dst, i) *= invSum;
+        }
+
+        return result;
+    }
+
+    private static Vector<T> StableLogSoftmaxDouble<T>(Vector<T> logits)
+    {
+        int n = logits.Length;
+        var result = new Vector<T>(n);
+        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(logits.AsSpan()));
+        ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+        double maxVal = Unsafe.Add(ref src, 0);
+        for (int i = 1; i < n; i++)
+        {
+            double v = Unsafe.Add(ref src, i);
+            if (v > maxVal || double.IsNaN(v)) maxVal = v;
+        }
+
+        double sumExp = 0.0;
+        for (int i = 0; i < n; i++)
+        {
+            sumExp += Math.Exp(Unsafe.Add(ref src, i) - maxVal);
+        }
+
+        if (sumExp < DefaultEpsilon) sumExp = DefaultEpsilon;
+        double logSumExp = maxVal + Math.Log(sumExp);
+        for (int i = 0; i < n; i++)
+        {
+            Unsafe.Add(ref dst, i) = Unsafe.Add(ref src, i) - logSumExp;
+        }
+
+        return result;
+    }
+
+    private static Vector<T> StableLogSoftmaxFloat<T>(Vector<T> logits)
+    {
+        int n = logits.Length;
+        var result = new Vector<T>(n);
+        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(logits.AsSpan()));
+        ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+        float maxVal = Unsafe.Add(ref src, 0);
+        for (int i = 1; i < n; i++)
+        {
+            float v = Unsafe.Add(ref src, i);
+            if (v > maxVal || float.IsNaN(v)) maxVal = v;
+        }
+
+        double sumExp = 0.0;
+        for (int i = 0; i < n; i++)
+        {
+            sumExp += Math.Exp((double)Unsafe.Add(ref src, i) - maxVal);
+        }
+
+        if (sumExp < DefaultEpsilon) sumExp = DefaultEpsilon;
+        double logSumExp = maxVal + Math.Log(sumExp);
+        for (int i = 0; i < n; i++)
+        {
+            Unsafe.Add(ref dst, i) = (float)((double)Unsafe.Add(ref src, i) - logSumExp);
+        }
+
+        return result;
     }
 }
