@@ -320,7 +320,7 @@ public partial class ClassifierChain<T> : MetaClassifierBase<T>
             {
                 // Get probabilities if available
                 var labelProbs = probClassifier.PredictProbabilities(xAugmented);
-                probs[labelIdx] = labelProbs.GetColumn(labelProbs.Columns > 1 ? 1 : 0);
+                probs[labelIdx] = PositiveClassProbability.Extract(_classifiers[labelIdx], labelProbs);
                 labelPrediction = AtLeast(probs[labelIdx], half);
             }
             else

@@ -89,8 +89,6 @@ override AiDotNet.TextToSpeech.CodecBased.NaturalSpeechOptions.HopSize.get -> in
 override AiDotNet.TextToSpeech.CodecBased.NaturalSpeechOptions.HopSize.set -> void
 override AiDotNet.TextToSpeech.CodecBased.NaturalSpeechOptions.NumDecoderLayers.get -> int
 override AiDotNet.TextToSpeech.CodecBased.NaturalSpeechOptions.NumDecoderLayers.set -> void
-*REMOVED*AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.AddBlank.get -> bool
-*REMOVED*AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.AddBlank.set -> void
 virtual AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.AddBlank.get -> bool
 virtual AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.AddBlank.set -> void
 override AiDotNet.TextToSpeech.EndToEnd.PiperOptions.AddBlank.get -> bool
@@ -108,8 +106,6 @@ override AiDotNet.TextToSpeech.Classic.GlowTTSOptions.NumDecoderLayers.set -> vo
 override AiDotNet.TextToSpeech.Classic.GlowTTS<T>.GradientValueClip.get -> double
 override AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.NumDecoderLayers.get -> int
 override AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.NumDecoderLayers.set -> void
-*REMOVED*AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.SpeakerEmbeddingDim.get -> int
-*REMOVED*AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.SpeakerEmbeddingDim.set -> void
 virtual AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.SpeakerEmbeddingDim.get -> int
 virtual AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.SpeakerEmbeddingDim.set -> void
 override AiDotNet.TextToSpeech.EndToEnd.YourTTSOptions.SpeakerEmbeddingDim.get -> int
@@ -3822,13 +3818,9 @@ AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.LearningRateDecay.get -> double
 AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.LearningRateDecay.set -> void
 AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.UpdatesPerEpoch.get -> int
 AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.UpdatesPerEpoch.set -> void
-AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.AddBlank.get -> bool
-AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.AddBlank.set -> void
 AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.NumSpeakers.get -> int
 AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.NumSpeakers.set -> void
-AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.SpeakerEmbeddingDim.get -> int
 AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.NumLanguages.get -> int
-AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.SpeakerEmbeddingDim.set -> void
 AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.NumLanguages.set -> void
 AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.LanguageEmbeddingDim.get -> int
 AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.NoiseScale.get -> double
@@ -27625,7 +27617,6 @@ override AiDotNet.NeuralNetworks.Layers.HyperConnectionExpandLayer<T>.SupportsTr
 override AiDotNet.NeuralNetworks.Layers.HyperConnectionExpandLayer<T>.ResetState() -> void
 AiDotNet.NeuralNetworks.Layers.HyperConnectionCollapseLayer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
 AiDotNet.NeuralNetworks.Layers.HyperConnectionExpandLayer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
-
 AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.EnableLayerSensitivityProfiling.get -> bool
 AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.EnableLayerSensitivityProfiling.set -> void
 AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.EnableTwoStageScaleInvariantSte.get -> bool
@@ -28446,6 +28437,29 @@ AiDotNet.Diffusion.Schedulers.DPMSolverSDEScheduler<T>.ScaleModelInput(AiDotNet.
 *REMOVED*AiDotNet.Audio.Features.ChromaOptions.NumOctaves.get -> int
 *REMOVED*AiDotNet.Audio.Features.ChromaOptions.NumOctaves.set -> void
 override AiDotNet.ComputerVision.Segmentation.Common.SegmentationModelBase<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.Clustering.Options.OnlineKMeansOptions<T>.LearningRate.get -> double
+AiDotNet.Clustering.Options.OnlineKMeansOptions<T>.LearningRate.get -> double?
+*REMOVED*AiDotNet.SurvivalAnalysis.CoxProportionalHazards<T>.CoxProportionalHazards(double learningRate = 0.01, int maxIterations = 1000, double tolerance = 1E-06, double l2Penalty = 0, int? seed = null) -> void
+AiDotNet.SurvivalAnalysis.CoxProportionalHazards<T>.CoxProportionalHazards(int maxIterations = 100, double tolerance = 1E-06, double l2Penalty = 0, int? seed = null, AiDotNet.Enums.CoxTieMethod ties = AiDotNet.Enums.CoxTieMethod.Efron) -> void
+AiDotNet.Enums.CoxTieMethod
+AiDotNet.Enums.CoxTieMethod.Breslow = 1 -> AiDotNet.Enums.CoxTieMethod
+AiDotNet.Enums.CoxTieMethod.Efron = 0 -> AiDotNet.Enums.CoxTieMethod
+*REMOVED*AiDotNet.AnomalyDetection.DistanceBased.LDCOFDetector<T>.LDCOFDetector(int numClusters = 8, int numNeighbors = 10, double contamination = 0.1, int randomSeed = 42) -> void
+*REMOVED*AiDotNet.AnomalyDetection.DistanceBased.LDCOFDetector<T>.NumNeighbors.get -> int
+AiDotNet.AnomalyDetection.DistanceBased.LDCOFDetector<T>.Alpha.get -> double
+AiDotNet.AnomalyDetection.DistanceBased.LDCOFDetector<T>.Beta.get -> double
+AiDotNet.AnomalyDetection.DistanceBased.LDCOFDetector<T>.LDCOFDetector(AiDotNet.Models.Options.LDCOFDetectorOptions? options = null) -> void
+AiDotNet.Models.Options.LDCOFDetectorOptions
+AiDotNet.Models.Options.LDCOFDetectorOptions.Alpha.get -> double
+AiDotNet.Models.Options.LDCOFDetectorOptions.Alpha.set -> void
+AiDotNet.Models.Options.LDCOFDetectorOptions.Beta.get -> double
+AiDotNet.Models.Options.LDCOFDetectorOptions.Beta.set -> void
+AiDotNet.Models.Options.LDCOFDetectorOptions.Contamination.get -> double
+AiDotNet.Models.Options.LDCOFDetectorOptions.Contamination.set -> void
+AiDotNet.Models.Options.LDCOFDetectorOptions.LDCOFDetectorOptions() -> void
+AiDotNet.Models.Options.LDCOFDetectorOptions.NumClusters.get -> int
+AiDotNet.Models.Options.LDCOFDetectorOptions.NumClusters.set -> void
+AiDotNet.Models.Options.LDCOFDetectorOptions.Validate() -> void
 *REMOVED*AiDotNet.CurriculumLearning.Schedulers.CompetenceBasedScheduler<T>.CompetenceBasedScheduler(int totalEpochs, T? competenceThreshold = default(T?), AiDotNet.CurriculumLearning.Schedulers.CompetenceMetricType metricType = AiDotNet.CurriculumLearning.Schedulers.CompetenceMetricType.Combined, int patienceEpochs = 5, T? minImprovement = default(T?), T? smoothingFactor = default(T?), T? minFraction = default(T?), T? maxFraction = default(T?), int? totalPhases = null) -> void
 AiDotNet.CurriculumLearning.Schedulers.CompetenceBasedScheduler<T>.CompetenceBasedScheduler(int totalEpochs, T? competenceThreshold = default(T?), AiDotNet.CurriculumLearning.Schedulers.CompetenceMetricType metricType = AiDotNet.CurriculumLearning.Schedulers.CompetenceMetricType.Combined, int patienceEpochs = 5, T? minImprovement = default(T?), T? smoothingFactor = default(T?), double? minFraction = null, double? maxFraction = null, int? totalPhases = null) -> void
 *REMOVED*AiDotNet.CurriculumLearning.Schedulers.CosineScheduler<T>.CosineScheduler(int totalEpochs, T? minFraction = default(T?), T? maxFraction = default(T?)) -> void
@@ -28462,6 +28476,10 @@ AiDotNet.CurriculumLearning.Schedulers.PolynomialScheduler<T>.PolynomialSchedule
 AiDotNet.CurriculumLearning.Schedulers.StepScheduler<T>.StepScheduler(int totalEpochs, int numSteps = 5, double? minFraction = null, double? maxFraction = null) -> void
 *REMOVED*AiDotNet.UncertaintyQuantification.Calibration.TemperatureScaling<T>.Calibrate(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! logits, AiDotNet.Tensors.LinearAlgebra.Vector<int>! labels, double learningRate = 0.01, int maxIterations = 100) -> void
 AiDotNet.UncertaintyQuantification.Calibration.TemperatureScaling<T>.Calibrate(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! logits, AiDotNet.Tensors.LinearAlgebra.Vector<int>! labels, int maxIterations = 100) -> void
+AiDotNet.Models.Options.LinearClassifierOptions<T>.L1Ratio.get -> double
+AiDotNet.Models.Options.LinearClassifierOptions<T>.L1Ratio.set -> void
+override AiDotNet.Models.VectorModel<T>.Deserialize(byte[]! data) -> void
+override AiDotNet.Models.VectorModel<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 *REMOVED*AiDotNet.Agentic.Models.Local.TokenizerGenerationAdapter.TokenizerGenerationAdapter(AiDotNet.Tokenization.Interfaces.ITokenizer! tokenizer) -> void
 AiDotNet.Agentic.Models.Local.TokenizerGenerationAdapter.TokenizerGenerationAdapter(AiDotNet.Tokenization.Interfaces.ITokenizer! tokenizer, System.Collections.Generic.IReadOnlyList<int>? stopTokenIds = null) -> void
 AiDotNet.Agentic.Models.Local.TokenizerGenerationAdapter.StopTokenIds.get -> System.Collections.Generic.IReadOnlyList<int>!
@@ -28470,6 +28488,8 @@ AiDotNet.Agentic.Models.Local.LocalEngineOptions.StopTokenIds.get -> System.Coll
 AiDotNet.Agentic.Models.Local.LocalEngineOptions.StopTokenIds.set -> void
 AiDotNet.Agentic.Models.Local.LocalEngineOptions.Validate() -> void
 AiDotNet.ModelLoading.Pretrained.HuggingFaceConfig.EosTokenIds.get -> System.Collections.Generic.IReadOnlyList<int>!
+AiDotNet.Models.Options.GeneticAlgorithmOptimizerOptions<T, TInput, TOutput>.MaxGenerationsWithoutImprovement.get -> int
+AiDotNet.Models.Options.GeneticAlgorithmOptimizerOptions<T, TInput, TOutput>.MaxGenerationsWithoutImprovement.set -> void
 *REMOVED*AiDotNet.ComputerVision.Detection.ObjectDetection.YOLO.YoloStagedBackboneBase<T>.YoloStagedBackboneBase(string! name, int inChannels) -> void
 AiDotNet.ComputerVision.Detection.ObjectDetection.YOLO.YoloStagedBackboneBase<T>.YoloStagedBackboneBase(string! name, AiDotNet.ComputerVision.Detection.Backbones.YoloBackboneOptions! options) -> void
 override AiDotNet.ComputerVision.VisionTaskModelBase<T>.Deserialize(byte[]! data) -> void

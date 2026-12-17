@@ -169,7 +169,9 @@ public partial class UnobservedComponentsModel<T, TInput, TOutput> : TimeSeriesM
     /// rules that tell the model how each component should normally behave over time
     /// if no new information is observed.
     /// </remarks>
-    [AiDotNet.Attributes.TrainableParameter]
+    // Fitted structure sized by the data, persisted like _observationModel: as a trainable parameter it was left
+    // out of the serialized state, so a restored model could not Forecast (issue #2969).
+    [Buffer]
     private Matrix<T> _stateTransition;
 
     /// <summary>
@@ -195,7 +197,9 @@ public partial class UnobservedComponentsModel<T, TInput, TOutput> : TimeSeriesM
     /// the components, making it more responsive to new data but potentially
     /// less smooth.
     /// </remarks>
-    [AiDotNet.Attributes.TrainableParameter]
+    // Fitted structure sized by the data, persisted like _observationModel: as a trainable parameter it was left
+    // out of the serialized state, so a restored model could not Forecast (issue #2969).
+    [Buffer]
     private Matrix<T> _processNoise;
 
     /// <summary>

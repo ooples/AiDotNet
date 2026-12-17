@@ -156,6 +156,7 @@ public partial class GeneticAlgorithmOptimizer<T, TInput, TOutput> : OptimizerBa
         var geneticParams = _geneticAlgorithm.GetGeneticParameters();
         geneticParams.PopulationSize = _geneticOptions.PopulationSize;
         geneticParams.MaxGenerations = _geneticOptions.MaxGenerations;
+        geneticParams.MaxGenerationsWithoutImprovement = _geneticOptions.MaxGenerationsWithoutImprovement;
         geneticParams.CrossoverRate = Convert.ToDouble(_currentCrossoverRate);
         geneticParams.MutationRate = Convert.ToDouble(_currentMutationRate);
 
