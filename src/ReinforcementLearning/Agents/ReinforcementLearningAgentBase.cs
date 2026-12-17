@@ -306,6 +306,57 @@ public abstract partial class ReinforcementLearningAgentBase<T> : IRLAgent<T>, I
     }
 
     /// <summary>
+    /// One minibatch Q-learning step on <paramref name="qNetwork"/>: the configured loss between the online Q-value of each
+    /// transition's taken action and its TD target, averaged over the batch, then one step of the network's optimizer.
+    /// </summary>
+    /// <param name="qNetwork">The online Q-network, mapping [batch, stateSize] states to [batch, actionCount] Q-values.</param>
+    /// <param name="states">The sampled states, [batch, stateSize].</param>
+    /// <param name="takenActions">The action index each transition took.</param>
+    /// <param name="tdTargets">The TD target of each transition, computed before the step.</param>
+    /// <param name="actionCount">The number of actions (the Q-network's output width).</param>
+    /// <param name="loss">The TD loss (squared error by default; Huber for the error clipping of Mnih et al. 2015).</param>
+    /// <returns>The batch loss before the step.</returns>
+    /// <remarks>
+    /// This is the update of DQN (Mnih et al. 2015), Double DQN (van Hasselt et al. 2016) and Dueling DQN (Wang et al.
+    /// 2016): the loss is taken on Q(s, a) for the action taken only. Regressing all actionCount outputs onto a target
+    /// that copies the untaken actions' current values gives the same direction but averages over batch x actionCount
+    /// entries, so the reported loss and the gradient were both divided by actionCount.
+    /// </remarks>
+    private protected T TrainOnTakenActions(INeuralNetwork<T> qNetwork, Tensor<T> states, IReadOnlyList<int> takenActions,
+        Vector<T> tdTargets, int actionCount, ILossFunction<T> loss)
+    {
+        if (qNetwork is null) throw new ArgumentNullException(nameof(qNetwork));
+        if (loss is null) throw new ArgumentNullException(nameof(loss));
+        var network = qNetwork as NeuralNetworkBase<T>
+            ?? throw new ArgumentException($"The Q-network must derive from NeuralNetworkBase<T> to train on a custom loss; got {qNetwork.GetType().Name}.", nameof(qNetwork));
+        var mask = TakenActionMask(takenActions, actionCount);
+        var targets = Tensor<T>.FromVector(tdTargets);
+        return network.TrainWithCustomLoss(states, q => loss.ComputeTapeLoss(TakenActionValues(q, mask), targets));
+    }
+
+    /// <summary>
+    /// The loss between the Q-values of the taken actions and their TD targets, and its gradient with respect to each
+    /// taken Q-value, for a network that runs its own backward pass (the dueling network): the gradient of
+    /// transition i is <c>gradient[i]</c> at its taken action and 0 at every other action.
+    /// </summary>
+    private protected static (T Loss, Vector<T> Gradient) TakenActionLoss(Vector<T> takenQValues, Vector<T> tdTargets, ILossFunction<T> loss)
+    {
+        if (loss is null) throw new ArgumentNullException(nameof(loss));
+        return (loss.CalculateLoss(takenQValues, tdTargets), loss.ComputeGradient(takenQValues, tdTargets));
+    }
+
+    /// <summary>A [batch, actionCount] one-hot mask of the taken actions.</summary>
+    private protected static Tensor<T> TakenActionMask(IReadOnlyList<int> takenActions, int actionCount)
+    {
+        if (takenActions is null) throw new ArgumentNullException(nameof(takenActions));
+        return RLTensorOps.Batch(takenActions.Select(action => RLTensorOps.OneHot<T>(actionCount, action)), actionCount);
+    }
+
+    /// <summary>Q(s, a) of the taken action in each row of <paramref name="qValues"/> ([batch, actionCount]), as [batch].</summary>
+    private protected static Tensor<T> TakenActionValues(Tensor<T> qValues, Tensor<T> takenActionMask) =>
+        AiDotNetEngine.Current.ReduceSum(AiDotNetEngine.Current.TensorMultiply(qValues, takenActionMask), new[] { 1 }, keepDims: false);
+
+    /// <summary>
     /// Gets the default loss function for this agent.
     /// </summary>
     public virtual ILossFunction<T> DefaultLossFunction => LossFunction;
