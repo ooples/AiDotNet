@@ -1,0 +1,155 @@
+{
+ "transformers": "5.27.1",
+ "tokenizers": {
+  "Qwen/Qwen2-Audio-7B-Instruct": [
+   {
+    "text": "Describe the mood of this jazz recording.",
+    "input_ids": [
+     74785,
+     279,
+     19671,
+     315,
+     419,
+     33897,
+     14633,
+     13
+    ]
+   },
+   {
+    "text": "Is there a dog barking in this clip?",
+    "input_ids": [
+     3872,
+     1052,
+     264,
+     5562,
+     293,
+     33452,
+     304,
+     419,
+     12327,
+     30
+    ]
+   },
+   {
+    "text": "What instrument plays the melody? Answer in one word: 例えば piano.",
+    "input_ids": [
+     3838,
+     14141,
+     11088,
+     279,
+     61584,
+     30,
+     21806,
+     304,
+     825,
+     3409,
+     25,
+     220,
+     136175,
+     26278,
+     13
+    ]
+   }
+  ],
+  "Qwen/Qwen2.5-3B": [
+   {
+    "text": "Describe the mood of this jazz recording.",
+    "input_ids": [
+     74785,
+     279,
+     19671,
+     315,
+     419,
+     33897,
+     14633,
+     13
+    ]
+   },
+   {
+    "text": "Is there a dog barking in this clip?",
+    "input_ids": [
+     3872,
+     1052,
+     264,
+     5562,
+     293,
+     33452,
+     304,
+     419,
+     12327,
+     30
+    ]
+   },
+   {
+    "text": "What instrument plays the melody? Answer in one word: 例えば piano.",
+    "input_ids": [
+     3838,
+     14141,
+     11088,
+     279,
+     61584,
+     30,
+     21806,
+     304,
+     825,
+     3409,
+     25,
+     220,
+     136175,
+     26278,
+     13
+    ]
+   }
+  ],
+  "Qwen/Qwen2.5-7B": [
+   {
+    "text": "Describe the mood of this jazz recording.",
+    "input_ids": [
+     74785,
+     279,
+     19671,
+     315,
+     419,
+     33897,
+     14633,
+     13
+    ]
+   },
+   {
+    "text": "Is there a dog barking in this clip?",
+    "input_ids": [
+     3872,
+     1052,
+     264,
+     5562,
+     293,
+     33452,
+     304,
+     419,
+     12327,
+     30
+    ]
+   },
+   {
+    "text": "What instrument plays the melody? Answer in one word: 例えば piano.",
+    "input_ids": [
+     3838,
+     14141,
+     11088,
+     279,
+     61584,
+     30,
+     21806,
+     304,
+     825,
+     3409,
+     25,
+     220,
+     136175,
+     26278,
+     13
+    ]
+   }
+  ]
+ }
+}
