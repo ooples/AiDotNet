@@ -527,31 +527,31 @@ internal sealed class SoftSplatNetwork<T> : LazyWeightModule<T>
     /// <summary>The joint per-sample mean and (population) standard deviation of both frames [N, 3, H, W].</summary>
     internal static (Tensor<T> Mean, Tensor<T> Std) Statistics(Tensor<T> one, Tensor<T> two)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
         int n = one.Shape[0], per = one.Length / n;
-        var a = one.ToArray();
-        var b = two.ToArray();
-        var mean = new Tensor<T>(new[] { n, 1, 1, 1 });
-        var std = new Tensor<T>(new[] { n, 1, 1, 1 });
+        var a = ConversionsHelper.ToDoubles<T>(one.ToArray());
+        var b = ConversionsHelper.ToDoubles<T>(two.ToArray());
+        var mean = new double[n];
+        var std = new double[n];
         for (int s = 0; s < n; s++)
         {
             double meanA = 0, meanB = 0;
-            for (int i = 0; i < per; i++) { meanA += ops.ToDouble(a[s * per + i]); meanB += ops.ToDouble(b[s * per + i]); }
+            for (int i = 0; i < per; i++) { meanA += a[s * per + i]; meanB += b[s * per + i]; }
             meanA /= per;
             meanB /= per;
             double joint = (meanA + meanB) / 2, varA = 0, varB = 0;
             for (int i = 0; i < per; i++)
             {
-                double da = ops.ToDouble(a[s * per + i]) - meanA, db = ops.ToDouble(b[s * per + i]) - meanB;
+                double da = a[s * per + i] - meanA, db = b[s * per + i] - meanB;
                 varA += da * da;
                 varB += db * db;
             }
             varA /= per;
             varB /= per;
-            mean[s] = ops.FromDouble(joint);
-            std[s] = ops.FromDouble(Math.Sqrt((varA + (joint - meanA) * (joint - meanA) + varB + (joint - meanB) * (joint - meanB)) / 2));
+            mean[s] = joint;
+            std[s] = Math.Sqrt((varA + (joint - meanA) * (joint - meanA) + varB + (joint - meanB) * (joint - meanB)) / 2);
         }
-        return (mean, std);
+        var statShape = new[] { n, 1, 1, 1 };
+        return (new Tensor<T>(ConversionsHelper.FromDoubles<T>(mean), statShape), new Tensor<T>(ConversionsHelper.FromDoubles<T>(std), statShape));
     }
 
     // Both frames minus the joint mean over the standard deviation plus 1e-7.
