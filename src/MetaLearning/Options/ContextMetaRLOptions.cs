@@ -60,17 +60,14 @@ public class ContextMetaRLOptions<T, TInput, TOutput> : ModelOptions, IMetaLearn
     /// <summary>Episodic data loader that supplies the meta-training tasks; null when tasks are passed to training directly.</summary>
     public IEpisodicDataLoader<T, TInput, TOutput>? DataLoader { get; set; }
 
-    /// <summary>Dimensionality of the context embedding. Default: 32.</summary>
+    /// <summary>
+    /// Hidden size of the GRU that reads the support set; its final state is the task context. Default: 32.
+    /// </summary>
+    /// <remarks>
+    /// NumAttentionHeads, ModulationStrength and AttentionTemperature were removed with the RL² rewrite (#2979): the
+    /// context is the recurrent state, not an attention-weighted gradient summary that scaled the backbone.
+    /// </remarks>
     public int ContextDim { get; set; } = 32;
-
-    /// <summary>Number of attention heads for context aggregation. Default: 4.</summary>
-    public int NumAttentionHeads { get; set; } = 4;
-
-    /// <summary>Modulation strength for context-conditioned parameter adjustment. Default: 0.1.</summary>
-    public double ModulationStrength { get; set; } = 0.1;
-
-    /// <summary>Attention temperature for softmax. Default: 1.0.</summary>
-    public double AttentionTemperature { get; set; } = 1.0;
 
     /// <summary>Creates options for meta-learning <paramref name="metaModel"/>, with the default settings.</summary>
     /// <param name="metaModel">The model whose parameters are meta-learned.</param>
@@ -84,9 +81,7 @@ public class ContextMetaRLOptions<T, TInput, TOutput> : ModelOptions, IMetaLearn
         OuterLearningRate > 0 &&
         AdaptationSteps > 0 &&
         MetaBatchSize > 0 &&
-        ContextDim > 0 &&
-        NumAttentionHeads > 0 &&
-        AttentionTemperature > 0;
+        ContextDim > 0;
     /// <inheritdoc/>
     public IMetaLearnerOptions<T> Clone() => new ContextMetaRLOptions<T, TInput, TOutput>(MetaModel)
     {
@@ -96,7 +91,6 @@ public class ContextMetaRLOptions<T, TInput, TOutput> : ModelOptions, IMetaLearn
         GradientClipThreshold = GradientClipThreshold, RandomSeed = RandomSeed, EvaluationTasks = EvaluationTasks,
         EvaluationFrequency = EvaluationFrequency, EnableCheckpointing = EnableCheckpointing,
         CheckpointFrequency = CheckpointFrequency, UseFirstOrder = UseFirstOrder,
-        ContextDim = ContextDim, NumAttentionHeads = NumAttentionHeads,
-        ModulationStrength = ModulationStrength, AttentionTemperature = AttentionTemperature
+        ContextDim = ContextDim
     };
 }
