@@ -86,22 +86,21 @@ internal static class SeedVrRope
     /// <summary>The cosines and sines [1, t·h·w, headDim] of a (t, h, w) window, in that token order.</summary>
     internal static (Tensor<T> Cos, Tensor<T> Sin) Build<T>(int headDim, int t, int h, int w)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
         int axisDim = headDim / 2 / 3, frequencies = axisDim / 2;
         var freqs = new double[frequencies];
         for (int j = 0; j < frequencies; j++)
             freqs[j] = (frequencies == 1 ? 1.0 : 1.0 + j * (128.0 - 1.0) / (frequencies - 1)) * Math.PI;
         static double Position(int i, int n) => n == 1 ? -1.0 : -1.0 + 2.0 * i / (n - 1);
         int tokens = t * h * w;
-        var cos = new Tensor<T>(new[] { 1, tokens, headDim });
-        var sin = new Tensor<T>(new[] { 1, tokens, headDim });
+        var cos = new double[tokens * headDim];
+        var sin = new double[tokens * headDim];
         for (int it = 0; it < t; it++)
             for (int ih = 0; ih < h; ih++)
                 for (int iw = 0; iw < w; iw++)
                 {
                     int row = ((it * h + ih) * w + iw) * headDim;
                     var positions = new[] { Position(it, t), Position(ih, h), Position(iw, w) };
-                    for (int d = 0; d < headDim; d++) cos[row + d] = ops.One;
+                    cos.AsSpan(row, headDim).Fill(1.0);
                     for (int axis = 0; axis < 3; axis++)
                         for (int j = 0; j < frequencies; j++)
                         {
@@ -109,12 +108,13 @@ internal static class SeedVrRope
                             int at = row + 2 * (axis * frequencies + j);
                             for (int r = 0; r < 2; r++)
                             {
-                                cos[at + r] = ops.FromDouble(Math.Cos(angle));
-                                sin[at + r] = ops.FromDouble(Math.Sin(angle));
+                                cos[at + r] = Math.Cos(angle);
+                                sin[at + r] = Math.Sin(angle);
                             }
                         }
                 }
-        return (cos, sin);
+        var shape = new[] { 1, tokens, headDim };
+        return (new Tensor<T>(ConversionsHelper.FromDoubles<T>(cos), shape), new Tensor<T>(ConversionsHelper.FromDoubles<T>(sin), shape));
     }
 }
 

@@ -78,7 +78,6 @@ internal sealed class SpectralNormUNetDiscriminator<T>
     /// </summary>
     private Tensor<T> NormalizedKernel(IEngine engine, IReadOnlyList<ILayer<T>> layers, int i, bool training)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
         var kernel = ((ConvolutionalLayer<T>)layers[_normalized[i]]).KernelsForFolding;
         int rows = kernel.Shape[0], cols = kernel.Length / rows;
         var w = kernel.Data.Span;
@@ -86,25 +85,24 @@ internal sealed class SpectralNormUNetDiscriminator<T>
         var v = _v[i];
         if (training)
         {
+            var weights = ConversionsHelper.ToDoubles<T>(w.Slice(0, rows * cols));
             for (int c = 0; c < cols; c++)
             {
                 double s = 0;
-                for (int r = 0; r < rows; r++) s += ops.ToDouble(w[r * cols + c]) * u[r];
+                for (int r = 0; r < rows; r++) s += weights[r * cols + c] * u[r];
                 v[c] = s;
             }
             Normalize(v);
             for (int r = 0; r < rows; r++)
             {
                 double s = 0;
-                for (int c = 0; c < cols; c++) s += ops.ToDouble(w[r * cols + c]) * v[c];
+                for (int c = 0; c < cols; c++) s += weights[r * cols + c] * v[c];
                 u[r] = s;
             }
             Normalize(u);
         }
-        var uTensor = new Tensor<T>(new[] { rows });
-        var vTensor = new Tensor<T>(new[] { 1, cols });
-        for (int r = 0; r < rows; r++) uTensor[r] = ops.FromDouble(u[r]);
-        for (int c = 0; c < cols; c++) vTensor[c] = ops.FromDouble(v[c]);
+        var uTensor = new Tensor<T>(ConversionsHelper.FromDoubles<T>(u.AsSpan(0, rows).ToArray()), new[] { rows });
+        var vTensor = new Tensor<T>(ConversionsHelper.FromDoubles<T>(v.AsSpan(0, cols).ToArray()), new[] { 1, cols });
         var matrix = engine.Reshape(kernel, new[] { rows, cols });
         var wv = engine.ReduceSum(engine.TensorMultiply(matrix, vTensor), new[] { 1 }, false);
         var sigma = engine.ReduceSum(engine.TensorMultiply(wv, uTensor), new[] { 0 }, false);

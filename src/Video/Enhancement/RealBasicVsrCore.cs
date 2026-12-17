@@ -168,11 +168,14 @@ internal sealed class ParameterAverage<T>
     internal Vector<T>? ToVector()
     {
         if (_average is null) return _restored;
-        var flat = new Vector<T>(_average.Sum(a => a.Length));
+        var flat = new T[_average.Sum(a => a.Length)];
         int offset = 0;
         foreach (var block in _average)
-            for (int i = 0; i < block.Length; i++) flat[offset++] = block[i];
-        return flat;
+        {
+            Array.Copy(block, 0, flat, offset, block.Length);
+            offset += block.Length;
+        }
+        return new Vector<T>(flat);
     }
 
     /// <summary>
@@ -191,11 +194,13 @@ internal sealed class ParameterAverage<T>
         _restored = null;
         if (parameters.Sum(p => p.Length) != flat.Length) return;
         _average = new List<T[]>(parameters.Count);
+        var flatValues = flat.ToArray();
         int offset = 0;
         foreach (var p in parameters)
         {
             var block = new T[p.Length];
-            for (int i = 0; i < block.Length; i++) block[i] = flat[offset++];
+            Array.Copy(flatValues, offset, block, 0, block.Length);
+            offset += block.Length;
             _average.Add(block);
         }
     }
@@ -203,7 +208,6 @@ internal sealed class ParameterAverage<T>
     internal void Update(IReadOnlyList<Tensor<T>> parameters)
     {
         Split(parameters);
-        var ops = MathHelper.GetNumericOperations<T>();
         if (_average is null || _average.Count != parameters.Count)
         {
             _average = parameters.Select(p => p.ToArray()).ToList();
@@ -211,10 +215,11 @@ internal sealed class ParameterAverage<T>
         }
         for (int k = 0; k < parameters.Count; k++)
         {
-            var current = parameters[k].Data.Span;
             var average = _average[k];
-            for (int i = 0; i < average.Length; i++)
-                average[i] = ops.FromDouble((1 - _momentum) * ops.ToDouble(average[i]) + _momentum * ops.ToDouble(current[i]));
+            var current = ConversionsHelper.ToDoubles<T>(parameters[k].Data.Span.Slice(0, average.Length));
+            var blended = ConversionsHelper.ToDoubles<T>(average);
+            for (int i = 0; i < blended.Length; i++) blended[i] = (1 - _momentum) * blended[i] + _momentum * current[i];
+            ConversionsHelper.FromDoubles<T>(blended, average);
         }
     }
 
