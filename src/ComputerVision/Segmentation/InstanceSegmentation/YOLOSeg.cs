@@ -130,21 +130,16 @@ public partial class YOLOSeg<T> : InstanceSegmenterBase<T>
                 continue;
 
             // Get RoI features for coefficient prediction
-            var roiFeatures = ExtractRoIFeatures(neckFeatures[0], box);
+            var roiFeatures = ExtractRoIFeatures(neckFeatures[0], box, imageHeight, imageWidth);
             var flatFeatures = Flatten(roiFeatures);
 
             // Predict mask coefficients
+            // Raw, signed coefficients: the mask is sigmoid(sum_k c_k P_k) (ultralytics process_mask), so a
+            // coefficient may subtract a prototype. Squashing them into (0, 1) first would forbid that.
             var coefficients = _coeffHead.Forward(flatFeatures);
-            ApplySigmoid(coefficients);
 
             // Assemble mask from prototypes
-            var coefVector = new Tensor<T>(new[] { _numPrototypes });
-            for (int p = 0; p < _numPrototypes; p++)
-            {
-                coefVector[p] = coefficients[0, p];
-            }
-
-            var mask = _protoHead.AssembleMask(prototypes, coefVector);
+            var mask = AssembleInstanceMask(prototypes, coefficients);
 
             // Crop mask to bounding box and resize to image size
             var croppedMask = CropMaskToBoxProto(mask, box, protoH, protoW, imageHeight, imageWidth);
@@ -169,6 +164,13 @@ public partial class YOLOSeg<T> : InstanceSegmenterBase<T>
         };
     }
 
+    /// <summary>
+    /// The instance mask <c>sigmoid(sum_k c_k P_k)</c> from the raw coefficient row <c>[1, K]</c> (ultralytics
+    /// <c>process_mask</c>). The coefficients are used as predicted, signed, with no activation of their own.
+    /// </summary>
+    internal Tensor<T> AssembleInstanceMask(Tensor<T> prototypes, Tensor<T> coefficients)
+        => _protoHead.AssembleMask(prototypes, Engine.Reshape(coefficients, new[] { _numPrototypes }));
+
     private (List<BoundingBox<T>> boxes, List<double> scores, List<int> labels) DetectObjects(
         List<Tensor<T>> neckFeatures, int imageHeight, int imageWidth)
     {
@@ -178,64 +180,26 @@ public partial class YOLOSeg<T> : InstanceSegmenterBase<T>
 
         // Forward all features through detection head
         var allPreds = _detectionHead.Forward(neckFeatures);
+        int levels = Math.Min(neckFeatures.Count, allPreds.Count);
+        var levelPreds = allPreds.Take(levels).ToList();
+        var levelStrides = Enumerable.Range(0, levels).Select(l => strides[Math.Min(l, strides.Length - 1)]).ToArray();
 
-        for (int level = 0; level < Math.Min(neckFeatures.Count, allPreds.Count); level++)
+        // Decode with the head's own (tx, ty, tw, th, obj, cls...) layout over every anchor, exactly as
+        // YOLOHead.DecodeOutputs does for the detectors; Segment handles one image, so take batch item 0.
+        var decoded = _detectionHead.DecodeOutputs(levelPreds, levelStrides, imageHeight, imageWidth);
+        double threshold = NumOps.ToDouble(Options.ConfidenceThreshold);
+        if (decoded.Count > 0)
         {
-            var feat = neckFeatures[level];
-            var rawPreds = allPreds[level];
-            int featH = feat.Shape[2];
-            int featW = feat.Shape[3];
-            int stride = strides[Math.Min(level, strides.Length - 1)];
-
-            // Decode predictions
-            for (int y = 0; y < featH; y++)
+            var (boxes, scores, classIds) = decoded[0];
+            var typedBoxes = new T[boxes.Length];
+            NumOps.FromFloatSpan(boxes, typedBoxes);
+            for (int k = 0; k < scores.Length; k++)
             {
-                for (int x = 0; x < featW; x++)
-                {
-                    // Get objectness and class scores
-                    double objectness = Sigmoid(GetTensorValue(rawPreds, 0, y, x));
-
-                    if (objectness < 0.3)
-                        continue;
-
-                    // Find best class
-                    int bestClass = 0;
-                    double bestScore = 0;
-                    for (int c = 0; c < Options.NumClasses; c++)
-                    {
-                        double classProb = Sigmoid(GetTensorValue(rawPreds, 5 + c, y, x));
-                        double score = objectness * classProb;
-                        if (score > bestScore)
-                        {
-                            bestScore = score;
-                            bestClass = c;
-                        }
-                    }
-
-                    if (bestScore < NumOps.ToDouble(Options.ConfidenceThreshold))
-                        continue;
-
-                    // Decode box
-                    double cx = (x + Sigmoid(GetTensorValue(rawPreds, 1, y, x))) * stride;
-                    double cy = (y + Sigmoid(GetTensorValue(rawPreds, 2, y, x))) * stride;
-                    double w = Math.Exp(GetTensorValue(rawPreds, 3, y, x)) * stride;
-                    double h = Math.Exp(GetTensorValue(rawPreds, 4, y, x)) * stride;
-
-                    double x1 = MathHelper.Clamp(cx - w / 2, 0, imageWidth);
-                    double y1 = MathHelper.Clamp(cy - h / 2, 0, imageHeight);
-                    double x2 = MathHelper.Clamp(cx + w / 2, 0, imageWidth);
-                    double y2 = MathHelper.Clamp(cy + h / 2, 0, imageHeight);
-
-                    if (x2 > x1 && y2 > y1)
-                    {
-                        var box = new BoundingBox<T>(
-                            NumOps.FromDouble(x1), NumOps.FromDouble(y1),
-                            NumOps.FromDouble(x2), NumOps.FromDouble(y2),
-                            BoundingBoxFormat.XYXY);
-
-                        allBoxes.Add((box, bestScore, bestClass));
-                    }
-                }
+                if (scores[k] < threshold) continue;
+                var box = new BoundingBox<T>(
+                    typedBoxes[4 * k], typedBoxes[4 * k + 1], typedBoxes[4 * k + 2], typedBoxes[4 * k + 3],
+                    BoundingBoxFormat.XYXY);
+                allBoxes.Add((box, scores[k], classIds[k]));
             }
         }
 
@@ -293,16 +257,17 @@ public partial class YOLOSeg<T> : InstanceSegmenterBase<T>
         return union > 0 ? intersection / union : 0;
     }
 
-    private Tensor<T> ExtractRoIFeatures(Tensor<T> features, BoundingBox<T> box)
+    internal Tensor<T> ExtractRoIFeatures(Tensor<T> features, BoundingBox<T> box, int imageHeight, int imageWidth)
     {
         int channels = features.Shape[1];
         int featH = features.Shape[2];
         int featW = features.Shape[3];
         int poolSize = 5;
 
-        // Map box to feature space
-        double scaleH = (double)featH / Options.InputSize[0];
-        double scaleW = (double)featW / Options.InputSize[1];
+        // Map box to feature space. The boxes are in the pixels of the image Segment was given (it does not resize),
+        // so scale by that image's size, not by Options.InputSize.
+        double scaleH = (double)featH / imageHeight;
+        double scaleW = (double)featW / imageWidth;
 
         double x1 = NumOps.ToDouble(box.X1) * scaleW;
         double y1 = NumOps.ToDouble(box.Y1) * scaleH;
@@ -387,33 +352,6 @@ public partial class YOLOSeg<T> : InstanceSegmenterBase<T>
         {
             source.Slice(h * boxW, boxW).CopyTo(destination.Slice(((y1 + h) * stride) + x1, boxW));
         }
-    }
-
-    private double GetTensorValue(Tensor<T> tensor, int channel, int y, int x)
-    {
-        // Handle different tensor shapes
-        if (tensor.Shape.Length == 4)
-        {
-            // [batch, channels, height, width]
-            if (channel < tensor.Shape[1] && y < tensor.Shape[2] && x < tensor.Shape[3])
-            {
-                return NumOps.ToDouble(tensor[0, channel, y, x]);
-            }
-        }
-        else if (tensor.Shape.Length == 3)
-        {
-            // [channels, height, width]
-            if (channel < tensor.Shape[0] && y < tensor.Shape[1] && x < tensor.Shape[2])
-            {
-                return NumOps.ToDouble(tensor[channel, y, x]);
-            }
-        }
-        return 0;
-    }
-
-    private static double Sigmoid(double x)
-    {
-        return 1.0 / (1.0 + Math.Exp(-x));
     }
 
     /// <inheritdoc/>

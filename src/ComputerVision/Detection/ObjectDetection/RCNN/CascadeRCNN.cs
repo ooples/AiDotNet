@@ -64,7 +64,6 @@ public partial class CascadeRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingM
     private readonly int _roiOutputSize;
     private readonly int _numStages;
     private readonly double[] _iouThresholds;
-    private readonly NMS<T> _nms;
 
     /// <inheritdoc/>
     public override string Name => $"Cascade-RCNN-{Options.Size}";
@@ -102,7 +101,6 @@ public partial class CascadeRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingM
             _stages.Add(new CascadeStage<T>(roiFeatureSize, 1024, options.NumClasses + 1));
         }
 
-        _nms = new NMS<T>();
         _detectionLoss = new AiDotNet.ComputerVision.Detection.Losses.TwoStageDetectionLoss<T>(options.NumClasses, numStages,
             options.TwoStageLoss ?? ReferenceLossOptions(numStages));
     }
@@ -442,7 +440,7 @@ public partial class CascadeRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingM
         }
 
         // Apply NMS
-        var nmsResults = _nms.Apply(candidateDetections, nmsThreshold);
+        var nmsResults = ApplyNms(candidateDetections, nmsThreshold);
 
         if (nmsResults.Count > Options.MaxDetections)
         {

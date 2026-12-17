@@ -63,7 +63,6 @@ public partial class FasterRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingMo
     private readonly Dense<T> _fcClassifier;
     private readonly Dense<T> _fcBoxRegressor;
     private readonly int _roiOutputSize;
-    private readonly NMS<T> _nms;
 
     /// <inheritdoc/>
     public override string Name => $"Faster-RCNN-{Options.Size}";
@@ -114,7 +113,6 @@ public partial class FasterRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingMo
         _fcClassifier = new Dense<T>(BoxHeadWidth, options.NumClasses + 1); // +1 for background
         _fcBoxRegressor = new Dense<T>(BoxHeadWidth, (options.NumClasses + 1) * 4);
 
-        _nms = new NMS<T>();
         _detectionLoss = new AiDotNet.ComputerVision.Detection.Losses.TwoStageDetectionLoss<T>(options.NumClasses, 1,
             options.TwoStageLoss ?? new AiDotNet.ComputerVision.Detection.Losses.TwoStageDetectionLossOptions());
     }
@@ -500,7 +498,7 @@ public partial class FasterRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingMo
         }
 
         // Apply NMS
-        var nmsResults = _nms.Apply(candidateDetections, nmsThreshold);
+        var nmsResults = ApplyNms(candidateDetections, nmsThreshold);
 
         // Limit to max detections
         if (nmsResults.Count > Options.MaxDetections)

@@ -28491,3 +28491,5 @@ AiDotNet.Models.Options.PointNetOptions.FeatureTransformRegularizationWeight.set
 override AiDotNet.ComputerVision.Segmentation.PointCloud.Concerto<T>.GetClassMap(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.ComputerVision.Segmentation.PointCloud.Concerto<T>.GetProbabilityMap(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.ComputerVision.Segmentation.PointCloud.Concerto<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.AgnosticNms.get -> bool
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.AgnosticNms.set -> void

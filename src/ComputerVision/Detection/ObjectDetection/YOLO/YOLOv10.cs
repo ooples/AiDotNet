@@ -55,7 +55,6 @@ public partial class YOLOv10<T> : ObjectDetectorBase<T>, IDetectionTrainingModel
     private bool _auxHeadShapesResolved;
     private readonly int[] _strides;
     private readonly bool _useNmsFree;
-    private readonly NMS<T> _nms;
 
     /// <inheritdoc/>
     public override string Name => $"YOLOv10-{Options.Size}";
@@ -75,17 +74,16 @@ public partial class YOLOv10<T> : ObjectDetectorBase<T>, IDetectionTrainingModel
 
         // Main detection head (one-to-one assignment), reading each level at its own width.
         var neckChannels = Neck.LevelChannels.ToArray();
-        _head = new YOLOv8Head<T>(neckChannels, options.NumClasses);
+        _head = new YOLOv8Head<T>(neckChannels, options.NumClasses, depthwiseClassBranch: true);
 
         // One-to-many head (Wang et al. 2024, dual label assignments): it supplies the rich supervision
         // during training and is discarded at inference. It must exist whenever the model can be trained;
         // it used to be built only when training mode was already on at construction, which it never is.
-        _auxHead = new YOLOv8Head<T>(neckChannels, options.NumClasses);
+        _auxHead = new YOLOv8Head<T>(neckChannels, options.NumClasses, depthwiseClassBranch: true);
 
         _strides = Backbone.Strides.ToArray();
         _detectionLoss = new AiDotNet.ComputerVision.Detection.Losses.TaskAlignedDetectionLoss<T>(options.NumClasses,
             _head.RegMax, options.TaskAlignedLoss ?? new AiDotNet.ComputerVision.Detection.Losses.TaskAlignedLossOptions());
-        _nms = new NMS<T>();
     }
 
     /// <summary>Trains both heads with YOLOv10's consistent dual assignments.</summary>
@@ -255,12 +253,12 @@ public partial class YOLOv10<T> : ObjectDetectorBase<T>, IDetectionTrainingModel
         if (_useNmsFree)
         {
             // NMS-free: select top-K detections per class directly
-            results = SelectTopKPerClass(candidateDetections, Options.MaxDetections);
+            results = SelectGlobalTopK(candidateDetections, Options.MaxDetections);
         }
         else
         {
             // Fall back to standard NMS
-            results = _nms.Apply(candidateDetections, nmsThreshold);
+            results = ApplyNms(candidateDetections, nmsThreshold);
         }
 
         // Limit to max detections
@@ -273,38 +271,23 @@ public partial class YOLOv10<T> : ObjectDetectorBase<T>, IDetectionTrainingModel
     }
 
     /// <summary>
-    /// Selects top-K detections per class without NMS (for NMS-free inference).
+    /// NMS-free selection: the global top-<paramref name="maxTotal"/> candidates by score over every anchor and class,
+    /// as YOLOv10's <c>v10postprocess</c> does. No per-class quota is applied, so a crowd of one class is not cut
+    /// short by a few stray detections of other classes.
     /// </summary>
-    private List<Detection<T>> SelectTopKPerClass(List<Detection<T>> detections, int maxTotal)
+    internal List<Detection<T>> SelectGlobalTopK(List<Detection<T>> detections, int maxTotal)
     {
-        // Group by class
-        var byClass = detections
-            .GroupBy(d => d.ClassId)
-            .ToDictionary(g => g.Key, g => g.ToList());
+        return detections
+            .OrderByDescending(d => NumOps.ToDouble(d.Confidence))
+            .Take(Math.Max(0, maxTotal))
+            .ToList();
+    }
 
-        int perClassLimit = Math.Max(1, maxTotal / Math.Max(1, byClass.Count));
-
-        var selected = new List<Detection<T>>();
-
-        foreach (var kvp in byClass)
-        {
-            var classDetections = kvp.Value;
-            var sorted = classDetections
-                .OrderByDescending(d => NumOps.ToDouble(d.Confidence))
-                .Take(perClassLimit);
-
-            foreach (var detection in sorted)
-            {
-                selected.Add(detection);
-                if (selected.Count >= maxTotal)
-                {
-                    return selected;
-                }
-            }
-        }
-
-        // Sort final results by confidence
-        return selected.OrderByDescending(d => NumOps.ToDouble(d.Confidence)).ToList();
+    /// <inheritdoc/>
+    private protected override void SetHeadTrainingMode(bool training)
+    {
+        _head.SetTrainingMode(training);
+        _auxHead.SetTrainingMode(training);
     }
 
     /// <inheritdoc/>
@@ -329,7 +312,7 @@ public partial class YOLOv10<T> : ObjectDetectorBase<T>, IDetectionTrainingModel
         }
 
         int version = reader.ReadInt32();
-        if (version != 2)
+        if (version != 3)
         {
             throw new InvalidDataException($"Unsupported weight file version: {version}. Version 1 files use the pre-YOLOv8Backbone (CSPDarknet/PANet) layout, which cannot be read as the current one; re-save or re-export the weights with this version.");
         }
@@ -369,7 +352,7 @@ public partial class YOLOv10<T> : ObjectDetectorBase<T>, IDetectionTrainingModel
 
         // Write magic number and version for identification
         writer.Write(0x594F4C4F); // "YOLO" in ASCII
-        writer.Write(2); // Version 2: YOLOv8Backbone and YOLOv8Neck layout
+        writer.Write(3); // Version 3: the ultralytics Detect head (Conv+BN+SiLU branches); version 2 stored a bias-only 256-wide head
 
         // Write model configuration
         writer.Write(Name);

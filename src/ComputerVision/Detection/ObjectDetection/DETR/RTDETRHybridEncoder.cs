@@ -1,6 +1,7 @@
 using System.IO;
 using AiDotNet.ActivationFunctions;
 using AiDotNet.ComputerVision.Detection.Backbones;
+using AiDotNet.Helpers;
 using AiDotNet.Models.Parameters;
 using AiDotNet.Tensors;
 using AiDotNet.Tensors.Engines;
@@ -184,7 +185,8 @@ internal sealed class RtdetrAifiLayer<T> : CvParameterModule<T>
             : engine.FlashAttention(q, k, v, scale, isCausal: false, out _, attentionBias: null);
         var merged = engine.Reshape(engine.TensorPermute(context, new[] { 0, 2, 1, 3 }), new[] { batch, tokens, _dModel });
         var x = _norm1.Forward(engine.TensorAdd(source, _output.Forward(merged)));
-        return _norm2.Forward(engine.TensorAdd(x, _linear2.Forward(engine.GELU(_linear1.Forward(x)))));
+        // Exact (erf) GELU: the reference TransformerEncoderLayer uses nn.GELU(), not the tanh approximation.
+        return _norm2.Forward(engine.TensorAdd(x, _linear2.Forward(ActivationHelper.ExactGelu(_linear1.Forward(x), engine))));
     }
 
     public void Write(BinaryWriter writer)
