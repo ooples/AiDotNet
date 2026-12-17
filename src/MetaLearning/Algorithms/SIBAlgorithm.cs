@@ -155,7 +155,7 @@ public partial class SIBAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInpu
         double temperature = Math.Max(_sibOptions.Temperature, 1e-8);
         int seed = RandomGenerator.Next();
         return new FewShotHeadModel<T, TInput, TOutput>(MetaModel, task.SupportInput, task.SupportOutput,
-            (support, query) => RefineWithRestarts(support, query, restarts, iterations, temperature, seed));
+            (support, query) => RefineWithRestarts(support, query, restarts, iterations, temperature, seed).Logits);
     }
 
     /// <summary>Training uses the centroid distances; adaptation refines the class centres transductively on the queries (soft k-means).</summary>
@@ -164,11 +164,11 @@ public partial class SIBAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInpu
 
     /// <summary>
     /// Runs <paramref name="restarts"/> independent transductive refinements of <paramref name="iterations"/> rounds
-    /// each and returns the logits of the one with the lowest finite soft k-means objective. The first run starts at
+    /// each and returns the logits and objective of the one with the lowest finite soft k-means objective. The first run starts at
     /// the support centroids; every other run starts at the centroids perturbed by Gaussian noise with the support
     /// set's per-feature spread, from its own seed.
     /// </summary>
-    private static Tensor<T> RefineWithRestarts(
+    internal static (Tensor<T> Logits, double Objective) RefineWithRestarts(
         FewShotSupport<T> support, Tensor<T> query, int restarts, int iterations, double temperature, int seed)
     {
         var engine = AiDotNetEngine.Current;
@@ -210,6 +210,8 @@ public partial class SIBAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInpu
             }
         }
 
-        return best ?? FewShotHeads<T>.NegativeSquaredDistance(query, centroids);
+        return best is null
+            ? (FewShotHeads<T>.NegativeSquaredDistance(query, centroids), double.NaN)
+            : (best, bestObjective);
     }
 }

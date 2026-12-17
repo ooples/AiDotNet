@@ -2,6 +2,7 @@
 using System.Linq;
 using AiDotNet.Data.Structures;
 using AiDotNet.Interfaces;
+using AiDotNet.MetaLearning;
 using AiDotNet.MetaLearning.Algorithms;
 using AiDotNet.MetaLearning.Options;
 using AiDotNet.Models;
@@ -153,6 +154,186 @@ public class FewShotHeadTests
         var ratios = Enumerable.Range(0, before.Length).Select(i => (before[i] - after[i]) / (0.001 * (i + 1))).ToArray();
         Assert.True(ratios.Max() - ratios.Min() > 1e-6,
             "The update is a multiple of the model's own (ignored-loss) gradient, so the objective was never differentiated.");
+    }
+
+    private static TensorEmbeddingModel TapeIdentity()
+    {
+        var model = new TensorEmbeddingModel(3, 3, tapeGradients: true);
+        model.SetParameters(new Vector<double>(new double[] { 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0 }));
+        return model;
+    }
+
+    public static TheoryData<string> LearnedHeadAlgorithms() => new()
+    {
+        "DKT", "HyperShot", "FEAT", "SetFeat", "VERSA", "DPGN", "ConstellationNet", "SNAIL", "CAML", "ContextMetaRL", "FewTURE",
+    };
+
+    private static MetaLearnerBase<double, Matrix<double>, Tensor<double>> CreateLearned(string name)
+    {
+        var model = TapeIdentity();
+        return name switch
+        {
+            "DKT" => new DKTAlgorithm<double, Matrix<double>, Tensor<double>>(new DKTOptions<double, Matrix<double>, Tensor<double>>(model) { OuterLearningRate = 0.05 }),
+            "HyperShot" => new HyperShotAlgorithm<double, Matrix<double>, Tensor<double>>(new HyperShotOptions<double, Matrix<double>, Tensor<double>>(model) { OuterLearningRate = 0.05, HypernetHiddenDim = 8 }),
+            "FEAT" => new FEATAlgorithm<double, Matrix<double>, Tensor<double>>(new FEATOptions<double, Matrix<double>, Tensor<double>>(model) { OuterLearningRate = 0.05, TransformerDim = 4 }),
+            "SetFeat" => new SetFeatAlgorithm<double, Matrix<double>, Tensor<double>>(new SetFeatOptions<double, Matrix<double>, Tensor<double>>(model) { OuterLearningRate = 0.05, SetEncoderDim = 8 }),
+            "VERSA" => new VERSAAlgorithm<double, Matrix<double>, Tensor<double>>(new VERSAOptions<double, Matrix<double>, Tensor<double>>(model) { OuterLearningRate = 0.05, AmortizationHiddenDim = 8 }),
+            "DPGN" => new DPGNAlgorithm<double, Matrix<double>, Tensor<double>>(new DPGNOptions<double, Matrix<double>, Tensor<double>>(model) { OuterLearningRate = 0.05, NumPropagationLayers = 2, NodeFeatureDim = 8, EdgeFeatureDim = 4 }),
+            "ConstellationNet" => new ConstellationNetAlgorithm<double, Matrix<double>, Tensor<double>>(new ConstellationNetOptions<double, Matrix<double>, Tensor<double>>(model) { OuterLearningRate = 0.05, NumParts = 2, PartFeatureDim = 4 }),
+            "SNAIL" => new SNAILAlgorithm<double, Matrix<double>, Tensor<double>>(new SNAILOptions<double, Matrix<double>, Tensor<double>>(model) { OuterLearningRate = 0.05, AttentionKeyDim = 4, AttentionValueDim = 4, NumTCFilters = 4, MaxSequenceLength = 16 }),
+            "CAML" => new CAMLAlgorithm<double, Matrix<double>, Tensor<double>>(new CAMLOptions<double, Matrix<double>, Tensor<double>>(model) { OuterLearningRate = 0.05, ContextDimension = 4 }),
+            "ContextMetaRL" => new ContextMetaRLAlgorithm<double, Matrix<double>, Tensor<double>>(new ContextMetaRLOptions<double, Matrix<double>, Tensor<double>>(model) { OuterLearningRate = 0.05, ContextDim = 4 }),
+            "FewTURE" => new FewTUREAlgorithm<double, Matrix<double>, Tensor<double>>(new FewTUREOptions<double, Matrix<double>, Tensor<double>>(model) { OuterLearningRate = 0.05 }),
+            _ => throw new ArgumentException(name)
+        };
+    }
+
+    private static int Changed(Vector<double> before, Vector<double> after)
+        => Enumerable.Range(0, before.Length).Count(i => Math.Abs(before[i] - after[i]) > 1e-12);
+
+    [Theory]
+    [Trait("category", "unit")]
+    [MemberData(nameof(LearnedHeadAlgorithms))]
+    public void Learned_head_modules_are_trained_and_saved_with_the_learner(string name)
+    {
+        // The head's own parameters are part of the learner's parameter vector (so they are saved) and meta-training
+        // moves them: the learner changes in more places than its embedding network does.
+        var learner = CreateLearned(name);
+        var batch = new TaskBatch<double, Matrix<double>, Tensor<double>>(new[] { Task(Labels) });
+        learner.MetaTrain(batch);
+        var learnerBefore = learner.GetParameters();
+        var embeddingBefore = learner.BaseModel.GetParameters();
+        Assert.True(learnerBefore.Length > embeddingBefore.Length, $"{name}: the head is not part of the learner's parameters.");
+
+        double loss = learner.MetaTrain(batch);
+        Assert.False(double.IsNaN(loss) || double.IsInfinity(loss), $"{name}: loss {loss}");
+        int learnerChanged = Changed(learnerBefore, learner.GetParameters());
+        int embeddingChanged = Changed(embeddingBefore, learner.BaseModel.GetParameters());
+        Assert.True(learnerChanged > embeddingChanged, $"{name}: meta-training did not reach the head ({learnerChanged} vs {embeddingChanged}).");
+
+        var prediction = learner.Adapt(Task(Labels)).Predict(new Matrix<double>(QueryX));
+        Assert.All(prediction.ToVector().ToArray(), v => Assert.False(double.IsNaN(v) || double.IsInfinity(v)));
+    }
+
+    public static TheoryData<string> EquivariantLearnedHeads() => new() { "DKT", "HyperShot", "FEAT", "SetFeat", "VERSA", "ConstellationNet" };
+
+    [Theory]
+    [Trait("category", "unit")]
+    [MemberData(nameof(EquivariantLearnedHeads))]
+    public void Trained_learned_heads_follow_the_support_labels(string name)
+    {
+        // These heads treat classes symmetrically, so relabelling the support set permutes the score columns.
+        var learner = CreateLearned(name);
+        learner.MetaTrain(new TaskBatch<double, Matrix<double>, Tensor<double>>(new[] { Task(Labels) }));
+        AssertRelabelPermutesColumns(learner);
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void SIB_restarts_keep_the_lowest_objective()
+    {
+        // Restart 0 starts at the centroids (one restart is plain soft k-means from the centroids), and the best of
+        // several restarts is kept, so more restarts can only lower the soft k-means objective.
+        var support = new FewShotSupport<double>(
+            new Tensor<double>(new[] { 4, 2 }, new Vector<double>(new[] { 0.0, 0.0, 0.2, 0.1, 1.0, 0.0, 1.1, 0.2 })),
+            new[] { 0, 0, 1, 1 });
+        var query = new Tensor<double>(new[] { 4, 2 }, new Vector<double>(new[] { 0.5, 0.05, 0.55, 0.1, 3.0, 3.0, -2.0, -2.5 }));
+        var single = SIBAlgorithm<double, Matrix<double>, Tensor<double>>.RefineWithRestarts(support, query, 1, 10, 1.0, 17);
+        var several = SIBAlgorithm<double, Matrix<double>, Tensor<double>>.RefineWithRestarts(support, query, 8, 10, 1.0, 17);
+        Assert.False(double.IsNaN(single.Objective));
+        Assert.True(several.Objective <= single.Objective + 1e-12, $"{several.Objective} > {single.Objective}");
+
+        var (centroidLogits, _) = FewShotHeads<double>.SoftKMeans(support, query, 10, 1.0);
+        var expected = centroidLogits.ToVector().ToArray();
+        var actual = single.Logits.ToVector().ToArray();
+        for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], actual[i], 12);
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void Sinkhorn_plan_is_stable_at_small_regularization_and_matches_torch()
+    {
+        // torch log-domain Sinkhorn, 200 rounds at epsilon 1e-3: exp(-c / epsilon) underflows to zero there, which
+        // turned the plain-domain plan into 0/0.
+        var cost = new Tensor<double>(new[] { 3, 2 }, new Vector<double>(new[] { 0.2, 1.5, 1.1, 0.3, 0.9, 0.8 }));
+        var a = new Tensor<double>(new[] { 3, 1 }, new Vector<double>(new[] { 0.5, 0.3, 0.2 }));
+        var b = new Tensor<double>(new[] { 2, 1 }, new Vector<double>(new[] { 0.6, 0.4 }));
+        var plan = FewShotHeads<double>.TransportPlan(cost, a, b, 0.001, 200).ToVector().ToArray();
+        double[] expected = { 0.59999999901616252, 0, 1.4550486913940038e-313, 0.24000000039354125, 9.8383801196324371e-10, 0.15999999960646474 };
+        for (int i = 0; i < expected.Length; i++) Assert.True(Math.Abs(expected[i] - plan[i]) <= 1e-9, $"plan[{i}] = {plan[i]}");
+
+        var smooth = FewShotHeads<double>.TransportPlan(cost, a, b, 0.1, 50).ToVector().ToArray();
+        double[] smoothExpected = { 0.50000003366329671, 4.1803102039141391e-07, 0.00027183437258539416, 0.29972775971652765, 0.0997281319641177, 0.10027182225245197 };
+        for (int i = 0; i < smoothExpected.Length; i++) Assert.Equal(smoothExpected[i], smooth[i], 12);
+    }
+
+    private static Tensor<double> Rows(int rows, int cols, params double[] values) => new(new[] { rows, cols }, new Vector<double>(values));
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void Squared_distance_keeps_the_nearest_prototype_under_a_large_shared_offset()
+    {
+        // |q|^2 + |p|^2 - 2 q.p on raw 1e8-scale rows cancels the 0.01 vs 0.81 difference it measures.
+        var query = Rows(1, 2, 1e8 + 0.1, 1e8);
+        var prototypes = Rows(2, 2, 1e8, 1e8, 1e8 + 1, 1e8);
+        var scores = FewShotHeads<double>.NegativeSquaredDistance(query, prototypes);
+        Assert.Equal(-0.01, scores[0, 0], 6);
+        Assert.Equal(-0.81, scores[0, 1], 6);
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void Knn_affinity_breaks_ties_by_row_index_and_selects_k_neighbours()
+    {
+        // Row 0 is equally far from rows 1 and 2; with k = 1 it takes row 1. Rows 2 and 3 are each other's nearest.
+        var mask = FewShotHeads<double>.KnnAffinity(Rows(4, 2, 0, 0, 1, 0, 0, 1, 0, 1.5), 1);
+        Assert.Equal(1.0, mask[0, 1]);
+        Assert.Equal(0.0, mask[0, 2]);
+        Assert.Equal(1.0, mask[2, 3]);
+        Assert.Equal(0.0, mask[0, 0]);
+        Assert.Equal(4.0, mask.ToVector().ToArray().Sum());
+    }
+
+#if NET5_0_OR_GREATER
+    [Fact]
+    [Trait("category", "unit")]
+    public void Knn_affinity_in_half_precision_is_not_all_to_all()
+    {
+        // A large sentinel distance overflowed Half to infinity, so every row looked equally near and the graph
+        // became complete.
+        var values = new[] { 0.0, 0.0, 0.1, 0.0, 5.0, 5.0, 5.1, 5.0, 9.0, 0.0 }.Select(v => (Half)v).ToArray();
+        var mask = FewShotHeads<Half>.KnnAffinity(new Tensor<Half>(new[] { 5, 2 }, new Vector<Half>(values)), 1);
+        double edges = mask.ToVector().ToArray().Sum(h => (double)h);
+        Assert.True(edges <= 2 * 5, $"{edges} directed edges for k = 1 over 5 rows");
+        Assert.Equal(1.0, (double)mask[0, 1]);
+        Assert.Equal(0.0, (double)mask[0, 2]);
+    }
+#endif
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void Label_propagation_scores_unreached_queries_by_the_support_centroids()
+    {
+        var support = new FewShotSupport<double>(Rows(4, 2, 0, 0, 0.1, 0, 5, 0, 5.1, 0), new[] { 0, 0, 1, 1 });
+        var query = Rows(2, 2, 100, 100, 100.1, 100);
+        var scores = FewShotHeads<double>.LabelPropagation(support, query, 1, 0.5, 20).ToVector().ToArray();
+        var centroid = AiDotNet.Tensors.Engines.AiDotNetEngine.Current.Softmax(
+            FewShotHeads<double>.NegativeSquaredDistance(query, support.Prototypes()), axis: 1).ToVector().ToArray();
+        for (int i = 0; i < centroid.Length; i++) Assert.Equal(Math.Log(Math.Max(centroid[i], 1e-12)), scores[i], 10);
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void PTMAP_keeps_a_single_query_posterior_and_the_feature_signs()
+    {
+        var support = new FewShotSupport<double>(Rows(4, 2, 1, 1, 0.9, 1.1, 1, -1, 1.1, -0.9), new[] { 0, 0, 1, 1 });
+        var up = FewShotHeads<double>.PowerTransformMap(support, Rows(1, 2, 1, 1), 0.5, 10, 0.2, 5, 10).ToVector().ToArray();
+        var down = FewShotHeads<double>.PowerTransformMap(support, Rows(1, 2, 1, -1), 0.5, 10, 0.2, 5, 10).ToVector().ToArray();
+
+        // One query: its own posterior, not the uniform split a balanced assignment of one row forces.
+        Assert.True(Math.Abs(Math.Exp(up[0]) - 0.5) > 0.1, $"p = {Math.Exp(up[0])}");
+        // (1, 1) and (1, -1) differ only in a sign: the transform must keep them apart, so they go to opposite classes.
+        Assert.True(up[0] > up[1] && down[1] > down[0], $"up {up[0]},{up[1]} down {down[0]},{down[1]}");
     }
 
     public static TheoryData<string> HeadAlgorithms() => new() { "MetaBaseline", "LaplacianShot", "TIM", "PTMAP", "FRN" };
