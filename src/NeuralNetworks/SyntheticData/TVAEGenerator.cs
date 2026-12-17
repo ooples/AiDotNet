@@ -117,6 +117,18 @@ public partial class TVAEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, 
     private bool _usingCustomLayers;
 
     /// <summary>
+    /// The decoder's learned per-output standard deviation (ctgan <c>Decoder.sigma</c>, initialized to 0.1 and kept in
+    /// [0.01, 1]). The continuous normalized values are Gaussian with this scale: it weighs their reconstruction term
+    /// and is the noise added to them when sampling.
+    /// </summary>
+    [TrainableParameter]
+    private Tensor<T> _sigma = InitialSigma(1);
+
+    private const double InitialSigmaValue = 0.1;
+    private const double MinSigma = 0.01;
+    private const double MaxSigma = 1.0;
+
+    /// <summary>
     /// Gets the TVAE-specific options.
     /// </summary>
     public new TVAEOptions<T> Options => _options;
@@ -232,6 +244,7 @@ public partial class TVAEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, 
         _decoderLayers.Clear();
         _decoderLayers.AddRange(LayerHelper<T>.CreateDefaultTVAEDecoderLayers(
             _options.LatentDimension, Architecture.OutputSize, _options.DecoderDimensions));
+        _sigma = InitialSigma(Math.Max(1, Architecture.OutputSize));
 
         RegisterAllLayers();
     }
@@ -259,6 +272,7 @@ public partial class TVAEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, 
         _decoderLayers.Clear();
         _decoderLayers.AddRange(LayerHelper<T>.CreateDefaultTVAEDecoderLayers(
             _options.LatentDimension, dataWidth, _options.DecoderDimensions));
+        _sigma = InitialSigma(dataWidth);
 
         RegisterAllLayers();
     }
@@ -395,19 +409,13 @@ public partial class TVAEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, 
         BuildFromConstructionSequence(() => RebuildLayersWithActualDimensions(_dataWidth));
 
         // Step 4: Training loop
-        int batchSize = Math.Min(_options.BatchSize, data.Rows);
-        int numBatches = Math.Max(1, data.Rows / batchSize);
-        T scaledLr = NumOps.FromDouble(_options.LearningRate / batchSize);
-
+        var rows = Tensor<T>.FromMatrix(transformedData);
         SetTrainingMode(true);
         try
         {
             for (int epoch = 0; epoch < epochCount; epoch++)
             {
-                for (int batch = 0; batch < numBatches; batch++)
-                {
-                    TrainBatch(transformedData, batch, batchSize, scaledLr);
-                }
+                TrainEpoch(rows);
             }
         }
         finally
@@ -432,28 +440,18 @@ public partial class TVAEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, 
             throw new InvalidOperationException("Generator must be fitted before generating data. Call Fit() first.");
         }
 
-        var transformedRows = new Matrix<T>(numSamples, _dataWidth);
+        // ctgan TVAE.sample: decode z ~ N(0, I), tanh / softmax per span, then draw each continuous normalized value
+        // from N(tanh(output), sigma) before the inverse transform.
+        var z = new Tensor<T>(new[] { numSamples, _options.LatentDimension });
+        FillStandardNormal(z);
+        var activated = ApplyOutputActivations(DecoderForward(z));
+        var noise = new Tensor<T>(activated._shape);
+        FillStandardNormal(noise);
+        var noiseScale = Engine.Reshape(
+            Engine.TensorMultiply(ClampedSigma(), ContinuousValueMask(_dataWidth)), new[] { 1, _dataWidth });
+        var sampled = Engine.TensorAdd(activated, Engine.TensorMultiply(noise, noiseScale));
 
-        for (int i = 0; i < numSamples; i++)
-        {
-            // Sample from standard normal latent space
-            var z = CreateStandardNormalVector(_options.LatentDimension);
-
-            // Decode
-            var decoded = DecoderForward(VectorToTensor(z));
-
-            // Apply output activations (tanh for continuous values, softmax for mode indicators/categories)
-            var activated = ApplyOutputActivations(decoded);
-
-            // Copy to output
-            for (int j = 0; j < _dataWidth && j < activated.Length; j++)
-            {
-                transformedRows[i, j] = activated[j];
-            }
-        }
-
-        // Inverse transform to original space
-        return _transformer.InverseTransform(transformedRows);
+        return _transformer.InverseTransform(sampled.ToMatrix());
     }
 
     /// <inheritdoc />
@@ -480,20 +478,14 @@ public partial class TVAEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, 
             BuildFromConstructionSequence(() => RebuildLayersWithActualDimensions(_dataWidth));
 
             // Step 4: Training loop
-            int batchSize = Math.Min(_options.BatchSize, data.Rows);
-            int numBatches = Math.Max(1, data.Rows / batchSize);
-            T scaledLr = NumOps.FromDouble(_options.LearningRate / batchSize);
-
+            var rows = Tensor<T>.FromMatrix(transformedData);
             SetTrainingMode(true);
             try
             {
                 for (int epoch = 0; epoch < epochCount; epoch++)
                 {
                     ct.ThrowIfCancellationRequested();
-                    for (int batch = 0; batch < numBatches; batch++)
-                    {
-                        TrainBatch(transformedData, batch, batchSize, scaledLr);
-                    }
+                    TrainEpoch(rows);
                 }
             }
             finally
@@ -544,9 +536,9 @@ public partial class TVAEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, 
     private (Tensor<T> Mean, Tensor<T> LogVar) SplitEncoderOutput(Tensor<T> encoderOutput)
     {
         int latentDim = _options.LatentDimension;
-        var flat = encoderOutput.Rank == 1 ? encoderOutput : Engine.Reshape(encoderOutput, new[] { encoderOutput.Length });
-        var mean = Engine.TensorSlice(flat, new[] { 0 }, new[] { latentDim });
-        var logVar = Engine.TensorSlice(flat, new[] { latentDim }, new[] { latentDim });
+        int axis = encoderOutput.Rank - 1;
+        var mean = Engine.TensorNarrow(encoderOutput, axis, 0, latentDim);
+        var logVar = Engine.TensorNarrow(encoderOutput, axis, latentDim, latentDim);
         return (mean, logVar);
     }
 
@@ -584,25 +576,29 @@ public partial class TVAEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, 
 
     #region Training
 
-    private void TrainBatch(Matrix<T> transformedData, int batchIndex, int batchSize, T scaledLearningRate)
+    /// <summary>
+    /// One epoch as ctgan trains it: the rows in a fresh random order, one optimizer step per batch of
+    /// <see cref="TVAEOptions{T}.BatchSize"/> rows (the last batch keeps the remainder), each on the batch-mean loss.
+    /// </summary>
+    private void TrainEpoch(Tensor<T> rows)
     {
-        int startRow = batchIndex * batchSize;
-        int endRow = Math.Min(startRow + batchSize, transformedData.Rows);
-
-        for (int row = startRow; row < endRow; row++)
+        int rowCount = rows.Shape[0];
+        int batchSize = Math.Max(1, Math.Min(_options.BatchSize, rowCount));
+        var order = Enumerable.Range(0, rowCount).OrderBy(_ => _random.Next()).ToArray();
+        for (int start = 0; start < rowCount; start += batchSize)
         {
-            ElboStep(VectorToTensor(GetRow(transformedData, row)));
+            int count = Math.Min(batchSize, rowCount - start);
+            var indices = new int[count];
+            Array.Copy(order, start, indices, 0, count);
+            ElboStep(Engine.TensorIndexSelect(rows, new Tensor<int>(indices, new[] { count }), 0));
         }
     }
 
     /// <summary>
-    /// Runs one tape-connected ELBO optimization step on a single transformed
-    /// input row: encode → reparameterize → decode, then compute the evidence
-    /// lower bound (per-column reconstruction loss + KL divergence) as a
-    /// tape-tracked scalar and let autodiff backpropagate through the whole VAE
-    /// (encoder, reparameterization, decoder) before the optimizer step. Replaces
-    /// the previous hand-rolled gradient path whose decoder/encoder backward was
-    /// never actually wired, so no parameter received a gradient.
+    /// Runs one tape-connected ELBO optimization step on a batch of transformed rows ([batch, width], or one
+    /// row): encode → reparameterize → decode, then the negative ELBO of
+    /// <see cref="ComputeElboLossTape"/> backpropagated through the encoder, the decoder and the decoder's sigma,
+    /// and sigma clamped to [0.01, 1] after the step as ctgan does.
     /// </summary>
     private void ElboStep(Tensor<T> input)
     {
@@ -630,8 +626,11 @@ public partial class TVAEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, 
                     trainableLayers, input, input,
                     forward: Fwd, computeLoss: Loss,
                     optimizer: _optimizer,
-                    out T _, owner: this))
+                    out T _,
+                    extraTensors: new[] { _sigma },
+                    owner: this))
             {
+                ClampSigma();
                 return;
             }
         }
@@ -639,12 +638,63 @@ public partial class TVAEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, 
         DistributedCoordinator?.EnsureInitialParametersSynchronized(
             CollectModelTrainableTensors(),
             InvalidateLayerWeightCaches);
-        using var tape = new GradientTape<T>();
-        var (mean, logVar) = EncoderForward(input);
-        var z = Reparameterize(mean, logVar);
-        var rawOutput = DecoderForward(z);
-        var loss = ComputeElboLossTape(rawOutput, input, mean, logVar);
-        BackwardAndStepOnPrecomputedLoss(tape, loss, _optimizer);
+        using (var tape = new GradientTape<T>())
+        {
+            var (mean, logVar) = EncoderForward(input);
+            var z = Reparameterize(mean, logVar);
+            var rawOutput = DecoderForward(z);
+            var loss = ComputeElboLossTape(rawOutput, input, mean, logVar);
+            BackwardAndStepOnPrecomputedLoss(tape, loss, _optimizer);
+        }
+
+        ClampSigma();
+    }
+
+    private static Tensor<T> InitialSigma(int width)
+    {
+        var sigma = new Tensor<T>(new[] { width });
+        sigma.Fill(AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>().FromDouble(InitialSigmaValue));
+        return sigma;
+    }
+
+    private Tensor<T> ClampedSigma()
+        => Engine.TensorClamp(_sigma, NumOps.FromDouble(MinSigma), NumOps.FromDouble(MaxSigma));
+
+    /// <summary>ctgan: <c>decoder.sigma.data.clamp_(0.01, 1.0)</c> after every optimizer step.</summary>
+    private void ClampSigma()
+    {
+        ClampedSigma().AsSpan().CopyTo(_sigma.AsWritableSpan());
+        Engine.InvalidatePersistentTensor(_sigma);
+    }
+
+    /// <summary>1 at each continuous normalized value of a transformed row, 0 at mode indicators and one-hots.</summary>
+    private Tensor<T> ContinuousValueMask(int width)
+    {
+        var mask = new Tensor<T>(new[] { width });
+        if (_transformer is null) return mask;
+        var parts = new List<Tensor<T>>();
+        var one = Engine.TensorAddScalar(new Tensor<T>(new[] { 1 }), NumOps.One);
+        int idx = 0;
+        for (int col = 0; col < _columns.Count && idx < width; col++)
+        {
+            var transform = _transformer.GetTransformInfo(col);
+            if (transform.IsContinuous)
+            {
+                parts.Add(one);
+                if (transform.Width > 1) parts.Add(new Tensor<T>(new[] { transform.Width - 1 }));
+            }
+            else
+            {
+                parts.Add(new Tensor<T>(new[] { transform.Width }));
+            }
+
+            idx += transform.Width;
+        }
+
+        if (idx < width) parts.Add(new Tensor<T>(new[] { width - idx }));
+        if (parts.Count == 0) return mask;
+        var joined = Engine.TensorConcatenate(parts.ToArray(), 0);
+        return joined.Length == width ? joined : Engine.TensorNarrow(joined, 0, 0, width);
     }
 
     /// <summary>
@@ -656,23 +706,43 @@ public partial class TVAEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, 
     /// </summary>
     private Tensor<T> ComputeElboLossTape(Tensor<T> rawOutput, Tensor<T> target, Tensor<T> mean, Tensor<T> logVar)
     {
-        var raw = rawOutput.Rank == 1 ? rawOutput : Engine.Reshape(rawOutput, new[] { rawOutput.Length });
-        var tgt = target.Rank == 1 ? target : Engine.Reshape(target, new[] { target.Length });
+        // ctgan tvae._loss_function on a [batch, width] batch (one row is a batch of one):
+        //   continuous value: sum_b (x - tanh(r))^2 / (2 sigma^2) + batch * log(sigma)
+        //   mode indicators and one-hots: summed softmax cross-entropy
+        //   loss = (LossWeight * sum of the above + KL) / batch.
+        int width = rawOutput.Shape[rawOutput.Rank - 1];
+        var raw = rawOutput.Rank == 2 ? rawOutput : Engine.Reshape(rawOutput, new[] { rawOutput.Length / width, width });
+        var tgt = target.Rank == 2 ? target : Engine.Reshape(target, new[] { target.Length / width, width });
+        int batch = raw.Shape[0];
+        var sigma = _sigma.Length == width ? ClampedSigma() : null;
+        T two = NumOps.FromDouble(2.0);
+        T batchCount = NumOps.FromDouble(batch);
 
         Tensor<T>? recon = null;
         int idx = 0;
         if (_transformer is not null)
         {
-            for (int col = 0; col < _columns.Count && idx < raw.Length; col++)
+            for (int col = 0; col < _columns.Count && idx < width; col++)
             {
                 var transform = _transformer.GetTransformInfo(col);
                 if (transform.IsContinuous)
                 {
-                    // Continuous normalized value: tanh + MSE.
-                    var rawScalar = Engine.TensorSlice(raw, new[] { idx }, new[] { 1 });
-                    var tgtScalar = Engine.TensorSlice(tgt, new[] { idx }, new[] { 1 });
-                    var diff = Engine.TensorSubtract(Engine.TensorTanh(rawScalar), tgtScalar);
-                    recon = AddScalarLoss(recon, ReduceToScalar(Engine.TensorSquare(diff)));
+                    var diff = Engine.TensorSubtract(
+                        Engine.TensorTanh(Engine.TensorNarrow(raw, 1, idx, 1)), Engine.TensorNarrow(tgt, 1, idx, 1));
+                    var squared = ReduceToScalar(Engine.TensorSquare(diff));
+                    if (sigma is null)
+                    {
+                        recon = AddScalarLoss(recon, squared);
+                    }
+                    else
+                    {
+                        var std = Engine.TensorNarrow(sigma, 0, idx, 1);
+                        var twoVar = Engine.TensorMultiplyScalar(Engine.TensorSquare(std), two);
+                        recon = AddScalarLoss(recon, Engine.TensorDivide(squared, twoVar));
+                        recon = AddScalarLoss(recon,
+                            Engine.TensorMultiplyScalar(Engine.TensorLog(std), batchCount));
+                    }
+
                     idx++;
 
                     // Mode indicators: softmax + cross-entropy.
@@ -703,25 +773,24 @@ public partial class TVAEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, 
             expLogVar);
         var kl = Engine.TensorMultiplyScalar(ReduceToScalar(klTerm), NumOps.FromDouble(-0.5));
 
-        return Engine.TensorAdd(recon, kl);
+        return Engine.TensorMultiplyScalar(Engine.TensorAdd(recon, kl), NumOps.FromDouble(1.0 / batch));
     }
 
     /// <summary>Tape-connected softmax cross-entropy −Σ target·log(softmax(raw_slice)) over a column slice.</summary>
     private Tensor<T> SoftmaxCrossEntropy(Tensor<T> raw, Tensor<T> tgt, int start, int count)
     {
-        if (count <= 0) return ReduceToScalar(Engine.TensorSlice(raw, new[] { start }, new[] { 0 }));
-        var rawSlice = Engine.TensorSlice(raw, new[] { start }, new[] { count });
-        var tgtSlice = Engine.TensorSlice(tgt, new[] { start }, new[] { count });
-        var logProbs = Engine.TensorLogSoftmax(rawSlice, axis: 0);
-        var ce = Engine.TensorNegate(ReduceToScalar(Engine.TensorMultiply(tgtSlice, logProbs)));
-        return ce;
+        if (count <= 0) return ReduceToScalar(Engine.TensorNarrow(raw, 1, start, 0));
+        var rawSlice = Engine.TensorNarrow(raw, 1, start, count);
+        var tgtSlice = Engine.TensorNarrow(tgt, 1, start, count);
+        var logProbs = Engine.TensorLogSoftmax(rawSlice, axis: -1);
+        return Engine.TensorNegate(ReduceToScalar(Engine.TensorMultiply(tgtSlice, logProbs)));
     }
 
     /// <summary>Reduces a tensor to a scalar [1] by summing all elements (tape-connected).</summary>
     private Tensor<T> ReduceToScalar(Tensor<T> t)
     {
         var axes = Enumerable.Range(0, t.Shape.Length).ToArray();
-        return Engine.ReduceSum(t, axes, keepDims: false);
+        return Engine.Reshape(Engine.ReduceSum(t, axes, keepDims: false), new[] { 1 });
     }
 
     private Tensor<T> AddScalarLoss(Tensor<T>? acc, Tensor<T> term)
@@ -737,49 +806,15 @@ public partial class TVAEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, 
     private Tensor<T> ApplyOutputActivations(Tensor<T> output)
     {
         if (_transformer is null) return output;
-
-        var result = new Tensor<T>(output._shape);
-        int idx = 0;
-
-        for (int col = 0; col < _columns.Count && idx < output.Length; col++)
-        {
-            var transform = _transformer.GetTransformInfo(col);
-
-            if (transform.IsContinuous)
-            {
-                // Tanh for normalized value
-                if (idx < output.Length)
-                {
-                    double val = NumOps.ToDouble(output[idx]);
-                    result[idx] = NumOps.FromDouble(Math.Tanh(val));
-                    idx++;
-                }
-
-                // Softmax for mode indicators
-                int numModes = transform.Width - 1;
-                ApplySoftmax(output, result, ref idx, numModes);
-            }
-            else
-            {
-                // Softmax for categorical one-hot
-                ApplySoftmax(output, result, ref idx, transform.Width);
-            }
-        }
-
-        return result;
+        if (output.Rank == 2)
+            return SyntheticTensorOps<T>.ApplyOutputActivationsBatched(output, _transformer, _columns.Count, null, 1.0);
+        var rows = Engine.Reshape(output, new[] { 1, output.Length });
+        return Engine.Reshape(
+            SyntheticTensorOps<T>.ApplyOutputActivationsBatched(rows, _transformer, _columns.Count, null, 1.0),
+            output._shape);
     }
 
-    private void ApplySoftmax(Tensor<T> input, Tensor<T> output, ref int idx, int count)
-    {
-        if (count <= 0) return;
-        int actualCount = Math.Min(count, input.Length - idx);
-        if (actualCount <= 0) return;
-        var slice = new Tensor<T>([actualCount]);
-        input.Data.Span.Slice(idx, actualCount).CopyTo(slice.Data.Span);
-        var result = Engine.Softmax(slice, -1);
-        result.Data.Span.CopyTo(output.Data.Span.Slice(idx, actualCount));
-        idx += actualCount;
-    }
+    
 
     #endregion
 
@@ -948,25 +983,6 @@ public partial class TVAEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, 
     private void FillStandardNormal(Tensor<T> tensor)
         => SeededNoiseTensors.FillStandardNormal(tensor, _random);
 
-    private T SampleStandardNormal()
-    {
-        double u1 = 1.0 - _random.NextDouble();
-        double u2 = _random.NextDouble();
-        double z = Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2.0 * Math.PI * u2);
-        return NumOps.FromDouble(z);
-    }
-
-    private Vector<T> CreateStandardNormalVector(int length)
-        => SeededNoiseTensors.StandardNormalVector<T>(length, _random);
-
-    #endregion
-
-    #region Helpers
-
-    private static Vector<T> GetRow(Matrix<T> matrix, int row)
-        => matrix.GetRow(row);
-
-    private static Tensor<T> VectorToTensor(Vector<T> v) => Tensor<T>.FromVector(v);
 
     #endregion
 

@@ -855,18 +855,7 @@ public partial class CTGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>,
             return c;
         }
 
-        var h = input;
-        int numHiddenLayers = Layers.Count - 1;
-        for (int i = 0; i < numHiddenLayers; i++)
-        {
-            if (i > 0) h = Engine.TensorConcatenate([h, input], axis: 1);
-            h = Layers[i].Forward(h);
-            if (i < _genBNLayers.Count) h = _genBNLayers[i].Forward(h);
-            h = Engine.ReLU(h);
-        }
-        h = Engine.TensorConcatenate([h, input], axis: 1);
-        h = Layers[^1].Forward(h);
-        return h;
+        return SyntheticTensorOps<T>.ResidualGeneratorForward(Layers, _genBNLayers, input);
     }
 
     /// <summary>
@@ -924,39 +913,7 @@ public partial class CTGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>,
     /// </summary>
     private Tensor<T> GeneratorForwardWithResidual(Tensor<T> input)
     {
-        var current = input;
-
-        // Find dense layers (skip batch norm which we handle separately)
-        var denseLayers = new List<ILayer<T>>();
-        foreach (var layer in Layers)
-        {
-            denseLayers.Add(layer);
-        }
-
-        int numHiddenLayers = denseLayers.Count - 1;
-
-        for (int i = 0; i < numHiddenLayers; i++)
-        {
-            if (i > 0)
-            {
-                current = ConcatTensors(current, input);
-            }
-
-            current = denseLayers[i].Forward(current);
-
-            if (i < _genBNLayers.Count)
-            {
-                current = _genBNLayers[i].Forward(current);
-            }
-
-            current = ApplyReLU(current);
-        }
-
-        // Final layer with residual connection
-        current = ConcatTensors(current, input);
-        current = denseLayers[^1].Forward(current);
-
-        return ApplyOutputActivations(current);
+        return ApplyOutputActivations(SyntheticTensorOps<T>.ResidualGeneratorForward(Layers, _genBNLayers, input));
     }
 
     #endregion

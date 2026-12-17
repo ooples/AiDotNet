@@ -18995,13 +18995,13 @@ public static partial class LayerHelper<T>
     {
         var identity = (IActivationFunction<T>)new IdentityActivation<T>();
 
+        // Input widths resolve lazily: hidden layer i reads inputDim + hiddenDims[0..i-1] (ctgan's Residual stack,
+        // SyntheticTensorOps.ResidualGeneratorForward) and the output layer reads inputDim + sum(hiddenDims).
         for (int i = 0; i < hiddenDims.Length; i++)
         {
-            int layerInput = i == 0 ? inputDim : hiddenDims[i - 1] + inputDim;
             yield return new DenseLayer<T>(hiddenDims[i], identity);
         }
 
-        int lastHidden = hiddenDims.Length > 0 ? hiddenDims[^1] + inputDim : inputDim;
         yield return new DenseLayer<T>(outputDim, identity);
     }
 
@@ -19045,7 +19045,7 @@ public static partial class LayerHelper<T>
     /// The generator uses Identity activation on all layers because ReLU is applied
     /// manually after batch normalization in the residual connection pattern.
     /// Architecture: [Dense(in->h1), Dense(h1+in->h2), ..., Dense(hN+in->out)]
-    /// Each hidden layer receives the previous output concatenated with the original input.
+    /// Each hidden layer receives its predecessor's input concatenated with that predecessor's output (ctgan Residual).
     /// </para>
     /// </remarks>
     /// <param name="inputDim">Generator input dimension (embedding + conditional vector width).</param>
@@ -19057,13 +19057,13 @@ public static partial class LayerHelper<T>
     {
         var identity = (IActivationFunction<T>)new IdentityActivation<T>();
 
+        // Input widths resolve lazily: hidden layer i reads inputDim + hiddenDims[0..i-1] (ctgan's Residual stack,
+        // SyntheticTensorOps.ResidualGeneratorForward) and the output layer reads inputDim + sum(hiddenDims).
         for (int i = 0; i < hiddenDims.Length; i++)
         {
-            int layerInput = i == 0 ? inputDim : hiddenDims[i - 1] + inputDim;
             yield return new DenseLayer<T>(hiddenDims[i], identity);
         }
 
-        int lastHidden = hiddenDims.Length > 0 ? hiddenDims[^1] + inputDim : inputDim;
         yield return new DenseLayer<T>(outputDim, identity);
     }
 
@@ -19110,7 +19110,7 @@ public static partial class LayerHelper<T>
     /// The generator uses Identity activation on all layers because ReLU is applied
     /// manually after batch normalization in the residual connection pattern.
     /// Architecture: [Dense(in→h1), Dense(h1+in→h2), ..., Dense(hN+in→out)]
-    /// Each hidden layer receives the previous output concatenated with the original input.
+    /// Each hidden layer receives its predecessor's input concatenated with that predecessor's output (ctgan Residual).
     /// </para>
     /// </remarks>
     /// <param name="inputDim">Generator input dimension (embedding + conditional vector width).</param>
@@ -19122,13 +19122,13 @@ public static partial class LayerHelper<T>
     {
         var identity = (IActivationFunction<T>)new IdentityActivation<T>();
 
+        // Input widths resolve lazily: hidden layer i reads inputDim + hiddenDims[0..i-1] (ctgan's Residual stack,
+        // SyntheticTensorOps.ResidualGeneratorForward) and the output layer reads inputDim + sum(hiddenDims).
         for (int i = 0; i < hiddenDims.Length; i++)
         {
-            int layerInput = i == 0 ? inputDim : hiddenDims[i - 1] + inputDim;
             yield return new DenseLayer<T>(hiddenDims[i], identity);
         }
 
-        int lastHidden = hiddenDims.Length > 0 ? hiddenDims[^1] + inputDim : inputDim;
         yield return new DenseLayer<T>(outputDim, identity);
     }
 
@@ -19184,13 +19184,13 @@ public static partial class LayerHelper<T>
     {
         var identity = (IActivationFunction<T>)new IdentityActivation<T>();
 
+        // Input widths resolve lazily: hidden layer i reads inputDim + hiddenDims[0..i-1] (ctgan's Residual stack,
+        // SyntheticTensorOps.ResidualGeneratorForward) and the output layer reads inputDim + sum(hiddenDims).
         for (int i = 0; i < hiddenDims.Length; i++)
         {
-            int layerInput = i == 0 ? inputDim : hiddenDims[i - 1] + inputDim;
             yield return new DenseLayer<T>(hiddenDims[i], identity);
         }
 
-        int lastHidden = hiddenDims.Length > 0 ? hiddenDims[^1] + inputDim : inputDim;
         yield return new DenseLayer<T>(outputDim, identity);
     }
 
