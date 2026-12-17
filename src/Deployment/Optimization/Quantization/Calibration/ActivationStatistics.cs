@@ -73,8 +73,6 @@ public class ActivationStatistics<T>
 /// <typeparam name="T">The numeric type for calculations</typeparam>
 public class LayerActivationStats<T>
 {
-    private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-
     /// <summary>
     /// Layer name or identifier.
     /// </summary>
@@ -121,12 +119,12 @@ public class LayerActivationStats<T>
     /// <param name="activations">Tensor of activations from forward pass</param>
     public void Update(Tensor<T> activations)
     {
-        var dataSpan = activations.Data.Span;
-        int n = dataSpan.Length;
+        var values = ConversionsHelper.ToDoubles<T>(activations.Data.Span);
+        int n = values.Length;
 
         for (int i = 0; i < n; i++)
         {
-            double val = NumOps.ToDouble(dataSpan[i]);
+            double val = values[i];
             double absVal = Math.Abs(val);
 
             MinValue = Math.Min(MinValue, val);
@@ -154,17 +152,17 @@ public class LayerActivationStats<T>
         if (shape.Length < 2) return;
 
         int numChannels = shape[^1]; // Last dimension is typically channels
-        var dataSpan = activations.Data.Span;
+        var values = ConversionsHelper.ToDoubles<T>(activations.Data.Span);
 
         if (PerChannelMaxAbs == null || PerChannelMaxAbs.Length != numChannels)
         {
             PerChannelMaxAbs = new double[numChannels];
         }
 
-        for (int i = 0; i < dataSpan.Length; i++)
+        for (int i = 0; i < values.Length; i++)
         {
             int channel = i % numChannels;
-            double absVal = Math.Abs(NumOps.ToDouble(dataSpan[i]));
+            double absVal = Math.Abs(values[i]);
             PerChannelMaxAbs[channel] = Math.Max(PerChannelMaxAbs[channel], absVal);
         }
     }

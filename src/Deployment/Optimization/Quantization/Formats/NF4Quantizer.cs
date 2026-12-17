@@ -37,8 +37,6 @@ namespace AiDotNet.Deployment.Optimization.Quantization.Formats;
 /// <typeparam name="TOutput">The output type for the model</typeparam>
 public class NF4Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
 {
-    private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-
     private readonly QuantizationConfiguration _config;
     private readonly Dictionary<string, double> _scaleFactors = new();
     private readonly int _blockSize;
@@ -130,6 +128,7 @@ public class NF4Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
 
         // Pre-compute block scales
         var parameters = InterfaceGuard.Parameterizable(model).GetParameters();
+        var sourceValues = ConversionsHelper.ToDoubles<T>(parameters.AsSpan());
         int numBlocks = (parameters.Length + _blockSize - 1) / _blockSize;
 
         // Get activation magnitudes if available
@@ -144,7 +143,7 @@ public class NF4Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
             for (int i = start; i < end; i++)
             {
                 // Consider both parameter values and activation magnitudes for scaling
-                double paramAbs = Math.Abs(Convert.ToDouble(parameters[i]));
+                double paramAbs = Math.Abs(sourceValues[i]);
                 double actAbs = (activationMagnitudes != null && i < activationMagnitudes.Length)
                     ? activationMagnitudes[i]
                     : 0;
@@ -175,8 +174,9 @@ public class NF4Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
     /// </summary>
     private Vector<T> QuantizeWithNF4(Vector<T> parameters)
     {
+        var sourceValues = ConversionsHelper.ToDoubles<T>(parameters.AsSpan());
         int n = parameters.Length;
-        var result = new T[n];
+        var resultValues = new double[n];
         int numBlocks = (n + _blockSize - 1) / _blockSize;
 
         for (int b = 0; b < numBlocks; b++)
@@ -197,7 +197,7 @@ public class NF4Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
                 double maxAbs = 0;
                 for (int i = start; i < end; i++)
                 {
-                    maxAbs = Math.Max(maxAbs, Math.Abs(Convert.ToDouble(parameters[i])));
+                    maxAbs = Math.Max(maxAbs, Math.Abs(sourceValues[i]));
                 }
                 scale = maxAbs > 0 ? maxAbs : 1.0;
                 _scaleFactors[blockKey] = scale;
@@ -206,7 +206,7 @@ public class NF4Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
             // Quantize each value in the block
             for (int i = start; i < end; i++)
             {
-                double value = Convert.ToDouble(parameters[i]);
+                double value = sourceValues[i];
                 double normalized = value / scale; // Normalize to [-1, 1]
 
                 // Find nearest NF4 codebook value
@@ -214,11 +214,12 @@ public class NF4Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
 
                 // Dequantize
                 double dequantized = quantized * scale;
-                result[i] = NumOps.FromDouble(dequantized);
+                resultValues[i] = dequantized;
             }
         }
 
-        return new Vector<T>(result);
+        // One bulk conversion: the same value per element as NumOps.FromDouble.
+        return new Vector<T>(ConversionsHelper.FromDoubles<T>(resultValues));
     }
 
     /// <summary>
