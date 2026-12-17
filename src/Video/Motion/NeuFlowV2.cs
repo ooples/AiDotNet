@@ -24,6 +24,13 @@ namespace AiDotNet.Video.Motion;
 /// <para>
 /// NeuFlow v2 achieves high-efficiency optical flow estimation suitable for edge devices through a lightweight backbone and optimized inference.
 /// </para>
+/// <para>
+/// <b>Implementation status:</b> this class does not build the matching or correlation stage described above.
+/// It is the library's shared convolutional flow baseline: the two frames are stacked on the channel axis and a
+/// short stack of 3x3 convolutions regresses the flow directly. The flow at a pixel depends only on a
+/// neighborhood of roughly ten pixels, so displacements larger than that cannot be represented, and the paper's
+/// published checkpoints do not load into it.
+/// </para>
 /// </remarks>
 /// <example>
 /// <code>

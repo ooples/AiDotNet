@@ -37,6 +37,16 @@ namespace AiDotNet.ComputerVision.Segmentation.OpenVocabulary;
 /// <para>
 /// <b>Reference:</b> Yuan et al., "Open-Vocabulary SAM: Segment and Recognize Twenty-thousand Classes Interactively", ECCV 2024.
 /// </para>
+/// <para>
+/// <b>Implementation status:</b> this class does not build the architecture described above. Its layers are the
+/// library's shared convolutional segmentation baseline: strided convolution stages with normalization and
+/// ReLU, followed by a small convolutional head that predicts per-pixel class logits. Several segmentation
+/// classes use this same network, so it trains and predicts as a dense segmentation CNN but has none of this
+/// paper's specific components (such as transformer attention, mask queries, state-space blocks or prompt
+/// encoders), its receptive field is bounded by its convolutions, and the paper's published checkpoints do not
+/// load into it. Prompts re-weight the encoder features before the shared convolutional decoder; there is no
+/// prompt encoder or two-way mask decoder.
+/// </para>
 /// </remarks>
 /// <example>
 /// <code>
