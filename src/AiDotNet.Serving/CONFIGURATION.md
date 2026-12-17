@@ -116,8 +116,17 @@ header. Every value is validated at startup.
 | `ServingSecurity__RateLimiting__LicenseValidation__QueueLimit` | `0` | Requests over the limit that wait instead of being rejected |
 | `ServingSecurity__RateLimiting__Global__Enabled` | `false` | Limit every request (except `/health`) before authentication runs. The other `Global__*` settings mirror the ones above (default 600 per minute) |
 
-The client is identified by `HttpContext.Connection.RemoteIpAddress`. Behind a reverse proxy, configure forwarded
-headers (`ForwardedHeadersOptions`) before turning on the global limit, or every client shares the proxy's bucket.
+The client is identified by `HttpContext.Connection.RemoteIpAddress`. Behind a reverse proxy, list the proxy before
+turning on the global limit, or every client shares the proxy's bucket:
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `ServingSecurity__ForwardedHeaders__Enabled` | `false` | Take the client address from `X-Forwarded-For` on connections from a listed proxy |
+| `ServingSecurity__ForwardedHeaders__KnownProxies__0` | none | Trusted proxy IP address. At least one proxy or network is required when enabled |
+| `ServingSecurity__ForwardedHeaders__KnownNetworks__0` | none | Trusted proxy network in CIDR form, for example `10.0.0.0/24` |
+| `ServingSecurity__ForwardedHeaders__ForwardLimit` | `1` | Proxy hops to unwind (1 to 10) |
+
+`X-Forwarded-For` from any other peer is ignored, so callers cannot choose their own rate-limit bucket.
 
 ### Model Serving
 

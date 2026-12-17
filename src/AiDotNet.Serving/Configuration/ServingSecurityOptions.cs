@@ -47,6 +47,12 @@ public sealed class ServingSecurityOptions
     public ServingSecretsOptions Secrets { get; set; } = new();
 
     /// <summary>
+    /// Gets or sets the trusted reverse proxies whose <c>X-Forwarded-For</c> gives the client address (off by
+    /// default), so per-client rate limits see the real client behind a proxy.
+    /// </summary>
+    public ServingForwardedHeadersOptions ForwardedHeaders { get; set; } = new();
+
+    /// <summary>
     /// Validates every subsection and throws <see cref="InvalidOperationException"/> naming the first invalid
     /// setting.
     /// </summary>
@@ -69,5 +75,12 @@ public sealed class ServingSecurityOptions
         }
 
         Secrets.Validate($"{SectionName}:{nameof(Secrets)}");
+
+        if (ForwardedHeaders is null)
+        {
+            throw new InvalidOperationException($"{SectionName}:{nameof(ForwardedHeaders)} must be set.");
+        }
+
+        ForwardedHeaders.Validate($"{SectionName}:{nameof(ForwardedHeaders)}");
     }
 }

@@ -77,6 +77,27 @@ public class Program
         builder.Configuration.GetSection(ServingSecurityOptions.SectionName).Bind(securityOptions);
         securityOptions.Validate();
         builder.Services.AddServingRateLimiting(securityOptions.RateLimiting);
+        var forwardedHeaders = securityOptions.ForwardedHeaders;
+        if (forwardedHeaders.Enabled)
+        {
+            builder.Services.Configure<Microsoft.AspNetCore.Builder.ForwardedHeadersOptions>(options =>
+            {
+                options.ForwardedHeaders = Microsoft.AspNetCore.HttpOverrides.ForwardedHeaders.XForwardedFor;
+                options.ForwardLimit = forwardedHeaders.ForwardLimit;
+                // Only the configured proxies are trusted: drop the framework's implicit loopback entries.
+                options.KnownProxies.Clear();
+                options.KnownIPNetworks.Clear();
+                foreach (var proxy in forwardedHeaders.ParsedProxies())
+                {
+                    options.KnownProxies.Add(proxy);
+                }
+
+                foreach (var network in forwardedHeaders.ParsedNetworks())
+                {
+                    options.KnownIPNetworks.Add(network);
+                }
+            });
+        }
 
         // ServingSecurity:ApiKeys:HeaderName is the API key header setting. The legacy
         // ApiKeyAuthenticationOptions section still overrides it so existing deployments keep working.
@@ -419,6 +440,12 @@ public class Program
                 options.SwaggerEndpoint("/swagger/v1/swagger.json", "AiDotNet Serving API v1");
                 options.RoutePrefix = string.Empty; // Serve Swagger UI at root
             });
+        }
+
+        if (forwardedHeaders.Enabled)
+        {
+            // First, so the rate limiter, logging and everything after see the client address from a trusted proxy.
+            app.UseForwardedHeaders();
         }
 
         app.UseCors();
