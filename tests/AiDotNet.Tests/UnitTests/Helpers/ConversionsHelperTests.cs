@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using AiDotNet.Helpers;
 using AiDotNet.LinearAlgebra;
 using Xunit;
@@ -459,6 +461,46 @@ namespace AiDotNetTests.UnitTests.Helpers
             Assert.NotNull(result);
             Assert.Equal(3, result.Rank);
             Assert.Equal(8, result.Length);
+        }
+            [Fact(Timeout = 60000)]
+        public async Task ToDoubleBytes_MatchesPerElementBitConverter()
+        {
+            AssertDoubleBytes(new[] { 1.5f, -0.1f, float.NaN, float.MaxValue, 0f });
+            AssertDoubleBytes(new[] { 1.5, -0.1, double.NegativeInfinity, double.Epsilon });
+            AssertDoubleBytes(new[] { 1.5m, -0.1m, 12345.6789m });
+            await Task.CompletedTask;
+        }
+
+        [Fact(Timeout = 60000)]
+        public async Task FromDoublesSpan_MatchesPerElementFromDouble()
+        {
+            var values = new[] { 0.1, -2.75, 1e-40, 3.4028235677973366e38, double.NaN };
+            AssertFromDoubles<float>(values);
+            AssertFromDoubles<double>(values);
+            AssertFromDoubles<decimal>(new[] { 0.1, -2.75, 12345.5 });
+            await Task.CompletedTask;
+        }
+
+        private static void AssertDoubleBytes<T>(T[] values)
+        {
+            var numOps = MathHelper.GetNumericOperations<T>();
+            var expected = new List<byte>();
+            foreach (var value in values)
+            {
+                expected.AddRange(BitConverter.GetBytes(numOps.ToDouble(value)));
+            }
+
+            Assert.Equal(expected.ToArray(), ConversionsHelper.ToDoubleBytes<T>(values));
+            Assert.Equal(values.Select(v => numOps.ToDouble(v)).ToArray(), ConversionsHelper.ToDoubles<T>(values));
+        }
+
+        private static void AssertFromDoubles<T>(double[] values)
+        {
+            var numOps = MathHelper.GetNumericOperations<T>();
+            var actual = new T[values.Length];
+            ConversionsHelper.FromDoubles<T>(values, actual);
+            Assert.Equal(values.Select(v => numOps.FromDouble(v)).ToArray(), actual);
+            Assert.Throws<ArgumentException>(() => ConversionsHelper.FromDoubles<T>(values, new T[values.Length - 1]));
         }
     }
 }

@@ -396,10 +396,13 @@ public class SplitNeuralNetwork<T> : FederatedLearningComponentBase<T>, ISplitMo
     {
         double limit = Math.Sqrt(6.0 / (fanIn + fanOut));
         var tensor = new Tensor<T>(new[] { fanIn, fanOut });
-        for (int i = 0; i < fanIn * fanOut; i++)
+        var values = new double[fanIn * fanOut];
+        for (int i = 0; i < values.Length; i++)
         {
-            tensor[i] = NumOps.FromDouble(random.NextDouble() * 2.0 * limit - limit);
+            values[i] = random.NextDouble() * 2.0 * limit - limit;
         }
+
+        ConversionsHelper.FromDoubles<T>(values, tensor.AsWritableSpan());
 
         return tensor;
     }

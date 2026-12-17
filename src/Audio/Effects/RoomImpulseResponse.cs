@@ -724,8 +724,10 @@ public partial class RoomImpulseResponse<T> : AudioNeuralNetworkBase<T>, IAudioE
         // Fixed seed: the noise is part of the model, not a per-call random draw. See _noiseSignal.
         var rng = RandomHelper.CreateSeededRandom(20210715);
         var noise = new Tensor<T>([1, 1, length]);
+        var draws = new double[length];
         for (int n = 0; n < length; n++)
-            noise[0, 0, n] = NumOps.FromDouble(rng.NextDouble() * 2.0 - 1.0);
+            draws[n] = rng.NextDouble() * 2.0 - 1.0;
+        ConversionsHelper.FromDoubles<T>(draws, noise.AsWritableSpan());
         _noiseSignal = noise;
         return noise;
     }

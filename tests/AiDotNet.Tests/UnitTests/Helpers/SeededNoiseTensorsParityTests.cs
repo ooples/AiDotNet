@@ -291,4 +291,19 @@ public class SeededNoiseTensorsParityTests
         if (scale == 1.0)
             Assert.Equal(expected, SeededNoiseTensors.StandardNormalPairs<double>(new[] { count }, RandomHelper.CreateSeededRandom(Seed)).ToArray());
     }
+
+    [Fact]
+    public void WriteNextGaussian_MatchesThePerElementNextGaussianLoop()
+    {
+        var reference = RandomHelper.CreateSeededRandom(Seed);
+        var expected = new float[129];
+        for (int i = 0; i < expected.Length; i++) expected[i] = (float)AiDotNet.Extensions.RandomExtensions.NextGaussian(reference);
+
+        var actualRandom = RandomHelper.CreateSeededRandom(Seed);
+        var actual = new float[expected.Length];
+        SeededNoiseTensors.WriteNextGaussian<float>(actual, actualRandom);
+
+        Assert.Equal(expected, actual);
+        Assert.Equal(reference.NextDouble(), actualRandom.NextDouble());
+    }
 }

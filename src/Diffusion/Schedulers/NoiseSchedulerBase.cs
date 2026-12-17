@@ -411,14 +411,10 @@ public abstract class NoiseSchedulerBase<T> : INoiseScheduler<T>
         {
             var cleanVec = new Vector<T>(perElement);
             var noiseVec = new Vector<T>(perElement);
-            for (int j = 0; j < perElement; j++)
-            {
-                cleanVec[j] = cleanSpan[b * perElement + j];
-                noiseVec[j] = noiseSpan[b * perElement + j];
-            }
+            cleanSpan.Slice(b * perElement, perElement).CopyTo(cleanVec.AsWritableSpan());
+            noiseSpan.Slice(b * perElement, perElement).CopyTo(noiseVec.AsWritableSpan());
             var noised = AddNoise(cleanVec, noiseVec, timesteps[b]);
-            for (int j = 0; j < perElement; j++)
-                resultSpan[b * perElement + j] = noised[j];
+            noised.AsSpan().Slice(0, perElement).CopyTo(resultSpan.Slice(b * perElement, perElement));
         }
         return result;
     }

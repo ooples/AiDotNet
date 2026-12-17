@@ -82,6 +82,9 @@ internal sealed class MusicalSurfaceFeatures
         var power = _stft.Power(new Tensor<double>(signal, new[] { signal.Length }));
         var logMel = _mel.FromPowerSpectrogram(power);
         int frames = power.Shape[0], bins = power.Shape[1];
+        var powerValues = power.ToArray();
+        var logMelValues = logMel.ToArray();
+        int melBands = logMel.Shape[1];
         var perFrame = new double[frames][];
         var rms = new double[frames];
         double[]? previous = null;
@@ -89,7 +92,7 @@ internal sealed class MusicalSurfaceFeatures
         {
             var magnitude = new double[bins];
             double total = 0;
-            for (int k = 0; k < bins; k++) { magnitude[k] = Math.Sqrt(Math.Max(0, power[t, k])); total += magnitude[k]; }
+            for (int k = 0; k < bins; k++) { magnitude[k] = Math.Sqrt(Math.Max(0, powerValues[t * bins + k])); total += magnitude[k]; }
             double centroid = 0, cumulative = 0, rolloff = 0, flux = 0;
             for (int k = 0; k < bins; k++) centroid += k * magnitude[k];
             centroid = total > 0 ? centroid / total * _sampleRate / _window : 0;
@@ -112,7 +115,7 @@ internal sealed class MusicalSurfaceFeatures
             }
             rms[t] = Math.Sqrt(energy / _window);
 
-            var mfcc = Dct(logMel, t);
+            var mfcc = Dct(logMelValues, melBands, t);
             perFrame[t] = new[] { centroid, rolloff, flux, crossings, mfcc[0], mfcc[1], mfcc[2], mfcc[3], mfcc[4] };
         }
 
@@ -150,14 +153,13 @@ internal sealed class MusicalSurfaceFeatures
     }
 
     // DCT-II of a log-mel frame: coefficients 1 to 5 (coefficient 0, the DC term, is excluded).
-    private static double[] Dct(Tensor<double> logMel, int frame)
+    private static double[] Dct(double[] logMel, int bands, int frame)
     {
-        int bands = logMel.Shape[1];
         var coefficients = new double[MfccCount];
         for (int c = 1; c <= MfccCount; c++)
         {
             double sum = 0;
-            for (int m = 0; m < bands; m++) sum += logMel[frame, m] * Math.Cos(Math.PI * c * (m + 0.5) / bands);
+            for (int m = 0; m < bands; m++) sum += logMel[frame * bands + m] * Math.Cos(Math.PI * c * (m + 0.5) / bands);
             coefficients[c - 1] = sum * Math.Sqrt(2.0 / bands);
         }
         return coefficients;

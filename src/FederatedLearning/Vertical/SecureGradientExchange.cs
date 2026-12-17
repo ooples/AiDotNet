@@ -144,12 +144,14 @@ public class SecureGradientExchange<T> : FederatedLearningComponentBase<T>
         var encrypted = new Tensor<T>(gradients._shape);
         var keyRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(keySeed);
 
-        for (int i = 0; i < totalElements; i++)
+        var values = ConversionsHelper.ToDoubles<T>(gradients.ToArray().AsSpan(0, totalElements));
+        for (int i = 0; i < values.Length; i++)
         {
-            double val = NumOps.ToDouble(gradients[i]);
             double key = keyRandom.NextDouble() * 2.0 - 1.0;
-            encrypted[i] = NumOps.FromDouble(val + key);
+            values[i] += key;
         }
+
+        ConversionsHelper.FromDoubles<T>(values, encrypted.AsWritableSpan());
 
         return (encrypted, nonceTensor);
     }
@@ -175,12 +177,14 @@ public class SecureGradientExchange<T> : FederatedLearningComponentBase<T>
         var keyRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(keySeed);
 
         var decrypted = new Tensor<T>(encrypted._shape);
-        for (int i = 0; i < totalElements; i++)
+        var values = ConversionsHelper.ToDoubles<T>(encrypted.ToArray().AsSpan(0, totalElements));
+        for (int i = 0; i < values.Length; i++)
         {
-            double val = NumOps.ToDouble(encrypted[i]);
             double key = keyRandom.NextDouble() * 2.0 - 1.0;
-            decrypted[i] = NumOps.FromDouble(val - key);
+            values[i] -= key;
         }
+
+        ConversionsHelper.FromDoubles<T>(values, decrypted.AsWritableSpan());
 
         return decrypted;
     }
@@ -199,13 +203,17 @@ public class SecureGradientExchange<T> : FederatedLearningComponentBase<T>
         var mask = new Tensor<T>(gradients._shape);
         var masked = new Tensor<T>(gradients._shape);
 
+        var values = ConversionsHelper.ToDoubles<T>(gradients.ToArray().AsSpan(0, totalElements));
+        var maskValues = new double[totalElements];
         for (int i = 0; i < totalElements; i++)
         {
             double maskVal = (_maskRandom.NextDouble() - 0.5) * 2.0;
-            mask[i] = NumOps.FromDouble(maskVal);
-            double val = NumOps.ToDouble(gradients[i]);
-            masked[i] = NumOps.FromDouble(val + maskVal);
+            maskValues[i] = maskVal;
+            values[i] += maskVal;
         }
+
+        ConversionsHelper.FromDoubles<T>(maskValues, mask.AsWritableSpan());
+        ConversionsHelper.FromDoubles<T>(values, masked.AsWritableSpan());
 
         return (masked, mask);
     }
