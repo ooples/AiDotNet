@@ -956,8 +956,10 @@ public partial class ImageBindNeuralNetwork<T> : MultimodalModelLayoutBase<T>, I
         if (_audioConv is null || _audioPositionalEmbeddings is null || _audioProjection is null)
             throw new InvalidOperationException("Native audio encoder not initialized.");
 
-        // Convert waveform to mel spectrogram (simplified)
+        // Convert waveform to mel spectrogram (simplified). ImageBind (Girdhar et al. 2023) treats the
+        // [mel, frames] spectrogram as a one-channel image, so the patch embedding sees [1, mel, frames].
         var melSpec = ComputeMelSpectrogram(audioWaveform, sampleRate);
+        melSpec = Engine.Reshape(melSpec, new[] { 1, melSpec.Shape[0], melSpec.Shape[1] });
 
         var patches = _audioConv.Forward(melSpec);
         var positioned = AddPositionalEmbeddings(patches, _audioPositionalEmbeddings);
