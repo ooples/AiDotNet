@@ -42,18 +42,19 @@ public class AutoencoderKLReferenceTests
 
     private static double[] Doubles(JsonElement e) => e.EnumerateArray().Select(v => v.GetDouble()).ToArray();
 
-    private static AutoencoderKL<double> LoadReference(JsonElement f, out IReadOnlyCollection<string> read)
+    private static AutoencoderKL<double> LoadReference(JsonElement f, out IReadOnlyCollection<string> read, bool sdxl = false)
     {
         var config = f.GetProperty("config");
         var widths = Ints(config.GetProperty("block_out_channels"));
-        var vae = new AutoencoderKL<double>(
-            inputChannels: config.GetProperty("in_channels").GetInt32(),
-            latentChannels: config.GetProperty("latent_channels").GetInt32(),
-            baseChannels: widths[0],
-            channelMults: widths.Select(w => w / widths[0]).ToArray(),
-            numResBlocks: config.GetProperty("layers_per_block").GetInt32(),
-            numGroups: config.GetProperty("norm_num_groups").GetInt32(),
-            seed: 1);
+        int inputChannels = config.GetProperty("in_channels").GetInt32();
+        int latentChannels = config.GetProperty("latent_channels").GetInt32();
+        var mults = widths.Select(w => w / widths[0]).ToArray();
+        int layers = config.GetProperty("layers_per_block").GetInt32();
+        int groups = config.GetProperty("norm_num_groups").GetInt32();
+        var vae = sdxl
+            ? new SDXLVAEModel<double>(inputChannels, latentChannels, widths[0], mults, layers, groups, seed: 1)
+            : new AutoencoderKL<double>(inputChannels: inputChannels, latentChannels: latentChannels, baseChannels: widths[0],
+                channelMults: mults, numResBlocks: layers, numGroups: groups, seed: 1);
         var state = f.GetProperty("state_dict");
         var shapes = f.GetProperty("shapes");
         read = vae.LoadDiffusersWeights((name, shape) =>
@@ -85,12 +86,16 @@ public class AutoencoderKLReferenceTests
         Assert.Equal(f.GetProperty("state_dict").EnumerateObject().Sum(p => p.Value.GetArrayLength()), vae.ParameterCount);
     }
 
-    [Fact(Timeout = 120000)]
-    public async Task Encode_and_decode_match_the_reference()
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Encode_and_decode_match_the_reference(bool sdxl)
     {
+        // Issue #3011: SDXL's VAE is the same diffusers AutoencoderKL, so SDXLVAEModel must load the same state dict
+        // and give the same moments and decoded image (it used to be a different network that could not load it).
         await Task.Yield();
         var f = Fixture();
-        using var vae = LoadReference(f, out _);
+        using var vae = LoadReference(f, out _, sdxl);
         var input = new Tensor<double>(Ints(f.GetProperty("input_shape")), new Vector<double>(Doubles(f.GetProperty("input"))));
 
         var (mean, logVariance) = vae.EncodeWithDistribution(input);
@@ -128,5 +133,22 @@ public class AutoencoderKLReferenceTests
         Assert.Equal(83_653_863, vae.ParameterCount);
         using var sdxl = AutoencoderKL<double>.SDXL();
         Assert.Equal(0.13025, sdxl.LatentScaleFactor);
+    }
+
+    /// <summary>
+    /// Issue #3011: SDXLVAEModel's defaults are SDXL's released VAE (stabilityai/stable-diffusion-xl-base-1.0
+    /// vae/config.json: AutoencoderKL, block_out_channels [128, 256, 512, 512], layers_per_block 2, norm_num_groups 32,
+    /// latent_channels 4, scaling_factor 0.13025): the Stable Diffusion architecture, so the same 83,653,863 parameters.
+    /// </summary>
+    [Fact]
+    public void SDXLVAEModel_defaults_are_SDXLs_released_VAE()
+    {
+        using var vae = new SDXLVAEModel<double>(seed: 1);
+        Assert.IsAssignableFrom<AutoencoderKL<double>>(vae);
+        Assert.Equal(3, vae.InputChannels);
+        Assert.Equal(4, vae.LatentChannels);
+        Assert.Equal(8, vae.DownsampleFactor);
+        Assert.Equal(0.13025, vae.LatentScaleFactor);
+        Assert.Equal(83_653_863, vae.ParameterCount);
     }
 }

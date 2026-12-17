@@ -125,7 +125,7 @@ public partial class SileroVad<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
     /// <summary>
     /// Detection threshold (0-1).
     /// </summary>
-    private readonly double _threshold;
+    private double _threshold;
 
     /// <summary>
     /// Frame size in samples.
@@ -135,12 +135,12 @@ public partial class SileroVad<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
     /// <summary>
     /// Minimum speech duration in milliseconds.
     /// </summary>
-    private readonly int _minSpeechDurationMs;
+    private int _minSpeechDurationMs;
 
     /// <summary>
     /// Minimum silence duration in milliseconds.
     /// </summary>
-    private readonly int _minSilenceDurationMs;
+    private int _minSilenceDurationMs;
 
     /// <summary>
     /// Number of convolutional filters.
@@ -189,24 +189,48 @@ public partial class SileroVad<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
     public int FrameSize => _frameSize;
 
     /// <inheritdoc/>
+    /// <remarks>Silero applies the threshold per call (<c>get_speech_timestamps(threshold=...)</c>), so it is not fixed by
+    /// the model: <see cref="DetectSpeech"/>, <see cref="DetectSpeechSegments"/> and <see cref="ProcessChunk"/> use the
+    /// current value.</remarks>
+    /// <exception cref="ArgumentOutOfRangeException">The value is not in [0, 1].</exception>
     public double Threshold
     {
         get => _threshold;
-        set { }  // Threshold is readonly for Silero VAD
+        set
+        {
+            if (double.IsNaN(value) || value < 0.0 || value > 1.0)
+                throw new ArgumentOutOfRangeException(nameof(value), value, "Threshold must be a probability in [0, 1].");
+            _threshold = value;
+            _options.Threshold = value;
+        }
     }
 
     /// <inheritdoc/>
+    /// <exception cref="ArgumentOutOfRangeException">The value is negative.</exception>
     public int MinSpeechDurationMs
     {
         get => _minSpeechDurationMs;
-        set { }  // Read-only
+        set
+        {
+            if (value < 0)
+                throw new ArgumentOutOfRangeException(nameof(value), value, "Minimum speech duration cannot be negative.");
+            _minSpeechDurationMs = value;
+            _options.MinSpeechDurationMs = value;
+        }
     }
 
     /// <inheritdoc/>
+    /// <exception cref="ArgumentOutOfRangeException">The value is negative.</exception>
     public int MinSilenceDurationMs
     {
         get => _minSilenceDurationMs;
-        set { }  // Read-only
+        set
+        {
+            if (value < 0)
+                throw new ArgumentOutOfRangeException(nameof(value), value, "Minimum silence duration cannot be negative.");
+            _minSilenceDurationMs = value;
+            _options.MinSilenceDurationMs = value;
+        }
     }
 
     #endregion

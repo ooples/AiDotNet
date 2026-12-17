@@ -415,6 +415,9 @@ public partial class LayoutLM<T> : DocumentNeuralNetworkBase<T>, ILayoutDetector
     #region NeuralNetworkBase Implementation
 
     /// <inheritdoc/>
+    private protected override bool AcceptsPackedLayoutRows => true;
+
+    /// <inheritdoc/>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
         return _useNativeMode ? Forward(input) : RunOnnxInference(input);

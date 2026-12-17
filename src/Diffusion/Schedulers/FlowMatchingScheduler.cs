@@ -46,7 +46,8 @@ namespace AiDotNet.Diffusion.Schedulers;
 /// </remarks>
 [ComponentType(ComponentType.Scheduler)]
 [PipelineStage(PipelineStage.Training)]
-public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, INoiseSchedulerTrainingTarget<T>
+public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, INoiseSchedulerTrainingTarget<T>,
+    IImageSequenceLengthAware
 {
     /// <summary>
     /// Sigma values for each timestep (optional noise scaling for stochastic sampling).
@@ -61,6 +62,38 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
     /// </remarks>
     [AiDotNet.Attributes.TrainableParameter]
     private Vector<T> _timeValues;
+
+    /// <summary>
+    /// The timestep shift: the noise level t of the linear schedule becomes shift * t / (1 + (shift - 1) * t).
+    /// </summary>
+    private readonly double _shift;
+
+    /// <summary>Whether the shift is resolution-dependent (diffusers' <c>use_dynamic_shifting</c>).</summary>
+    private readonly bool _useDynamicShifting;
+
+    /// <summary>The <c>mu</c> at <see cref="_baseImageSequenceLength"/> tokens (diffusers' <c>base_shift</c>).</summary>
+    private readonly double _baseShift;
+
+    /// <summary>The <c>mu</c> at <see cref="_maxImageSequenceLength"/> tokens (diffusers' <c>max_shift</c>).</summary>
+    private readonly double _maxShift;
+
+    /// <summary>diffusers' <c>base_image_seq_len</c>.</summary>
+    private readonly int _baseImageSequenceLength;
+
+    /// <summary>diffusers' <c>max_image_seq_len</c>.</summary>
+    private readonly int _maxImageSequenceLength;
+
+    /// <summary>How mu follows from the token count (and step count) with dynamic shifting.</summary>
+    private readonly FlowMatchingDynamicShiftRule _dynamicShiftRule;
+
+    /// <summary>The token count of the sample being generated, set by the model before each schedule.</summary>
+    private int? _imageSequenceLength;
+
+    /// <summary>
+    /// The shifted noise level of each inference step, then 0 for the clean sample; null when the shift is 1,
+    /// where the noise levels are the training table's.
+    /// </summary>
+    private double[]? _scheduleTimes;
 
     /// <summary>
     /// Initializes a new flow matching scheduler with rectified flow defaults.
@@ -90,8 +123,70 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
     /// </code>
     /// </example>
     public FlowMatchingScheduler(SchedulerConfig<T> config)
+        : this(config, shift: 1.0, useDynamicShifting: false)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new flow matching scheduler with timestep shifting, as diffusers' <c>FlowMatchEulerDiscreteScheduler</c>.
+    /// </summary>
+    /// <param name="config">Scheduler configuration (see <see cref="FlowMatchingScheduler{T}(SchedulerConfig{T})"/>).</param>
+    /// <param name="shift">
+    /// The fixed timestep shift (<c>shift</c>): each inference noise level t becomes shift * t / (1 + (shift - 1) * t),
+    /// which spends more of the steps at high noise. 1 leaves the schedule linear; Stable Diffusion 3 and 3.5 use 3.0,
+    /// Lumina-Image 2.0 6.0. Ignored when <paramref name="useDynamicShifting"/> is set.
+    /// </param>
+    /// <param name="useDynamicShifting">
+    /// Whether the shift depends on the resolution (<c>use_dynamic_shifting</c>, FLUX): for a sample of n tokens,
+    /// mu = calculate_shift(n, baseImageSequenceLength, maxImageSequenceLength, baseShift, maxShift), the linear
+    /// interpolation of <paramref name="baseShift"/> at <paramref name="baseImageSequenceLength"/> tokens and
+    /// <paramref name="maxShift"/> at <paramref name="maxImageSequenceLength"/>, and each noise level t becomes
+    /// time_shift(mu, 1, t) = e^mu / (e^mu + (1 / t - 1)). The diffusion model sets the token count from the latent
+    /// size before every generation.
+    /// </param>
+    /// <param name="baseShift">The mu at <paramref name="baseImageSequenceLength"/> tokens (<c>base_shift</c>).</param>
+    /// <param name="maxShift">The mu at <paramref name="maxImageSequenceLength"/> tokens (<c>max_shift</c>).</param>
+    /// <param name="baseImageSequenceLength">The token count of <paramref name="baseShift"/> (<c>base_image_seq_len</c>).</param>
+    /// <param name="maxImageSequenceLength">The token count of <paramref name="maxShift"/> (<c>max_image_seq_len</c>).</param>
+    /// <param name="dynamicShiftRule">
+    /// How mu follows from the sample with dynamic shifting: <see cref="FlowMatchingDynamicShiftRule.Linear"/> is
+    /// <c>calculate_shift</c> above (FLUX.1); <see cref="FlowMatchingDynamicShiftRule.Flux2Empirical"/> is diffusers'
+    /// <c>compute_empirical_mu(image_seq_len, num_steps)</c> (FLUX.2), which ignores the four interpolation settings.
+    /// </param>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// The shift is not a positive finite number, the shifts are not finite, or the sequence lengths are not positive
+    /// and increasing.
+    /// </exception>
+    public FlowMatchingScheduler(
+        SchedulerConfig<T> config,
+        double shift = 1.0,
+        bool useDynamicShifting = false,
+        double baseShift = 0.5,
+        double maxShift = 1.15,
+        int baseImageSequenceLength = 256,
+        int maxImageSequenceLength = 4096,
+        FlowMatchingDynamicShiftRule dynamicShiftRule = FlowMatchingDynamicShiftRule.Linear)
         : base(config)
     {
+        if (!(shift > 0) || double.IsInfinity(shift))
+            throw new ArgumentOutOfRangeException(nameof(shift), shift, "The timestep shift must be a positive finite number.");
+        if (double.IsNaN(baseShift) || double.IsInfinity(baseShift))
+            throw new ArgumentOutOfRangeException(nameof(baseShift), baseShift, "The base shift must be finite.");
+        if (double.IsNaN(maxShift) || double.IsInfinity(maxShift))
+            throw new ArgumentOutOfRangeException(nameof(maxShift), maxShift, "The max shift must be finite.");
+        if (baseImageSequenceLength <= 0)
+            throw new ArgumentOutOfRangeException(nameof(baseImageSequenceLength), baseImageSequenceLength,
+                "The base image sequence length must be positive.");
+        if (maxImageSequenceLength <= baseImageSequenceLength)
+            throw new ArgumentOutOfRangeException(nameof(maxImageSequenceLength), maxImageSequenceLength,
+                "The max image sequence length must exceed the base image sequence length.");
+        _useDynamicShifting = useDynamicShifting;
+        _dynamicShiftRule = dynamicShiftRule;
+        _baseShift = baseShift;
+        _maxShift = maxShift;
+        _baseImageSequenceLength = baseImageSequenceLength;
+        _maxImageSequenceLength = maxImageSequenceLength;
+        _shift = shift;
         // Pre-compute continuous time values for all training timesteps
         _timeValues = ComputeTimeValues(config.TrainTimesteps);
     }
@@ -138,6 +233,9 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
             timestepList.Add(timestep);
         }
 
+        double shift = EffectiveShift(inferenceSteps);
+        _scheduleTimes = shift == 1.0 ? null : ShiftSchedule(timestepList, shift);
+
         // Install this linearly spaced schedule. The base SetTimesteps uses an integer stride
         // (TrainTimesteps / inferenceSteps), which for non-divisor step counts stops well short of
         // t = 0 (e.g. 600 of 1000 steps covered only timesteps 999..400) and would discard this list.
@@ -175,8 +273,18 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
         ValidateStepParameters(modelOutput, sample, timestep);
 
         // Get continuous time t for current and previous timestep
-        T currentT = GetContinuousTime(timestep);
-        T prevT = GetPreviousContinuousTime(timestep);
+        T currentT, prevT;
+        int scheduleIndex = _scheduleTimes is null ? -1 : IndexInSchedule(timestep);
+        if (_scheduleTimes is not null && scheduleIndex >= 0)
+        {
+            currentT = NumOps.FromDouble(_scheduleTimes[scheduleIndex]);
+            prevT = NumOps.FromDouble(_scheduleTimes[scheduleIndex + 1]);
+        }
+        else
+        {
+            currentT = GetContinuousTime(timestep);
+            prevT = GetPreviousContinuousTime(timestep);
+        }
 
         // dt = t_prev - t_current (negative because we go from t=1 to t=0)
         T dt = NumOps.Subtract(prevT, currentT);
@@ -308,7 +416,90 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
     {
         var state = base.GetState();
         state["scheduler_type"] = "FlowMatching";
+        state["shift"] = _shift;
+        state["use_dynamic_shifting"] = _useDynamicShifting;
+        state["base_shift"] = _baseShift;
+        state["max_shift"] = _maxShift;
+        state["base_image_seq_len"] = _baseImageSequenceLength;
+        state["max_image_seq_len"] = _maxImageSequenceLength;
+        state["dynamic_shift_rule"] = _dynamicShiftRule.ToString();
         return state;
+    }
+
+    /// <summary>
+    /// Shifts the linear schedule (diffusers' <c>sigmas = shift * sigmas / (1 + (shift - 1) * sigmas)</c>): replaces
+    /// each timestep in <paramref name="timesteps"/> by the training timestep nearest its shifted noise level, kept
+    /// strictly decreasing, and returns the exact shifted noise levels followed by 0.
+    /// </summary>
+    private double[] ShiftSchedule(List<int> timesteps, double shift)
+    {
+        int last = Config.TrainTimesteps - 1;
+        var times = new double[timesteps.Count + 1];
+        for (int i = 0; i < timesteps.Count; i++)
+        {
+            double t = (double)timesteps[i] / last;
+            double shifted = shift * t / (1.0 + (shift - 1.0) * t);
+            times[i] = shifted;
+            int timestep = (int)Math.Round(shifted * last);
+            if (i > 0) timestep = Math.Min(timestep, timesteps[i - 1] - 1);
+            timesteps[i] = Math.Max(0, Math.Min(timestep, last));
+        }
+        return times;
+    }
+
+    /// <inheritdoc />
+    void IImageSequenceLengthAware.SetImageSequenceLength(int imageSequenceLength)
+    {
+        if (imageSequenceLength <= 0)
+            throw new ArgumentOutOfRangeException(nameof(imageSequenceLength), imageSequenceLength,
+                "The image sequence length must be positive.");
+        _imageSequenceLength = imageSequenceLength;
+    }
+
+    /// <summary>
+    /// The shift of this schedule: the fixed shift, or with dynamic shifting e^mu for the current token count
+    /// (time_shift(mu, 1, t) is the fixed-shift map with shift = e^mu).
+    /// </summary>
+    private double EffectiveShift(int inferenceSteps)
+    {
+        if (!_useDynamicShifting) return _shift;
+        if (_imageSequenceLength is not int sequenceLength)
+            throw new InvalidOperationException(
+                "This scheduler shifts its timesteps by resolution (useDynamicShifting) and needs the token count of the "
+                + "sample first; generate through the diffusion model, which sets it from the latent size.");
+        if (_dynamicShiftRule == FlowMatchingDynamicShiftRule.Flux2Empirical)
+            return Math.Exp(EmpiricalMu(sequenceLength, inferenceSteps));
+        // diffusers' calculate_shift: mu = n * m + b, the line through (base_seq_len, base_shift) and (max_seq_len, max_shift).
+        double slope = (_maxShift - _baseShift) / (_maxImageSequenceLength - _baseImageSequenceLength);
+        double mu = sequenceLength * slope + (_baseShift - slope * _baseImageSequenceLength);
+        return Math.Exp(mu);
+    }
+
+    /// <summary>
+    /// diffusers' FLUX.2 <c>compute_empirical_mu(image_seq_len, num_steps)</c>.
+    /// </summary>
+    internal static double EmpiricalMu(int imageSequenceLength, int numSteps)
+    {
+        const double a1 = 8.73809524e-05, b1 = 1.89833333;
+        const double a2 = 0.00016927, b2 = 0.45666666;
+        if (imageSequenceLength > 4300)
+            return a2 * imageSequenceLength + b2;
+        double m200 = a2 * imageSequenceLength + b2;
+        double m10 = a1 * imageSequenceLength + b1;
+        double a = (m200 - m10) / 190.0;
+        double b = m200 - 200.0 * a;
+        return a * numSteps + b;
+    }
+
+    /// <summary>
+    /// The position of <paramref name="timestep"/> in the inference schedule, or -1.
+    /// </summary>
+    private int IndexInSchedule(int timestep)
+    {
+        var timesteps = Timesteps;
+        for (int i = 0; i < timesteps.Length; i++)
+            if (timesteps[i] == timestep) return i;
+        return -1;
     }
 
     /// <summary>
@@ -333,15 +524,7 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
         var timesteps = Timesteps;
 
         // Find the current timestep in the schedule
-        int idx = -1;
-        for (int i = 0; i < timesteps.Length; i++)
-        {
-            if (timesteps[i] == currentTimestep)
-            {
-                idx = i;
-                break;
-            }
-        }
+        int idx = IndexInSchedule(currentTimestep);
 
         // If this is the last timestep or not found, return t=0
         if (idx < 0 || idx >= timesteps.Length - 1)
@@ -374,6 +557,10 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
     /// <returns>Sigma values derived from the continuous time schedule.</returns>
     private Vector<T> ComputeSigmas(int inferenceSteps)
     {
+        if (_scheduleTimes is not null)
+            return new Tensor<double>(new[] { _scheduleTimes.Length }, new Vector<double>(_scheduleTimes))
+                .Cast<T>().ToVector();
+
         var timesteps = Timesteps;
         int count = Math.Min(timesteps.Length, inferenceSteps);
         var scheduled = new int[count];
@@ -384,4 +571,15 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
         var sigmas = SchedulerTensorOps.Gather(_timeValues, scheduled);
         return Vector<T>.Concatenate(sigmas, new Vector<T>(inferenceSteps + 1 - count));
     }
+}
+
+/// <summary>
+/// A scheduler whose timesteps depend on the token count of the sample (resolution-dependent shifting); the diffusion
+/// model sets it before each schedule.
+/// </summary>
+internal interface IImageSequenceLengthAware
+{
+    /// <summary>Sets the token count of the sample the next schedule is for.</summary>
+    /// <param name="imageSequenceLength">The number of latent tokens.</param>
+    void SetImageSequenceLength(int imageSequenceLength);
 }

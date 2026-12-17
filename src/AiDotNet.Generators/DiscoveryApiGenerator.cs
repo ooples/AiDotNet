@@ -104,6 +104,11 @@ public class DiscoveryApiGenerator : IIncrementalGenerator
         var symbol = ctx.SemanticModel.GetDeclaredSymbol(ctx.Node) as INamedTypeSymbol;
         if (symbol is null || symbol.IsAbstract)
             return null;
+        // A model nested inside another type (for example a private sub-network a generic model
+        // builds internally) is an implementation detail: it cannot be named from generated code
+        // without its container's type arguments, and it is not a user-facing model.
+        if (symbol.ContainingType is not null)
+            return null;
         if (ImplementsIFullModel(symbol))
             return symbol;
         return null;

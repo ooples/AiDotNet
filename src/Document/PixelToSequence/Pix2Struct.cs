@@ -424,19 +424,22 @@ public partial class Pix2Struct<T> : DocumentNeuralNetworkBase<T>, IDocumentQA<T
     /// <remarks>
     /// The grid is the reference processor's: with s = sqrt(maxPatches * (p / H) * (p / W)), rows = floor(s * H / p) and
     /// columns = floor(s * W / p), each clamped to [1, maxPatches]. An image already on that grid is returned unchanged.
+    /// <para>
+    /// Shared with MATCHA, which uses Pix2Struct's image processor unchanged (Liu et al. 2023).
+    /// </para>
     /// </remarks>
-    private Tensor<T> ResizeToPatchBudget(Tensor<T> image)
+    internal static Tensor<T> ResizeToPatchBudget(Tensor<T> image, int maxPatches, int patchSize)
     {
-        if (_maxPatches <= 0 || _patchSize <= 0 || image.Rank != 4) return image;
+        if (maxPatches <= 0 || patchSize <= 0 || image.Rank != 4) return image;
         int height = image.Shape[2];
         int width = image.Shape[3];
         if (height <= 0 || width <= 0) return image;
 
-        double scale = Math.Sqrt(_maxPatches * ((double)_patchSize / height) * ((double)_patchSize / width));
-        int rows = Math.Max(Math.Min((int)Math.Floor(scale * height / _patchSize), _maxPatches), 1);
-        int columns = Math.Max(Math.Min((int)Math.Floor(scale * width / _patchSize), _maxPatches), 1);
-        int targetHeight = rows * _patchSize;
-        int targetWidth = columns * _patchSize;
+        double scale = Math.Sqrt(maxPatches * ((double)patchSize / height) * ((double)patchSize / width));
+        int rows = Math.Max(Math.Min((int)Math.Floor(scale * height / patchSize), maxPatches), 1);
+        int columns = Math.Max(Math.Min((int)Math.Floor(scale * width / patchSize), maxPatches), 1);
+        int targetHeight = rows * patchSize;
+        int targetWidth = columns * patchSize;
         return targetHeight == height && targetWidth == width
             ? image
             : ResizeBilinearAntialiased(image, targetHeight, targetWidth);
@@ -517,7 +520,7 @@ public partial class Pix2Struct<T> : DocumentNeuralNetworkBase<T>, IDocumentQA<T
     /// (Lee et al. 2023; MatCha reuses it): <c>(x - mean) / max(std, 1 / sqrt(N))</c> over each whole page.
     /// </summary>
     protected override Tensor<T> ApplyDefaultPreprocessing(Tensor<T> rawImage)
-        => DocumentTensorOps.StandardizePerImage(Engine, ResizeToPatchBudget(EnsureBatchDimension(rawImage)));
+        => ResizeToPatchBudget(DocumentTensorOps.StandardizePerImage(Engine, EnsureBatchDimension(rawImage)), _maxPatches, _patchSize);
 
     /// <summary>
     /// Applies Pix2Struct's industry-standard postprocessing: pass-through (patch-to-text outputs are already final).

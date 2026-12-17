@@ -607,6 +607,25 @@ internal static class AudioEngineOps
     }
 
     /// <summary>
+    /// Wav2Vec2FeatureExtractor's <c>do_normalize</c>: each utterance (each row along the last, time axis) becomes
+    /// <c>(x - mean) / sqrt(var + 1e-7)</c> with its own mean and population variance
+    /// (<c>Wav2Vec2FeatureExtractor.zero_mean_unit_var_norm</c>).
+    /// </summary>
+    /// <remarks>
+    /// Statistics are per row, never over the batch: a clip's features must not depend on the clips batched with it.
+    /// Engine ops only, so a compiled plan recomputes them for every input.
+    /// </remarks>
+    internal static Tensor<T> ZeroMeanUnitVarianceRows<T>(IEngine engine, Tensor<T> x, double epsilon = 1e-7)
+    {
+        if (x.Length == 0) return new Tensor<T>(x.Shape.ToArray());
+        var numOps = MathHelper.GetNumericOperations<T>();
+        int axis = x.Rank - 1;
+        var centred = engine.TensorSubtract(x, engine.ReduceMean(x, new[] { axis }, keepDims: true));
+        var variance = engine.ReduceMean(engine.TensorMultiply(centred, centred), new[] { axis }, keepDims: true);
+        return engine.TensorDivide(centred, engine.TensorSqrt(engine.TensorAddScalar(variance, numOps.FromDouble(epsilon))));
+    }
+
+    /// <summary>
     /// The value of the running pairwise average <c>c = v[0]; c = (c + v[i]) / 2</c> over
     /// <paramref name="values"/>, i.e. <c>v[0] / 2^m + sum_{i&gt;=1} v[i] / 2^(m - i + 1)</c> for
     /// <c>m = |v| - 1</c>.

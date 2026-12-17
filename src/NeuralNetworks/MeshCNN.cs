@@ -212,8 +212,14 @@ public partial class MeshCNN<T> : GraphModelLayoutBase<T>
             throw new ArgumentException("PoolTargets must not be null.", nameof(options));
         if (options.PoolTargets.Length > options.ConvChannels.Length)
             throw new ArgumentException("PoolTargets must have at most ConvChannels.Length elements.", nameof(options));
-        if (options.NumNeighbors <= 0)
-            throw new ArgumentException("NumNeighbors must be positive.", nameof(options));
+        if (options.NumNeighbors <= 0 || options.NumNeighbors % 2 != 0)
+            throw new ArgumentException(
+                "NumNeighbors must be a positive even number (MeshCNN pairs the two faces' neighbors; 4 for a triangle mesh).",
+                nameof(options));
+        if (options.PoolTargets.Length > 0 && options.NumNeighbors != 4)
+            throw new ArgumentException(
+                "MeshCNN edge-collapse pooling needs the 4-edge one-ring of a triangle mesh: NumNeighbors must be 4 when PoolTargets is set.",
+                nameof(options));
         if (options.DropoutRate < 0 || options.DropoutRate >= 1)
             throw new ArgumentException("DropoutRate must be in [0, 1).", nameof(options));
     }

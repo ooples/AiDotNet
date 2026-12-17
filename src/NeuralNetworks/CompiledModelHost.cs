@@ -202,6 +202,60 @@ internal sealed class CompiledModelHost<T> : IDisposable
     private bool _disposeRequested;
 
     /// <summary>
+    /// <see cref="Predict(Tensor{T}, int, Func{Tensor{T}})"/> for a forward that takes its input as an argument, traced
+    /// against a host-owned copy so the caller's tensor is never written to.
+    /// </summary>
+    /// <param name="input">The caller's input. Its shape keys the compile cache; it is only read.</param>
+    /// <param name="structureVersion">Monotonic layer-graph version from the caller.</param>
+    /// <param name="eagerForward">The eager forward. It must read its input only from its argument.</param>
+    /// <remarks>
+    /// A plan records the tensor its trace read as its input leaf, and every later replay copies the new input into
+    /// that leaf (<c>SetInputs</c>). Tracing a closure over the caller's tensor therefore made the second call at the same
+    /// shape overwrite the first caller's tensor with its own data (issue #3011: <c>Encode(A); Encode(B)</c> left A equal
+    /// to B). Here the trace runs on a private copy made outside the recording, so the leaf belongs to the host; replays
+    /// copy into it without any extra allocation, and an eager call (no trace) runs on the caller's tensor directly.
+    /// </remarks>
+    public Tensor<T> Predict(Tensor<T> input, int structureVersion, Func<Tensor<T>, Tensor<T>> eagerForward)
+    {
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        if (eagerForward is null) throw new ArgumentNullException(nameof(eagerForward));
+        return Predict(input, structureVersion, OwnedInputForward(input, eagerForward));
+    }
+
+    /// <summary>
+    /// <see cref="PredictAsync(Tensor{T}, int, Func{Tensor{T}}, System.Threading.CancellationToken)"/> for a forward that
+    /// takes its input as an argument, traced against a host-owned copy (see
+    /// <see cref="Predict(Tensor{T}, int, Func{Tensor{T}, Tensor{T}})"/>).
+    /// </summary>
+    public System.Threading.Tasks.ValueTask<Tensor<T>> PredictAsync(
+        Tensor<T> input,
+        int structureVersion,
+        Func<Tensor<T>, Tensor<T>> eagerForward,
+        System.Threading.CancellationToken cancellationToken = default)
+    {
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        if (eagerForward is null) throw new ArgumentNullException(nameof(eagerForward));
+        return PredictAsync(input, structureVersion, OwnedInputForward(input, eagerForward), cancellationToken);
+    }
+
+    // The forward on the caller's tensor when it runs eagerly, and on a private copy (made outside the recording, so
+    // the copy itself is the traced leaf rather than a recorded op over the caller's tensor) when it is being traced.
+    private static Func<Tensor<T>> OwnedInputForward(Tensor<T> input, Func<Tensor<T>, Tensor<T>> eagerForward)
+    {
+        Tensor<T>? traceInput = null;
+        return () =>
+        {
+            if (!AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive) return eagerForward(input);
+            if (traceInput is null)
+            {
+                using (AiDotNet.Tensors.Engines.Compilation.GraphMode.SuspendRecording())
+                    traceInput = input.Clone();
+            }
+            return eagerForward(traceInput);
+        };
+    }
+
+    /// <summary>
     /// Attempts to compile-and-replay the forward pass. Falls back to
     /// <paramref name="eagerForward"/> when compilation is disabled
     /// (<see cref="TensorCodecOptions.EnableCompilation"/> is false) or
@@ -510,6 +564,32 @@ internal sealed class CompiledModelHost<T> : IDisposable
             // "last-out" check is atomic with the dispose action.
             DrainPendingDisposals();
         }
+    }
+
+    /// <summary>
+    /// The multi-input <see cref="Predict(Tensor{T}[], int, Func{Tensor{T}})"/> for a forward that takes its inputs as an
+    /// argument, run on host-owned copies so the caller's tensors are never written to.
+    /// </summary>
+    /// <remarks>
+    /// The declared inputs must be the tensors the trace reads, and every replay copies the new inputs into the traced
+    /// leaves, so declaring the caller's own tensors made each later call overwrite the first caller's tensors (issue
+    /// #3011). Each call declares and reads private copies instead.
+    /// </remarks>
+    public Tensor<T> Predict(
+        Tensor<T>[] inputs,
+        int structureVersion,
+        Func<IReadOnlyList<Tensor<T>>, Tensor<T>> eagerForward)
+    {
+        if (inputs is null || inputs.Length == 0)
+            throw new ArgumentException("At least one input is required.", nameof(inputs));
+        if (eagerForward is null) throw new ArgumentNullException(nameof(eagerForward));
+        var owned = new Tensor<T>[inputs.Length];
+        using (AiDotNet.Tensors.Engines.Compilation.GraphMode.SuspendRecording())
+        {
+            for (int i = 0; i < inputs.Length; i++)
+                owned[i] = (inputs[i] ?? throw new ArgumentException($"Input {i} is null.", nameof(inputs))).Clone();
+        }
+        return Predict(owned, structureVersion, () => eagerForward(owned));
     }
 
     /// <summary>

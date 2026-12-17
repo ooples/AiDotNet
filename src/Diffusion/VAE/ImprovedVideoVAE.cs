@@ -231,26 +231,8 @@ public partial class ImprovedVideoVAE<T> : VAEModelBase<T>
         foreach (var layer in _encoderLayers)
             x = layer.Forward(x);
 
-        // Split into mean and log-variance
-        int halfLength = x.AsSpan().Length / 2;
-        var meanShape = new int[x.Shape.Length];
-        Array.Copy(x._shape, meanShape, x.Shape.Length);
-        if (meanShape.Length > 1)
-            meanShape[meanShape.Length - 3] = _latentChannels;
-
-        var mean = new Tensor<T>(meanShape);
-        var logVar = new Tensor<T>(meanShape);
-        var xSpan = x.AsSpan();
-        var meanSpan = mean.AsWritableSpan();
-        var logVarSpan = logVar.AsWritableSpan();
-
-        for (int i = 0; i < halfLength && i < meanSpan.Length; i++)
-        {
-            meanSpan[i] = xSpan[i];
-            logVarSpan[i] = xSpan[i + halfLength];
-        }
-
-        return (mean, logVar);
+        // Split into mean and log-variance per item along the channel axis (the last encoder layer outputs 2x channels).
+        return SplitPosteriorMoments(x);
     }
 
     /// <inheritdoc />
