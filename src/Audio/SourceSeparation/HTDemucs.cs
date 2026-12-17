@@ -165,24 +165,7 @@ public partial class HTDemucs<T> : AudioNeuralNetworkBase<T>, IMusicSourceSepara
     /// <inheritdoc />
     public Tensor<T> Remix(SourceSeparationResult<T> sep, IReadOnlyDictionary<string, double> vols)
     {
-        int len = 0; foreach (var s in sep.Sources.Values) if (s.Length > len) len = s.Length;
-        var o = new Tensor<T>([len]);
-        foreach (var kvp in sep.Sources)
-        {
-            double v = vols.TryGetValue(kvp.Key, out var vol) ? vol : 1.0;
-            if (kvp.Value.Length == o.Length && kvp.Value.Rank == o.Rank)
-            {
-                var scaled = Engine.TensorMultiplyScalar(kvp.Value, NumOps.FromDouble(v));
-                o = Engine.TensorAdd(o, scaled);
-            }
-            else
-            {
-                T vT = NumOps.FromDouble(v);
-                for (int i = 0; i < kvp.Value.Length && i < o.Length; i++)
-                    o[i] = NumOps.Add(o[i], NumOps.Multiply(kvp.Value[i], vT));
-            }
-        }
-        return o;
+        return AudioEngineOps.Remix(Engine, sep, vols);
     }
 
     #endregion

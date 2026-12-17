@@ -120,7 +120,7 @@ internal sealed class PerthWatermarker<T>
         var db = _engine.TensorAddScalar(_engine.TensorMultiplyScalar(marked, NumOps.FromDouble(-MinDb + HeadroomDb)), NumOps.FromDouble(MinDb));
         var exponent = _engine.TensorClamp(_engine.TensorMultiplyScalar(db, NumOps.FromDouble(1.0 / 20)), NumOps.FromDouble(-1e30), NumOps.FromDouble(10));
         var amplitude = _engine.TensorExp(_engine.TensorMultiplyScalar(exponent, NumOps.FromDouble(Math.Log(10))));
-        var watermarked = _istft.Forward(amplitude, phase).ToArray().Select(v => NumOps.ToDouble(v)).ToArray();
+        var watermarked = ConversionsHelper.ToDoubles<T>(_istft.Forward(amplitude, phase).ToArray());
         return sampleRate == SampleRate ? watermarked : SoxrResampler.LibrosaResample(watermarked, SampleRate, sampleRate);
     }
 
@@ -139,8 +139,9 @@ internal sealed class PerthWatermarker<T>
             var input = length == frames ? sub : _engine.TensorMatMul(sub, Stretch(frames, length));
             var output = _engine.Reshape(Run(_decoder[s], _engine.Reshape(input, new[] { 1, Subband, length })), new[] { 2, length });
             // F.interpolate(mask, size, mode="nearest"): source frame ⌊f · frames / length⌋.
-            var nearest = new Tensor<int>(new[] { length });
-            for (int f = 0; f < length; f++) nearest[f] = Math.Min(frames - 1, (int)Math.Floor(f * (double)frames / length));
+            var nearestIndices = new int[length];
+            for (int f = 0; f < length; f++) nearestIndices[f] = Math.Min(frames - 1, (int)Math.Floor(f * (double)frames / length));
+            var nearest = new Tensor<int>(nearestIndices, new[] { length });
             var scaled = _engine.Reshape(_engine.TensorIndexSelect(_engine.Reshape(mask, new[] { frames, 1 }), nearest, 0), new[] { length, 1 });
             var means = _engine.TensorDivide(_engine.TensorMatMul(output, scaled),
                 _engine.TensorBroadcastTo(_engine.ReduceSum(scaled, new[] { 0 }, keepDims: true), new[] { 2, 1 }));       // [2, 1]
@@ -156,17 +157,18 @@ internal sealed class PerthWatermarker<T>
     // F.interpolate(x, size, mode="linear", align_corners=True) over frames, as a [frames, size] matrix.
     private static Tensor<T> Stretch(int frames, int size)
     {
-        var weights = new Tensor<T>(new[] { frames, size });
+        // Each column i gets weight in at most two rows; low == high only at the last column, where t = 0.
+        var values = new double[frames * size];
         double scale = size > 1 ? (frames - 1) / (double)(size - 1) : 0;
         for (int i = 0; i < size; i++)
         {
             double source = i * scale;
             int low = (int)Math.Floor(source), high = Math.Min(low + 1, frames - 1);
             double t = source - low;
-            weights[low, i] = NumOps.Add(weights[low, i], NumOps.FromDouble(1 - t));
-            weights[high, i] = NumOps.Add(weights[high, i], NumOps.FromDouble(t));
+            values[low * size + i] += 1 - t;
+            values[high * size + i] += t;
         }
-        return weights;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), new[] { frames, size });
     }
 
     /// <summary>The watermark score of a signal (<c>get_watermark</c>, clipped to [0, 1]; near 1 when watermarked).</summary>

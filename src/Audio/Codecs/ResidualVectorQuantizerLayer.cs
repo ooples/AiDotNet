@@ -156,12 +156,9 @@ public sealed partial class ResidualVectorQuantizerLayer<T> : LayerBase<T>, IRes
     {
         if (embed.Length != _bins * _dim || embedAverage.Length != _bins * _dim || clusterSize.Length != _bins)
             throw new ArgumentException($"Expected codebooks [{_bins}, {_dim}] and usage [{_bins}].");
-        for (int i = 0; i < embed.Length; i++)
-        {
-            _embed[q][i] = NumOps.FromDouble(embed[i]);
-            _embedAverage[q][i] = NumOps.FromDouble(embedAverage[i]);
-        }
-        for (int k = 0; k < _bins; k++) _clusterSize[q][k] = NumOps.FromDouble(clusterSize[k]);
+        ConversionsHelper.FromDoubles<T>(embed, _embed[q].AsWritableSpan().Slice(0, embed.Length));
+        ConversionsHelper.FromDoubles<T>(embedAverage, _embedAverage[q].AsWritableSpan().Slice(0, embedAverage.Length));
+        ConversionsHelper.FromDoubles<T>(clusterSize, _clusterSize[q].AsWritableSpan().Slice(0, _bins));
         _initialized[q][0] = initialized ? NumOps.One : NumOps.Zero;
         Invalidate(q);
     }
@@ -221,7 +218,7 @@ public sealed partial class ResidualVectorQuantizerLayer<T> : LayerBase<T>, IRes
         var distance = Engine.TensorAdd(Engine.TensorMultiplyScalar(cross, NumOps.FromDouble(-2.0)), Engine.TensorBroadcastTo(norms, cross._shape));
         var arg = Engine.TensorArgMin(distance, 1);
         var codes = new int[rows.Shape[0]];
-        for (int i = 0; i < codes.Length; i++) codes[i] = arg[i];
+        arg.ToArray().AsSpan(0, codes.Length).CopyTo(codes);
         return codes;
     }
 
@@ -268,8 +265,11 @@ public sealed partial class ResidualVectorQuantizerLayer<T> : LayerBase<T>, IRes
     private Tensor<T> Gather(Tensor<T> rows, int[] indices)
     {
         var picked = new Tensor<T>(new[] { indices.Length, _dim });
+        var source = rows.Contiguous().AsSpan();
+        var target = picked.AsWritableSpan();
+        int stride = rows.Shape[1];
         for (int k = 0; k < indices.Length; k++)
-            for (int j = 0; j < _dim; j++) picked[k, j] = rows[indices[k], j];
+            source.Slice(indices[k] * stride, _dim).CopyTo(target.Slice(k * _dim, _dim));
         return picked;
     }
 
