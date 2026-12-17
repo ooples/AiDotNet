@@ -261,6 +261,15 @@ public partial class DeepAR<T> : ForecastingModelBase<T>, ITrainingObjectiveProv
 
     private static Random InferenceRandom() => DeepARNetwork<T>.ForecastRandom();
 
+    // One generator per series row (as DeepARModel does), so a series' sample paths do not depend on the other
+    // series in the batch: with one shared generator the draws of row 0 interleaved with those of the other rows.
+    private static Random[] RowRandoms(int rows)
+    {
+        var randoms = new Random[rows];
+        for (int r = 0; r < randoms.Length; r++) randoms[r] = InferenceRandom();
+        return randoms;
+    }
+
     // ------------------------------------------------------------------ forecasting
 
     /// <summary>
@@ -281,7 +290,8 @@ public partial class DeepAR<T> : ForecastingModelBase<T>, ITrainingObjectiveProv
         // and a training forward that reaches it must keep dropout and batch normalization in training mode.
         var x = Batched(input);
         var (rows, items) = Series(x);
-        var paths = Network.Sample(rows, null, null, PredictionHorizon, _options.NumSamples, InferenceRandom(), items);
+        var paths = Network.Sample(rows, null, null, PredictionHorizon, _options.NumSamples, InferenceRandom(), items,
+            RowRandoms(rows.GetLength(0)));
         int batch = x.Shape[0], series = x.Shape[2], horizon = PredictionHorizon;
         double Q(int row, int h, double q)
         {
@@ -365,7 +375,8 @@ public partial class DeepAR<T> : ForecastingModelBase<T>, ITrainingObjectiveProv
         if (steps < 1) throw new ArgumentOutOfRangeException(nameof(steps), "Steps must be at least 1.");
         var x = Batched(input);
         var (rows, items) = Series(x);
-        var paths = Network.Sample(rows, null, null, steps, _options.NumSamples, InferenceRandom(), items);
+        var paths = Network.Sample(rows, null, null, steps, _options.NumSamples, InferenceRandom(), items,
+            RowRandoms(rows.GetLength(0)));
         return Unrows((row, h) =>
         {
             var step = paths[row].Select(p => p[h]).OrderBy(v => v).ToArray();

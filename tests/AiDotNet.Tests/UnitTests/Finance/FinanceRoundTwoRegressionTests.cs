@@ -1,0 +1,204 @@
+using System;
+using System.Linq;
+using AiDotNet.Enums;
+using AiDotNet.Finance.Forecasting.Neural;
+using AiDotNet.Finance.Probabilistic;
+using AiDotNet.Finance.Risk;
+using AiDotNet.Finance.Trading.Agents;
+using AiDotNet.Finance.Trading.Environments;
+using AiDotNet.Models.Options;
+using AiDotNet.NeuralNetworks;
+using AiDotNet.Tensors.LinearAlgebra;
+using Xunit;
+
+namespace AiDotNet.Tests.UnitTests.Finance;
+
+/// <summary>
+/// Regression tests for the finance bugs of #2999 and #3004.
+/// </summary>
+public sealed class FinanceRoundTwoRegressionTests
+{
+    private static NeuralNetworkArchitecture<double> Arch(int inputs, int outputs) =>
+        new(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: inputs, outputSize: outputs);
+
+    private static double[] Row(Tensor<double> t, int row)
+    {
+        int width = t.Length / t.Shape[0];
+        return Enumerable.Range(0, width).Select(i => t.GetFlat(row * width + i)).ToArray();
+    }
+
+    private static Tensor<double> Windows(int batch, int length)
+    {
+        var x = new Tensor<double>(new[] { batch, length, 1 });
+        for (int t = 0; t < length; t++)
+        {
+            x[0, t, 0] = Math.Sin(2 * Math.PI * t / 12) + 2;
+            if (batch > 1) x[1, t, 0] = 50 + 10 * Math.Cos(0.3 * t);
+        }
+
+        return x;
+    }
+
+    private static Tensor<double> FirstWindow(Tensor<double> batch)
+    {
+        var x = new Tensor<double>(new[] { 1, batch.Shape[1], 1 });
+        for (int t = 0; t < batch.Shape[1]; t++) x[0, t, 0] = batch[0, t, 0];
+        return x;
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void DeepAR_row_forecast_does_not_depend_on_the_other_rows_in_the_batch()
+    {
+        // #2999 item 5: every row used to draw from one shared generator, so row 0 moved by 0.558 when a second
+        // series joined the batch.
+        var options = new DeepAROptions<double> { LookbackWindow = 30, ForecastHorizon = 7, HiddenSize = 8, NumLayers = 1, NumSamples = 50, Seed = 42 };
+        using var model = new DeepAR<double>(Arch(1, 1), options);
+        var batch = Windows(2, 30);
+        var both = model.Forecast(batch);
+        var alone = model.Forecast(FirstWindow(batch));
+        Assert.Equal(2, both.Shape[0]);
+        var rowBatch = Row(both, 0);
+        var rowAlone = Row(alone, 0);
+        for (int i = 0; i < rowAlone.Length; i++) Assert.Equal(rowAlone[i], rowBatch[i], 10);
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void DeepFactor_keeps_the_batch_axis()
+    {
+        // #2999 item 6: a batch of 2 windows used to return a single horizon of 24 values.
+        var options = new DeepFactorOptions<double> { LookbackWindow = 24, ForecastHorizon = 6, NumFactors = 3, FactorHiddenDimension = 8, LocalHiddenDimension = 4, Seed = 3 };
+        var model = new DeepFactor<double>(Arch(1, 6), options);
+        var batch = Windows(2, 24);
+        var both = model.Forecast(batch);
+        var alone = model.Forecast(FirstWindow(batch));
+        Assert.Equal(2, both.Shape[0]);
+        Assert.Equal(alone.Length * 2, both.Length);
+        var rowBatch = Row(both, 0);
+        var rowAlone = Row(alone, 0);
+        for (int i = 0; i < rowAlone.Length; i++) Assert.Equal(rowAlone[i], rowBatch[i], 10);
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void ScoreGrad_returns_one_forecast_per_batch_row()
+    {
+        // #2999 item 6: ScoreGrad flattened the whole batch into one context.
+        var options = new ScoreGradOptions<double> { SequenceLength = 24, ForecastHorizon = 4, HiddenDimension = 16, NumLayers = 2, NumNoiseScales = 2, NumLangevinSteps = 4, NumSamples = 4, Seed = 9 };
+        var model = new ScoreGrad<double>(Arch(24, 4), options);
+        var batch = Windows(2, 24);
+        var both = model.Forecast(batch);
+        var alone = model.Forecast(FirstWindow(batch));
+        Assert.Equal(2, both.Shape[0]);
+        var rowBatch = Row(both, 0);
+        var rowAlone = alone.ToArray();
+        Assert.Equal(rowAlone.Length, rowBatch.Length);
+        for (int i = 0; i < rowAlone.Length; i++) Assert.Equal(rowAlone[i], rowBatch[i], 10);
+    }
+
+    [Theory]
+    [InlineData(110.0, 0.0099)]
+    [InlineData(90.0, -0.0101)]
+    [Trait("category", "unit")]
+    public void Trading_reward_of_a_buy_includes_the_next_price_move(double nextPrice, double expected)
+    {
+        // #2999 item 7 (FinRL StockTradingEnv: execute at day t, value at day t + 1). Buying one share at 100 with
+        // a 0.1% cost from 1000 cash, marked at the next price p: reward = (1000 - 100.1 + p) / 1000 - 1.
+        var prices = new Tensor<double>(new[] { 100.0, 100, 100, 100, nextPrice, nextPrice }, new[] { 6, 1 });
+        var env = new StockTradingEnvironment<double>(prices, windowSize: 2, initialCapital: 1000.0, tradeSize: 1.0,
+            transactionCost: 0.001, allowShortSelling: true, randomStart: false, maxEpisodeLength: 0, seed: 1);
+        env.Reset();
+        var hold = new Vector<double>(new[] { 1.0, 0.0, 0.0 });
+        var buy = new Vector<double>(new[] { 0.0, 1.0, 0.0 });
+        var first = env.Step(hold);
+        Assert.Equal(0.0, first.Reward, 12);
+        var bought = env.Step(buy);
+        Assert.Equal(expected, bought.Reward, 10);
+        var after = env.Step(hold);
+        Assert.Equal(0.0, after.Reward, 12);
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void NeuralStressTest_result_depends_on_the_scenarios()
+    {
+        // #3004 item 8: the scenarios were ignored, so mild and extreme scenarios gave the same output.
+        var model = new NeuralStressTest<double>(Arch(4, 3), new NeuralStressTestOptions<double> { NumFeatures = 4, NumScenarios = 3, HiddenDimension = 8, DropoutRate = 0.0, Seed = 1 });
+        var state = new Tensor<double>(new[] { 0.1, -0.2, 0.3, 0.05 }, new[] { 4 });
+        var scenarios = new Tensor<double>(new[] { 0.0, 0, 0, 0, -5, -5, -5, -5 }, new[] { 2, 4 });
+        var result = model.StressTest(state, scenarios);
+        Assert.Equal(new[] { 2 }, result.Shape.ToArray());
+        Assert.NotEqual(result[0], result[1], 6);
+        var unshocked = model.StressTest(state, new Tensor<double>(new double[4], new[] { 1, 4 }));
+        Assert.Equal(unshocked[0], result[0], 10);
+    }
+
+    private static Tensor<double> FlatPrices(int bars)
+    {
+        var data = new Tensor<double>(new[] { bars, 1 });
+        for (int i = 0; i < bars; i++) data[i, 0] = 100.0 + (i % 3);
+        return data;
+    }
+
+    private static double QuoteEpisode(MarketMakingEnvironment<double> env)
+    {
+        env.Reset();
+        double total = 0;
+        for (int i = 0; i < 10; i++)
+        {
+            var (_, reward, done, _) = env.Step(new Vector<double>(new[] { 0.0, 0.0 }));
+            total += reward;
+            if (done) break;
+        }
+
+        return total;
+    }
+
+    private static MarketMakingEnvironment<double> Quoting(double baseSpread) =>
+        new(FlatPrices(30), windowSize: 3, initialCapital: 1000.0, tradeSize: 1.0, baseSpread: baseSpread,
+            orderArrivalRate: 0.9, maxInventory: 10, inventoryPenalty: 0.0, seed: 11);
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void MarketMakingOptions_BaseSpread_overrides_the_environment_spread()
+    {
+        // #3004 item 9: BaseSpread was copied but never applied.
+        var unset = new MarketMakingOptions<double> { StateSize = 4, ActionSize = 2 };
+        Assert.Null(unset.BaseSpread);
+        var untouched = Quoting(0.05);
+        untouched.ApplyAgentOverrides(unset);
+        Assert.Equal(QuoteEpisode(Quoting(0.05)), QuoteEpisode(untouched), 9);
+
+        var set = new MarketMakingOptions<double> { StateSize = 4, ActionSize = 2, BaseSpread = 0.001 };
+        var overridden = Quoting(0.05);
+        overridden.ApplyAgentOverrides(set);
+        Assert.Equal(QuoteEpisode(Quoting(0.001)), QuoteEpisode(overridden), 9);
+        Assert.NotEqual(QuoteEpisode(Quoting(0.05)), QuoteEpisode(overridden), 9);
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void FinancialA2COptions_default_to_one_environment()
+    {
+        // #3004 item 11: the default of 4 split the single stream the library's drivers feed into 4 fake streams.
+        Assert.Equal(1, new FinancialA2CAgentOptions<double>().NumEnvironments);
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void RecurrentPolicyAgent_starts_each_episode_from_the_zero_state()
+    {
+        // #3004 item 13: the LSTM state of a finished episode leaked into the next one's first action.
+        using var carried = new RecurrentPolicyAgent<double>(stateDim: 2, actionDim: 1, hidden: 4, seed: 3);
+        using var fresh = new RecurrentPolicyAgent<double>(stateDim: 2, actionDim: 1, hidden: 4, seed: 3);
+        var s = new Vector<double>(new[] { 0.5, -0.5 });
+        var a = carried.SelectAction(s, explore: false);
+        carried.SelectAction(new Vector<double>(new[] { 3.0, 2.0 }), explore: false);
+        carried.StoreExperience(s, a, 0.0, s, done: true);
+
+        var afterDone = carried.SelectAction(s, explore: false);
+        var firstAction = fresh.SelectAction(s, explore: false);
+        Assert.Equal(firstAction[0], afterDone[0], 12);
+    }
+}

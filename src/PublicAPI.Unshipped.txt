@@ -28477,3 +28477,9 @@ override AiDotNet.AnomalyDetection.NeuralNetwork.DevNetDetector<T>.Train(AiDotNe
 AiDotNet.Safety.Multimodal.MultimodalGuardrail<T>.MultimodalGuardrail(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ITextSafetyModule<T>!>? textModules = null, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.IImageSafetyModule<T>!>? imageModules = null, double crossModalThreshold = 0.5, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.IAudioSafetyModule<T>!>? audioModules = null) -> void
 *REMOVED*AiDotNet.FederatedLearning.Graph.GraphNodeGenerator<T>.GraphNodeGenerator(int featureDim, int hiddenDim = 64, double learningRate = 0.01) -> void
 AiDotNet.FederatedLearning.Graph.GraphNodeGenerator<T>.GraphNodeGenerator(int featureDim, int hiddenDim = 64, double learningRate = 0.01, int? seed = null) -> void
+*REMOVED*AiDotNet.Models.Options.MarketMakingOptions<T>.BaseSpread.get -> double
+AiDotNet.Models.Options.MarketMakingOptions<T>.BaseSpread.get -> double?
+*REMOVED*AiDotNet.Models.Options.FinRLAgentOptions<T>.AutoSelectAlgorithm.get -> bool
+*REMOVED*AiDotNet.Models.Options.FinRLAgentOptions<T>.AutoSelectAlgorithm.set -> void
+*REMOVED*AiDotNet.Models.Options.FinRLAgentOptions<T>.UseEnsemble.get -> bool
+*REMOVED*AiDotNet.Models.Options.FinRLAgentOptions<T>.UseEnsemble.set -> void
