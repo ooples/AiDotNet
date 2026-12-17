@@ -54,8 +54,8 @@ namespace AiDotNet.Finance.Forecasting.Neural;
 /// <b>Architecture:</b>
 /// 1. <b>Factor Model</b>: RNN that generates global factor values over time
 /// 2. <b>Loading Layer</b>: Maps factors to series-specific contributions
-/// 3. <b>Local Model</b>: Smaller network for series-specific patterns
-/// 4. <b>Combination</b>: Merges factor-based and local predictions
+/// 3. <b>Local Model</b>: Smaller network for the series-specific noise scale (the zero-mean random effect)
+/// 4. <b>Likelihood</b>: z ~ N(factor forecast, sigma^2); the point forecast is the factor forecast (Wang et al. 2019)
 ///
 /// <b>Benefits:</b>
 /// - Efficient: Shares computation across many series via factors
@@ -179,21 +179,15 @@ public partial class DeepFactor<T> : ForecastingModelBase<T>
     /// </summary>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> Outputs the local component of the forecast.
+    /// <b>For Beginners:</b> Outputs the raw noise scale of each forecast step. The local model is the
+    /// zero-mean random effect of Deep Factors (Wang et al. 2019, DF-RNN): it sets how uncertain the forecast is,
+    /// sigma = softplus(raw), and never moves the point forecast.
     /// </para>
     /// </remarks>
     private ILayer<T>? _localPredictionLayer;
 
-    /// <summary>
-    /// Combination layer that merges factor and local predictions.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Combines factor-based prediction with local prediction
-    /// to produce the final forecast: final = combine(factor_pred, local_pred).
-    /// </para>
-    /// </remarks>
-    private ILayer<T>? _combinationLayer;
+    /// <summary>The smallest noise scale, added after the softplus so the likelihood stays finite.</summary>
+    private const double MinimumNoiseScale = 1e-6;
 
     #endregion
 
@@ -377,8 +371,8 @@ public partial class DeepFactor<T> : ForecastingModelBase<T>
     /// <para>
     /// <b>For Beginners:</b> This sets up two parallel paths:
     /// 1. Factor model path: Input -> RNN -> Factor generation -> Loading
-    /// 2. Local model path: Input -> Dense layers -> Local prediction
-    /// 3. Combination: Merge both paths for final forecast
+    /// 2. Local model path: Input -> Dense layers -> Noise scale (sigma)
+    /// 3. The forecast is the factor path; the local path sets its uncertainty
     /// </para>
     /// </remarks>
     protected override void InitializeLayers()
@@ -407,8 +401,7 @@ public partial class DeepFactor<T> : ForecastingModelBase<T>
     /// <para>
     /// <b>For Beginners:</b> Organizes layers into factor path and local path:
     /// - Factor path: Input projection -> RNN layers -> Factor gen -> Loading
-    /// - Local path: Local input -> Dense layers -> Local prediction
-    /// - Final: Combination layer
+    /// - Local path: Local input -> Dense layers -> Noise scale (last layer)
     /// </para>
     /// </remarks>
     private void ExtractLayerReferences()
@@ -447,18 +440,14 @@ public partial class DeepFactor<T> : ForecastingModelBase<T>
         // Local model: Dense layers (with optional dropout)
         _localLayers.Clear();
         int localWithDropout = _dropout > 0 ? _numLocalLayers * 2 : _numLocalLayers;
-        for (int i = 0; i < localWithDropout && idx < Layers.Count - 2; i++)
+        for (int i = 0; i < localWithDropout && idx < Layers.Count - 1; i++)
         {
             _localLayers.Add(Layers[idx++]);
         }
 
-        // Local prediction layer
+        // Local noise-scale layer: the last layer.
         if (idx < Layers.Count)
-            _localPredictionLayer = Layers[idx++];
-
-        // Combination layer
-        if (idx < Layers.Count)
-            _combinationLayer = Layers[idx];
+            _localPredictionLayer = Layers[idx];
     }
 
     /// <summary>
@@ -466,16 +455,17 @@ public partial class DeepFactor<T> : ForecastingModelBase<T>
     /// </summary>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> Ensures you have layers for both factor and local paths plus combination.
+    /// <b>For Beginners:</b> Ensures you have layers for both the factor path and the local noise-scale path.
     /// </para>
     /// </remarks>
     protected override void ValidateCustomLayers(List<ILayer<T>> layers)
     {
         base.ValidateCustomLayers(layers);
-        if (layers.Count < 7)
+        if (layers.Count < 6)
         {
             throw new ArgumentException(
-                "DeepFactor requires at least 7 layers for factor model, local model, and combination.",
+                "DeepFactor requires at least 6 layers: input projection, factor RNN, factor generation, factor loading, " +
+                "local input projection and the local noise-scale layer.",
                 nameof(layers));
         }
     }
@@ -590,10 +580,46 @@ public partial class DeepFactor<T> : ForecastingModelBase<T>
     /// <para>
     /// <b>For Beginners:</b> In the DeepFactor model, Forecast produces predictions from input data. This is the main inference step of the DeepFactor architecture.
     /// </para>
+    /// <para>
+    /// Without quantiles this is the point forecast, the fixed effect. With quantiles each value is
+    /// mean + sigma * Phi^-1(q) of the Gaussian predictive distribution N(mean, sigma^2), on a new last axis
+    /// (<c>[..., horizon, quantiles]</c>); sigma comes from the local random-effect model.
+    /// </para>
     /// </remarks>
     protected override Tensor<T> ForecastCore(Tensor<T> historicalData, double[]? quantiles)
     {
-        return _useNativeMode ? ForecastNative(historicalData) : ForecastOnnx(historicalData);
+        if (!_useNativeMode)
+        {
+            if (quantiles is not null && quantiles.Length > 0)
+                throw new NotSupportedException("DeepFactor ONNX models give point forecasts only. Pass null for quantiles.");
+            return ForecastOnnx(historicalData);
+        }
+
+        if (quantiles is null || quantiles.Length == 0)
+            return ForecastNative(historicalData);
+
+        foreach (double q in quantiles)
+        {
+            if (!(q > 0.0 && q < 1.0))
+                throw new ArgumentOutOfRangeException(nameof(quantiles), q, "Each quantile must lie strictly between 0 and 1.");
+        }
+
+        var (mean, scale) = Forward(historicalData);
+        var standardNormal = new AiDotNet.Distributions.NormalDistribution<T>();
+        var outputs = new Tensor<T>[quantiles.Length];
+        var expandedShape = new int[mean.Rank + 1];
+        for (int d = 0; d < mean.Rank; d++) expandedShape[d] = mean.Shape[d];
+        expandedShape[mean.Rank] = 1;
+        // Convert the quantile levels to T in one bulk cast rather than one numeric call per level.
+        T[] levels = new Tensor<double>(new[] { quantiles.Length }, new Vector<double>(quantiles)).Cast<T>().ToArray();
+        for (int k = 0; k < levels.Length; k++)
+        {
+            var z = standardNormal.InverseCdf(levels[k]);
+            var quantile = Engine.TensorAdd(mean, Engine.TensorMultiplyScalar(scale, z));
+            outputs[k] = Engine.Reshape(quantile, expandedShape);
+        }
+
+        return Engine.TensorConcatenate(outputs, axis: mean.Rank);
     }
 
     /// <inheritdoc/>
@@ -684,33 +710,34 @@ public partial class DeepFactor<T> : ForecastingModelBase<T>
     /// <summary>
     /// Performs the forward pass through DeepFactor.
     /// </summary>
-    /// <param name="input">Input tensor of shape [batch, lookback_window * features].</param>
-    /// <returns>Output tensor of shape [batch, forecast_horizon].</returns>
+    /// <param name="input">Input window, <c>[lookback, features]</c> or <c>[batch, lookback, features]</c>.</param>
+    /// <returns>The fixed effect (the point forecast) and the noise scale of every forecast step, both
+    /// <c>[batch, forecast_horizon]</c> (or <c>[forecast_horizon]</c> for an unbatched window).</returns>
     /// <remarks>
+    /// <para>
+    /// Deep Factors (Wang et al. 2019) models a series as z_t ~ N(f_t, sigma_t^2): the fixed effect f_t comes from the
+    /// global factor RNN and its loadings, and the local model is a zero-mean random effect (DF-RNN) whose only output
+    /// is the noise scale sigma_t. So the point forecast depends on the factors and loadings alone, and the local model
+    /// changes the predictive spread, never the mean.
+    /// </para>
     /// <para>
     /// <b>For Beginners:</b> The DeepFactor forward pass has two parallel paths:
     ///
-    /// <b>Factor Path:</b>
+    /// <b>Factor Path (the forecast):</b>
     /// 1. Input projection to hidden dimension
     /// 2. RNN processes sequence, extracts temporal context
     /// 3. Factor generation: Output [numFactors * forecastHorizon] values
-    /// 4. Factor loading: Map factors to series-specific prediction
+    /// 4. Factor loading: Map factors to the forecast
     ///
-    /// <b>Local Path:</b>
+    /// <b>Local Path (the uncertainty):</b>
     /// 1. Separate input projection
     /// 2. Dense layers for series-specific patterns
-    /// 3. Local prediction output
-    ///
-    /// <b>Combination:</b>
-    /// Concatenate factor and local predictions, then combine with final layer.
+    /// 3. Noise scale of each forecast step, kept positive by a softplus
     /// </para>
     /// </remarks>
-    private Tensor<T> Forward(Tensor<T> input)
+    private (Tensor<T> Mean, Tensor<T> Scale) Forward(Tensor<T> input)
     {
-        if (!_useNativeMode)
-            return ForecastOnnx(input);
-
-        // === Factor Path ===
+        // === Factor Path: the fixed effect ===
         var factorCurrent = input;
 
         if (_factorInputProjection is not null)
@@ -724,11 +751,12 @@ public partial class DeepFactor<T> : ForecastingModelBase<T>
         if (_factorGenerationLayer is not null)
             factorCurrent = _factorGenerationLayer.Forward(factorCurrent);
 
-        Tensor<T>? factorPrediction = null;
-        if (_factorLoadingLayer is not null)
-            factorPrediction = _factorLoadingLayer.Forward(factorCurrent);
+        if (_factorLoadingLayer is null || _localPredictionLayer is null)
+            throw new InvalidOperationException("DeepFactor's layers are not built.");
 
-        // === Local Path ===
+        var mean = _factorLoadingLayer.Forward(factorCurrent);
+
+        // === Local Path: the random effect's noise scale ===
         var localCurrent = input;
 
         if (_localInputProjection is not null)
@@ -739,55 +767,75 @@ public partial class DeepFactor<T> : ForecastingModelBase<T>
             localCurrent = layer.Forward(localCurrent);
         }
 
-        // The local layers act per time step; the local prediction is read from the most recent step's
-        // representation ([B, L, h] -> [B, h]), as the factor path reads the GRU's final state. Predicting from
-        // every step gave [B, L, horizon], which the old flattening concatenation then merged across the batch.
+        // The local layers act per time step; the noise scale is read from the most recent step's representation
+        // ([B, L, h] -> [B, h]), as the factor path reads the GRU's final state.
         if (localCurrent.Rank == 3)
             localCurrent = Engine.TensorSliceAxis(localCurrent, 1, localCurrent.Shape[1] - 1);
 
-        Tensor<T>? localPrediction = null;
-        if (_localPredictionLayer is not null)
-            localPrediction = _localPredictionLayer.Forward(localCurrent);
+        var rawScale = _localPredictionLayer.Forward(localCurrent);
+        var scale = Engine.TensorAddScalar(Engine.Softplus(rawScale), NumOps.FromDouble(MinimumNoiseScale));
+        if (scale.Length != mean.Length)
+        {
+            throw new InvalidOperationException(
+                $"DeepFactor's factor path gives {mean.Length} values but its local path gives {scale.Length}.");
+        }
 
-        // === Combination ===
-        // Concatenate factor and local predictions
-        var combined = ConcatenateTensors(
-            factorPrediction ?? new Tensor<T>(new[] { _forecastHorizon }),
-            localPrediction ?? new Tensor<T>(new[] { _forecastHorizon }));
+        if (!SameShape(scale, mean))
+            scale = Engine.Reshape(scale, mean.Shape.ToArray());
+        return (mean, scale);
+    }
 
-        if (_combinationLayer is not null)
-            combined = _combinationLayer.Forward(combined);
-
-        return combined;
+    private static bool SameShape(Tensor<T> a, Tensor<T> b)
+    {
+        if (a.Rank != b.Rank) return false;
+        for (int i = 0; i < a.Rank; i++)
+            if (a.Shape[i] != b.Shape[i]) return false;
+        return true;
     }
 
     /// <summary>
-    /// Concatenates two tensors along the last dimension.
+    /// The Gaussian negative log-likelihood of <paramref name="target"/> under N(mean, scale^2), averaged over every
+    /// forecast step: log(scale) + (target - mean)^2 / (2 scale^2) + log(2 pi) / 2, as
+    /// <c>-torch.distributions.Normal(mean, scale).log_prob(target).mean()</c>.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Joins factor prediction and local prediction into one tensor
-    /// for the combination layer.
-    /// </para>
-    /// </remarks>
-    private static Tensor<T> ConcatenateTensors(Tensor<T> a, Tensor<T> b)
+    internal Tensor<T> GaussianNegativeLogLikelihood(Tensor<T> mean, Tensor<T> scale, Tensor<T> target)
     {
-        // Concatenate along the feature (last) axis, keeping the batch axis: [B, horizon] + [B, horizon] ->
-        // [B, 2 horizon]. Flattening both to rank 1 merged every batch row into one vector, so a batch of 2 windows
-        // returned a single horizon.
-        var engine = AiDotNetEngine.Current;
-        if (a.Rank == 1 && b.Rank == 1)
-            return engine.TensorConcatenate([a, b], axis: 0);
+        if (target.Length != mean.Length)
+            throw new ArgumentException(
+                $"The target has {target.Length} values but the forecast has {mean.Length}.", nameof(target));
+        var y = SameShape(target, mean) ? target : Engine.Reshape(target, mean.Shape.ToArray());
+        var standardized = Engine.TensorDivide(Engine.TensorSubtract(y, mean), scale);
+        var perStep = Engine.TensorAdd(
+            Engine.TensorLog(scale),
+            Engine.TensorMultiplyScalar(Engine.TensorSquare(standardized), NumOps.FromDouble(0.5)));
+        var flat = Engine.Reshape(perStep, new[] { 1, perStep.Length });
+        var average = Engine.ReduceMean(flat, new[] { 0, 1 }, keepDims: false);
+        return Engine.TensorAddScalar(average, NumOps.FromDouble(0.5 * Math.Log(2.0 * Math.PI)));
+    }
 
-        var rowsA = a.Rank == 1 ? engine.Reshape(a, new[] { 1, a.Length }) : engine.Reshape(a, new[] { a.Shape[0], a.Length / a.Shape[0] });
-        var rowsB = b.Rank == 1 ? engine.Reshape(b, new[] { 1, b.Length }) : engine.Reshape(b, new[] { b.Shape[0], b.Length / b.Shape[0] });
-        if (rowsA.Shape[0] != rowsB.Shape[0])
+    /// <inheritdoc />
+    /// <remarks>The differentiable point forecast (the fixed effect).</remarks>
+    protected override Tensor<T> ForwardNativeForTraining(Tensor<T> input) => Forward(input).Mean;
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// One optimizer step on the Gaussian negative log-likelihood of the target (Wang et al. 2019, DF-RNN): the factor
+    /// path learns the mean and the local path learns the noise scale. A squared-error loss would give the local path
+    /// no gradient at all, since it no longer moves the mean.
+    /// </remarks>
+    protected override IReadOnlyList<AiDotNet.Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> target)
+    {
+        if (!_useNativeMode)
+            return null;
+        return new[]
         {
-            throw new InvalidOperationException(
-                $"DeepFactor branches disagree on the batch size: factor {rowsA.Shape[0]}, local {rowsB.Shape[0]}.");
-        }
-
-        return engine.TensorConcatenate([rowsA, rowsB], axis: 1);
+            new AiDotNet.Training.TrainingObjective<T>(new[] { input, target }, data =>
+            {
+                var (mean, scale) = Forward(data[0]);
+                return GaussianNegativeLogLikelihood(mean, scale, data[1]);
+            })
+            { Optimizer = _optimizer }
+        };
     }
 
     #endregion
@@ -799,15 +847,15 @@ public partial class DeepFactor<T> : ForecastingModelBase<T>
     /// </summary>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> Uses the trained neural network layers to produce forecasts
-    /// by combining global factor predictions with local predictions.
+    /// <b>For Beginners:</b> Uses the trained neural network layers to produce the point forecast: the global
+    /// factors weighted by their loadings. The local model only sets the uncertainty around it.
     /// </para>
     /// </remarks>
     private Tensor<T> ForecastNative(Tensor<T> input)
     {
         // No training-mode switch here: Forecast and PredictCore run this in inference mode, and the training
         // forward reaches it too, where dropout and batch normalization keep their training behaviour.
-        return Forward(input);
+        return Forward(input).Mean;
     }
 
     /// <summary>
