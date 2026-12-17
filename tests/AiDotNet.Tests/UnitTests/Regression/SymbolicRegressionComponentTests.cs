@@ -57,7 +57,7 @@ public class SymbolicRegressionComponentTests
         {
             Calls++;
             int keep = inputs.Rows - 10;
-            return (inputs.GetSubMatrix(10, 0, keep, inputs.Columns), outputs.SubVector(10, keep));
+            return (inputs.GetSubMatrix(10, 0, keep, inputs.Columns), outputs.GetSubVector(10, keep));
         }
     }
 
