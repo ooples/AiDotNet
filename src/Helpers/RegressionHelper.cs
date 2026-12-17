@@ -1,3 +1,7 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Tensors.Engines;
+
 namespace AiDotNet.Helpers;
 
 /// <summary>
@@ -46,9 +50,22 @@ public static class RegressionHelper<T>
     /// </remarks>
     public static (Matrix<T> xScaled, Vector<T> yScaled, Vector<T> xMean, Vector<T> xStd, T yMean, T yStd) CenterAndScale(Matrix<T> x, Vector<T> y)
     {
-        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
         var engine = AiDotNetEngine.Current;
+        int rows = x.Rows;
         int columns = x.Columns;
+        int yLen = y.Length;
+
+        if (rows > 0 && yLen > 0 && engine.GetType() == typeof(CpuEngine) && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            if (typeof(T) == typeof(double))
+            {
+                return CenterAndScaleDouble(x, y, rows, columns, yLen);
+            }
+
+            return CenterAndScaleFloat(x, y, rows, columns, yLen);
+        }
+
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
         var xTensor = Tensor<T>.FromMatrix(x);
         var columnAxis = new[] { 0 };
 
@@ -109,5 +126,229 @@ public static class RegressionHelper<T>
         Vector<T> yScaled = y.Transform(yi => _numOps.Divide(_numOps.Subtract(yi, yMean), yStd));
 
         return (xScaled, yScaled, xMean, xStd, yMean, yStd);
+    }
+
+    private static (Matrix<T> xScaled, Vector<T> yScaled, Vector<T> xMean, Vector<T> xStd, T yMean, T yStd) CenterAndScaleDouble(
+        Matrix<T> x, Vector<T> y, int rows, int columns, int yLen)
+    {
+        var xMean = new Vector<T>(columns);
+        var xStd = new Vector<T>(columns);
+        var xScaled = new Matrix<T>(rows, columns);
+        var yScaled = new Vector<T>(yLen);
+
+        if (columns > 0)
+        {
+            ref double xSrc = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x.AsSpan()));
+            ref double meanRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(xMean.AsWritableSpan()));
+            ref double stdRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(xStd.AsWritableSpan()));
+            ref double xDst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(xScaled.AsWritableSpan()));
+
+            for (int i = 0; i < rows; i++)
+            {
+                int rowOff = i * columns;
+                for (int j = 0; j < columns; j++)
+                {
+                    Unsafe.Add(ref meanRef, j) += Unsafe.Add(ref xSrc, rowOff + j);
+                }
+            }
+
+            double invRows = 1.0 / rows;
+            for (int j = 0; j < columns; j++)
+            {
+                Unsafe.Add(ref meanRef, j) *= invRows;
+            }
+
+            if (rows >= 2)
+            {
+                for (int i = 0; i < rows; i++)
+                {
+                    int rowOff = i * columns;
+                    for (int j = 0; j < columns; j++)
+                    {
+                        double diff = Unsafe.Add(ref xSrc, rowOff + j) - Unsafe.Add(ref meanRef, j);
+                        Unsafe.Add(ref stdRef, j) += diff * diff;
+                    }
+                }
+
+                double denom = rows - 1;
+                for (int j = 0; j < columns; j++)
+                {
+                    double s = Math.Sqrt(Unsafe.Add(ref stdRef, j) / denom);
+                    if (double.IsNaN(s) || double.IsInfinity(s))
+                    {
+                        throw new ArgumentException($"Feature {j} has a non-finite standard deviation.", nameof(x));
+                    }
+
+                    Unsafe.Add(ref stdRef, j) = s == 0.0 ? 1.0 : s;
+                }
+            }
+            else
+            {
+                for (int j = 0; j < columns; j++)
+                {
+                    Unsafe.Add(ref stdRef, j) = 1.0;
+                }
+            }
+
+            for (int i = 0; i < rows; i++)
+            {
+                int rowOff = i * columns;
+                for (int j = 0; j < columns; j++)
+                {
+                    Unsafe.Add(ref xDst, rowOff + j) = (Unsafe.Add(ref xSrc, rowOff + j) - Unsafe.Add(ref meanRef, j)) / Unsafe.Add(ref stdRef, j);
+                }
+            }
+        }
+
+        ref double ySrc = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(y.AsSpan()));
+        ref double yDst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(yScaled.AsWritableSpan()));
+        double ySum = 0.0;
+        for (int i = 0; i < yLen; i++)
+        {
+            ySum += Unsafe.Add(ref ySrc, i);
+        }
+
+        double yMeanVal = ySum / yLen;
+        double yStdVal = 0.0;
+        if (yLen >= 2)
+        {
+            double ySumSq = 0.0;
+            for (int i = 0; i < yLen; i++)
+            {
+                double diff = Unsafe.Add(ref ySrc, i) - yMeanVal;
+                ySumSq += diff * diff;
+            }
+
+            yStdVal = Math.Sqrt(ySumSq / (yLen - 1));
+        }
+
+        if (double.IsNaN(yStdVal) || double.IsInfinity(yStdVal))
+        {
+            throw new ArgumentException("The target has a non-finite standard deviation.", nameof(y));
+        }
+
+        if (yStdVal == 0.0)
+        {
+            yStdVal = 1.0;
+        }
+
+        for (int i = 0; i < yLen; i++)
+        {
+            Unsafe.Add(ref yDst, i) = (Unsafe.Add(ref ySrc, i) - yMeanVal) / yStdVal;
+        }
+
+        return (xScaled, yScaled, xMean, xStd, Unsafe.As<double, T>(ref yMeanVal), Unsafe.As<double, T>(ref yStdVal));
+    }
+
+    private static (Matrix<T> xScaled, Vector<T> yScaled, Vector<T> xMean, Vector<T> xStd, T yMean, T yStd) CenterAndScaleFloat(
+        Matrix<T> x, Vector<T> y, int rows, int columns, int yLen)
+    {
+        var xMean = new Vector<T>(columns);
+        var xStd = new Vector<T>(columns);
+        var xScaled = new Matrix<T>(rows, columns);
+        var yScaled = new Vector<T>(yLen);
+
+        if (columns > 0)
+        {
+            ref float xSrc = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x.AsSpan()));
+            ref float meanRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(xMean.AsWritableSpan()));
+            ref float stdRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(xStd.AsWritableSpan()));
+            ref float xDst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(xScaled.AsWritableSpan()));
+
+            for (int i = 0; i < rows; i++)
+            {
+                int rowOff = i * columns;
+                for (int j = 0; j < columns; j++)
+                {
+                    Unsafe.Add(ref meanRef, j) += Unsafe.Add(ref xSrc, rowOff + j);
+                }
+            }
+
+            float invRows = 1.0f / rows;
+            for (int j = 0; j < columns; j++)
+            {
+                Unsafe.Add(ref meanRef, j) *= invRows;
+            }
+
+            if (rows >= 2)
+            {
+                for (int i = 0; i < rows; i++)
+                {
+                    int rowOff = i * columns;
+                    for (int j = 0; j < columns; j++)
+                    {
+                        float diff = Unsafe.Add(ref xSrc, rowOff + j) - Unsafe.Add(ref meanRef, j);
+                        Unsafe.Add(ref stdRef, j) += diff * diff;
+                    }
+                }
+
+                float denom = rows - 1;
+                for (int j = 0; j < columns; j++)
+                {
+                    float s = (float)Math.Sqrt(Unsafe.Add(ref stdRef, j) / denom);
+                    if (float.IsNaN(s) || float.IsInfinity(s))
+                    {
+                        throw new ArgumentException($"Feature {j} has a non-finite standard deviation.", nameof(x));
+                    }
+
+                    Unsafe.Add(ref stdRef, j) = s == 0.0f ? 1.0f : s;
+                }
+            }
+            else
+            {
+                for (int j = 0; j < columns; j++)
+                {
+                    Unsafe.Add(ref stdRef, j) = 1.0f;
+                }
+            }
+
+            for (int i = 0; i < rows; i++)
+            {
+                int rowOff = i * columns;
+                for (int j = 0; j < columns; j++)
+                {
+                    Unsafe.Add(ref xDst, rowOff + j) = (Unsafe.Add(ref xSrc, rowOff + j) - Unsafe.Add(ref meanRef, j)) / Unsafe.Add(ref stdRef, j);
+                }
+            }
+        }
+
+        ref float ySrc = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(y.AsSpan()));
+        ref float yDst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(yScaled.AsWritableSpan()));
+        float ySum = 0.0f;
+        for (int i = 0; i < yLen; i++)
+        {
+            ySum += Unsafe.Add(ref ySrc, i);
+        }
+
+        float yMeanVal = ySum / yLen;
+        float yStdVal = 0.0f;
+        if (yLen >= 2)
+        {
+            float ySumSq = 0.0f;
+            for (int i = 0; i < yLen; i++)
+            {
+                float diff = Unsafe.Add(ref ySrc, i) - yMeanVal;
+                ySumSq += diff * diff;
+            }
+
+            yStdVal = (float)Math.Sqrt(ySumSq / (yLen - 1));
+        }
+
+        if (float.IsNaN(yStdVal) || float.IsInfinity(yStdVal))
+        {
+            throw new ArgumentException("The target has a non-finite standard deviation.", nameof(y));
+        }
+
+        if (yStdVal == 0.0f)
+        {
+            yStdVal = 1.0f;
+        }
+
+        for (int i = 0; i < yLen; i++)
+        {
+            Unsafe.Add(ref yDst, i) = (Unsafe.Add(ref ySrc, i) - yMeanVal) / yStdVal;
+        }
+
+        return (xScaled, yScaled, xMean, xStd, Unsafe.As<float, T>(ref yMeanVal), Unsafe.As<float, T>(ref yStdVal));
     }
 }

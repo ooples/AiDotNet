@@ -1,3 +1,8 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Tensors.Engines;
+
 namespace AiDotNet.Helpers;
 
 /// <summary>
@@ -13,6 +18,8 @@ public static class TimeSeriesHelper<T>
 {
     private static readonly INumericOperations<T> _numOps = MathHelper.GetNumericOperations<T>();
 
+    private static bool IsCpuEngine() => AiDotNetEngine.Current.GetType() == typeof(CpuEngine);
+
     /// <summary>
     /// Computes the differences between consecutive values in a time series.
     /// </summary>
@@ -27,18 +34,117 @@ public static class TimeSeriesHelper<T>
     /// </remarks>
     public static Vector<T> DifferenceSeries(Vector<T> y, int d)
     {
+        if (d <= 0)
+        {
+            return y;
+        }
+
+        int n = y.Length;
+        if (d < n && IsCpuEngine() && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            var output = new Vector<T>(n - d);
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(y.AsSpan()));
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(output.AsWritableSpan()));
+                if (d == 1)
+                {
+                    int len = n - 1;
+                    for (int j = 0; j < len; j++)
+                    {
+                        Unsafe.Add(ref dst, j) = Unsafe.Add(ref src, j + 1) - Unsafe.Add(ref src, j);
+                    }
+                }
+                else
+                {
+                    int curLen = n - 1;
+                    double[] scratch = ArrayPool<double>.Shared.Rent(curLen);
+                    try
+                    {
+                        ref double buf = ref scratch[0];
+                        for (int j = 0; j < curLen; j++)
+                        {
+                            Unsafe.Add(ref buf, j) = Unsafe.Add(ref src, j + 1) - Unsafe.Add(ref src, j);
+                        }
+
+                        for (int step = 1; step < d - 1; step++)
+                        {
+                            curLen--;
+                            for (int j = 0; j < curLen; j++)
+                            {
+                                Unsafe.Add(ref buf, j) = Unsafe.Add(ref buf, j + 1) - Unsafe.Add(ref buf, j);
+                            }
+                        }
+
+                        curLen--;
+                        for (int j = 0; j < curLen; j++)
+                        {
+                            Unsafe.Add(ref dst, j) = Unsafe.Add(ref buf, j + 1) - Unsafe.Add(ref buf, j);
+                        }
+                    }
+                    finally
+                    {
+                        ArrayPool<double>.Shared.Return(scratch);
+                    }
+                }
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(y.AsSpan()));
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(output.AsWritableSpan()));
+                if (d == 1)
+                {
+                    int len = n - 1;
+                    for (int j = 0; j < len; j++)
+                    {
+                        Unsafe.Add(ref dst, j) = Unsafe.Add(ref src, j + 1) - Unsafe.Add(ref src, j);
+                    }
+                }
+                else
+                {
+                    int curLen = n - 1;
+                    float[] scratch = ArrayPool<float>.Shared.Rent(curLen);
+                    try
+                    {
+                        ref float buf = ref scratch[0];
+                        for (int j = 0; j < curLen; j++)
+                        {
+                            Unsafe.Add(ref buf, j) = Unsafe.Add(ref src, j + 1) - Unsafe.Add(ref src, j);
+                        }
+
+                        for (int step = 1; step < d - 1; step++)
+                        {
+                            curLen--;
+                            for (int j = 0; j < curLen; j++)
+                            {
+                                Unsafe.Add(ref buf, j) = Unsafe.Add(ref buf, j + 1) - Unsafe.Add(ref buf, j);
+                            }
+                        }
+
+                        curLen--;
+                        for (int j = 0; j < curLen; j++)
+                        {
+                            Unsafe.Add(ref dst, j) = Unsafe.Add(ref buf, j + 1) - Unsafe.Add(ref buf, j);
+                        }
+                    }
+                    finally
+                    {
+                        ArrayPool<float>.Shared.Return(scratch);
+                    }
+                }
+            }
+
+            return output;
+        }
+
         var engine = AiDotNetEngine.Current;
         Vector<T> result = y;
         for (int i = 0; i < d; i++)
         {
             int length = result.Length - 1;
-            Vector<T> temp = new Vector<T>(length);
-            if (length > 0)
-            {
-                // temp[j - 1] = result[j] - result[j - 1]
-                temp = engine.Subtract(result.GetSubVector(1, length), result.GetSubVector(0, length));
-            }
-            result = temp;
+            result = length > 0
+                ? engine.Subtract(result.GetSubVector(1, length), result.GetSubVector(0, length))
+                : new Vector<T>(length);
         }
 
         return result;
@@ -124,21 +230,62 @@ public static class TimeSeriesHelper<T>
     {
         int n = y.Length;
         int p = arCoefficients.Length;
-        Vector<T> residuals = new Vector<T>(n - p);
-        if (n - p == 0)
+        int outLen = n - p;
+        if (outLen <= 0)
         {
+            return new Vector<T>(outLen);
+        }
+
+        if (p == 0)
+        {
+            return y.GetSubVector(0, outLen);
+        }
+
+        if (IsCpuEngine() && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            var residuals = new Vector<T>(outLen);
+            if (typeof(T) == typeof(double))
+            {
+                ref double yRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(y.AsSpan()));
+                ref double aRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(arCoefficients.AsSpan()));
+                ref double dstRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(residuals.AsWritableSpan()));
+                for (int r = 0; r < outLen; r++)
+                {
+                    int baseIdx = r + p - 1;
+                    double pred = 0.0;
+                    for (int j = 0; j < p; j++)
+                    {
+                        pred += Unsafe.Add(ref aRef, j) * Unsafe.Add(ref yRef, baseIdx - j);
+                    }
+
+                    Unsafe.Add(ref dstRef, r) = Unsafe.Add(ref yRef, baseIdx + 1) - pred;
+                }
+            }
+            else
+            {
+                ref float yRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(y.AsSpan()));
+                ref float aRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(arCoefficients.AsSpan()));
+                ref float dstRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(residuals.AsWritableSpan()));
+                for (int r = 0; r < outLen; r++)
+                {
+                    int baseIdx = r + p - 1;
+                    float pred = 0.0f;
+                    for (int j = 0; j < p; j++)
+                    {
+                        pred += Unsafe.Add(ref aRef, j) * Unsafe.Add(ref yRef, baseIdx - j);
+                    }
+
+                    Unsafe.Add(ref dstRef, r) = Unsafe.Add(ref yRef, baseIdx + 1) - pred;
+                }
+            }
+
             return residuals;
         }
 
         // residual_r = y[p + r] - sum_j a_j * y[p + r - j - 1] = (Y - X a)_r with X the lag matrix
         var engine = AiDotNetEngine.Current;
-        var observed = y.GetSubVector(p, n - p);
-        if (p == 0)
-        {
-            return observed;
-        }
-
-        var predicted = engine.MatrixVectorMultiply(BuildLagMatrix(y, p, n - p), arCoefficients);
+        var observed = y.GetSubVector(p, outLen);
+        var predicted = engine.MatrixVectorMultiply(BuildLagMatrix(y, p, outLen), arCoefficients);
         return engine.Subtract(observed, predicted);
     }
 
@@ -148,12 +295,25 @@ public static class TimeSeriesHelper<T>
     /// </summary>
     private static Matrix<T> BuildLagMatrix(Vector<T> y, int p, int rows)
     {
-        if (p == 0)
+        if (p == 0 || rows == 0)
         {
-            return new Matrix<T>(rows, 0);
+            return new Matrix<T>(rows, p);
         }
 
-        return Matrix<T>.FromColumnVectors(Enumerable.Range(0, p).Select(j => y.GetSubVector(p - j - 1, rows)));
+        var matrix = new Matrix<T>(rows, p);
+        ref T srcRef = ref MemoryMarshal.GetReference(y.AsSpan());
+        ref T dstRef = ref MemoryMarshal.GetReference(matrix.AsWritableSpan());
+        for (int r = 0; r < rows; r++)
+        {
+            int srcBase = p + r - 1;
+            int dstBase = r * p;
+            for (int j = 0; j < p; j++)
+            {
+                Unsafe.Add(ref dstRef, dstBase + j) = Unsafe.Add(ref srcRef, srcBase - j);
+            }
+        }
+
+        return matrix;
     }
 
     /// <summary>
@@ -170,11 +330,12 @@ public static class TimeSeriesHelper<T>
     /// </remarks>
     public static Vector<T> EstimateMACoefficients(Vector<T> residuals, int q)
     {
-        // Lag-1..q autocorrelations, each one engine dot-product reduction.
+        // Lag-1..q autocorrelations, each one dot-product reduction.
         Vector<T> maCoefficients = new Vector<T>(q);
-        if (q > 0)
+        var maDst = maCoefficients.AsWritableSpan();
+        for (int i = 0; i < q; i++)
         {
-            maCoefficients = new Vector<T>(Enumerable.Range(1, q).Select(lag => CalculateAutoCorrelation(residuals, lag)));
+            maDst[i] = CalculateAutoCorrelation(residuals, i + 1);
         }
 
         // Enforce invertibility: |sum| < 1 for well-defined AR(infinity) representation.
@@ -199,15 +360,14 @@ public static class TimeSeriesHelper<T>
     public static Vector<T> CalculateMultipleAutoCorrelation(Vector<T> y, int maxLag)
     {
         var acf = new Vector<T>(maxLag + 1);
+        var acfDst = acf.AsWritableSpan();
 
         // Lag 0 is always 1.0 (perfect correlation with itself)
-        acf[0] = _numOps.One;
+        acfDst[0] = _numOps.One;
 
-        // Calculate autocorrelation for each lag using the existing method
-        if (maxLag > 0)
+        for (int lag = 1; lag <= maxLag; lag++)
         {
-            acf = new Vector<T>(new[] { _numOps.One }.Concat(
-                Enumerable.Range(1, maxLag).Select(lag => CalculateAutoCorrelation(y, lag))));
+            acfDst[lag] = CalculateAutoCorrelation(y, lag);
         }
 
         return acf;
@@ -227,15 +387,50 @@ public static class TimeSeriesHelper<T>
     /// </remarks>
     public static T CalculateAutoCorrelation(Vector<T> y, int lag)
     {
+        int n = y.Length;
+        int len = n - lag;
+        if (len > 0 && lag >= 0 && IsCpuEngine() && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            if (typeof(T) == typeof(double))
+            {
+                ref double yRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(y.AsSpan()));
+                double sumD = 0.0;
+                double sumSqD = 0.0;
+                for (int i = 0; i < len; i++)
+                {
+                    double a = Unsafe.Add(ref yRef, i);
+                    sumD += a * Unsafe.Add(ref yRef, i + lag);
+                    sumSqD += a * a;
+                }
+
+                double resD = sumSqD > 0.0 ? sumD / sumSqD : 0.0;
+                return Unsafe.As<double, T>(ref resD);
+            }
+            else
+            {
+                ref float yRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(y.AsSpan()));
+                float sumF = 0.0f;
+                float sumSqF = 0.0f;
+                for (int i = 0; i < len; i++)
+                {
+                    float a = Unsafe.Add(ref yRef, i);
+                    sumF += a * Unsafe.Add(ref yRef, i + lag);
+                    sumSqF += a * a;
+                }
+
+                float resF = sumSqF > 0.0f ? sumF / sumSqF : 0.0f;
+                return Unsafe.As<float, T>(ref resF);
+            }
+        }
+
         T sum = _numOps.Zero;
         T sumSquared = _numOps.Zero;
-        int n = y.Length;
 
-        if (n - lag > 0)
+        if (len > 0)
         {
             var engine = AiDotNetEngine.Current;
-            var head = y.GetSubVector(0, n - lag);
-            sum = engine.DotProduct(head, y.GetSubVector(lag, n - lag));
+            var head = y.GetSubVector(0, len);
+            sum = engine.DotProduct(head, y.GetSubVector(lag, len));
             sumSquared = engine.DotProduct(head, head);
         }
 
@@ -273,6 +468,65 @@ public static class TimeSeriesHelper<T>
     {
         if (coefficients.Length == 0)
         {
+            return;
+        }
+
+        if (IsCpuEngine() && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int n = coefficients.Length;
+            if (typeof(T) == typeof(double))
+            {
+                ref double cRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(coefficients.AsWritableSpan()));
+                double absSumD = 0.0;
+                for (int i = 0; i < n; i++)
+                {
+                    double v = Unsafe.Add(ref cRef, i);
+                    if (double.IsNaN(v) || double.IsInfinity(v))
+                    {
+                        Unsafe.Add(ref cRef, i) = 0.0;
+                    }
+                    else
+                    {
+                        absSumD += Math.Abs(v);
+                    }
+                }
+
+                if (absSumD >= triggerThreshold && absSumD > 0.0)
+                {
+                    double scale = targetSum / absSumD;
+                    for (int i = 0; i < n; i++)
+                    {
+                        Unsafe.Add(ref cRef, i) *= scale;
+                    }
+                }
+            }
+            else
+            {
+                ref float cRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(coefficients.AsWritableSpan()));
+                double absSumD = 0.0;
+                for (int i = 0; i < n; i++)
+                {
+                    float v = Unsafe.Add(ref cRef, i);
+                    if (float.IsNaN(v) || float.IsInfinity(v))
+                    {
+                        Unsafe.Add(ref cRef, i) = 0.0f;
+                    }
+                    else
+                    {
+                        absSumD += Math.Abs((double)v);
+                    }
+                }
+
+                if (absSumD >= triggerThreshold && absSumD > 0.0)
+                {
+                    float scale = (float)(targetSum / absSumD);
+                    for (int i = 0; i < n; i++)
+                    {
+                        Unsafe.Add(ref cRef, i) *= scale;
+                    }
+                }
+            }
+
             return;
         }
 

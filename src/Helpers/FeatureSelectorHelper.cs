@@ -1,4 +1,9 @@
-﻿namespace AiDotNet.FeatureSelectors;
+﻿using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Tensors.Engines;
+
+namespace AiDotNet.FeatureSelectors;
 
 /// <summary>
 /// Provides common helper methods for feature selection algorithms.
@@ -22,6 +27,9 @@ public static class FeatureSelectorHelper<T, TInput>
     /// on the specific number type you're using (like float or double).
     /// </remarks>
     private static readonly INumericOperations<T> _numOps = MathHelper.GetNumericOperations<T>();
+
+    private static bool IsDenseHost(Tensor<T> tensor)
+        => tensor is not SparseTensor<T> && tensor.IsContiguous && !tensor.HasPendingGpuData;
 
     /// <summary>
     /// Extracts a feature vector from the input data.
@@ -47,9 +55,6 @@ public static class FeatureSelectorHelper<T, TInput>
         FeatureExtractionStrategy higherDimensionStrategy,
         Dictionary<int, T> dimensionWeights)
     {
-        var featureVector = new Vector<T>(numSamples);
-        var numOps = MathHelper.GetNumericOperations<T>();
-
         if (input is Matrix<T> matrix)
         {
             return matrix.GetColumn(featureIndex);
@@ -58,7 +63,7 @@ public static class FeatureSelectorHelper<T, TInput>
         {
             if (numSamples == 0)
             {
-                return featureVector;
+                return new Vector<T>(0);
             }
 
             if (tensor.Rank < 2)
@@ -66,8 +71,54 @@ public static class FeatureSelectorHelper<T, TInput>
                 throw new ArgumentException("Tensor must have at least 2 dimensions to extract features");
             }
 
-            using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
             var engine = AiDotNetEngine.Current;
+            if (engine.GetType() == typeof(CpuEngine) && IsDenseHost(tensor)
+                && numSamples > 0 && numSamples <= tensor.Shape[0]
+                && featureIndex >= 0 && featureIndex < tensor.Shape[1])
+            {
+                int numFeatures = tensor.Shape[1];
+                int totalSamples = tensor.Shape[0];
+                int trailingCount = tensor.Length / (totalSamples * numFeatures);
+                if (tensor.Rank == 2)
+                {
+                    var result = new Vector<T>(numSamples);
+                    ref T srcRef = ref MemoryMarshal.GetReference(tensor.AsSpan());
+                    ref T dstRef = ref MemoryMarshal.GetReference(result.AsWritableSpan());
+                    for (int s = 0; s < numSamples; s++)
+                    {
+                        Unsafe.Add(ref dstRef, s) = Unsafe.Add(ref srcRef, s * numFeatures + featureIndex);
+                    }
+
+                    return result;
+                }
+
+                if (trailingCount > 0)
+                {
+                    int sampleStride = numFeatures * trailingCount;
+                    int featOffset = featureIndex * trailingCount;
+                    if (higherDimensionStrategy == FeatureExtractionStrategy.Flatten)
+                    {
+                        var result = new Vector<T>(numSamples);
+                        ref T srcRef = ref MemoryMarshal.GetReference(tensor.AsSpan());
+                        ref T dstRef = ref MemoryMarshal.GetReference(result.AsWritableSpan());
+                        for (int s = 0; s < numSamples; s++)
+                        {
+                            Unsafe.Add(ref dstRef, s) = Unsafe.Add(ref srcRef, s * sampleStride + featOffset);
+                        }
+
+                        return result;
+                    }
+
+                    if ((typeof(T) == typeof(double) || typeof(T) == typeof(float))
+                        && (higherDimensionStrategy == FeatureExtractionStrategy.Mean
+                            || higherDimensionStrategy == FeatureExtractionStrategy.Max))
+                    {
+                        return ExtractReducedFeatureCpu(tensor, numSamples, sampleStride, featOffset, trailingCount, higherDimensionStrategy);
+                    }
+                }
+            }
+
+            using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
 
             // [numSamples, d2, d3, ...]: this feature's values for the first numSamples samples
             var slab = engine.TensorNarrow(tensor.GetSliceAlongDimension(featureIndex, 1), 0, 0, numSamples);
@@ -181,13 +232,7 @@ public static class FeatureSelectorHelper<T, TInput>
         // Handle different input types
         if (originalData is Matrix<T> matrix)
         {
-            // Extract the selected columns as vectors
-            var selectedColumns = featureIndices
-                .Select(i => matrix.GetColumn(i))
-                .ToArray();
-
-            // Create a new matrix from the selected columns
-            return (TInput)(object)Matrix<T>.FromColumns(selectedColumns);
+            return (TInput)(object)SelectMatrixColumns(matrix, featureIndices);
         }
         else if (originalData is Tensor<T> tensor)
         {
@@ -198,24 +243,7 @@ public static class FeatureSelectorHelper<T, TInput>
             // subsequent `tensor[i, j]` indexing failed because the tensor's
             // declared columns had shrunk to the subset count. Allocate a
             // fresh array and copy the dims to keep source untouched.
-            int rank = tensor._shape.Length;
-            int[] newShape = new int[rank];
-            for (int d = 0; d < rank; d++) newShape[d] = tensor._shape[d];
-            newShape[1] = featureIndices.Count; // Adjust feature dimension
-
-            var resultTensor = new Tensor<T>(newShape);
-            int numSamples = tensor.Shape[0];
-
-            // Copy the selected features to the result tensor
-            for (int i = 0; i < numSamples; i++)
-            {
-                for (int j = 0; j < featureIndices.Count; j++)
-                {
-                    CopyFeature(tensor, resultTensor, i, featureIndices[j], j);
-                }
-            }
-
-            return (TInput)(object)resultTensor;
+            return (TInput)(object)SelectTensorFeatures(tensor, featureIndices);
         }
         else
         {
@@ -247,36 +275,12 @@ public static class FeatureSelectorHelper<T, TInput>
                 return (TInput)(object)new Matrix<T>(0, selectedFeatureIndices.Count);
             }
 
-            var selectedColumns = selectedFeatureIndices
-                .Select(i => matrix.GetColumn(i))
-                .ToArray();
-
-            return (TInput)(object)Matrix<T>.FromColumns(selectedColumns);
+            return (TInput)(object)SelectMatrixColumns(matrix, selectedFeatureIndices);
         }
         else if (originalData is Tensor<T> tensor)
         {
             // Create a new tensor with only the selected features.
-            // See CreateFeatureSubset for the rationale on copying the
-            // shape array instead of casting (cast returns a reference
-            // to the source tensor's array, mutation would corrupt the
-            // source's declared dimensions).
-            int rank = tensor._shape.Length;
-            int[] newShape = new int[rank];
-            for (int d = 0; d < rank; d++) newShape[d] = tensor._shape[d];
-            newShape[1] = selectedFeatureIndices.Count;
-
-            var resultTensor = new Tensor<T>(newShape);
-
-            // Copy the selected features to the result tensor
-            for (int i = 0; i < tensor.Shape[0]; i++) // For each sample
-            {
-                for (int j = 0; j < selectedFeatureIndices.Count; j++) // For each selected feature
-                {
-                    CopyFeature(tensor, resultTensor, i, selectedFeatureIndices[j], j);
-                }
-            }
-
-            return (TInput)(object)resultTensor;
+            return (TInput)(object)SelectTensorFeatures(tensor, selectedFeatureIndices);
         }
         else
         {
@@ -308,6 +312,21 @@ public static class FeatureSelectorHelper<T, TInput>
         }
         else if (source.Rank == 3 || source.Rank == 4)
         {
+            if (IsDenseHost(source) && IsDenseHost(destination) && source.Length > 0)
+            {
+                int srcFeatures = source.Shape[1];
+                int dstFeatures = destination.Shape[1];
+                int trailingCount = source.Length / (source.Shape[0] * srcFeatures);
+                if (trailingCount > 0)
+                {
+                    int srcOffset = (sampleIndex * srcFeatures + sourceFeatureIndex) * trailingCount;
+                    int dstOffset = (sampleIndex * dstFeatures + destFeatureIndex) * trailingCount;
+                    source.AsSpan().Slice(srcOffset, trailingCount)
+                        .CopyTo(destination.AsWritableSpan().Slice(dstOffset, trailingCount));
+                    return;
+                }
+            }
+
             // Fix sample and feature, leaving the complete trailing dimensions.
             // TensorCopy writes through the destination view's live storage and offset.
             using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
@@ -321,6 +340,229 @@ public static class FeatureSelectorHelper<T, TInput>
         {
             throw new NotSupportedException($"Feature copying for tensors with rank {source.Rank} is not currently supported");
         }
+    }
+
+    private static Vector<T> ExtractReducedFeatureCpu(
+        Tensor<T> tensor,
+        int numSamples,
+        int sampleStride,
+        int featOffset,
+        int trailingCount,
+        FeatureExtractionStrategy strategy)
+    {
+        var result = new Vector<T>(numSamples);
+        if (typeof(T) == typeof(double))
+        {
+            ref double srcRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(tensor.AsSpan()));
+            ref double dstRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            if (strategy == FeatureExtractionStrategy.Mean)
+            {
+                double inv = 1.0 / trailingCount;
+                for (int s = 0; s < numSamples; s++)
+                {
+                    int off = s * sampleStride + featOffset;
+                    double sum = 0.0;
+                    for (int k = 0; k < trailingCount; k++)
+                    {
+                        sum += Unsafe.Add(ref srcRef, off + k);
+                    }
+
+                    Unsafe.Add(ref dstRef, s) = sum * inv;
+                }
+            }
+            else
+            {
+                for (int s = 0; s < numSamples; s++)
+                {
+                    int off = s * sampleStride + featOffset;
+                    double max = Unsafe.Add(ref srcRef, off);
+                    for (int k = 1; k < trailingCount; k++)
+                    {
+                        double v = Unsafe.Add(ref srcRef, off + k);
+                        if (v > max || double.IsNaN(v))
+                        {
+                            max = v;
+                        }
+                    }
+
+                    Unsafe.Add(ref dstRef, s) = max;
+                }
+            }
+        }
+        else
+        {
+            ref float srcRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(tensor.AsSpan()));
+            ref float dstRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            if (strategy == FeatureExtractionStrategy.Mean)
+            {
+                float inv = 1.0f / trailingCount;
+                for (int s = 0; s < numSamples; s++)
+                {
+                    int off = s * sampleStride + featOffset;
+                    float sum = 0.0f;
+                    for (int k = 0; k < trailingCount; k++)
+                    {
+                        sum += Unsafe.Add(ref srcRef, off + k);
+                    }
+
+                    Unsafe.Add(ref dstRef, s) = sum * inv;
+                }
+            }
+            else
+            {
+                for (int s = 0; s < numSamples; s++)
+                {
+                    int off = s * sampleStride + featOffset;
+                    float max = Unsafe.Add(ref srcRef, off);
+                    for (int k = 1; k < trailingCount; k++)
+                    {
+                        float v = Unsafe.Add(ref srcRef, off + k);
+                        if (v > max || float.IsNaN(v))
+                        {
+                            max = v;
+                        }
+                    }
+
+                    Unsafe.Add(ref dstRef, s) = max;
+                }
+            }
+        }
+
+        return result;
+    }
+
+    private static Matrix<T> SelectMatrixColumns(Matrix<T> matrix, List<int> featureIndices)
+    {
+        int rows = matrix.Rows;
+        int srcCols = matrix.Columns;
+        int dstCols = featureIndices.Count;
+        if (rows == 0 || dstCols == 0)
+        {
+            var selectedColumns = featureIndices.Select(i => matrix.GetColumn(i)).ToArray();
+            return Matrix<T>.FromColumns(selectedColumns);
+        }
+
+        int[] idxBuf = ArrayPool<int>.Shared.Rent(dstCols);
+        try
+        {
+            for (int j = 0; j < dstCols; j++)
+            {
+                int col = featureIndices[j];
+                if ((uint)col >= (uint)srcCols)
+                {
+                    throw new ArgumentOutOfRangeException(nameof(featureIndices), $"Column index {col} is out of range.");
+                }
+
+                idxBuf[j] = col;
+            }
+
+            var result = new Matrix<T>(rows, dstCols);
+            ref T srcRef = ref MemoryMarshal.GetReference(matrix.AsSpan());
+            ref T dstRef = ref MemoryMarshal.GetReference(result.AsWritableSpan());
+            for (int r = 0; r < rows; r++)
+            {
+                int srcRow = r * srcCols;
+                int dstRow = r * dstCols;
+                for (int j = 0; j < dstCols; j++)
+                {
+                    Unsafe.Add(ref dstRef, dstRow + j) = Unsafe.Add(ref srcRef, srcRow + idxBuf[j]);
+                }
+            }
+
+            return result;
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(idxBuf);
+        }
+    }
+
+    private static Tensor<T> SelectTensorFeatures(Tensor<T> tensor, List<int> featureIndices)
+    {
+        int rank = tensor._shape.Length;
+        int[] newShape = new int[rank];
+        for (int d = 0; d < rank; d++) newShape[d] = tensor._shape[d];
+        int dstFeatures = featureIndices.Count;
+        newShape[1] = dstFeatures;
+
+        var resultTensor = new Tensor<T>(newShape);
+        int numSamples = tensor.Shape[0];
+        if (numSamples == 0 || dstFeatures == 0)
+        {
+            return resultTensor;
+        }
+
+        if (IsDenseHost(tensor) && (rank == 2 || rank == 3 || rank == 4))
+        {
+            int srcFeatures = tensor.Shape[1];
+            int trailingCount = srcFeatures > 0 ? tensor.Length / (numSamples * srcFeatures) : 0;
+            if (trailingCount > 0)
+            {
+                int[] idxBuf = ArrayPool<int>.Shared.Rent(dstFeatures);
+                try
+                {
+                    for (int j = 0; j < dstFeatures; j++)
+                    {
+                        int col = featureIndices[j];
+                        if ((uint)col >= (uint)srcFeatures)
+                        {
+                            throw new ArgumentOutOfRangeException(nameof(featureIndices), $"Feature index {col} is out of range.");
+                        }
+
+                        idxBuf[j] = col;
+                    }
+
+                    if (trailingCount == 1)
+                    {
+                        ref T srcRef = ref MemoryMarshal.GetReference(tensor.AsSpan());
+                        ref T dstRef = ref MemoryMarshal.GetReference(resultTensor.AsWritableSpan());
+                        for (int i = 0; i < numSamples; i++)
+                        {
+                            int srcRow = i * srcFeatures;
+                            int dstRow = i * dstFeatures;
+                            for (int j = 0; j < dstFeatures; j++)
+                            {
+                                Unsafe.Add(ref dstRef, dstRow + j) = Unsafe.Add(ref srcRef, srcRow + idxBuf[j]);
+                            }
+                        }
+                    }
+                    else
+                    {
+                        var srcSpan = tensor.AsSpan();
+                        var dstSpan = resultTensor.AsWritableSpan();
+                        int srcSampleStride = srcFeatures * trailingCount;
+                        int dstSampleStride = dstFeatures * trailingCount;
+                        for (int i = 0; i < numSamples; i++)
+                        {
+                            int srcBase = i * srcSampleStride;
+                            int dstBase = i * dstSampleStride;
+                            for (int j = 0; j < dstFeatures; j++)
+                            {
+                                srcSpan.Slice(srcBase + idxBuf[j] * trailingCount, trailingCount)
+                                    .CopyTo(dstSpan.Slice(dstBase + j * trailingCount, trailingCount));
+                            }
+                        }
+                    }
+
+                    return resultTensor;
+                }
+                finally
+                {
+                    ArrayPool<int>.Shared.Return(idxBuf);
+                }
+            }
+        }
+
+        // Copy the selected features to the result tensor
+        for (int i = 0; i < numSamples; i++)
+        {
+            for (int j = 0; j < dstFeatures; j++)
+            {
+                CopyFeature(tensor, resultTensor, i, featureIndices[j], j);
+            }
+        }
+
+        return resultTensor;
     }
 
     // The remaining methods from CorrelationFeatureSelector would be moved here:
