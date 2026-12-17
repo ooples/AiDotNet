@@ -87,7 +87,8 @@ internal sealed class DiTToProbabilisticRvq<T>
         var probabilities = _engine.Softmax(IndexTtsOps.Value(ScaleLogits), 1);
         // Lower-triangular ones: row s sums the probabilities of levels 0..s.
         var tailValues = new T[Depth * Depth];
-        for (int source = 0; source < Depth; source++) tailValues.AsSpan(source * Depth, source + 1).Fill(NumOps.One);
+        T one = NumOps.One;
+        for (int source = 0; source < Depth; source++) tailValues.AsSpan(source * Depth, source + 1).Fill(one);
         var tail = new Tensor<T>(tailValues, new[] { Depth, Depth });
         var scales = _engine.TensorMultiply(_engine.TensorMatMul(probabilities, tail),
             _engine.TensorTile(_engine.TensorExp(IndexTtsOps.Value(MaximumScaleLogit)), new[] { 1, Depth }));
