@@ -49,10 +49,6 @@ public partial class GandalfGFLULayer<T> : LayerBase<T>, IShapeContract
     private Tensor<T>[]? _maskLogits;                  // per-stage [numFeatures] feature-mask logits
     private FullyConnectedLayer<T>[]? _inTransform;    // per-stage numFeatures -> 2*numFeatures (GLU)
     private FullyConnectedLayer<T>[]? _gateTransform;  // per-stage numFeatures -> numFeatures (residual gate)
-    [AiDotNet.Attributes.Buffer]
-    private Tensor<T>? _valueSelector;                 // [2F, F] constant GLU value split
-    [AiDotNet.Attributes.Buffer]
-    private Tensor<T>? _gateSelector;                  // [2F, F] constant GLU gate split
 
     /// <summary>Initializes a GFLU stack.</summary>
     /// <param name="numFeatures">Number of input features.</param>
@@ -109,15 +105,6 @@ public partial class GandalfGFLULayer<T> : LayerBase<T>, IShapeContract
             RegisterSubLayer(_gateTransform[s]);
         }
 
-        // Constant 0/1 selection matrices for the tape-safe GLU column split of the [*, 2F] linear
-        // output into value/gate halves (a matmul split keeps the autodiff chain connected, unlike
-        // a manual element copy).
-        // value = [I; 0] picks columns 0..F-1, gate = [0; I] picks columns F..2F-1.
-        var identity = Engine.TensorEye<T>(numFeatures);
-        var zeros = new Tensor<T>(new[] { numFeatures, numFeatures });
-        _valueSelector = ArenaOwnership.Owned(Engine.TensorConcatenate(new[] { identity, zeros }, 0));
-        _gateSelector = ArenaOwnership.Owned(Engine.TensorConcatenate(new[] { zeros, identity }, 0));
-
         ResolveShapes(new[] { numFeatures }, new[] { numFeatures });
         _built = true;
 
@@ -151,8 +138,11 @@ public partial class GandalfGFLULayer<T> : LayerBase<T>, IShapeContract
 
             // (2) Gated transformation (GLU): linear -> split into value/gate halves -> value ⊙ σ(gate).
             var z = (_inTransform ?? throw new InvalidOperationException("_inTransform is null where it is required."))[s].Forward(feat);                       // [batch, 2F]
-            var values = Engine.TensorMatMul(z, (_valueSelector ?? throw new InvalidOperationException("_valueSelector is null where it is required.")));         // [batch, F]
-            var gates = Engine.TensorMatMul(z, (_gateSelector ?? throw new InvalidOperationException("_gateSelector is null where it is required.")));           // [batch, F]
+            // The split is a tape-tracked slice. It used to be a product with constant [2F, F] 0/1 selector matrices
+            // marked [Buffer], which put them in GetParameters/SetParameters, so writing a parameter vector (or a
+            // checkpoint from another layout) rewrote the GLU split itself.
+            var values = Engine.TensorNarrow(z, dim: 1, start: 0, length: _numFeatures);            // [batch, F]
+            var gates = Engine.TensorNarrow(z, dim: 1, start: _numFeatures, length: _numFeatures);  // [batch, F]
             var glu = Engine.TensorMultiply(values, Engine.Sigmoid(gates));
 
             // (3) Gated residual update: h <- g ⊙ glu + (1 - g) ⊙ h.
@@ -165,6 +155,27 @@ public partial class GandalfGFLULayer<T> : LayerBase<T>, IShapeContract
     }
 
     /// <inheritdoc/>
+    /// <summary>
+    /// GANDALF's feature importance (Joseph and Raj 2022, sec. 3.3): the per-stage feature masks
+    /// (softmax of the mask logits) averaged over the stages, a <c>[numFeatures]</c> distribution.
+    /// </summary>
+    internal Tensor<T> FeatureImportance()
+    {
+        var logits = _maskLogits ?? throw new InvalidOperationException("The layer has not been built.");
+        Tensor<T>? sum = null;
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        {
+            foreach (var stage in logits)
+            {
+                var mask = Engine.Reshape(Engine.Softmax(Engine.Reshape(stage, new[] { 1, _numFeatures })), new[] { _numFeatures });
+                sum = sum is null ? mask : Engine.TensorAdd(sum, mask);
+            }
+
+            return Engine.TensorDivideScalar(
+                sum ?? throw new InvalidOperationException("The layer has no stages."), NumOps.FromDouble(logits.Length));
+        }
+    }
+
     public override void UpdateParameters(T learningRate)
     {
         // Mask logits are tape-updated (registered trainable tensors); the linear sub-layers update

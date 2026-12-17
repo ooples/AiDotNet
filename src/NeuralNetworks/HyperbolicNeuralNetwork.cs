@@ -194,7 +194,7 @@ public partial class HyperbolicNeuralNetwork<T> : VectorModelLayoutBase<T>
         var previousTrainingMode = IsTrainingMode;
         IsTrainingMode = false;
 
-        TensorValidator.ValidateShape(input, Architecture.GetInputShape(),
+        TensorValidator.ValidateSampleOrBatchShape(input, Architecture.GetInputShape(),
             nameof(HyperbolicNeuralNetwork<T>), "prediction");
 
         var predictions = Accelerate(input, () => Forward(input));
@@ -213,7 +213,7 @@ public partial class HyperbolicNeuralNetwork<T> : VectorModelLayoutBase<T>
     {
 
 
-        TensorValidator.ValidateShape(input, Architecture.GetInputShape(),
+        TensorValidator.ValidateSampleOrBatchShape(input, Architecture.GetInputShape(),
             nameof(HyperbolicNeuralNetwork<T>), "forward pass");
 
         Tensor<T> output = input;

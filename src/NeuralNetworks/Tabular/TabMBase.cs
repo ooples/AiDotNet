@@ -341,6 +341,16 @@ public abstract partial class TabMBase<T>
             offset += layerCount;
             layer.SetParameters(layerParams);
         }
+
+        // Subclass head, last, exactly where GetParameters and ParameterCount put it. Skipping it left a get/set
+        // round trip (cloning, serialization, flat-vector optimizers) with the old head.
+        foreach (var extra in GetExtraTrainableLayers())
+        {
+            if (extra is null) continue;
+            int extraCount = checked((int)extra.ParameterCount);
+            extra.SetParameters(parameters.GetSubVector(offset, extraCount));
+            offset += extraCount;
+        }
     }
 
     /// <summary>

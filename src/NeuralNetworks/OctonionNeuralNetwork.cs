@@ -245,7 +245,7 @@ public partial class OctonionNeuralNetwork<T> : VectorModelLayoutBase<T>
 
         try
         {
-            TensorValidator.ValidateShape(input, Architecture.GetInputShape(),
+            TensorValidator.ValidateSampleOrBatchShape(input, Architecture.GetInputShape(),
                 nameof(OctonionNeuralNetwork<T>), "prediction");
 
             return Accelerate(input, () => Forward(input));
@@ -265,7 +265,7 @@ public partial class OctonionNeuralNetwork<T> : VectorModelLayoutBase<T>
     {
 
 
-        TensorValidator.ValidateShape(input, Architecture.GetInputShape(),
+        TensorValidator.ValidateSampleOrBatchShape(input, Architecture.GetInputShape(),
             nameof(OctonionNeuralNetwork<T>), "forward pass");
 
         Tensor<T> output = input;

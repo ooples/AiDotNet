@@ -534,6 +534,13 @@ public abstract class TabDPTBase<T> : IParameterSource<T>
             double initScale,
             Random random)
         {
+            if (numHeads <= 0 || embeddingDim % numHeads != 0)
+            {
+                throw new ArgumentException(
+                    $"EmbeddingDimension ({embeddingDim}) must be a positive multiple of NumHeads ({numHeads}).",
+                    nameof(numHeads));
+            }
+
             _embeddingDim = embeddingDim;
             _numHeads = numHeads;
             _headDim = embeddingDim / numHeads;
