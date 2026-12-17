@@ -127,6 +127,15 @@ public partial class SpectralNormalizationLayer<T> : LayerBase<T>, IShapeContrac
     /// <inheritdoc />
     public override bool SupportsTraining => _innerLayer.SupportsTraining;
 
+    // Each training forward refines u and v on the host (outside the tape), and inference divides by the u and v the
+    // last training step left. A traced plan would replay the u and v of the step it was traced on, so neither path
+    // may be compiled.
+    internal override string? CompiledTrainingGraphBreakReason =>
+        "Spectral normalization refines its power-iteration vectors outside the tape on every training forward.";
+
+    internal override string? CompiledInferenceGraphBreakReason =>
+        "Spectral normalization divides by power-iteration vectors that change between training steps.";
+
     /// <summary>
     /// Gets a value indicating whether this layer supports GPU-resident training.
     /// Delegates to the inner layer's capability.
@@ -196,11 +205,32 @@ public partial class SpectralNormalizationLayer<T> : LayerBase<T>, IShapeContrac
 
         if (weight is null || weight.Length == 0) return;
 
-        int rows = weight.Shape[0];
-        int cols = weight.Length / rows;
-        EnsurePowerIterationVectors(rows, cols);
-        RefinePowerIterationVectors(
-            weight.Shape.Length == 2 ? weight : Engine.Reshape(weight, [rows, cols]), force: true);
+        var seedMatrix = WeightMatrix(weight);
+        EnsurePowerIterationVectors(seedMatrix.Shape[0], seedMatrix.Shape[1]);
+        RefinePowerIterationVectors(seedMatrix, force: true);
+    }
+
+    /// <summary>
+    /// The weight as the matrix whose largest singular value is normalized: the output-channel axis first, the rest
+    /// flattened (torch.nn.utils.spectral_norm's <c>dim</c>). That is axis 0 for dense and convolution weights
+    /// ([out, in, kh, kw]) and axis 1 for transposed convolutions, whose kernels are [in, out, kh, kw] (torch uses
+    /// dim = 1 for ConvTranspose). Reading a transposed kernel by its axis 0 normalized the wrong matrix shape.
+    /// </summary>
+    private Tensor<T> WeightMatrix(Tensor<T> weight)
+    {
+        bool outputAxisIsOne = _innerLayer is DeconvolutionalLayer<T> && weight.Shape.Length >= 2;
+        var ordered = weight;
+        if (outputAxisIsOne)
+        {
+            var permutation = new int[weight.Shape.Length];
+            for (int axis = 0; axis < permutation.Length; axis++) permutation[axis] = axis;
+            permutation[0] = 1;
+            permutation[1] = 0;
+            ordered = Engine.TensorPermute(weight, permutation);
+        }
+        int rows = ordered.Shape[0];
+        int cols = ordered.Length / rows;
+        return ordered.Shape.Length == 2 ? ordered : Engine.Reshape(ordered, [rows, cols]);
     }
 
     /// <summary>Weights the inner layer holds, or zero while it cannot yet say.</summary>
@@ -370,9 +400,9 @@ public partial class SpectralNormalizationLayer<T> : LayerBase<T>, IShapeContrac
         }
 
         var weight = tensors[weightIndex];
-        int rows = weight.Shape[0];
-        int cols = weight.Length / rows;
-        var matrix = weight.Shape.Length == 2 ? weight : Engine.Reshape(weight, [rows, cols]);
+        var matrix = WeightMatrix(weight);
+        int rows = matrix.Shape[0];
+        int cols = matrix.Shape[1];
 
         EnsurePowerIterationVectors(rows, cols);
 
@@ -395,10 +425,10 @@ public partial class SpectralNormalizationLayer<T> : LayerBase<T>, IShapeContrac
 
         // TensorDivide broadcasts on its own since AiDotNet.Tensors #919, so the explicit
         // Broadcast* variant is the older spelling of the same operation.
-        var normalizedMatrix = Engine.TensorDivide(matrix, denominator);
-        var normalizedWeight = weight.Shape.Length == 2
-            ? normalizedMatrix
-            : Engine.Reshape(normalizedMatrix, weight.Shape.ToArray());
+        // W / sigma in the weight's own layout (sigma is one scalar, so the axis order does not matter).
+        var ones = new int[weight.Shape.Length];
+        for (int axis = 0; axis < ones.Length; axis++) ones[axis] = 1;
+        var normalizedWeight = Engine.TensorDivide(weight, Engine.Reshape(denominator, ones));
 
         var rebound = new Tensor<T>[tensors.Count];
         for (int i = 0; i < tensors.Count; i++) rebound[i] = tensors[i];
