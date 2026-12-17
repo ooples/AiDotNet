@@ -852,17 +852,7 @@ public partial class LayoutLMv3<T> : DocumentNeuralNetworkBase<T>, ILayoutDetect
             output = text ?? visual ?? throw new ArgumentException("LayoutLMv3 needs text rows or a document image.");
 
         var (bias, keyMask) = SpatialBiasAndMask(textRows, text, image, visual, output);
-        foreach (var layer in _transformerLayers)
-        {
-            if (layer is TransformerEncoderLayer<T> encoder && bias is not null)
-                output = encoder.Forward(output, keyMask ?? Tensor<T>.CreateDefault([bias.Shape[0], bias.Shape[2]], NumOps.One), bias);
-            else if (layer is TransformerEncoderLayer<T> maskedEncoder && keyMask is not null)
-                output = maskedEncoder.Forward(output, keyMask);
-            else
-                output = layer.Forward(output);
-        }
-
-        return output;
+        return LayoutSpatialAttentionBias.RunLayers(_transformerLayers, output, bias, keyMask);
     }
 
     private Tensor<T> Batched(Tensor<T> sequence) =>
@@ -879,10 +869,8 @@ public partial class LayoutLMv3<T> : DocumentNeuralNetworkBase<T>, ILayoutDetect
         Tensor<T>? image, Tensor<T>? visual, Tensor<T> joint)
     {
         if (_spatialBiasTables.Count != 3) return (null, null);
-        int batch = joint.Rank == 3 ? joint.Shape[0] : 1;
-        int length = joint.Shape[joint.Rank - 2];
         int textLength = text is null ? 0 : text.Shape[text.Rank - 2];
-        int visualLength = length - textLength;
+        int visualLength = joint.Shape[joint.Rank - 2] - textLength;
         int gridH = 0, gridW = 0;
         if (image is not null && visual is not null && image.Rank >= 3 && _patchSize > 0)
         {
@@ -890,51 +878,9 @@ public partial class LayoutLMv3<T> : DocumentNeuralNetworkBase<T>, ILayoutDetect
             gridW = image.Shape[image.Rank - 1] / _patchSize;
         }
 
-        var (visualLeft, visualBottom) = gridH * gridW == visualLength && visualLength > 0
-            ? LayoutSpatialAttentionBias.VisualBoxes(gridH, gridW)
-            : (new int[visualLength], new int[visualLength]);
-        (int Batch, int Seq, int[] Ids, int[]? Left, int[]? Bottom) rows = textRows is null
-            ? (1, 0, Array.Empty<int>(), null, null)
-            : LayoutSpatialAttentionBias.ReadRows(textRows);
-        bool haveBoxes = textRows is null || rows.Left is not null;
-
-        var positions = new int[batch * length];
-        var left = new int[batch * length];
-        var bottom = new int[batch * length];
-        var mask = new double[batch * length];
-        bool anyPadding = false;
-        for (int b = 0; b < batch; b++)
-        {
-            for (int t = 0; t < textLength; t++)
-            {
-                int at = b * length + t;
-                int source = (b % Math.Max(1, rows.Batch)) * textLength + t;
-                positions[at] = t;
-                if (rows.Left is not null && rows.Bottom is not null)
-                {
-                    left[at] = rows.Left[source];
-                    bottom[at] = rows.Bottom[source];
-                }
-
-                bool real = rows.Ids[source] != PadTokenId;
-                mask[at] = real ? 1.0 : 0.0;
-                anyPadding |= !real;
-            }
-
-            for (int v = 0; v < visualLength; v++)
-            {
-                int at = b * length + textLength + v;
-                positions[at] = v;
-                left[at] = visualLeft[v];
-                bottom[at] = visualBottom[v];
-                mask[at] = 1.0;
-            }
-        }
-
         double scale = 1.0 / Math.Sqrt(Math.Max(1, _hiddenDim / Math.Max(1, _numHeads)));
-        var bias = LayoutSpatialAttentionBias.Compute(Engine, _spatialBiasTables.ToArray(), batch, length, positions,
-            haveBoxes ? left : null, haveBoxes ? bottom : null, scale);
-        var keyMask = anyPadding ? new Tensor<double>(mask, new[] { batch, length }).Cast<T>() : null;
+        var (bias, keyMask) = LayoutSpatialAttentionBias.ForJointSequence(Engine, _spatialBiasTables.ToArray(), textRows,
+            joint.Rank == 3 ? joint.Shape[0] : 1, textLength, visualLength, gridH, gridW, PadTokenId, scale);
         return (bias, keyMask);
     }
 

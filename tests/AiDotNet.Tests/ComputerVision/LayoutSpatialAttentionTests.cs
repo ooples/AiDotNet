@@ -139,4 +139,41 @@ public class LayoutSpatialAttentionTests
                 textDelta = Math.Max(textDelta, Math.Abs(withDark[0, t, c] - withBright[0, t, c]));
         Assert.True(textDelta > 1e-6);
     }
+
+    [Fact]
+    public void JointSequenceBias_TextFirstThenVisual_AsTransformersLayoutLMv2()
+    {
+        // transformers LayoutLMv2Model: final_bbox = cat([bbox, visual_bbox]), final_position_ids = cat([arange(text),
+        // arange(visual)]); a 2 x 2 visual grid's boxes (_calc_visual_bbox) have x0 = 0, 500 and y1 = 500, 1000.
+        var tables = LayoutSpatialAttentionBias.CreateTables<double>(2);
+        Fill(tables[0], "rel1d");
+        Fill(tables[1], "relx");
+        Fill(tables[2], "rely");
+        var rows = new Tensor<double>(new double[] { 5, 10, 10, 50, 30, 7, 60, 10, 120, 40, 9, 10, 400, 90, 460 }, new[] { 3, 5 });
+        var (joint, mask) = LayoutSpatialAttentionBias.ForJointSequence(AiDotNetEngine.Current, tables, rows,
+            batch: 1, textLength: 3, visualLength: 4, gridH: 2, gridW: 2, padTokenId: 0, scale: 1.0);
+        var expected = LayoutSpatialAttentionBias.Compute(AiDotNetEngine.Current, tables, 1, 7,
+            new[] { 0, 1, 2, 0, 1, 2, 3 }, new[] { 10, 60, 10, 0, 500, 0, 500 }, new[] { 30, 40, 460, 500, 500, 1000, 1000 }, 1.0);
+        Assert.Null(mask);
+        Assert.Equal(expected.ToArray(), joint.ToArray());
+    }
+
+    [Fact]
+    public void LayoutXLM_AttentionReadsTheSpatialBiasTables()
+    {
+        // LayoutXLM is LayoutLMv2's architecture: its encoder must add the 1-D / 2-D bucket bias. Changing only the
+        // bias tables changes the output.
+        using var model = new LayoutXLM<double>(new NeuralNetworkArchitecture<double>(
+                inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.MultiClassClassification,
+                inputSize: 16, outputSize: 4),
+            options: new LayoutXLMOptions { NumClasses = 4, ImageSize = 32, MaxSequenceLength = 64, HiddenDim = 24, NumLayers = 1, NumHeads = 2, VocabSize = 100, VisualBackboneChannels = 8 });
+        var tables = model.Layers.OfType<EmbeddingLayer<double>>().Where(t => t.ParameterCount == 32 * 2 || t.ParameterCount == 64 * 2).ToArray();
+        Assert.Equal(3, tables.Length);
+        var rows = new Tensor<double>(new double[] { 5, 10, 10, 50, 30, 7, 600, 10, 650, 40, 9, 10, 400, 90, 460 }, new[] { 3, 5 });
+        foreach (var t in tables) t.SetParameters(new Vector<double>(new double[t.ParameterCount]));
+        var flat = model.Predict(rows).ToArray();
+        Fill(tables[1], "relx");
+        var biased = model.Predict(rows).ToArray();
+        Assert.True(flat.Zip(biased, (x, y) => Math.Abs(x - y)).Max() > 1e-6);
+    }
 }

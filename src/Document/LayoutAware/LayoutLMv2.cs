@@ -348,8 +348,8 @@ public partial class LayoutLMv2<T> : DocumentNeuralNetworkBase<T>, ILayoutDetect
         Tensor<T> seq;
         if (textSeq is not null && visualSeq is not null)
         {
-            // Fuse the way LayoutLMv2 (Xu et al. 2021, §3.1) does: stack the visual and text token
-            // sequences along the SEQUENCE axis (visual first, then text) into one joint sequence for
+            // Fuse the way LayoutLMv2 (Xu et al. 2021, §3.1; transformers LayoutLMv2Model) does: stack the text and
+            // visual token sequences along the SEQUENCE axis (text first, then visual) into one joint sequence for
             // the shared multimodal transformer. Normalize both streams to a batched [B, L, D] first —
             // the visual backbone emits [B, Lvis, D] while the text stream can emit an unbatched
             // [Ltext, D] (and a continuous-valued token tensor projects to [1, D]) — so the
@@ -358,7 +358,7 @@ public partial class LayoutLMv2<T> : DocumentNeuralNetworkBase<T>, ILayoutDetect
             // the output buffer's unwritten tail happened to be zero.
             var vis = AlignToBatchedSequence(visualSeq);
             var txt = AlignToBatchedSequence(textSeq);
-            seq = Engine.TensorConcatenate([vis, txt], axis: 1);
+            seq = Engine.TensorConcatenate([txt, vis], axis: 1);
         }
         else
         {
@@ -367,25 +367,15 @@ public partial class LayoutLMv2<T> : DocumentNeuralNetworkBase<T>, ILayoutDetect
                     "LayoutLMv2 requires at least one modality: text token IDs (rank <= 2) or a document image (rank >= 3).");
         }
 
-        // Spatial-aware self-attention (Xu et al. 2021, Sec. 2.1): one bias over the joint sequence, visual tokens
+        // Spatial-aware self-attention (Xu et al. 2021, Sec. 2.1): one bias over the joint sequence, text tokens
         // first, shared by every encoder layer; and the text's pad tokens (id 0) kept out of every token's attention.
         var (bias, keyMask) = SpatialBiasAndMask(textTokens, textSeq, visualSeq, seq);
-        foreach (var layer in _transformerLayers)
-        {
-            if (layer is TransformerEncoderLayer<T> encoder && bias is not null)
-                seq = encoder.Forward(seq, keyMask ?? Tensor<T>.CreateDefault([bias.Shape[0], bias.Shape[2]], NumOps.One), bias);
-            else if (layer is TransformerEncoderLayer<T> maskedEncoder && keyMask is not null)
-                seq = maskedEncoder.Forward(seq, keyMask);
-            else
-                seq = layer.Forward(seq);
-        }
-
-        return seq;
+        return LayoutSpatialAttentionBias.RunLayers(_transformerLayers, seq, bias, keyMask);
     }
 
     /// <summary>
-    /// The spatial-aware attention bias <c>[batch, heads, seq, seq]</c> of the joint sequence (visual tokens, then
-    /// text tokens) and its key-padding mask (null when nothing is padded). The 1-D positions run 0.. within each
+    /// The spatial-aware attention bias <c>[batch, heads, seq, seq]</c> of the joint sequence (text tokens, then
+    /// visual tokens, as transformers' <c>final_bbox</c> and <c>final_position_ids</c>) and its key-padding mask (null when nothing is padded). The 1-D positions run 0.. within each
     /// modality and the 2-D terms read each token's left and bottom edges (transformers: <c>bbox[..., 0]</c> and
     /// <c>bbox[..., 3]</c>); visual tokens take their grid cell's box on the 0-1000 page. Null bias without tables.
     /// </summary>
@@ -393,57 +383,10 @@ public partial class LayoutLMv2<T> : DocumentNeuralNetworkBase<T>, ILayoutDetect
         Tensor<T>? visualSeq, Tensor<T> seq)
     {
         if (_spatialBiasTables.Count != 3) return (null, null);
-        int batch = seq.Rank == 3 ? seq.Shape[0] : 1;
-        int length = seq.Shape[seq.Rank - 2];
         int visualLength = visualSeq is null ? 0 : visualSeq.Shape[visualSeq.Rank - 2];
-        int textLength = length - visualLength;
-
-        var positions = new int[batch * length];
-        var left = new int[batch * length];
-        var bottom = new int[batch * length];
-        var mask = new double[batch * length];
-        bool haveBoxes = true, anyPadding = false;
-        (int Batch, int Seq, int[] Ids, int[]? Left, int[]? Bottom) text = default;
-        if (textTokens is not null && textSeq is not null)
-        {
-            text = LayoutSpatialAttentionBias.ReadRows(textTokens);
-            haveBoxes = text.Left is not null;
-        }
-
-        var (visualLeft, visualBottom) = visualLength > 0 && _visualGridH * _visualGridW == visualLength
-            ? LayoutSpatialAttentionBias.VisualBoxes(_visualGridH, _visualGridW)
-            : (new int[visualLength], new int[visualLength]);
-        for (int b = 0; b < batch; b++)
-        {
-            for (int v = 0; v < visualLength; v++)
-            {
-                int at = b * length + v;
-                positions[at] = v;
-                left[at] = visualLeft[v];
-                bottom[at] = visualBottom[v];
-                mask[at] = 1.0;
-            }
-
-            for (int t = 0; t < textLength; t++)
-            {
-                int at = b * length + visualLength + t;
-                int source = (b % Math.Max(1, text.Batch)) * textLength + t;
-                positions[at] = t;
-                if (text.Left is not null && text.Bottom is not null)
-                {
-                    left[at] = text.Left[source];
-                    bottom[at] = text.Bottom[source];
-                }
-
-                bool real = text.Ids is null || text.Ids[source] != 0;
-                mask[at] = real ? 1.0 : 0.0;
-                anyPadding |= !real;
-            }
-        }
-
-        var bias = LayoutSpatialAttentionBias.Compute(Engine, _spatialBiasTables.ToArray(), batch, length, positions,
-            haveBoxes ? left : null, haveBoxes ? bottom : null, scale: 1.0);
-        var keyMask = anyPadding ? new Tensor<double>(mask, new[] { batch, length }).Cast<T>() : null;
+        int textLength = textSeq is null ? 0 : textSeq.Shape[textSeq.Rank - 2];
+        var (bias, keyMask) = LayoutSpatialAttentionBias.ForJointSequence(Engine, _spatialBiasTables.ToArray(), textTokens,
+            seq.Rank == 3 ? seq.Shape[0] : 1, textLength, visualLength, _visualGridH, _visualGridW, padTokenId: 0, scale: 1.0);
         return (bias, keyMask);
     }
 

@@ -1,4 +1,5 @@
 using AiDotNet.Helpers;
+using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -72,6 +73,89 @@ internal static class LayoutSpatialAttentionBias
                 for (int j = 0; j < seq; j++)
                     buckets[(b * seq + i) * seq + j] = Bucket(values[b * seq + j] - values[b * seq + i], numBuckets, maxDistance);
         return table.Forward(new Tensor<int>(buckets, new[] { batch, seq, seq }).Cast<T>());
+    }
+
+    /// <summary>
+    /// The bias <c>[batch, heads, seq, seq]</c> and key-padding mask <c>[batch, seq]</c> (null when nothing is padded)
+    /// of LayoutLMv2/v3's joint sequence: <paramref name="textLength"/> text tokens, then
+    /// <paramref name="visualLength"/> visual tokens (transformers' <c>final_bbox</c> / <c>final_position_ids</c>). 1-D
+    /// positions run 0.. within each modality; text tokens take their rows' left and bottom edges (no 2-D term when the
+    /// rows are bare ids), visual tokens their <paramref name="gridH"/> x <paramref name="gridW"/> cell's box.
+    /// </summary>
+    public static (Tensor<T> Bias, Tensor<T>? KeyMask) ForJointSequence<T>(IEngine engine, EmbeddingLayer<T>[] tables,
+        Tensor<T>? textRows, int batch, int textLength, int visualLength, int gridH, int gridW, int padTokenId, double scale)
+    {
+        int length = textLength + visualLength;
+        (int Batch, int Seq, int[] Ids, int[]? Left, int[]? Bottom) rows = textRows is null || textLength == 0
+            ? (1, 0, Array.Empty<int>(), null, null)
+            : ReadRows(textRows);
+        bool haveBoxes = textRows is null || textLength == 0 || rows.Left is not null;
+        var (visualLeft, visualBottom) = visualLength > 0 && gridH * gridW == visualLength
+            ? VisualBoxes(gridH, gridW)
+            : (new int[visualLength], new int[visualLength]);
+
+        var positions = new int[batch * length];
+        var left = new int[batch * length];
+        var bottom = new int[batch * length];
+        var mask = new double[batch * length];
+        bool anyPadding = false;
+        for (int b = 0; b < batch; b++)
+        {
+            for (int t = 0; t < textLength; t++)
+            {
+                int at = b * length + t;
+                int source = (b % Math.Max(1, rows.Batch)) * textLength + t;
+                positions[at] = t;
+                if (rows.Left is not null && rows.Bottom is not null)
+                {
+                    left[at] = rows.Left[source];
+                    bottom[at] = rows.Bottom[source];
+                }
+
+                bool real = source >= rows.Ids.Length || rows.Ids[source] != padTokenId;
+                mask[at] = real ? 1.0 : 0.0;
+                anyPadding |= !real;
+            }
+
+            for (int v = 0; v < visualLength; v++)
+            {
+                int at = b * length + textLength + v;
+                positions[at] = v;
+                left[at] = visualLeft[v];
+                bottom[at] = visualBottom[v];
+                mask[at] = 1.0;
+            }
+        }
+
+        var bias = Compute(engine, tables, batch, length, positions, haveBoxes ? left : null, haveBoxes ? bottom : null, scale);
+        var keyMask = anyPadding ? new Tensor<double>(mask, new[] { batch, length }).Cast<T>() : null;
+        return (bias, keyMask);
+    }
+
+    /// <summary>
+    /// Runs a layout model's shared transformer: every encoder layer gets the spatial bias and the key-padding mask;
+    /// a decoder layer attends to the sequence that entered the first decoder; any other layer runs as is.
+    /// </summary>
+    public static Tensor<T> RunLayers<T>(IEnumerable<ILayer<T>> layers, Tensor<T> sequence, Tensor<T>? bias, Tensor<T>? keyMask)
+    {
+        Tensor<T>? memory = null;
+        foreach (var layer in layers)
+        {
+            if (layer is TransformerEncoderLayer<T> encoder && bias is not null)
+                sequence = encoder.Forward(sequence,
+                    keyMask ?? Tensor<T>.CreateDefault([bias.Shape[0], bias.Shape[2]], MathHelper.GetNumericOperations<T>().One), bias);
+            else if (layer is TransformerEncoderLayer<T> maskedEncoder && keyMask is not null)
+                sequence = maskedEncoder.Forward(sequence, keyMask);
+            else if (layer is TransformerDecoderLayer<T> decoder)
+            {
+                memory ??= sequence;
+                sequence = decoder.Forward(sequence, memory);
+            }
+            else
+                sequence = layer.Forward(sequence);
+        }
+
+        return sequence;
     }
 
     /// <summary>

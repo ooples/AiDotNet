@@ -10621,6 +10621,11 @@ public static partial class LayerHelper<T>
         yield return new LayerNormalizationLayer<T>();
         yield return new DropoutLayer<T>(0.1);
 
+        // LayoutXLM is LayoutLMv2's architecture (Xu et al. 2021b): the same spatial-aware self-attention bucket
+        // tables (1-D, x, y), shared by every encoder layer.
+        foreach (var table in AiDotNet.Document.LayoutAware.LayoutSpatialAttentionBias.CreateTables<T>(numHeads))
+            yield return table;
+
         // Transformer encoder layers
         for (int i = 0; i < numLayers; i++)
         {
