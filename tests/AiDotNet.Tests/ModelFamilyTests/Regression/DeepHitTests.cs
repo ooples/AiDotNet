@@ -126,8 +126,10 @@ public class DeepHitTests : RegressionModelTestBase
 
         await model.TrainAsync(x, times, events);
         var pmf = model.PredictPMF(x);
+        var beyondHorizon = model.PredictSurvival(x, new Vector<double>(new[] { 1e9 }));
 
-        // The single softmax spans every (cause, time bin) cell, so each subject's cells sum to one.
+        // The single softmax spans every (cause, time bin) cell plus the "event-free past the last bin" cell
+        // (pycox DeepHitSingle's padding), so each subject's cells sum to one minus S at the end of the grid.
         for (int i = 0; i < x.Rows; i++)
         {
             double total = 0.0;
@@ -141,7 +143,8 @@ public class DeepHitTests : RegressionModelTestBase
                 }
             }
 
-            Assert.True(Math.Abs(total - 1.0) < 1e-6, $"PMF for subject {i} sums to {total:G17}, not 1.");
+            Assert.True(Math.Abs(total + beyondHorizon[i, 0] - 1.0) < 1e-6,
+                $"PMF for subject {i} sums to {total:G17} and S(t_max) is {beyondHorizon[i, 0]:G17}; they must add to 1.");
         }
     }
 
