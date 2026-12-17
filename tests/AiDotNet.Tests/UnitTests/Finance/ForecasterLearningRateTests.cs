@@ -88,4 +88,31 @@ public class ForecasterLearningRateTests
         double maxChange = before.Zip(after, (a, b) => Math.Abs(a - b)).Max();
         Assert.True(Math.Abs(maxChange - lr) <= 1e-3 * lr, $"max |dw| = {maxChange}, expected {lr}");
     }
+
+    // A one-node ONNX graph (Identity, float [1]); any valid model will do.
+    private const string IdentityOnnx = "CAg6NwoQCgF4EgF5IghJZGVudGl0eRIBZ1oPCgF4EgoKCAgBEgQKAggBYg8KAXkSCgoICAESBAoCCAFCBAoAEA0=";
+
+    /// <summary>
+    /// ONNX constructors open their session before building the optimizer; a rejected LearningRate must release it,
+    /// because the half-built model is never returned to a caller who could dispose it.
+    /// </summary>
+    [Fact]
+    public void RejectedLearningRate_ReleasesTheOnnxSessionOpenedBeforeIt()
+    {
+        var model = new TCN<double>(Univariate(2), new TCNOptions<double>
+        {
+            LookbackWindow = 8, ForecastHorizon = 2, NumChannels = 3, KernelSize = 2, NumLayers = 2, DropoutRate = 0, Seed = 3
+        });
+        var session = typeof(AiDotNet.Finance.Base.FinancialModelBase<double>).GetField("OnnxSession",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+            ?? throw new InvalidOperationException("FinancialModelBase has no OnnxSession field.");
+        var create = typeof(AiDotNet.Finance.Base.FinancialModelBase<double>).GetMethod("CreateRecipeOptimizer",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+            ?? throw new InvalidOperationException("FinancialModelBase has no CreateRecipeOptimizer.");
+        session.SetValue(model, new Microsoft.ML.OnnxRuntime.InferenceSession(Convert.FromBase64String(IdentityOnnx)));
+
+        var thrown = Assert.Throws<System.Reflection.TargetInvocationException>(() => create.Invoke(model, new object?[] { double.NaN, 0 }));
+        Assert.IsType<ArgumentOutOfRangeException>(thrown.InnerException);
+        Assert.Null(session.GetValue(model));
+    }
 }

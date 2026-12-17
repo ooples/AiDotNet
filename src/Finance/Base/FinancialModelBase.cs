@@ -1004,15 +1004,26 @@ public abstract partial class FinancialModelBase<T> : NeuralNetworkBase<T>, IFin
     private protected IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateRecipeOptimizer(
         double? learningRate = null, int warmupSteps = 0)
     {
-        if (learningRate is { } rate && (double.IsNaN(rate) || double.IsInfinity(rate) || rate <= 0))
-            throw new ArgumentOutOfRangeException(nameof(learningRate), rate, "LearningRate must be finite and positive.");
+        try
+        {
+            if (learningRate is { } rate && (double.IsNaN(rate) || double.IsInfinity(rate) || rate <= 0))
+                throw new ArgumentOutOfRangeException(nameof(learningRate), rate, "LearningRate must be finite and positive.");
 
-        return AiDotNet.Optimizers.PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(
-                   this, warmupStepsOverride: warmupSteps, learningRateOverride: learningRate)
-            ?? (learningRate is { } configured
-                ? new AiDotNet.Optimizers.AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
-                    new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> { InitialLearningRate = configured })
-                : new AiDotNet.Optimizers.AdamOptimizer<T, Tensor<T>, Tensor<T>>(this));
+            return AiDotNet.Optimizers.PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(
+                       this, warmupStepsOverride: warmupSteps, learningRateOverride: learningRate)
+                ?? (learningRate is { } configured
+                    ? new AiDotNet.Optimizers.AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
+                        new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> { InitialLearningRate = configured })
+                    : new AiDotNet.Optimizers.AdamOptimizer<T, Tensor<T>, Tensor<T>>(this));
+        }
+        catch
+        {
+            // Called from constructors, some after they opened an ONNX session: the half-built model is never returned,
+            // so nothing else can dispose that session.
+            OnnxSession?.Dispose();
+            OnnxSession = null;
+            throw;
+        }
     }
 
     /// <summary>
