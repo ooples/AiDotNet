@@ -212,6 +212,24 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
     /// </remarks>
     public IQkvTransform<T>? QkvTransform { get; set; }
 
+    /// <summary>
+    /// The per-series scale tau of de-stationary attention, <c>[batch]</c> (Liu et al. 2022, eq. 6), or null.
+    /// </summary>
+    /// <remarks>
+    /// With <see cref="DeStationaryTau"/> and <see cref="DeStationaryDelta"/> the logits become
+    /// <c>(tau * Q K^T + 1 Delta^T) / sqrt(d_k)</c>: tau restores the scale the series had before normalization and
+    /// Delta its per-key offset, which a normalized input has lost. The owning model sets both for one forward and
+    /// clears them after it; they are not parameters of this layer. The scores are then materialized (the fused
+    /// kernels take neither factor), and the tape carries the gradient into whatever produced them.
+    /// </remarks>
+    internal Tensor<T>? DeStationaryTau { get; set; }
+
+    /// <summary>
+    /// The per-series, per-key offset Delta of de-stationary attention, <c>[batch, keys]</c>, or null. See
+    /// <see cref="DeStationaryTau"/>.
+    /// </summary>
+    internal Tensor<T>? DeStationaryDelta { get; set; }
+
     // Cached projected Q, K, V for backward pass (4D: [batch, heads, seq, head_dim])
     [Scratch]
     private Tensor<T>? _lastProjectedQueries = null;
@@ -1450,6 +1468,7 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
         // differentiable path explicitly while recording.
         if (AiDotNet.Tensors.Engines.Autodiff.GradientTape<T>.Current is not null) return false;
         if (_ropeLayer != null || _alibiLayer != null || UseCausalMask) return false;
+        if (DeStationaryTau is not null || DeStationaryDelta is not null) return false;
         if (!ReferenceEquals(query, key) || !ReferenceEquals(key, value)) return false;
 
         // Weights must be materialized (lazy-init Q/K/V start at [0,0]).
@@ -1709,6 +1728,19 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
             V_flat = ApplyQkvTransform(QkvTransform.TransformValue(V_flat), V_flat, "TransformValue");
         }
 
+        // De-stationary attention: tau * Q K^T is (tau Q) K^T, so tau scales each series' queries.
+        bool deStationary = DeStationaryTau is not null || DeStationaryDelta is not null;
+        if (DeStationaryTau is { } deStationaryTau)
+        {
+            if (deStationaryTau.Length != batchSize)
+                throw new InvalidOperationException(
+                    $"DeStationaryTau has {deStationaryTau.Length} values for a batch of {batchSize}.");
+            int queryWidth = Q_flat.Length / (batchSize * seqLengthQ);
+            var queriesByRow = Engine.Reshape(Q_flat, [batchSize, seqLengthQ, queryWidth]);
+            var rowScale = Engine.TensorBroadcastTo(Engine.Reshape(deStationaryTau, [batchSize, 1, 1]), queriesByRow._shape);
+            Q_flat = Engine.Reshape(Engine.TensorMultiply(queriesByRow, rowScale), Q_flat._shape);
+        }
+
         // Reshape and Transpose to [Batch, HeadCount, Seq, HeadDim]
         int targetQElems = batchSize * seqLengthQ * _headCount * _headDimension;
         if (Q_flat.Length != targetQElems)
@@ -1734,7 +1766,7 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
         // so a training forward with a positive rate takes the explicit composition further down.
         bool attentionDropoutActive = IsTrainingMode && _attentionDropout is not null;
 
-        if (typeof(T) == typeof(float) && !attentionDropoutActive
+        if (typeof(T) == typeof(float) && !attentionDropoutActive && !deStationary
             && _ropeLayer == null && _alibiLayer == null && _attentionGroupSize <= 1 && !UseAuxiliaryLoss
             && (!cacheForManualBackward || !IsTrainingMode || AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive))
         {
@@ -1830,7 +1862,8 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
         bool scoresNeeded = cacheForManualBackward || (UseAuxiliaryLoss && IsTrainingMode);
 
         if ((attentionDropoutActive && _attentionDropout is not null)
-            || AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive)
+            || AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive
+            || deStationary)
         {
             // Training-time attention dropout or GraphMode trace (Engine.FlashAttention has no GraphMode
             // training recorder for non-float/causal attention): P = softmax(QK^T * scale + bias),
@@ -1848,6 +1881,18 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
             var bias = AttentionDropoutLogitBias(bh, attentionSeqLengthQ, attentionSeqLengthKV);
             if (bias is not null)
                 logits = Engine.TensorAdd(logits, bias);
+            if (DeStationaryDelta is { } deStationaryDelta)
+            {
+                if (deStationaryDelta.Length != batchSize * attentionSeqLengthKV)
+                    throw new InvalidOperationException(
+                        $"DeStationaryDelta has {deStationaryDelta.Length} values; expected [{batchSize}, {attentionSeqLengthKV}].");
+                var keyOffset = Engine.TensorMultiplyScalar(
+                    Engine.Reshape(deStationaryDelta, [batchSize, 1, 1, attentionSeqLengthKV]),
+                    NumOps.FromDouble(1.0 / Math.Sqrt(attentionHeadDimension)));
+                logits = Engine.TensorAdd(logits, Engine.Reshape(
+                    Engine.TensorBroadcastTo(keyOffset, [batchSize, _headCount, attentionSeqLengthQ, attentionSeqLengthKV]),
+                    [bh, attentionSeqLengthQ, attentionSeqLengthKV]));
+            }
 
             var probabilities = Engine.Softmax(logits, -1);
             var effectiveWeights = attentionDropoutActive && _attentionDropout is { } attentionDropout

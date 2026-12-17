@@ -1,3 +1,4 @@
+using AiDotNet.ActivationFunctions;
 using AiDotNet.LearningRateSchedulers;
 using System.IO;
 using AiDotNet.Attributes;
@@ -163,28 +164,22 @@ public partial class NonStationaryTransformer<T> : ForecastingModelBase<T>
     private Tensor<T>? _instanceStd;
 
     /// <summary>
-    /// Learned tau parameter for De-stationary Attention.
+    /// The projector that learns log tau of De-stationary Attention from the raw series and its standard deviation.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> Tau is a learnable scaling factor that helps the model
-    /// adjust attention weights based on the data's statistical properties.
+    /// Liu et al. (2022, Sec. 3.2): log tau = MLP(sigma_x, x) and Delta = MLP(mu_x, x), as the reference Projector
+    /// builds them: a projection of each variable's raw series over time, concatenated with the statistic, then an
+    /// MLP. The reference projects the series with a kernel-3 circular convolution across variables; here each
+    /// variable is projected on its own (kernel 1). tau and Delta rescale every attention layer's logits
+    /// (<see cref="MultiHeadAttentionLayer{T}.DeStationaryTau"/>), restoring the dependencies the normalized input
+    /// lost. They replace two [heads, headDim] tensors that were initialised to 1 and 0 and never read (#2999).
     /// </para>
     /// </remarks>
-    [AiDotNet.Attributes.TrainableParameter]
-    private Tensor<T>? _tau;
+    private readonly List<ILayer<T>> _tauProjector = new List<ILayer<T>>();
 
-    /// <summary>
-    /// Learned delta parameter for De-stationary Attention.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Delta is a learnable bias that shifts attention outputs
-    /// to better match the original data distribution.
-    /// </para>
-    /// </remarks>
-    [AiDotNet.Attributes.TrainableParameter]
-    private Tensor<T>? _delta;
+    /// <summary>The projector that learns Delta from the raw series and its mean; see <see cref="_tauProjector"/>.</summary>
+    private readonly List<ILayer<T>> _deltaProjector = new List<ILayer<T>>();
 
     #endregion
 
@@ -554,19 +549,39 @@ public partial class NonStationaryTransformer<T> : ForecastingModelBase<T>
     /// </remarks>
     private void InitializeDeStationaryParameters()
     {
-        if (_useDeStationaryAttention)
-        {
-            // Initialize tau and delta as learnable parameters
-            _tau = new Tensor<T>(new[] { _numHeads, _modelDimension / _numHeads });
-            _delta = new Tensor<T>(new[] { _numHeads, _modelDimension / _numHeads });
+        _tauProjector.Clear();
+        _deltaProjector.Clear();
+        if (!_useDeStationaryAttention)
+            return;
 
-            // Initialize with ones for tau and zeros for delta
-            for (int i = 0; i < _tau.Length; i++)
-            {
-                _tau.Data.Span[i] = NumOps.One;
-                _delta.Data.Span[i] = NumOps.Zero;
-            }
-        }
+        BuildDeStationaryProjector(_tauProjector, 1);
+        BuildDeStationaryProjector(_deltaProjector, _sequenceLength);
+    }
+
+    // The reference Projector: series projection, then hidden layers of projection width with ReLU, then a linear
+    // output (tau: one value per series, Delta: one per key position).
+    private void BuildDeStationaryProjector(List<ILayer<T>> projector, int outputs)
+    {
+        projector.Add(new DenseLayer<T>(outputSize: 1, activationFunction: (IActivationFunction<T>?)null));
+        projector.Add(new DenseLayer<T>(outputSize: _projectionDim, activationFunction: new ReLUActivation<T>()));
+        projector.Add(new DenseLayer<T>(outputSize: _projectionDim, activationFunction: new ReLUActivation<T>()));
+        projector.Add(new DenseLayer<T>(outputSize: outputs, activationFunction: (IActivationFunction<T>?)null));
+    }
+
+    // Runs a projector on the raw series [batch, steps, features] and a statistic [batch, 1, features]:
+    // [batch, outputs].
+    private Tensor<T> ProjectDeStationaryFactor(List<ILayer<T>> projector, Tensor<T> rawSeries, Tensor<T> statistic)
+    {
+        int batch = rawSeries.Shape[0];
+        var series = projector[0].Forward(Engine.TensorPermute(rawSeries, new[] { 0, 2, 1 }));   // [batch, features, 1]
+        var current = Engine.TensorConcatenate(new[]
+        {
+            Engine.Reshape(series, new[] { batch, _numFeatures }),
+            Engine.Reshape(statistic, new[] { batch, _numFeatures }),
+        }, 1);
+        for (int i = 1; i < projector.Count; i++)
+            current = projector[i].Forward(current);
+        return current;
     }
 
     /// <summary>
@@ -893,14 +908,45 @@ public partial class NonStationaryTransformer<T> : ForecastingModelBase<T>
             : x;
 
         current = _inputProjection?.Forward(current) ?? current;
-        foreach (var layer in _encoderLayers)
+
+        // De-stationary Attention (Liu et al. 2022, eq. 6): every attention layer computes
+        // softmax((tau Q K^T + 1 Delta^T) / sqrt(d_k)) V with log tau = MLP(sigma, x) and Delta = MLP(mu, x).
+        var attentionLayers = new List<MultiHeadAttentionLayer<T>>();
+        if (mean is not null && std is not null && _tauProjector.Count > 0 && _deltaProjector.Count > 0
+            && x.Shape[1] == _sequenceLength)
         {
-            current = layer.Forward(current);
+            var tau = Engine.Reshape(Engine.TensorExp(ProjectDeStationaryFactor(_tauProjector, x, std)), new[] { x.Shape[0] });
+            var delta = ProjectDeStationaryFactor(_deltaProjector, x, mean);                       // [batch, steps]
+            foreach (var layer in _encoderLayers.Concat(_decoderLayers))
+            {
+                if (layer is MultiHeadAttentionLayer<T> attention)
+                {
+                    attention.DeStationaryTau = tau;
+                    attention.DeStationaryDelta = delta;
+                    attentionLayers.Add(attention);
+                }
+            }
         }
 
-        foreach (var layer in _decoderLayers)
+        try
         {
-            current = layer.Forward(current);
+            foreach (var layer in _encoderLayers)
+            {
+                current = layer.Forward(current);
+            }
+
+            foreach (var layer in _decoderLayers)
+            {
+                current = layer.Forward(current);
+            }
+        }
+        finally
+        {
+            foreach (var attention in attentionLayers)
+            {
+                attention.DeStationaryTau = null;
+                attention.DeStationaryDelta = null;
+            }
         }
 
         var output = _outputProjection?.Forward(current) ?? current;
