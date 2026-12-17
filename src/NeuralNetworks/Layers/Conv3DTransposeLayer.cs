@@ -60,6 +60,12 @@ public partial class Conv3DTransposeLayer<T> : LayerBase<T>, IShapeContract
     private Tensor<T> _kernels;
     private Tensor<T> _biases;
 
+    /// <summary>The kernel, <c>[outputChannels · s³, inputChannels, 1, 1, 1]</c>: channel <c>((o·s + w)·s + h)·s + d</c> is output channel <c>o</c> at block position <c>(d, h, w)</c> (empty until the first forward resolves the input width).</summary>
+    internal Tensor<T> GetKernelTensor() => _kernels;
+
+    /// <summary>The bias, one per kernel row (empty until the first forward).</summary>
+    internal Tensor<T> GetBiasTensor() => _biases;
+
     /// <inheritdoc/>
     public override bool HasUninitializedParameters => !IsShapeResolved;
 

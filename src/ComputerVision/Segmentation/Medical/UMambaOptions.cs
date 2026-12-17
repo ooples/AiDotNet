@@ -1,3 +1,4 @@
+using AiDotNet.Enums;
 using AiDotNet.Models.Options;
 
 namespace AiDotNet.ComputerVision.Segmentation.Medical;
@@ -30,7 +31,34 @@ public class UMambaOptions : SegmentationModelOptions
         MaxGradNorm = other.MaxGradNorm;
         NumClasses = other.NumClasses;
         DropRate = other.DropRate;
+        Variant = other.Variant;
+        SpatialDimensions = other.SpatialDimensions;
     }
+
+    /// <summary>
+    /// Gets or sets which U-Mamba network to build.
+    /// Default: <c>UMambaVariant.Bot</c>.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>For Beginners:</b> The paper has two networks: U-Mamba_Bot adds one Mamba layer at the bottleneck,
+    /// U-Mamba_Enc adds them throughout the encoder (more global context, more compute). U-Mamba_Enc's layers are
+    /// sized for the architecture's input size, so it only accepts inputs of that size.
+    /// </para>
+    /// </remarks>
+    public UMambaVariant Variant { get; set; } = UMambaVariant.Bot;
+
+    /// <summary>
+    /// Gets or sets whether the network convolves images (2) or volumes (3).
+    /// Default: <c>3</c>, the volumetric setting of the paper's CT and MR experiments.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>For Beginners:</b> With 2 the model segments images <c>[C, H, W]</c>; with 3 it segments volumes
+    /// <c>[C, D, H, W]</c> with U-Mamba's 3D networks, planned for a patch whose depth equals its height.
+    /// </para>
+    /// </remarks>
+    public int SpatialDimensions { get; set; } = 3;
 
     /// <summary>
     /// Throws when a value on this instance cannot produce a working model.
@@ -39,5 +67,10 @@ public class UMambaOptions : SegmentationModelOptions
     /// Thrown when <see cref="SegmentationModelOptions.NumClasses"/> is not positive, or when
     /// <see cref="SegmentationModelOptions.DropRate"/> is not a fraction in [0, 1).
     /// </exception>
-    public void Validate() => ValidateSegmentationCore();
+    public void Validate()
+    {
+        ValidateSegmentationCore();
+        if (SpatialDimensions != 2 && SpatialDimensions != 3)
+            throw new ArgumentException($"SpatialDimensions must be 2 or 3 (was {SpatialDimensions}).", nameof(SpatialDimensions));
+    }
 }

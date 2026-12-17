@@ -1,4 +1,4 @@
-using AiDotNet.ComputerVision.Segmentation.PointCloud;
+﻿using AiDotNet.ComputerVision.Segmentation.PointCloud;
 using AiDotNet.ComputerVision.Segmentation.Medical;
 using AiDotNet.Enums;
 using AiDotNet.NeuralNetworks;
@@ -201,9 +201,10 @@ public class PointCloudMedicalSegmentationIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task MedNeXt_Predict_ReturnsOutput()
     {
+        // The default is the paper's 3D network, which segments volumes.
         var model = new MedNeXt<double>(Arch(), options: new MedNeXtOptions { ModelSize = MedNeXtModelSize.Small });
-        var output = model.Predict(Rand(1, 3, 32, 32));
-        Assert.Equal(new[] { 1, 14, 1, 1 }, output.Shape.ToArray());
+        var output = model.Predict(Rand(1, 3, 16, 16, 16));
+        Assert.Equal(new[] { 1, 14, 16, 16, 16 }, output.Shape.ToArray());
         Assert.All(output.ToArray(), v => Assert.True(!double.IsNaN(v) && !double.IsInfinity(v)));
     }
 
@@ -229,9 +230,19 @@ public class PointCloudMedicalSegmentationIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task NnUNet_Predict_ReturnsOutput()
     {
+        // The default is the 3D full-resolution network, which segments volumes.
+        var model = new NnUNet<double>(Arch());
+        var output = model.Predict(Rand(1, 3, 32, 32, 32));
+        Assert.Equal(new[] { 1, 14, 32, 32, 32 }, output.Shape.ToArray());
+        Assert.All(output.ToArray(), v => Assert.True(!double.IsNaN(v) && !double.IsInfinity(v)));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task NnUNet2D_Predict_ReturnsOutput()
+    {
         var model = new NnUNet<double>(Arch(), options: new NnUNetOptions { ModelSize = NnUNetModelSize.UNet2D });
         var output = model.Predict(Rand(1, 3, 32, 32));
-        Assert.Equal(new[] { 1, 14, 1, 1 }, output.Shape.ToArray());
+        Assert.Equal(new[] { 1, 14, 32, 32 }, output.Shape.ToArray());
         Assert.All(output.ToArray(), v => Assert.True(!double.IsNaN(v) && !double.IsInfinity(v)));
     }
 
@@ -313,9 +324,10 @@ public class PointCloudMedicalSegmentationIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task UMamba_Predict_ReturnsOutput()
     {
+        // The default is U-Mamba_Bot's 3D network, which segments volumes.
         var model = new UMamba<double>(Arch());
-        var output = model.Predict(Rand(1, 3, 32, 32));
-        Assert.Equal(new[] { 1, 14, 1, 1 }, output.Shape.ToArray());
+        var output = model.Predict(Rand(1, 3, 32, 32, 32));
+        Assert.Equal(new[] { 1, 14, 32, 32, 32 }, output.Shape.ToArray());
         Assert.All(output.ToArray(), v => Assert.True(!double.IsNaN(v) && !double.IsInfinity(v)));
     }
 

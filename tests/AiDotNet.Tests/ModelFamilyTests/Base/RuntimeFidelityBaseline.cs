@@ -698,7 +698,6 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.ComputerVision.Segmentation.Mamba.VMamba`1::DropRate", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.ComputerVision.Segmentation.Mamba.VMamba`1::EncoderLayerCount", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.ComputerVision.Segmentation.Mamba.VMamba`1::MaxGradNorm", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.ComputerVision.Segmentation.Mamba.ViMUNet`1::DropRate", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.ComputerVision.Segmentation.Mamba.ViMUNet`1::EncoderLayerCount", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.ComputerVision.Segmentation.Mamba.ViMUNet`1::MaxGradNorm", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.ComputerVision.Segmentation.Mamba.VisionMamba`1::EncoderLayerCount", OptionSensitivityOutcome.Insensitive },
