@@ -100,6 +100,11 @@ public partial class MelSpectrogram<T>
     private readonly ShortTimeFourierTransform<T> _stft;
 
     /// <summary>
+    /// Whether frames are centered (reflect-padded by nFft/2); the fused engine kernel only implements centered frames.
+    /// </summary>
+    private readonly bool _center;
+
+    /// <summary>
     /// Mel filterbank matrix [nMels, nFreqs].
     /// </summary>
     [AiDotNet.Attributes.Buffer]
@@ -154,6 +159,11 @@ public partial class MelSpectrogram<T>
     /// <param name="logMel">Whether to apply log compression (default: true).</param>
     /// <param name="refDb">Reference value for dB conversion (default: 1.0).</param>
     /// <param name="minDb">Minimum dB value floor (default: -80).</param>
+    /// <param name="logOffset">When set, compresses with ln(mel + logOffset) instead of dB (default: null, dB).</param>
+    /// <param name="windowLength">Analysis window length in samples, zero-padded (centered) to nFft
+    /// (default: nFft), as librosa's and torchaudio's <c>win_length</c>.</param>
+    /// <param name="center">Whether frames are centered by reflect-padding the signal by nFft/2 on both
+    /// sides (default: true), as librosa's and torchaudio's <c>center</c>.</param>
     /// <remarks>
     /// <para>
     /// <b>For Beginners:</b>
@@ -176,7 +186,9 @@ public partial class MelSpectrogram<T>
         bool logMel = true,
         double refDb = 1.0,
         double minDb = -80.0,
-        double? logOffset = null)
+        double? logOffset = null,
+        int? windowLength = null,
+        bool center = true)
     {
         if (sampleRate <= 0)
             throw new ArgumentOutOfRangeException(nameof(sampleRate), "Sample rate must be positive.");
@@ -214,7 +226,10 @@ public partial class MelSpectrogram<T>
         _stft = new ShortTimeFourierTransform<T>(
             nFft: nFft,
             hopLength: hopLength,
-            windowFunction: windowFunction);
+            windowLength: windowLength,
+            windowFunction: windowFunction,
+            center: center);
+        _center = center;
 
         // Store FFT parameters for direct GPU operations
         _nFft = _stft.NFft;
@@ -245,8 +260,9 @@ public partial class MelSpectrogram<T>
     /// </remarks>
     public Tensor<T> Forward(Tensor<T> signal)
     {
-        // Try GPU-accelerated path using IEngine.MelSpectrogram
-        if (Engine.SupportsGpu)
+        // Try GPU-accelerated path using IEngine.MelSpectrogram. The fused kernel always centers its frames, so
+        // uncentered framing (center = false) takes the STFT path, which honors it.
+        if (Engine.SupportsGpu && _center)
         {
             try
             {
