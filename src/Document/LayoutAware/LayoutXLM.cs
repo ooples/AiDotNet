@@ -611,7 +611,7 @@ public partial class LayoutXLM<T> : DocumentNeuralNetworkBase<T>, ILayoutDetecto
 
     // The layers after the text embedding: the spatial bias tables (the EmbeddingLayers that open this section in
     // CreateDefaultLayoutXLMLayers; none in a custom stack without them) and the transformer + head.
-    private (EmbeddingLayer<T>[] Tables, List<ILayer<T>> Rest) SplitSpatialBiasTables()
+    private (EmbeddingLayer<T>[] Tables, List<ILayer<T>> Remaining) SplitSpatialBiasTables()
     {
         var tables = new List<EmbeddingLayer<T>>();
         var rest = new List<ILayer<T>>();
