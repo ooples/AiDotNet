@@ -1,7 +1,5 @@
 # Element-wise gate inventory (ADNELEM001 tensor indexer, ADNELEM002 INumericOperations call, inside a loop).
 # Shrink-only: a member may not exceed its count. Regenerate with tools/ElementWise/Update-ElementWiseBaseline.ps1.
-2	ADNELEM001|AiDotNet.ActivationFunctions.ActivationFunctionBase<T>.Activate(AiDotNet.Tensors.LinearAlgebra.Tensor<T>)
-2	ADNELEM001|AiDotNet.ActivationFunctions.ActivationFunctionBase<T>.Derivative(AiDotNet.Tensors.LinearAlgebra.Tensor<T>)
 1	ADNELEM001|AiDotNet.ActiveLearning.Batch.SubmodularBatchStrategy<T, TInput, TOutput>.GreedyMaximizationWithScores(int[], AiDotNet.Tensors.LinearAlgebra.Vector<T>, int)
 1	ADNELEM001|AiDotNet.ActiveLearning.HybridSampling<T>.CombineRankFusion(System.Collections.Generic.List<AiDotNet.Tensors.LinearAlgebra.Vector<T>>, int)
 2	ADNELEM001|AiDotNet.ActiveLearning.Interfaces.DiversityStrategyBase<T, TInput, TOutput>.ComputeDistanceMatrix(AiDotNet.Interfaces.IDataset<T, TInput, TOutput>)

@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Threading.Channels;
 using AiDotNet.Interfaces;
@@ -110,32 +111,43 @@ public abstract class StreamingDataLoaderBase<T, TInput, TOutput> :
     {
         EnsureLoaded();
 
-        int[] indices = GetShuffledIndices(shuffle, seed);
-        int numBatches = dropLast
-            ? SampleCount / BatchSize
-            : (SampleCount + BatchSize - 1) / BatchSize;
-
-        for (int b = 0; b < numBatches; b++)
+        int sampleCount = SampleCount;
+        int[]? indices = shuffle ? RentShuffledIndices(sampleCount, seed) : null;
+        try
         {
-            int startIdx = b * BatchSize;
-            int endIdx = Math.Min(startIdx + BatchSize, indices.Length);
+            int numBatches = dropLast
+                ? sampleCount / BatchSize
+                : (sampleCount + BatchSize - 1) / BatchSize;
 
-            if (dropLast && endIdx - startIdx < BatchSize)
+            for (int b = 0; b < numBatches; b++)
             {
-                continue;
-            }
+                int startIdx = b * BatchSize;
+                int endIdx = Math.Min(startIdx + BatchSize, sampleCount);
+                int count = endIdx - startIdx;
 
-            // Read samples for this batch
-            var samples = new List<(TInput Input, TOutput Output)>(endIdx - startIdx);
-            for (int i = startIdx; i < endIdx; i++)
+                if (dropLast && count < BatchSize)
+                {
+                    continue;
+                }
+
+                // Read samples for this batch directly into an array (implements IList<T>)
+                var samples = new (TInput Input, TOutput Output)[count];
+                for (int i = 0; i < count; i++)
+                {
+                    int sampleIndex = indices is null ? startIdx + i : indices[startIdx + i];
+                    samples[i] = ReadSampleAsync(sampleIndex, CancellationToken.None)
+                        .GetAwaiter().GetResult();
+                }
+
+                yield return AggregateSamples(samples);
+            }
+        }
+        finally
+        {
+            if (indices is not null)
             {
-                // Synchronously read the sample (for sync iteration)
-                var sample = ReadSampleAsync(indices[i], CancellationToken.None)
-                    .GetAwaiter().GetResult();
-                samples.Add(sample);
+                ArrayPool<int>.Shared.Return(indices);
             }
-
-            yield return AggregateSamples(samples);
         }
     }
 
@@ -148,10 +160,10 @@ public abstract class StreamingDataLoaderBase<T, TInput, TOutput> :
     {
         EnsureLoaded();
 
-        int[] indices = GetShuffledIndices(shuffle, seed);
+        int sampleCount = SampleCount;
         int numBatches = dropLast
-            ? SampleCount / BatchSize
-            : (SampleCount + BatchSize - 1) / BatchSize;
+            ? sampleCount / BatchSize
+            : (sampleCount + BatchSize - 1) / BatchSize;
 
         // Create bounded channel for prefetching
         var channel = Channel.CreateBounded<(TInput[] Inputs, TOutput[] Outputs)>(
@@ -168,8 +180,7 @@ public abstract class StreamingDataLoaderBase<T, TInput, TOutput> :
         // Start producer task with bounded parallelism
         var producerTask = Task.Run(async () =>
         {
-            using var workerSlots = _numWorkers > 1 ? new SemaphoreSlim(_numWorkers, _numWorkers) : null;
-
+            int[]? indices = shuffle ? RentShuffledIndices(sampleCount, seed) : null;
             try
             {
                 for (int b = 0; b < numBatches; b++)
@@ -177,7 +188,7 @@ public abstract class StreamingDataLoaderBase<T, TInput, TOutput> :
                     producerToken.ThrowIfCancellationRequested();
 
                     int startIdx = b * BatchSize;
-                    int endIdx = Math.Min(startIdx + BatchSize, indices.Length);
+                    int endIdx = Math.Min(startIdx + BatchSize, sampleCount);
 
                     if (dropLast && endIdx - startIdx < BatchSize)
                     {
@@ -185,7 +196,7 @@ public abstract class StreamingDataLoaderBase<T, TInput, TOutput> :
                     }
 
                     var samples = await ReadBatchSamplesAsync(
-                        indices, startIdx, endIdx - startIdx, workerSlots, producerToken).ConfigureAwait(false);
+                        indices, startIdx, endIdx - startIdx, producerToken).ConfigureAwait(false);
 
                     var batch = AggregateSamples(samples);
                     await channel.Writer.WriteAsync(batch, producerToken).ConfigureAwait(false);
@@ -193,6 +204,10 @@ public abstract class StreamingDataLoaderBase<T, TInput, TOutput> :
             }
             finally
             {
+                if (indices is not null)
+                {
+                    ArrayPool<int>.Shared.Return(indices);
+                }
                 channel.Writer.Complete();
             }
         }, producerToken);
@@ -288,46 +303,56 @@ public abstract class StreamingDataLoaderBase<T, TInput, TOutput> :
         int? seed)
     {
         EnsureLoaded();
-        int[] indices = GetShuffledIndices(shuffle, seed);
-        long cursor = Math.Max(0L, skipSamplesAtStart);
-
-        while (cursor < indices.Length)
+        int sampleCount = SampleCount;
+        int[]? indices = shuffle ? RentShuffledIndices(sampleCount, seed) : null;
+        try
         {
-            int startIdx = (int)cursor;
-            int endIdx = Math.Min(indices.Length, startIdx + globalBatchSize);
-            int globalCount = endIdx - startIdx;
-            cursor = endIdx;
+            long cursor = Math.Max(0L, skipSamplesAtStart);
 
-            if (dropLast && globalCount < globalBatchSize)
+            while (cursor < sampleCount)
             {
-                yield break;
+                int startIdx = (int)cursor;
+                int endIdx = Math.Min(sampleCount, startIdx + globalBatchSize);
+                int globalCount = endIdx - startIdx;
+                cursor = endIdx;
+
+                if (dropLast && globalCount < globalBatchSize)
+                {
+                    yield break;
+                }
+
+                DistributedStreamingDataLoader<T, TInput, TOutput>.ComputeRankSlice(
+                    globalCount,
+                    rankBatchSizes,
+                    globalBatchSize,
+                    rank,
+                    out int rankOffset,
+                    out int rankCount);
+
+                if (rankCount <= 0)
+                {
+                    yield return (Array.Empty<TInput>(), Array.Empty<TOutput>(), globalCount);
+                    continue;
+                }
+
+                var samples = new (TInput Input, TOutput Output)[rankCount];
+                int sliceStart = startIdx + rankOffset;
+                for (int i = 0; i < rankCount; i++)
+                {
+                    int sampleIndex = indices is null ? sliceStart + i : indices[sliceStart + i];
+                    samples[i] = ReadSampleAsync(sampleIndex, CancellationToken.None).GetAwaiter().GetResult();
+                }
+
+                var aggregated = AggregateSamples(samples);
+                yield return (aggregated.Inputs, aggregated.Outputs, globalCount);
             }
-
-            DistributedStreamingDataLoader<T, TInput, TOutput>.ComputeRankSlice(
-                globalCount,
-                rankBatchSizes,
-                globalBatchSize,
-                rank,
-                out int rankOffset,
-                out int rankCount);
-
-            if (rankCount <= 0)
+        }
+        finally
+        {
+            if (indices is not null)
             {
-                yield return (Array.Empty<TInput>(), Array.Empty<TOutput>(), globalCount);
-                continue;
+                ArrayPool<int>.Shared.Return(indices);
             }
-
-            var samples = new List<(TInput Input, TOutput Output)>(rankCount);
-            int sliceStart = startIdx + rankOffset;
-            int sliceEnd = sliceStart + rankCount;
-            for (int i = sliceStart; i < sliceEnd; i++)
-            {
-                var sample = ReadSampleAsync(indices[i], CancellationToken.None).GetAwaiter().GetResult();
-                samples.Add(sample);
-            }
-
-            var aggregated = AggregateSamples(samples);
-            yield return (aggregated.Inputs, aggregated.Outputs, globalCount);
         }
     }
 
@@ -347,7 +372,7 @@ public abstract class StreamingDataLoaderBase<T, TInput, TOutput> :
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         EnsureLoaded();
-        int[] indices = GetShuffledIndices(shuffle, seed);
+        int sampleCount = SampleCount;
         long initialCursor = Math.Max(0L, skipSamplesAtStart);
 
         var channel = Channel.CreateBounded<(TInput[] Inputs, TOutput[] Outputs, int GlobalBatchSamples)>(
@@ -363,16 +388,16 @@ public abstract class StreamingDataLoaderBase<T, TInput, TOutput> :
 
         var producerTask = Task.Run(async () =>
         {
-            using var workerSlots = _numWorkers > 1 ? new SemaphoreSlim(_numWorkers, _numWorkers) : null;
+            int[]? indices = shuffle ? RentShuffledIndices(sampleCount, seed) : null;
             try
             {
                 long cursor = initialCursor;
-                while (cursor < indices.Length)
+                while (cursor < sampleCount)
                 {
                     producerToken.ThrowIfCancellationRequested();
 
                     int startIdx = (int)cursor;
-                    int endIdx = Math.Min(indices.Length, startIdx + globalBatchSize);
+                    int endIdx = Math.Min(sampleCount, startIdx + globalBatchSize);
                     int globalCount = endIdx - startIdx;
                     cursor = endIdx;
 
@@ -398,7 +423,7 @@ public abstract class StreamingDataLoaderBase<T, TInput, TOutput> :
                     }
 
                     var samples = await ReadBatchSamplesAsync(
-                        indices, startIdx + rankOffset, rankCount, workerSlots, producerToken).ConfigureAwait(false);
+                        indices, startIdx + rankOffset, rankCount, producerToken).ConfigureAwait(false);
 
                     var batch = AggregateSamples(samples);
                     await channel.Writer.WriteAsync(
@@ -408,6 +433,10 @@ public abstract class StreamingDataLoaderBase<T, TInput, TOutput> :
             }
             finally
             {
+                if (indices is not null)
+                {
+                    ArrayPool<int>.Shared.Return(indices);
+                }
                 channel.Writer.Complete();
             }
         }, producerToken);
@@ -442,23 +471,45 @@ public abstract class StreamingDataLoaderBase<T, TInput, TOutput> :
         }
     }
 
+    private static int[] RentShuffledIndices(int count, int? seed)
+    {
+        int[] indices = ArrayPool<int>.Shared.Rent(count);
+        for (int i = 0; i < count; i++)
+        {
+            indices[i] = i;
+        }
+
+        var random = seed.HasValue
+            ? RandomHelper.CreateSeededRandom(seed.Value)
+            : RandomHelper.CreateSecureRandom();
+
+        for (int i = count - 1; i > 0; i--)
+        {
+            int j = random.Next(i + 1);
+            (indices[i], indices[j]) = (indices[j], indices[i]);
+        }
+
+        return indices;
+    }
+
     private async ValueTask<(TInput Input, TOutput Output)[]> ReadBatchSamplesAsync(
-        int[] indices, int start, int count, SemaphoreSlim? workerSlots, CancellationToken cancellationToken)
+        int[]? indices, int start, int count, CancellationToken cancellationToken)
     {
         var samples = new (TInput Input, TOutput Output)[count];
-        if (workerSlots is null)
+        if (_numWorkers <= 1 || count <= 1)
         {
             // The channel producer is already a background worker. With one reader it can perform
             // each read itself, while the consumer keeps processing the previous prefetched batch.
             for (int i = 0; i < count; i++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                samples[i] = await ReadSingleWorkerSampleAsync(indices[start + i], cancellationToken).ConfigureAwait(false);
+                int sampleIndex = indices is null ? start + i : indices[start + i];
+                samples[i] = await ReadSingleWorkerSampleAsync(sampleIndex, cancellationToken).ConfigureAwait(false);
             }
         }
         else
         {
-            await ReadBatchInParallelAsync(indices, start, samples, workerSlots, cancellationToken).ConfigureAwait(false);
+            await ReadBatchInParallelAsync(indices, start, samples, cancellationToken).ConfigureAwait(false);
         }
 
         return samples;
@@ -471,51 +522,61 @@ public abstract class StreamingDataLoaderBase<T, TInput, TOutput> :
         await ReadSampleAsync(index, cancellationToken).ConfigureAwait(false);
 
     private async Task ReadBatchInParallelAsync(
-        int[] indices, int start, (TInput Input, TOutput Output)[] samples,
-        SemaphoreSlim workerSlots, CancellationToken cancellationToken)
+        int[]? indices, int start, (TInput Input, TOutput Output)[] samples,
+        CancellationToken cancellationToken)
     {
-        var launchedTasks = new List<Task>(samples.Length);
+        int count = samples.Length;
+        int workerCount = Math.Min(_numWorkers, count);
+        int nextIndex = -1;
+        var workers = new Task[workerCount];
+
         try
         {
-            for (int i = 0; i < samples.Length; i++)
+            for (int w = 0; w < workerCount; w++)
             {
-                int localIndex = i;
-                int sampleIndex = indices[start + i];
-                await workerSlots.WaitAsync(cancellationToken).ConfigureAwait(false);
-
-                launchedTasks.Add(Task.Run(async () =>
+                workers[w] = Task.Run(async () =>
                 {
-                    try
+                    while (true)
                     {
-                        samples[localIndex] = await ReadSampleAsync(sampleIndex, cancellationToken).ConfigureAwait(false);
+                        int localIndex = Interlocked.Increment(ref nextIndex);
+                        if (localIndex >= count)
+                        {
+                            return;
+                        }
+
+                        cancellationToken.ThrowIfCancellationRequested();
+                        int sampleIndex = indices is null ? start + localIndex : indices[start + localIndex];
+                        samples[localIndex] = await ReadSingleWorkerSampleAsync(sampleIndex, cancellationToken).ConfigureAwait(false);
                     }
-                    finally
-                    {
-                        workerSlots.Release();
-                    }
-                }, cancellationToken));
+                }, cancellationToken);
             }
 
-            await Task.WhenAll(launchedTasks).ConfigureAwait(false);
+            await Task.WhenAll(workers).ConfigureAwait(false);
         }
         catch
         {
-            await DrainLaunchedTasksAsync(launchedTasks).ConfigureAwait(false);
+            await DrainLaunchedTasksAsync(workers).ConfigureAwait(false);
             throw;
         }
     }
 
-    private static async Task DrainLaunchedTasksAsync(List<Task> launchedTasks)
+    private static async Task DrainLaunchedTasksAsync(Task[] launchedTasks)
     {
-        for (int i = 0; i < launchedTasks.Count; i++)
+        for (int i = 0; i < launchedTasks.Length; i++)
         {
+            Task? task = launchedTasks[i];
+            if (task is null)
+            {
+                continue;
+            }
+
             try
             {
-                await launchedTasks[i].ConfigureAwait(false);
+                await task.ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
-                // Suppress secondary task exceptions while unwinding primary cancellation/fault so SemaphoreSlim is not disposed early.
+                // Suppress secondary task exceptions while unwinding primary cancellation/fault.
             }
         }
     }
