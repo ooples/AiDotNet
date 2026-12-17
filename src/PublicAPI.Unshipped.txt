@@ -28561,13 +28561,3 @@ virtual AiDotNet.NeuralNetworks.Layers.SSM.RWKV6Layer<T>.GetParameterRoles() -> 
 *REMOVED*static AiDotNet.NeuralNetworks.Layers.SSM.HybridBlockScheduler<T>.CreateJambaSchedule(int sequenceLength, int modelDimension, int numLayers, int attentionFrequency = 4, int stateDimension = 16, int numAttentionHeads = 8) -> AiDotNet.NeuralNetworks.Layers.SSM.HybridBlockScheduler<T>!
 *REMOVED*static AiDotNet.NeuralNetworks.Layers.SSM.HybridBlockScheduler<T>.CreateSambaSchedule(int sequenceLength, int modelDimension, int numLayers, int stateDimension = 16, int numAttentionHeads = 8) -> AiDotNet.NeuralNetworks.Layers.SSM.HybridBlockScheduler<T>!
 *REMOVED*static AiDotNet.NeuralNetworks.Layers.SSM.HybridBlockScheduler<T>.CreateZambaSchedule(int sequenceLength, int modelDimension, int numLayers, int attentionFrequency = 3, int stateDimension = 16, int numAttentionHeads = 8) -> AiDotNet.NeuralNetworks.Layers.SSM.HybridBlockScheduler<T>!
-AiDotNet.Models.Options.NBEATSModelOptions<T>.Harmonics.get -> int
-AiDotNet.Models.Options.NBEATSModelOptions<T>.Harmonics.set -> void
-*REMOVED*AiDotNet.AnomalyDetection.TimeSeries.MovingAverageDetector<T>.MovingAverageDetector(int windowSize = 20, double stdThreshold = 3, double contamination = 0.1, int randomSeed = 42) -> void
-AiDotNet.AnomalyDetection.TimeSeries.MovingAverageDetector<T>.MovingAverageDetector(int windowSize = 20, double stdThreshold = 3, int randomSeed = 42) -> void
-*REMOVED*AiDotNet.Models.Options.MiniRocketOptions<T>.UseBias.get -> bool
-*REMOVED*AiDotNet.Models.Options.MiniRocketOptions<T>.UseBias.set -> void
-*REMOVED*AiDotNet.Models.Options.TemporalFusionTransformerOptions<T>.TimeVaryingKnownSize.get -> int
-*REMOVED*AiDotNet.Models.Options.TemporalFusionTransformerOptions<T>.TimeVaryingKnownSize.set -> void
-*REMOVED*AiDotNet.Models.Options.TemporalFusionTransformerOptions<T>.TimeVaryingUnknownSize.get -> int
-*REMOVED*AiDotNet.Models.Options.TemporalFusionTransformerOptions<T>.TimeVaryingUnknownSize.set -> void

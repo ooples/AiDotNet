@@ -15,10 +15,8 @@ namespace AiDotNet.TimeSeries;
 /// <summary>
 /// Implements the Temporal Fusion Transformer (TFT) per Lim et al. (2021).
 /// Architecture retained here: input embedding → variable selection (softmax-weighted
-/// feature combination, <see cref="TemporalFusionTransformerOptions{T}.UseVariableSelection"/>) → static-enrichment
-/// GRN → <see cref="TemporalFusionTransformerOptions{T}.NumLayers"/> × (interpretable multi-head attention →
-/// post-attention gated skip GRN) → forecast head, with dropout at
-/// <see cref="TemporalFusionTransformerOptions{T}.DropoutRate"/> in every GRN and attention block during training.
+/// feature combination) → static-enrichment GRN → interpretable multi-head attention →
+/// post-attention gated skip (GRN) → forecast head.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -39,10 +37,8 @@ namespace AiDotNet.TimeSeries;
 /// batch; positional encodings + attention recover temporal order). (2) For univariate series
 /// (the only exogenous inputs available here) variable selection reduces to a learned
 /// per-channel softmax gate over the embedded features rather than selection across multiple
-/// exogenous variables; the model has no static or known-future covariate inputs. The GRN, variable-selection gating,
-/// and interpretable multi-head attention (one value projection shared by every head and the heads averaged before
-/// the output projection, Lim et al. Eq. 14-16, as pytorch-forecasting's <c>InterpretableMultiHeadAttention</c>) —
-/// TFT's defining components — are all retained and fully differentiable.
+/// exogenous variables. The GRN, variable-selection gating, and interpretable multi-head
+/// attention — TFT's defining components — are all retained and fully differentiable.
 /// </para>
 /// </remarks>
 [ModelDomain(ModelDomain.TimeSeries)]
@@ -71,21 +67,27 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
     // every step; indexing the tensor per element syncs the GPU batch*seq*dim times per forward.
     private T[]? _positionalEncodingHost;
 
-    // Variable selection (softmax-weighted feature combination); null when UseVariableSelection is off.
-    private GatedResidualNetwork<T>? _vsnFeatureGrn; // processes embedded features
-    private GatedResidualNetwork<T>? _vsnSelectGrn;  // produces selection logits
+    // Variable selection (softmax-weighted feature combination).
+    private GatedResidualNetwork<T> _vsnFeatureGrn; // processes embedded features
+    private GatedResidualNetwork<T> _vsnSelectGrn;  // produces selection logits
 
     // Static-enrichment GRN.
     private GatedResidualNetwork<T> _enrichmentGrn;
 
-    // NumLayers attention layers: interpretable multi-head attention (shared value projection, head-averaged) followed
-    // by the post-attention gated skip connection (GRN), each layer feeding the next.
-    private List<InterpretableMultiHeadAttention<T>> _attentionLayers;
-    private List<GatedResidualNetwork<T>> _postAttentionGrns;
+    // Interpretable multi-head attention: Q/K/V + output projection, each [hiddenSize, hiddenSize]. One attribute per
+    // declaration: these four (and the GRNs, parameter sources themselves) were missing from ParameterCount,
+    // GetParameters and SetParameters, so a clone or a saved model silently dropped most of the trained weights.
+    [AiDotNet.Attributes.TrainableParameter]
+    private Tensor<T> _queryWeight;
+    [AiDotNet.Attributes.TrainableParameter]
+    private Tensor<T> _keyWeight;
+    [AiDotNet.Attributes.TrainableParameter]
+    private Tensor<T> _valueWeight;
+    [AiDotNet.Attributes.TrainableParameter]
+    private Tensor<T> _attnOutputWeight;
 
-    // True while TrainCore runs: dropout applies only then.
-    private bool _training;
-    private long _dropoutCalls;
+    // Post-attention gated skip connection.
+    private GatedResidualNetwork<T> _postAttentionGrn;
 
     // Quantile forecast head: pooled hidden -> H-step forecast for each quantile level (quantile-major).
     [AiDotNet.Attributes.TrainableParameter]
@@ -137,14 +139,6 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
             if (q <= 0.0 || q >= 1.0)
                 throw new ArgumentException(
                     $"Each quantile level must be strictly between 0 and 1; got {q}.", nameof(_options.QuantileLevels));
-        if (_options.StaticCovariateSize != 0)
-            throw new ArgumentException(
-                "This TemporalFusionTransformer forecasts a univariate series from its own history and has no static " +
-                "covariate input; StaticCovariateSize must be 0.", nameof(_options.StaticCovariateSize));
-        if (_options.NumLayers <= 0)
-            throw new ArgumentException("NumLayers must be positive.", nameof(_options.NumLayers));
-        if (!(_options.DropoutRate >= 0.0 && _options.DropoutRate < 1.0))
-            throw new ArgumentException("DropoutRate must be in [0, 1).", nameof(_options.DropoutRate));
     }
 
     private void InitializeComponents()
@@ -160,23 +154,21 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
         _positionalEncodingHost = _positionalEncoding.GetCpuData();
 
         // Variable selection GRNs.
-        if (_options.UseVariableSelection)
-        {
-            _vsnFeatureGrn = new GatedResidualNetwork<T>(d, d, d, seed: _random.Next());
-            _vsnSelectGrn = new GatedResidualNetwork<T>(d, d, d, seed: _random.Next());
-        }
+        _vsnFeatureGrn = new GatedResidualNetwork<T>(d, d, d, seed: _random.Next());
+        _vsnSelectGrn = new GatedResidualNetwork<T>(d, d, d, seed: _random.Next());
 
         // Static enrichment.
         _enrichmentGrn = new GatedResidualNetwork<T>(d, d, d, seed: _random.Next());
 
-        // NumLayers × (interpretable attention, post-attention gated skip).
-        _attentionLayers = new List<InterpretableMultiHeadAttention<T>>(_options.NumLayers);
-        _postAttentionGrns = new List<GatedResidualNetwork<T>>(_options.NumLayers);
-        for (int layer = 0; layer < _options.NumLayers; layer++)
-        {
-            _attentionLayers.Add(new InterpretableMultiHeadAttention<T>(d, _options.NumAttentionHeads, seed: _random.Next()));
-            _postAttentionGrns.Add(new GatedResidualNetwork<T>(d, d, d, seed: _random.Next()));
-        }
+        // Attention weights.
+        double stdAttn = Math.Sqrt(1.0 / d);
+        _queryWeight = CreateRandomTensor([d, d], stdAttn);
+        _keyWeight = CreateRandomTensor([d, d], stdAttn);
+        _valueWeight = CreateRandomTensor([d, d], stdAttn);
+        _attnOutputWeight = CreateRandomTensor([d, d], stdAttn);
+
+        // Post-attention gated skip.
+        _postAttentionGrn = new GatedResidualNetwork<T>(d, d, d, seed: _random.Next());
 
         // Quantile forecast head: projects the pooled features to H forecasts for EACH quantile level,
         // laid out quantile-major as [q0_h0..q0_h(H-1), q1_h0.., ...] (index = qi*H + h). Trained with the
@@ -278,20 +270,11 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
 
                 // Variable selection, LSTM encoder, interpretable multi-head attention, quantile head, the pinball
                 // loss, the backward and the update: one fused compiled plan when it applies (CPU or GPU), the eager
-                // tape otherwise (TrainTapeBatch). Dropout is active only inside this call.
-                T lossValue;
-                _training = true;
-                try
-                {
-                    lossValue = TrainTapeBatch(
-                        Array.Empty<ITrainableLayer<T>>(), batchInput, batchTarget,
-                        input => ForwardBatch(input, input.Shape[0], input.Shape[1]),
-                        QuantilePinballLoss, optimizer, extraParameters: allParams);
-                }
-                finally
-                {
-                    _training = false;
-                }
+                // tape otherwise (TrainTapeBatch).
+                T lossValue = TrainTapeBatch(
+                    Array.Empty<ITrainableLayer<T>>(), batchInput, batchTarget,
+                    input => ForwardBatch(input, input.Shape[0], input.Shape[1]),
+                    QuantilePinballLoss, optimizer, extraParameters: allParams);
 
                 epochLossSum += Convert.ToDouble(lossValue) * b;
                 epochCount += b;
@@ -325,38 +308,34 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
         var p = new List<Tensor<T>>
         {
             _inputEmbeddingWeight, _inputEmbeddingBias,
+            _queryWeight, _keyWeight, _valueWeight, _attnOutputWeight,
             _forecastWeight, _forecastBias
         };
-        if (_vsnFeatureGrn is not null) p.AddRange(_vsnFeatureGrn.GetTrainableParameters());
-        if (_vsnSelectGrn is not null) p.AddRange(_vsnSelectGrn.GetTrainableParameters());
-        p.AddRange(_enrichmentGrn.GetTrainableParameters());
-        for (int layer = 0; layer < _attentionLayers.Count; layer++)
-        {
-            p.AddRange(_attentionLayers[layer].GetTrainableParameters());
-            p.AddRange(_postAttentionGrns[layer].GetTrainableParameters());
-        }
-
+        foreach (var g in _vsnFeatureGrn.GetTrainableParameters()) p.Add(g);
+        foreach (var g in _vsnSelectGrn.GetTrainableParameters()) p.Add(g);
+        foreach (var g in _enrichmentGrn.GetTrainableParameters()) p.Add(g);
+        foreach (var g in _postAttentionGrn.GetTrainableParameters()) p.Add(g);
         return p;
     }
 
     // ── Batched IEngine forward (automatic GradientTape) ────────────────────────────
-    // Inverted dropout at DropoutRate while training (identity otherwise). The mask is drawn through
-    // CompiledStepRandom, so a compiled training plan redraws it before every replay.
-    private Tensor<T> Drop(Tensor<T> x)
+    private int EffectiveHeads()
+        => _hiddenSize % _options.NumAttentionHeads == 0 ? _options.NumAttentionHeads : 1;
+
+    // [B*S, d] -> [B, H, S, hd]
+    private Tensor<T> ToHeads(Tensor<T> x, int batch, int seq)
     {
-        double rate = _options.DropoutRate;
-        if (!_training || rate <= 0) return x;
-        var mask = AiDotNet.Training.CompiledStepRandom<T>.Draw(x.Shape.ToArray(), FillDropoutMask);
-        return Engine.TensorMultiply(x, mask);
+        int d = _hiddenSize, nh = EffectiveHeads(), hd = d / nh;
+        var split = Engine.Reshape(x, [batch, seq, nh, hd]);
+        return Engine.TensorPermute(split, [0, 2, 1, 3]);
     }
 
-    private void FillDropoutMask(Tensor<T> mask)
+    // [B, H, S, hd] -> [B*S, d]
+    private Tensor<T> FromHeads(Tensor<T> x, int batch, int seq)
     {
-        double rate = _options.DropoutRate;
-        ulong call = unchecked((ulong)System.Threading.Interlocked.Increment(ref _dropoutCalls) - 1);
-        int seed = unchecked((int)(((uint)SeedOr(42) * 2654435761u) ^ (uint)call));
-        var drawn = Engine.TensorDropoutMask<T>(mask.Shape.ToArray(), NumOps.FromDouble(rate), NumOps.FromDouble(1.0 / (1.0 - rate)), seed);
-        drawn.AsSpan().CopyTo(mask.AsWritableSpan());
+        int d = _hiddenSize;
+        var bshd = Engine.TensorPermute(x, [0, 2, 1, 3]);
+        return Engine.Reshape(bshd, [batch * seq, d]);
     }
 
     // Row-wise affine map: x[N, in] · W[in, out] + bias[out] -> [N, out] (W stored [in, out]).
@@ -387,25 +366,26 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
             peRows.CopyTo(posSpan.Slice(bi * seq * d, seq * d));
         emb = Engine.TensorAdd(emb, new Tensor<T>([batch * seq, d], posData));
 
-        // 2. Variable selection: softmax-gated combination of processed features (skipped when disabled).
-        var selected = emb;
-        if (_vsnSelectGrn is not null && _vsnFeatureGrn is not null)
-        {
-            var selectionWeights = Engine.Softmax(_vsnSelectGrn.Forward(emb, Drop), 1); // [B*L, d]
-            var processed = _vsnFeatureGrn.Forward(emb, Drop);                          // [B*L, d]
-            selected = Engine.TensorMultiply(processed, selectionWeights);
-        }
+        // 2. Variable selection: softmax-gated combination of processed features.
+        var selectionWeights = Engine.Softmax(_vsnSelectGrn.Forward(emb), 1); // [B*L, d]
+        var processed = _vsnFeatureGrn.Forward(emb);                          // [B*L, d]
+        var selected = Engine.TensorMultiply(processed, selectionWeights);
 
         // 3. Static enrichment.
-        var gated = _enrichmentGrn.Forward(selected, Drop); // [B*L, d]
+        var enriched = _enrichmentGrn.Forward(selected); // [B*L, d]
 
-        // 4-5. NumLayers × (interpretable multi-head self-attention, post-attention gated skip connection over
-        // attention + residual).
-        for (int layer = 0; layer < _attentionLayers.Count; layer++)
-        {
-            var attnOut = _attentionLayers[layer].Forward(gated, batch, seq, Drop); // [B*L, d]
-            gated = _postAttentionGrns[layer].Forward(Engine.TensorAdd(gated, attnOut), Drop);
-        }
+        // 4. Interpretable multi-head self-attention.
+        int hd = d / EffectiveHeads();
+        double scale = 1.0 / Math.Sqrt(hd);
+        var q = ToHeads(MatMulBias(enriched, _queryWeight, null), batch, seq);
+        var k = ToHeads(MatMulBias(enriched, _keyWeight, null), batch, seq);
+        var v = ToHeads(MatMulBias(enriched, _valueWeight, null), batch, seq);
+        var attn4 = Engine.ScaledDotProductAttention<T>(q, k, v, mask: null, scale: scale, out _);
+        var attn = FromHeads(attn4, batch, seq);
+        var attnOut = MatMulBias(attn, _attnOutputWeight, null); // [B*L, d]
+
+        // 5. Post-attention gated skip connection (GRN over attention + enriched residual).
+        var gated = _postAttentionGrn.Forward(Engine.TensorAdd(enriched, attnOut)); // [B*L, d]
 
         // 6. Pool over the sequence and project to the H-step forecast.
         var gated3 = Engine.Reshape(gated, [batch, seq, d]);
@@ -715,8 +695,6 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
                 ["HiddenSize"] = _options.HiddenSize,
                 ["NumAttentionHeads"] = _options.NumAttentionHeads,
                 ["NumLayers"] = _options.NumLayers,
-                ["DropoutRate"] = _options.DropoutRate,
-                ["UseVariableSelection"] = _options.UseVariableSelection,
                 ["LookbackWindow"] = _options.LookbackWindow,
                 ["ForecastHorizon"] = _options.ForecastHorizon,
                 ["Architecture"] = "Embedding + VariableSelection(GRN) + Enrichment(GRN) + InterpretableMHA + PostGRN + ForecastHead"

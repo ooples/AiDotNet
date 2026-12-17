@@ -55,13 +55,6 @@ public class TemporalFusionTransformerExactAnswerTests
         return value!;
     }
 
-    private static object FirstOf(object owner, string listName)
-    {
-        var list = Assert.IsAssignableFrom<System.Collections.IList>(GetField(owner, listName));
-        Assert.NotEmpty(list);
-        return list[0] ?? throw new InvalidOperationException($"{listName}[0] is null.");
-    }
-
     private static void Fill(object owner, string name, double[] values)
     {
         var tensor = Assert.IsType<Tensor<double>>(GetField(owner, name));
@@ -98,17 +91,11 @@ public class TemporalFusionTransformerExactAnswerTests
         SetGrn(GetField(model, "_vsnSelectGrn"), zeros, zeros, SelectBeta);   // output = beta for every row
         SetGrn(GetField(model, "_vsnFeatureGrn"), FeatureB5, ones, zeros);   // LN(x + b5/2)
         SetGrn(GetField(model, "_enrichmentGrn"), zeros, ones, zeros);       // LN(x)
-        SetGrn(FirstOf(model, "_postAttentionGrns"), zeros, PostGamma, PostBeta);
-        // The one interpretable attention layer (one head): all scores 0 -> uniform attention; values and output
-        // projection identity, no biases.
-        var attention = FirstOf(model, "_attentionLayers");
-        Fill(attention, "_queryWeight", 0.0);
-        Fill(attention, "_queryBias", 0.0);
-        Fill(attention, "_keyWeight", 0.0);
-        Fill(attention, "_keyBias", 0.0);
-        Fill(attention, "_valueWeight", identity);
-        Fill(attention, "_valueBias", 0.0);
-        Fill(attention, "_outputWeight", identity);
+        SetGrn(GetField(model, "_postAttentionGrn"), zeros, PostGamma, PostBeta);
+        Fill(model, "_queryWeight", 0.0);   // all scores 0 -> uniform attention
+        Fill(model, "_keyWeight", 0.0);
+        Fill(model, "_valueWeight", identity);
+        Fill(model, "_attnOutputWeight", identity);
         Fill(model, "_forecastWeight", HeadW);
         Fill(model, "_forecastBias", new[] { HeadB });
     }

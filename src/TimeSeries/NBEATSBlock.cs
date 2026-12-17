@@ -4,21 +4,6 @@ using AiDotNet.Enums;
 namespace AiDotNet.TimeSeries;
 
 /// <summary>
-/// The basis an N-BEATS block expands its coefficients on (Oreshkin et al. 2020, Sec. 3.2-3.3).
-/// </summary>
-internal enum NBEATSBasisKind
-{
-    /// <summary>Fully learnable linear projections V_b and V_f (N-BEATS-G).</summary>
-    Generic,
-
-    /// <summary>The fixed polynomial basis [1, t, t^2, ...] with t = i / length (the trend stack of N-BEATS-I).</summary>
-    Trend,
-
-    /// <summary>The fixed Fourier basis [cos(2 pi f t), sin(2 pi f t)] (the seasonality stack of N-BEATS-I).</summary>
-    Seasonality,
-}
-
-/// <summary>
 /// Represents a single block in the N-BEATS architecture.
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations (e.g., float, double).</typeparam>
@@ -70,15 +55,15 @@ internal partial class NBEATSBlock<T> : NeuralNetworks.Layers.LayerBase<T>, ISha
     private readonly int _numHiddenLayers;
     private readonly int _thetaSizeBackcast;
     private readonly int _thetaSizeForecast;
-    private readonly NBEATSBasisKind _basisKind;
-    private readonly int _basisParameter;
+    private readonly bool _useInterpretableBasis;
+    private readonly int _polynomialDegree;
     private readonly int? _seed;
 
     /// <summary>
     /// Initializes a new instance with default settings.
     /// </summary>
     public NBEATSBlock()
-        : this(64, 16, 128, 4, 64, 16, NBEATSBasisKind.Generic)
+        : this(64, 16, 128, 4, 64, 16, false)
     {
     }
 
@@ -113,9 +98,8 @@ internal partial class NBEATSBlock<T> : NeuralNetworks.Layers.LayerBase<T>, ISha
     /// <param name="numHiddenLayers">The number of hidden layers.</param>
     /// <param name="thetaSizeBackcast">The size of the theta vector for backcast basis expansion.</param>
     /// <param name="thetaSizeForecast">The size of the theta vector for forecast basis expansion.</param>
-    /// <param name="basisKind">The basis the coefficients are expanded on.</param>
-    /// <param name="basisParameter">The polynomial degree of a trend block, or the harmonics of a seasonality block;
-    /// ignored by a generic block.</param>
+    /// <param name="useInterpretableBasis">Whether to use interpretable basis functions.</param>
+    /// <param name="polynomialDegree">The polynomial degree for trend basis (if interpretable).</param>
     /// <remarks>
     /// <para><b>For Beginners:</b> This creates a new block with specific parameters:
     /// - lookbackWindow: How far back in time the block looks
@@ -164,8 +148,8 @@ internal partial class NBEATSBlock<T> : NeuralNetworks.Layers.LayerBase<T>, ISha
         int numHiddenLayers,
         int thetaSizeBackcast,
         int thetaSizeForecast,
-        NBEATSBasisKind basisKind,
-        int basisParameter = 3,
+        bool useInterpretableBasis,
+        int polynomialDegree = 3,
         int? seed = null)
         : base(
             CreateInputShape(lookbackWindow),
@@ -193,28 +177,27 @@ internal partial class NBEATSBlock<T> : NeuralNetworks.Layers.LayerBase<T>, ISha
         {
             throw new ArgumentException("Forecast theta size must be positive.", nameof(thetaSizeForecast));
         }
-        // A fixed basis has exactly as many columns as its coefficients: a larger theta would allocate trainable
-        // weights disconnected from the output, a smaller one would drop basis functions.
-        if (basisKind == NBEATSBasisKind.Trend)
+        if (useInterpretableBasis && polynomialDegree < 0)
         {
-            if (basisParameter < 0)
-            {
-                throw new ArgumentException("Polynomial degree must be non-negative for the trend basis.", nameof(basisParameter));
-            }
-
-            RequireThetaSize(thetaSizeBackcast, TrendThetaSize(basisParameter), nameof(thetaSizeBackcast));
-            RequireThetaSize(thetaSizeForecast, TrendThetaSize(basisParameter), nameof(thetaSizeForecast));
+            throw new ArgumentException("Polynomial degree must be non-negative for interpretable basis.", nameof(polynomialDegree));
         }
-        else if (basisKind == NBEATSBasisKind.Seasonality)
+        // Interpretable-basis builders cap usable theta at polynomialDegree + 1
+        // (ComputeBasisTensor populates only that many rows; ApplyBasisExpansion
+        // slices to the same count). Silently accepting oversized theta sizes
+        // would allocate trainable weights that are mathematically disconnected
+        // from the output — dead parameters that waste memory and mask bugs
+        // during gradient checks.
+        if (useInterpretableBasis && thetaSizeBackcast > polynomialDegree + 1)
         {
-            if (basisParameter < 1)
-            {
-                throw new ArgumentException("Harmonics must be at least 1 for the seasonality basis.", nameof(basisParameter));
-            }
-
-            int size = SeasonalityThetaSize(basisParameter, forecastHorizon);
-            RequireThetaSize(thetaSizeBackcast, size, nameof(thetaSizeBackcast));
-            RequireThetaSize(thetaSizeForecast, size, nameof(thetaSizeForecast));
+            throw new ArgumentException(
+                $"Backcast theta size ({thetaSizeBackcast}) cannot exceed polynomialDegree + 1 ({polynomialDegree + 1}) for interpretable basis.",
+                nameof(thetaSizeBackcast));
+        }
+        if (useInterpretableBasis && thetaSizeForecast > polynomialDegree + 1)
+        {
+            throw new ArgumentException(
+                $"Forecast theta size ({thetaSizeForecast}) cannot exceed polynomialDegree + 1 ({polynomialDegree + 1}) for interpretable basis.",
+                nameof(thetaSizeForecast));
         }
 
         _lookbackWindow = lookbackWindow;
@@ -223,18 +206,19 @@ internal partial class NBEATSBlock<T> : NeuralNetworks.Layers.LayerBase<T>, ISha
         _numHiddenLayers = numHiddenLayers;
         _thetaSizeBackcast = thetaSizeBackcast;
         _thetaSizeForecast = thetaSizeForecast;
-        _basisKind = basisKind;
-        _basisParameter = basisParameter;
+        _useInterpretableBasis = useInterpretableBasis;
+        _polynomialDegree = polynomialDegree;
         _seed = seed;
 
         _fcWeights = new List<Tensor<T>>();
         _fcBiases = new List<Tensor<T>>();
 
-        if (_basisKind != NBEATSBasisKind.Generic)
+        if (_useInterpretableBasis)
         {
-            // Interpretable blocks: a fixed trend or seasonality basis (not trainable), Oreshkin et al. 2020 Sec. 3.3.
-            _basisBackcast = ComputeBasisTensor(_lookbackWindow, backcast: true);
-            _basisForecast = ComputeBasisTensor(_forecastHorizon, backcast: false);
+            // Interpretable blocks: fixed polynomial basis (not trainable)
+            // Per Oreshkin et al. 2020 Section 3.3
+            _basisBackcast = ComputeBasisTensor(_thetaSizeBackcast, _lookbackWindow);
+            _basisForecast = ComputeBasisTensor(_thetaSizeForecast, _forecastHorizon);
         }
         else
         {
@@ -313,55 +297,10 @@ internal partial class NBEATSBlock<T> : NeuralNetworks.Layers.LayerBase<T>, ISha
 
         // For generic blocks: register V_b and V_f as trainable
         // Per Oreshkin et al. 2020 Section 3.2
-        if (_basisKind == NBEATSBasisKind.Generic)
+        if (!_useInterpretableBasis)
         {
             RegisterTrainableParameter(_basisBackcast, PersistentTensorRole.Weights);
             RegisterTrainableParameter(_basisForecast, PersistentTensorRole.Weights);
-        }
-    }
-
-    /// <summary>The basis this block expands its coefficients on.</summary>
-    internal NBEATSBasisKind BasisKind => _basisKind;
-
-    /// <summary>The backcast basis, <c>[lookbackWindow, thetaSizeBackcast]</c>.</summary>
-    internal Tensor<T> BackcastBasis => _basisBackcast;
-
-    /// <summary>The forecast basis, <c>[forecastHorizon, thetaSizeForecast]</c>.</summary>
-    internal Tensor<T> ForecastBasis => _basisForecast;
-
-    /// <summary>The coefficients of the trend basis of degree <paramref name="degree"/>: one per power 0..degree.</summary>
-    internal static int TrendThetaSize(int degree) => degree + 1;
-
-    /// <summary>
-    /// The coefficients of the seasonality basis: a cosine and a sine for each of its frequencies
-    /// (<see cref="SeasonalityFrequencies"/>).
-    /// </summary>
-    internal static int SeasonalityThetaSize(int harmonics, int forecastHorizon)
-        => 2 * SeasonalityFrequencies(harmonics, forecastHorizon).Length;
-
-    /// <summary>
-    /// The frequencies of the seasonality basis, in cycles per forecast window: 0, then
-    /// <c>numpy.arange(harmonics, harmonics / 2 * H) / harmonics</c>, as the reference <c>SeasonalityBasis</c> of
-    /// Oreshkin et al. (2020) builds them (every frequency below the Nyquist limit H / 2, in steps of 1 / harmonics).
-    /// </summary>
-    internal static double[] SeasonalityFrequencies(int harmonics, int forecastHorizon)
-    {
-        double stop = harmonics / 2.0 * forecastHorizon;
-        int count = Math.Max(0, (int)Math.Ceiling(stop - harmonics));
-        var frequencies = new double[1 + count];
-        for (int j = 0; j < count; j++)
-        {
-            frequencies[1 + j] = (double)(harmonics + j) / harmonics;
-        }
-
-        return frequencies;
-    }
-
-    private static void RequireThetaSize(int actual, int expected, string name)
-    {
-        if (actual != expected)
-        {
-            throw new ArgumentException($"Theta size ({actual}) must be {expected}, the number of basis functions.", name);
         }
     }
 
@@ -608,60 +547,87 @@ internal partial class NBEATSBlock<T> : NeuralNetworks.Layers.LayerBase<T>, ISha
     }
 
     /// <summary>
-    /// Computes the fixed basis of an interpretable block, <c>[outputLength, thetaSize]</c>, as the reference
-    /// <c>TrendBasis</c> and <c>SeasonalityBasis</c> of Oreshkin et al. (2020) do.
+    /// Computes the basis matrix as a Tensor for tape-tracked operations.
+    /// Shape: [outputLength, thetaSize].
     /// </summary>
-    /// <remarks>
-    /// <para>Trend: column p is <c>(i / outputLength)^p</c>, p = 0..degree, for the backcast and the forecast alike.</para>
-    /// <para>Seasonality, with the frequencies f_k of <see cref="SeasonalityFrequencies"/> (K of them): the forecast
-    /// basis is <c>[cos(2 pi f_k i / H) | sin(2 pi f_k i / H)]</c> and the backcast basis
-    /// <c>[cos(-2 pi f_k i / H) | sin(-2 pi f_k i / H)]</c>, i counted from 0 and both grids scaled by the forecast
-    /// horizon H, exactly the reference templates (whose theta layout is cosines first, then sines).</para>
-    /// </remarks>
-    private Tensor<T> ComputeBasisTensor(int outputLength, bool backcast)
+    private Tensor<T> ComputeBasisTensor(int thetaSize, int outputLength)
     {
-        double[] data;
-        int columns;
-        if (_basisKind == NBEATSBasisKind.Trend)
+        var data = new T[outputLength * thetaSize];
+
+        if (_useInterpretableBasis)
         {
-            columns = TrendThetaSize(_basisParameter);
-            data = new double[outputLength * columns];
             for (int t = 0; t < outputLength; t++)
             {
                 double tNormalized = (double)t / outputLength;
-                for (int p = 0; p < columns; p++)
+                for (int p = 0; p < Math.Min(thetaSize, _polynomialDegree + 1); p++)
                 {
-                    data[t * columns + p] = Math.Pow(tNormalized, p);
+                    data[t * thetaSize + p] = NumOps.FromDouble(Math.Pow(tNormalized, p));
                 }
             }
         }
         else
         {
-            double[] frequencies = SeasonalityFrequencies(_basisParameter, _forecastHorizon);
-            int k = frequencies.Length;
-            columns = 2 * k;
-            data = new double[outputLength * columns];
-            double sign = backcast ? -1.0 : 1.0;
+            // Generic basis per Oreshkin et al. (2020): when thetaSize == outputLength,
+            // theta IS the output directly (identity basis). When they differ, use a
+            // simple identity-like mapping (1 on the diagonal, 0 elsewhere).
             for (int t = 0; t < outputLength; t++)
             {
-                double phase = sign * 2.0 * Math.PI * ((double)t / _forecastHorizon);
-                for (int j = 0; j < k; j++)
+                for (int k = 0; k < thetaSize; k++)
                 {
-                    double angle = phase * frequencies[j];
-                    data[t * columns + j] = Math.Cos(angle);
-                    data[t * columns + k + j] = Math.Sin(angle);
+                    data[t * thetaSize + k] = (t == k)
+                        ? NumOps.One
+                        : NumOps.Zero;
                 }
             }
         }
 
-        return new Tensor<double>(data, new[] { outputLength, columns }).Cast<T>();
+        return new Tensor<T>(new[] { outputLength, thetaSize }, new Vector<T>(data));
     }
 
     /// <summary>
-    /// Expands the theta coefficients into an output time series: <c>basis · theta</c>, the same product the tape
-    /// paths compute, so inference matches training for every basis kind (the generic basis is the learned V_b /
-    /// V_f that round-trips through GetParameters / SetParameters).
+    /// Computes the basis matrix as a Matrix (for legacy operations).
+    /// Shape: [outputLength, thetaSize].
     /// </summary>
+    private Matrix<T> ComputeBasisMatrix(int thetaSize, int outputLength)
+    {
+        var basis = new Matrix<T>(outputLength, thetaSize);
+
+        if (_useInterpretableBasis)
+        {
+            for (int t = 0; t < outputLength; t++)
+            {
+                double tNormalized = (double)t / outputLength;
+                for (int p = 0; p < Math.Min(thetaSize, _polynomialDegree + 1); p++)
+                {
+                    basis[t, p] = NumOps.FromDouble(Math.Pow(tNormalized, p));
+                }
+            }
+        }
+        else
+        {
+            // Generic basis: identity matrix (theta IS the output)
+            for (int t = 0; t < outputLength; t++)
+            {
+                for (int k = 0; k < thetaSize; k++)
+                {
+                    basis[t, k] = (t == k) ? NumOps.One : NumOps.Zero;
+                }
+            }
+        }
+
+        return basis;
+    }
+
+    /// <summary>
+    /// Expands the theta coefficients into an output time series of the requested length.
+    /// </summary>
+    /// <param name="theta">The theta coefficient vector produced by the fc head.</param>
+    /// <param name="basis">
+    /// The basis matrix for the generic branch — shape [outputLength, theta.Length].
+    /// Ignored when <see cref="_useInterpretableBasis"/> is <c>true</c> (the closed-form
+    /// polynomial basis is computed on the fly from <see cref="_polynomialDegree"/>).
+    /// </param>
+    /// <param name="outputLength">Length of the expanded output vector.</param>
     private Vector<T> ApplyBasisExpansion(Vector<T> theta, Tensor<T> basis, int outputLength)
     {
         if (outputLength <= 0)
@@ -669,8 +635,38 @@ internal partial class NBEATSBlock<T> : NeuralNetworks.Layers.LayerBase<T>, ISha
             return new Vector<T>(outputLength);
         }
 
-        return Engine.MatrixVectorMultiply(
-            basis.ToMatrix().GetSubMatrix(0, 0, outputLength, theta.Length), theta);
+        if (_useInterpretableBasis)
+        {
+            // output[t] = Σ_p θ_p · τ_t^p with τ_t = t / outputLength and τ^p built by repeated multiplication
+            int degrees = Math.Max(0, Math.Min(theta.Length, _polynomialDegree + 1));
+            if (degrees == 0)
+            {
+                return new Vector<T>(outputLength);
+            }
+
+            var tau = Engine.TensorDivideScalar(Engine.TensorArange<T>(0, outputLength, 1), NumOps.FromDouble(outputLength));
+            var ones = Engine.TensorOnesLike(new Tensor<T>(new[] { outputLength, 1 }));
+            var factors = degrees > 1
+                ? Engine.TensorConcatenate(new[]
+                {
+                    ones,
+                    Engine.TensorBroadcastTo(Engine.Reshape(tau, new[] { outputLength, 1 }), new[] { outputLength, degrees - 1 })
+                }, 1)
+                : ones;
+            var powers = Engine.TensorCumProd(factors, 1).ToMatrix();
+            return Engine.MatrixVectorMultiply(powers, theta.GetSubVector(0, degrees));
+        }
+        else
+        {
+            // Generic basis: output = basis · theta. Must use the learned V_b/V_f
+            // matrices per Oreshkin et al. 2020 Section 3.2 — they round-trip through
+            // GetParameters/SetParameters as trainable weights, and the tape-based
+            // Forward path multiplies by the same tensors. Returning theta directly
+            // here (as the pre-fix code did) made PredictSingle diverge from both
+            // training and model-load state.
+            return Engine.MatrixVectorMultiply(
+                basis.ToMatrix().GetSubMatrix(0, 0, outputLength, theta.Length), theta);
+        }
     }
 
     /// <summary>
@@ -687,8 +683,8 @@ internal partial class NBEATSBlock<T> : NeuralNetworks.Layers.LayerBase<T>, ISha
 
         // Generic blocks also learn the basis matrices — re-register them after
         // SetParameters replaces the tensor instances. Interpretable blocks use
-        // fixed trend / seasonality bases that are not trainable, so skip.
-        if (_basisKind == NBEATSBasisKind.Generic)
+        // fixed polynomial bases that are not trainable, so skip.
+        if (!_useInterpretableBasis)
         {
             RegisterTrainableParameter(_basisBackcast, PersistentTensorRole.Weights);
             RegisterTrainableParameter(_basisForecast, PersistentTensorRole.Weights);

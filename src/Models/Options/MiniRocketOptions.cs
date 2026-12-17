@@ -22,6 +22,16 @@ public class MiniRocketOptions<T> : TimeSeriesClassifierOptions<T>
     public int NumFeatures { get; set; } = 9996;
 
     /// <summary>
+    /// Gets or sets whether to use bias terms in the kernel computation.
+    /// </summary>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Bias terms help capture patterns at different thresholds.
+    /// MiniRocket uses quantile-based biases from the training data.</para>
+    /// <para>Default: true</para>
+    /// </remarks>
+    public bool UseBias { get; set; } = true;
+
+    /// <summary>
     /// Gets or sets the most dilations each kernel is applied at.
     /// </summary>
     /// <value>The most distinct dilations each kernel is applied at. Defaults to 32.</value>
