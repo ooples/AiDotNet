@@ -199,29 +199,33 @@ public class SafeTensorsLoader<T>
         return tensor;
     }
 
-    private void LoadFloat16(byte[] data, Span<T> destination)
+    // Each loader widens the stored values to double in one pass and converts them to T in one bulk call
+    // (float32 goes straight through the vectorized float path).
+    private static void LoadFloat16(byte[] data, Span<T> destination)
     {
         var halfSpan = MemoryMarshal.Cast<byte, Half>(data);
-        for (int i = 0; i < Math.Min(halfSpan.Length, destination.Length); i++)
+        var values = new double[Math.Min(halfSpan.Length, destination.Length)];
+        for (int i = 0; i < values.Length; i++)
         {
-            destination[i] = NumOps.FromDouble((double)halfSpan[i]);
+            values[i] = (double)halfSpan[i];
         }
+
+        ConversionsHelper.FromDoubles<T>(values, destination.Slice(0, values.Length));
     }
 
     private void LoadFloat32(byte[] data, Span<T> destination)
     {
         var floatSpan = MemoryMarshal.Cast<byte, float>(data);
-        for (int i = 0; i < Math.Min(floatSpan.Length, destination.Length); i++)
-        {
-            destination[i] = NumOps.FromDouble(floatSpan[i]);
-        }
+        int count = Math.Min(floatSpan.Length, destination.Length);
+        NumOps.FromFloatSpan(floatSpan.Slice(0, count), destination.Slice(0, count));
     }
 
-    private void LoadBFloat16(byte[] data, Span<T> destination)
+    private static void LoadBFloat16(byte[] data, Span<T> destination)
     {
         // BFloat16 is the upper 16 bits of float32
         // Convert by padding with zeros in lower 16 bits
-        for (int i = 0; i < Math.Min(data.Length / 2, destination.Length); i++)
+        var values = new double[Math.Min(data.Length / 2, destination.Length)];
+        for (int i = 0; i < values.Length; i++)
         {
             // Read 2 bytes as bfloat16
             ushort bf16 = (ushort)(data[i * 2] | (data[i * 2 + 1] << 8));
@@ -229,53 +233,64 @@ public class SafeTensorsLoader<T>
             uint f32Bits = (uint)bf16 << 16;
             // Use BitConverter.GetBytes + ToSingle for net471 compatibility
             byte[] bytes = BitConverter.GetBytes((int)f32Bits);
-            float value = BitConverter.ToSingle(bytes, 0);
-            destination[i] = NumOps.FromDouble(value);
+            values[i] = BitConverter.ToSingle(bytes, 0);
         }
+
+        ConversionsHelper.FromDoubles<T>(values, destination.Slice(0, values.Length));
     }
 
-    private void LoadFloat64(byte[] data, Span<T> destination)
+    private static void LoadFloat64(byte[] data, Span<T> destination)
     {
         var doubleSpan = MemoryMarshal.Cast<byte, double>(data);
-        for (int i = 0; i < Math.Min(doubleSpan.Length, destination.Length); i++)
-        {
-            destination[i] = NumOps.FromDouble(doubleSpan[i]);
-        }
+        int count = Math.Min(doubleSpan.Length, destination.Length);
+        ConversionsHelper.FromDoubles<T>(doubleSpan.Slice(0, count), destination.Slice(0, count));
     }
 
-    private void LoadInt8(byte[] data, Span<T> destination)
+    private static void LoadInt8(byte[] data, Span<T> destination)
     {
-        for (int i = 0; i < Math.Min(data.Length, destination.Length); i++)
+        var values = new double[Math.Min(data.Length, destination.Length)];
+        for (int i = 0; i < values.Length; i++)
         {
-            destination[i] = NumOps.FromDouble((sbyte)data[i]);
+            values[i] = (sbyte)data[i];
         }
+
+        ConversionsHelper.FromDoubles<T>(values, destination.Slice(0, values.Length));
     }
 
-    private void LoadInt16(byte[] data, Span<T> destination)
+    private static void LoadInt16(byte[] data, Span<T> destination)
     {
         var shortSpan = MemoryMarshal.Cast<byte, short>(data);
-        for (int i = 0; i < Math.Min(shortSpan.Length, destination.Length); i++)
+        var values = new double[Math.Min(shortSpan.Length, destination.Length)];
+        for (int i = 0; i < values.Length; i++)
         {
-            destination[i] = NumOps.FromDouble(shortSpan[i]);
+            values[i] = shortSpan[i];
         }
+
+        ConversionsHelper.FromDoubles<T>(values, destination.Slice(0, values.Length));
     }
 
-    private void LoadInt32(byte[] data, Span<T> destination)
+    private static void LoadInt32(byte[] data, Span<T> destination)
     {
         var intSpan = MemoryMarshal.Cast<byte, int>(data);
-        for (int i = 0; i < Math.Min(intSpan.Length, destination.Length); i++)
+        var values = new double[Math.Min(intSpan.Length, destination.Length)];
+        for (int i = 0; i < values.Length; i++)
         {
-            destination[i] = NumOps.FromDouble(intSpan[i]);
+            values[i] = intSpan[i];
         }
+
+        ConversionsHelper.FromDoubles<T>(values, destination.Slice(0, values.Length));
     }
 
-    private void LoadInt64(byte[] data, Span<T> destination)
+    private static void LoadInt64(byte[] data, Span<T> destination)
     {
         var longSpan = MemoryMarshal.Cast<byte, long>(data);
-        for (int i = 0; i < Math.Min(longSpan.Length, destination.Length); i++)
+        var values = new double[Math.Min(longSpan.Length, destination.Length)];
+        for (int i = 0; i < values.Length; i++)
         {
-            destination[i] = NumOps.FromDouble(longSpan[i]);
+            values[i] = longSpan[i];
         }
+
+        ConversionsHelper.FromDoubles<T>(values, destination.Slice(0, values.Length));
     }
 }
 

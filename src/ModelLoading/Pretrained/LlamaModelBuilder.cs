@@ -119,8 +119,7 @@ public static class LlamaModelBuilder<T>
         // Materialize every lazily-shaped weight (GQA projections, FFN dense matrices, LM head) with a
         // single warmup forward, so the per-layer SetParameters/gamma writes below have real tensors to fill.
         var warmup = new Tensor<T>(new[] { 1, warmupSequenceLength });
-        for (int p = 0; p < warmupSequenceLength; p++)
-            warmup[0, p] = NumOps.Zero;
+        AiDotNetEngine.Current.TensorFill(warmup, NumOps.Zero);
         network.Predict(warmup);
 
         // ---- load pretrained weights ----
@@ -297,9 +296,7 @@ public static class LlamaModelBuilder<T>
             // An untied head owns its weights, so a constant logit scale can be folded into them (weights and bias).
             var parameters = dense.GetParameters();
             var scale = NumOps.FromDouble(logitScale);
-            var scaled = new T[parameters.Length];
-            for (int k = 0; k < scaled.Length; k++) scaled[k] = NumOps.Multiply(parameters[k], scale);
-            dense.SetParameters(new Vector<T>(scaled));
+            dense.SetParameters(AiDotNetEngine.Current.Multiply(parameters, scale));
         }
     }
 
@@ -393,8 +390,7 @@ public static class LlamaModelBuilder<T>
         var gamma = ReadTensor(weights, name, hidden);
         if (addOne)
         {
-            for (int i = 0; i < gamma.Length; i++)
-                gamma[i] = NumOps.Add(gamma[i], NumOps.One);
+            NumOps.AddScalar(gamma, NumOps.One, gamma);
         }
         WriteGamma(norm, gamma);
     }

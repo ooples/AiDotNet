@@ -366,39 +366,41 @@ public class ONNXImporter<T>
             {
                 case 1: // FLOAT
                     var floats = MemoryMarshal.Cast<byte, float>(initializer.RawData);
-                    for (int i = 0; i < Math.Min(floats.Length, tensor.Length); i++)
-                    {
-                        tensor.Data.Span[i] = NumOps.FromDouble(floats[i]);
-                    }
+                    int floatCount = Math.Min(floats.Length, tensor.Length);
+                    NumOps.FromFloatSpan(floats.Slice(0, floatCount), tensor.Data.Span.Slice(0, floatCount));
                     break;
 
                 case 11: // DOUBLE
                     var doubles = MemoryMarshal.Cast<byte, double>(initializer.RawData);
-                    for (int i = 0; i < Math.Min(doubles.Length, tensor.Length); i++)
-                    {
-                        tensor.Data.Span[i] = NumOps.FromDouble(doubles[i]);
-                    }
+                    int doubleCount = Math.Min(doubles.Length, tensor.Length);
+                    ConversionsHelper.FromDoubles<T>(doubles.Slice(0, doubleCount), tensor.Data.Span.Slice(0, doubleCount));
                     break;
 
                 case 10: // FLOAT16
                     var fp16 = MemoryMarshal.Cast<byte, Half>(initializer.RawData);
-                    for (int i = 0; i < Math.Min(fp16.Length, tensor.Length); i++)
+                    var halfValues = new double[Math.Min(fp16.Length, tensor.Length)];
+                    for (int i = 0; i < halfValues.Length; i++)
                     {
-                        tensor.Data.Span[i] = NumOps.FromDouble((double)fp16[i]);
+                        halfValues[i] = (double)fp16[i];
                     }
+
+                    ConversionsHelper.FromDoubles<T>(halfValues, tensor.Data.Span.Slice(0, halfValues.Length));
                     break;
 
                 case 16: // BFLOAT16
                     // BFloat16 is stored as uint16, need manual conversion
                     var bf16 = MemoryMarshal.Cast<byte, ushort>(initializer.RawData);
-                    for (int i = 0; i < Math.Min(bf16.Length, tensor.Length); i++)
+                    var bf16Values = new double[Math.Min(bf16.Length, tensor.Length)];
+                    for (int i = 0; i < bf16Values.Length; i++)
                     {
                         // BFloat16 to float: shift left by 16 bits
                         var floatBits = (uint)bf16[i] << 16;
                         // Note: BitConverter.Int32BitsToSingle not available in .NET Framework 4.7.1
                         var value = BitConverter.ToSingle(BitConverter.GetBytes((int)floatBits), 0);
-                        tensor.Data.Span[i] = NumOps.FromDouble(value);
+                        bf16Values[i] = value;
                     }
+
+                    ConversionsHelper.FromDoubles<T>(bf16Values, tensor.Data.Span.Slice(0, bf16Values.Length));
                     break;
 
                 default:
@@ -407,10 +409,8 @@ public class ONNXImporter<T>
         }
         else if (initializer.FloatData != null && initializer.FloatData.Length > 0)
         {
-            for (int i = 0; i < Math.Min(initializer.FloatData.Length, tensor.Length); i++)
-            {
-                tensor.Data.Span[i] = NumOps.FromDouble(initializer.FloatData[i]);
-            }
+            int count = Math.Min(initializer.FloatData.Length, tensor.Length);
+            NumOps.FromFloatSpan(initializer.FloatData.AsSpan(0, count), tensor.Data.Span.Slice(0, count));
         }
 
         return tensor;
