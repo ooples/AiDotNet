@@ -171,13 +171,7 @@ public class ExactRetrainingUnlearner<T> : FederatedLearningComponentBase<T>, IF
     {
         using var sha256 = SHA256.Create();
         int size = model.Shape[0];
-        var bytes = new byte[size * 8];
-
-        for (int i = 0; i < size; i++)
-        {
-            var doubleBytes = BitConverter.GetBytes(NumOps.ToDouble(model[i]));
-            Buffer.BlockCopy(doubleBytes, 0, bytes, i * 8, 8);
-        }
+        var bytes = ConversionsHelper.ToDoubleBytes<T>(model.ToArray().AsSpan(0, size));
 
         byte[] hash = sha256.ComputeHash(bytes);
         return BitConverter.ToString(hash).Replace("-", "").ToLowerInvariant();

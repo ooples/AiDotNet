@@ -223,10 +223,11 @@ public partial class CLAP<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
         {
             double st = w * TimeResolution;
             var sc = ClassifyWindow(wins[w]);
+            var scoreValues = ConversionsHelper.ToDoubles<T>(sc);
 
             for (int i = 0; i < sc.Length && i < ClassLabels.Count; i++)
             {
-                if (NumOps.ToDouble(sc[i]) >= tv)
+                if (scoreValues[i] >= tv)
                 {
                     all.Add(new AudioEvent<T>
                     {
@@ -279,11 +280,12 @@ public partial class CLAP<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
         ThrowIfDisposed();
         var wins = SplitIntoWindows(audio);
         var p = new Tensor<T>([wins.Count, ClassLabels.Count]);
+        var rows = p.AsWritableSpan();
+        int classes = ClassLabels.Count;
         for (int w = 0; w < wins.Count; w++)
         {
             var sc = ClassifyWindow(wins[w]);
-            for (int i = 0; i < ClassLabels.Count && i < sc.Length; i++)
-                p[w, i] = sc[i];
+            sc.AsSpan(0, Math.Min(classes, sc.Length)).CopyTo(rows.Slice(w * classes, classes));
         }
         return p;
     }
@@ -501,7 +503,7 @@ public partial class CLAP<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
     private Tensor<T> TextEmbedding(int[] ids)
     {
         var tokens = new Tensor<T>([1, ids.Length]);
-        for (int i = 0; i < ids.Length; i++) tokens[0, i] = NumOps.FromDouble(ids[i]);
+        ConversionsHelper.FromDoubles<T>(Array.ConvertAll(ids, id => (double)id), tokens.AsWritableSpan());
         if (_textEncoder is not null)
             return CLAPModel<T>.L2Normalize(Engine, _textEncoder.Run(tokens));
         using var _ = new NoGradScope<T>();
@@ -516,8 +518,7 @@ public partial class CLAP<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
             return ZeroShotScores(window);
         var probabilities = Predict(window);
         var scores = new T[ClassLabels.Count];
-        for (int i = 0; i < Math.Min(probabilities.Length, scores.Length); i++)
-            scores[i] = probabilities[i];
+        probabilities.ToArray().AsSpan(0, Math.Min(probabilities.Length, scores.Length)).CopyTo(scores);
         return scores;
     }
 
@@ -527,23 +528,23 @@ public partial class CLAP<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
 
     private T[] ZeroShotScoresCore(Tensor<T> window)
     {
-        var audio = ExtractAudioEmbedding(window).ToVector();
+        var audio = ConversionsHelper.ToDoubles<T>(ExtractAudioEmbedding(window).ToArray());
         var logits = new double[_textPrompts.Length];
         double scale = 1.0 / _options.Network.InitialTemperature, max = double.NegativeInfinity;
         for (int i = 0; i < logits.Length; i++)
         {
-            var text = TextEmbedding(_promptTokens[i]).ToVector();
+            var text = ConversionsHelper.ToDoubles<T>(TextEmbedding(_promptTokens[i]).ToArray());
             double dot = 0;
             for (int d = 0; d < Math.Min(audio.Length, text.Length); d++)
-                dot += NumOps.ToDouble(audio[d]) * NumOps.ToDouble(text[d]);
+                dot += audio[d] * text[d];
             logits[i] = scale * dot;
             max = Math.Max(max, logits[i]);
         }
         double sum = 0;
         for (int i = 0; i < logits.Length; i++) sum += logits[i] = Math.Exp(logits[i] - max);
-        var scores = new T[logits.Length];
-        for (int i = 0; i < logits.Length; i++) scores[i] = NumOps.FromDouble(logits[i] / sum);
-        return scores;
+        var probabilities = new double[logits.Length];
+        for (int i = 0; i < logits.Length; i++) probabilities[i] = logits[i] / sum;
+        return ConversionsHelper.FromDoubles<T>(probabilities);
     }
 
     private List<Tensor<T>> SplitIntoWindows(Tensor<T> audio)
@@ -554,10 +555,11 @@ public partial class CLAP<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
         if (hs <= 0) hs = 1;
         int ls = 0;
 
+        var samples = audio.ToArray();
         for (int s = 0; s + ws <= audio.Length; s += hs)
         {
             var t = new Tensor<T>([ws]);
-            for (int i = 0; i < ws; i++) t[i] = audio[s + i];
+            samples.AsSpan(s, ws).CopyTo(t.AsWritableSpan());
             w.Add(t);
             ls = s + hs;
         }
@@ -567,13 +569,13 @@ public partial class CLAP<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
         if (rem > ws / 10)
         {
             var t = new Tensor<T>([ws]);
-            for (int i = 0; i < rem && i < ws; i++) t[i] = audio[rs + i];
+            samples.AsSpan(rs, Math.Min(rem, ws)).CopyTo(t.AsWritableSpan());
             w.Add(t);
         }
         else if (w.Count == 0 && audio.Length > 0)
         {
             var t = new Tensor<T>([ws]);
-            for (int i = 0; i < audio.Length; i++) t[i] = audio[i];
+            samples.AsSpan().CopyTo(t.AsWritableSpan());
             w.Add(t);
         }
 
@@ -645,19 +647,21 @@ public partial class CLAP<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
             lock (_lk)
             {
                 if (_disp) throw new ObjectDisposedException(nameof(CLAPStreamingSession));
-                for (int i = 0; i < chunk.Length; i++) _buf.Add(chunk[i]);
+                _buf.AddRange(chunk.ToArray());
 
                 while (_buf.Count >= _ws)
                 {
-                    var w = new Tensor<T>([_ws]);
-                    for (int i = 0; i < _ws; i++) w[i] = _buf[i];
+                    var windowValues = new T[_ws];
+                    _buf.CopyTo(0, windowValues, 0, _ws);
+                    var w = new Tensor<T>([_ws], Vector<T>.Wrap(windowValues));
                     var scores = _det.ClassifyWindow(w);
                     double tv = _det.NumOps.ToDouble(_thr);
+                    var scoreValues = ConversionsHelper.ToDoubles<T>(scores);
 
                     for (int i = 0; i < scores.Length && i < _det.ClassLabels.Count; i++)
                     {
                         _state[_det.ClassLabels[i]] = scores[i];
-                        if (_det.NumOps.ToDouble(scores[i]) >= tv)
+                        if (scoreValues[i] >= tv)
                         {
                             var e = new AudioEvent<T>
                             {

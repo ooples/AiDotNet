@@ -55,7 +55,6 @@ public partial class DINO<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<T>
     private readonly DinoDetectionTransformer<T> _transformer;
     private readonly DINOOptions<T> _dino;
     private readonly int[] _backboneTaps;
-    private readonly NMS<T> _nms;
     private readonly AiDotNet.ComputerVision.Detection.Losses.DETRSetLoss<T> _detectionLoss;
 
     /// <summary>
@@ -100,7 +99,6 @@ public partial class DINO<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<T>
         _trainingClassCount = options.NumClasses;
         _detectionLoss = new AiDotNet.ComputerVision.Detection.Losses.DETRSetLoss<T>(options.NumClasses, lossOptions);
         _denoisingRandom = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.NextRandom();
-        _nms = new NMS<T>();
     }
 
     /// <summary>
@@ -237,7 +235,7 @@ public partial class DINO<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<T>
         // The reference PostProcess: every (query, class) pair scored by its own sigmoid, no NMS (see
         // EffectiveNmsThreshold).
         var detections = DetrHeads<T>.TopKSigmoid(outputs[0], outputs[1], imageWidth, imageHeight, confidenceThreshold, ClassNames);
-        var kept = _nms.Apply(detections, EffectiveNmsThreshold(nmsThreshold)); return kept.Count > Options.MaxDetections ? kept.Take(Options.MaxDetections).ToList() : kept;
+        var kept = ApplyNms(detections, EffectiveNmsThreshold(nmsThreshold)); return kept.Count > Options.MaxDetections ? kept.Take(Options.MaxDetections).ToList() : kept;
     }
 
     /// <inheritdoc/>
@@ -251,6 +249,9 @@ public partial class DINO<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<T>
     public override Task LoadWeightsAsync(string pathOrUrl, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        // A fresh instance sizes its shape-deferred head/neck weights on the probe first, as Deserialize does,
+        // so the values read below land in the layers the first prediction uses.
+        EnsureDeferredShapesResolved();
         using var stream = File.OpenRead(pathOrUrl);
         using var reader = new BinaryReader(stream);
         if (reader.ReadInt32() != 0x44494E4F) // "DINO" in ASCII

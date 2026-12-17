@@ -200,6 +200,25 @@ public class CNAPOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOptions
     public bool UseAttention { get; set; } = true;
 
     /// <summary>
+    /// Gets or sets whether the tasks are classification tasks, whose support labels build the class-mean classifier
+    /// head (Requeima et al. 2019, section 3.2).
+    /// </summary>
+    /// <value>Default: true (the paper's few-shot classification setting).</value>
+    /// <remarks>
+    /// <para>
+    /// When true, each task's support labels (class indices or one-hot rows) build a classifier from the class means
+    /// of the adapted support features, and the query loss and predictions use that head's probabilities. When false,
+    /// the tasks are treated as regression: the configured loss is applied to the adapted model's own output, and
+    /// Predict returns that output, even when the targets happen to be whole numbers (counts, ratings).
+    /// </para>
+    /// <para>
+    /// <b>For Beginners:</b> Leave this on for "which class is this?" tasks. Turn it off when the model predicts
+    /// numbers, so integer targets such as counts are not mistaken for class labels.
+    /// </para>
+    /// </remarks>
+    public bool UseClassMeanHead { get; set; } = true;
+
+    /// <summary>
     /// Gets or sets the number of attention heads when using attention.
     /// </summary>
     /// <value>Default: 4.</value>
@@ -340,6 +359,7 @@ public class CNAPOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOptions
             EncoderLayers = EncoderLayers,
             AdaptationNetworkLayers = AdaptationNetworkLayers,
             UseAttention = UseAttention,
+            UseClassMeanHead = UseClassMeanHead,
             NumAttentionHeads = NumAttentionHeads,
             DropoutRate = DropoutRate,
             NormalizeFastWeights = NormalizeFastWeights,

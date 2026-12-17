@@ -189,8 +189,10 @@ internal sealed class SeedVrUpsample<T> : CausalVideoModule<T>
         _upscaleWeight = new LazyWeight<T>(new[] { ratio * channels, channels, 1, 1, 1 }, (tensor, _) =>
         {
             tensor.Fill(NumOps.Zero);
+            var span = tensor.AsWritableSpan();
+            var one = NumOps.One;
             for (int k = 0; k < ratio; k++)
-                for (int c = 0; c < channels; c++) tensor[(k * channels + c) * channels + c] = NumOps.One;
+                for (int c = 0; c < channels; c++) span[(k * channels + c) * channels + c] = one;
         });
         _upscaleBias = LazyWeight<T>.Constant(new[] { ratio * channels }, 0.0);
         _conv = new SeedVrCausalConv3d<T>(channels, channels, 3, 3);

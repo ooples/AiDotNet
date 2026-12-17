@@ -168,11 +168,70 @@ namespace AiDotNet.NeuralNetworks
         /// <summary>
         /// Encodes text into a normalized embedding vector using a task-specific instruction.
         /// </summary>
+        /// <remarks>
+        /// INSTRUCTOR (Su et al. 2023, sec. 2.1) encodes the instruction and the text as one sequence, so the instruction
+        /// conditions every text token through attention, but mean-pools only the text tokens: the instruction tokens
+        /// are masked out of the pooling. The two are tokenized separately, so the last instruction word and the first
+        /// text word cannot merge into one token. (This used to concatenate the two strings and pool every token.)
+        /// Both are tokenized without special tokens and placed in one copy of the tokenizer's template (for BERT,
+        /// <c>[CLS] instruction text [SEP]</c>); the template's positions are reserved before truncation, and only the
+        /// retained text tokens are pooled. When the sequence is too long, the text is truncated and the instruction kept,
+        /// leaving at least one text token.
+        /// </remarks>
         public Vector<T> EmbedWithInstruction(string text, string? instruction = null)
         {
             if (text is null) throw new ArgumentNullException(nameof(text));
-            string fullText = (instruction ?? _defaultInstruction) + text;
-            return base.Embed(fullText);
+            if (string.IsNullOrWhiteSpace(text))
+                return base.Embed(text);
+
+            var (prefix, suffix) = SpecialTokenTemplate();
+            var instructionIds = EncodeTokenIds(instruction ?? _defaultInstruction, addSpecialTokens: false);
+            var textIds = EncodeTokenIds(text, addSpecialTokens: false);
+            if (textIds.Count == 0) textIds.Add(0);
+
+            int budget = MaxTokens - prefix.Count - suffix.Count;
+            if (budget < 1)
+                throw new InvalidOperationException(
+                    $"MaxTokens ({MaxTokens}) cannot hold the tokenizer's {prefix.Count + suffix.Count} special tokens and one text token.");
+            int keepInstruction = Math.Min(instructionIds.Count, budget - 1);
+            int keepText = Math.Min(textIds.Count, budget - keepInstruction);
+            var ids = new List<int>(prefix.Count + keepInstruction + keepText + suffix.Count);
+            ids.AddRange(prefix);
+            ids.AddRange(instructionIds.Take(keepInstruction));
+            ids.AddRange(textIds.Take(keepText));
+            ids.AddRange(suffix);
+            return EmbedTokenIds(ids, prefix.Count + keepInstruction, keepText);
+        }
+
+        private (List<int> Prefix, List<int> Suffix)? _template;
+
+        /// <summary>
+        /// The ids the tokenizer's special-token template puts before and after the content, learned from the tokenizer
+        /// itself: a probe encoded with and without special tokens shows where the content sits. A template that does
+        /// not keep the content intact (none of the bundled tokenizers) is treated as a prefix.
+        /// </summary>
+        private (List<int> Prefix, List<int> Suffix) SpecialTokenTemplate()
+        {
+            if (_template is { } cached) return cached;
+            var empty = EncodeTokenIds(string.Empty, addSpecialTokens: true);
+            const string Probe = "a";
+            var content = EncodeTokenIds(Probe, addSpecialTokens: false);
+            var wrapped = EncodeTokenIds(Probe, addSpecialTokens: true);
+            (List<int> Prefix, List<int> Suffix) template = (empty, new List<int>());
+            if (content.Count > 0 && wrapped.Count == content.Count + empty.Count)
+            {
+                for (int p = 0; p <= empty.Count; p++)
+                {
+                    if (wrapped.Skip(p).Take(content.Count).SequenceEqual(content))
+                    {
+                        template = (wrapped.Take(p).ToList(), wrapped.Skip(p + content.Count).ToList());
+                        break;
+                    }
+                }
+            }
+
+            _template = template;
+            return template;
         }
 
         /// <inheritdoc/>

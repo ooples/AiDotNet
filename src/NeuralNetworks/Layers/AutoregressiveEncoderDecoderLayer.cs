@@ -93,7 +93,49 @@ public abstract class AutoregressiveEncoderDecoderLayer<T> : LayerBase<T>
         if (encoderMemory is null) throw new ArgumentNullException(nameof(encoderMemory));
         if (decoderIds is null) throw new ArgumentNullException(nameof(decoderIds));
 
-        var current = _decoderEmbedding.Forward(decoderIds);
+        return DecodeEmbedded(encoderMemory, _decoderEmbedding.Forward(decoderIds));
+    }
+
+    /// <summary>
+    /// Runs the decoder branch on several parallel token streams, such as the K codebooks of a neural audio codec.
+    /// </summary>
+    /// <remarks>
+    /// Stream s's ids index the shared decoder embedding table at offset s · <paramref name="streamVocabularySize"/>,
+    /// and the streams' embeddings are summed at each step: the input of AudioCraft's LM (Copet et al. 2023, Kreuk et
+    /// al. 2023), sum_k emb_k(codes_k). The decoder then runs on one [batch, length, dim] sequence, cross-attending to
+    /// <paramref name="encoderMemory"/>. Passing the [batch, streams, length] ids to <see cref="Decode"/> embedded them
+    /// to a rank-4 tensor that no attention layer accepts.
+    /// </remarks>
+    /// <param name="encoderMemory">The encoder output the decoder cross-attends to.</param>
+    /// <param name="streamIds">Token ids [batch, streams, length], each in [0, streamVocabularySize).</param>
+    /// <param name="streamVocabularySize">The vocabulary of one stream.</param>
+    internal Tensor<T> DecodeStreams(Tensor<T> encoderMemory, Tensor<T> streamIds, int streamVocabularySize)
+    {
+        if (encoderMemory is null) throw new ArgumentNullException(nameof(encoderMemory));
+        if (streamIds is null) throw new ArgumentNullException(nameof(streamIds));
+        if (streamIds.Rank != 3)
+            throw new ArgumentException("Stream ids must be [batch, streams, length].", nameof(streamIds));
+        int batch = streamIds.Shape[0], streams = streamIds.Shape[1], length = streamIds.Shape[2];
+        if (streamVocabularySize <= 0 || (long)streams * streamVocabularySize > _decoderVocabularySize)
+            throw new ArgumentOutOfRangeException(nameof(streamVocabularySize),
+                $"{streams} streams of {streamVocabularySize} ids do not fit the decoder vocabulary of {_decoderVocabularySize}.");
+
+        var offsets = new int[batch * streams * length];
+        for (int b = 0; b < batch; b++)
+            for (int stream = 0; stream < streams; stream++)
+                offsets.AsSpan((b * streams + stream) * length, length).Fill(stream * streamVocabularySize);
+        var ids = Engine.TensorAdd(streamIds, new Tensor<int>(offsets, [batch, streams, length]).Cast<T>());
+
+        var embedded = _decoderEmbedding.Forward(Engine.Reshape(ids, [batch, streams * length]));
+        int dim = embedded.Shape[embedded.Rank - 1];
+        var summed = Engine.ReduceSum(Engine.Reshape(embedded, [batch, streams, length, dim]), [1], keepDims: false);
+        return DecodeEmbedded(encoderMemory, summed);
+    }
+
+    /// <summary>Runs the decoder layers and the output head on already-embedded decoder inputs.</summary>
+    internal Tensor<T> DecodeEmbedded(Tensor<T> encoderMemory, Tensor<T> embedded)
+    {
+        var current = embedded;
         foreach (var layer in _decoderLayers)
         {
             current = layer is TransformerDecoderLayer<T> decoder

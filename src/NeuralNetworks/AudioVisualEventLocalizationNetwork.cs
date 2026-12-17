@@ -108,7 +108,7 @@ public partial class AudioVisualEventLocalizationNetwork<T> : MultimodalModelLay
 
     // Audio front-end. The mel transform holds no trainable parameters (its filterbank is fixed),
     // so it is NOT part of Layers; the VGGish embedding IS trainable and is registered there.
-    private readonly AiDotNet.Diffusion.Audio.MelSpectrogram<T> _audioFrontEnd;
+    private readonly VGGishLogMelSpectrogram<T> _audioFrontEnd;
     private readonly int _audioEmbeddingFullyConnectedWidth;
     private readonly int _audioEmbeddingSize;
     private VGGishAudioEmbedding<T> _audioEmbedding;
@@ -204,14 +204,9 @@ public partial class AudioVisualEventLocalizationNetwork<T> : MultimodalModelLay
         // -- which had no FFT, no mel filterbank, no log, and, fatally, no time axis: it returned a
         // single rank-1 vector, so the attention encoder below had no sequence to attend over and
         // MultiHeadAttentionLayer rejected it outright.
-        _audioFrontEnd = new AiDotNet.Diffusion.Audio.MelSpectrogram<T>(
-            sampleRate: VGGishMelSpectrogramDefaults.SampleRate,
-            nMels: VGGishMelSpectrogramDefaults.MelBins,
-            nFft: VGGishMelSpectrogramDefaults.WindowLengthSamples,
-            hopLength: VGGishMelSpectrogramDefaults.HopLengthSamples,
-            fMin: VGGishMelSpectrogramDefaults.MinFrequencyHz,
-            fMax: VGGishMelSpectrogramDefaults.MaxFrequencyHz,
-            logOffset: VGGishMelSpectrogramDefaults.LogOffset);
+        // VGGish's own recipe (unpadded frames, 512-point FFT magnitude, HTK mel matrix), not the librosa-style
+        // MelSpectrogram, which on these settings took the power of centered 400-point frames.
+        _audioFrontEnd = new VGGishLogMelSpectrogram<T>();
 
         InitializeLayers();
     }
@@ -797,8 +792,22 @@ public partial class AudioVisualEventLocalizationNetwork<T> : MultimodalModelLay
         IEnumerable<Tensor<T>> frameSegment,
         IEnumerable<string> candidateLabels)
     {
-        var labelList = candidateLabels.ToList();
-        var result = new Dictionary<string, T>();
+        if (candidateLabels is null) throw new ArgumentNullException(nameof(candidateLabels));
+        var labelList = candidateLabels.Distinct().ToList();
+        if (labelList.Count == 0)
+            throw new ArgumentException("At least one candidate label is required.", nameof(candidateLabels));
+
+        // Each candidate is scored by its own category's logit: the head has one output per supported category, so
+        // the candidates are looked up by name rather than paired with the first outputs by position.
+        var categoryIndex = new int[labelList.Count];
+        for (int i = 0; i < labelList.Count; i++)
+        {
+            categoryIndex[i] = IndexOfCategory(labelList[i]);
+            if (categoryIndex[i] < 0)
+                throw new ArgumentException(
+                    $"'{labelList[i]}' is not one of this model's event categories ({string.Join(", ", _supportedCategories)}).",
+                    nameof(candidateLabels));
+        }
 
         var audioFeatures = EncodeAudio(audioSegment);
         var visualFeatures = EncodeVisual(frameSegment);
@@ -806,22 +815,16 @@ public partial class AudioVisualEventLocalizationNetwork<T> : MultimodalModelLay
 
         // Apply classification head
         var fusedTensor = Tensor<T>.FromVector(fusedFeatures);
-        var logits = _eventClassificationHead.Forward(fusedTensor);
-        var logitsData = logits.ToVector();
+        var logits = Engine.Reshape(_eventClassificationHead.Forward(fusedTensor), new[] { _supportedCategories.Count });
 
-        // Apply softmax
-        var probs = Softmax(logitsData);
+        // Softmax over the candidates' logits: a distribution over the labels asked about, summing to 1.
+        var candidateLogits = Engine.TensorIndexSelect(logits, new Tensor<int>(new[] { categoryIndex.Length }, new Vector<int>(categoryIndex)), 0);
+        var probs = Softmax(candidateLogits.ToVector()).ToArray();
 
-        // Map to labels
-        for (int i = 0; i < labelList.Count && i < probs.Length; i++)
+        var result = new Dictionary<string, T>();
+        for (int i = 0; i < labelList.Count; i++)
         {
             result[labelList[i]] = probs[i];
-        }
-
-        // Handle remaining labels
-        for (int i = probs.Length; i < labelList.Count; i++)
-        {
-            result[labelList[i]] = _numOps.Zero;
         }
 
         return result;
@@ -1199,18 +1202,25 @@ public partial class AudioVisualEventLocalizationNetwork<T> : MultimodalModelLay
         return (Tensor<T>.FromVector(segmentAudioVector), segmentFrames);
     }
 
+    /// <summary>
+    /// Cross-modal attention over the two modality tokens: the audio and visual embeddings are stacked as a
+    /// [2, dim] sequence (one token per modality), attended by the cross-modal layers so each token mixes in the
+    /// other, and returned flattened as [audio token, visual token]. The concatenation used to be handed to the
+    /// attention layers as one rank-1 tensor, which they reject, so every fused method threw.
+    /// </summary>
     private Vector<T> FuseFeatures(Vector<T> audioFeatures, Vector<T> visualFeatures)
     {
-        // Concatenate features
-        int totalLength = audioFeatures.Length + visualFeatures.Length;
-        var fused = new Vector<T>(totalLength);
-        var fusedSpan = fused.AsWritableSpan();
-        audioFeatures.AsSpan().CopyTo(fusedSpan);
-        visualFeatures.AsSpan().CopyTo(fusedSpan.Slice(audioFeatures.Length));
+        if (audioFeatures.Length != visualFeatures.Length)
+            throw new InvalidOperationException(
+                $"Audio ({audioFeatures.Length}) and visual ({visualFeatures.Length}) embeddings must have the same width.");
 
-        // Apply cross-modal attention
-        var fusedTensor = Tensor<T>.FromVector(fused);
-        var attended = fusedTensor;
+        var engine = Engine;
+        int dim = audioFeatures.Length;
+        var attended = engine.TensorConcatenate(new[]
+        {
+            engine.Reshape(Tensor<T>.FromVector(audioFeatures), new[] { 1, dim }),
+            engine.Reshape(Tensor<T>.FromVector(visualFeatures), new[] { 1, dim }),
+        }, 0);
         foreach (var layer in _crossModalAttentionLayers)
         {
             attended = layer.Forward(attended);
@@ -1343,6 +1353,16 @@ public partial class AudioVisualEventLocalizationNetwork<T> : MultimodalModelLay
             ? Engine.TensorSum(new Tensor<T>(scores.Skip(start).Take(end - start).ToArray(), new[] { end - start }))
             : _numOps.Zero;
         return _numOps.Divide(sum, _numOps.FromDouble(end - start));
+    }
+
+    private int IndexOfCategory(string label)
+    {
+        for (int i = 0; i < _supportedCategories.Count; i++)
+        {
+            if (string.Equals(_supportedCategories[i], label, StringComparison.Ordinal)) return i;
+        }
+
+        return -1;
     }
 
     private Vector<T> Softmax(Vector<T> logits)

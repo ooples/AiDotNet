@@ -296,24 +296,14 @@ public partial class ExtendedLSTMLayer<T> : LayerBase<T>, IShapeContract
         var inputLogits = Project(_inputGateWeights, _inputGateBias);
         var forget = Engine.Sigmoid(Project(_forgetGateWeights, _forgetGateBias));
         var outputGate = Engine.Sigmoid(Project(_outputGateWeights, _outputGateBias));
-        var logInput = HeadGate(inputLogits);
-        var logForget = Engine.TensorLog(Engine.TensorMax(HeadGate(forget),
-            Tensor<T>.CreateDefault(new[] { batchSize, seqLen, _numHeads }, NumOps.FromDouble(1e-30))));
-        var m = Tensor<T>.CreateDefault(new[] { batchSize, 1, _numHeads }, NumOps.FromDouble(-1e30));
-        var inputScales = new Tensor<T>[seqLen]; var forgetScales = new Tensor<T>[seqLen];
-        for (int t = 0; t < seqLen; t++)
-        {
-            var li = Engine.TensorNarrow(logInput, 1, t, 1);
-            var carry = Engine.TensorAdd(Engine.TensorNarrow(logForget, 1, t, 1), m);
-            var next = Engine.TensorMax(carry, li);
-            inputScales[t] = Engine.TensorExp(Engine.TensorSubtract(li, next));
-            forgetScales[t] = Engine.TensorExp(Engine.TensorSubtract(carry, next));
-            m = next;
-        }
-        // Only the scalar stabilizer is sequential here; the matrix recurrence and its BPTT
-        // are one shared engine operation. The scan applies the original 1/sqrt(headDim) key scale.
-        var hidden = Engine.XLstmScanForward(q, k, v, Engine.TensorConcatenate(inputScales, 1),
-            Engine.TensorConcatenate(forgetScales, 1), HeadGate(outputGate), _numHeads);
+        // The engine's scan is the mLSTM in its UNSTABILIZED form (Beck et al. 2024, eq. 19-21):
+        // C_t = f_t C_{t-1} + i_t v_t k_t', n_t = f_t n_{t-1} + i_t k_t, h_t = o_t C_t q_t / max(|n_t' q_t|, 1),
+        // with i_t = exp(input logit) (overflow-clamped) and f_t = sigmoid(forget logit). This layer used to feed it
+        // gates rescaled by a running stabilizer m_t, i.e. states scaled by exp(-m_t), which leaves the ratio C q / n q
+        // unchanged but turns the lower bound into max(|n q|, exp(m_t)): the output depended on the stabilizer. The
+        // official kernels bound the stabilized states at exp(-m_t), which is the same as bounding these at 1.
+        var hidden = Engine.XLstmScanForward(q, k, v, Engine.TensorExp(HeadGate(inputLogits)),
+            HeadGate(forget), HeadGate(outputGate), _numHeads);
         var output = Engine.Reshape(Engine.TensorAdd(Engine.TensorMatMul(
             Engine.Reshape(hidden, new[] { batchSize * seqLen, modelDim }), _outputProjectionWeights),
             Engine.Reshape(_outputProjectionBias, new[] { 1, modelDim })), new[] { batchSize, seqLen, modelDim });

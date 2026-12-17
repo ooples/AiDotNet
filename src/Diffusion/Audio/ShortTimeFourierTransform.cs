@@ -201,11 +201,19 @@ public partial class ShortTimeFourierTransform<T>
         // buffers outlive step-arena resets.
         using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        var window = windowFunction ?? new HanningWindow<T>();
-        var windowVector = window.Create(_windowLength);
-
-        // Convert Vector<T> to T[]
-        _window = windowVector.AsSpan().Slice(0, _windowLength).ToArray();
+        // The default is the PERIODIC Hann window, 0.5 (1 - cos(2 pi n / N)), the spectral-analysis window of
+        // librosa, torch.stft (torch.hann_window) and scipy.signal.stft: the symmetric window of length N + 1 with
+        // its last sample dropped. HanningWindow alone is the symmetric (N - 1 denominator) filter-design form.
+        if (windowFunction is null)
+        {
+            _window = _windowLength == 1
+                ? new[] { NumOps.One }
+                : new HanningWindow<T>().Create(_windowLength + 1).AsSpan().Slice(0, _windowLength).ToArray();
+        }
+        else
+        {
+            _window = windowFunction.Create(_windowLength).AsSpan().Slice(0, _windowLength).ToArray();
+        }
 
         // Pad window to nFft if shorter
         if (_windowLength < nFft)
@@ -607,7 +615,8 @@ public partial class ShortTimeFourierTransform<T>
                 {
                     sourceIdx = _padMode switch
                     {
-                        PaddingMode.Reflect => ReflectIndex(pad - 1 - pos, length),
+                        // True reflection, x[pad - pos] (numpy 'reflect'), without repeating x[0].
+                        PaddingMode.Reflect => ReflectIndex(sourceIdx, length),
                         PaddingMode.Replicate => 0,
                         _ => -1
                     };
@@ -770,7 +779,9 @@ public partial class ShortTimeFourierTransform<T>
         {
             int sourceIdx = mode switch
             {
-                PaddingMode.Reflect => ReflectIndex(padBefore - 1 - i, signal.Length),
+                // x[padBefore - i]: x[P], ..., x[1] ahead of x[0], numpy.pad(mode='reflect') and librosa/torch.stft's
+                // reflect padding. padBefore - 1 - i repeated the edge sample (numpy's 'symmetric' mode).
+                PaddingMode.Reflect => ReflectIndex(padBefore - i, signal.Length),
                 PaddingMode.Replicate => 0,
                 PaddingMode.Zero => -1,
                 _ => -1
@@ -866,7 +877,8 @@ public partial class ShortTimeFourierTransform<T>
 public enum PaddingMode
 {
     /// <summary>
-    /// Reflect padding: abcde -> edcba|abcde|edcba
+    /// Reflect padding (numpy.pad mode='reflect', librosa and torch.stft): abcde -> dcb|abcde|dcb. The edge sample is
+    /// not repeated.
     /// </summary>
     Reflect,
 

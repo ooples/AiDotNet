@@ -801,8 +801,24 @@ public partial class MultilayerPerceptronRegression<T> : NonLinearRegressionBase
 
         X = StandardizeFeatures(X);
 
-        // First network output for every row
-        Vector<T> outputs = Vector<T>.Concatenate(X.GetRows().Select(row => ForwardPass(row).GetSubVector(0, 1)).ToList());
+        // First network output for every row. With element-wise activations the whole batch goes through one matrix
+        // product per layer (a per-row matrix-vector loop made Predict hundreds of times slower than one batched
+        // product); a vector activation such as softmax must see one row at a time.
+        Vector<T> outputs;
+        if (ActivationsBatchElementwise())
+        {
+            Matrix<T> activation = X;
+            for (int i = 0; i < _weights.Count; i++)
+            {
+                activation = ActivateBatch(RegressionEngineOps2.DenseForward(activation, _weights[i], _biases[i]), i == _weights.Count - 1);
+            }
+
+            outputs = activation.GetColumn(0);
+        }
+        else
+        {
+            outputs = Vector<T>.Concatenate(X.GetRows().Select(row => ForwardPass(row).GetSubVector(0, 1)).ToList());
+        }
 
         // Undo the standardization applied to the response during training, so the caller gets
         // an answer in the units they supplied.

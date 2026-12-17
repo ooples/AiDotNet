@@ -182,7 +182,8 @@ public partial class YOLOv9Backbone<T> : NeuralNetworkBase<T>, IDetectionBackbon
     /// <summary>Creates the backbone for a model size (Nano = t, Small = s, Medium = m, Large = c, XLarge = e).</summary>
     /// <param name="options">Model size and input channels; defaults to Nano over three channels.</param>
     public YOLOv9Backbone(YoloBackboneOptions? options = null)
-        : base(DetectionBackboneArchitecture<T>.Create(YoloBackboneOptions.OrDefault(options).InChannels),
+        : base(DetectionBackboneArchitecture<T>.Create(YoloBackboneOptions.OrDefault(options).InChannels,
+                  YoloBackboneOptions.OrDefault(options).Seed),
               new MeanSquaredErrorLoss<T>())
     {
         var resolved = YoloBackboneOptions.OrDefault(options);

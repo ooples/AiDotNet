@@ -38,6 +38,19 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// <para>
 /// <b>Reference:</b> Ke et al., "Segment Anything in High Quality", NeurIPS 2023.
 /// </para>
+/// <para>
+/// <b>Implementation status:</b> this class does not build the architecture described above. This note describes its
+/// default native layers; layers supplied through <c>Architecture.Layers</c>, or an ONNX model, run in their place
+/// and are whatever the caller provides. The default layers are the library's shared convolutional segmentation
+/// baseline: strided convolution stages with normalization and
+/// ReLU, followed by a small convolutional head that predicts per-pixel class logits. Several segmentation
+/// classes use this same network, so it trains and predicts as a dense segmentation CNN but has none of this
+/// paper's specific components (such as transformer attention, mask queries, state-space blocks or prompt
+/// encoders), its receptive field is bounded by its convolutions, and the paper's published checkpoints do not
+/// load into it. In native mode, prompts re-weight the encoder features before the shared convolutional
+/// decoder; in ONNX mode no decoder layers run, so the prompt re-weights the model's output instead. There is no
+/// prompt encoder or two-way mask decoder.
+/// </para>
 /// </remarks>
 /// <example>
 /// <code>

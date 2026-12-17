@@ -299,7 +299,8 @@ public partial class VRT<T> : VideoSuperResolutionBase<T>
     /// <summary>
     /// Restores a video frame using the VRT model.
     /// </summary>
-    /// <param name="input">Input video frame(s) tensor [B, C, H, W] or [C, H, W].</param>
+    /// <param name="input">A clip <c>[T, C, H, W]</c>, a batch of clips <c>[B, T, C, H, W]</c>, or one frame
+    /// <c>[C, H, W]</c>. Frames of a clip attend to each other; the output keeps the input's layout.</param>
     /// <returns>Restored video frame tensor.</returns>
     /// <remarks>
     /// <para>
@@ -361,14 +362,85 @@ public partial class VRT<T> : VideoSuperResolutionBase<T>
     /// <summary>
     /// Performs a forward pass through the network.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// VRT's defining operation is temporal mutual self-attention: features of each frame attend to the other frames
+    /// of the clip (Liang et al. 2022, Sec. 3.2). The conv stack here approximates the spatial part of each block; after
+    /// every residual block the frames of each clip exchange information through a parameter-free per-pixel
+    /// attention across time (<see cref="TemporalMix"/>), so an output frame depends on its neighbors. Before this,
+    /// every frame was restored independently and a <c>[B, T, C, H, W]</c> clip threw.
+    /// </para>
+    /// </remarks>
     protected override Tensor<T> Forward(Tensor<T> input)
     {
-        var result = input;
+        if (input is null) throw new ArgumentNullException(nameof(input));
+
+        int clips, frames;
+        Tensor<T> result;
+        switch (input.Rank)
+        {
+            case 3:
+                clips = 1; frames = 1;
+                result = Engine.Reshape(input, new[] { 1, input.Shape[0], input.Shape[1], input.Shape[2] });
+                break;
+            case 4:
+                clips = 1; frames = input.Shape[0];
+                result = input;
+                break;
+            case 5:
+                clips = input.Shape[0]; frames = input.Shape[1];
+                result = Engine.Reshape(input, new[] { clips * frames, input.Shape[2], input.Shape[3], input.Shape[4] });
+                break;
+            default:
+                throw new ArgumentException(
+                    $"VRT expects [C, H, W], [T, C, H, W] or [B, T, C, H, W]; got rank {input.Rank}.", nameof(input));
+        }
+
         foreach (var layer in Layers)
         {
             result = layer.Forward(result);
+            if (frames > 1 && layer is ResidualLayer<T>)
+                result = TemporalMix(result, clips, frames);
         }
-        return result;
+
+        return input.Rank switch
+        {
+            3 => Engine.Reshape(result, new[] { result.Shape[1], result.Shape[2], result.Shape[3] }),
+            5 => Engine.Reshape(result, new[] { clips, frames, result.Shape[1], result.Shape[2], result.Shape[3] }),
+            _ => result,
+        };
+    }
+
+    /// <summary>
+    /// Residual per-pixel attention across the frames of each clip: at every spatial position the <c>T</c> frame
+    /// features (<c>C</c> channels each) are queries, keys and values of one softmax attention with scale
+    /// <c>1 / sqrt(C)</c>, and the attended features are added back. <paramref name="features"/> is
+    /// <c>[clips * frames, C, H, W]</c>.
+    /// </summary>
+    internal Tensor<T> TemporalMix(Tensor<T> features, int clips, int frames)
+    {
+        int c = features.Shape[1], h = features.Shape[2], w = features.Shape[3];
+        var tokens = Engine.Reshape(
+            Engine.TensorPermute(Engine.Reshape(features, new[] { clips, frames, c, h * w }), new[] { 0, 3, 1, 2 }),
+            new[] { clips * h * w, frames, c });
+        var attended = AiDotNet.ComputerVision.CvTensorOps<T>.MultiHeadAttention(
+            tokens, tokens, tokens, 1, 1.0 / Math.Sqrt(c));
+        var back = Engine.Reshape(
+            Engine.TensorPermute(Engine.Reshape(attended, new[] { clips, h * w, frames, c }), new[] { 0, 2, 3, 1 }),
+            new[] { clips * frames, c, h, w });
+        return Engine.TensorAdd(features, back);
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The native path runs this model's own graph rather than the base layer walk, so it records the outside-step
+    /// read itself, exactly as the base method does before its forward.
+    /// </remarks>
+    public override Tensor<T> ForwardForTraining(Tensor<T> input)
+    {
+        if (!_useNativeMode) return base.ForwardForTraining(input);
+        MarkTrainingForwardOutsideOwnStep();
+        return Forward(input);
     }
 
     /// <summary>
@@ -489,7 +561,7 @@ public partial class VRT<T> : VideoSuperResolutionBase<T>
     /// <inheritdoc/>
     public override Tensor<T> Upscale(Tensor<T> lowResFrames)
     {
-        return Forward(lowResFrames);
+        return Restore(lowResFrames);
     }
 
     /// <inheritdoc/>
