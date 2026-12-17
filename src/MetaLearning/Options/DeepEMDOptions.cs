@@ -100,46 +100,6 @@ public class DeepEMDOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOpti
     #region DeepEMD-Specific Properties
 
     /// <summary>
-    /// Gets or sets the number of local features (nodes) per example for EMD computation.
-    /// </summary>
-    /// <value>Default is 25 (5x5 spatial grid).</value>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> How many "parts" to split each example into
-    /// before computing the optimal transport distance. More parts = finer-grained
-    /// comparison but more computation. 25 (5x5 grid) is a good default.
-    /// </para>
-    /// </remarks>
-    public int NumNodes { get; set; } = 25;
-
-    /// <summary>
-    /// Gets or sets the number of Sinkhorn iterations for approximate EMD.
-    /// </summary>
-    /// <value>Default is 10.</value>
-    /// <remarks>
-    /// <para>
-    /// EMD is computed approximately using the Sinkhorn algorithm (entropic regularization).
-    /// More iterations = more accurate approximation but slower computation.
-    /// </para>
-    /// <para><b>For Beginners:</b> The Sinkhorn algorithm is an efficient way to compute
-    /// Earth Mover's Distance. More iterations means a more accurate answer but takes longer.
-    /// 10 iterations is usually enough for good results.
-    /// </para>
-    /// </remarks>
-    public int SinkhornIterations { get; set; } = 10;
-
-    /// <summary>
-    /// Gets or sets the regularization parameter for Sinkhorn algorithm.
-    /// </summary>
-    /// <value>Default is 0.01.</value>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Controls the smoothness of the optimal transport plan.
-    /// Smaller values = closer to exact EMD but potentially unstable.
-    /// Larger values = smoother approximation but less precise.
-    /// </para>
-    /// </remarks>
-    public double SinkhornRegularization { get; set; } = 0.01;
-
-    /// <summary>
     /// Gets or sets the temperature for the EMD-based classification logits.
     /// </summary>
     /// <value>Default is 12.5.</value>
@@ -163,6 +123,32 @@ public class DeepEMDOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOpti
     /// </para>
     /// </remarks>
     public string EMDMode { get; set; } = "fcn";
+
+    /// <summary>
+    /// Gets or sets the number of Sinkhorn iterations for approximate EMD.
+    /// </summary>
+    /// <value>Default is 10.</value>
+    /// <remarks>
+    /// <para>
+    /// The optimal flow between two sets of local features is computed approximately with the Sinkhorn algorithm
+    /// (entropic regularization, in the log domain). More iterations give a more accurate flow but take longer.
+    /// </para>
+    /// <para><b>For Beginners:</b> The Sinkhorn algorithm is an efficient way to compute Earth Mover's Distance. More
+    /// iterations means a more accurate answer but takes longer. 10 iterations is usually enough for good results.
+    /// </para>
+    /// </remarks>
+    public int SinkhornIterations { get; set; } = 10;
+
+    /// <summary>
+    /// Gets or sets the entropic regularization of the Sinkhorn algorithm.
+    /// </summary>
+    /// <value>Default is 0.01.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Controls the smoothness of the optimal transport plan. Smaller values are closer to
+    /// the exact EMD; larger values give a smoother approximation.
+    /// </para>
+    /// </remarks>
+    public double SinkhornRegularization { get; set; } = 0.01;
 
     #endregion
 
@@ -189,7 +175,6 @@ public class DeepEMDOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOpti
                OuterLearningRate > 0 &&
                MetaBatchSize > 0 &&
                NumMetaIterations > 0 &&
-               NumNodes > 0 &&
                SinkhornIterations > 0 &&
                SinkhornRegularization > 0;
     }
@@ -207,9 +192,8 @@ public class DeepEMDOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOpti
             RandomSeed = RandomSeed, EvaluationTasks = EvaluationTasks,
             EvaluationFrequency = EvaluationFrequency, EnableCheckpointing = EnableCheckpointing,
             CheckpointFrequency = CheckpointFrequency, UseFirstOrder = UseFirstOrder,
-            NumNodes = NumNodes, SinkhornIterations = SinkhornIterations,
-            SinkhornRegularization = SinkhornRegularization,
-            Temperature = Temperature, EMDMode = EMDMode
+            Temperature = Temperature, EMDMode = EMDMode,
+            SinkhornIterations = SinkhornIterations, SinkhornRegularization = SinkhornRegularization
         };
     }
 
