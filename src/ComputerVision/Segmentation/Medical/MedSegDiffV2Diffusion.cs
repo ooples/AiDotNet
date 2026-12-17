@@ -259,6 +259,7 @@ internal sealed class MedSegDiffV2Diffusion<T> : ILayerAliasOwner<T>
     /// The training objective over a fixed quadrature: <paramref name="points"/> evenly spaced timesteps, each with noise
     /// drawn from a fixed seed, averaged. Two calls with the same parameters return the same value.
     /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("One scalar loss read per sampled timestep (eight by default), not per element.")]
     internal double DeterministicObjective(Tensor<T> image, Tensor<T> mask, ILossFunction<T> noiseLoss, int points = 8)
     {
         if (image is null) throw new ArgumentNullException(nameof(image));

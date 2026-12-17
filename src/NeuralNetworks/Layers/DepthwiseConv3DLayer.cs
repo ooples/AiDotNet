@@ -24,7 +24,7 @@ namespace AiDotNet.NeuralNetworks.Layers;
 [TensorLayout(TensorAxis.Batch, TensorAxis.Channels, TensorAxis.Depth, TensorAxis.Height, TensorAxis.Width,
     Direction = TensorLayoutDirection.Output)]
 [AutoParameters]
-internal sealed partial class DepthwiseConv3DLayer<T> : LayerBase<T>
+internal sealed partial class DepthwiseConv3DLayer<T> : LayerBase<T>, IShapeContract
 {
     private readonly int _channels;
     private readonly int _kernelSize;
@@ -39,7 +39,7 @@ internal sealed partial class DepthwiseConv3DLayer<T> : LayerBase<T>
     /// <param name="kernelSize">Kernel side (odd).</param>
     /// <param name="stride">1, or 2 to halve every side.</param>
     internal DepthwiseConv3DLayer(int channels, int kernelSize, int stride = 1)
-        : base(new[] { channels, -1, -1, -1 }, new[] { channels, -1, -1, -1 }, new IdentityActivation<T>())
+        : base(new[] { channels, -1, -1, -1 }, new[] { channels, -1, -1, -1 }, (IActivationFunction<T>)new IdentityActivation<T>())
     {
         if (channels <= 0) throw new ArgumentOutOfRangeException(nameof(channels));
         if (kernelSize <= 0 || kernelSize % 2 == 0) throw new ArgumentOutOfRangeException(nameof(kernelSize), "The kernel side must be odd.");
@@ -59,6 +59,18 @@ internal sealed partial class DepthwiseConv3DLayer<T> : LayerBase<T>
         ResolveShapes(new[] { channels, kernelSize, kernelSize, kernelSize },
             new[] { channels, LayerShape.Dynamic, LayerShape.Dynamic, LayerShape.Dynamic });
     }
+
+    /// <inheritdoc/>
+    /// <remarks>Batched volumes <c>[B, C, D, H, W]</c>: the channels are kept and each side is the convolution window's
+    /// <c>floor((n + 2p − k) / s) + 1</c>.</remarks>
+    public IReadOnlyList<OutputAxisContract>? OutputAxesFor(int inputRank) => inputRank != 5 ? null : new[]
+    {
+        new OutputAxisContract(TensorAxis.Batch, AxisRelation.Same(TensorAxis.Batch)),
+        new OutputAxisContract(TensorAxis.Channels, AxisRelation.Fixed(_channels)),
+        new OutputAxisContract(TensorAxis.Depth, AxisRelation.Window(TensorAxis.Depth, _kernelSize, _stride, _padding)),
+        new OutputAxisContract(TensorAxis.Height, AxisRelation.Window(TensorAxis.Height, _kernelSize, _stride, _padding)),
+        new OutputAxisContract(TensorAxis.Width, AxisRelation.Window(TensorAxis.Width, _kernelSize, _stride, _padding)),
+    };
 
     /// <inheritdoc/>
     public override bool SupportsTraining => true;

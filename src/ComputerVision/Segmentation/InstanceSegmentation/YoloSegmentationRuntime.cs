@@ -89,6 +89,7 @@ internal sealed class YoloSegmentationRuntime<T> : ILayerAliasOwner<T>
     /// by class-aware NMS at <paramref name="iou"/> (or, for the end-to-end YOLO26 head, by its top-k), each with the
     /// mask <c>sigmoid(coefficients · prototypes) &gt; 0.5</c> upsampled bilinearly to the image and cropped to the box.
     /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("One score conversion per kept detection candidate (at most the NMS candidate cap), not per tensor element; the head's tensors are read through spans.")]
     internal InstanceSegmentationResult<T> DetectInstances(Tensor<T> image, int maxInstances, double confidence, double iou)
     {
         var sw = System.Diagnostics.Stopwatch.StartNew();
@@ -203,6 +204,7 @@ internal sealed class YoloSegmentationRuntime<T> : ILayerAliasOwner<T>
     /// class's score at a pixel is the highest confidence among that class's instances whose mask covers it, 0 where none
     /// does.
     /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("One confidence conversion per detected instance, not per pixel; the masks are read as whole arrays.")]
     internal static Tensor<T> ClassScores(InstanceSegmentationResult<T> result, int classes)
     {
         if (result is null) throw new ArgumentNullException(nameof(result));

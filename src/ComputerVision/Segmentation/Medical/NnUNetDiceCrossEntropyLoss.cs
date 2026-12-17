@@ -89,6 +89,7 @@ internal sealed class NnUNetDiceCrossEntropyLoss<T> : LossFunctionBase<T>
     /// <summary>
     /// The deep-supervised loss of decoder outputs (batched, full resolution first) against the full-resolution target.
     /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("One weight conversion per decoder output (a handful of deep-supervision scales), not per element.")]
     internal Tensor<T> DeepSupervised(IReadOnlyList<Tensor<T>> outputs, Tensor<T> target)
     {
         if (outputs is null || outputs.Count == 0) throw new ArgumentException("At least one output is needed.", nameof(outputs));

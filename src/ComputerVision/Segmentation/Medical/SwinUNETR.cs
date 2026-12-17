@@ -269,7 +269,7 @@ public partial class SwinUNETR<T> : Common.MedicalSegmentationBase<T>
     // Pads every spatial side at its end to a multiple of 32 (MONAI's network requires it) and crops the logits back.
     private Tensor<T> PaddedForward(Tensor<T> input)
     {
-        var shape = input.Shape.ToArray();
+        var shape = input._shape;
         var x = input;
         for (int a = 2; a < shape.Length; a++)
         {
