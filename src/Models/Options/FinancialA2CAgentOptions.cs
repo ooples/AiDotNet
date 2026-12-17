@@ -36,8 +36,15 @@ public class FinancialA2CAgentOptions<T> : TradingAgentOptions<T>
     /// <b>For Beginners:</b> A2C benefits from running multiple simulations at once.
     /// More environments = faster training but more memory usage.
     /// </para>
+    /// <para>
+    /// With more than one environment the caller must store transitions round-robin (environment 0, 1, ...,
+    /// then 0 again), and each update consumes <c>NSteps * NumEnvironments</c> transitions. The default is 1: the
+    /// library's own drivers (<c>TradingEnvironment</c>, <c>PortfolioAgentTraining</c>) feed one sequential
+    /// stream, and the former default of 4 split that single stream into four fake interleaved ones, chaining
+    /// step 0's n-step return through steps 4, 8, ... (#3004).
+    /// </para>
     /// </remarks>
-    public int NumEnvironments { get; set; } = 4;
+    public int NumEnvironments { get; set; } = 1;
 
     /// <summary>
     /// Number of steps between updates.

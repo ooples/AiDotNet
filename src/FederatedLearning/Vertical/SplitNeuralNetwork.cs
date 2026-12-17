@@ -245,7 +245,9 @@ public class SplitNeuralNetwork<T> : FederatedLearningComponentBase<T>, ISplitMo
         var gradB1 = VerticalEngineOps.SumOverBatch(gradHidden, batchSize, hiddenDim);
 
         // SGD update
-        double lr = learningRate / batchSize;
+        // The loss gradient is already that of the batch MEAN loss (2/n (pred - y)), so the step is lr * gradient;
+        // dividing by the batch size again made the effective rate lr / B.
+        double lr = learningRate;
         VerticalEngineOps.UpdateInPlace(_topWeights2, gradW2, lr);
         VerticalEngineOps.UpdateInPlace(_topBias2, gradB2, lr);
         VerticalEngineOps.UpdateInPlace(_topWeights1, gradW1, lr);

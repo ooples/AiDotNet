@@ -446,51 +446,68 @@ public partial class ChronosBolt<T> : TimeSeriesFoundationModelBase<T>
     #region IForecastingModel Implementation
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// One row per series: a context <c>[L]</c> gives <c>[H]</c> (or <c>[H * Q]</c> for <paramref name="quantiles"/>),
+    /// a batch <c>[B, L]</c> or <c>[B, L, 1]</c> gives <c>[B, H]</c> (or <c>[B, H * Q]</c>). The quantile layout is
+    /// horizon-major within a row (index <c>t * Q + q</c>). Values are in the input's scale: the forward inverts the
+    /// instance normalization of the context.
+    /// </remarks>
     protected override Tensor<T> ForecastCore(Tensor<T> historicalData, double[]? quantiles)
     {
+        if (historicalData is null) throw new ArgumentNullException(nameof(historicalData));
         var rawOutput = _useNativeMode ? ForwardNative(historicalData) : ForecastOnnx(historicalData);
 
-        // If no specific quantiles requested, return the median (middle quantile)
+        bool unbatched = historicalData.Rank == 1;
+        int batch = unbatched ? 1 : historicalData.Shape[0];
+        int perRow = _forecastHorizon * _numQuantiles;
+        if (rawOutput.Length != batch * perRow)
+            throw new InvalidOperationException(
+                $"ChronosBolt's quantile head produced {rawOutput.Length} values for {batch} series; expected {batch} x {_forecastHorizon} x {_numQuantiles}.");
+        var heads = Engine.Reshape(rawOutput.Contiguous(), new[] { batch, _forecastHorizon, _numQuantiles });
+
+        // The median is the middle of the model's quantile levels (0.5 for the default nine).
+        int[] picks;
         if (quantiles is null || quantiles.Length == 0)
         {
-            // Raw output is [horizon * numQuantiles]; extract median (middle index)
-            int medianIdx = _numQuantiles / 2;
-            var median = new Tensor<T>(new[] { _forecastHorizon });
-            for (int t = 0; t < _forecastHorizon && t * _numQuantiles + medianIdx < rawOutput.Length; t++)
-                median.Data.Span[t] = rawOutput[t * _numQuantiles + medianIdx];
-            return median;
+            picks = new[] { _numQuantiles / 2 };
+        }
+        else
+        {
+            // Map each requested level to the nearest model level; the levels are evenly spaced, k/(N+1).
+            picks = new int[quantiles.Length];
+            for (int q = 0; q < quantiles.Length; q++)
+            {
+                int bestIdx = 0;
+                double bestDist = double.MaxValue;
+                for (int k = 0; k < _numQuantiles; k++)
+                {
+                    double dist = Math.Abs((k + 1.0) / (_numQuantiles + 1.0) - quantiles[q]);
+                    if (dist < bestDist) { bestDist = dist; bestIdx = k; }
+                }
+                picks[q] = bestIdx;
+            }
         }
 
-        // Map requested quantile levels to nearest model quantile indices
-        // Model quantiles are evenly spaced: 1/(N+1), 2/(N+1), ..., N/(N+1)
-        var result = new Tensor<T>(new[] { _forecastHorizon * quantiles.Length });
-        for (int q = 0; q < quantiles.Length; q++)
-        {
-            // Find the closest model quantile index for the requested level
-            int bestIdx = 0;
-            double bestDist = double.MaxValue;
-            for (int k = 0; k < _numQuantiles; k++)
-            {
-                double modelQ = (k + 1.0) / (_numQuantiles + 1.0);
-                double dist = Math.Abs(modelQ - quantiles[q]);
-                if (dist < bestDist) { bestDist = dist; bestIdx = k; }
-            }
-            for (int t = 0; t < _forecastHorizon && t * _numQuantiles + bestIdx < rawOutput.Length; t++)
-                result.Data.Span[t * quantiles.Length + q] = rawOutput[t * _numQuantiles + bestIdx];
-        }
-        return result;
+        var slices = new Tensor<T>[picks.Length];
+        for (int q = 0; q < picks.Length; q++)
+            slices[q] = Engine.TensorSlice(heads, new[] { 0, 0, picks[q] }, new[] { batch, _forecastHorizon, 1 });
+        var selected = slices.Length == 1 ? slices[0] : Engine.TensorConcatenate(slices, 2);
+
+        int width = _forecastHorizon * picks.Length;
+        return Engine.Reshape(selected.Contiguous(), unbatched ? new[] { width } : new[] { batch, width });
     }
 
     /// <inheritdoc/>
     public override Tensor<T> AutoregressiveForecast(Tensor<T> input, int steps)
     {
-        // Chronos-Bolt is non-autoregressive — direct multi-step output, truncated to requested steps
+        // Chronos-Bolt is non-autoregressive: direct multi-step output, truncated to the requested steps per row.
         var fullForecast = Forecast(input, null);
-        if (steps >= fullForecast.Length) return fullForecast;
-
-        var result = new Tensor<T>(new[] { steps });
-        fullForecast.AsSpan().Slice(0, steps).CopyTo(result.Data.Span);
-        return result;
+        int horizon = fullForecast.Shape[fullForecast.Rank - 1];
+        if (steps >= horizon) return fullForecast;
+        if (steps < 1) throw new ArgumentOutOfRangeException(nameof(steps), "The number of steps must be positive.");
+        return fullForecast.Rank == 1
+            ? Engine.TensorSlice(fullForecast, new[] { 0 }, new[] { steps })
+            : Engine.TensorSlice(fullForecast, new[] { 0, 0 }, new[] { fullForecast.Shape[0], steps });
     }
 
     /// <inheritdoc/>
@@ -502,13 +519,58 @@ public partial class ChronosBolt<T> : TimeSeriesFoundationModelBase<T>
     }
 
     /// <inheritdoc/>
-    public override Tensor<T> ApplyInstanceNormalization(Tensor<T> input)
-        // RevIN forward (Kim et al. 2022), delegated to the shared tape-tracked helper. The previous
-        // hand-rolled version accumulated mean/variance with scalar NumOps arithmetic and wrote the
-        // output through result.Data.Span[...], which the autodiff tape cannot observe: the normalised
-        // tensor came back as a LEAF, so no gradient could flow through the normalisation. RevIN is a
-        // differentiable layer in the paper, not a preprocessing step.
-        => NormalizeInstanceOnTape(input, DefaultRevInEpsilon, out _, out _);
+    /// <remarks>Chronos-Bolt's own InstanceNorm; see <see cref="NormalizeContext"/>.</remarks>
+    public override Tensor<T> ApplyInstanceNormalization(Tensor<T> input) => NormalizeContext(input, out _, out _);
+
+    /// <summary>The floor Chronos-Bolt's InstanceNorm uses for a constant context (<c>|loc| + eps</c>).</summary>
+    private const double InstanceNormEpsilon = 1e-5;
+
+    /// <summary>
+    /// Chronos-Bolt's InstanceNorm (amazon-science/chronos-forecasting, <c>chronos_bolt.py</c>), per series:
+    /// <c>loc = mean(context)</c>, <c>scale = sqrt(mean((context - loc)^2))</c>, replaced by <c>|loc| + eps</c> where it
+    /// is zero, and the context mapped to <c>(context - loc) / scale</c>. The reference's NaN handling (nanmean) is not
+    /// reproduced: the context here carries no missing values.
+    /// </summary>
+    /// <param name="input">The context <c>[L]</c>, <c>[B, L]</c> or <c>[B, L, 1]</c>.</param>
+    /// <param name="loc">Receives the per-series location, <c>[B, 1]</c>.</param>
+    /// <param name="scale">Receives the per-series scale, <c>[B, 1]</c>.</param>
+    /// <returns>The normalized context in the input's shape, connected to the tape.</returns>
+    private Tensor<T> NormalizeContext(Tensor<T> input, out Tensor<T> loc, out Tensor<T> scale)
+    {
+        int batch = input.Rank > 1 ? input.Shape[0] : 1;
+        int length = batch > 0 ? input.Length / batch : 0;
+        if (length <= 0) throw new ArgumentException("ChronosBolt needs a non-empty context.", nameof(input));
+
+        var axis = new[] { 1 };
+        var flat = Engine.Reshape(input.Contiguous(), new[] { batch, length });
+        loc = Engine.ReduceMean(flat, axis, keepDims: true);
+        var centered = Engine.TensorSubtract(flat, loc);
+        var rms = Engine.TensorSqrt(Engine.ReduceMean(Engine.TensorMultiply(centered, centered), axis, keepDims: true));
+        scale = Engine.TensorWhere(
+            Engine.TensorEquals(rms, NumOps.Zero),
+            Engine.TensorAddScalar(Engine.TensorAbs(loc), NumOps.FromDouble(InstanceNormEpsilon)),
+            rms);
+        return Engine.Reshape(Engine.TensorDivide(centered, scale), input.Shape.ToArray());
+    }
+
+    /// <summary>
+    /// InstanceNorm's inverse, <c>x * scale + loc</c>, broadcast over every non-batch axis of the head's output
+    /// <c>[B, ...]</c>.
+    /// </summary>
+    private Tensor<T> DenormalizeOutput(Tensor<T> output, Tensor<T> loc, Tensor<T> scale)
+    {
+        int batch = loc.Shape[0];
+        if (output.Rank < 1 || output.Shape[0] != batch)
+            throw new InvalidOperationException(
+                $"ChronosBolt's output [{string.Join(", ", output.Shape.ToArray())}] has no batch axis of {batch} to de-normalize.");
+        var statShape = new int[output.Rank];
+        statShape[0] = batch;
+        for (int i = 1; i < statShape.Length; i++) statShape[i] = 1;
+        var shape = output.Shape.ToArray();
+        var scaleFull = Engine.TensorBroadcastTo(Engine.Reshape(scale, statShape), shape);
+        var locFull = Engine.TensorBroadcastTo(Engine.Reshape(loc, statShape), shape);
+        return Engine.TensorAdd(Engine.TensorMultiply(output.Contiguous(), scaleFull), locFull);
+    }
 
     /// <inheritdoc/>
     public override Dictionary<string, T> GetFinancialMetrics()
@@ -544,8 +606,15 @@ public partial class ChronosBolt<T> : TimeSeriesFoundationModelBase<T>
         // Dense(seed), N × TransformerDecoderLayer (+ dropout), Dense(head).
         // We dispatch them explicitly so the decoder can receive the encoder
         // output as its cross-attention key/value.
+        //
+        // As in the reference, the context is instance-normalized (NormalizeContext) and the head's
+        // quantiles are mapped back with x * scale + loc, so Predict, Forecast and the training forward all
+        // return values in the input's scale. Training therefore compares those de-normalized quantiles with
+        // the raw target. The reference instead normalizes the target with the context's loc/scale and takes
+        // the loss there; the two differ only by the per-series weight scale^2 (MSE), and keeping one output
+        // space for Predict and Train is what lets a model trained here be used through Predict unchanged.
 
-        var current = ApplyInstanceNormalization(input);
+        var current = NormalizeContext(input, out var loc, out var scale);
         bool addedBatchDim = false;
         if (current.Rank == 1) { current = current.Reshape(new[] { 1, current.Length }); addedBatchDim = true; }
 
@@ -568,6 +637,7 @@ public partial class ChronosBolt<T> : TimeSeriesFoundationModelBase<T>
             // Helper didn't emit a decoder (degenerate architecture) — fall
             // back to sequential.
             foreach (var layer in Layers) current = layer.Forward(current);
+            current = DenormalizeOutput(current, loc, scale);
             if (addedBatchDim && current.Rank == 2 && current.Shape[0] == 1)
                 current = Engine.Reshape(current, new[] { current.Shape[1] });
             return current;
@@ -625,6 +695,9 @@ public partial class ChronosBolt<T> : TimeSeriesFoundationModelBase<T>
             else
                 current = layer.Forward(current);
         }
+
+        // 7: back to the input's scale, per series.
+        current = DenormalizeOutput(current, loc, scale);
 
         // Drop the leading batch dim we added for a single unbatched series, for ANY output rank.
         // The quantile head emits [1, forecastHorizon, numQuantiles]; the caller (and the training
