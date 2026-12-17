@@ -16,18 +16,19 @@ internal static class StreamDiffVsrOps
     /// </summary>
     internal static Tensor<T> FlowWarp<T>(IEngine engine, Tensor<T> image, Tensor<T> flow)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
         int n = image.Shape[0], h = image.Shape[2], w = image.Shape[3];
-        var grid = new Tensor<T>(new[] { n, h, w, 2 });
+        var flowValues = ConversionsHelper.ToDoubles<T>(flow.ToArray());               // [n, 2, h, w]
+        var grid = new double[n * h * w * 2];
         for (int b = 0; b < n; b++)
             for (int y = 0; y < h; y++)
                 for (int x = 0; x < w; x++)
                 {
-                    double px = x + ops.ToDouble(flow[b, 0, y, x]), py = y + ops.ToDouble(flow[b, 1, y, x]);
-                    grid[b, y, x, 0] = ops.FromDouble(2.0 * px / Math.Max(w - 1, 1) - 1.0);
-                    grid[b, y, x, 1] = ops.FromDouble(2.0 * py / Math.Max(h - 1, 1) - 1.0);
+                    double px = x + flowValues[((b * 2) * h + y) * w + x], py = y + flowValues[((b * 2 + 1) * h + y) * w + x];
+                    int at = ((b * h + y) * w + x) * 2;
+                    grid[at] = 2.0 * px / Math.Max(w - 1, 1) - 1.0;
+                    grid[at + 1] = 2.0 * py / Math.Max(h - 1, 1) - 1.0;
                 }
-        return engine.GridSample(image, grid, GridSampleMode.Bilinear, GridSamplePadding.Zeros, false);
+        return engine.GridSample(image, new Tensor<T>(ConversionsHelper.FromDoubles<T>(grid), new[] { n, h, w, 2 }), GridSampleMode.Bilinear, GridSamplePadding.Zeros, false);
     }
 }
 
