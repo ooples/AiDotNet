@@ -211,7 +211,8 @@ internal static class SafetyTensorOps<T>
         if (length < frameSize) return (0, 0);
         int numFrames = (length - frameSize) / hop + 1;
         int maxLag = Math.Min(sampleRate / 50, frameSize / 2);
-        double pitched = 0, nonSilent = 0;
+        var audibleParts = new List<Tensor<T>>();
+        var pitchedParts = new List<Tensor<T>>();
         for (int first = 0; first < numFrames; first += batch)
         {
             int count = Math.Min(batch, numFrames - first);
@@ -220,11 +221,12 @@ internal static class SafetyTensorOps<T>
             var energy = Engine.TensorDivideScalar(
                 Engine.ReduceSum(Engine.TensorSquare(frames), new[] { 1 }, false), C(frameSize));
             var audible = Not(Lt(energy, 1e-8));
-            var hasPitch = Gt(AutocorrelationPitch(frames, sampleRate, maxLag), 0.0);
-            nonSilent += NumOps.ToDouble(Engine.TensorSum(audible));
-            pitched += NumOps.ToDouble(Engine.TensorSum(And(audible, hasPitch)));
+            audibleParts.Add(audible);
+            pitchedParts.Add(And(audible, Gt(AutocorrelationPitch(frames, sampleRate, maxLag), 0.0)));
         }
 
+        double nonSilent = NumOps.ToDouble(Engine.TensorSum(Engine.TensorConcatenate(audibleParts.ToArray(), 0)));
+        double pitched = NumOps.ToDouble(Engine.TensorSum(Engine.TensorConcatenate(pitchedParts.ToArray(), 0)));
         return ((int)Math.Round(pitched), (int)Math.Round(nonSilent));
     }
 
