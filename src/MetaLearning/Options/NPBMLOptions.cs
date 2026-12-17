@@ -75,15 +75,17 @@ public class NPBMLOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOption
     #endregion
 
     #region NPBML-Specific Properties
-    /// <summary>Gets or sets the latent dimension for the task representation.</summary>
+    /// <summary>Gets or sets the width of the task latent z (and of the set encoder's hidden layer).</summary>
     /// <value>Default is 64.</value>
     public int LatentDim { get; set; } = 64;
-    /// <summary>Gets or sets the number of samples for prediction averaging.</summary>
+    /// <summary>Gets or sets how many latent draws an adapted model averages its predictions over.</summary>
     /// <value>Default is 5.</value>
     public int NumSamples { get; set; } = 5;
-    /// <summary>Gets or sets the KL divergence weight.</summary>
-    /// <value>Default is 0.1.</value>
-    public double KLWeight { get; set; } = 0.1;
+    /// <summary>
+    /// Gets or sets the weight of KL(q(z | context and targets) || q(z | context)) in the training loss.
+    /// </summary>
+    /// <value>Default is 1.0, the evidence lower bound of Neural Processes (Garnelo et al. 2018).</value>
+    public double KLWeight { get; set; } = 1.0;
     #endregion
 
     #region Constructors
