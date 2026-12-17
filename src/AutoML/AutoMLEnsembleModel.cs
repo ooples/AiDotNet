@@ -143,15 +143,41 @@ public sealed partial class AutoMLEnsembleModel<T> : ModelBase<T, Matrix<T>, Vec
             throw new InvalidOperationException("Ensemble has no members.");
         }
 
-        var predictions = Members.Select(m => m.Predict(input)).ToList();
+        return CombinePredictions(Members.Select(m => m.Predict(input)).ToList());
+    }
+
+    /// <summary>
+    /// Combines per-member predictions (in member order) with the ensemble's weights and prediction type.
+    /// </summary>
+    internal Vector<T> CombinePredictions(IReadOnlyList<Vector<T>> predictions)
+    {
+        if (predictions.Count != Members.Count)
+        {
+            throw new ArgumentException("One prediction vector per member is required.", nameof(predictions));
+        }
+
         if (predictions.Count == 1)
         {
             return predictions[0];
         }
 
-        return PredictionType == PredictionType.MultiClass
-            ? Vote(predictions)
-            : WeightedAverage(predictions);
+        return PredictionType switch
+        {
+            PredictionType.MultiClass => Vote(predictions),
+            PredictionType.BinaryClassification => ThresholdBinary(WeightedAverage(predictions)),
+            _ => WeightedAverage(predictions)
+        };
+    }
+
+    /// <summary>
+    /// Turns the weighted average of the members' 0/1 labels (or positive-class probabilities) into a
+    /// class label: 1 where the weighted positive vote exceeds 0.5, else 0 (a tie goes to class 0,
+    /// like the multi-class vote's smallest-label tie-break).
+    /// </summary>
+    private Vector<T> ThresholdBinary(Vector<T> averaged)
+    {
+        var engine = AiDotNetEngine.Current;
+        return engine.TensorGreaterThan(averaged.AsTensor(), NumOps.FromDouble(0.5)).ToVector();
     }
 
     /// <inheritdoc />

@@ -28678,6 +28678,17 @@ AiDotNet.AnomalyDetection.TimeSeries.MovingAverageDetector<T>.MovingAverageDetec
 *REMOVED*AiDotNet.Models.Options.TemporalFusionTransformerOptions<T>.TimeVaryingKnownSize.set -> void
 *REMOVED*AiDotNet.Models.Options.TemporalFusionTransformerOptions<T>.TimeVaryingUnknownSize.get -> int
 *REMOVED*AiDotNet.Models.Options.TemporalFusionTransformerOptions<T>.TimeVaryingUnknownSize.set -> void
+AiDotNet.Finance.Base.PortfolioOptimizerBase<T>.ScoreAssetTokens(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, System.Func<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! assetTokens) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Finance.Portfolio.GraphAttentionPortfolio<T>.ForecastNative(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, double[]? quantiles) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Finance.Portfolio.SignatureInformedTransformer<T>.ForecastNative(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, double[]? quantiles) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Finance.Portfolio.SignatureInformedTransformer<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+override AiDotNet.Finance.Portfolio.SignatureInformedTransformer<T>.CopyGeneratedTrainableTensorsTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+override AiDotNet.Finance.Portfolio.SignatureInformedTransformer<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
+override AiDotNet.Finance.Portfolio.SignatureInformedTransformer<T>.GetExtraTrainableTensors() -> System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.Finance.Portfolio.SignatureInformedTransformer<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
+override AiDotNet.Finance.Portfolio.SignatureInformedTransformer<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+*REMOVED*override AiDotNet.Finance.Forecasting.Transformers.NonStationaryTransformer<T>.CopyGeneratedTrainableTensorsTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+*REMOVED*override AiDotNet.Finance.Forecasting.Transformers.NonStationaryTransformer<T>.GetExtraTrainableTensors() -> System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 *REMOVED*AiDotNet.MetaLearning.Options.ANPOptions<T, TInput, TOutput>.KLWeight.get -> double
 *REMOVED*AiDotNet.MetaLearning.Options.ANPOptions<T, TInput, TOutput>.KLWeight.set -> void
 *REMOVED*AiDotNet.MetaLearning.Options.BayProNetOptions<T, TInput, TOutput>.Temperature.get -> double

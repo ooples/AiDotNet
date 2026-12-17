@@ -165,6 +165,16 @@ namespace AiDotNet.AutoML
         /// </summary>
         public virtual void SetSearchSpace(Dictionary<string, ParameterRange> searchSpace)
         {
+            if (searchSpace is null)
+            {
+                throw new ArgumentNullException(nameof(searchSpace));
+            }
+
+            foreach (var kvp in searchSpace)
+            {
+                AutoMLParameterSampler.Validate(kvp.Key, kvp.Value);
+            }
+
             lock (_lock)
             {
                 _searchSpace.Clear();
@@ -427,6 +437,28 @@ namespace AiDotNet.AutoML
             // the optimizer-evaluator P0. NeuralBatchHelper dispatches NN
             // models to PredictInBatches; everything else falls through.
             var predictions = NeuralBatchHelper.PredictMaybeBatched(model, inputs);
+            return EvaluatePredictionsDirectly(model, inputs, targets, predictions);
+        }
+
+        /// <summary>
+        /// Scores already-computed predictions with the optimization metric, exactly as
+        /// <see cref="EvaluateModelAsync"/> scores a model's predictions (no extra Predict call).
+        /// </summary>
+        private protected double EvaluatePredictions(
+            IFullModel<T, TInput, TOutput> model,
+            TInput inputs,
+            TOutput targets,
+            TOutput predictions)
+        {
+            return ExtractMetricFromEvaluation(EvaluatePredictionsDirectly(model, inputs, targets, predictions));
+        }
+
+        private ModelEvaluationData<T, TInput, TOutput> EvaluatePredictionsDirectly(
+            IFullModel<T, TInput, TOutput> model,
+            TInput inputs,
+            TOutput targets,
+            TOutput predictions)
+        {
             var inputSize = InputHelper<T, TInput>.GetInputSize(inputs);
             var predictionType = PredictionTypeInference.InferFromTargets<T, TOutput>(targets);
 

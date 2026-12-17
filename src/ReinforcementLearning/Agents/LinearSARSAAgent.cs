@@ -1,4 +1,4 @@
-using AiDotNet.Attributes;
+﻿using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.LinearAlgebra;
@@ -55,10 +55,18 @@ public partial class LinearSARSAAgent<T> : ReinforcementLearningAgentBase<T>
     private LinearSARSAOptions<T> _options;
 
     private Matrix<T> _weights;  // Weight matrix: [ActionSize x FeatureSize]
+
+    /// <summary>The [ActionSize x FeatureSize] weight matrix (row a holds w_a).</summary>
+    internal Matrix<T> Weights => _weights;
+
     private double _epsilon;
-    private int _lastAction = -1;
+
+    /// <summary>
+    /// The last stored non-terminal transition (s, a, r, s'), waiting for A', the action actually taken in s', which
+    /// arrives with the next <see cref="StoreExperience"/> call; null when nothing is pending.
+    /// </summary>
     [Scratch]
-    private Vector<T>? _lastState = null;
+    private (Vector<T> state, int action, T reward, Vector<T> nextState)? _pending;
 
     /// <summary>
     /// Initializes a new instance with default settings.
@@ -92,53 +100,54 @@ public partial class LinearSARSAAgent<T> : ReinforcementLearningAgentBase<T>
             selectedAction = GetGreedyAction(state);
         }
 
-        _lastState = state;
-        _lastAction = selectedAction;
-
         var result = new Vector<T>(_options.ActionSize);
         result[selectedAction] = NumOps.One;
         return result;
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// Semi-gradient SARSA (Sutton &amp; Barto 2018, Sec. 10.1) on the transition passed in:
+    /// w_a += alpha * (r + gamma * Q(s', a') - Q(s, a)) * phi(s), where a' is the action the agent actually takes in
+    /// s'. That action is the one stored with the next transition, so a non-terminal update is applied when the next
+    /// transition arrives. A terminal transition is applied at once with target r.
+    /// </remarks>
     public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState, bool done)
     {
-        if (_lastState == null || _lastAction < 0) return;
+        Guard.NotNull(state);
+        Guard.NotNull(action);
+        Guard.NotNull(nextState);
+        int actionIndex = RLTensorOps.ArgMax(action);
 
-        // Compute current Q-value: Q(s,a) = w_a^T * φ(s)
-        T currentQ = ComputeQValue(_lastState, _lastAction);
-
-        // Compute next Q-value using the action that will be taken (on-policy)
-        T nextQ = NumOps.Zero;
-        if (!done)
+        if (_pending is { } pending)
         {
-            // Select next action using current policy
-            int nextAction;
-            if (Random.NextDouble() < _epsilon)
-            {
-                nextAction = Random.Next(_options.ActionSize);
-            }
-            else
-            {
-                nextAction = GetGreedyAction(nextState);
-            }
-            nextQ = ComputeQValue(nextState, nextAction);
+            // A' is this transition's action when it continues from the pending s'. Otherwise the stream broke
+            // without a terminal flag and the action taken in s' is unknown; the greedy action is the estimate left.
+            int nextAction = RLTensorOps.SameValues(state, pending.nextState)
+                ? actionIndex
+                : GetGreedyAction(pending.nextState);
+            ApplyUpdate(pending.state, pending.action, pending.reward, ComputeQValue(pending.nextState, nextAction));
+            _pending = null;
         }
-
-        // Compute TD target and error
-        T target = NumOps.Add(reward, NumOps.Multiply(DiscountFactor, nextQ));
-        T tdError = NumOps.Subtract(target, currentQ);
-
-        // Update weights: w_a ← w_a + α * δ * φ(s)
-        T learningRateT = NumOps.Multiply(LearningRate, tdError);
-        RLTensorOps.AddScaledToRow(_weights, _lastAction, _lastState, learningRateT);
 
         if (done)
         {
+            ApplyUpdate(state, actionIndex, reward, NumOps.Zero);
             _epsilon = Math.Max(_options.EpsilonEnd, _epsilon * _options.EpsilonDecay);
-            _lastAction = -1;
-            _lastState = null;
         }
+        else
+        {
+            _pending = (state, actionIndex, reward, nextState);
+        }
+    }
+
+    /// <summary>w_a += alpha * (r + gamma * nextQ - w_a . phi(s)) * phi(s).</summary>
+    private void ApplyUpdate(Vector<T> state, int actionIndex, T reward, T nextQ)
+    {
+        T currentQ = ComputeQValue(state, actionIndex);
+        T target = NumOps.Add(reward, NumOps.Multiply(DiscountFactor, nextQ));
+        T tdError = NumOps.Subtract(target, currentQ);
+        RLTensorOps.AddScaledToRow(_weights, actionIndex, state, NumOps.Multiply(LearningRate, tdError));
     }
 
     /// <inheritdoc />
@@ -190,8 +199,13 @@ public partial class LinearSARSAAgent<T> : ReinforcementLearningAgentBase<T>
     /// <inheritdoc />
     public override void ResetEpisode()
     {
-        _lastAction = -1;
-        _lastState = null;
+        if (_pending is { } pending)
+        {
+            // The episode was cut before the action in s' was stored; bootstrap from the greedy estimate.
+            ApplyUpdate(pending.state, pending.action, pending.reward,
+                ComputeQValue(pending.nextState, GetGreedyAction(pending.nextState)));
+            _pending = null;
+        }
     }
 
     /// <inheritdoc />

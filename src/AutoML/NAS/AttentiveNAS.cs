@@ -430,7 +430,35 @@ namespace AiDotNet.AutoML.NAS
         /// </summary>
         public Dictionary<string, T> GetPerformanceMemory() => _performanceMemory;
 
+        /// <summary>Hidden units per input feature at width multiplier 1 (MobileNetV2's expansion ratio).</summary>
+        private const int HiddenPerFeature = 4;
+
+        /// <summary>The number of supernet training epochs (bounded by the search's time limit).</summary>
+        internal int SupernetEpochs { get; set; } = 50;
+
+        /// <summary>The supernet training mini-batch size.</summary>
+        internal int SupernetBatchSize { get; set; } = 64;
+
+        /// <summary>The weight of the in-place distillation term for the non-largest sub-networks.</summary>
+        internal double DistillationWeight { get; set; } = 0.5;
+
+        /// <summary>The sub-network the last search selected.</summary>
+        internal AttentiveNASConfig<T>? SelectedConfig { get; private set; }
+
+        /// <summary>The validation loss of every ranked sub-network in the last search, in ranking order.</summary>
+        internal IReadOnlyList<(AttentiveNASConfig<T> Config, double ValidationLoss)> Ranking { get; private set; }
+            = Array.Empty<(AttentiveNASConfig<T>, double)>();
+
         /// <inheritdoc />
+        /// <remarks>
+        /// AttentiveNAS (Wang et al. 2021, Sec. 3): a weight-sharing supernet with elastic depth, width and kernel size
+        /// is trained with the sandwich rule and in-place distillation, where the middle sub-networks are chosen by
+        /// attentive sampling: for each, a pool of <see cref="CandidatePoolSize"/> candidates is drawn under a FLOPs
+        /// target (<see cref="DrawCandidates"/>), each is scored by its loss on the current mini-batch (the paper's
+        /// minibatch-loss proxy), and the best (<see cref="AttentiveSamplingStrategy.BestUp"/>) or the worst
+        /// (<see cref="AttentiveSamplingStrategy.WorstUp"/>) one is trained. Every distinct sub-network is then ranked
+        /// by its validation loss with the shared weights, and the lowest-loss one is returned.
+        /// </remarks>
         protected override Architecture<T> SearchArchitecture(
             Tensor<T> inputs,
             Tensor<T> targets,
@@ -439,9 +467,81 @@ namespace AiDotNet.AutoML.NAS
             TimeSpan timeLimit,
             CancellationToken cancellationToken)
         {
-            var context = new Vector<T>(_attentionHiddenSize);
-            var config = AttentiveSample(context);
-            return ConfigToArchitecture(config);
+            var trainRows = ElasticSupernet<T>.ToRows(inputs);
+            var trainTargets = ElasticSupernet<T>.ToRows(targets);
+            var validationRows = ElasticSupernet<T>.ToRows(validationInputs);
+            var validationTargetRows = ElasticSupernet<T>.ToRows(validationTargets);
+            int features = trainRows.Shape[1];
+
+            ElasticSubnet ToSubnet(AttentiveNASConfig<T> config) => new ElasticSubnet(config.Depth,
+                Math.Max(1, (int)Math.Round(features * HiddenPerFeature * config.WidthMultiplier)), config.KernelSize);
+
+            var largest = new AttentiveNASConfig<T>
+            {
+                Depth = _elasticDepths.Max(),
+                WidthMultiplier = _elasticWidthMultipliers.Max(),
+                KernelSize = _elasticKernelSizes.Max()
+            };
+            var smallest = new AttentiveNASConfig<T>
+            {
+                Depth = _elasticDepths.Min(),
+                WidthMultiplier = _elasticWidthMultipliers.Min(),
+                KernelSize = _elasticKernelSizes.Min()
+            };
+
+            var supernet = new ElasticSupernet<T>(features, trainTargets.Shape[1], largest.Depth,
+                ToSubnet(largest).Hidden, _elasticKernelSizes, kernelTransforms: false, _random);
+
+            AttentiveNASConfig<T> Attentive(Tensor<T> batchRows, Tensor<T> batchTargets)
+            {
+                var pool = DrawCandidates(out _);
+                var losses = pool.Select(candidate => supernet.Loss(batchRows, batchTargets, ToSubnet(candidate))).ToList();
+                int chosen = 0;
+                for (int i = 1; i < pool.Count; i++)
+                {
+                    bool better = SamplingStrategy == AttentiveSamplingStrategy.WorstUp
+                        ? losses[i] > losses[chosen]
+                        : losses[i] < losses[chosen];
+                    if (better)
+                        chosen = i;
+                }
+
+                return pool[chosen];
+            }
+
+            var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+            supernet.Train(trainRows, trainTargets, SupernetEpochs, SupernetBatchSize, _random,
+                (step, batchRows, batchTargets) => (new[]
+                {
+                    ToSubnet(largest),
+                    ToSubnet(smallest),
+                    ToSubnet(Attentive(batchRows, batchTargets)),
+                    ToSubnet(Attentive(batchRows, batchTargets)),
+                }, 0),
+                DistillationWeight, stopwatch, timeLimit, cancellationToken);
+
+            var candidates = new List<AttentiveNASConfig<T>>();
+            var seen = new HashSet<ElasticSubnet>();
+            foreach (int depth in _elasticDepths)
+                foreach (double width in _elasticWidthMultipliers)
+                    foreach (int kernel in _elasticKernelSizes)
+                    {
+                        var config = new AttentiveNASConfig<T> { Depth = depth, WidthMultiplier = width, KernelSize = kernel };
+                        if (seen.Add(ToSubnet(config)))
+                            candidates.Add(config);
+                    }
+
+            var ranking = new List<(AttentiveNASConfig<T> Config, double ValidationLoss)>(candidates.Count);
+            foreach (var config in candidates)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                ranking.Add((config, supernet.Loss(validationRows, validationTargetRows, ToSubnet(config))));
+            }
+
+            ranking = ranking.Where(r => !double.IsNaN(r.ValidationLoss)).OrderBy(r => r.ValidationLoss).ToList();
+            Ranking = ranking;
+            SelectedConfig = ranking.Count > 0 ? ranking[0].Config : largest;
+            return ConfigToArchitecture(SelectedConfig);
         }
     }
 

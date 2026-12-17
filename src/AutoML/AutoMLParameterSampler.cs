@@ -20,6 +20,7 @@ internal static class AutoMLParameterSampler
 
         foreach (var (name, range) in searchSpace)
         {
+            Validate(name, range);
             sample[name] = SampleSingle(random, range);
         }
 
@@ -53,6 +54,70 @@ internal static class AutoMLParameterSampler
         }
     }
 
+    /// <summary>
+    /// Validates a numeric range the way Optuna's distributions do: a step cannot be combined with
+    /// log-scale sampling (Optuna: "The parameter `step` is not supported when `log` is true."),
+    /// and log-scale bounds must be positive.
+    /// </summary>
+    internal static void Validate(string name, ParameterRange range)
+    {
+        if (range is null)
+        {
+            throw new ArgumentNullException(nameof(range), $"Parameter range '{name}' is null.");
+        }
+
+        bool numeric = range.Type == ParameterType.Integer || range.Type == ParameterType.Float || range.Type == ParameterType.Continuous;
+        if (!numeric)
+        {
+            return;
+        }
+
+        if (range.Step.HasValue && !(range.Step.Value > 0))
+        {
+            throw new ArgumentException($"Parameter '{name}': Step must be positive.", nameof(range));
+        }
+
+        if (!range.UseLogScale)
+        {
+            return;
+        }
+
+        bool stepIsTrivial = range.Type == ParameterType.Integer && range.Step.HasValue && Math.Abs(range.Step.Value - 1.0) < 1e-12;
+        if (range.Step.HasValue && !stepIsTrivial)
+        {
+            throw new ArgumentException(
+                $"Parameter '{name}': Step is not supported when UseLogScale is true.", nameof(range));
+        }
+
+        double min = range.MinValue is null ? 0.0 : Convert.ToDouble(range.MinValue);
+        double max = range.MaxValue is null ? min + 1.0 : Convert.ToDouble(range.MaxValue);
+        double low = Math.Min(min, max);
+        if (range.Type == ParameterType.Integer ? low < 1 : low <= 0)
+        {
+            throw new ArgumentException(
+                $"Parameter '{name}': log-scale sampling requires MinValue {(range.Type == ParameterType.Integer ? ">= 1" : "> 0")}.",
+                nameof(range));
+        }
+    }
+
+    /// <summary>
+    /// Snaps a value to the grid <c>min + k * step</c>, with <c>k</c> rounded to the nearest
+    /// integer and clamped to <c>[0, floor((max - min) / step)]</c>, so the result is always
+    /// on the grid and inside <c>[min, max]</c> (Optuna's stepped FloatDistribution semantics).
+    /// </summary>
+    internal static double SnapToGrid(double value, double min, double max, double step)
+    {
+        if (max < min)
+        {
+            (min, max) = (max, min);
+        }
+
+        double maxIndex = Math.Floor(((max - min) / step) + 1e-9);
+        double k = Math.Floor(((value - min) / step) + 0.5);
+        k = Math.Max(0.0, Math.Min(maxIndex, k));
+        return Math.Min(max, min + (k * step));
+    }
+
     private static int SampleInteger(Random random, ParameterRange range)
     {
         int min = range.MinValue is null ? 0 : Convert.ToInt32(range.MinValue);
@@ -66,6 +131,18 @@ internal static class AutoMLParameterSampler
         if (min == max)
         {
             return min;
+        }
+
+        if (range.UseLogScale)
+        {
+            // Optuna suggest_int(log=True): u ~ U[log(low - 0.5), log(high + 0.5)],
+            // value = round(exp(u)) clipped to [low, high] (each integer gets the log-width of its
+            // rounding cell).
+            double logLow = Math.Log(min - 0.5);
+            double logHigh = Math.Log(max + 0.5);
+            double u = logLow + ((logHigh - logLow) * random.NextDouble());
+            double rounded = Math.Round(Math.Exp(u));
+            return (int)Math.Max(min, Math.Min(max, rounded));
         }
 
         if (range.Step.HasValue && range.Step.Value > 0)
@@ -94,24 +171,23 @@ internal static class AutoMLParameterSampler
             return min;
         }
 
-        if (range.UseLogScale && min > 0 && max > 0)
+        if (range.UseLogScale)
         {
             double logMin = Math.Log(min);
             double logMax = Math.Log(max);
             double value = logMin + ((logMax - logMin) * random.NextDouble());
-            return Math.Exp(value);
+            return Math.Max(min, Math.Min(max, Math.Exp(value)));
         }
-
-        double sampled = min + ((max - min) * random.NextDouble());
 
         if (range.Step.HasValue && range.Step.Value > 0)
         {
+            // Uniform over the grid points min + k*step, k = 0..floor((max-min)/step)
+            // (Optuna widens the bounds by half a step and rounds, which is equivalent).
             double step = range.Step.Value;
-            double steps = Math.Round((sampled - min) / step);
-            sampled = min + (steps * step);
+            int count = (int)Math.Floor(((max - min) / step) + 1e-9) + 1;
+            return Math.Min(max, min + (random.Next(count) * step));
         }
 
-        return sampled;
+        return min + ((max - min) * random.NextDouble());
     }
 }
-

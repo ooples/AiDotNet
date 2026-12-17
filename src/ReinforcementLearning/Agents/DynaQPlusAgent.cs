@@ -45,7 +45,12 @@ public partial class DynaQPlusAgent<T> : ReinforcementLearningAgentBase<T>
     private DynaQPlusOptions<T> _options;
 
     private Dictionary<string, Dictionary<int, T>> _qTable;
-    private Dictionary<string, Dictionary<int, (string nextState, T reward)>> _model;
+
+    /// <summary>Q(s, a) from the table, or zero for a pair the agent has not seen.</summary>
+    internal T QValue(Vector<T> state, int action) =>
+        _qTable.TryGetValue(GetStateKey(state), out var row) && row.TryGetValue(action, out var value) ? value : NumOps.Zero;
+
+    private Dictionary<string, Dictionary<int, (string nextState, T reward, bool done)>> _model;
     private Dictionary<string, Dictionary<int, int>> _timeSteps;  // Track last visit time
     private List<(string state, int action)> _visitedStateActions;
     private double _epsilon;
@@ -66,7 +71,7 @@ public partial class DynaQPlusAgent<T> : ReinforcementLearningAgentBase<T>
         _options = options;
         Options = _options;
         _qTable = new Dictionary<string, Dictionary<int, T>>();
-        _model = new Dictionary<string, Dictionary<int, (string, T)>>();
+        _model = new Dictionary<string, Dictionary<int, (string, T, bool)>>();
         _timeSteps = new Dictionary<string, Dictionary<int, int>>();
         _visitedStateActions = new List<(string, int)>();
         _epsilon = options.EpsilonStart;
@@ -116,10 +121,10 @@ public partial class DynaQPlusAgent<T> : ReinforcementLearningAgentBase<T>
         // Model learning
         if (!_model.ContainsKey(stateKey))
         {
-            _model[stateKey] = new Dictionary<int, (string, T)>();
+            _model[stateKey] = new Dictionary<int, (string, T, bool)>();
             _timeSteps[stateKey] = new Dictionary<int, int>();
         }
-        _model[stateKey][actionIndex] = (nextStateKey, reward);
+        _model[stateKey][actionIndex] = (nextStateKey, reward, done);
         _timeSteps[stateKey][actionIndex] = _totalSteps;
 
         var stateAction = (stateKey, actionIndex);
@@ -137,7 +142,7 @@ public partial class DynaQPlusAgent<T> : ReinforcementLearningAgentBase<T>
 
             if (_model.ContainsKey(planState) && _model[planState].ContainsKey(planAction))
             {
-                var (planNextState, planReward) = _model[planState][planAction];
+                var (planNextState, planReward, planDone) = _model[planState][planAction];
 
                 // Add exploration bonus: r + κ√τ where τ is time since last visit
                 int timeSinceVisit = _totalSteps - _timeSteps[planState][planAction];
@@ -145,7 +150,7 @@ public partial class DynaQPlusAgent<T> : ReinforcementLearningAgentBase<T>
 
                 // Simulated Q-learning update of one table entry (sequential: each planning
                 // step reads the values the previous one wrote).
-                PlanningUpdate(planState, planAction, planNextState, planReward, explorationBonus);
+                PlanningUpdate(planState, planAction, planNextState, planReward, planDone, explorationBonus);
             }
         }
 
@@ -162,10 +167,13 @@ public partial class DynaQPlusAgent<T> : ReinforcementLearningAgentBase<T>
     /// One simulated Q-learning update with the Dyna-Q+ bonus:
     /// Q(s,a) += lr * (r + bonus + gamma * max Q(s') - Q(s,a)).
     /// </summary>
-    private void PlanningUpdate(string planState, int planAction, string planNextState, T planReward, double explorationBonus)
+    private void PlanningUpdate(string planState, int planAction, string planNextState, T planReward, bool planDone, double explorationBonus)
     {
+        // A terminal modeled transition does not bootstrap (the same backup as the direct update).
         T bonusReward = NumOps.Add(planReward, NumOps.FromDouble(explorationBonus));
-        T planTarget = RLTensorOps.BootstrapTarget(NumOps, bonusReward, DiscountFactor, GetMaxQValue(planNextState));
+        T planTarget = planDone
+            ? bonusReward
+            : RLTensorOps.BootstrapTarget(NumOps, bonusReward, DiscountFactor, GetMaxQValue(planNextState));
         _qTable[planState][planAction] = RLTensorOps.TdStep(NumOps, _qTable[planState][planAction], planTarget, LearningRate);
     }
 

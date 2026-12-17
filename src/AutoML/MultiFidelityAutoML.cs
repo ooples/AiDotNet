@@ -172,7 +172,7 @@ public sealed class MultiFidelityAutoML<T, TInput, TOutput> : BuiltInSupervisedA
                             break;
                         }
 
-                        var (score, success) = await ExecuteSingleTrialAsync(
+                        var (score, success, trialModel) = await ExecuteSingleTrialAsync(
                             config,
                             inputs,
                             targets,
@@ -185,13 +185,15 @@ public sealed class MultiFidelityAutoML<T, TInput, TOutput> : BuiltInSupervisedA
 
                         rungResults.Add((config, score, success));
 
-                        if (fraction >= 1.0 - 1e-12 && success)
+                        // Keep the full-fidelity trial's own model (not BestModel, which may be a
+                        // low-fidelity model from an earlier rung) so the returned model matches BestScore.
+                        if (fraction >= 1.0 - 1e-12 && success && trialModel is not null)
                         {
                             bool improved = _maximize ? score > bestFullFidelityScore : score < bestFullFidelityScore;
                             if (improved)
                             {
                                 bestFullFidelityScore = score;
-                                bestFullFidelityModel = BestModel;
+                                bestFullFidelityModel = trialModel;
                             }
                         }
                     }
@@ -249,7 +251,7 @@ public sealed class MultiFidelityAutoML<T, TInput, TOutput> : BuiltInSupervisedA
     /// <summary>
     /// Executes a single trial and returns the score and success status.
     /// </summary>
-    private async Task<(double Score, bool Success)> ExecuteSingleTrialAsync(
+    private async Task<(double Score, bool Success, IFullModel<T, TInput, TOutput>? Model)> ExecuteSingleTrialAsync(
         Dictionary<string, object> config,
         TInput inputs,
         TOutput targets,
@@ -277,15 +279,9 @@ public sealed class MultiFidelityAutoML<T, TInput, TOutput> : BuiltInSupervisedA
             [FidelityFractionKey] = fraction
         };
 
-        var score = await ExecuteTrialAsync(modelType, trialParameters, rungTrainInputs, rungTrainTargets, validationInputs, validationTargets, cancellationToken).ConfigureAwait(false);
+        var (score, model) = await ExecuteTrialCoreAsync(modelType, trialParameters, rungTrainInputs, rungTrainTargets, validationInputs, validationTargets, cancellationToken).ConfigureAwait(false);
 
-        bool success;
-        lock (_lock)
-        {
-            success = _trialHistory.LastOrDefault()?.Success ?? false;
-        }
-
-        return (score, success);
+        return (score, model is not null, model);
     }
 
     /// <summary>
@@ -337,7 +333,7 @@ public sealed class MultiFidelityAutoML<T, TInput, TOutput> : BuiltInSupervisedA
                         return;
                     }
 
-                    var (score, success) = await ExecuteSingleTrialAsync(
+                    var (score, success, trialModel) = await ExecuteSingleTrialAsync(
                         config,
                         inputs,
                         targets,
@@ -353,7 +349,7 @@ public sealed class MultiFidelityAutoML<T, TInput, TOutput> : BuiltInSupervisedA
                         rungResults.Add((config, score, success));
                     }
 
-                    if (fraction >= 1.0 - 1e-12 && success)
+                    if (fraction >= 1.0 - 1e-12 && success && trialModel is not null)
                     {
                         lock (bestLock)
                         {
@@ -361,7 +357,7 @@ public sealed class MultiFidelityAutoML<T, TInput, TOutput> : BuiltInSupervisedA
                             if (improved)
                             {
                                 localBestScore = score;
-                                localBestModel = BestModel;
+                                localBestModel = trialModel;
                             }
                         }
                     }
@@ -483,19 +479,33 @@ public sealed class MultiFidelityAutoML<T, TInput, TOutput> : BuiltInSupervisedA
 
         for (int i = 0; i < rungCount; i++)
         {
+            // Hyperband: every rung, including the full-fidelity top rung, runs at least one trial
+            // (the last bracket has floor(n / eta^k) >= 1). Callers guarantee totalTrials >= rungCount.
             int raw = (int)Math.Floor(baseCount / Math.Pow(reductionFactor, i));
-            counts[i] = i == 0 ? Math.Max(1, raw) : Math.Max(0, raw);
+            counts[i] = Math.Max(1, raw);
             allocated += counts[i];
         }
 
-        // If rounding pushed us over budget, decrement from later rungs first, keeping rung 0 at >= 1.
-        for (int i = rungCount - 1; allocated > totalTrials && i >= 0; i--)
+        // If the >= 1 floor pushed us over budget, take trials from the lowest-fidelity rungs first,
+        // keeping the counts non-increasing across rungs and every rung at >= 1.
+        while (allocated > totalTrials)
         {
-            int min = (i == 0) ? 1 : 0;
-            while (allocated > totalTrials && counts[i] > min)
+            bool decremented = false;
+            for (int i = 0; i < rungCount; i++)
             {
-                counts[i]--;
-                allocated--;
+                int next = i + 1 < rungCount ? counts[i + 1] : 0;
+                if (counts[i] > 1 && counts[i] > next)
+                {
+                    counts[i]--;
+                    allocated--;
+                    decremented = true;
+                    break;
+                }
+            }
+
+            if (!decremented)
+            {
+                break;
             }
         }
 

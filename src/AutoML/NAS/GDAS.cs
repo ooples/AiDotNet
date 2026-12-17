@@ -120,56 +120,12 @@ namespace AiDotNet.AutoML.NAS
 
         /// <summary>
         /// Derives the discrete architecture from the learned distribution: each edge takes its most probable
-        /// operation (argmax of softmax(alpha)) and each node keeps its two strongest incoming edges, as in GDAS
-        /// (Dong and Yang 2019, Sec. 3.3, following DARTS). Gumbel sampling is only used during the search.
+        /// operation other than the zero operation (argmax of softmax(alpha) over the non-zero operations) and each
+        /// node keeps its two strongest incoming edges, as in GDAS (Dong and Yang 2019, Sec. 3.3, following DARTS).
+        /// Gumbel sampling is only used during the search.
         /// </summary>
         public Architecture<T> DeriveArchitecture()
-        {
-            var architecture = new Architecture<T>();
-
-            for (int nodeIdx = 0; nodeIdx < _numNodes; nodeIdx++)
-            {
-                var probabilities = NasSamplingHelper.SoftmaxRows(_architectureParams[nodeIdx], _ops);
-                int[] bestOps = NasSamplingHelper.ArgMaxRows(probabilities, out T[] bestWeights);
-
-                var edgeScores = new List<(int prevNode, int opIdx, T score)>();
-                for (int prevNodeIdx = 0; prevNodeIdx <= nodeIdx; prevNodeIdx++)
-                {
-                    edgeScores.Add((prevNodeIdx, bestOps[prevNodeIdx], bestWeights[prevNodeIdx]));
-                }
-
-                // Keep the top-2 edges, ranked the same way as PC-DARTS and ProxylessNAS.
-                edgeScores.Sort((a, b) => CompareDescending(a.score, b.score));
-                int numEdgesToKeep = Math.Min(2, edgeScores.Count);
-
-                for (int i = 0; i < numEdgesToKeep; i++)
-                {
-                    var (prevNode, opIdx, _) = edgeScores[i];
-                    if (_nasSearchSpace.Operations != null && opIdx < _nasSearchSpace.Operations.Count)
-                    {
-                        var operation = _nasSearchSpace.Operations[opIdx];
-                        architecture.AddOperation(nodeIdx + 1, prevNode, operation);
-                    }
-                }
-            }
-
-            return architecture;
-        }
-
-        private int CompareDescending(T left, T right)
-        {
-            if (_ops.GreaterThan(left, right))
-            {
-                return -1;
-            }
-
-            if (_ops.LessThan(left, right))
-            {
-                return 1;
-            }
-
-            return 0;
-        }
+            => GatedSupernetSearch<T>.DeriveTopEdges(_nasSearchSpace, _architectureParams, edgesPerNode: 2);
 
         /// <summary>
         /// Gets architecture parameters for optimization
@@ -186,7 +142,20 @@ namespace AiDotNet.AutoML.NAS
         /// </summary>
         public T GetTemperature() => _temperature;
 
+        /// <summary>
+        /// Settings of the bilevel search. The architecture optimizer follows GDAS (Dong and Yang 2019, Sec. 4.1):
+        /// Adam with learning rate 3e-4, betas (0.5, 0.999) and weight decay 1e-3.
+        /// </summary>
+        internal NasGateSearchSettings SearchSettings { get; } = new NasGateSearchSettings();
+
         /// <inheritdoc />
+        /// <remarks>
+        /// GDAS (Dong and Yang 2019, Sec. 3.2): every step samples, for each edge, one operation by the Gumbel-max
+        /// trick, h = one_hot(argmax(alpha + g)), and evaluates only that operation. The forward pass uses the hard
+        /// one-hot gate, the backward pass the gradient of the Gumbel-softmax relaxation softmax((alpha + g) / tau)
+        /// (straight-through: h + y - detach(y), Eq. 5). The architecture is updated on validation batches, the
+        /// weights on training batches, and tau is annealed exponentially from the initial to the final temperature.
+        /// </remarks>
         protected override Architecture<T> SearchArchitecture(
             Tensor<T> inputs,
             Tensor<T> targets,
@@ -195,6 +164,35 @@ namespace AiDotNet.AutoML.NAS
             TimeSpan timeLimit,
             CancellationToken cancellationToken)
         {
+            var search = new GatedSupernetSearch<T>(_nasSearchSpace, _numNodes,
+                _architectureParams.Select(alpha => alpha.AsWritableMemory()).ToList(),
+                _architectureGradients.Select(gradient => gradient.AsWritableMemory()).ToList(),
+                _architectureParams.Select(alpha => new[] { alpha.Rows, alpha.Columns }).ToList(),
+                _random, SearchSettings);
+
+            double initial = _ops.ToDouble(_initialTemperature);
+            double final = _ops.ToDouble(_finalTemperature);
+            var engine = AiDotNetEngine.Current;
+
+            NasGateSample<T> Sample(IReadOnlyList<Tensor<T>> views, bool architectureStep, double progress)
+            {
+                _temperature = _ops.FromDouble(initial * Math.Pow(final / initial, progress));
+                var gates = new List<Tensor<T>>(views.Count);
+                var active = new List<bool[,]>(views.Count);
+                foreach (var view in views)
+                {
+                    var noise = GatedSupernetSearch<T>.GumbelNoise(view.Shape.ToArray(), _random);
+                    var soft = engine.Softmax(engine.TensorDivideScalar(engine.TensorAdd(view, noise), _temperature), axis: 1);
+                    var softConstant = GatedSupernetSearch<T>.Constant(soft);
+                    var hard = GatedSupernetSearch<T>.OneHotArgMax(softConstant, out int[] chosen);
+                    gates.Add(GatedSupernetSearch<T>.StraightThrough(hard, soft, softConstant));
+                    active.Add(GatedSupernetSearch<T>.ChosenOnly(chosen, view.Shape[1]));
+                }
+
+                return new NasGateSample<T>(gates, active);
+            }
+
+            search.Run(inputs, targets, validationInputs, validationTargets, timeLimit, cancellationToken, Sample, null);
             return DeriveArchitecture();
         }
     }

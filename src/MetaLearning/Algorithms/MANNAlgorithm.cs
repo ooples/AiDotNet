@@ -322,8 +322,13 @@ public partial class MANNAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
             throw new ArgumentNullException(nameof(task));
         }
 
-        // Clone memory for this adaptation
+        // Start from the memory a meta-training episode starts from: cleared (by default wiped) when configured,
+        // so stale bindings of earlier tasks cannot answer this task's queries.
         var adaptedMemory = _memory.Clone();
+        if (_mannOptions.ClearMemoryBetweenTasks)
+        {
+            adaptedMemory.ClearRecent(_mannOptions.MemoryRetentionRatio);
+        }
 
         // Write support examples to memory
         var features = ClassifierOutputs<T>.AsRows(MetaModel.Predict(task.SupportInput));

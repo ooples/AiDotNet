@@ -363,6 +363,48 @@ public abstract partial class PortfolioOptimizerBase<T> : FinancialModelBase<T>,
     }
 
     /// <summary>
+    /// Scores every asset of a <c>[lookback, assets]</c> window (or each window of a <c>[batch, lookback, assets]</c>
+    /// batch) from its own token: <paramref name="assetTokens"/> turns a window into <c>[assets, features]</c>, the
+    /// layers run with the assets as the sequence axis, and the result is one score per asset, <c>[assets]</c> (or
+    /// <c>[batch, assets]</c>).
+    /// </summary>
+    /// <remarks>
+    /// The layers act on each token with shared weights and attend across assets without positions, so permuting
+    /// the assets permutes the scores the same way, and every token carries the window's most recent observations.
+    /// A trunk that embedded each time row instead scored the assets from the oldest row and tied each output to an
+    /// asset's column index (#3004).
+    /// </remarks>
+    protected Tensor<T> ScoreAssetTokens(Tensor<T> input, Func<Tensor<T>, Tensor<T>> assetTokens)
+    {
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        if (assetTokens is null) throw new ArgumentNullException(nameof(assetTokens));
+        if (input.Rank == 2)
+            return ScoreWindow(input, assetTokens);
+        if (input.Rank != 3)
+            throw new ArgumentException(
+                $"Expected a [lookback, assets] window or a [batch, lookback, assets] batch; got rank {input.Rank}.",
+                nameof(input));
+
+        int batch = input.Shape[0];
+        var rows = new Tensor<T>[batch];
+        for (int b = 0; b < batch; b++)
+        {
+            var window = Engine.Reshape(Engine.TensorNarrow(input, 0, b, 1).Contiguous(), new[] { input.Shape[1], input.Shape[2] });
+            rows[b] = ScoreWindow(window, assetTokens);
+        }
+
+        return Engine.TensorStack(rows, 0);
+    }
+
+    private Tensor<T> ScoreWindow(Tensor<T> window, Func<Tensor<T>, Tensor<T>> assetTokens)
+    {
+        var current = assetTokens(window);
+        foreach (var layer in Layers)
+            current = layer.Forward(current);
+        return Engine.Reshape(current, new[] { current.Length });
+    }
+
+    /// <summary>
     /// Validates the input tensor shape.
     /// </summary>
     /// <param name="input">Input tensor to validate.</param>

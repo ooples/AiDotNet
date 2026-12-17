@@ -349,7 +349,29 @@ namespace AiDotNet.AutoML.NAS
             return mutated;
         }
 
+        /// <summary>The number of supernet training epochs (bounded by the search's time limit).</summary>
+        internal int SupernetEpochs { get; set; } = 50;
+
+        /// <summary>The supernet training mini-batch size.</summary>
+        internal int SupernetBatchSize { get; set; } = 64;
+
+        /// <summary>The sub-network the last search selected.</summary>
+        internal BigNASConfig? SelectedConfig { get; private set; }
+
+        /// <summary>The validation loss of every ranked sub-network in the last search, in ranking order.</summary>
+        internal IReadOnlyList<(BigNASConfig Config, double ValidationLoss)> Ranking { get; private set; }
+            = Array.Empty<(BigNASConfig, double)>();
+
         /// <inheritdoc />
+        /// <remarks>
+        /// BigNAS (Yu et al. 2020, Sec. 3): a single-stage weight-sharing supernet with elastic depth, width
+        /// (width multiplier times expansion ratio hidden units) and kernel size is trained with the sandwich rule:
+        /// each step accumulates the gradients of the largest sub-network on the targets, the smallest and two random
+        /// sub-networks with in-place distillation from the largest one's predictions (weight
+        /// <c>distillationWeight</c>), and applies them in one step. Every distinct sub-network is then ranked by its
+        /// validation loss with the inherited weights, and the lowest-loss one is returned. Resolution has no
+        /// counterpart on feature rows and is not searched.
+        /// </remarks>
         protected override Architecture<T> SearchArchitecture(
             Tensor<T> inputs,
             Tensor<T> targets,
@@ -358,24 +380,61 @@ namespace AiDotNet.AutoML.NAS
             TimeSpan timeLimit,
             CancellationToken cancellationToken)
         {
-            var constraints = new HardwareConstraints<T>();
+            var trainRows = ElasticSupernet<T>.ToRows(inputs);
+            var trainTargets = ElasticSupernet<T>.ToRows(targets);
+            var validationRows = ElasticSupernet<T>.ToRows(validationInputs);
+            var validationTargetRows = ElasticSupernet<T>.ToRows(validationTargets);
+            int features = trainRows.Shape[1];
 
-            int inputChannels = inputs.Shape.Length > 1 ? inputs.Shape[1] : 3;
-            int spatialSize = inputs.Shape.Length > 2 ? inputs.Shape[2] : 224;
+            int Hidden(BigNASConfig config) => Math.Max(1, (int)Math.Round(features * config.WidthMultiplier * config.ExpansionRatio));
+            ElasticSubnet ToSubnet(BigNASConfig config) => new ElasticSubnet(config.Depth, Hidden(config), config.KernelSize);
 
-            var deadlineUtc = timeLimit <= TimeSpan.Zero
-                ? DateTime.UtcNow
-                : DateTime.UtcNow.Add(timeLimit);
+            int maxHidden = _elasticWidthMultipliers.SelectMany(w => _elasticExpansionRatios
+                .Select(e => Math.Max(1, (int)Math.Round(features * w * e)))).Max();
+            var supernet = new ElasticSupernet<T>(features, trainTargets.Shape[1], _elasticDepths.Max(), maxHidden,
+                _elasticKernelSizes, kernelTransforms: false, _random);
 
-            var config = EvolutionarySearch(
-                constraints,
-                inputChannels,
-                spatialSize,
-                populationSize: 50,
-                generations: 20,
-                deadlineUtc: deadlineUtc,
-                cancellationToken: cancellationToken);
-            return ConfigToArchitecture(config);
+            double distillation = _ops.ToDouble(_distillationWeight);
+            var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+            supernet.Train(trainRows, trainTargets, SupernetEpochs, SupernetBatchSize, _random,
+                (step, batchRows, batchTargets) =>
+                {
+                    var sample = SandwichSample();
+                    int teacher = sample.FindIndex(config => config.IsTeacher);
+                    return (sample.Select(ToSubnet).ToList(), teacher);
+                },
+                distillation, stopwatch, timeLimit, cancellationToken);
+
+            var candidates = new List<BigNASConfig>();
+            var seen = new HashSet<ElasticSubnet>();
+            foreach (int depth in _elasticDepths)
+                foreach (double width in _elasticWidthMultipliers)
+                    foreach (int expansion in _elasticExpansionRatios)
+                        foreach (int kernel in _elasticKernelSizes)
+                        {
+                            var config = new BigNASConfig
+                            {
+                                Depth = depth,
+                                WidthMultiplier = width,
+                                ExpansionRatio = expansion,
+                                KernelSize = kernel,
+                                Resolution = _elasticResolutions[_elasticResolutions.Count - 1]
+                            };
+                            if (seen.Add(ToSubnet(config)))
+                                candidates.Add(config);
+                        }
+
+            var ranking = new List<(BigNASConfig Config, double ValidationLoss)>(candidates.Count);
+            foreach (var config in candidates)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                ranking.Add((config, supernet.Loss(validationRows, validationTargetRows, ToSubnet(config))));
+            }
+
+            ranking = ranking.Where(r => !double.IsNaN(r.ValidationLoss)).OrderBy(r => r.ValidationLoss).ToList();
+            Ranking = ranking;
+            SelectedConfig = ranking.Count > 0 ? ranking[0].Config : candidates[0];
+            return ConfigToArchitecture(SelectedConfig);
         }
     }
 

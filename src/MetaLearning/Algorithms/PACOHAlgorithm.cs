@@ -1,4 +1,4 @@
-using AiDotNet.Attributes;
+﻿using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
@@ -71,15 +71,15 @@ public partial class PACOHAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
     [AiDotNet.Attributes.TrainableParameter]
     private Vector<T> _priorLogVar;
 
+    /// <summary>The learned prior log-variance log sigma_P^2, one entry per parameter.</summary>
+    internal Vector<T> PriorLogVariance => _priorLogVar;
+
     // Not readonly: re-derived from the meta-model when a restore installs one of another width (RebuildForMetaModel).
     private int _paramDim;
 
-    // Seed of the posterior draws shared by every loss evaluation of one SPSA step, so the paired losses differ by
-    // the perturbation alone and not by Monte Carlo noise; null outside an SPSA step.
-    private int? _spsaDrawSeed;
-
-    // The posterior-draw source of the current loss evaluation; null means the learner's own generator.
-    private Random? _posteriorDraws;
+    // Bounds on the prior log-variance: sigma^2 in [2e-9, 2.2e4], so Exp never overflows or underflows to zero.
+    private const double MinLogVariance = -20.0;
+    private const double MaxLogVariance = 10.0;
 
     /// <inheritdoc/>
     public override MetaLearningAlgorithmType AlgorithmType => MetaLearningAlgorithmType.PACOH;
@@ -124,6 +124,7 @@ public partial class PACOHAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
         var losses = new List<T>();
         var adaptedParamsList = new List<Vector<T>>();
         var metaGradients = new List<Vector<T>>();
+        var logVarianceGradients = new List<Vector<T>>();
 
         foreach (var task in taskBatch.Tasks)
         {
@@ -131,36 +132,41 @@ public partial class PACOHAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
             var theta = AdaptToTask(task, clipTaskGradients: true);
             adaptedParamsList.Add(theta);
 
-            // Gibbs risk of the task posterior on the query set, with its location gradient
-            var (queryLoss, gradient) = PosteriorRisk(task, theta, withGradient: true);
+            // Gibbs risk of the task posterior on the query set, with its reparameterised location and
+            // log-variance gradients
+            var (queryLoss, gradient, logVarianceGradient) = PosteriorRisk(task, theta, withGradient: true);
             losses.Add(queryLoss);
             if (gradient is not null) metaGradients.Add(gradient);
+            if (logVarianceGradient is not null) logVarianceGradients.Add(logVarianceGradient);
         }
 
-        // Compute PAC-Bayesian bound terms
+        // Compute PAC-Bayesian bound terms (at the prior the risk was measured under)
         var pacBayesLoss = BoundPenalty(ComputeAggregateKL(adaptedParamsList), taskBatch.Tasks.Length);
 
-        // Update prior mean along the gradient of the whole objective: the Gibbs risk's meta-gradient plus the
-        // bound penalty's KL gradient (#3034), both at the current prior.
+        // Both prior parameters step along the gradient of the whole objective at the current prior: the mean takes
+        // the Gibbs risk's meta-gradient plus the bound penalty's KL gradient (#3034), the log-variance its own below.
         ParamModel.SetParameters(_priorMean);
         if (metaGradients.Count > 0)
         {
-            var avgGrad = Engine.Add(AverageVectors(metaGradients),
+            var meanGradient = Engine.Add(AverageVectors(metaGradients),
                 BoundPenaltyMeanGradient(adaptedParamsList, taskBatch.Tasks.Length));
-            _priorMean = ApplyOuterGradients(_priorMean, avgGrad, _algoOptions.OuterLearningRate);
-            ParamModel.SetParameters(_priorMean);
-        }
+            // d(bound)/d(log sigma_P^2) = mean Gibbs-risk gradient + KLCoefficient / n * dKL/d(log sigma_P^2), both
+            // analytic, so a unit-variance prior takes a bounded gradient step instead of a zeroth-order jump.
+            var logVarianceGradient = Engine.Add(
+                AverageVectors(logVarianceGradients),
+                ScaleVector(
+                    KLLogVarianceGradient(adaptedParamsList),
+                    _algoOptions.KLCoefficient / Math.Max(taskBatch.Tasks.Length, 1)));
+            logVarianceGradient = ClipGradients(logVarianceGradient);
 
-        // Update prior log-variance via SPSA
-        _spsaDrawSeed = RandomGenerator.Next();
-        try
-        {
-            UpdateAuxiliaryParamsSPSA(taskBatch, ref _priorLogVar, _algoOptions.OuterLearningRate * 0.1, ComputePACOHLoss);
-        }
-        finally
-        {
-            _spsaDrawSeed = null;
-            _posteriorDraws = null;
+            var updated = ApplyOuterGradients(
+                _algoOptions.OuterLearningRate,
+                (_priorMean, meanGradient),
+                (_priorLogVar, logVarianceGradient));
+            _priorMean = updated[0];
+            _priorLogVar = Engine.Clamp(
+                updated[1], NumOps.FromDouble(MinLogVariance), NumOps.FromDouble(MaxLogVariance));
+            ParamModel.SetParameters(_priorMean);
         }
 
         // Add PAC-Bayes regularization to reported loss
@@ -203,9 +209,13 @@ public partial class PACOHAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
     /// <summary>
     /// Monte Carlo estimate of the Gibbs risk E_{θ ~ Q}[L(θ; D^q)] of the task posterior
     /// Q = N(θ_MAP, σ²_P) from <see cref="PACOHOptions{T, TInput, TOutput}.NumPosteriorSamples"/> draws
-    /// (Rothfuss et al. 2021, Eq. 1), and the matching reparameterised gradient with respect to the location.
+    /// (Rothfuss et al. 2021, Eq. 1), and the matching reparameterised gradients with respect to the location and
+    /// to the prior log-variance s = ln σ²_P.
     /// </summary>
-    private (T Loss, Vector<T>? Gradient) PosteriorRisk(
+    /// <remarks>
+    /// With θ = θ_MAP + exp(s / 2) ⊙ ε, ∂L/∂s = ∇L(θ) ⊙ exp(s / 2) ⊙ ε / 2 = ∇L(θ) ⊙ (θ − θ_MAP) / 2.
+    /// </remarks>
+    private (T Loss, Vector<T>? Gradient, Vector<T>? LogVarianceGradient) PosteriorRisk(
         IMetaLearningTask<T, TInput, TOutput> task, Vector<T> theta, bool withGradient)
     {
         int samples = Math.Max(1, _algoOptions.NumPosteriorSamples);
@@ -213,16 +223,39 @@ public partial class PACOHAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
         var scale = Tensor<T>.FromVector(Engine.Exp(Engine.Multiply(_priorLogVar, NumOps.FromDouble(0.5))));
         var losses = new List<T>(samples);
         var gradients = new List<Vector<T>>(samples);
+        var logVarianceGradients = new List<Vector<T>>(samples);
 
         for (int s = 0; s < samples; s++)
         {
-            ParamModel.SetParameters(Engine.TensorNormal(location, scale, (_posteriorDraws ?? RandomGenerator).Next()).ToVector());
+            var sample = Engine.TensorNormal(location, scale, RandomGenerator.Next()).ToVector();
+            ParamModel.SetParameters(sample);
             losses.Add(ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput));
             if (withGradient)
-                gradients.Add(ClipGradients(ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput)));
+            {
+                var gradient = ClipGradients(ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput));
+                gradients.Add(gradient);
+                logVarianceGradients.Add(Engine.Multiply(gradient, Engine.Subtract(sample, theta)));
+            }
         }
 
-        return (ComputeMean(losses), withGradient ? AverageVectors(gradients) : null);
+        return withGradient
+            ? (ComputeMean(losses), AverageVectors(gradients), ScaleVector(AverageVectors(logVarianceGradients), 0.5))
+            : (ComputeMean(losses), null, null);
+    }
+
+    /// <summary>
+    /// ∂KL(N(μ_Q, σ²_Q) || N(μ_P, σ²_P)) / ∂(ln σ²_P) = 0.5 (1 − ((μ_Q − μ_P)² + σ²_Q) / σ²_P), with the posterior
+    /// moments held fixed.
+    /// </summary>
+    private Vector<T> KLLogVarianceGradient(List<Vector<T>> adaptedParams)
+    {
+        if (adaptedParams.Count == 0) return new Vector<T>(_paramDim);
+
+        var (posteriorMean, posteriorVar) = EmpiricalMoments(adaptedParams, _paramDim);
+        var priorVar = Engine.Exp(_priorLogVar) + NumOps.FromDouble(1e-10);
+        var diff = Engine.Subtract(posteriorMean, _priorMean);
+        var ratio = Engine.Divide(Engine.Add(Engine.Multiply(diff, diff), posteriorVar), priorVar);
+        return ScaleVector(Engine.Subtract(Engine.Fill(_paramDim, NumOps.One), ratio), 0.5);
     }
 
     /// <summary>
@@ -281,27 +314,5 @@ public partial class PACOHAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
         var centered = engine.TensorSubtract(stacked, engine.TensorBroadcastTo(mean, new[] { vectors.Count, dimension }));
         var variance = engine.ReduceMean(engine.TensorMultiply(centered, centered), new[] { 0 }, false);
         return (mean.Reshape(dimension).ToVector(), variance.ToVector());
-    }
-
-    private double ComputePACOHLoss(TaskBatch<T, TInput, TOutput> taskBatch)
-    {
-        // Every evaluation of one SPSA step replays the same posterior draws.
-        if (_spsaDrawSeed is int seed) _posteriorDraws = RandomHelper.CreateSeededRandom(seed);
-
-        var losses = new List<T>();
-        var adapted = new List<Vector<T>>();
-
-        foreach (var task in taskBatch.Tasks)
-        {
-            var theta = AdaptToTask(task, clipTaskGradients: false);
-            adapted.Add(theta);
-            losses.Add(PosteriorRisk(task, theta, withGradient: false).Loss);
-        }
-
-        var bound = losses.Count == 0
-            ? NumOps.Zero
-            : NumOps.Add(ComputeMean(losses), BoundPenalty(ComputeAggregateKL(adapted), taskBatch.Tasks.Length));
-        ParamModel.SetParameters(_priorMean);
-        return NumOps.ToDouble(bound);
     }
 }
