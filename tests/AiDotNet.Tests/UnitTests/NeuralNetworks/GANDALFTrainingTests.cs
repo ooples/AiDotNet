@@ -22,7 +22,6 @@ public class GANDALFTrainingTests
         NumGatingLayers = 1,
         DropoutRate = 0.0,
         UseBatchNorm = false,
-        InitScale = 0.1,
     };
 
     // Two separable classes: class = i % 2, encoded in feature[class] with tiny deterministic jitter.

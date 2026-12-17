@@ -184,7 +184,7 @@ public partial class TimeSeriesRegression<T> : RegressionBase<T>
         : base(options, regularization)
     {
         _options = options;
-        _timeSeriesModel = TimeSeriesModelFactory<T, Matrix<T>, Vector<T>>.CreateModel(options.ModelType, options);
+        _timeSeriesModel = CreateErrorModel(options);
         _quasiDifferenceRho = NumOps.Zero;
     }
 
@@ -242,7 +242,7 @@ public partial class TimeSeriesRegression<T> : RegressionBase<T>
         Vector<T> preparedY = PrepareTargetData(y);
 
         // Train the time series model
-        FitDesign(preparedX, preparedY);
+        FitDesign(preparedX, preparedY, clockStart: 0);
 
         // Extract coefficients and apply regularization
         ExtractCoefficients();
@@ -320,7 +320,7 @@ public partial class TimeSeriesRegression<T> : RegressionBase<T>
         // targets and then measured residuals of the original targets against it, comparing values on two
         // different scales, and prediction returned the inner model's quasi-differenced output as if it were the
         // target: a series shifted by a constant c came back shifted by (1 - rho) * c.
-        Vector<T> residuals = y.Subtract(PredictDesign(x));
+        Vector<T> residuals = y.Subtract(PredictDesign(x, clockStart: 0));
         T rho = CalculateAutocorrelation(residuals);
 
         // A unit or explosive root is not serial correlation to remove: quasi-differencing with it would difference
@@ -334,7 +334,7 @@ public partial class TimeSeriesRegression<T> : RegressionBase<T>
         }
 
         var (correctedX, correctedY) = QuasiDifference(x, y, rho);
-        FitDesign(correctedX, correctedY);
+        FitDesign(correctedX, correctedY, clockStart: 1);
         _quasiDifferenceRho = rho;
         _lastTrainingDesignRow = x.GetRow(x.Rows - 1);
     }
@@ -343,6 +343,9 @@ public partial class TimeSeriesRegression<T> : RegressionBase<T>
     /// Whether the design has a linear trend column: <see cref="TimeSeriesRegressionOptions{T}.Trend"/> decides, and
     /// on Auto <see cref="TimeSeriesRegressionOptions{T}.IncludeTrend"/> does.
     /// </summary>
+    // Written after ModelType to introduce the Trend field (see Serialize).
+    private const int TrendFieldMarker = -2;
+
     private bool UsesTrendColumn => _options.Trend switch
     {
         AutoRegressiveTrend.None or AutoRegressiveTrend.Constant => false,
@@ -399,7 +402,7 @@ public partial class TimeSeriesRegression<T> : RegressionBase<T>
     /// error process (jointly by maximum likelihood when the inner model supports it, otherwise least squares), then
     /// the inner model on the errors; with any other, the inner model on the design and targets.
     /// </summary>
-    private void FitDesign(Matrix<T> x, Vector<T> y)
+    private void FitDesign(Matrix<T> x, Vector<T> y, int clockStart)
     {
         _regressionCoefficients = Vector<T>.Empty();
         if (InnerModelIsUnivariate && x.Columns > 0 && x.Rows > 0)
@@ -419,14 +422,35 @@ public partial class TimeSeriesRegression<T> : RegressionBase<T>
             y = Engine.Subtract(y, x * _regressionCoefficients);
         }
 
-        _timeSeriesModel.Train(x, y);
+        _timeSeriesModel.Train(InnerModelInput(x, clockStart), y);
+    }
+
+    /// <summary>
+    /// What the inner model reads for the design rows starting at 0-based position <paramref name="clockStart"/>: a
+    /// univariate model gets only the forecast clock (1-based positions, continuing past the training rows when
+    /// forecasting), kept apart from the regression columns so the clock exists whether or not the design has a
+    /// trend regressor, and a user feature is never taken for the time index. Any other model gets the design.
+    /// </summary>
+    private Matrix<T> InnerModelInput(Matrix<T> design, int clockStart)
+        => InnerModelIsUnivariate ? TrendColumn(design.Rows, clockStart).ToMatrix() : design;
+
+    /// <summary>
+    /// The inner error model. MaxPredictionAbsValue bounds the combined forecast (error component plus regression
+    /// part), which Predict clamps; the component itself keeps only its own numerical guard, so a large error
+    /// component is not shrunk before it meets a regression term of the opposite sign.
+    /// </summary>
+    private static ITimeSeriesModel<T> CreateErrorModel(TimeSeriesRegressionOptions<T> options)
+    {
+        var model = TimeSeriesModelFactory<T, Matrix<T>, Vector<T>>.CreateModel(options.ModelType, options);
+        if (model is AiDotNet.TimeSeries.TimeSeriesModelBase<T> component) component.IsCombinedComponent = true;
+        return model;
     }
 
     /// <summary>The fitted design's predictions for the rows of <paramref name="x"/>: the inner model's, plus the
     /// regression part when there is one.</summary>
-    private Vector<T> PredictDesign(Matrix<T> x)
+    private Vector<T> PredictDesign(Matrix<T> x, int clockStart)
     {
-        var predicted = _timeSeriesModel.Predict(x);
+        var predicted = _timeSeriesModel.Predict(InnerModelInput(x, clockStart));
         if (_regressionCoefficients.Length == 0 || _regressionCoefficients.Length != x.Columns)
         {
             return predicted;
@@ -887,7 +911,7 @@ public partial class TimeSeriesRegression<T> : RegressionBase<T>
             var modelFeatures = corrected
                 ? Engine.Subtract(features, Engine.Multiply(previousFeatures, _quasiDifferenceRho))
                 : features;
-            var predicted = PredictDesign(RegressionEngineOps2.AsRowMatrix(modelFeatures));
+            var predicted = PredictDesign(RegressionEngineOps2.AsRowMatrix(modelFeatures), clockStart: _trainingRowCount + row);
             var next = predicted.Length > 0 ? predicted.GetSubVector(0, 1) : Engine.FillZero<T>(1);
             if (corrected)
             {
@@ -1040,6 +1064,9 @@ public partial class TimeSeriesRegression<T> : RegressionBase<T>
             writer.Write(_options.SeasonalPeriod);
             writer.Write(_options.AutocorrelationCorrection);
             writer.Write((int)_options.ModelType);
+            // The marker (an inner-model byte count is never negative) introduces the Trend field, so a payload
+            // written before Trend existed -- the inner model's byte count right after ModelType -- still loads.
+            writer.Write(TrendFieldMarker);
             writer.Write((int)_options.Trend);
 
             // Serialize the time series model
@@ -1110,23 +1137,40 @@ public partial class TimeSeriesRegression<T> : RegressionBase<T>
             _options.SeasonalPeriod = reader.ReadInt32();
             _options.AutocorrelationCorrection = reader.ReadBoolean();
             _options.ModelType = (TimeSeriesModelType)reader.ReadInt32();
-            int trend = reader.ReadInt32();
-            if (!Enum.IsDefined(typeof(AutoRegressiveTrend), trend))
+            int afterModelType = reader.ReadInt32();
+            int? legacyModelDataLength = null;
+            if (afterModelType == TrendFieldMarker)
             {
-                throw new InvalidDataException($"The serialized trend setting ({trend}) is not a valid AutoRegressiveTrend.");
-            }
+                int trend = reader.ReadInt32();
+                if (!Enum.IsDefined(typeof(AutoRegressiveTrend), trend))
+                {
+                    throw new InvalidDataException($"The serialized trend setting ({trend}) is not a valid AutoRegressiveTrend.");
+                }
 
-            _options.Trend = (AutoRegressiveTrend)trend;
+                _options.Trend = (AutoRegressiveTrend)trend;
+            }
+            else if (afterModelType >= 0)
+            {
+                // The layout before Trend: this is the inner model's byte count, and the design followed
+                // IncludeTrend, which is what Trend = Auto does.
+                _options.Trend = AutoRegressiveTrend.Auto;
+                legacyModelDataLength = afterModelType;
+            }
+            else
+            {
+                throw new InvalidDataException(
+                    $"Unrecognized TimeSeriesRegression payload: {afterModelType} follows the model type.");
+            }
 
             // Build the inner model of the SAVED type before the base payload is restored: the base payload's declared
             // state restores this child in place, so the child must already be the type that wrote it. Restoring an
             // AutoRegressive payload into the ARIMA model a default-constructed instance holds is refused by ARIMA's
             // state-format check (and would otherwise read another model's bytes).
-            _timeSeriesModel = TimeSeriesModelFactory<T, Matrix<T>, Vector<T>>.CreateModel(_options.ModelType, _options);
+            _timeSeriesModel = CreateErrorModel(_options);
             base.Deserialize(baseData);
 
             // Deserialize the time series model
-            int modelDataLength = reader.ReadInt32();
+            int modelDataLength = legacyModelDataLength ?? reader.ReadInt32();
             byte[] timeSeriesModelData = reader.ReadBytes(modelDataLength);
             _timeSeriesModel.Deserialize(timeSeriesModelData);
 

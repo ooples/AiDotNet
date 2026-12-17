@@ -159,6 +159,66 @@ public class TimeSeriesRegressionTests : RegressionModelTestBase
     }
 
     [Fact]
+    public void MaxPredictionAbsValue_CapsTheCombinedForecastNotTheErrorComponent()
+    {
+        // No lags, so a capped forecast is not fed back: each capped forecast must be the uncapped combined
+        // forecast (ARIMA error component + regression part) clamped once. Capping the ARIMA component before
+        // the regression part is added gives a different, possibly sign-flipped, value.
+        var uncapped = Forecast(o => { o.LagOrder = 0; o.IncludeTrend = false; });
+        var capped = Forecast(o => { o.LagOrder = 0; o.IncludeTrend = false; o.MaxPredictionAbsValue = 7.0; });
+        for (int i = 0; i < uncapped.Length; i++)
+            Assert.Equal(Math.Max(-7.0, Math.Min(7.0, uncapped[i])), capped[i], 10);
+    }
+
+    [Fact]
+    public void Trend_Constant_KeepsTheForecastClockApartFromTheFeatures()
+    {
+        // Feature 0 is t itself; with no trend column it must stay a regressor, not become the inner ARIMA's time
+        // index, so a forecast row whose feature is -1 (before the training start) is still a valid forecast.
+        var x = new Matrix<double>(60, 1);
+        var y = new Vector<double>(60);
+        for (int t = 0; t < 60; t++)
+        {
+            x[t, 0] = t;
+            y[t] = 1.0 + 0.2 * t + 0.3 * Math.Sin(0.9 * t);
+        }
+
+        var model = new TimeSeriesRegression<double>(new TimeSeriesRegressionOptions<double>
+        {
+            LagOrder = 0, IncludeTrend = true, Trend = AutoRegressiveTrend.Constant,
+        });
+        model.Train(x, y);
+        var future = new Matrix<double>(2, 1);
+        future[0, 0] = -1.0;
+        future[1, 0] = 61.0;
+        var forecast = model.Predict(future);
+        Assert.All(Enumerable.Range(0, 2), i => Assert.False(double.IsNaN(forecast[i]) || double.IsInfinity(forecast[i]), $"forecast {i} = {forecast[i]}"));
+        // The regression on the feature carries the slope: the two forecasts differ by about 0.2 * 62.
+        Assert.InRange(forecast[1] - forecast[0], 0.2 * 62 - 2.0, 0.2 * 62 + 2.0);
+    }
+
+    [Fact]
+    public void Deserialize_ReadsThePayloadWrittenBeforeTheTrendField()
+    {
+        var (trainX, trainY, testX) = TrendingSeries();
+        var model = new TimeSeriesRegression<double>(new TimeSeriesRegressionOptions<double>());
+        model.Train(trainX, trainY);
+        var expected = model.Predict(testX);
+
+        // The earlier layout: base payload, LagOrder, IncludeTrend, SeasonalPeriod, AutocorrelationCorrection,
+        // ModelType, then straight to the inner model's byte count (no marker, no Trend).
+        byte[] current = model.Serialize();
+        int baseLength = BitConverter.ToInt32(current, 0);
+        int trendFieldStart = sizeof(int) + baseLength + sizeof(int) + 1 + sizeof(int) + 1 + sizeof(int);
+        Assert.Equal(-2, BitConverter.ToInt32(current, trendFieldStart));
+        var legacy = current.Take(trendFieldStart).Concat(current.Skip(trendFieldStart + 2 * sizeof(int))).ToArray();
+
+        var restored = new TimeSeriesRegression<double>(new TimeSeriesRegressionOptions<double>());
+        restored.Deserialize(legacy);
+        Assert.True(MaxAbsDifference(expected, restored.Predict(testX)) < 1e-12);
+    }
+
+    [Fact]
     public void Trend_SelectsTheDeterministicPart()
     {
         var auto = Forecast(o => o.IncludeTrend = true);

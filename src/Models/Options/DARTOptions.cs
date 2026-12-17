@@ -145,7 +145,23 @@ public class DARTOptions
     /// <para><b>For Beginners:</b> A value of 0.5 makes half of the rounds ordinary boosting rounds and the other
     /// half DART rounds, which sits between the two methods in both speed and regularization.</para>
     /// </remarks>
-    public double SkipDropRate { get; set; } = 0.0;
+    /// <exception cref="ArgumentOutOfRangeException">The value is NaN or outside [0, 1].</exception>
+    public double SkipDropRate
+    {
+        get => _skipDropRate;
+        set
+        {
+            // A probability: NaN would silently disable skipping and values above 1 would skip every round.
+            if (double.IsNaN(value) || value < 0.0 || value > 1.0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(value), value, "SkipDropRate must be a probability in [0, 1].");
+            }
+
+            _skipDropRate = value;
+        }
+    }
+
+    private double _skipDropRate;
 }
 
 /// <summary>

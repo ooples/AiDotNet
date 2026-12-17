@@ -77,6 +77,20 @@ public class DARTRegressionTests : RegressionModelTestBase
         for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], weights[i], 7);
     }
 
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(-0.1)]
+    [InlineData(1.1)]
+    public void SkipDropRate_RejectsNonProbabilities(double value)
+    {
+        var options = new DARTOptions();
+        Assert.Throws<ArgumentOutOfRangeException>(() => options.SkipDropRate = value);
+        // Both endpoints stay valid.
+        options.SkipDropRate = 0.0;
+        options.SkipDropRate = 1.0;
+        Assert.Equal(1.0, options.SkipDropRate);
+    }
+
     [Fact]
     public void SkipDropRateOne_IsPlainBoosting()
     {
