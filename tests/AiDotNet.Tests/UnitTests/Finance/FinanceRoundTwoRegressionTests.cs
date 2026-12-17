@@ -329,4 +329,53 @@ public sealed class FinanceRoundTwoRegressionTests
         // Two supports (the graph and its transpose), one 12 x 12 weight per support and hop.
         Assert.Equal(2 * 2 * 12 * 12, Count(3) - Count(1));
     }
+
+    [Theory]
+    [InlineData(1.0, 0.975, 12.706204736174694)]
+    [InlineData(1.5, 0.975, 6.016663104427929)]
+    [InlineData(2.5, 0.9, 1.7302509288071766)]
+    [InlineData(3.0, 0.975, 3.1824463052837078)]
+    [InlineData(5.0, 0.975, 2.5705818356363146)]
+    [InlineData(30.0, 0.1, -1.3104150253913955)]
+    [Trait("category", "unit")]
+    public void LagLlama_StudentT_quantile_matches_scipy(double nu, double q, double expected)
+    {
+        // #3004 item 2: z_q sqrt(nu / (nu - 2)) is not a quantile; expected values are scipy.stats.t.ppf(q, nu).
+        Assert.Equal(expected, LagLlama<double>.StudentTQuantile(q, nu), 8);
+    }
+
+    private static LagLlama<double> SmallLagLlama() => new(Arch(32, 8), new LagLlamaOptions<double>
+    {
+        ContextLength = 32, ForecastHorizon = 8, HiddenDimension = 32, NumLayers = 2, NumHeads = 2,
+        IntermediateSize = 64, LagIndices = new[] { 1, 2, 3, 7 }, DropoutRate = 0, Seed = 42,
+    });
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void LagLlama_forecast_is_denormalized_and_its_quantiles_are_ordered()
+    {
+        // #3004 item 1: Forecast returned RevIN-normalized values, identical for x and 100 x + 50.
+        var m = SmallLagLlama();
+        double S(int i) => Math.Sin(2 * Math.PI * i / 8) + 2 + 0.02 * i;
+        var x = new Tensor<double>(Enumerable.Range(0, 32).Select(S).ToArray(), new[] { 1, 32, 1 });
+        var xs = new Tensor<double>(Enumerable.Range(0, 32).Select(i => 100 * S(i) + 50).ToArray(), new[] { 1, 32, 1 });
+        var f = m.Forecast(x).ToArray();
+        var fs = m.Forecast(xs).ToArray();
+        var p = m.Predict(x).ToArray();
+        for (int i = 0; i < f.Length; i++)
+        {
+            Assert.Equal(p[i], f[i], 9);
+            Assert.Equal(100 * f[i] + 50, fs[i], 3);
+        }
+
+        // Quantiles: [horizon, 3], non-decreasing across 0.025 < 0.5 < 0.975 (positive scale, df > 2).
+        var q = m.Forecast(x, new[] { 0.025, 0.5, 0.975 });
+        Assert.Equal(8 * 3, q.Length);
+        var qa = q.ToArray();
+        for (int h = 0; h < 8; h++)
+        {
+            Assert.True(qa[h * 3] < qa[h * 3 + 1] && qa[h * 3 + 1] < qa[h * 3 + 2]);
+            Assert.Equal(f[h], qa[h * 3 + 1], 9);
+        }
+    }
 }

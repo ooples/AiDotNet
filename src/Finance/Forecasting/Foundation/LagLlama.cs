@@ -631,14 +631,22 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
 
         var output = _useNativeMode ? ForecastNative(historicalData) : ForecastOnnx(historicalData);
 
-        // If quantiles requested, sample from distribution
+        // The native parameters are in RevIN-normalized units; the reverse (location * std + mean, scale * std) maps
+        // the point forecast and every quantile back to the input's units, as PredictSeries already did for the
+        // point forecast (Forecast used to return normalized values, identical for x and 100 x + 50).
         if (quantiles is not null && quantiles.Length > 0)
         {
-            return SampleQuantiles(output, quantiles);
+            var q = SampleQuantiles(output, quantiles);
+            if (!_useNativeMode)
+                return q;
+            var withBatch = Engine.Reshape(q, new[] { 1, q.Length });
+            return Engine.Reshape(DenormalizeForecast(withBatch), q._shape);
         }
 
-        // Return point predictions (mean of distribution)
-        return ExtractPointPredictions(output);
+        var point = ExtractPointPredictions(output);
+        if (!_useNativeMode)
+            return point;
+        return Engine.Reshape(DenormalizeForecast(Engine.Reshape(point, new[] { 1, point.Length })), point._shape);
     }
 
     /// <inheritdoc/>
@@ -738,21 +746,33 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
     /// </summary>
     private Tensor<T> BuildLagFeatures(Tensor<T> series)
     {
-        int ctx = series.Length;
+        // One series per batch row: [batch, ctx, 1] or [batch, ctx] (a [ctx] or [ctx, 1] input is one series).
+        // Treating the whole buffer as one series concatenated the rows of a batch into a single context.
+        int batch = series.Rank == 3 ? series.Shape[0]
+            : series.Rank == 2 && series.Shape[1] != 1 ? series.Shape[0]
+            : 1;
+        int ctx = series.Length / Math.Max(1, batch);
         int numLags = _lagIndices.Length;
         int featDim = 1 + numLags;
-        var result = new Tensor<T>(new[] { 1, ctx, featDim });
+        var source = (series.IsContiguous ? series : series.Contiguous()).AsSpan();
+        var result = new Tensor<T>(new[] { batch, ctx, featDim });
         var span = result.Data.Span;
-        for (int t = 0; t < ctx; t++)
+        for (int b = 0; b < batch; b++)
         {
-            int baseIdx = t * featDim;
-            span[baseIdx] = series[t];
-            for (int l = 0; l < numLags; l++)
+            int rowIn = b * ctx;
+            int rowOut = b * ctx * featDim;
+            for (int t = 0; t < ctx; t++)
             {
-                int src = t - _lagIndices[l];
-                span[baseIdx + 1 + l] = src >= 0 ? series[src] : NumOps.Zero;
+                int baseIdx = rowOut + t * featDim;
+                span[baseIdx] = source[rowIn + t];
+                for (int l = 0; l < numLags; l++)
+                {
+                    int src = t - _lagIndices[l];
+                    span[baseIdx + 1 + l] = src >= 0 ? source[rowIn + src] : NumOps.Zero;
+                }
             }
         }
+
         return result;
     }
 
@@ -848,7 +868,101 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
         if (current.Rank == 2 && current.Shape[1] == _forecastHorizon * 3)
             current = Engine.Reshape(current, new[] { current.Shape[0], _forecastHorizon, 3 });
 
+        if (current.Rank == 3 && current.Shape[2] == 3)
+            current = ConstrainDistributionParameters(current);
+
         return current;
+    }
+
+    /// <summary>
+    /// Maps the head's raw outputs to valid distribution parameters, as GluonTS's <c>StudentTOutput</c> (used by
+    /// Lag-Llama, Rasul et al. 2023): location as is, scale = softplus(raw) &gt; 0 and, for the Student-t,
+    /// df = 2 + softplus(raw) &gt; 2. The raw head gave negative scales and df &lt;= 2, so a 2.5% quantile could
+    /// lie above the 97.5% quantile (#3004).
+    /// </summary>
+    private Tensor<T> ConstrainDistributionParameters(Tensor<T> raw)
+    {
+        var mu = Engine.TensorSliceAxis(raw, 2, 0);
+        var sigma = Engine.TensorAddScalar(Engine.Softplus(Engine.TensorSliceAxis(raw, 2, 1)), NumOps.FromDouble(1e-6));
+        var third = Engine.TensorSliceAxis(raw, 2, 2);
+        var nu = IsStudentT
+            ? Engine.TensorAddScalar(Engine.Softplus(third), NumOps.FromDouble(2.0))
+            : third;
+        return Engine.TensorStack(new[] { mu, sigma, nu }, 2);
+    }
+
+    private bool IsStudentT => string.IsNullOrEmpty(_distributionOutput) ||
+        string.Equals(_distributionOutput, "StudentT", StringComparison.OrdinalIgnoreCase);
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Lag-Llama trains on the negative log-likelihood of its distribution head (Rasul et al. 2023), so the scale
+    /// and the degrees of freedom are learned too. The default regression loss read the location only and left
+    /// them untrained.
+    /// </remarks>
+    protected override IReadOnlyList<Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> target)
+    {
+        if (!_useNativeMode)
+            return base.DefineTrainingObjectives(input, target);
+
+        return new[]
+        {
+            new Training.TrainingObjective<T>(
+                new[] { input, target },
+                data => NegativeLogLikelihood(Forward(data[0]), data[1]))
+            {
+                Parameters = () => Training.TapeTrainingStep<T>.CollectParameters(Layers),
+            },
+        };
+    }
+
+    /// <summary>
+    /// Mean negative log-likelihood of the target under the head's distribution, in the RevIN-normalized domain the
+    /// parameters live in (the normalization only adds a constant log std):
+    /// Student-t: lgamma(nu/2) - lgamma((nu+1)/2) + 0.5 log(pi nu) + log sigma + (nu+1)/2 log(1 + z^2/nu);
+    /// Normal: 0.5 log(2 pi) + log sigma + z^2 / 2, with z = (y - mu) / sigma.
+    /// </summary>
+    private Tensor<T> NegativeLogLikelihood(Tensor<T> parameters, Tensor<T> target)
+    {
+        int batch = parameters.Shape[0];
+        if (target.Length != batch * _forecastHorizon)
+            throw new ArgumentException(
+                $"LagLlama expects {_forecastHorizon} target values per series; got {target.Length} for {batch} series.",
+                nameof(target));
+
+        var y = Engine.Reshape(target.IsContiguous ? target : target.Contiguous(), new[] { batch, _forecastHorizon });
+        if (_revinMean.Length == batch && _revinStd.Length == batch)
+        {
+            var meanT = new Tensor<T>(new[] { batch, 1 });
+            var stdT = new Tensor<T>(new[] { batch, 1 });
+            _revinMean.AsSpan().Slice(0, batch).CopyTo(meanT.Data.Span);
+            _revinStd.AsSpan().Slice(0, batch).CopyTo(stdT.Data.Span);
+            y = Engine.TensorDivide(Engine.TensorSubtract(y, meanT), stdT);
+        }
+
+        var mu = Engine.TensorSliceAxis(parameters, 2, 0);
+        var sigma = Engine.TensorSliceAxis(parameters, 2, 1);
+        var z = Engine.TensorDivide(Engine.TensorSubtract(y, mu), sigma);
+        var zSquared = Engine.TensorMultiply(z, z);
+        Tensor<T> nll;
+        if (IsStudentT)
+        {
+            var nu = Engine.TensorSliceAxis(parameters, 2, 2);
+            var halfNu = Engine.TensorMultiplyScalar(nu, NumOps.FromDouble(0.5));
+            var halfNuPlusHalf = Engine.TensorAddScalar(halfNu, NumOps.FromDouble(0.5));
+            nll = Engine.TensorSubtract(Engine.TensorLgamma(halfNu), Engine.TensorLgamma(halfNuPlusHalf));
+            nll = Engine.TensorAdd(nll, Engine.TensorMultiplyScalar(Engine.TensorLog(nu), NumOps.FromDouble(0.5)));
+            nll = Engine.TensorAddScalar(nll, NumOps.FromDouble(0.5 * Math.Log(Math.PI)));
+            nll = Engine.TensorAdd(nll, Engine.TensorLog(sigma));
+            nll = Engine.TensorAdd(nll, Engine.TensorMultiply(halfNuPlusHalf, Engine.TensorLog1p(Engine.TensorDivide(zSquared, nu))));
+        }
+        else
+        {
+            nll = Engine.TensorAdd(Engine.TensorLog(sigma), Engine.TensorMultiplyScalar(zSquared, NumOps.FromDouble(0.5)));
+            nll = Engine.TensorAddScalar(nll, NumOps.FromDouble(0.5 * Math.Log(2 * Math.PI)));
+        }
+
+        return Engine.ReduceMean(Engine.Reshape(nll, new[] { batch * _forecastHorizon }), new[] { 0 }, keepDims: false);
     }
 
     /// <inheritdoc/>
@@ -1067,21 +1181,10 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
                         ? NumOps.ToDouble(distributionParams.Data.Span[nuIdx])
                         : 3.0; // Default nu = 3 for heavy tails
 
-                    // Student-t quantile: use approximation based on normal with tail adjustment
-                    // For large nu, Student-t approaches Normal; for small nu, tails are heavier
-                    if (nu <= 2.0)
-                    {
-                        // Very heavy tails - variance is undefined, use normal approximation
-                        adjustmentFactor = ApproximateInverseNormal(quantile);
-                    }
-                    else
-                    {
-                        // Approximate Student-t quantile using scaled normal
-                        // t_q ≈ z_q * sqrt(nu / (nu - 2)) for moderate nu
-                        double zScore = ApproximateInverseNormal(quantile);
-                        double tailScale = Math.Sqrt(nu / (nu - 2));
-                        adjustmentFactor = zScore * tailScale;
-                    }
+                    // Exact Student-t quantile t.ppf(q, nu) (scipy.stats.t.ppf). The former z_q sqrt(nu / (nu - 2))
+                    // rescaled by the t's standard deviation, which is not a quantile: at nu = 1 the 97.5% value
+                    // was 1.96 instead of 12.706 (coverage 0.85).
+                    adjustmentFactor = StudentTQuantile(quantile, nu);
                 }
                 else if (isNormal)
                 {
@@ -1122,6 +1225,38 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
     /// This is a simplified approximation; full implementation would use proper quantile function.
     /// </para>
     /// </remarks>
+    /// <summary>
+    /// The quantile t with P(T &lt;= t) = p of Student's t with <paramref name="nu"/> degrees of freedom, by bisection
+    /// on the exact CDF (regularized incomplete beta); symmetric about 0.
+    /// </summary>
+    internal static double StudentTQuantile(double p, double nu)
+    {
+        if (double.IsNaN(p) || p <= 0) return double.NegativeInfinity;
+        if (p >= 1) return double.PositiveInfinity;
+        if (p == 0.5) return 0.0;
+        if (p < 0.5) return -StudentTQuantile(1 - p, nu);
+
+        var distribution = new AiDotNet.Distributions.StudentTDistribution<double>(nu);
+        double lo = 0;
+        double hi = 1;
+        while (distribution.Cdf(hi) < p && hi < 1e300)
+        {
+            lo = hi;
+            hi *= 2;
+        }
+
+        for (int i = 0; i < 400 && hi - lo > 1e-14 * hi; i++)
+        {
+            double mid = 0.5 * (lo + hi);
+            if (distribution.Cdf(mid) < p)
+                lo = mid;
+            else
+                hi = mid;
+        }
+
+        return 0.5 * (lo + hi);
+    }
+
     private static double ApproximateInverseNormal(double p)
     {
         // Rational approximation for inverse normal (Abramowitz and Stegun)
