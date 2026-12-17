@@ -35,4 +35,16 @@ public class PointNetOptions : ModelOptions
     public double DropoutRate { get; set; } = 0.3;
     /// <summary>Learning rate of the optimizer.</summary>
     public double LearningRate { get; set; } = 1e-3;
+    /// <summary>
+    /// Weight of the feature-transform orthogonality regularizer <c>||I - A A^T||_F^2</c> added to the
+    /// training loss, where <c>A</c> is the matrix the feature T-Net predicts.
+    /// </summary>
+    /// <value>Defaults to 0.001, the paper's value (Qi et al. 2017, Sec. 4.2). 0 disables the term.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> The feature transform is a large (for example 64x64) matrix, which is hard
+    /// to learn freely. This penalty keeps it close to a rotation, which cannot throw information away.</para>
+    /// <para>Only applies when <see cref="UseFeatureTransform"/> is true; the 3x3 input transform is not
+    /// regularized, as in the paper.</para>
+    /// </remarks>
+    public double FeatureTransformRegularizationWeight { get; set; } = 0.001;
 }

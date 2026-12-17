@@ -110,7 +110,9 @@ public class PANet<T> : NeckBase<T>
         // Drawn from the model's initialization scope (#2201). A fixed seed of 42 here ignored the configured seed and gave every same-shape tensor identical values.
         _random = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.NextRandom();
 
-        // Initialize top-down pathway weights
+        // Lateral connections are 1x1 (Lin et al. 2017); every other node is 3x3. Liu et al. 2018, Sec. 3.1:
+        // each bottom-up node N_{i+1} = conv3x3(P_{i+1} + conv3x3_stride2(N_i)), and the FPN top-down maps are
+        // smoothed by a 3x3 conv. With 1x1 kernels the neck mixed no spatial context at all.
         for (int i = 0; i < _numLevels; i++)
         {
             // Lateral connections
@@ -120,25 +122,25 @@ public class PANet<T> : NeckBase<T>
             _lateralWeights.Add(lateralWeight);
             _lateralBiases.Add(lateralBias);
 
-            // Top-down output
-            var topDownWeight = new Tensor<T>(new[] { outputChannels, outputChannels });
+            // Top-down output (3x3 smoothing)
+            var topDownWeight = new Tensor<T>(new[] { outputChannels, outputChannels, 3, 3 });
             var topDownBias = new Tensor<T>(new[] { outputChannels });
             InitializeWeights(topDownWeight);
             _topDownWeights.Add(topDownWeight);
             _topDownBiases.Add(topDownBias);
 
-            // Bottom-up output
-            var bottomUpWeight = new Tensor<T>(new[] { outputChannels, outputChannels });
+            // Bottom-up output (3x3 fusion)
+            var bottomUpWeight = new Tensor<T>(new[] { outputChannels, outputChannels, 3, 3 });
             var bottomUpBias = new Tensor<T>(new[] { outputChannels });
             InitializeWeights(bottomUpWeight);
             _bottomUpWeights.Add(bottomUpWeight);
             _bottomUpBiases.Add(bottomUpBias);
         }
 
-        // Downsample convolutions for bottom-up pathway
+        // 3x3 stride-2 downsampling convolutions for the bottom-up pathway
         for (int i = 0; i < _numLevels - 1; i++)
         {
-            var downsampleWeight = new Tensor<T>(new[] { outputChannels, outputChannels });
+            var downsampleWeight = new Tensor<T>(new[] { outputChannels, outputChannels, 3, 3 });
             var downsampleBias = new Tensor<T>(new[] { outputChannels });
             InitializeWeights(downsampleWeight);
             _downsampleWeights.Add(downsampleWeight);
@@ -155,16 +157,8 @@ public class PANet<T> : NeckBase<T>
     {
     }
 
-    private void InitializeWeights(Tensor<T> weights)
-    {
-        double scale = Math.Sqrt(2.0 / weights.Shape[1]);
-
-        for (int i = 0; i < weights.Length; i++)
-        {
-            double val = _random.NextDouble() * 2 * scale - scale;
-            weights[i] = NumOps.FromDouble(val);
-        }
-    }
+    // He-uniform over the kernel's full fan-in (C_in * k * k).
+    private void InitializeWeights(Tensor<T> weights) => InitializeHeUniform(weights, _random);
 
     /// <inheritdoc/>
     public override List<Tensor<T>> Forward(List<Tensor<T>> features)
@@ -206,7 +200,7 @@ public class PANet<T> : NeckBase<T>
 
             deeperMerged = current;
 
-            var output = Conv1x1(current, _topDownWeights[i], _topDownBiases[i]);
+            var output = ConvKxK(current, _topDownWeights[i], _topDownBiases[i]);
             output = ApplyReLU(output);
             topDownFeatures.Insert(0, output);
         }
@@ -221,11 +215,8 @@ public class PANet<T> : NeckBase<T>
 
             if (i > 0)
             {
-                // Add downsampled feature from previous level
-                var downsampled = Downsample2x(bottomUpFeatures[i - 1]);
-
-                // Apply downsample convolution
-                downsampled = Conv1x1(downsampled, _downsampleWeights[i - 1], _downsampleBiases[i - 1]);
+                // Downsample the previous bottom-up level with a 3x3 stride-2 conv (Liu et al. 2018, Sec. 3.1)
+                var downsampled = ConvKxK(bottomUpFeatures[i - 1], _downsampleWeights[i - 1], _downsampleBiases[i - 1], stride: 2);
 
                 if (downsampled.Shape[2] != current.Shape[2] || downsampled.Shape[3] != current.Shape[3])
                 {
@@ -235,7 +226,7 @@ public class PANet<T> : NeckBase<T>
                 current = Add(current, downsampled);
             }
 
-            var output = Conv1x1(current, _bottomUpWeights[i], _bottomUpBiases[i]);
+            var output = ConvKxK(current, _bottomUpWeights[i], _bottomUpBiases[i]);
             output = ApplyReLU(output);
             bottomUpFeatures.Add(output);
         }
@@ -252,16 +243,16 @@ public class PANet<T> : NeckBase<T>
         {
             // Lateral
             count += _inputChannels[i] * _outputChannels + _outputChannels;
-            // Top-down
-            count += _outputChannels * _outputChannels + _outputChannels;
-            // Bottom-up
-            count += _outputChannels * _outputChannels + _outputChannels;
+            // Top-down 3x3
+            count += _outputChannels * _outputChannels * 9 + _outputChannels;
+            // Bottom-up 3x3
+            count += _outputChannels * _outputChannels * 9 + _outputChannels;
         }
 
-        // Downsample convolutions
+        // 3x3 stride-2 downsample convolutions
         for (int i = 0; i < _numLevels - 1; i++)
         {
-            count += _outputChannels * _outputChannels + _outputChannels;
+            count += _outputChannels * _outputChannels * 9 + _outputChannels;
         }
 
         return count;

@@ -402,7 +402,10 @@ public partial class RAPIDFlow<T> : OpticalFlowBase<T>
         feat = _decoderLevel1.Forward(feat);
         var flow = _flowHead.Forward(feat);
 
-        return flow;
+        // Unbatched frames [C, H, W] give an unbatched flow [2, H, W] (it used to come back as [1, 2, H, W]).
+        return concat.Rank == 3
+            ? Engine.Reshape(flow, new[] { flow.Shape[1], flow.Shape[2], flow.Shape[3] })
+            : flow;
     }
 
     // Train(input, expected) is inherited from NeuralNetworkBase. The base

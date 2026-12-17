@@ -28568,6 +28568,47 @@ AiDotNet.MetaLearning.Options.CNAPOptions<T, TInput, TOutput>.UseClassMeanHead.g
 AiDotNet.MetaLearning.Options.CNAPOptions<T, TInput, TOutput>.UseClassMeanHead.set -> void
 *REMOVED*AiDotNet.MetaLearning.Options.OpenMAMLPlusOptions<T, TInput, TOutput>.InitialNoveltyThreshold.get -> double
 *REMOVED*AiDotNet.MetaLearning.Options.OpenMAMLPlusOptions<T, TInput, TOutput>.InitialNoveltyThreshold.set -> void
+*REMOVED*AiDotNet.ComputerVision.Detection.ObjectDetection.YOLO.YoloStagedBackboneBase<T>.YoloStagedBackboneBase(string! name, int inChannels) -> void
+AiDotNet.ComputerVision.Detection.ObjectDetection.YOLO.YoloStagedBackboneBase<T>.YoloStagedBackboneBase(string! name, AiDotNet.ComputerVision.Detection.Backbones.YoloBackboneOptions! options) -> void
+override AiDotNet.ComputerVision.VisionTaskModelBase<T>.Deserialize(byte[]! data) -> void
+AiDotNet.Video.Options.XMemOptions.MemoryTopK.get -> int
+AiDotNet.Video.Options.XMemOptions.MemoryTopK.set -> void
+*REMOVED*AiDotNet.Video.Matting.RVM<T>.ResetState() -> void
+override AiDotNet.Video.Matting.RVM<T>.ResetState() -> void
+*REMOVED*AiDotNet.ComputerVision.Segmentation.PointCloud.ConcertoOptions.ModelSize.get -> AiDotNet.Enums.ConcertoModelSize
+*REMOVED*AiDotNet.ComputerVision.Segmentation.PointCloud.ConcertoOptions.ModelSize.set -> void
+*REMOVED*AiDotNet.Enums.ConcertoModelSize
+*REMOVED*AiDotNet.Enums.ConcertoModelSize.Base = 0 -> AiDotNet.Enums.ConcertoModelSize
+*REMOVED*AiDotNet.Enums.ConcertoModelSize.Large = 1 -> AiDotNet.Enums.ConcertoModelSize
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateConcertoDecoderLayers(int encoderOutputChannels, int decoderDim, int numClasses, int featureHeight, int featureWidth) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateConcertoEncoderLayers(int inputChannels, int inputHeight, int inputWidth, int[]! channelDims, int[]! depths, double dropRate) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+AiDotNet.Models.Options.PointNetOptions.FeatureTransformRegularizationWeight.get -> double
+AiDotNet.Models.Options.PointNetOptions.FeatureTransformRegularizationWeight.set -> void
+override AiDotNet.ComputerVision.Segmentation.PointCloud.Concerto<T>.GetClassMap(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.ComputerVision.Segmentation.PointCloud.Concerto<T>.GetProbabilityMap(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.ComputerVision.Segmentation.PointCloud.Concerto<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.AgnosticNms.get -> bool
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.AgnosticNms.set -> void
+AiDotNet.LossFunctions.ScaleAndShiftInvariantLoss<T>
+AiDotNet.LossFunctions.ScaleAndShiftInvariantLoss<T>.ScaleAndShiftInvariantLoss(double alpha = 0.5, int scales = 4) -> void
+override AiDotNet.LossFunctions.ScaleAndShiftInvariantLoss<T>.CalculateLoss(AiDotNet.Tensors.LinearAlgebra.Vector<T>! predicted, AiDotNet.Tensors.LinearAlgebra.Vector<T>! actual) -> T
+override AiDotNet.LossFunctions.ScaleAndShiftInvariantLoss<T>.ComputeTapeLoss(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! predicted, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Enums.LossType.ScaleAndShiftInvariantDepth = 36 -> AiDotNet.Enums.LossType
+AiDotNet.Video.VideoInpaintingBase<T>.InpaintClipThroughFrameList(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! frames, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! masks, System.Func<System.Collections.Generic.List<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!, System.Collections.Generic.List<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!, System.Collections.Generic.List<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!>! inpaintList) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.ComputerVision.Detection.Necks.BiFPN<T>.SetTrainingMode(bool training) -> void
+override AiDotNet.ComputerVision.Segmentation.PointCloud.Concerto<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+override AiDotNet.ComputerVision.Segmentation.PointCloud.Concerto<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
+override AiDotNet.ComputerVision.Segmentation.PointCloud.Concerto<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
+override AiDotNet.ComputerVision.Segmentation.PointCloud.Concerto<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+override AiDotNet.ComputerVision.Segmentation.PointCloud.Concerto<T>.SupportsFusedCompiledTraining.get -> bool
+override AiDotNet.PointCloud.Models.PointNet<T>.ConsumeAuxiliaryTapeLoss() -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>?
+override AiDotNet.PointCloud.Models.PointNetPlusPlus<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Video.Restoration.VRT<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Video.Understanding.InternVideo2<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Video.Understanding.InternVideo2<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.PointCloud.Models.PointNet<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.PointCloud.Layers.MaxPoolingLayer<T>.MaxPoolingLayer(int numFeatures, int leadingChannelsDropped) -> void
+override AiDotNet.PointCloud.Models.PointNetPlusPlus<T>.OnMutableConstructorConfigurationRestored() -> void
 *REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.GetGatingWeights() -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>?
 *REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.NumTrees.get -> int
 *REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.TreeDepth.get -> int

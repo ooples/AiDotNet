@@ -664,7 +664,8 @@ public class ModelParameterGenerator : IIncrementalGenerator
             sb.AppendLine("    /// otherwise inflate the count and be handed to an optimizer.");
             sb.AppendLine("    /// </para>");
             sb.AppendLine("    /// <para>");
-            sb.AppendLine("    /// Each layer is yielded at most once, and never if it is already in <c>Layers</c>.");
+            sb.AppendLine("    /// Each layer is yielded at most once, and never if it is already in <c>Layers</c> or is a");
+            sb.AppendLine("    /// sub-layer (<c>GetSubLayers</c>, recursively) of a layer in <c>Layers</c>.");
             sb.AppendLine("    /// The base folds Layers and this hook back to back WITHOUT deduplicating, so a");
             sb.AppendLine("    /// model that both adds a sub-network's layers to Layers and owns the sub-network");
             sb.AppendLine("    /// -- WGANGP does exactly that -- would otherwise count every one of those weights");
@@ -693,9 +694,23 @@ public class ModelParameterGenerator : IIncrementalGenerator
             sb.AppendLine("            if (__l is not null) __IsNew(__l);");
             sb.AppendLine("            yield return __l;");
             sb.AppendLine("        }");
+            // A layer in Layers already folds the sub-layers it owns into its own ParameterCount, so those are
+            // marked seen too. Only marking the Layers entries themselves let a model that keeps composite blocks in
+            // Layers AND enumerates their inner layers (CSPDarknet's CSP stages) yield every inner weight a second
+            // time: ParameterCount doubled and SetParameters kept only the second copy (#2988).
+            sb.AppendLine("        void __MarkOwned(object __c)");
+            sb.AppendLine("        {");
+            sb.AppendLine("            if (!__IsNew(__c)) return;");
+            sb.AppendLine($"            if (__c is not global::AiDotNet.NeuralNetworks.Layers.LayerBase<{elem}> __owner) return;");
+            sb.AppendLine("            var __subs = __owner.GetSubLayers();");
+            sb.AppendLine("            for (int __s = 0; __s < __subs.Count; __s++)");
+            sb.AppendLine("            {");
+            sb.AppendLine("                if (__subs[__s] is object __sub) __MarkOwned(__sub);");
+            sb.AppendLine("            }");
+            sb.AppendLine("        }");
             sb.AppendLine("        for (int __i = 0; __i < Layers.Count; __i++)");
             sb.AppendLine("        {");
-            sb.AppendLine("            if (Layers[__i] is object __own) __IsNew(__own);");
+            sb.AppendLine("            if (Layers[__i] is object __own) __MarkOwned(__own);");
             sb.AppendLine("        }");
             foreach (var group in layerGroups)
             {
