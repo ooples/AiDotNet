@@ -249,4 +249,42 @@ public class VisionDocumentRegressionTests
         }
         Assert.True(gapToUnmasked > 0, "the masked reconstruction should differ from the unmasked one");
     }
+
+    [Fact(Timeout = 300000)]
+    public async System.Threading.Tasks.Task SOLOv2_MatrixNms_MatchesOfficialMatrixNms()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        // Expected: SOLO's matrix_nms (gaussian, sigma 2) in torch on these masks (tools/reference-data/solov2_matrix_nms_reference.py):
+        // [0.9, 0.38940179, 0.67200382, 0.6, 0.5]; then sorted descending.
+        var solo = new AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.SOLOv2<double>(
+            new AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.InstanceSegmentationOptions<double>
+            {
+                Architecture = AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.InstanceSegmentationArchitecture.SOLOv2,
+                InputSize = new[] { 32, 32 },
+            });
+        (int r0, int r1, int c0, int c1, int cls, double score)[] spec =
+        {
+            (0, 8, 0, 8, 0, 0.9), (0, 8, 2, 10, 0, 0.8), (4, 12, 4, 12, 0, 0.7), (10, 16, 10, 16, 0, 0.6), (0, 8, 1, 9, 1, 0.5),
+        };
+        var instances = new List<AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.InstanceMask<double>>();
+        for (int k = 0; k < spec.Length; k++)
+        {
+            var m = new Tensor<double>(new[] { 16, 16 });
+            for (int y = spec[k].r0; y < spec[k].r1; y++)
+                for (int x = spec[k].c0; x < spec[k].c1; x++) m[y, x] = 1;
+            instances.Add(new AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.InstanceMask<double>(
+                new BoundingBox<double>(spec[k].c0, spec[k].r0, spec[k].c1, spec[k].r1), m, spec[k].cls, spec[k].score));
+        }
+
+        var method = typeof(AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.InstanceSegmenterBase<double>)
+            .GetMethod("ApplyMatrixNMS", BindingFlags.NonPublic | BindingFlags.Instance);
+        Assert.NotNull(method);
+        var kept = (List<AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.InstanceMask<double>>?)method?.Invoke(
+            solo, new object[] { instances, 2.0, 0.05, 100, 500 });
+        Assert.NotNull(kept);
+        var scores = kept?.Select(i => i.Confidence).ToArray() ?? Array.Empty<double>();
+        double[] expected = { 0.9, 0.672003823518753, 0.6, 0.5, 0.38940179347991943 };
+        Assert.Equal(expected.Length, scores.Length);
+        for (int i = 0; i < expected.Length; i++) Assert.True(Math.Abs(expected[i] - scores[i]) < 1e-6, $"{i}: {scores[i]} vs {expected[i]}");
+    }
 }
