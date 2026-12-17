@@ -4,14 +4,19 @@ namespace AiDotNet.Models.Options;
 /// Options for <see cref="AiDotNet.TimeSeries.TiDEModel{T}"/> — Time-series Dense Encoder (Das et al.,
 /// "Long-term Forecasting with TiDE: Time-series Dense Encoder", TMLR 2023). A pure-MLP encoder/decoder
 /// with a linear residual; on long-horizon benchmarks it matches or beats transformers at a fraction of
-/// the cost. Faithful core: a ReLU encoder MLP + decoder projection + a linear skip from the input window.
+/// the cost: a dense residual encoder and decoder, a temporal decoder applied to every horizon step, and a
+/// global linear residual from the lookback window to the horizon.
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations (e.g., <see cref="float"/> or <see cref="double"/>).</typeparam>
 /// <remarks>
 /// <para>
-/// TiDE encodes the lookback window with a multi-layer-perceptron (MLP) encoder into a latent vector of
-/// size <see cref="HiddenSize"/>, decodes that to the forecast horizon, and adds a linear residual mapped
-/// directly from the input window. Being an MLP, it captures non-linear structure that the purely-linear
+/// TiDE encodes the lookback window with a residual MLP block (Dense-ReLU-Dense-Dropout plus a linear skip) into a
+/// latent vector of size <see cref="HiddenSize"/>, decodes it with a second residual block into
+/// <see cref="DecoderOutputDim"/> values for each of the <see cref="ForecastHorizon"/> steps, maps each step's
+/// vector to its forecast with a shared temporal-decoder residual block of width
+/// <see cref="TemporalDecoderHiddenSize"/>, and adds a linear residual from the window to the whole horizon.
+/// The defaults are those of the Darts reference implementation (one encoder and one decoder block, no layer
+/// norm), trained with Adam on the mean squared error of every horizon step. Being an MLP, it captures non-linear structure that the purely-linear
 /// DLinear/NLinear cannot, while remaining far cheaper than attention-based models.
 /// </para>
 /// <para><b>For Beginners:</b> this model squeezes the recent history through a small neural network
@@ -20,8 +25,8 @@ namespace AiDotNet.Models.Options;
 /// <see cref="HiddenSize"/> knob sets how big that compact summary is.
 /// </para>
 /// <para>
-/// Typical sizes: <see cref="LookbackWindow"/> 24–96, <see cref="HiddenSize"/> 32–256 (64 is a good
-/// default), <see cref="ForecastHorizon"/> 1 for the supervised harness.
+/// Typical sizes: <see cref="LookbackWindow"/> 24–720, <see cref="HiddenSize"/> 128–1024,
+/// <see cref="ForecastHorizon"/> the number of steps forecast directly at once.
 /// </para>
 /// <para><b>Reference:</b> Abhimanyu Das, Weihao Kong, Andrew Leach, Shaan Mathur, Rajat Sen, Rose Yu.
 /// "Long-term Forecasting with TiDE: Time-series Dense Encoder." TMLR 2023. https://arxiv.org/abs/2304.08424
@@ -37,33 +42,55 @@ public class TiDEOptions<T> : TimeSeriesRegressionOptions<T>
     /// </remarks>
     public int LookbackWindow { get; set; } = 24;
 
-    /// <summary>Forecast horizon. The supervised harness uses 1 (predict the next target value).</summary>
+    /// <summary>Forecast horizon H: the number of steps the decoder emits at once.</summary>
     /// <value>Number of future time steps the model predicts at once. Default is 1.</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> how far ahead to forecast. 1 predicts the next step; higher values
-    /// predict several steps at once.</para>
+    /// <para><b>For Beginners:</b> how far ahead to forecast in one pass. 1 predicts the next step; higher values
+    /// train and predict several steps at once. Trained on a series (a one-column time index), each window learns
+    /// the H values after it; trained on a matrix of windows with one target per row, only the first step has a
+    /// target. A longer <c>Forecast</c> continues with the model's own forecasts, H steps at a time.</para>
     /// </remarks>
     public int ForecastHorizon { get; set; } = 1;
 
     /// <summary>Latent dimension of the MLP encoder (and decoder hidden width).</summary>
-    /// <value>Number of hidden units in the encoder/decoder. Default is 64.</value>
+    /// <value>Number of hidden units in the encoder/decoder. Default is 128 (Darts <c>hidden_size</c>).</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> the size of the compact summary the encoder produces — the model's
     /// capacity knob. Larger values let it learn more complex patterns but increase parameters and the
     /// risk of overfitting on small datasets.</para>
     /// </remarks>
-    public int HiddenSize { get; set; } = 64;
+    public int HiddenSize { get; set; } = 128;
 
-    /// <summary>Step size for gradient-descent optimization.</summary>
-    /// <value>Default is 0.01.</value>
+    /// <summary>Width p of the decoder's output for each horizon step, the temporal decoder's input.</summary>
+    /// <value>Default is 16 (Darts <c>decoder_output_dim</c>).</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> the decoder writes a small vector of this size for every future step, and a
+    /// shared small network turns each vector into that step's forecast.</para>
+    /// </remarks>
+    public int DecoderOutputDim { get; set; } = 16;
+
+    /// <summary>Hidden width of the temporal decoder, the residual block applied to every horizon step.</summary>
+    /// <value>Default is 32 (Darts <c>temporal_decoder_hidden</c>).</value>
+    public int TemporalDecoderHiddenSize { get; set; } = 32;
+
+    /// <summary>Dropout probability after the second dense layer of each residual block, during training.</summary>
+    /// <value>Default is 0.1 (Darts <c>dropout</c>).</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> randomly zeroes this fraction of activations while training, which helps the
+    /// model generalize; prediction never drops anything.</para>
+    /// </remarks>
+    public double DropoutRate { get; set; } = 0.1;
+
+    /// <summary>Adam's learning rate.</summary>
+    /// <value>Default is 1e-3 (the Darts default Adam rate).</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> how big a step the model takes when updating its weights. Smaller is
     /// slower but more stable; larger trains faster but can overshoot.</para>
     /// <para><b>Default source:</b> general-purpose baseline for this library's supervised forecasting
-    /// harness. TiDE (Das et al., TMLR 2023) tunes the learning rate per dataset rather than fixing a
-    /// single value, so 0.01 is a safe default, not a paper-specified constant.</para>
+    /// harness. TiDE (Das et al., TMLR 2023) trains with Adam and tunes the rate per dataset; 1e-3 is the
+    /// reference library's (Darts) default.</para>
     /// </remarks>
-    public double LearningRate { get; set; } = 0.01;
+    public double LearningRate { get; set; } = 1e-3;
 
     /// <summary>Number of full passes over the training data.</summary>
     /// <value>Default is 50.</value>
@@ -113,6 +140,9 @@ public class TiDEOptions<T> : TimeSeriesRegressionOptions<T>
         LookbackWindow = other.LookbackWindow;
         ForecastHorizon = other.ForecastHorizon;
         HiddenSize = other.HiddenSize;
+        DecoderOutputDim = other.DecoderOutputDim;
+        TemporalDecoderHiddenSize = other.TemporalDecoderHiddenSize;
+        DropoutRate = other.DropoutRate;
         LearningRate = other.LearningRate;
         Epochs = other.Epochs;
         BatchSize = other.BatchSize;

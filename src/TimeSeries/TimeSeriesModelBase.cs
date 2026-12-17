@@ -1452,6 +1452,35 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
     }
 
     /// <summary>
+    /// The <paramref name="steps"/> values after <paramref name="history"/> from a direct multi-horizon model, which
+    /// forecasts a block of values from one lookback window (TiDE's H-step decoder): each block joins the history the
+    /// next one reads, so a forecast longer than the block continues from the model's own forecasts. The history is
+    /// treated as <see cref="ForecastFromWindows"/> treats it (extended to the left, fitted trend out and back in).
+    /// </summary>
+    private protected Vector<T> ForecastBlocksFromWindows(Vector<T> history, int steps, int window, Func<Vector<T>, Vector<T>> forecastBlock)
+    {
+        if (!IsTrained) throw new InvalidOperationException("The model must be trained before forecasting.");
+        if (history == null) throw new ArgumentNullException(nameof(history), "History cannot be null.");
+        if (forecastBlock == null) throw new ArgumentNullException(nameof(forecastBlock));
+        if (history.Length == 0) throw new ArgumentException("History cannot be empty.", nameof(history));
+        if (steps <= 0) throw new ArgumentException("Number of forecast steps must be positive.", nameof(steps));
+
+        int end = EndOf(history.Length);
+        var extended = new List<T>(WithoutTrend(history, end).ToArray());
+        var forecast = new List<T>(steps);
+        while (forecast.Count < steps)
+        {
+            var block = forecastBlock(LookbackWindow(extended, extended.Count, window));
+            if (block.Length == 0) throw new InvalidOperationException("A forecast block must hold at least one value.");
+            var kept = GuardPredictions(Tensor<T>.FromVector(block.GetSubVector(0, Math.Min(block.Length, steps - forecast.Count))));
+            forecast.AddRange(kept.ToArray());
+            extended.AddRange(kept.ToArray());
+        }
+
+        return WithTrend(new Vector<T>(forecast.ToArray()), end);
+    }
+
+    /// <summary>
     /// The value after <paramref name="window"/> from a model that reads windows with the fitted trend taken out
     /// (one trained through <see cref="SeriesWindows"/>): the window, given without times, is taken to end where
     /// training ended (or where it ends itself, when it is longer), as <see cref="ForecastFromWindows"/> takes a
