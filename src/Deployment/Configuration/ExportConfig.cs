@@ -122,4 +122,76 @@ public class ExportConfig
     /// </para>
     /// </remarks>
     public bool ValidateAfterExport { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets the SPDX license expression the model is distributed under (optional), for example
+    /// <c>Apache-2.0</c>, <c>MIT OR Apache-2.0</c>, <c>GPL-2.0-only WITH Classpath-exception-2.0</c> or
+    /// <c>LicenseRef-Proprietary</c>.
+    /// </summary>
+    /// <remarks>
+    /// <para>Written to the saved model file's metadata, as a Hugging Face model card's <c>license</c> field is.
+    /// <see cref="Validate"/> rejects a malformed expression.</para>
+    /// <para><b>For Beginners:</b> This tells people who receive the model file what they are allowed to do with
+    /// it. Use the standard short identifier from https://spdx.org/licenses/ (for example "MIT").</para>
+    /// </remarks>
+    public string? License { get; set; }
+
+    /// <summary>
+    /// Gets or sets the model's authors (people or organizations) to include in metadata.
+    /// </summary>
+    public List<string> Authors { get; set; } = new();
+
+    /// <summary>
+    /// Gets or sets free-form tags (task, domain, dataset, language and so on) to include in metadata.
+    /// </summary>
+    public List<string> Tags { get; set; } = new();
+
+    /// <summary>
+    /// Gets or sets free-form string key/value pairs to include in metadata, like ONNX <c>metadata_props</c> or
+    /// safetensors <c>__metadata__</c>.
+    /// </summary>
+    public Dictionary<string, string> Properties { get; set; } = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Checks that the configuration is usable.
+    /// </summary>
+    /// <exception cref="ArgumentException">A setting is out of range or malformed.</exception>
+    public void Validate()
+    {
+        if (BatchSize < 1)
+            throw new ArgumentException($"BatchSize must be at least 1, got {BatchSize}.", nameof(BatchSize));
+        if (!Enum.IsDefined(typeof(TargetPlatform), TargetPlatform))
+            throw new ArgumentException($"TargetPlatform {(int)TargetPlatform} is not defined.", nameof(TargetPlatform));
+
+        if (License is not null && AiDotNet.Helpers.SpdxLicenseExpression.Validate(License) is { } licenseError)
+            throw new ArgumentException($"License is not a valid SPDX license expression: {licenseError}", nameof(License));
+
+        ValidateEntries(Authors, nameof(Authors));
+        ValidateEntries(Tags, nameof(Tags));
+        if (Properties is null)
+            throw new ArgumentException("Properties cannot be null.", nameof(Properties));
+        if (Properties.Count > AiDotNet.Helpers.ModelFileMetadata.MaxEntries)
+            throw new ArgumentException(
+                $"Properties can hold at most {AiDotNet.Helpers.ModelFileMetadata.MaxEntries} entries.", nameof(Properties));
+        foreach (var pair in Properties)
+        {
+            if (string.IsNullOrWhiteSpace(pair.Key))
+                throw new ArgumentException("Property keys cannot be empty.", nameof(Properties));
+            if (pair.Value is null)
+                throw new ArgumentException($"Property '{pair.Key}' has a null value.", nameof(Properties));
+        }
+    }
+
+    private static void ValidateEntries(List<string> entries, string name)
+    {
+        if (entries is null)
+            throw new ArgumentException($"{name} cannot be null.", name);
+        if (entries.Count > AiDotNet.Helpers.ModelFileMetadata.MaxEntries)
+            throw new ArgumentException($"{name} can hold at most {AiDotNet.Helpers.ModelFileMetadata.MaxEntries} entries.", name);
+        foreach (var entry in entries)
+        {
+            if (string.IsNullOrWhiteSpace(entry))
+                throw new ArgumentException($"{name} cannot contain empty entries.", name);
+        }
+    }
 }

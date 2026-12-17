@@ -85,6 +85,19 @@ public sealed class ModelFileInfo
     public bool IsEncrypted => EncryptionScheme != PayloadEncryptionScheme.None;
 
     /// <summary>
+    /// Gets the descriptive and provenance metadata from the header (name, version, SPDX license, authors, tags,
+    /// properties, producer and element type). Empty for a version-1 file, which carries none.
+    /// </summary>
+    public ModelFileMetadata Metadata { get; } = ModelFileMetadata.None;
+
+    /// <summary>
+    /// Gets the SHA-256 digest of the stored payload bytes (after encryption, when the payload is encrypted), or
+    /// null when the file carries none (a version-1 file, or a payload streamed to disk). Loading checks it, so a
+    /// corrupted or truncated file fails with a clear error instead of deserializing damaged weights.
+    /// </summary>
+    public byte[]? PayloadSha256 { get; }
+
+    /// <summary>
     /// Creates a new ModelFileInfo with the specified header values.
     /// </summary>
     public ModelFileInfo(
@@ -115,6 +128,29 @@ public sealed class ModelFileInfo
         Salt = salt;
         Nonce = nonce;
         Tag = tag;
+    }
+
+    internal ModelFileInfo(
+        int envelopeVersion,
+        SerializationFormat format,
+        string typeName,
+        string assemblyQualifiedName,
+        int[] inputShape,
+        int[] outputShape,
+        long payloadLength,
+        int headerLength,
+        DynamicShapeInfo? dynamicShapeInfo,
+        PayloadEncryptionScheme encryptionScheme,
+        byte[]? salt,
+        byte[]? nonce,
+        byte[]? tag,
+        ModelFileMetadata metadata,
+        byte[]? payloadSha256)
+        : this(envelopeVersion, format, typeName, assemblyQualifiedName, inputShape, outputShape, payloadLength,
+            headerLength, dynamicShapeInfo, encryptionScheme, salt, nonce, tag)
+    {
+        Metadata = metadata ?? ModelFileMetadata.None;
+        PayloadSha256 = payloadSha256;
     }
 }
 
@@ -155,9 +191,13 @@ public static class ModelFileHeader
     public const int AimfMagic = 0x41494D46;
 
     /// <summary>
-    /// Current envelope version. Version 1 includes dynamic shapes and encryption support.
+    /// Current envelope version. Version 1 includes dynamic shapes and encryption support; version 2 adds the
+    /// <see cref="ModelFileMetadata"/> section and the payload's SHA-256 digest. Version-1 files still load.
     /// </summary>
-    public const int CurrentEnvelopeVersion = 1;
+    public const int CurrentEnvelopeVersion = 2;
+
+    /// <summary>Size of the SHA-256 payload digest in bytes.</summary>
+    private const int PayloadDigestBytes = 32;
 
     /// <summary>
     /// Wraps serialized model data with an AIMF envelope header.
@@ -179,7 +219,7 @@ public static class ModelFileHeader
     {
         return WrapWithHeaderInternal(
             payload, model, inputShape, outputShape, format, dynamicShapeInfo,
-            PayloadEncryptionScheme.None, null, null, null);
+            PayloadEncryptionScheme.None, null, null, null, null);
     }
 
     /// <summary>
@@ -239,7 +279,7 @@ public static class ModelFileHeader
 
         return WrapWithHeaderInternal(
             encryptedPayload, model, inputShape, outputShape, format, dynamicShapeInfo,
-            PayloadEncryptionScheme.AesGcm256, salt, nonce, tag);
+            PayloadEncryptionScheme.AesGcm256, salt, nonce, tag, null);
     }
 
     /// <summary>
@@ -287,9 +327,41 @@ public static class ModelFileHeader
             throw new ArgumentException($"Tag must be exactly 16 bytes, got {tag.Length}.", nameof(tag));
         }
 
+        return WrapWithHeaderEncrypted(encryptedPayload, model, inputShape, outputShape, format, salt, nonce, tag,
+            scheme, dynamicShapeInfo, null);
+    }
+
+    /// <summary>
+    /// Wraps an encrypted payload with an AIMF header that carries the given descriptive metadata.
+    /// </summary>
+    internal static byte[] WrapWithHeaderEncrypted(
+        byte[] encryptedPayload,
+        IModelSerializer model,
+        int[] inputShape,
+        int[] outputShape,
+        SerializationFormat format,
+        byte[] salt,
+        byte[] nonce,
+        byte[] tag,
+        PayloadEncryptionScheme scheme,
+        DynamicShapeInfo? dynamicShapeInfo,
+        ModelFileMetadata? metadata)
+    {
+        if (salt is null) throw new ArgumentNullException(nameof(salt));
+        if (salt.Length != 16)
+            throw new ArgumentException($"Salt must be exactly 16 bytes, got {salt.Length}.", nameof(salt));
+        if (nonce is null) throw new ArgumentNullException(nameof(nonce));
+        if (nonce.Length != 12)
+            throw new ArgumentException($"Nonce must be exactly 12 bytes, got {nonce.Length}.", nameof(nonce));
+        if (tag is null) throw new ArgumentNullException(nameof(tag));
+        if (tag.Length != 16)
+            throw new ArgumentException($"Tag must be exactly 16 bytes, got {tag.Length}.", nameof(tag));
+        if (scheme == PayloadEncryptionScheme.None)
+            throw new ArgumentException("An encrypted payload needs an encryption scheme other than None.", nameof(scheme));
+
         return WrapWithHeaderInternal(
             encryptedPayload, model, inputShape, outputShape, format, dynamicShapeInfo,
-            scheme, salt, nonce, tag);
+            scheme, salt, nonce, tag, metadata);
     }
 
     private static byte[] WrapWithHeaderInternal(
@@ -302,7 +374,8 @@ public static class ModelFileHeader
         PayloadEncryptionScheme encryptionScheme,
         byte[]? salt,
         byte[]? nonce,
-        byte[]? tag)
+        byte[]? tag,
+        ModelFileMetadata? metadata)
     {
         if (payload is null)
         {
@@ -314,10 +387,16 @@ public static class ModelFileHeader
             throw new ArgumentNullException(nameof(model));
         }
 
+        byte[] digest;
+        using (var sha = System.Security.Cryptography.SHA256.Create())
+        {
+            digest = sha.ComputeHash(payload);
+        }
+
         using var ms = new MemoryStream();
         using var writer = new BinaryWriter(ms);
         WriteHeaderFields(writer, model, inputShape, outputShape, format, dynamicShapeInfo,
-            encryptionScheme, salt, nonce, tag);
+            encryptionScheme, salt, nonce, tag, metadata ?? ModelFileMetadata.ProducerOnly(), digest);
 
         // Payload length
         writer.Write((long)payload.Length);
@@ -352,8 +431,9 @@ public static class ModelFileHeader
         if (model is null) throw new ArgumentNullException(nameof(model));
 
         using var writer = new BinaryWriter(destination, System.Text.Encoding.UTF8, leaveOpen: true);
+        // The payload is not known yet, so a streamed file carries no digest.
         WriteHeaderFields(writer, model, inputShape, outputShape, format, dynamicShapeInfo,
-            PayloadEncryptionScheme.None, null, null, null);
+            PayloadEncryptionScheme.None, null, null, null, ModelFileMetadata.ProducerOnly(), null);
         writer.Flush();
         long lengthOffset = destination.Position;
         writer.Write(0L);
@@ -371,7 +451,9 @@ public static class ModelFileHeader
         PayloadEncryptionScheme encryptionScheme,
         byte[]? salt,
         byte[]? nonce,
-        byte[]? tag)
+        byte[]? tag,
+        ModelFileMetadata metadata,
+        byte[]? payloadDigest)
     {
         inputShape ??= Array.Empty<int>();
         outputShape ??= Array.Empty<int>();
@@ -432,6 +514,22 @@ public static class ModelFileHeader
             writer.Write(salt ?? throw new InvalidOperationException("Salt is required for encrypted payloads."));
             writer.Write(nonce ?? throw new InvalidOperationException("Nonce is required for encrypted payloads."));
             writer.Write(tag ?? throw new InvalidOperationException("Tag is required for encrypted payloads."));
+        }
+
+        // Version 2: metadata section (length-prefixed UTF-8 JSON) and the optional payload digest.
+        byte[] metadataJson = metadata.ToJsonBytes();
+        writer.Write(metadataJson.Length);
+        writer.Write(metadataJson);
+        if (payloadDigest is null)
+        {
+            writer.Write((byte)0);
+        }
+        else
+        {
+            if (payloadDigest.Length != PayloadDigestBytes)
+                throw new InvalidOperationException($"The payload digest must be {PayloadDigestBytes} bytes.");
+            writer.Write((byte)1);
+            writer.Write(payloadDigest);
         }
     }
 
@@ -504,6 +602,11 @@ public static class ModelFileHeader
 
         // Envelope version
         int envelopeVersion = reader.ReadInt32();
+        if (envelopeVersion < 1)
+        {
+            throw new InvalidOperationException($"AIMF envelope version {envelopeVersion} is not valid.");
+        }
+
         if (envelopeVersion > CurrentEnvelopeVersion)
         {
             throw new InvalidOperationException(
@@ -608,8 +711,39 @@ public static class ModelFileHeader
             tag = reader.ReadBytes(16);
         }
 
+        var metadata = ModelFileMetadata.None;
+        byte[]? payloadSha256 = null;
+        if (envelopeVersion >= 2)
+        {
+            int metadataLength = reader.ReadInt32();
+            if (metadataLength < 0 || metadataLength > ModelFileMetadata.MaxSerializedBytes
+                || metadataLength > stream.Length - stream.Position)
+            {
+                throw new InvalidOperationException(
+                    $"AIMF header has invalid metadata length {metadataLength}.");
+            }
+
+            metadata = ModelFileMetadata.FromJsonBytes(reader.ReadBytes(metadataLength));
+
+            byte digestFlag = reader.ReadByte();
+            if (digestFlag == 1)
+            {
+                payloadSha256 = reader.ReadBytes(PayloadDigestBytes);
+                if (payloadSha256.Length != PayloadDigestBytes)
+                    throw new InvalidOperationException("AIMF header ends inside the payload digest.");
+            }
+            else if (digestFlag != 0)
+            {
+                throw new InvalidOperationException($"AIMF header has invalid payload digest flag {digestFlag}.");
+            }
+        }
+
         // Payload length
         long payloadLength = reader.ReadInt64();
+        if (payloadLength < 0)
+        {
+            throw new InvalidOperationException($"AIMF header has invalid payload length {payloadLength}.");
+        }
 
         int headerLength = checked((int)stream.Position);
 
@@ -626,7 +760,9 @@ public static class ModelFileHeader
             encryptionScheme,
             salt,
             nonce,
-            tag);
+            tag,
+            metadata,
+            payloadSha256);
     }
 
     /// <summary>
@@ -644,8 +780,62 @@ public static class ModelFileHeader
 
         info ??= ReadHeader(data);
 
+        if (info.PayloadLength > data.Length - (long)info.HeaderLength)
+        {
+            throw new InvalidDataException(
+                $"The AIMF file is truncated: the header declares a {info.PayloadLength}-byte payload but only " +
+                $"{data.Length - (long)info.HeaderLength} bytes follow it.");
+        }
+
         var payload = new byte[info.PayloadLength];
         Array.Copy(data, info.HeaderLength, payload, 0, (int)info.PayloadLength);
+        VerifyPayloadDigest(info, payload);
         return payload;
+    }
+
+    /// <summary>
+    /// Checks a payload against the SHA-256 digest recorded in its header; does nothing when the header has none.
+    /// </summary>
+    /// <exception cref="InvalidDataException">The payload does not match the digest.</exception>
+    internal static void VerifyPayloadDigest(ModelFileInfo info, byte[] payload)
+    {
+        if (info.PayloadSha256 is not { } expected) return;
+        byte[] actual;
+        using (var sha = System.Security.Cryptography.SHA256.Create())
+        {
+            actual = sha.ComputeHash(payload);
+        }
+
+        ThrowIfDigestMismatch(expected, actual);
+    }
+
+    /// <summary>
+    /// Checks a payload read from a stream (<paramref name="payloadLength"/> bytes from the current position)
+    /// against the header's SHA-256 digest; does nothing when the header has none. The position is restored.
+    /// </summary>
+    internal static void VerifyPayloadDigest(ModelFileInfo info, Stream payload)
+    {
+        if (info.PayloadSha256 is not { } expected) return;
+        long start = payload.Position;
+        byte[] actual;
+        using (var sha = System.Security.Cryptography.SHA256.Create())
+        {
+            actual = sha.ComputeHash(payload);
+        }
+
+        payload.Position = start;
+        ThrowIfDigestMismatch(expected, actual);
+    }
+
+    private static void ThrowIfDigestMismatch(byte[] expected, byte[] actual)
+    {
+        int diff = expected.Length ^ actual.Length;
+        for (int i = 0; i < Math.Min(expected.Length, actual.Length); i++) diff |= expected[i] ^ actual[i];
+        if (diff != 0)
+        {
+            throw new InvalidDataException(
+                "The model payload does not match the SHA-256 digest in its AIMF header: the file is corrupted or " +
+                "was modified after it was saved.");
+        }
     }
 }

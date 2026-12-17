@@ -28540,3 +28540,27 @@ AiDotNet.Models.Options.GeneticAlgorithmOptimizerOptions<T, TInput, TOutput>.Max
 AiDotNet.Models.Options.GeneticAlgorithmOptimizerOptions<T, TInput, TOutput>.MaxGenerationsWithoutImprovement.set -> void
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultMQCNNLayers(int lookbackWindow = 168, int forecastHorizon = 24, int numFeatures = 1, int numQuantiles = 3, int encoderChannels = 64, int decoderChannels = 32, int numEncoderLayers = 4, int numDecoderLayers = 2, double dropout = 0.2) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultMQCNNLayers(int lookbackWindow = 168, int forecastHorizon = 24, int numFeatures = 1, int numQuantiles = 3, int encoderChannels = 64, int decoderChannels = 32, int numEncoderLayers = 4, int numDecoderLayers = 2, double dropout = 0.2, int kernelSize = 3) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*const AiDotNet.Helpers.ModelFileHeader.CurrentEnvelopeVersion = 1 -> int
+const AiDotNet.Helpers.ModelFileHeader.CurrentEnvelopeVersion = 2 -> int
+AiDotNet.Helpers.ModelFileInfo.Metadata.get -> AiDotNet.Helpers.ModelFileMetadata!
+AiDotNet.Helpers.ModelFileInfo.PayloadSha256.get -> byte[]?
+AiDotNet.Helpers.ModelFileMetadata
+AiDotNet.Helpers.ModelFileMetadata.Authors.get -> System.Collections.Generic.IReadOnlyList<string!>!
+AiDotNet.Helpers.ModelFileMetadata.Description.get -> string?
+AiDotNet.Helpers.ModelFileMetadata.ElementType.get -> string?
+AiDotNet.Helpers.ModelFileMetadata.License.get -> string?
+AiDotNet.Helpers.ModelFileMetadata.Name.get -> string?
+AiDotNet.Helpers.ModelFileMetadata.ProducerName.get -> string!
+AiDotNet.Helpers.ModelFileMetadata.ProducerVersion.get -> string!
+AiDotNet.Helpers.ModelFileMetadata.Properties.get -> System.Collections.Generic.IReadOnlyDictionary<string!, string!>!
+AiDotNet.Helpers.ModelFileMetadata.Tags.get -> System.Collections.Generic.IReadOnlyList<string!>!
+AiDotNet.Helpers.ModelFileMetadata.Version.get -> string?
+AiDotNet.Deployment.Configuration.ExportConfig.Authors.get -> System.Collections.Generic.List<string!>!
+AiDotNet.Deployment.Configuration.ExportConfig.Authors.set -> void
+AiDotNet.Deployment.Configuration.ExportConfig.License.get -> string?
+AiDotNet.Deployment.Configuration.ExportConfig.License.set -> void
+AiDotNet.Deployment.Configuration.ExportConfig.Properties.get -> System.Collections.Generic.Dictionary<string!, string!>!
+AiDotNet.Deployment.Configuration.ExportConfig.Properties.set -> void
+AiDotNet.Deployment.Configuration.ExportConfig.Tags.get -> System.Collections.Generic.List<string!>!
+AiDotNet.Deployment.Configuration.ExportConfig.Tags.set -> void
+AiDotNet.Deployment.Configuration.ExportConfig.Validate() -> void
