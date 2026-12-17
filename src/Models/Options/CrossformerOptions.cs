@@ -170,9 +170,9 @@ public class CrossformerOptions<T> : ModelOptions
 
     /// <summary>
     /// Gets or sets the learning rate.
-    /// Default: 0.0001.
+    /// Default: 1e-3, the initial rate of Zhang and Yan 2023 (Sec. 4).
     /// </summary>
-    public double LearningRate { get; set; } = 0.0001;
+    public double LearningRate { get; set; } = 1e-3;
 
     #endregion
 

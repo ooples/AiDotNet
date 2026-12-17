@@ -170,9 +170,9 @@ public class ITransformerOptions<T> : ModelOptions
 
     /// <summary>
     /// Gets or sets the learning rate.
-    /// Default: 0.0001.
+    /// Default: 5e-4, the middle of the rates Liu et al. 2024 search (1e-3, 5e-4, 1e-4).
     /// </summary>
-    public double LearningRate { get; set; } = 0.0001;
+    public double LearningRate { get; set; } = 5e-4;
 
     #endregion
 
