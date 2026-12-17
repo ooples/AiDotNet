@@ -70,9 +70,20 @@ public class MarketMakingOptions<T> : TradingAgentOptions<T>
     public double? InventoryPenalty { get; set; }
 
     /// <summary>
-    /// The base spread around the mid-price.
+    /// Half-spread of the quotes around the mid-price, as an OVERRIDE of the environment's own base spread.
     /// </summary>
-    public double BaseSpread { get; set; } = 0.001;
+    /// <remarks>
+    /// <para>
+    /// <b>Precedence.</b> <c>null</c> (the default) means "unset": the environment's own <c>baseSpread</c>
+    /// constructor argument binds. When set, it REPLACES that value once the environment receives these options
+    /// through <c>TradingEnvironment.ApplyAgentOverrides</c>, like <see cref="MaxInventory"/> and
+    /// <see cref="InventoryPenalty"/>. The previous non-nullable default of 0.001 was never applied anywhere.
+    /// </para>
+    /// <para><b>For Beginners:</b> The market maker quotes a bid below and an ask above the mid-price; this is
+    /// the base distance (as a fraction of the price) before the agent's own offset is added.</para>
+    /// </remarks>
+    /// <value>A non-negative, finite fraction of the price when set; <c>null</c> keeps the environment's value.</value>
+    public double? BaseSpread { get; set; }
 
     /// <summary>
     /// Validates the market making options.
@@ -86,8 +97,8 @@ public class MarketMakingOptions<T> : TradingAgentOptions<T>
             && (inventoryPenalty < 0 || double.IsNaN(inventoryPenalty) || double.IsInfinity(inventoryPenalty)))
             throw new ArgumentException(
                 "InventoryPenalty must be a non-negative, finite number when set.", nameof(InventoryPenalty));
-        if (BaseSpread < 0 || double.IsNaN(BaseSpread) || double.IsInfinity(BaseSpread))
+        if (BaseSpread is double baseSpread && (baseSpread < 0 || double.IsNaN(baseSpread) || double.IsInfinity(baseSpread)))
             throw new ArgumentException(
-                "BaseSpread must be a non-negative, finite number.", nameof(BaseSpread));
+                "BaseSpread must be a non-negative, finite number when set.", nameof(BaseSpread));
     }
 }

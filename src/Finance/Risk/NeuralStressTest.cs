@@ -205,33 +205,52 @@ public partial class NeuralStressTest<T> : RiskModelBase<T>
     }
 
     /// <summary>
-    /// Generates stress scenarios for the given input state.
+    /// Evaluates the market state under each supplied stress scenario.
     /// </summary>
-    /// <param name="input">Market state.</param>
-    /// <returns>Tensor of stress scenarios.</returns>
+    /// <param name="input">Market state, shape [features] or [1, features].</param>
+    /// <param name="stressScenarios">Scenario shocks, shape [scenarios, features] (or [features] for one scenario): each
+    /// row is added to the market state.</param>
+    /// <returns>The model's risk under each scenario, shape [scenarios]: the mean absolute predicted impact
+    /// (<see cref="CalculateRisk"/>) of the shocked state.</returns>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> Generates a set of hypothetical "bad days"
-    /// based on the current market state so you can see how the portfolio behaves
-    /// under extreme conditions.
+    /// <b>For Beginners:</b> Each scenario is a "what if" shift of the market inputs (for example, every equity
+    /// feature down 20%). The network predicts the impacts of the shifted state, and the result holds one risk
+    /// number per scenario, so a harsher scenario gives a different answer. The scenarios used to be ignored, so
+    /// mild and extreme scenarios returned the same output.
     /// </para>
     /// </remarks>
     public override Tensor<T> StressTest(Tensor<T> input, Tensor<T> stressScenarios)
     {
-        // In this implementation, the model PREDICTS the impact of scenarios
-        // So input is Portfolio Weights + Market State?
-        // Or input is Market State and output is Scenario Impacts?
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        if (stressScenarios is null) throw new ArgumentNullException(nameof(stressScenarios));
 
-        // Ensure input is at least 2D - reshape if 1D
-        Tensor<T> processedInput = input;
-        if (input.Rank == 1)
+        int features = input.Length;
+        if (input.Rank > 1 && input.Shape[0] != 1)
         {
-            // Reshape 1D [features] to 2D [1, features]
-            processedInput = input.Reshape(new[] { 1, input.Shape[0] });
+            throw new ArgumentException(
+                $"StressTest takes one market state ([features] or [1, features]); got shape [{string.Join(", ", input.Shape.ToArray())}].",
+                nameof(input));
         }
 
-        // We stick to standard Predict which outputs scenario impacts.
-        return Predict(processedInput);
+        var scenarios = stressScenarios.Rank == 1
+            ? stressScenarios.Reshape(new[] { 1, stressScenarios.Length })
+            : stressScenarios;
+        if (scenarios.Rank != 2 || scenarios.Shape[1] != features)
+        {
+            throw new ArgumentException(
+                $"Stress scenarios must have shape [scenarios, {features}] (one shock per market feature).",
+                nameof(stressScenarios));
+        }
+
+        int count = scenarios.Shape[0];
+        var state = input.Reshape(new[] { 1, features });
+        var shocked = Engine.TensorAdd(scenarios, Engine.TensorBroadcastTo(state, new[] { count, features }));
+        var impacts = Predict(shocked);
+        int perScenario = impacts.Length / count;
+        var rows = impacts.Reshape(new[] { count, perScenario });
+        return Engine.TensorDivideScalar(Engine.ReduceSum(Engine.TensorAbs(rows), new[] { 1 }, false),
+            NumOps.FromDouble(perScenario));
     }
 
     #region NeuralNetworkBase Overrides

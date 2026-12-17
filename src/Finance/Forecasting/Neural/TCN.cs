@@ -677,32 +677,39 @@ public partial class TCN<T> : ForecastingModelBase<T>
     /// 3. <b>Output Projection</b>: Maps to forecast horizon
     /// </para>
     /// </remarks>
-    private Tensor<T> Forward(Tensor<T> input)
+    private Tensor<T> Forward(Tensor<T> input) => Forward(input, null);
+
+    private Tensor<T> Forward(Tensor<T> input, Dictionary<string, Tensor<T>>? activations)
     {
-        // Input projection
-        Tensor<T> current = input;
+        // [batch, steps, features]: the convolutions run along the steps axis.
+        Tensor<T> current = AsSequence(input);
 
         if (_inputProjection is not null)
         {
-            current = _inputProjection.Forward(input);
+            current = _inputProjection.Forward(current);
+            activations?.Add("InputProjection", current.Clone());
         }
 
-        // Process through TCN blocks with residual connections
-        foreach (var block in _tcnBlocks)
+        // Temporal blocks (Bai et al. 2018, Fig. 1b): block i convolves causally with dilation 2^i, and its output
+        // is relu(block(x) + x).
+        for (int blockIndex = 0; blockIndex < _tcnBlocks.Count; blockIndex++)
         {
             var blockInput = current;
+            int leftPadding = (_kernelSize - 1) * (1 << blockIndex);
 
-            // Forward through all layers in the block
-            foreach (var layer in block)
+            foreach (var layer in _tcnBlocks[blockIndex])
             {
-                current = layer.Forward(current);
+                current = layer is Conv1DLayer<T>
+                    ? CausalConv1D(layer, current, leftPadding)
+                    : layer.Forward(current);
             }
 
-            // Add residual connection if enabled
             if (_useResidualConnections)
             {
-                current = AddTensors(current, blockInput);
+                current = Engine.ReLU(AddTensors(current, blockInput));
             }
+
+            activations?.Add($"TemporalBlock_{blockIndex}", current.Clone());
         }
 
         // Output projection
@@ -711,8 +718,45 @@ public partial class TCN<T> : ForecastingModelBase<T>
             current = _outputProjection.Forward(current);
         }
 
-        // The head maps every step to the horizon; the forecast is the last step's, which has seen the whole window.
-        return LastTimeStep(current);
+        // The head maps every step to the horizon; the forecast is the last step's, whose causal receptive field
+        // 1 + 2(k - 1)(2^n - 1) covers the window.
+        var forecast = LastTimeStep(current);
+        if (IsUnbatchedSeries(input))
+            forecast = Engine.Reshape(forecast, new[] { forecast.Length });
+        activations?.Add("Forecast", forecast.Clone());
+        return forecast;
+    }
+
+    /// <summary>A bare series <c>[steps]</c> or one <c>[steps, features]</c> window, forecast as <c>[horizon]</c>.</summary>
+    private bool IsUnbatchedSeries(Tensor<T> input)
+        => input.Rank == 1 || (input.Rank == 2 && (_numFeatures != 1 || input.Shape[1] == 1));
+
+    /// <summary>
+    /// The input as <c>[batch, steps, features]</c>: a bare series <c>[steps]</c> and a univariate batch
+    /// <c>[batch, steps]</c> gain the missing axes.
+    /// </summary>
+    private Tensor<T> AsSequence(Tensor<T> input)
+    {
+        if (input.Rank == 1)
+            return Engine.Reshape(input, new[] { 1, input.Length / _numFeatures, _numFeatures });
+        if (input.Rank == 2 && !IsUnbatchedSeries(input))
+            return Engine.Reshape(input, new[] { input.Shape[0], input.Shape[1], 1 });
+        if (input.Rank == 2)
+            return Engine.Reshape(input, new[] { 1, input.Shape[0], input.Shape[1] });
+        return input;
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>The layers are not a plain chain: the convolutions run causally on the steps axis between
+    /// permutes, and every block adds its residual. The activations are those of <see cref="Forward(Tensor{T})"/>.</remarks>
+    public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input)
+    {
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        var activations = new Dictionary<string, Tensor<T>>();
+        if (!_useNativeMode || Layers.Count == 0)
+            return activations;
+        InInferenceMode(() => Forward(input, activations));
+        return activations;
     }
 
     /// <summary>

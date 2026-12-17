@@ -170,6 +170,14 @@ public sealed partial class RecurrentPolicyAgent<T> : IPortfolioAgent<T>, IDispo
         _actions.Add(PolicyGradientRollout<T>.Column(action, _actionDim));
         _rewards.Add(reward);
         _episodeDone = done;
+
+        // The next action belongs to a new episode, so it must start from the zero state the BPTT replay assumes
+        // (ReplayMeans runs every episode from zero). Carrying the finished episode's (h, c) into the next one made
+        // the acting policy differ from the policy being trained (#3004).
+        if (done)
+        {
+            ResetHidden();
+        }
     }
 
     /// <inheritdoc />

@@ -577,6 +577,24 @@ public partial class ScoreGrad<T> : ForecastingModelBase<T>
     /// </remarks>
     protected override Tensor<T> ForecastCore(Tensor<T> historicalData, double[]? quantiles)
     {
+        // The score network conditions on one flattened window, so a batch [B, L, F] is forecast row by row, each
+        // row from a fresh sampling stream: one forecast per row ([B, ...]), and row b equals the forecast of window
+        // b alone. Flattening the whole batch into one context returned a single horizon for B windows.
+        if (historicalData is not null && historicalData.Rank == 3 && historicalData.Shape[0] > 1)
+        {
+            int batch = historicalData.Shape[0];
+            var rows = new Tensor<T>[batch];
+            for (int b = 0; b < batch; b++)
+            {
+                var window = Engine.Reshape(Engine.TensorSliceAxis(historicalData, 0, b).Contiguous(),
+                    new[] { 1, historicalData.Shape[1], historicalData.Shape[2] });
+                rows[b] = ForecastCore(window, quantiles);
+            }
+
+            return Engine.TensorStack(rows, 0);
+        }
+
+        if (historicalData is null) throw new ArgumentNullException(nameof(historicalData));
         _random = CreateSamplingStream();
         if (quantiles is not null && quantiles.Length > 0)
         {

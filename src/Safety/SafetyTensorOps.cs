@@ -103,6 +103,22 @@ internal static class SafetyTensorOps<T>
         return unfolded.Contiguous();
     }
 
+    /// <summary>
+    /// The factor that brings an image's pixels to the 0-255 range, decided once for the whole image: 255 when every
+    /// |pixel| is at most 1 (a 0-1 image), 1 otherwise. Deciding per pixel turned every pixel of value 1 in a 0-255
+    /// image into 255.
+    /// </summary>
+    internal static double ImagePixelScale(Tensor<T> image)
+    {
+        if (image.Length == 0)
+        {
+            return 1.0;
+        }
+
+        double max = NumOps.ToDouble(Engine.TensorMaxValue(Engine.TensorAbs(image)));
+        return max <= 1.0 ? 255.0 : 1.0;
+    }
+
     /// <summary>Symmetric Hann window <c>0.5 * (1 - cos(2 pi i / (n - 1)))</c>, <c>i = 0..n-1</c>.</summary>
     internal static Tensor<T> SymmetricHann(int n)
     {

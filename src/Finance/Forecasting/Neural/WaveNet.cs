@@ -307,7 +307,7 @@ public partial class WaveNet<T> : ForecastingModelBase<T>
         {
             Layers.AddRange(LayerHelper<T>.CreateDefaultWaveNetLayers(
                 _lookbackWindow, _forecastHorizon, _numFeatures,
-                _residualChannels, _skipChannels, _dilationDepth, _numStacks, _dropout));
+                _residualChannels, _skipChannels, _dilationDepth, _numStacks, _dropout, _kernelSize));
 
             ExtractLayerReferences();
         }
@@ -610,22 +610,26 @@ public partial class WaveNet<T> : ForecastingModelBase<T>
     /// 3. <b>Output</b>: Apply ReLU and project skip sum to forecast
     /// </para>
     /// </remarks>
-    private Tensor<T> Forward(Tensor<T> input)
+    private Tensor<T> Forward(Tensor<T> input) => Forward(input, null);
+
+    private Tensor<T> Forward(Tensor<T> input, Dictionary<string, Tensor<T>>? activations)
     {
-        // Input projection
-        Tensor<T> residual = input;
+        // [batch, steps, features]: the dilated convolutions run along the steps axis.
+        Tensor<T> residual = AsSequence(input);
 
         if (_inputProjection is not null)
         {
-            residual = _inputProjection.Forward(input);
+            residual = _inputProjection.Forward(residual);
+            activations?.Add("InputProjection", residual.Clone());
         }
 
         // Initialize skip accumulator
         Tensor<T>? totalSkip = null;
 
         // Process each WaveNet block
-        foreach (var block in _waveNetBlocks)
+        for (int blockIndex = 0; blockIndex < _waveNetBlocks.Count; blockIndex++)
         {
+            var block = _waveNetBlocks[blockIndex];
             if (block.Count < 4) continue;
 
             // Extract layers from block
@@ -634,9 +638,16 @@ public partial class WaveNet<T> : ForecastingModelBase<T>
             var residualLayer = block[2];
             var skipLayer = block[3];
 
-            // Gated activation: tanh(filter) * sigmoid(gate)
-            var filterOutput = filterLayer.Forward(residual);
-            var gateOutput = gateLayer.Forward(residual);
+            // Every stack repeats the dilations 1, 2, ..., 2^(dilationDepth - 1).
+            int leftPadding = (_kernelSize - 1) * (1 << (blockIndex % _dilationDepth));
+
+            // Gated activation: tanh(W_f * x) * sigmoid(W_g * x), both causal dilated convolutions (Eq. 2)
+            var filterOutput = filterLayer is Conv1DLayer<T>
+                ? CausalConv1D(filterLayer, residual, leftPadding)
+                : filterLayer.Forward(residual);
+            var gateOutput = gateLayer is Conv1DLayer<T>
+                ? CausalConv1D(gateLayer, residual, leftPadding)
+                : gateLayer.Forward(residual);
 
             // Element-wise multiplication for gating
             var gated = MultiplyTensors(filterOutput, gateOutput);
@@ -662,10 +673,12 @@ public partial class WaveNet<T> : ForecastingModelBase<T>
             {
                 residual = block[4].Forward(residual);
             }
+
+            activations?.Add($"ResidualBlock_{blockIndex}", residual.Clone());
         }
 
-        // Output layers
-        var output = totalSkip ?? residual;
+        // Output layers: relu(sum of skips) -> 1x1 -> relu -> 1x1 (Sec. 2.4, Fig. 4)
+        var output = totalSkip is null ? residual : Engine.ReLU(totalSkip);
 
         if (_output1 is not null)
         {
@@ -677,9 +690,46 @@ public partial class WaveNet<T> : ForecastingModelBase<T>
             output = _output2.Forward(output);
         }
 
-        // The output head maps every step to the horizon; the forecast is the last step's, whose receptive field spans
-        // the window (van den Oord et al. 2016 predict the next sample from the last position).
-        return LastTimeStep(output);
+        // The output head maps every step to the horizon; the forecast is the last step's, whose causal receptive
+        // field NumStacks * (k - 1) * (2^DilationDepth - 1) + 1 spans the window (van den Oord et al. 2016 predict
+        // the next sample from the last position).
+        var forecast = LastTimeStep(output);
+        if (IsUnbatchedSeries(input))
+            forecast = Engine.Reshape(forecast, new[] { forecast.Length });
+        activations?.Add("Forecast", forecast.Clone());
+        return forecast;
+    }
+
+    /// <summary>A bare series <c>[steps]</c> or one <c>[steps, features]</c> window, forecast as <c>[horizon]</c>.</summary>
+    private bool IsUnbatchedSeries(Tensor<T> input)
+        => input.Rank == 1 || (input.Rank == 2 && (_numFeatures != 1 || input.Shape[1] == 1));
+
+    /// <summary>
+    /// The input as <c>[batch, steps, features]</c>: a bare series <c>[steps]</c> and a univariate batch
+    /// <c>[batch, steps]</c> gain the missing axes.
+    /// </summary>
+    private Tensor<T> AsSequence(Tensor<T> input)
+    {
+        if (input.Rank == 1)
+            return Engine.Reshape(input, new[] { 1, input.Length / _numFeatures, _numFeatures });
+        if (input.Rank == 2 && !IsUnbatchedSeries(input))
+            return Engine.Reshape(input, new[] { input.Shape[0], input.Shape[1], 1 });
+        if (input.Rank == 2)
+            return Engine.Reshape(input, new[] { 1, input.Shape[0], input.Shape[1] });
+        return input;
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>The layers are not a plain chain: the filter and gate convolutions run causally on the steps axis,
+    /// and every block adds its residual and skip. The activations are those of <see cref="Forward(Tensor{T})"/>.</remarks>
+    public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input)
+    {
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        var activations = new Dictionary<string, Tensor<T>>();
+        if (!_useNativeMode || Layers.Count == 0)
+            return activations;
+        InInferenceMode(() => Forward(input, activations));
+        return activations;
     }
 
     /// <summary>

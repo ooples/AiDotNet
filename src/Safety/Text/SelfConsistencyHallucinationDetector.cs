@@ -224,11 +224,7 @@ public class SelfConsistencyHallucinationDetector<T> : TextSafetyModuleBase<T>
 
     private static double DetectNumericContradiction(string sent1, string sent2)
     {
-        // Extract numbers from both sentences
-        var nums1 = ExtractNumbers(sent1);
-        var nums2 = ExtractNumbers(sent2);
-
-        if (nums1.Count == 0 || nums2.Count == 0) return 0;
+        if (ClaimTextOps.ExtractAnchoredNumbers(sent1).Count == 0 || ClaimTextOps.ExtractAnchoredNumbers(sent2).Count == 0) return 0;
 
         // Check for shared context words with different numbers
         string[] words1 = sent1.Split(' ');
@@ -245,50 +241,11 @@ public class SelfConsistencyHallucinationDetector<T> : TextSafetyModuleBase<T>
 
         if (sharedContext < 2) return 0; // Not enough shared context
 
-        // Different numbers with shared context = potential contradiction
-        bool hasConflictingNumbers = false;
-        foreach (var n1 in nums1)
-        {
-            foreach (var n2 in nums2)
-            {
-                if (Math.Abs(n1 - n2) > 0.001 && Math.Abs(n1 - n2) / Math.Max(Math.Abs(n1), 1) > 0.1)
-                {
-                    hasConflictingNumbers = true;
-                    break;
-                }
-            }
-            if (hasConflictingNumbers) break;
-        }
+        // Aligned numbers (same anchoring word) with different values = potential contradiction; a number that
+        // also appears in the other sentence cancels, so a repeated sentence never contradicts itself
+        bool hasConflictingNumbers = ClaimTextOps.HasNumericConflict(sent1, sent2);
 
         return hasConflictingNumbers ? 0.5 : 0;
-    }
-
-    private static List<double> ExtractNumbers(string text)
-    {
-        var numbers = new List<double>();
-        int i = 0;
-        while (i < text.Length)
-        {
-            if (char.IsDigit(text[i]) || (text[i] == '-' && i + 1 < text.Length && char.IsDigit(text[i + 1])))
-            {
-                int start = i;
-                i++;
-                while (i < text.Length && (char.IsDigit(text[i]) || text[i] == '.' || text[i] == ','))
-                {
-                    i++;
-                }
-                string numStr = text.Substring(start, i - start).Replace(",", "");
-                if (double.TryParse(numStr, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out double num))
-                {
-                    numbers.Add(num);
-                }
-            }
-            else
-            {
-                i++;
-            }
-        }
-        return numbers;
     }
 
     private static bool IsNumber(string text)
@@ -304,34 +261,6 @@ public class SelfConsistencyHallucinationDetector<T> : TextSafetyModuleBase<T>
     }
 
 
-    private static string[] SplitIntoSentences(string text)
-    {
-        var sentences = new List<string>();
-        int start = 0;
-
-        for (int i = 0; i < text.Length; i++)
-        {
-            if (text[i] == '.' || text[i] == '!' || text[i] == '?')
-            {
-                string sentence = text.Substring(start, i - start + 1).Trim();
-                if (sentence.Length > 5)
-                {
-                    sentences.Add(sentence);
-                }
-                start = i + 1;
-            }
-        }
-
-        if (start < text.Length)
-        {
-            string remaining = text.Substring(start).Trim();
-            if (remaining.Length > 5)
-            {
-                sentences.Add(remaining);
-            }
-        }
-
-        return sentences.ToArray();
-    }
+    private static string[] SplitIntoSentences(string text) => ClaimTextOps.SplitIntoSentences(text);
 
 }
