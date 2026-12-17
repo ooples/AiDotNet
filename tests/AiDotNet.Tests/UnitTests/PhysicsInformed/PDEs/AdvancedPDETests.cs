@@ -1,5 +1,6 @@
 using System;
 using AiDotNet.PhysicsInformed.Interfaces;
+using AiDotNet.PhysicsInformed.Options;
 using AiDotNet.PhysicsInformed.PDEs;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Tests.Helpers;
@@ -269,7 +270,7 @@ public class AdvancedPDETests
     [Fact(Timeout = 60000)]
     public async Task AdvectionDiffusionEquation_1D_Constructor_Succeeds()
     {
-        var pde = new AdvectionDiffusionEquation<double>(0.1, 1.0);
+        var pde = new AdvectionDiffusionEquation<double>(new AdvectionDiffusionOptions<double> { DiffusionCoefficient = 0.1, Velocity = new[] { 1.0 } });
 
         Assert.Equal(2, pde.InputDimension);  // [x, t]
         Assert.Equal(1, pde.OutputDimension);  // [c]
@@ -283,11 +284,7 @@ public class AdvancedPDETests
     public async Task AdvectionDiffusionEquation_2D_Constructor_Succeeds()
     {
         // Explicitly specify all 4 parameters to ensure 2D constructor is called
-        var pde = new AdvectionDiffusionEquation<double>(
-            diffusionCoeff: 0.1,
-            velocityX: 1.0,
-            velocityY: 0.5,
-            sourceTerm: 0.0);
+        var pde = new AdvectionDiffusionEquation<double>(new AdvectionDiffusionOptions<double> { DiffusionCoefficient = 0.1, Velocity = new[] { 1.0, 0.5 }, SourceTerm = 0.0 });
 
         Assert.Equal(3, pde.InputDimension);  // [x, y, t]
         Assert.Equal(1, pde.OutputDimension);  // [c]
@@ -300,8 +297,8 @@ public class AdvancedPDETests
     [Fact(Timeout = 60000)]
     public async Task AdvectionDiffusionEquation_NegativeDiffusion_Throws()
     {
-        Assert.Throws<ArgumentException>(() =>
-            new AdvectionDiffusionEquation<double>(-0.1, 1.0));
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new AdvectionDiffusionEquation<double>(new AdvectionDiffusionOptions<double> { DiffusionCoefficient = -0.1, Velocity = new[] { 1.0 } }));
     }
 
     /// <summary>
@@ -312,7 +309,7 @@ public class AdvancedPDETests
     public async Task AdvectionDiffusionEquation_1D_PureDiffusion_ConstantSolution_ZeroResidual()
     {
         double D = 0.1;
-        var pde = new AdvectionDiffusionEquation<double>(D, 0.0);  // No advection
+        var pde = new AdvectionDiffusionEquation<double>(new AdvectionDiffusionOptions<double> { DiffusionCoefficient = D, Velocity = new[] { 0.0 } });  // No advection
 
         // Constant concentration: all derivatives zero
         var inputs = new Vector<double>(new double[] { 0.5, 0.1 });
@@ -336,7 +333,7 @@ public class AdvancedPDETests
     public async Task AdvectionDiffusionEquation_1D_PureAdvection_TravelingWave_ZeroResidual()
     {
         double v = 1.0;
-        var pde = new AdvectionDiffusionEquation<double>(0.0, v);  // No diffusion
+        var pde = new AdvectionDiffusionEquation<double>(new AdvectionDiffusionOptions<double> { DiffusionCoefficient = 0.0, Velocity = new[] { v } });  // No diffusion
 
         double x = 0.5;
         double t = 0.1;
@@ -367,11 +364,7 @@ public class AdvancedPDETests
     public async Task AdvectionDiffusionEquation_2D_UniformConcentration_ZeroResidual()
     {
         // Explicitly specify all 4 parameters to ensure 2D constructor is called
-        var pde = new AdvectionDiffusionEquation<double>(
-            diffusionCoeff: 0.1,
-            velocityX: 1.0,
-            velocityY: 0.5,
-            sourceTerm: 0.0);
+        var pde = new AdvectionDiffusionEquation<double>(new AdvectionDiffusionOptions<double> { DiffusionCoefficient = 0.1, Velocity = new[] { 1.0, 0.5 }, SourceTerm = 0.0 });
 
         var inputs = new Vector<double>(new double[] { 0.5, 0.5, 0.1 });
         var outputs = new Vector<double>(new double[] { 1.0 });
@@ -400,7 +393,7 @@ public class AdvancedPDETests
     {
         double D = 0.1;
         double v = 1.0;
-        var pde = new AdvectionDiffusionEquation<double>(D, v);
+        var pde = new AdvectionDiffusionEquation<double>(new AdvectionDiffusionOptions<double> { DiffusionCoefficient = D, Velocity = new[] { v } });
 
         var inputs = new Vector<double>(new double[] { 0.5, 0.1 });
         var outputs = new Vector<double>(new double[] { 1.0 });
@@ -583,7 +576,7 @@ public class AdvancedPDETests
         Assert.IsAssignableFrom<IPDEResidualGradient<double>>(le);
 
         // Advection-Diffusion
-        var ad = new AdvectionDiffusionEquation<double>(0.1, 1.0);
+        var ad = new AdvectionDiffusionEquation<double>(new AdvectionDiffusionOptions<double> { DiffusionCoefficient = 0.1, Velocity = new[] { 1.0 } });
         Assert.IsAssignableFrom<IPDESpecification<double>>(ad);
         Assert.IsAssignableFrom<IPDEResidualGradient<double>>(ad);
 
@@ -605,7 +598,7 @@ public class AdvancedPDETests
         var le = new LinearElasticityEquation<double>(1.0, 1.0);
         Assert.Contains("Elasticity", le.Name);
 
-        var ad = new AdvectionDiffusionEquation<double>(0.1, 1.0);
+        var ad = new AdvectionDiffusionEquation<double>(new AdvectionDiffusionOptions<double> { DiffusionCoefficient = 0.1, Velocity = new[] { 1.0 } });
         Assert.Contains("Advection", ad.Name);
         Assert.Contains("Diffusion", ad.Name);
 

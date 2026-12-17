@@ -18,21 +18,31 @@ namespace AiDotNet.AnomalyDetection.TimeSeries;
 /// </para>
 /// <para>
 /// The algorithm works by:
-/// 1. Compute moving average and moving standard deviation
-/// 2. For each point, compute deviation from local mean in std units
-/// 3. High deviations indicate anomalies
+/// 1. For each point x_t, compute the mean and sample standard deviation of the PREVIOUS window values
+///    x[t - w .. t - 1] (pandas <c>rolling(w).mean().shift(1)</c> and <c>rolling(w).std().shift(1)</c>)
+/// 2. Score the point as |x_t - mean| / std, its deviation from that history in standard deviations
+/// 3. Flag the point when the score is above <see cref="StdThreshold"/>
+/// </para>
+/// <para>
+/// The scored point is not part of its own window: including it would bound every score by sqrt(w - 1)
+/// (one outlier among w values), so a spike of any size could never score above 4.36 at w = 20. The first w
+/// points have no full history and score 0.
 /// </para>
 /// <para>
 /// <b>When to use:</b>
 /// - Simple time series without complex patterns
 /// - As a baseline method
-/// - Real-time anomaly detection (streaming data)
+/// </para>
+/// <para>
+/// <b>Limitation (streaming):</b> scoring is per call. Each <c>ScoreAnomalies</c> call scores only the rows it
+/// receives, with windows drawn from those rows alone, so a call with at most <c>windowSize</c> rows always scores
+/// every row 0 and flags nothing. To score a stream, pass each new point together with at least the
+/// <c>windowSize</c> points before it, and read the scores of the new points.
 /// </para>
 /// <para>
 /// <b>Industry Standard Defaults:</b>
 /// - Window size: 20
-/// - Threshold: 3 standard deviations
-/// - Contamination: 0.1 (10%)
+/// - Threshold: 3 standard deviations (<see cref="StdThreshold"/>)
 /// </para>
 /// </remarks>
 [ModelDomain(ModelDomain.MachineLearning)]
@@ -62,12 +72,15 @@ public class MovingAverageDetector<T> : AnomalyDetectorBase<T>
     /// Creates a new Moving Average anomaly detector.
     /// </summary>
     /// <param name="windowSize">Size of the moving window. Default is 20.</param>
-    /// <param name="stdThreshold">Number of standard deviations for threshold. Default is 3.</param>
-    /// <param name="contamination">Expected proportion of anomalies. Default is 0.1 (10%).</param>
+    /// <param name="stdThreshold">Number of standard deviations above which a point is an anomaly: the detector's
+    /// threshold. Default is 3.</param>
     /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
-    public MovingAverageDetector(int windowSize = 20, double stdThreshold = 3,
-        double contamination = 0.1, int randomSeed = 42)
-        : base(contamination, randomSeed)
+    /// <remarks>
+    /// There is no contamination parameter: the threshold is <paramref name="stdThreshold"/>, not a quantile of
+    /// the training scores.
+    /// </remarks>
+    public MovingAverageDetector(int windowSize = 20, double stdThreshold = 3, int randomSeed = 42)
+        : base(randomSeed: randomSeed)
     {
         if (windowSize < 2)
         {
@@ -75,7 +88,7 @@ public class MovingAverageDetector<T> : AnomalyDetectorBase<T>
                 "WindowSize must be at least 2. Recommended is 20.");
         }
 
-        if (stdThreshold <= 0)
+        if (!(stdThreshold > 0) || double.IsInfinity(stdThreshold))
         {
             throw new ArgumentOutOfRangeException(nameof(stdThreshold),
                 "StdThreshold must be positive. Recommended is 3.");
@@ -90,9 +103,15 @@ public class MovingAverageDetector<T> : AnomalyDetectorBase<T>
     {
         ValidateInput(X);
 
-        // Calculate scores for training data to set threshold
-        var trainingScores = ScoreAnomaliesInternal(X);
-        SetThresholdFromContamination(trainingScores);
+        if (X.Columns != 1)
+        {
+            throw new ArgumentException(
+                "Moving Average expects univariate time series (1 column).",
+                nameof(X));
+        }
+
+        // A point is an anomaly when it lies more than StdThreshold standard deviations from its window's mean.
+        _threshold = NumOps.FromDouble(_stdThreshold);
 
         _isFitted = true;
     }
@@ -116,25 +135,32 @@ public class MovingAverageDetector<T> : AnomalyDetectorBase<T>
         }
 
         int n = X.Rows;
+        int w = _windowSize;
+        if (n <= w)
+        {
+            // No point has w previous values.
+            return new Vector<T>(n);
+        }
+
         var engine = Engine;
+        var column = X.GetColumn(0);
 
-        // Row i of the window matrix holds the trailing window ending at i (zero-padded at the start of
-        // the series); the mask marks the real entries, so the per-row counts are min(i + 1, windowSize).
-        int window = Math.Min(_windowSize, n);
-        var series = X.GetColumn(0).AsTensor();
-        var windows = AnomalyTensorOps.TrailingWindows(series, window, out var mask);
-        var counts = engine.ReduceSum(mask, new[] { 1 }, false);
+        // Row j of the windows is x[j .. j + w - 1], the history of the point x[j + w]: only the n - w points with a
+        // full previous window are scored, as pandas rolling(w) (min_periods = w) shifted by one leaves the rest NaN.
+        var history = column.GetSubVector(0, n - 1).AsTensor();
+        var windows = engine.TensorUnfold(history, 0, w, 1);
+        var scored = column.GetSubVector(w, n - w).AsTensor();
 
-        // Local mean and (population) standard deviation of each window, two-pass as before.
-        var localMean = engine.TensorDivide(engine.ReduceSum(windows, new[] { 1 }, false), counts);
-        var centered = engine.TensorMultiply(
-            engine.TensorSubtract(windows, AnomalyTensorOps.BroadcastColumn(localMean, window)), mask);
-        var localStd = engine.TensorSqrt(engine.TensorDivide(
-            engine.ReduceSum(engine.TensorSquare(centered), new[] { 1 }, false), counts));
-        localStd = engine.TensorMax(localStd, NumOps.FromDouble(1e-10));
+        // Mean and sample (ddof = 1, pandas' default) standard deviation of each window, two-pass.
+        var mean = engine.TensorDivideScalar(engine.ReduceSum(windows, new[] { 1 }, false), NumOps.FromDouble(w));
+        var centered = engine.TensorSubtract(windows, AnomalyTensorOps.BroadcastColumn(mean, w));
+        var std = engine.TensorSqrt(engine.TensorDivideScalar(
+            engine.ReduceSum(engine.TensorSquare(centered), new[] { 1 }, false), NumOps.FromDouble(w - 1)));
+        std = engine.TensorMax(std, NumOps.FromDouble(1e-10));
 
-        // Score: |x - local mean| / local std.
-        var deviation = engine.TensorAbs(engine.TensorSubtract(series, localMean));
-        return engine.TensorDivide(deviation, localStd).ToVector();
+        // Score: |x_t - mean of x[t-w..t-1]| / std of x[t-w..t-1]; the first w points score 0.
+        var deviation = engine.TensorAbs(engine.TensorSubtract(scored, mean));
+        var scores = engine.TensorConcatenate(new[] { Tensor<T>.CreateZeros(new[] { w }), engine.TensorDivide(deviation, std) }, 0);
+        return scores.ToVector();
     }
 }
