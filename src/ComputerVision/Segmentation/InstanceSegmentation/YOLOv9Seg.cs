@@ -3,72 +3,54 @@ using System.IO;
 using AiDotNet.Attributes;
 using AiDotNet.Augmentation.Image;
 using AiDotNet.Enums;
-using AiDotNet.Helpers;
 using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
 using Microsoft.ML.OnnxRuntime;
+using AiDotNet.ModelLoading;
 
 namespace AiDotNet.ComputerVision.Segmentation.InstanceSegmentation;
 
 /// <summary>
-/// YOLOv9-Seg: Instance segmentation with Programmable Gradient Information.
+/// YOLOv9-Seg: YOLOv9's GELAN network with the ultralytics instance segmentation head (yolov9c-seg.yaml, yolov9e-seg.yaml).
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations (e.g., float, double).</typeparam>
 /// <remarks>
 /// <para>
-/// <b>For Beginners:</b> YOLOv9-Seg extends the YOLOv9 object detector with a mask prediction
-/// branch for real-time instance segmentation. It uses Programmable Gradient Information (PGI)
-/// to preserve important information during training and GELAN (Generalized ELAN) for efficient
-/// feature aggregation.
-///
-/// Common use cases:
-/// - Real-time instance segmentation in video streams
-/// - Autonomous driving (detecting and masking cars, pedestrians)
-/// - Industrial inspection (defect detection with masks)
-/// - Robotics (object manipulation with precise boundaries)
+/// <b>For Beginners:</b> an instance segmenter finds each object in an image and gives it a box, a class and its own
+/// pixel mask, so two touching objects of one class stay separate. The network predicts, for every cell of three
+/// feature grids (strides 8, 16 and 32), a box, class scores and 32 mask coefficients, plus 32 shared "prototype"
+/// masks; an object's mask is its coefficients mixed over the prototypes.
 /// </para>
 /// <para>
-/// <b>Technical Details:</b>
-/// - Programmable Gradient Information (PGI) prevents information loss in deep networks
-/// - GELAN (Generalized ELAN) architecture for efficient feature aggregation
-/// - Achieves 43.5 mask mAP on COCO with real-time speed
-/// - Anchor-free detection head + YOLACT-style mask branch
+/// <b>Architecture</b> (built from the library's YOLO blocks exactly as the model's ultralytics YAML lays them out):
+/// <list type="bullet">
+/// <item>Backbone: GELAN - <c>RepNCSPELAN4</c> stages with <c>ADown</c> downsampling and <c>SPPELAN</c>; the E scale runs the
+/// dual (CBLinear/CBFuse) backbone.</item>
+/// <item>Neck: PAN-FPN with <c>RepNCSPELAN4</c> blocks and <c>ADown</c>.</item>
+/// <item>Head: ultralytics <c>Segment</c> (DFL boxes, class and 32-coefficient mask branches, <c>Proto</c>). PGI's auxiliary
+/// branch is training-only and not part of the inference network.</item>
+/// </list>
+/// The default options give the paper's default configuration at the selected model size (depth, width and
+/// maximum-channel multipliers of the YAML's scales).
 /// </para>
 /// <para>
-/// <b>Reference:</b> Wang et al., "YOLOv9: Learning What You Want to Learn Using Programmable
-/// Gradient Information", arXiv 2024.
+/// <b>Output:</b> <see cref="Common.SegmentationModelBase{T}.Predict"/> returns what the ultralytics model returns at
+/// inference, <c>[B, 4 + NumClasses + 32, A]</c> over the <c>A</c> grid cells of the three levels: the decoded box
+/// (centre and size, or corners for the end-to-end YOLO26, in input pixels), the sigmoid class scores and the raw mask
+/// coefficients. Inputs whose sides are not multiples of 32 are padded at the bottom and right, as ultralytics'
+/// letterbox pads. <see cref="DetectInstances"/> applies ultralytics' post-processing: confidence threshold,
+/// class-aware NMS (top-k for YOLO26), and each kept box's mask <c>sigmoid(coefficients · prototypes) &gt; 0.5</c>,
+/// upsampled bilinearly and cropped to the box.
 /// </para>
 /// <para>
-/// <b>Implementation status:</b> this class does not build the architecture described above. This note describes its
-/// default native layers; layers supplied through <c>Architecture.Layers</c>, or an ONNX model, run in their place
-/// and are whatever the caller provides. The default layers are the library's shared convolutional segmentation
-/// baseline: strided convolution stages with normalization and
-/// ReLU, followed by a small convolutional head that predicts per-pixel class logits. Several segmentation
-/// classes use this same network, so it trains and predicts as a dense segmentation CNN but has none of this
-/// paper's specific components (such as transformer attention, mask queries, state-space blocks or prompt
-/// encoders), its receptive field is bounded by its convolutions, and the paper's published checkpoints do not
-/// load into it. Instances are the connected components of the predicted class map, so touching objects of one
-/// class come out as one instance.
+/// <b>Training:</b> <c>Train</c> fits the prediction tensor to a target of the same shape with the configured loss.
+/// The paper's detection and mask losses (task-aligned assignment, DFL, CIoU and per-instance mask BCE) need box and
+/// mask targets and are not part of this class.
 /// </para>
+/// <para><b>Reference:</b> Wang, Yeh, Liao, "YOLOv9: Learning What You Want to Learn Using Programmable Gradient Information", ECCV 2024.</para>
 /// </remarks>
-/// <example>
-/// <code>
-/// // Create a YOLOv9-Seg model with programmable gradient information
-/// var architecture = new NeuralNetworkArchitecture&lt;double&gt;(
-///     inputType: InputType.ThreeDimensional,
-///     taskType: NeuralNetworkTaskType.MultiClassClassification,
-///     inputHeight: 640, inputWidth: 640, inputDepth: 3, outputSize: 80);
-/// var model = new YOLOv9Seg&lt;double&gt;(architecture);
-/// // Every tunable is now set through the options object; these are the defaults:
-/// var custom = new YOLOv9Seg&lt;double&gt;(architecture,
-///     options: new YOLOv9SegOptions { NumClasses = 80, DropRate = 0.0, ModelSize = YOLOv9SegModelSize.C });
-///
-/// // Or load a pre-trained ONNX model for industrial inspection
-/// var onnxModel = new YOLOv9Seg&lt;double&gt;(architecture, "yolov9c-seg.onnx");
-/// </code>
-/// </example>
 [ModelDomain(ModelDomain.Vision)]
 [ModelCategory(ModelCategory.ConvolutionalNetwork)]
 [ModelTask(ModelTask.Segmentation)]
@@ -81,227 +63,141 @@ namespace AiDotNet.ComputerVision.Segmentation.InstanceSegmentation;
                 Schedule = LearningRateSchedulerType.LinearWarmup, WarmupFraction = 0.006,
                 PostWarmupDecay = LinearWarmupScheduler.DecayMode.Linear,
                 Source = "Wang et al. 2024, Table 1: SGD over 500 epochs, initial learning rate 0.01 stepping down to 0.0001 in linear decay, momentum 0.937, weight decay 0.0005, warm-up 3 epochs. The warmup is stated in epochs, so it is declared as its share of the 500-epoch run rather than transcribed as a step count.")]
+[TensorLayout(TensorAxis.Batch, TensorAxis.Features, TensorAxis.Length,
+    Direction = TensorLayoutDirection.Output, BatchOptional = true,
+    Note = "Per grid cell: four box values, the sigmoid class scores and 32 mask coefficients (ultralytics' Segment output).")]
 public partial class YOLOv9Seg<T> : Common.InstanceSegmentationBase<T>
 {
     private readonly YOLOv9SegOptions _options;
-
-    #region Fields
-    // Only YOLOv9Seg's OWN configuration lives here. _height, _width, _channels, _numClasses,
-    // _useNativeMode, _onnxModelPath, _onnxSession, _optimizer, _disposed and _encoderLayerEnd all
-    // come from InstanceSegmentationBase -> SegmentationModelBase, as do MaxInstances,
-    // ConfidenceThreshold and NmsThreshold.
     private readonly YOLOv9SegModelSize _modelSize;
-    private readonly int[] _channelDims;
-    private readonly int _decoderDim;
-    private readonly int[] _depths;
-    private readonly double _dropRate;
-    #endregion
+    private YoloSegmentationRuntime<T>? _runtime;
 
-    #region Properties
-    // SupportsTraining, NumClasses, InputHeight, InputWidth and IsOnnxMode are inherited from
-    // SegmentationModelBase and say exactly the same thing.
     internal bool UseNativeMode => _useNativeMode;
-    internal YOLOv9SegModelSize ModelSize => _modelSize;
-    #endregion
 
-    #region Constructors
-    /// <summary>
-    /// Initializes YOLOv9-Seg in native (trainable) mode.
-    /// </summary>
-    /// <param name="architecture">Neural network architecture defining input dimensions.</param>
-    /// <param name="optimizer">Gradient-based optimizer (default: AdamW).</param>
-    /// <param name="lossFunction">Loss function (default: CrossEntropyLoss).</param>
-    /// <param name="options">Optional model options.</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Creates a trainable YOLOv9-Seg. The PGI mechanism ensures gradient
-    /// information flows correctly through the deep network during training.
-    /// </para>
-    /// </remarks>
+    internal YOLOv9SegModelSize ModelSize => _modelSize;
+
+    internal YoloSegmentationNetwork<T> Network => Runtime.Network;
+
+    private YoloSegmentationRuntime<T> Runtime
+        => _runtime ?? throw new InvalidOperationException("The native network is not initialized (ONNX mode has none).");
+
+    /// <summary>Creates the native network.</summary>
+    /// <param name="architecture">Input geometry (channels; height and width only describe the default input).</param>
+    /// <param name="optimizer">Optimizer for <c>Train</c>; AdamW by default.</param>
+    /// <param name="lossFunction">Loss for <c>Train</c>.</param>
+    /// <param name="options">Model size and class count; the defaults are the paper's.</param>
     public YOLOv9Seg(NeuralNetworkArchitecture<T> architecture,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null,
         YOLOv9SegOptions? options = null)
-        // The base resolves height/width/channels/numClasses/native-mode from the architecture and
-        // defaults the loss to CrossEntropyWithLogitsLoss - exactly what the deleted lines did by
-        // hand. `optimizer` is passed straight through INCLUDING null; the base's lazy
-        // CreateDefaultOptimizer() produces the same `new AdamWOptimizer<...>(this)` default, which
-        // could never be written as a base-constructor argument because `this` is unavailable there.
         : base(architecture, optimizer, lossFunction, (options ??= new YOLOv9SegOptions()).NumClasses)
     {
-        _options = options; Options = _options;
-        ApplyYoloInputFallback(architecture);
-        _modelSize = _options.ModelSize; _dropRate = _options.DropRate;
-        (_channelDims, _depths, _decoderDim) = GetModelConfig(_options.ModelSize);
+        _options = options;
+        Options = _options;
+        _modelSize = _options.ModelSize;
         InitializeLayers();
     }
 
-    /// <summary>
-    /// Re-applies YOLOv9-Seg's 640x640 fallback for architectures that carry no input geometry.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// SegmentationModelBase falls back to 512x512 when the architecture supplies no input height
-    /// or width. Every YOLO variant is trained and exported at 640x640, so that fallback is
-    /// restored here for the unset case only - when the architecture does specify dimensions, the
-    /// base's value already matches and nothing changes.
-    /// </para>
-    /// </remarks>
-    private void ApplyYoloInputFallback(NeuralNetworkArchitecture<T> architecture)
-    {
-        if (architecture.InputHeight <= 0) _height = 640;
-        if (architecture.InputWidth <= 0) _width = 640;
-    }
-
-    /// <summary>
-    /// Initializes YOLOv9-Seg in ONNX (inference-only) mode.
-    /// </summary>
-    /// <param name="architecture">Neural network architecture defining input dimensions.</param>
-    /// <param name="onnxModelPath">Path to the pre-trained ONNX model file.</param>
-    /// <param name="options">Optional model options.</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Loads a pre-trained YOLOv9-Seg from ONNX for real-time inference.
-    /// </para>
-    /// </remarks>
-    /// <exception cref="ArgumentException">Thrown if the ONNX model path is null or empty.</exception>
-    /// <exception cref="FileNotFoundException">Thrown if the ONNX model file is not found.</exception>
-    /// <exception cref="InvalidOperationException">Thrown if the ONNX runtime fails to load the model.</exception>
+    /// <summary>Wraps an exported ONNX model.</summary>
+    /// <param name="architecture">Input geometry.</param>
+    /// <param name="onnxModelPath">Path to the ONNX file.</param>
+    /// <param name="options">Model size and class count.</param>
     public YOLOv9Seg(NeuralNetworkArchitecture<T> architecture,
         string onnxModelPath,
         YOLOv9SegOptions? options = null)
-        // The base's ONNX constructor already validates the path, sets ONNX mode, resolves the input
-        // geometry and opens the InferenceSession - the same lines this used to repeat.
         : base(architecture, onnxModelPath, (options ??= new YOLOv9SegOptions()).NumClasses)
     {
-        _options = options; Options = _options;
-        ApplyYoloInputFallback(architecture);
-        _modelSize = _options.ModelSize; _dropRate = _options.DropRate;
-        (_channelDims, _depths, _decoderDim) = GetModelConfig(_options.ModelSize);
+        _options = options;
+        Options = _options;
+        _modelSize = _options.ModelSize;
         InitializeLayers();
     }
-    #endregion
 
-    #region Public Methods
-    // PredictCore is inherited from SegmentationModelBase and dispatches to Forward / PredictOnnx
-    // exactly as the deleted override did.
-
-    #endregion
-
-    #region Private Methods
-    private static (int[] ChannelDims, int[] Depths, int DecoderDim) GetModelConfig(YOLOv9SegModelSize modelSize) => modelSize switch
+    private static AiDotNet.Models.Options.ModelSize Scale(YOLOv9SegModelSize size) => size switch
     {
-        YOLOv9SegModelSize.C => ([64, 128, 256, 512], [3, 6, 6, 3], 256),
-        YOLOv9SegModelSize.E => ([80, 160, 320, 640], [4, 8, 8, 4], 256),
-        _ => ([64, 128, 256, 512], [3, 6, 6, 3], 256)
+        YOLOv9SegModelSize.C => AiDotNet.Models.Options.ModelSize.Large,
+        YOLOv9SegModelSize.E => AiDotNet.Models.Options.ModelSize.XLarge,
+        _ => throw new ArgumentOutOfRangeException(nameof(size), size, "Unknown model size."),
     };
 
-    /// <inheritdoc />
+    /// <summary>Loads an ultralytics state dict (<c>SegmentationModel.state_dict()</c> names) into the native network.</summary>
+    internal void LoadTorchWeights(TorchTensorSource source) => Runtime.LoadTorchWeights(source);
+
+    /// <inheritdoc/>
     protected override Tensor<T> Forward(Tensor<T> input)
     {
-        bool hasBatch = input.Rank == 4; if (!hasBatch) input = AddBatchDimension(input);
-        var features = input;
-        for (int i = 0; i < _encoderLayerEnd; i++) features = Layers[i].Forward(features);
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++) features = Layers[i].Forward(features);
-        if (!hasBatch) features = RemoveBatchDimension(features); return features;
+        bool hasBatch = input.Rank == 4;
+        if (!hasBatch) input = AddBatchDimension(input);
+        var predictions = Runtime.Run(input).Predictions;
+        return hasBatch ? predictions : RemoveBatchDimension(predictions);
     }
 
-    /// <inheritdoc />
+    /// <summary>The output is per grid cell, not per pixel, so it is not resampled to the input.</summary>
+    private protected override bool ResamplesToInputResolution => false;
+
+    /// <summary>
+    /// The cell count depends on both padded sides at once (<c>Σ (H/s)·(W/s)</c>), which no per-axis relation states, so
+    /// this declines rather than guessing.
+    /// </summary>
+    public override IReadOnlyList<OutputAxisContract>? OutputAxesFor(int inputRank) => null;
+
+    /// <inheritdoc/>
     protected override Tensor<T> PredictOnnx(Tensor<T> input)
     {
-        if (_onnxSession is null) throw new InvalidOperationException("ONNX session is not initialized.");
-        bool hasBatch = input.Rank == 4; if (!hasBatch) input = AddBatchDimension(input);
+        if (_onnxSession is null)
+            throw new InvalidOperationException("ONNX session is not initialized.");
+        bool hasBatch = input.Rank == 4;
+        if (!hasBatch) input = AddBatchDimension(input);
         var onnxInput = CvTensorOps<T>.ToOnnxFloat(input);
         string inputName = _onnxSession.InputMetadata.Keys.FirstOrDefault() ?? "images";
         var inputs = new List<NamedOnnxValue> { NamedOnnxValue.CreateFromTensor(inputName, onnxInput) };
         using var results = _onnxSession.Run(inputs);
-        var outputTensor = results.First().AsTensor<float>();
-        var result = CvTensorOps<T>.FromOnnxFloat(outputTensor);
-        if (!hasBatch) result = RemoveBatchDimension(result); return result;
+        var result = CvTensorOps<T>.FromOnnxFloat(results.First().AsTensor<float>());
+        if (!hasBatch) result = RemoveBatchDimension(result);
+        return result;
     }
 
-    // AddBatchDimension and RemoveBatchDimension are inherited from SegmentationModelBase.
-    #endregion
-
-    #region Abstract Implementation
-    /// <summary>
-    /// Initializes the backbone and detection/segmentation head layers.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> In native mode, builds the GELAN backbone and mask prediction head.
-    /// In ONNX mode, no layers are created.
-    /// </para>
-    /// </remarks>
+    /// <inheritdoc/>
     protected override void InitializeLayers()
     {
-        if (!_useNativeMode) { ClearLayers(); return; }
-        if (Architecture.Layers != null && Architecture.Layers.Count > 0)
-        { Layers.AddRange(Architecture.Layers); _encoderLayerEnd = Architecture.Layers.Count / 2; }
-        else
+        // The base constructor calls this before the options exist; the constructors call it again.
+        if (_options is null || _runtime is not null) return;
+        if (!_useNativeMode)
         {
-            var encoderLayers = LayerHelper<T>.CreateYOLOv9SegEncoderLayers(_channels, _height, _width, _channelDims, _depths, _dropRate).ToList();
-            _encoderLayerEnd = encoderLayers.Count; Layers.AddRange(encoderLayers);
-            int fH = _height / 32, fW = _width / 32;
-            var decoderLayers = LayerHelper<T>.CreateYOLOv9SegDecoderLayers(_channelDims[^1], _decoderDim, _numClasses, fH, fW);
-            Layers.AddRange(decoderLayers);
+            ClearLayers();
+            return;
         }
+        if (Architecture.Layers is { Count: > 0 })
+            throw new NotSupportedException("YOLOv9Seg builds the paper's network; custom layers are not supported.");
+        var layers = new List<LayerBase<T>>();
+        _runtime = new YoloSegmentationRuntime<T>(YoloSegmentationFamily.V9, Scale(_modelSize), _numClasses, _channels, layers);
+        Layers.AddRange(layers);
+        _encoderLayerEnd = layers.Count;
     }
 
-    // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
-    // exactly the same enumeration, so this said nothing the base does not already say.
-    /// <summary>
-    /// Collects metadata describing this model's configuration.
-    /// </summary>
-    /// <returns>Model metadata.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Returns a summary for saving or display.
-    /// </para>
-    /// </remarks>
+    /// <inheritdoc/>
     public override ModelMetadata<T> GetModelMetadata() => new()
     {
-        AdditionalInfo = new Dictionary<string, object> { { "ModelName", "YOLOv9Seg" }, { "InputHeight", _height }, { "InputWidth", _width }, { "NumClasses", _numClasses }, { "ModelSize", _modelSize.ToString() }, { "UseNativeMode", _useNativeMode }, { "NumLayers", Layers.Count } },
+        AdditionalInfo = new Dictionary<string, object>
+        {
+            { "ModelName", "YOLOv9Seg" },
+            { "InputHeight", _height },
+            { "InputWidth", _width },
+            { "NumClasses", _numClasses },
+            { "ModelSize", _modelSize.ToString() },
+            { "UseNativeMode", _useNativeMode },
+            { "NumLayers", Layers.Count }
+        },
         ModelDataProvider = () => SerializeForMetadata()
     };
-
-    // Dispose is inherited from SegmentationModelBase, which already disposes the ONNX session.
-    // YOLOv9Seg owns no further unmanaged resources.
-    #endregion
-
-    #region IInstanceSegmentation Implementation
-
-    // NumClasses, InputHeight, InputWidth, IsOnnxMode and Segment come from SegmentationModelBase;
-    // MaxInstances (default 100), ConfidenceThreshold (0.5) and NmsThreshold (0.5) come from
-    // InstanceSegmentationBase with the same defaults these explicit implementations hard-coded.
-
-    // The fewest pixels a connected component needs to be an instance.
-    private const int MinimumInstanceArea = 4;
 
     /// <inheritdoc/>
     public override InstanceSegmentationResult<T> DetectInstances(Tensor<T> image)
     {
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-        var logits = Common.SegmentationPostProcessing.SingleImageLogits(Predict(image), nameof(image));
-        int h = logits.Shape[1], w = logits.Shape[2];
-
-        // Instances are the connected components of each non-background class: at most MaxInstances, at least
-        // MinimumInstanceArea pixels each, with a mean class probability of at least ConfidenceThreshold, most
-        // confident first
-        var instances = Common.SegmentationPostProcessing.ConnectedComponentInstances(
-            logits, _numClasses, maxInstances: MaxInstances, minArea: MinimumInstanceArea,
-            confidenceThreshold: ConfidenceThreshold);
-
-        var kept = new List<InstanceMask<T>>();
-        while (instances.Count > 0)
-        {
-            var best = instances[0]; kept.Add(best); instances.RemoveAt(0);
-            instances = instances.Where(inst => best.ComputeMaskIoU(inst, NumOps) < NmsThreshold).ToList();
-        }
-
-        sw.Stop();
-        return new InstanceSegmentationResult<T> { Instances = kept, ImageHeight = h, ImageWidth = w, InferenceTime = sw.Elapsed };
+        if (image is null) throw new ArgumentNullException(nameof(image));
+        if (!_useNativeMode)
+            throw new NotSupportedException("YOLOv9Seg decodes instances from the native network's outputs; ONNX mode returns the raw tensor from Predict.");
+        SetTrainingMode(false);
+        return Runtime.DetectInstances(image, MaxInstances, ConfidenceThreshold, NmsThreshold);
     }
-
-    #endregion
 }
