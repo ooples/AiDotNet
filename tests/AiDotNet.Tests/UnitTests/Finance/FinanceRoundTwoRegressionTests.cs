@@ -260,4 +260,19 @@ public sealed class FinanceRoundTwoRegressionTests
         var alone = model.ForecastVolatility(T(r), 5);
         for (int k = 0; k < 5; k++) Assert.Equal(alone[k, 0], both[0, k, 0], 12);
     }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void MQCNN_forecast_depends_on_the_order_of_the_history()
+    {
+        // #2999 item 2: per-step dense layers + average pooling made the forecast a symmetric function of the
+        // history (reversing a trending seasonal series changed it by 1.4e-15).
+        var model = new MQCNN<double>(Arch(1, 72), new MQCNNOptions<double> { Seed = 42, DropoutRate = 0.0 });
+        var x = Enumerable.Range(0, 168).Select(i => Math.Sin(2 * Math.PI * i / 24) + 0.01 * i + 2).ToArray();
+        var forward = model.Predict(new Tensor<double>(x, new[] { 1, 168, 1 })).ToArray();
+        var reversed = model.Predict(new Tensor<double>(x.Reverse().ToArray(), new[] { 1, 168, 1 })).ToArray();
+        Assert.Equal(forward.Length, reversed.Length);
+        double maxChange = forward.Zip(reversed, (a, b) => Math.Abs(a - b)).Max();
+        Assert.True(maxChange > 1e-6, $"reversing the history changed the forecast by only {maxChange}.");
+    }
 }

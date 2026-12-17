@@ -13666,6 +13666,7 @@ public static partial class LayerHelper<T>
     /// <param name="numEncoderLayers">The number of encoder layers. Default is 4.</param>
     /// <param name="numDecoderLayers">The number of decoder layers. Default is 2.</param>
     /// <param name="dropout">The dropout rate for regularization. Default is 0.2.</param>
+    /// <param name="kernelSize">The kernel size of the dilated causal convolutions. Default is 3.</param>
     /// <returns>An enumerable of layers configured for MQCNN.</returns>
     /// <remarks>
     /// <para>
@@ -13690,7 +13691,8 @@ public static partial class LayerHelper<T>
         int decoderChannels = 32,
         int numEncoderLayers = 4,
         int numDecoderLayers = 2,
-        double dropout = 0.2)
+        double dropout = 0.2,
+        int kernelSize = 3)
     {
         // Validate parameters
         if (lookbackWindow < 1)
@@ -13711,6 +13713,8 @@ public static partial class LayerHelper<T>
             throw new ArgumentOutOfRangeException(nameof(numDecoderLayers), "Number of decoder layers must be at least 1.");
         if (dropout < 0 || dropout >= 1)
             throw new ArgumentOutOfRangeException(nameof(dropout), "Dropout must be between 0 and 1.");
+        if (kernelSize < 1)
+            throw new ArgumentOutOfRangeException(nameof(kernelSize), "Kernel size must be at least 1.");
 
         // === Encoder: Input Projection ===
         // Project input sequence to encoder channels
@@ -13718,14 +13722,20 @@ public static partial class LayerHelper<T>
             outputSize: encoderChannels,
             activationFunction: new ReLUActivation<T>());
 
-        // === Encoder: Dilated Causal Convolution Layers ===
-        // Each layer has increasing dilation for larger receptive field
+        // === Encoder: Dilated Causal Convolution Layers (Wen et al. 2017, MQ-CNN; van den Oord et al. 2016) ===
+        // Layer i is a convolution with dilation 2^i built with zero padding; MQCNN prepends (kernelSize - 1) * 2^i
+        // zeros on the time axis (FinancialModelBase.CausalConv1D), so step t sees only steps t, t - d, ...
+        // The encoder used to be per-step dense layers followed by average pooling, which made the forecast
+        // invariant to the order of the history (#2999).
         for (int layer = 0; layer < numEncoderLayers; layer++)
         {
-            // Main convolution layer
-            yield return new DenseLayer<T>(
-                outputSize: encoderChannels,
-                activationFunction: new ReLUActivation<T>());
+            yield return new Conv1DLayer<T>(
+                inputChannels: encoderChannels,
+                outputChannels: encoderChannels,
+                kernelSize: kernelSize,
+                dilation: 1 << layer,
+                padding: 0,
+                activation: new ReLUActivation<T>());
 
             if (dropout > 0)
             {
@@ -13733,14 +13743,8 @@ public static partial class LayerHelper<T>
             }
         }
 
-        // === Encoder→Context Aggregation ===
-        // Wen et al. 2017 MQ-RNN/CNN aggregates the encoder's [batch, seq, channels]
-        // output into a single fixed-size context vector before the decoder
-        // projects to [horizon, numQuantiles]. Without this collapse the
-        // following DenseLayers apply per-time-step and the final projection
-        // emits [batch, seq, horizon*numQuantiles] (= seq×horizon×numQ elements,
-        // not horizon×numQ) — silently training on the wrong window.
-        yield return new GlobalPoolingLayer<T>(PoolingType.Average);
+        // The context is the encoder state at the LAST input step (the forking point of MQ-CNN's decoder), which
+        // after the causal stack has seen the whole receptive field. MQCNN reads it in its forward pass.
 
         // === Context Layer ===
         // Compress encoder output to context representation
