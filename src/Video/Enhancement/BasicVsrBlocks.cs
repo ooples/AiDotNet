@@ -190,11 +190,15 @@ internal sealed class SpyNetFlowBlock<T>
 
     private static Tensor<T> Normalize(IEngine engine, INumericOperations<T> ops, Tensor<T> image)
     {
+        var normalization = ConversionsHelper.FromDoubles<T>(new[]
+        {
+            1.0 / Std[0], 1.0 / Std[1], 1.0 / Std[2], -Mean[0] / Std[0], -Mean[1] / Std[1], -Mean[2] / Std[2],
+        });
         var channels = new Tensor<T>[3];
         for (int c = 0; c < 3; c++)
             channels[c] = engine.TensorAddScalar(
-                engine.TensorMultiplyScalar(engine.TensorNarrow(image, 1, c, 1), ops.FromDouble(1.0 / Std[c])),
-                ops.FromDouble(-Mean[c] / Std[c]));
+                engine.TensorMultiplyScalar(engine.TensorNarrow(image, 1, c, 1), normalization[c]),
+                normalization[3 + c]);
         return engine.TensorConcatenate(channels, 1);
     }
 }

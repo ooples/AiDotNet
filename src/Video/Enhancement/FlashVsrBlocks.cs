@@ -683,7 +683,9 @@ internal sealed class FlashVsrTcDecoder<T> : LazyWeightModule<T>
 
     private static LazyWeight<T> Dirac(int channels) => new(new[] { channels, channels, 3, 3 }, (tensor, _) =>
     {
-        for (int c = 0; c < channels; c++) tensor[((c * channels + c) * 3 + 1) * 3 + 1] = NumOps.One;
+        var span = tensor.AsWritableSpan();
+        T one = NumOps.One;
+        for (int c = 0; c < channels; c++) span[((c * channels + c) * 3 + 1) * 3 + 1] = one;
     });
 
     private static Tensor<T> Conv(Tensor<T> x, Tensor<T> weight, Tensor<T>? bias)
@@ -806,10 +808,14 @@ internal sealed class LpipsVggBlock<T>
     private List<Tensor<T>> Features(IEngine engine, IReadOnlyList<ILayer<T>> layers, Tensor<T> images)
     {
         var ops = MathHelper.GetNumericOperations<T>();
+        var normalization = ConversionsHelper.FromDoubles<T>(new[]
+        {
+            -Shift[0], -Shift[1], -Shift[2], 1.0 / Scale[0], 1.0 / Scale[1], 1.0 / Scale[2],
+        });
         var channels = new Tensor<T>[3];
         for (int c = 0; c < 3; c++)
-            channels[c] = engine.TensorMultiplyScalar(engine.TensorAddScalar(engine.TensorNarrow(images, 1, c, 1), ops.FromDouble(-Shift[c])),
-                ops.FromDouble(1.0 / Scale[c]));
+            channels[c] = engine.TensorMultiplyScalar(engine.TensorAddScalar(engine.TensorNarrow(images, 1, c, 1), normalization[c]),
+                normalization[3 + c]);
         var x = engine.TensorConcatenate(channels, 1);
         var features = new List<Tensor<T>>();
         int stage = 0;

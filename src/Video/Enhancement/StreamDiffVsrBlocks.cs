@@ -402,10 +402,14 @@ internal sealed class StreamDiffVsrAlexLpips<T> : LazyWeightModule<T>
 
     private List<Tensor<T>> Features(Tensor<T> images)
     {
+        var normalization = ConversionsHelper.FromDoubles<T>(new[]
+        {
+            -Shift[0], -Shift[1], -Shift[2], 1.0 / Scale[0], 1.0 / Scale[1], 1.0 / Scale[2],
+        });
         var channels = new Tensor<T>[3];
         for (int c = 0; c < 3; c++)
-            channels[c] = Engine.TensorMultiplyScalar(Engine.TensorAddScalar(Engine.TensorNarrow(images, 1, c, 1), NumOps.FromDouble(-Shift[c])),
-                NumOps.FromDouble(1.0 / Scale[c]));
+            channels[c] = Engine.TensorMultiplyScalar(Engine.TensorAddScalar(Engine.TensorNarrow(images, 1, c, 1), normalization[c]),
+                normalization[3 + c]);
         var x = Engine.TensorConcatenate(channels, 1);
         var features = new List<Tensor<T>>();
         for (int i = 0; i < _convs.Length; i++)

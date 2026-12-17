@@ -285,7 +285,8 @@ internal sealed class RvrtSwinLayer<T>
         var keep = AiDotNet.Training.CompiledStepRandom<T>.Draw(shape, m =>
         {
             var span = m.AsWritableSpan();
-            for (int i = 0; i < span.Length; i++) span[i] = random.NextDouble() < 1 - drop ? ops.FromDouble(1 / (1 - drop)) : ops.Zero;
+            T kept = ops.FromDouble(1 / (1 - drop)), dropped = ops.Zero;
+            for (int i = 0; i < span.Length; i++) span[i] = random.NextDouble() < 1 - drop ? kept : dropped;
         });
         return engine.TensorMultiply(branch, engine.TensorBroadcastTo(keep, branch.Shape.ToArray()));
     }

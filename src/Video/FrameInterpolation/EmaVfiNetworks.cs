@@ -99,9 +99,8 @@ internal sealed class EmaMotionFormerBlock<T> : LazyWeightModule<T>
         {
             var (left, right, top, bottom) = EmaOps.WindowPadding(h, w, _window);
             int nW = ((h + top + bottom) / _window) * ((w + left + right) / _window), n = _window * _window;
-            var ops = MathHelper.GetNumericOperations<T>();
             mask = new Tensor<T>(new[] { nW, n, n });
-            for (int i = 0; i < values.Length; i++) mask[i] = ops.FromDouble(values[i]);
+            ConversionsHelper.FromDoubles<T>(values, mask.AsWritableSpan());
         }
         _masks[(h, w)] = mask;
         return mask;

@@ -253,7 +253,7 @@ internal sealed class VfitLayer<T> : LazyWeightModule<T>
         var (wh, sh) = VfitBlock<T>.Effective(h, _window, _window / 2);
         var (ww, sw) = VfitBlock<T>.Effective(w, _window, _window / 2);
         int hp = (h + wh - 1) / wh * wh, wp = (w + ww - 1) / ww * ww;
-        var mask = new Tensor<T>(VfitOps.ShiftMask(d, hp, wp, wh, ww, sh, sw).Select(v => NumOps.FromDouble(v)).ToArray(),
+        var mask = new Tensor<T>(ConversionsHelper.FromDoubles<T>(VfitOps.ShiftMask(d, hp, wp, wh, ww, sh, sw)),
             new[] { d * (hp / wh) * (wp / ww), wh * ww, wh * ww });
         var y = Engine.TensorPermute(x, new[] { 0, 2, 3, 4, 1 }).Contiguous();
         foreach (var block in _blocks) y = block.Forward(y, mask);
