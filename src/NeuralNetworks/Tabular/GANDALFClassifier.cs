@@ -13,19 +13,18 @@ namespace AiDotNet.NeuralNetworks.Tabular;
 /// </summary>
 /// <remarks>
 /// <para>
-/// GANDALFClassifier uses gated feature selection with neural decision trees
-/// for multi-class classification. The additive ensemble of trees produces
-/// class logits that are converted to probabilities via softmax.
+/// GANDALFClassifier runs the stack of Gated Feature Learning Units (Joseph and Raj 2022) and
+/// maps the final representation to class logits with a linear head; softmax gives the probabilities.
 /// </para>
 /// <para>
 /// <b>For Beginners:</b> Use GANDALF for classification when you want:
 /// - Automatic feature importance learning
-/// - Interpretable predictions (can see feature weights and tree paths)
+/// - Interpretable predictions (the averaged GFLU feature masks)
 /// - Good performance on tabular data
 ///
 /// Example:
 /// <code>
-/// var options = new GANDALFOptions&lt;double&gt; { NumTrees = 20, TreeDepth = 6 };
+/// var options = new GANDALFOptions&lt;double&gt; { TreeDepth = 6 }; // 6 GFLU stages
 /// var classifier = new GANDALFClassifier&lt;double&gt;(10, 3, options);
 ///
 /// // Train
@@ -76,9 +75,9 @@ public class GANDALFClassifier<T> : GANDALFBase<T>
 
         _numClasses = numClasses;
 
-        // Classification head maps from leaf dimension to number of classes
+        // Classification head: a linear map of the GFLU representation to the class logits
         _classificationHead = new FullyConnectedLayer<T>(
-            Options.LeafDimension,
+            NumFeatures,
             numClasses,
             (IActivationFunction<T>?)null);
     }
@@ -150,7 +149,7 @@ public class GANDALFClassifier<T> : GANDALFBase<T>
     public T TrainStep(Tensor<T> features, Vector<int> targets, T learningRate)
     {
         // Mean cross-entropy from selected log-softmax values, differentiated on the
-        // tape through the head, the trees and the gating network. (This step used to compute the
+        // tape through the head and the GFLU stages. (This step used to compute the
         // loss and call UpdateParameters with no gradients, so nothing ever trained.)
         int batchSize = features.Shape[0];
         if (batchSize == 0 || targets.Length != batchSize)
