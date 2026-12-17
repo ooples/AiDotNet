@@ -95,6 +95,33 @@ internal static class SpatialResampling
         return m;
     }
 
+    /// <summary>
+    /// The <c>[output, input]</c> weights of PyTorch's bicubic interpolation along one axis
+    /// (<c>F.interpolate(..., mode="bicubic", align_corners=False)</c> without antialiasing): Keys' cubic kernel with
+    /// a = −0.75 on the four taps around source (o + ½)·in/out − ½, out-of-range taps clamped to the border.
+    /// </summary>
+    public static double[,] Bicubic(int input, int output)
+    {
+        const double a = -0.75;
+        static double Near(double x) => ((a + 2) * x - (a + 3)) * x * x + 1;
+        static double Far(double x) => ((a * x - 5 * a) * x + 8 * a) * x - 4 * a;
+        var m = new double[output, input];
+        double scale = (double)input / output;
+        for (int o = 0; o < output; o++)
+        {
+            double real = (o + 0.5) * scale - 0.5;
+            int floor = (int)Math.Floor(real);
+            double t = real - floor;
+            var weights = new[] { Far(t + 1), Near(t), Near(1 - t), Far(2 - t) };
+            for (int k = 0; k < 4; k++) m[o, Math.Min(Math.Max(floor - 1 + k, 0), input - 1)] += weights[k];
+        }
+        return m;
+    }
+
+    /// <summary><c>F.interpolate(x, size, mode="bicubic", align_corners=False)</c>.</summary>
+    public static Tensor<T> ResizeBicubic<T>(IEngine engine, Tensor<T> x, int height, int width)
+        => Apply(engine, x, Bicubic(x.Shape[2], height), Bicubic(x.Shape[3], width));
+
     /// <summary><c>F.interpolate(x, size, mode="bicubic", align_corners=False, antialias=True)</c>, PIL's bicubic resize.</summary>
     public static Tensor<T> ResizeBicubicAntialias<T>(IEngine engine, Tensor<T> x, int height, int width)
         => Apply(engine, x, BicubicAntialias(x.Shape[2], height), BicubicAntialias(x.Shape[3], width));

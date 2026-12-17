@@ -36,6 +36,28 @@ internal sealed record SamConfiguration
     public double[] PixelMean { get; init; } = { 123.675, 116.28, 103.53 };
     public double[] PixelStd { get; init; } = { 58.395, 57.12, 57.375 };
 
+    /// <summary>The image encoder (SAM's ViT by default).</summary>
+    public SamEncoderKind Encoder { get; init; } = SamEncoderKind.ViT;
+
+    /// <summary>The ViT's MLP width when it is not <see cref="MlpRatio"/> times the width (SlimSAM's pruned MLPs).</summary>
+    public int? EncoderMlpDim { get; init; }
+
+    /// <summary>The pretraining image size whose position table <see cref="SamEncoderKind.PlainViT"/> resizes (224).</summary>
+    public int PositionPretrainSize { get; init; } = 224;
+
+    /// <summary>The TinyViT encoder's stages (<see cref="SamEncoderKind.TinyViT"/>).</summary>
+    public TinyViTConfiguration TinyViT { get; init; } = new();
+
+    /// <summary>The RepViT encoder's blocks (<see cref="SamEncoderKind.RepViT"/>).</summary>
+    public RepViTConfiguration RepViT { get; init; } = new();
+
+    /// <summary>The prompt encoder and mask decoder variant (SAM's by default).</summary>
+    public SamDecoderStyle DecoderStyle { get; init; } = SamDecoderStyle.Sam;
+
+    /// <summary>EfficientSAM's prompt length: its points (a box being two) are padded with invalid points, or cut, to this
+    /// many (<c>decoder_max_num_input_points</c>, 6).</summary>
+    public int MaxPromptPoints { get; init; } = 6;
+
     /// <summary>The image embedding's side (the patch grid).</summary>
     public int Grid => ImageSize / PatchSize;
 
@@ -54,6 +76,22 @@ internal sealed record SamConfiguration
     };
 }
 
+/// <summary>The prompt encoder and mask decoder variants built on SAM's design.</summary>
+internal enum SamDecoderStyle
+{
+    /// <summary>SAM's (facebookresearch/segment-anything), shared by MobileSAM, EdgeSAM, SlimSAM and MedSAM.</summary>
+    Sam,
+
+    /// <summary>
+    /// EfficientSAM's (yformer/EfficientSAM <c>efficient_sam_decoder</c>): prompts are points only (a box is two points
+    /// labeled 2 and 3, padding is an "invalid point" labeled −1, a negative point adds no learned embedding), padded or cut
+    /// to <see cref="SamConfiguration.MaxPromptPoints"/>; no mask prompt and no dense embedding; GELU throughout the
+    /// decoder; the two-way blocks' self-attention adds the query positions to the values too and keeps its residual in
+    /// the first block; the first upscaling is normalized by <c>GroupNorm(1, C)</c>.
+    /// </summary>
+    EfficientSam,
+}
+
 /// <summary>
 /// Segment Anything (Kirillov et al. 2023) as the official code (facebookresearch/segment-anything) builds it.
 /// </summary>
@@ -61,7 +99,9 @@ internal sealed record SamConfiguration
 /// <para><b>Image encoder:</b> an MAE ViT on 16-pixel patches with an absolute position table; most blocks attend
 /// within 14×14 windows (zero-padding the grid to whole windows) and a few attend globally, each adding decomposed
 /// relative-position terms; a neck of a 1×1 and a 3×3 convolution, each followed by a channel LayerNorm, gives the
-/// 256-channel embedding.</para>
+/// 256-channel embedding. The other encoders the SAM family is built on (<see cref="SamEncoderKind"/>: EfficientSAM's
+/// plain ViT, MobileSAM's TinyViT, EdgeSAM's RepViT; SlimSAM's pruned ViT is SAM's with narrower widths) give an
+/// embedding of the same size.</para>
 /// <para><b>Prompt encoder:</b> points and box corners are encoded by random Fourier features of their normalized
 /// coordinates plus a learned embedding per kind; a mask prompt is downscaled by two stride-2 convolutions; without
 /// one, a learned "no mask" embedding fills the grid.</para>
@@ -81,8 +121,10 @@ internal sealed class SamNetwork<T>
         _engine = engine;
         Configuration = configuration;
         var c = configuration;
-        if (c.EncoderDim % c.EncoderHeads != 0 || c.PromptDim % c.DecoderHeads != 0)
-            throw new ArgumentException("The widths must divide by the head counts.");
+        if (c.PromptDim % c.DecoderHeads != 0)
+            throw new ArgumentException("The prompt width must divide by the decoder's head count.");
+        if (c.ImageSize % c.PatchSize != 0)
+            throw new ArgumentException($"The encoder size {c.ImageSize} must be a multiple of the {c.PatchSize}-pixel patch.");
         LayerBase<T> Own(LayerBase<T> layer)
         {
             layers.Add(layer);
@@ -91,8 +133,8 @@ internal sealed class SamNetwork<T>
         }
         DenseLayer<T> Linear(int outputs) => (DenseLayer<T>)Own(new DenseLayer<T>(outputs, (IActivationFunction<T>)new IdentityActivation<T>()));
         BiasFreeLinearLayer<T> Values(int count) => (BiasFreeLinearLayer<T>)Own(new BiasFreeLinearLayer<T>(1, count));
-        // The encoder's LayerNorms and every channel LayerNorm (LayerNorm2d) use ε = 1e-6; the two-way transformer's are
-        // nn.LayerNorm with PyTorch's default 1e-5.
+        // Every channel LayerNorm (LayerNorm2d) uses ε = 1e-6; the two-way transformer's are nn.LayerNorm with PyTorch's
+        // default 1e-5.
         LayerNormalizationLayer<T> Norm(int dim) => (LayerNormalizationLayer<T>)Own(new LayerNormalizationLayer<T>(dim, 1e-6));
         LayerNormalizationLayer<T> DecoderNorm(int dim) => (LayerNormalizationLayer<T>)Own(new LayerNormalizationLayer<T>(dim, 1e-5));
         ConvolutionalLayer<T> Conv(int inputs, int outputs, int kernel, int stride, bool bias) => (ConvolutionalLayer<T>)Own(
@@ -102,31 +144,28 @@ internal sealed class SamNetwork<T>
         Attention Attend(int dim, int heads, int downsample)
             => new(Linear(dim / downsample), Linear(dim / downsample), Linear(dim / downsample), Linear(dim), heads);
 
-        int d = c.EncoderDim, grid = c.Grid, headDim = d / c.EncoderHeads;
-        PatchProjection = Conv(c.Channels, d, c.PatchSize, c.PatchSize, bias: true);
-        PositionTable = Values(grid * grid * d);
-        for (int i = 0; i < c.EncoderDepth; i++)
+        ImageEncoder = c.Encoder switch
         {
-            int window = c.GlobalAttention.Contains(i) ? 0 : c.WindowSize;
-            int span = window == 0 ? grid : window;
-            Blocks.Add(new EncoderBlock(Norm(d), Linear(3 * d), Linear(d),
-                c.RelativePositions ? Values((2 * span - 1) * headDim) : null, c.RelativePositions ? Values((2 * span - 1) * headDim) : null,
-                Norm(d), Linear((int)(d * c.MlpRatio)), Linear(d), window, span));
-        }
-        NeckConv1 = Conv(d, c.OutChannels, 1, 1, bias: false);
-        NeckNorm1 = Norm(c.OutChannels);
-        NeckConv2 = Conv(c.OutChannels, c.OutChannels, 3, 1, bias: false);
-        NeckNorm2 = Norm(c.OutChannels);
+            SamEncoderKind.ViT or SamEncoderKind.PlainViT => new SamViTImageEncoder<T>(engine, Own, c),
+            SamEncoderKind.TinyViT => new TinyViTImageEncoder<T>(engine, Own, c),
+            SamEncoderKind.RepViT => new RepViTImageEncoder<T>(engine, Own, c),
+            _ => throw new NotSupportedException($"Image encoder {c.Encoder} is not supported."),
+        };
 
         int p = c.PromptDim;
-        for (int i = 0; i < 4; i++) PointEmbeddings.Add(Values(p));
+        bool efficient = c.DecoderStyle == SamDecoderStyle.EfficientSam;
+        // SAM: negative, positive, box top-left and box bottom-right; EfficientSAM: positive, top-left, bottom-right.
+        for (int i = 0; i < (efficient ? 3 : 4); i++) PointEmbeddings.Add(Values(p));
         NotAPoint = Values(p);
-        NoMask = Values(p);
-        MaskConv1 = Conv(1, c.MaskInChannels / 4, 2, 2, bias: true);
-        MaskNorm1 = Norm(c.MaskInChannels / 4);
-        MaskConv2 = Conv(c.MaskInChannels / 4, c.MaskInChannels, 2, 2, bias: true);
-        MaskNorm2 = Norm(c.MaskInChannels);
-        MaskConv3 = Conv(c.MaskInChannels, p, 1, 1, bias: true);
+        if (!efficient)
+        {
+            NoMask = Values(p);
+            MaskConv1 = Conv(1, c.MaskInChannels / 4, 2, 2, bias: true);
+            MaskNorm1 = Norm(c.MaskInChannels / 4);
+            MaskConv2 = Conv(c.MaskInChannels / 4, c.MaskInChannels, 2, 2, bias: true);
+            MaskNorm2 = Norm(c.MaskInChannels);
+            MaskConv3 = Conv(c.MaskInChannels, p, 1, 1, bias: true);
+        }
         _gaussian = new double[2, p / 2];
         _gaussianTensor = new Tensor<T>(new[] { 2, p / 2 });
 
@@ -138,7 +177,12 @@ internal sealed class SamNetwork<T>
         FinalAttention = Attend(p, c.DecoderHeads, c.AttentionDownsample);
         FinalNorm = DecoderNorm(p);
         Upscale1 = new TransposedConvolution2x2<T>(engine, Own, p, p / 4);
-        UpscaleNorm = Norm(p / 4);
+        if (efficient)
+        {
+            UpscaleGroupScale = Values(p / 4);
+            UpscaleGroupShift = Values(p / 4);
+        }
+        else UpscaleNorm = Norm(p / 4);
         Upscale2 = new TransposedConvolution2x2<T>(engine, Own, p / 4, p / 8);
         for (int i = 0; i < c.MaskTokens; i++) Hypernetworks.Add(new[] { Linear(p), Linear(p), Linear(p / 8) });
         var iou = new List<DenseLayer<T>>();
@@ -150,42 +194,43 @@ internal sealed class SamNetwork<T>
     /// <summary>An attention block's projections (the cross-attentions project to half width) and head count.</summary>
     internal sealed record Attention(DenseLayer<T> Query, DenseLayer<T> Key, DenseLayer<T> Value, DenseLayer<T> Output, int Heads);
 
-    /// <summary>A ViT block: norms, attention (with its relative-position tables) and MLP, and its window (0: global).</summary>
-    internal sealed record EncoderBlock(LayerNormalizationLayer<T> Norm1, DenseLayer<T> Qkv, DenseLayer<T> Projection,
-        BiasFreeLinearLayer<T>? RelativeHeight, BiasFreeLinearLayer<T>? RelativeWidth, LayerNormalizationLayer<T> Norm2,
-        DenseLayer<T> Mlp1, DenseLayer<T> Mlp2, int Window, int Span);
-
     /// <summary>A two-way attention block.</summary>
     internal sealed record TwoWayBlock(Attention SelfAttention, LayerNormalizationLayer<T> Norm1, Attention TokenToImage,
         LayerNormalizationLayer<T> Norm2, DenseLayer<T> Mlp1, DenseLayer<T> Mlp2, LayerNormalizationLayer<T> Norm3,
         LayerNormalizationLayer<T> Norm4, Attention ImageToToken, bool SkipFirstPositional);
 
     public SamConfiguration Configuration { get; }
-    public ConvolutionalLayer<T> PatchProjection { get; }
-    public BiasFreeLinearLayer<T> PositionTable { get; }
-    public List<EncoderBlock> Blocks { get; } = new();
-    public ConvolutionalLayer<T> NeckConv1 { get; }
-    public LayerNormalizationLayer<T> NeckNorm1 { get; }
-    public ConvolutionalLayer<T> NeckConv2 { get; }
-    public LayerNormalizationLayer<T> NeckNorm2 { get; }
+
+    /// <summary>The image encoder.</summary>
+    public SamImageEncoder<T> ImageEncoder { get; }
+
     public List<BiasFreeLinearLayer<T>> PointEmbeddings { get; } = new();
+
+    /// <summary>SAM's "not a point" padding embedding; EfficientSAM's invalid-point embedding.</summary>
     public BiasFreeLinearLayer<T> NotAPoint { get; }
-    public BiasFreeLinearLayer<T> NoMask { get; }
-    public ConvolutionalLayer<T> MaskConv1 { get; }
-    public LayerNormalizationLayer<T> MaskNorm1 { get; }
-    public ConvolutionalLayer<T> MaskConv2 { get; }
-    public LayerNormalizationLayer<T> MaskNorm2 { get; }
-    public ConvolutionalLayer<T> MaskConv3 { get; }
+    public BiasFreeLinearLayer<T>? NoMask { get; }
+    public ConvolutionalLayer<T>? MaskConv1 { get; }
+    public LayerNormalizationLayer<T>? MaskNorm1 { get; }
+    public ConvolutionalLayer<T>? MaskConv2 { get; }
+    public LayerNormalizationLayer<T>? MaskNorm2 { get; }
+    public ConvolutionalLayer<T>? MaskConv3 { get; }
     public BiasFreeLinearLayer<T> IouToken { get; }
     public BiasFreeLinearLayer<T> MaskTokenTable { get; }
     public List<TwoWayBlock> TwoWayBlocks { get; } = new();
     public Attention FinalAttention { get; }
     public LayerNormalizationLayer<T> FinalNorm { get; }
     public TransposedConvolution2x2<T> Upscale1 { get; }
-    public LayerNormalizationLayer<T> UpscaleNorm { get; }
+    public LayerNormalizationLayer<T>? UpscaleNorm { get; }
+    public BiasFreeLinearLayer<T>? UpscaleGroupScale { get; }
+    public BiasFreeLinearLayer<T>? UpscaleGroupShift { get; }
     public TransposedConvolution2x2<T> Upscale2 { get; }
     public List<DenseLayer<T>[]> Hypernetworks { get; } = new();
     public DenseLayer<T>[] IouHead { get; }
+
+    /// <summary>Whether the prompt encoder takes a mask prompt (SAM's does; EfficientSAM's does not).</summary>
+    public bool AcceptsMaskPrompts => Configuration.DecoderStyle == SamDecoderStyle.Sam;
+
+    private bool Efficient => Configuration.DecoderStyle == SamDecoderStyle.EfficientSam;
 
     /// <summary>The random Fourier matrix <c>[2, PromptDim/2]</c> of the position encoding: a fixed buffer.</summary>
     private readonly double[,] _gaussian;
@@ -212,7 +257,25 @@ internal sealed class SamNetwork<T>
     private Tensor<T> ChannelNorm(LayerNormalizationLayer<T> norm, Tensor<T> x)
         => _engine.TensorPermute(Rows(norm, _engine.TensorPermute(x, new[] { 0, 2, 3, 1 })), new[] { 0, 3, 1, 2 });
 
+    /// <summary><c>nn.GroupNorm(1, C)</c> (ε 1e-5) on <c>[B, C, H, W]</c>: each sample normalized over all its channels
+    /// and pixels, then scaled and shifted per channel.</summary>
+    private Tensor<T> GroupNormOne(BiasFreeLinearLayer<T> scale, BiasFreeLinearLayer<T> shift, Tensor<T> x)
+    {
+        var shape = x.Shape.ToArray();
+        var axes = new[] { 1, 2, 3 };
+        var centered = _engine.TensorSubtract(x, _engine.TensorBroadcastTo(_engine.ReduceMean(x, axes, true), shape));
+        var variance = _engine.ReduceMean(_engine.TensorMultiply(centered, centered), axes, true);
+        var normalized = _engine.TensorDivide(centered,
+            _engine.TensorBroadcastTo(_engine.TensorSqrt(_engine.TensorAddScalar(variance, NumOps.FromDouble(1e-5))), shape));
+        var perChannel = new[] { 1, shape[1], 1, 1 };
+        return _engine.TensorAdd(_engine.TensorMultiply(normalized, _engine.TensorBroadcastTo(_engine.Reshape(Value(scale), perChannel), shape)),
+            _engine.TensorBroadcastTo(_engine.Reshape(Value(shift), perChannel), shape));
+    }
+
     private Tensor<T> Gelu(Tensor<T> x) => ActivationHelper.ExactGelu(x, _engine);
+
+    /// <summary>The decoder's activation: ReLU in SAM's MLPs, GELU in EfficientSAM's.</summary>
+    private Tensor<T> Activation(Tensor<T> x) => Efficient ? Gelu(x) : _engine.ReLU(x);
 
     // ------------------------------------------------------------------ image encoder
 
@@ -239,102 +302,7 @@ internal sealed class SamNetwork<T>
     }
 
     /// <summary>The image embedding <c>[B, OutChannels, Grid, Grid]</c> of a preprocessed batch.</summary>
-    public Tensor<T> EncodeImage(Tensor<T> preprocessed)
-    {
-        var c = Configuration;
-        int b = preprocessed.Shape[0], g = c.Grid, d = c.EncoderDim;
-        var x = _engine.TensorPermute(PatchProjection.Forward(preprocessed), new[] { 0, 2, 3, 1 });                // [B, g, g, D]
-        x = _engine.TensorAdd(x, _engine.TensorBroadcastTo(_engine.Reshape(Value(PositionTable), new[] { 1, g, g, d }), new[] { b, g, g, d }));
-        foreach (var block in Blocks) x = Run(block, x);
-        var y = _engine.TensorPermute(x, new[] { 0, 3, 1, 2 });
-        y = ChannelNorm(NeckNorm1, NeckConv1.Forward(y));
-        return ChannelNorm(NeckNorm2, NeckConv2.Forward(y));
-    }
-
-    private Tensor<T> Run(EncoderBlock block, Tensor<T> x)
-    {
-        int b = x.Shape[0], g = x.Shape[1], d = x.Shape[3];
-        var h = Rows(block.Norm1, x);
-        int padded = g, windows = 1, size = g;
-        if (block.Window > 0)
-        {
-            size = block.Window;
-            padded = (g + size - 1) / size * size;
-            if (padded > g)
-            {
-                h = _engine.TensorConcatenate(new[] { h, new Tensor<T>(new[] { b, g, padded - g, d }) }, 2);
-                h = _engine.TensorConcatenate(new[] { h, new Tensor<T>(new[] { b, padded - g, padded, d }) }, 1);
-            }
-            int n = padded / size;
-            windows = n * n;
-            h = _engine.Reshape(_engine.TensorPermute(_engine.Reshape(h, new[] { b, n, size, n, size, d }), new[] { 0, 1, 3, 2, 4, 5 }),
-                new[] { b * windows, size, size, d });
-        }
-        h = Attend(block, h);
-        if (block.Window > 0)
-        {
-            int n = padded / size;
-            h = _engine.Reshape(_engine.TensorPermute(_engine.Reshape(h, new[] { b, n, n, size, size, d }), new[] { 0, 1, 3, 2, 4, 5 }),
-                new[] { b, padded, padded, d });
-            if (padded > g) h = _engine.TensorSlice(h, new[] { 0, 0, 0, 0 }, new[] { b, g, g, d });
-        }
-        x = _engine.TensorAdd(x, h);
-        return _engine.TensorAdd(x, Rows(block.Mlp2, Gelu(Rows(block.Mlp1, Rows(block.Norm2, x)))));
-    }
-
-    /// <summary>Multi-head attention over a <c>[N, S, S, D]</c> grid with decomposed relative positions.</summary>
-    private Tensor<T> Attend(EncoderBlock block, Tensor<T> x)
-    {
-        int n = x.Shape[0], s = x.Shape[1], d = x.Shape[3], heads = Configuration.EncoderHeads, hd = d / heads, tokens = s * s;
-        var qkv = _engine.Reshape(Rows(block.Qkv, x), new[] { n, tokens, 3, heads, hd });
-        qkv = _engine.Reshape(_engine.TensorPermute(qkv, new[] { 2, 0, 3, 1, 4 }), new[] { 3, n * heads, tokens, hd });
-        Tensor<T> Part(int i) => _engine.Reshape(_engine.TensorSlice(qkv, new[] { i, 0, 0, 0 }, new[] { 1, n * heads, tokens, hd }),
-            new[] { n * heads, tokens, hd });
-        var q = Part(0);
-        var k = Part(1);
-        var v = Part(2);
-        var scores = _engine.TensorMultiplyScalar(_engine.BatchMatMul(q, _engine.TensorPermute(k, new[] { 0, 2, 1 })), NumOps.FromDouble(1.0 / Math.Sqrt(hd)));
-        if (block.RelativeHeight is not null && block.RelativeWidth is not null)
-            scores = _engine.TensorAdd(scores, RelativeBias(block.RelativeHeight, block.RelativeWidth, q, n * heads, s, hd));
-        var context = _engine.BatchMatMul(_engine.Softmax(scores, axis: 2), v);                               // [N·h, T, hd]
-        context = _engine.Reshape(_engine.TensorPermute(_engine.Reshape(context, new[] { n, heads, s, s, hd }), new[] { 0, 2, 3, 1, 4 }),
-            new[] { n, s, s, d });
-        return Rows(block.Projection, context);
-    }
-
-    /// <summary>The decomposed relative-position terms (MViTv2) <c>[N·h, T, T]</c>: rel_h[b, i, j, k] = q[b, i, j]·R_h[i, k],
-    /// rel_w likewise.</summary>
-    private Tensor<T> RelativeBias(BiasFreeLinearLayer<T> heightTable, BiasFreeLinearLayer<T> widthTable, Tensor<T> q, int batch, int s, int hd)
-    {
-        int tokens = s * s;
-        var rh = RelativeTable(heightTable, s, hd);                                                          // [S, S, hd]
-        var rw = RelativeTable(widthTable, s, hd);
-        var qGrid = _engine.Reshape(q, new[] { batch, s, s, hd });
-        var relH = _engine.BatchMatMul(
-            _engine.Reshape(_engine.TensorPermute(qGrid, new[] { 1, 0, 2, 3 }), new[] { s, batch * s, hd }),
-            _engine.TensorPermute(rh, new[] { 0, 2, 1 }));                                                    // [i, b·j, k_h]
-        relH = _engine.TensorPermute(_engine.Reshape(relH, new[] { s, batch, s, s }), new[] { 1, 0, 2, 3 }); // [b, i, j, k_h]
-        var relW = _engine.BatchMatMul(
-            _engine.Reshape(_engine.TensorPermute(qGrid, new[] { 2, 0, 1, 3 }), new[] { s, batch * s, hd }),
-            _engine.TensorPermute(rw, new[] { 0, 2, 1 }));                                                    // [w, b·i, k_w]
-        relW = _engine.TensorPermute(_engine.Reshape(relW, new[] { s, batch, s, s }), new[] { 1, 2, 0, 3 }); // [b, i, j, k_w]
-        var full = new[] { batch, s, s, s, s };
-        var bias = _engine.TensorAdd(
-            _engine.TensorBroadcastTo(_engine.Reshape(relH, new[] { batch, s, s, s, 1 }), full),
-            _engine.TensorBroadcastTo(_engine.Reshape(relW, new[] { batch, s, s, 1, s }), full));
-        return _engine.Reshape(bias, new[] { batch, tokens, tokens });
-    }
-
-    /// <summary>The official <c>get_rel_pos</c> for equal query and key sizes: row <c>q − k + S − 1</c> of the table, as
-    /// <c>[S, S, hd]</c> (a constant selection of the learned rows, so gradients reach the table).</summary>
-    private Tensor<T> RelativeTable(BiasFreeLinearLayer<T> holder, int s, int hd)
-    {
-        var table = _engine.Reshape(Value(holder), new[] { 2 * s - 1, hd });
-        var select = new Tensor<T>(new[] { s * s, 2 * s - 1 });
-        for (int q = 0; q < s; q++)
-            for (int k = 0; k < s; k++) select[q * s + k, q - k + s - 1] = NumOps.One;
-        return _engine.Reshape(_engine.TensorMatMul(select, table), new[] { s, s, hd });
-    }
+    public Tensor<T> EncodeImage(Tensor<T> preprocessed) => ImageEncoder.Encode(preprocessed);
 
     // ------------------------------------------------------------------ prompt encoder
 
@@ -375,6 +343,7 @@ internal sealed class SamNetwork<T>
     /// </summary>
     public (Tensor<T> Sparse, Tensor<T> Dense) EncodePrompts(Tensor<T>? points, Tensor<T>? labels, Tensor<T>? boxes, Tensor<T>? masks)
     {
+        if (Efficient) return EncodeEfficientPrompts(points, labels, boxes, masks);
         var c = Configuration;
         int p = c.PromptDim, g = c.Grid;
         int n = points?.Shape[0] ?? boxes?.Shape[0] ?? masks?.Shape[0] ?? 1;
@@ -417,15 +386,84 @@ internal sealed class SamNetwork<T>
         Tensor<T> dense;
         if (masks is not null)
         {
-            var m = Gelu(ChannelNorm(MaskNorm1, MaskConv1.Forward(masks)));
-            m = Gelu(ChannelNorm(MaskNorm2, MaskConv2.Forward(m)));
-            dense = MaskConv3.Forward(m);
+            var conv1 = MaskConv1 ?? throw new InvalidOperationException("The mask prompt encoder is not built.");
+            var conv2 = MaskConv2 ?? throw new InvalidOperationException("The mask prompt encoder is not built.");
+            var conv3 = MaskConv3 ?? throw new InvalidOperationException("The mask prompt encoder is not built.");
+            var norm1 = MaskNorm1 ?? throw new InvalidOperationException("The mask prompt encoder is not built.");
+            var norm2 = MaskNorm2 ?? throw new InvalidOperationException("The mask prompt encoder is not built.");
+            var m = Gelu(ChannelNorm(norm1, conv1.Forward(masks)));
+            m = Gelu(ChannelNorm(norm2, conv2.Forward(m)));
+            dense = conv3.Forward(m);
         }
         else
         {
-            dense = _engine.TensorBroadcastTo(_engine.Reshape(Value(NoMask), new[] { 1, p, 1, 1 }), new[] { n, p, g, g });
+            var noMask = NoMask ?? throw new InvalidOperationException("The no-mask embedding is not built.");
+            dense = _engine.TensorBroadcastTo(_engine.Reshape(Value(noMask), new[] { 1, p, 1, 1 }), new[] { n, p, g, g });
         }
         return (sparse, dense);
+    }
+
+    /// <summary>
+    /// EfficientSAM's prompts (<c>EfficientSam.predict_masks</c> and <c>PromptEncoder._embed_points</c>): the points, then
+    /// a box as two points labeled 2 (top-left) and 3 (bottom-right), padded with invalid points (coordinates −1, label
+    /// −1) or cut to <see cref="SamConfiguration.MaxPromptPoints"/>; each is the Fourier feature of its pixel centre plus
+    /// the learned embedding of its label (an invalid point's, a positive point's, or a box corner's; a negative point
+    /// adds none). Training's absent slots (label −2) are left to <see cref="SparsePromptValidity"/>. There is no mask
+    /// prompt (a given one is not used) and no dense embedding, so the dense result is zero.
+    /// </summary>
+    private (Tensor<T> Sparse, Tensor<T> Dense) EncodeEfficientPrompts(Tensor<T>? points, Tensor<T>? labels, Tensor<T>? boxes, Tensor<T>? masks)
+    {
+        var c = Configuration;
+        int p = c.PromptDim, g = c.Grid, max = c.MaxPromptPoints;
+        int n = points?.Shape[0] ?? boxes?.Shape[0] ?? masks?.Shape[0] ?? 1;
+        var (coordinates, kinds) = EfficientPromptPoints(points, labels, boxes, n);
+        var shape = new[] { n, max, p };
+        Tensor<T> Kind(double label, BiasFreeLinearLayer<T> embedding) => _engine.TensorMultiply(
+            _engine.TensorBroadcastTo(_engine.Reshape(_engine.TensorEquals(kinds, NumOps.FromDouble(label)), new[] { n, max, 1 }), shape),
+            _engine.TensorBroadcastTo(_engine.Reshape(Value(embedding), new[] { 1, 1, p }), shape));
+        var embedded = _engine.TensorAdd(FourierCoordinates(coordinates), Kind(-1, NotAPoint));
+        embedded = _engine.TensorAdd(embedded, Kind(1, PointEmbeddings[0]));
+        embedded = _engine.TensorAdd(embedded, Kind(2, PointEmbeddings[1]));
+        embedded = _engine.TensorAdd(embedded, Kind(3, PointEmbeddings[2]));
+        return (embedded, new Tensor<T>(new[] { n, p, g, g }));
+    }
+
+    /// <summary>EfficientSAM's prompt points <c>[N, MaxPromptPoints, 2]</c> and their rounded labels <c>[N, MaxPromptPoints]</c>.</summary>
+    private (Tensor<T> Coordinates, Tensor<T> Labels) EfficientPromptPoints(Tensor<T>? points, Tensor<T>? labels, Tensor<T>? boxes, int n)
+    {
+        int max = Configuration.MaxPromptPoints;
+        var coordinateParts = new List<Tensor<T>>();
+        var labelParts = new List<Tensor<T>>();
+        if (points is not null && labels is not null)
+        {
+            coordinateParts.Add(points);
+            labelParts.Add(_engine.TensorRound(labels));
+        }
+        if (boxes is not null)
+        {
+            coordinateParts.Add(_engine.Reshape(boxes, new[] { n, 2, 2 }));
+            var corners = new Tensor<T>(new[] { n, 2 });
+            for (int i = 0; i < n; i++)
+            {
+                corners[i, 0] = NumOps.FromDouble(2);
+                corners[i, 1] = NumOps.FromDouble(3);
+            }
+            labelParts.Add(corners);
+        }
+        int count = coordinateParts.Sum(t => t.Shape[1]);
+        if (count < max)
+        {
+            coordinateParts.Add(Tensor<T>.CreateDefault(new[] { n, max - count, 2 }, NumOps.FromDouble(-1)));
+            labelParts.Add(Tensor<T>.CreateDefault(new[] { n, max - count }, NumOps.FromDouble(-1)));
+        }
+        var coordinates = coordinateParts.Count == 1 ? coordinateParts[0] : _engine.TensorConcatenate(coordinateParts.ToArray(), 1);
+        var kinds = labelParts.Count == 1 ? labelParts[0] : _engine.TensorConcatenate(labelParts.ToArray(), 1);
+        if (count > max)
+        {
+            coordinates = _engine.TensorSlice(coordinates, new[] { 0, 0, 0 }, new[] { n, max, 2 });
+            kinds = _engine.TensorSlice(kinds, new[] { 0, 0 }, new[] { n, max });
+        }
+        return (coordinates, kinds);
     }
 
     private Tensor<T> FourierCoordinates(Tensor<T> coordinates)
@@ -447,6 +485,16 @@ internal sealed class SamNetwork<T>
         if (labels is null) return null;
         int n = labels.Shape[0];
         var valid = _engine.ScalarMinusTensor(NumOps.One, _engine.TensorEquals(_engine.TensorRound(labels), NumOps.FromDouble(-2)));
+        if (Efficient)
+        {
+            // The points, the box's two corners, and the padding, cut to the prompt length as the prompts are.
+            int max = Configuration.MaxPromptPoints, count = labels.Shape[1] + (hasBox ? 2 : 0);
+            var parts = new List<Tensor<T>> { valid };
+            if (hasBox) parts.Add(Tensor<T>.CreateDefault(new[] { n, 2 }, NumOps.One));
+            if (count < max) parts.Add(Tensor<T>.CreateDefault(new[] { n, max - count }, NumOps.One));
+            var all = parts.Count == 1 ? valid : _engine.TensorConcatenate(parts.ToArray(), 1);
+            return count > max ? _engine.TensorSlice(all, new[] { 0, 0 }, new[] { n, max }) : all;
+        }
         return _engine.TensorConcatenate(new[] { valid,
             Tensor<T>.CreateDefault(new[] { n, hasBox ? 2 : 1 }, NumOps.One) }, 1);
     }
@@ -492,7 +540,9 @@ internal sealed class SamNetwork<T>
         {
             Tensor<T>.CreateDefault(new[] { n, 1 + m }, NumOps.One), sparseValidity,
         }, 1);
-        var src = _engine.TensorAdd(_engine.TensorBroadcastTo(embedding, new[] { n, p, g, g }), dense);
+        // EfficientSAM has no dense prompt embedding: the image embedding alone enters the transformer.
+        var src = Efficient ? _engine.TensorBroadcastTo(embedding, new[] { n, p, g, g })
+            : _engine.TensorAdd(_engine.TensorBroadcastTo(embedding, new[] { n, p, g, g }), dense);
         Tensor<T> Sequence(Tensor<T> x) => _engine.TensorPermute(_engine.Reshape(x, new[] { x.Shape[0], p, hw }), new[] { 0, 2, 1 });
         var keys = Sequence(src);
         var keyPositional = Sequence(_engine.TensorBroadcastTo(positional, new[] { n, p, g, g }));
@@ -500,7 +550,14 @@ internal sealed class SamNetwork<T>
         var queryPositional = tokens;
         foreach (var block in TwoWayBlocks)
         {
-            if (block.SkipFirstPositional)
+            if (Efficient)
+            {
+                // EfficientSAM: the positions join the queries themselves (keys and values too), and the residual is
+                // kept in the first block as well.
+                if (!block.SkipFirstPositional) queries = _engine.TensorAdd(queries, queryPositional);
+                queries = _engine.TensorAdd(queries, Attend(block.SelfAttention, queries, queries, queries, tokenValidity));
+            }
+            else if (block.SkipFirstPositional)
             {
                 queries = Attend(block.SelfAttention, queries, queries, queries, tokenValidity);
             }
@@ -512,7 +569,7 @@ internal sealed class SamNetwork<T>
             queries = Rows(block.Norm1, queries);
             queries = Rows(block.Norm2, _engine.TensorAdd(queries,
                 Attend(block.TokenToImage, _engine.TensorAdd(queries, queryPositional), _engine.TensorAdd(keys, keyPositional), keys)));
-            queries = Rows(block.Norm3, _engine.TensorAdd(queries, Rows(block.Mlp2, _engine.ReLU(Rows(block.Mlp1, queries)))));
+            queries = Rows(block.Norm3, _engine.TensorAdd(queries, Rows(block.Mlp2, Activation(Rows(block.Mlp1, queries)))));
             keys = Rows(block.Norm4, _engine.TensorAdd(keys,
                 Attend(block.ImageToToken, _engine.TensorAdd(keys, keyPositional), _engine.TensorAdd(queries, queryPositional), queries, tokenValidity)));
         }
@@ -520,7 +577,10 @@ internal sealed class SamNetwork<T>
             Attend(FinalAttention, _engine.TensorAdd(queries, queryPositional), _engine.TensorAdd(keys, keyPositional), keys)));
 
         var image = _engine.Reshape(_engine.TensorPermute(keys, new[] { 0, 2, 1 }), new[] { n, p, g, g });
-        var up = Gelu(ChannelNorm(UpscaleNorm, Upscale1.Forward(image)));
+        var up = Upscale1.Forward(image);
+        if (UpscaleNorm is not null) up = ChannelNorm(UpscaleNorm, up);
+        else if (UpscaleGroupScale is not null && UpscaleGroupShift is not null) up = GroupNormOne(UpscaleGroupScale, UpscaleGroupShift, up);
+        up = Gelu(up);
         up = Gelu(Upscale2.Forward(up));                                                                    // [N, p/8, 4g, 4g]
         int side = 4 * g, low = p / 8;
         var weights = new Tensor<T>[m];
@@ -528,8 +588,8 @@ internal sealed class SamNetwork<T>
         {
             var t = _engine.Reshape(_engine.TensorSlice(queries, new[] { 0, 1 + i, 0 }, new[] { n, 1, p }), new[] { n, p });
             var layers = Hypernetworks[i];
-            t = _engine.ReLU(layers[0].Forward(t));
-            t = _engine.ReLU(layers[1].Forward(t));
+            t = Activation(layers[0].Forward(t));
+            t = Activation(layers[1].Forward(t));
             weights[i] = _engine.Reshape(layers[2].Forward(t), new[] { n, 1, low });
         }
         var masks = _engine.Reshape(_engine.BatchMatMul(_engine.TensorConcatenate(weights, 1), _engine.Reshape(up, new[] { n, low, side * side })),
@@ -538,7 +598,7 @@ internal sealed class SamNetwork<T>
         for (int i = 0; i < IouHead.Length; i++)
         {
             iou = IouHead[i].Forward(iou);
-            if (i < IouHead.Length - 1) iou = _engine.ReLU(iou);
+            if (i < IouHead.Length - 1) iou = Activation(iou);
         }
         int first = multimask ? 1 : 0, count = multimask ? m - 1 : 1;
         return (_engine.TensorSlice(masks, new[] { 0, first, 0, 0 }, new[] { n, count, side, side }),
@@ -555,24 +615,35 @@ internal sealed class SamNetwork<T>
         return SpatialResampling.Resize(_engine, x, originalHeight, originalWidth);
     }
 
+    /// <summary>The low-resolution logits resized straight to the original size, bilinearly (MedSAM's inference) or
+    /// bicubically (EfficientSAM's <c>predict_masks</c>), for a model that resizes the whole image to the encoder square.</summary>
+    public Tensor<T> PostprocessSquare(Tensor<T> logits, int originalHeight, int originalWidth, bool bicubic)
+        => bicubic ? SpatialResampling.ResizeBicubic(_engine, logits, originalHeight, originalWidth)
+            : SpatialResampling.Resize(_engine, logits, originalHeight, originalWidth);
+
     // ------------------------------------------------------------------ parameters
 
-    /// <summary>Loads an official Sam state dict, given a reader of a named tensor of a given shape.</summary>
+    /// <summary>Loads an official state dict, given a reader of a named tensor of a given shape.</summary>
     public void LoadTorchWeights(Func<string, int[], double[]> read) => LoadTorchWeights(TorchTensorSource.From(read));
 
-    /// <summary>Loads an official Sam state dict straight from <paramref name="source"/> into the layers.</summary>
+    /// <summary>
+    /// Loads an official state dict straight from <paramref name="source"/> into the layers: <c>image_encoder.</c>
+    /// (the encoder's own names), <c>prompt_encoder.</c> and <c>mask_decoder.</c> (SAM's names, or EfficientSAM's).
+    /// </summary>
     internal void LoadTorchWeights(TorchTensorSource source)
     {
         var c = Configuration;
-        int d = c.EncoderDim, g = c.Grid, hd = d / c.EncoderHeads, p = c.PromptDim;
+        int p = c.PromptDim;
+        bool efficient = Efficient;
+        ImageEncoder.Load(source.WithPrefix("image_encoder."));
         void Linear(DenseLayer<T> layer, string name, int inputs, int outputs)
             => TorchParameters.Linear(_engine, layer, inputs, outputs, source, $"{name}.weight", $"{name}.bias");
-        void Norm(LayerNormalizationLayer<T> norm, string name, int dim)
+        void Norm(LayerNormalizationLayer<T> norm, string name)
             => TorchParameters.LayerNorm(_engine, norm, source, $"{name}.weight", $"{name}.bias");
         void Values(BiasFreeLinearLayer<T> holder, string name, int[] shape)
             => TorchParameters.Linear(holder, 1, shape.Aggregate(1, (a, b) => a * b), source, name, shape);
-        void Conv(ConvolutionalLayer<T> conv, string name, int[] shape, bool bias = true)
-            => TorchParameters.Conv2d(conv, source, $"{name}.weight", shape, bias ? $"{name}.bias" : null);
+        void Conv(ConvolutionalLayer<T>? conv, string name, int[] shape)
+            => TorchParameters.Conv2d(conv ?? throw new InvalidOperationException($"{name} is not built."), source, $"{name}.weight", shape, $"{name}.bias");
         void Attention(Attention a, string name, int downsample)
         {
             Linear(a.Query, $"{name}.q_proj", p, p / downsample);
@@ -580,40 +651,32 @@ internal sealed class SamNetwork<T>
             Linear(a.Value, $"{name}.v_proj", p, p / downsample);
             Linear(a.Output, $"{name}.out_proj", p / downsample, p);
         }
-        Conv(PatchProjection, "image_encoder.patch_embed.proj", new[] { d, c.Channels, c.PatchSize, c.PatchSize });
-        Values(PositionTable, "image_encoder.pos_embed", new[] { 1, g, g, d });
-        for (int i = 0; i < Blocks.Count; i++)
-        {
-            var b = Blocks[i];
-            string n = $"image_encoder.blocks.{i}";
-            Norm(b.Norm1, $"{n}.norm1", d);
-            Linear(b.Qkv, $"{n}.attn.qkv", d, 3 * d);
-            Linear(b.Projection, $"{n}.attn.proj", d, d);
-            if (b.RelativeHeight is not null) Values(b.RelativeHeight, $"{n}.attn.rel_pos_h", new[] { 2 * b.Span - 1, hd });
-            if (b.RelativeWidth is not null) Values(b.RelativeWidth, $"{n}.attn.rel_pos_w", new[] { 2 * b.Span - 1, hd });
-            Norm(b.Norm2, $"{n}.norm2", d);
-            int mlp = (int)(d * c.MlpRatio);
-            Linear(b.Mlp1, $"{n}.mlp.lin1", d, mlp);
-            Linear(b.Mlp2, $"{n}.mlp.lin2", mlp, d);
-        }
-        Conv(NeckConv1, "image_encoder.neck.0", new[] { c.OutChannels, d, 1, 1 }, bias: false);
-        Norm(NeckNorm1, "image_encoder.neck.1", c.OutChannels);
-        Conv(NeckConv2, "image_encoder.neck.2", new[] { c.OutChannels, c.OutChannels, 3, 3 }, bias: false);
-        Norm(NeckNorm2, "image_encoder.neck.3", c.OutChannels);
+        // EfficientSAM's MLPBlock: Sequential(Linear, act) layers, then fc.
+        string MlpLayer(string name, int i, int count) => efficient ? (i == count - 1 ? $"{name}.fc" : $"{name}.layers.{i}.0") : $"{name}.layers.{i}";
 
         var gaussian = source.Read("prompt_encoder.pe_layer.positional_encoding_gaussian_matrix", new[] { 2, p / 2 });
         _engine.TensorCopy(new Tensor<double>(gaussian, new[] { 2, p / 2 }).Cast<T>(), _gaussianTensor);
         for (int r = 0; r < 2; r++)
             for (int j = 0; j < p / 2; j++) _gaussian[r, j] = gaussian[r * (p / 2) + j];
-        for (int i = 0; i < 4; i++) Values(PointEmbeddings[i], $"prompt_encoder.point_embeddings.{i}.weight", new[] { 1, p });
-        Values(NotAPoint, "prompt_encoder.not_a_point_embed.weight", new[] { 1, p });
-        Values(NoMask, "prompt_encoder.no_mask_embed.weight", new[] { 1, p });
-        int quarter = c.MaskInChannels / 4;
-        Conv(MaskConv1, "prompt_encoder.mask_downscaling.0", new[] { quarter, 1, 2, 2 });
-        Norm(MaskNorm1, "prompt_encoder.mask_downscaling.1", quarter);
-        Conv(MaskConv2, "prompt_encoder.mask_downscaling.3", new[] { c.MaskInChannels, quarter, 2, 2 });
-        Norm(MaskNorm2, "prompt_encoder.mask_downscaling.4", c.MaskInChannels);
-        Conv(MaskConv3, "prompt_encoder.mask_downscaling.6", new[] { p, c.MaskInChannels, 1, 1 });
+        if (efficient)
+        {
+            Values(NotAPoint, "prompt_encoder.invalid_points.weight", new[] { 1, p });
+            Values(PointEmbeddings[0], "prompt_encoder.point_embeddings.weight", new[] { 1, p });
+            Values(PointEmbeddings[1], "prompt_encoder.bbox_top_left_embeddings.weight", new[] { 1, p });
+            Values(PointEmbeddings[2], "prompt_encoder.bbox_bottom_right_embeddings.weight", new[] { 1, p });
+        }
+        else
+        {
+            for (int i = 0; i < 4; i++) Values(PointEmbeddings[i], $"prompt_encoder.point_embeddings.{i}.weight", new[] { 1, p });
+            Values(NotAPoint, "prompt_encoder.not_a_point_embed.weight", new[] { 1, p });
+            Values(NoMask ?? throw new InvalidOperationException("The no-mask embedding is not built."), "prompt_encoder.no_mask_embed.weight", new[] { 1, p });
+            int quarter = c.MaskInChannels / 4;
+            Conv(MaskConv1, "prompt_encoder.mask_downscaling.0", new[] { quarter, 1, 2, 2 });
+            Norm(MaskNorm1 ?? throw new InvalidOperationException("The mask prompt encoder is not built."), "prompt_encoder.mask_downscaling.1");
+            Conv(MaskConv2, "prompt_encoder.mask_downscaling.3", new[] { c.MaskInChannels, quarter, 2, 2 });
+            Norm(MaskNorm2 ?? throw new InvalidOperationException("The mask prompt encoder is not built."), "prompt_encoder.mask_downscaling.4");
+            Conv(MaskConv3, "prompt_encoder.mask_downscaling.6", new[] { p, c.MaskInChannels, 1, 1 });
+        }
 
         Values(IouToken, "mask_decoder.iou_token.weight", new[] { 1, p });
         Values(MaskTokenTable, "mask_decoder.mask_tokens.weight", new[] { c.MaskTokens, p });
@@ -622,68 +685,119 @@ internal sealed class SamNetwork<T>
             var b = TwoWayBlocks[i];
             string n = $"mask_decoder.transformer.layers.{i}";
             Attention(b.SelfAttention, $"{n}.self_attn", 1);
-            Norm(b.Norm1, $"{n}.norm1", p);
+            Norm(b.Norm1, $"{n}.norm1");
             Attention(b.TokenToImage, $"{n}.cross_attn_token_to_image", c.AttentionDownsample);
-            Norm(b.Norm2, $"{n}.norm2", p);
-            Linear(b.Mlp1, $"{n}.mlp.lin1", p, c.DecoderMlp);
-            Linear(b.Mlp2, $"{n}.mlp.lin2", c.DecoderMlp, p);
-            Norm(b.Norm3, $"{n}.norm3", p);
-            Norm(b.Norm4, $"{n}.norm4", p);
+            Norm(b.Norm2, $"{n}.norm2");
+            Linear(b.Mlp1, efficient ? $"{n}.mlp.layers.0.0" : $"{n}.mlp.lin1", p, c.DecoderMlp);
+            Linear(b.Mlp2, efficient ? $"{n}.mlp.fc" : $"{n}.mlp.lin2", c.DecoderMlp, p);
+            Norm(b.Norm3, $"{n}.norm3");
+            Norm(b.Norm4, $"{n}.norm4");
             Attention(b.ImageToToken, $"{n}.cross_attn_image_to_token", c.AttentionDownsample);
         }
         Attention(FinalAttention, "mask_decoder.transformer.final_attn_token_to_image", c.AttentionDownsample);
-        Norm(FinalNorm, "mask_decoder.transformer.norm_final_attn", p);
-        Upscale1.Load(source, "mask_decoder.output_upscaling.0.weight", "mask_decoder.output_upscaling.0.bias");
-        Norm(UpscaleNorm, "mask_decoder.output_upscaling.1", p / 4);
-        Upscale2.Load(source, "mask_decoder.output_upscaling.3.weight", "mask_decoder.output_upscaling.3.bias");
+        Norm(FinalNorm, "mask_decoder.transformer.norm_final_attn");
+        if (efficient)
+        {
+            Upscale1.Load(source, "mask_decoder.final_output_upscaling_layers.0.0.weight", "mask_decoder.final_output_upscaling_layers.0.0.bias");
+            Values(UpscaleGroupScale ?? throw new InvalidOperationException("The upscaling norm is not built."),
+                "mask_decoder.final_output_upscaling_layers.0.1.weight", new[] { p / 4 });
+            Values(UpscaleGroupShift ?? throw new InvalidOperationException("The upscaling norm is not built."),
+                "mask_decoder.final_output_upscaling_layers.0.1.bias", new[] { p / 4 });
+            Upscale2.Load(source, "mask_decoder.final_output_upscaling_layers.1.0.weight", "mask_decoder.final_output_upscaling_layers.1.0.bias");
+        }
+        else
+        {
+            Upscale1.Load(source, "mask_decoder.output_upscaling.0.weight", "mask_decoder.output_upscaling.0.bias");
+            Norm(UpscaleNorm ?? throw new InvalidOperationException("The upscaling norm is not built."), "mask_decoder.output_upscaling.1");
+            Upscale2.Load(source, "mask_decoder.output_upscaling.3.weight", "mask_decoder.output_upscaling.3.bias");
+        }
         for (int i = 0; i < Hypernetworks.Count; i++)
         {
-            string n = $"mask_decoder.output_hypernetworks_mlps.{i}.layers";
-            Linear(Hypernetworks[i][0], $"{n}.0", p, p);
-            Linear(Hypernetworks[i][1], $"{n}.1", p, p);
-            Linear(Hypernetworks[i][2], $"{n}.2", p, p / 8);
+            string n = efficient ? $"mask_decoder.output_hypernetworks_mlps.{i}" : $"mask_decoder.output_hypernetworks_mlps.{i}.layers";
+            Linear(Hypernetworks[i][0], efficient ? MlpLayer(n, 0, 3) : $"{n}.0", p, p);
+            Linear(Hypernetworks[i][1], efficient ? MlpLayer(n, 1, 3) : $"{n}.1", p, p);
+            Linear(Hypernetworks[i][2], efficient ? MlpLayer(n, 2, 3) : $"{n}.2", p, p / 8);
         }
         for (int i = 0; i < IouHead.Length; i++)
         {
             int inputs = i == 0 ? p : c.IouHidden, outputs = i == IouHead.Length - 1 ? c.MaskTokens : c.IouHidden;
-            Linear(IouHead[i], $"mask_decoder.iou_prediction_head.layers.{i}", inputs, outputs);
+            Linear(IouHead[i], MlpLayer("mask_decoder.iou_prediction_head", i, IouHead.Length), inputs, outputs);
         }
     }
 
     /// <summary>
-    /// The official initialization: PyTorch's defaults for every convolution and linear layer (U(±1/√fan-in)), LayerNorm
-    /// scale 1 and shift 0, zero position and relative-position tables (as <c>build_sam</c> constructs them before loading
-    /// a checkpoint), N(0, 1) embeddings, and an N(0, 1) Fourier matrix.
+    /// The official initialization: PyTorch's defaults for every convolution and linear layer (U(±1/√fan-in)),
+    /// LayerNorm and BatchNorm scale 1 and shift 0 (BatchNorm statistics 0 and 1; the last BatchNorm of each MBConv and of
+    /// each RepViT channel mixer scale 0, as <c>bn_weight_init=0</c> builds them), zero position, relative-position and
+    /// attention-bias tables (as the builders construct them before loading a checkpoint), TinyViT's linear layers
+    /// truncated N(0, 0.02²) with zero bias, EfficientSAM's two-way attention projections uniform in
+    /// ±√(6/(dim + 3·inner)) with zero bias, N(0, 1) embeddings, and an N(0, 1) Fourier matrix.
     /// </summary>
     public void InitializeLikeReference(Random random)
     {
         double Normal() => Math.Sqrt(-2.0 * Math.Log(1.0 - random.NextDouble())) * Math.Cos(2.0 * Math.PI * random.NextDouble());
+        double TruncatedNormal(double std)
+        {
+            // timm's trunc_normal_(std): N(0, std²) cut to [−2, 2].
+            while (true)
+            {
+                double v = Normal() * std;
+                if (v >= -2 && v <= 2) return v;
+            }
+        }
+        var c = Configuration;
+        bool tinyViT = c.Encoder == SamEncoderKind.TinyViT;
         int fanIn = 1;
         LoadTorchWeights((name, shape) =>
         {
             int count = shape.Aggregate(1, (x, y) => x * y);
             var values = new double[count];
-            bool layerNorm = name.Contains(".norm") || name.Contains("norm_final_attn") || name.EndsWith("neck.1.weight") || name.EndsWith("neck.1.bias")
-                || name.EndsWith("neck.3.weight") || name.EndsWith("neck.3.bias") || name.Contains("mask_downscaling.1.") || name.Contains("mask_downscaling.4.")
-                || name.Contains("output_upscaling.1.");
-            if (layerNorm)
+            void Fill(double v) { for (int i = 0; i < count; i++) values[i] = v; }
+            if (name.Contains(".bn."))
             {
-                if (name.EndsWith(".weight", StringComparison.Ordinal)) for (int i = 0; i < count; i++) values[i] = 1.0;
+                bool zeroScale = name.EndsWith(".bn.weight", StringComparison.Ordinal)
+                    && (name.Contains(".conv3.bn.") && name.Contains("layers.0.blocks.") || name.Contains("channel_mixer.m.2.bn."));
+                if (name.EndsWith(".bn.weight", StringComparison.Ordinal)) Fill(zeroScale ? 0.0 : 1.0);
+                else if (name.EndsWith(".bn.running_var", StringComparison.Ordinal)) Fill(1.0);
                 return values;
             }
-            if (name.Contains("pos_embed") || name.Contains("rel_pos")) return values;
-            if (name.Contains("embed.weight") || name.Contains("embeddings.") || name.Contains(".iou_token.") || name.Contains(".mask_tokens.") || name.Contains("gaussian_matrix"))
+            bool layerNorm = name.Contains(".norm") || name.Contains("norm_final_attn") || name.EndsWith("neck.1.weight") || name.EndsWith("neck.1.bias")
+                || name.EndsWith("neck.3.weight") || name.EndsWith("neck.3.bias") || name.Contains("mask_downscaling.1.") || name.Contains("mask_downscaling.4.")
+                || name.Contains("output_upscaling.1.") || name.Contains("final_output_upscaling_layers.0.1.");
+            if (layerNorm)
+            {
+                if (name.EndsWith(".weight", StringComparison.Ordinal)) Fill(1.0);
+                return values;
+            }
+            if (name.Contains("pos_embed") || name.Contains("rel_pos") || name.Contains("attention_biases")) return values;
+            if (name.Contains("embed.weight") || name.Contains("embeddings.") || name.Contains("embeddings.weight") || name.Contains("invalid_points")
+                || name.Contains(".iou_token.") || name.Contains(".mask_tokens.") || name.Contains("gaussian_matrix"))
             {
                 for (int i = 0; i < count; i++) values[i] = Normal();
                 return values;
             }
+            if (tinyViT && name.StartsWith("image_encoder.", StringComparison.Ordinal) && (shape.Length == 2 || (shape.Length == 1 && !name.Contains(".c."))))
+            {
+                // TinyViT._init_weights: linear weights trunc_normal_(std=0.02), biases 0.
+                if (shape.Length == 2) for (int i = 0; i < count; i++) values[i] = TruncatedNormal(0.02);
+                return values;
+            }
+            if (Efficient && (name.Contains("_attn") || name.Contains("cross_attn")) && name.Contains("mask_decoder.transformer."))
+            {
+                // AttentionForTwoWayAttentionBlock._reset_parameters: q, k, v uniform in ±√(6/(dim + 3·inner)), every bias 0.
+                if (name.EndsWith(".bias", StringComparison.Ordinal)) return values;
+                if (!name.Contains("out_proj"))
+                {
+                    double limit = Math.Sqrt(6.0 / (shape[1] + 3.0 * shape[0]));
+                    for (int i = 0; i < count; i++) values[i] = (2 * random.NextDouble() - 1) * limit;
+                    return values;
+                }
+            }
             if (name.EndsWith(".weight", StringComparison.Ordinal))
             {
-                // PyTorch's fan-in: in·k·k for a convolution and a linear layer's in; a transposed convolution's weight is
-                // [in, out, k, k], so its fan-in is out·k·k.
-                fanIn = shape.Length == 2 ? shape[1]
-                    : name.Contains("output_upscaling") ? shape[1] * shape[2] * shape[3]
-                    : shape[1] * shape[2] * shape[3];
+                // PyTorch's fan-in: in·k·k for a convolution (in per group) and a linear layer's in; a transposed
+                // convolution's weight is [in, out, k, k], so its fan-in is out·k·k.
+                fanIn = shape.Length == 2 ? shape[1] : shape[1] * shape[2] * shape[3];
             }
             double bound = 1.0 / Math.Sqrt(fanIn);
             for (int i = 0; i < count; i++) values[i] = (2 * random.NextDouble() - 1) * bound;

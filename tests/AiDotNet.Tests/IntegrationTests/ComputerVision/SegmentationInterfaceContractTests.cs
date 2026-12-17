@@ -420,7 +420,7 @@ public class SegmentationInterfaceContractTests : IDisposable
     [Fact(Timeout = 120000)]
     public async Task MedSAM_MedicalInterface_SegmentSlice()
     {
-        var model = new MedSAM<float>(Arch(), options: new MedSAMOptions { NumClasses = 5, ModelSize = MedSAMModelSize.ViTBase });
+        var model = new MedSAM<float>(Arch(), options: new MedSAMOptions { NumClasses = 1, ModelSize = MedSAMModelSize.ViTBase });
         var medical = (IMedicalSegmentation<float>)model;
         var result = medical.SegmentSlice(Rand(3, 32, 32));
         Assert.NotNull(result);
