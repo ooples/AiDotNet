@@ -594,6 +594,33 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
     private double _timeAxisStep;
     private int _timeAxisLength;
 
+    // The number of columns of the feature matrix the model was trained on, or UnknownFeatureWidth when this instance
+    // has not been trained (or was restored from a checkpoint that does not carry it). Zero is a real width.
+    private const int UnknownFeatureWidth = -1;
+    private int _trainedFeatureColumns = UnknownFeatureWidth;
+
+    /// <summary>
+    /// Checks a <see cref="PredictSingle"/> input of a model that reads it as one row of the feature matrix
+    /// <see cref="Predict(Matrix{T})"/> takes (for a model trained on a time index, the one time to predict): it must
+    /// have as many values as that matrix had columns when the model was trained. A history of values has another
+    /// length and used to be read as a row whose first value is a time, answering for a different time silently.
+    /// </summary>
+    /// <exception cref="ArgumentNullException"><paramref name="input"/> is null.</exception>
+    /// <exception cref="ArgumentException"><paramref name="input"/> is not one feature row.</exception>
+    private protected void ValidateFeatureRow(Vector<T> input)
+    {
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        int columns = _trainedFeatureColumns;
+        if (columns != UnknownFeatureWidth && input.Length != columns)
+        {
+            throw new ArgumentException(
+                $"Input length ({input.Length}) must equal the number of feature columns the model was trained on ({columns}): " +
+                $"{GetType().Name}.PredictSingle takes one row of the feature matrix that Predict takes (for a model trained " +
+                "on a time index, the time to predict). To forecast the values after a history, use Forecast(history, steps).",
+                nameof(input));
+        }
+    }
+
     // The deterministic baseline a stationary model was fitted around: level + slope * t + seasonal[t mod period],
     // t counted from the first training observation. All zero when the model fits none.
     private double _baselineLevel;
@@ -879,6 +906,7 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
         // series held: what a later Predict needs to tell which times it is being asked about.
         _timeAxisKnown = ArimaEstimation.TryLearnTimeIndex(ArimaEstimation.FirstColumn(x), out _timeAxisStart, out _timeAxisStep);
         _timeAxisLength = y.Length;
+        _trainedFeatureColumns = x.Columns;
 
         // Create a linked CancellationTokenSource that combines:
         // 1. The caller's token (for external cancellation)
@@ -1415,6 +1443,77 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
         return WithTrend(new Vector<T>(forecast), end);
     }
 
+    /// <summary>
+    /// The value after <paramref name="window"/> from a model that reads windows with the fitted trend taken out
+    /// (one trained through <see cref="SeriesWindows"/>): the window, given without times, is taken to end where
+    /// training ended (or where it ends itself, when it is longer), as <see cref="ForecastFromWindows"/> takes a
+    /// history; the trend of the times it covers comes out, <paramref name="forecastNext"/> answers in the model's
+    /// own terms, and the trend of the next time goes back. So it is the first step of the model's
+    /// <c>Forecast</c> of the same values. For a model that fitted no trend the offsets are zero and the window
+    /// reaches <paramref name="forecastNext"/> as it is.
+    /// </summary>
+    private protected T NextAfterWindow(Vector<T> window, Func<Vector<T>, T> forecastNext)
+    {
+        if (window is null) throw new ArgumentNullException(nameof(window), "Input window cannot be null.");
+        if (forecastNext is null) throw new ArgumentNullException(nameof(forecastNext));
+        if (window.Length == 0) throw new ArgumentException("Input window cannot be empty.", nameof(window));
+        int end = EndOf(window.Length);
+        // Guarded in the model's own terms before the trend goes back, as ForecastFromWindows guards each step.
+        return NumOps.Add(GuardPrediction(forecastNext(WithoutTrend(window, end))), NumOps.FromDouble(TrendOffsetAt(end)));
+    }
+
+    /// <summary>
+    /// True for a model whose <c>Forecast(history, steps)</c> already continues a window of recent values the way
+    /// <see cref="Predict(Vector{T}, int)"/> is meant to (with its fitted trend, or its direct multi-step head), or
+    /// whose <see cref="PredictSingle"/> does not take a history at all (lags newest first, one feature row):
+    /// <see cref="Predict(Vector{T}, int)"/> then returns that forecast rather than the generic recursion over
+    /// <see cref="PredictSingle"/>, which would read every slid window as ending where training ended, or hand a
+    /// history to an input that rejects it.
+    /// </summary>
+    private protected virtual bool LookbackPredictIsForecast => false;
+
+    /// <summary>
+    /// The lookback of a model whose network forecasts a whole horizon directly from one window of the most recent
+    /// values (N-BEATS, N-HiTS), or zero for any other. When it is positive, <see cref="Forecast"/> runs
+    /// <see cref="ForecastWindowDirect"/> on the last that many values of the history, and past the model's horizon
+    /// continues from its own forecasts.
+    /// </summary>
+    private protected virtual int DirectForecastLookback => 0;
+
+    /// <summary>The direct horizon forecast after one window of <see cref="DirectForecastLookback"/> values.</summary>
+    private protected virtual Vector<T> ForecastWindowDirect(Vector<T> window) =>
+        throw new NotSupportedException("This model does not forecast a horizon directly from a window.");
+
+    // Forecast for a model with a direct multi-step head: the last `lookback` values of the history, then its
+    // horizon forecasts, each block of them joining the window the next block reads.
+    private Vector<T> ForecastDirectFromHistory(Vector<T> history, int steps, int lookback)
+    {
+        if (history.Length < lookback)
+        {
+            throw new ArgumentException(
+                $"History length ({history.Length}) must be at least the lookback window ({lookback}): the model forecasts from the last {lookback} values.",
+                nameof(history));
+        }
+
+        Vector<T> window = history.GetSubVector(history.Length - lookback, lookback);
+        var blocks = new List<Vector<T>>();
+        int produced = 0;
+        while (produced < steps)
+        {
+            Vector<T> block = GuardPredictions(Tensor<T>.FromVector(ForecastWindowDirect(window)));
+            int taken = Math.Min(block.Length, steps - produced);
+            if (taken <= 0) throw new InvalidOperationException("The model produced no forecast to continue from.");
+            Vector<T> kept = block.GetSubVector(0, taken);
+            blocks.Add(kept);
+            produced += taken;
+            window = taken >= lookback
+                ? kept.GetSubVector(taken - lookback, lookback)
+                : Vector<T>.Concatenate(window.GetSubVector(taken, lookback - taken), kept);
+        }
+
+        return Vector<T>.Concatenate(blocks.ToArray());
+    }
+
     protected virtual void ValidatePredictionInput(Matrix<T> input)
     {
         if (input == null)
@@ -1428,12 +1527,16 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
     /// <summary>
     /// Generates a prediction for a single input vector.
     /// </summary>
-    /// <param name="input">The input feature vector.</param>
+    /// <param name="input">The input vector, in the layout the implementing model documents (see
+    /// <see cref="ITimeSeriesModel{T}.PredictSingle"/>).</param>
     /// <returns>The predicted value.</returns>
     /// <remarks>
     /// <para>
     /// This abstract method must be implemented by derived classes to generate a prediction
-    /// for a single input vector using the model-specific algorithm.
+    /// for a single input vector using the model-specific algorithm. The meaning of <paramref name="input"/> is
+    /// model-specific and each implementation documents it and rejects an input of the wrong length with an
+    /// <see cref="ArgumentException"/>. To forecast the values after a history, use
+    /// <see cref="Forecast(Vector{T}, int)"/>.
     /// </para>
     /// <para>
     /// <b>For Beginners:</b>
@@ -1488,6 +1591,11 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
         if (!IsTrained)
         {
             throw new InvalidOperationException("The model must be trained before making predictions.");
+        }
+
+        if (LookbackPredictIsForecast)
+        {
+            return Forecast(lookback, horizon);
         }
 
         var window = lookback.Clone();
@@ -1813,6 +1921,9 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
         byte[] envelopedData = data;
         ModelPersistenceGuard.EnforceBeforeDeserialize();
         ClearStateBeforeRestore();
+        // A checkpoint that does not carry the feature width (one saved before it existed) leaves it unknown rather
+        // than this instance's previous fit; one that carries it restores it below.
+        _trainedFeatureColumns = UnknownFeatureWidth;
         data = AiDotNet.Models.ModelStateEnvelope.ExtractOwnedBeforeParameters(DeclaredState, data);
         if (data == null)
         {
@@ -1944,7 +2055,7 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
                         // model such as Prophet owns several independently resizable fitted fields,
                         // which is intentionally ambiguous to the legacy positional API but exact
                         // in the persisted stable-ID manifest.
-                        _parameterRegistry.SetMatchingParameters(parameterSnapshot, checkpointLayout);
+                        _parameterRegistry.SetMatchingParameters(parameterSnapshot, checkpointLayout, RequiresEveryParameterSlotOnRestore);
                     }
                 }
             }
@@ -1960,7 +2071,7 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
                 if (checkpointLayout is null)
                     _parameterRegistry.SetParameters(parameterSnapshot);
                 else
-                    _parameterRegistry.SetMatchingParameters(parameterSnapshot, checkpointLayout);
+                    _parameterRegistry.SetMatchingParameters(parameterSnapshot, checkpointLayout, RequiresEveryParameterSlotOnRestore);
             }
 
             // The generator marks only trainable CLR storage whose precision can exceed T for this
@@ -1994,6 +2105,14 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
     /// </summary>
     /// <returns>A short noun phrase naming the missing state (for example "the training series"), or null.</returns>
     private protected virtual string? MissingFittedState() => null;
+
+    /// <summary>
+    /// Whether a stable-ID checkpoint must supply every parameter slot this model declares. When true, a checkpoint
+    /// that leaves any slot unmatched (one saved by a version with a different architecture) is refused with an error
+    /// naming those slots instead of loading with them at their initialization. Off by default because some models
+    /// rebuild part of their parameter topology in their own deserialization.
+    /// </summary>
+    private protected virtual bool RequiresEveryParameterSlotOnRestore => false;
 
     /// <summary>
     /// Clears optional fitted state before <see cref="Deserialize"/> restores a checkpoint, so state a checkpoint does
@@ -2874,6 +2993,7 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
 
         // Reset trained flag
         IsTrained = false;
+        _trainedFeatureColumns = UnknownFeatureWidth;
 
         _baselineLevel = 0.0;
         _baselineSlope = 0.0;
@@ -2977,6 +3097,12 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
         if (steps <= 0)
         {
             throw new ArgumentException("Number of forecast steps must be positive.", nameof(steps));
+        }
+
+        int directLookback = DirectForecastLookback;
+        if (directLookback > 0)
+        {
+            return ForecastDirectFromHistory(history, steps, directLookback);
         }
 
         if (history.Length < Options.LagOrder)

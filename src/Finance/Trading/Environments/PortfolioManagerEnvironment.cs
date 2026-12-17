@@ -157,22 +157,6 @@ public class PortfolioManagerEnvironment<T> : TradingEnvironment<T>
                 $"Action length {action.Length} must equal the tradable-asset count {_tradableCount}.", nameof(action));
         }
 
-        T portfolioValue = _portfolioValue;
-        if (!NumOps.GreaterThan(portfolioValue, NumOps.Zero))
-        {
-            _lastTurnover = 0;
-            return;
-        }
-
-        // Decode + clamp target weights, then enforce the gross-leverage budget.
-        var weights = ResolveTargetWeights(action);
-        if (weights is null || weights.Length != _tradableCount)
-        {
-            throw new InvalidOperationException(
-                $"{nameof(ResolveTargetWeights)} must return one weight per tradable asset "
-                + $"({_tradableCount}); got {(weights is null ? "null" : weights.Length.ToString(CultureInfo.InvariantCulture))}.");
-        }
-
         var engine = Engine;
         var tradablePrices = prices.GetSubVector(0, _tradableCount);
         var positions = _positions.GetSubVector(0, _tradableCount);
@@ -186,6 +170,26 @@ public class PortfolioManagerEnvironment<T> : TradingEnvironment<T>
             engine.TensorIsFinite(priceTensor), engine.TensorGreaterThan(priceTensor, NumOps.Zero), zeros);
         var tradePrices = engine.TensorWhere(tradable, priceTensor, zeros).ToVector();
         var safePrices = engine.TensorWhere(tradable, priceTensor, engine.TensorOnesLike(priceTensor)).ToVector();
+
+        // Size the book against its value marked at THIS step's prices, the valuation the observed weights are
+        // relative to (BuildObservation marks the same row the same way, skipping an asset without a usable price).
+        // _portfolioValue is the previous bar's mark: after a price move, sending back the weight the agent just
+        // observed resized every position and paid costs on trades nobody asked for.
+        T portfolioValue = NumOps.Add(_cash, engine.DotProduct(positions, tradePrices));
+        if (!NumOps.GreaterThan(portfolioValue, NumOps.Zero) || !IsFinite(portfolioValue))
+        {
+            _lastTurnover = 0;
+            return;
+        }
+
+        // Decode + clamp target weights, then enforce the gross-leverage budget.
+        var weights = ResolveTargetWeights(action);
+        if (weights is null || weights.Length != _tradableCount)
+        {
+            throw new InvalidOperationException(
+                $"{nameof(ResolveTargetWeights)} must return one weight per tradable asset "
+                + $"({_tradableCount}); got {(weights is null ? "null" : weights.Length.ToString(CultureInfo.InvariantCulture))}.");
+        }
 
         // Reconcile each position toward its exact target weight: delta = w * V / p - position. An untradable asset,
         // or one whose target is not finite, is not traded.

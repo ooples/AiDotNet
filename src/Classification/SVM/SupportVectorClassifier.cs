@@ -202,6 +202,8 @@ public partial class SupportVectorClassifier<T> : SVMBase<T>
                         ? 1_000_000
                         : (int)Math.Min((long)Options.MaxIterations * size, int.MaxValue),
                     Tolerance = Options.Tolerance,
+                    KernelCacheMegabytes = Options.CacheSize,
+                    Shrinking = Options.Shrinking,
                 });
             var (solved, bias, _) = solver.Solve(
                 (a, b) => ComputeKernelFromArrays(rows[machineRows[a]], rows[machineRows[b]]),
@@ -266,6 +268,8 @@ public partial class SupportVectorClassifier<T> : SVMBase<T>
             {
                 MaxIterations = solverIterationBudget,
                 Tolerance = Options.Tolerance,
+                KernelCacheMegabytes = Options.CacheSize,
+                Shrinking = Options.Shrinking,
             });
 
         var (alphas, bias, _) = solver.Solve(

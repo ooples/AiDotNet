@@ -61,12 +61,9 @@ public class HingeLossMetric<T> : IClassificationMetric<T>
         var negative = engine.TensorLessEqual(actual, engine.TensorFullLike(actual, 0.5));
         var y = engine.TensorSubtract(one, engine.TensorMultiplyScalar(negative, 2.0));
 
-        // Predictions in [0, 1] are likely probabilities and are moved to signed margin space (2 * pred - 1);
-        // other scores are used as they are.
-        var inUnitRange = engine.TensorMultiply(
-            engine.TensorGreaterEqual(pred, engine.TensorZerosLike(pred)),
-            engine.TensorLessEqual(pred, one));
-        var yHat = engine.TensorWhere(inUnitRange, engine.TensorSubtract(engine.TensorMultiplyScalar(pred, 2.0), one), pred);
+        // The scores are margins as they are (scikit-learn's hinge_loss). Remapping the ones that happen to lie
+        // in [0, 1] as if they were probabilities made the loss discontinuous and non-monotone in the score.
+        var yHat = pred;
 
         // Hinge loss: max(0, 1 - y * yHat). Math.Max propagates NaN, the engine max does not.
         var margin = engine.TensorSubtract(one, engine.TensorMultiply(y, yHat));

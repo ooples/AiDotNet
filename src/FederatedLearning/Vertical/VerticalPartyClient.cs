@@ -151,7 +151,9 @@ public class VerticalPartyClient<T> : FederatedLearningComponentBase<T>, IVertic
         var gradBiasHidden = VerticalEngineOps.SumOverBatch(gradHidden, batchSize, hiddenDim);
 
         // Update parameters with SGD
-        double lr = learningRate / batchSize;
+        // The loss gradient is already that of the batch MEAN loss (2/n (pred - y)), so the step is lr * gradient;
+        // dividing by the batch size again made the effective rate lr / B.
+        double lr = learningRate;
         VerticalEngineOps.UpdateInPlace(_weightsEmbed, gradWeightsEmbed, lr);
         VerticalEngineOps.UpdateInPlace(_biasEmbed, gradBiasEmbed, lr);
         VerticalEngineOps.UpdateInPlace(_weightsHidden, gradWeightsHidden, lr);
@@ -195,11 +197,13 @@ public class VerticalPartyClient<T> : FederatedLearningComponentBase<T>, IVertic
     {
         double limit = Math.Sqrt(6.0 / (fanIn + fanOut));
         var tensor = new Tensor<T>(new[] { fanIn, fanOut });
-        int total = fanIn * fanOut;
-        for (int i = 0; i < total; i++)
+        var values = new double[fanIn * fanOut];
+        for (int i = 0; i < values.Length; i++)
         {
-            tensor[i] = NumOps.FromDouble(random.NextDouble() * 2.0 * limit - limit);
+            values[i] = random.NextDouble() * 2.0 * limit - limit;
         }
+
+        ConversionsHelper.FromDoubles<T>(values, tensor.AsWritableSpan());
 
         return tensor;
     }

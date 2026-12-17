@@ -78,6 +78,12 @@ public class MfccExtractor<T> : AudioFeatureExtractorBase<T>
         var mfccOptions = options ?? new MfccOptions();
         if (mfccOptions.NumCoefficients < 0)
             throw new ArgumentOutOfRangeException(nameof(options), "MfccOptions.NumCoefficients must be non-negative.");
+        // A DCT-II over N bands has N independent coefficients: coefficient N is identically 0 and c(2N - k) = -c(k),
+        // so asking for more coefficients than bands returns aliases, not features.
+        if (mfccOptions.NumCoefficients > mfccOptions.NumMels)
+            throw new ArgumentOutOfRangeException(nameof(options),
+                $"MfccOptions.NumCoefficients ({mfccOptions.NumCoefficients}) cannot exceed MfccOptions.NumMels " +
+                $"({mfccOptions.NumMels}): a DCT over {mfccOptions.NumMels} mel bands has only that many independent coefficients.");
         if (mfccOptions.IncludeEnergy && mfccOptions.NumCoefficients == 0)
             throw new ArgumentException(
                 "MfccOptions.IncludeEnergy replaces the first coefficient and requires NumCoefficients >= 1.", nameof(options));

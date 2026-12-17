@@ -28,6 +28,8 @@ public class SequentialMinimalOptimizationOptions : ModelOptions
         Tolerance = other.Tolerance;
         StepEpsilon = other.StepEpsilon;
         RestrictPairsToSameLabel = other.RestrictPairsToSameLabel;
+        KernelCacheMegabytes = other.KernelCacheMegabytes;
+        Shrinking = other.Shrinking;
     }
 
     /// <summary>
@@ -103,4 +105,40 @@ public class SequentialMinimalOptimizationOptions : ModelOptions
     /// </para>
     /// </remarks>
     public bool RestrictPairsToSameLabel { get; set; } = false;
+
+    /// <summary>
+    /// Gets or sets the memory, in megabytes, the solver may spend keeping rows of the kernel matrix it has computed.
+    /// </summary>
+    /// <value>The kernel-row cache budget in megabytes. Default is 200 (LIBSVM's <c>cache_size</c>).</value>
+    /// <remarks>
+    /// <para>
+    /// Each cached row holds one kernel value per multiplier plus its double copy. Rows are evicted least recently
+    /// used first. The solver always keeps at least two rows (a step reads the rows of both of its multipliers),
+    /// even when those exceed the budget; zero, a negative value or NaN therefore means "two rows". The budget
+    /// changes how often the kernel is evaluated, never the solution.
+    /// </para>
+    /// <para>
+    /// The support-vector classifiers (<c>SupportVectorClassifier</c>, <c>NuSupportVectorClassifier</c>) set it from
+    /// their <c>SVMOptions.CacheSize</c>.
+    /// </para>
+    /// <para><b>For Beginners:</b> SVM training keeps asking for the same similarity values; this is how much memory
+    /// it may use to remember them instead of recomputing them.</para>
+    /// </remarks>
+    internal double KernelCacheMegabytes { get; set; } = 200.0;
+
+    /// <summary>
+    /// Gets or sets whether the solver uses LIBSVM's shrinking heuristic.
+    /// </summary>
+    /// <value>True to shrink; default false (the support-vector classifiers set it from <c>SVMOptions.Shrinking</c>).</value>
+    /// <remarks>
+    /// <para>
+    /// Every min(n, 1000) iterations, multipliers that sit at a bound and that the working-set rule cannot choose are
+    /// set aside, and the working set is chosen among the rest; all are taken back once the maximal violation falls
+    /// to 10 times the tolerance, and the full problem is checked before the solver stops. The solution meets the
+    /// same stopping tolerance either way; the sequence of steps can differ, as it does in LIBSVM.
+    /// </para>
+    /// <para><b>For Beginners:</b> Once training is nearly done, most examples are clearly settled; shrinking stops
+    /// re-checking those on every step.</para>
+    /// </remarks>
+    internal bool Shrinking { get; set; }
 }

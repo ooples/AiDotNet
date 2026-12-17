@@ -123,6 +123,7 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
 
         var aggregator = GetAggregationStrategyOrThrow();
         var aggregationName = aggregator.GetStrategyName();
+        double proximalMu = ResolveProximalMu();
 
         var flOptions = _federatedLearningOptions;
         bool useDifferentialPrivacy = flOptions?.UseDifferentialPrivacy == true &&
@@ -385,13 +386,7 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
                         : globalBefore;
 
                     var localModel = CloneModelByParameters(clientStartModel);
-                    var localOptimizer = CreateOptimizerForModel(localModel);
-                    ConfigureLocalOptimizer(localOptimizer, effectiveLocalEpochs);
-
-                    var inputData = CreateLocalOptimizationInputData(dataset, localModel);
-                    OptimizationResult<T, TInput, TOutput> localResult = localOptimizer.Optimize(inputData);
-
-                    trainedModel = localResult.BestSolution ?? localModel;
+                    trainedModel = TrainLocalModel(localModel, dataset, effectiveLocalEpochs, globalBeforeParams, proximalMu);
                 }
 
                 double weight = Math.Max(1.0, dataset.SampleCount);
@@ -686,7 +681,6 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
         Dictionary<int, FederatedClientDataset<TInput, TOutput>> clientData)
     {
         var result = new Dictionary<int, IReadOnlyList<string>>();
-        var numOps = MathHelper.GetNumericOperations<T>();
         foreach (var kv in clientData)
         {
             try
@@ -694,15 +688,13 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
                 var matrix = ConversionsHelper.ConvertToMatrix<T, TInput>(kv.Value.Features);
                 var ids = new List<string>(matrix.Rows);
                 using var sha = System.Security.Cryptography.SHA256.Create();
+                // Each row's features as consecutive 8-byte doubles, converted one row at a time so the scratch
+                // memory stays proportional to the row width.
+                var values = matrix.AsSpan();
+                int columns = matrix.Columns;
                 for (int r = 0; r < matrix.Rows; r++)
                 {
-                    var bytes = new byte[matrix.Columns * sizeof(double)];
-                    for (int c = 0; c < matrix.Columns; c++)
-                    {
-                        BitConverter.GetBytes(numOps.ToDouble(matrix[r, c])).CopyTo(bytes, c * sizeof(double));
-                    }
-
-                    ids.Add(Convert.ToBase64String(sha.ComputeHash(bytes)));
+                    ids.Add(Convert.ToBase64String(sha.ComputeHash(ConversionsHelper.ToDoubleBytes<T>(values.Slice(r * columns, columns)))));
                 }
 
                 result[kv.Key] = ids;
@@ -746,6 +738,7 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
         int bufferSize = Math.Max(1, asyncOptions?.FedBuffBufferSize ?? 5);
         double mixingRate = asyncOptions?.FedAsyncMixingRate ?? 0.5;
 
+        double proximalMu = ResolveProximalMu();
         var pending = new List<(int ClientId, Vector<T> Parameters, double Weight, int StartStep, int ArrivalStep)>();
         var bufferModels = new Dictionary<int, IFullModel<T, TInput, TOutput>>();
         var bufferWeights = new Dictionary<int, double>();
@@ -796,12 +789,12 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
                 }
 
                 var localModel = CloneModelByParameters(globalAtStepStart);
-                var localOptimizer = CreateOptimizerForModel(localModel);
-                ConfigureLocalOptimizer(localOptimizer, localEpochs);
-
-                var inputData = CreateLocalOptimizationInputData(dataset, globalAtStepStart);
-                OptimizationResult<T, TInput, TOutput> localResult = localOptimizer.Optimize(inputData);
-                var trainedModel = localResult.BestSolution ?? localModel;
+                var trainedModel = TrainLocalModel(
+                    localModel,
+                    dataset,
+                    localEpochs,
+                    InterfaceGuard.Parameterizable(globalAtStepStart).GetParameters(),
+                    proximalMu);
 
                 double weight = Math.Max(1.0, dataset.SampleCount);
                 startedClientWeights[clientId] = weight;
@@ -1314,14 +1307,9 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
 
         // Lightweight embedding: take the first few parameter deltas (as doubles) as a coarse signature.
         int dim = Math.Min(8, globalParams.Length);
-        var embedding = new double[dim];
-        for (int i = 0; i < dim; i++)
-        {
-            var delta = NumOps.Subtract(localParams[i], globalParams[i]);
-            embedding[i] = NumOps.ToDouble(delta);
-        }
-
-        _clientEmbeddings[clientId] = embedding;
+        var delta = new T[dim];
+        NumOps.Subtract(localParams.AsSpan().Slice(0, dim), globalParams.AsSpan().Slice(0, dim), delta);
+        _clientEmbeddings[clientId] = ConversionsHelper.ToDoubles<T>(delta);
     }
 
     private static double EstimateRoundCommunicationMB(int selectedClientCount, int parameterCount, double uploadRatio = 1.0)
@@ -2135,10 +2123,10 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
                 return QuantizeUniform(delta, maxAbs, levels);
             }
 
-            var result = new Vector<T>(n);
+            var values = ConversionsHelper.ToDoubles<T>(delta.AsSpan());
             for (int i = 0; i < n; i++)
             {
-                double v = NumOps.ToDouble(delta[i]);
+                double v = values[i];
                 double normalized = v / maxAbs;
                 normalized = Math.Max(-1.0, Math.Min(1.0, normalized));
                 double qReal = (normalized + 1.0) * 0.5 * levels;
@@ -2149,10 +2137,11 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
 
                 q = Math.Max(0.0, Math.Min(levels, q));
                 double deNormalized = (q / levels) * 2.0 - 1.0;
-                double dequantized = deNormalized * maxAbs;
-                result[i] = NumOps.FromDouble(dequantized);
+                values[i] = deNormalized * maxAbs;
             }
 
+            var result = new Vector<T>(n);
+            ConversionsHelper.FromDoubles<T>(values, result.AsWritableSpan());
             uploadRatio = ComputeQuantizationRatio(bits);
             return result;
         }
@@ -2196,41 +2185,175 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
         }
     }
 
+    /// <summary>
+    /// Runs one client's local training, starting from the parameters <paramref name="localModel"/> holds (a copy of
+    /// the round's global or personalized start model).
+    /// </summary>
+    /// <remarks>
+    /// <para>The local optimizer is bound to <paramref name="localModel"/> and asked to warm-start from it, so local
+    /// training refines the weights the client received instead of reseeding them.</para>
+    /// <para>With <paramref name="proximalMu"/> &gt; 0 (FedProx, Li et al. 2020, Algorithm 2) each client minimizes
+    /// <c>F_k(w) + mu/2 ||w - w_t||^2</c>. The configured optimizer is opaque (any <see cref="IOptimizer{T,TInput,TOutput}"/>,
+    /// not only gradient-based ones), so the proximal term is applied by operator splitting: the optimizer runs one
+    /// local epoch on <c>F_k</c>, then the closed-form proximal step of the penalty,
+    /// <c>w &lt;- w_t + (w - w_t) / (1 + eta mu)</c> (eta = the optimizer's learning rate), pulls the weights back toward
+    /// the round's global weights <paramref name="proximalAnchor"/>. That step is the exact minimizer of
+    /// <c>mu/2 ||w - w_t||^2 + 1/(2 eta) ||w - w_epoch||^2</c>, i.e. a backward-Euler step on the proximal gradient
+    /// <c>mu (w - w_t)</c>, stable for any mu. The pulled weights are written back into the bound model, so the next
+    /// epoch continues from them. With <paramref name="proximalMu"/> = 0 training is exactly FedAvg's. Optimizers
+    /// without a fixed positive step size (for example Adafactor's relative step) are rejected for FedProx.</para>
+    /// </remarks>
+    private IFullModel<T, TInput, TOutput> TrainLocalModel(
+        IFullModel<T, TInput, TOutput> localModel,
+        FederatedClientDataset<TInput, TOutput> dataset,
+        int localEpochs,
+        Vector<T> proximalAnchor,
+        double proximalMu)
+    {
+        var localOptimizer = CreateOptimizerForModel(localModel);
+        if (localOptimizer is AiDotNet.Optimizers.OptimizerBase<T, TInput, TOutput> optimizerBase)
+        {
+            optimizerBase.WarmStartFromBoundModel = true;
+        }
+
+        if (proximalMu <= 0.0 || localEpochs <= 0)
+        {
+            ConfigureLocalOptimizer(localOptimizer, localEpochs);
+            var inputData = CreateLocalOptimizationInputData(dataset, localModel);
+            OptimizationResult<T, TInput, TOutput> localResult = localOptimizer.Optimize(inputData);
+            return localResult.BestSolution ?? localModel;
+        }
+
+        ConfigureLocalOptimizer(localOptimizer, 1);
+        double learningRate = ResolveProximalStepSize(localOptimizer);
+        var shrink = NumOps.FromDouble(1.0 / (1.0 + learningRate * proximalMu));
+        var boundParameters = InterfaceGuard.Parameterizable(localModel);
+
+        for (int epoch = 0; epoch < localEpochs; epoch++)
+        {
+            var epochResult = localOptimizer.Optimize(CreateLocalOptimizationInputData(dataset, localModel));
+            var trained = epochResult.BestSolution ?? localModel;
+            var trainedParameters = InterfaceGuard.Parameterizable(trained).GetParameters();
+            if (trainedParameters.Length != proximalAnchor.Length)
+            {
+                throw new InvalidOperationException(
+                    $"FedProx: local model has {trainedParameters.Length} parameters but the global model has {proximalAnchor.Length}.");
+            }
+
+            // Closed-form proximal step toward the round's global weights, written into the bound model so the
+            // next local epoch continues from the pulled weights.
+            var pulled = (Vector<T>)Engine.Add(proximalAnchor, Engine.Multiply(Engine.Subtract(trainedParameters, proximalAnchor), shrink));
+            boundParameters.SetParameters(pulled);
+        }
+
+        return localModel;
+    }
+
+    /// <summary>
+    /// The fixed step size eta used by the FedProx proximal pull. Throws when the optimizer has no fixed positive
+    /// step size, rather than silently skipping the proximal term.
+    /// </summary>
+    private static double ResolveProximalStepSize(IOptimizer<T, TInput, TOutput> optimizer)
+    {
+        var options = optimizer.GetOptions();
+        if (options is AdafactorOptimizerOptions<T, TInput, TOutput> { UseRelativeStepSize: true })
+        {
+            throw new InvalidOperationException(
+                "FedProx needs a fixed step size for its proximal step, but the configured Adafactor optimizer uses a " +
+                "relative step size. Set UseRelativeStepSize = false and a positive InitialLearningRate, or use another optimizer.");
+        }
+
+        double learningRate = options.InitialLearningRate;
+        if (double.IsNaN(learningRate) || double.IsInfinity(learningRate) || learningRate <= 0.0)
+        {
+            throw new InvalidOperationException(
+                $"FedProx needs a positive, finite InitialLearningRate for its proximal step; the configured optimizer has {learningRate}.");
+        }
+
+        return learningRate;
+    }
+
+    /// <summary>
+    /// The FedProx proximal coefficient mu for the configured aggregation strategy (0 for every other strategy).
+    /// </summary>
+    private double ResolveProximalMu()
+    {
+        var aggregator = GetAggregationStrategyOrThrow();
+        double mu;
+        if (aggregator is AiDotNet.FederatedLearning.Aggregators.FedProxFullModelAggregationStrategy<T, TInput, TOutput> fedProx)
+        {
+            mu = fedProx.GetMu();
+        }
+        else
+        {
+            mu = string.Equals(aggregator.GetStrategyName(), "FedProx", StringComparison.OrdinalIgnoreCase)
+                ? _federatedLearningOptions?.ProximalMu ?? 0.0
+                : 0.0;
+        }
+
+        if (double.IsNaN(mu) || double.IsInfinity(mu) || mu < 0.0)
+        {
+            throw new InvalidOperationException($"FedProx ProximalMu must be finite and non-negative; got {mu}.");
+        }
+
+        return mu;
+    }
+
     private IOptimizer<T, TInput, TOutput> CreateOptimizerForModel(IFullModel<T, TInput, TOutput> model)
     {
         var optimizerType = _optimizerPrototype.GetType();
         var options = _optimizerPrototype.GetOptions();
 
+        // Remaining parameters must all be optional (e.g. a trailing "IEngine? engine = null"); Type.Missing makes
+        // reflection use each one's declared default.
+        static bool RestOptional(System.Reflection.ParameterInfo[] parameters, int from)
+        {
+            for (int i = from; i < parameters.Length; i++)
+            {
+                if (!parameters[i].IsOptional)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        static object?[] Arguments(System.Reflection.ParameterInfo[] parameters, params object?[] leading)
+        {
+            var args = new object?[parameters.Length];
+            for (int i = 0; i < args.Length; i++)
+            {
+                args[i] = i < leading.Length ? leading[i] : Type.Missing;
+            }
+
+            return args;
+        }
+
         var constructors = optimizerType.GetConstructors();
-        foreach (var ctor in constructors)
+
+        // (model, options, optional...)
+        foreach (var ctor in constructors.OrderBy(c => c.GetParameters().Length))
         {
             var parameters = ctor.GetParameters();
-            if (parameters.Length == 2 &&
+            if (parameters.Length >= 2 &&
                 parameters[0].ParameterType.IsInstanceOfType(model) &&
-                parameters[1].ParameterType.IsInstanceOfType(options))
+                parameters[1].ParameterType.IsInstanceOfType(options) &&
+                RestOptional(parameters, 2))
             {
-                return (IOptimizer<T, TInput, TOutput>)ctor.Invoke([model, options]);
+                return (IOptimizer<T, TInput, TOutput>)ctor.Invoke(Arguments(parameters, model, options));
             }
         }
 
-        foreach (var ctor in constructors)
+        // (model, optional...)
+        foreach (var ctor in constructors.OrderBy(c => c.GetParameters().Length))
         {
             var parameters = ctor.GetParameters();
-            if (parameters.Length == 1 &&
-                parameters[0].ParameterType.IsInstanceOfType(model))
-            {
-                return (IOptimizer<T, TInput, TOutput>)ctor.Invoke([model]);
-            }
-        }
-
-        foreach (var ctor in constructors)
-        {
-            var parameters = ctor.GetParameters();
-            if (parameters.Length == 2 &&
+            if (parameters.Length >= 1 &&
                 parameters[0].ParameterType.IsInstanceOfType(model) &&
-                parameters[1].IsOptional)
+                RestOptional(parameters, 1))
             {
-                return (IOptimizer<T, TInput, TOutput>)ctor.Invoke([model, null]);
+                return (IOptimizer<T, TInput, TOutput>)ctor.Invoke(Arguments(parameters, model));
             }
         }
 

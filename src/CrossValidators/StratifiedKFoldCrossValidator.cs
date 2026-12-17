@@ -130,23 +130,20 @@ public class StratifiedKFoldCrossValidator<T, TInput, TOutput, TMetadata> : Cros
         {
             foreach (var indices in classIndices.Values)
             {
-                indices.Sort((a, b) => Random.Next(-1, 2));
+                // Unbiased Fisher-Yates permutation (a random comparator is not a valid ordering and List.Sort may
+                // throw on it)
+                FoldPartition.Shuffle(indices, Random);
             }
         }
 
-        for (int i = 0; i < Options.NumberOfFolds; i++)
+        // scikit-learn StratifiedKFold allocation: every row is tested exactly once, each class's remainder is spread
+        // across folds, and a class smaller than k still appears in min(count, k) folds
+        var members = new List<IReadOnlyList<int>>();
+        for (int classIndex = 0; classIndex < classes.Length; classIndex++)
         {
-            var validationIndices = new List<int>();
-            var trainIndices = new List<int>();
-
-            foreach (var classGroup in classIndices)
-            {
-                int foldSize = classGroup.Value.Count / Options.NumberOfFolds;
-                validationIndices.AddRange(classGroup.Value.Skip(i * foldSize).Take(foldSize));
-                trainIndices.AddRange(classGroup.Value.Except(validationIndices));
-            }
-
-            yield return ([.. trainIndices], [.. validationIndices]);
+            members.Add(classIndices[classIndex]);
         }
+
+        return FoldPartition.Stratified(members, yVector.Length, Options.NumberOfFolds);
     }
 }

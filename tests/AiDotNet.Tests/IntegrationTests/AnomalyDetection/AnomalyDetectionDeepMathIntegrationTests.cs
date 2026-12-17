@@ -716,7 +716,8 @@ public class AnomalyDetectionDeepMathIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task SetThreshold_FromContamination_CorrectPercentile()
     {
-        // contamination=0.2, n=10: numOutliers=Ceiling(2)=2, thresholdIndex=8
+        // contamination=0.2, n=10: Threshold = np.percentile(scores, 80) (pyod threshold_, #3007):
+        // position 0.8 * 9 = 7.2 between sorted[7] and sorted[8]
         var data = ToMatrix1D([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
         var detector = new ZScoreDetector<double>(contamination: 0.2);
         detector.Fit(data);
@@ -729,8 +730,8 @@ public class AnomalyDetectionDeepMathIntegrationTests
         double std = Math.Sqrt(popVar);
 
         // Sorted scores: 0.5/std x2, 1.5/std x2, 2.5/std x2, 3.5/std x2, 4.5/std x2
-        // threshold = sortedScores[8] = 4.5/std
-        double expectedThreshold = 4.5 / std;
+        // threshold = sorted[7] + 0.2 * (sorted[8] - sorted[7]) = 3.7/std; the 2 rows scoring 4.5/std are flagged
+        double expectedThreshold = 3.7 / std;
         Assert.Equal(expectedThreshold, detector.Threshold, Tolerance);
     }
 

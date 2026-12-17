@@ -237,45 +237,7 @@ public partial class GriffinLim<T>
             }
         }
 
-        // CPU fallback implementation
-        int numFrames = magnitude.Shape[0];
-        int numFreqs = magnitude.Shape[1];
-
-        // Initialize with random phase
-        var phase = InitializeRandomPhase(numFrames, numFreqs);
-        var previousPhase = ClonePhase(phase);
-
-        // Build initial complex spectrogram
-        var complex = PolarToComplex(magnitude, phase);
-
-        // Iterative phase estimation with momentum
-        for (int iter = 0; iter < _iterations; iter++)
-        {
-            // Reconstruct signal from current estimate
-            var signal = _stft.Inverse(complex, length);
-
-            // Re-analyze to get new phase
-            var newComplex = _stft.Forward(signal);
-
-            // Extract new phase
-            var newPhase = ExtractPhase(newComplex);
-
-            // Apply momentum for faster convergence
-            if (_momentum > 0 && iter > 0)
-            {
-                newPhase = ApplyMomentum(newPhase, previousPhase, phase);
-            }
-
-            // Save previous phase for momentum calculation
-            CopyPhase(phase, previousPhase);
-            CopyPhase(newPhase, phase);
-
-            // Rebuild complex spectrogram with original magnitude and new phase
-            complex = PolarToComplex(magnitude, phase);
-        }
-
-        // Final reconstruction
-        return _stft.Inverse(complex, length);
+        return ReconstructOnCpu(magnitude, length, progressCallback: null);
     }
 
     /// <summary>
@@ -323,43 +285,71 @@ public partial class GriffinLim<T>
         if (magnitude == null)
             throw new ArgumentNullException(nameof(magnitude));
 
+        return ReconstructOnCpu(magnitude, length, progressCallback);
+    }
+
+    /// <summary>
+    /// Griffin-Lim with the fast (momentum) update of Perraudin, Balazs and Sondergaard (2013), as librosa.griffinlim
+    /// runs it: c_n = STFT(ISTFT(S e^{i phase})), and the next phase is that of c_n - momentum / (1 + momentum) c_{n-1}.
+    /// </summary>
+    /// <remarks>
+    /// The momentum acts on the complex spectrogram, not on the phase angles: angles wrap at +-pi, so the difference of
+    /// two successive phase estimates jumps by about 2 pi wherever one crosses the cut, and extrapolating it throws the
+    /// phase off (momentum 0.99 converged several times worse than plain Griffin-Lim). Momentum 0 is plain Griffin-Lim.
+    /// </remarks>
+    private Tensor<T> ReconstructOnCpu(Tensor<T> magnitude, int? length, Action<int, double>? progressCallback)
+    {
         int numFrames = magnitude.Shape[0];
         int numFreqs = magnitude.Shape[1];
 
-        var phase = InitializeRandomPhase(numFrames, numFreqs);
-        var previousPhase = ClonePhase(phase);
-        var complex = PolarToComplex(magnitude, phase);
-
+        var complex = PolarToComplex(magnitude, InitializeRandomPhase(numFrames, numFreqs));
+        var momentum = new Complex<T>(NumOps.FromDouble(_momentum / (1.0 + _momentum)), NumOps.Zero);
+        Tensor<Complex<T>>? previousRebuilt = null;
         Tensor<T>? previousSignal = null;
 
         for (int iter = 0; iter < _iterations; iter++)
         {
             var signal = _stft.Inverse(complex, length);
-            var newComplex = _stft.Forward(signal);
-            var newPhase = ExtractPhase(newComplex);
+            var rebuilt = _stft.Forward(signal);
 
-            // Calculate convergence metric (signal difference)
-            double convergence = 0;
-            if (previousSignal != null)
+            if (progressCallback is not null)
             {
                 // sum (signal - previous)^2 / sum signal^2, 0 for a silent signal (Half is reduced in double)
-                convergence = NumOps.ToDouble(DiffusionVectorOps.RelativeSquaredError(signal, previousSignal));
+                double convergence = previousSignal is null
+                    ? 0
+                    : NumOps.ToDouble(DiffusionVectorOps.RelativeSquaredError(signal, previousSignal));
+                progressCallback(iter, convergence);
             }
 
-            progressCallback?.Invoke(iter, convergence);
-
-            if (_momentum > 0 && iter > 0)
-            {
-                newPhase = ApplyMomentum(newPhase, previousPhase, phase);
-            }
-
-            CopyPhase(phase, previousPhase);
-            CopyPhase(newPhase, phase);
-            complex = PolarToComplex(magnitude, phase);
+            complex = _momentum > 0 && previousRebuilt is not null
+                ? AcceleratedProjection(magnitude, rebuilt, previousRebuilt, momentum)
+                : PolarToComplex(magnitude, ExtractPhase(rebuilt));
+            previousRebuilt = rebuilt;
             previousSignal = signal;
         }
 
         return _stft.Inverse(complex, length);
+    }
+
+    /// <summary>
+    /// The target magnitude with the phase of <c>rebuilt - momentum * previous</c> (librosa's
+    /// <c>angles = rebuilt - (momentum / (1 + momentum)) * tprev</c>).
+    /// </summary>
+    private static Tensor<Complex<T>> AcceleratedProjection(
+        Tensor<T> magnitude, Tensor<Complex<T>> rebuilt, Tensor<Complex<T>> previous, Complex<T> momentum)
+    {
+        var complex = new Tensor<Complex<T>>(magnitude._shape);
+        var target = magnitude.Data.Span;
+        var current = rebuilt.Data.Span;
+        var prior = previous.Data.Span;
+        var output = complex.Data.Span;
+        for (int i = 0; i < output.Length; i++)
+        {
+            var accelerated = current[i] - momentum * prior[i];
+            output[i] = Complex<T>.FromPolarCoordinates(target[i], accelerated.Phase);
+        }
+
+        return complex;
     }
 
     /// <summary>
@@ -388,31 +378,15 @@ public partial class GriffinLim<T>
     {
         var phase = new Tensor<T>(new[] { numFrames, numFreqs });
 
-        for (int i = 0; i < phase.Data.Length; i++)
+        var values = new double[phase.Data.Length];
+        for (int i = 0; i < values.Length; i++)
         {
-            double randomPhase = (_random.NextDouble() * 2.0 - 1.0) * Math.PI;
-            phase.Data.Span[i] = NumOps.FromDouble(randomPhase);
+            values[i] = (_random.NextDouble() * 2.0 - 1.0) * Math.PI;
         }
 
+        ConversionsHelper.FromDoubles<T>(values, phase.Data.Span);
+
         return phase;
-    }
-
-    /// <summary>
-    /// Clones a phase tensor.
-    /// </summary>
-    private static Tensor<T> ClonePhase(Tensor<T> phase)
-    {
-        var clone = new Tensor<T>(phase._shape);
-        phase.Data.Span.CopyTo(clone.Data.Span);
-        return clone;
-    }
-
-    /// <summary>
-    /// Copies phase from source to destination.
-    /// </summary>
-    private static void CopyPhase(Tensor<T> source, Tensor<T> dest)
-    {
-        source.Data.Span.CopyTo(dest.Data.Span);
     }
 
     /// <summary>
@@ -443,42 +417,5 @@ public partial class GriffinLim<T>
         }
 
         return complex;
-    }
-
-    /// <summary>
-    /// Applies momentum to phase update for faster convergence.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Momentum helps the algorithm converge faster by using
-    /// information from previous iterations. It's like a ball rolling downhill that
-    /// picks up speed and overshoots less.
-    ///
-    /// The formula is: new_phase = current_phase + momentum * (current_phase - previous_phase)
-    /// </para>
-    /// </remarks>
-    private Tensor<T> ApplyMomentum(Tensor<T> newPhase, Tensor<T> previousPhase, Tensor<T> currentPhase)
-    {
-        var engine = Engine;
-
-        // Apply momentum: new_phase + momentum * (current - previous)
-        var velocity = engine.TensorSubtract(currentPhase, previousPhase);
-        var phase = engine.TensorAdd(newPhase, engine.TensorMultiplyScalar(velocity, NumOps.FromDouble(_momentum)));
-
-        // Wrap to [-pi, pi]: values above pi drop by the fewest whole turns that bring them to at most pi,
-        // values below -pi rise by the fewest whole turns that bring them to at least -pi (NaN is kept)
-        var pi = NumOps.FromDouble(Math.PI);
-        var twoPi = NumOps.FromDouble(2 * Math.PI);
-        Tensor<T> Ceiling(Tensor<T> x) => engine.TensorNegate(engine.TensorFloor(engine.TensorNegate(x)));
-        var turnsDown = Ceiling(engine.TensorDivideScalar(engine.TensorAddScalar(phase, NumOps.Negate(pi)), twoPi));
-        var wrapped = engine.TensorWhere(
-            engine.TensorGreaterThan(phase, pi),
-            engine.TensorSubtract(phase, engine.TensorMultiplyScalar(turnsDown, twoPi)),
-            phase);
-        var turnsUp = Ceiling(engine.TensorDivideScalar(engine.ScalarMinusTensor(NumOps.Negate(pi), wrapped), twoPi));
-        return engine.TensorWhere(
-            engine.TensorLessThan(wrapped, NumOps.Negate(pi)),
-            engine.TensorAdd(wrapped, engine.TensorMultiplyScalar(turnsUp, twoPi)),
-            wrapped);
     }
 }

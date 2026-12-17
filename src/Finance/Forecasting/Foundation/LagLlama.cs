@@ -509,9 +509,13 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
     /// <b>For Beginners:</b> In the LagLlama model, Predict produces predictions from input data. This is the main inference step of the LagLlama architecture.
     /// </para>
     /// </remarks>
+    // The native core reads its input as ONE series, so a [B, L, F] batch is predicted row by row (#2915). An ONNX
+    // graph gets the whole batch, as before: it declares its own batch axis, which may be a fixed size.
     protected override Tensor<T> PredictCore(Tensor<T> input)
+        => _useNativeMode ? PredictEachRow(input, PredictSeries) : ForecastOnnx(input);
+
+    private Tensor<T> PredictSeries(Tensor<T> input)
     {
-        if (!_useNativeMode) return ForecastOnnx(input);
         // Extract mu (point prediction) so Predict's output shape matches
         // ForwardNativeForTraining — that override slices mu tape-aware via
         // TensorSliceAxis, and the test harness pairs Train(input, Predict(input))
@@ -620,6 +624,11 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
     /// </remarks>
     protected override Tensor<T> ForecastCore(Tensor<T> historicalData, double[]? quantiles)
     {
+        // The native core treats its input as ONE series, so a [B, L, F] batch is forecast row by row: one forecast
+        // per row, each equal to that row's forecast alone (#3004 item 5).
+        if (_useNativeMode && historicalData.Rank == 3 && historicalData.Shape[0] > 1)
+            return PredictEachRow(historicalData, row => ForecastCore(row, quantiles));
+
         var output = _useNativeMode ? ForecastNative(historicalData) : ForecastOnnx(historicalData);
 
         // If quantiles requested, sample from distribution

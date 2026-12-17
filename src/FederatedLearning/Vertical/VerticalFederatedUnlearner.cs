@@ -186,13 +186,15 @@ public class VerticalFederatedUnlearner<T> : FederatedLearningComponentBase<T>
             }
 
             var noised = new Tensor<T>(param._shape);
-            for (int i = 0; i < totalElements; i++)
+            var values = ConversionsHelper.ToDoubles<T>(param.ToArray().AsSpan(0, totalElements));
+            for (int i = 0; i < values.Length; i++)
             {
-                double val = NumOps.ToDouble(param[i]);
                 // Box-Muller for Gaussian noise
                 double z = SeededNoiseTensors.NextStandardNormal(random, BoxMullerGuard.Floored, floor: 1e-15);
-                noised[i] = NumOps.FromDouble(val + noiseScale * z);
+                values[i] += noiseScale * z;
             }
+
+            ConversionsHelper.FromDoubles<T>(values, noised.AsWritableSpan());
 
             noisedParams.Add(noised);
         }

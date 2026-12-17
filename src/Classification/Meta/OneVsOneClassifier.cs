@@ -242,7 +242,7 @@ public partial class OneVsOneClassifier<T> : MetaClassifierBase<T>
             if (_estimators[p] is IProbabilisticClassifier<T> probClassifier)
             {
                 var pairProbs = probClassifier.PredictProbabilities(samples);
-                probB = pairProbs.GetColumn(pairProbs.Columns > 1 ? 1 : 0);
+                probB = PositiveClassProbability.Extract(_estimators[p], pairProbs);
             }
             else
             {

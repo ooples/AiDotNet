@@ -2437,17 +2437,23 @@ public static class DeserializationHelper
             {
                 pcFeatures = outputShape[^1];
             }
+            // A layer that drops leading channels (PointNet++'s centroid xyz) pools the output width, not the input's.
+            int pcDropped = TryGetInt(additionalParams, "PC_LeadingChannelsDropped") ?? 0;
+            if (pcDropped > 0 && outputShape is { Length: > 0 } && outputShape[^1] > 0)
+            {
+                pcFeatures = outputShape[^1];
+            }
             if (pcFeatures <= 0)
             {
                 throw new InvalidOperationException(
                     "PointCloud MaxPoolingLayer deserialize: cannot determine channel count from shape.");
             }
-            var pcCtor = type.GetConstructor(new[] { typeof(int) });
+            var pcCtor = type.GetConstructor(new[] { typeof(int), typeof(int) });
             if (pcCtor is null)
             {
-                throw new MissingLayerCtorException("Cannot find PointCloud MaxPoolingLayer(int) constructor.");
+                throw new MissingLayerCtorException("Cannot find PointCloud MaxPoolingLayer(int, int) constructor.");
             }
-            instance = pcCtor.Invoke(new object?[] { pcFeatures });
+            instance = pcCtor.Invoke(new object?[] { pcFeatures, pcDropped });
         }
         else if (genericDef == typeof(AiDotNet.NeuralNetworks.Layers.MaxPoolingLayer<>) ||
                  (openGenericType.FullName != null && openGenericType.FullName.EndsWith(".NeuralNetworks.Layers.MaxPoolingLayer`1")))
@@ -3092,6 +3098,8 @@ public static class DeserializationHelper
                 int positionalMaxG = TryGetInt(additionalParams, "PositionalMaxSequenceLength") ?? seqLen;
                 var cfgMethod = type.GetMethod("ConfigurePositionalEncoding");
                 cfgMethod?.Invoke(instance, new object[] { peG, ropeThetaG, positionalMaxG });
+                if (peG == Enums.PositionalEncodingType.Rotary)
+                    RestoreRotaryScaling(instance, additionalParams);
             }
 
             if (instance is NeuralNetworks.Layers.GroupedQueryAttentionLayer<T> gqaG)
@@ -3330,6 +3338,23 @@ public static class DeserializationHelper
                 else argsH[i] = null;
             }
             instance = ctorH.Invoke(argsH);
+
+            // Zamba2's shared transformer block is added after construction; restore it before the parameters load.
+            int? sharedHeads = TryGetInt(additionalParams, "SharedAttentionHeads");
+            if (sharedHeads.HasValue)
+            {
+                var enable = type.GetMethod("EnableSharedAttention",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+                    ?? throw new InvalidOperationException("HybridBlockScheduler.EnableSharedAttention not found.");
+                enable.Invoke(instance, new object[]
+                {
+                    sharedHeads.Value,
+                    TryGetInt(additionalParams, "SharedAttentionAdapterRank")
+                        ?? throw new InvalidOperationException("Missing 'SharedAttentionAdapterRank' metadata."),
+                    TryGetInt(additionalParams, "SharedAttentionFfnDimension")
+                        ?? throw new InvalidOperationException("Missing 'SharedAttentionFfnDimension' metadata."),
+                });
+            }
         }
         else if (genericDef.Name == "HeterogeneousGraphLayer`1")
         {
@@ -3642,6 +3667,23 @@ public static class DeserializationHelper
             // saved value silently changes the dt projection's width for any block that set it.
             int dtRank = TryGetInt(additionalParams, "DtRank") ?? -1;
 
+            // Falcon Mamba's selection-input RMSNorm (0 = plain Mamba; absent in files saved before it existed).
+            // Zero only when the key is absent: a present value that is null, malformed, negative or non-finite would
+            // silently turn the normalization off while keeping the layout, so it is rejected.
+            double selectionNormEpsilon = 0.0;
+            if (additionalParams is not null && additionalParams.TryGetValue("SelectionNormEpsilon", out var selEpsObj))
+            {
+                if (selEpsObj is null
+                    || !double.TryParse(Convert.ToString(selEpsObj, System.Globalization.CultureInfo.InvariantCulture),
+                        System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var selEps)
+                    || double.IsNaN(selEps) || double.IsInfinity(selEps) || selEps < 0.0)
+                {
+                    throw new System.IO.InvalidDataException(
+                        $"MambaBlock metadata 'SelectionNormEpsilon' must be a finite, non-negative number; found '{selEpsObj ?? "null"}'.");
+                }
+                selectionNormEpsilon = selEps;
+            }
+
             // MambaBlock has a constructor with all optional params after the first:
             // (int sequenceLength, int modelDimension = 256, int stateDimension = 16, int expandFactor = 2, int convKernelSize = 4, int dtRank = -1, IActivationFunction<T>? activationFunction = null)
             // Use reflection to find the constructor and call it with named parameter matching
@@ -3663,6 +3705,7 @@ public static class DeserializationHelper
                     else if (parameters[pi].Name == "expandFactor") args[pi] = expandFactor;
                     else if (parameters[pi].Name == "convKernelSize") args[pi] = convKernelSize;
                     else if (parameters[pi].Name == "dtRank") args[pi] = dtRank;
+                    else if (parameters[pi].Name == "selectionNormEpsilon") args[pi] = selectionNormEpsilon;
                     else if (parameters[pi].HasDefaultValue) args[pi] = parameters[pi].DefaultValue;
                     else args[pi] = null;
                 }
@@ -4833,6 +4876,20 @@ public static class DeserializationHelper
             ?? TryGetInt(additionalParams, "SequenceLength")
             ?? 2048;
         configure.Invoke(layer, new object[] { positionalType, ropeTheta, maxSequenceLength });
+        if (positionalType == Enums.PositionalEncodingType.Rotary)
+            RestoreRotaryScaling(layer, additionalParams);
+    }
+
+    /// <summary>
+    /// Re-applies a persisted Hugging Face <c>rope_scaling</c> rule (llama3, longrope, yarn, ...) to a layer whose RoPE was
+    /// just configured, so a clone or reload keeps the checkpoint's scaled frequencies instead of plain RoPE.
+    /// </summary>
+    private static void RestoreRotaryScaling(object? layer, Dictionary<string, object>? additionalParams)
+    {
+        string? serialized = TryGetString(additionalParams, NeuralNetworks.Layers.RotaryScaling.MetadataKey);
+        if (string.IsNullOrWhiteSpace(serialized) || layer is not NeuralNetworks.Layers.IRotaryScalingHost host)
+            return;
+        host.ConfigureRotaryScaling(new NeuralNetworks.Layers.RotaryScaling(serialized ?? string.Empty));
     }
 
     /// <summary>

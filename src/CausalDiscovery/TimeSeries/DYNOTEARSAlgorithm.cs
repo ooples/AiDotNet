@@ -74,7 +74,7 @@ public class DYNOTEARSAlgorithm<T> : TimeSeriesCausalBase<T>
         int n = data.Rows;
         int d = data.Columns;
 
-        if (n <= MaxLag + 1) return new Matrix<T>(d, d);
+        if (n <= MaxLag + 1) return ReportLagged(NewLaggedGraph(d));
 
         // Standardize data to zero mean, unit variance for numerical stability.
         // Without standardization, raw data values cause the matrix exponential
@@ -124,47 +124,51 @@ public class DYNOTEARSAlgorithm<T> : TimeSeriesCausalBase<T>
             hPrev = h;
         }
 
-        return BuildSummary(Xt, W, A, d).ToMatrix();
+        return ReportLagged(BuildLaggedGraph(Xt, W, A, d));
     }
 
     /// <summary>
-    /// Thresholded summary adjacency: contemporaneous W entries with |w| ≥ threshold, then for each lag in
-    /// order the off-diagonal lagged entries with |a| ≥ threshold that exceed the magnitude already there;
-    /// when nothing off the diagonal survives, the pairwise |correlation| of the contemporaneous data
-    /// (i &lt; j, both sums of squares above 1e-10, |corr| ≥ threshold).
+    /// Thresholded lagged graph: the contemporaneous links X_i(t) -> X_j(t) are the off-diagonal W entries with
+    /// |w| ≥ threshold, and the lag-τ links X_i(t - τ) -> X_j(t) the entries of the lag-τ block of A with
+    /// |a| ≥ threshold (autoregressive a_ii included). Its summary graph keeps, per ordered pair of distinct
+    /// variables, the entry of largest magnitude (the contemporaneous one on ties), so self-effects never
+    /// become self-loops. When no link between distinct variables survives, the contemporaneous links are the
+    /// pairwise |correlation| of the contemporaneous data (i &lt; j, both sums of squares above 1e-10,
+    /// |corr| ≥ threshold).
     /// </summary>
-    private Tensor<T> BuildSummary(Tensor<T> Xt, Tensor<T> W, Tensor<T> A, int d)
+    private LaggedCausalGraph<T> BuildLaggedGraph(Tensor<T> Xt, Tensor<T> W, Tensor<T> A, int d)
     {
         T threshold = NumOps.FromDouble(_wThreshold);
         var zeros = new Tensor<T>(new[] { d, d });
         var offDiagonal = OffDiagonalMask(d);
+        var lagged = NewLaggedGraph(d);
+        bool betweenVariables = false;
 
-        // Contemporaneous edges (from W)
-        var result = Engine.TensorWhere(AtLeast(Engine.TensorAbs(W), threshold), W, zeros);
+        var contemporaneous = CausalTensorHelpers.ToDoubles(Engine.TensorWhere(
+            Engine.TensorMultiply(offDiagonal, AtLeast(Engine.TensorAbs(W), threshold)), W, zeros));
+        for (int position = 0; position < contemporaneous.Length; position++)
+        {
+            if (contemporaneous[position] == 0) continue;
+            lagged.SetLink(position / d, position % d, 0, contemporaneous[position]);
+            betweenVariables = true;
+        }
 
-        // Lagged edges: aggregate across lags into summary d x d matrix.
-        // Skip the diagonal (i == j): a lagged self-effect A[i,i] is autoregression
-        // (X_{t-p} -> X_t), not a structural self-edge in the causal graph. The
-        // contemporaneous matrix W is acyclic with a zero diagonal by construction
-        // (NOTEARS/DYNOTEARS, Pamfil et al. 2020), so the summary adjacency the
-        // algorithm reports as the causal STRUCTURE must also have a zero diagonal —
-        // a variable does not "cause itself". Aggregating lagged self-effects onto the
-        // diagonal previously produced spurious self-loops (e.g. result[0,0]=0.357).
         for (int lag = 1; lag <= MaxLag; lag++)
         {
-            var lagged = Engine.TensorSlice(A, new[] { (lag - 1) * d, 0 }, new[] { d, d });
-            var lagWeight = Engine.TensorAbs(lagged);
-            // Take the maximum absolute lagged effect across lags
-            var replace = Engine.TensorMultiply(Engine.TensorMultiply(offDiagonal, AtLeast(lagWeight, threshold)),
-                Engine.TensorGreaterThan(lagWeight, Engine.TensorAbs(result)));
-            result = Engine.TensorWhere(replace, lagged, result);
+            var block = Engine.TensorSlice(A, new[] { (lag - 1) * d, 0 }, new[] { d, d });
+            var kept = CausalTensorHelpers.ToDoubles(Engine.TensorWhere(AtLeast(Engine.TensorAbs(block), threshold), block, zeros));
+            for (int position = 0; position < kept.Length; position++)
+            {
+                if (kept[position] == 0) continue;
+                lagged.SetLink(position / d, position % d, lag, kept[position]);
+                betweenVariables |= position / d != position % d;
+            }
         }
 
         // Fallback: if thresholding removed all edges (e.g., near-degenerate data
         // where gradient descent produces symmetric small weights), use correlation.
-        var offDiagonalMagnitude = Engine.TensorMultiply(offDiagonal, Engine.TensorGreaterThan(Engine.TensorAbs(result), NumOps.Zero));
-        if (Engine.TensorCountNonzero(offDiagonalMagnitude) > 0)
-            return result;
+        if (betweenVariables)
+            return lagged;
 
         // Use pairwise correlation on the standardized contemporaneous data
         var centered = CenterColumns(Xt);
@@ -178,7 +182,14 @@ public class DYNOTEARSAlgorithm<T> : TimeSeriesCausalBase<T>
             Engine.TensorGreaterThan(Engine.TensorBroadcastTo(ss.Reshape(new[] { 1, d }), shape), ssFloor));
         var keep = Engine.TensorMultiply(Engine.TensorMultiply(Engine.TensorTriu(Engine.TensorOnesLike(corr), 1), ssOk),
             AtLeast(corr, threshold));
-        return Engine.TensorWhere(keep, corr, result);
+        var fallback = CausalTensorHelpers.ToDoubles(Engine.TensorWhere(keep, corr, zeros));
+        for (int position = 0; position < fallback.Length; position++)
+        {
+            if (fallback[position] != 0)
+                lagged.SetLink(position / d, position % d, 0, fallback[position]);
+        }
+
+        return lagged;
     }
 
     /// <summary>

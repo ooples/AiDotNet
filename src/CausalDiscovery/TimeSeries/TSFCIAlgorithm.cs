@@ -79,7 +79,7 @@ public class TSFCIAlgorithm<T> : TimeSeriesCausalBase<T>
         int n = data.Rows;
         int d = data.Columns;
         int effectiveN = n - MaxLag;
-        if (effectiveN < MaxLag + 3 || d < 2) return new Matrix<T>(d, d);
+        if (effectiveN < MaxLag + 3 || d < 2) return ReportLagged(NewLaggedGraph(d));
 
         var cov = ComputeCovarianceMatrix(data);
         T threshold = NumOps.FromDouble(_correlationThreshold);
@@ -101,6 +101,7 @@ public class TSFCIAlgorithm<T> : TimeSeriesCausalBase<T>
         var maxCorr = Engine.TensorZerosLike(first.Corr);
         var bestCoef = first.Coef;
         var bestSurvives = Survives(corr0, first.Corr, threshold);
+        var bestLag = Engine.TensorOnesLike(first.Corr);
         for (int lag = 1; lag <= MaxLag; lag++)
         {
             var stats = lag == 1 ? first : LaggedStatistics(x, lag);
@@ -108,6 +109,7 @@ public class TSFCIAlgorithm<T> : TimeSeriesCausalBase<T>
             var update = Engine.TensorGreaterThan(absCorr, maxCorr);
             maxCorr = Engine.TensorWhere(update, absCorr, maxCorr);
             bestCoef = Engine.TensorWhere(update, stats.Coef, bestCoef);
+            bestLag = Engine.TensorWhere(update, Engine.TensorFullLike(bestLag, NumOps.FromDouble(lag)), bestLag);
             bestSurvives = Engine.TensorWhere(update, lag == 1 ? bestSurvives : Survives(corr0, stats.Corr, threshold), bestSurvives);
         }
         var skeleton = Engine.TensorMultiply(maxCorr, offDiagonal);
@@ -148,8 +150,18 @@ public class TSFCIAlgorithm<T> : TimeSeriesCausalBase<T>
         // cov[i,j]/cov[i,i] measures a different relationship (on the fork X1 <- X0 -> X3 it ranked the
         // two children of X0 above the true X0->X1 edge). The lagged coefficient recovers the generating
         // SEM's own coefficients.
+        // Each edge is the lagged link X_i(t - τ) -> X_j(t) at its argmax lag τ.
         var edge = Engine.TensorMultiply(candidate, iToJ);
-        return Engine.TensorWhere(edge, bestCoef, Engine.TensorZerosLike(bestCoef)).ToMatrix();
+        var weights = CausalTensorHelpers.ToDoubles(Engine.TensorWhere(edge, bestCoef, Engine.TensorZerosLike(bestCoef)));
+        var lags = CausalTensorHelpers.ToDoubles(bestLag);
+        var lagged = NewLaggedGraph(d);
+        for (int position = 0; position < weights.Length; position++)
+        {
+            if (weights[position] != 0)
+                lagged.SetLink(position / d, position % d, (int)lags[position], weights[position]);
+        }
+
+        return ReportLagged(lagged);
     }
 
     /// <summary>

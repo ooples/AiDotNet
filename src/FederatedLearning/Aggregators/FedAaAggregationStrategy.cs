@@ -78,7 +78,7 @@ public class FedAaAggregationStrategy<T> : ParameterDictionaryAggregationStrateg
                 throw new ArgumentException($"Missing weight for client {kvp.Key}.", nameof(clientWeights));
             }
 
-            var nw = NumOps.FromDouble(w / totalWeight);
+            double nw = w / totalWeight;
             foreach (var layerName in layerNames)
             {
                 if (!kvp.Value.TryGetValue(layerName, out var cp))
@@ -147,7 +147,7 @@ public class FedAaAggregationStrategy<T> : ParameterDictionaryAggregationStrateg
         for (int c = 0; c < clientIds.Count; c++)
         {
             double attentionWeight = expSum > 0 ? expSims[c] / expSum : 1.0 / clientIds.Count;
-            var aw = NumOps.FromDouble(attentionWeight);
+            double aw = attentionWeight;
             var clientModel = clientModels[clientIds[c]];
 
             foreach (var layerName in layerNames)

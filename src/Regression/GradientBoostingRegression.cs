@@ -194,16 +194,7 @@ public partial class GradientBoostingRegression<T> : AsyncDecisionTreeRegression
         // Each tree fits the residuals from the previous iteration.
         for (int treeIndex = 0; treeIndex < _options.NumberOfTrees; treeIndex++)
         {
-            var tree = new DecisionTreeRegression<T>(new DecisionTreeOptions
-            {
-                MaxDepth = _options.MaxDepth,
-                MinSamplesSplit = _options.MinSamplesSplit,
-                MinSamplesLeaf = _options.MinSamplesLeaf,
-                MinImpurityDecrease = _options.MinImpurityDecrease,
-                MaxFeatures = _options.MaxFeatures,
-                SplitCriterion = _options.SplitCriterion,
-                Seed = Random.Next()
-            });
+            var tree = new DecisionTreeRegression<T>(_options.CreateMemberTreeOptions(Random.Next()));
 
             // Subsample the data if SubsampleRatio < 1
             Matrix<T> xSubsample = x;

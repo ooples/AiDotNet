@@ -124,6 +124,17 @@ public abstract class ParameterDictionaryAggregationStrategyBase<T> :
     }
 
     /// <summary>
+    /// Computes <c>destination += source * weight</c> for a weight computed in double (a client's share of the
+    /// round), converted to <typeparamref name="T"/> once.
+    /// </summary>
+    private protected static void AddScaledInto(T[] destination, T[] source, double weight)
+        => AddScaledInto(destination, source, NumOps.FromDouble(weight));
+
+    /// <summary>Multiplies <paramref name="values"/> in place by <paramref name="factor"/>, converted to <typeparamref name="T"/> once.</summary>
+    private protected static void ScaleInPlace(T[] values, double factor)
+        => Engine.Multiply(Vector<T>.Wrap(values), NumOps.FromDouble(factor)).AsSpan().CopyTo(values);
+
+    /// <summary>
     /// Concatenates a client's layers (in <paramref name="layerNames"/> order) into one parameter vector.
     /// </summary>
     private protected static Vector<T> FlattenLayers(Dictionary<string, T[]> model, string[] layerNames, int totalParams)

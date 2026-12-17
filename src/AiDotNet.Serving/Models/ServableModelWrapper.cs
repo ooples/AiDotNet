@@ -953,7 +953,8 @@ public class ServableModelWrapper<T> : IServableModel<T>, IServableModelInferenc
 
         foreach (var token in queue.GetConsumingEnumerable(cancellationToken))
         {
-            if (token == eosTokenId)
+            // Any stop id ends the stream too (e.g. Llama 3's <|eot_id|> alongside <|end_of_text|>), unyielded like EOS.
+            if (token == eosTokenId || (request.StopTokenIds is { } stopTokenIds && stopTokenIds.Contains(token)))
             {
                 yield break;
             }

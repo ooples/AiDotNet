@@ -360,6 +360,9 @@ public partial class AiModelBuilder<T, TInput, TOutput> : IAiModelBuilder<T, TIn
 
     // Tokenization configuration
     private ITokenizer? _tokenizer;
+
+    // Every eos_token_id the checkpoint loaded by ConfigureModel(PretrainedSource) declares; GenerateText stops on any.
+    private IReadOnlyList<int> _generationStopTokenIds = Array.Empty<int>();
     private TokenizationConfig? _tokenizationConfig;
 
     // Program synthesis Serving configuration

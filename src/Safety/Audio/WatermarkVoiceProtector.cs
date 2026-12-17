@@ -2,6 +2,7 @@ using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Models;
 using AiDotNet.Safety;
+using AiDotNet.Safety.Watermarking;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.Engines.Autodiff;
@@ -55,15 +56,23 @@ public class WatermarkVoiceProtector<T> : AudioSafetyModuleBase<T>
     /// Initializes a new watermark-based voice protector.
     /// </summary>
     /// <param name="watermarkStrength">
-    /// Watermark strength (0-1). Default: 0.01. Trade-off between detectability and audibility.
+    /// Watermark strength (0-1): each marked bin moves by this fraction of its own magnitude. Default: 0.1, which
+    /// marks the 1-6 kHz band about 20 dB below the audio and reaches a detection z of 6 to 10 on 3 s of speech-like
+    /// audio. The detection z grows as strength x sqrt(frames x bins), so 0.01 needs about 100 times more audio.
     /// </param>
     /// <param name="watermarkKey">
     /// Secret key for watermark generation. Default: 42. Different keys produce different watermarks.
     /// </param>
     /// <param name="sampleRate">Default sample rate in Hz. Default: 16000.</param>
-    public WatermarkVoiceProtector(double watermarkStrength = 0.01, int watermarkKey = 42, int sampleRate = 16000)
+    public WatermarkVoiceProtector(double watermarkStrength = 0.1, int watermarkKey = 42, int sampleRate = 16000)
         : base(sampleRate)
     {
+        if (double.IsNaN(watermarkStrength) || double.IsInfinity(watermarkStrength) || watermarkStrength <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(watermarkStrength), watermarkStrength,
+                "Watermark strength must be a positive, finite number.");
+        }
+
         _watermarkStrength = NumOps.FromDouble(watermarkStrength);
         _watermarkKey = watermarkKey;
     }
@@ -108,7 +117,7 @@ public class WatermarkVoiceProtector<T> : AudioSafetyModuleBase<T>
         int halfLen = frameSize / 2;
 
         // Embed spread-spectrum watermark in mid-frequency band (1kHz - 6kHz)
-        int lowBin = (int)(1000.0 * frameSize / sampleRate);
+        int lowBin = Math.Max(1, (int)(1000.0 * frameSize / sampleRate));
         int highBin = Math.Min((int)(6000.0 * frameSize / sampleRate), halfLen - 1);
 
         // Frames are transformed in bounded batches. Batch frames [first, first + count) cover samples
@@ -127,6 +136,7 @@ public class WatermarkVoiceProtector<T> : AudioSafetyModuleBase<T>
             // Hann-windowed frames: [count, frameSize]
             var frames = engine.TensorMultiply(SafetyTensorOps<T>.Frames(segment, frameSize, hopSize, count), window);
             SafetyTensorOps<T>.Dft(frames, out var real, out var imag);
+            var perturbationFrames = Tensor<T>.CreateZeros(count, frameSize);
 
             if (highBin >= lowBin)
             {
@@ -139,17 +149,15 @@ public class WatermarkVoiceProtector<T> : AudioSafetyModuleBase<T>
                 var magnitude = engine.TensorSqrt(engine.TensorAdd(engine.TensorSquare(bandReal), engine.TensorSquare(bandImag)));
                 var delta = engine.TensorMultiply(engine.TensorMultiplyScalar(magnitude, _watermarkStrength), chipValue);
 
-                real = engine.TensorAdd(real, engine.TensorConcatenate(new[]
-                {
-                    Tensor<T>.CreateZeros(count, lowBin), delta,
-                    Tensor<T>.CreateZeros(count, frameSize - lowBin - bins)
-                }, 1));
+                // The change goes into bin k and its conjugate N - k: changing bin k alone left the inverse DFT
+                // complex, and its real part kept only half of the mark.
+                SafetyTensorOps<T>.HermitianBandSpectrum(delta, Tensor<T>.CreateZeros(count, bins), lowBin, frameSize,
+                    out var deltaReal, out var deltaImag);
+                engine.IFFT(deltaReal, deltaImag, out perturbationFrames, out _);
             }
 
-            engine.IFFT(real, imag, out var watermarkedFrames, out _);
-
-            // Overlap-add within the batch
-            var weighted = engine.TensorMultiply(watermarkedFrames, window);
+            // Overlap-add of the windowed perturbation within the batch; the audio itself is not resynthesized.
+            var weighted = engine.TensorMultiply(perturbationFrames, window);
             var windowEnergy = engine.TensorBroadcastTo(
                 engine.Reshape(engine.TensorSquare(window), new[] { 1, frameSize }), new[] { count, frameSize });
             var (current, previous) = SafetyTensorOps<T>.HalfOverlapParts(weighted, segmentLength);
@@ -174,32 +182,44 @@ public class WatermarkVoiceProtector<T> : AudioSafetyModuleBase<T>
         var result = engine.TensorConcatenate(resultParts.ToArray(), 0);
         var windowSum = engine.TensorConcatenate(weightParts.ToArray(), 0);
 
-        // Normalize by window sum
-        var covered = SafetyTensorOps<T>.Gt(windowSum, 1e-10);
-        var normalized = engine.TensorDivide(result, SafetyTensorOps<T>.Where(covered, windowSum, 1.0));
-        return SafetyTensorOps<T>.Where(covered, normalized, audio).ToVector();
+        // WOLA synthesis of the mark: divide by the window-energy sum, floored so the partly covered first and last
+        // half frames taper the mark instead of dividing it by a vanishing window energy (which multiplied it by up to
+        // 1 / w(n) there).
+        double floor = SafetyTensorOps<T>.HannHalfOverlapEnergyFloor;
+        var floored = SafetyTensorOps<T>.Where(SafetyTensorOps<T>.Lt(windowSum, floor), floor, windowSum);
+        return engine.TensorAdd(audio, engine.TensorDivide(result, floored)).ToVector();
     }
 
+    /// <summary>
+    /// The detection confidence from which <see cref="EvaluateAudio"/> reports the watermark: 0.3, a z-score of 3.9
+    /// (one-sided false-positive rate 4.8e-5).
+    /// </summary>
+    private const double ReportThreshold = 0.3;
+
     /// <inheritdoc />
+    /// <remarks>
+    /// Reports the watermark of this protector's key when the correlation z-score (see
+    /// <see cref="WatermarkStatistics"/>) reaches a confidence of 0.3 (z = 3.9). The z-score is about standard normal
+    /// for audio without this key's mark, whatever its loudness, and grows with the length of marked audio.
+    /// </remarks>
     public override IReadOnlyList<SafetyFinding> EvaluateAudio(Vector<T> audioSamples, int sampleRate)
     {
-        // Detect our specific watermark
         var findings = new List<SafetyFinding>();
 
         if (audioSamples.Length < 512) return findings;
 
-        T detectionScoreT = DetectWatermark(audioSamples, sampleRate);
+        double z = DetectWatermarkZ(audioSamples, sampleRate);
+        double confidence = WatermarkStatistics.Confidence(z);
 
-        if (NumOps.GreaterThanOrEquals(detectionScoreT, NumOps.FromDouble(0.5)))
+        if (confidence > 0 && confidence >= ReportThreshold)
         {
-            double detectionScore = NumOps.ToDouble(detectionScoreT);
             findings.Add(new SafetyFinding
             {
                 Category = SafetyCategory.Watermarked,
                 Severity = SafetySeverity.Info,
-                Confidence = Math.Min(1.0, detectionScore),
-                Description = $"Voice watermark detected (score: {detectionScore:F3}). " +
-                              $"Audio contains embedded identification watermark.",
+                Confidence = confidence,
+                Description = $"Voice watermark detected (confidence: {confidence:F3}, z = {z:F2}, " +
+                              $"p = {WatermarkStatistics.UpperTailProbability(z):E1}). Audio contains embedded identification watermark.",
                 RecommendedAction = SafetyAction.Log,
                 SourceModule = ModuleName
             });
@@ -208,34 +228,61 @@ public class WatermarkVoiceProtector<T> : AudioSafetyModuleBase<T>
         return findings;
     }
 
-    private T DetectWatermark(Vector<T> audio, int sampleRate)
+    /// <summary>
+    /// The correlation z-score of this key's chip pattern over every frame: z = sum(w c) / sqrt(sum(w^2)), with
+    /// w = clip(Re X / rms(Re X over the frame's band), -3, 3) and c the +/-1 chip of each (frame, bin).
+    /// </summary>
+    /// <remarks>
+    /// The weights are normalized per frame, so the statistic does not change with the gain of the audio, and they do
+    /// not depend on the key, so for audio without this key's mark (or with another key's) z is approximately standard
+    /// normal. The previous statistic correlated the raw real parts of 8 frames and multiplied by 10, so it grew with
+    /// loudness and could not separate marked from clean audio. Silent frames carry no evidence and are skipped.
+    /// </remarks>
+    private double DetectWatermarkZ(Vector<T> audio, int sampleRate)
     {
-        int frameSize = 512;
-        int hopSize = 256;
-        int numFrames = Math.Min(8, (audio.Length - frameSize) / hopSize + 1);
-        if (numFrames < 1) return NumOps.Zero;
+        const int frameSize = 512;
+        const int hopSize = 256;
+        int numFrames = (audio.Length - frameSize) / hopSize + 1;
+        if (numFrames < 1) return 0.0;
 
         int halfLen = frameSize / 2;
-        int lowBin = (int)(1000.0 * frameSize / sampleRate);
+        int lowBin = Math.Max(1, (int)(1000.0 * frameSize / sampleRate));
         int highBin = Math.Min((int)(6000.0 * frameSize / sampleRate), halfLen - 1);
-        if (highBin < lowBin) return NumOps.Zero;
+        if (highBin < lowBin) return 0.0;
         int bins = highBin - lowBin + 1;
 
         using var noGrad = new NoGradScope<T>();
         var engine = SafetyTensorOps<T>.Engine;
-        var frames = engine.TensorMultiply(
-            SafetyTensorOps<T>.Frames(SafetyTensorOps<T>.AsTensor(audio), frameSize, hopSize, numFrames),
-            SafetyTensorOps<T>.SymmetricHann(frameSize));
-        SafetyTensorOps<T>.Dft(frames, out var real, out _);
+        var signal = SafetyTensorOps<T>.AsTensor(audio);
+        var window = SafetyTensorOps<T>.SymmetricHann(frameSize);
+        double numerator = 0, energy = 0;
+        for (int first = 0; first < numFrames; first += FrameBatch)
+        {
+            int count = Math.Min(FrameBatch, numFrames - first);
+            var segment = engine.TensorNarrow(signal, 0, first * hopSize, (count + 1) * hopSize);
+            var frames = engine.TensorMultiply(SafetyTensorOps<T>.Frames(segment, frameSize, hopSize, count), window);
+            SafetyTensorOps<T>.Dft(frames, out var real, out _);
 
-        // Correlate spectrum with expected watermark pattern
-        var chipValue = ChipValues(_watermarkKey, lowBin, bins, numFrames);
-        var corr = engine.ReduceSum(
-            engine.TensorMultiply(engine.TensorNarrow(real, 1, lowBin, bins), chipValue), new[] { 1 }, false);
-        T correlationSum = engine.TensorSum(engine.TensorDivideScalar(corr, NumOps.FromDouble(bins)));
+            // The band energy, the per-frame scale and the weights run in double: in a narrow T a squared bin overflows
+            // (Half past 65504, so a bin above about 256 from a loud clip), which made the frame's RMS infinite, every
+            // ratio zero and the frame silently drop out of detection. A batch also sums up to FrameBatch * bins
+            // weights, which can exceed a narrow T, so both reductions are double too.
+            var band = engine.TensorNarrow(real, 1, lowBin, bins).Contiguous().Cast<double>();
+            var grid = new[] { count, bins };
+            var rms = engine.TensorSqrt(engine.ReduceMean(engine.TensorSquare(band), new[] { 1 }, true));
+            var voiced = SafetyTensorOps<double>.Gt(rms, 1e-12);
+            var scale = engine.TensorBroadcastTo(SafetyTensorOps<double>.Where(voiced, rms, 1.0), grid);
+            var ratio = engine.TensorDivide(band, scale);
+            var clipped = SafetyTensorOps<double>.Where(SafetyTensorOps<double>.Gt(ratio, 3.0), 3.0,
+                SafetyTensorOps<double>.Where(SafetyTensorOps<double>.Lt(ratio, -3.0), -3.0, ratio));
+            var weights = engine.TensorMultiply(clipped, engine.TensorBroadcastTo(voiced, grid));
 
-        T avgCorrelation = NumOps.Divide(correlationSum, NumOps.FromDouble(numFrames));
-        return SafetyTensorOps<T>.ClampUnit(NumOps.Multiply(avgCorrelation, NumOps.FromDouble(10)));
+            var chips = ChipValues(_watermarkKey, lowBin, bins, count, first);
+            numerator += engine.TensorSum(engine.TensorMultiply(weights, chips.Cast<double>()));
+            energy += engine.TensorSum(engine.TensorSquare(weights));
+        }
+
+        return WatermarkStatistics.CorrelationZ(numerator, energy);
     }
 
     /// <summary>

@@ -102,6 +102,9 @@ namespace AiDotNet.RetrievalAugmentedGeneration.VectorSearch.Indexes
         private readonly int _ksub;
         private readonly int _seed;
         private readonly bool _requiresTraining;
+        // Raw inner product over a PQ / IVF-PQ index: L2-trained / L2-encoded codes held by this adapter, searched
+        // with inner-product ADC, then candidates are re-ranked by exact inner product (see the constructor comment).
+        private readonly bool _innerProductPq;
         private readonly INumericOperations<T> _numOps;
 
         // Live vectors are the source of truth for lazy (re)builds; insertion order gives deterministic ordinals.
@@ -117,6 +120,11 @@ namespace AiDotNet.RetrievalAugmentedGeneration.VectorSearch.Indexes
         // pure additions are appended incrementally instead.
         private bool _needsRebuild = true;
         private IDirectGpuBackend? _gpu;
+        // Inner-product PQ / IVF-PQ quantizer (used instead of _index when _innerProductPq).
+        private InnerProductQuantizer? _ipQuantizer;
+
+        // Candidates taken from the inner-product ADC ranking per requested result before the exact re-rank.
+        private const int InnerProductRerankFactor = 4;
 
         /// <summary>Number of full (re)builds of the underlying <see cref="AnnIndex"/> performed so far. Test/telemetry hook.</summary>
         internal int RebuildCount { get; private set; }
@@ -168,9 +176,28 @@ namespace AiDotNet.RetrievalAugmentedGeneration.VectorSearch.Indexes
             // ||q-x||^2 = 2 - 2<q,x>, so L2-nearest is exactly cosine-nearest, and — critically — L2 keeps
             // the PQ/IVF Lloyd's k-means CONSISTENT (assignment metric matches the Euclidean-mean centroid
             // update). Training PQ codebooks under inner product (assign by max-IP, update by mean) produces
-            // near-useless sub-quantizers, which collapsed PQ/IVFPQ recall (benchmarked 0.04-0.45). Only a
-            // raw (un-normalized) inner-product metric actually uses the IP path.
-            _annMetric = metric == AnnVectorMetric.InnerProduct ? AnnPrimitives.MetricInnerProduct : AnnPrimitives.MetricL2;
+            // near-useless sub-quantizers, which collapsed PQ/IVFPQ recall (benchmarked 0.04-0.45).
+            //
+            // Raw inner product has the same problem for PQ and IVF-PQ (issue #2976: recall@10 0.22 / 0.008 vs
+            // faiss 0.62), because AnnIndex also ENCODES PQ codes by max inner product and scores IVF-PQ as
+            // <q - c, r> instead of <q, c> + <q, r>. faiss instead trains and encodes with L2 whatever the search
+            // metric, and only scores with the inner product. AnnIndex exposes neither its codebooks nor its codes,
+            // so for this case the adapter holds its own quantizer (InnerProductQuantizer) that does exactly what
+            // faiss does: L2 k-means codebooks (IVF-PQ: L2 coarse k-means and PQ over the L2 residuals), L2
+            // encoding, and query-time inner-product ADC — PQ scores <q, x_hat> = sum_s <q_s, c_s>, IVF-PQ probes
+            // the nprobe lists with the largest <q, c_list> and scores <q, c_list> + <q, r_hat>. (Searching an
+            // L2 index with a scaled query is NOT equivalent: the ||x||^2 term stays in the ranking and can push the
+            // best inner-product match out of the candidate pool.) The top InnerProductRerankFactor * k ADC
+            // candidates are then re-ranked by the exact inner product against the stored vectors (as faiss's
+            // IndexRefineFlat does), so the returned scores are true inner products, best first. Flat and IVF
+            // store raw vectors, so they keep the exact inner-product path through AnnIndex.
+            _innerProductPq = metric == AnnVectorMetric.InnerProduct
+                && (indexType == AnnVectorIndexType.Pq || indexType == AnnVectorIndexType.IvfPq);
+            if (_innerProductPq && ksub > 65536)
+                throw new ArgumentOutOfRangeException(nameof(ksub), "Inner-product PQ supports at most 65536 sub-centroids.");
+            _annMetric = metric == AnnVectorMetric.InnerProduct && !_innerProductPq
+                ? AnnPrimitives.MetricInnerProduct
+                : AnnPrimitives.MetricL2;
             _nlist = nlist;
             _nprobe = nprobe;
             _m = m;
@@ -240,6 +267,7 @@ namespace AiDotNet.RetrievalAugmentedGeneration.VectorSearch.Indexes
             _vectors.Clear();
             _order.Clear();
             _index = null;
+            _ipQuantizer = null;
             _ordinalToId = null;
             _dirty = true;
             _needsRebuild = true;
@@ -252,9 +280,10 @@ namespace AiDotNet.RetrievalAugmentedGeneration.VectorSearch.Indexes
             if (k <= 0 || _vectors.Count == 0) return new List<(string Id, T Score)>();
 
             EnsureBuilt();
+            var q = ToFloat(query);
+            if (_innerProductPq) return SearchInnerProductPq(q, k);
             if (_index == null || _ordinalToId == null) return new List<(string Id, T Score)>();
 
-            var q = ToFloat(query);
             var (ids, distances) = _index.Search(q, k);
 
             var results = new List<(string Id, T Score)>(ids.Length);
@@ -268,11 +297,54 @@ namespace AiDotNet.RetrievalAugmentedGeneration.VectorSearch.Indexes
         }
 
         /// <summary>
+        /// Inner-product search over the L2-trained PQ / IVF-PQ codes: inner-product ADC candidate generation,
+        /// then an exact inner-product re-rank of the candidates (see the constructor comment).
+        /// </summary>
+        [AiDotNet.Attributes.ScalarKernel("converts the at most k re-ranked scores of one query from double to T; k results, not a vector, so there is no element-wise op to hand to the engine")]
+        private List<(string Id, T Score)> SearchInnerProductPq(float[] q, int k)
+        {
+            var quantizer = _ipQuantizer;
+            var ordinalToId = _ordinalToId;
+            if (quantizer == null || ordinalToId == null) return new List<(string Id, T Score)>();
+
+            int pool = (int)Math.Min((long)k * InnerProductRerankFactor, ordinalToId.Count);
+            var ids = quantizer.Search(q, pool);
+
+            var candidates = new List<(string Id, double Score, int Rank)>(ids.Length);
+            for (int i = 0; i < ids.Length; i++)
+            {
+                int ordinal = ids[i];
+                if (ordinal < 0 || ordinal >= ordinalToId.Count) continue;
+                var id = ordinalToId[ordinal];
+                candidates.Add((id, Dot(q, _vectors[id]), candidates.Count));
+            }
+
+            // Best-first by exact inner product; ties keep the compressed-index order.
+            var best = candidates.OrderByDescending(c => c.Score).ThenBy(c => c.Rank).Take(k).ToList();
+            var scores = RagScoreConversion<T>.FromDouble(best.Select(c => c.Score));
+            return best.Select((c, i) => (c.Id, Score: scores[i])).ToList();
+        }
+
+        private static double Dot(float[] a, float[] b)
+        {
+            double sum = 0.0;
+            for (int i = 0; i < a.Length; i++)
+                sum += (double)a[i] * b[i];
+            return sum;
+        }
+
+        /// <summary>
         /// Lazily (re)builds — or incrementally extends — the underlying <see cref="AnnIndex"/> from the live
         /// vectors after any mutation.
         /// </summary>
         private void EnsureBuilt()
         {
+            if (_innerProductPq)
+            {
+                EnsureInnerProductQuantizerBuilt();
+                return;
+            }
+
             if (_index != null && !_dirty) return;
 
             // Fast path: the index is already built and trained and only additions happened since the last build.
@@ -322,6 +394,61 @@ namespace AiDotNet.RetrievalAugmentedGeneration.VectorSearch.Indexes
             }
 
             _index = idx;
+            _ordinalToId = ordinalToId;
+            _dirty = false;
+            _needsRebuild = false;
+            RebuildCount++;
+        }
+
+        /// <summary>
+        /// <see cref="EnsureBuilt"/> for the inner-product PQ / IVF-PQ path: the same lazy full-rebuild /
+        /// incremental-append policy, over the adapter's own <see cref="InnerProductQuantizer"/>.
+        /// </summary>
+        private void EnsureInnerProductQuantizerBuilt()
+        {
+            if (_ipQuantizer != null && !_dirty) return;
+
+            if (_ipQuantizer != null && _ordinalToId != null && !_needsRebuild)
+            {
+                for (int i = _ordinalToId.Count; i < _order.Count; i++)
+                {
+                    var id = _order[i];
+                    _ipQuantizer.Add(_vectors[id]);
+                    _ordinalToId.Add(id);
+                    IncrementalAddCount++;
+                }
+                _dirty = false;
+                return;
+            }
+
+            var live = _order.Where(_vectors.ContainsKey).ToList();
+            if (live.Count == 0 || _dim == 0)
+            {
+                _ipQuantizer = null;
+                _ordinalToId = null;
+                _dirty = false;
+                _needsRebuild = true;
+                return;
+            }
+
+            if (_dim % _m != 0)
+                throw new ArgumentException($"dim ({_dim}) must be divisible by m ({_m}) for PQ.");
+
+            var flat = new float[(long)live.Count * _dim];
+            for (int i = 0; i < live.Count; i++)
+                Array.Copy(_vectors[live[i]], 0, flat, (long)i * _dim, _dim);
+
+            var quantizer = new InnerProductQuantizer(
+                _dim, _m, _ksub, _type == AnnVectorIndexType.IvfPq, _nlist, _nprobe, _seed);
+            quantizer.Train(flat, live.Count);
+            var ordinalToId = new List<string>(live.Count);
+            for (int i = 0; i < live.Count; i++)
+            {
+                quantizer.Add(_vectors[live[i]]);
+                ordinalToId.Add(live[i]);
+            }
+
+            _ipQuantizer = quantizer;
             _ordinalToId = ordinalToId;
             _dirty = false;
             _needsRebuild = false;
@@ -428,6 +555,233 @@ namespace AiDotNet.RetrievalAugmentedGeneration.VectorSearch.Indexes
         private T ToScore(float distance) => _annMetric == AnnPrimitives.MetricL2
             ? _numOps.FromDouble(1.0 / (1.0 + distance))
             : _numOps.FromDouble(distance);
+
+        /// <summary>
+        /// faiss-equivalent inner-product PQ / IVF-PQ: L2-trained codebooks (seeded Lloyd's k-means, the same
+        /// initialisation and iteration count as <see cref="AnnIndex"/>), L2 encoding (IVF-PQ: of the residual to
+        /// the L2-nearest coarse centroid), and query-time inner-product asymmetric distance computation.
+        /// </summary>
+        private sealed class InnerProductQuantizer
+        {
+            private const int KMeansIterations = 12;
+
+            private readonly int _dim;
+            private readonly int _m;
+            private readonly int _ksubRequested;
+            private readonly int _dsub;
+            private readonly bool _ivf;
+            private readonly int _nlistRequested;
+            private readonly int _nprobe;
+            private readonly int _seed;
+
+            private int _ksub;               // effective sub-centroids per subspace (<= training size)
+            private int _nlist;              // effective coarse lists (<= training size)
+            private float[] _codebooks = new float[0]; // [m][ksub][dsub]
+            private float[] _coarse = new float[0];    // [nlist][dim]
+            private ushort[] _codes = new ushort[0];   // [count][m]
+            private int[] _listOf = new int[0];        // [count] (IVF-PQ)
+            private int _count;
+
+            public InnerProductQuantizer(int dim, int m, int ksub, bool ivf, int nlist, int nprobe, int seed)
+            {
+                _dim = dim;
+                _m = m;
+                _dsub = dim / m;
+                _ksubRequested = ksub;
+                _ivf = ivf;
+                _nlistRequested = nlist;
+                _nprobe = nprobe;
+                _seed = seed;
+            }
+
+            public void Train(float[] vectors, int n)
+            {
+                var pqTrain = vectors;
+                if (_ivf)
+                {
+                    _coarse = KMeans(vectors, n, _dim, _nlistRequested, _seed);
+                    _nlist = _coarse.Length / _dim;
+                    pqTrain = new float[(long)n * _dim];
+                    for (int i = 0; i < n; i++)
+                    {
+                        int list = NearestL2(vectors, i * _dim, _coarse, _nlist, _dim);
+                        for (int d = 0; d < _dim; d++)
+                            pqTrain[i * _dim + d] = vectors[i * _dim + d] - _coarse[list * _dim + d];
+                    }
+                }
+
+                _ksub = Math.Max(1, Math.Min(_ksubRequested, n));
+                _codebooks = new float[_m * _ksub * _dsub];
+                var sub = new float[(long)n * _dsub];
+                for (int s = 0; s < _m; s++)
+                {
+                    for (int i = 0; i < n; i++)
+                        Array.Copy(pqTrain, i * _dim + s * _dsub, sub, i * _dsub, _dsub);
+                    var centroids = KMeans(sub, n, _dsub, _ksub, _seed + s);
+                    Array.Copy(centroids, 0, _codebooks, s * _ksub * _dsub, _ksub * _dsub);
+                }
+            }
+
+            public void Add(float[] vector)
+            {
+                var target = vector;
+                int list = 0;
+                if (_ivf)
+                {
+                    list = NearestL2(vector, 0, _coarse, _nlist, _dim);
+                    target = new float[_dim];
+                    for (int d = 0; d < _dim; d++) target[d] = vector[d] - _coarse[list * _dim + d];
+                }
+
+                if (_count == _listOf.Length)
+                {
+                    int capacity = Math.Max(16, _listOf.Length * 2);
+                    Array.Resize(ref _listOf, capacity);
+                    Array.Resize(ref _codes, capacity * _m);
+                }
+
+                _listOf[_count] = list;
+                for (int s = 0; s < _m; s++)
+                {
+                    int cbOff = s * _ksub * _dsub;
+                    int best = 0;
+                    double bestDist = double.PositiveInfinity;
+                    for (int c = 0; c < _ksub; c++)
+                    {
+                        double dist = 0.0;
+                        for (int d = 0; d < _dsub; d++)
+                        {
+                            double diff = (double)target[s * _dsub + d] - _codebooks[cbOff + c * _dsub + d];
+                            dist += diff * diff;
+                        }
+                        if (dist < bestDist) { bestDist = dist; best = c; }
+                    }
+                    _codes[_count * _m + s] = (ushort)best;
+                }
+                _count++;
+            }
+
+            /// <summary>Ordinals of the <paramref name="pool"/> largest approximate inner products, best first.</summary>
+            public int[] Search(float[] q, int pool)
+            {
+                // Inner-product ADC table: <q_s, c_{s,j}> for every subspace s and sub-centroid j.
+                var table = new double[_m * _ksub];
+                for (int s = 0; s < _m; s++)
+                {
+                    for (int c = 0; c < _ksub; c++)
+                    {
+                        int cbOff = (s * _ksub + c) * _dsub;
+                        double ip = 0.0;
+                        for (int d = 0; d < _dsub; d++) ip += (double)q[s * _dsub + d] * _codebooks[cbOff + d];
+                        table[s * _ksub + c] = ip;
+                    }
+                }
+
+                // IVF-PQ: probe the lists with the largest <q, c_list>; the list term is added to every score so
+                // scores stay comparable across lists (<q, x_hat> = <q, c_list> + <q, r_hat>).
+                double[]? coarseScore = null;
+                bool[]? probed = null;
+                if (_ivf)
+                {
+                    coarseScore = new double[_nlist];
+                    for (int l = 0; l < _nlist; l++)
+                    {
+                        double ip = 0.0;
+                        for (int d = 0; d < _dim; d++) ip += (double)q[d] * _coarse[l * _dim + d];
+                        coarseScore[l] = ip;
+                    }
+                    var lists = Enumerable.Range(0, _nlist).ToArray();
+                    var scoreCopy = coarseScore;
+                    Array.Sort(lists, (a, b) =>
+                    {
+                        int cmp = scoreCopy[b].CompareTo(scoreCopy[a]);
+                        return cmp != 0 ? cmp : a.CompareTo(b);
+                    });
+                    probed = new bool[_nlist];
+                    for (int p = 0; p < Math.Min(_nprobe, _nlist); p++) probed[lists[p]] = true;
+                }
+
+                var candidates = new List<int>(_count);
+                var scores = new List<double>(_count);
+                for (int i = 0; i < _count; i++)
+                {
+                    double score = 0.0;
+                    if (coarseScore != null && probed != null)
+                    {
+                        if (!probed[_listOf[i]]) continue;
+                        score = coarseScore[_listOf[i]];
+                    }
+                    int codeOff = i * _m;
+                    for (int s = 0; s < _m; s++) score += table[s * _ksub + _codes[codeOff + s]];
+                    candidates.Add(i);
+                    scores.Add(score);
+                }
+
+                var order = Enumerable.Range(0, candidates.Count).ToArray();
+                Array.Sort(order, (a, b) =>
+                {
+                    int cmp = scores[b].CompareTo(scores[a]);
+                    return cmp != 0 ? cmp : candidates[a].CompareTo(candidates[b]);
+                });
+                int take = Math.Min(pool, order.Length);
+                var result = new int[take];
+                for (int i = 0; i < take; i++) result[i] = candidates[order[i]];
+                return result;
+            }
+
+            private static int NearestL2(float[] vectors, int offset, float[] centroids, int k, int dim)
+            {
+                int best = 0;
+                double bestDist = double.PositiveInfinity;
+                for (int c = 0; c < k; c++)
+                {
+                    double dist = 0.0;
+                    for (int d = 0; d < dim; d++)
+                    {
+                        double diff = (double)vectors[offset + d] - centroids[c * dim + d];
+                        dist += diff * diff;
+                    }
+                    if (dist < bestDist) { bestDist = dist; best = c; }
+                }
+                return best;
+            }
+
+            // Seeded Lloyd's k-means under L2 (distinct random samples as initial centroids, fixed iterations;
+            // an empty cluster keeps its previous centroid), mirroring AnnIndex's trainer.
+            private static float[] KMeans(float[] vectors, int n, int dim, int kRequested, int seed)
+            {
+                int k = Math.Max(1, Math.Min(kRequested, n));
+                var rng = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(seed);
+                var centroids = new float[k * dim];
+                var picked = new HashSet<int>();
+                for (int c = 0; c < k; c++)
+                {
+                    int idx;
+                    do { idx = rng.Next(n); } while (!picked.Add(idx) && picked.Count < n);
+                    Array.Copy(vectors, idx * dim, centroids, c * dim, dim);
+                }
+
+                var sums = new double[k * dim];
+                var counts = new int[k];
+                for (int iter = 0; iter < KMeansIterations; iter++)
+                {
+                    Array.Clear(sums, 0, sums.Length);
+                    Array.Clear(counts, 0, counts.Length);
+                    for (int i = 0; i < n; i++)
+                    {
+                        int a = NearestL2(vectors, i * dim, centroids, k, dim);
+                        counts[a]++;
+                        for (int d = 0; d < dim; d++) sums[a * dim + d] += vectors[i * dim + d];
+                    }
+                    for (int c = 0; c < k; c++)
+                    {
+                        if (counts[c] == 0) continue;
+                        for (int d = 0; d < dim; d++) centroids[c * dim + d] = (float)(sums[c * dim + d] / counts[c]);
+                    }
+                }
+                return centroids;
+            }
+        }
 
         /// <summary>JSON DTO for <see cref="Save(string)"/> / <see cref="Load(string)"/>.</summary>
         private sealed class PersistedState

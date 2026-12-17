@@ -1,6 +1,3 @@
-using AiDotNet.Enums;
-using AiDotNet.Models.Options;
-
 namespace AiDotNet.ComputerVision.Segmentation.PointCloud;
 
 /// <summary>
@@ -18,32 +15,32 @@ namespace AiDotNet.ComputerVision.Segmentation.PointCloud;
 /// (a) checking that two different views of the same point cloud produce consistent features,
 /// and (b) checking that the 3D features agree with what a strong 2D image model sees at the
 /// same physical locations. Only afterwards is a small labelled head trained on top.</para>
+/// <para><b>Backbone.</b> Concerto builds on Sonata's encoder-only Point Transformer V3 (Pointcept
+/// PT-v3m2, coordinates as features), so the backbone settings inherited from
+/// <see cref="PointTransformerV3EncoderOptions"/> default to Sonata's base configuration: depths
+/// (3, 3, 3, 12, 3), channels (48, 96, 192, 384, 512), heads (3, 6, 12, 24, 32), and nine input
+/// channels per point (xyz, colour, normal). The input is <c>[..., points, InputChannels]</c> with xyz
+/// first.</para>
 /// </remarks>
-public class ConcertoOptions : SegmentationModelOptions
+public class ConcertoOptions : PointTransformerV3EncoderOptions
 {
     /// <summary>Initializes a new instance with the paper's published defaults.</summary>
     public ConcertoOptions()
     {
         NumClasses = 40;
         DropRate = 0.1;
-        ModelSize = ConcertoModelSize.Base;
+        InputChannels = 9;
+        EncoderDepths = new[] { 3, 3, 3, 12, 3 };
+        EncoderChannels = new[] { 48, 96, 192, 384, 512 };
+        EncoderNumHeads = new[] { 3, 6, 12, 24, 32 };
     }
 
     /// <summary>Initializes a new instance by copying from another instance.</summary>
     /// <param name="other">The options instance to copy from.</param>
     /// <exception cref="ArgumentNullException">Thrown when other is null.</exception>
     public ConcertoOptions(ConcertoOptions other)
+        : base(other ?? throw new ArgumentNullException(nameof(other)))
     {
-        if (other == null)
-            throw new ArgumentNullException(nameof(other));
-
-        Seed = other.Seed;
-        EncoderLayerCount = other.EncoderLayerCount;
-        MaxGradNorm = other.MaxGradNorm;
-        NumClasses = other.NumClasses;
-        DropRate = other.DropRate;
-        ModelSize = other.ModelSize;
-
         TeacherMomentum = other.TeacherMomentum;
         IntraModalLossWeight = other.IntraModalLossWeight;
         CrossModalLossWeight = other.CrossModalLossWeight;
@@ -131,30 +128,20 @@ public class ConcertoOptions : SegmentationModelOptions
     public int PretrainingEpochs { get; set; } = 100;
 
     /// <summary>
-    /// Gets or sets which published size variant of the model to build.
-    /// Default: <c>ConcertoModelSize.Base</c>.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Most of these models were published in several sizes that
-    /// trade accuracy against speed and memory. Picking a variant selects the widths and
-    /// depths the paper reports for it; it is not a hint, it changes the network that gets
-    /// built.
-    /// </para>
-    /// <para>
-    /// Declared here rather than on <see cref="SegmentationModelOptions"/> because each
-    /// model names its own variants with its own enum, so there is no shared type to
-    /// declare.
-    /// </para>
-    /// </remarks>
-    public ConcertoModelSize ModelSize { get; set; }
-
-    /// <summary>
     /// Throws when a value on this instance cannot produce a working model.
     /// </summary>
     /// <exception cref="ArgumentException">
-    /// Thrown when <see cref="SegmentationModelOptions.NumClasses"/> is not positive, or when
-    /// <see cref="SegmentationModelOptions.DropRate"/> is not a fraction in [0, 1).
+    /// Thrown when the encoder-only backbone settings cannot build a network, when
+    /// <see cref="SegmentationModelOptions.NumClasses"/> is not positive, when
+    /// <see cref="SegmentationModelOptions.DropRate"/> is not a fraction in [0, 1), or when
+    /// <see cref="InputChannels"/> is below 3 (the xyz every point starts with).
     /// </exception>
-    public void Validate() => ValidateSegmentationCore();
+    public void Validate()
+    {
+        ValidateBackbone(encoderOnly: true);
+        if (InputChannels < 3)
+            throw new ArgumentException("InputChannels counts the xyz too, so it must be at least 3.");
+        if (IntraModalUpcastLevel < 0 || CrossModalUpcastLevel < 0)
+            throw new ArgumentException("The upcast levels must be non-negative.");
+    }
 }

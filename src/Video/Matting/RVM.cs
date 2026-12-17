@@ -255,7 +255,7 @@ public partial class RVM<T> : NeuralNetworkBase<T>
     /// <summary>
     /// Resets the recurrent state for a new video.
     /// </summary>
-    public new void ResetState()
+    public override void ResetState()
     {
         _recurrentState = new Tensor<T>?[RvmRecurrentNetwork<T>.StateCount];
         base.ResetState();

@@ -413,6 +413,13 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     internal ITokenizer? Tokenizer { get; private set; }
 
     /// <summary>
+    /// The token ids that end <see cref="GenerateText"/> by default, in addition to the tokenizer's EOS token:
+    /// every <c>eos_token_id</c> the loaded checkpoint's config declares (Llama 3 lists both
+    /// <c>&lt;|end_of_text|&gt;</c> and <c>&lt;|eot_id|&gt;</c>). Empty when the model was not loaded from a config.
+    /// </summary>
+    internal IReadOnlyList<int> GenerationStopTokenIds { get; private set; } = Array.Empty<int>();
+
+    /// <summary>
     /// Gets or sets the tokenization configuration.
     /// </summary>
     internal TokenizationConfig? TokenizationConfig { get; private set; }
@@ -1777,6 +1784,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         // Tokenization
         Tokenizer = options.Tokenizer;
         TokenizationConfig = options.TokenizationConfig;
+        GenerationStopTokenIds = options.GenerationStopTokenIds;
 
         // Program Synthesis (optional)
         ProgramSynthesisModel = options.ProgramSynthesisModel;
@@ -4246,6 +4254,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
             MetaTrainingResult = MetaTrainingResult,
             Tokenizer = Tokenizer,
             TokenizationConfig = TokenizationConfig,
+            GenerationStopTokenIds = GenerationStopTokenIds,
             PromptTemplate = PromptTemplate,
             PromptOptimizer = PromptOptimizer,
             FewShotExampleSelector = FewShotExampleSelector,
@@ -5291,7 +5300,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
 
                 if (activations.Count > 0)
                 {
-                    var sortedActivations = activations.OrderBy(kvp => kvp.Key).ToList();
+                    var sortedActivations = OrderByLayerIndex(activations);
                     layerActivs = sortedActivations.Select(kvp => kvp.Value.ToVector()).ToArray();
 
                     // Last activation is the output
@@ -5342,7 +5351,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
                 var namedActivations = neuralModel.GetNamedLayerActivations(tensor);
 
                 // Get sorted activations
-                var sortedActivations = namedActivations.OrderBy(kvp => kvp.Key).ToList();
+                var sortedActivations = OrderByLayerIndex(namedActivations);
                 var layerActivs = sortedActivations.Select(kvp => kvp.Value.ToVector()).ToArray();
 
                 // Get output scalar from last activation
@@ -5532,7 +5541,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
                 // Return the last layer's activation
                 if (namedActivations.Count > 0)
                 {
-                    var sortedActivations = namedActivations.OrderBy(kvp => kvp.Key).ToList();
+                    var sortedActivations = OrderByLayerIndex(namedActivations);
                     var lastActivation = sortedActivations[sortedActivations.Count - 1].Value;
                     return lastActivation.ToVector();
                 }
@@ -5555,6 +5564,36 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     }
 
     /// <summary>
+    /// Orders named layer activations by the layer index in their "Layer_{index}_..." key, numerically, so layer 10
+    /// follows layer 9 (an ordinal key sort put "Layer_10_" before "Layer_9_" and returned a hidden layer as the
+    /// output). Keys without an index keep ordinal order after the indexed ones.
+    /// </summary>
+    private static List<KeyValuePair<string, Tensor<T>>> OrderByLayerIndex(IEnumerable<KeyValuePair<string, Tensor<T>>> activations)
+    {
+        return activations
+            .Select(kvp => (Pair: kvp, Index: LayerIndexOf(kvp.Key)))
+            .OrderBy(e => e.Index)
+            .ThenBy(e => e.Pair.Key, StringComparer.Ordinal)
+            .Select(e => e.Pair)
+            .ToList();
+    }
+
+    private static long LayerIndexOf(string key)
+    {
+        const string prefix = "Layer_";
+        if (!key.StartsWith(prefix, StringComparison.Ordinal))
+        {
+            return long.MaxValue;
+        }
+
+        int end = key.IndexOf('_', prefix.Length);
+        string digits = end < 0 ? key.Substring(prefix.Length) : key.Substring(prefix.Length, end - prefix.Length);
+        return long.TryParse(digits, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out long index)
+            ? index
+            : long.MaxValue;
+    }
+
+    /// <summary>
     /// Creates a function to get all layer activations for LRP.
     /// </summary>
     private Func<Vector<T>, Vector<T>[]>? TryCreateLayerActivationsFunction()
@@ -5568,7 +5607,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
                 var namedActivations = neuralModel.GetNamedLayerActivations(tensor);
 
                 // Return activations sorted by layer name (which includes layer index)
-                var sortedActivations = namedActivations.OrderBy(kvp => kvp.Key).ToList();
+                var sortedActivations = OrderByLayerIndex(namedActivations);
                 return sortedActivations.Select(kvp => kvp.Value.ToVector()).ToArray();
             };
         }
@@ -5970,6 +6009,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
             MetaTrainingResult = MetaTrainingResult,
             Tokenizer = Tokenizer,
             TokenizationConfig = TokenizationConfig,
+            GenerationStopTokenIds = GenerationStopTokenIds,
             PromptTemplate = PromptTemplate,
             PromptOptimizer = PromptOptimizer,
             FewShotExampleSelector = FewShotExampleSelector,
@@ -6854,15 +6894,22 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </summary>
     /// <param name="tokenizer">The tokenizer to attach.</param>
     /// <param name="config">Optional tokenization configuration.</param>
+    /// <param name="generationStopTokenIds">Optional default stop-token ids for <see cref="GenerateText"/>, such as
+    /// the loaded config's <c>eos_token_id</c> list. <c>null</c> keeps the current set.</param>
     /// <remarks>
     /// This method is internal and used by AiModelBuilder during model construction.
     /// </remarks>
     internal void AttachTokenizer(
         ITokenizer? tokenizer,
-        TokenizationConfig? config = null)
+        TokenizationConfig? config = null,
+        IReadOnlyList<int>? generationStopTokenIds = null)
     {
         Tokenizer = tokenizer;
         TokenizationConfig = config;
+        if (generationStopTokenIds is not null)
+        {
+            GenerationStopTokenIds = generationStopTokenIds;
+        }
     }
 
     /// <summary>

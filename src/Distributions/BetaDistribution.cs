@@ -179,7 +179,7 @@ public class BetaDistribution<T> : DistributionBase<T>
     public override T InverseCdf(T p)
     {
         double pVal = NumOps.ToDouble(p);
-        if (pVal < 0 || pVal > 1)
+        if (double.IsNaN(pVal) || pVal < 0 || pVal > 1)
             throw new ArgumentOutOfRangeException(nameof(p), "Probability must be in [0, 1].");
 
         if (pVal == 0) return Zero;
@@ -188,22 +188,9 @@ public class BetaDistribution<T> : DistributionBase<T>
         double a = NumOps.ToDouble(_alpha);
         double b = NumOps.ToDouble(_beta);
 
-        // Newton-Raphson iteration
-        double x = a / (a + b); // Initial guess = mean
-
-        for (int i = 0; i < 100; i++)
-        {
-            double currentCdf = BetaIncomplete(a, b, x);
-            double error = currentCdf - pVal;
-
-            if (Math.Abs(error) < 1e-10)
-                break;
-
-            double pdf = Math.Exp((a - 1) * Math.Log(x) + (b - 1) * Math.Log(1 - x) - LogBeta(a, b));
-            x = Math.Max(1e-10, Math.Min(1 - 1e-10, x - error / pdf));
-        }
-
-        return NumOps.FromDouble(x);
+        // Newton on the log of the nearer tail with a bisection bracket and power-law starts, so lower- and
+        // upper-tail quantiles converge in relative terms (scipy.stats.beta.ppf).
+        return NumOps.FromDouble(StatisticalSpecialFunctions.InverseRegularizedIncompleteBeta(a, b, pVal));
     }
 
     /// <inheritdoc/>

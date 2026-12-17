@@ -272,20 +272,27 @@ public class GEMTrainer<T, TInput, TOutput> : ContinualLearnerBase<T, TInput, TO
                     ClipGradients(batchGradients, gradientClip.Value);
                 }
 
-                // Check if gradient violates any constraint (for monitoring)
+                // Adjust gradients using strategy (GEM projects gradients if they violate constraints). The
+                // violation recorded for monitoring is the one the projection judged, against the same reference
+                // gradients at the current parameters.
                 bool violatedConstraint = false;
-                if (_gemStrategy != null && _tasksLearned > 0)
+                Vector<T> adjustedGradients;
+                if (_gemStrategy != null)
                 {
-                    violatedConstraint = _gemStrategy.ViolatesConstraint(batchGradients);
-                    if (violatedConstraint)
-                    {
-                        totalConstraintViolations++;
-                    }
+                    adjustedGradients = _gemStrategy.AdjustGradients(Model, batchGradients, out violatedConstraint);
+                    violatedConstraint &= _tasksLearned > 0;
                 }
-                batchViolated.Add(violatedConstraint);
+                else
+                {
+                    adjustedGradients = Strategy.AdjustGradients(Model, batchGradients);
+                }
 
-                // Adjust gradients using strategy (GEM projects gradients if they violate constraints)
-                var adjustedGradients = Strategy.AdjustGradients(Model, batchGradients);
+                if (violatedConstraint)
+                {
+                    totalConstraintViolations++;
+                }
+
+                batchViolated.Add(violatedConstraint);
 
                 // Apply gradients to update model
                 InterfaceGuard.GradientComputable(Model).ApplyGradients(adjustedGradients, learningRate);

@@ -908,15 +908,14 @@ internal class ProjectionLayer<T> : IParameterSource<T>
         _bias = new Vector<T>(outputDim);
 
         // Xavier initialization
-        for (int i = 0; i < outputDim; i++)
+        var weightValues = new double[outputDim * inputDim];
+        for (int i = 0; i < weightValues.Length; i++)
         {
-            for (int j = 0; j < inputDim; j++)
-            {
-                var val = (rng.NextDouble() * 2 - 1) * scale;
-                _weights[i, j] = _numOps.FromDouble(val);
-            }
-            _bias[i] = _numOps.Zero;
+            weightValues[i] = (rng.NextDouble() * 2 - 1) * scale;
         }
+
+        ConversionsHelper.FromDoubles<T>(weightValues, _weights.AsWritableSpan());
+        _bias.Fill(_numOps.Zero);
     }
 
     /// <summary>

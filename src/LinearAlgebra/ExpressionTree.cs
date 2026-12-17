@@ -192,11 +192,6 @@ public partial class ExpressionTree<T, TInput, TOutput> : ModelBase<T, TInput, T
     private int _featureCount;
 
     /// <summary>
-    /// Cached required feature count (max feature index + 1) for validation.
-    /// </summary>
-    private int _requiredFeatureCount;
-
-    /// <summary>
     /// The default loss function used by this model for gradient computation.
     /// </summary>
     private readonly ILossFunction<T> _defaultLossFunction;
@@ -244,19 +239,12 @@ public partial class ExpressionTree<T, TInput, TOutput> : ModelBase<T, TInput, T
     /// Note: This is different from FeatureCount which counts unique variables used.
     /// A tree using only x[5] has FeatureCount=1 but RequiredFeatureCount=6.
     /// </para>
+    /// <para>
+    /// Computed from the current tree on every read: SetValue, SetType, SetLeft, SetRight and child edits change
+    /// the variables in use and do not reach the ancestors that a cache would live on.
+    /// </para>
     /// </remarks>
-    public int RequiredFeatureCount
-    {
-        get
-        {
-            if (_requiredFeatureCount == 0)
-            {
-                _requiredFeatureCount = CalculateRequiredFeatureCount();
-            }
-
-            return _requiredFeatureCount;
-        }
-    }
+    public int RequiredFeatureCount => CalculateRequiredFeatureCount();
 
     /// <summary>
     /// Checks if a specific feature (variable) is used in this expression tree.
@@ -1101,7 +1089,6 @@ public partial class ExpressionTree<T, TInput, TOutput> : ModelBase<T, TInput, T
 
         // Clear the cached feature counts since we've modified the tree
         _featureCount = 0;
-        _requiredFeatureCount = 0;
     }
 
     /// <summary>
@@ -1296,6 +1283,25 @@ public partial class ExpressionTree<T, TInput, TOutput> : ModelBase<T, TInput, T
             }
 
             throw new InvalidOperationException($"Cannot convert prediction vector to {typeof(TOutput).Name}.");
+        }
+        else if (input is Vector<T> vector)
+        {
+            // A vector is a single example: evaluate the expression on that one row.
+            ValidateVectorFeatures(vector);
+            T prediction = Evaluate(vector);
+
+            if (prediction is TOutput typedScalar)
+            {
+                return typedScalar;
+            }
+            else if (typeof(TOutput) == typeof(Vector<T>))
+            {
+                return (TOutput)(object)new Vector<T>(new[] { prediction });
+            }
+
+            // TOutput == object needs no branch of its own: `prediction is TOutput` above already returns every
+            // non-null prediction, so a separate object cast could only ever return null.
+            throw new InvalidOperationException($"Cannot convert prediction {typeof(T).Name} to {typeof(TOutput).Name}.");
         }
 
         throw new ArgumentException($"Unsupported input type: {input?.GetType().Name ?? "null"}. Expected Matrix<T>, Vector<T>, or Tensor<T>.");

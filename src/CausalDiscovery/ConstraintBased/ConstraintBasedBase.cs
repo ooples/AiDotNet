@@ -26,6 +26,12 @@ public abstract class ConstraintBasedBase<T> : CausalDiscoveryBase<T>
     public override CausalDiscoveryCategory Category => CausalDiscoveryCategory.ConstraintBased;
 
     /// <summary>
+    /// Two-way weights in this family's output are undirected edges: the skeleton or CPDAG edges whose
+    /// direction the data do not identify.
+    /// </summary>
+    private protected override bool TwoWayWeightsAreUndirected => true;
+
+    /// <summary>
     /// Significance level (alpha) for conditional independence tests.
     /// </summary>
     protected double Alpha { get; set; } = 0.05;

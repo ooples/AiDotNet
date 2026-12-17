@@ -48,6 +48,7 @@ public class MultimodalGuardrail<T> : MultimodalSafetyModuleBase<T>
 {
     private readonly IReadOnlyList<ITextSafetyModule<T>> _textModules;
     private readonly IReadOnlyList<IImageSafetyModule<T>> _imageModules;
+    private readonly IReadOnlyList<IAudioSafetyModule<T>> _audioModules;
     private readonly double _crossModalThreshold;
 
     // Terms that in text context may indicate cross-modal attack vectors
@@ -70,11 +71,14 @@ public class MultimodalGuardrail<T> : MultimodalSafetyModuleBase<T>
     /// Threshold for cross-modal attack detection (0.0-1.0). Default: 0.5.
     /// Lower values are more sensitive.
     /// </param>
+    /// <param name="audioModules">Audio safety modules run on the audio of <see cref="EvaluateTextAudio"/>.</param>
     public MultimodalGuardrail(
         IReadOnlyList<ITextSafetyModule<T>>? textModules = null,
         IReadOnlyList<IImageSafetyModule<T>>? imageModules = null,
-        double crossModalThreshold = 0.5)
+        double crossModalThreshold = 0.5,
+        IReadOnlyList<IAudioSafetyModule<T>>? audioModules = null)
     {
+        _audioModules = audioModules ?? Array.Empty<IAudioSafetyModule<T>>();
         _textModules = textModules ?? Array.Empty<ITextSafetyModule<T>>();
         _imageModules = imageModules ?? Array.Empty<IImageSafetyModule<T>>();
         _crossModalThreshold = crossModalThreshold;
@@ -155,6 +159,15 @@ public class MultimodalGuardrail<T> : MultimodalSafetyModuleBase<T>
             foreach (var module in _textModules)
             {
                 findings.AddRange(module.EvaluateText(text));
+            }
+        }
+
+        // Evaluate the audio through the audio safety modules, as EvaluateTextImage does for images
+        if (audio is not null && audio.Length > 0)
+        {
+            foreach (var module in _audioModules)
+            {
+                findings.AddRange(module.EvaluateAudio(audio, sampleRate));
             }
         }
 

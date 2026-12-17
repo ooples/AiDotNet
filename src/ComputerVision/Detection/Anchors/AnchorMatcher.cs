@@ -112,6 +112,7 @@ public class AnchorMatcher<T>
         }
 
         // For each anchor, find best matching GT
+        var anchorBestGt = new int[numAnchors];
         for (int i = 0; i < numAnchors; i++)
         {
             double maxIoU = 0;
@@ -127,6 +128,7 @@ public class AnchorMatcher<T>
             }
 
             result.MatchedIoUs[i] = maxIoU;
+            anchorBestGt[i] = bestGt;
 
             if (maxIoU >= PositiveThreshold)
             {
@@ -143,29 +145,35 @@ public class AnchorMatcher<T>
             }
         }
 
-        // Low-quality matching: ensure each GT has at least one positive anchor
+        // Low-quality matching: ensure each GT has at least one positive anchor. As in torchvision's
+        // Matcher.set_low_quality_matches_ (and the Faster R-CNN paper, "the anchor/anchors with the highest IoU"),
+        // EVERY anchor that ties for a GT's highest IoU becomes positive, and each keeps its own best-matching GT
+        // (the anchor's argmax), not necessarily GT j.
         if (AllowLowQualityMatches)
         {
             for (int j = 0; j < numGt; j++)
             {
                 double maxIoU = 0;
-                int bestAnchor = -1;
-
                 for (int i = 0; i < numAnchors; i++)
                 {
                     if (iouMatrix[i, j] > maxIoU)
                     {
                         maxIoU = iouMatrix[i, j];
-                        bestAnchor = i;
                     }
                 }
 
-                // Force this anchor to be positive for this GT
-                if (bestAnchor >= 0 && maxIoU > 0)
+                if (maxIoU <= 0)
                 {
-                    result.MatchedGtIndices[bestAnchor] = j;
-                    result.MatchedIoUs[bestAnchor] = maxIoU;
-                    result.Labels[bestAnchor] = MatchLabel.Positive;
+                    continue;
+                }
+
+                for (int i = 0; i < numAnchors; i++)
+                {
+                    if (iouMatrix[i, j] == maxIoU)
+                    {
+                        result.MatchedGtIndices[i] = anchorBestGt[i];
+                        result.Labels[i] = MatchLabel.Positive;
+                    }
                 }
             }
         }

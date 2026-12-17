@@ -28,7 +28,7 @@ namespace AiDotNet.NeuralNetworks.SyntheticData;
 /// Architecture:
 /// <code>
 /// Generator:   noise --> [FC+BN+ReLU] x L (with residual) --> raw features
-///              raw features --> causal mixing (I + W^T) * raw --> structured features
+///              raw features --> causal SEM x = raw (I - W)^-1 --> structured features
 /// Discriminator: features --> [FC+LeakyReLU+Dropout] x L --> real/fake score (WGAN)
 /// </code>
 /// </para>
@@ -508,7 +508,7 @@ public partial class CausalGANGenerator<T> : NeuralSyntheticTabularGeneratorBase
             var noise = CreateStandardNormalVector(_options.EmbeddingDimension);
             var genOutput = GeneratorForward(VectorToTensor(noise));
 
-            // Apply causal structure: y = (I + W^T) * x
+            // Apply the causal structure: x = z(I - W)^-1
             if (_adjacency is not null)
             {
                 genOutput = ApplyCausalStructure(genOutput);
@@ -773,20 +773,39 @@ public partial class CausalGANGenerator<T> : NeuralSyntheticTabularGeneratorBase
     }
 
     /// <summary>
-    /// Applies the learned causal adjacency matrix to a batch of fake samples
-    /// (Kocaoglu et al. 2018). Each sample row x is multiplied by
-    /// (I + A), where A is the dataWidth x dataWidth causal adjacency matrix.
-    /// Implemented as a tape-tracked TensorMatMul.
+    /// Applies the learned causal structure to a batch of generated samples (Kocaoglu et al. 2018): the linear SEM
+    /// x = xW + z over the DAG W, solved as x = z(I - W)^-1.
     /// </summary>
     private Tensor<T> ApplyCausalStructureBatched(Tensor<T> fakeBatch)
     {
         if (_adjacency is null) return fakeBatch;
+        return PropagateLinearSem(fakeBatch, Tensor<T>.FromMatrix(_adjacency));
+    }
 
-        // Build (I + A) as a Tensor<T> of shape [dataWidth, dataWidth].
-        var iPlusA = Engine.TensorAdd(Engine.TensorEye<T>(_dataWidth), Tensor<T>.FromMatrix(_adjacency));
-
-        // [B, d] × [d, d] -> [B, d]
-        return Engine.TensorMatMul(fakeBatch, iPlusA);
+    /// <summary>
+    /// Solves the linear structural equation model x = xW + z for every row of <paramref name="exogenous"/>:
+    /// x = z(I - W)^-1 = z(I + W + W^2 + ...), so an effect reaches every descendant, not only the direct children.
+    /// </summary>
+    /// <remarks>
+    /// W is the [d, d] adjacency (W_ij is the weight of the edge i to j); its diagonal is ignored, since no variable
+    /// is its own parent. On a DAG W is nilpotent (W^d = 0), so d - 1 rounds of x = z + xW, ancestral sampling in
+    /// topological order, give the exact solution; this is the NOTEARS SEM (Zheng et al. 2018). Each round is one
+    /// matrix product on the tape, so the generator's gradient flows through every hop. The previous form, x(I + W),
+    /// propagated effects one hop only and left grandchildren untouched.
+    /// </remarks>
+    /// <param name="exogenous">The exogenous terms z, [batch, n] with n &lt;= d.</param>
+    /// <param name="adjacency">The weighted adjacency W, [d, d].</param>
+    internal Tensor<T> PropagateLinearSem(Tensor<T> exogenous, Tensor<T> adjacency)
+    {
+        int n = exogenous.Shape[exogenous.Shape.Length - 1];
+        var weights = adjacency.Shape[0] == n && adjacency.Shape[1] == n
+            ? adjacency
+            : Engine.TensorSlice(adjacency, [0, 0], [n, n]);
+        var offDiagonal = Engine.TensorMultiply(weights, Engine.ScalarMinusTensor(NumOps.One, Engine.TensorEye<T>(n)));
+        var x = exogenous;
+        for (int hop = 1; hop < n; hop++)
+            x = Engine.TensorAdd(exogenous, Engine.TensorMatMul(x, offDiagonal));
+        return x;
     }
 
     /// <summary>
@@ -843,24 +862,20 @@ public partial class CausalGANGenerator<T> : NeuralSyntheticTabularGeneratorBase
     #region Causal Structure Learning
 
     /// <summary>
-    /// Applies the learned causal structure: y = (I + W^T) * x.
+    /// Applies the learned causal structure to one generated row: x = z(I - W)^-1 (see <see cref="PropagateLinearSem"/>).
     /// </summary>
     private Tensor<T> ApplyCausalStructure(Tensor<T> features)
     {
         if (_adjacency is null) return features;
 
-        // y_j = x_j + sum_{i != j} W_ij x_i over the first min(dataWidth, length) entries; later entries are 0.
-        var engine = Engine;
+        // The SEM over the first min(dataWidth, length) entries; later entries are 0.
         int n = Math.Min(_dataWidth, features.Length);
         var flat = features.Reshape([features.Length]);
-        var x = engine.TensorSlice(flat, [0], [n]).Reshape([1, n]);
-        var weights = engine.TensorSlice(Tensor<T>.FromMatrix(_adjacency), [0, 0], [n, n]);
-        var identity = engine.TensorEye<T>(n);
-        var offDiagonal = engine.TensorMultiply(weights, engine.ScalarMinusTensor(NumOps.One, identity));
-        var y = engine.TensorMatMul(x, engine.TensorAdd(identity, offDiagonal)).Reshape([n]);
+        var z = Engine.TensorSlice(flat, [0], [n]).Reshape([1, n]);
+        var y = PropagateLinearSem(z, Tensor<T>.FromMatrix(_adjacency)).Reshape([n]);
         if (n < features.Length)
         {
-            y = engine.TensorConcatenate([y, new Tensor<T>([features.Length - n])], 0);
+            y = Engine.TensorConcatenate([y, new Tensor<T>([features.Length - n])], 0);
         }
 
         return y.Reshape(features._shape);

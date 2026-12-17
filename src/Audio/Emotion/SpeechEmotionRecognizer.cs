@@ -473,19 +473,24 @@ public partial class SpeechEmotionRecognizer<T> : AudioClassifierBase<T>, IEmoti
     /// </summary>
     private Tensor<T> NormalizeMelSpectrogram(Tensor<T> melSpec)
     {
-        // Global z-score: (x - mean) / sqrt(population variance + 1e-8), on a detached copy as before.
+        // Per-utterance z-score: (x - mean) / sqrt(population variance + 1e-8) over each clip's own frames and mels,
+        // on a detached copy. A batch [B, frames, mels] is standardized row by row; one statistic over the whole
+        // batch made each clip's features depend on the other clips in the call.
         using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        int length = melSpec.Length;
-        var flat = AudioEngineOps.Flatten(Engine, melSpec);
-        // The statistics stay one-element tensors: a compiled plan recomputes them from each input instead of
-        // freezing the traced input's values, and an inference trace does not have to cross to the host.
-        var mean = Engine.TensorDivideScalar(Engine.ReduceSum(flat, new[] { 0 }, keepDims: true), NumOps.FromDouble(length));
-        var deviation = Engine.TensorSubtract(flat, mean);
+        int rank = melSpec.Shape.Length;
+        int perUtterance = rank >= 2 ? melSpec.Shape[rank - 1] * melSpec.Shape[rank - 2] : melSpec.Length;
+        int utterances = perUtterance == 0 ? 1 : melSpec.Length / perUtterance;
+        var rows = Engine.Reshape(melSpec, new[] { utterances, perUtterance });
+        int[] rowShape = { utterances, perUtterance };
+        // The statistics stay tensors: a compiled plan recomputes them from each input instead of freezing the
+        // traced input's values, and an inference trace does not have to cross to the host.
+        var mean = Engine.TensorDivideScalar(Engine.ReduceSum(rows, new[] { 1 }, keepDims: true), NumOps.FromDouble(perUtterance));
+        var deviation = Engine.TensorSubtract(rows, Engine.TensorBroadcastTo(mean, rowShape));
         var variance = Engine.TensorDivideScalar(
-            Engine.ReduceSum(Engine.TensorSquare(deviation), new[] { 0 }, keepDims: true), NumOps.FromDouble(length));
+            Engine.ReduceSum(Engine.TensorSquare(deviation), new[] { 1 }, keepDims: true), NumOps.FromDouble(perUtterance));
         var stdDev = Engine.TensorSqrt(Engine.TensorAddScalar(variance, NumOps.FromDouble(1e-8)));
 
-        return Engine.Reshape(Engine.TensorDivide(deviation, stdDev), melSpec.Shape.ToArray());
+        return Engine.Reshape(Engine.TensorDivide(deviation, Engine.TensorBroadcastTo(stdDev, rowShape)), melSpec.Shape.ToArray());
     }
 
     /// <inheritdoc/>

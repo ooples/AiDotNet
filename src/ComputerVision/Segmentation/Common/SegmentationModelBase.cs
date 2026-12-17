@@ -52,7 +52,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Common;
     Note = "A batched image. Forward rejects every rank but 3 and 4.")]
 [TensorLayout(TensorAxis.Batch, TensorAxis.Classes, TensorAxis.Height, TensorAxis.Width,
     Direction = TensorLayoutDirection.Output,
-    Note = "Per-class logits over a /32 feature grid; the class axis IS the channel axis of the output.")]
+    Note = "Per-class logits at the input resolution (Predict resamples the decoder's grid bilinearly); the class axis IS the channel axis of the output.")]
 public abstract partial class SegmentationModelBase<T> : NeuralNetworkBase<T>, ISegmentationModel<T>, IShapeContract
 {
     /// <summary>
@@ -66,8 +66,8 @@ public abstract partial class SegmentationModelBase<T> : NeuralNetworkBase<T>, I
     /// </para>
     /// <para>
     /// <b>For Beginners:</b> segmentation labels every pixel, so the output has one value per class per
-    /// position. The class count comes from the model's configuration, and the spatial grid is 32x
-    /// smaller than the input because the encoder downsamples.
+    /// position. The class count comes from the model's configuration, and the map has the input's height
+    /// and width: the decoder's coarser grid is resampled bilinearly to the image size.
     /// </para>
     /// <para>
     /// Returns null for any rank but 4, and null when the class count is unresolved - declining is the
@@ -76,7 +76,7 @@ public abstract partial class SegmentationModelBase<T> : NeuralNetworkBase<T>, I
     /// </para>
     /// </remarks>
     public virtual IReadOnlyList<OutputAxisContract>? OutputAxesFor(int inputRank)
-        => SpatialStrideContract(inputRank, 32);
+        => SpatialStrideContract(inputRank, 1);
 
     /// <summary>
     /// The family contract at a given encoder stride: [Batch, Classes, H/stride, W/stride].
@@ -407,6 +407,56 @@ public abstract partial class SegmentationModelBase<T> : NeuralNetworkBase<T>, I
     public virtual Tensor<T> Segment(Tensor<T> image)
     {
         return Predict(image);
+    }
+
+    /// <summary>
+    /// Predicts per-pixel class logits at the input's spatial resolution.
+    /// </summary>
+    /// <remarks>
+    /// Decoders predict on a coarser grid (a /32, /16, /8 or /4 feature map); semantic segmentation reference
+    /// implementations (SegFormer, UPerNet, PIDNet) upsample those logits to the image size with
+    /// <c>F.interpolate(mode="bilinear", align_corners=False)</c> before the per-pixel loss and the argmax. That
+    /// resampling is done here, once for the family, so <see cref="Segment"/>, <c>GetClassMap</c> and a training
+    /// step against <see cref="Predict"/> all see a <c>[classes, H, W]</c> map for an <c>H x W</c> image. It is
+    /// tape-tracked, so the gradient flows back to the coarse logits. Outputs already at the input size are
+    /// returned unchanged.
+    /// </remarks>
+    public override Tensor<T> Predict(Tensor<T> input)
+    {
+        var output = base.Predict(input);
+        return ResampleToInputResolution(input, output);
+    }
+
+    /// <summary>
+    /// Whether <see cref="Predict"/> resamples a <c>[B, classes, h, w]</c> output to the input's <c>H x W</c>.
+    /// False for models whose output is not an image-aligned map (per-point logits of point-cloud models).
+    /// </summary>
+    private protected virtual bool ResamplesToInputResolution => true;
+
+    /// <inheritdoc/>
+    /// <remarks>Training resamples the logits to the input resolution as <see cref="Predict"/> does, so the per-pixel loss
+    /// compares them with a target at the image size, as the reference implementations upsample logits to the labels'
+    /// size before their loss.</remarks>
+    private protected override bool AdaptsTrainingOutput => ResamplesToInputResolution;
+
+    /// <inheritdoc/>
+    private protected override Tensor<T> AdaptTrainingOutput(Tensor<T> input, Tensor<T> output)
+        => ResampleToInputResolution(input, output);
+
+    private Tensor<T> ResampleToInputResolution(Tensor<T> input, Tensor<T> output)
+    {
+        if (output is null) throw new ArgumentNullException(nameof(output));
+        if (!ResamplesToInputResolution || input is null) return output;
+        int rank = input.Rank;
+        if ((rank != 3 && rank != 4) || output.Rank != rank) return output;
+
+        int height = input.Shape[rank - 2], width = input.Shape[rank - 1];
+        int outHeight = output.Shape[rank - 2], outWidth = output.Shape[rank - 1];
+        if ((outHeight == height && outWidth == width) || outHeight <= 0 || outWidth <= 0) return output;
+
+        var batched = rank == 4 ? output : Engine.Reshape(output, new[] { 1, output.Shape[0], outHeight, outWidth });
+        var resized = SpatialResampling.Resize(Engine, batched, height, width);
+        return rank == 4 ? resized : Engine.Reshape(resized, new[] { output.Shape[0], height, width });
     }
 
     /// <inheritdoc/>

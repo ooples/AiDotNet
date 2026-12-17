@@ -151,6 +151,31 @@ public sealed partial class StreamingTrainingConfigurationTests
         public string[] GetFeatureNamesOut(string[]? inputFeatureNames = null) => Array.Empty<string>();
     }
 
+    // The model declares the raw width while the pipeline halves it. Sized for the declared width, every LoRA target
+    // would be wrapped with adapters no transformed batch fits, and the first training step would fail inside an
+    // adapter; the build must fail before training instead, naming both widths.
+    [Fact(Timeout = 120000)]
+    public async Task LoRA_OnStreaming_DeclaredInputWidthDisagreeingWithThePipelineOutput_FailsTheBuildNamingBothWidths()
+    {
+        var (inputs, targets) = CreateDataset(sampleCount: 16, seed: 478);
+        const int transformedWidth = InDim / 2;
+        var optimizer = CreateAdam();
+        var model = CreateLazyMlp(optimizer, InDim);
+
+        var builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+            .ConfigureModel(model)
+            .ConfigureOptimizer(optimizer)
+            .ConfigureDataLoader(CreateLoader(inputs, targets, batchSize: 4), StepOptions(2))
+            .ConfigureGpuAcceleration(CpuOnlyConfig())
+            .ConfigurePreprocessing(new FirstHalfOfFeatures())
+            .ConfigureLoRA(new DefaultLoRAConfiguration<float>(rank: 2, alpha: 2, freezeBaseLayer: true));
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => builder.BuildAsync());
+        Assert.Contains($"input width of {InDim}", error.Message);
+        Assert.Contains($"{transformedWidth} wide after preprocessing", error.Message);
+        Assert.Contains($"inputSize: {transformedWidth}", error.Message);
+    }
+
     // Two ranks of 4 over 8 samples: the training loop fits the pipeline on the shared global batch of all 8, where
     // column 0 varies; the first local batch alone (samples 0-3) holds it constant. The adapters must be sized from the
     // state training fits, so the first base layer takes all InDim columns and both ranks train without a width error.
@@ -212,10 +237,15 @@ public sealed partial class StreamingTrainingConfigurationTests
     [Fact(Timeout = 120000)]
     public async Task LoRA_OnStreaming_LazyTargetsBehindAnUnfittedPipeline_ResumeMatchesTheUninterruptedRun()
     {
+        // Column 0 is constant in every sample, so whichever shuffled batch the fit plan picks, the pipeline drops it
+        // and keeps InDim - 1 columns. (With a column that varied only in some batches, the kept width depended on the
+        // fit seed, which with no configured seed is random per run, so the test was nondeterministic.) The transformed
+        // width still differs from the raw width, so adapters sized from the raw sample would fail every run. The model
+        // declares that transformed width, as a model behind a width-changing pipeline has to.
         var (inputs, targets) = CreateDataset(sampleCount: 16, seed: 477);
         for (int i = 0; i < inputs.Length; i++)
         {
-            inputs[i][0] = i % 3 == 0 ? 1f : 0f;
+            inputs[i][0] = 1f;
         }
 
         string directory = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "lora_resume_" + Guid.NewGuid().ToString("N"));
@@ -228,7 +258,7 @@ public sealed partial class StreamingTrainingConfigurationTests
         async Task<(FeedForwardNeuralNetwork<float> Model, KeepsVaryingColumns Pipeline)> Run(long steps, bool resume, int saveFrequency)
         {
             var optimizer = CreateAdam();
-            var model = CreateLazyMlp(optimizer, InDim);
+            var model = CreateLazyMlp(optimizer, InDim - 1);
             var pipeline = new KeepsVaryingColumns();
             var checkpoints = new CheckpointManager<float, Tensor<float>, Tensor<float>>(directory);
             checkpoints.ConfigureAutoCheckpointing(saveFrequency: saveFrequency, keepLast: 10, saveOnImprovement: false);
@@ -265,6 +295,7 @@ public sealed partial class StreamingTrainingConfigurationTests
 
             var (resumed, resumedPipeline) = await Run(steps: 4, resume: true, saveFrequency: 100);
 
+            Assert.Equal(InDim - 1, straightPipeline.KeptWidth);
             Assert.Equal(straightPipeline.KeptWidth, resumedPipeline.KeptWidth);
             double diff = MaxAbsDiff(expected, resumed.GetParameters());
             Assert.True(diff == 0.0, $"The resumed run differs from the uninterrupted run by {diff:R}.");

@@ -24,6 +24,15 @@ namespace AiDotNet.Video.Motion;
 /// <para>
 /// DPFlow combines the advantages of image pyramids (capturing large motions) and feature pyramids (rich semantics) in a unified dual-pyramid framework.
 /// </para>
+/// <para>
+/// <b>Implementation status:</b> this class does not build the matching or correlation stage described above.
+/// It is the library's shared convolutional flow baseline: the two frames are stacked on the channel axis and a
+/// short stack of 3x3 convolutions regresses the flow directly. The flow at a pixel depends only on the
+/// stack's receptive field, one pixel of radius per 3x3 convolution (<c>NumLayers</c> + 2, ten pixels for the default
+/// eight layers). Features that moved farther than that are outside the field, so large motions are hard to match,
+/// although the output convolution does not bound the predicted flow itself. The paper's
+/// published checkpoints do not load into it.
+/// </para>
 /// </remarks>
 /// <example>
 /// <code>
@@ -121,7 +130,11 @@ public partial class DPFlow<T> : OpticalFlowBase<T>
         // half-depth frames and EstimateFlow re-concatenates them back to InputDepth before the conv.
         // Warming up with 2×InputDepth resolved the conv to 12 while the real path feeds it 6
         // ("Expected input depth 12, but got 6"). Use InputDepth directly.
-        int channels = arch.InputDepth > 0 ? arch.InputDepth : 6;
+        // The class docs declare a per-frame architecture (inputDepth: 3) while the default constructor declares
+        // the stacked pair (6). A per-frame count (odd: 1 grayscale, 3 RGB) is doubled to the pair the conv
+        // consumes; warming up with 3 locked the conv to 3 channels and every real 3-channel frame pair threw.
+        int declared = arch.InputDepth > 0 ? arch.InputDepth : 6;
+        int channels = declared % 2 == 1 ? declared * 2 : declared;
         var dummy = new Tensor<T>([1, channels, height, width]);
 
         bool wasTraining = IsTrainingMode;

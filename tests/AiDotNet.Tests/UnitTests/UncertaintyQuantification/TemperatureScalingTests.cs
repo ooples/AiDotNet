@@ -119,7 +119,7 @@ public class TemperatureScalingTests
         var initialTemp = tempScaling.Temperature;
 
         // Act
-        tempScaling.Calibrate(logits, labels, learningRate: 0.01, maxIterations: 10);
+        tempScaling.Calibrate(logits, labels, maxIterations: 10);
 
         // Assert - temperature should have changed
         var finalTemp = tempScaling.Temperature;

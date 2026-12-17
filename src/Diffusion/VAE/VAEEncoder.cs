@@ -15,11 +15,19 @@ namespace AiDotNet.Diffusion.VAE;
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
-/// This implements the encoder portion of a VAE following the Stable Diffusion architecture:
-/// - Input convolution to initial feature channels
-/// - Multiple DownBlocks with ResBlocks and strided conv downsampling
-/// - Middle blocks with attention at the bottleneck
-/// - Final convolutions to produce mean and log variance for the latent distribution
+/// This implements the encoder portion of a VAE following the Stable Diffusion architecture, computed as
+/// diffusers' <c>AutoencoderKL.encode</c> computes it (encoder, then <c>quant_conv</c>):
+/// - Input convolution to initial feature channels (<c>encoder.conv_in</c>)
+/// - Multiple DownBlocks with ResBlocks and strided conv downsampling (<c>encoder.down_blocks.*</c>)
+/// - A middle block at the bottleneck: ResBlock, single-head self-attention, ResBlock (<c>encoder.mid_block</c>)
+/// - GroupNorm, SiLU and a convolution to the posterior's mean and log variance (<c>encoder.conv_out</c>, whose
+///   first <c>latentChannels</c> output channels are the mean and the rest the log variance), then a 1x1
+///   convolution over both (<c>quant_conv</c>)
+/// </para>
+/// <para>
+/// The named parameters (<see cref="GetParameterNames"/>) are diffusers' <c>AutoencoderKL</c> state-dict names, so
+/// a diffusers <c>diffusion_pytorch_model.safetensors</c> loads without a mapping; original latent-diffusion
+/// (<c>encoder.down.0.block.0...</c>) names are translated by default as well.
 /// </para>
 /// <para>
 /// <b>For Beginners:</b> The VAE encoder is like an intelligent image compressor.
@@ -68,20 +76,19 @@ public partial class VAEEncoder<T> : LayerBase<T>, IShapeContract
     /// encoder's spatial relation is exactly that one downsample repeated. There are
     /// <c>_channelMults.Length - 1</c> of them - the constructor sets
     /// <c>hasDownsample = level &lt; _channelMults.Length - 1</c>, "No downsample on last block" - and
-    /// each is <c>kernelSize: 3, stride: 2, padding: 1</c>.
+    /// each pads right and bottom by one and then applies <c>kernelSize: 3, stride: 2, padding: 0</c>
+    /// (diffusers' <c>Downsample2D</c>), giving <c>floor(H / 2)</c>: the window (2, 2, 0).
     /// </para>
     /// <para>
     /// A STACK OF WINDOWS FOLDS INTO ONE WINDOW, left to right:
-    /// <c>k = k1 + (k2-1)*s1</c>, <c>s = s1*s2</c>, <c>p = p1 + p2*s1</c>. Repeating (3, 2, 1) L times
-    /// gives <c>s = 2^L</c>, <c>k = 2*s - 1</c>, <c>p = s - 1</c> - which is why the kernel and padding
-    /// below are derived from <see cref="DownsampleFactor"/> (itself <c>2^(_channelMults.Length - 1)</c>)
-    /// rather than written out. Evaluated, that window is <c>ceil(H / 2^L)</c>.
+    /// <c>k = k1 + (k2-1)*s1</c>, <c>s = s1*s2</c>, <c>p = p1 + p2*s1</c>. Repeating (2, 2, 0) L times
+    /// gives <c>s = 2^L</c>, <c>k = s</c>, <c>p = 0</c> - which is why the kernel is derived from
+    /// <see cref="DownsampleFactor"/> (itself <c>2^(_channelMults.Length - 1)</c>) rather than written out.
+    /// Evaluated, that window is <c>floor(H / 2^L)</c>.
     /// </para>
     /// <para>
-    /// <c>Window</c> and NOT <c>Scaled(Height, 1, DownsampleFactor)</c>, which is the tempting shorthand
-    /// and is wrong twice over: <c>Scaled</c> refuses uneven division, so it would decline on any odd
-    /// extent the layer in fact accepts, and where it did resolve it would report <c>floor</c> where a
-    /// padded stride-2 convolution produces <c>ceil</c>. The two agree only on even sizes.
+    /// <c>Window</c> and NOT <c>Scaled(Height, 1, DownsampleFactor)</c>, which is the tempting shorthand:
+    /// <c>Scaled</c> refuses uneven division, so it would decline on any odd extent the layer in fact accepts.
     /// </para>
     /// <para>
     /// The <c>inputSpatialSize</c> constructor argument is not a claim about the input. It sizes the
@@ -95,8 +102,8 @@ public partial class VAEEncoder<T> : LayerBase<T>, IShapeContract
 
         int stride = DownsampleFactor;
         if (stride <= 0) return null;
-        int kernel = 2 * stride - 1;
-        int padding = stride - 1;
+        int kernel = stride;
+        const int padding = 0;
 
         return new[]
         {
@@ -125,17 +132,44 @@ public partial class VAEEncoder<T> : LayerBase<T>, IShapeContract
     private readonly VAEResBlock<T>[] _midBlocks;
 
     /// <summary>
-    /// Convolution to project to mean.
+    /// Group normalization of the middle block's self-attention (diffusers <c>attentions.0.group_norm</c>).
+    /// </summary>
+    private readonly GroupNormalizationLayer<T> _midAttnNorm;
+
+    /// <summary>
+    /// Query projection of the middle block's self-attention: a 1x1 convolution, i.e. diffusers' <c>to_q</c>
+    /// Linear applied at every position.
+    /// </summary>
+    private readonly ConvolutionalLayer<T> _midAttnQuery;
+
+    /// <summary>
+    /// Key projection of the middle block's self-attention (diffusers <c>to_k</c>).
+    /// </summary>
+    private readonly ConvolutionalLayer<T> _midAttnKey;
+
+    /// <summary>
+    /// Value projection of the middle block's self-attention (diffusers <c>to_v</c>).
+    /// </summary>
+    private readonly ConvolutionalLayer<T> _midAttnValue;
+
+    /// <summary>
+    /// Output projection of the middle block's self-attention (diffusers <c>to_out.0</c>).
+    /// </summary>
+    private readonly ConvolutionalLayer<T> _midAttnOut;
+
+    /// <summary>
+    /// Convolution to the mean: the first <c>latentChannels</c> output channels of diffusers' <c>encoder.conv_out</c>.
     /// </summary>
     private readonly ConvolutionalLayer<T> _meanConv;
 
     /// <summary>
-    /// Convolution to project to log variance.
+    /// Convolution to the log variance: the remaining output channels of diffusers' <c>encoder.conv_out</c>.
     /// </summary>
     private readonly ConvolutionalLayer<T> _logVarConv;
 
     /// <summary>
-    /// Quant convolution for latent processing.
+    /// The 1x1 quant convolution over the concatenated mean and log variance (diffusers <c>quant_conv</c>,
+    /// <c>2 * latentChannels</c> in and out), applied before the moments are split.
     /// </summary>
     private readonly ConvolutionalLayer<T> _quantConv;
 
@@ -297,39 +331,35 @@ public partial class VAEEncoder<T> : LayerBase<T>, IShapeContract
         _midBlocks[0] = new VAEResBlock<T>(lastChannels, lastChannels, midGroups, _bottleneckSize);
         _midBlocks[1] = new VAEResBlock<T>(lastChannels, lastChannels, midGroups, _bottleneckSize);
 
+        // Single-head self-attention between the two middle ResBlocks (diffusers UNetMidBlock2D with
+        // attention_head_dim = the bottleneck width). The convolutions know their fan-in up front, so their
+        // weights exist - and can be loaded by name - before any forward pass.
+        _midAttnNorm = new GroupNormalizationLayer<T>(midGroups, lastChannels, VAEResBlock<T>.GroupNormEpsilon);
+        _midAttnQuery = CreateProjection(lastChannels, lastChannels, kernelSize: 1);
+        _midAttnKey = CreateProjection(lastChannels, lastChannels, kernelSize: 1);
+        _midAttnValue = CreateProjection(lastChannels, lastChannels, kernelSize: 1);
+        _midAttnOut = CreateProjection(lastChannels, lastChannels, kernelSize: 1);
+
         // Output normalization and projection
-        _normOut = new GroupNormalizationLayer<T>(midGroups, lastChannels);
+        _normOut = new GroupNormalizationLayer<T>(midGroups, lastChannels, VAEResBlock<T>.GroupNormEpsilon);
 
-        // Mean and log variance projections
-        _meanConv = new ConvolutionalLayer<T>(
-            outputDepth: latentChannels,
-            kernelSize: 3,
-            stride: 1,
-            padding: 1,
-            activationFunction: new IdentityActivation<T>());
+        // Mean and log variance projections (together, diffusers' encoder.conv_out)
+        _meanConv = CreateProjection(lastChannels, latentChannels, kernelSize: 3);
+        _logVarConv = CreateProjection(lastChannels, latentChannels, kernelSize: 3);
 
-        _logVarConv = new ConvolutionalLayer<T>(
-            outputDepth: latentChannels,
-            kernelSize: 3,
-            stride: 1,
-            padding: 1,
-            activationFunction: new IdentityActivation<T>());
-
-        // Quant conv for latent processing
-        _quantConv = new ConvolutionalLayer<T>(
-            outputDepth: latentChannels,
-            kernelSize: 1,
-            stride: 1,
-            padding: 0,
-            activationFunction: new IdentityActivation<T>());
-
-        // Pre-resolve mean/logvar/quant convs from the bottleneck topology so the
-        // ParameterRegistry has consistent named entries for pretrained-weight loading
-        // before any forward pass fires.
-        _meanConv.ResolveFromShape(new[] { 1, lastChannels, _bottleneckSize, _bottleneckSize });
-        _logVarConv.ResolveFromShape(new[] { 1, lastChannels, _bottleneckSize, _bottleneckSize });
-        _quantConv.ResolveFromShape(new[] { 1, latentChannels, _bottleneckSize, _bottleneckSize });
+        // Quant conv over both moments
+        _quantConv = CreateProjection(2 * latentChannels, 2 * latentChannels, kernelSize: 1);
     }
+
+    // A stride-1 "same" convolution with a bias and no activation whose input width is known up front.
+    private static ConvolutionalLayer<T> CreateProjection(int inChannels, int outChannels, int kernelSize) =>
+        ConvolutionalLayer<T>.WithInputDepth(
+            inputDepth: inChannels,
+            outputDepth: outChannels,
+            kernelSize: kernelSize,
+            stride: 1,
+            padding: kernelSize / 2,
+            activationFunction: new IdentityActivation<T>());
 
     private static int[] CalculateInputShape(int channels, int spatialSize)
     {
@@ -399,23 +429,52 @@ public partial class VAEEncoder<T> : LayerBase<T>, IShapeContract
             x = _downBlocks[i].Forward(x);
         }
 
-        // Middle blocks
+        // Middle block: ResBlock, self-attention, ResBlock
         x = _midBlocks[0].Forward(x);
+        x = MidAttention(x);
         x = _midBlocks[1].Forward(x);
 
         // Output normalization and activation
         x = _normOut.Forward(x);
         x = ApplySiLU(x);
 
-        // Project to mean and log variance
-        var mean = _meanConv.Forward(x);
-        var logVar = _logVarConv.Forward(x);
+        // encoder.conv_out: mean channels then log-variance channels
+        var moments = ConcatenateChannels(_meanConv.Forward(x), _logVarConv.Forward(x));
 
-        // Apply quant conv to mean
-        mean = _quantConv.Forward(mean);
+        // quant_conv mixes both moments before diffusers' DiagonalGaussianDistribution splits them
+        return _quantConv.Forward(moments);
+    }
 
-        // Concatenate mean and logVar along channel dimension
-        return ConcatenateChannels(mean, logVar);
+    /// <summary>
+    /// The middle block's single-head self-attention over the spatial positions, as diffusers' <c>Attention</c>
+    /// (one head of the full width, residual connection, output rescale 1): GroupNorm, then
+    /// <c>softmax(Q^T K / sqrt(C))</c> applied to V, the output projection, and the input added back.
+    /// </summary>
+    private Tensor<T> MidAttention(Tensor<T> x)
+    {
+        var shape = (int[])x._shape.Clone();
+        bool batched = shape.Length == 4;
+        int batch = batched ? shape[0] : 1;
+        int channels = batched ? shape[1] : shape[0];
+        int positions = shape[shape.Length - 2] * shape[shape.Length - 1];
+        var flat = new[] { batch, channels, positions };
+
+        var normalized = _midAttnNorm.Forward(x);
+        // [B, C, N] each.
+        var query = Engine.Reshape(_midAttnQuery.Forward(normalized), flat);
+        var key = Engine.Reshape(_midAttnKey.Forward(normalized), flat);
+        var value = Engine.Reshape(_midAttnValue.Forward(normalized), flat);
+
+        // scores[b, i, j] = q_i . k_j / sqrt(C)  ->  [B, N, N], softmax over the keys.
+        var scores = Engine.TensorMultiplyScalar(
+            Engine.BatchMatMul(Engine.TensorPermute(query, new[] { 0, 2, 1 }), key),
+            NumOps.FromDouble(1.0 / Math.Sqrt(channels)));
+        var attention = Engine.Softmax(scores, 2);
+
+        // out[b, c, i] = sum_j v[b, c, j] * attention[b, i, j]  ->  [B, C, N].
+        var attended = Engine.BatchMatMul(value, Engine.TensorPermute(attention, new[] { 0, 2, 1 }));
+        var projected = _midAttnOut.Forward(Engine.Reshape(attended, shape));
+        return Engine.TensorAdd(projected, x);
     }
 
     /// <summary>
@@ -489,10 +548,7 @@ public partial class VAEEncoder<T> : LayerBase<T>, IShapeContract
         var noise = new Tensor<T>(shape);
         var noiseSpan = noise.AsWritableSpan();
 
-        for (int i = 0; i < noiseSpan.Length; i++)
-        {
-            noiseSpan[i] = NumOps.FromDouble(rng.NextGaussian());
-        }
+        SeededNoiseTensors.WriteNextGaussian(noiseSpan, rng);
 
         return noise;
     }
@@ -584,6 +640,11 @@ public partial class VAEEncoder<T> : LayerBase<T>, IShapeContract
             block.UpdateParameters(learningRate);
         }
 
+        _midAttnNorm.UpdateParameters(learningRate);
+        _midAttnQuery.UpdateParameters(learningRate);
+        _midAttnKey.UpdateParameters(learningRate);
+        _midAttnValue.UpdateParameters(learningRate);
+        _midAttnOut.UpdateParameters(learningRate);
         _normOut.UpdateParameters(learningRate);
         _meanConv.UpdateParameters(learningRate);
         _logVarConv.UpdateParameters(learningRate);
@@ -623,6 +684,11 @@ public partial class VAEEncoder<T> : LayerBase<T>, IShapeContract
         {
             block.ResetState();
         }
+        _midAttnNorm.ResetState();
+        _midAttnQuery.ResetState();
+        _midAttnKey.ResetState();
+        _midAttnValue.ResetState();
+        _midAttnOut.ResetState();
         _normOut.ResetState();
         _meanConv.ResetState();
         _logVarConv.ResetState();
@@ -632,57 +698,60 @@ public partial class VAEEncoder<T> : LayerBase<T>, IShapeContract
     #region IWeightLoadable Implementation
 
     /// <summary>
-    /// Builds the parameter registry for named weight access.
+    /// Names each latent-diffusion (CompVis) checkpoint tensor by its diffusers equivalent; diffusers names pass
+    /// through unchanged. The default translation for <see cref="LoadWeights"/> and <see cref="ValidateWeights"/>.
+    /// </summary>
+    private static readonly WeightMapping CheckpointNames = WeightMapping.CreateStableDiffusionV1VAE();
+
+    /// <summary>
+    /// Builds the parameter registry for named weight access, under diffusers' <c>AutoencoderKL</c> state-dict names.
     /// </summary>
     private ParameterRegistry<T> BuildParameterRegistry()
     {
         var registry = new ParameterRegistry<T>();
 
-        // Register input convolution
-        registry.RegisterLayer("inputConv", _inputConv);
+        registry.RegisterLayer("encoder.conv_in", _inputConv);
 
-        // Register down blocks (use RegisterLayer since they inherit IWeightLoadable from LayerBase)
         for (int i = 0; i < _downBlocks.Length; i++)
         {
-            RegisterWeightLoadable(registry, $"down{i}", _downBlocks[i]);
+            _downBlocks[i].RegisterDiffusersParameters(registry, $"encoder.down_blocks.{i}");
         }
 
-        // Register middle blocks
-        for (int i = 0; i < _midBlocks.Length; i++)
-        {
-            RegisterWeightLoadable(registry, $"mid{i}", _midBlocks[i]);
-        }
+        _midBlocks[0].RegisterDiffusersParameters(registry, "encoder.mid_block.resnets.0");
+        _midBlocks[1].RegisterDiffusersParameters(registry, "encoder.mid_block.resnets.1");
 
-        // Register output layers
-        registry.RegisterLayer("normOut", _normOut);
-        registry.RegisterLayer("meanConv", _meanConv);
-        registry.RegisterLayer("logVarConv", _logVarConv);
-        registry.RegisterLayer("quantConv", _quantConv);
+        const string attention = "encoder.mid_block.attentions.0";
+        registry.RegisterLayer($"{attention}.group_norm", _midAttnNorm);
+        RegisterLinearProjection(registry, $"{attention}.to_q", _midAttnQuery);
+        RegisterLinearProjection(registry, $"{attention}.to_k", _midAttnKey);
+        RegisterLinearProjection(registry, $"{attention}.to_v", _midAttnValue);
+        RegisterLinearProjection(registry, $"{attention}.to_out.0", _midAttnOut);
+
+        registry.RegisterLayer("encoder.conv_norm_out", _normOut);
+
+        // diffusers' single conv_out produces [mean; logvar] (DiagonalGaussianDistribution chunks dim 1 in two):
+        // its first half of output channels is _meanConv, the second _logVarConv.
+        var convOut = new LayerBase<T>[] { _meanConv, _logVarConv };
+        registry.RegisterOutputAxisConcatenation("encoder.conv_out.weight", convOut, 0);
+        registry.RegisterOutputAxisConcatenation("encoder.conv_out.bias", convOut, 1);
+
+        registry.RegisterLayer("quant_conv", _quantConv);
 
         return registry;
     }
 
     /// <summary>
-    /// Registers all parameters from an IWeightLoadable into the registry with a prefix.
+    /// Registers a 1x1 convolution under a PyTorch Linear's names: the weight is published as [out, in] (a
+    /// latent-diffusion checkpoint's [out, in, 1, 1] is accepted as well) and the bias as [out].
     /// </summary>
-    private static void RegisterWeightLoadable(ParameterRegistry<T> registry, string prefix, IWeightLoadable<T> weightLoadable)
+    private static void RegisterLinearProjection(ParameterRegistry<T> registry, string prefix, ConvolutionalLayer<T> projection)
     {
-        foreach (var paramName in weightLoadable.GetParameterNames())
+        var own = projection.GetOwnTrainableTensorsForWeightLoading();
+        var kernel = own[0]._shape;
+        registry.RegisterLayerTensor($"{prefix}.weight", projection, 0, new[] { kernel[0], kernel[1] }, acceptTrailingUnitDims: true);
+        if (own.Count > 1)
         {
-            var fullName = $"{prefix}.{paramName}";
-            var shape = weightLoadable.GetParameterShape(paramName);
-            if (shape != null)
-            {
-                registry.Register(
-                    fullName,
-                    shape,
-                    () =>
-                    {
-                        weightLoadable.TryGetParameter(paramName, out var tensor);
-                        return tensor;
-                    },
-                    tensor => weightLoadable.SetParameter(paramName, tensor));
-            }
+            registry.RegisterLayerTensor($"{prefix}.bias", projection, 1, own[1]._shape);
         }
     }
 
@@ -723,15 +792,30 @@ public partial class VAEEncoder<T> : LayerBase<T>, IShapeContract
     public override int NamedParameterCount => GetParameterRegistry().Count;
 
     /// <inheritdoc />
+    /// <remarks>
+    /// Without a <paramref name="mapping"/>, latent-diffusion (CompVis) checkpoint names are translated to the diffusers
+    /// names this encoder registers; diffusers names are used as they are.
+    /// </remarks>
     public override WeightLoadValidation ValidateWeights(IEnumerable<string> weightNames, Func<string, string?>? mapping = null)
     {
-        return GetParameterRegistry().Validate(weightNames, mapping);
+        return GetParameterRegistry().Validate(weightNames, mapping ?? CheckpointNames.Map);
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// Without a <paramref name="mapping"/>, latent-diffusion (CompVis) checkpoint names are translated to the diffusers
+    /// names this encoder registers; diffusers names are used as they are. Tensors this encoder has no parameter for
+    /// (a full autoencoder's <c>decoder.*</c> and <c>post_quant_conv.*</c>) are skipped.
+    /// </remarks>
     public override WeightLoadResult LoadWeights(Dictionary<string, Tensor<T>> weights, Func<string, string?>? mapping = null, bool strict = false)
     {
-        return GetParameterRegistry().Load(weights, mapping, strict);
+        var result = GetParameterRegistry().Load(weights, mapping ?? CheckpointNames.Map, strict);
+        if (result.LoadedCount > 0)
+        {
+            InvalidateCompiledPlans();
+        }
+
+        return result;
     }
 
     /// <summary>

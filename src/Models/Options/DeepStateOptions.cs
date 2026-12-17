@@ -79,7 +79,6 @@ public class DeepStateOptions<T> : TimeSeriesRegressionOptions<T>
         Seed = other.Seed;
         LookbackWindow = other.LookbackWindow;
         ForecastHorizon = other.ForecastHorizon;
-        StateDimension = other.StateDimension;
         HiddenDimension = other.HiddenDimension;
         NumRnnLayers = other.NumRnnLayers;
         // Cloned, not shared: a bare assignment leaves the clone and the original writing
@@ -123,19 +122,6 @@ public class DeepStateOptions<T> : TimeSeriesRegressionOptions<T>
     public int ForecastHorizon { get; set; } = 24;
 
     /// <summary>
-    /// Gets or sets the state dimension of the state space model.
-    /// </summary>
-    /// <value>The state dimension, defaulting to 40.</value>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> The size of the hidden state vector.
-    /// Larger values can capture more complex dynamics but need more data.
-    /// Typically includes components for trend (2-4 dims) and seasonality
-    /// (2 dims per seasonal period).
-    /// </para>
-    /// </remarks>
-    public int StateDimension { get; set; } = 40;
-
-    /// <summary>
     /// Gets or sets the hidden dimension of the RNN encoder.
     /// </summary>
     /// <value>The hidden dimension, defaulting to 50.</value>
@@ -167,7 +153,8 @@ public class DeepStateOptions<T> : TimeSeriesRegressionOptions<T>
     /// - Daily data: [7, 365] for weekly and yearly cycles
     /// - Monthly data: [12] for yearly cycles
     ///
-    /// Each period adds 2 dimensions to the state for sin/cos components.
+    /// Each period adds 2 dimensions to the state: a (cos, sin) pair that rotates by 2 pi / period every step
+    /// (trigonometric seasonality). Every period must be at least 2. Only read when <see cref="UseSeasonality"/> is true.
     /// </para>
     /// </remarks>
     public int[] SeasonalPeriods { get; set; } = [24, 168];

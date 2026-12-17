@@ -56,6 +56,14 @@ public class SpeculativeDecodingRequest
     public int? EosTokenId { get; set; }
 
     /// <summary>
+    /// Gets or sets additional token IDs that also end generation, like Hugging Face
+    /// <c>generate(eos_token_id=[...])</c>: a checkpoint such as Llama 3 declares several end tokens
+    /// (<c>&lt;|end_of_text|&gt;</c> and <c>&lt;|eot_id|&gt;</c>). As with <see cref="EosTokenId"/>, the stop token
+    /// itself is not returned. <c>null</c> or empty stops on <see cref="EosTokenId"/> alone.
+    /// </summary>
+    public List<int>? StopTokenIds { get; set; }
+
+    /// <summary>
     /// Gets or sets the number of draft tokens to generate per verification step.
     /// Default is 5.
     /// </summary>
