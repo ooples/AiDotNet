@@ -3,6 +3,7 @@ using System.Linq;
 using AiDotNet.Enums;
 using AiDotNet.Finance.Forecasting.Foundation;
 using AiDotNet.Finance.Forecasting.Neural;
+using AiDotNet.Finance.Forecasting.Transformers;
 using AiDotNet.Finance.Probabilistic;
 using AiDotNet.Finance.Risk;
 using AiDotNet.Finance.Trading.Agents;
@@ -274,5 +275,44 @@ public sealed class FinanceRoundTwoRegressionTests
         Assert.Equal(forward.Length, reversed.Length);
         double maxChange = forward.Zip(reversed, (a, b) => Math.Abs(a - b)).Max();
         Assert.True(maxChange > 1e-6, $"reversing the history changed the forecast by only {maxChange}.");
+    }
+
+    private static Tensor<double> Variables(int batch, double scaleVariable3)
+    {
+        var x = new Tensor<double>(new[] { batch, 96, 7 });
+        for (int b = 0; b < batch; b++)
+            for (int i = 0; i < 96; i++)
+                for (int v = 0; v < 7; v++)
+                {
+                    double value = Math.Sin(0.05 * i) * (1 + v) + v;
+                    if (v == 3) value *= scaleVariable3;
+                    x[b, i, v] = b == 0 ? value : 100 * value + 50;
+                }
+
+        return x;
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void NonStationaryTransformer_stationarizes_each_row_and_variable_and_forecasts_every_row()
+    {
+        // #2999 item 3: statistics were pooled over the batch and the variables, and a batch of 2 returned one row.
+        var model = new NonStationaryTransformer<double>(Arch(7, 7),
+            new NonStationaryTransformerOptions<double> { Seed = 42, Dropout = 0.0 });
+        var single = model.Forecast(Variables(1, 1.0));
+        Assert.Equal(new[] { 1, 24, 7 }, single.Shape.ToArray());
+
+        var scaled = model.Forecast(Variables(1, 1000.0));
+        for (int h = 0; h < 24; h++)
+        {
+            // Variable 0's input is unchanged; only the mixing through attention may move it, not variable 3's scale.
+            Assert.Equal(single[0, h, 0], scaled[0, h, 0], 6);
+        }
+
+        var both = model.Forecast(Variables(2, 1.0));
+        Assert.Equal(new[] { 2, 24, 7 }, both.Shape.ToArray());
+        for (int h = 0; h < 24; h++)
+            for (int v = 0; v < 7; v++)
+                Assert.Equal(single[0, h, v], both[0, h, v], 9);
     }
 }
