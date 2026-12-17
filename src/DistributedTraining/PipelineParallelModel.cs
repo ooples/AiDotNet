@@ -771,11 +771,7 @@ public partial class PipelineParallelModel<T, TInput, TOutput> : ShardedModelBas
         // Apply accumulated gradients averaged across micro-batches
         if (accumulatedGradients is not null)
         {
-            T microBatchCount = NumOps.FromDouble(_microBatchCount);
-            for (int i = 0; i < accumulatedGradients.Length; i++)
-            {
-                accumulatedGradients[i] = NumOps.Divide(accumulatedGradients[i], microBatchCount);
-            }
+            DistributedVectorMath.DivideInPlace<T>(accumulatedGradients.AsWritableSpan(), _microBatchCount);
 
             // ZeRO Stage-2 offload for the accumulated gradient — bring the
             // micro-batch-averaged grads to CPU and drop the GPU cache
@@ -1248,10 +1244,8 @@ public partial class PipelineParallelModel<T, TInput, TOutput> : ShardedModelBas
         Vector<T> nextStageGradients = Config.CommunicationBackend.Receive(
             sourceRank, gradientVector.Length, tag: tag);
 
-        for (int i = 0; i < gradientVector.Length; i++)
-        {
-            gradientVector[i] = NumOps.Add(gradientVector[i], nextStageGradients[i]);
-        }
+        // gradientVector += downstream gradients, as one engine add written back in place.
+        DistributedVectorMath.CopyInto(gradientVector, AiDotNetEngine.Current.Add(gradientVector, nextStageGradients));
     }
 
     /// <summary>
@@ -1288,12 +1282,7 @@ public partial class PipelineParallelModel<T, TInput, TOutput> : ShardedModelBas
         if (accumulated is null)
         {
             // Clone to avoid mutating the original
-            var copy = new T[newGradients.Length];
-            for (int i = 0; i < newGradients.Length; i++)
-            {
-                copy[i] = newGradients[i];
-            }
-            return new Vector<T>(copy);
+            return new Vector<T>(newGradients.AsSpan().ToArray());
         }
 
         if (accumulated.Length != newGradients.Length)
@@ -1303,10 +1292,7 @@ public partial class PipelineParallelModel<T, TInput, TOutput> : ShardedModelBas
                 $"but new gradients have {newGradients.Length} elements.");
         }
 
-        for (int i = 0; i < accumulated.Length; i++)
-        {
-            accumulated[i] = NumOps.Add(accumulated[i], newGradients[i]);
-        }
+        DistributedVectorMath.CopyInto(accumulated, AiDotNetEngine.Current.Add(accumulated, newGradients));
 
         return accumulated;
     }

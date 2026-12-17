@@ -88,12 +88,14 @@ public sealed partial class ColumnParallelLinear<T> : LayerBase<T>, IShapeContra
         // Glorot on the FULL fan-in/fan-out so the sharded init matches the unsharded model's scale.
         double scale = System.Math.Sqrt(2.0 / (_inputSize + _fullOutputSize));
         var rng = AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom();
-        for (int o = 0; o < _localOutputSize; o++)
-        {
-            for (int i = 0; i < _inputSize; i++)
-                _weightShard[o, i] = NumOps.FromDouble((rng.NextDouble() * 2 - 1) * scale);
-            _biasShard[o] = NumOps.Zero;
-        }
+        // Drawn row by row, in the same order as before, and converted in one pass.
+        var draws = new double[_localOutputSize * _inputSize];
+        for (int k = 0; k < draws.Length; k++)
+            draws[k] = (rng.NextDouble() * 2 - 1) * scale;
+        ConversionsHelper.FromDoubles<T>(draws, _weightShard.AsWritableSpan());
+        _biasShard.AsWritableSpan().Fill(NumOps.Zero);
+        Engine.InvalidatePersistentTensor(_weightShard);
+        Engine.InvalidatePersistentTensor(_biasShard);
     }
 
     /// <inheritdoc />
@@ -147,13 +149,12 @@ public sealed partial class ColumnParallelLinear<T> : LayerBase<T>, IShapeContra
     /// build a parallel layer from an unsharded reference in equivalence tests.</summary>
     public void SetFromFullWeights(Tensor<T> fullWeight, Tensor<T> fullBias)
     {
+        // This rank's output rows are one contiguous block of the row-major [fullOut, in] weight.
         int start = ShardStart();
-        for (int o = 0; o < _localOutputSize; o++)
-        {
-            for (int i = 0; i < _inputSize; i++)
-                _weightShard[o, i] = fullWeight[start + o, i];
-            _biasShard[o] = fullBias[start + o];
-        }
+        fullWeight.ToArray().AsSpan(start * _inputSize, _localOutputSize * _inputSize).CopyTo(_weightShard.AsWritableSpan());
+        fullBias.ToArray().AsSpan(start, _localOutputSize).CopyTo(_biasShard.AsWritableSpan());
+        Engine.InvalidatePersistentTensor(_weightShard);
+        Engine.InvalidatePersistentTensor(_biasShard);
     }
 
     // Tape-native layer: the collected trainable shards (GetTrainableParameters) are updated by the

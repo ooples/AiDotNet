@@ -105,12 +105,14 @@ public sealed partial class RowParallelLinear<T> : LayerBase<T>, IShapeContract
     {
         double scale = System.Math.Sqrt(2.0 / (_fullInputSize + _outputSize));
         var rng = AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom();
-        for (int o = 0; o < _outputSize; o++)
-        {
-            for (int i = 0; i < _localInputSize; i++)
-                _weightShard[o, i] = NumOps.FromDouble((rng.NextDouble() * 2 - 1) * scale);
-            _bias[o] = NumOps.Zero;
-        }
+        // Drawn row by row, in the same order as before, and converted in one pass.
+        var draws = new double[_outputSize * _localInputSize];
+        for (int k = 0; k < draws.Length; k++)
+            draws[k] = (rng.NextDouble() * 2 - 1) * scale;
+        ConversionsHelper.FromDoubles<T>(draws, _weightShard.AsWritableSpan());
+        _bias.AsWritableSpan().Fill(NumOps.Zero);
+        Engine.InvalidatePersistentTensor(_weightShard);
+        Engine.InvalidatePersistentTensor(_bias);
     }
 
     /// <inheritdoc />
@@ -129,13 +131,16 @@ public sealed partial class RowParallelLinear<T> : LayerBase<T>, IShapeContract
     /// is replicated. Used to build a parallel layer from an unsharded reference in equivalence tests.</summary>
     public void SetFromFullWeights(Tensor<T> fullWeight, Tensor<T> fullBias)
     {
+        // Each output row contributes this rank's contiguous input-column block.
         int start = ShardStart();
+        var full = fullWeight.ToArray();
+        int fullInput = fullWeight.Shape[1];
+        var shard = _weightShard.AsWritableSpan();
         for (int o = 0; o < _outputSize; o++)
-        {
-            for (int i = 0; i < _localInputSize; i++)
-                _weightShard[o, i] = fullWeight[o, start + i];
-            _bias[o] = fullBias[o];
-        }
+            full.AsSpan(o * fullInput + start, _localInputSize).CopyTo(shard.Slice(o * _localInputSize, _localInputSize));
+        fullBias.ToArray().AsSpan(0, _outputSize).CopyTo(_bias.AsWritableSpan());
+        Engine.InvalidatePersistentTensor(_weightShard);
+        Engine.InvalidatePersistentTensor(_bias);
     }
 
     /// <inheritdoc />
