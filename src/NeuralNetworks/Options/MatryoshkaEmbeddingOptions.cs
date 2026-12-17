@@ -67,7 +67,7 @@ public class MatryoshkaEmbeddingOptions : TransformerEmbeddingOptions
     /// <remarks>
     /// The encoder runs at this width and a linear layer projects its output to
     /// <see cref="EmbeddingModelOptions.EmbeddingDimension"/>, the widest nested embedding. It must be a multiple of
-    /// <see cref="TransformerEmbeddingOptions.NumHeads"/>. (The encoder used to be 768 wide whatever the options said.)
+    /// <see cref="EmbeddingModelOptions.NumHeads"/>. (The encoder used to be 768 wide whatever the options said.)
     /// </remarks>
     public int HiddenDimension { get; set; } = 768;
 

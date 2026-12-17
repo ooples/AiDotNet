@@ -11473,6 +11473,17 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     private protected virtual Tensor<T> AdaptTrainingOutput(Tensor<T> input, Tensor<T> output) => output;
 
     /// <summary>
+    /// <see cref="ForwardForTraining"/> followed by <see cref="AdaptTrainingOutput"/>, for the forwards that do not go
+    /// through <see cref="GuardedTrainingForward"/> (objective evaluation, detached and frozen forwards), so they see
+    /// the same output the differentiated objective does.
+    /// </summary>
+    private Tensor<T> AdaptedTrainingForward(Tensor<T> input)
+    {
+        var output = ForwardForTraining(input);
+        return AdaptsTrainingOutput ? AdaptTrainingOutput(input, output) : output;
+    }
+
+    /// <summary>
     /// Puts the model back in training mode and builds the error refusing a training step that switched it to
     /// evaluation mode.
     /// </summary>
@@ -21137,7 +21148,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             using var arena = lazyForward ? null : AiDotNet.Tensors.Helpers.TensorArena.Create(poolWhenNested: true);
             Tensor<T> produced;
             using (new NoGradScope<T>())
-                produced = ForwardForTraining(input);
+                produced = AdaptedTrainingForward(input);
             if (consume is not null)
             {
                 consume(produced);
@@ -21245,7 +21256,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         SetTrainingMode(false);
         try
         {
-            return ForwardForTraining(input);
+            return AdaptedTrainingForward(input);
         }
         finally
         {
@@ -21737,6 +21748,18 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     {
         _baseTrainOptimizer ??= optimizer;
     }
+
+    /// <summary>
+    /// The optimizer the next tape training step will use when the model's Train override passes its own
+    /// (<see cref="TrainingOptimizer"/>): the same precedence as the training step itself, so a caller that adjusts
+    /// the step's optimizer (for example its learning rate) adjusts the one that actually steps. An external step
+    /// optimizer wins, then an explicitly configured one, then the model's own, then any adopted default.
+    /// </summary>
+    internal IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? ActiveStepOptimizer =>
+        _externalStepOptimizer
+        ?? (_baseTrainOptimizerExplicitlyConfigured && _baseTrainOptimizer is not null
+            ? _baseTrainOptimizer
+            : TrainingOptimizer ?? _baseTrainOptimizer);
 
     protected virtual IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> GetOrCreateBaseOptimizer()
     {
@@ -27250,9 +27273,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         var trainingInput = ForwardForTrainingOwnsPublicInputPreparation()
             ? pair.Input
             : PrepareInputForTraining(pair.Input);
-        // The objective the trainer differentiates scores the adapted output (GuardedTrainingForward); evaluate the same.
-        var rawPrediction = ForwardForTraining(trainingInput);
-        var prediction = AdaptsTrainingOutput ? AdaptTrainingOutput(trainingInput, rawPrediction) : rawPrediction;
+        var prediction = AdaptedTrainingForward(trainingInput);
         var objective = ComputeObjectiveFromPrediction(pair.Input, prediction, pairedTarget, lossFunction);
         return objective.Length > 0 ? objective[0] : NumOps.Zero;
     }

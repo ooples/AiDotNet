@@ -1,4 +1,5 @@
 using System.Reflection;
+using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.NeuralNetworks.Tabular;
 using AiDotNet.Tensors.LinearAlgebra;
