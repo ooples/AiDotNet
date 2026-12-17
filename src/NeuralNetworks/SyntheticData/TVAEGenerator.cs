@@ -710,10 +710,11 @@ public partial class TVAEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, 
 
     /// <summary>
     /// Computes the tape-connected negative ELBO: per-column reconstruction loss
-    /// (tanh + MSE for the continuous normalized value, softmax + cross-entropy
-    /// for mode indicators and categorical one-hots — the CTGAN/TVAE loss of Xu
-    /// et al. 2019) scaled by <see cref="TVAEOptions{T}.LossWeight"/>, plus the
-    /// standard Gaussian KL divergence to the N(0,I) prior.
+    /// (a Gaussian with the learned sigma for the continuous normalized value,
+    /// softmax + cross-entropy for mode indicators and categorical one-hots — the
+    /// CTGAN/TVAE loss of Xu et al. 2019) scaled by
+    /// <see cref="TVAEOptions{T}.LossWeight"/> (ctgan's loss_factor, 2 by default),
+    /// plus the standard Gaussian KL divergence to the N(0,I) prior, averaged over the batch.
     /// </summary>
     private Tensor<T> ComputeElboLossTape(Tensor<T> rawOutput, Tensor<T> target, Tensor<T> mean, Tensor<T> logVar)
     {

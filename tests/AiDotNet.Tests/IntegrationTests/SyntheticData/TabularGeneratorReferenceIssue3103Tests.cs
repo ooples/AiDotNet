@@ -171,13 +171,18 @@ public class TabularGeneratorReferenceIssue3103Tests
     }
 
     [Fact]
+    public void TvaeLossWeight_DefaultsToCtgansLossFactor()
+        => Assert.Equal(2.0, new TVAEOptions<double>().LossWeight);
+
+    [Fact]
     public void TvaeLoss_MatchesCtgan_OnABatch()
     {
+        // Default options: LossWeight is ctgan's loss_factor 2.
         var (m, cols) = TwoCategoricalColumns();
         var g = new TVAEGenerator<double>(Architecture(), new TVAEOptions<double>
         {
             Seed = 1, LatentDimension = 3, EncoderDimensions = new[] { 4 }, DecoderDimensions = new[] { 4 },
-            BatchSize = 10, LossWeight = 2,
+            BatchSize = 10,
         });
         g.Fit(m, cols, 1);
 
