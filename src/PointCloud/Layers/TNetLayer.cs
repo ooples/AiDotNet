@@ -142,7 +142,7 @@ public partial class TNetLayer<T> : LayerBase<T>, IShapeContract
         // initialised regressor instead started the 3x3 input transform near
         // [[2.39, 2.23, 0.10], [3.20, 0.87, 0.70], [-0.17, 0.78, 1.46]] - a random shear of the cloud.
         int outputDim = _transformDim * _transformDim;
-        _fcLayers.Add(new DenseLayer<T>(outputDim, new IdentityActivation<T>(),
+        _fcLayers.Add(new DenseLayer<T>(outputDim, (IActivationFunction<T>)new IdentityActivation<T>(),
             new AiDotNet.Initialization.ZeroInitializationStrategy<T>()));
 
         Parameters = GetParameters();

@@ -39,7 +39,7 @@ namespace AiDotNet.ComputerVision.Detection.Necks;
     "https://arxiv.org/abs/1911.09070",
     Year = 2020,
     Authors = "Mingxing Tan, Ruoming Pang, Quoc V. Le")]
-public class BiFPN<T> : NeckBase<T>
+public partial class BiFPN<T> : NeckBase<T>
 {
 
     /// <inheritdoc />

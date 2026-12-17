@@ -190,16 +190,16 @@ public partial class YOLOSeg<T> : InstanceSegmenterBase<T>
         double threshold = NumOps.ToDouble(Options.ConfidenceThreshold);
         if (decoded.Count > 0)
         {
-            var (boxes, scores, classIds) = decoded[0];
-            var typedBoxes = new T[boxes.Length];
-            NumOps.FromFloatSpan(boxes, typedBoxes);
-            for (int k = 0; k < scores.Length; k++)
+            var (decodedBoxes, decodedScores, classIds) = decoded[0];
+            var typedBoxes = new T[decodedBoxes.Length];
+            NumOps.FromFloatSpan(decodedBoxes, typedBoxes);
+            for (int k = 0; k < decodedScores.Length; k++)
             {
-                if (scores[k] < threshold) continue;
+                if (decodedScores[k] < threshold) continue;
                 var box = new BoundingBox<T>(
                     typedBoxes[4 * k], typedBoxes[4 * k + 1], typedBoxes[4 * k + 2], typedBoxes[4 * k + 3],
                     BoundingBoxFormat.XYXY);
-                allBoxes.Add((box, scores[k], classIds[k]));
+                allBoxes.Add((box, decodedScores[k], classIds[k]));
             }
         }
 
