@@ -694,11 +694,14 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>
     #region Base Class Abstract Methods
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// Routes the clip through the same flow-guided per-frame graph as the list overload (frames <c>[N, C, H, W]</c>,
+    /// masks <c>[N, 1, H, W]</c>), so unmasked pixels pass through and neighbors are propagated. The generic
+    /// sequential <c>Forward</c> over the concatenated frames and masks was not the model's graph and rejected the
+    /// documented mask shape.
+    /// </remarks>
     public override Tensor<T> Inpaint(Tensor<T> frames, Tensor<T> masks)
-    {
-        var stacked = ConcatenateFeatures(frames, masks);
-        return BlendKnownPixels(frames, masks, Forward(stacked));
-    }
+        => InpaintClipThroughFrameList(frames, masks, Inpaint);
 
     internal Tensor<T> BlendKnownPixels(Tensor<T> frames, Tensor<T> masks, Tensor<T> prediction)
     {

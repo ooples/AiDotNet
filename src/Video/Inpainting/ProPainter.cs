@@ -434,13 +434,19 @@ public partial class ProPainter<T> : VideoInpaintingBase<T>
         var flowForward = CompleteFlow(frame, nextFrame, mask);
         var flowBackward = CompleteFlow(frame, prevFrame, mask);
 
-        // Step 2: Propagate features from neighboring frames
+        // Step 2: Flow-guided pixel propagation (ProPainter's dual-domain propagation, image side): a hole pixel
+        // takes the backward-warped previous frame where that sample is known, else the forward-warped next frame
+        // where that one is known. Pixels neither neighbor can fill stay in the mask for the transformer to
+        // hallucinate. The warped neighbors used to be computed and then discarded.
         var warpedPrev = WarpImage(prevFrame, flowBackward);
         var warpedNext = WarpImage(nextFrame, flowForward);
+        var (propagated, remainingMask) = PropagateFromNeighbors(
+            frame, mask, warpedPrev, WarpImage(KnownPlane(prevMask, prevFrame), flowBackward),
+            warpedNext, WarpImage(KnownPlane(nextMask, nextFrame), flowForward));
 
-        // Step 3: Encode current frame with mask
-        var maskedFrame = ApplyMask(frame, mask);
-        var encodedInput = ConcatenateChannelsDim1(maskedFrame, SingleChannelMask(mask));
+        // Step 3: Encode the propagated frame with the remaining hole mask
+        var maskedFrame = ApplyMask(propagated, remainingMask);
+        var encodedInput = ConcatenateChannelsDim1(maskedFrame, SingleChannelMask(remainingMask));
 
         var imageFeatures = encodedInput;
         foreach (var encoder in _imageEncoder)
@@ -486,11 +492,56 @@ public partial class ProPainter<T> : VideoInpaintingBase<T>
         }
 
         var outputConv = _outputConv ?? throw new InvalidOperationException("Output convolution has not been initialized.");
-        var output = outputConv.Forward(decoded);
+        var output = ResizeTo(outputConv.Forward(decoded), frame.Shape[2], frame.Shape[3]);
 
-        // Step 6: Blend original and inpainted regions using mask
-        return BlendWithMask(frame, output, mask);
+        // Step 6: known pixels pass through, propagated pixels keep their neighbor values, and only the
+        // remaining holes come from the network.
+        return BlendWithMask(propagated, output, remainingMask);
     }
+
+    /// <summary>
+    /// Fills hole pixels from flow-warped neighbors. <paramref name="prevKnown"/> / <paramref name="nextKnown"/> are
+    /// the neighbors' known-pixel planes <c>1 - mask</c> warped with the same flow (zero padding), so a sample is
+    /// usable when its warped known value exceeds 0.5: inside the frame and not inside the neighbor's own hole.
+    /// Returns the propagated frame and the remaining hole mask <c>[B, 1, H, W]</c>.
+    /// </summary>
+    internal (Tensor<T> Frame, Tensor<T> Mask) PropagateFromNeighbors(
+        Tensor<T> frame, Tensor<T> mask,
+        Tensor<T> warpedPrev, Tensor<T> prevKnown,
+        Tensor<T> warpedNext, Tensor<T> nextKnown)
+    {
+        int batch = frame.Shape[0], channels = frame.Shape[1], height = frame.Shape[2], width = frame.Shape[3];
+        var half = NumOps.FromDouble(0.5);
+        var hole = Engine.TensorGreaterThan(MaskPlane(mask, batch, 1, height, width), half);
+        var prevValid = Engine.TensorGreaterThan(MaskPlane(prevKnown, batch, 1, height, width), half);
+        var nextValid = Engine.TensorGreaterThan(MaskPlane(nextKnown, batch, 1, height, width), half);
+        var ones = Engine.TensorOnesLike(Engine.TensorNarrow(frame, 1, 0, 1));
+        var zeros = Engine.TensorZerosLike(ones);
+
+        var fromPrev = Engine.TensorWhere(hole, Engine.TensorWhere(prevValid, ones, zeros), zeros);
+        var fromNext = Engine.TensorWhere(hole,
+            Engine.TensorWhere(prevValid, zeros, Engine.TensorWhere(nextValid, ones, zeros)), zeros);
+        var remaining = Engine.TensorWhere(hole,
+            Engine.TensorWhere(prevValid, zeros, Engine.TensorWhere(nextValid, zeros, ones)), zeros);
+
+        Tensor<T> Wide(Tensor<T> plane) => Engine.TensorBroadcastTo(plane, new[] { batch, channels, height, width });
+        var usePrev = Engine.TensorGreaterThan(Wide(fromPrev), half);
+        var useNext = Engine.TensorGreaterThan(Wide(fromNext), half);
+        var propagated = Engine.TensorWhere(usePrev, warpedPrev, Engine.TensorWhere(useNext, warpedNext, frame));
+        return (propagated, remaining);
+    }
+
+    /// <summary>The known-pixel plane <c>1 - mask</c> of a neighbor, <c>[B, 1, H, W]</c>.</summary>
+    private Tensor<T> KnownPlane(Tensor<T> mask, Tensor<T> frame)
+    {
+        var plane = MaskPlane(mask, frame.Shape[0], 1, frame.Shape[2], frame.Shape[3]);
+        return Engine.TensorSubtract(Engine.TensorOnesLike(plane), plane);
+    }
+
+    private Tensor<T> ResizeTo(Tensor<T> x, int height, int width)
+        => x.Shape[2] == height && x.Shape[3] == width
+            ? x
+            : Engine.Interpolate(x, [height, width], InterpolateMode.Bilinear, false);
 
     private Tensor<T> CompleteFlow(Tensor<T> src, Tensor<T> dst, Tensor<T> mask)
     {
@@ -549,8 +600,18 @@ public partial class ProPainter<T> : VideoInpaintingBase<T>
             }
         }
 
-        // Resize to full resolution
-        return BilinearUpsample(features, 8);
+        // The decoder already upsampled back to the frame size; only a frame whose size is not a multiple of 8
+        // needs a final resize (the flow is in pixels, so its components scale with the size change). The old
+        // unconditional 8x upsample made the flow 8x the frame and the warp threw.
+        if (features.Shape[2] == height && features.Shape[3] == width)
+            return features;
+        var resized = ResizeTo(features, height, width);
+        var scale = new Tensor<T>(new[] { 1, 2, 1, 1 }, new Vector<T>(new[]
+        {
+            NumOps.FromDouble((double)width / features.Shape[3]),
+            NumOps.FromDouble((double)height / features.Shape[2])
+        }));
+        return Engine.TensorMultiply(resized, Engine.TensorBroadcastTo(scale, resized._shape));
     }
 
     /// <summary>
@@ -803,11 +864,13 @@ public partial class ProPainter<T> : VideoInpaintingBase<T>
     #region Base Class Abstract Methods
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// Routes the clip (frames <c>[N, C, H, W]</c>, masks <c>[N, 1, H, W]</c>) through the same flow-guided per-frame
+    /// graph as the list overload and returns <c>[N, C, H, W]</c>. It used to run the generic sequential
+    /// <c>Forward</c> over the concatenated frames and masks and returned a <c>[3, 3, 1, 1]</c> tensor.
+    /// </remarks>
     public override Tensor<T> Inpaint(Tensor<T> frames, Tensor<T> masks)
-    {
-        var stacked = ConcatenateFeatures(frames, masks);
-        return Forward(stacked);
-    }
+        => InpaintClipThroughFrameList(frames, masks, Inpaint);
 
     /// <inheritdoc/>
     protected override Tensor<T> PreprocessFrames(Tensor<T> rawFrames)
