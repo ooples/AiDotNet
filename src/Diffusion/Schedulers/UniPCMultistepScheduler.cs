@@ -86,6 +86,7 @@ public sealed class UniPCMultistepScheduler<T> : NoiseSchedulerBase<T>, INoiseSc
     }
 
     /// <inheritdoc />
+    [AiDotNet.Attributes.ScalarKernel("N scalar noise levels per SetTimesteps in double precision")]
     public override void SetTimesteps(int inferenceSteps)
     {
         base.SetTimesteps(inferenceSteps);
@@ -214,6 +215,7 @@ public sealed class UniPCMultistepScheduler<T> : NoiseSchedulerBase<T>, INoiseSc
         return (hPhi1, bh, b);
     }
 
+    [AiDotNet.Attributes.ScalarKernel("per history term (at most solverOrder) scalar coefficients; the sample math is engine ops")]
     private Vector<T> Predictor(Vector<T> x, int order)
     {
         double sigmaT = _sigmas[_stepIndex + 1], sigmaS0 = _sigmas[_stepIndex];
@@ -245,6 +247,7 @@ public sealed class UniPCMultistepScheduler<T> : NoiseSchedulerBase<T>, INoiseSc
         return xt;
     }
 
+    [AiDotNet.Attributes.ScalarKernel("per history term (at most solverOrder) scalar coefficients; the sample math is engine ops")]
     private Vector<T> Corrector(Vector<T> modelT, Vector<T> lastSample, Vector<T> thisSample, int order)
     {
         _ = thisSample;
@@ -274,6 +277,7 @@ public sealed class UniPCMultistepScheduler<T> : NoiseSchedulerBase<T>, INoiseSc
         return Engine.Subtract(xt, Engine.Multiply(correction, NumOps.FromDouble(alphaT * bh)));
     }
 
+    [AiDotNet.Attributes.ScalarKernel("one scalar weight per history term; the sums are engine ops")]
     private Vector<T> WeightedSum(double[] weights, List<Vector<T>> terms)
     {
         var sum = Engine.Multiply(terms[0], NumOps.FromDouble(weights[0]));

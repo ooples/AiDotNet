@@ -146,6 +146,7 @@ public abstract class NoiseSchedulerBase<T> : INoiseScheduler<T>
     /// The SNR shift (CogVideoX's <c>snr_shift_scale</c>) and then the zero-terminal-SNR rescale (Lin et al. 2024,
     /// Algorithm 1) on alpha_cumprod; alphas and betas are re-derived so every table stays consistent.
     /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("one pass over the T training-step schedule in double precision at construction, as diffusers computes it")]
     private void ApplyNoiseScheduleModifiers()
     {
         double scale = Config.SnrShiftScale;
@@ -459,6 +460,7 @@ public abstract class NoiseSchedulerBase<T> : INoiseScheduler<T>
     /// <c>((1 - alphas_cumprod) / alphas_cumprod) ** 0.5</c> schedule with a trailing 0).
     /// </summary>
     /// <returns>A vector of length <c>Timesteps.Length + 1</c>.</returns>
+    [AiDotNet.Attributes.ScalarKernel("per inference step (N scalars) interpolation of the noise level, once per SetTimesteps")]
     private protected Vector<T> ComputeTimestepSigmas()
     {
         var timesteps = Timesteps;
