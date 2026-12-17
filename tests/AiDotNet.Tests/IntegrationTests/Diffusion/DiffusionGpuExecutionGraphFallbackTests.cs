@@ -514,7 +514,7 @@ public class DiffusionGpuExecutionGraphFallbackTests
             // (the FP32-island convert-at-gap paths) on top of the ResBlock FP16 core, still tiny (fast).
             var tiny = new AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<float>(
                 inputChannels: 3, outputChannels: 3, baseChannels: 16, channelMultipliers: new[] { 1, 2 },
-                numResBlocks: 1, attentionResolutions: new[] { 8 }, contextDim: 32, numHeads: 4, inputHeight: 16, seed: 42);
+                numResBlocks: 1, attentionResolutions: new[] { 2 }, contextDim: 32, numHeads: 4, inputHeight: 16, seed: 42);
             var model = new DDPMModel<float>(unet: tiny, channels: 3, imageSize: 16, seed: 42);
             AiDotNet.Tensors.Engines.DirectGpuTensorEngine.Fp16ConvOverride = false;
             AiDotNet.Tensors.Engines.DirectGpuTensorEngine.Fp16ActOverride = false;

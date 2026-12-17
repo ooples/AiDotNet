@@ -650,7 +650,7 @@ public partial class StableAudioModel<T> : AudioNeuralNetworkBase<T>, IAudioGene
             }
 
             // Euler step (Stable Audio uses Euler sampler)
-            currentLatents = EulerStep(currentLatents, noisePred, t, numSteps);
+            currentLatents = EulerStep(Engine, currentLatents, noisePred, t, numSteps);
         }
 
         return currentLatents;
@@ -978,17 +978,20 @@ public partial class StableAudioModel<T> : AudioNeuralNetworkBase<T>, IAudioGene
     }
 
     /// <summary>
-    /// Performs an Euler denoising step.
+    /// Performs an Euler denoising step from sigma <paramref name="timestep"/> to the next sigma, one step lower.
     /// </summary>
-    private Tensor<T> EulerStep(Tensor<T> latents, Tensor<T> noisePred, double timestep, int numSteps)
+    /// <remarks>
+    /// The sampler integrates the probability-flow ODE dx/dsigma = pred over sigmas t_i = 1 - i/N: x + (sigma_next -
+    /// sigma) pred, the k-diffusion Euler step for an eps prediction (d = eps) and diffusers'
+    /// FlowMatchEulerDiscreteScheduler.step for a velocity. The step used to be multiplied by sigma a second time,
+    /// which shrank every step and removed only about half of the predicted noise over the whole schedule.
+    /// </remarks>
+    internal static Tensor<T> EulerStep(IEngine engine, Tensor<T> latents, Tensor<T> noisePred, double timestep, int numSteps)
     {
-        // Euler integration: x_{t-1} = x_t + sigma_t * noise_pred * dt
-        double sigma = timestep; // sigma schedule proportional to timestep
-        double dt = 1.0 / numSteps;
-
-        // Euler step: x_{t-dt} = x_t - sigma * noise * dt
-        var noise = noisePred.Reshape(latents._shape);
-        return Engine.TensorSubtract(latents, Engine.TensorMultiplyScalar(noise, NumOps.FromDouble(sigma * dt)));
+        double sigmaNext = Math.Max(0.0, timestep - 1.0 / numSteps);
+        var prediction = noisePred.Reshape(latents._shape);
+        var numOps = MathHelper.GetNumericOperations<T>();
+        return engine.TensorAdd(latents, engine.TensorMultiplyScalar(prediction, numOps.FromDouble(sigmaNext - timestep)));
     }
 
     #endregion
