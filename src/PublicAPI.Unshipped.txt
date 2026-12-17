@@ -28745,3 +28745,9 @@ AiDotNet.NeuralNetworks.Layers.SSM.HybridBlockScheduler<T>.CarriesStateAcrossCal
 *REMOVED*override AiDotNet.NeuralNetworks.Layers.TabNetEncoderLayer<T>.SetTrainableParameters(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> void
 *REMOVED*override AiDotNet.NeuralNetworks.Layers.TabNetEncoderLayer<T>.ZeroGrad() -> void
 *REMOVED*virtual AiDotNet.NeuralNetworks.Layers.TabNetEncoderLayer<T>.GetParameterRoles() -> System.Collections.Generic.Dictionary<string!, string!>!
+*REMOVED*AiDotNet.MetaLearning.Options.ContextMetaRLOptions<T, TInput, TOutput>.NumAttentionHeads.get -> int
+*REMOVED*AiDotNet.MetaLearning.Options.ContextMetaRLOptions<T, TInput, TOutput>.NumAttentionHeads.set -> void
+*REMOVED*AiDotNet.MetaLearning.Options.ContextMetaRLOptions<T, TInput, TOutput>.ModulationStrength.get -> double
+*REMOVED*AiDotNet.MetaLearning.Options.ContextMetaRLOptions<T, TInput, TOutput>.ModulationStrength.set -> void
+*REMOVED*AiDotNet.MetaLearning.Options.ContextMetaRLOptions<T, TInput, TOutput>.AttentionTemperature.get -> double
+*REMOVED*AiDotNet.MetaLearning.Options.ContextMetaRLOptions<T, TInput, TOutput>.AttentionTemperature.set -> void
