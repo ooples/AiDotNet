@@ -137,6 +137,7 @@ public partial class SetFeatAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, T
             int crossParams = dim * dim * 3 + dim * dim + dim * 2;
             _crossAttentionParams = new Vector<T>(crossParams);
             _crossAttentionParams = UniformSymmetricVector(_crossAttentionParams.Length, scale);
+        }
     }
 
     /// <summary>

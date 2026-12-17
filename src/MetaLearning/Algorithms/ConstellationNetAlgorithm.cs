@@ -152,6 +152,7 @@ public partial class ConstellationNetAlgorithm<T, TInput, TOutput> : MetaLearner
         double scale = Math.Sqrt(2.0 / partDim);
         _partDetectorParams = UniformSymmetricVector(_partDetectorParams.Length, scale);
         _relationParams = UniformSymmetricVector(_relationParams.Length, scale);
+    }
 
     /// <summary>
     /// Trains the embedding network through the algorithm's head: each episode's queries are scored against its
