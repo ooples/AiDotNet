@@ -720,8 +720,9 @@ internal sealed class SparkBiCodec<T>
     public Tensor<T> Decode(Tensor<T> semanticTokens, Tensor<T> globalTokens)
     {
         int[,] codes = new int[1, semanticTokens.Length];
+        var tokenValues = ConversionsHelper.ToDoubles<T>(semanticTokens.ToArray());
         for (int i = 0; i < semanticTokens.Length; i++)
-            codes[0, i] = MathPolyfill.Clamp((int)Math.Round(MathHelper.GetNumericOperations<T>().ToDouble(semanticTokens[i])), 0,
+            codes[0, i] = MathPolyfill.Clamp((int)Math.Round(tokenValues[i]), 0,
                 _options.CodebookSize - 1);
         var quantized = _semanticQuantizer.Decode(codes);
         var dVector = _speaker.Decode(globalTokens);

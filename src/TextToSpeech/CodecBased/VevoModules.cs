@@ -222,9 +222,9 @@ internal sealed class VevoAutoregressive<T>
         while (ids.Count < decoding.MaxLength)
         {
             int vocabulary = logits!.Shape[2];
-            var scores = new double[vocabulary];
+            var scores = ConversionsHelper.ToDoubles<T>(logits.ToArray().AsSpan(0, vocabulary));       // row [0, 0]
             for (int v = 0; v < vocabulary; v++)
-                scores[v] = decoding.ConstrainToOutputTokens && v >= OutputVocabulary && v != OutputEos ? double.NegativeInfinity : NumOps.ToDouble(logits[0, 0, v]);
+                if (decoding.ConstrainToOutputTokens && v >= OutputVocabulary && v != OutputEos) scores[v] = double.NegativeInfinity;
             int next = VevoSampling.Next(scores, ids, generated.Count, OutputEos, decoding, random);
             ids.Add(next);
             generated.Add(next);

@@ -333,12 +333,13 @@ internal sealed class TortoiseAutoregressive<T>
     {
         int classes = logits.Shape[1];
         var candidates = new List<(int Id, double Weight)>(classes);
+        var scores = ConversionsHelper.ToDoubles<T>(logits.ToArray());                // row 0 leads the flat logits
         double maximum = double.NegativeInfinity;
         for (int i = 0; i < classes; i++)
         {
             if (i > _options.CodebookSize + 1) continue;
             if (i == _options.SpeechStopToken && previous.Count < _options.MinimumAutoregressiveTokens) continue;
-            double value = TortoiseOps<T>.NumOps.ToDouble(logits[0, i]) / _options.Temperature;
+            double value = scores[i] / _options.Temperature;
             // The original HF generation prefix contains placeholder ID 1 and
             // the speech BOS. Both participate in repetition-penalty processing.
             if (previous.Contains(i) || i == 1 || i == _options.SpeechStartToken)

@@ -188,21 +188,23 @@ internal sealed class MeloAttentionEncoder<T>
         var relKeys = Relative(b.RelativeKeys, length);                                                            // [2L − 1, dk]
         var relLogits = _engine.Reshape(_engine.TensorMatMul(_engine.Reshape(q, new[] { h * length, dk }), _engine.TensorTranspose(relKeys)),
             new[] { h, length * (2 * length - 1) });
-        var toAbsolute = new Tensor<int>(new[] { length * length });
+        var absoluteIndices = new int[length * length];
         for (int i = 0; i < length; i++)
-            for (int j = 0; j < length; j++) toAbsolute[i * length + j] = i * (2 * length - 1) + (length - 1 + j - i);
+            for (int j = 0; j < length; j++) absoluteIndices[i * length + j] = i * (2 * length - 1) + (length - 1 + j - i);
+        var toAbsolute = new Tensor<int>(absoluteIndices, new[] { length * length });
         scores = _engine.TensorAdd(scores, _engine.Reshape(_engine.TensorIndexSelect(relLogits, toAbsolute, 1), new[] { h, length, length }));
         var p = Drop(_engine.Softmax(scores, axis: 2), training, random);
         var output = _engine.BatchMatMul(p, v);                                                                    // [h, L, dk]
         // Absolute weights to relative positions: rel[i, r] = p[i, i + r − (L − 1)] where that is a position, else 0.
         var padded = _engine.TensorConcatenate(new[] { _engine.Reshape(p, new[] { h, length * length }), new Tensor<T>(new[] { h, 1 }) }, 1);
-        var toRelative = new Tensor<int>(new[] { length * (2 * length - 1) });
+        var relativeIndices = new int[length * (2 * length - 1)];
         for (int i = 0; i < length; i++)
             for (int r = 0; r < 2 * length - 1; r++)
             {
                 int j = i + r - (length - 1);
-                toRelative[i * (2 * length - 1) + r] = j >= 0 && j < length ? i * length + j : length * length;
+                relativeIndices[i * (2 * length - 1) + r] = j >= 0 && j < length ? i * length + j : length * length;
             }
+        var toRelative = new Tensor<int>(relativeIndices, new[] { length * (2 * length - 1) });
         var relWeights = _engine.Reshape(_engine.TensorIndexSelect(padded, toRelative, 1), new[] { h * length, 2 * length - 1 });
         var relValues = Relative(b.RelativeValues, length);
         output = _engine.TensorAdd(output, _engine.Reshape(_engine.TensorMatMul(relWeights, relValues), new[] { h, length, dk }));

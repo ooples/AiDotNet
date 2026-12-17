@@ -24,9 +24,10 @@ internal static class VoiceboxOps<T>
     internal static int[] ToIds(Tensor<T> tensor, int vocabulary)
     {
         var ids = new int[tensor.Length];
+        var values = ConversionsHelper.ToDoubles<T>(tensor.ToArray());
         for (int i = 0; i < ids.Length; i++)
         {
-            ids[i] = (int)Math.Round(NumOps.ToDouble(tensor[i]));
+            ids[i] = (int)Math.Round(values[i]);
             if (ids[i] < 0 || ids[i] >= vocabulary)
                 throw new ArgumentOutOfRangeException(nameof(tensor), $"Voicebox phone ids lie in [0, {vocabulary}).");
         }
@@ -254,12 +255,13 @@ internal sealed class VoiceboxTransformerBlock<T>
         var k = Heads(_key.Forward(normalized));
         var v = Heads(_value.Forward(normalized));
         var scores = _engine.BatchMatMul(q, _engine.TensorPermute(k, new[] { 0, 2, 1 }));
-        var bias = new Tensor<T>(new[] { _heads, length, length });
+        var biasValues = new double[_heads * length * length];
         int flow = lastIsFlowStep ? length - 1 : -1;
         for (int h = 0; h < _heads; h++)
             for (int i = 0; i < length; i++)
                 for (int j = 0; j < length; j++)
-                    bias[h, i, j] = VoiceboxOps<T>.NumOps.FromDouble(i == flow || j == flow ? 0 : -_slopes[h] * Math.Abs(i - j));
+                    biasValues[(h * length + i) * length + j] = i == flow || j == flow ? 0 : -_slopes[h] * Math.Abs(i - j);
+        var bias = new Tensor<T>(ConversionsHelper.FromDoubles<T>(biasValues), new[] { _heads, length, length });
         var weights = _engine.Softmax(_engine.TensorAdd(scores, bias), 2);
         if (_attentionDropout is not null) weights = _attentionDropout.Forward(weights);
         var attended = _engine.BatchMatMul(weights, v);
