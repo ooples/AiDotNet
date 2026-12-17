@@ -61,7 +61,7 @@ namespace AiDotNet.NeuralNetworks.Layers.SSM;
 [TensorLayout(TensorAxis.Batch, TensorAxis.Time, TensorAxis.Features, Direction = TensorLayoutDirection.Input)]
 [TensorLayout(TensorAxis.Batch, TensorAxis.Time, TensorAxis.Features, Direction = TensorLayoutDirection.Output)]
 [AutoParameters]
-public partial class GatedLinearAttentionLayer<T> : LayerBase<T>, IShapeContract
+public partial class GatedLinearAttentionLayer<T> : LayerBase<T>, IShapeContract, ISelfResidualLayer
 {
     private readonly int _modelDimension;
     private readonly int _numHeads;
@@ -130,6 +130,15 @@ public partial class GatedLinearAttentionLayer<T> : LayerBase<T>, IShapeContract
     /// Gets the model dimension.
     /// </summary>
     public int ModelDimension => _modelDimension;
+
+    // True when the layer is used on its own; HybridBlockScheduler, which adds the residual itself, sets it to false.
+    private bool _appliesOwnResidual = true;
+
+    bool ISelfResidualLayer.AppliesOwnResidual
+    {
+        get => _appliesOwnResidual;
+        set => _appliesOwnResidual = value;
+    }
 
     /// <summary>
     /// Gets the number of attention heads.
@@ -314,9 +323,14 @@ public partial class GatedLinearAttentionLayer<T> : LayerBase<T>, IShapeContract
         // extra trainable tensors) keeps the per-layer signal at unit scale so the stacked
         // blocks don't collapse the activations to zero gradient. Mirrors the xLSTM /
         // recurrence-block fix.
-        output3D = Engine.LayerNorm(
-            Engine.TensorAdd(output3D, input3D),
-            _residualNormGamma, _residualNormBeta, ResidualNormEpsilon, out _, out _);
+        // A HybridBlockScheduler computes h + mixer(RMSNorm(h)) and switches this off, so the block returns the
+        // mixer output alone (it used to add the residual twice and LayerNorm the sum; #3020).
+        if (_appliesOwnResidual)
+        {
+            output3D = Engine.LayerNorm(
+                Engine.TensorAdd(output3D, input3D),
+                _residualNormGamma, _residualNormBeta, ResidualNormEpsilon, out _, out _);
+        }
 
         var result = ApplyActivation(output3D);
 

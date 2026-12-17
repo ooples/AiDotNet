@@ -28544,3 +28544,10 @@ static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultMQCNNLayers(int lookbackWind
 *REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.NumTrees.get -> int
 *REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.TreeDepth.get -> int
 AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.NumStages.get -> int
+AiDotNet.NeuralNetworks.TransformerEmbeddingNetwork<T>.EncodeTokenIds(string! text) -> System.Collections.Generic.List<int>!
+AiDotNet.NeuralNetworks.TransformerEmbeddingNetwork<T>.EmbedTokenIds(System.Collections.Generic.IReadOnlyList<int>! tokenIds, int poolStart) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultMRLLayers(int vocabSize, int maxEmbeddingDimension, int maxSequenceLength, int numLayers, int numHeads, int feedForwardDim, int hiddenDimension) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+AiDotNet.NeuralNetworks.Options.MatryoshkaEmbeddingOptions.HiddenDimension.get -> int
+AiDotNet.NeuralNetworks.Options.MatryoshkaEmbeddingOptions.HiddenDimension.set -> void
+*REMOVED*AiDotNet.NeuralNetworks.Layers.SSM.MambaBlock<T>.MambaBlock(int sequenceLength, int modelDimension = 256, int stateDimension = 16, int expandFactor = 2, int convKernelSize = 4, int dtRank = -1, AiDotNet.Interfaces.IActivationFunction<T>? activationFunction = null, AiDotNet.Initialization.IInitializationStrategy<T>? initializationStrategy = null, double deltaMin = 0.001, double deltaMax = 0.1) -> void
+AiDotNet.NeuralNetworks.Layers.SSM.MambaBlock<T>.MambaBlock(int sequenceLength, int modelDimension = 256, int stateDimension = 16, int expandFactor = 2, int convKernelSize = 4, int dtRank = -1, AiDotNet.Interfaces.IActivationFunction<T>? activationFunction = null, AiDotNet.Initialization.IInitializationStrategy<T>? initializationStrategy = null, double deltaMin = 0.001, double deltaMax = 0.1, double selectionNormEpsilon = 0) -> void

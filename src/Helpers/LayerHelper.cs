@@ -11901,10 +11901,32 @@ public static partial class LayerHelper<T>
         int numLayers = 12,
         int numHeads = 12,
         int feedForwardDim = 3072)
+        => CreateDefaultMRLLayers(
+            vocabSize, maxEmbeddingDimension, maxSequenceLength,
+            numLayers, numHeads, feedForwardDim, hiddenDimension: 768);
+
+    /// <summary>
+    /// Creates a Matryoshka (MRL) embedding stack whose encoder is <paramref name="hiddenDimension"/> wide.
+    /// </summary>
+    /// <param name="vocabSize">Vocabulary size.</param>
+    /// <param name="maxEmbeddingDimension">The widest nested embedding; the final projection's output width.</param>
+    /// <param name="maxSequenceLength">Maximum sequence length.</param>
+    /// <param name="numLayers">Number of transformer encoder layers.</param>
+    /// <param name="numHeads">Attention heads per encoder layer.</param>
+    /// <param name="feedForwardDim">Feed-forward width of each encoder layer.</param>
+    /// <param name="hiddenDimension">Encoder width.</param>
+    public static IEnumerable<ILayer<T>> CreateDefaultMRLLayers(
+        int vocabSize,
+        int maxEmbeddingDimension,
+        int maxSequenceLength,
+        int numLayers,
+        int numHeads,
+        int feedForwardDim,
+        int hiddenDimension)
     {
-        // 1. Base Encoder
-        yield return new EmbeddingLayer<T>(vocabSize, 768);
-        yield return new PositionalEncodingLayer<T>(maxSequenceLength, 768);
+        // 1. Base Encoder. hiddenDimension is the encoder width; it was hard-coded to BERT-base's 768.
+        yield return new EmbeddingLayer<T>(vocabSize, hiddenDimension);
+        yield return new PositionalEncodingLayer<T>(maxSequenceLength, hiddenDimension);
         for (int i = 0; i < numLayers; i++)
         {
             yield return new TransformerEncoderLayer<T>( numHeads, feedForwardDim);
@@ -31955,8 +31977,11 @@ public static partial class LayerHelper<T>
         int maxSeqLength = 512)
     {
         yield return new EmbeddingLayer<T>(vocabSize, modelDimension);
+        // Falcon Mamba RMS-normalizes B, C and the time-step input inside the mixer (HF mixer_rms_eps = 1e-6); it
+        // used to build plain Mamba blocks, so its logits equalled Mamba's (#3020).
         for (int i = 0; i < numLayers; i++)
-            yield return new MambaBlock<T>(maxSeqLength, modelDimension, stateDimension, expandFactor);
+            yield return new MambaBlock<T>(maxSeqLength, modelDimension, stateDimension, expandFactor,
+                selectionNormEpsilon: 1e-6);
         yield return new LayerNormalizationLayer<T>();
         yield return new DenseLayer<T>(vocabSize, (IActivationFunction<T>?)null);
     }
@@ -32277,8 +32302,13 @@ public static partial class LayerHelper<T>
             blocks[i] = new Mamba2Block<T>(maxSeqLength, modelDimension, stateDimension, numHeads);
             isAttn[i] = attentionInterval > 0 && (i + 1) % attentionInterval == 0;
         }
-        yield return new HybridBlockScheduler<T>(maxSeqLength, blocks, isAttn,
+        var scheduler = new HybridBlockScheduler<T>(maxSeqLength, blocks, isAttn,
             HybridSchedulePattern.ZambaStyle, modelDimension);
+
+        // Zamba2's shared attention + MLP block at the flagged positions, with per-invocation LoRA adapters
+        // (HF Zamba2Config defaults: adapter rank 128, MLP width 4D). It used to be missing: the flags did nothing.
+        scheduler.EnableSharedAttention(numHeads, Math.Min(128, modelDimension), 4 * modelDimension);
+        yield return scheduler;
 
         yield return new LayerNormalizationLayer<T>();
         yield return new DenseLayer<T>(vocabSize, (IActivationFunction<T>?)null);

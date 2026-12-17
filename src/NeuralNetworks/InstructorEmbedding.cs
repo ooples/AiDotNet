@@ -168,11 +168,29 @@ namespace AiDotNet.NeuralNetworks
         /// <summary>
         /// Encodes text into a normalized embedding vector using a task-specific instruction.
         /// </summary>
+        /// <remarks>
+        /// INSTRUCTOR (Su et al. 2023, sec. 2.1) encodes the instruction and the text as one sequence, so the instruction
+        /// conditions every text token through attention, but mean-pools only the text tokens: the instruction tokens
+        /// are masked out of the pooling. The two are tokenized separately, so the last instruction word and the first
+        /// text word cannot merge into one token. (This used to concatenate the two strings and pool every token.)
+        /// When the sequence is too long, the text is truncated and the instruction kept.
+        /// </remarks>
         public Vector<T> EmbedWithInstruction(string text, string? instruction = null)
         {
             if (text is null) throw new ArgumentNullException(nameof(text));
-            string fullText = (instruction ?? _defaultInstruction) + text;
-            return base.Embed(fullText);
+            if (string.IsNullOrWhiteSpace(text))
+                return base.Embed(text);
+
+            var instructionIds = EncodeTokenIds(instruction ?? _defaultInstruction);
+            var textIds = EncodeTokenIds(text);
+            if (textIds.Count == 0) textIds.Add(0);
+
+            int keepInstruction = Math.Min(instructionIds.Count, Math.Max(0, MaxTokens - 1));
+            int keepText = Math.Min(textIds.Count, MaxTokens - keepInstruction);
+            var ids = new List<int>(keepInstruction + keepText);
+            ids.AddRange(instructionIds.Take(keepInstruction));
+            ids.AddRange(textIds.Take(keepText));
+            return EmbedTokenIds(ids, keepInstruction);
         }
 
         /// <inheritdoc/>

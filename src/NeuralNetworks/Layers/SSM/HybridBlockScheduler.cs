@@ -113,6 +113,20 @@ public partial class HybridBlockScheduler<T> : LayerBase<T>, IShapeContract
     private readonly Tensor<T>[] _normGammas;
     private readonly Tensor<T>[] _normBetas;
 
+    // Zamba2's shared transformer block (Glorioso et al. 2024, "Zamba2 Suite"; HF Zamba2AttentionDecoderLayer and
+    // Zamba2HybridLayer), off unless EnableSharedAttention is called. Shared across invocations, in this order:
+    // input RMSNorm gamma [2D], Wq/Wk/Wv [2D, 2D], Wo [2D, D], pre-FFN RMSNorm gamma [D], gate_up [D, 2F], down [F, D].
+    // Per invocation j (one per attention-flagged block), at j * PerInvocationTensors: LoRA pairs on q, k, v
+    // ([2D, r], [r, 2D]) and on gate_up ([D, r], [r, 2F]), then the hybrid layer's own linear [D, D].
+    private readonly List<Tensor<T>> _sharedTensors = new();
+    private readonly List<Tensor<T>> _invocationTensors = new();
+    private int[] _invocationOfBlock = Array.Empty<int>();
+    private int _sharedAttentionHeads;
+    private int _sharedAdapterRank;
+    private int _sharedFfnDimension;
+    private const int PerInvocationTensors = 9;
+    private const double SharedNormEpsilon = 1e-5;
+
     // Cached values for backward pass
     private int[]? _originalInputShape;
 
@@ -189,6 +203,14 @@ public partial class HybridBlockScheduler<T> : LayerBase<T>, IShapeContract
         _blocks = blocks;
         _isAttentionBlock = isAttentionBlock;
 
+        // This scheduler adds every block's residual itself (h + block(RMSNorm(h))), so a block that would add its
+        // own as well runs as a bare mixer here; the residual used to be counted twice (#3020).
+        foreach (var block in blocks)
+        {
+            if (block is ISelfResidualLayer selfResidual)
+                selfResidual.AppliesOwnResidual = false;
+        }
+
         // Initialize pre-norm parameters (RMSNorm-style: gamma only, beta for flexibility)
         _normGammas = new Tensor<T>[blocks.Length];
         _normBetas = new Tensor<T>[blocks.Length];
@@ -231,11 +253,20 @@ public partial class HybridBlockScheduler<T> : LayerBase<T>, IShapeContract
             ? Engine.Reshape(input, new[] { 1, seqLen, modelDim })
             : Engine.Reshape(input, new[] { batchSize, seqLen, modelDim });
 
+        // Zamba2 concatenates the block input with the scheduler's input (the token embeddings) for its shared block.
+        var embeddings = current;
+
         // Process through each block: pre-norm -> block -> residual
         for (int i = 0; i < _blocks.Length; i++)
         {
+            // Zamba2 hybrid layer: the shared transformer's output, through this invocation's linear, is added to the
+            // block input before its norm, while the residual stays the plain h (HF Zamba2MambaDecoderLayer).
+            var blockInput = _invocationOfBlock.Length > 0 && _invocationOfBlock[i] >= 0
+                ? Engine.TensorAdd(current, SharedTransformerForward(current, embeddings, _invocationOfBlock[i]))
+                : current;
+
             // Pre-norm: RMSNorm-style normalization
-            var normed = ApplyRMSNorm(current, _normGammas[i], _normBetas[i], batchSize, seqLen);
+            var normed = ApplyRMSNorm(blockInput, _normGammas[i], _normBetas[i], batchSize, seqLen);
 
             // Run through sub-layer
             var blockOut = _blocks[i].Forward(normed);
@@ -251,6 +282,121 @@ public partial class HybridBlockScheduler<T> : LayerBase<T>, IShapeContract
             return Engine.Reshape(result, new[] { seqLen, modelDim });
 
         return Engine.Reshape(result, _originalInputShape);
+    }
+
+    /// <summary>
+    /// Adds Zamba2's shared transformer block, applied before every attention-flagged block with its own LoRA
+    /// adapters and output linear per invocation.
+    /// </summary>
+    /// <remarks>
+    /// Zamba2 (Glorioso et al. 2024) shares one attention + MLP block across the hybrid layers. Its input is the
+    /// concatenation of the current hidden state and the original token embeddings (width 2D), the attention runs at
+    /// that width with head size 2D / heads and score scale (headSize / 2)^-1/2, and its output is projected back to
+    /// D. Untied LoRA adapters on q, k, v and the MLP's gate/up projection, and a linear per hybrid layer, let each
+    /// invocation differ. The attention flags of a Zamba2 schedule used to change nothing: it had no attention.
+    /// </remarks>
+    internal void EnableSharedAttention(int numHeads, int adapterRank, int ffnDimension)
+    {
+        if (_sharedTensors.Count > 0)
+            throw new InvalidOperationException("The shared attention block is already enabled.");
+        int width = 2 * _modelDimension;
+        if (numHeads <= 0 || width % numHeads != 0)
+            throw new ArgumentException($"numHeads ({numHeads}) must divide twice the model dimension ({width}).", nameof(numHeads));
+        if (adapterRank <= 0) throw new ArgumentOutOfRangeException(nameof(adapterRank));
+        if (ffnDimension <= 0) throw new ArgumentOutOfRangeException(nameof(ffnDimension));
+
+        _sharedAttentionHeads = numHeads;
+        _sharedAdapterRank = adapterRank;
+        _sharedFfnDimension = ffnDimension;
+        int d = _modelDimension;
+
+        Tensor<T> Norm(int n) { var t = new Tensor<T>(new[] { n }); t.Fill(NumOps.One); return t; }
+        Tensor<T> Weight(int rows, int cols) { var t = new Tensor<T>(new[] { rows, cols }); InitializeLayerWeights(t, rows, cols); return t; }
+
+        _sharedTensors.Add(Norm(width));
+        _sharedTensors.Add(Weight(width, width));
+        _sharedTensors.Add(Weight(width, width));
+        _sharedTensors.Add(Weight(width, width));
+        _sharedTensors.Add(Weight(width, d));
+        _sharedTensors.Add(Norm(d));
+        _sharedTensors.Add(Weight(d, 2 * ffnDimension));
+        _sharedTensors.Add(Weight(ffnDimension, d));
+
+        _invocationOfBlock = new int[_blocks.Length];
+        int invocations = 0;
+        for (int i = 0; i < _blocks.Length; i++)
+        {
+            _invocationOfBlock[i] = _isAttentionBlock[i] ? invocations++ : -1;
+            if (!_isAttentionBlock[i]) continue;
+            for (int m = 0; m < 3; m++)
+            {
+                _invocationTensors.Add(Weight(width, adapterRank));
+                _invocationTensors.Add(Weight(adapterRank, width));
+            }
+            _invocationTensors.Add(Weight(d, adapterRank));
+            _invocationTensors.Add(Weight(adapterRank, 2 * ffnDimension));
+            _invocationTensors.Add(Weight(d, d));
+        }
+
+        for (int i = 0; i < _sharedTensors.Count; i++)
+            RegisterTrainableParameter(_sharedTensors[i], i == 0 || i == 5
+                ? PersistentTensorRole.NormalizationParams
+                : PersistentTensorRole.Weights);
+        foreach (var tensor in _invocationTensors)
+            RegisterTrainableParameter(tensor, PersistentTensorRole.Weights);
+    }
+
+    /// <summary>
+    /// The shared transformer block of invocation <paramref name="invocation"/>, followed by that invocation's linear
+    /// (HF Zamba2AttentionDecoderLayer then Zamba2HybridLayer.linear). Inputs and output are [batch, seq, D].
+    /// </summary>
+    internal Tensor<T> SharedTransformerForward(Tensor<T> hidden, Tensor<T> embeddings, int invocation)
+    {
+        int batch = hidden.Shape[0], seq = hidden.Shape[1], d = _modelDimension, width = 2 * d;
+        int heads = _sharedAttentionHeads, headDim = width / heads, ffn = _sharedFfnDimension;
+        int rows = batch * seq;
+        int baseIndex = invocation * PerInvocationTensors;
+        Tensor<T> Inv(int m) => _invocationTensors[baseIndex + m];
+
+        var x = Engine.Reshape(Engine.TensorConcatenate(new[] { hidden, embeddings }, 2), new[] { rows, width });
+        x = RmsNormGammaOnly(x, _sharedTensors[0], width);
+
+        Tensor<T> Project(Tensor<T> weight, Tensor<T> loraA, Tensor<T> loraB)
+            => Engine.TensorAdd(Engine.TensorMatMul(x, weight), Engine.TensorMatMul(Engine.TensorMatMul(x, loraA), loraB));
+        Tensor<T> Heads(Tensor<T> t) => Engine.Reshape(Engine.TensorPermute(
+            Engine.Reshape(t, new[] { batch, seq, heads, headDim }), new[] { 0, 2, 1, 3 }), new[] { batch, heads, seq, headDim });
+
+        var q = Heads(Project(_sharedTensors[1], Inv(0), Inv(1)));
+        var k = Heads(Project(_sharedTensors[2], Inv(2), Inv(3)));
+        var v = Heads(Project(_sharedTensors[3], Inv(4), Inv(5)));
+
+        var causal = new bool[seq * seq];
+        for (int qi = 0; qi < seq; qi++)
+            for (int ki = 0; ki <= qi; ki++)
+                causal[qi * seq + ki] = true;
+        var context = Engine.ScaledDotProductAttention(
+            q, k, v, new Tensor<bool>(causal, new[] { 1, 1, seq, seq }), Math.Sqrt(2.0 / headDim), out _);
+        var merged = Engine.Reshape(Engine.TensorPermute(context, new[] { 0, 2, 1, 3 }), new[] { rows, width });
+        var attention = Engine.TensorMatMul(merged, _sharedTensors[4]);
+
+        var f = RmsNormGammaOnly(attention, _sharedTensors[5], d);
+        var gateUp = Engine.TensorAdd(
+            Engine.TensorMatMul(f, _sharedTensors[6]),
+            Engine.TensorMatMul(Engine.TensorMatMul(f, Inv(6)), Inv(7)));
+        var mlp = Engine.TensorMultiply(
+            Engine.GELU(Engine.TensorNarrow(gateUp, 1, 0, ffn)),
+            Engine.TensorNarrow(gateUp, 1, ffn, ffn));
+        var output = Engine.TensorMatMul(Engine.TensorMatMul(mlp, _sharedTensors[7]), Inv(8));
+        return Engine.Reshape(output, new[] { batch, seq, d });
+    }
+
+    // Zamba2RMSNorm: x * rsqrt(mean(x^2) + eps) * gamma over the last axis of a [rows, width] tensor.
+    private Tensor<T> RmsNormGammaOnly(Tensor<T> x, Tensor<T> gamma, int width)
+    {
+        var meanSq = Engine.TensorDivideScalar(
+            Engine.ReduceSum(Engine.TensorSquare(x), new[] { 1 }, keepDims: true), NumOps.FromDouble(width));
+        var invRms = Engine.TensorReciprocal(Engine.TensorSqrt(Engine.TensorAddScalar(meanSq, NumOps.FromDouble(SharedNormEpsilon))));
+        return Engine.TensorMultiply(Engine.TensorMultiply(x, invRms), gamma);
     }
 
     private Tensor<T> ApplyRMSNorm(Tensor<T> input, Tensor<T> gamma, Tensor<T> beta,
@@ -319,6 +465,12 @@ public partial class HybridBlockScheduler<T> : LayerBase<T>, IShapeContract
         metadata["ModelDimension"] = _modelDimension.ToString();
         metadata["NumBlocks"] = _blocks.Length.ToString();
         metadata["SchedulePattern"] = _schedulePattern.ToString();
+        if (_sharedTensors.Count > 0)
+        {
+            metadata["SharedAttentionHeads"] = _sharedAttentionHeads.ToString();
+            metadata["SharedAttentionAdapterRank"] = _sharedAdapterRank.ToString();
+            metadata["SharedAttentionFfnDimension"] = _sharedFfnDimension.ToString();
+        }
 
         int attentionCount = 0;
         int ssmCount = 0;

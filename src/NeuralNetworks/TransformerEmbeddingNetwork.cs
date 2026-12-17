@@ -263,11 +263,20 @@ namespace AiDotNet.NeuralNetworks
             if (string.IsNullOrWhiteSpace(text))
                 return new Vector<T>(_embeddingDimension);
 
-            var tokenizer = _tokenizer ?? (_fallbackTokenizer ??= Tokenization.LanguageModelTokenizerFactory.CreateForBackbone(LanguageModelBackbone.OPT));
-            var tokenResult = tokenizer.Encode(text);
-            var tokens = tokenResult.TokenIds.Take(_maxSequenceLength).ToList();
-
+            var tokens = EncodeTokenIds(text).Take(_maxSequenceLength).ToList();
             if (tokens.Count == 0) tokens.Add(0);
+
+            return EmbedTokenIds(tokens, 0);
+        }
+
+        /// <summary>
+        /// The tokenizer's ids for <paramref name="text"/>, with out-of-vocabulary ids mapped to 0 (the unknown id).
+        /// Not truncated: the caller fits the ids to <see cref="MaxTokens"/>.
+        /// </summary>
+        protected List<int> EncodeTokenIds(string text)
+        {
+            var tokenizer = _tokenizer ?? (_fallbackTokenizer ??= Tokenization.LanguageModelTokenizerFactory.CreateForBackbone(LanguageModelBackbone.OPT));
+            var tokens = tokenizer.Encode(text).TokenIds.ToList();
 
             // OOV protection: ensure token IDs are within vocabulary bounds
             for (int i = 0; i < tokens.Count; i++)
@@ -278,10 +287,30 @@ namespace AiDotNet.NeuralNetworks
                 }
             }
 
-            var inputTensor = new Tensor<int>(tokens.ToArray(), new[] { 1, tokens.Count }).Cast<T>();
+            return tokens;
+        }
 
+        /// <summary>
+        /// Encodes one token sequence and pools the token states from position <paramref name="poolStart"/> on, so a
+        /// prefix (an instruction, say) conditions the pooled tokens through attention without being pooled itself.
+        /// </summary>
+        /// <param name="tokenIds">The token ids, at most <see cref="MaxTokens"/> of them.</param>
+        /// <param name="poolStart">The first position the pooling covers; earlier positions are excluded.</param>
+        protected Vector<T> EmbedTokenIds(IReadOnlyList<int> tokenIds, int poolStart)
+        {
+            if (tokenIds is null) throw new ArgumentNullException(nameof(tokenIds));
+            int count = tokenIds.Count;
+            if (poolStart < 0 || poolStart >= count)
+                throw new ArgumentOutOfRangeException(nameof(poolStart), "At least one token must be pooled.");
+
+            var inputTensor = new Tensor<int>(tokenIds.ToArray(), new[] { 1, count }).Cast<T>();
             var output = Predict(inputTensor);
-            return PoolOutput(output);
+            if (poolStart == 0)
+                return PoolOutput(output);
+
+            int dim = output.Shape[output.Shape.Length - 1];
+            var states = Engine.Reshape(output, new[] { count, dim });
+            return PoolOutput(Engine.TensorNarrow(states, 0, poolStart, count - poolStart).Contiguous());
         }
 
         /// <inheritdoc/>
