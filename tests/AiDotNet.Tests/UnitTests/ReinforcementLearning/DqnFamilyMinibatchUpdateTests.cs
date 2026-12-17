@@ -129,4 +129,36 @@ public class DqnFamilyMinibatchUpdateTests
         // torch: the online argmax evaluated by the target network; 0.12140 (0.06070 before).
         Assert.Equal(0.1214031023639383, agent.Train(), 10);
     }
+
+    /// <summary>
+    /// The taken-action step keeps the Q-network's gradient clipping (MaxGradNorm 1). Zero weights, zero states and a
+    /// terminal reward of 10 give dL/db = -20 on the taken action's bias; one SGD step at 0.01 moves it by 0.01 once
+    /// the gradient is clipped to norm 1, not 0.2.
+    /// </summary>
+    [Fact]
+    public void Dqn_TakenActionStep_KeepsTheNetworksGradientClipping()
+    {
+        var agent = new DQNAgent<double>(new DQNOptions<double>
+        {
+            StateSize = StateSize, ActionSize = ActionSize, LearningRate = 0.01, DiscountFactor = 0.9, BatchSize = 1,
+            ReplayBufferSize = 1, WarmupSteps = 0, TargetUpdateFrequency = 1000, HiddenLayers = new List<int>(),
+            OptimizerFactory = () => new AiDotNet.Optimizers.StochasticGradientDescentOptimizer<double, Tensor<double>, Tensor<double>>(
+                null, new StochasticGradientDescentOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 0.01 }),
+        });
+        foreach (var name in new[] { "_qNetwork", "_targetNetwork" })
+        {
+            var network = (INeuralNetwork<double>)Field(agent, name);
+            network.Predict(new Tensor<double>(new[] { 1, StateSize }));
+            network.SetParameters(new Vector<double>(checked((int)network.ParameterCount)));
+        }
+        var action = new Vector<double>(ActionSize);
+        action[0] = 1.0;
+        agent.StoreExperience(new Vector<double>(StateSize), action, 10.0, new Vector<double>(StateSize), true);
+
+        Assert.Equal(100.0, agent.Train(), 10);
+
+        var q = (INeuralNetwork<double>)Field(agent, "_qNetwork");
+        double bias = q.GetParameters()[StateSize * ActionSize];
+        Assert.True(Math.Abs(bias - 0.01) < 1e-6, $"taken-action bias moved to {bias}; the clipped step is 0.01, unclipped 0.2");
+    }
 }

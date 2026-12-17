@@ -331,7 +331,10 @@ public abstract partial class ReinforcementLearningAgentBase<T> : IRLAgent<T>, I
             ?? throw new ArgumentException($"The Q-network must derive from NeuralNetworkBase<T> to train on a custom loss; got {qNetwork.GetType().Name}.", nameof(qNetwork));
         var mask = TakenActionMask(takenActions, actionCount);
         var targets = Tensor<T>.FromVector(tdTargets);
-        return network.TrainWithCustomLoss(states, q => loss.ComputeTapeLoss(TakenActionValues(q, mask), targets));
+        // The standard custom tape step (not TrainWithCustomLoss) so the network's own gradient clipping (MaxGradNorm)
+        // still bounds the update, as it did when the agents called Train.
+        return network.TrainCustomTapeStep(states, targets, network.ForwardForTraining,
+            (q, y) => loss.ComputeTapeLoss(TakenActionValues(q, mask), y));
     }
 
     /// <summary>
