@@ -33,7 +33,6 @@ namespace AiDotNet.Pruning;
 /// </remarks>
 public class GradientPruningStrategy<T> : IPruningStrategy<T>
 {
-    private readonly INumericOperations<T> _numOps;
 
     /// <summary>
     /// Gets whether this strategy requires gradients (true for gradient-based).
@@ -65,7 +64,6 @@ public class GradientPruningStrategy<T> : IPruningStrategy<T>
     /// </summary>
     public GradientPruningStrategy()
     {
-        _numOps = MathHelper.GetNumericOperations<T>();
     }
 
     /// <summary>
@@ -83,14 +81,9 @@ public class GradientPruningStrategy<T> : IPruningStrategy<T>
         if (weights.Length != gradients.Length)
             throw new ArgumentException("Weights and gradients must have same length");
 
-        var scores = new T[weights.Length];
-        for (int i = 0; i < weights.Length; i++)
-        {
-            var product = _numOps.Multiply(weights[i], gradients[i]);
-            scores[i] = _numOps.Abs(product);
-        }
-
-        return new Vector<T>(scores);
+        // |w ⊙ g|, element-wise.
+        var engine = AiDotNetEngine.Current;
+        return (Vector<T>)engine.Abs((Vector<T>)engine.Multiply(weights, gradients));
     }
 
     /// <summary>
@@ -119,17 +112,12 @@ public class GradientPruningStrategy<T> : IPruningStrategy<T>
 
         // Importance = |weight * gradient|
         // This measures how much removing the weight affects the loss
+        int count = weights.Rows * weights.Columns;
+        var flatWeights = new Vector<T>(weights.AsSpan().Slice(0, count).ToArray());
+        var flatGradients = new Vector<T>(gradients.AsSpan().Slice(0, count).ToArray());
+        var products = ComputeImportanceScores(flatWeights, flatGradients);
         var scores = new Matrix<T>(weights.Rows, weights.Columns);
-
-        for (int i = 0; i < weights.Rows; i++)
-        {
-            for (int j = 0; j < weights.Columns; j++)
-            {
-                // |w_ij * g_ij|
-                var product = _numOps.Multiply(weights[i, j], gradients[i, j]);
-                scores[i, j] = _numOps.Abs(product);
-            }
-        }
+        products.AsSpan().CopyTo(scores.AsWritableSpan());
 
         return scores;
     }
@@ -149,17 +137,9 @@ public class GradientPruningStrategy<T> : IPruningStrategy<T>
         if (!weights._shape.SequenceEqual(gradients._shape))
             throw new ArgumentException("Weights and gradients must have same shape");
 
-        var weightsFlat = weights.ToVector();
-        var gradientsFlat = gradients.ToVector();
-        var scores = new T[weightsFlat.Length];
+        var scores = ComputeImportanceScores(weights.ToVector(), gradients.ToVector());
 
-        for (int i = 0; i < weightsFlat.Length; i++)
-        {
-            var product = _numOps.Multiply(weightsFlat[i], gradientsFlat[i]);
-            scores[i] = _numOps.Abs(product);
-        }
-
-        return Tensor<T>.FromVector(new Vector<T>(scores), (int[])weights._shape);
+        return Tensor<T>.FromVector(scores, (int[])weights._shape);
     }
 
     /// <summary>
@@ -176,16 +156,12 @@ public class GradientPruningStrategy<T> : IPruningStrategy<T>
 
         int numToPrune = PruningCounts.ToPrune(importanceScores.Length, targetSparsity);
 
-        var flatScores = new List<(int idx, T score)>();
-        for (int i = 0; i < importanceScores.Length; i++)
-            flatScores.Add((i, importanceScores[i]));
+        var scoreValues = ConversionsHelper.ToDoubles<T>(importanceScores.AsSpan());
+        var flatScores = new List<(int idx, double score)>(scoreValues.Length);
+        for (int i = 0; i < scoreValues.Length; i++)
+            flatScores.Add((i, scoreValues[i]));
 
-        flatScores.Sort((a, b) =>
-        {
-            double aVal = _numOps.ToDouble(a.score);
-            double bVal = _numOps.ToDouble(b.score);
-            return aVal.CompareTo(bVal);
-        });
+        flatScores.Sort((a, b) => a.score.CompareTo(b.score));
 
         var keepIndices = new bool[importanceScores.Length];
         ArrayPolyfill.Fill(keepIndices, true);
@@ -224,18 +200,14 @@ public class GradientPruningStrategy<T> : IPruningStrategy<T>
         int totalElements = importanceScores.Rows * importanceScores.Columns;
         int numToPrune = PruningCounts.ToPrune(totalElements, targetSparsity);
 
-        var flatScores = new List<(int row, int col, T score)>();
+        var scoreValues = ConversionsHelper.ToDoubles<T>(importanceScores.AsSpan().Slice(0, totalElements));
+        var flatScores = new List<(int row, int col, double score)>(totalElements);
 
         for (int i = 0; i < importanceScores.Rows; i++)
             for (int j = 0; j < importanceScores.Columns; j++)
-                flatScores.Add((i, j, importanceScores[i, j]));
+                flatScores.Add((i, j, scoreValues[i * importanceScores.Columns + j]));
 
-        flatScores.Sort((a, b) =>
-        {
-            double aVal = _numOps.ToDouble(a.score);
-            double bVal = _numOps.ToDouble(b.score);
-            return aVal.CompareTo(bVal);
-        });
+        flatScores.Sort((a, b) => a.score.CompareTo(b.score));
 
         var keepIndices = new bool[importanceScores.Rows, importanceScores.Columns];
 
@@ -264,19 +236,14 @@ public class GradientPruningStrategy<T> : IPruningStrategy<T>
         if (targetSparsity < 0 || targetSparsity > 1)
             throw new ArgumentException("targetSparsity must be between 0 and 1");
 
-        var flatScores = importanceScores.ToVector();
+        var flatScores = ConversionsHelper.ToDoubles<T>(importanceScores.ToArray());
         int numToPrune = PruningCounts.ToPrune(flatScores.Length, targetSparsity);
 
-        var scoredIndices = new List<(int idx, T score)>();
+        var scoredIndices = new List<(int idx, double score)>(flatScores.Length);
         for (int i = 0; i < flatScores.Length; i++)
             scoredIndices.Add((i, flatScores[i]));
 
-        scoredIndices.Sort((a, b) =>
-        {
-            double aVal = _numOps.ToDouble(a.score);
-            double bVal = _numOps.ToDouble(b.score);
-            return aVal.CompareTo(bVal);
-        });
+        scoredIndices.Sort((a, b) => a.score.CompareTo(b.score));
 
         var keepIndices = new bool[flatScores.Length];
         ArrayPolyfill.Fill(keepIndices, true);
@@ -308,7 +275,7 @@ public class GradientPruningStrategy<T> : IPruningStrategy<T>
     /// <returns>N:M structured mask.</returns>
     public IPruningMask<T> CreateNtoMMask(Tensor<T> importanceScores, int n, int m)
     {
-        var flatScores = importanceScores.ToVector();
+        var flatScores = ConversionsHelper.ToDoubles<T>(importanceScores.ToArray());
         int totalElements = flatScores.Length;
         var keepIndices = new bool[totalElements];
         ArrayPolyfill.Fill(keepIndices, true);
@@ -318,11 +285,11 @@ public class GradientPruningStrategy<T> : IPruningStrategy<T>
             int groupEnd = Math.Min(groupStart + m, totalElements);
             int groupSize = groupEnd - groupStart;
 
-            var groupScores = new List<(int idx, T score)>();
+            var groupScores = new List<(int idx, double score)>();
             for (int i = groupStart; i < groupEnd; i++)
                 groupScores.Add((i, flatScores[i]));
 
-            groupScores.Sort((a, b) => _numOps.ToDouble(a.score).CompareTo(_numOps.ToDouble(b.score)));
+            groupScores.Sort((a, b) => a.score.CompareTo(b.score));
 
             int numToPrune = Math.Min(n, groupSize);
             for (int i = 0; i < numToPrune; i++)
@@ -375,10 +342,8 @@ public class GradientPruningStrategy<T> : IPruningStrategy<T>
     /// <returns>Sparse representation.</returns>
     public SparseCompressionResult<T> ToSparseFormat(Tensor<T> weights, SparseFormat format)
     {
-        var flatWeightsVec = weights.ToVector();
-        var flatWeights = new T[flatWeightsVec.Length];
-        for (int i = 0; i < flatWeightsVec.Length; i++)
-            flatWeights[i] = flatWeightsVec[i];
+        var flatWeights = weights.ToArray();
+        var nonZero = PruningValues.NonZero<T>(flatWeights);
         var nonZeroValues = new List<T>();
         var rowIndices = new List<int>();
         var colIndices = new List<int>();
@@ -393,7 +358,7 @@ public class GradientPruningStrategy<T> : IPruningStrategy<T>
         {
             for (int i = 0; i < flatWeights.Length; i++)
             {
-                if (!_numOps.Equals(flatWeights[i], _numOps.Zero))
+                if (nonZero[i])
                 {
                     nonZeroValues.Add(flatWeights[i]);
                     int row = i / cols;
@@ -421,7 +386,7 @@ public class GradientPruningStrategy<T> : IPruningStrategy<T>
                 for (int col = 0; col < cols; col++)
                 {
                     int idx = row * cols + col;
-                    if (idx < flatWeights.Length && !_numOps.Equals(flatWeights[idx], _numOps.Zero))
+                    if (idx < flatWeights.Length && nonZero[idx])
                     {
                         nonZeroValues.Add(flatWeights[idx]);
                         colIndices.Add(col);
@@ -448,7 +413,7 @@ public class GradientPruningStrategy<T> : IPruningStrategy<T>
                 for (int row = 0; row < rows; row++)
                 {
                     int idx = row * cols + col;
-                    if (idx < flatWeights.Length && !_numOps.Equals(flatWeights[idx], _numOps.Zero))
+                    if (idx < flatWeights.Length && nonZero[idx])
                     {
                         nonZeroValues.Add(flatWeights[idx]);
                         rowIndices.Add(row);
@@ -478,7 +443,7 @@ public class GradientPruningStrategy<T> : IPruningStrategy<T>
 
                 for (int j = 0; j < groupSize; j++)
                 {
-                    if (!_numOps.Equals(flatWeights[i + j], _numOps.Zero))
+                    if (nonZero[i + j])
                     {
                         nonZeroValues.Add(flatWeights[i + j]);
                         groupMask |= (byte)(1 << j);
@@ -536,13 +501,14 @@ public class GradientPruningStrategy<T> : IPruningStrategy<T>
         if (format != SparseFormat.Structured2to4 && format != SparseFormat.StructuredNtoM)
             return ToSparseFormat(weights, format);
 
-        var flatWeights = weights.ToVector();
+        var flatWeights = weights.ToArray();
+        var nonZero = PruningValues.NonZero<T>(flatWeights);
         var nonZeroValues = new List<T>();
         var mask = new List<byte>();
 
         for (int i = 0; i < flatWeights.Length; i++)
         {
-            if (!_numOps.Equals(flatWeights[i], _numOps.Zero))
+            if (nonZero[i])
             {
                 nonZeroValues.Add(flatWeights[i]);
                 mask.Add(1);

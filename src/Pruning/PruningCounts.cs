@@ -19,3 +19,20 @@ internal static class PruningCounts
         return Math.Min(Math.Max(count, 0), total);
     }
 }
+
+/// <summary>
+/// Shared element tests for the pruning strategies' sparse-format conversions.
+/// </summary>
+internal static class PruningValues
+{
+    /// <summary>
+    /// Whether each value is non-zero, read once as doubles (a kept weight is any value that is not 0).
+    /// </summary>
+    internal static bool[] NonZero<T>(ReadOnlySpan<T> values)
+    {
+        var doubles = ConversionsHelper.ToDoubles<T>(values);
+        var result = new bool[doubles.Length];
+        for (int i = 0; i < doubles.Length; i++) result[i] = doubles[i] != 0.0;
+        return result;
+    }
+}
