@@ -384,7 +384,8 @@ internal sealed class FusedTrainingSession<T>
         // trace, the replay and the replay-agreement forward -- multiplies in the configured precision, and the plan
         // scales and unscales the loss gradient itself. The FP32 master weights are the plan's parameters.
         FusedMixedPrecision? mixedPrecision = null;
-        if (_owner is NeuralNetworks.NeuralNetworkBase<T> { ActiveMixedPrecisionContext: { } mpContext })
+        var mpContext = (_owner as NeuralNetworks.NeuralNetworkBase<T>)?.ActiveMixedPrecisionContext;
+        if (mpContext is not null)
         {
             mixedPrecision = FusedMixedPrecision.From(mpContext, out string? mpReason);
             if (mixedPrecision is null)
@@ -400,24 +401,23 @@ internal sealed class FusedTrainingSession<T>
                 return RejectUnsupportedConfiguration(mpReason ?? "mixed precision has no fused form");
             }
 
-            // The plan's products reach the configured precision only through the GPU engine's matmul autocast. On any
-            // other engine the plan would multiply in FP32 while the run reports mixed precision as engaged, so the
-            // eager mixed-precision step (which runs the forward on the low-precision working weights) runs instead.
-            if (AiDotNet.Tensors.Engines.AiDotNetEngine.Current is not AiDotNet.Tensors.Engines.DirectGpuTensorEngine)
+            // The plan's products reach the configured precision only through the engine's matmul autocast: the GPU
+            // engine's (FP16/BF16) or the CPU engine's (BF16). Without one the plan would multiply in FP32 while the run
+            // reports mixed precision as engaged, so the eager mixed-precision step (which rounds its working weights to
+            // the configured precision) runs instead.
+            if (MixedPrecision.MixedPrecisionAutocast.Unavailable(mpContext.Config) is { } noAutocast)
             {
                 loss = NumOps.Zero;
                 lossTensor = null;
                 LastFallbackException = null;
                 LastStepRanOutsidePlan = false;
                 TakeOptimizer(request.Optimizer);
-                return RejectUnsupportedConfiguration(
-                    "mixed precision multiplies in low precision on the GPU engine only; this engine runs the eager mixed-precision step");
+                return RejectUnsupportedConfiguration(noAutocast + "; this engine runs the eager mixed-precision step");
             }
         }
-        using var autocast = mixedPrecision is not null
-            && AiDotNet.Tensors.Engines.AiDotNetEngine.Current is AiDotNet.Tensors.Engines.DirectGpuTensorEngine autocastEngine
-                ? autocastEngine.EnterMatMulAutocast(mixedPrecision.MatMulPrecision, mixedPrecision.MatMulAutocastMode)
-                : null;
+        // Every matmul of the step -- the trace, the replay and the replay-agreement forward -- runs inside the scope; a
+        // plan keeps the precision it was traced in, and the configuration signature refuses a later change.
+        using var autocast = mpContext is not null ? MixedPrecision.MixedPrecisionAutocast.TryEnter(mpContext) : null;
         _mixedPrecision = mixedPrecision;
         return TryStepCore(request, out loss, out lossTensor);
     }

@@ -9685,8 +9685,9 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 "Use EnableMixedPrecision / AiModelBuilder.ConfigureMixedPrecision which validate T.");
         }
 
-        // On a GPU engine the step's matrix products autocast (MixedPrecisionAutocast), as the fused compiled step's do:
-        // the weights stay FP32 and the scope closes when the masters are "restored".
+        // On an engine with matmul autocast (a GPU engine; the CPU engine for BF16) the step's matrix products autocast
+        // (MixedPrecisionAutocast), as the fused compiled step's do: the weights stay FP32 and the scope closes when the
+        // masters are "restored". Elsewhere the working weights are rounded to the configured precision for the step.
         if (MixedPrecisionAutocast.TryEnter(mpCtx) is { } autocast)
         {
             snapshots = new AutocastWorkingWeights(autocast);
@@ -18570,8 +18571,9 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                     $"This indicates the context was attached through a non-public path; use " +
                     $"EnableMixedPrecision / AiModelBuilder.ConfigureMixedPrecision which validate T.");
             }
-            // On a GPU engine the step's matrix products autocast instead (MixedPrecisionAutocast), as the fused compiled
-            // step's do: the weights stay FP32, and restoring the masters closes the scope before the optimizer update.
+            // On an engine with matmul autocast (a GPU engine; the CPU engine for BF16) the step's matrix products
+            // autocast instead (MixedPrecisionAutocast), as the fused compiled step's do: the weights stay FP32, and
+            // restoring the masters closes the scope before the optimizer update.
             if (mpCtx is not null && typeof(T) == typeof(float) && MixedPrecisionAutocast.TryEnter(mpCtx) is { } mpAutocast)
             {
                 mpFp32Snapshots = new AutocastWorkingWeights(mpAutocast);
