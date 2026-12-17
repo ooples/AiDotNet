@@ -135,36 +135,53 @@ public class LinearFeatureMapper<T> : IFeatureMapper<T>
     /// <summary>
     /// Computes the mean of each feature column in the data matrix.
     /// </summary>
-    private Vector<T> ComputeMean(Matrix<T> data)
+    private Vector<T> ComputeMean(Matrix<T> data) => ColumnMeans(data);
+
+    // Column means of [rows, columns] data, reduced by the engine (NaN columns for no rows, as before).
+    private static Vector<T> ColumnMeans(Matrix<T> data)
     {
-        var means = new Vector<T>(data.Columns);
-        for (int j = 0; j < data.Columns; j++)
+        if (data.Rows == 0)
         {
-            T sum = _numOps.Zero;
-            for (int i = 0; i < data.Rows; i++)
-            {
-                sum = _numOps.Add(sum, data[i, j]);
-            }
-            means[j] = _numOps.Divide(sum, _numOps.FromDouble(data.Rows));
+            var ops = MathHelper.GetNumericOperations<T>();
+            var nan = new T[data.Columns];
+            if (nan.Length > 0) nan.AsSpan().Fill(ops.Divide(ops.Zero, ops.Zero));
+            return new Vector<T>(nan);
         }
-        return means;
+
+        return AiDotNetEngine.Current.ReduceMean(Tensor<T>.FromMatrix(data), new[] { 0 }, false).ToVector();
+    }
+
+    // data ± mean broadcast over the rows (sign +1 adds, −1 subtracts), as one engine op.
+    private static Matrix<T> ShiftRows(Matrix<T> data, Vector<T> mean, int sign)
+    {
+        if (data.Rows == 0 || data.Columns == 0)
+        {
+            return new Matrix<T>(data.Rows, data.Columns);
+        }
+
+        var engine = AiDotNetEngine.Current;
+        var tiled = engine.TensorTile(Tensor<T>.FromVector(mean, new[] { 1, data.Columns }), new[] { data.Rows, 1 });
+        var x = Tensor<T>.FromMatrix(data);
+        return (sign > 0 ? engine.TensorAdd(x, tiled) : engine.TensorSubtract(x, tiled)).ToMatrix();
+    }
+
+    // Σ (a − b)², all entries, as an engine subtract and dot product.
+    private static T SquaredDistance(Matrix<T> a, Matrix<T> b)
+    {
+        if (a.Rows * a.Columns == 0)
+        {
+            return MathHelper.GetNumericOperations<T>().Zero;
+        }
+
+        var engine = AiDotNetEngine.Current;
+        var diff = new Vector<T>(engine.MatrixSubtract(a, b).AsSpan().ToArray());
+        return engine.DotProduct(diff, diff);
     }
 
     /// <summary>
     /// Centers the data by subtracting the mean from each column.
     /// </summary>
-    private Matrix<T> CenterData(Matrix<T> data, Vector<T> mean)
-    {
-        var centered = new Matrix<T>(data.Rows, data.Columns);
-        for (int i = 0; i < data.Rows; i++)
-        {
-            for (int j = 0; j < data.Columns; j++)
-            {
-                centered[i, j] = _numOps.Subtract(data[i, j], mean[j]);
-            }
-        }
-        return centered;
-    }
+    private Matrix<T> CenterData(Matrix<T> data, Vector<T> mean) => ShiftRows(data, mean, -1);
 
     /// <summary>
     /// Computes a projection matrix using a simplified approach.
@@ -177,15 +194,15 @@ public class LinearFeatureMapper<T> : IFeatureMapper<T>
         // In a full implementation, this would use SVD or PCA
         var random = RandomHelper.CreateSeededRandom(42); // Fixed seed for reproducibility
 
-        for (int i = 0; i < inputDim; i++)
+        // Same draws in the same row-major order, converted in one pass.
+        var values = new double[inputDim * outputDim];
+        for (int i = 0; i < values.Length; i++)
         {
-            for (int j = 0; j < outputDim; j++)
-            {
-                // Initialize with small random values
-                double value = (random.NextDouble() - 0.5) * 2.0 / Math.Sqrt(inputDim);
-                projection[i, j] = _numOps.FromDouble(value);
-            }
+            // Initialize with small random values
+            values[i] = (random.NextDouble() - 0.5) * 2.0 / Math.Sqrt(inputDim);
         }
+
+        ConversionsHelper.FromDoubles<T>(values, projection.AsWritableSpan());
 
         // Orthonormalize columns using Gram-Schmidt
         projection = OrthonormalizeColumns(projection);
@@ -221,10 +238,7 @@ public class LinearFeatureMapper<T> : IFeatureMapper<T>
             }
 
             // Store the orthonormalized column
-            for (int i = 0; i < result.Rows; i++)
-            {
-                result[i, j] = column[i];
-            }
+            result.SetColumn(j, column);
         }
 
         return result;
@@ -255,17 +269,8 @@ public class LinearFeatureMapper<T> : IFeatureMapper<T>
     private T ComputeReconstructionConfidence(Matrix<T> original, Matrix<T> reconstructed)
     {
         // Compute mean squared error
-        T totalError = _numOps.Zero;
+        T totalError = SquaredDistance(original, reconstructed);
         int totalElements = original.Rows * original.Columns;
-
-        for (int i = 0; i < original.Rows; i++)
-        {
-            for (int j = 0; j < original.Columns; j++)
-            {
-                T diff = _numOps.Subtract(original[i, j], reconstructed[i, j]);
-                totalError = _numOps.Add(totalError, _numOps.Multiply(diff, diff));
-            }
-        }
 
         T mse = _numOps.Divide(totalError, _numOps.FromDouble(totalElements));
 

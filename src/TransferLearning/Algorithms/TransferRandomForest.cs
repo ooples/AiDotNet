@@ -313,18 +313,11 @@ public class TransferRandomForest<T> : TransferLearningBase<T, Matrix<T>, Vector
     /// </summary>
     private Vector<T> CombineLabels(Vector<T> pseudoLabels, Vector<T> trueLabels, double trueWeight)
     {
-        var combined = new Vector<T>(pseudoLabels.Length);
+        // trueWeight · true + (1 − trueWeight) · pseudoLabels, as engine scales and one add.
+        var engine = AiDotNetEngine.Current;
         T trueW = NumOps.FromDouble(trueWeight);
         T pseudoW = NumOps.FromDouble(1.0 - trueWeight);
-
-        for (int i = 0; i < combined.Length; i++)
-        {
-            combined[i] = NumOps.Add(
-                NumOps.Multiply(trueW, trueLabels[i]),
-                NumOps.Multiply(pseudoW, pseudoLabels[i]));
-        }
-
-        return combined;
+        return engine.Add(engine.Multiply(trueLabels, trueW), engine.Multiply(pseudoLabels, pseudoW));
     }
 }
 

@@ -182,14 +182,10 @@ public abstract class TransferLearningBase<T, TInput, TOutput>
         }
         else if (data is Tensor<T> tensor)
         {
-            int cols = tensor.Shape[1];
-            var row = new Vector<T>(cols);
-            for (int j = 0; j < cols; j++)
-            {
-                row[j] = tensor[rowIndex, j];
-            }
-            return row;
+            // The row is the slice at rowIndex along the first dimension.
+            return new Vector<T>(tensor.GetSlice(rowIndex).ToArray());
         }
+
         throw new ArgumentException($"Unsupported input type: {typeof(TInput).Name}");
     }
 
@@ -198,20 +194,23 @@ public abstract class TransferLearningBase<T, TInput, TOutput>
     /// </summary>
     protected Vector<T> ComputeCentroid(TInput data)
     {
-        int batchSize = InputHelper<T, TInput>.GetBatchSize(data);
-        int inputSize = InputHelper<T, TInput>.GetInputSize(data);
-
-        var centroid = new Vector<T>(inputSize);
-        for (int j = 0; j < inputSize; j++)
+        // Column means of the [batch, features] data, reduced by the engine.
+        Matrix<T> matrix = data switch
         {
-            T sum = NumOps.Zero;
-            for (int i = 0; i < batchSize; i++)
-            {
-                sum = NumOps.Add(sum, InputHelper<T, TInput>.GetElement(data, i, j));
-            }
-            centroid[j] = NumOps.Divide(sum, NumOps.FromDouble(batchSize));
+            Matrix<T> m => m,
+            Tensor<T> t when t.Rank == 2 => t.ToMatrix(),
+            _ => throw new ArgumentException($"Unsupported input type for a centroid: {typeof(TInput).Name}. Expected a Matrix<T> or a rank-2 Tensor<T>.")
+        };
+
+        if (matrix.Rows == 0)
+        {
+            // An empty batch has no mean; the old fold divided zero by zero.
+            var nan = new T[matrix.Columns];
+            if (nan.Length > 0) nan.AsSpan().Fill(NumOps.Divide(NumOps.Zero, NumOps.Zero));
+            return new Vector<T>(nan);
         }
-        return centroid;
+
+        return AiDotNetEngine.Current.ReduceMean(Tensor<T>.FromMatrix(matrix), new[] { 0 }, false).ToVector();
     }
 
     /// <summary>

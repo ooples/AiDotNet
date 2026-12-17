@@ -186,17 +186,10 @@ public class TransferNeuralNetwork<T> : TransferLearningBase<T, Matrix<T>, Vecto
     /// </summary>
     private Vector<T> CombineLabels(Vector<T> softLabels, Vector<T> trueLabels, double trueWeight)
     {
-        var combined = new Vector<T>(softLabels.Length);
+        // trueWeight · true + (1 − trueWeight) · softLabels, as engine scales and one add.
+        var engine = AiDotNetEngine.Current;
         T trueW = NumOps.FromDouble(trueWeight);
         T softW = NumOps.FromDouble(1.0 - trueWeight);
-
-        for (int i = 0; i < combined.Length; i++)
-        {
-            combined[i] = NumOps.Add(
-                NumOps.Multiply(trueW, trueLabels[i]),
-                NumOps.Multiply(softW, softLabels[i]));
-        }
-
-        return combined;
+        return engine.Add(engine.Multiply(trueLabels, trueW), engine.Multiply(softLabels, softW));
     }
 }
