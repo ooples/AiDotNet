@@ -24,17 +24,18 @@ namespace AiDotNet.MetaLearning.Algorithms;
 /// just running that network over the task's experience ("fast" learning): no gradient step happens at test time.
 /// Here the experience is the support set. A GRU (<c>torch.nn.GRUCell</c> equations) reads one support example per
 /// step, its embedding concatenated with its one-hot label, as RL² reads each observation with the previous action and
-/// reward. The final hidden state <c>h</c> is the context, and each query is classified by a linear head on the query
-/// embedding concatenated with <c>h</c>.
+/// reward. The final hidden state <c>h</c> is the context, and each query is classified by a joint nonlinear decoder on
+/// the query embedding concatenated with <c>h</c>, so the context changes how queries map to classes and not only a
+/// class offset shared by every query.
 /// </para>
 /// <para><b>Algorithm:</b>
 /// <code>
 /// h_0 = 0
 /// for each support example i:  h_i = GRUCell([f(x_i), onehot(y_i)], h_{i-1})
-/// logits(x_q) = [f(x_q), h_n] W_o + b_o
+/// logits(x_q) = tanh([f(x_q), h_n] W_j + b_j) W_o + b_o
 ///
-/// Meta-training: query cross-entropy, back-propagated through time into the GRU, the head and the
-/// embedding network f.
+/// Meta-training: query cross-entropy, back-propagated through time into the GRU, the decoder and the
+/// embedding network f, all from one training forward of f.
 /// </code>
 /// </para>
 /// <para>
@@ -69,15 +70,11 @@ public partial class ContextMetaRLAlgorithm<T, TInput, TOutput> : MetaLearnerBas
     [AiDotNet.Attributes.TrainableParameter]
     private Vector<T> _headParams = new Vector<T>(0);
 
-    // The embedding width and class count the GRU and head are sized for (re-derived from the parameter lengths).
-    private int _embeddingDim = -1;
-    private int _classes = -1;
-
     /// <inheritdoc/>
     public override MetaLearningAlgorithmType AlgorithmType => MetaLearningAlgorithmType.ContextMetaRL;
 
-    /// <summary>Initializes a new Context Meta-RL learner.</summary>
-    /// <param name="options">Configuration options; <c>ContextDim</c> is the GRU hidden size.</param>
+    /// <summary>Initializes a new Context Meta-RL meta-learner.</summary>
+    /// <param name="options">Configuration options.</param>
     public ContextMetaRLAlgorithm(ContextMetaRLOptions<T, TInput, TOutput> options)
         : base((options ?? throw new ArgumentNullException(nameof(options))).MetaModel,
                options.LossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(NeuralNetworkTaskType.MultiClassClassification),
@@ -91,74 +88,29 @@ public partial class ContextMetaRLAlgorithm<T, TInput, TOutput> : MetaLearnerBas
         _hidden = options.ContextDim;
     }
 
-    /// <inheritdoc />
-    /// <remarks>A restored meta-model may embed to another width: the GRU and head are re-sized on next use.</remarks>
-    protected override void RebuildForMetaModel()
-    {
-        base.RebuildForMetaModel();
-        _embeddingDim = -1;
-        _classes = -1;
-    }
-
     /// <inheritdoc/>
     /// <remarks>
-    /// For each task: the query cross-entropy of the recurrent head, differentiated through time with respect to the
-    /// GRU and the head, and through the embeddings with respect to the embedding network. One outer step on the
-    /// batch-mean gradients.
+    /// For each task the support and query examples are embedded together in one training forward; the GRU reads the
+    /// support rows and the decoder classifies the query rows, and the query cross-entropy of that one forward is
+    /// differentiated with respect to the embedding network, the GRU and the decoder. One outer step on the
+    /// batch-mean gradients. Every task must have the embedding width and class count of the first (and of a trained
+    /// head).
     /// </remarks>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)
     {
-        var losses = new List<T>();
-        var backboneGradients = new List<Vector<T>>();
-        var gruGradients = new List<Vector<T>>();
-        var headGradients = new List<Vector<T>>();
-        var initParams = ParamModel.GetParameters();
-        var crossEntropy = new CrossEntropyWithLogitsLoss<T>();
-
-        foreach (var task in taskBatch.Tasks)
-        {
-            ParamModel.SetParameters(initParams);
-            var support = SupportOf(task, out var queryZ, out var queryTarget);
-            EnsureShapes(support.Embeddings.Shape[1], support.Classes);
-            var gru = Tensor<T>.FromVector(_gruParams);
-            var headWeights = Tensor<T>.FromVector(_headParams);
-
-            Dictionary<Tensor<T>, Tensor<T>> gradients;
-            T loss;
-            using (var tape = new GradientTape<T>())
-            {
-                var logits = RecurrentContextHead<T>.Logits(gru, headWeights, support.Embeddings, support.OneHot, queryZ, _hidden);
-                var lossTensor = crossEntropy.ComputeTapeLoss(logits, queryTarget);
-                gradients = tape.ComputeGradients(lossTensor, new[] { gru, headWeights });
-                loss = lossTensor.GetFlat(0);
-            }
-
-            losses.Add(loss);
-            gruGradients.Add(gradients.TryGetValue(gru, out var gg) ? gg.ToVector() : new Vector<T>(_gruParams.Length));
-            headGradients.Add(gradients.TryGetValue(headWeights, out var gh) ? gh.ToVector() : new Vector<T>(_headParams.Length));
-
-            var gruFixed = Tensor<T>.FromVector(_gruParams);
-            var headFixed = Tensor<T>.FromVector(_headParams);
-            int hidden = _hidden;
-            var (_, backbone) = FewShotHeadEpisode(task,
-                (s, q) => RecurrentContextHead<T>.Logits(gruFixed, headFixed, s.Embeddings, s.OneHot, q, hidden));
-            backboneGradients.Add(ClipGradients(backbone));
-        }
-
-        ParamModel.SetParameters(initParams);
-        if (backboneGradients.Count > 0)
-        {
-            var updated = ApplyOuterGradients(
-                _algoOptions.OuterLearningRate,
-                (initParams, AverageVectors(backboneGradients)),
-                (_gruParams, AverageVectors(gruGradients)),
-                (_headParams, AverageVectors(headGradients)));
-            ParamModel.SetParameters(updated[0]);
-            _gruParams = updated[1];
-            _headParams = updated[2];
-        }
-
-        return ComputeMean(losses);
+        if (taskBatch is null) throw new ArgumentNullException(nameof(taskBatch));
+        if (taskBatch.Tasks.Length == 0) throw new ArgumentException("The task batch is empty.", nameof(taskBatch));
+        PreflightHeadLayout(taskBatch, Widths);
+        EnsureHeadLayout(Widths(taskBatch.Tasks[0]));
+        int hidden = _hidden;
+        var (loss, head) = MetaTrainThroughHead(
+            taskBatch,
+            _algoOptions.OuterLearningRate,
+            new[] { _gruParams, _headParams },
+            p => (s, q) => RecurrentContextHead<T>.Logits(p[0], p[1], s.Embeddings, s.OneHot, q, hidden));
+        _gruParams = head[0];
+        _headParams = head[1];
+        return loss;
     }
 
     /// <inheritdoc/>
@@ -169,8 +121,7 @@ public partial class ContextMetaRLAlgorithm<T, TInput, TOutput> : MetaLearnerBas
     public override IModel<TInput, TOutput, ModelMetadata<T>> Adapt(IMetaLearningTask<T, TInput, TOutput> task)
     {
         if (task == null) throw new ArgumentNullException(nameof(task));
-        var support = SupportOf(task, out _, out _);
-        EnsureShapes(support.Embeddings.Shape[1], support.Classes);
+        EnsureHeadLayout(Widths(task));
         var gru = Tensor<T>.FromVector(_gruParams.Clone());
         var head = Tensor<T>.FromVector(_headParams.Clone());
         int hidden = _hidden;
@@ -179,55 +130,28 @@ public partial class ContextMetaRLAlgorithm<T, TInput, TOutput> : MetaLearnerBas
             (s, q) => RecurrentContextHead<T>.Logits(gru, head, s.Embeddings, s.OneHot, q, hidden));
     }
 
-    /// <summary>The embedded support set with its labels, and the embedded queries with their class columns.</summary>
-    private FewShotSupport<T> SupportOf(IMetaLearningTask<T, TInput, TOutput> task, out Tensor<T> queryZ, out Tensor<T> queryTarget)
+    /// <summary>The embedding width and the number of support classes of <paramref name="task"/>.</summary>
+    private int[] Widths(IMetaLearningTask<T, TInput, TOutput> task)
     {
-        var engine = AiDotNetEngine.Current;
-        int[] supportLabels = engine.TensorRound(ClassifierOutputs<T>.Labels(task.SupportOutput, int.MaxValue)).Cast<int>().ToArray();
-        int[] queryLabels = task.QueryOutput is null
-            ? Array.Empty<int>()
-            : engine.TensorRound(ClassifierOutputs<T>.Labels(task.QueryOutput, int.MaxValue)).Cast<int>().ToArray();
-        var episode = PrototypeEpisode<T>.Build(supportLabels, queryLabels);
-        Tensor<T> supportZ;
-        using (new NoGradScope<T>())
-        {
-            supportZ = ClassifierOutputs<T>.AsRows(MetaModel.Predict(task.SupportInput));
-            queryZ = task.QueryInput is null
-                ? new Tensor<T>(new[] { 0, supportZ.Shape[1] })
-                : ClassifierOutputs<T>.AsRows(MetaModel.Predict(task.QueryInput));
-        }
-
-        queryTarget = episode.QueryTarget;
-        return new FewShotSupport<T>(supportZ, supportLabels, episode);
+        int rows = ClassifierOutputs<T>.RowCount(task.SupportInput);
+        int classes = ClassifierOutputs<T>.ClassIds(task.SupportOutput, rows, nameof(task)).Distinct().Count();
+        return new[] { EmbeddingWidth(task.SupportInput), classes };
     }
 
-    /// <summary>
-    /// Sizes the GRU for input width d + C and the head for C classes, initializing them as PyTorch does
-    /// (<c>GRUCell</c>: U(-1/sqrt(H), 1/sqrt(H)); <c>Linear</c>: U(-1/sqrt(fan_in), 1/sqrt(fan_in))). Parameters whose
-    /// lengths already match (trained or restored) are kept.
-    /// </summary>
-    private void EnsureShapes(int embeddingDim, int classes)
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The layout is <c>{ embeddingWidth d, classes C }</c>: the GRU reads <c>d + C</c> inputs and the decoder maps
+    /// <c>d + H</c> to <c>H</c> to <c>C</c>. Initialized as PyTorch does (<c>GRUCell</c>: U(-1/sqrt(H), 1/sqrt(H));
+    /// <c>Linear</c>: U(-1/sqrt(fan_in), 1/sqrt(fan_in)), biases included).
+    /// </remarks>
+    private protected override void AllocateHead(int[] layout)
     {
-        int gruSize = RecurrentContextHead<T>.GruParameterCount(embeddingDim + classes, _hidden);
-        int headSize = (embeddingDim + _hidden) * classes + classes;
-        if (_gruParams.Length == gruSize && _headParams.Length == headSize)
-        {
-            _embeddingDim = embeddingDim;
-            _classes = classes;
-            return;
-        }
-
-        if (_embeddingDim > 0 && (embeddingDim != _embeddingDim || classes != _classes))
-        {
-            throw new InvalidOperationException(
-                $"ContextMetaRL was trained for {_classes}-way episodes on {_embeddingDim}-wide embeddings; this episode has " +
-                $"{classes} classes and {embeddingDim}-wide embeddings.");
-        }
-
-        _embeddingDim = embeddingDim;
-        _classes = classes;
-        _gruParams = UniformSymmetricVector(gruSize, 1.0 / Math.Sqrt(_hidden));
-        _headParams = UniformSymmetricVector(headSize, 1.0 / Math.Sqrt(embeddingDim + _hidden));
+        int embeddingDim = layout[0];
+        int classes = layout[1];
+        _gruParams = UniformSymmetricVector(RecurrentContextHead<T>.GruParameterCount(embeddingDim + classes, _hidden), 1.0 / Math.Sqrt(_hidden));
+        var joint = UniformSymmetricVector((embeddingDim + _hidden) * _hidden + _hidden, 1.0 / Math.Sqrt(embeddingDim + _hidden));
+        var output = UniformSymmetricVector(_hidden * classes + classes, 1.0 / Math.Sqrt(_hidden));
+        _headParams = Vector<T>.Concatenate(joint, output);
     }
 }
 
@@ -287,16 +211,39 @@ internal static class RecurrentContextHead<T>
     }
 
     /// <summary>Logits <c>[queries, C]</c> = [queryZ, h] W_o + b_o, with W_o [d + H, C] and b_o [C] packed in <paramref name="head"/>.</summary>
+    /// <summary>The decoder's length: W_j [(d + H), H] + b_j [H] + W_o [H, C] + b_o [C].</summary>
+    internal static int HeadParameterCount(int embeddingDim, int hidden, int classes)
+        => (embeddingDim + hidden) * hidden + hidden + hidden * classes + classes;
+
+    /// <summary>
+    /// Class logits <c>[queries, C]</c>: <c>tanh([q, h] W_j + b_j) W_o + b_o</c> with <c>h</c> the GRU context of
+    /// the support set. The hidden layer mixes each query with the context, so relabelling the support set can
+    /// reverse which of two queries leans to which class.
+    /// </summary>
     internal static Tensor<T> Logits(Tensor<T> gru, Tensor<T> head, Tensor<T> supportZ, Tensor<T> supportOneHot, Tensor<T> queryZ, int hidden)
     {
         var engine = AiDotNetEngine.Current;
         int classes = supportOneHot.Shape[1];
         int width = queryZ.Shape[1] + hidden;
         int queries = queryZ.Shape[0];
+        if (head.Length != HeadParameterCount(queryZ.Shape[1], hidden, classes))
+            throw new ArgumentException("The decoder parameters do not match the embedding width, context width and class count.", nameof(head));
         var context = Context(gru, supportZ, supportOneHot, hidden);
-        var weights = engine.Reshape(engine.TensorSlice(head, new[] { 0 }, new[] { width * classes }), new[] { width, classes });
-        var bias = engine.Reshape(engine.TensorSlice(head, new[] { width * classes }, new[] { classes }), new[] { 1, classes });
+        int offset = 0;
+        Tensor<T> Block(int rows, int cols)
+        {
+            var block = engine.Reshape(engine.TensorSlice(head, new[] { offset }, new[] { rows * cols }), new[] { rows, cols });
+            offset += rows * cols;
+            return block;
+        }
+
+        var jointWeights = Block(width, hidden);
+        var jointBias = Block(1, hidden);
+        var outputWeights = Block(hidden, classes);
+        var outputBias = Block(1, classes);
         var features = engine.TensorConcatenate(new[] { queryZ, engine.TensorBroadcastTo(context, new[] { queries, hidden }) }, 1);
-        return engine.TensorAdd(engine.TensorMatMul(features, weights), engine.TensorBroadcastTo(bias, new[] { queries, classes }));
+        var joint = engine.TensorTanh(engine.TensorAdd(
+            engine.TensorMatMul(features, jointWeights), engine.TensorBroadcastTo(jointBias, new[] { queries, hidden })));
+        return engine.TensorAdd(engine.TensorMatMul(joint, outputWeights), engine.TensorBroadcastTo(outputBias, new[] { queries, classes }));
     }
 }

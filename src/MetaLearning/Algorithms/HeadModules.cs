@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Linq;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
+using AiDotNet.LossFunctions;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.LinearAlgebra;
 
@@ -60,6 +62,14 @@ internal sealed class HeadLayout
 
     /// <summary>The total number of parameters.</summary>
     internal int Length => _blocks.Sum(b => b.Rows * b.Cols);
+
+    /// <summary>Where block <paramref name="block"/> starts in the flat vector, and how many values it has.</summary>
+    internal (int Offset, int Length) Range(int block)
+    {
+        if (block < 0 || block >= _blocks.Count) throw new ArgumentOutOfRangeException(nameof(block));
+        int offset = _blocks.Take(block).Sum(b => b.Rows * b.Cols);
+        return (offset, _blocks[block].Rows * _blocks[block].Cols);
+    }
 
     /// <summary>A freshly initialized parameter vector for this layout, drawn from <paramref name="random"/>.</summary>
     internal Vector<T> Initialize<T>(Random random)
@@ -287,4 +297,86 @@ internal static class HeadOps<T>
     /// </summary>
     internal static Tensor<T> Rows(Tensor<T> x, int start, int count)
         => Engine.TensorSlice(x, new[] { start, 0 }, new[] { count, x.Shape[1] });
+}
+
+/// <summary>
+/// An episode's objective over the embedding network's output: the support rows followed by the query rows go to a
+/// scalar loss built from them. It is the loss the network's own training forward differentiates, so the loss and
+/// every gradient come from one set of embeddings.
+/// </summary>
+/// <typeparam name="T">The numeric type used for calculations.</typeparam>
+/// <remarks>
+/// When asked to, the objective keeps a value copy of the next network output it is handed, so the caller can take the
+/// head's gradients over exactly the embeddings of the network's training forward, and can tell whether the network
+/// evaluated this objective at all.
+/// </remarks>
+internal sealed class EmbeddingEpisodeObjective<T> : ILossFunction<T>
+{
+    private readonly int _rows;
+    private readonly Func<Tensor<T>, Tensor<T>> _loss;
+    private bool _capture;
+    private Tensor<T>? _captured;
+
+    /// <summary>Creates the objective for <paramref name="rows"/> stacked examples.</summary>
+    /// <param name="rows">The number of examples (support then query) in the stacked network output.</param>
+    /// <param name="loss">The scalar loss of the <c>[rows, width]</c> embeddings.</param>
+    internal EmbeddingEpisodeObjective(int rows, Func<Tensor<T>, Tensor<T>> loss)
+    {
+        if (rows <= 0) throw new ArgumentOutOfRangeException(nameof(rows), "An episode needs at least one example.");
+        _rows = rows;
+        _loss = loss ?? throw new ArgumentNullException(nameof(loss));
+    }
+
+    /// <summary>Keeps a copy of the next network output this objective is evaluated on.</summary>
+    internal void CaptureNextEmbeddings()
+    {
+        _capture = true;
+        _captured = null;
+    }
+
+    /// <summary>The output kept by <see cref="CaptureNextEmbeddings"/>, or null when the objective was not evaluated.</summary>
+    internal Tensor<T>? TakeCapturedEmbeddings()
+    {
+        var captured = _captured;
+        _captured = null;
+        _capture = false;
+        return captured;
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>The target is ignored: the loss is a function of the embeddings alone.</remarks>
+    public Tensor<T> ComputeTapeLoss(Tensor<T> predicted, Tensor<T> target)
+    {
+        if (predicted is null) throw new ArgumentNullException(nameof(predicted));
+        if (_capture && _captured is null)
+        {
+            using (new NoGradScope<T>())
+            {
+                _captured = FewShotEpisodeObjective<T>.Snapshot(predicted);
+            }
+        }
+
+        var engine = AiDotNetEngine.Current;
+        if (predicted.Length % _rows != 0)
+            throw new ArgumentException($"{predicted.Length} embedding values do not divide into {_rows} examples.", nameof(predicted));
+        var rows = predicted.Shape.Length == 2 && predicted.Shape[0] == _rows
+            ? predicted
+            : engine.Reshape(predicted, new[] { _rows, predicted.Length / _rows });
+        var loss = _loss(rows);
+        return engine.Reshape(loss, new[] { 1 });
+    }
+
+    /// <inheritdoc/>
+    public T CalculateLoss(Vector<T> predicted, Vector<T> actual)
+    {
+        using var noGrad = new NoGradScope<T>();
+        return ComputeTapeLoss(Tensor<T>.FromVector(predicted), Tensor<T>.FromVector(actual))[0];
+    }
+
+    /// <inheritdoc/>
+    public (T Loss, Tensor<T> Gradient) CalculateLossAndGradientGpu(Tensor<T> predicted, Tensor<T> actual)
+    {
+        var (loss, gradient) = LossFunctionExtensions.ComputeLossAndGradient(this, predicted, actual);
+        return (loss, gradient);
+    }
 }

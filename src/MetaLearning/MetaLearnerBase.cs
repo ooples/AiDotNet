@@ -1862,7 +1862,7 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
     /// any other loss scores the class probabilities against one-hot targets.
     /// </para>
     /// </remarks>
-    private protected FewShotEpisodeResult<T> FewShotHeadEpisode(
+    private protected AiDotNet.MetaLearning.Algorithms.FewShotEpisodeResult<T> FewShotHeadEpisode(
         IMetaLearningTask<T, TInput, TOutput> task,
         Func<AiDotNet.MetaLearning.Algorithms.FewShotSupport<T>, Tensor<T>, Tensor<T>> head,
         IReadOnlyList<Tensor<T>>? headParameters = null,
@@ -1891,15 +1891,22 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
             supportLabels, episode, head, embed, auxiliaryLoss, LossFunction);
 
         var embeddingGradient = new Vector<T>(0);
+        Tensor<T>? embeddings = null;
         if (trainEmbedding)
         {
             objective.CaptureNextEmbeddings();
             embeddingGradient = ComputeGradients(MetaModel, stackedInput, stackedTarget, objective);
+            embeddings = MetaModel is IGradientComputable<T, TInput, TOutput> ? objective.TakeCapturedEmbeddings() : null;
+            if (embeddings is null && MetaModel is IGradientComputable<T, TInput, TOutput>)
+            {
+                // The network differentiated its own loss against the placeholder targets instead of this objective,
+                // so its gradient is not the episode's: estimate the objective's gradient from its forward passes.
+                embeddingGradient = ComputeGradientsFallback(MetaModel, stackedInput, stackedTarget, objective);
+            }
         }
 
         // The embeddings of the training forward when the network's own tape produced them; a frozen network, or one
         // differentiated numerically, is embedded once in inference mode.
-        var embeddings = MetaModel is IGradientComputable<T, TInput, TOutput> ? objective.TakeCapturedEmbeddings() : null;
         if (embeddings is null)
         {
             using (new NoGradScope<T>())
@@ -1930,7 +1937,80 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
         if (double.IsNaN(lossValue) || double.IsInfinity(lossValue))
             throw new InvalidOperationException("The episode's query loss is not finite; check the inputs and the learning rates.");
 
-        return new FewShotEpisodeResult<T>(loss, embeddingGradient, headGradients);
+        return new AiDotNet.MetaLearning.Algorithms.FewShotEpisodeResult<T>(loss, embeddingGradient, headGradients);
+    }
+
+    /// <summary>
+    /// One episode trained through a head that scores the embedding network's output as a whole: the support and query
+    /// examples are embedded together in ONE training forward, <paramref name="lossOfEmbeddings"/> turns the
+    /// <c>[rows, width]</c> embeddings into the episode's scalar loss, and that loss is differentiated with respect to
+    /// the embedding network and every tensor in <paramref name="headParameters"/>.
+    /// </summary>
+    /// <param name="stackedInput">The support examples followed by the query examples.</param>
+    /// <param name="rows">The number of stacked examples.</param>
+    /// <param name="headParameters">The head's learned tensors, read by <paramref name="lossOfEmbeddings"/>.</param>
+    /// <param name="lossOfEmbeddings">The episode's loss, a one-element tensor, from the stacked embeddings.</param>
+    /// <param name="trainEmbedding">False for a frozen embedding network: only the head's gradients are computed.</param>
+    /// <returns>The loss, the embedding network's gradient (empty when frozen) and each head tensor's gradient.</returns>
+    /// <remarks>
+    /// The loss and every gradient come from the embeddings of the network's own training forward. A network that
+    /// ignores the objective it is handed (it differentiates its own loss against the placeholder targets) is detected,
+    /// and the objective's gradient is then estimated from forward passes instead.
+    /// </remarks>
+    private protected AiDotNet.MetaLearning.Algorithms.FewShotEpisodeResult<T> EmbeddingObjectiveEpisode(
+        TInput stackedInput,
+        int rows,
+        IReadOnlyList<Tensor<T>> headParameters,
+        Func<Tensor<T>, Tensor<T>> lossOfEmbeddings,
+        bool trainEmbedding = true)
+    {
+        if (headParameters is null) throw new ArgumentNullException(nameof(headParameters));
+        var objective = new AiDotNet.MetaLearning.Algorithms.EmbeddingEpisodeObjective<T>(rows, lossOfEmbeddings);
+        var placeholder = new Tensor<T>(new[] { rows, 1 });
+        var target = AiDotNet.MetaLearning.Algorithms.ClassifierOutputs<T>.ToOutput<TOutput>(placeholder);
+
+        var embeddingGradient = new Vector<T>(0);
+        Tensor<T>? embeddings = null;
+        if (trainEmbedding)
+        {
+            objective.CaptureNextEmbeddings();
+            embeddingGradient = ComputeGradients(MetaModel, stackedInput, target, objective);
+            embeddings = MetaModel is IGradientComputable<T, TInput, TOutput> ? objective.TakeCapturedEmbeddings() : null;
+            if (embeddings is null && MetaModel is IGradientComputable<T, TInput, TOutput>)
+                embeddingGradient = ComputeGradientsFallback(MetaModel, stackedInput, target, objective);
+        }
+
+        if (embeddings is null)
+        {
+            using (new NoGradScope<T>())
+            {
+                embeddings = AiDotNet.MetaLearning.Algorithms.FewShotEpisodeObjective<T>.Snapshot(MetaModel.Predict(stackedInput));
+            }
+        }
+
+        var headGradients = new Vector<T>[headParameters.Count];
+        T loss;
+        using (var tape = new GradientTape<T>())
+        {
+            var lossTensor = objective.ComputeTapeLoss(embeddings, placeholder);
+            loss = lossTensor[0];
+            if (headParameters.Count > 0)
+            {
+                var gradients = tape.ComputeGradients(lossTensor, headParameters.ToArray());
+                for (int i = 0; i < headParameters.Count; i++)
+                {
+                    headGradients[i] = gradients.TryGetValue(headParameters[i], out var g)
+                        ? g.ToVector()
+                        : new Vector<T>(headParameters[i].Length);
+                }
+            }
+        }
+
+        double lossValue = NumOps.ToDouble(loss);
+        if (double.IsNaN(lossValue) || double.IsInfinity(lossValue))
+            throw new InvalidOperationException("The episode's loss is not finite; check the inputs and the learning rates.");
+
+        return new AiDotNet.MetaLearning.Algorithms.FewShotEpisodeResult<T>(loss, embeddingGradient, headGradients);
     }
 
     /// <summary>

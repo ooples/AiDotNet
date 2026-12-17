@@ -27955,7 +27955,6 @@ override AiDotNet.MetaLearning.MetaLearnerBase<T, TInput, TOutput>.RegisterLayou
 virtual AiDotNet.MetaLearning.MetaLearnerBase<T, TInput, TOutput>.RebuildForMetaModel() -> void
 virtual AiDotNet.Models.ModelBase<T, TInput, TOutput>.RegisterLayoutState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.MetaLearning.Algorithms.SDCLAlgorithm<T, TInput, TOutput>.RebuildForMetaModel() -> void
-override AiDotNet.MetaLearning.Algorithms.ContextMetaRLAlgorithm<T, TInput, TOutput>.RebuildForMetaModel() -> void
 override AiDotNet.MetaLearning.Algorithms.MetaDiffAlgorithm<T, TInput, TOutput>.RebuildForMetaModel() -> void
 override AiDotNet.MetaLearning.Algorithms.MetaCollaborativeAlgorithm<T, TInput, TOutput>.RebuildForMetaModel() -> void
 override AiDotNet.MetaLearning.Algorithms.AutoLoRAAlgorithm<T, TInput, TOutput>.RebuildForMetaModel() -> void
@@ -28745,3 +28744,7 @@ AiDotNet.NeuralNetworks.Layers.SSM.HybridBlockScheduler<T>.CarriesStateAcrossCal
 *REMOVED*AiDotNet.MetaLearning.Options.ContextMetaRLOptions<T, TInput, TOutput>.ModulationStrength.set -> void
 *REMOVED*AiDotNet.MetaLearning.Options.ContextMetaRLOptions<T, TInput, TOutput>.AttentionTemperature.get -> double
 *REMOVED*AiDotNet.MetaLearning.Options.ContextMetaRLOptions<T, TInput, TOutput>.AttentionTemperature.set -> void
+*REMOVED*override AiDotNet.MetaLearning.Algorithms.NPAlgorithm<T, TInput, TOutput>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+*REMOVED*override AiDotNet.MetaLearning.Algorithms.ANPAlgorithm<T, TInput, TOutput>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+*REMOVED*override AiDotNet.MetaLearning.Algorithms.TETNPAlgorithm<T, TInput, TOutput>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+override AiDotNet.MetaLearning.Algorithms.NeuralProcessBase<T, TInput, TOutput>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void

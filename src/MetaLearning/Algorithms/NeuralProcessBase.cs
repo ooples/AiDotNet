@@ -45,10 +45,15 @@ namespace AiDotNet.MetaLearning.Algorithms;
 public abstract partial class NeuralProcessBase<T, TInput, TOutput> : MetaLearnerBase<T, TInput, TOutput>
 {
 
-    /// <summary>Learned encoder parameters for mapping context pairs to representations.</summary>
+    /// <summary>
+    /// Learned encoder-side parameters: the context encoder and, when the variant has them, its attention and latent
+    /// encoder. Sized by the first episode for its embedding and target widths.
+    /// </summary>
+    [TrainableParameter]
     protected Vector<T> EncoderParams;
 
-    /// <summary>Learned decoder parameters for mapping representations to predictions.</summary>
+    /// <summary>Learned decoder parameters, sized by the first episode with the encoder.</summary>
+    [TrainableParameter]
     protected Vector<T> DecoderParams;
 
     /// <summary>Dimensionality of the representation space.</summary>
@@ -280,210 +285,124 @@ public abstract partial class NeuralProcessBase<T, TInput, TOutput> : MetaLearne
     }
 
     /// <summary>
-    /// Conditional neural process meta-training (Garnelo et al. 2018): each task's support set is the context and its
-    /// query set the target. The deterministic encoder <c>r_i = tanh([z_i, y_i] W_e + b_e)</c> is averaged over the
-    /// context, the decoder maps <c>[z_t, r]</c> to a mean and a standard deviation
-    /// <c>0.1 + 0.9 softplus(.)</c> (Le et al. 2018), and the Gaussian negative log-likelihood of the targets trains the
-    /// encoder, the decoder and the embedding network <c>z = MetaModel(x)</c> together.
+    /// The architecture of this learner's neural process head. The conditional neural process (Garnelo et al. 2018a)
+    /// has a deterministic path only; latent and attentive variants override this.
     /// </summary>
+    private protected virtual NeuralProcessSpec ProcessSpec => new NeuralProcessSpec(RepresentationDim);
+
+    /// <summary>The head built for the current widths, or null before the first episode.</summary>
+    [Scratch]
+    private NeuralProcessHead<T>? _processHead;
+
+    /// <summary>The head built for the current widths, or null before the first episode.</summary>
+    private protected NeuralProcessHead<T>? ProcessHead => _processHead;
+
+    /// <inheritdoc />
+    /// <remarks>The layout is <c>{ embeddingWidth, targetWidth }</c>: encoder and decoder are sized for it once.</remarks>
+    private protected override void AllocateHead(int[] layout)
+    {
+        var head = new NeuralProcessHead<T>(layout[0], layout[1], ProcessSpec);
+        _processHead = head;
+        EncoderParams = head.InitializeEncoder(RandomGenerator);
+        DecoderParams = head.InitializeDecoder(RandomGenerator);
+    }
+
+    /// <summary>The embedding and target widths of <paramref name="task"/>.</summary>
+    private int[] ProcessWidths(IMetaLearningTask<T, TInput, TOutput> task)
+        => new[] { EmbeddingWidth(task.SupportInput), NeuralProcessHead<T>.Rows(task.SupportOutput).Shape[1] };
+
+    /// <summary>The head, allocated for <paramref name="widths"/> if this is the first episode.</summary>
+    private NeuralProcessHead<T> ProcessHeadFor(int[] widths)
+    {
+        EnsureHeadLayout(widths);
+        return _processHead ?? throw new InvalidOperationException("The neural process head was not allocated.");
+    }
+
+    /// <summary>
+    /// Neural process meta-training: each task's support set is the context and its query set the target. Support and
+    /// query examples are embedded together in one training forward of <c>z = MetaModel(x)</c>; the head's
+    /// likelihood (and, for a latent process, the ELBO) of the query targets is the loss, and it trains the encoder,
+    /// the decoder and the embedding network together.
+    /// </summary>
+    /// <remarks>
+    /// The Gaussian likelihood is the neural process's training objective (Garnelo et al. 2018, eq. 4); the
+    /// configured loss function is not part of it. Every task of the batch must have the widths of the first, and a
+    /// trained learner keeps its widths: an episode of other widths is rejected before anything changes.
+    /// </remarks>
     protected T StandardNPMetaTrain(TaskBatch<T, TInput, TOutput> taskBatch, double outerLR)
     {
+        if (taskBatch is null) throw new ArgumentNullException(nameof(taskBatch));
+        if (taskBatch.Tasks.Length == 0) throw new ArgumentException("The task batch is empty.", nameof(taskBatch));
+        PreflightHeadLayout(taskBatch, ProcessWidths);
+        var head = ProcessHeadFor(ProcessWidths(taskBatch.Tasks[0]));
+
         var losses = new List<T>();
         var backboneGradients = new List<Vector<T>>();
         var encoderGradients = new List<Vector<T>>();
         var decoderGradients = new List<Vector<T>>();
         var initParams = ParamModel.GetParameters();
-        var engine = Engine;
+        var encoder = Tensor<T>.FromVector(EncoderParams);
+        var decoder = Tensor<T>.FromVector(DecoderParams);
 
         foreach (var task in taskBatch.Tasks)
         {
             ParamModel.SetParameters(initParams);
-            var contextY = ConditionalNeuralProcess<T>.Rows(task.SupportOutput);
-            var targetY = ConditionalNeuralProcess<T>.Rows(task.QueryOutput);
+            var contextY = NeuralProcessHead<T>.Rows(task.SupportOutput);
+            var targetY = NeuralProcessHead<T>.Rows(task.QueryOutput);
             int n = contextY.Shape[0];
             int m = targetY.Shape[0];
+            if (n == 0 || m == 0) throw new ArgumentException("Every task needs context (support) and target (query) examples.", nameof(taskBatch));
 
-            Tensor<T> contextZ, targetZ;
-            using (new NoGradScope<T>())
-            {
-                contextZ = ClassifierOutputs<T>.AsRows(MetaModel.Predict(task.SupportInput));
-                targetZ = ClassifierOutputs<T>.AsRows(MetaModel.Predict(task.QueryInput));
-            }
-
-            EnsureProcessShapes(contextZ.Shape[1], contextY.Shape[1]);
-            var encoder = Tensor<T>.FromVector(EncoderParams);
-            var decoder = Tensor<T>.FromVector(DecoderParams);
-
-            // The encoder's and decoder's gradients, with the embeddings held fixed.
-            T loss;
-            Dictionary<Tensor<T>, Tensor<T>> gradients;
-            using (var tape = new GradientTape<T>())
-            {
-                var nll = ConditionalNeuralProcess<T>.NegativeLogLikelihood(
-                    encoder, decoder, contextZ, contextY, targetZ, targetY, RepresentationDim);
-                var meanNll = engine.TensorMean(nll);
-                var lossTensor = engine.Reshape(engine.ReduceMean(nll, new[] { 0, 1 }, keepDims: false), new[] { 1 });
-                gradients = tape.ComputeGradients(lossTensor, new[] { encoder, decoder });
-                loss = meanNll;
-            }
-
-            losses.Add(loss);
-            encoderGradients.Add(gradients.TryGetValue(encoder, out var ge) ? ge.ToVector() : new Vector<T>(EncoderParams.Length));
-            decoderGradients.Add(gradients.TryGetValue(decoder, out var gd) ? gd.ToVector() : new Vector<T>(DecoderParams.Length));
-
-            // The embedding network's gradient: the same likelihood over embeddings on the tape. Mean bias error against
-            // zero of -NLL is the mean NLL.
+            // One draw of the posterior noise per task, shared by every forward of this task so a numerical gradient
+            // differentiates one objective.
+            var epsilons = NeuralProcessHead<T>.Noise(head.Spec.TrainingSamples, head.Spec.Latent, RandomGenerator.Next());
+            var positions = head.Spec.RelativeBands > 0 ? NeuralProcessHead<T>.Positions(task.SupportInput, n) : null;
             var stackedInput = ClassifierOutputs<T>.StackRows(task.SupportInput, task.QueryInput);
-            var placeholder = new Tensor<T>(new[] { n + m, 1 });
-            var identity = engine.TensorEye<T>(n + m);
-            var contextSelector = engine.TensorSlice(identity, new[] { 0, 0 }, new[] { n, n + m });
-            var targetSelector = engine.TensorSlice(identity, new[] { n, 0 }, new[] { m, n + m });
-            var composed = new EmbeddingClassificationLoss<T>(
-                embeddings => engine.TensorNegate(ConditionalNeuralProcess<T>.NegativeLogLikelihood(
-                    encoder, decoder, engine.TensorMatMul(contextSelector, embeddings), contextY,
-                    engine.TensorMatMul(targetSelector, embeddings), targetY, RepresentationDim)),
-                new AiDotNet.LossFunctions.MeanBiasErrorLoss<T>(),
-                new Tensor<T>(targetY._shape));
-            backboneGradients.Add(ClipGradients(ComputeGradients(
-                MetaModel, stackedInput, ClassifierOutputs<T>.ToOutput<TOutput>(placeholder), composed)));
+            var episode = EmbeddingObjectiveEpisode(
+                stackedInput,
+                n + m,
+                new[] { encoder, decoder },
+                embeddings => head.Loss(
+                    encoder, decoder, HeadOps<T>.Rows(embeddings, 0, n), contextY, HeadOps<T>.Rows(embeddings, n, m), targetY,
+                    epsilons, positions));
+            losses.Add(episode.Loss);
+            backboneGradients.Add(ClipGradients(episode.Gradient));
+            encoderGradients.Add(episode.HeadGradients[0]);
+            decoderGradients.Add(episode.HeadGradients[1]);
         }
 
         ParamModel.SetParameters(initParams);
-        if (backboneGradients.Count > 0)
-        {
-            var updated = ApplyOuterGradients(
-                outerLR,
-                (initParams, AverageVectors(backboneGradients)),
-                (EncoderParams, AverageVectors(encoderGradients)),
-                (DecoderParams, AverageVectors(decoderGradients)));
-            ParamModel.SetParameters(updated[0]);
-            EncoderParams = updated[1];
-            DecoderParams = updated[2];
-        }
-
+        var updated = ApplyOuterGradients(
+            outerLR,
+            (initParams, AverageVectors(backboneGradients)),
+            (EncoderParams, AverageVectors(encoderGradients)),
+            (DecoderParams, AverageVectors(decoderGradients)));
+        ParamModel.SetParameters(updated[0]);
+        EncoderParams = updated[1];
+        DecoderParams = updated[2];
         return ComputeMean(losses);
     }
 
     /// <summary>
-    /// Conditional neural process adaptation: the adapted model keeps the support set as its context and predicts the
+    /// Neural process adaptation: the adapted model keeps a copy of the support set as its context and predicts the
     /// mean of <c>p(y | x, context)</c>; <see cref="NeuralProcessModel{T, TInput, TOutput}"/> also reports the
     /// predictive standard deviation.
     /// </summary>
+    /// <exception cref="ArgumentException">The task's widths differ from those the head was trained for.</exception>
     protected IModel<TInput, TOutput, ModelMetadata<T>> StandardNPAdapt(IMetaLearningTask<T, TInput, TOutput> task)
     {
         if (task == null) throw new ArgumentNullException(nameof(task));
-        var contextY = ConditionalNeuralProcess<T>.Rows(task.SupportOutput);
-        Tensor<T> contextZ;
-        using (new NoGradScope<T>())
-        {
-            contextZ = ClassifierOutputs<T>.AsRows(MetaModel.Predict(task.SupportInput));
-        }
-
-        EnsureProcessShapes(contextZ.Shape[1], contextY.Shape[1]);
+        var head = ProcessHeadFor(ProcessWidths(task));
         return new NeuralProcessModel<T, TInput, TOutput>(
-            MetaModel, ParamModel.GetParameters(), EncoderParams.Clone(), DecoderParams.Clone(), contextZ, contextY, RepresentationDim);
-    }
-
-    private int _processInputDim = -1;
-    private int _processOutputDim = -1;
-
-    /// <summary>
-    /// Sizes the encoder <c>[(d + dy) R + R]</c> and decoder <c>[(d + R) 2 dy + 2 dy]</c> for embedding width d and
-    /// target width dy, re-initializing them (Glorot-uniform weights, zero biases) when the widths change.
-    /// </summary>
-    private void EnsureProcessShapes(int inputDim, int outputDim)
-    {
-        int encoderSize = (inputDim + outputDim) * RepresentationDim + RepresentationDim;
-        int decoderSize = (inputDim + RepresentationDim) * 2 * outputDim + 2 * outputDim;
-        if (inputDim == _processInputDim && outputDim == _processOutputDim
-            && EncoderParams.Length == encoderSize && DecoderParams.Length == decoderSize)
-        {
-            return;
-        }
-
-        _processInputDim = inputDim;
-        _processOutputDim = outputDim;
-        EncoderParams = GlorotBlock(inputDim + outputDim, RepresentationDim);
-        DecoderParams = GlorotBlock(inputDim + RepresentationDim, 2 * outputDim);
-    }
-
-    private Vector<T> GlorotBlock(int fanIn, int fanOut)
-    {
-        double limit = Math.Sqrt(6.0 / (fanIn + fanOut));
-        var uniform = InitializeParams(fanIn * fanOut);
-        // InitializeParams draws from U(-0.05, 0.05); rescale to U(-limit, limit).
-        var weights = Engine.Multiply(uniform, NumOps.FromDouble(limit / 0.05));
-        return Vector<T>.Concatenate(weights, new Vector<T>(fanOut));
-    }
-}
-
-/// <summary>
-/// The conditional neural process computation shared by meta-training and the adapted model (Garnelo et al. 2018).
-/// </summary>
-/// <typeparam name="T">The numeric type used for calculations.</typeparam>
-internal static class ConditionalNeuralProcess<T>
-{
-    private static readonly INumericOperations<T> Ops = MathHelper.GetNumericOperations<T>();
-
-    /// <summary>Targets as rows: a vector of n values is <c>[n, 1]</c>; matrices and 2-D tensors keep their shape.</summary>
-    internal static Tensor<T> Rows(object? output) => output switch
-    {
-        Vector<T> vector => Tensor<T>.FromVector(vector, new[] { vector.Length, 1 }),
-        Matrix<T> matrix => Tensor<T>.FromMatrix(matrix),
-        Tensor<T> tensor when tensor.Shape.Length == 1 => tensor.Reshape(tensor.Length, 1),
-        Tensor<T> tensor when tensor.Shape.Length == 2 => tensor,
-        Tensor<T> tensor => tensor.Reshape(tensor.Shape[0], tensor.Length / Math.Max(tensor.Shape[0], 1)),
-        _ => throw new NotSupportedException(
-            $"Neural processes need Vector, Matrix or Tensor targets, not '{output?.GetType().Name ?? "null"}'.")
-    };
-
-    /// <summary>The predictive mean and standard deviation for the targets, each <c>[m, dy]</c>.</summary>
-    internal static (Tensor<T> Mean, Tensor<T> Std) Predict(
-        Tensor<T> encoder, Tensor<T> decoder, Tensor<T> contextZ, Tensor<T> contextY, Tensor<T> targetZ, int representationDim)
-    {
-        var engine = AiDotNetEngine.Current;
-        int d = contextZ.Shape[1];
-        int dy = contextY.Shape[1];
-        int r = representationDim;
-        int m = targetZ.Shape[0];
-
-        var encoderWeights = engine.Reshape(engine.TensorSlice(encoder, new[] { 0 }, new[] { (d + dy) * r }), new[] { d + dy, r });
-        var encoderBias = engine.Reshape(engine.TensorSlice(encoder, new[] { (d + dy) * r }, new[] { r }), new[] { 1, r });
-        var pairs = engine.TensorConcatenate(new[] { contextZ, contextY }, 1);
-        var perContext = engine.TensorTanh(engine.TensorAdd(
-            engine.TensorMatMul(pairs, encoderWeights), engine.TensorBroadcastTo(encoderBias, new[] { pairs.Shape[0], r })));
-        // The mean over the context: invariant to its order (eq. 3).
-        var representation = engine.ReduceMean(perContext, new[] { 0 }, keepDims: true);
-
-        var decoderWeights = engine.Reshape(engine.TensorSlice(decoder, new[] { 0 }, new[] { (d + r) * 2 * dy }), new[] { d + r, 2 * dy });
-        var decoderBias = engine.Reshape(engine.TensorSlice(decoder, new[] { (d + r) * 2 * dy }, new[] { 2 * dy }), new[] { 1, 2 * dy });
-        var hidden = engine.TensorConcatenate(new[] { targetZ, engine.TensorBroadcastTo(representation, new[] { m, r }) }, 1);
-        var output = engine.TensorAdd(engine.TensorMatMul(hidden, decoderWeights), engine.TensorBroadcastTo(decoderBias, new[] { m, 2 * dy }));
-        var mean = engine.TensorSlice(output, new[] { 0, 0 }, new[] { m, dy });
-        var raw = engine.TensorClamp(engine.TensorSlice(output, new[] { 0, dy }, new[] { m, dy }), Ops.FromDouble(-20), Ops.FromDouble(20));
-        var softplus = engine.TensorLog(engine.TensorAddScalar(engine.TensorExp(raw), Ops.One));
-        var std = engine.TensorAddScalar(engine.TensorMultiplyScalar(softplus, Ops.FromDouble(0.9)), Ops.FromDouble(0.1));
-        return (mean, std);
-    }
-
-    /// <summary>Elementwise Gaussian negative log-likelihood <c>log sigma + (y - mu)^2 / (2 sigma^2)</c>, <c>[m, dy]</c>.</summary>
-    internal static Tensor<T> NegativeLogLikelihood(
-        Tensor<T> encoder, Tensor<T> decoder, Tensor<T> contextZ, Tensor<T> contextY, Tensor<T> targetZ, Tensor<T> targetY,
-        int representationDim)
-    {
-        var engine = AiDotNetEngine.Current;
-        var (mean, std) = Predict(encoder, decoder, contextZ, contextY, targetZ, representationDim);
-        var error = engine.TensorSubtract(targetY, mean);
-        var scaled = engine.TensorDivide(engine.TensorMultiply(error, error), engine.TensorMultiplyScalar(engine.TensorMultiply(std, std), Ops.FromDouble(2.0)));
-        return engine.TensorAdd(engine.TensorLog(std), scaled);
+            MetaModel, ParamModel.GetParameters(), head, EncoderParams, DecoderParams,
+            task.SupportInput, task.SupportOutput, RandomGenerator.Next());
     }
 }
 
 /// <summary>Adapted model for Neural Process family algorithms.</summary>
 /// <remarks>
 /// <para><b>For Beginners:</b> This is the output of a Neural Process after it has seen
-/// some context examples. It stores the aggregated representation of what the model learned
-/// from those examples and uses it to make predictions at new target points. Unlike
+/// some context examples. It keeps those examples and uses them to make predictions at new target points. Unlike
 /// gradient-based approaches, adaptation happens in a single forward pass.</para>
 /// </remarks>
 /// <example>
@@ -513,22 +432,31 @@ internal static class ConditionalNeuralProcess<T>
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Matrix<>), typeof(Vector<>))]
 [ResearchPaper("Neural Processes", "https://arxiv.org/abs/1807.01622")]
-public partial class NeuralProcessModel<T, TInput, TOutput> : MetaLearningModelBase<T, TInput, TOutput>, IAdaptedMetaModel<T>
+public partial class NeuralProcessModel<T, TInput, TOutput> : MetaLearningModelBase<T, TInput, TOutput>, IAdaptedMetaModel<T>,
+    IPredictiveDistributionModel<T, TInput>
 {
 
     /// <inheritdoc />
-    /// <remarks>The parameter vector conditioned on the context set. Predict pushes it into BaseModel on the way past, and that is unchanged.</remarks>
+    /// <remarks>
+    /// The embedding network's parameters. Setting them drops the embedded context, so the next prediction embeds the
+    /// support set again with the new parameters.
+    /// </remarks>
     protected override void RegisterComponents()
     {
         RegisterParameterComponent(new VectorFieldParameterSource<T>(
             () => _parameters,
-            value => _parameters = value));
+            value =>
+            {
+                _parameters = value;
+                _context = null;
+            }));
     }
+
     private Vector<T> _parameters;
     private readonly Vector<T>? _contextRepresentation;
 
     /// <inheritdoc />
-    public Vector<T>? AdaptedSupportFeatures => _contextRepresentation;
+    public Vector<T>? AdaptedSupportFeatures => _contextRepresentation ?? Context()?.Z.ToVector();
     /// <inheritdoc />
     public Vector<T>? ParameterModulationFactors => null;
 
@@ -551,33 +479,63 @@ public partial class NeuralProcessModel<T, TInput, TOutput> : MetaLearningModelB
         : base((model ?? throw new ArgumentNullException(nameof(model))).Clone())
     {
         _parameters = (parameters ?? throw new ArgumentNullException(nameof(parameters))).Clone();
-        _contextRepresentation = contextRepresentation;
+        _contextRepresentation = contextRepresentation?.Clone();
     }
 
-    // The conditional neural process state (Garnelo et al. 2018): encoder and decoder weights and the context set,
-    // embedded. Null for a model built through the public constructor, which predicts with the backbone alone.
-    private readonly Tensor<T>? _encoder;
-    private readonly Tensor<T>? _decoder;
-    private readonly Tensor<T>? _contextZ;
-    private readonly Tensor<T>? _contextY;
-    private readonly int _representationDim;
+    // The neural process state (Garnelo et al. 2018): the head, its encoder and decoder weights, a copy of the context
+    // set and the seed of the predictive draws. Null for a model built through the public constructor, which predicts
+    // with the backbone alone. Each field has its constructor parameter's name and type, so a clone rebuilds it.
+    private readonly NeuralProcessHead<T>? _head;
+    private readonly Vector<T>? _encoder;
+    private readonly Vector<T>? _decoder;
+    private readonly TInput? _supportInput;
+    private readonly TOutput? _supportOutput;
+    private readonly int _seed;
 
-    /// <summary>An adapted conditional neural process conditioned on <paramref name="contextZ"/> and <paramref name="contextY"/>.</summary>
+    /// <summary>The context set embedded with the current parameters; rebuilt after the parameters change.</summary>
+    [Scratch]
+    private (Tensor<T> Z, Tensor<T> Y, Tensor<T>? Positions)? _context;
+
+    /// <summary>An adapted neural process conditioned on a copy of the support set.</summary>
     internal NeuralProcessModel(
         IFullModel<T, TInput, TOutput> model,
         Vector<T> parameters,
+        NeuralProcessHead<T> head,
         Vector<T> encoder,
         Vector<T> decoder,
-        Tensor<T> contextZ,
-        Tensor<T> contextY,
-        int representationDim)
-        : this(model, parameters, contextZ.ToVector())
+        TInput supportInput,
+        TOutput supportOutput,
+        int seed)
+        : this(model, parameters, null)
     {
-        _encoder = Tensor<T>.FromVector(encoder);
-        _decoder = Tensor<T>.FromVector(decoder);
-        _contextZ = contextZ;
-        _contextY = contextY;
-        _representationDim = representationDim;
+        _head = head ?? throw new ArgumentNullException(nameof(head));
+        _encoder = (encoder ?? throw new ArgumentNullException(nameof(encoder))).Clone();
+        _decoder = (decoder ?? throw new ArgumentNullException(nameof(decoder))).Clone();
+        if (_encoder.Length != head.EncoderLength || _decoder.Length != head.DecoderLength)
+            throw new ArgumentException("The encoder and decoder do not match the head's layout.", nameof(encoder));
+        _supportInput = NeuralProcessHead<T>.Copy(supportInput ?? throw new ArgumentNullException(nameof(supportInput)));
+        _supportOutput = NeuralProcessHead<T>.Copy(supportOutput ?? throw new ArgumentNullException(nameof(supportOutput)));
+        _seed = seed;
+        if (NeuralProcessHead<T>.Rows(_supportOutput).Shape[1] != head.OutputWidth)
+            throw new ArgumentException("The support targets do not match the head's target width.", nameof(supportOutput));
+    }
+
+    /// <summary>The embedded context set, or null for a model without a neural process head.</summary>
+    private (Tensor<T> Z, Tensor<T> Y, Tensor<T>? Positions)? Context()
+    {
+        if (_head is null || _supportInput is null || _supportOutput is null) return null;
+        if (_context is { } cached) return cached;
+        using var noGrad = new NoGradScope<T>();
+        InterfaceGuard.Parameterizable(BaseModel).SetParameters(_parameters);
+        var contextZ = FewShotEpisodeObjective<T>.Snapshot(ClassifierOutputs<T>.AsRows(BaseModel.Predict(_supportInput)));
+        var contextY = NeuralProcessHead<T>.Rows(_supportOutput);
+        if (contextZ.Shape[0] != contextY.Shape[0])
+            throw new InvalidOperationException(
+                $"The support set has {contextY.Shape[0]} targets but the embedding network produced {contextZ.Shape[0]} rows.");
+        var positions = _head.Spec.RelativeBands > 0 ? NeuralProcessHead<T>.Positions(_supportInput, contextZ.Shape[0]) : null;
+        var context = (contextZ, contextY, positions);
+        _context = context;
+        return context;
     }
 
     /// <summary>
@@ -586,37 +544,40 @@ public partial class NeuralProcessModel<T, TInput, TOutput> : MetaLearningModelB
     /// </summary>
     internal (Tensor<T> Mean, Tensor<T> Std) PredictDistribution(TInput input)
     {
-        if (_encoder is null || _decoder is null || _contextZ is null || _contextY is null)
+        var context = Context();
+        if (context is not { } c || _head is null || _encoder is null || _decoder is null)
             throw new InvalidOperationException("This model was not adapted by a neural process, so it has no context set.");
         using var noGrad = new NoGradScope<T>();
         InterfaceGuard.Parameterizable(BaseModel).SetParameters(_parameters);
         var targetZ = ClassifierOutputs<T>.AsRows(BaseModel.Predict(input));
-        return ConditionalNeuralProcess<T>.Predict(_encoder, _decoder, _contextZ, _contextY, targetZ, _representationDim);
+        var noise = NeuralProcessHead<T>.Noise(_head.Spec.PredictiveSamples, _head.Spec.Latent, _seed);
+        return _head.Predict(
+            Tensor<T>.FromVector(_encoder), Tensor<T>.FromVector(_decoder), c.Z, c.Y, targetZ, noise, c.Positions);
     }
+
+    /// <inheritdoc />
+    (Tensor<T> Mean, Tensor<T> Std) IPredictiveDistributionModel<T, TInput>.PredictDistribution(TInput input)
+        => PredictDistribution(input);
 
     /// <inheritdoc />
     public override TOutput Predict(TInput input)
     {
-        if (_encoder is null)
+        if (_head is null || _supportOutput is null)
         {
             InterfaceGuard.Parameterizable(BaseModel).SetParameters(_parameters);
             return BaseModel.Predict(input);
         }
 
         // The predictive mean, shaped like the targets the process was conditioned on.
-        var mean = PredictDistribution(input).Mean;
-        if (typeof(TOutput) == typeof(Vector<T>)) return (TOutput)(object)mean.ToVector();
-        if (typeof(TOutput) == typeof(Matrix<T>)) return (TOutput)(object)PrototypeMetric<T>.ToMatrix(mean);
-        if (typeof(TOutput) == typeof(Tensor<T>)) return (TOutput)(object)mean;
-        throw new NotSupportedException($"Neural process predictions cannot be returned as '{typeof(TOutput).Name}'.");
+        return NeuralProcessHead<T>.ToOutput<TOutput>(PredictDistribution(input).Mean, NeuralProcessHead<T>.TargetShape(_supportOutput));
     }
 
     /// <inheritdoc />
     public override IFullModel<T, TInput, TOutput> WithParameters(Vector<T> parameters)
     {
-        if (_encoder is not null && _decoder is not null && _contextZ is not null && _contextY is not null)
+        if (_head is not null && _encoder is not null && _decoder is not null && _supportInput is not null && _supportOutput is not null)
             return new NeuralProcessModel<T, TInput, TOutput>(
-                BaseModel, parameters, _encoder.ToVector(), _decoder.ToVector(), _contextZ, _contextY, _representationDim);
+                BaseModel, parameters, _head, _encoder, _decoder, _supportInput, _supportOutput, _seed);
         return new NeuralProcessModel<T, TInput, TOutput>(BaseModel, parameters, _contextRepresentation);
     }
 }

@@ -98,14 +98,61 @@ public class FewShotHeadTests
     [Trait("category", "unit")]
     public void SimpleShot_meta_training_moves_the_embedding_through_the_head()
     {
+        // The embedding differentiates the episode objective on a tape, so the loss falls because of the head's
+        // gradient and not because of a fixed fake one.
         var learner = new SimpleShotAlgorithm<double, Matrix<double>, Tensor<double>>(
-            new SimpleShotOptions<double, Matrix<double>, Tensor<double>>(new TensorEmbeddingModel(3, 3)) { OuterLearningRate = 0.05 });
+            new SimpleShotOptions<double, Matrix<double>, Tensor<double>>(new TensorEmbeddingModel(3, 3, tapeGradients: true)) { OuterLearningRate = 0.05 });
         double first = learner.MetaTrain(new TaskBatch<double, Matrix<double>, Tensor<double>>(new[] { Task(Labels) }));
         double later = first;
         for (int i = 0; i < 20; i++)
             later = learner.MetaTrain(new TaskBatch<double, Matrix<double>, Tensor<double>>(new[] { Task(Labels) }));
         Assert.False(double.IsNaN(later));
         Assert.True(later < first, $"query cross-entropy did not fall: {first} -> {later}");
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void Tape_embedding_fixture_gradient_matches_finite_differences()
+    {
+        // The fixture's tape gradient of a squared-error loss against central differences of the same loss.
+        var model = new TensorEmbeddingModel(3, 3, tapeGradients: true);
+        var x = new Matrix<double>(SupportX);
+        var target = new Tensor<double>(new[] { 6, 3 }, new Vector<double>(Enumerable.Range(0, 18).Select(i => Math.Sin(i)).ToArray()));
+        var loss = new AiDotNet.LossFunctions.MeanSquaredErrorLoss<double>();
+        var gradient = model.ComputeGradients(x, target, loss);
+        var theta = model.GetParameters();
+        double Loss(Vector<double> p)
+        {
+            model.SetParameters(p);
+            return loss.CalculateLoss(model.Predict(x).ToVector(), target.ToVector());
+        }
+
+        for (int i = 0; i < theta.Length; i++)
+        {
+            var plus = theta.Clone();
+            var minus = theta.Clone();
+            plus[i] += 1e-6;
+            minus[i] -= 1e-6;
+            Assert.Equal((Loss(plus) - Loss(minus)) / 2e-6, gradient[i], 6);
+        }
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void Embedding_that_ignores_the_episode_objective_gets_the_objective_gradient()
+    {
+        // TensorEmbeddingModel without a tape returns 0.001 (i + 1) whatever loss it is handed, the way a network that
+        // differentiates its own loss against the placeholder targets would. The learner must notice that the episode
+        // objective never ran and estimate the objective's gradient instead of applying the network's.
+        var model = new TensorEmbeddingModel(3, 3);
+        var learner = new SimpleShotAlgorithm<double, Matrix<double>, Tensor<double>>(
+            new SimpleShotOptions<double, Matrix<double>, Tensor<double>>(model) { OuterLearningRate = 0.05 });
+        var before = learner.BaseModel.GetParameters();
+        learner.MetaTrain(new TaskBatch<double, Matrix<double>, Tensor<double>>(new[] { Task(Labels) }));
+        var after = learner.BaseModel.GetParameters();
+        var ratios = Enumerable.Range(0, before.Length).Select(i => (before[i] - after[i]) / (0.001 * (i + 1))).ToArray();
+        Assert.True(ratios.Max() - ratios.Min() > 1e-6,
+            "The update is a multiple of the model's own (ignored-loss) gradient, so the objective was never differentiated.");
     }
 
     public static TheoryData<string> HeadAlgorithms() => new() { "MetaBaseline", "LaplacianShot", "TIM", "PTMAP", "FRN" };

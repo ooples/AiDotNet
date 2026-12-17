@@ -30,13 +30,15 @@ public class RecurrentContextAndLatentProcessTests
     private static readonly Tensor<double> QueryZ = T(3, 2, 0.4, 0.1, -0.7, 1.2, 1.1, -0.5);
 
     private static Tensor<double> Gru() => Packed(RecurrentContextHead<double>.GruParameterCount(4, Hidden), i => 0.1 * Math.Sin(i + 1));
-    private static Tensor<double> Head() => Packed((2 + Hidden) * 2 + 2, i => 0.1 * Math.Cos(i + 1));
+    private static Tensor<double> Head() => Packed(RecurrentContextHead<double>.HeadParameterCount(2, Hidden, 2), i => 0.1 * Math.Cos(i + 1));
 
     [Fact]
     public void ContextMetaRL_recurrent_head_matches_torch_gru_cell()
     {
         var logits = RecurrentContextHead<double>.Logits(Gru(), Head(), SupportZ, SupportOneHot, QueryZ, Hidden);
-        double[] expected = { 0.020097566216305, 0.070142531503893, -0.14823486205524, 0.044017885229081, 0.117318277423101, 0.080230870197409 };
+        // torch: GRUCell over [z, onehot], then tanh([q, h] W_j + b_j) W_o + b_o.
+        double[] expected = { 0.091534169630700643, 0.06714434691152385, 0.063468684800849967, 0.063097608404041911,
+            0.10839748538346917, 0.069503104686280653 };
         Assert.Equal(expected.Length, logits.Length);
         for (int i = 0; i < expected.Length; i++) Close(expected[i], logits.GetFlat(i), 1e-12);
     }
@@ -57,19 +59,23 @@ public class RecurrentContextAndLatentProcessTests
             loss = lossTensor.GetFlat(0);
         }
 
-        Close(0.6773264502252155, loss, 1e-12);
+        Close(0.69571427228542804, loss, 1e-12);
         var gruGrad = gradients[gru].ToVector();
-        double[] firstEight = { 7.986322984047385e-05, -2.741217284971509e-05, 2.8835491506881928e-05, 8.60153583321149e-05,
-            -0.0001825519651315309, 3.141390768686856e-05, -0.00010860760484625274, -0.00018801596632365503 };
+        double[] firstEight = { -1.5630855108987136e-05, 5.4869697626125043e-06, -5.471368386493933e-06, -1.6955894483771892e-05,
+            2.9268406917911403e-05, -4.7917284456336255e-06, 1.7794160301831609e-05, 2.9848397226398888e-05 };
         for (int i = 0; i < firstEight.Length; i++) Close(firstEight[i], gruGrad[i], 1e-12);
         double sum = 0, squares = 0;
         for (int i = 0; i < gruGrad.Length; i++) { sum += gruGrad[i]; squares += gruGrad[i] * gruGrad[i]; }
-        Close(0.008480690613428325, sum, 1e-12);
-        Close(0.023491426250561782, Math.Sqrt(squares), 1e-12);
+        Close(0.0050106638431579101, sum, 1e-12);
+        Close(0.00503930682061171, Math.Sqrt(squares), 1e-12);
 
-        double[] headExpected = { 0.012911800263771867, -0.012911800263771867, 0.07887163696802851, -0.07887163696802851,
-            0.010672384157007076, -0.010672384157007076, 0.005987816604477384, -0.005987816604477384,
-            -0.004765643908388004, 0.004765643908388004, 0.1496154885179149, -0.1496154885179149 };
+        double[] headExpected = { 0.00057606556194340561, 0.00014211551718202979, -0.00094467340990946405, 0.0052216115512513034,
+            0.0044809202986354612, -0.0083608026730147937, 0.00068638243038213686, 0.00055078434039840414,
+            -0.0010975157241896118, 0.0003850997165394651, 0.00030902144922869491, -0.00061576895849113915,
+            -0.00030649704883679022, -0.00024594710966544339, 0.00049008441304188, 0.0096223525241370348,
+            0.0077214113495549424, -0.01538600455296683, -0.022332621681477757, 0.022332621681477757,
+            -0.0023329574772310447, 0.0023329574772310447, 0.019472916195718989, -0.019472916195718989,
+            0.17197076403119629, -0.17197076403119629 };
         var headGrad = gradients[head].ToVector();
         for (int i = 0; i < headExpected.Length; i++) Close(headExpected[i], headGrad[i], 1e-12);
     }
@@ -84,6 +90,23 @@ public class RecurrentContextAndLatentProcessTests
         double gap = 0;
         for (int i = 0; i < original.Length; i++) gap = Math.Max(gap, Math.Abs(original.GetFlat(i) - relabeled.GetFlat(i)));
         Assert.True(gap > 1e-4, $"Relabeling the support set moved the logits by only {gap}.");
+    }
+
+    [Fact]
+    public void ContextMetaRL_relabelling_the_support_can_reorder_two_queries()
+    {
+        // With a linear readout [q, h] W + b, the class margin of query A minus that of query B is
+        // (q_A - q_B) (W_q0 - W_q1): the context h cancels, so no support set can reverse which query leans to which
+        // class. The joint hidden layer mixes q with h, so relabelling the support set moves that difference.
+        double MarginGap(Tensor<double> oneHot)
+        {
+            var logits = RecurrentContextHead<double>.Logits(Gru(), Head(), SupportZ, oneHot, QueryZ, Hidden);
+            return (logits[0, 0] - logits[0, 1]) - (logits[1, 0] - logits[1, 1]);
+        }
+
+        double original = MarginGap(SupportOneHot);
+        double relabeled = MarginGap(T(4, 2, 0, 1, 1, 0, 0, 1, 1, 0));
+        Assert.True(Math.Abs(original - relabeled) > 1e-6, $"The query margin gap ignored the context: {original} vs {relabeled}.");
     }
 
     private const int Latent = 2;
@@ -142,5 +165,73 @@ public class RecurrentContextAndLatentProcessTests
         for (int i = 0; i < 2; i++) Close(mean.GetFlat(i), reversedMean.GetFlat(i), 1e-12);
         var (relabeledMean, _) = LatentNeuralProcess<double>.Predict(Encoder(), Decoder(), ContextZ, T(3, 1, -0.5, 1.2, -0.8), TargetZ, Latent, epsilons);
         Assert.True(Math.Abs(relabeledMean.GetFlat(0) - mean.GetFlat(0)) > 1e-4, "The context labels must reach the prediction.");
+    }
+
+    [Fact]
+    public void NPBML_predictive_variance_is_exact_for_large_means()
+    {
+        // Adding a constant to every draw's mean leaves the mixture variance unchanged. Subtracting the squared mean
+        // from the averaged second moment lost it at 1e8 (a second moment near 1e16 has unit spacing).
+        var epsilons = T(2, 2, 0.3, -0.7, -1.1, 0.4);
+        var (_, std) = LatentNeuralProcess<double>.Predict(Encoder(), Decoder(), ContextZ, ContextY, TargetZ, Latent, epsilons);
+        var shifted = Decoder().ToVector().ToArray();
+        shifted[(2 + Latent) * 2] += 1e8; // the mean's bias (W_d [(d + L), 2 dy] comes first)
+        var (shiftedMean, shiftedStd) = LatentNeuralProcess<double>.Predict(
+            Encoder(), new Tensor<double>(new[] { shifted.Length }, new Vector<double>(shifted)), ContextZ, ContextY, TargetZ, Latent, epsilons);
+        Assert.True(shiftedMean.GetFlat(0) > 9e7);
+        for (int i = 0; i < 2; i++) Close(std.GetFlat(i), shiftedStd.GetFlat(i), 1e-7);
+    }
+
+    private static NPBMLAlgorithm<double, Matrix<double>, Vector<double>> Npbml()
+    {
+        var model = new AiDotNet.Tests.IntegrationTests.MetaLearning.LinearVectorModel(2);
+        model.SetParameters(new Vector<double>(new[] { 0.8, -0.6, 0.3 }));
+        return new NPBMLAlgorithm<double, Matrix<double>, Vector<double>>(
+            new AiDotNet.MetaLearning.Options.NPBMLOptions<double, Matrix<double>, Vector<double>>(model)
+            {
+                LatentDim = 2, NumSamples = 4, RandomSeed = 5,
+            });
+    }
+
+    private static AiDotNet.Models.Results.AiModelResult<double, Matrix<double>, Vector<double>> Facade()
+        => new(new AiDotNet.Models.Options.AiModelResultOptions<double, Matrix<double>, Vector<double>>
+        {
+            MetaLearner = Npbml(),
+            MetaTrainingResult = new AiDotNet.Models.Results.MetaTrainingResult<double>(
+                new Vector<double>(new[] { 0.0 }), new Vector<double>(new[] { 0.0 }), TimeSpan.Zero),
+        });
+
+    [Fact]
+    public void NPBML_facade_adapt_keeps_the_support_conditioned_model()
+    {
+        var supportX = new Matrix<double>(new[,] { { 0.1, 0.5 }, { 1.2, -0.4 }, { -0.7, 0.3 } });
+        var supportY = new Vector<double>(new[] { 4.0, -3.0, 5.0 });
+        var query = new Matrix<double>(new[,] { { 0.4, 0.2 }, { -1.0, 0.9 } });
+
+        var result = Facade();
+        var backbone = result.Predict(query).ToArray();
+        result.Adapt(supportX, supportY);
+        var adapted = result.Predict(query).ToArray();
+
+        // The learner's own adapted model, from the same seed, is what the facade must serve.
+        var expected = Npbml().Adapt(new AiDotNet.Data.Structures.MetaLearningTask<double, Matrix<double>, Vector<double>>
+        {
+            SupportSetX = supportX, SupportSetY = supportY, QuerySetX = supportX, QuerySetY = supportY,
+        }).Predict(query).ToArray();
+        for (int i = 0; i < expected.Length; i++) Close(expected[i], adapted[i], 1e-12);
+        Assert.True(backbone.Zip(adapted, (a, b) => Math.Abs(a - b)).Max() > 1e-6, "The facade returned the backbone's predictions.");
+
+        // Only the support labels change in a second run with the same seed: the predictions follow them.
+        var relabeled = Facade();
+        relabeled.Adapt(supportX, new Vector<double>(new[] { -4.0, 3.0, -5.0 }));
+        var other = relabeled.Predict(query).ToArray();
+        Assert.True(adapted.Zip(other, (a, b) => Math.Abs(a - b)).Max() > 1e-6, "The support labels did not reach the facade's predictions.");
+
+        // The adapted model's predictive distribution reaches PredictWithUncertainty.
+        var uncertainty = result.PredictWithUncertainty(query);
+        Assert.Equal(AiDotNet.Enums.UncertaintyQuantificationMethod.BayesianNeuralNetwork, uncertainty.MethodUsed);
+        for (int i = 0; i < adapted.Length; i++) Close(adapted[i], uncertainty.Prediction[i], 1e-12);
+        Assert.NotNull(uncertainty.Variance);
+        Assert.All(uncertainty.Variance?.ToArray() ?? Array.Empty<double>(), v => Assert.True(v > 0.0099));
     }
 }

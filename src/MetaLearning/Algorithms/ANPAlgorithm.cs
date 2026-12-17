@@ -31,14 +31,13 @@ namespace AiDotNet.MetaLearning.Algorithms;
 public partial class ANPAlgorithm<T, TInput, TOutput> : NeuralProcessBase<T, TInput, TOutput>
 {
     private readonly ANPOptions<T, TInput, TOutput> _anpOptions;
-    [AiDotNet.Attributes.TrainableParameter]
-    private Vector<T> _latentEncoderParams;
-    [AiDotNet.Attributes.TrainableParameter]
-    private Vector<T> _attentionParams;
 
     /// <inheritdoc/>
     public override MetaLearningAlgorithmType AlgorithmType => MetaLearningAlgorithmType.ANP;
 
+    /// <summary>Initializes a new ANP meta-learner.</summary>
+    /// <param name="options">The ANP options.</param>
+    /// <exception cref="ArgumentOutOfRangeException">A width or the head count is not positive.</exception>
     public ANPAlgorithm(ANPOptions<T, TInput, TOutput> options)
         : base((options ?? throw new ArgumentNullException(nameof(options))).MetaModel,
                options.LossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(NeuralNetworkTaskType.Regression),
@@ -49,121 +48,32 @@ public partial class ANPAlgorithm<T, TInput, TOutput> : NeuralProcessBase<T, TIn
             throw new ArgumentOutOfRangeException(nameof(options), "RepresentationDim must be positive.");
         if (options.LatentDim <= 0)
             throw new ArgumentOutOfRangeException(nameof(options), "LatentDim must be positive.");
+        if (options.NumAttentionHeads <= 0)
+            throw new ArgumentOutOfRangeException(nameof(options), "NumAttentionHeads must be positive.");
 
         _anpOptions = options;
-        _latentEncoderParams = InitializeParams(options.LatentDim * 4);
-        _attentionParams = InitializeParams(options.RepresentationDim * 2);
     }
 
     /// <summary>
-    /// Meta-trains the conditional neural process core shared by the family (deterministic context encoder averaged
-    /// over the support set, Gaussian decoder, target negative log-likelihood).
+    /// The attentive neural process (Kim et al. 2019): the deterministic path is multi-head cross-attention from each
+    /// target's embedding to the context embeddings over the context representations, so every target gets its own
+    /// representation, and the latent path is the NP's global latent. Training minimizes the negative ELBO with one
+    /// posterior draw per task, as the paper does; prediction averages ten prior draws.
+    /// </summary>
+    private protected override NeuralProcessSpec ProcessSpec => new NeuralProcessSpec(
+        RepresentationDim,
+        latent: _anpOptions.LatentDim,
+        attentionHeads: _anpOptions.NumAttentionHeads,
+        predictiveSamples: 10);
+
+    /// <summary>
+    /// Meta-trains the attentive neural process: the negative ELBO of each task's query targets given its support set
+    /// trains the attention, the encoders, the decoder and the embedding network.
     /// </summary>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)
         => StandardNPMetaTrain(taskBatch, _anpOptions.OuterLearningRate);
 
-    /// <summary>Conditions the process on the support set; the adapted model predicts a mean and a positive variance.</summary>
+    /// <summary>Conditions the process on the support set; the adapted model attends to it for every prediction.</summary>
     public override IModel<TInput, TOutput, ModelMetadata<T>> Adapt(IMetaLearningTask<T, TInput, TOutput> task)
         => StandardNPAdapt(task);
-
-    private Vector<T> CrossAttend(Vector<T>? queryFeatures, List<Vector<T>> contextReps)
-    {
-        if (queryFeatures == null || contextReps.Count == 0)
-            return new Vector<T>(RepresentationDim);
-
-        int count = contextReps.Count;
-        int width = contextReps[0].Length;
-        int used = Math.Min(RepresentationDim, width);
-        if (used == 0) return new Vector<T>(RepresentationDim);
-        var context = Engine.TensorStack(contextReps.Select(r => Tensor<T>.FromVector(r).Cast<double>()).ToArray(), 0);
-        int m = Math.Min(queryFeatures.Length, width);
-        Tensor<double> weights;
-        if (m == 0)
-        {
-            // An empty query has zero dot products, hence uniform attention over the context.
-            weights = Engine.TensorFullLike(new Tensor<double>(new[] { count, 1 }), 1.0);
-        }
-        else
-        {
-            var query = Tensor<T>.FromVector(queryFeatures.GetSubVector(0, m)).Cast<double>().ToVector();
-            var attention = Tensor<T>.FromVector(ParameterModulation.Cycle(Engine, _attentionParams, m)).Cast<double>().ToVector();
-            var scaledQuery = Engine.Multiply(query, attention);
-            var scores = Engine.TensorMultiplyScalar(Engine.TensorMatMul(
-                Engine.TensorSlice(context, new[] { 0, 0 }, new[] { count, m }),
-                Engine.Reshape(Tensor<double>.FromVector(scaledQuery), new[] { m, 1 })),
-                1.0 / Math.Sqrt(RepresentationDim));
-            // Subtracting a shared maximum preserves normalized attention and prevents exponential overflow.
-            weights = Engine.TensorExp(Engine.TensorSubtractScalar(scores, Engine.TensorMaxValue(scores)));
-        }
-        double sumW = Engine.TensorSum(weights);
-        if (!(sumW > 0)) return new Vector<T>(RepresentationDim);
-        var attended = Engine.TensorMatMul(
-            Engine.Reshape(Engine.TensorDivideScalar(weights, sumW), new[] { 1, count }),
-            Engine.TensorSlice(context, new[] { 0, 0 }, new[] { count, used })).Cast<T>().ToVector();
-        return used == RepresentationDim
-            ? attended
-            : Vector<T>.Concatenate(attended, new Vector<T>(RepresentationDim - used));
-    }
-
-
-    private (Vector<T> mean, Vector<T> logvar) ComputeLatent(Vector<T> representation)
-    {
-        int latentDim = _anpOptions.LatentDim;
-        int m = Math.Min(representation.Length, RepresentationDim);
-        if (latentDim <= 0 || m == 0)
-        {
-            return (VectorTanh(new Vector<T>(Math.Max(latentDim, 0))), new Vector<T>(Math.Max(latentDim, 0)));
-        }
-
-        // The encoder reads its parameters cyclically: the mean weight for (i, j) is P[(i R + j) mod |P|] and the
-        // log-variance weight is P[(latentDim R + i R + j) mod |P|], so both are row-major [latentDim, R] blocks of
-        // P repeated to 2 latentDim R entries.
-        int block = latentDim * RepresentationDim;
-        var cycled = Tensor<T>.FromVector(ParameterModulation.Cycle(Engine, _latentEncoderParams, 2 * block));
-        var meanWeights = Engine.TensorSlice(
-            Engine.Reshape(Engine.TensorSlice(cycled, new[] { 0 }, new[] { block }), new[] { latentDim, RepresentationDim }),
-            new[] { 0, 0 }, new[] { latentDim, m });
-        var logVarWeights = Engine.TensorSlice(
-            Engine.Reshape(Engine.TensorSlice(cycled, new[] { block }, new[] { block }), new[] { latentDim, RepresentationDim }),
-            new[] { 0, 0 }, new[] { latentDim, m });
-        var rep = Engine.Reshape(Tensor<T>.FromVector(representation.GetSubVector(0, m)), new[] { m, 1 });
-
-        var meanPre = Engine.TensorMatMul(meanWeights, rep).ToVector();
-        var logvar = Engine.Clamp(
-            Engine.TensorMatMul(logVarWeights, rep).ToVector(), NumOps.FromDouble(-4), NumOps.FromDouble(2));
-
-        // SIMD tanh on entire mean vector
-        var mean = VectorTanh(meanPre);
-        return (mean, logvar);
-    }
-
-    private double ComputeScale(Vector<T> z, Vector<T> attended)
-    {
-        var wideZ = Tensor<T>.FromVector(z).Cast<double>().ToVector();
-        var wideAttended = Tensor<T>.FromVector(attended).Cast<double>().ToVector();
-        double squared = Engine.DotProduct(wideZ, wideZ) + Engine.DotProduct(wideAttended, wideAttended);
-        double norm = Math.Sqrt(squared / Math.Max((long)z.Length + attended.Length, 1));
-        return 0.5 + 0.5 / (1 + Math.Exp(1 - norm));
-    }
-
-    private double ComputeAuxLoss(TaskBatch<T, TInput, TOutput> taskBatch)
-    {
-        var initParams = InterfaceGuard.Parameterizable(MetaModel).GetParameters();
-        double totalLoss = 0;
-        foreach (var task in taskBatch.Tasks)
-        {
-            InterfaceGuard.Parameterizable(MetaModel).SetParameters(initParams);
-            var sf = ConvertToVector(MetaModel.Predict(task.SupportInput));
-            var sl = ConvertToVector(task.SupportOutput);
-            var cr = BuildContextRepresentations(sf, sl);
-            var att = CrossAttend(ConvertToVector(MetaModel.Predict(task.QueryInput)), cr);
-            var agg = AggregateRepresentations(cr);
-            var (m, lv) = ComputeLatent(agg);
-            var z = ReparameterizeSample(m, lv);
-            ModulateParameters(initParams, ComputeScale(z, att));
-            totalLoss += NumOps.ToDouble(ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput));
-        }
-        InterfaceGuard.Parameterizable(MetaModel).SetParameters(initParams);
-        return totalLoss / Math.Max(taskBatch.Tasks.Length, 1);
-    }
 }
