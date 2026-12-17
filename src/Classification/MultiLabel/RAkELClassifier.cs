@@ -1,4 +1,4 @@
-using System.Text;
+﻿using System.Text;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
@@ -77,6 +77,9 @@ public partial class RAkELClassifier<T> : MultiLabelClassifierBase<T>
     /// The random labelsets (each is an array of label indices).
     /// </summary>
     private List<int[]> _labelsets;
+
+    /// <summary>The k-labelsets drawn at training time, each sorted ascending.</summary>
+    internal IReadOnlyList<int[]> Labelsets => _labelsets;
 
     /// <summary>
     /// Weight matrices for each labelset classifier.

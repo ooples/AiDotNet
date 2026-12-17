@@ -1,5 +1,6 @@
-using AiDotNet.Attributes;
+﻿using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Models.Results;
 using AiDotNet.Preprocessing;
 
 namespace AiDotNet.Regression;
@@ -369,6 +370,26 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
     /// </remarks>
     protected override void OptimizeModel(Matrix<T> x, Vector<T> y)
     {
+        // The constructor's components act on the training data and on the evolved model, as in the other regressions:
+        // outlier removal first, then the preprocessing pipeline (fitted here, applied again in Predict).
+        var (cleanX, cleanY) = _outlierRemoval.RemoveOutliers(x, y);
+        var trainX = _preprocessingPipeline is null ? cleanX : _preprocessingPipeline.FitTransform(cleanX);
+        Evolve(trainX, cleanY);
+
+        // The fitness calculator scores the final expression and the fit detector diagnoses it, both on the data the
+        // expression was fitted to.
+        var evaluation = RegressionEvaluation<T>.Evaluate(Expression().Predict(trainX), trainX, cleanY);
+        _bestFitness = _fitnessCalculator.CalculateFitnessScore(evaluation);
+        FitDetection = _fitDetector.DetectFit(evaluation);
+    }
+
+    /// <summary>The fit detector's diagnosis of the last trained expression on its training data.</summary>
+    internal FitDetectorResult<T>? FitDetection { get; private set; }
+
+    private Matrix<T> Preprocess(Matrix<T> x) => _preprocessingPipeline is null ? x : _preprocessingPipeline.Transform(x);
+
+    private void Evolve(Matrix<T> x, Vector<T> y)
+    {
         var columns = DecisionTreeRegression<T>.ToColumns(x);
         var target = DecisionTreeRegression<T>.ToDoubles(y);
         int features = x.Columns;
@@ -423,7 +444,19 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
         }
 
         int best = ArgMin(fitness);
-        var (mse, intercept, slope) = Fitness(population[best], columns, target);
+        var (_, intercept, slope) = Fitness(population[best], columns, target);
+
+        // The configured regularization shrinks the scaling slope b of a + b f(x) (the intercept is not penalized,
+        // as in ridge/lasso), and a is refitted to the shrunk slope.
+        var bestValues = Evaluate(population[best], columns, target.Length);
+        double meanF = bestValues.Average();
+        double shrunk = NumOps.ToDouble(Regularization.Regularize(new Vector<T>(new[] { NumOps.FromDouble(slope) }))[0]);
+        if (!double.IsNaN(shrunk) && !double.IsInfinity(shrunk) && shrunk != slope)
+        {
+            slope = shrunk;
+            intercept = meanY - slope * meanF;
+        }
+
         var scaled = new GpNode
         {
             Type = ExpressionNodeType.Add,
@@ -438,7 +471,6 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
 
         _expressionCode = Encode(scaled);
         _bestModel = Decode(_expressionCode);
-        _bestFitness = NumOps.FromDouble(varianceY > 0 ? 1.0 - mse / varianceY : 0.0);
     }
 
     private static int ArgMin(double[] values)
@@ -529,7 +561,8 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
                 ExpressionNodeType.Add => left[i] + right[i],
                 ExpressionNodeType.Subtract => left[i] - right[i],
                 ExpressionNodeType.Multiply => left[i] * right[i],
-                _ => left[i] / right[i]
+                // gplearn's protected division (Koza 1992): 1 when |denominator| <= 0.001.
+                _ => Math.Abs(right[i]) > ExpressionTree<T, Matrix<T>, Vector<T>>.ProtectedDivisionThreshold ? left[i] / right[i] : 1.0
             };
         }
 
@@ -673,13 +706,14 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
     /// <returns>The predictions.</returns>
     public override Vector<T> Predict(Matrix<T> X)
     {
-        return Expression().Predict(X);
+        return Expression().Predict(Preprocess(X));
     }
 
     /// <inheritdoc/>
     protected override T PredictSingle(Vector<T> input)
     {
-        return Expression().Evaluate(input);
+        if (_preprocessingPipeline is null) return Expression().Evaluate(input);
+        return Expression().Predict(Preprocess(Matrix<T>.FromRowVectors(new List<Vector<T>> { input })))[0];
     }
 
 
