@@ -554,14 +554,14 @@ internal sealed class MatchaDecoder<T>
     {
         int half = _inChannels / 2;
         double step = Math.Log(10000) / (half - 1);
-        var embedding = new Tensor<T>(new[] { 1, _inChannels });
+        var embedding = new double[_inChannels];
         for (int i = 0; i < half; i++)
         {
             double angle = 1000.0 * t * Math.Exp(-step * i);
-            embedding[0, i] = NumOps.FromDouble(Math.Sin(angle));
-            embedding[0, half + i] = NumOps.FromDouble(Math.Cos(angle));
+            embedding[i] = Math.Sin(angle);
+            embedding[half + i] = Math.Cos(angle);
         }
-        return embedding;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(embedding), new[] { 1, _inChannels });
     }
 
     // A convolution, left-padded by kernel − 1 first when it is causal (CausalConv1d).
@@ -578,9 +578,10 @@ internal sealed class MatchaDecoder<T>
     private static Tensor<T> Every2nd(Tensor<T> mask)
     {
         int half = (mask.Length + 1) / 2;
-        var result = new Tensor<T>(new[] { half });
-        for (int i = 0; i < half; i++) result[i] = mask[2 * i];
-        return result;
+        var source = mask.ToArray();
+        var result = new T[half];
+        for (int i = 0; i < half; i++) result[i] = source[2 * i];
+        return new Tensor<T>(result, new[] { half });
     }
 
     /// <summary>Conv(3) → GroupNorm(8) → Mish, with the input and output masked; causal (<c>CausalBlock1D</c>), a
@@ -730,13 +731,16 @@ internal sealed class MatchaDecoder<T>
             {
                 // add_optional_chunk_mask: key j is visible to query i when it is a real frame and j < (i / chunk + 1)·chunk;
                 // mask_to_bias then puts −1e10 on every hidden key.
-                additiveMask = new Tensor<T>(new[] { frames, frames });
+                var real = ConversionsHelper.ToDoubles<T>(mask.ToArray().AsSpan(0, frames));
+                var biasValues = new T[frames * frames];
+                var hidden = NumOps.FromDouble(-1e10);
                 for (int i = 0; i < frames; i++)
                 {
                     int end = Math.Min(frames, (i / chunk + 1) * chunk);
                     for (int j = 0; j < frames; j++)
-                        if (j >= end || NumOps.ToDouble(mask[j]) == 0) additiveMask[i, j] = NumOps.FromDouble(-1e10);
+                        if (j >= end || real[j] == 0) biasValues[i * frames + j] = hidden;
                 }
+                additiveMask = new Tensor<T>(biasValues, new[] { frames, frames });
             }
             var heads = new Tensor<T>[_heads];
             for (int i = 0; i < _heads; i++)
