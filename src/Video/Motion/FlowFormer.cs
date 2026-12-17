@@ -179,7 +179,12 @@ public partial class FlowFormer<T> : OpticalFlowBase<T>
         if (frame2 is null) throw new ArgumentNullException(nameof(frame2));
 
         var stacked = ConcatenateFrames(frame1, frame2);
-        return _useNativeMode ? Forward(stacked) : PredictOnnx(stacked);
+        var flow = _useNativeMode ? Forward(stacked) : PredictOnnx(stacked);
+
+        // Unbatched frames [C, H, W] give an unbatched flow [2, H, W] (it used to come back as [1, 2, H, W]).
+        return frame1.Rank == 3 && flow.Rank == 4 && flow.Shape[0] == 1
+            ? Engine.Reshape(flow, new[] { flow.Shape[1], flow.Shape[2], flow.Shape[3] })
+            : flow;
     }
 
     /// <summary>
@@ -247,14 +252,10 @@ public partial class FlowFormer<T> : OpticalFlowBase<T>
 
     private Tensor<T> ConcatenateFrames(Tensor<T> frame1, Tensor<T> frame2)
     {
-        int c = frame1.Rank == 4 ? frame1.Shape[1] : frame1.Shape[0];
-        int h = frame1.Rank == 4 ? frame1.Shape[2] : frame1.Shape[1];
-        int w = frame1.Rank == 4 ? frame1.Shape[3] : frame1.Shape[2];
-
-        var concat = new Tensor<T>([1, c * 2, h, w]);
-        frame1.Data.Span.CopyTo(concat.Data.Span.Slice(0, frame1.Data.Length));
-        frame2.Data.Span.CopyTo(concat.Data.Span.Slice(frame1.Data.Length, frame2.Data.Length));
-        return concat;
+        // Channel-axis concatenation per sample ([B, 2C, H, W]); copying the two buffers back to back interleaved
+        // the samples of a batch.
+        Tensor<T> Batched(Tensor<T> f) => f.Rank == 3 ? Engine.Reshape(f, new[] { 1, f.Shape[0], f.Shape[1], f.Shape[2] }) : f;
+        return Engine.TensorConcatenate(new[] { Batched(frame1), Batched(frame2) }, 1);
     }
 
     /// <inheritdoc />

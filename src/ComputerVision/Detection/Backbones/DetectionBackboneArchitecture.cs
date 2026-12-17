@@ -13,13 +13,16 @@ namespace AiDotNet.ComputerVision.Detection.Backbones;
 /// a backbone with no seed of its own therefore reset the detector's armed scope to nothing: none of its
 /// layers took a seed, and two detectors built from equal options differed in 96-99.9% of their weights
 /// (#2201). Drawing the backbone's seed from the enclosing scope makes it seed exactly as a layer does:
-/// derived from the detector's seed when one is armed, and unseeded when none is.
+/// derived from the detector's seed when one is armed. A standalone backbone, which no detector offers a
+/// seed, falls back to its own options' <c>Seed</c>, so two backbones built with the same seed have the same
+/// weights (#2988); with neither it is unseeded.
 /// </remarks>
 internal static class DetectionBackboneArchitecture<T>
 {
     /// <summary>Creates a spatially dynamic NCHW architecture seeded from the enclosing scope.</summary>
     /// <param name="inChannels">The number of input image channels.</param>
-    internal static NeuralNetworkArchitecture<T> Create(int inChannels)
+    /// <param name="optionsSeed">The backbone options' seed, used when no enclosing detector offers one.</param>
+    internal static NeuralNetworkArchitecture<T> Create(int inChannels, int? optionsSeed)
     {
         var architecture = NeuralNetworkArchitecture<T>.CreateDynamicSpatial(
             inputType: InputType.ThreeDimensional,
@@ -28,7 +31,8 @@ internal static class DetectionBackboneArchitecture<T>
             outputSize: 1);
         // Only a detector under construction offers its scope (see OfferSeedToNestedBackbone); a scope left armed
         // by a detector that already finished must not seed a standalone backbone built afterwards.
-        architecture.RandomSeed = LayerInitializationSeedScope.TakeNestedBackboneSeed();
+        // The offer is always consumed first, so it cannot leak to a later backbone.
+        architecture.RandomSeed = LayerInitializationSeedScope.TakeNestedBackboneSeed() ?? optionsSeed;
         return architecture;
     }
 }

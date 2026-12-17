@@ -50,7 +50,6 @@ public partial class YOLOv8<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<
         => PaperSgdMomentum(0.01, 0.937);
     private readonly YOLOv8Head<T> _head;
     private readonly int[] _strides;
-    private readonly NMS<T> _nms;
 
     /// <inheritdoc/>
     public override string Name => $"YOLOv8-{Options.Size}";
@@ -72,7 +71,6 @@ public partial class YOLOv8<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<
         _strides = Backbone.Strides.ToArray();
         _detectionLoss = new AiDotNet.ComputerVision.Detection.Losses.TaskAlignedDetectionLoss<T>(options.NumClasses,
             _head.RegMax, options.TaskAlignedLoss ?? new AiDotNet.ComputerVision.Detection.Losses.TaskAlignedLossOptions());
-        _nms = new NMS<T>();
     }
 
     /// <summary>Trains the head with task-aligned assignment, BCE classification, CIoU and distribution focal loss.</summary>
@@ -180,7 +178,7 @@ public partial class YOLOv8<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<
         }
 
         // Apply NMS
-        var nmsResults = _nms.Apply(candidateDetections, nmsThreshold);
+        var nmsResults = ApplyNms(candidateDetections, nmsThreshold);
 
         // Limit to max detections
         if (nmsResults.Count > Options.MaxDetections)
@@ -189,6 +187,12 @@ public partial class YOLOv8<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<
         }
 
         return nmsResults;
+    }
+
+    /// <inheritdoc/>
+    private protected override void SetHeadTrainingMode(bool training)
+    {
+        _head.SetTrainingMode(training);
     }
 
     /// <inheritdoc/>
@@ -201,6 +205,9 @@ public partial class YOLOv8<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<
     public override Task LoadWeightsAsync(string pathOrUrl, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        // A fresh instance sizes its shape-deferred head/neck weights on the probe first, as Deserialize does,
+        // so the values read below land in the layers the first prediction uses.
+        EnsureDeferredShapesResolved();
 
         using var stream = File.OpenRead(pathOrUrl);
         using var reader = new BinaryReader(stream);
@@ -213,7 +220,7 @@ public partial class YOLOv8<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<
         }
 
         int version = reader.ReadInt32();
-        if (version != 2)
+        if (version != 3)
         {
             throw new InvalidDataException($"Unsupported weight file version: {version}. Version 1 files use the pre-YOLOv8Backbone (CSPDarknet/PANet) layout, which cannot be read as the current one; re-save or re-export the weights with this version.");
         }
@@ -245,7 +252,7 @@ public partial class YOLOv8<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<
 
         // Write magic number and version for identification
         writer.Write(0x594F4C4F); // "YOLO" in ASCII
-        writer.Write(2); // Version 2: YOLOv8Backbone and YOLOv8Neck layout
+        writer.Write(3); // Version 3: the ultralytics Detect head (Conv+BN+SiLU branches); version 2 stored a bias-only 256-wide head
 
         // Write model configuration
         writer.Write(Name);

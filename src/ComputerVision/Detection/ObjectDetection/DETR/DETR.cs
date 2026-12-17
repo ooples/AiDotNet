@@ -48,7 +48,6 @@ public partial class DETR<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<T>
     private readonly DETRDecoder<T> _decoder;
     private readonly Conv2D<T> _inputProj;
     private readonly int _hiddenDim;
-    private readonly NMS<T> _nms;
     private readonly DETRSetLoss<T> _detectionLoss;
 
     /// <summary>
@@ -91,7 +90,6 @@ public partial class DETR<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<T>
         // Transformer decoder
         _decoder = new DETRDecoder<T>(hiddenDim, numHeads, numDecoderLayers, numQueries, options.NumClasses);
 
-        _nms = new NMS<T>();
     }
 
     /// <summary>
@@ -231,7 +229,7 @@ public partial class DETR<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<T>
 
         // Note: DETR is designed to not need NMS, but we apply it for safety
         // with a very high IoU threshold
-        var nmsResults = _nms.Apply(candidateDetections, EffectiveNmsThreshold(nmsThreshold));
+        var nmsResults = ApplyNms(candidateDetections, EffectiveNmsThreshold(nmsThreshold));
 
         // Limit to max detections
         if (nmsResults.Count > Options.MaxDetections)
