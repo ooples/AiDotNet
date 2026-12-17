@@ -6907,7 +6907,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     private static bool TryWriteNumericValuesInBulk(BinaryWriter writer, ReadOnlySpan<T> values)
     {
         if (!BitConverter.IsLittleEndian || (typeof(T) != typeof(float) && typeof(T) != typeof(double))) return false;
-        var ops = MathHelper.GetNumericOperations<T>();
+        var block = System.Buffers.ArrayPool<T>.Shared.Rent(NumericValueBlock);
         var doubles = System.Buffers.ArrayPool<double>.Shared.Rent(NumericValueBlock);
         var bytes = System.Buffers.ArrayPool<byte>.Shared.Rent(NumericValueBlock * sizeof(double));
         try
@@ -6915,10 +6915,18 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
             for (int offset = 0; offset < values.Length; offset += NumericValueBlock)
             {
                 int count = Math.Min(NumericValueBlock, values.Length - offset);
+                values.Slice(offset, count).CopyTo(block);
                 // float -> double widening and double -> double are exact, as Cast<double> was.
-                for (int i = 0; i < count; i++) doubles[i] = ops.ToDouble(values[offset + i]);
+                if ((object)block is float[] floats)
+                {
+                    for (int i = 0; i < count; i++) doubles[i] = floats[i];
+                    Buffer.BlockCopy(doubles, 0, bytes, 0, count * sizeof(double));
+                }
+                else
+                {
+                    Buffer.BlockCopy(block, 0, bytes, 0, count * sizeof(double));
+                }
 
-                Buffer.BlockCopy(doubles, 0, bytes, 0, count * sizeof(double));
                 writer.Write(bytes, 0, count * sizeof(double));
             }
         }
@@ -6926,25 +6934,25 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
         {
             System.Buffers.ArrayPool<byte>.Shared.Return(bytes);
             System.Buffers.ArrayPool<double>.Shared.Return(doubles);
+            System.Buffers.ArrayPool<T>.Shared.Return(block);
         }
 
         return true;
     }
 
     /// <summary>
-    /// Reads <paramref name="destination"/>.Length values of the double wire format written by
-    /// <see cref="WriteNumericValues"/>, a block of bytes per stream read on a little-endian host (one
-    /// <see cref="BinaryReader.ReadDouble"/> per value otherwise). Each value is <c>FromDouble</c> of the double read,
-    /// as before, for every element type.
+    /// Fills float or double <paramref name="destination"/> from the double wire format written by
+    /// <see cref="WriteNumericValues"/>, a block of bytes per stream read. Each value is the double read, narrowed for
+    /// float exactly as <c>FromDouble</c> does.
     /// </summary>
-    private static void ReadNumericValues(BinaryReader reader, Span<T> destination)
+    /// <returns><see langword="false"/> for any other element type or on a big-endian host, where the caller reads one
+    /// value at a time.</returns>
+    private static bool TryReadNumericValuesInBulk(BinaryReader reader, T[] destination)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
-        if (!BitConverter.IsLittleEndian)
-        {
-            for (int i = 0; i < destination.Length; i++) destination[i] = ops.FromDouble(reader.ReadDouble());
-            return;
-        }
+        if (!BitConverter.IsLittleEndian) return false;
+        var floats = (object)destination as float[];
+        var doublesOut = (object)destination as double[];
+        if (floats is null && doublesOut is null) return false;
 
         var doubles = System.Buffers.ArrayPool<double>.Shared.Rent(NumericValueBlock);
         var bytes = System.Buffers.ArrayPool<byte>.Shared.Rent(NumericValueBlock * sizeof(double));
@@ -6961,8 +6969,15 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
                     read += got;
                 }
 
-                Buffer.BlockCopy(bytes, 0, doubles, 0, byteCount);
-                for (int i = 0; i < count; i++) destination[offset + i] = ops.FromDouble(doubles[i]);
+                if (doublesOut is not null)
+                {
+                    Buffer.BlockCopy(bytes, 0, doublesOut, offset * sizeof(double), byteCount);
+                }
+                else if (floats is not null)
+                {
+                    Buffer.BlockCopy(bytes, 0, doubles, 0, byteCount);
+                    for (int i = 0; i < count; i++) floats[offset + i] = (float)doubles[i];
+                }
             }
         }
         finally
@@ -6970,6 +6985,8 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
             System.Buffers.ArrayPool<byte>.Shared.Return(bytes);
             System.Buffers.ArrayPool<double>.Shared.Return(doubles);
         }
+
+        return true;
     }
 
     /// <summary>
@@ -7071,7 +7088,10 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
         int count = reader.ReadInt32();
         if (count < 0) throw new InvalidDataException($"Negative parameter count {count} in a layer payload.");
         var values = new T[count];
-        ReadNumericValues(reader, values);
+        if (!TryReadNumericValuesInBulk(reader, values))
+        {
+            for (int i = 0; i < count; i++) values[i] = NumOps.FromDouble(reader.ReadDouble());
+        }
         SetParameters(Vector<T>.FromArray(values));
     }
 
