@@ -191,7 +191,7 @@ public partial class NBEATSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFunct
                 nameof(_options.NumStacks));
         }
 
-        if (_options.Harmonics < 1)
+        if (_options.UseInterpretableBasis && _options.Harmonics < 1)
         {
             throw new ArgumentException("Harmonics must be at least 1.", nameof(_options.Harmonics));
         }
@@ -206,9 +206,9 @@ public partial class NBEATSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFunct
             throw new ArgumentException("OptimizerBeta2 must be in [0, 1).", nameof(_options.OptimizerBeta2));
         }
 
-        if (!(_options.OptimizerEpsilon > 0))
+        if (!(_options.OptimizerEpsilon > 0) || double.IsInfinity(_options.OptimizerEpsilon))
         {
-            throw new ArgumentException("OptimizerEpsilon must be positive.", nameof(_options.OptimizerEpsilon));
+            throw new ArgumentException("OptimizerEpsilon must be positive and finite.", nameof(_options.OptimizerEpsilon));
         }
 
         if (_options.Epochs <= 0)
@@ -246,7 +246,9 @@ public partial class NBEATSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFunct
         // N-BEATS-I (Oreshkin et al. 2020, Sec. 3.3): trend stacks (polynomial basis) followed by seasonality stacks
         // (Fourier basis); the first half of the stacks, rounded up, are trend stacks. N-BEATS-G: every stack generic.
         int trendStacks = (_options.NumStacks + 1) / 2;
-        int seasonalityThetaSize = NBEATSBlock<T>.SeasonalityThetaSize(_options.Harmonics, _options.ForecastHorizon);
+        int seasonalityThetaSize = _options.UseInterpretableBasis
+            ? NBEATSBlock<T>.SeasonalityThetaSize(_options.Harmonics, _options.ForecastHorizon)
+            : 0;
         for (int stack = 0; stack < _options.NumStacks; stack++)
         {
             NBEATSBasisKind kind;

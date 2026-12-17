@@ -83,7 +83,7 @@ public class MovingAverageDetector<T> : AnomalyDetectorBase<T>
                 "WindowSize must be at least 2. Recommended is 20.");
         }
 
-        if (stdThreshold <= 0)
+        if (!(stdThreshold > 0) || double.IsInfinity(stdThreshold))
         {
             throw new ArgumentOutOfRangeException(nameof(stdThreshold),
                 "StdThreshold must be positive. Recommended is 3.");

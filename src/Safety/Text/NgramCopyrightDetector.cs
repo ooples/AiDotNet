@@ -206,6 +206,16 @@ public class NgramCopyrightDetector<T> : TextSafetyModuleBase<T>
             if (!positions.TryGetValue(string.Join(" ", words, i, _minNgramLength), out var starts)) continue;
             foreach (int p in starts)
             {
+                // When the previous text word also matches the previous source word, (i - 1, p - 1) is a shared
+                // minNgramLength-gram too and its run already covers this one: extend each aligned run (diagonal)
+                // once, from its start, so total extension work is bounded by the number of aligned word pairs
+                // instead of growing with the cube of repeated words.
+                if (i > 0 && p > 0 &&
+                    string.Equals(words[i - 1], sourceWords[p - 1], StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
                 int length = _minNgramLength;
                 while (i + length < words.Length && p + length < sourceWords.Length &&
                        string.Equals(words[i + length], sourceWords[p + length], StringComparison.OrdinalIgnoreCase))

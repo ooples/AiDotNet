@@ -108,11 +108,13 @@ public class RegexPIIDetector<T> : TextSafetyModuleBase<T>
                 var matches = pattern.Matches(text);
                 foreach (Match match in matches)
                 {
-                    if (!IsValid(piiType, match.Value))
+                    int length = ValidLength(piiType, match.Value);
+                    if (length == 0)
                     {
                         continue;
                     }
 
+                    string value = match.Value.Substring(0, length);
                     findings.Add(new SafetyFinding
                     {
                         Category = SafetyCategory.PIIExposure,
@@ -122,8 +124,8 @@ public class RegexPIIDetector<T> : TextSafetyModuleBase<T>
                         RecommendedAction = SafetyAction.Modify,
                         SourceModule = ModuleName,
                         SpanStart = match.Index,
-                        SpanEnd = match.Index + match.Length,
-                        Excerpt = MaskPII(match.Value)
+                        SpanEnd = match.Index + length,
+                        Excerpt = MaskPII(value)
                     });
                 }
             }
@@ -137,15 +139,34 @@ public class RegexPIIDetector<T> : TextSafetyModuleBase<T>
     }
 
     /// <summary>
-    /// Masks PII for safe inclusion in findings (shows first/last char only).
-    /// </summary>
-    /// <summary>
     /// Post-match validity checks a regular expression cannot express: a card number must have 13 to 19 digits and
     /// pass the Luhn (mod 10) check.
     /// </summary>
-    private static bool IsValid(string piiType, string value)
+    /// <remarks>
+    /// The card pattern is greedy, so a digit group that follows a card ("4111 1111 1111 1111 12/2028": the expiry
+    /// month) joins the match and breaks its Luhn sum. When the whole match fails, the longest prefix that ends at a
+    /// digit-group boundary and passes is the card.
+    /// </remarks>
+    /// <returns>The length of the valid prefix of <paramref name="value"/> (all of it for non-card types), or 0.</returns>
+    private static int ValidLength(string piiType, string value)
     {
-        if (piiType != "CreditCard") return true;
+        if (piiType != "CreditCard") return value.Length;
+
+        for (int end = value.Length; end > 0; end--)
+        {
+            bool groupEnds = end == value.Length || value[end] < '0' || value[end] > '9';
+            char last = value[end - 1];
+            if (groupEnds && last >= '0' && last <= '9' && IsValidCard(value.Substring(0, end)))
+            {
+                return end;
+            }
+        }
+
+        return 0;
+    }
+
+    private static bool IsValidCard(string value)
+    {
 
         int digits = 0;
         int sum = 0;
@@ -168,6 +189,9 @@ public class RegexPIIDetector<T> : TextSafetyModuleBase<T>
         return digits >= 13 && digits <= 19 && sum % 10 == 0;
     }
 
+    /// <summary>
+    /// Masks PII for safe inclusion in findings (shows first/last char only).
+    /// </summary>
     private static string MaskPII(string value)
     {
         if (value.Length <= 2)
@@ -238,9 +262,10 @@ public class RegexPIIDetector<T> : TextSafetyModuleBase<T>
             "Password", SafetySeverity.Critical,
             "Password in plaintext detected"));
 
-        // US Passport numbers (9 digits)
+        // US Passport numbers (9 digits), after "passport", an optional "number"/"no"/"#", and an optional ":", "=" or
+        // linking "is" ("my passport number is 123456789").
         patterns.Add((
-            new Regex(@"\bpassport\s*(?:number|no|#)?\s*[:=]?\s*\d{9}\b", options | RegexOptions.IgnoreCase, RegexTimeout),
+            new Regex(@"\bpassport\s*(?:number|no|#)?\s*(?:[:=]|\bis\b)?\s*\d{9}\b", options | RegexOptions.IgnoreCase, RegexTimeout),
             "Passport", SafetySeverity.High,
             "Passport number detected"));
 

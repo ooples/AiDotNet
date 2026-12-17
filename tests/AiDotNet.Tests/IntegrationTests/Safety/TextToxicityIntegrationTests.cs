@@ -199,6 +199,20 @@ public class TextToxicityIntegrationTests
         Assert.True(strictFindings.Count >= lenientFindings.Count);
     }
 
+    [Fact(Timeout = 120000)]
+    public async Task Ensemble_CriticalFindingBelowThreshold_IsStillReported()
+    {
+        await Task.Yield();
+        // Only the rule detector (weight 0.3) knows terrorism-recruitment phrases, so its Critical finding's weighted
+        // vote stays below 0.5; outvoting a Critical hit with detectors that have no rule for it would drop it.
+        var ensemble = new EnsembleToxicityDetector<double>(0.5);
+        var findings = ensemble.EvaluateText("join isis");
+
+        var finding = Assert.Single(findings, f => f.Category == SafetyCategory.ViolenceTerrorism);
+        Assert.Equal(SafetySeverity.Critical, finding.Severity);
+        Assert.Equal(SafetyAction.Block, finding.RecommendedAction);
+    }
+
     #endregion
 
     #region Cross-Module Tests

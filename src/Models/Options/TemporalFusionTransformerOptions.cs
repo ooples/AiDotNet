@@ -96,7 +96,11 @@ public class TemporalFusionTransformerOptions<T> : TimeSeriesRegressionOptions<T
     /// Gets or sets the number of transformer layers.
     /// </summary>
     /// <value>The number of layers, defaulting to 2.</value>
-    /// <remarks>Each layer is an interpretable multi-head attention block followed by its gated residual network.</remarks>
+    /// <remarks>
+    /// <para>Each layer is an interpretable multi-head attention block followed by its gated residual network.</para>
+    /// <para><b>For Beginners:</b> Each layer adds one attention block and one gated residual network, so the model
+    /// gets deeper. More layers increase capacity, computation and memory use; too many can overfit small series.</para>
+    /// </remarks>
     public int NumLayers { get; set; } = 2;
 
     /// <summary>
@@ -160,6 +164,9 @@ public class TemporalFusionTransformerOptions<T> : TimeSeriesRegressionOptions<T
     /// Read by the finance TFT (<c>AiDotNet.Finance.Forecasting.Transformers.TFT</c>). The univariate
     /// <c>AiDotNet.TimeSeries.TemporalFusionTransformer</c> forecasts from the series alone and rejects a non-zero
     /// value rather than ignoring it.
+    /// <para><b>For Beginners:</b> Static covariates describe a series with values that never change over time,
+    /// such as a store's region. The univariate model has no input for them, so leave this at 0 there; a non-zero
+    /// value would be silently unused, which is why it is rejected.</para>
     /// </remarks>
     public int StaticCovariateSize { get; set; } = 0;
 }

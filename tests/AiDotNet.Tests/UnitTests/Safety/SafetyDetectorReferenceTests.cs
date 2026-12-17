@@ -319,6 +319,36 @@ public class SafetyDetectorReferenceTests
         Assert.Equal(23, finding.SpanEnd);
     }
 
+    [Fact(Timeout = 120000)]
+    public async Task Ner_MiddleInitial_StaysInThePersonName()
+    {
+        await Task.Yield();
+        const string text = "Contact Dr. John A. Smith.";
+        var finding = Assert.Single(new NERPIIDetector<double>().EvaluateText(text));
+
+        Assert.Equal("John A. Smith", text.Substring(finding.SpanStart, finding.SpanEnd - finding.SpanStart));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task Ner_DottedLocationAbbreviation_DoesNotEndTheAddress()
+    {
+        await Task.Yield();
+        const string text = "She lives in Washington, D.C. 20001.";
+        var finding = Assert.Single(new NERPIIDetector<double>().EvaluateText(text));
+
+        Assert.Equal("Washington, D.C. 20001", text.Substring(finding.SpanStart, finding.SpanEnd - finding.SpanStart));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task Ner_OrganizationWithOneLeadingInitial_KeepsTheName()
+    {
+        await Task.Yield();
+        const string text = "She works at J. Morgan today";
+        var org = Assert.Single(new NERPIIDetector<double>().EvaluateText(text));
+
+        Assert.Equal("J. Morgan", text.Substring(org.SpanStart, org.SpanEnd - org.SpanStart));
+    }
+
     // ---------------------------------------------------------------- 10. RuleBasedToxicityDetector
 
     [Fact(Timeout = 120000)]

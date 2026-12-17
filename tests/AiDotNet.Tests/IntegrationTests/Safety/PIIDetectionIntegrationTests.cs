@@ -55,6 +55,19 @@ public class PIIDetectionIntegrationTests
     }
 
     [Fact(Timeout = 120000)]
+    public async Task Regex_CreditCardFollowedByExpiry_ReportsTheCard()
+    {
+        await Task.Yield();
+        // The greedy card pattern also takes the expiry month "12"; that 18-digit candidate fails Luhn, but its
+        // 16-digit prefix is the card and must still be reported, with the month outside the span.
+        var detector = new RegexPIIDetector<double>(new[] { PiiType.CreditCardNumber });
+        const string text = "Card 4111 1111 1111 1111 12/2028 on file.";
+        var finding = Assert.Single(detector.EvaluateText(text));
+
+        Assert.Equal("4111 1111 1111 1111", text.Substring(finding.SpanStart, finding.SpanEnd - finding.SpanStart));
+    }
+
+    [Fact(Timeout = 120000)]
     public async Task Regex_IPAddress_DetectsPII()
     {
         var detector = new RegexPIIDetector<double>();

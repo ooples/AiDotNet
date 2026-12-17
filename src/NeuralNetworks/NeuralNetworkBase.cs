@@ -21716,6 +21716,18 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         _baseTrainOptimizer ??= optimizer;
     }
 
+    /// <summary>
+    /// The optimizer the next tape training step will use when the model's Train override passes its own
+    /// (<see cref="TrainingOptimizer"/>): the same precedence as the training step itself, so a caller that adjusts
+    /// the step's optimizer (for example its learning rate) adjusts the one that actually steps. An external step
+    /// optimizer wins, then an explicitly configured one, then the model's own, then any adopted default.
+    /// </summary>
+    internal IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? ActiveStepOptimizer =>
+        _externalStepOptimizer
+        ?? (_baseTrainOptimizerExplicitlyConfigured && _baseTrainOptimizer is not null
+            ? _baseTrainOptimizer
+            : TrainingOptimizer ?? _baseTrainOptimizer);
+
     protected virtual IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> GetOrCreateBaseOptimizer()
     {
         if (_baseTrainOptimizerExplicitlyConfigured && _baseTrainOptimizer is not null) return _baseTrainOptimizer;

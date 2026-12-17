@@ -214,7 +214,8 @@ public class NERPIIDetector<T> : TextSafetyModuleBase<T>
     /// <summary>
     /// The end of the run of at most <paramref name="maxWords"/> capitalized words that starts at
     /// <paramref name="start"/>. Words are letters with inner apostrophes or hyphens and are separated by one or more
-    /// spaces; punctuation after a word ends the run and is not part of it.
+    /// spaces; punctuation after a word ends the run and is not part of it, except the period of a one-letter middle
+    /// initial that another capitalized word follows ("John A. Smith").
     /// </summary>
     private static int CapitalizedRunEnd(string text, int start, int maxWords)
     {
@@ -227,6 +228,21 @@ public class NERPIIDetector<T> : TextSafetyModuleBase<T>
             int wordEnd = j;
             while (wordEnd > i && !char.IsLetter(text[wordEnd - 1])) wordEnd--;
             end = wordEnd;
+
+            // A one-letter initial keeps its period and continues when a capitalized word follows: "John A. Smith".
+            // A sentence-ending period after an ordinary word still ends the run outside the span.
+            if (wordEnd == j && j - i == 1 && j < text.Length && text[j] == '.')
+            {
+                int afterInitial = j + 1;
+                while (afterInitial < text.Length && text[afterInitial] == ' ') afterInitial++;
+                if (afterInitial > j + 1 && afterInitial < text.Length && char.IsUpper(text[afterInitial]))
+                {
+                    end = j + 1;
+                    i = afterInitial;
+                    continue;
+                }
+            }
+
             int next = j;
             while (next < text.Length && text[next] == ' ') next++;
             if (wordEnd != j || next == j || next >= text.Length || !char.IsUpper(text[next])) break;
@@ -262,7 +278,8 @@ public class NERPIIDetector<T> : TextSafetyModuleBase<T>
                         // A period followed by a space or the end closes the sentence, unless it ends an address
                         // abbreviation ("St.", "Ave.").
                         if (text[locEnd] == '.' && (locEnd + 1 >= text.Length || char.IsWhiteSpace(text[locEnd + 1]))
-                            && !LocationAbbreviations.Contains(WordBefore(text, locEnd)))
+                            && !LocationAbbreviations.Contains(WordBefore(text, locEnd))
+                            && !IsDottedAbbreviation(text, locEnd))
                         {
                             break;
                         }
@@ -290,6 +307,24 @@ public class NERPIIDetector<T> : TextSafetyModuleBase<T>
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// Whether the period at <paramref name="period"/> closes a dotted abbreviation of single letters ("D.C.",
+    /// "U.S."), which belongs to the address rather than ending the sentence.
+    /// </summary>
+    private static bool IsDottedAbbreviation(string text, int period)
+    {
+        int start = period;
+        while (start > 0 && (char.IsLetter(text[start - 1]) || text[start - 1] == '.')) start--;
+        string[] parts = text.Substring(start, period - start).Split('.');
+        if (parts.Length < 2) return false;
+        foreach (var part in parts)
+        {
+            if (part.Length != 1 || !char.IsUpper(part[0])) return false;
+        }
+
+        return true;
     }
 
     /// <summary>The letters immediately before <paramref name="end"/>.</summary>
@@ -350,7 +385,8 @@ public class NERPIIDetector<T> : TextSafetyModuleBase<T>
     /// The end of the organization name starting at <paramref name="start"/>: capitalized (or numeric) words, joined
     /// by spaces and optionally by lower-case connectors ("of", "and", "&amp;"). A word ending in a period ends the name,
     /// which keeps the period only for a known suffix ("Corp."), so the next sentence is never absorbed. Initials are
-    /// the exception: a run of two or more ("J. P. Morgan") continues into the name that follows.
+    /// the exception: a run of two or more ("J. P. Morgan"), or one leading initial ("J. Morgan"), continues into the
+    /// name that follows.
     /// </summary>
     private static int OrganizationEnd(string text, int start)
     {
@@ -370,10 +406,11 @@ public class NERPIIDetector<T> : TextSafetyModuleBase<T>
             int next = j;
             while (next < text.Length && text[next] == ' ') next++;
 
-            // An initial continues the name when it is part of a run of initials: "J. P. Morgan".
+            // An initial continues the name when it is part of a run of initials ("J. P. Morgan") or when it leads the
+            // name and a capitalized word follows ("J. Morgan").
             bool isInitial = IsInitial(token);
             bool initialContinues = isInitial && next > j && next < text.Length &&
-                                    (previousWasInitial || IsInitial(text.Substring(next, TokenEnd(text, next) - next)));
+                                    (previousWasInitial || (i == start && char.IsUpper(text[next])) || IsInitial(text.Substring(next, TokenEnd(text, next) - next)));
             if (!connector)
             {
                 int tokenEnd = j;
