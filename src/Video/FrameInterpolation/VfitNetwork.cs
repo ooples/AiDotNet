@@ -22,12 +22,12 @@ internal static class VfitOps
         int taps = weight.Shape[1], h = weight.Shape[2], w = weight.Shape[3], size = (int)Math.Round(Math.Sqrt(taps));
         if (size * size != taps || hin != h + (size - 1) * dilation || win != w + (size - 1) * dilation)
             throw new ArgumentException("AdaCoF needs K² weights and a frame padded by (K − 1)·dilation.", nameof(frame));
-        var alphaValues = alpha.ToArray();
-        var betaValues = beta.ToArray();
+        var alphaValues = ConversionsHelper.ToDoubles<T>(alpha.ToArray());
+        var betaValues = ConversionsHelper.ToDoubles<T>(beta.ToArray());
         int count = taps * b * h * w;
         var index = new int[4 * count];
-        var floorA = new T[count];
-        var floorB = new T[count];
+        var floorAValues = new double[count];
+        var floorBValues = new double[count];
         int Clamp(int v, int n) => v < 0 ? 0 : v > n - 1 ? n - 1 : v;
         // Corner order (A, B), (A + 1, B), (A, B + 1), (A + 1, B + 1); each [K², B, H, W] into the rows [B·Hin·Win].
         for (int t = 0; t < taps; t++)
@@ -36,9 +36,9 @@ internal static class VfitOps
                     for (int j = 0; j < w; j++)
                     {
                         int source = ((n * taps + t) * h + i) * w + j, target = ((t * b + n) * h + i) * w + j;
-                        int a = (int)ops.ToDouble(alphaValues[source]), bb = (int)ops.ToDouble(betaValues[source]);
-                        floorA[target] = ops.FromDouble(a);
-                        floorB[target] = ops.FromDouble(bb);
+                        int a = (int)alphaValues[source], bb = (int)betaValues[source];
+                        floorAValues[target] = a;
+                        floorBValues[target] = bb;
                         int y0 = Clamp(i + t / size * dilation + a, hin), y1 = Clamp(i + t / size * dilation + a + 1, hin);
                         int x0 = Clamp(j + t % size * dilation + bb, win), x1 = Clamp(j + t % size * dilation + bb + 1, win);
                         index[target] = (n * hin + y0) * win + x0;
@@ -46,6 +46,8 @@ internal static class VfitOps
                         index[2 * count + target] = (n * hin + y0) * win + x1;
                         index[3 * count + target] = (n * hin + y1) * win + x1;
                     }
+        var floorA = ConversionsHelper.FromDoubles<T>(floorAValues);
+        var floorB = ConversionsHelper.FromDoubles<T>(floorBValues);
         var table = engine.Reshape(engine.TensorPermute(frame, new[] { 0, 2, 3, 1 }).Contiguous(), new[] { b * hin * win, c });
         var gathered = engine.TensorGather(table, new Tensor<int>(index, new[] { 4 * count }), axis: 0);
         Tensor<T> Corner(int k) => engine.TensorPermute(engine.Reshape(engine.TensorNarrow(gathered, 0, k * count, count), new[] { taps, b, h, w, c }),

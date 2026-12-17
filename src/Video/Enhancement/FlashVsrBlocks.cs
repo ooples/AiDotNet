@@ -19,11 +19,10 @@ internal static class WanRope
     /// <summary>The cosines and sines [1, F·H·W, headDim] for a (frames, height, width) token grid in that order.</summary>
     internal static (Tensor<T> Cos, Tensor<T> Sin) Build<T>(int headDim, int frames, int height, int width)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
         int dh = headDim / 3, dt = headDim - 2 * dh;
         int tokens = frames * height * width;
-        var cos = new Tensor<T>(new[] { 1, tokens, headDim });
-        var sin = new Tensor<T>(new[] { 1, tokens, headDim });
+        var cos = new double[tokens * headDim];
+        var sin = new double[tokens * headDim];
         for (int t = 0; t < frames; t++)
             for (int h = 0; h < height; h++)
                 for (int w = 0; w < width; w++)
@@ -37,14 +36,15 @@ internal static class WanRope
                             double angle = position / Math.Pow(10000.0, 2.0 * j / dim);
                             for (int r = 0; r < 2; r++)
                             {
-                                cos[row + offset + 2 * j + r] = ops.FromDouble(Math.Cos(angle));
-                                sin[row + offset + 2 * j + r] = ops.FromDouble(Math.Sin(angle));
+                                cos[row + offset + 2 * j + r] = Math.Cos(angle);
+                                sin[row + offset + 2 * j + r] = Math.Sin(angle);
                             }
                         }
                         offset += dim;
                     }
                 }
-        return (cos, sin);
+        var shape = new[] { 1, tokens, headDim };
+        return (new Tensor<T>(ConversionsHelper.FromDoubles<T>(cos), shape), new Tensor<T>(ConversionsHelper.FromDoubles<T>(sin), shape));
     }
 }
 

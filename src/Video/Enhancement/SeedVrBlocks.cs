@@ -426,17 +426,16 @@ internal sealed class SeedVrDiT<T>
     /// <summary>diffusers <c>get_timestep_embedding(flip_sin_to_cos=False, downscale_freq_shift=0)</c>: [sin, cos].</summary>
     internal static Tensor<T> Sinusoid(IReadOnlyList<double> timesteps, int dim)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
         int half = dim / 2;
-        var emb = new Tensor<T>(new[] { timesteps.Count, dim });
+        var emb = new double[timesteps.Count * dim];                              // an odd last column stays zero
         for (int b = 0; b < timesteps.Count; b++)
             for (int i = 0; i < half; i++)
             {
                 double angle = timesteps[b] * Math.Exp(-Math.Log(10000.0) * i / half);
-                emb[b * dim + i] = ops.FromDouble(Math.Sin(angle));
-                emb[b * dim + half + i] = ops.FromDouble(Math.Cos(angle));
+                emb[b * dim + i] = Math.Sin(angle);
+                emb[b * dim + half + i] = Math.Cos(angle);
             }
-        return emb;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(emb), new[] { timesteps.Count, dim });
     }
 
     /// <param name="engine">The engine.</param>
