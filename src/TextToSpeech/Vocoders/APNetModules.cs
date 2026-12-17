@@ -20,23 +20,24 @@ internal sealed class CenteredComplexStft<T>
 
     public CenteredComplexStft(IEngine engine, int fftSize, int hopSize, int windowSize, bool hannWindow = true)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
         _engine = engine;
         _fft = fftSize;
         _hop = hopSize;
         int bins = fftSize / 2 + 1, offset = (fftSize - windowSize) / 2;
-        _cos = new Tensor<T>(new[] { fftSize, bins });
-        _sin = new Tensor<T>(new[] { fftSize, bins });
+        var cos = new double[fftSize * bins];
+        var sin = new double[fftSize * bins];
         for (int n = 0; n < windowSize; n++)
         {
             double w = hannWindow ? 0.5 - 0.5 * Math.Cos(2 * Math.PI * n / windowSize) : 1.0;
             for (int k = 0; k < bins; k++)
             {
                 double a = 2 * Math.PI * (offset + n) * k / fftSize;
-                _cos[offset + n, k] = ops.FromDouble(w * Math.Cos(a));
-                _sin[offset + n, k] = ops.FromDouble(-w * Math.Sin(a));
+                cos[(offset + n) * bins + k] = w * Math.Cos(a);
+                sin[(offset + n) * bins + k] = -w * Math.Sin(a);
             }
         }
+        _cos = new Tensor<T>(ConversionsHelper.FromDoubles<T>(cos), new[] { fftSize, bins });
+        _sin = new Tensor<T>(ConversionsHelper.FromDoubles<T>(sin), new[] { fftSize, bins });
     }
 
     public int Bins => _fft / 2 + 1;
@@ -46,10 +47,11 @@ internal sealed class CenteredComplexStft<T>
     public (Tensor<T> Re, Tensor<T> Im) Forward(Tensor<T> audio)
     {
         int length = audio.Length, pad = _fft / 2, frames = 1 + length / _hop;
-        var index = new Tensor<int>(new[] { frames * _fft });
+        var rows = new int[frames * _fft];
         for (int f = 0; f < frames; f++)
             for (int n = 0; n < _fft; n++)
-                index[f * _fft + n] = DifferentiableMel<T>.Reflect(f * _hop + n - pad, length);
+                rows[f * _fft + n] = DifferentiableMel<T>.Reflect(f * _hop + n - pad, length);
+        var index = new Tensor<int>(rows, new[] { rows.Length });
         var framed = _engine.Reshape(_engine.TensorIndexSelect(_engine.Reshape(audio, new[] { length, 1 }), index, 0), new[] { frames, _fft });
         Tensor<T> Columns(Tensor<T> rows) => _engine.Reshape(_engine.TensorTranspose(rows), new[] { 1, Bins, frames });
         return (Columns(_engine.TensorMatMul(framed, _cos)), Columns(_engine.TensorMatMul(framed, _sin)));

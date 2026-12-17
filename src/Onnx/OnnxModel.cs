@@ -563,7 +563,8 @@ public class OnnxModel<T> : IOnnxModel<T>
             Domain = modelMetadata.Domain,
             Inputs = inputs,
             Outputs = outputs,
-            CustomMetadata = customMetadata
+            CustomMetadata = customMetadata,
+            ModelCard = OnnxModelCard.FromOnnx(customMetadata, modelMetadata.Description, modelMetadata.ProducerName, null)
         };
     }
 

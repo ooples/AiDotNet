@@ -200,11 +200,12 @@ public partial class WavLM<T> : AudioNeuralNetworkBase<T>, IAudioFoundationModel
         if (layerOutputs.Count == 0) return c;
         var result = new Tensor<T>(layerOutputs[0].Shape.ToArray());
         int count = layerOutputs.Count;
+        var uniform = NumOps.FromDouble(1.0 / count);
         for (int li = 0; li < count; li++)
         {
             T w = layerWeights is not null && li < layerWeights.Length
                 ? layerWeights[li]
-                : NumOps.FromDouble(1.0 / count);
+                : uniform;
             var layerOut = layerOutputs[li];
             if (layerOut.Length == result.Length && layerOut.Rank == result.Rank)
             {
@@ -213,8 +214,7 @@ public partial class WavLM<T> : AudioNeuralNetworkBase<T>, IAudioFoundationModel
             }
             else
             {
-                for (int i = 0; i < result.Length && i < layerOut.Length; i++)
-                    result[i] = NumOps.Add(result[i], NumOps.Multiply(layerOut[i], w));
+                result = AudioEngineOps.AddPrefix(Engine, result, Engine.TensorMultiplyScalar(layerOut, w));
             }
         }
         return result;

@@ -174,9 +174,10 @@ public partial class MelGAN<T> : GanVocoderBase<T>
     internal Tensor<T> PrepareRecordingAudio(Tensor<T> audio, Random random)
     {
         var flat = Flat(audio);
+        var samples = ConversionsHelper.ToDoubles<T>(flat.ToArray());
         double peak = 0;
-        for (int i = 0; i < flat.Length; i++)
-            peak = Math.Max(peak, Math.Abs(NumOps.ToDouble(flat[i])));
+        for (int i = 0; i < samples.Length; i++)
+            peak = Math.Max(peak, Math.Abs(samples[i]));
         double amplitude = 0.3 + 0.7 * random.NextDouble();
         double scale = peak >= 1.1754943508222875e-38 ? 0.95 * amplitude / peak : 0.95 * amplitude;
         return Engine.TensorMultiplyScalar(flat, NumOps.FromDouble(scale));

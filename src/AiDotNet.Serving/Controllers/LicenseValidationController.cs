@@ -1,7 +1,9 @@
+using AiDotNet.Serving.Configuration;
 using AiDotNet.Serving.Security.Licensing;
 using AiDotNet.Validation;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 
 namespace AiDotNet.Serving.Controllers;
 
@@ -14,6 +16,7 @@ namespace AiDotNet.Serving.Controllers;
 [ApiController]
 [Route("api/licenses")]
 [AllowAnonymous]
+[EnableRateLimiting(ServingRateLimitPolicies.LicenseValidation)]
 public sealed class LicenseValidationController : ControllerBase
 {
     private readonly ILicenseService _licenses;
@@ -29,6 +32,7 @@ public sealed class LicenseValidationController : ControllerBase
     /// </summary>
     [HttpPost("validate")]
     [ProducesResponseType(typeof(LicenseValidationResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
     public async Task<IActionResult> Validate([FromBody] LicenseValidateRequest request, CancellationToken cancellationToken)
     {
         var response = await _licenses.ValidateAsync(request, cancellationToken).ConfigureAwait(false);

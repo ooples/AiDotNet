@@ -147,7 +147,8 @@ internal sealed class CosyVoiceFlow<T>
     public Tensor<T> ProjectSpeaker(Tensor<T> xvector)
     {
         double norm = 0;
-        for (int i = 0; i < xvector.Length; i++) norm += Math.Pow(NumOps.ToDouble(xvector[i]), 2);
+        var values = ConversionsHelper.ToDoubles<T>(xvector.ToArray());
+        for (int i = 0; i < values.Length; i++) norm += Math.Pow(values[i], 2);
         norm = Math.Max(Math.Sqrt(norm), 1e-12);
         var normalized = _engine.TensorMultiplyScalar(_engine.Reshape(xvector, new[] { 1, xvector.Length }), NumOps.FromDouble(1.0 / norm));
         return _engine.Reshape(SpeakerProjection.Forward(normalized), new[] { Configuration.OutputSize });
@@ -157,9 +158,9 @@ internal sealed class CosyVoiceFlow<T>
     /// chunked when <paramref name="streaming"/>).</summary>
     public Tensor<T> Encode(IReadOnlyList<int> tokens, bool training, Random random, bool streaming = false)
     {
-        var ids = new Tensor<T>(new[] { tokens.Count });
-        for (int i = 0; i < tokens.Count; i++) ids[i] = NumOps.FromDouble(Math.Max(0, tokens[i]));
-        var embedded = InputEmbedding.Forward(ids);
+        var idValues = new double[tokens.Count];
+        for (int i = 0; i < idValues.Length; i++) idValues[i] = Math.Max(0, tokens[i]);
+        var embedded = InputEmbedding.Forward(new Tensor<T>(ConversionsHelper.FromDoubles<T>(idValues), new[] { tokens.Count }));
         var encoded = UpsampleEncoder is not null
             ? UpsampleEncoder.Forward(embedded, streaming, training, random)
             : (Encoder ?? throw new InvalidOperationException("The flow has an encoder.")).Forward(embedded, training, random);
@@ -176,16 +177,22 @@ internal sealed class CosyVoiceFlow<T>
     internal Tensor<T> Interpolate(Tensor<T> x, int size)
     {
         int channels = x.Shape[1], frames = x.Shape[2];
-        var weights = new Tensor<T>(new[] { frames, size });
+        // The low and high weights are converted separately and added in T, as the per-cell adds did: a column whose
+        // neighbours coincide (the last frame) sums the two converted weights; every other cell adds one to zero.
+        var lowWeights = new double[frames * size];
+        var highWeights = new double[frames * size];
         double scale = frames / (double)size;
         for (int i = 0; i < size; i++)
         {
             double source = Math.Max(0, (i + 0.5) * scale - 0.5);
             int low = Math.Min((int)Math.Floor(source), frames - 1), high = Math.Min(low + 1, frames - 1);
             double lambda = source - low;
-            weights[low, i] = NumOps.Add(weights[low, i], NumOps.FromDouble(1 - lambda));
-            weights[high, i] = NumOps.Add(weights[high, i], NumOps.FromDouble(lambda));
+            lowWeights[low * size + i] = 1 - lambda;
+            highWeights[high * size + i] = lambda;
         }
+        var weightValues = ConversionsHelper.FromDoubles<T>(lowWeights);
+        NumOps.Add(weightValues, ConversionsHelper.FromDoubles<T>(highWeights), weightValues);
+        var weights = new Tensor<T>(weightValues, new[] { frames, size });
         return _engine.Reshape(_engine.TensorMatMul(_engine.Reshape(x, new[] { channels, frames }), weights), new[] { 1, channels, size });
     }
 
@@ -196,10 +203,11 @@ internal sealed class CosyVoiceFlow<T>
     internal Tensor<T> InterpolateNearest(Tensor<T> x, int size)
     {
         int channels = x.Shape[1], frames = x.Shape[2];
-        var index = new Tensor<int>(new[] { size });
+        var indexValues = new int[size];
         float scale = (float)frames / size;
         for (int i = 0; i < size; i++)
-            index[i] = frames == size ? i : size == 2 * frames ? i >> 1 : Math.Min((int)Math.Floor((float)(i * scale)), frames - 1);
+            indexValues[i] = frames == size ? i : size == 2 * frames ? i >> 1 : Math.Min((int)Math.Floor((float)(i * scale)), frames - 1);
+        var index = new Tensor<int>(indexValues, new[] { size });
         return _engine.Reshape(_engine.TensorIndexSelect(_engine.Reshape(x, new[] { channels, frames }), index, 1), new[] { 1, channels, size });
     }
 
@@ -328,10 +336,10 @@ internal sealed class CosyVoiceFlow<T>
         var c = Configuration;
         int frames = mel.Shape[2];
         int prompt = random.NextDouble() < 0.5 ? 0 : random.Next((int)(c.PromptRatio * frames) + 1);
-        var condition = new Tensor<T>(new[] { 1, c.OutputSize, frames });
-        for (int m = 0; m < c.OutputSize; m++)
-            for (int f = 0; f < prompt; f++) condition[0, m, f] = mel[0, m, f];
-        return condition;
+        var source = mel.ToArray();
+        var values = new T[c.OutputSize * frames];
+        for (int m = 0; m < c.OutputSize; m++) Array.Copy(source, m * frames, values, m * frames, prompt);
+        return new Tensor<T>(values, new[] { 1, c.OutputSize, frames });
     }
 
     /// <summary>The classifier-free guided field (1 + w)·v(cond) − w·v(uncond), w =
@@ -459,20 +467,14 @@ internal sealed class CosyVoiceFlow<T>
             // prompt to two frames per token), the text's after.
             if (encoded.Shape[0] != total)
                 throw new ArgumentException($"The prompt's mel has {promptFrames} frames; its {promptTokens.Count} tokens give {MelFrames(promptTokens.Count)}.", nameof(promptMel));
-            var causalCondition = new Tensor<T>(new[] { 1, c.OutputSize, total });
-            if (promptMel is not null)
-                for (int f = 0; f < promptFrames; f++)
-                    for (int m = 0; m < c.OutputSize; m++) causalCondition[0, m, f] = promptMel[f, m];
+            var causalCondition = PromptCondition(promptMel, promptFrames, total);
             var causalMu = _engine.Reshape(_engine.TensorTranspose(encoded), new[] { 1, c.OutputSize, total });
             var causalMel = Sample(causalMu, ProjectSpeaker(xvector), causalCondition, _engine.Reshape(noise, new[] { 1, c.OutputSize, total }), streaming);
             return _engine.TensorSlice(causalMel, new[] { 0, 0, promptFrames }, new[] { 1, c.OutputSize, textFrames });
         }
         if (whole)
         {
-            var wholeCondition = new Tensor<T>(new[] { 1, c.OutputSize, total });
-            if (promptMel is not null)
-                for (int f = 0; f < promptFrames; f++)
-                    for (int m = 0; m < c.OutputSize; m++) wholeCondition[0, m, f] = promptMel[f, m];
+            var wholeCondition = PromptCondition(promptMel, promptFrames, total);
             var wholeMel = Sample(Stretch(encoded, total), ProjectSpeaker(xvector), wholeCondition, _engine.Reshape(noise, new[] { 1, c.OutputSize, total }));
             return _engine.TensorSlice(wholeMel, new[] { 0, 0, promptFrames }, new[] { 1, c.OutputSize, textFrames });
         }
@@ -481,10 +483,7 @@ internal sealed class CosyVoiceFlow<T>
             : new Tensor<T>(new[] { 0, width });
         var textEncoded = _engine.TensorSlice(encoded, new[] { promptTokens.Count, 0 }, new[] { tokens.Count, width });
         var mu = StretchForInference(promptEncoded, textEncoded, promptFrames, textFrames);
-        var condition = new Tensor<T>(new[] { 1, c.OutputSize, total });
-        if (promptMel is not null)
-            for (int f = 0; f < promptFrames; f++)
-                for (int m = 0; m < c.OutputSize; m++) condition[0, m, f] = promptMel[f, m];
+        var condition = PromptCondition(promptMel, promptFrames, total);
         var mel = Sample(mu, ProjectSpeaker(xvector), condition, _engine.Reshape(noise, new[] { 1, c.OutputSize, total }));
         return _engine.TensorSlice(mel, new[] { 0, 0, promptFrames }, new[] { 1, c.OutputSize, textFrames });
     }
@@ -503,10 +502,13 @@ internal sealed class CosyVoiceFlow<T>
         {
             var even = Enumerable.Range(0, steps + 1).Select(i => i / (double)steps).ToArray();
             var y = noise;
+            var widths = new double[steps];
+            for (int step = 0; step < steps; step++) widths[step] = even[step + 1] - even[step];
+            var stepScales = ConversionsHelper.FromDoubles<T>(widths);
             for (int step = 0; step < steps; step++)
             {
                 var velocity = Field(y, mu, speaker, condition, even[step], mask, streaming, even[step + 1]);
-                y = _engine.TensorAdd(y, _engine.TensorMultiplyScalar(velocity, NumOps.FromDouble(even[step + 1] - even[step])));
+                y = _engine.TensorAdd(y, _engine.TensorMultiplyScalar(velocity, stepScales[step]));
             }
             return y;
         }
@@ -515,25 +517,50 @@ internal sealed class CosyVoiceFlow<T>
         var zeroMu = _engine.TensorMultiplyScalar(mu, NumOps.Zero);
         var zeroSpeaker = _engine.TensorMultiplyScalar(speaker, NumOps.Zero);
         var zeroCondition = _engine.TensorMultiplyScalar(condition, NumOps.Zero);
+        // The solver's times and steps, the same double recurrence as before, converted once.
+        var times = new double[steps];
+        var deltas = new double[steps];
         double t = span[0], dt = span[1] - span[0];
         for (int step = 1; step <= steps; step++)
         {
-            var guided = Field(x, mu, speaker, condition, t, mask, streaming);
-            var free = Field(x, zeroMu, zeroSpeaker, zeroCondition, t, mask, streaming);
-            var field = _engine.TensorSubtract(_engine.TensorMultiplyScalar(guided, NumOps.FromDouble(1 + c.InferenceCfgRate)),
-                _engine.TensorMultiplyScalar(free, NumOps.FromDouble(c.InferenceCfgRate)));
-            x = _engine.TensorAdd(x, _engine.TensorMultiplyScalar(field, NumOps.FromDouble(dt)));
+            times[step - 1] = t;
+            deltas[step - 1] = dt;
             t += dt;
             if (step < steps) dt = span[step + 1] - t;
+        }
+        var deltaScales = ConversionsHelper.FromDoubles<T>(deltas);
+        T guidedScale = NumOps.FromDouble(1 + c.InferenceCfgRate), freeScale = NumOps.FromDouble(c.InferenceCfgRate);
+        for (int step = 0; step < steps; step++)
+        {
+            var guided = Field(x, mu, speaker, condition, times[step], mask, streaming);
+            var free = Field(x, zeroMu, zeroSpeaker, zeroCondition, times[step], mask, streaming);
+            var field = _engine.TensorSubtract(_engine.TensorMultiplyScalar(guided, guidedScale),
+                _engine.TensorMultiplyScalar(free, freeScale));
+            x = _engine.TensorAdd(x, _engine.TensorMultiplyScalar(field, deltaScales[step]));
         }
         return x;
     }
 
     private static Tensor<T> Ones(int frames)
     {
-        var mask = new Tensor<T>(new[] { frames });
-        for (int i = 0; i < frames; i++) mask[i] = NumOps.One;
-        return mask;
+        var values = new T[frames];
+        values.AsSpan().Fill(NumOps.One);
+        return new Tensor<T>(values, new[] { frames });
+    }
+
+    // The condition [1, OutputSize, total]: the prompt's mel [promptFrames, OutputSize] transposed into its first frames.
+    private Tensor<T> PromptCondition(Tensor<T>? promptMel, int promptFrames, int total)
+    {
+        int outputs = Configuration.OutputSize;
+        var values = new T[outputs * total];
+        if (promptMel is not null)
+        {
+            var source = promptMel.ToArray();
+            int stride = promptMel.Shape[1];
+            for (int f = 0; f < promptFrames; f++)
+                for (int m = 0; m < outputs; m++) values[m * total + f] = source[f * stride + m];
+        }
+        return new Tensor<T>(values, new[] { 1, outputs, total });
     }
 
     /// <summary>Loads <c>flow.pt</c>'s state: <c>input_embedding</c>, <c>spk_embed_affine_layer</c>, <c>encoder.*</c>,
@@ -648,7 +675,8 @@ internal sealed class CosyVoiceLm<T>
         if (xvector is not null)
         {
             double norm = 0;
-            for (int i = 0; i < xvector.Length; i++) norm += Math.Pow(NumOps.ToDouble(xvector[i]), 2);
+            var values = ConversionsHelper.ToDoubles<T>(xvector.ToArray());
+            for (int i = 0; i < values.Length; i++) norm += Math.Pow(values[i], 2);
             norm = Math.Max(Math.Sqrt(norm), 1e-12);
             parts.Add(SpeakerAffine.Forward(_engine.TensorMultiplyScalar(_engine.Reshape(xvector, new[] { 1, c.SpeakerDim }), NumOps.FromDouble(1.0 / norm))));
         }
@@ -667,9 +695,12 @@ internal sealed class CosyVoiceLm<T>
     {
         var logp = LogProbabilities(Input(text, speech, xvector, training, random), training, random);
         int first = (xvector is null ? 1 : 2) + text.Count, targets = speech.Count + 1;          // task_id predicts speech[0]
-        var picks = new Tensor<T>(logp._shape);
+        int width = logp.Shape[1];
+        var pickValues = new T[logp.Shape[0] * width];
+        var weight = NumOps.FromDouble(-1.0 / targets);
         for (int i = 0; i < targets; i++)
-            picks[first + i, i < speech.Count ? speech[i] : EndToken] = NumOps.FromDouble(-1.0 / targets);
+            pickValues[(first + i) * width + (i < speech.Count ? speech[i] : EndToken)] = weight;
+        var picks = new Tensor<T>(pickValues, logp._shape);
         return _engine.ReduceSum(_engine.TensorMultiply(logp, picks), new[] { 0, 1 }, false);
     }
 
@@ -767,8 +798,7 @@ internal sealed class CosyVoiceLm<T>
             var speech = promptSpeech.Concat(generated).ToList();
             var logp = LogProbabilities(Input(allText, speech, xvector, false, random), false, random);
             int last = logp.Shape[0] - 1, vocabulary = logp.Shape[1];
-            var row = new double[vocabulary];
-            for (int v = 0; v < vocabulary; v++) row[v] = NumOps.ToDouble(logp[last, v]);
+            var row = ConversionsHelper.ToDoubles<T>(_engine.TensorSlice(logp, new[] { last, 0 }, new[] { 1, vocabulary }).ToArray());
             int next = SampleForGeneration(row, generated, c, random, ignoreEnd: i < minLength);
             if (next == EndToken) break;
             generated.Add(next);
