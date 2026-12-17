@@ -80,30 +80,37 @@ public class VerticalFederatedBenchmark<T> : FederatedLearningComponentBase<T>
         // Generate full dataset
         var allEntityIds = new string[totalEntities];
         var fullFeatures = new Tensor<T>(new[] { totalEntities, totalFeatures });
+        var featureDraws = new double[totalEntities * totalFeatures];
 
         for (int i = 0; i < totalEntities; i++)
         {
             allEntityIds[i] = $"entity_{i:D6}";
             for (int f = 0; f < totalFeatures; f++)
             {
-                fullFeatures[i * totalFeatures + f] = NumOps.FromDouble(random.NextDouble() * 2.0 - 1.0);
+                featureDraws[i * totalFeatures + f] = random.NextDouble() * 2.0 - 1.0;
             }
         }
 
-        // Generate labels from a linear function with noise
-        var allLabels = new Tensor<T>(new[] { totalEntities });
+        ConversionsHelper.FromDoubles<T>(featureDraws, fullFeatures.AsWritableSpan());
+
+        // Generate labels from a linear function with noise, over the features as stored in T.
+        var storedFeatures = ConversionsHelper.ToDoubles<T>(fullFeatures.AsSpan());
+        var labelValues = new double[totalEntities];
         for (int i = 0; i < totalEntities; i++)
         {
             double labelVal = 0.0;
             for (int f = 0; f < totalFeatures; f++)
             {
                 double weight = (f % 2 == 0 ? 1.0 : -1.0) / totalFeatures;
-                labelVal += weight * NumOps.ToDouble(fullFeatures[i * totalFeatures + f]);
+                labelVal += weight * storedFeatures[i * totalFeatures + f];
             }
 
             labelVal += random.NextDouble() * 0.1 - 0.05; // Small noise
-            allLabels[i] = NumOps.FromDouble(labelVal);
+            labelValues[i] = labelVal;
         }
+
+        var allLabels = new Tensor<T>(new[] { totalEntities });
+        ConversionsHelper.FromDoubles<T>(labelValues, allLabels.AsWritableSpan());
 
         // Partition features across parties
         var featurePartition = VerticalDataPartitioner<T>.PartitionSequential(totalFeatures, numberOfParties);

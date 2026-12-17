@@ -74,15 +74,15 @@ public class GradientBoundednessProof<T> : FederatedLearningComponentBase<T>, IV
 
         // Generate per-element range proofs (batched)
         // For each element, shift to [0, 2B] by adding B
-        var shiftedBytes = new byte[totalElements * 8];
         double upperBound = 2.0 * _elementBound;
-        for (int i = 0; i < totalElements; i++)
+        var shifted = ConversionsHelper.ToDoubles<T>(gradient.ToArray().AsSpan(0, totalElements));
+        for (int i = 0; i < shifted.Length; i++)
         {
-            double val = NumOps.ToDouble(gradient[i]);
-            double shifted = val + _elementBound; // Now in [0, 2B]
-            var shiftedDoubleBytes = BitConverter.GetBytes(shifted);
-            Buffer.BlockCopy(shiftedDoubleBytes, 0, shiftedBytes, i * 8, 8);
+            shifted[i] += _elementBound; // Now in [0, 2B]
         }
+
+        var shiftedBytes = new byte[totalElements * 8];
+        Buffer.BlockCopy(shifted, 0, shiftedBytes, 0, shiftedBytes.Length);
 
         byte[] boundBytes = BitConverter.GetBytes(upperBound);
         byte[] rangeProof = _proofSystem.GenerateRangeProof(shiftedBytes, boundBytes, commitment, randomness);
@@ -171,16 +171,7 @@ public class GradientBoundednessProof<T> : FederatedLearningComponentBase<T>, IV
     private byte[] SerializeTensor(Tensor<T> tensor)
     {
         int totalElements = ComputeTotalElements(tensor);
-        var bytes = new byte[totalElements * 8];
-
-        for (int i = 0; i < totalElements; i++)
-        {
-            double val = NumOps.ToDouble(tensor[i]);
-            var doubleBytes = BitConverter.GetBytes(val);
-            Buffer.BlockCopy(doubleBytes, 0, bytes, i * 8, 8);
-        }
-
-        return bytes;
+        return ConversionsHelper.ToDoubleBytes<T>(tensor.ToArray().AsSpan(0, totalElements));
     }
 
     private static byte[] CombineProofData(byte[] rangeProof, byte[] randomness, byte[] shiftedBytes, int elementCount)

@@ -202,11 +202,13 @@ public class GaussianDifferentialPrivacy<T> : PrivacyMechanismBase<Dictionary<st
         // Step 3: Add Gaussian noise to each parameter
         foreach (var parameters in noisyModel.Values)
         {
-            for (int i = 0; i < parameters.Length; i++)
+            var noise = new double[parameters.Length];
+            for (int i = 0; i < noise.Length; i++)
             {
-                double noise = GenerateGaussianNoise(0.0, noiseSigma);
-                parameters[i] = NumOps.Add(parameters[i], NumOps.FromDouble(noise));
+                noise[i] = GenerateGaussianNoise(0.0, noiseSigma);
             }
+
+            NumOps.Add(parameters, ConversionsHelper.FromDoubles<T>(noise), parameters);
         }
 
         // Update privacy budget consumed

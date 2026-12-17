@@ -131,6 +131,15 @@ public class BufferedAsyncFederatedTrainer<T> : Infrastructure.FederatedLearning
             totalWeight = weights.Length;
         }
 
+        // One weight conversion per client, shared by every layer.
+        var normalizedWeights = new double[weights.Length];
+        for (int i = 0; i < weights.Length; i++)
+        {
+            normalizedWeights[i] = weights[i] / totalWeight;
+        }
+
+        var clientWeights = ConversionsHelper.FromDoubles<T>(normalizedWeights);
+
         var result = new Dictionary<string, T[]>(reference.Count);
         foreach (var layerName in layerNames)
         {
@@ -144,8 +153,8 @@ public class BufferedAsyncFederatedTrainer<T> : Infrastructure.FederatedLearning
                     continue; // Skip clients missing this layer.
                 }
 
-                // One weight conversion per client; a shorter client layer only adds to the leading entries.
-                var nw = NumOps.FromDouble(weights[i] / totalWeight);
+                // A shorter client layer only adds to the leading entries.
+                var nw = clientWeights[i];
                 Vector<T> contribution;
                 if (cp.Length >= layerLen)
                 {
