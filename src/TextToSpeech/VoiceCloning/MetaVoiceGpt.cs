@@ -102,10 +102,7 @@ internal sealed class MetaVoiceGpt<T>
     }
     private Tensor<T> Ids(IEnumerable<int> values)
     {
-        var array = values.ToArray(); var result = new Tensor<T>(new[] { array.Length });
-        var operations = MathHelper.GetNumericOperations<T>();
-        for (int i = 0; i < array.Length; i++) result[i] = operations.FromDouble(array[i]);
-        return result;
+        return TtsIdTensors.From<T>(values.ToArray());
     }
 
     public (Tensor<T> Hidden, Tensor<T>[] Logits) Forward(IReadOnlyList<int[]> tokens, Tensor<T>? speaker = null,
@@ -183,10 +180,11 @@ internal sealed class MetaVoiceGpt<T>
             MathHelper.GetNumericOperations<T>().FromDouble(1 / Math.Sqrt(width)));
         if (_config.Causal)
         {
-            var mask = new Tensor<T>(new[] { heads, time, time });
-            for (int h = 0; h < heads; h++) for (int i = 0; i < time; i++) for (int j = i + 1; j < time; j++)
-                mask[h, i, j] = MathHelper.GetNumericOperations<T>().FromDouble(-1e9);
-            score = _engine.TensorAdd(score, mask);
+            var maskValues = new T[heads * time * time];
+            var blocked = MathHelper.GetNumericOperations<T>().FromDouble(-1e9);
+            for (int h = 0; h < heads; h++)
+                for (int i = 0; i + 1 < time; i++) maskValues.AsSpan((h * time + i) * time + i + 1, time - i - 1).Fill(blocked);
+            score = _engine.TensorAdd(score, new Tensor<T>(maskValues, new[] { heads, time, time }));
         }
         var attended = _engine.BatchMatMul(Drop(_engine.Softmax(score, 2), prefix + ".attention_probs", training, dropoutMasks), Part(2));
         return Drop(ForwardLayer(block.AttentionOutput, _engine.Reshape(_engine.TensorPermute(attended, new[] { 1, 0, 2 }),
@@ -201,14 +199,13 @@ internal sealed class MetaVoiceGpt<T>
         if (values is null)
             return _engine.TensorMultiply(input, AiDotNet.Training.CompiledStepRandom<T>.InvertedDropoutMask(input.Shape.ToArray(), _random, _config.Dropout));
         if (values.Length != input.Length) throw new ArgumentException("Dropout mask dimensions differ.", nameof(masks));
-        var numeric = MathHelper.GetNumericOperations<T>();
-        var mask = new Tensor<T>(input.Shape.ToArray()); double keepScale = 1 / (1 - _config.Dropout);
-        for (int i = 0; i < mask.Length; i++)
+        double keepScale = 1 / (1 - _config.Dropout);
+        for (int i = 0; i < values.Length; i++)
         {
             double value = values[i];
             if (value != 0 && Math.Abs(value - keepScale) > 1e-12) throw new ArgumentException("Expected a Bernoulli dropout mask with inverse keep scaling.", nameof(masks));
-            mask[i] = numeric.FromDouble(value);
         }
+        var mask = new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), input.Shape.ToArray());
         return _engine.TensorMultiply(input, mask);
     }
 
@@ -250,17 +247,16 @@ internal sealed class MetaVoiceGpt<T>
         if (_speaker is not null) LinearLoad(_speaker, "speaker_cond_pos", _config.SpeakerDimension, dimension);
         if (_config.OutputVocabularies is null)
         {
-            var ops = MathHelper.GetNumericOperations<T>();
             for (int i = 0; i < _embeddings.Count; i++)
             {
                 // The head must equal the table it is tied to, compared in the table's own precision.
                 var table = _embeddings[i].Table;
                 var head = new Tensor<T>(table.Shape.ToArray());
                 source.CopyTo($"lm_heads.{i}.weight", new[] { _config.InputVocabularies[i], dimension }, head);
-                var stored = head.AsSpan();
-                var tied = table.AsSpan();
+                var stored = ConversionsHelper.ToDoubles<T>(head.AsSpan());
+                var tied = ConversionsHelper.ToDoubles<T>(table.AsSpan().Slice(0, stored.Length));
                 for (int k = 0; k < stored.Length; k++)
-                    if (ops.ToDouble(stored[k]) != ops.ToDouble(tied[k]))
+                    if (stored[k] != tied[k])
                         throw new InvalidDataException("MetaVoice causal output weights must be tied to their input embeddings.");
             }
         }

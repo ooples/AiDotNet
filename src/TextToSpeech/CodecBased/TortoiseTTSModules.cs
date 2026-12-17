@@ -27,18 +27,18 @@ internal static class TortoiseOps<T>
 
     internal static int[] IdsOf(Tensor<T> ids)
     {
-        var result = new int[ids.Length];
-        for (int i = 0; i < result.Length; i++) result[i] = (int)Math.Round(NumOps.ToDouble(ids[i]));
+        var values = ConversionsHelper.ToDoubles<T>(ids.ToArray());
+        var result = new int[values.Length];
+        for (int i = 0; i < result.Length; i++) result[i] = (int)Math.Round(values[i]);
         return result;
     }
 
     internal static Tensor<T> CausalMask(int length)
     {
-        var mask = new Tensor<T>(new[] { length, length });
-        for (int row = 0; row < length; row++)
-            for (int column = row + 1; column < length; column++)
-                mask[row, column] = NumOps.FromDouble(-1e9);
-        return mask;
+        var values = new T[length * length];
+        var blocked = NumOps.FromDouble(-1e9);
+        for (int row = 0; row + 1 < length; row++) values.AsSpan(row * length + row + 1, length - row - 1).Fill(blocked);
+        return new Tensor<T>(values, new[] { length, length });
     }
 
     internal static Tensor<T> MeanRows(IEngine engine, Tensor<T> rows)
@@ -57,9 +57,10 @@ internal static class TortoiseOps<T>
         int rows = logits.Shape[0], classes = logits.Shape[1], count = Math.Min(rows, labels.Count);
         if (count == 0) return new Tensor<T>(new[] { 1 });
         var log = engine.Reshape(engine.TensorLogSoftmax(logits, 1), new[] { rows * classes, 1 });
-        var indices = new Tensor<int>(new[] { count });
+        var picks = new int[count];
         for (int i = 0; i < count; i++)
-            indices[i] = i * classes + MathPolyfill.Clamp(labels[i], 0, classes - 1);
+            picks[i] = i * classes + MathPolyfill.Clamp(labels[i], 0, classes - 1);
+        var indices = new Tensor<int>(picks, new[] { count });
         return engine.TensorNegate(engine.ReduceMean(engine.TensorIndexSelect(log, indices, 0), new[] { 0, 1 }, false));
     }
 
@@ -72,9 +73,10 @@ internal static class TortoiseOps<T>
     internal static Tensor<T> ResizeRows(IEngine engine, Tensor<T> rows, int length)
     {
         if (rows.Shape[0] == length) return rows;
-        var index = new Tensor<int>(new[] { length });
+        var positions = new int[length];
         for (int i = 0; i < length; i++)
-            index[i] = Math.Min(rows.Shape[0] - 1, (int)((long)i * rows.Shape[0] / Math.Max(1, length)));
+            positions[i] = Math.Min(rows.Shape[0] - 1, (int)((long)i * rows.Shape[0] / Math.Max(1, length)));
+        var index = new Tensor<int>(positions, new[] { length });
         return engine.TensorIndexSelect(rows, index, 0);
     }
 

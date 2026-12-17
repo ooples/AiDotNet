@@ -48,8 +48,9 @@ internal sealed partial class GroundingDinoNetwork<T>
             var (h, w) = shapes[level];
             sources.Add(_engine.TensorPermute(_engine.Reshape(maps[level], new[] { b, c.Dim, h * w }), new[] { 0, 2, 1 }));
             var sine = LevelPositions(h, w);
-            var table = new Tensor<T>(new[] { 1, h * w, c.Dim });
-            for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) for (int d = 0; d < c.Dim; d++) table[0, y * w + x, d] = NumOps.FromDouble(sine[d, y, x]);
+            var tableValues = new double[h * w * c.Dim];
+            for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) for (int d = 0; d < c.Dim; d++) tableValues[(y * w + x) * c.Dim + d] = sine[d, y, x];
+            var table = new Tensor<T>(ConversionsHelper.FromDoubles<T>(tableValues), new[] { 1, h * w, c.Dim });
             var levelRow = _engine.Reshape(_engine.TensorSlice(levelTable, new[] { level, 0 }, new[] { 1, c.Dim }), new[] { 1, 1, c.Dim });
             positionParts.Add(_engine.TensorBroadcastTo(_engine.TensorAdd(table, _engine.TensorBroadcastTo(levelRow, new[] { 1, h * w, c.Dim })), new[] { b, h * w, c.Dim }));
         }
@@ -57,7 +58,7 @@ internal sealed partial class GroundingDinoNetwork<T>
         var visionPosition = _engine.TensorConcatenate(positionParts.ToArray(), 1);
 
         // Encoder reference points: every token's own normalized centre, on every level.
-        var encoderReference = new Tensor<T>(new[] { b, tokens, c.Levels, 2 });
+        var referenceValues = new double[b * tokens * c.Levels * 2];
         for (int level = 0; level < c.Levels; level++)
         {
             var (h, w) = shapes[level];
@@ -66,23 +67,29 @@ internal sealed partial class GroundingDinoNetwork<T>
                     for (int i = 0; i < b; i++)
                         for (int r = 0; r < c.Levels; r++)
                         {
-                            encoderReference[i, starts[level] + y * w + x, r, 0] = NumOps.FromDouble((x + 0.5) / w);
-                            encoderReference[i, starts[level] + y * w + x, r, 1] = NumOps.FromDouble((y + 0.5) / h);
+                            int at = ((i * tokens + starts[level] + y * w + x) * c.Levels + r) * 2;
+                            referenceValues[at] = (x + 0.5) / w;
+                            referenceValues[at + 1] = (y + 0.5) / h;
                         }
         }
-        var textPosition = new Tensor<T>(new[] { b, l, c.Dim });
+        var encoderReference = new Tensor<T>(ConversionsHelper.FromDoubles<T>(referenceValues), new[] { b, tokens, c.Levels, 2 });
+        var textPositionValues = new double[b * l * c.Dim];
         for (int i = 0; i < b; i++)
             for (int j = 0; j < l; j++)
             {
                 var sine = SineFeatures(new[] { (double)pos[i, j] }, c.Dim);
-                for (int d = 0; d < c.Dim; d++) textPosition[i, j, d] = NumOps.FromDouble(sine[d]);
+                for (int d = 0; d < c.Dim; d++) textPositionValues[(i * l + j) * c.Dim + d] = sine[d];
             }
-        var textSelfBias = new Tensor<T>(new[] { b * (c.EncoderHeads / 2), l, l });
+        var textPosition = new Tensor<T>(ConversionsHelper.FromDoubles<T>(textPositionValues), new[] { b, l, c.Dim });
+        int halfHeads = c.EncoderHeads / 2;
+        var textSelfBiasValues = new T[b * halfHeads * l * l];
+        var finfo = NumOps.FromDouble(Finfo);
         for (int i = 0; i < b; i++)
-            for (int h = 0; h < c.EncoderHeads / 2; h++)
+            for (int h = 0; h < halfHeads; h++)
                 for (int q = 0; q < l; q++)
                     for (int k = 0; k < l; k++)
-                        if (!self[i, q, k]) textSelfBias[i * (c.EncoderHeads / 2) + h, q, k] = NumOps.FromDouble(Finfo);
+                        if (!self[i, q, k]) textSelfBiasValues[((i * halfHeads + h) * l + q) * l + k] = finfo;
+        var textSelfBias = new Tensor<T>(textSelfBiasValues, new[] { b * halfHeads, l, l });
 
         foreach (var layer in EncoderLayers)
         {
@@ -275,8 +282,9 @@ internal sealed partial class GroundingDinoNetwork<T>
     private (Tensor<T> Query, Tensor<T> Proposals) Proposals(Tensor<T> memory, (int H, int W)[] shapes, int[] starts)
     {
         int b = memory.Shape[0], s = memory.Shape[1], d = memory.Shape[2];
-        var proposals = new Tensor<T>(new[] { b, s, 4 });
-        var valid = new Tensor<T>(new[] { b, s, d });
+        var proposalValues = new double[b * s * 4];
+        var validValues = new T[b * s * d];
+        T one = NumOps.One;
         for (int level = 0; level < shapes.Length; level++)
         {
             var (h, w) = shapes[level];
@@ -287,12 +295,15 @@ internal sealed partial class GroundingDinoNetwork<T>
                     bool ok = box.All(v => v > 0.01 && v < 0.99);
                     for (int i = 0; i < b; i++)
                     {
+                        int token = i * s + starts[level] + y * w + x;
                         for (int k = 0; k < 4; k++)
-                            proposals[i, starts[level] + y * w + x, k] = NumOps.FromDouble(ok ? Math.Log(box[k] / (1 - box[k])) : InvalidProposal);
-                        if (ok) for (int k = 0; k < d; k++) valid[i, starts[level] + y * w + x, k] = NumOps.One;
+                            proposalValues[token * 4 + k] = ok ? Math.Log(box[k] / (1 - box[k])) : InvalidProposal;
+                        if (ok) validValues.AsSpan(token * d, d).Fill(one);
                     }
                 }
         }
+        var proposals = new Tensor<T>(ConversionsHelper.FromDoubles<T>(proposalValues), new[] { b, s, 4 });
+        var valid = new Tensor<T>(validValues, new[] { b, s, d });
         var query = Rows(EncoderOutputNorm, Rows(EncoderOutput, _engine.TensorMultiply(memory, valid)));
         return (query, proposals);
     }

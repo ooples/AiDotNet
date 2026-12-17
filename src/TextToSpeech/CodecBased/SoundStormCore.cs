@@ -172,18 +172,20 @@ internal sealed class SoundStormCore<T>
                 {
                     using (new NoGradScope<T>()) dense.Forward(new Tensor<T>(new[] { 1, InputWidth(dense) }));
                     var w = dense.GetWeights();
-                    for (int i = 0; i < w.Length; i++) w[i] = NumOps.FromDouble(normal());
+                    var draws = new double[w.Length];
+                    for (int i = 0; i < draws.Length; i++) draws[i] = normal();
+                    ConversionsHelper.FromDoubles<T>(draws, w.AsWritableSpan());
                     _engine.InvalidatePersistentTensor(w);
                     var b = dense.GetBiases();
-                    for (int i = 0; i < b.Length; i++) b[i] = NumOps.Zero;
+                    b.AsWritableSpan().Fill(NumOps.Zero);
                     _engine.InvalidatePersistentTensor(b);
                     break;
                 }
                 case BiasFreeLinearLayer<T> linear:
                 {
-                    var values = new Vector<T>(linear.InputSize * linear.OutputSize);
-                    for (int i = 0; i < values.Length; i++) values[i] = NumOps.FromDouble(normal());
-                    linear.SetParameters(values);
+                    var draws = new double[linear.InputSize * linear.OutputSize];
+                    for (int i = 0; i < draws.Length; i++) draws[i] = normal();
+                    linear.SetParameters(Vector<T>.Wrap(ConversionsHelper.FromDoubles<T>(draws)));
                     break;
                 }
                 case NormedConv1DLayer<T> conv:
@@ -218,6 +220,7 @@ internal sealed class SoundStormCore<T>
         bool training, Random random)
     {
         int frames = conditioning.Length, dim = _c.Conformer.Dim;
+        T one = NumOps.One;
         Tensor<T>? sum = null;
         for (int l = 0; l < _c.Levels; l++)
         {
@@ -227,31 +230,31 @@ internal sealed class SoundStormCore<T>
             // where its masked positions still carry the mask embedding.
             if (!any && _c.MaskInput == SoundStormMaskInput.Zero) continue;
             if (!any && l > level) continue;
-            var ids = new Tensor<T>(new[] { frames });
-            Tensor<T>? keep = _c.MaskInput == SoundStormMaskInput.Zero ? new Tensor<T>(new[] { frames, dim }) : null;
+            var idValues = new double[frames];
+            T[]? keepValues = _c.MaskInput == SoundStormMaskInput.Zero ? new T[frames * dim] : null;
             for (int t = 0; t < frames; t++)
             {
                 bool read = visible[l, t];
                 int id = read ? codes[l, t] : MaskId;
-                ids[t] = NumOps.FromDouble(id);
+                idValues[t] = id;
                 // The padding row contributes zero and gets no gradient; so does a masked position under Zero.
-                if (keep is not null && read && id != _c.PaddingRow)
-                    for (int d = 0; d < dim; d++) keep[t, d] = NumOps.One;
+                if (keepValues is not null && read && id != _c.PaddingRow)
+                    keepValues.AsSpan(t * dim, dim).Fill(one);
             }
-            var embedded = LevelEmbeddings[l].Forward(ids);
-            if (keep is not null) embedded = _engine.TensorMultiply(embedded, keep);
+            var embedded = LevelEmbeddings[l].Forward(new Tensor<T>(ConversionsHelper.FromDoubles<T>(idValues), new[] { frames }));
+            if (keepValues is not null) embedded = _engine.TensorMultiply(embedded, new Tensor<T>(keepValues, new[] { frames, dim }));
             sum = sum is null ? embedded : _engine.TensorAdd(sum, embedded);
         }
-        var conditioningIds = new Tensor<T>(new[] { frames });
-        Tensor<T>? conditioningKeep = _c.ConditioningPaddingRow >= 0 ? new Tensor<T>(new[] { frames, dim }) : null;
+        var conditioningValues = new double[frames];
+        T[]? conditioningKeep = _c.ConditioningPaddingRow >= 0 ? new T[frames * dim] : null;
         for (int t = 0; t < frames; t++)
         {
-            conditioningIds[t] = NumOps.FromDouble(conditioning[t]);
+            conditioningValues[t] = conditioning[t];
             if (conditioningKeep is not null && conditioning[t] != _c.ConditioningPaddingRow)
-                for (int d = 0; d < dim; d++) conditioningKeep[t, d] = NumOps.One;
+                conditioningKeep.AsSpan(t * dim, dim).Fill(one);
         }
-        var conditioned = ConditioningEmbedding.Forward(conditioningIds);
-        if (conditioningKeep is not null) conditioned = _engine.TensorMultiply(conditioned, conditioningKeep);
+        var conditioned = ConditioningEmbedding.Forward(new Tensor<T>(ConversionsHelper.FromDoubles<T>(conditioningValues), new[] { frames }));
+        if (conditioningKeep is not null) conditioned = _engine.TensorMultiply(conditioned, new Tensor<T>(conditioningKeep, new[] { frames, dim }));
         var x = sum is null ? conditioned : _engine.TensorAdd(sum, conditioned);
         if (GlobalProjection is not null && global is not null)
         {
@@ -317,8 +320,15 @@ internal sealed class SoundStormCore<T>
         {
             var logits = Logits(codes, visible, conditioning, level, global, training, random);                 // [T, V]
             var logProbabilities = _engine.TensorLogSoftmax(logits, axis: -1);
-            var target = new Tensor<T>(logits._shape);
-            foreach (int t in positions) target[t, codes[level, t]] = NumOps.FromDouble(-1.0 / positions.Length);
+            int width = logits.Shape[1];
+            var targetValues = new T[logits.Shape[0] * width];
+            // No masked position leaves the target zero (a zero loss); converting -1/0 would overflow for decimal.
+            if (positions.Length > 0)
+            {
+                var weight = NumOps.FromDouble(-1.0 / positions.Length);
+                foreach (int t in positions) targetValues[t * width + codes[level, t]] = weight;
+            }
+            var target = new Tensor<T>(targetValues, logits._shape);
             return _engine.ReduceSum(_engine.TensorMultiply(logProbabilities, target), new[] { 0, 1 }, keepDims: false);
         };
     }
@@ -354,11 +364,12 @@ internal sealed class SoundStormCore<T>
 
     private static int ArgMax(Tensor<T> logits, int t)
     {
-        int best = 0;
+        int best = 0, vocabulary = logits.Shape[1];
         double bestValue = double.NegativeInfinity;
-        for (int v = 0; v < logits.Shape[1]; v++)
+        var row = ConversionsHelper.ToDoubles<T>(logits.Contiguous().AsSpan().Slice(t * vocabulary, vocabulary));
+        for (int v = 0; v < vocabulary; v++)
         {
-            double value = NumOps.ToDouble(logits[t, v]);
+            double value = row[v];
             if (value > bestValue) { bestValue = value; best = v; }
         }
         return best;
@@ -387,6 +398,7 @@ internal sealed class SoundStormCore<T>
             var visible = Visibility(frames, level, unknownNow, promptFrames);
             var logits = Logits(codes, visible, conditioning, level, global, training: false, random);
             int vocabulary = logits.Shape[1];
+            var logitValues = ConversionsHelper.ToDoubles<T>(logits.ToArray());
             var sampled = new int[frames];
             var confidence = new double[frames];
             int unknown = 0;
@@ -396,7 +408,7 @@ internal sealed class SoundStormCore<T>
             {
                 var row = new double[vocabulary];
                 double max = double.NegativeInfinity;
-                for (int v = 0; v < vocabulary; v++) max = Math.Max(max, row[v] = NumOps.ToDouble(logits[t, v]));
+                for (int v = 0; v < vocabulary; v++) max = Math.Max(max, row[v] = logitValues[t * vocabulary + v]);
                 double total = 0;
                 for (int v = 0; v < vocabulary; v++) total += row[v] = Math.Exp(row[v] - max);
                 int choice;
