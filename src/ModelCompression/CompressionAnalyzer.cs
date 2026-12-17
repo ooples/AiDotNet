@@ -161,10 +161,11 @@ public class CompressionAnalyzer<T>
         double maxMag = double.MinValue;
         double minMag = double.MaxValue;
         long nearZeroCount = 0;
+        var values = ConversionsHelper.ToDoubles<T>(weights.AsSpan());
 
-        for (int i = 0; i < weights.Length; i++)
+        for (int i = 0; i < values.Length; i++)
         {
-            var mag = Math.Abs(NumOps.ToDouble(weights[i]));
+            var mag = Math.Abs(values[i]);
             magnitudes[i] = mag;
             sum += mag;
 
@@ -217,11 +218,12 @@ public class CompressionAnalyzer<T>
 
         var uniqueSet = new HashSet<double>();
         var step = weights.Length / sampleSize;
+        var values = ConversionsHelper.ToDoubles<T>(weights.AsSpan());
 
         for (int i = 0; i < weights.Length && uniqueSet.Count < maxSamples; i += Math.Max(1, step))
         {
             // Round to 4 decimal places for practical uniqueness
-            var rounded = Math.Round(NumOps.ToDouble(weights[i]), 4);
+            var rounded = Math.Round(values[i], 4);
             uniqueSet.Add(rounded);
         }
 
