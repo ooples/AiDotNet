@@ -279,22 +279,21 @@ internal sealed class EmformerRnntNetwork<T>
     private Tensor<T> AttentionMask(int length, int segments, int segment, int rc)
     {
         int rows = segments * rc + length;
-        var mask = new Tensor<T>(new[] { rows, rows });
-        var blocked = NumOps.FromDouble(-1e9);
-        for (int r = 0; r < rows; r++)
-            for (int c = 0; c < rows; c++) mask[r, c] = blocked;
+        var maskValues = new T[rows * rows];
+        maskValues.AsSpan().Fill(NumOps.FromDouble(-1e9));
+        var zero = NumOps.Zero;
         for (int s = 0; s < segments; s++)
         {
             int start = Math.Max(s * segment - _o.LeftContextLength, 0), end = Math.Min((s + 1) * segment, length);
             void Open(int row)
             {
-                for (int c = s * rc; c < (s + 1) * rc; c++) mask[row, c] = NumOps.Zero;
-                for (int c = start; c < end; c++) mask[row, segments * rc + c] = NumOps.Zero;
+                maskValues.AsSpan(row * rows + s * rc, rc).Fill(zero);
+                if (end > start) maskValues.AsSpan(row * rows + segments * rc + start, end - start).Fill(zero);
             }
             for (int i = 0; i < rc; i++) Open(s * rc + i);
             for (int t = s * segment; t < end; t++) Open(segments * rc + t);
         }
-        return mask;
+        return new Tensor<T>(maskValues, new[] { rows, rows });
     }
 
     /// <summary>The prediction network's output <c>[U + 1, EncodingDim]</c> for the label history: the blank, then each label.</summary>

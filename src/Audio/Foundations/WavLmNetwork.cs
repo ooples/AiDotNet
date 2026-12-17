@@ -223,9 +223,10 @@ internal sealed class WavLmNetwork<T>
     /// <summary>The relative position bias <c>[heads, L, L]</c> of key − query, from the first layer's table.</summary>
     private Tensor<T> PositionBias(int length)
     {
-        var buckets = new Tensor<T>(new[] { length * length });
+        var bucketValues = new double[length * length];
         for (int i = 0; i < length; i++)
-            for (int j = 0; j < length; j++) buckets[i * length + j] = NumOps.FromDouble(Bucket(j - i));
+            for (int j = 0; j < length; j++) bucketValues[i * length + j] = Bucket(j - i);
+        var buckets = new Tensor<T>(ConversionsHelper.FromDoubles<T>(bucketValues), new[] { length * length });
         var values = RelativeEmbedding.Forward(buckets);                                                        // [L·L, heads]
         return _engine.Reshape(_engine.TensorTranspose(values), new[] { Configuration.Heads, length, length });
     }

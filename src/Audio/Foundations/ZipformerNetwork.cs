@@ -514,15 +514,15 @@ internal sealed class ZipformerNetwork<T>
         if (_o.ChunkSize <= 0) return null;
         int chunk = Math.Max(1, _o.ChunkSize / downsampling);
         int left = _o.LeftContextFrames < 0 ? int.MaxValue : _o.LeftContextFrames / downsampling;
-        var mask = new Tensor<T>(new[] { length, length });
+        var maskValues = new T[length * length];
         var blocked = NumOps.FromDouble(-1000.0);
         for (int i = 0; i < length; i++)
         {
             int start = i / chunk * chunk;
             for (int j = 0; j < length; j++)
-                if (j / chunk > i / chunk || (left != int.MaxValue && j < start - left)) mask[i, j] = blocked;
+                if (j / chunk > i / chunk || (left != int.MaxValue && j < start - left)) maskValues[i * length + j] = blocked;
         }
-        return mask;
+        return new Tensor<T>(maskValues, new[] { length, length });
     }
 
     /// <summary>The encoder output <c>[T, OutputDim]</c> at 25 Hz.</summary>
