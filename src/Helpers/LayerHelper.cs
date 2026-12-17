@@ -17309,6 +17309,10 @@ public static partial class LayerHelper<T>
         // (MoreData_ShouldNotDegrade diverged with more iterations).
         yield return new FeatureTokenizerLayer<T>(numFeatures, hiddenDimension);
 
+        // SAINT appends a learnable [CLS] token to every row and predicts from its final representation
+        // (Somepalli et al. 2021, section 3); the head then runs once per row, not once per feature token.
+        yield return new PrependCLSTokenLayer<T>(hiddenDimension);
+
         // SAINT alternates two attention types per stage:
         //   1. Self-attention ACROSS features within each sample (column attention) — the standard
         //      transformer encoder block (residual + layer norm built in).
@@ -17319,6 +17323,8 @@ public static partial class LayerHelper<T>
             yield return new TransformerEncoderLayer<T>(numHeads, feedForwardDimension ?? (hiddenDimension * 4));
             yield return new IntersampleAttentionLayer<T>(hiddenDimension, numHeads, dropoutRate);
         }
+
+        yield return new SequenceTokenSliceLayer<T>(SequenceTokenSliceLayer<T>.Position.First);
 
         // GELU readout head (ViT/BERT-style; a ReLU head drives the output projection dead during
         // training). Final activation is task-dependent (GetTabularOutputActivation).
@@ -17511,6 +17517,11 @@ public static partial class LayerHelper<T>
             yield return new TransformerEncoderLayer<T>(numHeads, embeddingDimension * 4);
         }
 
+        // AutoInt (Song et al. 2019, Eq. 8) concatenates the interacting-layer outputs of all feature fields
+        // into one vector per row before the output layer; without it the head ran per feature token and the
+        // network returned [batch, features, outputs].
+        yield return new FlattenLayer<T>();
+
         // MLP head (GELU readout; a ReLU head drives the output projection dead
         // during training). Final activation is task-dependent.
         yield return TabularHiddenDense(64, hiddenVectorActivation, new GELUActivation<T>());
@@ -17561,9 +17572,11 @@ public static partial class LayerHelper<T>
                 deltaMax: deltaMax);
         }
 
-        // Per-token MLP head (GELU readout; tape-safe sequence pooling is unavailable so the head
-        // runs per feature-token, matching the sibling tabular models). Final activation is
-        // task-dependent (GetTabularOutputActivation).
+        // Mambular (Thielmann et al. 2024) pools the scanned sequence into one vector per row (average
+        // pooling, its default) before the MLP head, so the network returns [batch, outputs].
+        yield return new GlobalPoolingLayer<T>(PoolingType.Average);
+
+        // MLP head (GELU readout). Final activation is task-dependent (GetTabularOutputActivation).
         yield return TabularHiddenDense(64, hiddenVectorActivation, new GELUActivation<T>());
         yield return new DenseLayer<T>(numClasses, GetTabularOutputActivation(architecture));
     }
@@ -17607,6 +17620,10 @@ public static partial class LayerHelper<T>
         {
             yield return new TransformerEncoderLayer<T>(numHeads, feedForwardDimension ?? (embeddingDimension * 4));
         }
+
+        // One vector per row: the mean of the contextual feature tokens, so the head predicts [batch, outputs]
+        // rather than one output per feature token.
+        yield return new GlobalPoolingLayer<T>(PoolingType.Average);
 
         // GELU readout head (ViT/BERT-style; a ReLU head drives the output projection dead during
         // training). Final activation is task-dependent (GetTabularOutputActivation).
@@ -17726,12 +17743,19 @@ public static partial class LayerHelper<T>
         // tokenization).
         yield return new FeatureTokenizerLayer<T>(numFeatures, embeddingDimension);
 
+        // FT-Transformer appends a [CLS] token and predicts from its final representation (Gorishniy et
+        // al. 2021, section 3.3). The token order carries no meaning (no positional embedding), so the
+        // token is prepended and read back from the first position.
+        yield return new PrependCLSTokenLayer<T>(embeddingDimension);
+
         // Transformer encoder blocks over the feature tokens (residual + layer norm
         // built in — the ViT/BERT encoder block).
         for (int i = 0; i < numLayers; i++)
         {
             yield return new TransformerEncoderLayer<T>(numHeads, embeddingDimension * 4);
         }
+
+        yield return new SequenceTokenSliceLayer<T>(SequenceTokenSliceLayer<T>.Position.First);
 
         // GELU readout head (ViT/BERT-style; a ReLU + dropout head drives the output
         // projection dead during training). Final activation is task-dependent.
