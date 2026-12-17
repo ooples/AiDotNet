@@ -315,4 +315,18 @@ public sealed class FinanceRoundTwoRegressionTests
             for (int v = 0; v < 7; v++)
                 Assert.Equal(single[0, h, v], both[0, h, v], 9);
     }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void GraphWaveNet_diffusion_has_learned_weights_per_hop_and_support()
+    {
+        // #2999 item 4: the diffusion used fixed coefficients 1/(k+2), so DiffusionSteps 1 and 3 had the same
+        // parameter count (1364).
+        var adjacency = new Tensor<double>(new[] { 0.0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 1, 0, 0, 0 }, new[] { 4, 4 });
+        int Count(int k) => new AiDotNet.Finance.Graph.GraphWaveNet<double>(Arch(12, 12),
+            new GraphWaveNetOptions<double> { NumNodes = 4, NumFeatures = 1, SequenceLength = 12, ForecastHorizon = 12,
+                UseAdaptiveGraph = false, DiffusionSteps = k, Seed = 3 }, adjacency).GetParameters().Length;
+        // Two supports (the graph and its transpose), one 12 x 12 weight per support and hop.
+        Assert.Equal(2 * 2 * 12 * 12, Count(3) - Count(1));
+    }
 }

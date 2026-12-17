@@ -114,6 +114,13 @@ public partial class GraphWaveNet<T> : ForecastingModelBase<T>
     /// <summary>Node embedding E2, trained through the adaptive adjacency.</summary>
     [TrainableParameter]
     private Tensor<T>? _nodeEmbedding2;
+    /// <summary>
+    /// Diffusion weights W_{s,k}, one [horizon, horizon] matrix per graph support s and hop k = 1..K, stacked as
+    /// [supports * K, horizon, horizon] (Wu et al. 2019, eq. 6-7). Initialized to I / (k + 1), the fixed
+    /// coefficients the diffusion used before it had weights.
+    /// </summary>
+    [TrainableParameter]
+    private Tensor<T>? _diffusionWeights;
     // Not readonly: a checkpoint restore replaces the graph (and what is derived from it) rather than
     // copying into a constructor-built tensor that may be absent or shaped for a different NumNodes.
     private Tensor<T>? _predefinedAdjacency;
@@ -338,6 +345,8 @@ public partial class GraphWaveNet<T> : ForecastingModelBase<T>
         if (_useAdaptiveGraph)
             InitializeNodeEmbeddings();
 
+        InitializeDiffusionWeights();
+
         InitializeLayers();
     }
 
@@ -359,6 +368,42 @@ public partial class GraphWaveNet<T> : ForecastingModelBase<T>
     {
         using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         return ArenaOwnership.Owned(Engine.TensorTranspose(adjacency));
+    }
+
+    // The supports the diffusion mixes over, in ApplyDiffusionConvolution's order.
+    private int SupportCount()
+    {
+        int count = 0;
+        if (_usePredefinedGraph && _predefinedAdjacency is not null)
+            count += _predefinedAdjacencyTranspose is not null ? 2 : 1;
+        if (_useAdaptiveGraph)
+            count++;
+        return count;
+    }
+
+    private void InitializeDiffusionWeights()
+    {
+        int supports = SupportCount();
+        if (supports == 0 || _diffusionSteps < 1)
+        {
+            _diffusionWeights = null;
+            return;
+        }
+
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+        int h = _forecastHorizon;
+        var initial = new float[supports * _diffusionSteps * h * h];
+        for (int s = 0; s < supports; s++)
+            for (int k = 0; k < _diffusionSteps; k++)
+            {
+                int offset = (s * _diffusionSteps + k) * h * h;
+                for (int i = 0; i < h; i++)
+                    initial[offset + i * h + i] = 1f / (k + 2);
+            }
+
+        var values = new T[initial.Length];
+        NumOps.FromFloatSpan(initial, values);
+        _diffusionWeights = new Tensor<T>(values, new[] { supports * _diffusionSteps, h, h });
     }
 
     private void InitializeNodeEmbeddings()
@@ -749,20 +794,26 @@ public partial class GraphWaveNet<T> : ForecastingModelBase<T>
         var xMat = Engine.Reshape(nodeFeatures, new[] { _numNodes, featuresPerNode });
 
         // Diffusion convolution (Wu et al. 2019, "Graph WaveNet"):
-        //   result = X + sum_supports sum_{k=1..K} (1/(k+1)) * P^k X
         // The supports P are constants, so P^k X stays differentiable w.r.t. X
         // (and thus the upstream layer weights) through Engine.TensorMatMul.
+        //   result = X + sum_s sum_{k=1..K} P_s^k X W_{s,k}
+        // with learned W (Wu et al. 2019, eq. 6-7). A layer list whose per-node output is not the horizon wide (custom
+        // layers) keeps the fixed coefficients 1 / (k + 1).
+        var weights = _diffusionWeights;
+        bool learned = weights is not null && weights.Shape[0] == supports.Count * _diffusionSteps
+            && weights.Shape[1] == featuresPerNode && weights.Shape[2] == featuresPerNode;
         var result = xMat;
-        foreach (var support in supports)
+        for (int s = 0; s < supports.Count; s++)
         {
-            var supportTensor = Engine.Reshape(support.Contiguous(), new[] { _numNodes, _numNodes });
+            var supportTensor = Engine.Reshape(supports[s].Contiguous(), new[] { _numNodes, _numNodes });
             var currentPower = xMat;
             for (int k = 0; k < _diffusionSteps; k++)
             {
                 currentPower = Engine.TensorMatMul(supportTensor, currentPower);  // P^(k+1) X
-                double weight = 1.0 / (k + 2);
-                result = Engine.TensorAdd(result,
-                    Engine.TensorMultiplyScalar(currentPower, NumOps.FromDouble(weight)));
+                var term = learned && weights is not null
+                    ? Engine.TensorMatMul(currentPower, Engine.TensorSliceAxis(weights, 0, s * _diffusionSteps + k))
+                    : Engine.TensorMultiplyScalar(currentPower, NumOps.FromDouble(1.0 / (k + 2)));
+                result = Engine.TensorAdd(result, term);
             }
         }
 
