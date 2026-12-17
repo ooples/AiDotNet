@@ -82,7 +82,7 @@ public class HeavyTimeoutScalingExecutorTests
         "KimiVL", "KimiVLThinking", "TrOCR", "MiniGPTv2", "MiniGPT4", "LLaVANeuralNetwork", "MPLUGOwl2", "MPLUGOwl3",
         "Llama32Vision", "MemFlow", "LegalBERTNER", "DocPedia", "MedSAM", "MetaCLIP", "InternViT", "IDEFICS",
         "InternVideo2", "MelBandRoFormer", "OMGSeg", "MaskDINO", "DECIAlgorithm",
-        "MiDaS", "LXMERT",
+        "MiDaS", "LXMERT", "CascadeRCNN",
     }.Select(name => new object[] { name });
 
     [Theory]
@@ -97,7 +97,7 @@ public class HeavyTimeoutScalingExecutorTests
     // Positive control: a class that is still deferred must read as tagged, or the check above could never fail.
     [Fact]
     public void AStillDeferredGeneratedClass_ReadsAsHeavyTimeout()
-        => Assert.True(HasHeavyTimeoutTrait(GeneratedTestClass("CascadeRCNN")));
+        => Assert.True(HasHeavyTimeoutTrait(GeneratedTestClass("KMaXDeepLab")));
 
     private static Type GeneratedTestClass(string modelClassName)
     {

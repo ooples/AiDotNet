@@ -984,10 +984,10 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         // trains until a 120 s wall-clock budget runs out, inside its own 180 s [ScaledFact]; the gate
         // gives it the same budget. These twenty-two classes were removed from this set and run in
         // the default lane again, with unchanged fixtures, iteration counts and timeouts; the per-entry
-        // notes below record why each was tagged at paper scale. The entries that remain were not
-        // graduated because a test with a fixed budget reached 62-143 s in the same runs (KMaXDeepLab's
-        // TrainingStep_ShouldDependOnTheTarget, CascadeRCNN's one-image detection overfit) or because
-        // those runs did not report them (METER, MedSAM2, LISA).
+        // notes below record why each was tagged at paper scale (CascadeRCNN, graduated later, has its own).
+        // The entries that remain were not graduated because a test with a fixed budget reached 113-143 s
+        // in the same runs (KMaXDeepLab's TrainingStep_ShouldDependOnTheTarget) or because those runs did
+        // not report them (METER, MedSAM2, LISA).
         // HeavyTimeoutScalingExecutorTests.GraduatedGeneratedClasses_CarryNoHeavyTimeoutTrait pins the list.
         // KimiVL / KimiVLThinking (Kimi-VL, Moonshot 2025): 16B-parameter Mixture-of-Experts VLM (2B active) at its paper
         // defaults (MoonViT encoder + MoE reasoning LM). Verified locally on the CI-matched serial J-M
@@ -1006,8 +1006,11 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         // ResNet-50/FPN, every stage on the tape. Measured alone on the 26-test class: 38.6 GB in double (killed
         // the ~16 GB shard-C runner). The bin-major RoIAlign cut it to 27.2 GB; float cut the double run to
         // 20.7 GB but broke Detect_ControlledPositiveHead; under a 12 GB GC hard limit two tests still exhaust
-        // the heap. The live set exceeds the runner, so it runs at paper scale in the nightly heavy lane.
-        "CascadeRCNN",
+        // the heap. The live set exceeded the runner, so it ran at paper scale in the nightly heavy lane.
+        // Graduated to the PR gate (#1622) with the same default-options fixture: on the heavy lane's green runs of
+        // 2026-12-14 and 2026-12-15 all 29-30 tests passed under the same 70%-of-RAM managed heap cap the PR shards
+        // set (11.2 GB), the host taking 292 s and 189 s, the slowest test (the one-image detection overfit) 62 s
+        // and 43 s against its 120 s budget.
         // MiniGPTv2 (Chen et al. 2023): LLaMA-2-backbone VLM. Already in Fp32, but the LLaMA-2 decoder weights
         // are ~28 GB even at fp32, so the live J-M run OOMs it (NamedLayerActivations). Float is insufficient
         // for a 7B-class backbone; defer to the nightly HeavyTimeout lane. Paper defaults (LLaMA-2 scale) intact.
