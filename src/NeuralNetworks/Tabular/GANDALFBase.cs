@@ -10,29 +10,26 @@ using AiDotNet.NeuralNetworks.Layers;
 namespace AiDotNet.NeuralNetworks.Tabular;
 
 /// <summary>
-/// Base implementation of GANDALF (Gated Additive Neural Decision Forest).
+/// Base implementation of GANDALF (Gated Adaptive Network for Deep Automated Learning of Features).
 /// </summary>
 /// <remarks>
 /// <para>
-/// GANDALF combines gated feature selection with an ensemble of differentiable
-/// decision trees. Each tree makes soft routing decisions, and their outputs
-/// are combined additively.
+/// GANDALF (Joseph and Raj 2022) is a stack of Gated Feature Learning Units (GFLUs). Each stage selects features
+/// with a learnable softmax mask, transforms them with a GLU, and updates the running representation through a
+/// GRU-like gate, so later stages build on earlier feature selections. A linear head (the subclass's) maps the final
+/// representation to the prediction, its bias playing the role of the paper's T0. The backbone is the same
+/// <see cref="GandalfGFLULayer{T}"/> stack <see cref="GANDALFNetwork{T}"/> uses. (This class used to be a sigmoid
+/// gating MLP feeding soft decision trees, a NODE-style ensemble rather than GANDALF.)
 /// </para>
 /// <para>
-/// <b>For Beginners:</b> GANDALF works like a smart forest of decision trees:
-///
-/// Architecture:
-/// 1. **Gating Network**: Learns which features are important
-/// 2. **Neural Decision Trees**: Trees with learnable split decisions
-/// 3. **Soft Routing**: Samples can go down multiple paths with probabilities
-/// 4. **Additive Ensemble**: Tree outputs are summed for final prediction
-///
-/// Key insight: Traditional trees have hard decisions (left or right).
-/// GANDALF uses soft decisions where a sample partially goes both ways,
-/// making the whole thing differentiable and trainable with gradient descent.
-///
-/// Example flow:
-/// Input → Gating (feature importance) → Trees (soft routing) → Sum → Output
+/// <b>For Beginners:</b> each stage picks which input features to look at, transforms them, and decides how much of
+/// the result to blend into what it has learned so far. The averaged feature masks tell you which features the model
+/// relies on (<see cref="GetFeatureImportance"/>).
+/// </para>
+/// <para>
+/// The stage count is <c>max(2, TreeDepth)</c>, the convention <see cref="GANDALFNetwork{T}"/> already uses (its
+/// default of 6 is GANDALF's default number of stages). The tree-ensemble options (<c>NumTrees</c>,
+/// <c>LeafDimension</c>, <c>Temperature</c>, the gating-MLP sizes) do not apply to the GFLU backbone.
 /// </para>
 /// </remarks>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
@@ -58,34 +55,13 @@ public abstract class GANDALFBase<T> : IParameterSource<T>
     /// </summary>
     protected readonly int NumFeatures;
 
-    // Gating network layers
-    private readonly List<FullyConnectedLayer<T>> _gatingLayers;
-    private readonly FullyConnectedLayer<T> _gatingOutput;
-
-    // Tree parameters
-    // For each tree: split features [numInternalNodes], split values [numInternalNodes], leaf values [numLeaves, leafDim]
-    private readonly List<Tensor<T>> _treeSplitWeights;    // [numTrees][numInternalNodes, numFeatures]
-    private readonly List<Tensor<T>> _treeSplitBiases;     // [numTrees][numInternalNodes]
-    private readonly List<Tensor<T>> _treeLeafValues;      // [numTrees][numLeaves, leafDim]
-
-    // Gradients
-    private readonly List<Tensor<T>?> _treeSplitWeightsGrad;
-    private readonly List<Tensor<T>?> _treeSplitBiasesGrad;
-    private readonly List<Tensor<T>?> _treeLeafValuesGrad;
-
-    // Cache for backward pass
-    [Scratch]
-    private Tensor<T>? _gatingWeightsCache;
+    // The GFLU stack: per stage a softmax feature mask, a GLU transform and a gated residual update.
+    private readonly GandalfGFLULayer<T> _gflu;
 
     /// <summary>
-    /// Gets the number of trees.
+    /// Gets the number of GFLU stages, <c>max(2, TreeDepth)</c> as in <see cref="GANDALFNetwork{T}"/>.
     /// </summary>
-    public int NumTrees => Options.NumTrees;
-
-    /// <summary>
-    /// Gets the tree depth.
-    /// </summary>
-    public int TreeDepth => Options.TreeDepth;
+    public int NumStages { get; }
 
     /// <summary>Built once on first parameter access, then reused.</summary>
     private ParameterComponentRegistry<T>? _parameterRegistry;
@@ -127,17 +103,7 @@ public abstract class GANDALFBase<T> : IParameterSource<T>
             if (_parameterRegistry is not null) return _parameterRegistry;
 
             var registry = new ParameterComponentRegistry<T>();
-            for (int i = 0; i < _gatingLayers.Count; i++)
-                registry.Register($"00000000/{i:D8}", _gatingLayers[i]);
-
-            registry.Register("00000001/output", _gatingOutput);
-
-            registry.Register("00000002/splitWeights",
-                new TensorCollectionParameterSource<T>(() => _treeSplitWeights));
-            registry.Register("00000003/splitBiases",
-                new TensorCollectionParameterSource<T>(() => _treeSplitBiases));
-            registry.Register("00000004/leafValues",
-                new TensorCollectionParameterSource<T>(() => _treeLeafValues));
+            registry.Register("00000000/gflu", _gflu);
             int extraIndex = 0;
             foreach (var extra in GetExtraTrainableLayers())
             {
@@ -177,225 +143,26 @@ public abstract class GANDALFBase<T> : IParameterSource<T>
         AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.ResetForModelConstruction(Options.Seed);
         NumFeatures = numFeatures;
 
-        // Initialize gating network
-        _gatingLayers = new List<FullyConnectedLayer<T>>();
-        int prevDim = numFeatures;
-
-        for (int i = 0; i < Options.NumGatingLayers; i++)
-        {
-            var layer = new FullyConnectedLayer<T>(
-                prevDim,
-                Options.GatingHiddenDimension,
-                new ReLUActivation<T>() as IActivationFunction<T>);
-            _gatingLayers.Add(layer);
-            prevDim = Options.GatingHiddenDimension;
-        }
-
-        // Gating output produces importance weights for each feature
-        _gatingOutput = new FullyConnectedLayer<T>(
-            prevDim,
-            numFeatures,
-            (IActivationFunction<T>?)null);  // Sigmoid applied separately
-
-        // Initialize tree parameters
-        _treeSplitWeights = new List<Tensor<T>>();
-        _treeSplitBiases = new List<Tensor<T>>();
-        _treeLeafValues = new List<Tensor<T>>();
-        _treeSplitWeightsGrad = new List<Tensor<T>?>();
-        _treeSplitBiasesGrad = new List<Tensor<T>?>();
-        _treeLeafValuesGrad = new List<Tensor<T>?>();
-
-        var random = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.NextRandom();
-        int numInternalNodes = Options.NumInternalNodes;
-        int numLeaves = Options.NumLeaves;
-
-        for (int t = 0; t < Options.NumTrees; t++)
-        {
-            // Split weights: each internal node has weights for all features
-            var splitWeights = new Tensor<T>([numInternalNodes, numFeatures]);
-            InitializeNormal(splitWeights, Options.InitScale, random);
-            _treeSplitWeights.Add(splitWeights);
-
-            // Split biases
-            var splitBiases = new Tensor<T>([numInternalNodes]);
-            splitBiases.Fill(NumOps.Zero);
-            _treeSplitBiases.Add(splitBiases);
-
-            // Leaf values
-            var leafValues = new Tensor<T>([numLeaves, Options.LeafDimension]);
-            InitializeNormal(leafValues, Options.InitScale, random);
-            _treeLeafValues.Add(leafValues);
-
-            _treeSplitWeightsGrad.Add(null);
-            _treeSplitBiasesGrad.Add(null);
-            _treeLeafValuesGrad.Add(null);
-        }
+        // GANDALFNetwork's stage-count convention (LayerHelper.CreateDefaultGANDALFLayers), so every GANDALF entry
+        // point builds the same backbone for the same options.
+        NumStages = Math.Max(2, Options.TreeDepth);
+        _gflu = new GandalfGFLULayer<T>(numFeatures, NumStages);
     }
 
     /// <summary>
-    /// Initializes a tensor with normal distribution.
-    /// </summary>
-    private void InitializeNormal(Tensor<T> tensor, double scale, Random random)
-    {
-        // N(0, scale^2) for every element in one engine call, seeded from the caller's (secure) Random.
-        Engine.TensorNormalInPlace(tensor, 0.0, scale, random.Next());
-    }
-
-    /// <summary>
-    /// Computes the gating weights (feature importance).
+    /// The GFLU backbone: the final <c>[batch, numFeatures]</c> representation the subclass head reads.
     /// </summary>
     /// <param name="features">Input features [batch_size, num_features].</param>
-    /// <returns>Gating weights [batch_size, num_features] in range [0, 1].</returns>
-    protected Tensor<T> ComputeGating(Tensor<T> features)
-    {
-        var x = features;
-
-        // Pass through gating layers
-        foreach (var layer in _gatingLayers)
-        {
-            x = layer.Forward(x);
-        }
-
-        // Output layer
-        var logits = _gatingOutput.Forward(x);
-
-        // Apply sigmoid for gating weights in [0, 1]
-        var weights = Engine.Sigmoid(logits);
-
-        _gatingWeightsCache = weights;
-        return weights;
-    }
-
-    /// <summary>
-    /// Computes soft routing probabilities through a single tree.
-    /// </summary>
-    /// <param name="gatedFeatures">Gated input features [batch_size, num_features].</param>
-    /// <param name="treeIndex">Index of the tree.</param>
-    /// <returns>Leaf probabilities [batch_size, num_leaves].</returns>
-    protected Tensor<T> ComputeTreeRouting(Tensor<T> gatedFeatures, int treeIndex)
-    {
-        int batchSize = gatedFeatures.Shape[0];
-        int numInternalNodes = Options.NumInternalNodes;
-        int numLeaves = Options.NumLeaves;
-        int depth = Options.TreeDepth;
-
-        if (depth == 0)
-        {
-            // A stump has one leaf that every row reaches with probability 1.
-            var certain = new Tensor<T>(new[] { batchSize, numLeaves });
-            certain.Fill(NumOps.One);
-            return certain;
-        }
-
-        var splitWeights = _treeSplitWeights[treeIndex];
-        var splitBiases = _treeSplitBiases[treeIndex];
-        var temperature = NumOps.FromDouble(Options.Temperature);
-
-        // Compute split decisions for all internal nodes
-        // Split decision = sigmoid((x @ w + b) / temperature)
-        var logits = Engine.TensorMatMul(
-            Engine.Reshape(gatedFeatures, new[] { batchSize, NumFeatures }),
-            Engine.TensorTranspose(Engine.Reshape(splitWeights, new[] { numInternalNodes, NumFeatures })));
-        logits = Engine.TensorAdd(logits, Engine.TensorBroadcastTo(
-            Engine.Reshape(splitBiases, new[] { 1, numInternalNodes }), new[] { batchSize, numInternalNodes }));
-        var splitDecisions = Engine.TensorSigmoid(Engine.TensorDivideScalar(logits, temperature));
-
-        // Soft routing: the probability of reaching a leaf is the product, over the root-to-leaf
-        // path, of p (right branch) or 1 - p (left branch). The path is fixed by the tree shape,
-        // so per depth we gather each leaf's node and form c0 + p * c1 with (c0, c1) = (0, 1)
-        // for right and (1, -1) for left.
-        var pathNodes = new int[depth * numLeaves];
-        var offsetTerms = new int[depth * numLeaves];
-        var slopeTerms = new int[depth * numLeaves];
-        for (int leaf = 0; leaf < numLeaves; leaf++)
-        {
-            int nodeIdx = 0;
-            for (int d = 0; d < depth; d++)
-            {
-                bool goRight = ((leaf >> (depth - d - 1)) & 1) == 1;
-                pathNodes[d * numLeaves + leaf] = nodeIdx;
-                offsetTerms[d * numLeaves + leaf] = goRight ? 0 : 1;
-                slopeTerms[d * numLeaves + leaf] = goRight ? 1 : -1;
-                nodeIdx = goRight ? 2 * nodeIdx + 2 : 2 * nodeIdx + 1;
-            }
-        }
-
-        var pathShape = new[] { depth, numLeaves };
-        var gathered = Engine.Reshape(
-            Engine.TensorIndexSelect(splitDecisions, Tensor<int>.FromVector(new Vector<int>(pathNodes)), 1),
-            new[] { batchSize, depth, numLeaves });
-        var factors = Engine.TensorAdd(
-            Engine.TensorBroadcastTo(Tensor<int>.FromVector(new Vector<int>(offsetTerms), pathShape).Cast<T>(), new[] { batchSize, depth, numLeaves }),
-            Engine.TensorMultiply(gathered,
-                Engine.TensorBroadcastTo(Tensor<int>.FromVector(new Vector<int>(slopeTerms), pathShape).Cast<T>(), new[] { batchSize, depth, numLeaves })));
-
-        var leafProbs = Engine.Reshape(
-            Engine.TensorSlice(factors, new[] { 0, 0, 0 }, new[] { batchSize, 1, numLeaves }), new[] { batchSize, numLeaves });
-        for (int d = 1; d < depth; d++)
-        {
-            leafProbs = Engine.TensorMultiply(leafProbs, Engine.Reshape(
-                Engine.TensorSlice(factors, new[] { 0, d, 0 }, new[] { batchSize, 1, numLeaves }), new[] { batchSize, numLeaves }));
-        }
-
-        return leafProbs;
-    }
-
-    /// <summary>
-    /// Computes the output of a single tree.
-    /// </summary>
-    /// <param name="leafProbs">Leaf probabilities [batch_size, num_leaves].</param>
-    /// <param name="treeIndex">Index of the tree.</param>
-    /// <returns>Tree output [batch_size, leaf_dim].</returns>
-    protected Tensor<T> ComputeTreeOutput(Tensor<T> leafProbs, int treeIndex)
-    {
-        int batchSize = leafProbs.Shape[0];
-        int numLeaves = Options.NumLeaves;
-        int leafDim = Options.LeafDimension;
-        var leafValues = _treeLeafValues[treeIndex];
-
-        // output[b, d] = sum_leaf leafProbs[b, leaf] * leafValues[leaf, d]
-        return Engine.TensorMatMul(
-            Engine.Reshape(leafProbs, new[] { batchSize, numLeaves }),
-            Engine.Reshape(leafValues, new[] { numLeaves, leafDim }));
-    }
-
-    /// <summary>
-    /// Performs the forward pass through the GANDALF backbone.
-    /// </summary>
-    /// <param name="features">Input features [batch_size, num_features].</param>
-    /// <returns>Aggregated tree outputs [batch_size, leaf_dim].</returns>
+    /// <returns>The GFLU representation [batch_size, num_features].</returns>
     protected Tensor<T> ForwardBackbone(Tensor<T> features)
     {
         int batchSize = features.Shape[0];
-        int leafDim = Options.LeafDimension;
-
-        // Step 1: Compute gating weights
-        var gatingWeights = ComputeGating(features);
-
-        // Step 2: Apply gating to features
-        var gatedFeatures = Engine.TensorMultiply(features, gatingWeights);
-
-        // Step 3: Pass through all trees and aggregate
-        var aggregatedOutput = new Tensor<T>([batchSize, leafDim]);
-        aggregatedOutput.Fill(NumOps.Zero);
-
-        for (int t = 0; t < Options.NumTrees; t++)
-        {
-            var leafProbs = ComputeTreeRouting(gatedFeatures, t);
-
-            var treeOutput = ComputeTreeOutput(leafProbs, t);
-
-            // Add to aggregated output
-            aggregatedOutput = Engine.TensorAdd(aggregatedOutput, treeOutput);
-        }
-
-        return aggregatedOutput;
+        return _gflu.Forward(Engine.Reshape(features, new[] { batchSize, NumFeatures }));
     }
 
     /// <summary>
     /// Computes the scalar objective's gradients on the tape and applies one SGD step to every
-    /// trainable tensor: gating layers, gating output, each tree's split weights, split biases
-    /// and leaf values, and the subclass head.
+    /// trainable tensor: the GFLU stack (mask logits and its linear sub-layers) and the subclass head.
     /// </summary>
     /// <param name="objective">Computes the batch-averaged scalar loss through differentiable engine operations.</param>
     /// <param name="learningRate">Step size applied to the computed gradients.</param>
@@ -405,11 +172,8 @@ public abstract class GANDALFBase<T> : IParameterSource<T>
         List<Tensor<T>> CollectParameters()
         {
             var parameters = new List<Tensor<T>>();
-            foreach (var layer in _gatingLayers) parameters.AddRange(layer.GetTrainableParameters());
-            parameters.AddRange(_gatingOutput.GetTrainableParameters());
-            parameters.AddRange(_treeSplitWeights);
-            parameters.AddRange(_treeSplitBiases);
-            parameters.AddRange(_treeLeafValues);
+            // The GFLU's mask logits and its nested linear sub-layers.
+            parameters.AddRange(TabularTraining.LayerTensors(new ILayer<T>[] { _gflu }));
             foreach (var layer in GetExtraTrainableLayers().OfType<ITrainableLayer<T>>())
                 parameters.AddRange(layer.GetTrainableParameters());
             return parameters;
@@ -431,96 +195,21 @@ public abstract class GANDALFBase<T> : IParameterSource<T>
     }
 
     /// <summary>
-    /// Updates all parameters using the calculated gradients.
+    /// Updates the backbone's parameters with their stored gradients.
     /// </summary>
-    public virtual void UpdateParameters(T learningRate)
-    {
-        // Update gating layers
-        foreach (var layer in _gatingLayers)
-        {
-            layer.UpdateParameters(learningRate);
-        }
-        _gatingOutput.UpdateParameters(learningRate);
-
-        // Update tree parameters
-        for (int t = 0; t < Options.NumTrees; t++)
-        {
-            if (_treeSplitWeightsGrad[t] is { } swGrad)
-            {
-                _treeSplitWeights[t] = Engine.TensorSubtract(_treeSplitWeights[t],
-                    Engine.TensorMultiplyScalar(swGrad, learningRate));
-            }
-
-            if (_treeSplitBiasesGrad[t] is { } sbGrad)
-            {
-                _treeSplitBiases[t] = Engine.TensorSubtract(_treeSplitBiases[t],
-                    Engine.TensorMultiplyScalar(sbGrad, learningRate));
-            }
-
-            if (_treeLeafValuesGrad[t] is { } lvGrad)
-            {
-                _treeLeafValues[t] = Engine.TensorSubtract(_treeLeafValues[t],
-                    Engine.TensorMultiplyScalar(lvGrad, learningRate));
-            }
-        }
-    }
+    public virtual void UpdateParameters(T learningRate) => _gflu.UpdateParameters(learningRate);
 
     /// <summary>
-    /// Resets internal state.
+    /// Resets the backbone's internal state.
     /// </summary>
-    public virtual void ResetState()
-    {
-        _gatingWeightsCache = null;
-
-        foreach (var layer in _gatingLayers)
-            layer.ResetState();
-        _gatingOutput.ResetState();
-
-        for (int t = 0; t < Options.NumTrees; t++)
-        {
-            _treeSplitWeightsGrad[t] = null;
-            _treeSplitBiasesGrad[t] = null;
-            _treeLeafValuesGrad[t] = null;
-        }
-    }
+    public virtual void ResetState() => _gflu.ResetState();
 
     /// <summary>
-    /// Gets the gating weights (feature importance) from the last forward pass.
+    /// GANDALF's feature importance: the GFLU feature masks averaged over the stages (Joseph and Raj 2022, sec. 3.3),
+    /// one weight per input feature, summing to 1.
     /// </summary>
-    /// <returns>Gating weights [batch_size, num_features] or null if not available.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> These weights show how important each feature is:
-    /// - Weights close to 1.0: Feature is very important
-    /// - Weights close to 0.0: Feature is not important
-    ///
-    /// Use this for feature importance analysis and interpretability.
-    /// </para>
-    /// </remarks>
-    public Tensor<T>? GetGatingWeights() => _gatingWeightsCache;
-
-    /// <summary>
-    /// Gets the average feature importance across all predictions.
-    /// </summary>
-    /// <param name="features">Features to compute importance for [num_samples, num_features].</param>
-    /// <returns>Average feature importance [num_features].</returns>
-    public Vector<T> GetFeatureImportance(Tensor<T> features)
-    {
-        // Run forward pass to populate gating weights
-        _ = ForwardBackbone(features);
-
-        if (_gatingWeightsCache == null)
-        {
-            var uniform = new Vector<T>(NumFeatures);
-            uniform.Fill(NumOps.FromDouble(1.0 / NumFeatures));
-            return uniform;
-        }
-
-        int batchSize = _gatingWeightsCache.Shape[0];
-
-        // Mean gating weight per feature over the batch.
-        var summed = Engine.ReduceSum(
-            Engine.Reshape(_gatingWeightsCache, new[] { batchSize, NumFeatures }), new[] { 0 }, false);
-        return Engine.TensorDivideScalar(summed, NumOps.FromDouble(batchSize)).ToVector();
-    }
+    /// <param name="features">Unused: the masks are learned per feature, not per sample. Kept so callers that pass
+    /// their data keep working.</param>
+    /// <returns>Feature importance [num_features].</returns>
+    public Vector<T> GetFeatureImportance(Tensor<T> features) => _gflu.FeatureImportance().ToVector();
 }
