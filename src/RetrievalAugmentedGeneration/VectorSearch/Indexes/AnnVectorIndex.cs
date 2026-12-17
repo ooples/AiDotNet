@@ -300,6 +300,7 @@ namespace AiDotNet.RetrievalAugmentedGeneration.VectorSearch.Indexes
         /// Inner-product search over the L2-trained PQ / IVF-PQ codes: inner-product ADC candidate generation,
         /// then an exact inner-product re-rank of the candidates (see the constructor comment).
         /// </summary>
+        [AiDotNet.Attributes.ScalarKernel("converts the at most k re-ranked scores of one query from double to T; k results, not a vector, so there is no element-wise op to hand to the engine")]
         private List<(string Id, T Score)> SearchInnerProductPq(float[] q, int k)
         {
             var quantizer = _ipQuantizer;
