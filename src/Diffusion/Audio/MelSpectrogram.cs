@@ -104,6 +104,9 @@ public partial class MelSpectrogram<T>
     /// </summary>
     private readonly bool _center;
 
+    // How each mel triangle is scaled.
+    private readonly MelFilterNormalization _normalization;
+
     /// <summary>
     /// Mel filterbank matrix [nMels, nFreqs].
     /// </summary>
@@ -243,6 +246,7 @@ public partial class MelSpectrogram<T>
         // persistent front-end buffers are never recycled across arena resets.
         using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        _normalization = normalization;
         _melFilterbank = CreateMelFilterbank(nMels, _nFft, sampleRate, _fMin, _fMax, normalization);
 
         // The fused engine path takes the STFT's own window (the periodic Hann by default), so both paths window the
@@ -270,7 +274,9 @@ public partial class MelSpectrogram<T>
                 $"An uncentered spectrogram needs at least nFft = {_nFft} samples; got {signal.Shape[signal.Rank - 1]}.", nameof(signal));
         // Try GPU-accelerated path using IEngine.MelSpectrogram. The fused kernel always centers its frames, so
         // uncentered framing (center = false) takes the STFT path, which honors it.
-        if (Engine.SupportsGpu && _center)
+        // The fused kernel builds its own unit-sum filterbank (the normalization this class used before Slaney became
+        // the default), so it serves only that normalization; the others take the STFT path with this filterbank.
+        if (Engine.SupportsGpu && _center && _normalization == MelFilterNormalization.UnitSum)
         {
             try
             {
