@@ -376,11 +376,46 @@ public partial class DocumentReader<T> : ModelBase<T, Tensor<T>, Tensor<T>>
 
     #region ModelBase Overrides
 
-    /// <inheritdoc />
-    public override Tensor<T> Predict(Tensor<T> input) => PreprocessDocument(input);
+    /// <summary>
+    /// Runs the full document pipeline (<see cref="ReadDocument"/>) and returns one row per recognized word,
+    /// <c>[words, 6]</c>: confidence, text length, x1, y1, x2, y2 (the layout of <c>SceneTextReader.Predict</c>).
+    /// </summary>
+    public override Tensor<T> Predict(Tensor<T> input)
+    {
+        var words = ReadDocument(input).Blocks
+            .SelectMany(block => block.Lines)
+            .SelectMany(line => line.Words)
+            .ToList();
+        if (words.Count == 0)
+            return new Tensor<T>([0, 6]);
 
-    /// <inheritdoc />
-    public override void Train(Tensor<T> input, Tensor<T> expectedOutput) { }
+        var output = new Tensor<T>([words.Count, 6]);
+        for (int i = 0; i < words.Count; i++)
+        {
+            var word = words[i];
+            output[i, 0] = word.Confidence;
+            output[i, 1] = NumOps.FromDouble(word.Text.Length);
+            if (word.Box is not null)
+            {
+                output[i, 2] = word.Box.X1;
+                output[i, 3] = word.Box.Y1;
+                output[i, 4] = word.Box.X2;
+                output[i, 5] = word.Box.Y2;
+            }
+        }
+
+        return output;
+    }
+
+    /// <summary>
+    /// Not supported: the detector and the recognizer need different targets (text maps and character
+    /// sequences), which a single expected-output tensor cannot carry. Train each component on its own data.
+    /// </summary>
+    /// <exception cref="NotSupportedException">Always.</exception>
+    public override void Train(Tensor<T> input, Tensor<T> expectedOutput)
+        => throw new NotSupportedException(
+            "DocumentReader is an inference pipeline: train its text detector and recognizer separately (they need "
+            + "text-map and character-sequence targets), then compose them.");
 
     /// <inheritdoc />
     public override ILossFunction<T> DefaultLossFunction => new MeanSquaredErrorLoss<T>();
