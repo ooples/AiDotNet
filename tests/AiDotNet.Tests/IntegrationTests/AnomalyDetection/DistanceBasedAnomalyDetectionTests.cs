@@ -281,25 +281,80 @@ public class DistanceBasedAnomalyDetectionTests
 
     #region LDCOFDetector Tests
 
+    // Three blobs of 100 points and one far point last: enough rows for the paper's k = 30 to overestimate the
+    // clusters (about ten per blob), as Amer and Goldstein recommend, rather than to give every row its own cluster.
+    private static Matrix<double> CreateLdcofTestData()
+    {
+        var centers = new[] { (0.0, 0.0), (10.0, 0.0), (5.0, 8.0) };
+        var data = new double[centers.Length * 100 + 1, 2];
+        for (int b = 0; b < centers.Length; b++)
+        {
+            for (int i = 0; i < 100; i++)
+            {
+                double radius = 0.05 * (i % 10 + 1);
+                data[b * 100 + i, 0] = centers[b].Item1 + radius * Math.Sin(1.3 * i + b);
+                data[b * 100 + i, 1] = centers[b].Item2 + radius * Math.Cos(1.7 * i + b);
+            }
+        }
+
+        data[centers.Length * 100, 0] = 30.0;
+        data[centers.Length * 100, 1] = 30.0;
+        return new Matrix<double>(data);
+    }
+
     [Fact(Timeout = 120000)]
     public async Task LDCOF_OutlierGetsHighestScore()
     {
         var detector = new LDCOFDetector<double>();
-        var data = CreateTestData();
+        var data = CreateLdcofTestData();
         detector.Fit(data);
         var scores = detector.ScoreAnomalies(data);
         Assert.Equal(data.Rows, scores.Length);
-        AssertOutlierScoresHighest(scores, OutlierIndex);
+        AssertOutlierScoresHighest(scores, data.Rows - 1);
     }
 
     [Fact(Timeout = 120000)]
     public async Task LDCOF_PredictClassifiesOutlierAsAnomaly()
     {
         var detector = new LDCOFDetector<double>();
-        var data = CreateTestData();
+        var data = CreateLdcofTestData();
         detector.Fit(data);
         var predictions = detector.Predict(data);
-        AssertPredictClassifiesCorrectly(predictions, OutlierIndex);
+        AssertPredictClassifiesCorrectly(predictions, data.Rows - 1);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task LDCOF_SmallData_WithFewClusters_ScoresOutlierHighest()
+    {
+        // Small-n behaviour with the cluster count chosen for the data, as a user with 30 rows would.
+        var detector = new LDCOFDetector<double>(new AiDotNet.Models.Options.LDCOFDetectorOptions { NumClusters = 3 });
+        var data = CreateTestData();
+        detector.Fit(data);
+        AssertOutlierScoresHighest(detector.ScoreAnomalies(data), OutlierIndex);
+    }
+
+    [Theory]
+    [InlineData(30, 300, 30)]
+    [InlineData(30, 31, 30)]
+    [InlineData(30, 30, 29)]
+    [InlineData(30, 10, 9)]
+    [InlineData(30, 3, 2)]
+    [InlineData(30, 2, 2)]
+    [InlineData(30, 1, 1)]
+    public void LDCOF_ClusterCount_IsClampedBelowTheRowCount(int requested, int rows, int expected)
+    {
+        Assert.Equal(expected, LDCOFDetector<double>.EffectiveClusterCount(requested, rows));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task LDCOF_DefaultsOnFewerRowsThanClusters_FitFiniteScores()
+    {
+        // 30 rows and the paper's k = 30: clamped to 29 clusters, the fit must not divide 0 by 0.
+        var detector = new LDCOFDetector<double>();
+        var data = CreateTestData();
+        detector.Fit(data);
+        var scores = detector.ScoreAnomalies(data);
+        Assert.All(Enumerable.Range(0, scores.Length), i => Assert.False(double.IsNaN(scores[i]) || double.IsInfinity(scores[i]), $"score {i} is {scores[i]}"));
     }
 
     #endregion

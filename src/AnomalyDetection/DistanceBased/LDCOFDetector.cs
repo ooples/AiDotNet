@@ -37,14 +37,14 @@ namespace AiDotNet.AnomalyDetection.DistanceBased;
 /// - When global methods miss cluster-specific anomalies
 /// </para>
 /// <para>
-/// <b>Industry Standard Defaults:</b>
-/// - Number of clusters: 8
-/// - Alpha: 0.9, Beta: 5 (the large/small split of He et al. 2003)
+/// <b>Defaults:</b>
+/// - Number of clusters: 30 and Beta: infinity, the settings of the paper's experiments (Sec. 5)
+/// - Alpha: 0.9 (He et al. 2003; the paper's best alpha depends on the data)
 /// - Contamination: 0.1 (10%)
 /// </para>
 /// <para>
 /// Reference: Amer, M., Goldstein, M. (2012). "Nearest-Neighbor and Clustering based
-/// Anomaly Detection Algorithms for RapidMiner." Workshop on Open Source Data Mining Software.
+/// Anomaly Detection Algorithms for RapidMiner." Proceedings of the 3rd RapidMiner Community Meeting and Conference (RCOMM 2012), pp. 1-12.
 /// </para>
 /// </remarks>
 [ModelDomain(ModelDomain.MachineLearning)]
@@ -53,7 +53,7 @@ namespace AiDotNet.AnomalyDetection.DistanceBased;
 [ModelTask(ModelTask.AnomalyDetection)]
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Matrix<>), typeof(Vector<>))]
-[ResearchPaper("Enhancing the Effectiveness of Clustering-Based Outlier Detection", "https://goldstein.center/publications.html", Year = 2012, Authors = "Mennatallah Amer, Markus Goldstein")]
+[ResearchPaper("Nearest-Neighbor and Clustering based Anomaly Detection Algorithms for RapidMiner", "https://www.goldiges.de/publications/Anomaly_Detection_Algorithms_for_RapidMiner.pdf", Year = 2012, Authors = "Mennatallah Amer, Markus Goldstein")]
 public partial class LDCOFDetector<T> : AnomalyDetectorBase<T>
 {
     private readonly int _numClusters;
@@ -126,7 +126,14 @@ public partial class LDCOFDetector<T> : AnomalyDetectorBase<T>
 
         // Run k-means clustering, then assign every point to its nearest final center (first on ties), the
         // same rule ScoreAnomalies uses for new points.
-        int k = Math.Min(_numClusters, n);
+        int k = EffectiveClusterCount(_numClusters, n);
+        if (k != _numClusters)
+        {
+            System.Diagnostics.Trace.TraceWarning(
+                "LDCOFDetector: {0} clusters were requested for {1} rows; clustering into {2} instead, because k-means " +
+                "with a cluster per row leaves every distance and every cluster average at 0.", _numClusters, n, k);
+        }
+
         var (centers, _) = KMeansClustering(X, k);
         var centerTensor = AnomalyTensorOps.ToTensor(centers);
         var distances = AnomalyTensorOps.PairwiseDistances(points, centerTensor);
@@ -161,6 +168,17 @@ public partial class LDCOFDetector<T> : AnomalyDetectorBase<T>
         SetThresholdFromContamination(trainingScores);
 
         _isFitted = true;
+    }
+
+    /// <summary>
+    /// The number of k-means clusters a fit on <paramref name="rows"/> rows uses: <paramref name="requested"/>, or
+    /// n - 1 (at least 2, at most n) when it asks for a cluster per row or more. With one row per cluster every point
+    /// sits on its own center, every distance and cluster average is 0, and LDCOF cannot separate anything.
+    /// </summary>
+    internal static int EffectiveClusterCount(int requested, int rows)
+    {
+        if (requested < rows) return requested;
+        return Math.Min(rows, Math.Max(2, rows - 1));
     }
 
     // He et al. (2003) large/small split: with clusters sorted by size, |C_1| >= ... >= |C_k|, the large
