@@ -8,12 +8,13 @@ using AiDotNet.NeuralNetworks.Options;
 namespace AiDotNet.NeuralNetworks;
 
 /// <summary>
-/// Implements a full RWKV-6 "Finch" language model: token embedding + N RWKVLayer blocks + RMS normalization + LM head.
+/// Implements a full RWKV-6 "Finch" language model: token embedding + N <see cref="Layers.SSM.RWKV6Layer{T}"/> blocks + layer normalization + LM head.
 /// </summary>
 /// <remarks>
 /// <para>
 /// Finch extends Eagle (RWKV-5) with data-dependent token shifting via a LoRA-based mechanism,
-/// allowing the model to dynamically adjust how much to blend current and previous tokens.
+/// allowing the model to dynamically adjust how much to blend current and previous tokens, and with a
+/// data-dependent decay w_t of the per-head matrix-valued state, also produced by a LoRA.
 /// </para>
 /// <para><b>For Beginners:</b> Finch (RWKV-6) builds on Eagle by adding the ability to
 /// dynamically decide how much context from previous tokens to blend into the current one.

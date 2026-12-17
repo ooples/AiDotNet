@@ -142,8 +142,8 @@ public class TransferRandomForest<T> : TransferLearningBase<T, Matrix<T>, Vector
         // A domain adapter needs source-domain data, which this overload does not receive.
         RejectAdapterWithoutSourceData();
 
-        // Get source model's feature dimension
-        int sourceFeatures = InterfaceGuard.FeatureAware(sourceModel).GetActiveFeatureIndices().Count();
+        // The width the source model was trained on (what its Predict reads), not its active-feature count.
+        int sourceFeatures = SourceInputWidth(sourceModel);
 
         // Map target features to source feature space
         Matrix<T> mappedTargetData = FeatureMapper.MapToSource(targetData, sourceFeatures);
@@ -217,16 +217,9 @@ public class TransferRandomForest<T> : TransferLearningBase<T, Matrix<T>, Vector
             FeatureMapper.Train(sourceData, targetData);
         }
 
-        // Step 2: Get source model's feature dimension
-        int sourceFeatures;
-        if (sourceModel is IFeatureAware fa)
-        {
-            sourceFeatures = fa.GetActiveFeatureIndices().Count();
-        }
-        else
-        {
-            sourceFeatures = sourceData.Columns;
-        }
+        // Step 2: The width the source model was trained on: the source data's columns (the active-feature count is
+        // smaller whenever a feature goes unused, and the mapper was trained to produce the full width).
+        int sourceFeatures = SourceInputWidth(sourceModel, sourceData.Columns);
 
         // Step 3: Map target features to source feature space
         Matrix<T> mappedTargetData = FeatureMapper.MapToSource(targetData, sourceFeatures);
