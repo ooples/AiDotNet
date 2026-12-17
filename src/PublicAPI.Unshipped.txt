@@ -28547,3 +28547,11 @@ AiDotNet.NeuralNetworks.Layers.MaxPoolingLayer<T>.Padding.get -> int
 AiDotNet.NeuralNetworks.Layers.InvertedResidualBlock<T>.InvertedResidualBlock(int outChannels, int expansionRatio = 6, int stride = 1, bool useSE = false, int seRatio = 4, AiDotNet.Interfaces.IActivationFunction<T>? activationFunction = null, int kernelSize = 3, int expandedChannels = 0) -> void
 AiDotNet.NeuralNetworks.Layers.InvertedResidualBlock<T>.KernelSize.get -> int
 AiDotNet.NeuralNetworks.Layers.InvertedResidualBlock<T>.ExpandedChannels.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Layers.SwinPatchMergingLayer<T>.SwinPatchMergingLayer(int inputDim) -> void
+AiDotNet.NeuralNetworks.Layers.SwinPatchMergingLayer<T>.SwinPatchMergingLayer(int inputDim, int inputHeight = 0, int inputWidth = 0) -> void
+AiDotNet.NeuralNetworks.Layers.SwinPatchMergingLayer<T>.InputHeight.get -> int
+AiDotNet.NeuralNetworks.Layers.SwinPatchMergingLayer<T>.InputWidth.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Layers.SwinTransformerBlockLayer<T>.SwinTransformerBlockLayer(int dim, int numHeads, int windowSize = 7, int shiftSize = 0, int mlpRatio = 4, double dropPathRate = 0, bool exactGelu = false) -> void
+AiDotNet.NeuralNetworks.Layers.SwinTransformerBlockLayer<T>.SwinTransformerBlockLayer(int dim, int numHeads, int windowSize = 7, int shiftSize = 0, int mlpRatio = 4, double dropPathRate = 0, bool exactGelu = false, int inputHeight = 0, int inputWidth = 0) -> void
+AiDotNet.NeuralNetworks.Layers.SwinTransformerBlockLayer<T>.InputHeight.get -> int
+AiDotNet.NeuralNetworks.Layers.SwinTransformerBlockLayer<T>.InputWidth.get -> int

@@ -9974,6 +9974,12 @@ public static partial class LayerHelper<T>
 
         int currentDim = embedDim;
 
+        // The token map is the page's patch grid (Donut's default 2560 x 1920 page is 640 x 480 tokens), halved by
+        // each merge; the layers are told it, as transformers passes input_dimensions, because a token count alone
+        // does not say which side is which.
+        int gridH = imageHeight / patchSize;
+        int gridW = imageWidth / patchSize;
+
         // Stages 1-4: Swin Transformer blocks with patch merging between stages
         for (int stage = 0; stage < 4; stage++)
         {
@@ -9991,14 +9997,18 @@ public static partial class LayerHelper<T>
                     stageHeads,
                     windowSize,
                     shiftSize,
-                    mlpRatio);
+                    mlpRatio,
+                    inputHeight: gridH,
+                    inputWidth: gridW);
             }
 
             // Patch merging between stages (except after last stage)
             if (stage < 3)
             {
-                yield return new SwinPatchMergingLayer<T>(currentDim);
+                yield return new SwinPatchMergingLayer<T>(currentDim, gridH, gridW);
                 currentDim *= 2; // Channels double after each merge
+                gridH /= 2;
+                gridW /= 2;
             }
         }
 
@@ -26812,16 +26822,20 @@ public static partial class LayerHelper<T>
         yield return new SwinPatchEmbeddingLayer<T>(patchSize, embedDim);
         int currentDim = embedDim;
         int blockIndex = 0;
+        // The real token grid of each stage, so a non-square input is not read with its sides swapped.
+        int gridH = inputHeight / patchSize;
+        int gridW = inputWidth / patchSize;
         for (int stage = 0; stage < 4; stage++)
         {
             for (int block = 0; block < depths[stage]; block++)
             {
                 int shiftSize = (block % 2 == 1) ? windowSize / 2 : 0; // alternate W-MSA / SW-MSA
                 double blockDropPath = totalBlocks > 1 ? dropPathRate * blockIndex / (totalBlocks - 1) : 0.0;
-                yield return new SwinTransformerBlockLayer<T>(currentDim, numHeads[stage], windowSize, shiftSize, mlpRatio, blockDropPath);
+                yield return new SwinTransformerBlockLayer<T>(currentDim, numHeads[stage], windowSize, shiftSize, mlpRatio, blockDropPath,
+                    inputHeight: gridH, inputWidth: gridW);
                 blockIndex++;
             }
-            if (stage < 3) { yield return new SwinPatchMergingLayer<T>(currentDim); currentDim *= 2; }
+            if (stage < 3) { yield return new SwinPatchMergingLayer<T>(currentDim, gridH, gridW); currentDim *= 2; gridH /= 2; gridW /= 2; }
         }
 
         // Adapter: the Swin backbone emits token features [B, L, C] (L = fH·fW at /32 stride); the
@@ -35883,7 +35897,7 @@ public static partial class LayerHelper<T>
                 int shift = fitsInOneWindow || i % 2 == 0 ? 0 : windowSize / 2;
                 // Swin block: windowed attention, shifted on every second block of a stage.
                 var swin = new SwinTransformerBlockLayer<T>(width, stageHeads[stage], stageWindow, shift, mlpRatio, rate,
-                    exactGelu: true);
+                    exactGelu: true, inputHeight: resolution, inputWidth: resolution);
                 swin.ResolveFromShape(new[] { 1, resolution * resolution, width });
                 yield return swin;
                 block++;
@@ -35891,7 +35905,7 @@ public static partial class LayerHelper<T>
             if (stage < stageDepths.Length - 1)
             {
                 // Patch merging: halve the resolution, double the width.
-                var merge = new SwinPatchMergingLayer<T>(width);
+                var merge = new SwinPatchMergingLayer<T>(width, resolution, resolution);
                 merge.ResolveFromShape(new[] { 1, resolution * resolution, width });
                 yield return merge;
                 resolution /= 2;
