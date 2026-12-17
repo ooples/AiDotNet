@@ -124,10 +124,16 @@ internal sealed class StripeService : IStripeService
     /// accepted during a rotation (<see cref="StripeOptions.PreviousWebhookSigningSecrets"/>). Each attempt is the full
     /// Stripe check (HMAC and timestamp tolerance); the first failure is rethrown when none matches.
     /// </summary>
-    internal Event ConstructVerifiedEvent(string json, string signature)
+    internal Event ConstructVerifiedEvent(string json, string signature) => ConstructVerifiedEvent(_options, json, signature);
+
+    /// <summary>
+    /// The event, verified against the current webhook signing secret or any previous one still listed; the first
+    /// verification failure when none matches.
+    /// </summary>
+    internal static Event ConstructVerifiedEvent(StripeOptions options, string json, string signature)
     {
         StripeException? firstFailure = null;
-        foreach (string secret in _options.WebhookSecrets())
+        foreach (string secret in options.WebhookSecrets())
         {
             try
             {
@@ -145,7 +151,7 @@ internal sealed class StripeService : IStripeService
         }
 
         // No secret configured: let Stripe's own check reject the event, as before rotation support.
-        return EventUtility.ConstructEvent(json, signature, _options.WebhookSigningSecret);
+        return EventUtility.ConstructEvent(json, signature, options.WebhookSigningSecret);
     }
 
     public async Task HandleWebhookAsync(string json, string signature, CancellationToken ct = default)

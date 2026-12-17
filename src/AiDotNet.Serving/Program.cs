@@ -27,15 +27,25 @@ namespace AiDotNet.Serving;
 /// </summary>
 public class Program
 {
-    public static void Main(string[] args)
+    public static void Main(string[] args) => Run(args, Array.Empty<AiDotNet.Serving.Security.Secrets.ISecretProvider>());
+
+    /// <summary>
+    /// Runs the serving host with extra secret providers: a host that keeps its secrets in a vault references them as
+    /// <c>secret://&lt;Scheme&gt;/&lt;name&gt;</c> and passes a provider for that scheme here. <c>env</c> and
+    /// <c>file</c> are built in.
+    /// </summary>
+    /// <param name="args">The command-line arguments.</param>
+    /// <param name="secretProviders">Providers for schemes other than <c>env</c> and <c>file</c>.</param>
+    public static void Run(string[] args, IReadOnlyList<AiDotNet.Serving.Security.Secrets.ISecretProvider> secretProviders)
     {
+        if (secretProviders is null) throw new ArgumentNullException(nameof(secretProviders));
         var builder = WebApplication.CreateBuilder(args);
 
         // Secret references (secret://env/NAME, secret://file/name) are resolved before any setting is read, and
         // the resolved values are layered over the configuration, so every consumer sees the secret itself.
         var secretsOptions = new ServingSecretsOptions();
         builder.Configuration.GetSection($"{ServingSecurityOptions.SectionName}:Secrets").Bind(secretsOptions);
-        var resolvedSecrets = new AiDotNet.Serving.Security.Secrets.ServingSecretResolver(secretsOptions)
+        var resolvedSecrets = new AiDotNet.Serving.Security.Secrets.ServingSecretResolver(secretsOptions, secretProviders)
             .Resolve(builder.Configuration);
         if (resolvedSecrets.Count > 0)
         {

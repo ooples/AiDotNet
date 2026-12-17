@@ -72,16 +72,26 @@ internal static class OnnxModelCard
     {
         options ??= new OnnxExportOptions();
         var card = ModelFileMetadata.FromExportConfig(config, elementType);
+        string? description = options.ModelDescription ?? card.Description;
+        SortedDictionary<string, string>? derivedProps = null;
+        if (options.MetadataProps is null)
+        {
+            // doc_string and metadata_props["description"] must agree, and import reads the property first.
+            derivedProps = ToMetadataProps(card);
+            if (description is null) derivedProps.Remove(DescriptionKey);
+            else derivedProps[DescriptionKey] = description;
+        }
+
         return new OnnxExportOptions
         {
             OpsetVersion = options.OpsetVersion,
             ProducerName = options.ProducerName,
             ProducerVersion = string.IsNullOrEmpty(options.ProducerVersion) ? card.ProducerVersion : options.ProducerVersion,
-            ModelDescription = options.ModelDescription ?? card.Description,
+            ModelDescription = description,
             InputNames = options.InputNames,
             OutputNames = options.OutputNames,
             ModelVersion = options.ModelVersion != 0 ? options.ModelVersion : ToModelVersion(card.Version),
-            MetadataProps = options.MetadataProps ?? ToMetadataProps(card)
+            MetadataProps = options.MetadataProps ?? derivedProps
         };
     }
 
@@ -93,12 +103,15 @@ internal static class OnnxModelCard
     {
         if (config is null) throw new ArgumentNullException(nameof(config));
         var card = config.ModelCard;
+        // IncludeMetadata = false leaves out the descriptive header fields as well as the card, as the stream
+        // export does; the producer stays.
+        bool include = config.IncludeMetadata;
         return new OnnxExportOptions
         {
             OpsetVersion = opsetVersion,
             ProducerVersion = card?.ProducerVersion ?? string.Empty,
-            ModelDescription = config.ModelDescription ?? card?.Description,
-            ModelVersion = ToModelVersion(config.ModelVersion ?? card?.Version),
+            ModelDescription = include ? config.ModelDescription ?? card?.Description : null,
+            ModelVersion = include ? ToModelVersion(config.ModelVersion ?? card?.Version) : 0L,
             MetadataProps = card is null ? null : ToMetadataProps(card)
         };
     }
@@ -157,6 +170,9 @@ internal static class OnnxModelCard
             using var text = new StringReader(raw);
             using var reader = new JsonTextReader(text) { MaxDepth = 2, DateParseHandling = DateParseHandling.None };
             if (JToken.ReadFrom(reader) is not JArray array || array.Count > ModelFileMetadata.MaxEntries)
+                return null;
+            // ReadFrom stops at the array's closing bracket; anything after it but whitespace is not this mapping's.
+            if (reader.Read())
                 return null;
             var values = new List<string>(array.Count);
             foreach (var item in array)

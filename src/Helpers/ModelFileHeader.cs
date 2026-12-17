@@ -577,6 +577,7 @@ public static class ModelFileHeader
     /// <param name="data">The data containing the AIMF envelope.</param>
     /// <returns>A ModelFileInfo containing the parsed header information.</returns>
     /// <exception cref="InvalidOperationException">Thrown when the data does not contain a valid AIMF header.</exception>
+    /// <exception cref="InvalidDataException">Thrown when the data ends inside the header.</exception>
     public static ModelFileInfo ReadHeader(byte[] data)
     {
         if (data is null)
@@ -588,8 +589,22 @@ public static class ModelFileHeader
         return ReadHeaderFromStream(stream);
     }
 
-    // Both callers open seekable streams at the start of the envelope. Stop at the payload boundary.
+    // Both callers open seekable streams at the start of the envelope. Stop at the payload boundary. A stream that
+    // ends inside the header is truncated (InvalidDataException, as for a short payload); a value out of range is
+    // malformed (InvalidOperationException).
     internal static ModelFileInfo ReadHeaderFromStream(Stream stream)
+    {
+        try
+        {
+            return ReadHeaderFields(stream);
+        }
+        catch (EndOfStreamException ex)
+        {
+            throw new InvalidDataException("The AIMF file is truncated: it ends inside the header.", ex);
+        }
+    }
+
+    private static ModelFileInfo ReadHeaderFields(Stream stream)
     {
         using var reader = new BinaryReader(stream, System.Text.Encoding.UTF8, leaveOpen: true);
         if (stream.Length < sizeof(int) || reader.ReadInt32() != AimfMagic)
@@ -716,11 +731,17 @@ public static class ModelFileHeader
         if (envelopeVersion >= 2)
         {
             int metadataLength = reader.ReadInt32();
-            if (metadataLength < 0 || metadataLength > ModelFileMetadata.MaxSerializedBytes
-                || metadataLength > stream.Length - stream.Position)
+            if (metadataLength < 0 || metadataLength > ModelFileMetadata.MaxSerializedBytes)
             {
                 throw new InvalidOperationException(
                     $"AIMF header has invalid metadata length {metadataLength}.");
+            }
+
+            if (metadataLength > stream.Length - stream.Position)
+            {
+                throw new InvalidDataException(
+                    $"The AIMF file is truncated: the header declares {metadataLength} bytes of metadata but only " +
+                    $"{stream.Length - stream.Position} remain.");
             }
 
             metadata = ModelFileMetadata.FromJsonBytes(reader.ReadBytes(metadataLength));
@@ -730,7 +751,7 @@ public static class ModelFileHeader
             {
                 payloadSha256 = reader.ReadBytes(PayloadDigestBytes);
                 if (payloadSha256.Length != PayloadDigestBytes)
-                    throw new InvalidOperationException("AIMF header ends inside the payload digest.");
+                    throw new InvalidDataException("The AIMF file is truncated: it ends inside the payload digest.");
             }
             else if (digestFlag != 0)
             {

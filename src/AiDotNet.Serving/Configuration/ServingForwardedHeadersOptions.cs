@@ -64,10 +64,17 @@ public sealed class ServingForwardedHeadersOptions
 
         for (int i = 0; i < KnownNetworks.Count; i++)
         {
-            if (!IPNetwork.TryParse(KnownNetworks[i]?.Trim(), out _))
+            if (!IPNetwork.TryParse(KnownNetworks[i]?.Trim(), out var network))
             {
                 throw new InvalidOperationException(
                     $"{configurationPath}:{nameof(KnownNetworks)}:{i} is not a CIDR network such as 10.0.0.0/24.");
+            }
+
+            if (network.PrefixLength == 0)
+            {
+                throw new InvalidOperationException(
+                    $"{configurationPath}:{nameof(KnownNetworks)}:{i} covers every address (prefix length 0); list the " +
+                    "proxies' own networks instead.");
             }
         }
 

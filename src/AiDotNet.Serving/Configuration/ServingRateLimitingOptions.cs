@@ -119,7 +119,7 @@ public sealed class ServingRateLimitPolicyOptions
 /// <summary>
 /// Names of the serving host's rate-limiting policies.
 /// </summary>
-public static class ServingRateLimitPolicies
+internal static class ServingRateLimitPolicies
 {
     /// <summary>The policy on <c>POST api/licenses/validate</c>.</summary>
     public const string LicenseValidation = "license-validation";

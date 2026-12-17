@@ -48,6 +48,9 @@ public class ModelFileMetadataTests
     [InlineData("LicenseRef-")]
     [InlineData("(MIT OR Apache-2.0) WITH Classpath-exception-2.0")]
     [InlineData("NONE AND MIT")]
+    [InlineData("MIT WITH NONE")]
+    [InlineData("MIT WITH NOASSERTION")]
+    [InlineData("MIT WITH AND")]
     public void SpdxExpression_RejectsMalformedExpressions(string expression)
     {
         Assert.NotNull(SpdxLicenseExpression.Validate(expression));
@@ -204,6 +207,44 @@ public class ModelFileMetadataTests
 
         var ex = Assert.Throws<InvalidOperationException>(() => ModelFileHeader.ReadHeader(ms.ToArray()));
         Assert.Contains("SPDX", ex.Message);
+    }
+
+    [Fact]
+    public void ReadHeader_RejectsTrailingContentAfterTheMetadataObject()
+    {
+        byte[] wrapped = ModelFileHeader.WrapWithHeader(new byte[] { 1 }, new StubModelSerializer(),
+            Array.Empty<int>(), Array.Empty<int>(), SerializationFormat.Binary);
+        int producer = IndexOf(wrapped, System.Text.Encoding.UTF8.GetBytes("{\"producer_name\""));
+        Assert.True(producer > 0);
+        int lengthOffset = producer - sizeof(int);
+        int oldLength = BitConverter.ToInt32(wrapped, lengthOffset);
+        byte[] garbage = System.Text.Encoding.UTF8.GetBytes("garbage");
+        using var ms = new MemoryStream();
+        ms.Write(wrapped, 0, lengthOffset);
+        ms.Write(BitConverter.GetBytes(oldLength + garbage.Length), 0, sizeof(int));
+        ms.Write(wrapped, producer, oldLength);
+        ms.Write(garbage, 0, garbage.Length);
+        ms.Write(wrapped, producer + oldLength, wrapped.Length - producer - oldLength);
+
+        var ex = Assert.Throws<InvalidOperationException>(() => ModelFileHeader.ReadHeader(ms.ToArray()));
+        Assert.Contains("not valid JSON", ex.Message);
+    }
+
+    [Fact]
+    public void ReadHeader_FileEndingInsideTheHeader_ThrowsInvalidData()
+    {
+        byte[] wrapped = ModelFileHeader.WrapWithHeader(new byte[] { 1 }, new StubModelSerializer(),
+            Array.Empty<int>(), Array.Empty<int>(), SerializationFormat.Binary);
+        int producer = IndexOf(wrapped, System.Text.Encoding.UTF8.GetBytes("{\"producer_name\""));
+        Assert.True(producer > 0);
+
+        // Cut inside the metadata JSON, inside the digest, and inside the fixed fields before them.
+        foreach (int length in new[] { producer + 3, wrapped.Length - 1 - 8 - 10, 6 })
+        {
+            var truncated = new byte[length];
+            Array.Copy(wrapped, truncated, length);
+            Assert.Throws<InvalidDataException>(() => ModelFileHeader.ReadHeader(truncated));
+        }
     }
 
     private static int IndexOf(byte[] haystack, byte[] needle)

@@ -89,7 +89,8 @@ Any setting can hold a secret reference instead of the secret: `secret://env/NAM
 `secret://file/name` reads `<FileDirectory>/name` (the Docker / Kubernetes secrets layout, for example `/run/secrets`).
 References are resolved once at startup. A reference that cannot be resolved stops the server with an error naming
 the setting, never the secret. Other stores (Key Vault, Vault, Secrets Manager) plug in as `ISecretProvider`
-implementations passed to `ServingSecretResolver`, or as standard ASP.NET Core configuration providers.
+implementations: start the host with `Program.Run(args, new ISecretProvider[] { vault })` instead of `Main`, and
+reference the secrets as `secret://<Scheme>/<name>`. Standard ASP.NET Core configuration providers also work.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
@@ -101,6 +102,11 @@ implementations passed to `ServingSecretResolver`, or as standard ASP.NET Core c
 `ServingSecurity__JwtAuthentication__PreviousSigningKeys__0`, `ServingSecurity__ApiKeys__HmacSecrets__N` (newest first)
 and `Stripe__PreviousWebhookSigningSecrets__0`. To rotate: make the new secret current, move the old one to the
 previous list, restart, and remove it once nothing signed with it is in flight (JWTs expired, Stripe rolled over).
+
+Static API keys need one more step. Each entry stores `HmacIdBase64` = HMAC-SHA256(secret, keyId), computed under
+one HMAC secret, and a key is accepted only while that secret is still listed. Before removing the old HMAC secret,
+recompute every static key's `HmacIdBase64` under the new one (`StaticApiKeys.ComputeHmacIdBase64(newSecret, keyId)`)
+and deploy those values. Otherwise the keys stamped under the old secret stop authenticating.
 
 ### Rate Limiting
 

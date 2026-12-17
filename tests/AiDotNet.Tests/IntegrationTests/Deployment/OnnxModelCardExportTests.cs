@@ -121,6 +121,52 @@ public class OnnxModelCardExportTests
     }
 
     [Fact]
+    public void An_explicit_description_is_also_the_description_property()
+    {
+        var options = OnnxModelCard.WithModelCard(new OnnxExportOptions { ModelDescription = "explicit" }, Card(), typeof(double));
+
+        Assert.Equal("explicit", options.ModelDescription);
+        var props = options.MetadataProps ?? throw new InvalidOperationException("No metadata_props.");
+        Assert.Equal("explicit", props["description"]);
+        Assert.Equal("explicit", OnnxModelCard.FromOnnx(props, options.ModelDescription, null, null).Description);
+    }
+
+    [Theory]
+    [InlineData("[\"a\"] trailing-junk")]
+    [InlineData("[\"a\"]]")]
+    public void Import_keeps_an_array_with_trailing_content_as_a_property(string raw)
+    {
+        var card = OnnxModelCard.FromOnnx(new Dictionary<string, string> { ["tags"] = raw, ["authors"] = raw }, null, null, null);
+
+        Assert.Empty(card.Tags);
+        Assert.Empty(card.Authors);
+        Assert.Equal(raw, card.Properties["tags"]);
+        Assert.Equal(raw, card.Properties["authors"]);
+    }
+
+    [Fact]
+    public void IncludeMetadata_false_leaves_out_the_description_and_version_header_fields()
+    {
+        var config = new AiDotNet.Deployment.Export.ExportConfiguration
+        {
+            ModelDescription = "configured",
+            ModelVersion = "5",
+            IncludeMetadata = false
+        };
+
+        var options = OnnxModelCard.ForExporter(13, config);
+
+        Assert.Null(options.ModelDescription);
+        Assert.Equal(0L, options.ModelVersion);
+        Assert.Null(options.MetadataProps);
+
+        config.IncludeMetadata = true;
+        var included = OnnxModelCard.ForExporter(13, config);
+        Assert.Equal("configured", included.ModelDescription);
+        Assert.Equal(5L, included.ModelVersion);
+    }
+
+    [Fact]
     public void ExportConfig_rejects_a_property_that_shadows_a_card_field()
     {
         var config = new ExportConfig { Properties = new Dictionary<string, string> { ["license"] = "MIT" } };

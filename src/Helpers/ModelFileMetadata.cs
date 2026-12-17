@@ -214,6 +214,12 @@ public sealed class ModelFileMetadata
                 FloatParseHandling = FloatParseHandling.Decimal
             };
             root = JObject.Load(reader);
+
+            // JObject.Load stops at the root's closing brace; the section must hold nothing after it but whitespace.
+            if (reader.Read())
+            {
+                throw new JsonReaderException("The metadata section has content after its JSON object.");
+            }
         }
         catch (JsonException ex)
         {

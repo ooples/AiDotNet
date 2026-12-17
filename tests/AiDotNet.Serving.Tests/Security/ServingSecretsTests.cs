@@ -3,6 +3,7 @@ using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
 using AiDotNet.Serving.Configuration;
+using AiDotNet.Serving.Security.Licensing;
 using AiDotNet.Serving.Security.Secrets;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
@@ -22,16 +23,19 @@ public sealed class ServingSecretsTests : IDisposable
 {
     private const string Issuer = "https://issuer.test";
     private const string Audience = "aidotnet-serving";
-    private readonly string _directory = Path.Combine(Path.GetTempPath(), "serving-secrets-" + Guid.NewGuid().ToString("N"));
+    // A private root per test: the secrets directory and, beside it, the files a traversal would reach.
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "serving-secrets-" + Guid.NewGuid().ToString("N"));
+    private readonly string _directory;
 
     public ServingSecretsTests()
     {
+        _directory = Path.Combine(_root, "secrets");
         Directory.CreateDirectory(_directory);
     }
 
     public void Dispose()
     {
-        if (Directory.Exists(_directory)) Directory.Delete(_directory, recursive: true);
+        if (Directory.Exists(_root)) Directory.Delete(_root, recursive: true);
     }
 
     [Fact]
@@ -53,7 +57,7 @@ public sealed class ServingSecretsTests : IDisposable
     [InlineData("C:\\windows")]
     public void FileProvider_RefusesNamesThatLeaveTheDirectory(string name)
     {
-        File.WriteAllText(Path.Combine(Path.GetDirectoryName(_directory) ?? _directory, "outside"), "leak");
+        File.WriteAllText(Path.Combine(_root, "outside"), "leak");
         var provider = new FileSecretProvider(_directory, 1024);
 
         Assert.False(provider.TryGetSecret(name, out _));
@@ -115,6 +119,20 @@ public sealed class ServingSecretsTests : IDisposable
 
         Assert.Contains("Stripe:SecretKey", ex.Message, StringComparison.Ordinal);
         Assert.Contains(expected, ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Resolver_NamesTheSetting_WhenAProviderThrows()
+    {
+        File.WriteAllText(Path.Combine(_directory, "big"), new string('x', 100));
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["Stripe:SecretKey"] = "secret://file/big" }).Build();
+        var resolver = new ServingSecretResolver(new ServingSecretsOptions { FileDirectory = _directory, MaxFileBytes = 10 });
+
+        var ex = Assert.Throws<InvalidOperationException>(() => resolver.Resolve(configuration));
+
+        Assert.Contains("Stripe:SecretKey", ex.Message, StringComparison.Ordinal);
+        Assert.NotNull(ex.InnerException);
     }
 
     [Fact]
@@ -208,6 +226,51 @@ public sealed class ServingSecretsTests : IDisposable
         };
 
         Assert.Equal(new[] { "whsec_new", "whsec_old" }, options.WebhookSecrets());
+    }
+
+    [Theory]
+    [InlineData("whsec_new")]
+    [InlineData("whsec_old")]
+    public void StripeWebhook_SignedWithTheCurrentOrAPreviousSecret_IsAccepted(string signingSecret)
+    {
+        var options = new StripeOptions
+        {
+            WebhookSigningSecret = "whsec_new",
+            PreviousWebhookSigningSecrets = new List<string> { "whsec_old" }
+        };
+        string json = WebhookJson();
+
+        var stripeEvent = StripeService.ConstructVerifiedEvent(options, json, SignWebhook(json, signingSecret));
+
+        Assert.Equal("evt_rotation_test", stripeEvent.Id);
+    }
+
+    [Fact]
+    public void StripeWebhook_SignedWithAnUnlistedSecret_IsRejected()
+    {
+        var options = new StripeOptions
+        {
+            WebhookSigningSecret = "whsec_new",
+            PreviousWebhookSigningSecrets = new List<string> { "whsec_old" }
+        };
+        string json = WebhookJson();
+
+        Assert.Throws<Stripe.StripeException>(() =>
+            StripeService.ConstructVerifiedEvent(options, json, SignWebhook(json, "whsec_other")));
+    }
+
+    private static string WebhookJson() =>
+        "{\"id\":\"evt_rotation_test\",\"object\":\"event\",\"api_version\":\"" + Stripe.StripeConfiguration.ApiVersion +
+        "\",\"created\":1700000000,\"type\":\"customer.subscription.updated\",\"livemode\":false," +
+        "\"data\":{\"object\":{\"id\":\"cus_rotation\",\"object\":\"customer\"}}}";
+
+    // Stripe's scheme: t=<unix seconds>,v1=hex(HMAC-SHA256(secret, "<t>.<payload>")).
+    private static string SignWebhook(string json, string secret)
+    {
+        long timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        using var hmac = new HMACSHA256(Encoding.UTF8.GetBytes(secret));
+        byte[] mac = hmac.ComputeHash(Encoding.UTF8.GetBytes($"{timestamp}.{json}"));
+        return $"t={timestamp},v1={Convert.ToHexString(mac).ToLowerInvariant()}";
     }
 
     private static async Task<HttpStatusCode> GetModelsAsync(HttpClient client, string token)

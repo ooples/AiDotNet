@@ -95,7 +95,19 @@ public sealed class ServingSecretResolver
                 $"(available: {string.Join(", ", _providers.Keys.OrderBy(k => k, StringComparer.Ordinal))}).");
         }
 
-        if (!provider.TryGetSecret(name, out string secret) || string.IsNullOrEmpty(secret))
+        bool found;
+        string secret;
+        try
+        {
+            found = provider.TryGetSecret(name, out secret);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            // The provider's own message names a path or a store error, never the secret; the key says which setting.
+            throw new InvalidOperationException($"{key} refers to the secret '{scheme}/{name}', which could not be read: {ex.Message}", ex);
+        }
+
+        if (!found || string.IsNullOrEmpty(secret))
         {
             throw new InvalidOperationException($"{key} refers to the secret '{scheme}/{name}', which was not found.");
         }

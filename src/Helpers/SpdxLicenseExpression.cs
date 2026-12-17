@@ -130,6 +130,8 @@ internal static class SpdxLicenseExpression
             if (position >= tokens.Count)
                 return "WITH must be followed by a license exception identifier.";
             string exception = tokens[position];
+            if (exception is "NONE" or "NOASSERTION" or "AND" or "OR" or "WITH")
+                return $"'{exception}' cannot be a license exception: NONE and NOASSERTION stand alone, and AND, OR and WITH are operators.";
             if (!IsIdString(exception))
                 return $"'{exception}' is not a valid license exception identifier.";
             position++;

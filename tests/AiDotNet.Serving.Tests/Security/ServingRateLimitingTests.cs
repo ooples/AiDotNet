@@ -38,6 +38,47 @@ public sealed class ServingRateLimitingTests
     }
 
     [Fact(Timeout = 120000)]
+    public async Task RetryAfter_IsTheWholeWindow_SoARetryAtThatTimeIsNotStillInsideIt()
+    {
+        // With six segments, an exhausted segment frees its permits only after the whole minute; advising one
+        // segment (10 s) would send the client back while the window still refuses it.
+        using var factory = CreateFactory(new Dictionary<string, string?>
+        {
+            [$"{Section}:LicenseValidation:PermitLimit"] = "1",
+            [$"{Section}:LicenseValidation:Window"] = "00:01:00",
+            [$"{Section}:LicenseValidation:SegmentsPerWindow"] = "6"
+        });
+        using var client = factory.CreateClient();
+
+        Assert.NotEqual(HttpStatusCode.TooManyRequests, await PostValidateAsync(client));
+        using var rejected = await client.PostAsync(ValidateEndpoint, ValidateBody());
+
+        Assert.Equal(HttpStatusCode.TooManyRequests, rejected.StatusCode);
+        Assert.Equal(TimeSpan.FromMinutes(1), rejected.Headers.RetryAfter?.Delta);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task GlobalRejection_OnTheLicenseEndpoint_AdvisesTheGlobalWindow()
+    {
+        using var factory = CreateFactory(new Dictionary<string, string?>
+        {
+            [$"{Section}:LicenseValidation:PermitLimit"] = "100",
+            [$"{Section}:LicenseValidation:Window"] = "00:01:00",
+            [$"{Section}:Global:Enabled"] = "true",
+            [$"{Section}:Global:PermitLimit"] = "1",
+            [$"{Section}:Global:Window"] = "00:10:00",
+            [$"{Section}:Global:SegmentsPerWindow"] = "1"
+        });
+        using var client = factory.CreateClient();
+
+        Assert.NotEqual(HttpStatusCode.TooManyRequests, await PostValidateAsync(client));
+        using var rejected = await client.PostAsync(ValidateEndpoint, ValidateBody());
+
+        Assert.Equal(HttpStatusCode.TooManyRequests, rejected.StatusCode);
+        Assert.Equal(TimeSpan.FromMinutes(10), rejected.Headers.RetryAfter?.Delta);
+    }
+
+    [Fact(Timeout = 120000)]
     public async Task LicenseValidation_Disabled_NeverRejects()
     {
         using var factory = CreateFactory(new Dictionary<string, string?>

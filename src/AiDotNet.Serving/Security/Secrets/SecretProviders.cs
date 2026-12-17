@@ -9,7 +9,8 @@ namespace AiDotNet.Serving.Security.Secrets;
 /// <remarks>
 /// <para>
 /// Implement this to plug in a vault (Azure Key Vault, HashiCorp Vault, AWS Secrets Manager and so on) and pass it
-/// to <see cref="ServingSecretResolver"/>. Environment variables (<c>env</c>) and files (<c>file</c>) are built in.
+/// to <see cref="Program.Run"/> (or to <see cref="ServingSecretResolver"/>). Environment variables (<c>env</c>) and
+/// files (<c>file</c>) are built in.
 /// </para>
 /// <para>
 /// A provider returns <c>false</c> when it has no secret under the name; the resolver then stops the host with an
@@ -32,7 +33,7 @@ public interface ISecretProvider
 /// <summary>
 /// Reads secrets from environment variables: <c>secret://env/STRIPE_SECRET_KEY</c>.
 /// </summary>
-public sealed class EnvironmentVariableSecretProvider : ISecretProvider
+internal sealed class EnvironmentVariableSecretProvider : ISecretProvider
 {
     private static readonly Regex NamePattern = new("^[A-Za-z_][A-Za-z0-9_]*$", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
 
@@ -69,7 +70,7 @@ public sealed class EnvironmentVariableSecretProvider : ISecretProvider
 /// reference cannot leave the directory. One trailing line break is removed, as files written by <c>echo</c> or
 /// editors end with one. Files larger than the configured limit are refused.
 /// </remarks>
-public sealed class FileSecretProvider : ISecretProvider
+internal sealed class FileSecretProvider : ISecretProvider
 {
     private static readonly Regex NamePattern = new("^[A-Za-z0-9_-][A-Za-z0-9._-]*$", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
 

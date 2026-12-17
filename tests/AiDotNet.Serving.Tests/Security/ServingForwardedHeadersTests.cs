@@ -72,6 +72,17 @@ public sealed class ServingForwardedHeadersTests
                 .Validate("ServingSecurity:ForwardedHeaders"));
     }
 
+    [Theory]
+    [InlineData("0.0.0.0/0")]
+    [InlineData("::/0")]
+    public void Validate_RefusesNetworksThatCoverEveryAddress(string network)
+    {
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            new ServingForwardedHeadersOptions { Enabled = true, KnownNetworks = new List<string> { "10.0.0.0/8", network } }
+                .Validate("ServingSecurity:ForwardedHeaders"));
+        Assert.Contains("KnownNetworks:1", error.Message, StringComparison.Ordinal);
+    }
+
     private static async Task<HttpStatusCode> GetAsync(HttpClient client, string peer, string forwardedFor)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, "/api/models");
