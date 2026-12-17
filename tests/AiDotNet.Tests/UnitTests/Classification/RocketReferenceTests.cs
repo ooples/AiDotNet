@@ -595,4 +595,24 @@ public class RocketReferenceTests
         var ex = Assert.Throws<System.IO.InvalidDataException>(() => new MiniRocketClassifier<double>(options).Deserialize(legacy));
         Assert.Contains("Refit", ex.Message);
     }
+
+    [Fact]
+    public void MiniRocket_multichannel_checkpoint_without_channel_subsets_is_rejected_by_an_instance_holding_subsets()
+    {
+        // The restoring instance was itself fitted on two channels, so it already holds subsets of the right count and
+        // shape. A checkpoint that carries none must still be rejected: the instance's own subsets must not stand in
+        // for the ones the checkpoint never stored.
+        var (x, y) = TwoChannelPanel();
+        var labels = new Vector<double>(Enumerable.Range(0, 20).Select(i => y[i]).ToArray());
+        var options = new MiniRocketOptions<double> { Seed = 3, NumFeatures = 168 };
+        var saved = new MiniRocketClassifier<double>(options);
+        saved.TrainOnSequences(Rows(x, 0, 20), labels);
+        var legacy = WithoutStateEntry(saved.Serialize(), ChannelMasksEntry);
+
+        var holder = new MiniRocketClassifier<double>(new MiniRocketOptions<double> { Seed = 11, NumFeatures = 168 });
+        holder.TrainOnSequences(Rows(x, 20, 20), new Vector<double>(Enumerable.Range(20, 20).Select(i => y[i]).ToArray()));
+
+        var ex = Assert.Throws<System.IO.InvalidDataException>(() => holder.Deserialize(legacy));
+        Assert.Contains("Refit", ex.Message);
+    }
 }

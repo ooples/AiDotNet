@@ -114,11 +114,15 @@ public partial class MiniRocketClassifier<T> : ClassifierBase<T>, ITimeSeriesCla
     protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         base.RegisterState(state);
+        // A checkpoint without the subsets entry provided no subsets: reset the field before anything else is
+        // applied, so the migration judges the payload's subsets, never ones left from this instance's earlier fit.
+        state.ResetWhenAbsent("MiniRocketClassifier._channelMasks", () => _channelMasks = null);
         state.DeclareLayoutVersion("MiniRocketClassifier.$channelLayout", ChannelLayoutVersion, MigrateChannelLayout);
     }
 
-    // Runs after every other entry has been restored. The structural check runs for every saved version, so a
-    // payload whose subsets entry is missing is caught whatever version it declares.
+    // Runs after every other entry has been restored, and after a missing subsets entry has reset the field to null.
+    // The structural check runs for every saved version, so a payload whose subsets entry is missing is caught
+    // whatever version it declares, even when this instance held subsets from an earlier fit.
     private void MigrateChannelLayout(int savedLayout)
     {
         if (NumChannels <= 1)

@@ -167,15 +167,15 @@ public static class ModelStateEnvelope
                     else state.ReadBeforeParameters(reader);
                 }
             }
-            else if (restoreAfterParameters != false)
+            else
             {
-                // A payload older than every declared entry still owes its layout migrations.
-                state?.RestoreAbsentAfterParameters();
+                // A payload older than every declared entry still owes its absent resets and layout migrations.
+                state?.RestoreAbsent(restoreAfterParameters);
             }
         }
-        else if (restoreAfterParameters != false)
+        else
         {
-            state?.RestoreAbsentAfterParameters();
+            state?.RestoreAbsent(restoreAfterParameters);
         }
 
         payload.Position = 0;
@@ -273,7 +273,7 @@ public static class ModelStateEnvelope
 
     private static byte[] WithoutBlock<T>(ModelStateRegistry<T> state, byte[] payload, bool? restoreAfterParameters)
     {
-        if (restoreAfterParameters != false) state?.RestoreAbsentAfterParameters();
+        state?.RestoreAbsent(restoreAfterParameters);
         return payload;
     }
 
@@ -427,6 +427,10 @@ public sealed class ModelStateRegistry<T>
         // phase, so a malformed entry rejects the load before the flat parameter vector is installed. Only the commit
         // (for example a layout migration) waits for the parameters.
         public bool ValidateBeforeParameters;
+        // Resets the member to its absent value when a payload lacks the entry, so a restore never keeps this
+        // instance's previous value for state the checkpoint does not carry. Runs before every other commit of the
+        // phase that restores the entry, so migrations see the payload's state rather than the instance's.
+        public Action? ResetWhenAbsent;
     }
 
     /// <summary>
@@ -798,12 +802,49 @@ public sealed class ModelStateRegistry<T>
     /// Runs the absent-entry migrations of a payload that has no declared-state block at all, so a checkpoint written
     /// before any state was declared is migrated like one whose block lacks the entry.
     /// </summary>
-    internal void RestoreAbsentAfterParameters()
+    internal void RestoreAbsentAfterParameters() => RestoreAbsent(restoreAfterParameters: null);
+
+    /// <summary>
+    /// Applies a payload without any declared-state block to one restore phase: every entry of that phase is absent,
+    /// so its reset runs, and (outside the before-parameters phase) the absent-entry migrations run after the resets.
+    /// </summary>
+    /// <param name="restoreAfterParameters">The phase: null for a single-phase restore.</param>
+    internal void RestoreAbsent(bool? restoreAfterParameters)
     {
+        foreach (var entry in _entries)
+        {
+            if (entry.ResetWhenAbsent is not null && InPhase(entry, restoreAfterParameters)) entry.ResetWhenAbsent();
+        }
+
+        if (restoreAfterParameters == false) return;
         foreach (var entry in _entries)
         {
             if (entry.RestoreAfterParameters && entry.OnAbsent is not null) entry.OnAbsent();
         }
+    }
+
+    private static bool InPhase(Entry entry, bool? restoreAfterParameters)
+        => !restoreAfterParameters.HasValue || entry.RestoreAfterParameters == restoreAfterParameters.Value;
+
+    /// <summary>
+    /// Resets an already-declared member to its absent value whenever a payload lacks its entry, before anything
+    /// else of that restore is applied. Without it a checkpoint written before the entry existed keeps the restoring
+    /// instance's previous value (for example subsets from an earlier fit), and a migration cannot tell that the
+    /// payload never provided it.
+    /// </summary>
+    /// <param name="name">The name the entry was declared under.</param>
+    /// <param name="reset">Installs the member's absent value.</param>
+    internal void ResetWhenAbsent(string name, Action reset)
+    {
+        if (reset is null) throw new ArgumentNullException(nameof(reset));
+        foreach (var entry in _entries)
+        {
+            if (!string.Equals(entry.Name, name, StringComparison.Ordinal)) continue;
+            entry.ResetWhenAbsent = reset;
+            return;
+        }
+
+        throw new ArgumentException($"State '{name}' is not declared on this model.", nameof(name));
     }
 
     /// <summary>
@@ -3297,6 +3338,18 @@ public sealed class ModelStateRegistry<T>
                     commits.Add(entry.OnAbsent);
                 }
             }
+
+            // Members the payload does not carry go back to their absent value first, ahead of every commit of the
+            // phase, so nothing restored after them (a migration above all) reads the instance's previous value.
+            var resets = new List<Action>();
+            foreach (var entry in _entries)
+            {
+                if (entry.ResetWhenAbsent is null || present.Contains(entry.Name) || !InPhase(entry, restoreAfterParameters))
+                    continue;
+                resets.Add(entry.ResetWhenAbsent);
+            }
+
+            commits.InsertRange(0, resets);
         }
         catch
         {
