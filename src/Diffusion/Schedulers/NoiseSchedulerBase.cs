@@ -166,13 +166,23 @@ public abstract class NoiseSchedulerBase<T> : INoiseScheduler<T>
     private void InitializeLinearBetaSchedule(int steps)
     {
         var delta = NumOps.Subtract(Config.BetaEnd, Config.BetaStart);
-        var stepsMinusOne = NumOps.FromDouble(steps - 1);
+        LinearRamp(steps, Config.BetaStart, delta, Betas.AsWritableSpan().Slice(0, steps));
+    }
 
-        for (int i = 0; i < steps; i++)
-        {
-            var ratio = NumOps.Divide(NumOps.FromDouble(i), stepsMinusOne);
-            Betas[i] = NumOps.Add(Config.BetaStart, NumOps.Multiply(delta, ratio));
-        }
+    /// <summary>
+    /// <c>destination[i] = start + delta · (i / (steps − 1))</c> in T, with the same roundings as the per-step
+    /// formula: one division, one multiply and one add per element.
+    /// </summary>
+    private static void LinearRamp(int steps, T start, T delta, Span<T> destination)
+    {
+        var indices = new double[steps];
+        for (int i = 0; i < steps; i++) indices[i] = i;
+        var ratio = ConversionsHelper.FromDoubles<T>(indices);
+        var denominator = new T[steps];
+        NumOps.Fill(denominator, NumOps.FromDouble(steps - 1));
+        NumOps.Divide(ratio, denominator, ratio);
+        NumOps.MultiplyScalar(ratio, delta, ratio);
+        NumOps.AddScalar(ratio, start, destination);
     }
 
     /// <summary>
@@ -187,14 +197,9 @@ public abstract class NoiseSchedulerBase<T> : INoiseScheduler<T>
         var sqrtStart = NumOps.Sqrt(Config.BetaStart);
         var sqrtEnd = NumOps.Sqrt(Config.BetaEnd);
         var delta = NumOps.Subtract(sqrtEnd, sqrtStart);
-        var stepsMinusOne = NumOps.FromDouble(steps - 1);
-
-        for (int i = 0; i < steps; i++)
-        {
-            var ratio = NumOps.Divide(NumOps.FromDouble(i), stepsMinusOne);
-            var sqrtBeta = NumOps.Add(sqrtStart, NumOps.Multiply(delta, ratio));
-            Betas[i] = NumOps.Multiply(sqrtBeta, sqrtBeta);
-        }
+        var sqrtBetas = new T[steps];
+        LinearRamp(steps, sqrtStart, delta, sqrtBetas);
+        NumOps.Multiply(sqrtBetas, sqrtBetas, Betas.AsWritableSpan().Slice(0, steps));
     }
 
     /// <summary>
