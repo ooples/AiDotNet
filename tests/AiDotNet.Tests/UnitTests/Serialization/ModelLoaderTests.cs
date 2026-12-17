@@ -89,7 +89,9 @@ public class ModelLoaderTests
                 writer.Write(version);
                 File.WriteAllBytes(path, file);
                 Assert.Throws<InvalidDataException>(() => model.LoadModel(path));
-                Assert.Throws<InvalidDataException>(() => model.Deserialize(ModelFileHeader.ExtractPayload(file, header)));
+                // The raw payload bytes, not ExtractPayload: its digest check would reject the edit before the
+                // network's own version check runs.
+                Assert.Throws<InvalidDataException>(() => model.Deserialize(file.Skip(header.HeaderLength).ToArray()));
             }
             Assert.Throws<InvalidDataException>(() => model.Deserialize(new byte[8]));
             Assert.Throws<InvalidDataException>(() => model.Deserialize(new byte[] { 65, 73, 68, 78 }));
@@ -361,7 +363,7 @@ public class ModelLoaderTests
         using var writer = new BinaryWriter(ms);
 
         writer.Write(ModelFileHeader.AimfMagic);
-        writer.Write(ModelFileHeader.CurrentEnvelopeVersion);
+        writer.Write(1); // envelope version 1: no metadata section or payload digest
         writer.Write((int)SerializationFormat.Binary);
         writer.Write("CompletelyFakeModel_NoSuchType_99999");
         writer.Write("Fake.Assembly.QualifiedName");

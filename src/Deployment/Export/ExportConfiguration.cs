@@ -97,6 +97,12 @@ public class ExportConfiguration
     public string? ModelDescription { get; set; }
 
     /// <summary>
+    /// The model card (name, version, SPDX license, authors, tags, properties) written to the exported file's
+    /// metadata, built from the <c>ExportConfig</c> given to <c>ConfigureExport</c>; null writes none.
+    /// </summary>
+    internal AiDotNet.Helpers.ModelFileMetadata? ModelCard { get; set; }
+
+    /// <summary>
     /// Creates a default configuration for TensorRT export.
     /// </summary>
     public static ExportConfiguration ForTensorRT(int batchSize = 1, bool useFp16 = true)
