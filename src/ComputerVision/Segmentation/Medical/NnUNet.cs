@@ -213,9 +213,9 @@ public partial class NnUNet<T> : Common.MedicalSegmentationBase<T>, ITrainingObj
     /// With nnU-Net's loss, a training step fits every decoder output (deep supervision); any other loss trains the
     /// full-resolution logits.
     /// </summary>
-    protected override IReadOnlyList<AiDotNet.Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> target)
+    protected override IReadOnlyList<AiDotNet.Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> expectedOutput)
         => _useNativeMode && LossFunction is NnUNetDiceCrossEntropyLoss<T> loss
-            ? new[] { new AiDotNet.Training.TrainingObjective<T>(new[] { input, target }, data => DeepSupervisionLoss(loss, data[0], data[1])) }
+            ? new[] { new AiDotNet.Training.TrainingObjective<T>(new[] { input, expectedOutput }, data => DeepSupervisionLoss(loss, data[0], data[1])) }
             : null;
 
     // The deep-supervised loss of one (input, target) pair; an unbatched input and its target gain a batch axis.
