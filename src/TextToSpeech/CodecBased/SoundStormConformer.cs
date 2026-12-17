@@ -88,16 +88,30 @@ internal static class TorchParameters
     /// <summary>Loads <c>weight [out, in]</c> (and <c>bias [out]</c>) into a dense layer, materializing it first.</summary>
     public static void Linear<T>(IEngine engine, DenseLayer<T> layer, int inputs, int outputs, double[] weight, double[]? bias)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
         using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
             layer.Forward(new Tensor<T>(new[] { 1, inputs }));
         var w = layer.GetWeights();                                                                       // [in, out]
-        for (int o = 0; o < outputs; o++)
-            for (int i = 0; i < inputs; i++) w[i, o] = ops.FromDouble(weight[o * inputs + i]);
+        WriteTransposed(weight, inputs, outputs, w.AsWritableSpan());
         engine.InvalidatePersistentTensor(w);
         var b = layer.GetBiases();
-        for (int o = 0; o < outputs; o++) b[o] = ops.FromDouble(bias is null ? 0.0 : bias[o]);
+        var biasSpan = b.AsWritableSpan().Slice(0, outputs);
+        if (bias is null) biasSpan.Fill(MathHelper.GetNumericOperations<T>().FromDouble(0.0));
+        else ConversionsHelper.FromDoubles<T>(new ReadOnlySpan<double>(bias, 0, outputs), biasSpan);
         engine.InvalidatePersistentTensor(b);
+    }
+
+    /// <summary>
+    /// Writes <c>weight [out, in]</c> into <paramref name="destination"/> as <c>[in, out]</c>, converting one row of
+    /// <c>in</c> values at a time so the scratch stays one row, not a second copy of the weights.
+    /// </summary>
+    private static void WriteTransposed<T>(double[] weight, int inputs, int outputs, Span<T> destination)
+    {
+        var row = new T[inputs];
+        for (int o = 0; o < outputs; o++)
+        {
+            ConversionsHelper.FromDoubles<T>(new ReadOnlySpan<double>(weight, o * inputs, inputs), row);
+            for (int i = 0; i < inputs; i++) destination[i * outputs + o] = row[i];
+        }
     }
 
     /// <summary>
@@ -172,23 +186,19 @@ internal static class TorchParameters
     /// <summary>Loads <c>weight [out, in]</c> into a bias-free linear layer.</summary>
     public static void Linear<T>(BiasFreeLinearLayer<T> layer, int inputs, int outputs, double[] weight)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
         var weights = layer.Weights;
         // Written straight into the layer's own [in, out] tensor: a full-size intermediate vector plus SetParameters'
         // copies cost twice the weights again at load time (a 520M-parameter LLaMA peaked 3.2 GB above its weights). A
         // streamed or not-yet-allocated weight has no storage to write into, so it takes the SetParameters route.
         if (weights.Length == inputs * outputs && weights.Lifetime != WeightLifetime.Streaming)
         {
-            var span = weights.AsWritableSpan();
-            for (int o = 0; o < outputs; o++)
-                for (int i = 0; i < inputs; i++) span[i * outputs + o] = ops.FromDouble(weight[o * inputs + i]);
+            WriteTransposed(weight, inputs, outputs, weights.AsWritableSpan());
             weights.IncrementVersion();
             AiDotNet.Tensors.Engines.AiDotNetEngine.Current.InvalidatePersistentTensor(weights);
             return;
         }
         var transposed = new Vector<T>(inputs * outputs);
-        for (int o = 0; o < outputs; o++)
-            for (int i = 0; i < inputs; i++) transposed[i * outputs + o] = ops.FromDouble(weight[o * inputs + i]);
+        WriteTransposed(weight, inputs, outputs, transposed.AsWritableSpan());
         layer.SetParameters(transposed);
     }
 
@@ -196,16 +206,13 @@ internal static class TorchParameters
     /// then the running mean and variance buffers).</summary>
     public static void BatchNorm<T>(BatchNormalizationLayer<T> norm, double[] gamma, double[] beta, double[] mean, double[] variance)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
         int c = gamma.Length;
         var v = new Vector<T>(4 * c);
-        for (int j = 0; j < c; j++)
-        {
-            v[j] = ops.FromDouble(gamma[j]);
-            v[c + j] = ops.FromDouble(beta[j]);
-            v[2 * c + j] = ops.FromDouble(mean[j]);
-            v[3 * c + j] = ops.FromDouble(variance[j]);
-        }
+        var span = v.AsWritableSpan();
+        ConversionsHelper.FromDoubles<T>(new ReadOnlySpan<double>(gamma, 0, c), span.Slice(0, c));
+        ConversionsHelper.FromDoubles<T>(new ReadOnlySpan<double>(beta, 0, c), span.Slice(c, c));
+        ConversionsHelper.FromDoubles<T>(new ReadOnlySpan<double>(mean, 0, c), span.Slice(2 * c, c));
+        ConversionsHelper.FromDoubles<T>(new ReadOnlySpan<double>(variance, 0, c), span.Slice(3 * c, c));
         norm.SetParameters(v);
     }
 
@@ -352,14 +359,10 @@ internal static class TorchParameters
     /// <summary>Loads an <c>nn.LayerNorm</c>'s weight and bias.</summary>
     public static void LayerNorm<T>(IEngine engine, LayerNormalizationLayer<T> layer, double[] weight, double[] bias)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
         var gamma = layer.GetGammaTensor();
         var beta = layer.GetBetaTensor();
-        for (int i = 0; i < weight.Length; i++)
-        {
-            gamma[i] = ops.FromDouble(weight[i]);
-            beta[i] = ops.FromDouble(bias[i]);
-        }
+        ConversionsHelper.FromDoubles<T>(weight, gamma.AsWritableSpan().Slice(0, weight.Length));
+        ConversionsHelper.FromDoubles<T>(new ReadOnlySpan<double>(bias, 0, weight.Length), beta.AsWritableSpan().Slice(0, weight.Length));
         engine.InvalidatePersistentTensor(gamma);
         engine.InvalidatePersistentTensor(beta);
     }

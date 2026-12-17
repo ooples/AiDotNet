@@ -138,7 +138,7 @@ public partial class StyleTTSZS<T>
     {
         int pad = _options.WavePadding, length = audio.Length;
         var wave = new Tensor<T>(new[] { length + 2 * pad });
-        for (int i = 0; i < length; i++) wave[pad + i] = audio[i];
+        audio.ToArray().AsSpan().CopyTo(wave.AsWritableSpan().Slice(pad, length));
         return wave;
     }
 
@@ -157,9 +157,11 @@ public partial class StyleTTSZS<T>
         if (_melBasis is null)
         {
             var basis = MelFilterbanks.Htk(o.SampleRate, o.FftSize, o.MelChannels, 0.0, Math.Floor(o.SampleRate / 2.0));
-            _melBasis = new Tensor<T>(new[] { o.MelChannels, o.FftSize / 2 + 1 });
+            int fftBins = o.FftSize / 2 + 1;
+            var basisValues = new double[o.MelChannels * fftBins];
             for (int m = 0; m < o.MelChannels; m++)
-                for (int k = 0; k < o.FftSize / 2 + 1; k++) _melBasis[m, k] = NumOps.FromDouble(basis[m, k]);
+                for (int k = 0; k < fftBins; k++) basisValues[m * fftBins + k] = basis[m, k];
+            _melBasis = new Tensor<T>(ConversionsHelper.FromDoubles<T>(basisValues), new[] { o.MelChannels, fftBins });
         }
         var (re, im) = _melStft.Forward(Engine.Reshape(audio, new[] { audio.Length }));
         int bins = re.Shape[1], frames = re.Shape[2];
@@ -218,8 +220,6 @@ public partial class StyleTTSZS<T>
         p.Energy = Row(FrontEnd.LogNorm(fullMel));
         // The prosody encoder's input, a random span masked (§III-B).
         p.MaskedFrames = PhonemeOfFrame(p.Durations, 2);
-        p.EncoderPitch = new Tensor<T>(new[] { frames });
-        p.EncoderEnergy = new Tensor<T>(new[] { frames });
         int maskStart = 0, maskEnd = 0;
         if (training && random.NextDouble() < o.ProsodyMaskProbability)
         {
@@ -227,13 +227,20 @@ public partial class StyleTTSZS<T>
             maskStart = random.Next(0, frames - span + 1);
             maskEnd = maskStart + span;
         }
+        var pitch = p.Pitch.ToArray();
+        var energy = p.Energy.ToArray();
+        var encoderPitch = new T[frames];
+        var encoderEnergy = new T[frames];
+        T zero = NumOps.Zero;
         for (int f = 0; f < frames; f++)
         {
             bool masked = f >= maskStart && f < maskEnd;
             if (masked) p.MaskedFrames[f] = -1;
-            p.EncoderPitch[f] = masked ? NumOps.Zero : p.Pitch[f];
-            p.EncoderEnergy[f] = masked ? NumOps.Zero : p.Energy[f];
+            encoderPitch[f] = masked ? zero : pitch[f];
+            encoderEnergy[f] = masked ? zero : energy[f];
         }
+        p.EncoderPitch = new Tensor<T>(encoderPitch, new[] { frames });
+        p.EncoderEnergy = new Tensor<T>(encoderEnergy, new[] { frames });
         // The acoustic segment (at most MaxTrainingFrames mel frames) and the prompt, another segment of the utterance.
         p.Start = random.Next(0, half - length);
         p.SegmentMel = MelCrop(mel, 2 * p.Start, 2 * length);
@@ -255,18 +262,19 @@ public partial class StyleTTSZS<T>
 
     private double[,] ToMatrix(Tensor<T> tensor)
     {
+        if (tensor.Rank != 2) throw new ArgumentException("Expected a matrix.", nameof(tensor));
         var m = new double[tensor.Shape[0], tensor.Shape[1]];
-        for (int i = 0; i < m.GetLength(0); i++)
-            for (int j = 0; j < m.GetLength(1); j++) m[i, j] = NumOps.ToDouble(tensor[i, j]);
+        var flat = ConversionsHelper.ToDoubles<T>(tensor.ToArray());
+        Buffer.BlockCopy(flat, 0, m, 0, flat.Length * sizeof(double));
         return m;
     }
 
     private Tensor<T> FromMatrix(double[,] m)
     {
-        var t = new Tensor<T>(new[] { m.GetLength(0), m.GetLength(1) });
-        for (int i = 0; i < m.GetLength(0); i++)
-            for (int j = 0; j < m.GetLength(1); j++) t[i, j] = NumOps.FromDouble(m[i, j]);
-        return t;
+        // A double[,] is stored row-major, the tensor's own order.
+        var flat = new double[m.Length];
+        Buffer.BlockCopy(m, 0, flat, 0, flat.Length * sizeof(double));
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(flat), new[] { m.GetLength(0), m.GetLength(1) });
     }
 
     private Tensor<T> Scaled(Tensor<T> x, double factor) => Engine.TensorMultiplyScalar(x, NumOps.FromDouble(factor));
@@ -332,10 +340,17 @@ public partial class StyleTTSZS<T>
         var phonemes = PhonemeOfFrame(segmentDurations, 2);
         if (phonemes.Length != frames)
             throw new ArgumentException("The cropped phoneme durations must cover every segment frame.", nameof(segmentDurations));
-        var ops = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
-        var duration = new Tensor<T>(new[] { frames, 1 });
-        for (int f = 0; f < frames; f++) duration[f, 0] = ops.FromDouble(segmentDurations[phonemes[f]]);
-        return duration;
+        var values = new double[frames];
+        for (int f = 0; f < frames; f++) values[f] = segmentDurations[phonemes[f]];
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), new[] { frames, 1 });
+    }
+
+    // The durations as a [phonemes, 1] column.
+    private static Tensor<T> DurationColumn(int[] durations)
+    {
+        var values = new double[durations.Length];
+        for (int i = 0; i < durations.Length; i++) values[i] = durations[i];
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), new[] { durations.Length, 1 });
     }
 
     /// <summary>
@@ -385,8 +400,10 @@ public partial class StyleTTSZS<T>
         {
             int length = p.Ids.Length, tokens = o.VocabSize;
             var head = Engine.TensorSlice(logits, new[] { 0, 0 }, new[] { length, tokens });
-            var selection = new Tensor<T>(new[] { length, tokens });
-            for (int i = 0; i < length; i++) selection[i, p.Ids[i]] = NumOps.FromDouble(-1.0 / length);
+            var selectionValues = new T[length * tokens];
+            T weight = NumOps.FromDouble(-1.0 / length);
+            for (int i = 0; i < length; i++) selectionValues[i * tokens + p.Ids[i]] = weight;
+            var selection = new Tensor<T>(selectionValues, new[] { length, tokens });
             s2s = Engine.ReduceSum(Engine.TensorMultiply(Engine.TensorLogSoftmax(head, axis: -1), selection), new[] { 0, 1 }, keepDims: false);
             mono = Losses.L1(soft, FromMatrix(hard));
         }
@@ -413,8 +430,7 @@ public partial class StyleTTSZS<T>
             speaker = FeatureMatching(realMaps.ToList(), fakeMaps.ToList());
         }
 
-        var durationTarget = new Tensor<T>(new[] { p.Durations.Length, 1 });
-        for (int i = 0; i < p.Durations.Length; i++) durationTarget[i, 0] = NumOps.FromDouble(p.Durations[i]);
+        var durationTarget = DurationColumn(p.Durations);
         int frames = prosody.Shape[0];
         var pitch = Losses.L1(Engine.TensorSlice(prosody, new[] { 0, 0 }, new[] { frames, 1 }), p.Pitch);
         var energy = Losses.L1(Engine.TensorSlice(prosody, new[] { 0, 1 }, new[] { frames, 1 }), p.Energy);
@@ -503,8 +519,7 @@ public partial class StyleTTSZS<T>
             terms.Add(LeastSquares(WaveformDiscriminator.Forward(realRows, conditions, true, Fork(p.Seed, 8)).Score,
                 WaveformDiscriminator.Forward(fakeRows, conditions, true, Fork(p.Seed, 8)).Score));
         }
-        var durationTarget = new Tensor<T>(new[] { p.Durations.Length, 1 });
-        for (int i = 0; i < p.Durations.Length; i++) durationTarget[i, 0] = NumOps.FromDouble(p.Durations[i]);
+        var durationTarget = DurationColumn(p.Durations);
         int frames = fake.Prosody.Shape[0];
         var realProsody = Engine.TensorConcatenate(new[] { Engine.Reshape(p.Pitch, new[] { frames, 1 }), Engine.Reshape(p.Energy, new[] { frames, 1 }) }, 1);
         var styleCondition = Engine.TensorConcatenate(new[] { fake.Style, e }, 0);

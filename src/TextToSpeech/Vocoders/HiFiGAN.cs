@@ -144,17 +144,17 @@ public partial class HiFiGAN<T> : GanVocoderBase<T>
     {
         // Released MelDataset normalizes the complete recording before its sample crop and padding.
         var flat = Flat(audio);
+        var samples = ConversionsHelper.ToDoubles<T>(flat.ToArray());
         double peak = 0;
-        for (int i = 0; i < flat.Length; i++)
+        for (int i = 0; i < samples.Length; i++)
         {
-            double value = NumOps.ToDouble(flat[i]);
+            double value = samples[i];
             if (double.IsNaN(value) || double.IsInfinity(value))
                 throw new ArgumentException("HiFi-GAN recording samples must be finite.", nameof(audio));
             peak = Math.Max(peak, Math.Abs(value));
         }
-        var normalized = new Tensor<T>(new[] { flat.Length });
-        for (int i = 0; i < flat.Length; i++)
-            normalized[i] = NumOps.FromDouble(peak > 0 ? NumOps.ToDouble(flat[i]) / peak * .95 : 0);
+        for (int i = 0; i < samples.Length; i++) samples[i] = peak > 0 ? samples[i] / peak * .95 : 0;
+        var normalized = new Tensor<T>(ConversionsHelper.FromDoubles<T>(samples), new[] { samples.Length });
         return base.RecordingPair(normalized, random);
     }
 

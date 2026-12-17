@@ -135,12 +135,13 @@ public partial class UnivNet<T> : GanVocoderBase<T>
     {
         var o = PaperOptions;
         var random = IsTrainingMode ? _noise : AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(o.SamplingSeed);
-        var noise = new Tensor<T>(new[] { 1, o.NoiseDim, mel.Shape[2] });
-        for (int i = 0; i < noise.Length; i++)
+        var draws = new double[o.NoiseDim * mel.Shape[2]];
+        for (int i = 0; i < draws.Length; i++)
         {
             double u1 = 1.0 - random.NextDouble(), u2 = random.NextDouble();
-            noise[i] = NumOps.FromDouble(Math.Sqrt(-2 * Math.Log(u1)) * Math.Cos(2 * Math.PI * u2));
+            draws[i] = Math.Sqrt(-2 * Math.Log(u1)) * Math.Cos(2 * Math.PI * u2);
         }
+        var noise = new Tensor<T>(ConversionsHelper.FromDoubles<T>(draws), new[] { 1, o.NoiseDim, mel.Shape[2] });
         return _generator!.Forward(mel, noise);
     }
 
@@ -150,8 +151,9 @@ public partial class UnivNet<T> : GanVocoderBase<T>
     {
         int extra = PaperOptions.InferencePaddingFrames;
         if (extra <= 0) return Generate(mel);
-        var silence = new Tensor<T>(new[] { 1, mel.Shape[1], extra });
-        for (int i = 0; i < silence.Length; i++) silence[i] = NumOps.FromDouble(Math.Log(1e-5));
+        var silenceValues = new T[mel.Shape[1] * extra];
+        silenceValues.AsSpan().Fill(NumOps.FromDouble(Math.Log(1e-5)));
+        var silence = new Tensor<T>(silenceValues, new[] { 1, mel.Shape[1], extra });
         var wave = Flat(Generate(Engine.TensorConcatenate(new[] { mel, silence }, 2)));
         int keep = mel.Shape[2] * UpsampleFactor;
         return Engine.Reshape(Engine.TensorSlice(wave, new[] { 0 }, new[] { keep }), new[] { 1, 1, keep });

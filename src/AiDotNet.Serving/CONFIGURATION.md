@@ -83,6 +83,57 @@ updates, and run status and artifacts are limited to the creator, joined callers
 receive the model weights, so only callers whose tier may download the model artifact (Pro and up) or administrators
 can create runs.
 
+### Secrets
+
+Any setting can hold a secret reference instead of the secret: `secret://env/NAME` reads an environment variable, and
+`secret://file/name` reads `<FileDirectory>/name` (the Docker / Kubernetes secrets layout, for example `/run/secrets`).
+References are resolved once at startup. A reference that cannot be resolved stops the server with an error naming
+the setting, never the secret. Other stores (Key Vault, Vault, Secrets Manager) plug in as `ISecretProvider`
+implementations: start the host with `Program.Run(args, new ISecretProvider[] { vault })` instead of `Main`, and
+reference the secrets as `secret://<Scheme>/<name>`. Standard ASP.NET Core configuration providers also work.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `ServingSecurity__Secrets__FileDirectory` | unset | Directory for `secret://file/...`; the file provider is off when unset |
+| `ServingSecurity__Secrets__MaxFileBytes` | `65536` | Largest secret file accepted |
+| `ServingSecurity__Secrets__RequireSecretReferences` | `false` | Refuse literal values in the secret settings (JWT signing keys, API key HMAC secrets, Stripe keys). Turn it on in production |
+
+**Key rotation.** Each verification secret has a list of previous values that are still accepted:
+`ServingSecurity__JwtAuthentication__PreviousSigningKeys__0`, `ServingSecurity__ApiKeys__HmacSecrets__N` (newest first)
+and `Stripe__PreviousWebhookSigningSecrets__0`. To rotate: make the new secret current, move the old one to the
+previous list, restart, and remove it once nothing signed with it is in flight (JWTs expired, Stripe rolled over).
+
+Static API keys need one more step. Each entry stores `HmacIdBase64` = HMAC-SHA256(secret, keyId), computed under
+one HMAC secret, and a key is accepted only while that secret is still listed. Before removing the old HMAC secret,
+recompute every static key's `HmacIdBase64` under the new one (`StaticApiKeys.ComputeHmacIdBase64(newSecret, keyId)`)
+and deploy those values. Otherwise the keys stamped under the old secret stop authenticating.
+
+### Rate Limiting
+
+Sliding-window limits per client IP address. A rejected request gets `429 Too Many Requests` and a `Retry-After`
+header. Every value is validated at startup.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `ServingSecurity__RateLimiting__LicenseValidation__Enabled` | `true` | Limit `POST /api/licenses/validate`, the anonymous endpoint where the license key is the only credential |
+| `ServingSecurity__RateLimiting__LicenseValidation__PermitLimit` | `30` | Requests per client per window |
+| `ServingSecurity__RateLimiting__LicenseValidation__Window` | `00:01:00` | Window length (greater than zero, at most one day) |
+| `ServingSecurity__RateLimiting__LicenseValidation__SegmentsPerWindow` | `6` | Segments the window slides by |
+| `ServingSecurity__RateLimiting__LicenseValidation__QueueLimit` | `0` | Requests over the limit that wait instead of being rejected |
+| `ServingSecurity__RateLimiting__Global__Enabled` | `false` | Limit every request (except `/health`) before authentication runs. The other `Global__*` settings mirror the ones above (default 600 per minute) |
+
+The client is identified by `HttpContext.Connection.RemoteIpAddress`. Behind a reverse proxy, list the proxy before
+turning on the global limit, or every client shares the proxy's bucket:
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `ServingSecurity__ForwardedHeaders__Enabled` | `false` | Take the client address from `X-Forwarded-For` on connections from a listed proxy |
+| `ServingSecurity__ForwardedHeaders__KnownProxies__0` | none | Trusted proxy IP address. At least one proxy or network is required when enabled |
+| `ServingSecurity__ForwardedHeaders__KnownNetworks__0` | none | Trusted proxy network in CIDR form, for example `10.0.0.0/24` |
+| `ServingSecurity__ForwardedHeaders__ForwardLimit` | `1` | Proxy hops to unwind (1 to 10) |
+
+`X-Forwarded-For` from any other peer is ignored, so callers cannot choose their own rate-limit bucket.
+
 ### Model Serving
 
 | Variable | Required | Description |

@@ -38,7 +38,7 @@ public class OnnxModelExporter<T, TInput, TOutput> : ModelExporterBase<T, TInput
         {
             return AiDotNet.Onnx.OnnxClassicalModelExport.ToBytes(
                 selfDescribing,
-                new AiDotNet.Onnx.OnnxExportOptions { OpsetVersion = Math.Max(config.OpsetVersion, 13), ModelDescription = config.ModelDescription },
+                AiDotNet.Onnx.OnnxModelCard.ForExporter(Math.Max(config.OpsetVersion, 13), config),
                 config.SelectedFeatureIndices);
         }
 
@@ -122,11 +122,7 @@ public class OnnxModelExporter<T, TInput, TOutput> : ModelExporterBase<T, TInput
                 $"ExportConfiguration.OpsetVersion is {config.OpsetVersion}.");
         }
 
-        var options = new AiDotNet.Onnx.OnnxExportOptions
-        {
-            OpsetVersion = config.OpsetVersion,
-            ModelDescription = config.ModelDescription,
-        };
+        var options = AiDotNet.Onnx.OnnxModelCard.ForExporter(config.OpsetVersion, config);
 
         return AiDotNet.Onnx.OnnxLayerGraphExport.Export(layers, options, "input", inputAxes, "output");
     }

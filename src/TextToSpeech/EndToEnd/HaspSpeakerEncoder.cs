@@ -76,15 +76,17 @@ internal sealed class HaspSpeakerEncoder<T>
         int bins = FftSize / 2 + 1, offset = (FftSize - WindowSize) / 2;
         var window = new double[FftSize];
         for (int n = 0; n < WindowSize; n++) window[offset + n] = 0.54 - 0.46 * Math.Cos(2 * Math.PI * n / WindowSize);
-        _cos = new Tensor<T>(new[] { FftSize, bins });
-        _sin = new Tensor<T>(new[] { FftSize, bins });
+        var cos = new double[FftSize * bins];
+        var sin = new double[FftSize * bins];
         for (int n = 0; n < FftSize; n++)
             for (int k = 0; k < bins; k++)
             {
                 double a = 2 * Math.PI * n * k / FftSize;
-                _cos[n, k] = NumOps.FromDouble(window[n] * Math.Cos(a));
-                _sin[n, k] = NumOps.FromDouble(-window[n] * Math.Sin(a));
+                cos[n * bins + k] = window[n] * Math.Cos(a);
+                sin[n * bins + k] = -window[n] * Math.Sin(a);
             }
+        _cos = new Tensor<T>(ConversionsHelper.FromDoubles<T>(cos), new[] { FftSize, bins });
+        _sin = new Tensor<T>(ConversionsHelper.FromDoubles<T>(sin), new[] { FftSize, bins });
         _mel = HtkMelFilterbank(bins, MelBands, SampleRate, 0.0, SampleRate / 2.0);
 
         _stem = Own("conv1", new Conv2DLayer<T>(1, _filters[0], 3, 3, 1, 1, 1, 1, true));
@@ -168,7 +170,7 @@ internal sealed class HaspSpeakerEncoder<T>
             if (source.Length != target.Length || source.Shape[0] != target.Shape[0])
                 throw new ArgumentException(
                     $"H/ASP parameter '{name}' has shape [{string.Join(", ", source.Shape)}]; expected [{string.Join(", ", target.Shape)}].", nameof(state));
-            for (int i = 0; i < target.Length; i++) target[i] = source[i];
+            source.ToArray().AsSpan().CopyTo(target.AsWritableSpan());
             _engine.InvalidatePersistentTensor(target);
         }
     }
@@ -270,17 +272,19 @@ internal sealed class HaspSpeakerEncoder<T>
         int length = audio.Length;
         if (length < 2) throw new ArgumentException("The speaker encoder needs at least two samples.", nameof(audio));
         var column = _engine.Reshape(audio, new[] { length, 1 });
-        var previous = new Tensor<int>(new[] { length });
-        previous[0] = 1;                                                       // F.pad(x, (1, 0), "reflect") puts x[1] first
-        for (int i = 1; i < length; i++) previous[i] = i - 1;
+        var previousRows = new int[length];
+        previousRows[0] = 1;                                                   // F.pad(x, (1, 0), "reflect") puts x[1] first
+        for (int i = 1; i < length; i++) previousRows[i] = i - 1;
+        var previous = new Tensor<int>(previousRows, new[] { length });
         var emphasized = _engine.TensorSubtract(column,
             _engine.TensorMultiplyScalar(_engine.TensorIndexSelect(column, previous, 0), NumOps.FromDouble(PreEmphasis)));
 
         int pad = FftSize / 2, frames = 1 + length / HopSize;
-        var index = new Tensor<int>(new[] { frames * FftSize });
+        var rows = new int[frames * FftSize];
         for (int f = 0; f < frames; f++)
             for (int n = 0; n < FftSize; n++)
-                index[f * FftSize + n] = DifferentiableMel<T>.Reflect(f * HopSize + n - pad, length);
+                rows[f * FftSize + n] = DifferentiableMel<T>.Reflect(f * HopSize + n - pad, length);
+        var index = new Tensor<int>(rows, new[] { rows.Length });
         var framed = _engine.Reshape(_engine.TensorIndexSelect(emphasized, index, 0), new[] { frames, FftSize });
         var re = _engine.TensorMatMul(framed, _cos);
         var im = _engine.TensorMatMul(framed, _sin);
@@ -309,7 +313,7 @@ internal sealed class HaspSpeakerEncoder<T>
         double melMin = ToMel(fMin), melMax = ToMel(fMax);
         var points = new double[mels + 2];
         for (int i = 0; i < mels + 2; i++) points[i] = ToHz(melMin + (melMax - melMin) * i / (mels + 1));
-        var bank = new Tensor<T>(new[] { bins, mels });
+        var bank = new double[bins * mels];
         for (int k = 0; k < bins; k++)
         {
             double f = (sampleRate / 2.0) * k / (bins - 1);
@@ -317,10 +321,10 @@ internal sealed class HaspSpeakerEncoder<T>
             {
                 double down = (f - points[m]) / (points[m + 1] - points[m]);
                 double up = (points[m + 2] - f) / (points[m + 2] - points[m + 1]);
-                bank[k, m] = NumOps.FromDouble(Math.Max(0.0, Math.Min(down, up)));
+                bank[k * mels + m] = Math.Max(0.0, Math.Min(down, up));
             }
         }
-        return bank;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(bank), new[] { bins, mels });
     }
 
     /// <summary>

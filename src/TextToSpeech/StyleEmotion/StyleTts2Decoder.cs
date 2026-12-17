@@ -150,13 +150,14 @@ internal sealed class StyleTts2Source<T>
         if (GaussianNoise is not null && GaussianNoise.Length != samples * Harmonics)
             throw new ArgumentException("Expected standard-normal excitation draws in [sample, harmonic] order.");
         var uv = new double[samples];
+        var f0Values = ConversionsHelper.ToDoubles<T>(f0.ToArray());
         for (int h = 0; h < Harmonics; h++)
         {
             // f0 upsampled (nearest), times the harmonic number, as a fraction of a cycle per sample.
             var rad = new double[samples];
             for (int i = 0; i < samples; i++)
             {
-                double f = NumOps.ToDouble(f0[i / UpsampleScale]) * (h + 1) / SampleRate;
+                double f = f0Values[i / UpsampleScale] * (h + 1) / SampleRate;
                 rad[i] = f - Math.Floor(f);
             }
             if (h > 0 && Stochastic) rad[0] += InitialPhases is null ? random.NextDouble() : InitialPhases[h];
@@ -173,8 +174,8 @@ internal sealed class StyleTts2Source<T>
             waves[h] = new double[samples];
             for (int i = 0; i < samples; i++) waves[h][i] = Math.Sin(fine[i]) * SineAmplitude;
         }
-        for (int i = 0; i < samples; i++) uv[i] = NumOps.ToDouble(f0[i / UpsampleScale]) > VoicedThreshold ? 1.0 : 0.0;
-        var rows = new Tensor<T>(new[] { samples, Harmonics });
+        for (int i = 0; i < samples; i++) uv[i] = f0Values[i / UpsampleScale] > VoicedThreshold ? 1.0 : 0.0;
+        var rowValues = new double[samples * Harmonics];
         for (int i = 0; i < samples; i++)
         {
             double noiseAmp = UseFloat32NoiseAmplitude
@@ -183,9 +184,10 @@ internal sealed class StyleTts2Source<T>
             for (int h = 0; h < Harmonics; h++)
             {
                 double noise = Stochastic ? noiseAmp * (GaussianNoise is null ? Gaussian(random) : GaussianNoise[i * Harmonics + h]) : 0.0;
-                rows[i, h] = NumOps.FromDouble(waves[h][i] * uv[i] + noise);
+                rowValues[i * Harmonics + h] = waves[h][i] * uv[i] + noise;
             }
         }
+        var rows = new Tensor<T>(ConversionsHelper.FromDoubles<T>(rowValues), new[] { samples, Harmonics });
         var merged = _engine.Tanh(Merge.Forward(rows));                                                    // [S, 1]
         return _engine.Reshape(merged, new[] { 1, 1, samples });
     }
@@ -295,23 +297,25 @@ internal sealed class StyleTts2Generator<T>
     {
         var (re, im) = _stft!.Forward(_engine.Reshape(source, new[] { source.Length }));
         int bins = re.Shape[1], frames = re.Shape[2];
-        var features = new Tensor<T>(new[] { 1, 2 * bins, frames });
+        var real = ConversionsHelper.ToDoubles<T>(re.ToArray());
+        var imaginary = ConversionsHelper.ToDoubles<T>(im.ToArray());
+        var features = new double[2 * bins * frames];
         for (int f = 0; f < frames; f++)
         {
             double peak = 0;
             for (int k = 0; k < bins; k++)
-                peak = Math.Max(peak, Math.Max(Math.Abs(NumOps.ToDouble(re[0, k, f])), Math.Abs(NumOps.ToDouble(im[0, k, f]))));
+                peak = Math.Max(peak, Math.Max(Math.Abs(real[k * frames + f]), Math.Abs(imaginary[k * frames + f])));
             double floor = 1e-12 * peak;
             for (int k = 0; k < bins; k++)
             {
-                double a = NumOps.ToDouble(re[0, k, f]), b = NumOps.ToDouble(im[0, k, f]);
+                double a = real[k * frames + f], b = imaginary[k * frames + f];
                 if (Math.Abs(a) <= floor) a = 0.0;
                 if (Math.Abs(b) <= floor || k == 0 || 2 * k == _fft) b = 0.0;
-                features[0, k, f] = NumOps.FromDouble(Math.Sqrt(a * a + b * b));
-                features[0, bins + k, f] = NumOps.FromDouble(Math.Atan2(b, a));
+                features[k * frames + f] = Math.Sqrt(a * a + b * b);
+                features[(bins + k) * frames + f] = Math.Atan2(b, a);
             }
         }
-        return features;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(features), new[] { 1, 2 * bins, frames });
     }
 
     /// <summary>The waveform <c>[samples]</c> of features <c>[1, C, T]</c>, a style <c>[1, style]</c> and the F0 contour
@@ -415,9 +419,9 @@ internal sealed class StyleTts2Decoder<T>
     {
         if (width == 0) return contour;
         int t = contour.Length;
-        var kernel = new Tensor<T>(new[] { 1, 1, 1, width });
-        var ops = MathHelper.GetNumericOperations<T>();
-        for (int i = 0; i < width; i++) kernel[0, 0, 0, i] = ops.FromDouble(1.0 / width);
+        var taps = new T[width];
+        taps.AsSpan().Fill(MathHelper.GetNumericOperations<T>().FromDouble(1.0 / width));
+        var kernel = new Tensor<T>(taps, new[] { 1, 1, 1, width });
         var y = _engine.Conv2D(_engine.Reshape(contour, new[] { 1, 1, 1, t }), kernel, new[] { 1, 1 }, new[] { 0, width / 2 }, new[] { 1, 1 });
         return _engine.Reshape(y, new[] { 1, y.Length });
     }

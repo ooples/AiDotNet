@@ -55,13 +55,12 @@ internal sealed class ChatterboxVoiceEncoder<T>
             ? _engine.Reshape(recording, new[] { recording.Length })
             : AudioHelper<T>.ResampleBandLimited(_engine, _engine.Reshape(recording, new[] { recording.Length }),
                 sampleRate, SampleRate);
-        var values = new double[audio.Length];
-        for (int i = 0; i < values.Length; i++) values[i] = NumOps.ToDouble(audio[i]);
+        var values = ConversionsHelper.ToDoubles<T>(audio.ToArray());
         values = TrimSilence(values, topDb: 20);
         // Reflection, including repeated reflection on very short clips, follows librosa;
         // extending a short waveform with zero samples would alter both its mel and frame count.
         var mel = _spectrogram.Forward(new Tensor<T>(new[] { values.Length },
-            new Vector<T>(Array.ConvertAll(values, NumOps.FromDouble))));
+            Vector<T>.Wrap(ConversionsHelper.FromDoubles<T>(values))));
         int frames = mel.Shape[2];
 
         int step = (int)Math.Round((SampleRate / _options.VoiceEncoderPartialRate)
@@ -75,16 +74,18 @@ internal sealed class ChatterboxVoiceEncoder<T>
             partials++;
         int targetFrames = _options.VoiceEncoderPartialFrames + step * (partials - 1);
 
-        var packed = new Tensor<T>(new[]
-            { partials, _options.VoiceEncoderPartialFrames, _options.VoiceEncoderMelChannels });
+        int partialFrames = _options.VoiceEncoderPartialFrames, melChannels = _options.VoiceEncoderMelChannels;
+        var melValues = mel.ToArray();
+        var packedValues = new T[partials * partialFrames * melChannels];
         for (int partial = 0; partial < partials; partial++)
-            for (int frame = 0; frame < _options.VoiceEncoderPartialFrames; frame++)
+            for (int frame = 0; frame < partialFrames; frame++)
             {
                 int source = partial * step + frame;
                 if (source >= frames || source >= targetFrames) continue;
-                for (int channel = 0; channel < _options.VoiceEncoderMelChannels; channel++)
-                    packed[partial, frame, channel] = mel[0, channel, source];
+                for (int channel = 0; channel < melChannels; channel++)
+                    packedValues[(partial * partialFrames + frame) * melChannels + channel] = melValues[channel * frames + source];
             }
+        var packed = new Tensor<T>(packedValues, new[] { partials, partialFrames, melChannels });
 
         var states = _cells.Select(_ => new Tensor<T>(
             new[] { partials, 2 * _options.VoiceEncoderHiddenDim })).ToArray();

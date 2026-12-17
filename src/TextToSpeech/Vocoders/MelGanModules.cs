@@ -13,8 +13,9 @@ internal static class VocoderOps
     {
         if (left == 0 && right == 0) return x;
         int c = x.Shape[1], t = x.Shape[2];
-        var index = new Tensor<int>(new[] { t + left + right });
-        for (int i = 0; i < index.Length; i++) index[i] = DifferentiableMel<T>.Reflect(i - left, t);
+        var positions = new int[t + left + right];
+        for (int i = 0; i < positions.Length; i++) positions[i] = DifferentiableMel<T>.Reflect(i - left, t);
+        var index = new Tensor<int>(positions, new[] { positions.Length });
         var rows = engine.TensorTranspose(engine.Reshape(x, new[] { c, t }));                   // [T, C]
         var padded = engine.TensorIndexSelect(rows, index, 0);
         return engine.Reshape(engine.TensorTranspose(padded), new[] { 1, c, t + left + right });
@@ -41,8 +42,9 @@ internal static class VocoderOps
         var ops = MathHelper.GetNumericOperations<T>();
         int c = x.Shape[1], t = x.Shape[2];
         int outLength = (t + 2 * padding - kernel) / stride + 1;
-        var ones = new Tensor<T>(new[] { c, 1, 1, kernel });
-        for (int i = 0; i < ones.Length; i++) ones[i] = ops.One;
+        var onesValues = new T[c * kernel];
+        onesValues.AsSpan().Fill(ops.One);
+        var ones = new Tensor<T>(onesValues, new[] { c, 1, 1, kernel });
         var padded = engine.Reshape(ZeroPad(engine, x, padding, padding), new[] { 1, c, 1, t + 2 * padding });
         Tensor<T> sums;
         if (c == 1)
@@ -57,13 +59,14 @@ internal static class VocoderOps
                     engine.TensorSlice(ones, new[] { ch, 0, 0, 0 }, new[] { 1, 1, 1, kernel }), new[] { 1, stride }, new[] { 0, 0 }, new[] { 1, 1 });
             sums = engine.TensorConcatenate(parts, 1);
         }
-        var inverse = new Tensor<T>(new[] { 1, 1, 1, outLength });
+        var inverseValues = new double[outLength];
         for (int o = 0; o < outLength; o++)
         {
             int from = o * stride - padding, to = from + kernel;
             int count = Math.Min(to, t) - Math.Max(from, 0);
-            inverse[0, 0, 0, o] = ops.FromDouble(1.0 / Math.Max(count, 1));
+            inverseValues[o] = 1.0 / Math.Max(count, 1);
         }
+        var inverse = new Tensor<T>(ConversionsHelper.FromDoubles<T>(inverseValues), new[] { 1, 1, 1, outLength });
         var mean = engine.TensorMultiply(sums, engine.TensorTile(inverse, new[] { 1, c, 1, 1 }));
         return engine.Reshape(mean, new[] { 1, c, outLength });
     }
