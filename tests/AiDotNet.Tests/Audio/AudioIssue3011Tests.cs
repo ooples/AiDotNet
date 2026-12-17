@@ -1,6 +1,10 @@
 using System;
 using System.Threading.Tasks;
 using AiDotNet.Audio;
+using AiDotNet.Audio.Classification;
+using AiDotNet.Audio.Fingerprinting;
+using AiDotNet.Enums;
+using AiDotNet.NeuralNetworks;
 using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
@@ -66,5 +70,70 @@ public class AudioIssue3011Tests
             Assert.True(Math.Abs(expectedB[j] - both[1, at[j]]) <= 2e-6, $"b[{at[j]}] = {both[1, at[j]]:R}");
         }
         for (int i = 0; i < Samples; i++) Assert.True(Math.Abs(alone[0, i] - both[0, i]) <= 1e-12, $"row 0 [{i}] depends on row 1");
+    }
+
+    // 1 s at 32 kHz: 0.5 sin(2 pi 440 t) + 0.2 sin(2 pi 1234.5 t) + 0.05 ((i * 7919 mod 1000) / 1000 - 0.5).
+    private static Tensor<double> PannsSignal()
+    {
+        var x = new Tensor<double>(new[] { 32000 });
+        for (int i = 0; i < 32000; i++)
+            x[i] = 0.5 * Math.Sin(2 * Math.PI * 440 * i / 32000.0) + 0.2 * Math.Sin(2 * Math.PI * 1234.5 * i / 32000.0)
+                   + 0.05 * ((i * 7919L % 1000) / 1000.0 - 0.5);
+        return x;
+    }
+
+    private static Tensor<double> Preprocess(object model, Tensor<double> audio)
+    {
+        var method = model.GetType().GetMethod("PreprocessAudio",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public)
+            ?? throw new InvalidOperationException("PreprocessAudio not found.");
+        return (Tensor<double>)(method.Invoke(model, new object[] { audio }) ?? throw new InvalidOperationException("null"));
+    }
+
+    // librosa 1.0.1 (F:/refvenv), the torchlibrosa recipe PANNs uses:
+    //   S = np.abs(librosa.stft(x, n_fft=1024, hop_length=320, window='hann', center=True, pad_mode='reflect'))**2
+    //   fb = librosa.filters.mel(sr=32000, n_fft=1024, n_mels=64, fmin=50, fmax=14000)   # Slaney scale and norm
+    //   mel = 10 * np.log10(np.maximum(fb @ S, 1e-10)).T                                   # (101, 64)
+    private static readonly (int Frame, int Bin, double Db)[] LibrosaLogMel =
+    {
+        (50, 4, -26.942711668291956), (50, 5, 13.738624052389), (50, 6, 24.85592391724292),
+        (50, 7, 20.992234434888886), (50, 8, -15.537264839231035), (50, 9, -33.65382639336249),
+        (10, 0, -36.3307885741556), (10, 20, 15.548762124558582), (10, 40, -39.53808152422945),
+        (10, 63, -29.877290018685247), (100, 5, 20.542894916958563), (100, 30, -21.084601538437305),
+    };
+
+    /// <summary>
+    /// Issue #3011 bug 1: PANNs built a generic HTK, unit-area mel filterbank with a -80 dB floor; PANNs' front end is
+    /// torchlibrosa's, i.e. librosa's Slaney filterbank and 10 log10(max(x, 1e-10)) (up to 69 dB off before).
+    /// </summary>
+    [Fact(Timeout = 300000)]
+    public async Task PANNs_LogMel_MatchesLibrosaSlaney()
+    {
+        await Task.Yield();
+        var model = new PANNs<double>(new NeuralNetworkArchitecture<double>(InputType.OneDimensional,
+            NeuralNetworkTaskType.MultiClassClassification, inputSize: 32000, outputSize: 527));
+        var mel = Preprocess(model, PannsSignal());
+
+        Assert.Equal(new[] { 101, 64 }, mel.Shape.ToArray());
+        foreach (var (frame, bin, db) in LibrosaLogMel)
+            Assert.True(Math.Abs(db - mel[frame, bin]) <= 1e-6, $"[{frame}, {bin}] = {mel[frame, bin]:R}, librosa {db:R}");
+    }
+
+    /// <summary>
+    /// Issue #3011 bug 2: PANNsModel reshaped the engine's [batch, mels, frames] output to [batch, 1, frames, mels]
+    /// without permuting it (87 dB from the reference), with the HTK filterbank. It now feeds CNN14 the
+    /// librosa/torchlibrosa log-mel laid out [batch, 1, frames, mels].
+    /// </summary>
+    [Fact(Timeout = 300000)]
+    public async Task PANNsModel_LogMel_IsFramesByMels_AndMatchesLibrosaSlaney()
+    {
+        await Task.Yield();
+        var model = new PANNsModel<double>(new NeuralNetworkArchitecture<double>(InputType.OneDimensional,
+            NeuralNetworkTaskType.MultiClassClassification, inputSize: 32000, outputSize: 527));
+        var mel = Preprocess(model, PannsSignal());
+
+        Assert.Equal(new[] { 1, 1, 101, 64 }, mel.Shape.ToArray());
+        foreach (var (frame, bin, db) in LibrosaLogMel)
+            Assert.True(Math.Abs(db - mel[0, 0, frame, bin]) <= 1e-6, $"[{frame}, {bin}] = {mel[0, 0, frame, bin]:R}, librosa {db:R}");
     }
 }
