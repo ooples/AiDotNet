@@ -433,6 +433,51 @@ public class FewShotHeadTests
         Assert.Null(adapted.ParameterModulationFactors);
     }
 
+    [Fact]
+    [Trait("category", "unit")]
+    public void BayProNet_predicts_with_the_posterior_and_not_its_mean()
+    {
+        // The adapted model averages the predictions of posterior draws theta = mu + sigma eps. The linear model is
+        // linear in theta, so the average equals the prediction at mu + sigma mean(eps), replayed here from the seed.
+        var model = new LinearVectorModel(3);
+        var mean = new Vector<double>(new[] { 0.4, -0.2, 0.7, 0.1 });
+        var logVariance = new Vector<double>(new[] { -1.0, -2.0, -0.5, -3.0 });
+        var adapted = new PosteriorPredictiveModel<double, Matrix<double>, Vector<double>>(model, mean, logVariance, 4, 23, classifier: false);
+        var x = new Matrix<double>(QueryX);
+
+        var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(23);
+        var averaged = new double[4];
+        for (int s = 0; s < 4; s++)
+            for (int i = 0; i < 4; i++)
+            {
+                double u1 = 1.0 - random.NextDouble(), u2 = random.NextDouble();
+                averaged[i] += Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2.0 * Math.PI * u2) / 4;
+            }
+
+        var expectedModel = new LinearVectorModel(3);
+        expectedModel.SetParameters(new Vector<double>(Enumerable.Range(0, 4).Select(i => mean[i] + Math.Exp(0.5 * logVariance[i]) * averaged[i]).ToArray()));
+        var expected = expectedModel.Predict(x).ToArray();
+        var actual = adapted.Predict(x).ToArray();
+        for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], actual[i], 10);
+
+        model.SetParameters(mean);
+        var atMean = model.Predict(x).ToArray();
+        Assert.True(expected.Zip(atMean, (a, b) => Math.Abs(a - b)).Max() > 1e-6, "the posterior spread did not reach the prediction");
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void FewTURE_adapted_evaluation_reads_class_scores_and_class_ids()
+    {
+        // The adapted model returns [queries, classes] scores; evaluation takes the arg-max column's class id, so this
+        // well-separated episode is classified perfectly and its cross-entropy is finite.
+        var learner = new FewTUREAlgorithm<double, Matrix<double>, Tensor<double>>(
+            new FewTUREOptions<double, Matrix<double>, Tensor<double>>(Identity()));
+        var result = learner.AdaptAndEvaluate(Task(Labels));
+        Assert.Equal(1.0, result.QueryAccuracy, 12);
+        Assert.False(double.IsNaN(result.QueryLoss) || double.IsInfinity(result.QueryLoss));
+    }
+
     public static TheoryData<string> HeadAlgorithms() => new() { "MetaBaseline", "LaplacianShot", "TIM", "PTMAP", "FRN" };
 
     private static IMetaLearner<double, Matrix<double>, Tensor<double>> Create(string name) => name switch
