@@ -224,9 +224,16 @@ test.describe('Pro bought online', () => {
     expect((await getSubscription(request, p.stripe!.subscriptionId)).cancel_at).toBe(previous);
     accept = true;
     await openStripe(page, () => cancel.click());
-    // The current provider UI offers cancellation as a link, even when a
-    // later date is scheduled. Stripe owns the final confirmation and write.
-    await page.getByRole('link', { name: /^cancel (subscription|plan)$/i }).click();
+    // Review opens a general portal session (Stripe refuses a cancel flow for a subscription that
+    // already has a cancellation date), so it lands on the portal's Overview. There the plan is a
+    // link under "Active plans", and the cancel control is on that plan's page. Stripe owns the
+    // final confirmation and write.
+    const cancelEntry = page.getByRole('link', { name: /^cancel (subscription|plan)$/i })
+      .or(page.getByRole('button', { name: /^cancel (subscription|plan)$/i }));
+    const plan = page.getByRole('region', { name: /^active plans$/i }).getByRole('link').first();
+    await expect(cancelEntry.or(plan).first()).toBeVisible({ timeout: 30_000 });
+    if (!(await cancelEntry.first().isVisible())) await plan.click();
+    await cancelEntry.first().click();
     await page.getByRole('button', { name: /^cancel (subscription|plan)$/i }).click();
     await expect.poll(async () => {
       const current=await getSubscription(request,p.stripe!.subscriptionId);
