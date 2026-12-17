@@ -28878,3 +28878,5 @@ AiDotNet.Models.Options.TiDEOptions<T>.TemporalDecoderHiddenSize.set -> void
 AiDotNet.Models.Options.TiDEOptions<T>.DropoutRate.get -> double
 AiDotNet.Models.Options.TiDEOptions<T>.DropoutRate.set -> void
 override AiDotNet.Audio.MusicGen.MusicGenModel<T>.EnsureParametersReady() -> void
+override AiDotNet.NeuralNetworks.SyntheticData.TVAEGenerator<T>.CopyGeneratedTrainableTensorsTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+override AiDotNet.NeuralNetworks.SyntheticData.TVAEGenerator<T>.GetExtraTrainableTensors() -> System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
