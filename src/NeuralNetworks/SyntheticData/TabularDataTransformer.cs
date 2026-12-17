@@ -40,6 +40,9 @@ public class TabularDataTransformer<T> : IModelSerializer
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
 
+    /// <summary>The third stored bound of a fitted continuous column is its is-discrete flag (one value per column).</summary>
+    private static bool DiscreteFlagSet(T[] bounds) => !NumOps.Equals(bounds[2], NumOps.Zero);
+
     private readonly int _vgmModes;
     private readonly Random _random;
 
@@ -335,15 +338,13 @@ public class TabularDataTransformer<T> : IModelSerializer
 
         int continuousCount = reader.ReadInt32();
         var fittedDiscrete = new bool?[continuousCount];
-        T zero = NumOps.Zero;
-        var comparer = EqualityComparer<T>.Default;
         for (int i = 0; i < continuousCount; i++)
         {
             var means = Tensor<T>.FromVector(AuxLayerSerialization.ReadElements<T>(reader));
             var stds = Tensor<T>.FromVector(AuxLayerSerialization.ReadElements<T>(reader));
             var weights = Tensor<T>.FromVector(AuxLayerSerialization.ReadElements<T>(reader));
             var bounds = AuxLayerSerialization.ReadElements<T>(reader).ToArray();
-            if (bounds.Length >= 3) fittedDiscrete[i] = !comparer.Equals(bounds[2], zero);
+            if (bounds.Length >= 3) fittedDiscrete[i] = DiscreteFlagSet(bounds);
             _continuousColumnInfos.Add(new VGMColumnInfo(means, stds, weights, fittedDiscrete[i] ?? false, bounds[0], bounds[1]));
         }
 

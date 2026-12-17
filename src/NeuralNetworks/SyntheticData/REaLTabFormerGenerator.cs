@@ -268,23 +268,50 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
         _positionEmbedding = new EmbeddingLayer<T>(_seqLength, _embDim);
     }
 
+    /// <summary>
+    /// The trainable layers this generator owns outside <see cref="NeuralNetworkBase{T}.Layers"/>: embeddings,
+    /// attention projections, feed-forward pairs not held in Layers, and the per-column heads.
+    /// </summary>
+    private IEnumerable<LayerBase<T>> AuxiliaryParameterLayers()
+    {
+        // Independent components (disposal list), not a sequential chain: each embedding reads its own ids.
+        if (_tokenEmbedding is not null) yield return LayerGraphContract.FromExternalInput(_tokenEmbedding);
+        if (_positionEmbedding is not null) yield return LayerGraphContract.FromExternalInput(_positionEmbedding);
+        for (int l = 0; l < _attentionQueryLayers.Count; l++)
+        {
+            yield return _attentionQueryLayers[l];
+            yield return _attentionKeyLayers[l];
+            yield return _attentionValueLayers[l];
+            yield return _attentionOutputLayers[l];
+            if (l < _ffnLayer1s.Count && !ContainsReference(Layers, _ffnLayer1s[l])) yield return _ffnLayer1s[l];
+            if (l < _ffnLayer2s.Count && !ContainsReference(Layers, _ffnLayer2s[l])) yield return _ffnLayer2s[l];
+        }
+
+        foreach (var head in _outputHeads) yield return head;
+    }
+
+    private static bool ContainsReference(IEnumerable<ILayer<T>> layers, ILayer<T> candidate)
+    {
+        foreach (var layer in layers)
+        {
+            if (ReferenceEquals(layer, candidate)) return true;
+        }
+
+        return false;
+    }
+
     /// <summary>Disposes and forgets every auxiliary layer (and dropout block) this generator owns.</summary>
-    /// <remarks>
-    /// The generated parameter plumbing surfaces these fields as trainable layers; this only releases them. The
-    /// feed-forward pairs that also sit in <see cref="NeuralNetworkBase{T}.Layers"/> are left to the base dispose.
-    /// </remarks>
     private void ReleaseAuxiliaryLayers()
     {
-        Release(_tokenEmbedding);
-        Release(_positionEmbedding);
-        ReleaseAll(_attentionQueryLayers);
-        ReleaseAll(_attentionKeyLayers);
-        ReleaseAll(_attentionValueLayers);
-        ReleaseAll(_attentionOutputLayers);
-        ReleaseAll(_ffnLayer1s);
-        ReleaseAll(_ffnLayer2s);
-        ReleaseAll(_ffnDropouts);
-        ReleaseAll(_outputHeads);
+        foreach (var layer in AuxiliaryParameterLayers().ToList())
+        {
+            if (layer is IDisposable disposable) AiDotNet.Helpers.DisposeOnceGuard.TryDispose(disposable);
+        }
+
+        foreach (var dropout in _ffnDropouts)
+        {
+            if (dropout is IDisposable disposable) AiDotNet.Helpers.DisposeOnceGuard.TryDispose(disposable);
+        }
 
         _tokenEmbedding = null;
         _positionEmbedding = null;
@@ -296,22 +323,6 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
         _ffnLayer2s.Clear();
         _ffnDropouts.Clear();
         _outputHeads.Clear();
-    }
-
-    private void ReleaseAll<TLayer>(List<TLayer> layers) where TLayer : LayerBase<T>
-    {
-        foreach (var layer in layers) Release(layer);
-    }
-
-    private void Release(LayerBase<T>? layer)
-    {
-        if (layer is null) return;
-        foreach (var owned in Layers)
-        {
-            if (ReferenceEquals(owned, layer)) return;
-        }
-
-        if (layer is IDisposable disposable) AiDotNet.Helpers.DisposeOnceGuard.TryDispose(disposable);
     }
 
     /// <inheritdoc />
