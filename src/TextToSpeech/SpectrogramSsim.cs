@@ -59,7 +59,6 @@ internal static class SpectrogramSsim
     /// <summary>The <c>n × n</c> symmetric band matrix applying the normalized 1-D Gaussian window with zero padding.</summary>
     private static Tensor<T> Band<T>(int n)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
         int half = WindowSize / 2;
         var weights = new double[WindowSize];
         double total = 0;
@@ -69,10 +68,10 @@ internal static class SpectrogramSsim
             weights[i] = Math.Exp(-offset * offset / (2 * Sigma * Sigma));
             total += weights[i];
         }
-        var band = new Tensor<T>(new[] { n, n });
+        var band = new double[n * n];
         for (int i = 0; i < n; i++)
             for (int j = Math.Max(0, i - half); j <= Math.Min(n - 1, i + half); j++)
-                band[i, j] = ops.FromDouble(weights[j - i + half] / total);
-        return band;
+                band[i * n + j] = weights[j - i + half] / total;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(band), new[] { n, n });
     }
 }

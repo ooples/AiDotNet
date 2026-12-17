@@ -296,13 +296,16 @@ internal sealed class WhisperSpeechEmbeddings<T>
         if (EmbedToHidden is not null) main = EmbedToHidden.Forward(main);
         if (Special is null || ids.All(id => id < Codes)) return main;
         var special = Rows(Special, SpecialCodes, Width, ids.Select(id => id >= Codes ? id - Codes : 0).ToArray());
-        var isSpecial = new Tensor<T>(new[] { ids.Count, 1 });
-        var isMain = new Tensor<T>(new[] { ids.Count, 1 });
+        var specialFlags = new T[ids.Count];
+        var mainFlags = new T[ids.Count];
+        T one = NumOps.One, zero = NumOps.Zero;
         for (int i = 0; i < ids.Count; i++)
         {
-            isSpecial[i, 0] = ids[i] >= Codes ? NumOps.One : NumOps.Zero;
-            isMain[i, 0] = ids[i] >= Codes ? NumOps.Zero : NumOps.One;
+            specialFlags[i] = ids[i] >= Codes ? one : zero;
+            mainFlags[i] = ids[i] >= Codes ? zero : one;
         }
+        var isSpecial = new Tensor<T>(specialFlags, new[] { ids.Count, 1 });
+        var isMain = new Tensor<T>(mainFlags, new[] { ids.Count, 1 });
         var shape = new[] { ids.Count, Width };
         return _engine.TensorAdd(_engine.TensorMultiply(main, _engine.TensorBroadcastTo(isMain, shape)),
             _engine.TensorMultiply(special, _engine.TensorBroadcastTo(isSpecial, shape)));
