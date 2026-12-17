@@ -1,4 +1,4 @@
-using AiDotNet.Attributes;
+﻿using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Models;
 using AiDotNet.Models.Parameters;
@@ -399,10 +399,23 @@ public partial class ExpressionTree<T, TInput, TOutput> : ModelBase<T, TInput, T
             ExpressionNodeType.Add => NumOps.Add(left.Evaluate(input), right.Evaluate(input)),
             ExpressionNodeType.Subtract => NumOps.Subtract(left.Evaluate(input), right.Evaluate(input)),
             ExpressionNodeType.Multiply => NumOps.Multiply(left.Evaluate(input), right.Evaluate(input)),
-            ExpressionNodeType.Divide => NumOps.Divide(left.Evaluate(input), right.Evaluate(input)),
+            ExpressionNodeType.Divide => ProtectedDivide(left.Evaluate(input), right.Evaluate(input)),
             _ => throw new ArgumentException($"Unknown expression node type '{Type}'."),
         };
     }
+
+    /// <summary>
+    /// Koza's protected division as gplearn implements it: <c>a / b</c> when |b| &gt; 0.001, otherwise 1. Genetic
+    /// programming evolves divisions by arbitrary sub-expressions, and an unprotected one turns a model that fits the
+    /// training data into one with poles (NaN or infinite predictions) wherever the denominator crosses zero.
+    /// </summary>
+    private T ProtectedDivide(T numerator, T denominator)
+        => Math.Abs(NumOps.ToDouble(denominator)) > ProtectedDivisionThreshold
+            ? NumOps.Divide(numerator, denominator)
+            : NumOps.One;
+
+    /// <summary>The |denominator| at or below which <see cref="ProtectedDivide"/> returns 1 (gplearn's 0.001).</summary>
+    internal const double ProtectedDivisionThreshold = 0.001;
 
     /// <summary>
     /// Writes this expression tree to a binary stream.

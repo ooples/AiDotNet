@@ -504,64 +504,9 @@ public partial class StepwiseRegression<T> : RegressionBase<T>
     /// <summary>
     /// Evaluates a model directly without using an external evaluator.
     /// </summary>
-    private ModelEvaluationData<T, Matrix<T>, Vector<T>> EvaluateModelDirectly(
+    private static ModelEvaluationData<T, Matrix<T>, Vector<T>> EvaluateModelDirectly(
         IFullModel<T, Matrix<T>, Vector<T>> model,
         Matrix<T> inputs,
         Vector<T> targets)
-    {
-        var predictions = model.Predict(inputs);
-
-        // Calculate error stats using proper input class
-        var errorStats = new ErrorStats<T>(new ErrorStatsInputs<T>
-        {
-            Actual = targets,
-            Predicted = predictions,
-            FeatureCount = inputs.Columns,
-            PredictionType = PredictionType.Regression
-        });
-
-        // Calculate basic stats using proper input class
-        var actualBasicStats = new BasicStats<T>(new BasicStatsInputs<T> { Values = targets });
-        var predictedBasicStats = new BasicStats<T>(new BasicStatsInputs<T> { Values = predictions });
-
-        // Calculate prediction stats using proper input class
-        var predictionStats = new PredictionStats<T>(new PredictionStatsInputs<T>
-        {
-            Actual = targets,
-            Predicted = predictions,
-            NumberOfParameters = inputs.Columns,
-            PredictionType = PredictionType.Regression
-        });
-
-        // Create dataset stats
-        var dataSetStats = new DataSetStats<T, Matrix<T>, Vector<T>>
-        {
-            ErrorStats = errorStats,
-            ActualBasicStats = actualBasicStats,
-            PredictedBasicStats = predictedBasicStats,
-            PredictionStats = predictionStats,
-            Features = inputs,
-            Actual = targets,
-            Predicted = predictions,
-            IsDataProvided = true
-        };
-
-        // Create model stats using proper input class
-        var modelStats = new ModelStats<T, Matrix<T>, Vector<T>>(new ModelStatsInputs<T, Matrix<T>, Vector<T>>
-        {
-            XMatrix = inputs,
-            FeatureCount = inputs.Columns,
-            Actual = targets,
-            Predicted = predictions
-        });
-
-        // Return evaluation data with same data for training/validation/test
-        return new ModelEvaluationData<T, Matrix<T>, Vector<T>>
-        {
-            TrainingSet = dataSetStats,
-            ValidationSet = dataSetStats,
-            TestSet = dataSetStats,
-            ModelStats = modelStats
-        };
-    }
+        => RegressionEvaluation<T>.Evaluate(model.Predict(inputs), inputs, targets);
 }
