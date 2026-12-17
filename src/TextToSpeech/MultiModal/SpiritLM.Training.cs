@@ -320,7 +320,8 @@ public partial class SpiritLM<T>
         var realValues = new T[frames * hop];
         realValues.AsSpan().Fill(Ops.Zero);
         int available = Math.Max(0, Math.Min(realValues.Length, recording.Length - start * hop));
-        if (available > 0) recording.ToArray().AsSpan(start * hop, available).CopyTo(realValues);
+        // Contiguous() is the tensor itself unless it is a view, so only the selected crop is copied.
+        if (available > 0) recording.Contiguous().AsSpan().Slice(start * hop, available).CopyTo(realValues);
         var real = new Tensor<T>(realValues, new[] { frames * hop });
         return (Cut(codes), framePitch is null ? null : Cut(framePitch), frameStyle is null ? null : Cut(frameStyle), real);
     }

@@ -322,8 +322,12 @@ internal sealed class SoundStormCore<T>
             var logProbabilities = _engine.TensorLogSoftmax(logits, axis: -1);
             int width = logits.Shape[1];
             var targetValues = new T[logits.Shape[0] * width];
-            var weight = NumOps.FromDouble(-1.0 / positions.Length);
-            foreach (int t in positions) targetValues[t * width + codes[level, t]] = weight;
+            // No masked position leaves the target zero (a zero loss); converting -1/0 would overflow for decimal.
+            if (positions.Length > 0)
+            {
+                var weight = NumOps.FromDouble(-1.0 / positions.Length);
+                foreach (int t in positions) targetValues[t * width + codes[level, t]] = weight;
+            }
             var target = new Tensor<T>(targetValues, logits._shape);
             return _engine.ReduceSum(_engine.TensorMultiply(logProbabilities, target), new[] { 0, 1 }, keepDims: false);
         };
