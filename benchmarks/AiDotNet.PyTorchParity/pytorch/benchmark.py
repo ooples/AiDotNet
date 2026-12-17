@@ -2055,23 +2055,65 @@ def synthetic_batch(batch_size: int, shape: tuple[int, ...], device: torch.devic
 
 
 class MuonWithAdamW:
-    """torch.optim.Muon (lr 0.02, weight decay 0.01) on every 2-D weight except embeddings, fused AdamW (lr 1e-3,
-    weight decay 0.01) on the rest - the AiDotNet MuonOptimizer row's split."""
+    """torch.optim.Muon and fused AdamW, split and configured as the AiDotNet MuonOptimizer row splits them.
+
+    AiDotNet orthogonalizes every parameter of rank 2 or more (a convolution kernel flattened to [out, in*k*k]) whose
+    sides are both at least 2 and at most 8192, except token embeddings and the output head (the last layer that has
+    parameters), and steps everything else with its auxiliary AdamW at the same learning rate (0.02), the same
+    decoupled weight decay (0.01), betas (0.9, 0.95) and epsilon 1e-7. torch.optim.Muon takes 2-D parameters only, so a higher-rank weight is handed to it
+    as a 2-D view sharing the weight's storage, with its gradient viewed the same way before every step.
+    """
+
+    LEARNING_RATE = 0.02
+    WEIGHT_DECAY = 0.01
+    MAX_ORTHOGONALIZED_DIM = 8192
 
     def __init__(self, model: nn.Module) -> None:
         embeddings = {id(m.weight) for m in model.modules() if isinstance(m, nn.Embedding)}
+        head: set[int] = set()
+        for module in model.modules():
+            own = [p for p in module.parameters(recurse=False) if p.requires_grad]
+            if own:
+                head = {id(p) for p in own}
         params = [p for p in model.parameters() if p.requires_grad]
-        matrices = [p for p in params if p.ndim == 2 and id(p) not in embeddings]
-        rest = [p for p in params if p.ndim != 2 or id(p) in embeddings]
-        self.optimizers = [torch.optim.Muon(matrices, lr=0.02, weight_decay=0.01)] if matrices else []
+
+        def orthogonalized(p: torch.Tensor) -> bool:
+            if p.ndim < 2 or id(p) in embeddings or id(p) in head:
+                return False
+            rows = p.shape[0]
+            cols = p.numel() // rows
+            return rows >= 2 and cols >= 2 and max(rows, cols) <= self.MAX_ORTHOGONALIZED_DIM
+
+        self._views: list[tuple[torch.Tensor, nn.Parameter]] = []
+        muon_params: list[torch.Tensor] = []
+        for p in params:
+            if not orthogonalized(p):
+                continue
+            if p.ndim == 2:
+                muon_params.append(p)
+            else:
+                view = nn.Parameter(p.detach().view(p.shape[0], -1))
+                self._views.append((p, view))
+                muon_params.append(view)
+        rest = [p for p in params if not orthogonalized(p)]
+        # AiDotNet scales the orthogonalized update by 0.2 * sqrt(max(rows, cols)) (Moonlight's RMS matching), which is
+        # torch's "match_rms_adamw"; its auxiliary AdamW uses betas (0.9, 0.95) and epsilon 1e-7.
+        self.optimizers = ([torch.optim.Muon(muon_params, lr=self.LEARNING_RATE, weight_decay=self.WEIGHT_DECAY,
+                                             adjust_lr_fn="match_rms_adamw")]
+                           if muon_params else [])
         if rest:
-            self.optimizers.append(torch.optim.AdamW(rest, lr=1e-3, weight_decay=0.01, fused=True))
+            self.optimizers.append(torch.optim.AdamW(rest, lr=self.LEARNING_RATE, betas=(0.9, 0.95), eps=1e-7,
+                                                     weight_decay=self.WEIGHT_DECAY, fused=True))
 
     def zero_grad(self, set_to_none: bool = True) -> None:
         for optimizer in self.optimizers:
             optimizer.zero_grad(set_to_none=set_to_none)
+        for _, view in self._views:
+            view.grad = None
 
     def step(self) -> None:
+        for weight, view in self._views:
+            view.grad = None if weight.grad is None else weight.grad.reshape(view.shape)
         for optimizer in self.optimizers:
             optimizer.step()
 
@@ -2415,8 +2457,12 @@ def _run(args: argparse.Namespace) -> dict[str, object]:
             else:
                 model = torch.compile(model, **compile_options)
         if dataset is not None:
-            adamw_options = {"fused": True} if args.optimizer_impl == "fused" else {}
-            optimizer = torch.optim.AdamW(model.parameters(), **optimizer_settings, **adamw_options)
+            # The same optimizer construction as synthetic training: --optimizer-impl muon must measure Muon here too.
+            if args.optimizer_impl == "muon":
+                optimizer = MuonWithAdamW(model)
+            else:
+                adamw_options = {"fused": True} if args.optimizer_impl == "fused" else {}
+                optimizer = torch.optim.AdamW(model.parameters(), **optimizer_settings, **adamw_options)
             scale = scale_data.train(model, shape, dataset, device, args.epochs, args.batch_size, args.seed, optimizer,
                                      cuda_graphs, synchronize, begin_step,
                                      lambda: ResourceMonitor(track_gpu=device.type == "cuda",

@@ -1008,8 +1008,9 @@ def parse_arguments(argv=None):
     parser.add_argument("--batch-size", type=int, help="Training batch size for a single explicitly selected model")
     parser.add_argument("--inference-batches", metavar="B1,B2,...",
                         help="Comma-separated inference batch sizes for a single explicitly selected model")
-    parser.add_argument("--aidotnet-optimizer", choices=["adamw", "exactwrite", "muon"], default="adamw",
-                        help="Optimizer of the AiDotNet side (AIDOTNET_PARITY_OPTIMIZER); PyTorch sides keep their configuration's.")
+    parser.add_argument("--aidotnet-optimizer", choices=["adamw", "exactwrite", "muon"], default=None,
+                        help="Optimizer of the AiDotNet side (AIDOTNET_PARITY_OPTIMIZER; adamw when omitted); PyTorch sides "
+                             "keep their configuration's. A resumed run keeps the optimizer it recorded.")
     parser.add_argument("--torch-configurations", nargs="+", choices=list(ARMS),
                         default=[a for a in ARMS if not ARMS[a].get("optional")],
                         help="PyTorch configurations to run (each device runs those that apply to it)")
@@ -1082,13 +1083,20 @@ def main():
     env = os.environ.copy()
     # A CUDA row must not fall back to OpenCL/HIP when CUDA fails to initialise. CPU launches never read this.
     env["AIDOTNET_DIRECTGPU_BACKENDS"] = "cuda"
-    env["AIDOTNET_PARITY_OPTIMIZER"] = args.aidotnet_optimizer
+    env["AIDOTNET_PARITY_OPTIMIZER"] = args.aidotnet_optimizer or "adamw"
     for key in ("AIDOTNET_CPU_THREADS", "AIDOTNET_BLAS_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
         env[key] = str(THREADS)
 
     if args.resume:
         dest = args.resume.resolve()
         info = resume_run(dest, torch.__version__)
+        # The unfinished launches must train with the optimizer the completed ones used, or the summary mixes optimizers
+        # under a protocol that names one.
+        recorded_optimizer = info.get("aidotnetOptimizer", "adamw")
+        if args.aidotnet_optimizer is not None and args.aidotnet_optimizer != recorded_optimizer:
+            parser.error(f"--aidotnet-optimizer {args.aidotnet_optimizer} conflicts with the resumed run's recorded "
+                         f"optimizer {recorded_optimizer}; omit it to resume.")
+        env["AIDOTNET_PARITY_OPTIMIZER"] = recorded_optimizer
         # The run's recorded mode decides, so a classical run resumes without repeating --classical.
         require_cpp_tools(parser, info.get("classical"))
         print(f"Resuming: {dest}", flush=True)
@@ -1130,7 +1138,7 @@ def main():
         info = dict(started=now(), models=args.models, devices=args.devices, launches=launches, smoke=args.smoke, common=common,
                     rowArguments={m: row_arguments(m, args.smoke, args.batch_size, args.inference_batches) for m in args.models},
                     families={m: FAMILIES[m]["family"] for m in args.models if m in FAMILIES},
-                    scale=scale, gpuClockLock=args.gpu_clock_lock, aidotnetOptimizer=args.aidotnet_optimizer,
+                    scale=scale, gpuClockLock=args.gpu_clock_lock, aidotnetOptimizer=args.aidotnet_optimizer or "adamw",
                     threads=THREADS, referenceModels=[m for m in REFERENCE if m in args.models],
                     torchConfigurations={d: arms[d] for d in args.devices},
                     configurationDescriptions={a: ARMS[a]["description"] for a in args.torch_configurations},
@@ -1267,7 +1275,9 @@ def run_models(dest, info, env, allow_battery):
                 dest / "reference-export", env, allow_battery=allow_battery)
         # The reference is PyTorch's AdamW update, so the check runs the AdamW row whatever --aidotnet-optimizer selects:
         # it verifies this build's forward, gradients and update plumbing, which every optimizer row shares.
-        reference_env = {**env, "AIDOTNET_PARITY_OPTIMIZER": "adamw"}
+        # The learning rate is pinned to the exported reference's (export_reference.py: AdamW lr 1e-3) for the same reason:
+        # a tuning override (AIDOTNET_PARITY_LR) applies to the timed launches, which keep the original environment.
+        reference_env = {**env, "AIDOTNET_PARITY_OPTIMIZER": "adamw", "AIDOTNET_PARITY_LR": "0.001"}
         for device in info["devices"]:
             stem = dest / f"reference-{device}"
             if not succeeded(stem):
