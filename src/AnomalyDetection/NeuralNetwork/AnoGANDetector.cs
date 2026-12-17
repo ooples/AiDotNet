@@ -119,11 +119,21 @@ public partial class AnoGANDetector<T> : AnomalyDetectorBase<T>
     /// </param>
     /// <param name="contamination">Expected proportion of anomalies. Default is 0.1 (10%).</param>
     /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
+    /// <param name="discriminationWeight">
+    /// λ of the anomaly score (Schlegl et al. 2017, eq. 4-5): L(z) = (1 - λ) Σ|x - G(z)| + λ Σ|f(x) - f(G(z))|, the
+    /// weight of the discrimination loss against the residual loss. Default is the paper's 0.1. Must be in [0, 1].
+    /// </param>
     public AnoGANDetector(int latentDim = 64, int hiddenDim = 128, int epochs = 100,
         double learningRate = 0.0002, int inferenceSteps = 100,
-        double contamination = 0.1, int randomSeed = 42)
+        double contamination = 0.1, int randomSeed = 42, double discriminationWeight = 0.1)
         : base(contamination, randomSeed)
     {
+        if (double.IsNaN(discriminationWeight) || discriminationWeight < 0 || discriminationWeight > 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(discriminationWeight),
+                "The discrimination weight λ must be in [0, 1]. The paper uses 0.1.");
+        }
+
         if (latentDim < 1)
         {
             throw new ArgumentOutOfRangeException(nameof(latentDim),
@@ -159,7 +169,15 @@ public partial class AnoGANDetector<T> : AnomalyDetectorBase<T>
         _epochs = epochs;
         _learningRate = learningRate;
         _inferenceSteps = inferenceSteps;
+        _discriminationWeight = discriminationWeight;
     }
+
+    /// <summary>
+    /// Gets λ, the weight of the discrimination loss in the anomaly score (1 - λ weights the residual loss).
+    /// </summary>
+    public double DiscriminationWeight => _discriminationWeight;
+
+    private readonly double _discriminationWeight;
 
     /// <inheritdoc/>
     public override void Fit(Matrix<T> X)
@@ -544,25 +562,23 @@ public partial class AnoGANDetector<T> : AnomalyDetectorBase<T>
         return AnomalyTensorOps.MapRowBlocks(x, perRow, block => ScoreBlock(w, block, restarts)).ToVector();
     }
 
-    // Latent search (Schlegl et al. 2017) for one block of normalized query rows from every restart code;
-    // returns, per row, the lowest loss over the restarts and the steps.
+    // Latent search (Schlegl et al. 2017, section 2.2) for one block of normalized query rows from every restart code.
+    // The search descends L(z) = (1 - λ) Σ|x - G(z)| + λ Σ|f(x) - f(G(z))| (eq. 3-4: the L1 residual and
+    // discrimination losses), and the score is A(x) = L(z_Γ), the loss at the code the last step reaches (eq. 5). With
+    // several restart codes the score is the restart whose final code fits best. The search used to descend squared L2
+    // terms weighted 1 and 0.1 and to score with the lowest loss seen at any step.
     private Tensor<T> ScoreBlock(Weights w, Tensor<T> rows, Tensor<T> restarts)
     {
         var engine = Engine;
         int queries = rows.Shape[0];
         int restartCount = restarts.Shape[0];
-        int n = queries * restartCount;
         var x = engine.TensorRepeatInterleave(rows, restartCount, 0);
         var z = engine.TensorTile(restarts, new[] { queries, 1 });
 
-        // Find optimal z per row via gradient descent; the score is the lowest loss seen
-        var bestLoss = Tensor<T>.CreateDefault(new[] { n }, NumOps.MaxValue);
         T zLr = NumOps.FromDouble(0.1);
         T regularization = NumOps.FromDouble(0.001);
-        T featureWeight = NumOps.FromDouble(0.1);
-        T featureGradientWeight = NumOps.FromDouble(0.2);
-        T two = NumOps.FromDouble(2.0);
-        var axis1 = new[] { 1 };
+        T residualWeight = NumOps.FromDouble(1.0 - _discriminationWeight);
+        T discriminationWeight = NumOps.FromDouble(_discriminationWeight);
 
         // Discriminator features of the real input are constant across steps (x is fixed).
         var (_, featReal, _) = Discriminate(w, x);
@@ -573,25 +589,15 @@ public partial class AnoGANDetector<T> : AnomalyDetectorBase<T>
             var (gH1, gH2, xGen) = Generate(w, z);
             var (discH1, featGen, _) = Discriminate(w, xGen);
 
-            // Loss = ||x - xGen||^2 + 0.1 * ||featReal - featGen||^2 (feature matching)
-            var reconLoss = engine.ReduceSum(engine.TensorSquare(engine.TensorSubtract(x, xGen)), axis1, false);
-            var featLoss = engine.ReduceSum(engine.TensorSquare(engine.TensorSubtract(featReal, featGen)), axis1, false);
-            var loss = engine.TensorAdd(reconLoss, engine.TensorMultiplyScalar(featLoss, featureWeight));
-            bestLoss = engine.TensorWhere(engine.TensorLessThan(loss, bestLoss), loss, bestLoss);
-
-            // EXACT analytic gradient of the loss w.r.t. z in ONE backward pass. This replaces
-            // a central finite-difference estimate that ran 2 x latentDim full generator +
-            // discriminator forwards PER step (hundreds of thousands of forwards per scoring
-            // call) — the cause of the >5-minute test-host hang. Same loss, same descent.
-            //
-            // d(reconstruction)/dxGen = 2 (xGen - x); d(0.1 * feature-matching)/dh2 = 0.2 (featGen - featReal),
-            // flowed back through the discriminator's hidden layers to xGen and added.
+            // Subgradient of L in ONE backward pass: d/dxGen of (1 - λ) Σ|xGen - x| is (1 - λ) sign(xGen - x), and the
+            // discrimination term's (λ sign(featGen - featReal)) flows back through the discriminator's hidden
+            // layers to xGen.
             var dxGen = engine.TensorAdd(
-                engine.TensorMultiplyScalar(engine.TensorSubtract(xGen, x), two),
+                engine.TensorMultiplyScalar(engine.TensorSign(engine.TensorSubtract(xGen, x)), residualWeight),
                 DiscriminatorInputGradient(w, discH1, featGen,
-                    engine.TensorMultiplyScalar(engine.TensorSubtract(featGen, featReal), featureGradientWeight)));
+                    engine.TensorMultiplyScalar(engine.TensorSign(engine.TensorSubtract(featGen, featReal)), discriminationWeight)));
 
-            // Backprop dxGen through the generator to obtain dLoss/dz.
+            // Backprop dxGen through the generator to obtain dL/dz.
             var dz = GeneratorInputGradient(w, gH1, gH2, xGen, dxGen);
 
             // Gradient descent on z with L2 regularization.
@@ -599,6 +605,22 @@ public partial class AnoGANDetector<T> : AnomalyDetectorBase<T>
                 engine.TensorAdd(dz, engine.TensorMultiplyScalar(z, regularization)), zLr));
         }
 
-        return engine.TensorAmin(engine.Reshape(bestLoss, new[] { queries, restartCount }), new[] { 1 }, false);
+        // A(x) = L(z_Γ): the loss at the final code.
+        var loss = AnomalyLoss(w, x, z, featReal, residualWeight, discriminationWeight);
+        return engine.TensorAmin(engine.Reshape(loss, new[] { queries, restartCount }), new[] { 1 }, false);
+    }
+
+    // (1 - λ) Σ|x - G(z)| + λ Σ|f(x) - f(G(z))| per row.
+    private Tensor<T> AnomalyLoss(Weights w, Tensor<T> x, Tensor<T> z, Tensor<T> featReal, T residualWeight, T discriminationWeight)
+    {
+        var engine = Engine;
+        var axis1 = new[] { 1 };
+        var (_, _, xGen) = Generate(w, z);
+        var (_, featGen, _) = Discriminate(w, xGen);
+        var residual = engine.ReduceSum(engine.TensorAbs(engine.TensorSubtract(x, xGen)), axis1, false);
+        var discrimination = engine.ReduceSum(engine.TensorAbs(engine.TensorSubtract(featReal, featGen)), axis1, false);
+        return engine.TensorAdd(
+            engine.TensorMultiplyScalar(residual, residualWeight),
+            engine.TensorMultiplyScalar(discrimination, discriminationWeight));
     }
 }

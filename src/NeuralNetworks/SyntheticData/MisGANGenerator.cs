@@ -63,7 +63,7 @@ namespace AiDotNet.NeuralNetworks.SyntheticData;
 ///
 /// Training loop (per batch):
 /// <code>
-/// 1. Generate real masks from data, fake masks from G_m
+/// 1. Real masks are the data's own: m = 1 - isnan(x), the observed data x ⊙ m; fake masks come from G_m
 /// 2. Train D_x: score real masked data high, fake masked data low (+ GP)
 /// 3. Train D_m: score real masks high, fake masks low (+ GP)
 /// 4. Train G_x: make D_x score generated masked data high
@@ -78,7 +78,6 @@ namespace AiDotNet.NeuralNetworks.SyntheticData;
 /// );
 /// var options = new MisGANOptions&lt;double&gt;
 /// {
-///     MissingRate = 0.2,
 ///     Epochs = 300
 /// };
 /// var generator = new MisGANGenerator&lt;double&gt;(architecture, options);
@@ -354,10 +353,16 @@ public partial class MisGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     {
         int epochCount = epochs ?? _options.Epochs;
         _columns = columns.ToList();
+        // Li et al. 2019: the missing entries of the data are the mask, m = 1 - isnan(x), and the data networks
+        // see only the observed part x ⊙ m. The mask was a fresh Bernoulli(1 - MissingRate) draw per row, unrelated
+        // to the data, and the data's NaNs flowed into the transformer and the networks.
+        var (filled, observedColumns) = FillMissingForEncoding(data);
         _transformer = new TabularDataTransformer<T>(_options.VGMModes, _random);
-        _transformer.Fit(data, columns);
+        _transformer.Fit(filled, columns);
         _dataWidth = _transformer.TransformedWidth;
-        var transformedData = _transformer.Transform(data);
+        var observedMask = ExpandMask(observedColumns, columns.Count);
+        var transformedData = Engine.TensorMultiply(
+            Tensor<T>.FromMatrix(_transformer.Transform(filled)), Tensor<T>.FromMatrix(observedMask)).ToMatrix();
 
         // Re-initialize data generator layers with actual data width if not using custom layers
         if (!_usingCustomLayers)
@@ -406,8 +411,8 @@ public partial class MisGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
                     // WGAN: several critic (discriminator) updates per generator update.
                     for (int dStep = 0; dStep < Math.Max(1, _options.DiscriminatorSteps); dStep++)
                     {
-                        TrainDataDiscriminatorStep(transformedData, batchStart, batchEnd);
-                        TrainMaskDiscriminatorStep(transformedData, batchStart, batchEnd);
+                        TrainDataDiscriminatorStep(transformedData, observedMask, batchStart, batchEnd);
+                        TrainMaskDiscriminatorStep(observedMask, batchStart, batchEnd);
                     }
 
                     // Generator updates (data + mask).
@@ -572,7 +577,7 @@ public partial class MisGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     // autodiff backpropagates through the masked-data / mask GANs (Li et al. 2019).
     private const double WGanClip = 0.01;
 
-    private void TrainDataDiscriminatorStep(Matrix<T> transformedData, int batchStart, int batchEnd)
+    private void TrainDataDiscriminatorStep(Matrix<T> transformedData, Matrix<T> observedMask, int batchStart, int batchEnd)
     {
         // D_x discriminates real data under an OBSERVED mask versus generated data
         // under a mask sampled from the mask generator G_m (Li et al. 2019) — this
@@ -584,7 +589,7 @@ public partial class MisGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         for (int i = batchStart; i < batchEnd; i++)
         {
             var realRow = GetRow(transformedData, i);
-            var realMask = CreateRandomMask(_dataWidth, _options.MissingRate);
+            var realMask = GetRow(observedMask, i);
             var dataNoise = VectorToTensor(CreateStandardNormalVector(embed));
             var maskNoise = VectorToTensor(CreateStandardNormalVector(embed));
             // The critic trains on the generated sample as data: the generators run unrecorded (training mode, so their
@@ -605,14 +610,14 @@ public partial class MisGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         }
     }
 
-    private void TrainMaskDiscriminatorStep(Matrix<T> transformedData, int batchStart, int batchEnd)
+    private void TrainMaskDiscriminatorStep(Matrix<T> observedMask, int batchStart, int batchEnd)
     {
         var criticLayers = BuildMaskDiscLayerList();
         int width = _dataWidth;
         int embed = _options.EmbeddingDimension;
         for (int i = batchStart; i < batchEnd; i++)
         {
-            var realMask = CreateRandomMask(_dataWidth, _options.MissingRate);
+            var realMask = GetRow(observedMask, i);
             var noise = VectorToTensor(CreateStandardNormalVector(embed));
             // The generated mask is data to the critic, as in the masked-data critic's step.
             Tensor<T> fakeMask;
@@ -871,7 +876,6 @@ public partial class MisGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
                 ["generator_type"] = "MisGAN",
                 ["embedding_dimension"] = _options.EmbeddingDimension,
                 ["hidden_dimensions"] = _options.HiddenDimensions,
-                ["missing_rate"] = _options.MissingRate,
                 ["gradient_penalty_weight"] = _options.GradientPenaltyWeight,
                 ["is_fitted"] = IsFitted,
                 ["data_width"] = _dataWidth,
@@ -967,16 +971,61 @@ public partial class MisGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         => SeededNoiseTensors.StandardNormalVector<T>(size, _random, guard: BoxMullerGuard.Floored);
 
     /// <summary>
-    /// Creates a random binary mask vector where each element is 1 (observed) with probability (1 - missingRate).
+    /// The data with each missing (NaN) entry replaced by a value drawn uniformly from the observed entries of its
+    /// column, and the [rows, columns] observed mask m = 1 - isnan(x). The replacements only let the transformer fit
+    /// and encode complete rows; the mask zeroes their encodings before any network sees them, and drawing them from
+    /// the observed values keeps each column's fitted marginal that of its observed entries.
     /// </summary>
-    private Vector<T> CreateRandomMask(int width, double missingRate)
+    /// <exception cref="ArgumentException">A column has no observed value.</exception>
+    private (Matrix<T> Filled, Tensor<T> Observed) FillMissingForEncoding(Matrix<T> data)
     {
-        var mask = new Vector<T>(width);
-        for (int j = 0; j < width; j++)
+        var engine = Engine;
+        int rows = data.Rows;
+        var x = Tensor<T>.FromMatrix(data);
+        var missing = engine.TensorWhere(engine.TensorIsNan(x),
+            Tensor<T>.CreateDefault(x.Shape.ToArray(), NumOps.One), Tensor<T>.CreateDefault(x.Shape.ToArray(), NumOps.Zero));
+        var filledColumns = new Tensor<T>[data.Columns];
+        for (int col = 0; col < data.Columns; col++)
         {
-            mask[j] = NumOps.FromDouble(_random.NextDouble() > missingRate ? 1.0 : 0.0);
+            var column = engine.Reshape(engine.TensorNarrow(x, 1, col, 1).Contiguous(), new[] { rows });
+            var columnMissing = engine.Reshape(engine.TensorNarrow(missing, 1, col, 1).Contiguous(), new[] { rows });
+            int[] missingRows = engine.TensorNonzero(columnMissing).ToArray();
+            int[] observedRows = engine.TensorNonzero(SafeNot(columnMissing)).ToArray();
+            if (observedRows.Length == 0)
+                throw new ArgumentException($"Column {col} has no observed value, so MisGAN cannot learn it.", nameof(data));
+
+            var source = new int[rows];
+            for (int r = 0; r < rows; r++) source[r] = r;
+            foreach (int r in missingRows) source[r] = observedRows[_random.Next(observedRows.Length)];
+            filledColumns[col] = engine.Reshape(
+                engine.TensorIndexSelect(column, new Tensor<int>(new[] { rows }, new Vector<int>(source)), 0), new[] { rows, 1 });
         }
-        return mask;
+
+        var filled = data.Columns == 1 ? filledColumns[0] : engine.TensorConcatenate(filledColumns, 1);
+        return (filled.ToMatrix(), SafeNot(missing));
+    }
+
+    private Tensor<T> SafeNot(Tensor<T> mask) => Engine.ScalarMinusTensor(NumOps.One, mask);
+
+    /// <summary>
+    /// Spreads the [rows, columns] observed mask over the transformed layout: every encoded slot of a column (its
+    /// normalized value and mode indicators, or its one-hot) carries the column's mask.
+    /// </summary>
+    private Matrix<T> ExpandMask(Tensor<T> observedColumns, int columnCount)
+    {
+        if (_transformer is null) throw new InvalidOperationException("The transformer is not fitted.");
+        var engine = Engine;
+        int rows = observedColumns.Shape[0];
+        var parts = new Tensor<T>[columnCount];
+        for (int col = 0; col < columnCount; col++)
+        {
+            var info = _transformer.GetTransformInfo(col);
+            parts[col] = engine.TensorBroadcastTo(
+                engine.TensorNarrow(observedColumns, 1, col, 1).Contiguous(), new[] { rows, info.Width });
+        }
+
+        var expanded = columnCount == 1 ? parts[0] : engine.TensorConcatenate(parts, 1);
+        return expanded.Contiguous().ToMatrix();
     }
 
     private Vector<T> ElementwiseMultiply(Vector<T> a, Vector<T> b)

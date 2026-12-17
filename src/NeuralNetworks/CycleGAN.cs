@@ -454,6 +454,14 @@ public partial class CycleGAN<T> : ImageTranslationModelLayoutBase<T>
                     Engine.TensorMultiplyScalar(identity, _identityLambda)));
         }
 
+        // The cycle error at this iteration's weights: the pre-step translations run back through the pre-step
+        // generators, |F(G(a)) - a| + |G(F(b)) - b|, read before the generator step moves either of them. Reading it
+        // after the step mixed pre-step translations with post-step generators.
+        var cycleTensor = Engine.TensorAdd(
+            MeanAbsoluteError(GeneratorBtoA.ForwardForTrainingDetached(fakeBDetached), realA),
+            MeanAbsoluteError(GeneratorAtoB.ForwardForTrainingDetached(fakeADetached), realB));
+        T cycleLoss = cycleTensor.Length > 0 ? cycleTensor[0] : NumOps.Zero;
+
         T generatorLoss;
         if (GeneratorsShareOneOptimizerConfig())
         {
@@ -475,11 +483,6 @@ public partial class CycleGAN<T> : ImageTranslationModelLayoutBase<T>
             });
         }
 
-        // The cycle error at this iteration's weights, from the translations taken before the generators moved.
-        var cycleTensor = Engine.TensorAdd(
-            MeanAbsoluteError(GeneratorBtoA.ForwardForTrainingDetached(fakeBDetached), realA),
-            MeanAbsoluteError(GeneratorAtoB.ForwardForTrainingDetached(fakeADetached), realB));
-        T cycleLoss = cycleTensor.Length > 0 ? cycleTensor[0] : NumOps.Zero;
         return (discriminatorLoss, generatorLoss, cycleLoss);
     }
 

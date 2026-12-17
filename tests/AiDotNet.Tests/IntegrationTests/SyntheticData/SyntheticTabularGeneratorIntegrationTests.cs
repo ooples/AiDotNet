@@ -783,8 +783,7 @@ public class SyntheticTabularGeneratorIntegrationTests
             Seed = Seed,
             EmbeddingDimension = 32,
             HiddenDimensions = [64, 64],
-            BatchSize = 50,
-            MissingRate = 0.1
+            BatchSize = 50
         };
 
         var generator = new MisGANGenerator<double>(arch, options);
@@ -807,8 +806,7 @@ public class SyntheticTabularGeneratorIntegrationTests
             Seed = Seed,
             EmbeddingDimension = 32,
             HiddenDimensions = [64, 64],
-            BatchSize = 50,
-            MissingRate = 0.1
+            BatchSize = 50
         };
 
         var generator = new MisGANGenerator<double>(arch, options);
