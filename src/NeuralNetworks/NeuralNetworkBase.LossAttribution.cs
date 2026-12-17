@@ -148,6 +148,22 @@ public abstract partial class NeuralNetworkBase<T>
         return result;
     }
 
+    /// <summary>
+    /// Snapshots the random progress of the network and every layer (seeded streams, per-step draw counters) and
+    /// returns an action that puts it back, so a caller can replay the same stochastic draws (dropout masks) for
+    /// several forwards, as a finite-difference derivative of a stochastic loss requires.
+    /// </summary>
+    internal Action CaptureRandomProgress()
+    {
+        var layers = AllLayersPreOrder().Select(l => (Layer: l, State: l.CaptureRandomState())).ToList();
+        var modelRandom = _modelRandom is null ? null : AiDotNet.NeuralNetworks.Layers.LayerCloning.CloneRandom(_modelRandom);
+        return () =>
+        {
+            foreach (var (layer, state) in layers) layer.RestoreRandomState(state);
+            _modelRandom = modelRandom is null ? null : AiDotNet.NeuralNetworks.Layers.LayerCloning.CloneRandom(modelRandom);
+        };
+    }
+
     private ExecutionStateSnapshot CaptureExecutionState()
     {
         var layers = AllLayersPreOrder()
