@@ -173,4 +173,52 @@ public class NBEATSInterpretableArchitectureTests
             LookbackWindow = 4, ForecastHorizon = 2, NumStacks = 1, UseInterpretableBasis = true,
         }));
     }
+
+    private static NBEATSModelOptions<double> CheckpointOptions(int harmonics) => new()
+    {
+        LookbackWindow = 8, ForecastHorizon = 4, NumStacks = 2, NumBlocksPerStack = 1, HiddenLayerSize = 8,
+        Epochs = 2, UseInterpretableBasis = true, Harmonics = harmonics,
+    };
+
+    private static (Matrix<double> X, Vector<double> Y) CheckpointSeries()
+    {
+        const int n = 80;
+        var x = new Matrix<double>(n, 1);
+        var y = new Vector<double>(n);
+        for (int t = 0; t < n; t++) { x[t, 0] = t; y[t] = Math.Sin(2 * Math.PI * t / 8.0) + 0.01 * t; }
+        return (x, y);
+    }
+
+    [Fact]
+    public void InterpretableCheckpoint_WithTheSameLayout_RoundTrips()
+    {
+        var (x, y) = CheckpointSeries();
+        var saved = new NBEATSModel<double>(CheckpointOptions(harmonics: 1));
+        saved.Train(x, y);
+        var window = new Vector<double>(Enumerable.Range(70, 8).Select(t => y[t]).ToArray());
+        var expected = saved.Predict(window, 4).ToArray();
+
+        var restored = new NBEATSModel<double>(CheckpointOptions(harmonics: 1));
+        restored.Deserialize(saved.Serialize());
+        Assert.Equal(expected, restored.Predict(window, 4).ToArray());
+    }
+
+    [Fact]
+    public void InterpretableCheckpoint_WithAnotherSeasonalityWidth_IsRejectedWithARetrainMessage()
+    {
+        // The seasonality theta width depends on the basis (harmonics 1 and 2 give 2 and 3 frequencies at H = 4),
+        // as it changed between versions: a checkpoint whose seasonality slots have another width than this model's
+        // cannot be restored, and must be refused instead of leaving those stacks at their initialization.
+        Assert.NotEqual(
+            AiDotNet.TimeSeries.NBEATSBlock<double>.SeasonalityThetaSize(1, 4),
+            AiDotNet.TimeSeries.NBEATSBlock<double>.SeasonalityThetaSize(2, 4));
+        var (x, y) = CheckpointSeries();
+        var saved = new NBEATSModel<double>(CheckpointOptions(harmonics: 1));
+        saved.Train(x, y);
+
+        var ex = Assert.ThrowsAny<Exception>(() => new NBEATSModel<double>(CheckpointOptions(harmonics: 2)).Deserialize(saved.Serialize()));
+        var messages = new System.Text.StringBuilder();
+        for (Exception? e = ex; e is not null; e = e.InnerException) messages.Append(e.Message).Append(' ');
+        Assert.Contains("retrain", messages.ToString(), StringComparison.OrdinalIgnoreCase);
+    }
 }

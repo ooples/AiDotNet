@@ -614,5 +614,9 @@ public class RocketReferenceTests
 
         var ex = Assert.Throws<System.IO.InvalidDataException>(() => holder.Deserialize(legacy));
         Assert.Contains("Refit", ex.Message);
+
+        // The rejected load leaves the instance unfitted: it must refuse to predict rather than answer from its
+        // earlier fit.
+        Assert.Throws<InvalidOperationException>(() => holder.PredictSequences(Rows(x, 60, 5)));
     }
 }

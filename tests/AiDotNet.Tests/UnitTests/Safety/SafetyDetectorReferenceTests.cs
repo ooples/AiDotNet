@@ -474,4 +474,26 @@ public class SafetyDetectorReferenceTests
         Assert.Empty(new NgramCopyrightDetector<double>(new[] { source }, new[] { "A Tale of Two Cities" }, 0.05, 8)
             .EvaluateText(probe));
     }
+
+    [Fact(Timeout = 120000)]
+    public async Task WatermarkDeepfake_NaNAfterTheFirstSample_IsRejected()
+    {
+        await Task.Yield();
+        // 16,000 zero samples with NaN at index 1: the peak scan returns 0 for this input, so a peak-only check
+        // took it for digital silence. Every sample is validated, wherever the NaN sits.
+        var detector = new WatermarkDeepfakeDetector<double>();
+        foreach (int at in new[] { 0, 1, 8000, 15999 })
+        {
+            var audio = new Vector<double>(16000);
+            audio[at] = double.NaN;
+            Assert.Throws<ArgumentException>(() => detector.EvaluateAudio(audio, 16000));
+        }
+
+        var infinite = new Vector<double>(16000);
+        infinite[1] = double.PositiveInfinity;
+        Assert.Throws<ArgumentException>(() => detector.EvaluateAudio(infinite, 16000));
+
+        // Finite digital silence is still accepted and carries no findings.
+        Assert.Empty(detector.EvaluateAudio(new Vector<double>(16000), 16000));
+    }
 }

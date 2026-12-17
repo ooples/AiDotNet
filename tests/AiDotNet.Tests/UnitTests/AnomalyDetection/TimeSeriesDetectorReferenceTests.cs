@@ -312,4 +312,30 @@ public class TimeSeriesDetectorReferenceTests
 
         private double[] Doubles(string property) => _e.GetProperty(property).EnumerateArray().Select(v => v.GetDouble()).ToArray();
     }
+
+    [Fact]
+    public void MovingAverage_ScoresPerCall_ACallWithAtMostWindowSizeRowsScoresZero()
+    {
+        // Scoring is per call: a call's windows come from its own rows only, so a call with at most windowSize rows
+        // has no point with a full history and scores every row 0, even a huge spike.
+        const int window = 20;
+        var series = new Matrix<double>(200, 1);
+        for (int t = 0; t < 200; t++) series[t, 0] = Math.Sin(2 * Math.PI * t / 25.0);
+        var detector = new MovingAverageDetector<double>(windowSize: window, stdThreshold: 3);
+        detector.Fit(series);
+
+        foreach (int rows in new[] { 2, 5, window })
+        {
+            var chunk = new Matrix<double>(rows, 1);
+            for (int t = 0; t < rows; t++) chunk[t, 0] = series[t, 0];
+            chunk[rows - 1, 0] = 1e6;
+            Assert.All(detector.ScoreAnomalies(chunk).ToArray(), score => Assert.Equal(0.0, score));
+        }
+
+        // One more row gives the last point a full window, and the spike scores.
+        var longer = new Matrix<double>(window + 1, 1);
+        for (int t = 0; t <= window; t++) longer[t, 0] = series[t, 0];
+        longer[window, 0] = 1e6;
+        Assert.True(detector.ScoreAnomalies(longer)[window] > 3);
+    }
 }

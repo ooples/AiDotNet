@@ -95,4 +95,36 @@ public class TftParameterRoundTripTests
         for (Exception? e = ex; e is not null; e = e.InnerException) messages.Append(e.Message).Append(' ');
         Assert.Contains(missing, messages.ToString());
     }
+
+    [Fact]
+    public void Checkpoint_WithMoreLayersThanTheModel_IsRejectedNamingTheExtraSlot()
+    {
+        // A 3-layer checkpoint loaded into a 2-layer model: every live slot has a saved match, but the saved third
+        // layer has no place here. It must not be dropped silently; the load is refused naming its slots.
+        TemporalFusionTransformerOptions<double> Options(int layers) => new()
+        {
+            LookbackWindow = 10, HiddenSize = 8, NumAttentionHeads = 2, ForecastHorizon = 2, Epochs = 1,
+            UseEarlyStopping = false, Seed = 6, NumLayers = layers,
+        };
+        int n = 40;
+        var x = new Matrix<double>(n, 1);
+        var y = new Vector<double>(n);
+        for (int i = 0; i < n; i++) { x[i, 0] = i; y[i] = Math.Sin(i * 0.3); }
+        var threeLayers = new TemporalFusionTransformer<double>(Options(3));
+        threeLayers.Train(x, y);
+        var twoLayers = new TemporalFusionTransformer<double>(Options(2));
+
+        var liveIds = ((AiDotNet.Models.Parameters.IParameterManifestProvider)twoLayers).ParameterLayout.Slots
+            .Select(slot => slot.StableId).ToList();
+        var extra = ((AiDotNet.Models.Parameters.IParameterManifestProvider)threeLayers).ParameterLayout.Slots
+            .Where(slot => slot.ParameterCount > 0 && !liveIds.Contains(slot.StableId))
+            .Select(slot => slot.StableId)
+            .ToList();
+        Assert.NotEmpty(extra);
+
+        var ex = Assert.ThrowsAny<Exception>(() => twoLayers.Deserialize(threeLayers.Serialize()));
+        var messages = new System.Text.StringBuilder();
+        for (Exception? e = ex; e is not null; e = e.InnerException) messages.Append(e.Message).Append(' ');
+        Assert.Contains(extra[0], messages.ToString());
+    }
 }
