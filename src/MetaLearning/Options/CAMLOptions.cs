@@ -85,11 +85,6 @@ public class CAMLOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOptions
     /// <value>Default is 128.</value>
     public int ContextDimension { get; set; } = 128;
 
-    /// <summary>
-    /// Gets or sets whether to freeze the backbone during meta-training.
-    /// </summary>
-    /// <value>Default is true (recommended for pretrained backbones).</value>
-    public bool FreezeBackbone { get; set; } = true;
     #endregion
 
     #region Constructors
@@ -110,7 +105,7 @@ public class CAMLOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOptions
         GradientClipThreshold = GradientClipThreshold, RandomSeed = RandomSeed, EvaluationTasks = EvaluationTasks,
         EvaluationFrequency = EvaluationFrequency, EnableCheckpointing = EnableCheckpointing,
         CheckpointFrequency = CheckpointFrequency, UseFirstOrder = UseFirstOrder,
-        ContextDimension = ContextDimension, FreezeBackbone = FreezeBackbone
+        ContextDimension = ContextDimension
     };
     #endregion
 }
