@@ -504,7 +504,8 @@ public partial class MelSpectrogram<T>
                 row[f] = Math.Max(0.0, Math.Min(rising, falling));
             }
 
-            // Normalize each filter to unit area (Slaney-style); filters summing to at most 1e-8 stay unnormalized.
+            // Normalize each filter to unit sum over its FFT bins (not librosa's Slaney area 2 / (right - left), which
+            // differs by about sampleRate / nFft); filters summing to at most 1e-8 stay unnormalized.
             double sum = 0;
             for (int f = 0; f < numFreqs; f++) sum += row[f];
             if (sum > 1e-8)
