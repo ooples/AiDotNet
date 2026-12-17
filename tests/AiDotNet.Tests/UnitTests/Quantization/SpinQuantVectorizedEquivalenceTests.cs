@@ -40,9 +40,28 @@ public class SpinQuantVectorizedEquivalenceTests
     {
         // The weights sit midway between quantization levels of the scale they produce, so float rounding cannot flip a level.
         var weights = new[] { 0.9, -0.31, 0.47, -0.66, 0.12, 0.58 };
+        // A non-identity orthogonal block: Givens rotations (c = 0.6, s = 0.8) on axes (0, 1) and (3, 4). The reference
+        // error is 0.0043172; skipping the rotation would give 0.0090735 and applying its transpose 0.0117245.
         var rotation = new double[Size * Size];
         for (int i = 0; i < Size; i++) rotation[i * Size + i] = 1.0;
+        rotation[0 * Size + 0] = 0.6; rotation[0 * Size + 1] = -0.8;
+        rotation[1 * Size + 0] = 0.8; rotation[1 * Size + 1] = 0.6;
+        rotation[3 * Size + 3] = 0.6; rotation[3 * Size + 4] = 0.8;
+        rotation[4 * Size + 3] = -0.8; rotation[4 * Size + 4] = 0.6;
         return (weights, rotation);
+    }
+
+    [Fact]
+    public void RotatedRoundTripError_SubnormalWeights_DoesNotThrow()
+    {
+        // max|w| / qMax underflows to zero here; the scale falls back to one, so the weights round to zero and the
+        // error is their own (vanishing) squared norm instead of a zero-scale division.
+        var weights = new double[Size];
+        weights[2] = double.Epsilon;
+        var rotation = new double[Size * Size];
+        for (int i = 0; i < Size; i++) rotation[i * Size + i] = 1.0;
+        double actual = Error<double>(weights, rotation, v => v);
+        Assert.Equal(0.0, actual);
     }
 
     private static double Error<T>(double[] weights, double[] rotation, Func<double, T> convert)
@@ -58,11 +77,16 @@ public class SpinQuantVectorizedEquivalenceTests
         var method = typeof(SpinQuantQuantizer<T, T[], T[]>).GetMethod(
             "ComputeQuantizationError", BindingFlags.NonPublic | BindingFlags.Instance);
         Assert.NotNull(method);
+        var rotationMatrix = new Matrix<T>(Size, Size);
+        for (int i = 0; i < Size; i++)
+        {
+            for (int j = 0; j < Size; j++) rotationMatrix[i, j] = convert(rotation[i * Size + j]);
+        }
+
         var result = method?.Invoke(quantizer, new object?[]
         {
             new Vector<T>(Array.ConvertAll(weights, v => convert(v))),
-            Array.ConvertAll(rotation, v => convert(v)),
-            Size,
+            rotationMatrix,
             convert(7.0)
         });
         return Convert.ToDouble(result);

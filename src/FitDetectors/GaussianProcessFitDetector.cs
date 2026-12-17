@@ -454,6 +454,19 @@ public partial class GaussianProcessFitDetector<T, TInput, TOutput> : FitDetecto
         return K;
     }
 
+    // K + noise·I in place: only the min(rows, columns) diagonal entries change, so the cost stays linear in that
+    // length rather than allocating and adding a full noise matrix.
+    [AiDotNet.Attributes.ScalarKernel("Diagonal-only update: one add per diagonal entry of the kernel matrix, strided by columns + 1.")]
+    private Matrix<T> AddToDiagonal(Matrix<T> kernel, double noise)
+    {
+        var values = kernel.AsWritableSpan();
+        T noiseValue = NumOps.FromDouble(noise);
+        int stride = kernel.Columns + 1;
+        int count = Math.Min(kernel.Rows, kernel.Columns);
+        for (int i = 0; i < count; i++) values[i * stride] = NumOps.Add(values[i * stride], noiseValue);
+        return kernel;
+    }
+
     /// <summary>
     /// Calculates the RBF (Radial Basis Function) kernel between two points.
     /// </summary>
@@ -485,17 +498,6 @@ public partial class GaussianProcessFitDetector<T, TInput, TOutput> : FitDetecto
     /// </list>
     /// </para>
     /// </remarks>
-    // K + noise·I, as one matrix add.
-    private Matrix<T> AddToDiagonal(Matrix<T> kernel, double noise)
-    {
-        var noiseMatrix = new Matrix<T>(kernel.Rows, kernel.Columns);
-        var values = noiseMatrix.AsWritableSpan();
-        values.Fill(NumOps.Zero);
-        T noiseValue = NumOps.FromDouble(noise);
-        for (int i = 0; i < Math.Min(kernel.Rows, kernel.Columns); i++) values[i * kernel.Columns + i] = noiseValue;
-        return AiDotNetEngine.Current.MatrixAdd(kernel, noiseMatrix);
-    }
-
     private T CalculateRBFKernel(Vector<T> x1, Vector<T> x2)
     {
         // RBF Kernel

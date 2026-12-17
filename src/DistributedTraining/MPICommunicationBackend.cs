@@ -220,6 +220,7 @@ public class MPICommunicationBackend<T> : CommunicationBackendBase<T>
 
                     // Copy result back to data
                     result.AsSpan(0, data.Length).CopyTo(data.AsWritableSpan());
+                    data.NotifyWrittenThroughLease();
                 }
             }
             else

@@ -66,6 +66,21 @@ public class DistributedVectorMathTests
         Assert.Equal(8.0, destination[1]);
     }
 
+    [Fact]
+    public void CopyInto_RunsTheWriteNotificationAfterTheCopy()
+    {
+        // Taking the writable span notifies before the write; the indexer notified after it. CopyInto must also
+        // notify after the copy, so a reader cannot cache the old values under the new state.
+        var destination = new Vector<double>(3);
+        double seenAtLastNotification = double.NaN;
+        destination.SetWriteObserver(() => seenAtLastNotification = destination.AsSpan()[2]);
+
+        DistributedVectorMath.CopyInto(destination, new Vector<double>(new[] { 1.0, 2.0, 3.0 }));
+
+        Assert.Equal(3.0, seenAtLastNotification);
+        Assert.Equal(3.0, destination[2]);
+    }
+
     // The fold the backends used per element: start from rank 0, combine ranks in order; Average divides at the end.
     private static double[] Fold(double[][] ranks, ReductionOperation operation)
     {

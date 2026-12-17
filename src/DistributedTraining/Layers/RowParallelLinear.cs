@@ -132,15 +132,25 @@ public sealed partial class RowParallelLinear<T> : LayerBase<T>, IShapeContract
     public void SetFromFullWeights(Tensor<T> fullWeight, Tensor<T> fullBias)
     {
         // Each output row contributes this rank's contiguous input-column block.
+        TensorParallelGuards.RequireShape(fullWeight, nameof(fullWeight), _outputSize, _fullInputSize);
+        TensorParallelGuards.RequireShape(fullBias, nameof(fullBias), _outputSize);
         int start = ShardStart();
-        var full = fullWeight.ToArray();
-        int fullInput = fullWeight.Shape[1];
-        var shard = _weightShard.AsWritableSpan();
-        for (int o = 0; o < _outputSize; o++)
-            full.AsSpan(o * fullInput + start, _localInputSize).CopyTo(shard.Slice(o * _localInputSize, _localInputSize));
-        fullBias.ToArray().AsSpan(0, _outputSize).CopyTo(_bias.AsWritableSpan());
-        Engine.InvalidatePersistentTensor(_weightShard);
-        Engine.InvalidatePersistentTensor(_bias);
+        try
+        {
+            var full = TensorParallelGuards.LogicalValues(fullWeight);
+            var shard = _weightShard.AsWritableSpan();
+            for (int o = 0; o < _outputSize; o++)
+                full.Slice(o * _fullInputSize + start, _localInputSize).CopyTo(shard.Slice(o * _localInputSize, _localInputSize));
+            TensorParallelGuards.LogicalValues(fullBias).Slice(0, _outputSize).CopyTo(_bias.AsWritableSpan());
+        }
+        finally
+        {
+            // Span writes do not bump Version; signal the change once per tensor, even after a partial copy.
+            _weightShard.IncrementVersion();
+            _bias.IncrementVersion();
+            Engine.InvalidatePersistentTensor(_weightShard);
+            Engine.InvalidatePersistentTensor(_bias);
+        }
     }
 
     /// <inheritdoc />

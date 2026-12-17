@@ -599,6 +599,9 @@ public class NCCLCommunicationBackend<T> : CommunicationBackendBase<T>
         }
 
         dataArray.AsSpan(0, count).CopyTo(data.AsWritableSpan());
+        // A span write bypasses the vector's write notification (the indexer ran it per element): run it once so
+        // cached device copies of data's storage, including a wrapped external array, are invalidated.
+        data.NotifyWrittenThroughLease();
     }
 
     /// <inheritdoc/>
@@ -1072,6 +1075,8 @@ public class NCCLCommunicationBackend<T> : CommunicationBackendBase<T>
         }
 
         dataArray.AsSpan().CopyTo(data.AsWritableSpan());
+        // As in the NCCL path: notify once after the span write so cached device copies are invalidated.
+        data.NotifyWrittenThroughLease();
     }
 
     private Vector<T> PerformTcpAllGather(Vector<T> sendData)

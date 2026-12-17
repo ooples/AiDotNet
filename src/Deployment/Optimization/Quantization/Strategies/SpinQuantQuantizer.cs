@@ -278,17 +278,39 @@ public class SpinQuantQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOut
         var plus = Engine.Add(rotationVector, eps).AsSpan();
         var minus = Engine.Subtract(rotationVector, eps).AsSpan();
 
-        var perturbed = rotationValues.ToArray();
-        var errorPlus = new T[perturbed.Length];
-        var errorMinus = new T[perturbed.Length];
-        for (int k = 0; k < perturbed.Length; k++)
+        // The error only reads the leading n x n block of the rotation (n = block length <= size). Build that block
+        // once and perturb/restore its entries in place; an entry outside it cannot change the error, so its two
+        // evaluations are equal and its gradient is zero.
+        int n = weightBlock.Length;
+        var working = new Matrix<T>(n, n);
+        var cells = working.AsWritableSpan();
+        for (int r = 0; r < n; r++)
         {
-            T original = perturbed[k];
-            perturbed[k] = plus[k];
-            errorPlus[k] = ComputeQuantizationError(weightBlock, perturbed, size, qMax);
-            perturbed[k] = minus[k];
-            errorMinus[k] = ComputeQuantizationError(weightBlock, perturbed, size, qMax);
-            perturbed[k] = original;
+            rotationValues.Slice(r * size, n).CopyTo(cells.Slice(r * n, n));
+        }
+
+        T baseError = ComputeQuantizationError(weightBlock, working, qMax);
+        var errorPlus = new T[rotationValues.Length];
+        var errorMinus = new T[rotationValues.Length];
+        for (int k = 0; k < rotationValues.Length; k++)
+        {
+            int row = k / size, column = k % size;
+            if (row >= n || column >= n)
+            {
+                errorPlus[k] = baseError;
+                errorMinus[k] = baseError;
+                continue;
+            }
+
+            // The writable span is taken again for every write: taking it marks the matrix's host data dirty, so an
+            // engine that cached a device copy of the working matrix re-uploads it before the next evaluation.
+            int cell = row * n + column;
+            T original = cells[cell];
+            working.AsWritableSpan()[cell] = plus[k];
+            errorPlus[k] = ComputeQuantizationError(weightBlock, working, qMax);
+            working.AsWritableSpan()[cell] = minus[k];
+            errorMinus[k] = ComputeQuantizationError(weightBlock, working, qMax);
+            working.AsWritableSpan()[cell] = original;
         }
 
         // gradient = (error+ − error−) / (2·eps)
@@ -297,26 +319,11 @@ public class SpinQuantQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOut
         return FromRowMajor(gradient.AsSpan().ToArray(), size);
     }
 
-    private T ComputeQuantizationError(Vector<T> weights, T[] rotation, int size, T qMax)
+    // rotation is the n x n block that multiplies the n weights (rotated = R·w).
+    private T ComputeQuantizationError(Vector<T> weights, Matrix<T> rotation, T qMax)
     {
-        int n = weights.Length;
-
-        // Rotated weights: rotated_i = Σ_j R[min(i, size−1), min(j, size−1)]·w_j, as one matrix-vector product.
-        var effective = new T[n * n];
-        for (int i = 0; i < n; i++)
-        {
-            int ri = Math.Min(i, size - 1);
-            for (int j = 0; j < n; j++)
-            {
-                effective[i * n + j] = rotation[ri * size + Math.Min(j, size - 1)];
-            }
-        }
-
-        var rotated = Engine.MatrixVectorMultiply(FromRowMajor(effective, n), weights);
-        T maxAbs = MaxAbs(rotated);
-        T scale = NumOps.Compare(maxAbs, NumOps.Zero) > 0
-            ? NumOps.Divide(maxAbs, qMax)
-            : NumOps.One;
+        var rotated = Engine.MatrixVectorMultiply(rotation, weights);
+        T scale = SymmetricScale(MaxAbs(rotated), qMax);
 
         // Symmetric round-trip and the squared error, summed by the engine.
         var quantized = Engine.Clamp(Engine.Round(Engine.Divide(rotated, scale)), NumOps.Negate(qMax), qMax);
@@ -384,16 +391,21 @@ public class SpinQuantQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOut
         T qMax = NumOps.FromDouble((1L << (config.EffectiveBitWidth - 1)) - 1);
         T qMin = NumOps.Negate(qMax);
 
-        T maxAbs = MaxAbs(parameters);
-        T scale = NumOps.Compare(maxAbs, NumOps.Zero) > 0
-            ? NumOps.Divide(maxAbs, qMax)
-            : NumOps.One;
+        T scale = SymmetricScale(MaxAbs(parameters), qMax);
 
         _scaleFactors["global"] = scale;
 
         // clamp(round(x / scale), −qMax, qMax) · scale for every element.
         var quantized = Engine.Clamp(Engine.Round(Engine.Divide(parameters, scale)), qMin, qMax);
         return Engine.Multiply(quantized, scale);
+    }
+
+    // maxAbs / qMax, or one when that is not positive: an all-zero input, or a subnormal maxAbs whose quotient
+    // underflows to zero. Dividing by a zero scale would throw on the engine path; with one, tiny values round to zero.
+    private static T SymmetricScale(T maxAbs, T qMax)
+    {
+        T scale = NumOps.Compare(maxAbs, NumOps.Zero) > 0 ? NumOps.Divide(maxAbs, qMax) : NumOps.Zero;
+        return NumOps.Compare(scale, NumOps.Zero) > 0 ? scale : NumOps.One;
     }
 
     // The largest |x|: located in double (order-preserving), then taken in T. Zero for an empty or all-zero vector.

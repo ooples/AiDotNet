@@ -150,11 +150,23 @@ public sealed partial class ColumnParallelLinear<T> : LayerBase<T>, IShapeContra
     public void SetFromFullWeights(Tensor<T> fullWeight, Tensor<T> fullBias)
     {
         // This rank's output rows are one contiguous block of the row-major [fullOut, in] weight.
+        TensorParallelGuards.RequireShape(fullWeight, nameof(fullWeight), _fullOutputSize, _inputSize);
+        TensorParallelGuards.RequireShape(fullBias, nameof(fullBias), _fullOutputSize);
         int start = ShardStart();
-        fullWeight.ToArray().AsSpan(start * _inputSize, _localOutputSize * _inputSize).CopyTo(_weightShard.AsWritableSpan());
-        fullBias.ToArray().AsSpan(start, _localOutputSize).CopyTo(_biasShard.AsWritableSpan());
-        Engine.InvalidatePersistentTensor(_weightShard);
-        Engine.InvalidatePersistentTensor(_biasShard);
+        try
+        {
+            TensorParallelGuards.LogicalValues(fullWeight).Slice(start * _inputSize, _localOutputSize * _inputSize)
+                .CopyTo(_weightShard.AsWritableSpan());
+            TensorParallelGuards.LogicalValues(fullBias).Slice(start, _localOutputSize).CopyTo(_biasShard.AsWritableSpan());
+        }
+        finally
+        {
+            // Span writes do not bump Version; signal the change once per tensor, even after a partial copy.
+            _weightShard.IncrementVersion();
+            _biasShard.IncrementVersion();
+            Engine.InvalidatePersistentTensor(_weightShard);
+            Engine.InvalidatePersistentTensor(_biasShard);
+        }
     }
 
     // Tape-native layer: the collected trainable shards (GetTrainableParameters) are updated by the

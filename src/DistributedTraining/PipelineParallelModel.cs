@@ -772,6 +772,7 @@ public partial class PipelineParallelModel<T, TInput, TOutput> : ShardedModelBas
         if (accumulatedGradients is not null)
         {
             DistributedVectorMath.DivideInPlace<T>(accumulatedGradients.AsWritableSpan(), _microBatchCount);
+            accumulatedGradients.NotifyWrittenThroughLease();
 
             // ZeRO Stage-2 offload for the accumulated gradient — bring the
             // micro-batch-averaged grads to CPU and drop the GPU cache

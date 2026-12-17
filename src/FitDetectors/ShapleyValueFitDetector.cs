@@ -185,6 +185,8 @@ public class ShapleyValueFitDetector<T, TInput, TOutput> : FitDetectorBase<T, TI
     /// Higher Shapley values mean more important features.
     /// </para>
     /// </remarks>
+    [AiDotNet.Attributes.ScalarKernel("Monte Carlo sampling: each sample scores the model on two random feature subsets, one scalar "
+        + "metric per evaluation; the per-feature mean is one engine sum and one scalar divide.")]
     private Dictionary<string, T> CalculateShapleyValues(ModelEvaluationData<T, TInput, TOutput> evaluationData, List<string> features)
     {
         var shapleyValues = new Dictionary<string, T>();

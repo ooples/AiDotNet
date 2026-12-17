@@ -661,15 +661,18 @@ public partial class PagedCachedMultiHeadAttention<T> : LayerBase<T>, IContextAw
         // Batched output projection (one Engine GEMM) + bias + activation.
         var attn2D = new Tensor<T>(attnData, new[] { rows, projDim });
         var o2D = Engine.TensorMatMul(attn2D, (_woTensor ?? throw new InvalidOperationException("_woTensor is null where it is required."))); // [rows, embDim]
-        var activated = BiasActivate(o2D.AsSpan(), rows, activation);
+        var projected = o2D.AsSpan();
         var output = new Tensor<T>([batchSize, seqLen, embDim]);
         var outputValues = output.AsWritableSpan();
         for (int b = 0; b < batchSize; b++)
         {
-            // Only the row's valid tokens are written; the padded tail stays zero.
+            // Only the row's valid tokens are activated and written, in token order: a stateful activation (one
+            // that draws random numbers per call, for example) must not see the padded tail. That tail stays zero.
             int rowLen = rowLengths is not null ? rowLengths[b] : seqLen;
+            if (rowLen <= 0) continue;
             int rowBase = b * seqLen * embDim;
-            activated.AsSpan(rowBase, rowLen * embDim).CopyTo(outputValues.Slice(rowBase, rowLen * embDim));
+            BiasActivate(projected.Slice(rowBase, rowLen * embDim), rowLen, activation)
+                .CopyTo(outputValues.Slice(rowBase, rowLen * embDim));
         }
 
         return output;

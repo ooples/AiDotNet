@@ -134,9 +134,10 @@ public sealed partial class TensorParallelTransformerBlock<T> : LayerBase<T>, IS
 
     private Tensor<T> AddResidual(Tensor<T> a, Tensor<T> b)
     {
-        // Element-wise a + b as one engine add over the flat values, in a's shape.
-        var sum = Engine.Add(new Vector<T>(a.ToArray()), new Vector<T>(b.ToArray()));
-        return new Tensor<T>(sum.AsSpan().ToArray(), a.Shape.ToArray());
+        // Element-wise a + b in a's shape, as one tensor add without copying either operand. b is viewed in a's
+        // shape first when its shape differs (the sub-blocks produce the same element count), as the flat add did.
+        var addend = b.Shape == a.Shape ? b : b.Reshape(a.Shape.ToArray());
+        return Engine.TensorAdd(a, addend);
     }
 
     /// <inheritdoc />

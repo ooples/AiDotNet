@@ -54,6 +54,10 @@ internal static class DistributedVectorMath
     /// <summary>
     /// Copies the first <c>destination.Length</c> values of <paramref name="source"/> into <paramref name="destination"/>.
     /// </summary>
+    /// <remarks>The span write bypasses the vector's write notification, so it is run once afterwards.</remarks>
     public static void CopyInto<T>(Vector<T> destination, Vector<T> source)
-        => source.AsSpan().Slice(0, destination.Length).CopyTo(destination.AsWritableSpan());
+    {
+        source.AsSpan().Slice(0, destination.Length).CopyTo(destination.AsWritableSpan());
+        destination.NotifyWrittenThroughLease();
+    }
 }

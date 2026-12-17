@@ -94,5 +94,25 @@ namespace AiDotNetTests.UnitTests.FitDetectors
 
             return 1.0 - Math.Sqrt(squared / bins);
         }
+
+        [Fact]
+        public void GaussianProcess_AddToDiagonal_UpdatesOnlyTheDiagonalInPlace()
+        {
+            var detector = new GaussianProcessFitDetector<double, Matrix<double>, Vector<double>>();
+            var method = detector.GetType().GetMethod(
+                "AddToDiagonal", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            Assert.NotNull(method);
+
+            var kernel = new Matrix<double>(3, 2);
+            for (int i = 0; i < 3; i++)
+                for (int j = 0; j < 2; j++) kernel[i, j] = 10 * i + j;
+
+            var result = method?.Invoke(detector, new object[] { kernel, 0.5 });
+
+            Assert.Same(kernel, result);
+            for (int i = 0; i < 3; i++)
+                for (int j = 0; j < 2; j++)
+                    Assert.Equal(10 * i + j + (i == j ? 0.5 : 0.0), kernel[i, j]);
+        }
     }
 }

@@ -1130,6 +1130,7 @@ public class GlooCommunicationBackend<T> : CommunicationBackendBase<T>
 
         // Write results back to the vector
         ConversionsHelper.FromDoubles<T>(doubleData.AsSpan(0, data.Length), data.AsWritableSpan());
+        data.NotifyWrittenThroughLease();
 
         // Apply averaging as one engine divide (the same per-element division as the TCP ring-allreduce path)
         if (operation == ReductionOperation.Average)
