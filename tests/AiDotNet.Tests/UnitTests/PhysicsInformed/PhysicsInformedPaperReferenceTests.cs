@@ -275,7 +275,7 @@ public class PhysicsInformedPaperReferenceTests
             options: new PhysicsInformedNeuralNetworkOptions { NumCollocationPoints = 16 });
         var trainer = new GpuPINNTrainer<double>(pinn);
 
-        Assert.Throws<ArgumentNullException>(() => trainer.Train(epochs: 1, verbose: false));
+        Assert.Throws<ArgumentNullException>(() => trainer.Train(epochs: 1));
     }
 
     [Fact]

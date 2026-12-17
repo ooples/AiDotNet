@@ -154,8 +154,10 @@ public partial class RocketClassifier<T> : ClassifierBase<T>, ITimeSeriesClassif
     {
         _rocketOptions = options ?? new RocketOptions<T>();
         _kernels = new List<RocketKernel>(_rocketOptions.NumKernels);
-        _random = _rocketOptions.RandomSeed.HasValue
-            ? RandomHelper.CreateSeededRandom(_rocketOptions.RandomSeed.Value)
+        // RandomSeed, else the inherited ModelOptions.Seed every other classifier honors.
+        int? seed = _rocketOptions.RandomSeed ?? _rocketOptions.Seed;
+        _random = seed.HasValue
+            ? RandomHelper.CreateSeededRandom(seed.Value)
             : RandomHelper.CreateSecureRandom();
     }
 
@@ -524,7 +526,7 @@ public class RocketOptions<T> : ClassifierOptions<T>
     public int[]? KernelLengths { get; set; } = [7, 9, 11];
 
     /// <summary>
-    /// Gets or sets the random seed for reproducibility.
+    /// Gets or sets the random seed for reproducibility; when null, the inherited <c>Seed</c> is used.
     /// </summary>
     public int? RandomSeed { get; set; }
 

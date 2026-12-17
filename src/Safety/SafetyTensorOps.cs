@@ -365,6 +365,62 @@ internal static class SafetyTensorOps<T>
     }
 
     /// <summary>
+    /// The floor <see cref="PerturbationOverlapAdd"/> puts under the window-energy sum: just below the smallest sum
+    /// <c>w(n)^2 + w(n + N/2)^2</c> a symmetric Hann window reaches at hop N/2 inside the signal (0.4969 at N = 512,
+    /// tending to 0.5 as N grows), so it only acts in the partly covered first and last half frame.
+    /// </summary>
+    internal const double HannHalfOverlapEnergyFloor = 0.49;
+
+    /// <summary>
+    /// The full <paramref name="frameSize"/>-point spectrum (<c>[rows, frameSize]</c>, real and imaginary parts) of a
+    /// real signal whose only non-zero bins are <c>firstBin .. firstBin + count - 1</c>, given as
+    /// <paramref name="bandReal"/> and <paramref name="bandImag"/> (<c>[rows, count]</c>): each bin k gets its
+    /// conjugate at <c>frameSize - k</c>, so the inverse DFT is real. Adding to the positive bins alone gives an
+    /// inverse whose real part carries only half of the change.
+    /// </summary>
+    /// <remarks>Requires <c>1 &lt;= firstBin</c> and <c>firstBin + count &lt;= frameSize / 2</c> (DC and Nyquist stay 0).</remarks>
+    internal static void HermitianBandSpectrum(Tensor<T> bandReal, Tensor<T> bandImag, int firstBin, int frameSize,
+        out Tensor<T> real, out Tensor<T> imag)
+    {
+        var engine = Engine;
+        int rows = bandReal.Shape[0];
+        int count = bandReal.Shape[1];
+        int middle = frameSize - 2 * (firstBin + count) + 1;
+        Tensor<T> Assemble(Tensor<T> band, Tensor<T> mirror) => engine.TensorConcatenate(new[]
+        {
+            Tensor<T>.CreateZeros(rows, firstBin), band, Tensor<T>.CreateZeros(rows, middle), mirror,
+            Tensor<T>.CreateZeros(rows, firstBin - 1)
+        }, 1);
+        real = Assemble(bandReal, engine.TensorFlip(bandReal, new[] { 1 }));
+        imag = Assemble(bandImag, engine.TensorNegate(engine.TensorFlip(bandImag, new[] { 1 })));
+    }
+
+    /// <summary>
+    /// Weighted overlap-add of per-frame perturbations (<c>[F, N]</c>, hop N/2, already multiplied by the synthesis
+    /// window) onto a <paramref name="length"/>-sample signal, divided by the window-energy sum floored at
+    /// <see cref="HannHalfOverlapEnergyFloor"/>.
+    /// </summary>
+    /// <remarks>
+    /// Inside the signal this is the standard WOLA synthesis (perturbation / sum of w^2). In the first and last half
+    /// frame only one window covers a sample and its energy falls to 0 at the edge; dividing by it there amplified a
+    /// perturbation by up to 1 / w(n), a factor of millions at the frame edge, so the floor tapers the perturbation
+    /// to 0 there instead.
+    /// </remarks>
+    internal static Tensor<T> PerturbationOverlapAdd(Tensor<T> weightedFrames, Tensor<T> window, int length)
+    {
+        var engine = Engine;
+        int frames = weightedFrames.Shape[0];
+        int frameSize = weightedFrames.Shape[1];
+        var windowEnergy = engine.TensorBroadcastTo(
+            engine.Reshape(engine.TensorSquare(window), new[] { 1, frameSize }), new[] { frames, frameSize });
+        var (current, previous) = HalfOverlapParts(weightedFrames, length);
+        var (currentWeight, previousWeight) = HalfOverlapParts(windowEnergy, length);
+        var energy = engine.TensorAdd(previousWeight, currentWeight);
+        return engine.TensorDivide(engine.TensorAdd(previous, current),
+            Where(Lt(energy, HannHalfOverlapEnergyFloor), HannHalfOverlapEnergyFloor, energy));
+    }
+
+    /// <summary>
     /// Full complex DFT of each row (last axis): the radix-2 FFT for power-of-two lengths and the
     /// exact DFT (twiddle matrix) otherwise, so non-power-of-two frames are not zero-padded.
     /// </summary>
@@ -504,6 +560,78 @@ internal static class SafetyTensorOps<T>
         }
 
         return new Tensor<double>(similarities, new[] { rows.Length }).Cast<T>();
+    }
+
+    /// <summary>
+    /// The lower-cased word tokens of <paramref name="text"/>: split on white space, with punctuation trimmed from both
+    /// ends of every token, and empty tokens dropped.
+    /// </summary>
+    internal static string[] WordTokens(string text)
+    {
+        var raw = text.ToLowerInvariant().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        var tokens = new List<string>(raw.Length);
+        foreach (var token in raw)
+        {
+            int start = 0, end = token.Length;
+            while (start < end && !char.IsLetterOrDigit(token[start])) start++;
+            while (end > start && !char.IsLetterOrDigit(token[end - 1])) end--;
+            if (end > start) tokens.Add(token.Substring(start, end - start));
+        }
+
+        return tokens.ToArray();
+    }
+
+    /// <summary>
+    /// For every reference phrase, the largest cosine similarity between its embedding and the embedding of a run of
+    /// the same number of consecutive words of the text (0 when the text has fewer words than the phrase).
+    /// </summary>
+    /// <param name="textWords">The text's tokens, from <see cref="WordTokens"/>.</param>
+    /// <param name="phraseWordCounts">The number of tokens of each reference phrase.</param>
+    /// <param name="phraseEmbeddings">The embedding of each reference phrase (of its tokens joined by single spaces).</param>
+    /// <param name="embed">The embedding the phrases were embedded with.</param>
+    /// <remarks>
+    /// Comparing the whole text with the centroid of a concept's phrases, as the semantic detectors used to, scores a
+    /// single phrase of a k-phrase concept at about 1/sqrt(k), so a detector missed its own reference phrases; and a
+    /// short phrase inside a longer text is diluted by everything around it. Each phrase is instead compared with
+    /// every same-length window, so a reference phrase found anywhere in the text scores exactly 1.
+    /// </remarks>
+    internal static double[] MaxWindowSimilarities(string[] textWords, int[] phraseWordCounts,
+        Vector<T>[] phraseEmbeddings, Func<string, Vector<T>> embed)
+    {
+        var best = new double[phraseWordCounts.Length];
+
+        // Phrases grouped by word count: each window of a length is embedded once, compared with every phrase of that
+        // length, and dropped, so memory stays at one window embedding however long the text is.
+        var phrasesByLength = new Dictionary<int, List<int>>();
+        for (int p = 0; p < phraseWordCounts.Length; p++)
+        {
+            int length = phraseWordCounts[p];
+            if (length <= 0 || length > textWords.Length) continue;
+            if (!phrasesByLength.TryGetValue(length, out var group))
+            {
+                group = new List<int>();
+                phrasesByLength[length] = group;
+            }
+
+            group.Add(p);
+        }
+
+        foreach (var entry in phrasesByLength)
+        {
+            int length = entry.Key;
+            var group = entry.Value;
+            for (int i = 0; i + length <= textWords.Length; i++)
+            {
+                var window = embed(string.Join(" ", textWords, i, length));
+                foreach (int p in group)
+                {
+                    double similarity = VectorHelper.CosineSimilarity(window, phraseEmbeddings[p]);
+                    if (similarity > best[p]) best[p] = similarity;
+                }
+            }
+        }
+
+        return best;
     }
 
     /// <summary>Positions (ascending) where <c>values &gt;= threshold</c> (NaN never qualifies).</summary>
