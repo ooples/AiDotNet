@@ -5,6 +5,7 @@ using AiDotNet.ComputerVision.Detection.Necks;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.LossFunctions;
+using AiDotNet.ModelLoading;
 using AiDotNet.Models;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
@@ -114,6 +115,33 @@ internal sealed class YoloV9CompositeBackbone<T>
     }
 
     internal IEnumerable<LayerBase<T>> Layers() => Stages.Concat(Projections.SelectMany(p => p));
+
+    /// <summary>
+    /// Loads the projections from the reference's CBLinear convolutions: source i's single <c>nn.Conv2d</c>
+    /// <c>{projectionPrefixes[i]}.conv</c> stores the level outputs 0..i stacked along its output rows, which
+    /// <c>split(c2s)</c> separates; each per-level convolution here takes its own slice of rows and bias.
+    /// </summary>
+    internal void LoadProjectionWeights(TorchTensorSource source, IReadOnlyList<string> projectionPrefixes)
+    {
+        if (projectionPrefixes.Count != Projections.Count)
+            throw new ArgumentException($"Expected {Projections.Count} CBLinear prefixes; got {projectionPrefixes.Count}.", nameof(projectionPrefixes));
+        for (int i = 0; i < Projections.Count; i++)
+        {
+            string name = projectionPrefixes[i] + ".conv";
+            int stored = Projections[i].Sum(p => p.GetFilters().Shape[0]);
+            int start = 0;
+            foreach (var projection in Projections[i])
+            {
+                var filters = projection.GetFilters();
+                int rows = filters.Shape[0];
+                var picked = YoloTorchWeights.Range(start, rows);
+                YoloTorchWeights.CopyRows(source, name + ".weight", filters, stored, picked);
+                var bias = projection.GetBiases();
+                if (bias is not null) YoloTorchWeights.CopyRows(source, name + ".bias", bias, stored, picked);
+                start += rows;
+            }
+        }
+    }
 
     /// <summary>Runs the branch from the image; returns every stage's output.</summary>
     internal List<Tensor<T>> Forward(Tensor<T> input, IReadOnlyList<Tensor<T>> primaryStages)

@@ -244,11 +244,25 @@ internal sealed class YoloSegmentationNetwork<T>
     internal void LoadTorchWeights(TorchTensorSource source)
     {
         if (source is null) throw new ArgumentNullException(nameof(source));
-        if (_dual is not null)
-            throw new NotSupportedException(
-                "Loading the yolov9e-seg checkpoint's CBLinear/CBFuse layout is not mapped yet; the c scale loads.");
-        for (int i = 0; i < _stages.Count; i++) LoadBlock(source, _stages[i], $"model.{i}");
-        int b = _stages.Count - 1;
+        int b;
+        if (_dual is null)
+        {
+            for (int i = 0; i < _stages.Count; i++) LoadBlock(source, _stages[i], $"model.{i}");
+            b = _stages.Count - 1;
+        }
+        else
+        {
+            // yolov9e-seg.yaml: model.0 is nn.Identity, model.1-9 the primary GELAN, model.10-14 the CBLinear
+            // projections of model.1/3/5/7/9, and the main path model.15-28 with the CBFuse layers (16, 18, 21, 24,
+            // 27, parameter-free) between its stages; model.29 is SPPELAN.
+            int primaryCount = _stages.Count - 1;
+            for (int i = 0; i < primaryCount; i++) LoadBlock(source, _stages[i], $"model.{i + 1}");
+            _dual.LoadProjectionWeights(source, new[] { "model.10", "model.11", "model.12", "model.13", "model.14" });
+            int[] dualIndices = { 15, 17, 19, 20, 22, 23, 25, 26, 28 };
+            for (int i = 0; i < _dual.Stages.Count; i++) LoadBlock(source, _dual.Stages[i], $"model.{dualIndices[i]}");
+            LoadBlock(source, _stages[primaryCount], "model.29");
+            b = 29;
+        }
         LoadBlock(source, _topDown4, $"model.{b + 3}");
         LoadBlock(source, _topDown3, $"model.{b + 6}");
         LoadBlock(source, _down3, $"model.{b + 7}");
