@@ -131,7 +131,7 @@ public partial class MiDaS<T> : NeuralNetworkBase<T>
         MiDaSOptions? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture: architecture, lossFunction ?? new ScaleInvariantDepthLoss<T>())
+        : base(architecture: architecture, lossFunction ?? new ScaleAndShiftInvariantLoss<T>())
     {
         _options = options ?? new MiDaSOptions();
         _options.Validate();
@@ -143,7 +143,7 @@ public partial class MiDaS<T> : NeuralNetworkBase<T>
         _imageSize = architecture.InputHeight > 0 ? architecture.InputHeight : 384;
         _variant = _options.Variant;
 
-        _lossFunction = lossFunction ?? new ScaleInvariantDepthLoss<T>();
+        _lossFunction = lossFunction ?? new ScaleAndShiftInvariantLoss<T>();
         _optimizer = optimizer
     ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
     ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
@@ -158,7 +158,7 @@ public partial class MiDaS<T> : NeuralNetworkBase<T>
         NeuralNetworkArchitecture<T> architecture,
         string onnxModelPath,
         MiDaSOptions? options = null)
-        : base(architecture: architecture, new ScaleInvariantDepthLoss<T>())
+        : base(architecture: architecture, new ScaleAndShiftInvariantLoss<T>())
     {
         _options = options ?? new MiDaSOptions();
         Options = _options;
@@ -178,7 +178,7 @@ public partial class MiDaS<T> : NeuralNetworkBase<T>
         _options.Validate();
 
         _variant = _options.Variant;
-        _lossFunction = new ScaleInvariantDepthLoss<T>();
+        _lossFunction = new ScaleAndShiftInvariantLoss<T>();
 
         try
         {
