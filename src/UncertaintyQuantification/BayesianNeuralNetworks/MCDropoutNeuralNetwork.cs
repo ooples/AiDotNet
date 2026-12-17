@@ -146,12 +146,62 @@ public class MCDropoutNeuralNetwork<T> : NeuralNetwork<T>, IUncertaintyEstimator
     /// </summary>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
-        if (SampledDropoutLayers().Count == 0)
+        var dropoutLayers = SampledDropoutLayers();
+        if (dropoutLayers.Count == 0)
         {
             SetSamplingMode(false);
             return base.PredictCore(input);
         }
-        return ComputeMean(SamplePredictions(input));
+
+        // Only the mean is needed here, so each pass is added into one running sum while it is still in its pass
+        // arena, instead of copying every pass out and stacking all of them for a reduction (#1622: that kept
+        // NumSamples output copies plus a [NumSamples, ...] stack alive per Predict). The mean is the same sum over
+        // the same samples divided by their count.
+        int samples = _options?.NumSamples ?? 1;
+        Tensor<T>? sum = null;
+        bool wasTraining = IsTrainingMode;
+        SetTrainingMode(false);
+        SetSamplingMode(true);
+        try
+        {
+            for (int i = 0; i < samples; i++)
+            {
+                try
+                {
+                    sum = AccumulateSample(input, dropoutLayers, i, sum);
+                }
+                catch (Exception ex) when (IsGpuTransientFailure(ex))
+                {
+                    // As in SamplePredictions: redraw the same sample on CPU. The running sum is only written after
+                    // a pass completes, so a pass that faulted has added nothing.
+                    sum = AccumulateSample(input, dropoutLayers, i, sum);
+                }
+            }
+        }
+        finally
+        {
+            SetSamplingMode(false);
+            SetTrainingMode(wasTraining);
+        }
+
+        return sum is null
+            ? base.PredictCore(input)
+            : Engine.TensorDivideScalar(sum, NumOps.FromDouble(samples));
+    }
+
+    /// <summary>
+    /// Runs sample <paramref name="index"/> and adds it to <paramref name="sum"/>; the first sample becomes the sum,
+    /// copied out of its pass arena.
+    /// </summary>
+    private Tensor<T> AccumulateSample(Tensor<T> input, List<MCDropoutLayer<T>> dropoutLayers, int index,
+        Tensor<T>? sum)
+    {
+        using var passArena = AiDotNet.Tensors.Helpers.TensorArena.Create(poolWhenNested: ReleasesPredictResults);
+        var current = ForwardSample(input, dropoutLayers, index);
+        if (sum is null)
+            return DetachFromArena(current);
+        Engine.TensorAddInPlace(sum, current);
+        return sum;
     }
 
     /// <summary>
@@ -299,21 +349,30 @@ public class MCDropoutNeuralNetwork<T> : NeuralNetwork<T>, IUncertaintyEstimator
     /// </summary>
     private Tensor<T> SampleOnce(Tensor<T> input, List<MCDropoutLayer<T>> dropoutLayers, int index)
     {
+        // The layers run directly: a compiled replay of one pass would repeat its dropout masks. The result is copied,
+        // since a layer can return a buffer it reuses on the next pass, which would overwrite earlier samples. Each pass
+        // gets its own arena, as each Predict call did, so its scratch is released after the copy instead of piling up
+        // in the enclosing Predict's arena for every sample.
+        using var passArena = AiDotNet.Tensors.Helpers.TensorArena.Create(poolWhenNested: ReleasesPredictResults);
+        return DetachFromArena(ForwardSample(input, dropoutLayers, index));
+    }
+
+    /// <summary>
+    /// The forward pass of sample <paramref name="index"/>, in the caller's arena. A seeded network restarts the
+    /// sample's dropout layers from the seed first.
+    /// </summary>
+    private Tensor<T> ForwardSample(Tensor<T> input, List<MCDropoutLayer<T>> dropoutLayers, int index)
+    {
         if (_samplingSeed is int seed)
         {
             for (int l = 0; l < dropoutLayers.Count; l++)
                 dropoutLayers[l].ResetRng(unchecked(seed + (index + 1) * 10007 + (l + 1) * 1009));
         }
 
-        // The layers run directly: a compiled replay of one pass would repeat its dropout masks. The result is copied,
-        // since a layer can return a buffer it reuses on the next pass, which would overwrite earlier samples. Each pass
-        // gets its own arena, as each Predict call did, so its scratch is released after the copy instead of piling up
-        // in the enclosing Predict's arena for every sample.
-        using var passArena = AiDotNet.Tensors.Helpers.TensorArena.Create(poolWhenNested: ReleasesPredictResults);
         var current = input;
         foreach (var layer in Layers)
             current = layer.Forward(current);
-        return DetachFromArena(current);
+        return current;
     }
 
     /// <summary>
