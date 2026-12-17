@@ -23653,6 +23653,7 @@ override AiDotNet.Finance.Graph.RelationalGCN<T>.ConsumeAuxiliaryTapeLoss() -> A
 override AiDotNet.Finance.Graph.RelationalGCN<T>.ForwardNativeForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.Finance.Graph.RelationalGCN<T>.GetExtraTrainableTensors() -> System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 override AiDotNet.Finance.Graph.RelationalGCN<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.Finance.Graph.STGNN<T>.OnMutableConstructorConfigurationRestored() -> void
 override AiDotNet.Finance.Graph.RelationalGCN<T>.SetTrainingMode(bool isTraining) -> void
 override AiDotNet.Finance.Graph.RelationalGCN<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
 override AiDotNet.NeuralNetworks.SyntheticData.TabDDPMGenerator<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void

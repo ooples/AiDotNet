@@ -494,8 +494,9 @@ public partial class LFTAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInpu
         var values = new List<Vector<T>>(count);
         for (int i = 0; i < count; i++)
         {
-            values.Add(MbPAConversions<T>.CategoricalTarget(
-                MbPAConversions<T>.SliceTargetRow(targets, i), _algoOptions.OutputDimension));
+            var row = MbPAConversions<T>.SliceTargetRow(targets, i)
+                ?? throw new NotSupportedException("LFT targets must be vectors, matrices, or tensors.");
+            values.Add(MbPAConversions<T>.CategoricalTarget(row, _algoOptions.OutputDimension));
         }
         return values;
     }
