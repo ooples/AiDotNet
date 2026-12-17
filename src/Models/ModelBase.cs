@@ -762,6 +762,11 @@ public abstract partial class ModelBase<T, TInput, TOutput> : IFullModel<T, TInp
             reader.BaseStream.Position = declaredStatePosition;
             State.ReadAfterParameters(reader);
         }
+        else
+        {
+            // A payload older than every declared entry still owes its layout migrations.
+            State.RestoreAbsentAfterParameters();
+        }
     }
 
     /// <summary>Identifies a model state payload written by <see cref="Serialize"/>.</summary>

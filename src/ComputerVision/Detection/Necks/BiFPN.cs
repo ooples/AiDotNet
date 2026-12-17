@@ -6,6 +6,9 @@ using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 
 using AiDotNet.Models.Parameters;
+using AiDotNet.ComputerVision.Detection.Backbones;
+using AiDotNet.Interfaces;
+using AiDotNet.NeuralNetworks.Layers;
 
 namespace AiDotNet.ComputerVision.Detection.Necks;
 
@@ -36,28 +39,33 @@ namespace AiDotNet.ComputerVision.Detection.Necks;
     "https://arxiv.org/abs/1911.09070",
     Year = 2020,
     Authors = "Mingxing Tan, Ruoming Pang, Quoc V. Le")]
-public class BiFPN<T> : NeckBase<T>
+public partial class BiFPN<T> : NeckBase<T>
 {
 
     /// <inheritdoc />
     /// <remarks>
-    /// Every weight and bias this neck holds, in the order the forward pass uses them. They live
-    /// in bare tensor lists rather than layers, which is why NeckBase used to refuse a flat
-    /// vector -- nothing could see them. Registering them means count, vector and restore all
-    /// fold this one declaration, and WriteParameters/ReadParameters remain as the binary path.
+    /// Every trainable tensor this neck holds, in the order the forward pass uses them: the lateral projections, then
+    /// each repeat's node convolutions and fast-normalized-fusion weights, then the node batch norms (scale and
+    /// shift; their running statistics are buffers the layers persist themselves).
     /// </remarks>
     protected override void RegisterComponents()
-        => RegisterParameterComponent(new TensorListParameterSource<T>(
+    {
+        RegisterParameterComponent(new TensorListParameterSource<T>(
             () => _lateralWeights,
             () => _lateralBiases,
-            () => _topDownConvWeights,
-            () => _topDownConvBiases,
-            () => _bottomUpConvWeights,
-            () => _bottomUpConvBiases,
-            // The learnable fast-normalized-fusion weights. They sit in nested lists, and used to be
-            // left out of this declaration entirely - so they were never saved, cloned or trained.
+            () => _topDownDepthwise,
+            () => _topDownPointwise,
+            () => _topDownPointwiseBiases,
+            () => _bottomUpDepthwise,
+            () => _bottomUpPointwise,
+            () => _bottomUpPointwiseBiases,
+            // The learnable fast-normalized-fusion weights, flattened from their per-node lists.
             () => _topDownFusionWeights.SelectMany(level => level).ToList(),
             () => _bottomUpFusionWeights.SelectMany(level => level).ToList()));
+        RegisterParameterComponent(new ComponentCollectionParameterSource<T>(
+            () => _topDownNorms.Concat(_bottomUpNorms).Cast<IParameterSource<T>>()));
+    }
+
     private readonly int _outputChannels;
     private readonly int[] _inputChannels;
     private readonly int _numLevels;
@@ -68,15 +76,20 @@ public class BiFPN<T> : NeckBase<T>
     private readonly List<Tensor<T>> _lateralWeights;
     private readonly List<Tensor<T>> _lateralBiases;
 
-    // Top-down pathway
+    // Top-down nodes, (_numLevels - 1) per repeat, indexed repeat * (_numLevels - 1) + node. Each node is a 3x3
+    // depthwise conv, a 1x1 pointwise conv and a batch norm (Tan et al. 2020, Sec. 3.3), with its own fusion weights.
     private readonly List<List<Tensor<T>>> _topDownFusionWeights;
-    private readonly List<Tensor<T>> _topDownConvWeights;
-    private readonly List<Tensor<T>> _topDownConvBiases;
+    private readonly List<Tensor<T>> _topDownDepthwise;
+    private readonly List<Tensor<T>> _topDownPointwise;
+    private readonly List<Tensor<T>> _topDownPointwiseBiases;
+    private readonly List<BatchNormalizationLayer<T>> _topDownNorms;
 
-    // Bottom-up pathway
+    // Bottom-up nodes, (_numLevels - 1) per repeat, indexed the same way.
     private readonly List<List<Tensor<T>>> _bottomUpFusionWeights;
-    private readonly List<Tensor<T>> _bottomUpConvWeights;
-    private readonly List<Tensor<T>> _bottomUpConvBiases;
+    private readonly List<Tensor<T>> _bottomUpDepthwise;
+    private readonly List<Tensor<T>> _bottomUpPointwise;
+    private readonly List<Tensor<T>> _bottomUpPointwiseBiases;
+    private readonly List<BatchNormalizationLayer<T>> _bottomUpNorms;
 
     /// <inheritdoc/>
     public override string Name => $"BiFPN-{_numRepeats}x";
@@ -92,9 +105,14 @@ public class BiFPN<T> : NeckBase<T>
     /// </summary>
     /// <param name="inputChannels">Channel counts from backbone at each level.</param>
     /// <param name="outputChannels">Output channel count for all levels (default 256).</param>
-    /// <param name="numRepeats">Number of BiFPN repeat blocks (default 3).</param>
+    /// <param name="numRepeats">Number of stacked BiFPN layers (D_bifpn, default 3); each has its own weights.</param>
     public BiFPN(int[] inputChannels, int outputChannels = 256, int numRepeats = 3)
     {
+        if (inputChannels is null) throw new ArgumentNullException(nameof(inputChannels));
+        if (inputChannels.Length < 2)
+            throw new ArgumentException("BiFPN fuses at least two pyramid levels.", nameof(inputChannels));
+        if (outputChannels <= 0) throw new ArgumentOutOfRangeException(nameof(outputChannels));
+        if (numRepeats <= 0) throw new ArgumentOutOfRangeException(nameof(numRepeats));
         _inputChannels = inputChannels;
         _outputChannels = outputChannels;
         _numLevels = inputChannels.Length;
@@ -104,11 +122,15 @@ public class BiFPN<T> : NeckBase<T>
         _lateralWeights = new List<Tensor<T>>();
         _lateralBiases = new List<Tensor<T>>();
         _topDownFusionWeights = new List<List<Tensor<T>>>();
-        _topDownConvWeights = new List<Tensor<T>>();
-        _topDownConvBiases = new List<Tensor<T>>();
+        _topDownDepthwise = new List<Tensor<T>>();
+        _topDownPointwise = new List<Tensor<T>>();
+        _topDownPointwiseBiases = new List<Tensor<T>>();
+        _topDownNorms = new List<BatchNormalizationLayer<T>>();
         _bottomUpFusionWeights = new List<List<Tensor<T>>>();
-        _bottomUpConvWeights = new List<Tensor<T>>();
-        _bottomUpConvBiases = new List<Tensor<T>>();
+        _bottomUpDepthwise = new List<Tensor<T>>();
+        _bottomUpPointwise = new List<Tensor<T>>();
+        _bottomUpPointwiseBiases = new List<Tensor<T>>();
+        _bottomUpNorms = new List<BatchNormalizationLayer<T>>();
 
         InitializeWeightsForNetwork();
     }
@@ -127,70 +149,87 @@ public class BiFPN<T> : NeckBase<T>
         // Drawn from the model's initialization scope (#2201). A fixed seed of 42 here ignored the configured seed and gave every same-shape tensor identical values.
         var random = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.NextRandom();
 
-        // Lateral connections (only for first repeat)
+        // Lateral connections (only before the first repeat)
         for (int i = 0; i < _numLevels; i++)
         {
             var lateralWeight = new Tensor<T>(new[] { _outputChannels, _inputChannels[i] });
             var lateralBias = new Tensor<T>(new[] { _outputChannels });
-            InitializeConvWeights(lateralWeight, random);
+            InitializeHeUniform(lateralWeight, random);
             _lateralWeights.Add(lateralWeight);
             _lateralBiases.Add(lateralBias);
         }
 
-        // Top-down pathway weights (for each level except the deepest)
-        for (int i = 0; i < _numLevels - 1; i++)
+        // EfficientDet stacks D_bifpn INDEPENDENT BiFPN layers (Tan et al. 2020, Sec. 3.3 and 4.2): every repeat owns
+        // its nodes and fusion weights. They used to be created once and shared by every repeat.
+        for (int repeat = 0; repeat < _numRepeats; repeat++)
         {
-            // Fusion weights for combining current level with upsampled deeper level
-            // 2 inputs: current lateral, upsampled from below
-            var fusionWeights = new List<Tensor<T>>();
-            for (int j = 0; j < 2; j++)
+            // Top-down nodes (every level except the deepest): current lateral + upsampled deeper level.
+            for (int i = 0; i < _numLevels - 1; i++)
             {
-                var weight = CvTensorOps<T>.Fill(new[] { 1 }, 1.0); // Initialize to equal contribution
-                fusionWeights.Add(weight);
+                _topDownFusionWeights.Add(CreateFusionWeights(2));
+                AddNode(_topDownDepthwise, _topDownPointwise, _topDownPointwiseBiases, _topDownNorms, random);
             }
-            _topDownFusionWeights.Add(fusionWeights);
 
-            var convWeight = new Tensor<T>(new[] { _outputChannels, _outputChannels });
-            var convBias = new Tensor<T>(new[] { _outputChannels });
-            InitializeConvWeights(convWeight, random);
-            _topDownConvWeights.Add(convWeight);
-            _topDownConvBiases.Add(convBias);
-        }
-
-        // Bottom-up pathway weights (for each level except the highest resolution)
-        for (int i = 1; i < _numLevels; i++)
-        {
-            // Must match what Forward's bottom-up loop feeds: every intermediate node fuses THREE
-            // inputs (the downsampled output below, this level's top-down intermediate, and this
-            // level's original input) and only the TOP node fuses two, having no top-down node above
-            // it - the EfficientDet BiFPN topology (Tan, Pang & Le, 2020). The old rule gave node 1
-            // two weights for three inputs, and since the loop always starts at i = 1, every forward
-            // threw "Number of inputs must match number of weights".
-            int numInputs = (i == _numLevels - 1) ? 2 : 3;
-            var fusionWeights = new List<Tensor<T>>();
-            for (int j = 0; j < numInputs; j++)
+            // Bottom-up nodes (every level except the finest). Every intermediate node fuses THREE inputs (the
+            // downsampled output below, this level's top-down intermediate, and this level's input) and only the top
+            // node fuses two, having no top-down node above it - the EfficientDet BiFPN topology.
+            for (int i = 1; i < _numLevels; i++)
             {
-                var weight = CvTensorOps<T>.Fill(new[] { 1 }, 1.0);
-                fusionWeights.Add(weight);
+                int numInputs = (i == _numLevels - 1) ? 2 : 3;
+                _bottomUpFusionWeights.Add(CreateFusionWeights(numInputs));
+                AddNode(_bottomUpDepthwise, _bottomUpPointwise, _bottomUpPointwiseBiases, _bottomUpNorms, random);
             }
-            _bottomUpFusionWeights.Add(fusionWeights);
-
-            var convWeight = new Tensor<T>(new[] { _outputChannels, _outputChannels });
-            var convBias = new Tensor<T>(new[] { _outputChannels });
-            InitializeConvWeights(convWeight, random);
-            _bottomUpConvWeights.Add(convWeight);
-            _bottomUpConvBiases.Add(convBias);
         }
     }
 
-    private void InitializeConvWeights(Tensor<T> weights, Random random)
+    private static List<Tensor<T>> CreateFusionWeights(int count)
     {
-        double scale = Math.Sqrt(2.0 / weights.Shape[1]);
-        for (int i = 0; i < weights.Length; i++)
+        var weights = new List<Tensor<T>>(count);
+        for (int j = 0; j < count; j++)
         {
-            double val = random.NextDouble() * 2 * scale - scale;
-            weights[i] = NumOps.FromDouble(val);
+            weights.Add(CvTensorOps<T>.Fill(new[] { 1 }, 1.0)); // Initialize to equal contribution
         }
+
+        return weights;
+    }
+
+    private void AddNode(List<Tensor<T>> depthwise, List<Tensor<T>> pointwise, List<Tensor<T>> pointwiseBiases,
+        List<BatchNormalizationLayer<T>> norms, Random random)
+    {
+        var dw = new Tensor<T>(new[] { _outputChannels, 1, 3, 3 });
+        InitializeHeUniform(dw, random);
+        depthwise.Add(dw);
+        var pw = new Tensor<T>(new[] { _outputChannels, _outputChannels });
+        InitializeHeUniform(pw, random);
+        pointwise.Add(pw);
+        pointwiseBiases.Add(new Tensor<T>(new[] { _outputChannels }));
+        // EfficientDet's batch norm: momentum 0.99 on the running value (PyTorch momentum 0.01), epsilon 1e-3.
+        var norm = new BatchNormalizationLayer<T>(_outputChannels, epsilon: 1e-3, momentum: 0.99);
+        norm.SetTrainingMode(IsTrainingMode);
+        norms.Add(norm);
+    }
+
+    /// <summary>
+    /// One BiFPN node after fusion, as in the EfficientDet reference (google/automl <c>efficientdet</c>
+    /// <c>FNode</c> with the default act-conv-bn pattern): Swish on the fused input, then the 3x3 depthwise conv,
+    /// the 1x1 pointwise conv and batch norm.
+    /// </summary>
+    private Tensor<T> ApplyNode(Tensor<T> fused, Tensor<T> depthwise, Tensor<T> pointwise, Tensor<T> pointwiseBias,
+        BatchNormalizationLayer<T> norm)
+    {
+        var dw = Engine.DepthwiseConv2D(ApplySwish(fused), depthwise, new[] { 1, 1 }, new[] { 1, 1 });
+        var pw = Conv1x1(dw, pointwise, pointwiseBias);
+        return norm.Forward(pw);
+    }
+
+    /// <inheritdoc/>
+    public override void SetTrainingMode(bool training)
+    {
+        base.SetTrainingMode(training);
+        // Null only if a base constructor calls this before the fields are assigned.
+        if (_topDownNorms is null || _bottomUpNorms is null) return;
+        foreach (var norm in _topDownNorms) norm.SetTrainingMode(training);
+        foreach (var norm in _bottomUpNorms) norm.SetTrainingMode(training);
     }
 
     /// <inheritdoc/>
@@ -206,18 +245,20 @@ public class BiFPN<T> : NeckBase<T>
             pyramidFeatures.Add(lateral);
         }
 
-        // Apply BiFPN blocks
+        // Apply the stacked BiFPN layers, each with its own weights
         var current = pyramidFeatures;
         for (int repeat = 0; repeat < _numRepeats; repeat++)
         {
-            current = ApplyBiFPNBlock(current);
+            current = ApplyBiFPNBlock(current, repeat);
         }
 
         return current;
     }
 
-    private List<Tensor<T>> ApplyBiFPNBlock(List<Tensor<T>> inputs)
+    private List<Tensor<T>> ApplyBiFPNBlock(List<Tensor<T>> inputs, int repeat)
     {
+        int nodeBase = repeat * (_numLevels - 1);
+
         // Phase 1: Top-down pathway
         var topDownOutputs = new List<Tensor<T>>(_numLevels);
 
@@ -237,14 +278,10 @@ public class BiFPN<T> : NeckBase<T>
                 upsampled = ResizeToMatch(upsampled, current);
             }
 
-            // Weighted fusion
-            var fusionWeights = _topDownFusionWeights[_numLevels - 2 - i];
-            var fused = FastNormalizedFusion(new List<Tensor<T>> { current, upsampled }, fusionWeights);
-
-            // Apply convolution
-            var convIdx = _numLevels - 2 - i;
-            var output = Conv1x1(fused, _topDownConvWeights[convIdx], _topDownConvBiases[convIdx]);
-            output = ApplySwish(output);
+            int node = nodeBase + (_numLevels - 2 - i);
+            var fused = FastNormalizedFusion(new List<Tensor<T>> { current, upsampled }, _topDownFusionWeights[node]);
+            var output = ApplyNode(fused, _topDownDepthwise[node], _topDownPointwise[node],
+                _topDownPointwiseBiases[node], _topDownNorms[node]);
 
             topDownOutputs.Insert(0, output);
         }
@@ -277,13 +314,10 @@ public class BiFPN<T> : NeckBase<T>
                 fusionInputs.Add(inputs[i]);
             }
 
-            // Weighted fusion
-            var fusionWeights = _bottomUpFusionWeights[i - 1];
-            var fused = FastNormalizedFusion(fusionInputs, fusionWeights);
-
-            // Apply convolution
-            var output = Conv1x1(fused, _bottomUpConvWeights[i - 1], _bottomUpConvBiases[i - 1]);
-            output = ApplySwish(output);
+            int node = nodeBase + (i - 1);
+            var fused = FastNormalizedFusion(fusionInputs, _bottomUpFusionWeights[node]);
+            var output = ApplyNode(fused, _bottomUpDepthwise[node], _bottomUpPointwise[node],
+                _bottomUpPointwiseBiases[node], _bottomUpNorms[node]);
 
             bottomUpOutputs.Add(output);
         }
@@ -355,27 +389,24 @@ public class BiFPN<T> : NeckBase<T>
         // Lateral connections
         for (int i = 0; i < _numLevels; i++)
         {
-            count += _inputChannels[i] * _outputChannels + _outputChannels;
+            count += (long)_inputChannels[i] * _outputChannels + _outputChannels;
         }
 
-        // Top-down pathway
+        // Every node: 3x3 depthwise (9C), pointwise with bias (C*C + C), batch norm scale and shift (2C).
+        long node = 9L * _outputChannels + (long)_outputChannels * _outputChannels + 3L * _outputChannels;
+        long perRepeat = 0;
         for (int i = 0; i < _numLevels - 1; i++)
         {
-            count += 2; // Fusion weights
-            count += _outputChannels * _outputChannels + _outputChannels; // Conv
+            perRepeat += 2 + node; // top-down: two fusion weights
         }
 
-        // Bottom-up pathway
         for (int i = 1; i < _numLevels; i++)
         {
-            // Same rule as InitializeWeightsForNetwork - the count must describe the weights that exist.
-            int numInputs = (i == _numLevels - 1) ? 2 : 3;
-            count += numInputs; // Fusion weights
-            count += _outputChannels * _outputChannels + _outputChannels; // Conv
+            perRepeat += ((i == _numLevels - 1) ? 2 : 3) + node; // bottom-up
         }
 
-        // Weights are shared across all repeat blocks, so no multiplication needed
-        return count;
+        // Each repeat owns its weights.
+        return count + perRepeat * _numRepeats;
     }
 
     /// <inheritdoc/>
@@ -397,30 +428,32 @@ public class BiFPN<T> : NeckBase<T>
             WriteTensor(writer, _lateralBiases[i]);
         }
 
-        // Write top-down pathway
-        for (int i = 0; i < _numLevels - 1; i++)
+        for (int node = 0; node < _topDownNorms.Count; node++)
         {
-            writer.Write(_topDownFusionWeights[i].Count);
-            foreach (var fusionWeight in _topDownFusionWeights[i])
-            {
-                WriteTensor(writer, fusionWeight);
-            }
-            WriteTensor(writer, _topDownConvWeights[i]);
-            WriteTensor(writer, _topDownConvBiases[i]);
+            WriteNode(writer, _topDownFusionWeights[node], _topDownDepthwise[node], _topDownPointwise[node],
+                _topDownPointwiseBiases[node], _topDownNorms[node]);
         }
 
-        // Write bottom-up pathway
-        for (int i = 1; i < _numLevels; i++)
+        for (int node = 0; node < _bottomUpNorms.Count; node++)
         {
-            int idx = i - 1;
-            writer.Write(_bottomUpFusionWeights[idx].Count);
-            foreach (var fusionWeight in _bottomUpFusionWeights[idx])
-            {
-                WriteTensor(writer, fusionWeight);
-            }
-            WriteTensor(writer, _bottomUpConvWeights[idx]);
-            WriteTensor(writer, _bottomUpConvBiases[idx]);
+            WriteNode(writer, _bottomUpFusionWeights[node], _bottomUpDepthwise[node], _bottomUpPointwise[node],
+                _bottomUpPointwiseBiases[node], _bottomUpNorms[node]);
         }
+    }
+
+    private void WriteNode(BinaryWriter writer, List<Tensor<T>> fusionWeights, Tensor<T> depthwise,
+        Tensor<T> pointwise, Tensor<T> pointwiseBias, BatchNormalizationLayer<T> norm)
+    {
+        writer.Write(fusionWeights.Count);
+        foreach (var fusionWeight in fusionWeights)
+        {
+            WriteTensor(writer, fusionWeight);
+        }
+
+        WriteTensor(writer, depthwise);
+        WriteTensor(writer, pointwise);
+        WriteTensor(writer, pointwiseBias);
+        BackboneSerialization.WriteLayerParameters(writer, norm);
     }
 
     /// <inheritdoc/>
@@ -456,38 +489,37 @@ public class BiFPN<T> : NeckBase<T>
             ReadTensor(reader, _lateralBiases[i]);
         }
 
-        // Read top-down pathway
-        for (int i = 0; i < _numLevels - 1; i++)
+        for (int node = 0; node < _topDownNorms.Count; node++)
         {
-            int fusionCount = reader.ReadInt32();
-            if (fusionCount != _topDownFusionWeights[i].Count)
-            {
-                throw new InvalidOperationException($"BiFPN top-down fusion weight count mismatch at level {i}.");
-            }
-            foreach (var fusionWeight in _topDownFusionWeights[i])
-            {
-                ReadTensor(reader, fusionWeight);
-            }
-            ReadTensor(reader, _topDownConvWeights[i]);
-            ReadTensor(reader, _topDownConvBiases[i]);
+            ReadNode(reader, _topDownFusionWeights[node], _topDownDepthwise[node], _topDownPointwise[node],
+                _topDownPointwiseBiases[node], _topDownNorms[node], "top-down", node);
         }
 
-        // Read bottom-up pathway
-        for (int i = 1; i < _numLevels; i++)
+        for (int node = 0; node < _bottomUpNorms.Count; node++)
         {
-            int idx = i - 1;
-            int fusionCount = reader.ReadInt32();
-            if (fusionCount != _bottomUpFusionWeights[idx].Count)
-            {
-                throw new InvalidOperationException($"BiFPN bottom-up fusion weight count mismatch at level {i}.");
-            }
-            foreach (var fusionWeight in _bottomUpFusionWeights[idx])
-            {
-                ReadTensor(reader, fusionWeight);
-            }
-            ReadTensor(reader, _bottomUpConvWeights[idx]);
-            ReadTensor(reader, _bottomUpConvBiases[idx]);
+            ReadNode(reader, _bottomUpFusionWeights[node], _bottomUpDepthwise[node], _bottomUpPointwise[node],
+                _bottomUpPointwiseBiases[node], _bottomUpNorms[node], "bottom-up", node);
         }
+    }
+
+    private void ReadNode(BinaryReader reader, List<Tensor<T>> fusionWeights, Tensor<T> depthwise,
+        Tensor<T> pointwise, Tensor<T> pointwiseBias, BatchNormalizationLayer<T> norm, string pathway, int node)
+    {
+        int fusionCount = reader.ReadInt32();
+        if (fusionCount != fusionWeights.Count)
+        {
+            throw new InvalidOperationException($"BiFPN {pathway} fusion weight count mismatch at node {node}.");
+        }
+
+        foreach (var fusionWeight in fusionWeights)
+        {
+            ReadTensor(reader, fusionWeight);
+        }
+
+        ReadTensor(reader, depthwise);
+        ReadTensor(reader, pointwise);
+        ReadTensor(reader, pointwiseBias);
+        BackboneSerialization.ReadLayerParameters(reader, norm);
     }
 
     private void WriteTensor(BinaryWriter writer, Tensor<T> tensor)

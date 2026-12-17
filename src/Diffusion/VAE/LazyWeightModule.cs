@@ -64,7 +64,9 @@ internal sealed class LazyWeight<T>
     public static LazyWeight<T> Uniform(int[] shape, int fanIn) => new(shape, (tensor, random) =>
     {
         double bound = 1.0 / Math.Sqrt(fanIn);
-        for (int i = 0; i < tensor.Length; i++) tensor[i] = NumOps.FromDouble((random.NextDouble() * 2 - 1) * bound);
+        var values = new double[tensor.Length];
+        for (int i = 0; i < values.Length; i++) values[i] = (random.NextDouble() * 2 - 1) * bound;
+        ConversionsHelper.FromDoubles<T>(values, tensor.AsWritableSpan());
     });
 
     /// <summary>A constant fill (a norm's scale of one or shift of zero).</summary>

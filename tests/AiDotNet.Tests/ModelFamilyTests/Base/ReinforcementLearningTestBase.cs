@@ -1384,6 +1384,12 @@ public abstract class ReinforcementLearningTestBase<T>
                 // Insensitive. Below the episode length the perturbation reaches the sequence it sizes.
                 TryLowerInt(options, "BatchLength", 8);
 
+                // On-policy rollout agents (PPO, A2C) update only once StepsPerUpdate transitions are stored
+                // (Schulman et al. 2017, Algorithm 1). PPO's paper default of 2048 exceeds the training steps
+                // here, so no update would ever run and every option would read as Insensitive. A 16-step
+                // rollout gives several full updates within the run.
+                TryLowerInt(options, "StepsPerUpdate", 16);
+
                 // TRPO's backtracking shrinks the step only after the full natural-gradient step is rejected, and on
                 // this two-state bandit the full step clears the default 0.1 accept ratio at once. Requiring 90% of
                 // the linear prediction rejects the full step, so line search runs and the shrink factor sets the

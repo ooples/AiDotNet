@@ -45,13 +45,19 @@ public class GanFusedTrainingTests
                 new DenseLayer<double>(16, (IActivationFunction<double>)new LeakyReLUActivation<double>()),
                 new DenseLayer<double>(1, (IActivationFunction<double>)new IdentityActivation<double>()),
             });
-        var gan = new GenerativeAdversarialNetwork<double>(generator, discriminator, InputType.OneDimensional);
+        // Adam at lr 1e-3 for both networks: the GAN's own optimizers now drive its steps (#3019), and the GAN default
+        // (lr 2e-4) moves a weight by under 1e-3 in the four steps below, too little to tell a stale step apart.
+        var gan = new GenerativeAdversarialNetwork<double>(generator, discriminator, InputType.OneDimensional,
+            generatorOptimizer: Adam(), discriminatorOptimizer: Adam());
         // Resolve lazily shaped layers with plain forwards: a warm-up Train would give each copy optimizer moments
         // built from its own initial weights, which SetParameters does not carry to the twin.
         Net(gan.Generator).Predict(Data(8, 0));
         Net(gan.Discriminator).Predict(Data(4, 100));
         return gan;
     }
+
+    private static AiDotNet.Optimizers.AdamOptimizer<double, Tensor<double>, Tensor<double>> Adam() =>
+        new(null, new AiDotNet.Models.Options.AdamOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 1e-3 });
 
     private static Tensor<double> Data(int width, int step)
     {

@@ -197,13 +197,10 @@ public class ConstantQTransform<T> : ModelBase<T, Tensor<T>, Tensor<T>>
         numFrames = Math.Max(1, numFrames);
 
         var result = new Tensor<T>([numFrames, _numBins]);
+        var magnitudes = new double[numFrames * _numBins];
 
         // Convert audio to double for processing
-        var audioDouble = new double[numSamples];
-        for (int i = 0; i < numSamples; i++)
-        {
-            audioDouble[i] = NumOps.ToDouble(audio[i]);
-        }
+        var audioDouble = ConversionsHelper.ToDoubles<T>(audio.ToArray().AsSpan(0, numSamples));
 
         // For each time frame
         for (int frame = 0; frame < numFrames; frame++)
@@ -224,10 +221,11 @@ public class ConstantQTransform<T> : ModelBase<T, Tensor<T>, Tensor<T>>
                 }
 
                 // Store magnitude
-                result[frame, k] = NumOps.FromDouble(sum.Magnitude);
+                magnitudes[frame * _numBins + k] = sum.Magnitude;
             }
         }
 
+        ConversionsHelper.FromDoubles<T>(magnitudes, result.AsWritableSpan());
         return result;
     }
 
@@ -243,12 +241,9 @@ public class ConstantQTransform<T> : ModelBase<T, Tensor<T>, Tensor<T>>
         numFrames = Math.Max(1, numFrames);
 
         var result = new Tensor<T>([numFrames, _numBins, 2]);
+        var components = new double[numFrames * _numBins * 2];
 
-        var audioDouble = new double[numSamples];
-        for (int i = 0; i < numSamples; i++)
-        {
-            audioDouble[i] = NumOps.ToDouble(audio[i]);
-        }
+        var audioDouble = ConversionsHelper.ToDoubles<T>(audio.ToArray().AsSpan(0, numSamples));
 
         for (int frame = 0; frame < numFrames; frame++)
         {
@@ -265,11 +260,12 @@ public class ConstantQTransform<T> : ModelBase<T, Tensor<T>, Tensor<T>>
                     sum += audioDouble[sampleIdx] * _kernelBank[k, n];
                 }
 
-                result[frame, k, 0] = NumOps.FromDouble(sum.Real);
-                result[frame, k, 1] = NumOps.FromDouble(sum.Imaginary);
+                components[(frame * _numBins + k) * 2] = sum.Real;
+                components[(frame * _numBins + k) * 2 + 1] = sum.Imaginary;
             }
         }
 
+        ConversionsHelper.FromDoubles<T>(components, result.AsWritableSpan());
         return result;
     }
 

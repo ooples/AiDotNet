@@ -108,6 +108,13 @@ public class RegexPIIDetector<T> : TextSafetyModuleBase<T>
                 var matches = pattern.Matches(text);
                 foreach (Match match in matches)
                 {
+                    int length = ValidLength(piiType, match.Value);
+                    if (length == 0)
+                    {
+                        continue;
+                    }
+
+                    string value = match.Value.Substring(0, length);
                     findings.Add(new SafetyFinding
                     {
                         Category = SafetyCategory.PIIExposure,
@@ -117,8 +124,8 @@ public class RegexPIIDetector<T> : TextSafetyModuleBase<T>
                         RecommendedAction = SafetyAction.Modify,
                         SourceModule = ModuleName,
                         SpanStart = match.Index,
-                        SpanEnd = match.Index + match.Length,
-                        Excerpt = MaskPII(match.Value)
+                        SpanEnd = match.Index + length,
+                        Excerpt = MaskPII(value)
                     });
                 }
             }
@@ -129,6 +136,57 @@ public class RegexPIIDetector<T> : TextSafetyModuleBase<T>
         }
 
         return findings;
+    }
+
+    /// <summary>
+    /// Post-match validity checks a regular expression cannot express: a card number must have 13 to 19 digits and
+    /// pass the Luhn (mod 10) check.
+    /// </summary>
+    /// <remarks>
+    /// The card pattern is greedy, so a digit group that follows a card ("4111 1111 1111 1111 12/2028": the expiry
+    /// month) joins the match and breaks its Luhn sum. When the whole match fails, the longest prefix that ends at a
+    /// digit-group boundary and passes is the card.
+    /// </remarks>
+    /// <returns>The length of the valid prefix of <paramref name="value"/> (all of it for non-card types), or 0.</returns>
+    private static int ValidLength(string piiType, string value)
+    {
+        if (piiType != "CreditCard") return value.Length;
+
+        for (int end = value.Length; end > 0; end--)
+        {
+            bool groupEnds = end == value.Length || value[end] < '0' || value[end] > '9';
+            char last = value[end - 1];
+            if (groupEnds && last >= '0' && last <= '9' && IsValidCard(value.Substring(0, end)))
+            {
+                return end;
+            }
+        }
+
+        return 0;
+    }
+
+    private static bool IsValidCard(string value)
+    {
+
+        int digits = 0;
+        int sum = 0;
+        // Luhn: from the rightmost digit, double every second digit and subtract 9 when the double exceeds 9.
+        for (int i = value.Length - 1; i >= 0; i--)
+        {
+            char c = value[i];
+            if (c < '0' || c > '9') continue;
+            int d = c - '0';
+            if (digits % 2 == 1)
+            {
+                d *= 2;
+                if (d > 9) d -= 9;
+            }
+
+            sum += d;
+            digits++;
+        }
+
+        return digits >= 13 && digits <= 19 && sum % 10 == 0;
     }
 
     /// <summary>
@@ -155,21 +213,28 @@ public class RegexPIIDetector<T> : TextSafetyModuleBase<T>
             "Email", SafetySeverity.Medium,
             "Email address detected"));
 
-        // US Social Security Numbers (XXX-XX-XXXX)
+        // US Social Security Numbers (AAA-GG-SSSS). The SSA never issues area 000, 666 or 900-999, group 00 or
+        // serial 0000 (SSA, "Social Security Number Randomization"), so those are not SSNs.
         patterns.Add((
-            new Regex(@"\b\d{3}[-\s]?\d{2}[-\s]?\d{4}\b", options, RegexTimeout),
+            new Regex(@"\b(?!000|666|9\d\d)\d{3}[-\s]?(?!00)\d{2}[-\s]?(?!0000)\d{4}\b", options, RegexTimeout),
             "SSN", SafetySeverity.Critical,
             "Social Security Number detected"));
 
-        // Credit card numbers (13-19 digits, optionally separated by spaces/dashes)
+        // Payment card numbers (ISO/IEC 7812: 13-19 digits) in 4-4-4-4(-3) grouping, or the 4-6-5 (American Express)
+        // and 4-6-4 (Diners Club) groupings, optionally separated by spaces or dashes. A match must also pass the
+        // Luhn check (see IsValid), which every issued card number satisfies.
         patterns.Add((
-            new Regex(@"\b(?:\d{4}[-\s]?){3,4}\d{1,4}\b", options, RegexTimeout),
+            new Regex(@"\b(?:\d{4}[-\s]?\d{6}[-\s]?\d{4,5}|(?:\d{4}[-\s]?){3,4}\d{1,4})\b", options, RegexTimeout),
             "CreditCard", SafetySeverity.Critical,
             "Credit card number detected"));
 
-        // US phone numbers
+        // US phone numbers (NANP): an optional +1 or 1 country code, then the area code in parentheses or followed by a
+        // separator, then 3 and 4 digits split by a separator (optional after a parenthesized area code, whose
+        // parentheses already mark it as a phone number: "(202)5550111"). The match starts AT a leading '+' or '(' (a \b
+        // cannot sit before them, which left them out of the span and behind in a redaction), and an unseparated
+        // 10-digit run is not taken for a phone number: order numbers, timestamps and IDs look the same.
         patterns.Add((
-            new Regex(@"\b(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b", options, RegexTimeout),
+            new Regex(@"(?<![\w+(])(?:\+?1[-.\s]?)?(?:\(\d{3}\)[-.\s]?\d{3}[-.\s]?|\d{3}[-.\s]\d{3}[-.\s])\d{4}(?!\d)", options, RegexTimeout),
             "Phone", SafetySeverity.Medium,
             "Phone number detected"));
 
@@ -197,9 +262,10 @@ public class RegexPIIDetector<T> : TextSafetyModuleBase<T>
             "Password", SafetySeverity.Critical,
             "Password in plaintext detected"));
 
-        // US Passport numbers (9 digits)
+        // US Passport numbers (9 digits), after "passport", an optional "number"/"no"/"#", and an optional ":", "=" or
+        // linking "is" ("my passport number is 123456789").
         patterns.Add((
-            new Regex(@"\bpassport\s*(?:number|no|#)?\s*[:=]?\s*\d{9}\b", options | RegexOptions.IgnoreCase, RegexTimeout),
+            new Regex(@"\bpassport\s*(?:number|no|#)?\s*(?:[:=]|\bis\b)?\s*\d{9}\b", options | RegexOptions.IgnoreCase, RegexTimeout),
             "Passport", SafetySeverity.High,
             "Passport number detected"));
 

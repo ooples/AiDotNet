@@ -141,7 +141,7 @@ public class FedRoDPersonalization<T> : Infrastructure.FederatedLearningComponen
             totalSamples += classFrequencies[c];
         }
 
-        var adjusted = new T[numClasses];
+        var corrections = new double[numClasses];
         for (int c = 0; c < numClasses; c++)
         {
             double freq = c < classFrequencies.Length && totalSamples > 0
@@ -149,10 +149,11 @@ public class FedRoDPersonalization<T> : Infrastructure.FederatedLearningComponen
                 : 1.0 / numClasses;
 
             // Balanced softmax: adjusted_logit = logit + log(freq + epsilon)
-            double correction = Math.Log(Math.Max(freq, 1e-10));
-            adjusted[c] = NumOps.Add(logits[c], NumOps.FromDouble(correction));
+            corrections[c] = Math.Log(Math.Max(freq, 1e-10));
         }
 
+        var adjusted = ConversionsHelper.FromDoubles<T>(corrections);
+        NumOps.Add(logits, adjusted, adjusted);
         return adjusted;
     }
 

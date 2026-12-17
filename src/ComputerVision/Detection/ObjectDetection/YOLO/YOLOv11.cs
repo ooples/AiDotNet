@@ -53,7 +53,6 @@ public partial class YOLOv11<T> : ObjectDetectorBase<T>, IDetectionTrainingModel
     private readonly YOLOv8Head<T> _head;
     private readonly int[] _strides;
 
-    private readonly NMS<T> _nms;
 
     /// <inheritdoc/>
     public override string Name => $"YOLOv11-{Options.Size}";
@@ -69,12 +68,11 @@ public partial class YOLOv11<T> : ObjectDetectorBase<T>, IDetectionTrainingModel
         // block bolted onto every neck output, neither of which is YOLO11's design.
         Backbone = new YOLOv11Backbone<T>(new YoloBackboneOptions { Size = options.Size });
         Neck = new YOLOv11Neck<T>(options.Size);
-        _head = new YOLOv8Head<T>(Neck.LevelChannels.ToArray(), options.NumClasses);
+        _head = new YOLOv8Head<T>(Neck.LevelChannels.ToArray(), options.NumClasses, depthwiseClassBranch: true);
 
         _strides = Backbone.Strides.ToArray();
         _detectionLoss = new AiDotNet.ComputerVision.Detection.Losses.TaskAlignedDetectionLoss<T>(options.NumClasses,
             _head.RegMax, options.TaskAlignedLoss ?? new AiDotNet.ComputerVision.Detection.Losses.TaskAlignedLossOptions());
-        _nms = new NMS<T>();
     }
 
     /// <summary>Trains the head with task-aligned assignment, BCE classification, CIoU and distribution focal loss.</summary>
@@ -170,7 +168,7 @@ public partial class YOLOv11<T> : ObjectDetectorBase<T>, IDetectionTrainingModel
         }
 
         // Apply NMS
-        var nmsResults = _nms.Apply(candidateDetections, nmsThreshold);
+        var nmsResults = ApplyNms(candidateDetections, nmsThreshold);
 
         // Limit to max detections
         if (nmsResults.Count > Options.MaxDetections)
@@ -179,6 +177,12 @@ public partial class YOLOv11<T> : ObjectDetectorBase<T>, IDetectionTrainingModel
         }
 
         return nmsResults;
+    }
+
+    /// <inheritdoc/>
+    private protected override void SetHeadTrainingMode(bool training)
+    {
+        _head.SetTrainingMode(training);
     }
 
     /// <inheritdoc/>
@@ -216,7 +220,7 @@ public partial class YOLOv11<T> : ObjectDetectorBase<T>, IDetectionTrainingModel
 
         int version = reader.ReadInt32();
         // Version 2: YOLO11's own backbone and neck; version 1 carried the old bolt-on SPPF and attention.
-        if (version != 2)
+        if (version != 3)
 
         {
             throw new InvalidDataException($"Unsupported weight file version: {version}.");
@@ -257,7 +261,7 @@ public partial class YOLOv11<T> : ObjectDetectorBase<T>, IDetectionTrainingModel
 
         // Write magic number and version for identification
         writer.Write(0x594F4C4F); // "YOLO" in ASCII
-        writer.Write(2); // Version 2
+        writer.Write(3); // Version 3: the ultralytics Detect head (Conv+BN+SiLU branches); version 2 stored a bias-only 256-wide head
 
 
         // Write model configuration

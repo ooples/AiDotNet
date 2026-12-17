@@ -230,6 +230,7 @@ public partial class SceneClassifier<T> : AudioClassifierBase<T>, ISceneClassifi
         return new MfccExtractor<T>(new MfccOptions
         {
             SampleRate = _options.SampleRate,
+            NumMels = Math.Max(40, _options.NumMfccs),
             NumCoefficients = _options.NumMfccs,
             FftSize = _options.FftSize,
             HopLength = _options.HopLength
@@ -355,8 +356,11 @@ public partial class SceneClassifier<T> : AudioClassifierBase<T>, ISceneClassifi
         string category = GetCategory(predictedScene);
 
         // Create all scene predictions
-        var allScenes = probabilities
-            .OrderByDescending(p => NumOps.ToDouble(p.Value))
+        var sceneEntries = probabilities.ToArray();
+        var shareValues = ConversionsHelper.ToDoubles<T>(Array.ConvertAll(sceneEntries, p => p.Value));
+        var allScenes = Enumerable.Range(0, sceneEntries.Length)
+            .OrderByDescending(i => shareValues[i])
+            .Select(i => sceneEntries[i])
             .Select((p, index) => new ScenePrediction<T>
             {
                 Scene = p.Key,
@@ -370,9 +374,9 @@ public partial class SceneClassifier<T> : AudioClassifierBase<T>, ISceneClassifi
         // Note: SceneClassifier doesn't compute tempo (beat detection not implemented)
         var sceneFeatures = new SceneFeatures<T>
         {
-            MfccMean = featureStruct.MfccMean.Select(v => NumOps.FromDouble(v)).ToArray(),
-            MfccStd = featureStruct.MfccStd.Select(v => NumOps.FromDouble(v)).ToArray(),
-            BandEnergies = featureStruct.BandEnergies.Select(v => NumOps.FromDouble(v)).ToArray(),
+            MfccMean = ConversionsHelper.FromDoubles<T>(featureStruct.MfccMean),
+            MfccStd = ConversionsHelper.FromDoubles<T>(featureStruct.MfccStd),
+            BandEnergies = ConversionsHelper.FromDoubles<T>(featureStruct.BandEnergies),
             Tempo = NumOps.Zero // Tempo detection not implemented
         };
 
@@ -416,15 +420,18 @@ public partial class SceneClassifier<T> : AudioClassifierBase<T>, ISceneClassifi
         var logits = ForwardLogits(ContextFeatures(audio));
         int classes = ClassLabels.Count, frames = Math.Max(1, logits.Length / classes);
         var votes = new int[classes];
-        var span = logits.Data.Span;
+        var values = ConversionsHelper.ToDoubles<T>(logits.Data.Span);
         for (int f = 0; f < frames; f++)
         {
             int best = 0;
-            for (int c = 1; c < classes; c++) if (NumOps.ToDouble(span[f * classes + c]) > NumOps.ToDouble(span[f * classes + best])) best = c;
+            for (int c = 1; c < classes; c++) if (values[f * classes + c] > values[f * classes + best]) best = c;
             votes[best]++;
         }
+        var shareValues = new double[classes];
+        for (int c = 0; c < classes; c++) shareValues[c] = votes[c] / (double)frames;
+        var shareTs = ConversionsHelper.FromDoubles<T>(shareValues);
         var shares = new Dictionary<string, T>();
-        for (int c = 0; c < classes; c++) shares[ClassLabels[c]] = NumOps.FromDouble(votes[c] / (double)frames);
+        for (int c = 0; c < classes; c++) shares[ClassLabels[c]] = shareTs[c];
         return shares;
     }
 
@@ -441,11 +448,13 @@ public partial class SceneClassifier<T> : AudioClassifierBase<T>, ISceneClassifi
         var mel = _melSpectrogram.Forward(waveform);
         int frames = mel.Shape[0], bands = mel.Shape[1], context = Math.Max(1, _options.ContextFrames), half = context / 2;
         var features = new Tensor<T>(new[] { frames, context * bands });
+        var melValues = mel.ToArray();
+        var featureSpan = features.AsWritableSpan();
         for (int f = 0; f < frames; f++)
             for (int k = 0; k < context; k++)
             {
                 int source = Math.Min(frames - 1, Math.Max(0, f - half + k));
-                for (int b = 0; b < bands; b++) features[f, k * bands + b] = mel[source, b];
+                melValues.AsSpan(source * bands, bands).CopyTo(featureSpan.Slice((f * context + k) * bands, bands));
             }
         return features;
     }
@@ -634,13 +643,16 @@ public partial class SceneClassifier<T> : AudioClassifierBase<T>, ISceneClassifi
         // Softmax over the scenes of each frame (single-label).
         var result = new Tensor<T>(modelOutput._shape);
         int classes = modelOutput.Rank == 0 ? 1 : modelOutput.Shape[^1], rows = modelOutput.Length / Math.Max(1, classes);
+        var logits = ConversionsHelper.ToDoubles<T>(modelOutput.ToArray());
+        var probabilities = new double[logits.Length];
         for (int r = 0; r < rows; r++)
         {
             double maxVal = double.MinValue, sum = 0;
-            for (int c = 0; c < classes; c++) maxVal = Math.Max(maxVal, NumOps.ToDouble(modelOutput[r * classes + c]));
-            for (int c = 0; c < classes; c++) sum += Math.Exp(NumOps.ToDouble(modelOutput[r * classes + c]) - maxVal);
-            for (int c = 0; c < classes; c++) result[r * classes + c] = NumOps.FromDouble(Math.Exp(NumOps.ToDouble(modelOutput[r * classes + c]) - maxVal) / sum);
+            for (int c = 0; c < classes; c++) maxVal = Math.Max(maxVal, logits[r * classes + c]);
+            for (int c = 0; c < classes; c++) sum += Math.Exp(logits[r * classes + c] - maxVal);
+            for (int c = 0; c < classes; c++) probabilities[r * classes + c] = Math.Exp(logits[r * classes + c] - maxVal) / sum;
         }
+        ConversionsHelper.FromDoubles<T>(probabilities.AsSpan(0, rows * classes), result.AsWritableSpan());
         return result;
     }
 

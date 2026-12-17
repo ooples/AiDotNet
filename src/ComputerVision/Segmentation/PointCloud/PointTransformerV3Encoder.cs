@@ -278,8 +278,10 @@ public sealed partial class PointTransformerV3Encoder<T> : LayerBase<T>, IShapeC
     /// <inheritdoc />
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
     {
-        var (level, leading, points) = PrepareInput(input, IsTrainingMode);
+        var (level, leading, points, voxelInverse) = PrepareInput(input, IsTrainingMode);
         var output = ForwardLevel(level, IsTrainingMode);
+        // Points that shared a voxel were encoded as that voxel; each one takes its voxel's features back.
+        if (voxelInverse is not null) output = Engine.TensorIndexSelect(output, PtOps.Indices(voxelInverse), 0);
         var shape = new int[leading.Length + 2];
         Array.Copy(leading, shape, leading.Length);
         shape[leading.Length] = points;
@@ -299,7 +301,17 @@ public sealed partial class PointTransformerV3Encoder<T> : LayerBase<T>, IShapeC
     /// Splits <c>[..., points, width]</c> into the flattened features and the geometry of every cloud,
     /// grid-samples coordinates and serializes them.
     /// </summary>
-    internal (PointCloudLevel<T> Level, int[] Leading, int Points) PrepareInput(Tensor<T> input, bool training)
+    /// <remarks>
+    /// PTv3 needs one point per voxel (Pointcept's <c>GridSample</c> transform runs before the model): serialization
+    /// breaks equal-code ties by input row, so two raw points in one voxel were ordered, grouped into patches and
+    /// convolved by their row order, and a point's logits changed when the rows were permuted. Points that share a
+    /// voxel are therefore merged first - features and coordinates averaged, which no row order can change - and the
+    /// voxels are listed in (cloud, x, y, z) order. <c>VoxelInverse</c> maps every input point to its voxel so the
+    /// caller can carry voxel features back to all points; it is null when every point already has its own voxel,
+    /// which leaves an already grid-sampled cloud exactly as it was.
+    /// </remarks>
+    internal (PointCloudLevel<T> Level, int[] Leading, int Points, int[]? VoxelInverse) PrepareInput(
+        Tensor<T> input, bool training)
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
         int width = InputWidthChannels;
@@ -324,12 +336,71 @@ public sealed partial class PointTransformerV3Encoder<T> : LayerBase<T>, IShapeC
             : Engine.TensorSlice(flat, new[] { 0, 3 }, new[] { total, _inputChannels });
         var batch = new int[total];
         for (int i = 0; i < total; i++) batch[i] = i / Math.Max(1, points);
-        return (BuildLevel(features, coordinates, coordinates, batch, clouds, null, training), leading, points);
+
+        var grid = GridCells(coordinates, batch, clouds);
+        var voxelInverse = VoxelClusters(grid, batch, out var heads);
+        if (voxelInverse is null)
+            return (BuildLevel(features, coordinates, coordinates, batch, clouds, null, training, grid), leading, points, null);
+
+        int voxels = heads.Length;
+        var voxelFeatures = Engine.ScatterMean(features, PtOps.Indices(voxelInverse), out _, 0, voxels);
+        var voxelCoordinates = new double[voxels * 3];
+        var voxelCounts = new int[voxels];
+        for (int i = 0; i < total; i++)
+        {
+            int v = voxelInverse[i];
+            voxelCounts[v]++;
+            for (int a = 0; a < 3; a++) voxelCoordinates[v * 3 + a] += coordinates[i * 3 + a];
+        }
+
+        var voxelGrid = new int[voxels * 3];
+        var voxelBatch = new int[voxels];
+        for (int v = 0; v < voxels; v++)
+        {
+            int head = heads[v];
+            voxelBatch[v] = batch[head];
+            for (int a = 0; a < 3; a++)
+            {
+                voxelCoordinates[v * 3 + a] /= voxelCounts[v];
+                voxelGrid[v * 3 + a] = grid[head * 3 + a];
+            }
+        }
+
+        var level = BuildLevel(voxelFeatures, voxelCoordinates, voxelCoordinates, voxelBatch, clouds, null, training,
+            voxelGrid);
+        return (level, leading, points, voxelInverse);
     }
 
-    /// <summary>Builds the full-resolution level: grid sampling coordinates and serializing them.</summary>
-    internal PointCloudLevel<T> BuildLevel(Tensor<T> features, double[] coordinates, double[] originCoordinates,
-        int[] batch, int batchCount, Tensor<T>? mask, bool training)
+    /// <summary>
+    /// Groups points by (cloud, voxel). Returns each point's voxel index - voxels numbered in ascending
+    /// (cloud, x, y, z) order, so the numbering does not depend on row order - and the first point of each voxel in
+    /// <paramref name="heads"/>; returns null when no two points share a voxel.
+    /// </summary>
+    private static int[]? VoxelClusters(int[] grid, int[] batch, out int[] heads)
+    {
+        int count = batch.Length;
+        var keys = new long[count];
+        for (int i = 0; i < count; i++)
+            keys[i] = ((long)batch[i] << 48) | ((long)grid[i * 3] << 32) | ((long)grid[i * 3 + 1] << 16) | (long)grid[i * 3 + 2];
+
+        var sorted = PointSerialization.StableArgsort(keys);
+        var cluster = new int[count];
+        var headList = new List<int>(count);
+        for (int j = 0; j < count; j++)
+        {
+            int point = sorted[j];
+            if (j == 0 || keys[point] != keys[sorted[j - 1]]) headList.Add(point);
+            cluster[point] = headList.Count - 1;
+        }
+
+        heads = headList.ToArray();
+        return heads.Length == count ? null : cluster;
+    }
+
+    /// <summary>
+    /// The voxel of every point: <c>floor((p - cloudMin) / gridSize)</c> per axis, relative to its own cloud's minimum.
+    /// </summary>
+    private int[] GridCells(double[] coordinates, int[] batch, int batchCount)
     {
         int count = batch.Length;
         var min = new double[batchCount * 3];
@@ -353,6 +424,17 @@ public sealed partial class PointTransformerV3Encoder<T> : LayerBase<T>, IShapeC
             }
         }
 
+        return grid;
+    }
+
+    /// <summary>
+    /// Builds the full-resolution level: grid sampling coordinates (unless <paramref name="grid"/> already gives each
+    /// point's voxel) and serializing them.
+    /// </summary>
+    internal PointCloudLevel<T> BuildLevel(Tensor<T> features, double[] coordinates, double[] originCoordinates,
+        int[] batch, int batchCount, Tensor<T>? mask, bool training, int[]? grid = null)
+    {
+        grid ??= GridCells(coordinates, batch, batchCount);
         var serialization = PointSerialization.Serialize(grid, batch, PointSerialization.DepthFor(grid), _curves);
         if (_shuffleOrders && training) serialization = serialization.Permute(RandomPermutation(_ctx.Random, _curves.Length));
         return new PointCloudLevel<T>(features, coordinates, originCoordinates, grid, batch, batchCount, serialization)

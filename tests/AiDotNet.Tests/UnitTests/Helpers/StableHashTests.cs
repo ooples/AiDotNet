@@ -1,3 +1,4 @@
+using System.Linq;
 using System;
 using AiDotNet.Helpers;
 using AiDotNet.RetrievalAugmentedGeneration.QueryExpansion;
@@ -68,5 +69,20 @@ public class StableHashTests
                 || v.StartsWith("locate a fast", StringComparison.Ordinal)
                 || v.StartsWith("discover a fast", StringComparison.Ordinal));
         }
+    }
+
+    [Fact]
+    public void SineEmbedding_MatchesThePerElementPromptLoop()
+    {
+        const string prompt = "a calm piano melody";
+        const int dimension = 37;
+        int hash = StableHash.Seed(prompt);
+        var expected = new float[dimension];
+        for (int i = 0; i < dimension; i++) expected[i] = (float)(Math.Sin((hash + i) * 0.1) * 0.5);
+
+        var actual = StableHash.SineEmbedding<float>(prompt, dimension);
+
+        Assert.Equal(new[] { dimension }, actual.Shape.ToArray());
+        Assert.Equal(expected, actual.ToArray());
     }
 }
