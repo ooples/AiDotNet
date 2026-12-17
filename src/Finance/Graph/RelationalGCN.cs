@@ -306,8 +306,7 @@ public partial class RelationalGCN<T> : ForecastingModelBase<T>
         _options = options ?? new RelationalGCNOptions<T>();
         Options = _options;
         _lossFunction = new MeanSquaredErrorLoss<T>();
-        _optimizer = PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-    ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        _optimizer = CreateRecipeOptimizer();
 
         _sequenceLength = _options.SequenceLength;
         _forecastHorizon = _options.ForecastHorizon;
@@ -359,8 +358,7 @@ public partial class RelationalGCN<T> : ForecastingModelBase<T>
         Options = _options;
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
         _optimizer = optimizer
-    ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-    ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
+    ?? CreateRecipeOptimizer();
 
         _sequenceLength = _options.SequenceLength;
         _forecastHorizon = _options.ForecastHorizon;

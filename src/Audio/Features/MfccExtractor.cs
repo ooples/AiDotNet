@@ -93,7 +93,9 @@ public class MfccExtractor<T> : AudioFeatureExtractorBase<T>
         _appendDelta = mfccOptions.AppendDelta;
         _appendDeltaDelta = mfccOptions.AppendDeltaDelta;
 
-        // Create mel spectrogram with log compression
+        // Create mel spectrogram with log compression. The window length and centering are forwarded to the STFT
+        // (librosa's win_length and center): a WindowLength shorter than FftSize is a zero-padded window, and
+        // CenterPad = false frames the raw signal without the nFft/2 reflect padding.
         _melSpectrogram = new MelSpectrogram<T>(
             sampleRate: mfccOptions.SampleRate,
             nMels: mfccOptions.NumMels,
@@ -101,7 +103,9 @@ public class MfccExtractor<T> : AudioFeatureExtractorBase<T>
             hopLength: mfccOptions.HopLength,
             fMin: mfccOptions.FMin,
             fMax: mfccOptions.FMax,
-            logMel: true);
+            logMel: true,
+            windowLength: mfccOptions.EffectiveWindowLength,
+            center: mfccOptions.CenterPad);
 
         // Precompute DCT-II matrix
         _dctMatrix = CreateDctMatrix(mfccOptions.NumMels, _numCoefficients);

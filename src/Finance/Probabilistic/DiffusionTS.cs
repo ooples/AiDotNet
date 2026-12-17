@@ -188,8 +188,7 @@ public partial class DiffusionTS<T> : ForecastingModelBase<T>
         Options = _options;
         _lossFunction = lossFunction ?? DefaultLoss(_options);
         _optimizer = optimizer
-            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-            ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
+            ?? CreateRecipeOptimizer();
         (_sequenceLength, _forecastHorizon, _numFeatures, _numDiffusionSteps, _numSamples, _seed) = ReadSizes(_options);
         ComputeNoiseSchedule();
     }
@@ -207,8 +206,7 @@ public partial class DiffusionTS<T> : ForecastingModelBase<T>
         Options = _options;
         _lossFunction = lossFunction ?? DefaultLoss(_options);
         _optimizer = optimizer
-            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-            ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
+            ?? CreateRecipeOptimizer();
         (_sequenceLength, _forecastHorizon, _numFeatures, _numDiffusionSteps, _numSamples, _seed) = ReadSizes(_options);
         ComputeNoiseSchedule();
         InitializeLayers();

@@ -658,29 +658,6 @@ internal static class RLTensorOps
     }
 
     /// <summary>
-    /// Q-regression targets: the current [count, actions] Q-values with each row's taken action replaced by its TD
-    /// target (the other actions regress onto themselves).
-    /// </summary>
-    internal static Tensor<T> ReplaceTakenActionValues<T>(Tensor<T> currentQ, int count, int actions,
-        IReadOnlyList<int> takenActions, Vector<T> tdTargets)
-    {
-        if (currentQ is null)
-        {
-            throw new ArgumentNullException(nameof(currentQ));
-        }
-
-        if (count == 0)
-        {
-            return new Tensor<T>([0, actions]);
-        }
-
-        var current = new Tensor<T>([count, actions], currentQ.ToVector().GetSubVector(0, count * actions));
-        var taken = StackRows(takenActions.Select(action => OneHot<T>(actions, action)).ToList());
-        var targets = Engine.TensorTile(Engine.Reshape(tdTargets.AsTensor(), [count, 1]), [1, actions]);
-        return Engine.TensorWhere(taken, targets, current);
-    }
-
-    /// <summary>
     /// Polyak target update tau * source + (1 - tau) * target over the target's parameters (Lillicrap et al. 2016).
     /// </summary>
     internal static Vector<T> SoftUpdate<T>(Vector<T> source, Vector<T> target, T tau)
