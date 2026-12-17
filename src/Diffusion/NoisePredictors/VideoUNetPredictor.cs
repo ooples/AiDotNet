@@ -127,10 +127,6 @@ public partial class VideoUNetPredictor<T> : NoisePredictorBase<T>
     /// <summary>Output normalization before SiLU and conv-out (every profile, as diffusers' conv_norm_out).</summary>
     private GroupNormalizationLayer<T>? _outputNorm;
 
-    /// <summary>The channel width of each attention layer the factories built, until its pre-norm is attached.</summary>
-    [Scratch]
-    private readonly List<(ILayer<T> Layer, int Channels)> _attentionWidths = new();
-
     /// <summary>
     /// Time embedding MLP.
     /// </summary>
@@ -461,7 +457,6 @@ public partial class VideoUNetPredictor<T> : NoisePredictorBase<T>
         if (_architectureProfile == VideoUNetArchitectureProfile.UpscaleAVideo)
         {
             BuildUpscaleAVideoTopology();
-            AttachAttentionNorms();
             return;
         }
 
@@ -478,8 +473,11 @@ public partial class VideoUNetPredictor<T> : NoisePredictorBase<T>
                 {
                     SpatialResBlock = CreateSpatialResBlock(inChannels, outChannels),
                     TemporalResBlock = CreateTemporalResBlock(outChannels),
+                    SpatialAttentionNorm = useAttention ? LazyLayerNorm(outChannels) : null,
                     SpatialAttention = useAttention ? CreateSpatialAttention(outChannels, level) : null,
+                    TemporalAttentionNorm = useAttention ? LazyLayerNorm(outChannels) : null,
                     TemporalAttention = useAttention ? CreateTemporalAttention(outChannels) : null,
+                    CrossAttentionNorm = useAttention && _contextDim > 0 ? LazyLayerNorm(outChannels) : null,
                     CrossAttention = useAttention && _contextDim > 0 ? CreateCrossAttention(outChannels, level) : null,
                     TimeCondProjection = CreateTimeCondProjection(outChannels)
                 });
@@ -503,8 +501,11 @@ public partial class VideoUNetPredictor<T> : NoisePredictorBase<T>
         {
             SpatialResBlock = CreateSpatialResBlock(inChannels, inChannels),
             TemporalResBlock = CreateTemporalResBlock(inChannels),
+            SpatialAttentionNorm = LazyLayerNorm(inChannels),
             SpatialAttention = CreateSpatialAttention(inChannels, middleLevel),
+            TemporalAttentionNorm = LazyLayerNorm(inChannels),
             TemporalAttention = CreateTemporalAttention(inChannels),
+            CrossAttentionNorm = _contextDim > 0 ? LazyLayerNorm(inChannels) : null,
             CrossAttention = _contextDim > 0 ? CreateCrossAttention(inChannels, middleLevel) : null,
             TimeCondProjection = CreateTimeCondProjection(inChannels)
         });
@@ -574,8 +575,11 @@ public partial class VideoUNetPredictor<T> : NoisePredictorBase<T>
                 {
                     SpatialResBlock = CreateSpatialResBlock(actualInChannels, outChannels),
                     TemporalResBlock = CreateTemporalResBlock(outChannels),
+                    SpatialAttentionNorm = useAttention ? LazyLayerNorm(outChannels) : null,
                     SpatialAttention = useAttention ? CreateSpatialAttention(outChannels, level) : null,
+                    TemporalAttentionNorm = useAttention ? LazyLayerNorm(outChannels) : null,
                     TemporalAttention = useAttention ? CreateTemporalAttention(outChannels) : null,
+                    CrossAttentionNorm = useAttention && _contextDim > 0 ? LazyLayerNorm(outChannels) : null,
                     CrossAttention = useAttention && _contextDim > 0 ? CreateCrossAttention(outChannels, level) : null,
                     TimeCondProjection = CreateTimeCondProjection(outChannels)
                 });
@@ -608,8 +612,6 @@ public partial class VideoUNetPredictor<T> : NoisePredictorBase<T>
             stride: 1,
             padding: 1,
             activation: new IdentityActivation<T>());
-
-        AttachAttentionNorms();
     }
 
     /// <summary>
@@ -1714,6 +1716,7 @@ public partial class VideoUNetPredictor<T> : NoisePredictorBase<T>
             target.Add(new VideoBlock
             {
                 TemporalResBlock = CreateTemporalResBlock(channels),
+                TemporalAttentionNorm = withAttention ? LazyLayerNorm(channels) : null,
                 TemporalAttention = withAttention ? CreateTemporalAttention(channels) : null
             });
         }
@@ -1748,55 +1751,22 @@ public partial class VideoUNetPredictor<T> : NoisePredictorBase<T>
     private ILayer<T> CreateSpatialAttention(int channels, int level)
     {
         int res = ResolutionAtLevel(level);
-        return RecordAttentionWidth(LazyMHA(res * res, channels, _numHeads, new IdentityActivation<T>()), channels);
+        return LazyMHA(res * res, channels, _numHeads, new IdentityActivation<T>());
     }
 
     private ILayer<T> CreateTemporalAttention(int channels)
     {
-        return RecordAttentionWidth(LazyMHA(_numFrames, channels, _numHeads, new IdentityActivation<T>()), channels);
+        return LazyMHA(_numFrames, channels, _numHeads, new IdentityActivation<T>());
     }
 
     private ILayer<T> CreateCrossAttention(int channels, int level)
     {
         int resolution = ResolutionAtLevel(level);
-        return RecordAttentionWidth(new CrossAttentionLayer<T>(
+        return new CrossAttentionLayer<T>(
             queryDim: channels,
             contextDim: _contextDim,
             headCount: _numHeads,
-            sequenceLength: resolution * resolution), channels);
-    }
-
-    private ILayer<T> RecordAttentionWidth(ILayer<T> attention, int channels)
-    {
-        _attentionWidths.Add((attention, channels));
-        return attention;
-    }
-
-    /// <summary>
-    /// Gives every plain attention layer its pre-norm: diffusers' video U-Nets run each attention as
-    /// <c>x + attn(LayerNorm(x))</c> (BasicTransformerBlock norm1 / norm2 inside Transformer2DModel and
-    /// TransformerTemporalModel). The Transformer3D blocks of the Upscale-A-Video profile carry their own.
-    /// </summary>
-    private void AttachAttentionNorms()
-    {
-        foreach (var block in _encoderBlocks.Concat(_middleBlocks).Concat(_decoderBlocks))
-        {
-            if (block.SpatialAttention is not null && block.SpatialAttention is not VideoTransformer3DLayer<T>)
-                block.SpatialAttentionNorm = LazyLayerNorm(AttentionWidth(block.SpatialAttention));
-            if (block.TemporalAttention is not null)
-                block.TemporalAttentionNorm = LazyLayerNorm(AttentionWidth(block.TemporalAttention));
-            if (block.CrossAttention is not null)
-                block.CrossAttentionNorm = LazyLayerNorm(AttentionWidth(block.CrossAttention));
-        }
-
-        _attentionWidths.Clear();
-    }
-
-    private int AttentionWidth(ILayer<T> attention)
-    {
-        foreach (var (layer, channels) in _attentionWidths)
-            if (ReferenceEquals(layer, attention)) return channels;
-        throw new InvalidOperationException("An attention layer was built outside the attention factories.");
+            sequenceLength: resolution * resolution);
     }
 
     private ILayer<T> CreateVideoTransformer(
@@ -2093,6 +2063,7 @@ public partial class VideoUNetPredictor<T> : NoisePredictorBase<T>
         public ILayer<T>? SpatialAttention { get; set; }
         public ILayer<T>? TemporalAttention { get; set; }
         public ILayer<T>? CrossAttention { get; set; }
+        // Pre-norms of the plain attentions: diffusers runs each as x + attn(LayerNorm(x)).
         public LayerNormalizationLayer<T>? SpatialAttentionNorm { get; set; }
         public LayerNormalizationLayer<T>? TemporalAttentionNorm { get; set; }
         public LayerNormalizationLayer<T>? CrossAttentionNorm { get; set; }
