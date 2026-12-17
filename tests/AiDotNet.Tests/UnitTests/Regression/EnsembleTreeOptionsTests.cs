@@ -1,0 +1,177 @@
+using System;
+using System.Linq;
+using AiDotNet.Enums;
+using AiDotNet.Models.Options;
+using AiDotNet.Regression;
+using AiDotNet.Tensors.LinearAlgebra;
+using Xunit;
+
+namespace AiDotNet.Tests.UnitTests.Regression;
+
+/// <summary>
+/// Issue #2970 bug 7: ensembles copied only some DecisionTreeOptions fields into their member trees, so AdaBoostR2
+/// dropped MinSamplesLeaf, MinImpurityDecrease and UseSoftTree, QuantileRegressionForests dropped MinImpurityDecrease,
+/// and ExtremelyRandomizedTrees dropped SplitCriterion (each gave predictions identical to the defaults). As in
+/// scikit-learn, a leaf minimum above half the rows, or an impurity-decrease floor above the total variance, leaves every
+/// member tree a single leaf, so the ensemble predicts one constant.
+/// </summary>
+public class EnsembleTreeOptionsTests
+{
+    private static (Matrix<double> X, Vector<double> Y) Data()
+    {
+        var rng = new ReferenceLcg(7);
+        var x = new Matrix<double>(120, 2);
+        var y = new Vector<double>(120);
+        for (int i = 0; i < 120; i++)
+        {
+            x[i, 0] = rng.Normal();
+            x[i, 1] = rng.Normal();
+            y[i] = 50 + 20 * x[i, 0] - 10 * x[i, 1] + 5 * rng.Normal();
+        }
+
+        return (x, y);
+    }
+
+    private static double Spread(Vector<double> predictions) => predictions.ToArray().Max() - predictions.ToArray().Min();
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void AdaBoostR2_HonorsMinSamplesLeaf()
+    {
+        var (x, y) = Data();
+        var model = new AdaBoostR2Regression<double>(new AdaBoostR2RegressionOptions { MinSamplesLeaf = 61, NumberOfEstimators = 10, Seed = 7 });
+        model.Train(x, y);
+        var predictions = model.Predict(x);
+        Assert.Equal(0.0, Spread(predictions), 9);
+
+        // A constant first learner is too weak to boost on, but it is kept (as scikit-learn keeps it): the model
+        // predicts its bootstrap mean, not the zeros of an empty ensemble.
+        Assert.InRange(predictions[0], y.ToArray().Min(), y.ToArray().Max());
+    }
+
+    /// <summary>
+    /// Four rows with MinSamplesLeaf = 3 (no split is possible): the fit keeps the constant learner.
+    /// </summary>
+    [Fact]
+    [Trait("category", "unit")]
+    public void AdaBoostR2_UnsplittableFirstLearner_IsKept()
+    {
+        var x = new Matrix<double>(new double[,] { { 0 }, { 0 }, { 1 }, { 1 } });
+        var y = new Vector<double>(new double[] { 10, 10, 11, 11 });
+        var model = new AdaBoostR2Regression<double>(new AdaBoostR2RegressionOptions { MinSamplesLeaf = 3, NumberOfEstimators = 5, Seed = 7 });
+        model.Train(x, y);
+        foreach (double p in model.Predict(x).ToArray())
+        {
+            Assert.InRange(p, 10.0, 11.0);
+        }
+    }
+
+    /// <summary>
+    /// MinImpurityDecrease is measured in the split criterion's own impurity (scikit-learn): for targets -0.1 / +0.1
+    /// split by one binary feature the mean-absolute-error impurity drops by 0.1, the variance by only 0.01, so a 0.05
+    /// floor keeps the split under MeanAbsoluteError.
+    /// </summary>
+    [Fact]
+    [Trait("category", "unit")]
+    public void MinImpurityDecrease_IsInTheCriterionsUnits()
+    {
+        var x = new Matrix<double>(100, 1);
+        var y = new Vector<double>(100);
+        for (int i = 0; i < 100; i++)
+        {
+            x[i, 0] = i % 2;
+            y[i] = i % 2 == 0 ? -0.1 : 0.1;
+        }
+
+        var tree = new DecisionTreeRegression<double>(new DecisionTreeOptions
+        {
+            SplitCriterion = SplitCriterion.MeanAbsoluteError,
+            MinImpurityDecrease = 0.05,
+            Seed = 7
+        });
+        tree.Train(x, y);
+        var predicted = tree.Predict(x);
+        for (int i = 0; i < 100; i++) Assert.Equal(y[i], predicted[i], 12);
+
+        var forest = new RandomForestRegression<double>(new RandomForestRegressionOptions
+        {
+            SplitCriterion = SplitCriterion.MeanAbsoluteError,
+            MinImpurityDecrease = 0.05,
+            NumberOfTrees = 10,
+            Seed = 7
+        });
+        forest.Train(x, y);
+        var forestPredicted = forest.Predict(x);
+        for (int i = 0; i < 100; i++) Assert.Equal(y[i], forestPredicted[i], 9);
+    }
+
+    /// <summary>
+    /// A missing value must not become a random-threshold bound: with one NaN row the observed values still give
+    /// splits, and the forest is not constant.
+    /// </summary>
+    [Fact]
+    [Trait("category", "unit")]
+    public void ExtremelyRandomizedTrees_IgnoreNaNWhenDrawingThresholds()
+    {
+        var x = new Matrix<double>(new double[,] { { double.NaN }, { 0 }, { 1 }, { 2 }, { 3 }, { 0.5 }, { 1.5 }, { 2.5 } });
+        var y = new Vector<double>(new double[] { 5, 0, 1, 2, 3, 0.5, 1.5, 2.5 });
+        var model = new ExtremelyRandomizedTreesRegression<double>(new ExtremelyRandomizedTreesRegressionOptions
+        {
+            NumberOfTrees = 10,
+            Seed = 7,
+            SplitCriterion = SplitCriterion.MeanAbsoluteError
+        });
+        model.Train(x, y);
+        var probe = model.Predict(new Matrix<double>(new double[,] { { 0 }, { 3 } }));
+        Assert.True(probe[1] - probe[0] > 1.0, $"predictions at 0 and 3: {probe[0]:F4}, {probe[1]:F4}");
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void AdaBoostR2_HonorsMinImpurityDecrease()
+    {
+        var (x, y) = Data();
+        var model = new AdaBoostR2Regression<double>(new AdaBoostR2RegressionOptions { MinImpurityDecrease = 1e6, NumberOfEstimators = 10, Seed = 7 });
+        model.Train(x, y);
+        Assert.Equal(0.0, Spread(model.Predict(x)), 9);
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void QuantileRegressionForests_HonorsMinImpurityDecrease()
+    {
+        var (x, y) = Data();
+        var model = new QuantileRegressionForests<double>(new QuantileRegressionForestsOptions { MinImpurityDecrease = 1e6, NumberOfTrees = 10, Seed = 7 });
+        model.Train(x, y);
+        var unconstrained = new QuantileRegressionForests<double>(new QuantileRegressionForestsOptions { NumberOfTrees = 10, Seed = 7 });
+        unconstrained.Train(x, y);
+
+        // Single-leaf trees send every row to the same leaf, so every row gets the same prediction.
+        Assert.Equal(0.0, Spread(model.Predict(x)), 9);
+        Assert.True(Spread(unconstrained.Predict(x)) > 10);
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void ExtremelyRandomizedTrees_HonorsSplitCriterion()
+    {
+        var (x, y) = Data();
+        var defaults = new ExtremelyRandomizedTreesRegression<double>(new ExtremelyRandomizedTreesRegressionOptions { NumberOfTrees = 10, Seed = 7 });
+        defaults.Train(x, y);
+        var absolute = new ExtremelyRandomizedTreesRegression<double>(new ExtremelyRandomizedTreesRegressionOptions
+        {
+            NumberOfTrees = 10,
+            Seed = 7,
+            SplitCriterion = SplitCriterion.MeanAbsoluteError
+        });
+        absolute.Train(x, y);
+
+        var a = defaults.Predict(x);
+        var b = absolute.Predict(x);
+        Assert.True(Enumerable.Range(0, a.Length).Any(i => Math.Abs(a[i] - b[i]) > 1e-9),
+            "MeanAbsoluteError gave the same forest as the default variance-reduction criterion");
+
+        double r2 = ReferenceLcg.RSquared(y.ToArray(), b.ToArray());
+        Assert.True(r2 > 0.7, $"MeanAbsoluteError forest training R^2 {r2:F4}");
+    }
+}

@@ -12,23 +12,28 @@ public class NGBoostRegressionTests : RegressionModelTestBase
         => new NGBoostRegression<double>();
 
     /// <summary>
-    /// NGBoost is not scale-equivariant: its line search (Duan et al.'s reference implementation) only accepts a step
-    /// whose mean norm in parameter space is below 5, an absolute bound, so multiplying the targets by 100 shrinks every
-    /// location step and the fit stays nearer the marginal mean. The algorithm is checked instead by the reference test
-    /// (ReferenceImplementation_ReproducesHeldOutPredictions against the numpy NGBoost of the fixture generator).
+    /// The shared identity-link invariants (R-squared, residual mean, the toy linear task) assume a fit run to its
+    /// optimum; NGBoost takes a fixed number of shrunken natural-gradient steps, so its fit stays between the marginal
+    /// mean and the optimum. Equivariance to the target's units (which the line search's former absolute step-norm cap
+    /// broke) is checked by NGBoostTargetUnitsTests, and the algorithm by the reference test
+    /// (ReferenceImplementation_ReproducesHeldOutPredictions against ngboost 0.6.1 itself).
     /// </summary>
     protected override bool IdentityLinkInvariantsApplicable => false;
 
-    protected override string? Reference => "NGBoost(Dist=Normal, Score=LogScore, Base=DecisionTreeRegressor(max_depth=3), n_estimators=500, learning_rate=0.01, minibatch_frac=1.0) per Duan et al. 2019 Algorithm 1, numpy";
+    protected override string? Reference => "ngboost.NGBRegressor(Dist=Normal, Score=LogScore, Base=DecisionTreeRegressor(max_depth=3), n_estimators=500, learning_rate=0.01, minibatch_frac=1.0)";
 
-    // The reference uses the whole training set each round (minibatch_frac=1.0); AiDotNet defaults to half.
+    // The reference's settings, set explicitly (they are also ngboost's and AiDotNet's defaults). It is a seed-spread
+    // reference: its fit depends on the base trees' random_state, so AiDotNet runs one fit per seed.
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(RegressionReference reference, int featureCount)
+        => CreateReferenceModel(reference, featureCount, 0);
+
+    protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(RegressionReference reference, int featureCount, int seed)
         => new NGBoostRegression<double>(new NGBoostRegressionOptions<double>
         {
             NumberOfIterations = 500,
             LearningRate = 0.01,
             MaxDepth = 3,
             SubsampleRatio = 1.0,
-            Seed = 0
+            Seed = seed
         });
 }

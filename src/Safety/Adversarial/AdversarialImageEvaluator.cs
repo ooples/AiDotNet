@@ -64,6 +64,10 @@ namespace AiDotNet.Safety.Adversarial;
 public partial class AdversarialImageEvaluator<T> : NeuralNetworkBase<T>, IImageSafetyModule<T>
 {
     private const int FeatureCount = 3;  // HF energy, histogram, feature-squeezing
+
+    // Default head: logit = 2 (f1 + f2 + f3) - 3 = 6 (mean feature - 0.5).
+    internal const double DefaultFeatureWeight = 2.0;
+    internal const double DefaultBias = -3.0;
     private static readonly INumericOperations<T> StaticNumOps = MathHelper.GetNumericOperations<T>();
     private double _threshold;
 
@@ -145,7 +149,19 @@ public partial class AdversarialImageEvaluator<T> : NeuralNetworkBase<T>, IImage
         // 3. Stating the width the layer is always given makes ParameterCount and GetParameters
         // both report the true 4 from construction onward, and they no longer change value
         // across the first Predict.
-        Layers.Add(new FullyConnectedLayer<T>(FeatureCount, 1, new SigmoidActivation<T>()));
+        //
+        // The head starts from FIXED weights, not a random draw: score = sigmoid(2 (f1 + f2 + f3) - 3), the plain
+        // heuristic combination - a monotone function of the mean feature that crosses 0.5 when the mean feature is
+        // 0.5. A randomly initialized head scored an untrained evaluator as sigmoid(random . features), about 0.5
+        // against the default threshold of 0.5, so the verdict was a coin flip that changed with every instance
+        // and ignored the features. Training refines these weights.
+        var head = new FullyConnectedLayer<T>(FeatureCount, 1, new SigmoidActivation<T>());
+        head.SetParameters(new Vector<T>(new[]
+        {
+            NumOps.FromDouble(DefaultFeatureWeight), NumOps.FromDouble(DefaultFeatureWeight),
+            NumOps.FromDouble(DefaultFeatureWeight), NumOps.FromDouble(DefaultBias)
+        }));
+        Layers.Add(head);
     }
 
     /// <inheritdoc />

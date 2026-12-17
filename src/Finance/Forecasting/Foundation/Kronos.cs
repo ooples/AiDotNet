@@ -282,6 +282,11 @@ public partial class Kronos<T> : TimeSeriesFoundationModelBase<T>
     /// <inheritdoc/>
     protected override Tensor<T> ForecastCore(Tensor<T> historicalData, double[]? quantiles)
     {
+        // The native core treats its input as ONE series, so a [B, L, F] batch is forecast row by row: one forecast
+        // per row, each equal to that row's forecast alone (#3004 item 5).
+        if (_useNativeMode && historicalData is not null && historicalData.Rank == 3 && historicalData.Shape[0] > 1)
+            return PredictEachRow(historicalData, row => ForecastCore(row, quantiles));
+
         if (quantiles is not null && quantiles.Length > 0)
             throw new NotSupportedException("Kronos does not support quantile forecasting. Pass null for point forecasts.");
 

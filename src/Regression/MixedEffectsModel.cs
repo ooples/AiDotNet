@@ -183,20 +183,7 @@ public partial class MixedEffectsModel<T> : NonLinearRegressionBase<T>
 
         int q = _numRandomEffects;
         var design = FixedDesign(x);
-        var uniqueGroups = groupIndices is null ? new[] { 0 } : groupIndices.Distinct().OrderBy(g => g).ToArray();
-        var blocks = new List<MixedModelGroup<T>>(uniqueGroups.Length);
-        var withEffects = new List<int>(uniqueGroups.Length);
-        foreach (var group in uniqueGroups)
-        {
-            int[] rows = groupIndices is null ? Enumerable.Range(0, x.Rows).ToArray() : GetGroupObservations(groupIndices, group);
-            bool hasEffects = groupIndices is not null && rows.Length >= _options.MinObservationsPerGroup && q > 0;
-            var z = hasEffects ? BuildRandomEffectDesignMatrix(x, rows) : new Matrix<T>(rows.Length, q);
-            blocks.Add(new MixedModelGroup<T>(design.GetRows(rows), z, RegressionEngineOps.Gather(y, rows), hasEffects));
-            if (hasEffects)
-            {
-                withEffects.Add(group);
-            }
-        }
+        var (blocks, uniqueGroups) = BuildGroupBlocks(x, y, groupIndices);
 
         // Start from least squares, its residual variance split evenly between the residual and the random effects
         // (EM never leaves a zero variance, so the start must be positive).
@@ -234,8 +221,23 @@ public partial class MixedEffectsModel<T> : NonLinearRegressionBase<T>
             }
         }
 
-        // Standard errors of the generalized-least-squares fixed effects
+        // Standard errors of the generalized-least-squares fixed effects. GetFixedEffects reports the intercept for the
+        // caller's (uncentered) features, b0 - sum_j b_j mean_j = a' beta with a = [1, -mean_1, ..., -mean_p], so its
+        // standard error is sqrt(a' C a); the slopes' are unchanged by centering.
         _fixedEffectStdErrors = Engine.Sqrt(fit.BetaCovariance.Diagonal());
+        if (_options.CenterFeatures && _featureMeans is not null && _numFeatures > 0
+            && fit.BetaCovariance.Rows == _numFeatures + 1 && _fixedEffectStdErrors.Length == _numFeatures + 1)
+        {
+            var a = Vector<T>.Concatenate(new[]
+            {
+                Vector<T>.CreateDefault(1, NumOps.One),
+                Engine.Multiply(_featureMeans.GetSubVector(0, _numFeatures), NumOps.FromDouble(-1.0))
+            });
+            T interceptVariance = Engine.DotProduct(a, Engine.MatrixVectorMultiply(fit.BetaCovariance, a));
+            var standardErrors = new Vector<T>(_fixedEffectStdErrors);
+            standardErrors[0] = NumOps.Sqrt(interceptVariance);
+            _fixedEffectStdErrors = standardErrors;
+        }
     }
 
     /// <inheritdoc/>
@@ -328,10 +330,29 @@ public partial class MixedEffectsModel<T> : NonLinearRegressionBase<T>
     /// <summary>
     /// Gets the fixed effect coefficients.
     /// </summary>
-    /// <returns>Array of fixed effect coefficients (intercept first).</returns>
+    /// <returns>Array of fixed effect coefficients (intercept first), in the units of the caller's features.</returns>
+    /// <remarks>
+    /// With <see cref="MixedEffectsModelOptions.CenterFeatures"/> the model is fitted on centered features; the slopes are
+    /// unchanged by centering and the intercept is mapped back to the caller's features, b0 - sum_j b_j mean_j, so it is
+    /// the value statsmodels' MixedLM (and <c>LinearMixedModel</c>) report.
+    /// </remarks>
     public Vector<T> GetFixedEffects()
     {
-        return _fixedEffects ?? new Vector<T>(0);
+        if (_fixedEffects is null)
+        {
+            return new Vector<T>(0);
+        }
+
+        if (!_options.CenterFeatures || _featureMeans is null || _fixedEffects.Length < _numFeatures + 1 || _numFeatures == 0)
+        {
+            return _fixedEffects;
+        }
+
+        var slopes = _fixedEffects.GetSubVector(1, _numFeatures);
+        T shift = Engine.DotProduct(slopes, _featureMeans.GetSubVector(0, _numFeatures));
+        var result = new Vector<T>(_fixedEffects);
+        result[0] = NumOps.Subtract(_fixedEffects[0], shift);
+        return result;
     }
 
     /// <summary>
@@ -400,22 +421,27 @@ public partial class MixedEffectsModel<T> : NonLinearRegressionBase<T>
             return NumOps.MinValue;
         }
 
-        var predictions = Predict(x, groupIndices);
-        T logLik = NumOps.Zero;
-        T half = NumOps.FromDouble(0.5);
-        T twoPi = NumOps.FromDouble(2.0 * Math.PI);
-        T logTerm = NumOps.Log(NumOps.Multiply(twoPi, _residualVariance));
-
-        if (y.Length > 0)
+        if (groupIndices is null || groupIndices.Length != x.Rows || y.Length != x.Rows)
         {
-            // logLik = -sum_i 0.5 * (log(2 pi sigma2) + r_i^2 / sigma2)
-            var residual = Engine.Subtract(y, predictions);
-            var residualSq = Engine.Divide(Engine.Multiply(residual, residual), _residualVariance);
-            var terms = Engine.Multiply(Engine.Add(Engine.Fill(y.Length, logTerm), residualSq), half);
-            logLik = NumOps.Subtract(logLik, Engine.Sum(terms));
+            throw new ArgumentException("x, y and groupIndices must describe the same rows.");
         }
 
-        return logLik;
+        // The marginal likelihood p(y) = integral of p(y | u) p(u) du that REML / ML maximize (and AIC, BIC and
+        // likelihood-ratio tests need): log N(y | X beta, Z D Z' + sigma2 I) per group, plus the REML term for the
+        // integrated fixed effects, at the fitted variance components. On the training data it is the maximized
+        // (restricted) log-likelihood, statsmodels MixedLM's llf. The conditional density p(y | u-hat) given the BLUPs,
+        // returned before, omitted the random-effect density and the marginal covariance.
+        var features = _options.CenterFeatures && _featureMeans != null ? CenterFeaturesForPrediction(x) : x;
+        // A group that had a random effect in training keeps it however few of its rows are evaluated (the
+        // MinObservationsPerGroup rule decides eligibility for fitting, not for evaluating the fitted model).
+        var fittedGroups = _randomEffects is null ? null : new HashSet<int>(_randomEffects.Keys);
+        var (blocks, _) = BuildGroupBlocks(features, y, groupIndices, fittedGroups);
+        int q = _numRandomEffects;
+        var d = _randomEffectVariance is not null && _randomEffectVariance.Rows == q
+            ? _randomEffectVariance
+            : new Matrix<T>(q, q);
+        return LinearMixedModelEm<T>.LogLikelihood(blocks, _numFeatures + 1, q,
+            _options.OptimizationMethod == MixedEffectsOptimization.REML, _residualVariance, d);
     }
 
     /// <summary>
@@ -454,6 +480,29 @@ public partial class MixedEffectsModel<T> : NonLinearRegressionBase<T>
         var meanRow = new Tensor<T>(new[] { 1, x.Columns }, _featureMeans.GetSubVector(0, x.Columns));
         return Engine.TensorSubtract(
             Tensor<T>.FromMatrix(x), Engine.TensorBroadcastTo(meanRow, new[] { x.Rows, x.Columns })).ToMatrix();
+    }
+
+    /// <summary>
+    /// The per-group blocks (fixed design, random design, targets) of the mixed model, in ascending group order. Without
+    /// group memberships all rows form one block without random effects.
+    /// </summary>
+    private (List<MixedModelGroup<T>> Blocks, int[] Groups) BuildGroupBlocks(Matrix<T> x, Vector<T> y, int[]? groupIndices,
+        ISet<int>? fittedGroups = null)
+    {
+        int q = _numRandomEffects;
+        var design = FixedDesign(x);
+        var uniqueGroups = groupIndices is null ? new[] { 0 } : groupIndices.Distinct().OrderBy(g => g).ToArray();
+        var blocks = new List<MixedModelGroup<T>>(uniqueGroups.Length);
+        foreach (var group in uniqueGroups)
+        {
+            int[] rows = groupIndices is null ? Enumerable.Range(0, x.Rows).ToArray() : GetGroupObservations(groupIndices, group);
+            bool hasEffects = groupIndices is not null && q > 0
+                && (rows.Length >= _options.MinObservationsPerGroup || (fittedGroups?.Contains(group) ?? false));
+            var z = hasEffects ? BuildRandomEffectDesignMatrix(x, rows) : new Matrix<T>(rows.Length, q);
+            blocks.Add(new MixedModelGroup<T>(design.GetRows(rows), z, RegressionEngineOps.Gather(y, rows), hasEffects));
+        }
+
+        return (blocks, uniqueGroups);
     }
 
     /// <summary>

@@ -103,17 +103,42 @@ public class SparsePruningCompression<T> : ModelCompressionBase<T>
             throw new ArgumentException("Weights cannot be empty.", nameof(weights));
         }
 
-        // Calculate threshold
-        double threshold = CalculateThreshold(weights);
+        double[] magnitudes = weights.AsTensor().Cast<double>().ToArray();
+        for (int i = 0; i < magnitudes.Length; i++)
+            magnitudes[i] = Math.Abs(magnitudes[i]);
 
-        // Apply pruning and collect non-zero values with indices
+        var keep = new bool[weights.Length];
+        double threshold;
+        if (_minMagnitudeThreshold > 0)
+        {
+            threshold = _minMagnitudeThreshold;
+            for (int i = 0; i < keep.Length; i++)
+                keep[i] = magnitudes[i] >= threshold;
+        }
+        else
+        {
+            // Prune exactly round(target * n) of the smallest magnitudes (torch's l1_unstructured budget).
+            // Selecting by rank rather than by a ">= threshold" test keeps the count exact under ties.
+            int numToPrune = AiDotNet.Pruning.PruningCounts.ToPrune(weights.Length, _sparsityTarget);
+            var order = new int[weights.Length];
+            for (int i = 0; i < order.Length; i++)
+                order[i] = i;
+            Array.Sort(order, (a, b) =>
+            {
+                int c = magnitudes[a].CompareTo(magnitudes[b]);
+                return c != 0 ? c : a.CompareTo(b);
+            });
+            for (int i = numToPrune; i < order.Length; i++)
+                keep[order[i]] = true;
+            threshold = numToPrune < order.Length ? magnitudes[order[numToPrune]] : double.PositiveInfinity;
+        }
+
+        // Collect the kept values with their indices
         var nonZeroValues = new List<T>();
         var nonZeroIndices = new List<int>();
-
-        for (int i = 0; i < weights.Length; i++)
+        for (int i = 0; i < keep.Length; i++)
         {
-            double magnitude = Math.Abs(NumOps.ToDouble(weights[i]));
-            if (magnitude >= threshold)
+            if (keep[i])
             {
                 nonZeroValues.Add(weights[i]);
                 nonZeroIndices.Add(i);
@@ -196,34 +221,6 @@ public class SparsePruningCompression<T> : ModelCompressionBase<T>
         long metadataSize = sizeof(int) + sizeof(double) * 2; // originalLength, threshold, actualSparsity
 
         return valuesSize + indicesSize + metadataSize;
-    }
-
-    /// <summary>
-    /// Calculates the pruning threshold based on configuration.
-    /// </summary>
-    private double CalculateThreshold(Vector<T> weights)
-    {
-        // If explicit threshold is set, use it
-        if (_minMagnitudeThreshold > 0)
-        {
-            return _minMagnitudeThreshold;
-        }
-
-        // Calculate threshold based on sparsity target
-        // Sort magnitudes and find the value at the sparsity percentile
-        var magnitudes = new double[weights.Length];
-        for (int i = 0; i < weights.Length; i++)
-        {
-            magnitudes[i] = Math.Abs(NumOps.ToDouble(weights[i]));
-        }
-
-        Array.Sort(magnitudes);
-
-        // Find the threshold at the sparsity target percentile
-        int thresholdIndex = (int)(weights.Length * _sparsityTarget);
-        thresholdIndex = Math.Max(0, Math.Min(thresholdIndex, weights.Length - 1));
-
-        return magnitudes[thresholdIndex];
     }
 }
 

@@ -247,7 +247,7 @@ public partial class LinearSupportVectorClassifier<T> : SVMBase<T>
             for (int idx = 0; idx < n; idx++)
             {
                 int i = indices[idx];
-                sampleLosses[idx] = HingeStep(GetRow(x, i), targets[i], C, learningRate, lambda);
+                sampleLosses[idx] = HingeStep(GetRow(x, i), targets[i], learningRate, lambda);
             }
 
             T epochLoss = n == 0 ? NumOps.Zero : Engine.Sum(Vector<T>.Wrap(sampleLosses));
@@ -287,7 +287,7 @@ public partial class LinearSupportVectorClassifier<T> : SVMBase<T>
     /// <summary>
     /// One SGD step on a sample; returns its hinge loss (0 when the margin is at least 1).
     /// </summary>
-    private T HingeStep(Vector<T> xi, T yi, T C, T learningRate, T lambda)
+    private T HingeStep(Vector<T> xi, T yi, T learningRate, T lambda)
     {
         if (_weights is null)
         {
@@ -303,8 +303,11 @@ public partial class LinearSupportVectorClassifier<T> : SVMBase<T>
             // Hinge loss is active: loss = 1 - margin
             loss = NumOps.Subtract(NumOps.One, margin);
 
-            // Update weights: w = w + lr * C * y * x; bias: b = b + lr * C * y
-            T step = NumOps.Multiply(learningRate, NumOps.Multiply(C, yi));
+            // Update weights: w = w + lr * y * x; bias: b = b + lr * y. The per-sample shrink below uses
+            // lambda = 1 / (C n), so one epoch follows the gradient of ||w||^2 / (2C) + sum(hinge), i.e. the
+            // standard SVM objective ||w||^2 / 2 + C sum(hinge) up to the factor 1/C. Scaling this step by C as
+            // well applied C twice and solved the SVM at C^2 instead of C.
+            T step = NumOps.Multiply(learningRate, yi);
             _weights = Engine.Add(_weights, Engine.Multiply(xi, step));
             _bias = NumOps.Add(_bias, step);
         }

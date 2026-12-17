@@ -739,6 +739,12 @@ public partial class DeepFactor<T> : ForecastingModelBase<T>
             localCurrent = layer.Forward(localCurrent);
         }
 
+        // The local layers act per time step; the local prediction is read from the most recent step's
+        // representation ([B, L, h] -> [B, h]), as the factor path reads the GRU's final state. Predicting from
+        // every step gave [B, L, horizon], which the old flattening concatenation then merged across the batch.
+        if (localCurrent.Rank == 3)
+            localCurrent = Engine.TensorSliceAxis(localCurrent, 1, localCurrent.Shape[1] - 1);
+
         Tensor<T>? localPrediction = null;
         if (_localPredictionLayer is not null)
             localPrediction = _localPredictionLayer.Forward(localCurrent);
@@ -766,14 +772,22 @@ public partial class DeepFactor<T> : ForecastingModelBase<T>
     /// </remarks>
     private static Tensor<T> ConcatenateTensors(Tensor<T> a, Tensor<T> b)
     {
-        // Flatten both inputs to rank-1 before concatenating so rank / shape
-        // mismatches between the factor branch (e.g. [1, horizon, F]) and the
-        // local branch (e.g. [1, horizon]) don't blow up TensorConcatenate,
-        // which requires every input to share every non-concat axis.
+        // Concatenate along the feature (last) axis, keeping the batch axis: [B, horizon] + [B, horizon] ->
+        // [B, 2 horizon]. Flattening both to rank 1 merged every batch row into one vector, so a batch of 2 windows
+        // returned a single horizon.
         var engine = AiDotNetEngine.Current;
-        var flatA = a.Rank == 1 ? a : engine.Reshape(a, new[] { a.Length });
-        var flatB = b.Rank == 1 ? b : engine.Reshape(b, new[] { b.Length });
-        return engine.TensorConcatenate([flatA, flatB], axis: 0);
+        if (a.Rank == 1 && b.Rank == 1)
+            return engine.TensorConcatenate([a, b], axis: 0);
+
+        var rowsA = a.Rank == 1 ? engine.Reshape(a, new[] { 1, a.Length }) : engine.Reshape(a, new[] { a.Shape[0], a.Length / a.Shape[0] });
+        var rowsB = b.Rank == 1 ? engine.Reshape(b, new[] { 1, b.Length }) : engine.Reshape(b, new[] { b.Shape[0], b.Length / b.Shape[0] });
+        if (rowsA.Shape[0] != rowsB.Shape[0])
+        {
+            throw new InvalidOperationException(
+                $"DeepFactor branches disagree on the batch size: factor {rowsA.Shape[0]}, local {rowsB.Shape[0]}.");
+        }
+
+        return engine.TensorConcatenate([rowsA, rowsB], axis: 1);
     }
 
     #endregion

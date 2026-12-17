@@ -184,15 +184,8 @@ public partial class QuantileRegressionForests<T> : AsyncDecisionTreeRegressionB
 
         var treeTasks = Enumerable.Range(0, _options.NumberOfTrees).Select(i => new Func<DecisionTreeRegression<T>>(() =>
         {
-            var tree = new DecisionTreeRegression<T>(new DecisionTreeOptions
-            {
-                MaxDepth = _options.MaxDepth,
-                MinSamplesSplit = _options.MinSamplesSplit,
-                MinSamplesLeaf = _options.MinSamplesLeaf,
-                MaxFeatures = _options.MaxFeatures,
-                SplitCriterion = _options.SplitCriterion,
-                Seed = seeds[i]
-            }, Regularization);
+            // Every inherited tree option reaches the trees (MinImpurityDecrease was dropped)
+            var tree = new DecisionTreeRegression<T>(_options.CreateMemberTreeOptions(seeds[i]), Regularization);
 
             if (columns is not null && target is not null)
             {
