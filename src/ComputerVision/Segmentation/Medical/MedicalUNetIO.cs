@@ -22,6 +22,21 @@ internal static class MedicalUNetIO<T>
         return hasBatch ? output : engine.Reshape(output, output.Shape.ToArray().Skip(1).ToArray());
     }
 
+    /// <summary>
+    /// The output axes of one volume: a rank-4 input <c>[C, D, H, W]</c> (whose inherited axis names are Batch,
+    /// Channels, Height and Width) gives <c>[classes, D, H, W]</c>, as SegMamba declares it.
+    /// </summary>
+    internal static IReadOnlyList<OutputAxisContract>? VolumeOutputAxes(int inputRank, int classes)
+        => inputRank != 4 || classes <= 0
+            ? null
+            : new[]
+            {
+                new OutputAxisContract(TensorAxis.Classes, AxisRelation.Fixed(classes)),
+                new OutputAxisContract(TensorAxis.Depth, AxisRelation.Same(TensorAxis.Channels)),
+                new OutputAxisContract(TensorAxis.Height, AxisRelation.Same(TensorAxis.Height)),
+                new OutputAxisContract(TensorAxis.Width, AxisRelation.Same(TensorAxis.Width)),
+            };
+
     /// <summary>Class map, class probabilities and per-structure statistics of volume logits <c>[classes, D, H, W]</c>.</summary>
     internal static MedicalSegmentationResult<T> VolumeResult(Tensor<T> logits)
     {

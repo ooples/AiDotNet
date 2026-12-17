@@ -106,6 +106,13 @@ public partial class NnUNet<T> : Common.MedicalSegmentationBase<T>, ITrainingObj
     // 2 for the 2D configuration, 3 for the 3D ones.
     private int SpatialDims => _modelSize == NnUNetModelSize.UNet2D ? 2 : 3;
 
+    /// <inheritdoc />
+    /// <remarks>The 3D network reads a rank-4 input as one volume <c>[C, D, H, W]</c> and returns <c>[classes, D, H, W]</c>.</remarks>
+    public override IReadOnlyList<OutputAxisContract>? OutputAxesFor(int inputRank)
+        => _options is not null && SpatialDims == 3
+            ? MedicalUNetIO<T>.VolumeOutputAxes(inputRank, _numClasses)
+            : base.OutputAxesFor(inputRank);
+
     // The planned patch: [H, W] in 2D, and a volume whose depth equals its height in 3D.
     private int[] Patch => SpatialDims == 2 ? new[] { _height, _width } : new[] { _height, _height, _width };
     #endregion

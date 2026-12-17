@@ -104,6 +104,13 @@ public partial class MedNeXt<T> : Common.MedicalSegmentationBase<T>
         => _network ?? throw new InvalidOperationException("The native network is not initialized (ONNX mode has none).");
 
     private int SpatialDims => _options.SpatialDimensions;
+
+    /// <inheritdoc />
+    /// <remarks>The 3D network reads a rank-4 input as one volume <c>[C, D, H, W]</c> and returns <c>[classes, D, H, W]</c>.</remarks>
+    public override IReadOnlyList<OutputAxisContract>? OutputAxesFor(int inputRank)
+        => _options is not null && SpatialDims == 3
+            ? MedicalUNetIO<T>.VolumeOutputAxes(inputRank, _numClasses)
+            : base.OutputAxesFor(inputRank);
     #endregion
 
     #region Constructors

@@ -7642,6 +7642,16 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "NumClasses = 1, DropRate = 0.0, ChannelDimensions = new[] { 8, 16, 24, 32 }, StageDepths = new[] { 1, 1, 1, 1 }, " +
                     "DecoderDimension = 16, LearningRate = 1e-4, WeightDecay = 0.01 })";
             }
+            else if (model.ClassName == "ViMUNet" && model.TypeParameterCount == 1)
+            {
+                // ViM-UNet keeps its paper configuration (Vim-Tiny: 24 bidirectional Mamba layers of width 192, the
+                // torch_em UNETR decoder); the fixture bounds only the image, 32x32 (a 2x2 patch grid), and the classes.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 4), " +
+                    "options: new AiDotNet.ComputerVision.Segmentation.Mamba.ViMUNetOptions { NumClasses = 4 })";
+            }
             else if (model.ClassName is "NnUNet" or "MedNeXt" or "UMamba" && model.TypeParameterCount == 1
                 && model.FullyQualifiedName.IndexOf("Segmentation.Medical.", System.StringComparison.Ordinal) >= 0)
             {
@@ -15754,6 +15764,20 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // transformer actually runs.
             sb.AppendLine("    protected override int[] InputShape => new[] { 36, 2048 };");
             sb.AppendLine("    protected override int[] OutputShape => new[] { 4 };");
+        }
+        else if (model.ClassName == "ViMUNet")
+        {
+            // Keep in lockstep with the constructor above: a 32x32 RGB image and four sigmoid output channels at the
+            // image's resolution. A step runs 24 bidirectional Mamba layers and a 512-channel decoder in FP64, so the
+            // multi-iteration training invariants run at smoke counts.
+            sb.AppendLine("    protected override int[] InputShape => new[] { 3, 32, 32 };");
+            sb.AppendLine("    protected override int[] OutputShape => new[] { 4, 32, 32 };");
+            sb.AppendLine("    protected override int TrainingIterations => 1;");
+            sb.AppendLine("    protected override int MoreDataShortIterations => 1;");
+            sb.AppendLine("    protected override int MoreDataLongIterations => 2;");
+            sb.AppendLine("    protected override double MoreDataTolerance => 0.5;");
+            sb.AppendLine("    protected override int MemorizationTaskIterations => 2;");
+            sb.AppendLine("    protected override double MemorizationTaskLossThreshold => 0.99999;");
         }
         else if (model.ClassName is "NnUNet" or "MedNeXt" or "UMamba"
             && model.FullyQualifiedName.IndexOf("Segmentation.Medical.", System.StringComparison.Ordinal) >= 0)
