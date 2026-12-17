@@ -485,15 +485,17 @@ internal sealed class MegaTts2CodeDecoder<T>
     private Tensor<T> Rotate(Tensor<T> x, IReadOnlyList<int> positions)
     {
         int heads = x.Shape[0], l = x.Shape[1], hd = x.Shape[2], half = hd / 2;
-        var cos = new Tensor<T>(new[] { 1, l, hd });
-        var sin = new Tensor<T>(new[] { 1, l, hd });
+        var cosValues = new double[l * hd];
+        var sinValues = new double[l * hd];
         for (int j = 0; j < l; j++)
             for (int k = 0; k < half; k++)
             {
                 double angle = positions[j] * Math.Pow(10000.0, -2.0 * k / hd);
-                cos[0, j, k] = cos[0, j, k + half] = NumOps.FromDouble(Math.Cos(angle));
-                sin[0, j, k] = sin[0, j, k + half] = NumOps.FromDouble(Math.Sin(angle));
+                cosValues[j * hd + k] = cosValues[j * hd + k + half] = Math.Cos(angle);
+                sinValues[j * hd + k] = sinValues[j * hd + k + half] = Math.Sin(angle);
             }
+        var cos = new Tensor<T>(ConversionsHelper.FromDoubles<T>(cosValues), new[] { 1, l, hd });
+        var sin = new Tensor<T>(ConversionsHelper.FromDoubles<T>(sinValues), new[] { 1, l, hd });
         var first = _engine.TensorSlice(x, new[] { 0, 0, 0 }, new[] { heads, l, half });
         var second = _engine.TensorSlice(x, new[] { 0, 0, half }, new[] { heads, l, half });
         var rotated = _engine.TensorConcatenate(new[] { _engine.TensorNegate(second), first }, 2);
@@ -513,10 +515,12 @@ internal sealed class MegaTts2CodeDecoder<T>
         Tensor<T>? mask = null;
         if (l > 1)
         {
-            mask = new Tensor<T>(new[] { 1, l, keyCount });
+            var maskValues = new T[l * keyCount];
+            var blocked = NumOps.FromDouble(-1e8);
             for (int a = 0; a < l; a++)
                 for (int b = 0; b < keyCount; b++)
-                    if (b > cached + a || (groups is not null && groups[a] != groups[b])) mask[0, a, b] = NumOps.FromDouble(-1e8);
+                    if (b > cached + a || (groups is not null && groups[a] != groups[b])) maskValues[a * keyCount + b] = blocked;
+            mask = new Tensor<T>(maskValues, new[] { 1, l, keyCount });
         }
         for (int i = 0; i < Layers.Count; i++)
         {

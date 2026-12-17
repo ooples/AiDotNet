@@ -468,13 +468,15 @@ public partial class Voicebox<T> : TtsModelBase<T>, AiDotNet.TextToSpeech.Interf
         var audioLoss = MaskedMeanSquare(Engine.TensorSubtract(velocityTarget, velocity), audioMask);
 
         bool[] durationMask = DurationMask(phones.Length, random);
-        var durationContext = new Tensor<T>(new[] { phones.Length, 1 });
-        var durationTarget = new Tensor<T>(new[] { phones.Length, 1 });
+        var targetValues = new double[phones.Length];
         for (int i = 0; i < phones.Length; i++)
-        {
-            durationTarget[i, 0] = NumOps.FromDouble(VoiceboxObjectives<T>.TransformDuration(durations[i], random.NextDouble()));
-            if (!durationMask[i]) durationContext[i, 0] = durationTarget[i, 0];
-        }
+            targetValues[i] = VoiceboxObjectives<T>.TransformDuration(durations[i], random.NextDouble());
+        var targets = ConversionsHelper.FromDoubles<T>(targetValues);
+        var contextValues = new T[phones.Length];
+        for (int i = 0; i < phones.Length; i++)
+            if (!durationMask[i]) contextValues[i] = targets[i];
+        var durationContext = new Tensor<T>(contextValues, new[] { phones.Length, 1 });
+        var durationTarget = new Tensor<T>(targets, new[] { phones.Length, 1 });
         bool durationConditioned = random.NextDouble() >= _options.ConditionalDropout;
         var durationPrediction = _durationModel!.Forward(phones, durationContext, durationConditioned);
         var durationLoss = MaskedMeanAbsolute(Engine.TensorSubtract(durationTarget, durationPrediction), durationMask);
@@ -584,15 +586,17 @@ public partial class Voicebox<T> : TtsModelBase<T>, AiDotNet.TextToSpeech.Interf
 
     private Tensor<T> Gaussian(int[] shape, Random random)
     {
-        var tensor = new Tensor<T>(shape);
-        for (int i = 0; i < tensor.Length; i += 2)
+        int count = 1;
+        foreach (int dim in shape) count *= dim;
+        var draws = new double[count];
+        for (int i = 0; i < count; i += 2)
         {
             double u1 = Math.Max(random.NextDouble(), 1e-12), u2 = random.NextDouble();
             double radius = Math.Sqrt(-2.0 * Math.Log(u1));
-            tensor[i] = NumOps.FromDouble(radius * Math.Cos(2.0 * Math.PI * u2));
-            if (i + 1 < tensor.Length) tensor[i + 1] = NumOps.FromDouble(radius * Math.Sin(2.0 * Math.PI * u2));
+            draws[i] = radius * Math.Cos(2.0 * Math.PI * u2);
+            if (i + 1 < count) draws[i + 1] = radius * Math.Sin(2.0 * Math.PI * u2);
         }
-        return tensor;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(draws), shape);
     }
 
     private static int[] RepeatPhones(IReadOnlyList<int> phones, IReadOnlyList<int> durations)
