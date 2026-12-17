@@ -47,18 +47,19 @@ internal static class UniAudioOps<T>
 
     internal static int[] IdsOf(Tensor<T> ids)
     {
-        var result = new int[ids.Length];
-        for (int i = 0; i < result.Length; i++) result[i] = (int)Math.Round(NumOps.ToDouble(ids[i]));
+        var values = ConversionsHelper.ToDoubles<T>(ids.ToArray());
+        var result = new int[values.Length];
+        for (int i = 0; i < result.Length; i++) result[i] = (int)Math.Round(values[i]);
         return result;
     }
 
     internal static Tensor<T> CausalMask(int length)
     {
-        var mask = new Tensor<T>(new[] { length, length });
+        var mask = new T[length * length];
+        var blocked = NumOps.FromDouble(-1e9);
         for (int row = 0; row < length; row++)
-            for (int column = row + 1; column < length; column++)
-                mask[row, column] = NumOps.FromDouble(-1e9);
-        return mask;
+            mask.AsSpan(row * length + row + 1, length - row - 1).Fill(blocked);
+        return new Tensor<T>(mask, new[] { length, length });
     }
 
     internal static Tensor<T> TeacherForcedLoss(IEngine engine, Tensor<T> logits, IReadOnlyList<int> sequence,
@@ -77,9 +78,10 @@ internal static class UniAudioOps<T>
         var log = engine.Reshape(engine.TensorLogSoftmax(logits, 1), new[] { rows * classes, 1 });
         var selected = Enumerable.Range(0, count).Where(i => !ignoreLabel.HasValue || labels[i] != ignoreLabel.Value).ToArray();
         if (selected.Length == 0) return new Tensor<T>(new[] { 1 });
-        var indices = new Tensor<int>(new[] { selected.Length });
+        var picks = new int[selected.Length];
         for (int i = 0; i < selected.Length; i++)
-            indices[i] = selected[i] * classes + MathPolyfill.Clamp(labels[selected[i]], 0, classes - 1);
+            picks[i] = selected[i] * classes + MathPolyfill.Clamp(labels[selected[i]], 0, classes - 1);
+        var indices = new Tensor<int>(picks, new[] { selected.Length });
         return engine.TensorNegate(engine.ReduceMean(engine.TensorIndexSelect(log, indices, 0), new[] { 0, 1 }, false));
     }
 }
