@@ -298,6 +298,8 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
     /// <param name="numHeads">Total number of query heads.</param>
     /// <param name="numKVHeads">Number of key/value heads (must divide numHeads evenly).</param>
     /// <param name="activationFunction">Optional activation function (defaults to identity).</param>
+    // The shipped optional-argument constructor is kept (binary compatibility) beside the wider required-argument one.
+#pragma warning disable RS0027
     public GroupedQueryAttentionLayer(
         int sequenceLength,
         int embeddingDimension,
@@ -314,6 +316,7 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
             deferAllocation, headDimension, useProjectionBias, attnLogitSoftcap, useCausalMask, useOutputBias: true)
     {
     }
+#pragma warning restore RS0027
 
     /// <summary>
     /// Creates a new Grouped-Query Attention layer, choosing whether the output projection adds a bias.
