@@ -1,3 +1,5 @@
+﻿using AiDotNet.Tensors.Engines.Autodiff;
+using System.Linq;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
@@ -93,10 +95,6 @@ namespace AiDotNet.MetaLearning.Algorithms;
 public partial class DeepEMDAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInput, TOutput>
 {
 
-    private const double MinModulationFactor = 0.5;
-    private const double MaxModulationFactor = 2.0;
-    private const double SinkhornStabilityEpsilon = 1e-10;
-    private const double NumericalEpsilon = 1e-6;
 
     private readonly DeepEMDOptions<T, TInput, TOutput> _deepEmdOptions;
 
@@ -127,304 +125,41 @@ public partial class DeepEMDAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, T
     }
 
     /// <summary>
-    /// Performs one meta-training step for DeepEMD.
+    /// Trains the embedding network through the EMD head: each episode's queries are scored by their optimal-transport
+    /// similarity to the class prototypes over local features, and the query loss is backpropagated into the network
+    /// through the unrolled Sinkhorn flow.
     /// </summary>
-    /// <param name="taskBatch">Batch of meta-learning tasks.</param>
-    /// <returns>The average meta-loss across the batch.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Each training step:
-    /// 1. Extracts local features from support and query examples
-    /// 2. Computes EMD-based similarity scores (logits)
-    /// 3. Computes classification loss from these scores
-    /// 4. Updates the feature extractor to produce better local features
-    /// </para>
-    /// </remarks>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)
     {
-        var metaGradients = new List<Vector<T>>();
-        var losses = new List<T>();
-
-        var initParams = ParamModel.GetParameters();
-
-        foreach (var task in taskBatch.Tasks)
-        {
-            ParamModel.SetParameters(initParams);
-
-            // Extract features
-            var supportPred = MetaModel.Predict(task.SupportInput);
-            var queryPred = MetaModel.Predict(task.QueryInput);
-
-            // Compute EMD-based classification loss
-            var supportFeatures = ConvertToVector(supportPred);
-            var queryFeatures = ConvertToVector(queryPred);
-
-            // Compute EMD score and use it to modulate backbone for query loss
-            // Per paper: EMD-based similarity drives classification, so it must affect training loss
-            if (supportFeatures != null && queryFeatures != null)
-            {
-                var factor = EmdModulationFactor(ComputeEMDScore(supportFeatures, queryFeatures));
-                ParamModel.SetParameters(ParameterModulation.Apply(Engine, ParamModel.GetParameters(), factor));
-            }
-
-            var queryPred2 = MetaModel.Predict(task.QueryInput);
-            var queryLoss = ComputeLossFromOutput(queryPred2, task.QueryOutput);
-            losses.Add(queryLoss);
-
-            var metaGrad = ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput);
-            metaGradients.Add(ClipGradients(metaGrad));
-        }
-
-        ApplyOuterUpdate(initParams, metaGradients, _deepEmdOptions.OuterLearningRate);
-
-        return ComputeMean(losses);
+        double temperature = _deepEmdOptions.Temperature;
+        double epsilon = _deepEmdOptions.SinkhornRegularization;
+        int iterations = _deepEmdOptions.SinkhornIterations;
+        return MetaTrainThroughHead(
+            taskBatch, _deepEmdOptions.OuterLearningRate, Array.Empty<Vector<T>>(),
+            _ => (support, query) => Head(support, query, temperature, epsilon, iterations)).Loss;
     }
 
     /// <summary>
-    /// Adapts to a new task using EMD-based nearest-class classification.
+    /// Adapts by storing the support embeddings (with their local features); the adapted model scores each query by its
+    /// EMD similarity to every class prototype, one column per support class.
     /// </summary>
-    /// <param name="task">The task to adapt to.</param>
-    /// <returns>An adapted model using EMD comparison.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> For a new task:
-    /// 1. Extract local features from all support examples
-    /// 2. Store them as class representatives
-    /// 3. For query classification, compute EMD to each class's features
-    /// 4. Classify by minimum EMD (most similar class)
-    /// No gradient descent needed - just feature extraction and EMD computation.
-    /// </para>
-    /// </remarks>
     public override IModel<TInput, TOutput, ModelMetadata<T>> Adapt(IMetaLearningTask<T, TInput, TOutput> task)
     {
-        var currentParams = ParamModel.GetParameters();
-        var supportPred = MetaModel.Predict(task.SupportInput);
-        var supportFeatures = ConvertToVector(supportPred);
-
-        // Compute modulation from temperature-scaled support features
-        Vector<T>? modulationFactors = null;
-        if (supportFeatures != null && supportFeatures.Length > 0)
-        {
-            modulationFactors = SupportModulation(supportFeatures);
-        }
-
-        return new DeepEMDModel<T, TInput, TOutput>(
-            MetaModel, currentParams, supportFeatures,
-            _deepEmdOptions.Temperature, _deepEmdOptions.SinkhornIterations,
-            _deepEmdOptions.SinkhornRegularization, modulationFactors);
+        if (task == null) throw new ArgumentNullException(nameof(task));
+        double temperature = _deepEmdOptions.Temperature;
+        double epsilon = _deepEmdOptions.SinkhornRegularization;
+        int iterations = _deepEmdOptions.SinkhornIterations;
+        return new FewShotHeadModel<T, TInput, TOutput>(MetaModel, task.SupportInput, task.SupportOutput,
+            (support, query) => Head(support, query, temperature, epsilon, iterations));
     }
 
     /// <summary>
-    /// The adapted model's one-element modulation from temperature-scaled support magnitudes:
-    /// clamp(min + min * (1 / temperature) * m / (1 + m), min, max) with m = mean|support|. The mean accumulates in
-    /// double, as the scalar loop did: a Half running sum over the support features stops growing past 2048.
+    /// The EMD similarity (Zhang et al. 2020) when the network emits several local features per example - a
+    /// <c>[C, H, W]</c> feature map ("fcn" mode: one node per location) or <c>[L, D]</c> local descriptors - and the
+    /// cosine similarity it reduces to when every example has a single feature (one node of unit mass).
     /// </summary>
-    private Vector<T> SupportModulation(Vector<T> supportFeatures)
-    {
-        T meanAbs = NumOps.FromDouble(WideReduction.Mean(Engine, Engine.Abs(supportFeatures)));
-        T tempScale = NumOps.FromDouble(1.0 / Math.Max(_deepEmdOptions.Temperature, NumericalEpsilon));
-        T minModulation = NumOps.FromDouble(MinModulationFactor);
-        T unclamped = NumOps.Add(minModulation, NumOps.Divide(
-            NumOps.Multiply(NumOps.Multiply(minModulation, tempScale), meanAbs),
-            NumOps.Add(NumOps.One, meanAbs)));
-        return Engine.Clamp(
-            new Vector<T>(new[] { unclamped }), minModulation, NumOps.FromDouble(MaxModulationFactor));
-    }
-
-    /// <summary>
-    /// EMD-derived modulation as a one-element factor: low EMD (similar) gives a factor near 1.0, high EMD
-    /// (dissimilar) a smaller one; clamp(min + 1 / (1 + emd * temperature), min, max).
-    /// </summary>
-    private Vector<T> EmdModulationFactor(T emdScore)
-    {
-        T modFactor = NumOps.Divide(NumOps.One,
-            NumOps.Add(NumOps.One, NumOps.Multiply(emdScore, NumOps.FromDouble(_deepEmdOptions.Temperature))));
-        return Engine.Clamp(
-            new Vector<T>(new[] { NumOps.Add(NumOps.FromDouble(MinModulationFactor), modFactor) }),
-            NumOps.FromDouble(MinModulationFactor), NumOps.FromDouble(MaxModulationFactor));
-    }
-
-    /// <summary>
-    /// Computes the approximate Earth Mover's Distance between two feature sets using the Sinkhorn algorithm.
-    /// </summary>
-    /// <param name="features1">First feature set.</param>
-    /// <param name="features2">Second feature set.</param>
-    /// <returns>The approximate EMD score.</returns>
-    /// <remarks>
-    /// <para>
-    /// The Sinkhorn algorithm computes an entropy-regularized optimal transport plan:
-    /// 1. Compute the cost matrix C[i,j] = distance between node i and node j
-    /// 2. Initialize transport plan K = exp(-C / epsilon)
-    /// 3. Iteratively normalize rows and columns (Sinkhorn iterations)
-    /// 4. EMD = sum of element-wise product of final transport plan and cost matrix
-    /// </para>
-    /// <para><b>For Beginners:</b> This computes how much "work" is needed to transform
-    /// one set of features into another:
-    /// 1. Measure distances between all pairs of features (cost matrix)
-    /// 2. Find the cheapest way to match features from set 1 to set 2
-    /// 3. The total cost of the optimal matching is the EMD
-    ///
-    /// The Sinkhorn trick makes this computation fast and differentiable by
-    /// alternating row and column normalization of a "soft" matching matrix.
-    /// </para>
-    /// </remarks>
-    private T ComputeEMDScore(Vector<T> features1, Vector<T> features2)
-    {
-        int numNodes = _deepEmdOptions.NumNodes;
-
-        // Treat flat feature vectors as sets of node feature vectors
-        // Each node has featureDim dimensions: total_length / numNodes
-        int n1 = Math.Min(numNodes, features1.Length);
-        int n2 = Math.Min(numNodes, features2.Length);
-        int featureDim1 = Math.Max(features1.Length / Math.Max(n1, 1), 1);
-        int featureDim2 = Math.Max(features2.Length / Math.Max(n2, 1), 1);
-        int featureDim = Math.Min(featureDim1, featureDim2);
-        if (n1 == 0 || n2 == 0)
-        {
-            return NumOps.Zero;
-        }
-
-        // Node i of each set is the first featureDim entries of its featureDimK-wide block (always in range,
-        // since nK * featureDimK <= length).
-        var nodes1 = NodeRows(features1, n1, featureDim1, featureDim);
-        var nodes2 = NodeRows(features2, n2, featureDim2, featureDim);
-        // Assemble squared distances in bounded pair and feature blocks. The transport matrix remains quadratic,
-        // but feature workspaces contain at most 32 * 32 * 256 double values.
-        var costMatrix = PairwiseCosts(nodes1.Cast<double>(), nodes2.Cast<double>(), n1, n2, featureDim);
-        // log K = -C / epsilon
-        double epsilon = Math.Max(_deepEmdOptions.SinkhornRegularization, SinkhornStabilityEpsilon);
-        var logK = Engine.TensorMultiplyScalar(costMatrix, -1.0 / epsilon);
-        var shape = new[] { n1, n2 };
-
-        // Uniform marginals a = 1/n1, b = 1/n2 and unit initial scalings (log u = log v = 0).
-        double logA = -Math.Log(n1);
-        double logB = -Math.Log(n2);
-        var logU = new Tensor<double>(new[] { n1 });
-        var logV = new Tensor<double>(new[] { n2 });
-
-        // Sinkhorn iterations u = a / (K v), then v = b / (K^T u), run in the log domain (POT's sinkhorn_log):
-        // log(K v)_i = logsumexp_j(log K_ij + log v_j). Where every kernel entry underflows (a cost far above
-        // epsilon) the plain iteration divides by a vanishing sum; the log form still meets the marginals, so a
-        // one-node pair at squared distance 25 transports its whole mass and scores 25.
-        for (int iter = 0; iter < _deepEmdOptions.SinkhornIterations; iter++)
-        {
-            var withV = Engine.TensorAdd(logK, Engine.TensorBroadcastTo(Engine.Reshape(logV, new[] { 1, n2 }), shape));
-            logU = Engine.ScalarMinusTensor(logA, Engine.TensorLogSumExp(withV, 1, false));
-            var withU = Engine.TensorAdd(logK, Engine.TensorBroadcastTo(Engine.Reshape(logU, new[] { n1, 1 }), shape));
-            logV = Engine.ScalarMinusTensor(logB, Engine.TensorLogSumExp(withU, 0, false));
-        }
-
-        // EMD = sum(T .* C) where T = diag(u) * K * diag(v) = exp(log u_i + log K_ij + log v_j)
-        var logTransport = Engine.TensorAdd(
-            Engine.TensorAdd(logK, Engine.TensorBroadcastTo(Engine.Reshape(logU, new[] { n1, 1 }), shape)),
-            Engine.TensorBroadcastTo(Engine.Reshape(logV, new[] { 1, n2 }), shape));
-        var transport = Engine.TensorExp(logTransport);
-        return NumOps.FromDouble(Engine.TensorSum(Engine.TensorMultiply(transport, costMatrix)));
-    }
-
-    private Tensor<double> PairwiseCosts(Tensor<double> first, Tensor<double> second, int n1, int n2, int dimensions)
-    {
-        var costs = new double[checked(n1 * n2)];
-        for (int row = 0; row < n1; row += 32)
-        for (int column = 0; column < n2; column += 32)
-        {
-            int rows = Math.Min(32, n1 - row);
-            int columns = Math.Min(32, n2 - column);
-            var block = new Tensor<double>(new[] { rows, columns });
-            for (int feature = 0; feature < dimensions; feature += 256)
-            {
-                int width = Math.Min(256, dimensions - feature);
-                var left = Engine.TensorSlice(first, new[] { row, feature }, new[] { rows, width });
-                var right = Engine.TensorSlice(second, new[] { column, feature }, new[] { columns, width });
-                var shape = new[] { rows, columns, width };
-                var difference = Engine.TensorSubtract(
-                    Engine.TensorBroadcastTo(Engine.Reshape(left, new[] { rows, 1, width }), shape),
-                    Engine.TensorBroadcastTo(Engine.Reshape(right, new[] { 1, columns, width }), shape));
-                block = Engine.TensorAdd(block, Engine.ReduceSum(Engine.TensorSquare(difference), new[] { 2 }, false));
-            }
-            var values = block.AsSpan();
-            for (int r = 0; r < rows; r++)
-                values.Slice(r * columns, columns).CopyTo(costs.AsSpan((row + r) * n2 + column, columns));
-        }
-        return new Tensor<double>(costs, new[] { n1, n2 });
-    }
-
-    /// <summary>The [count, width] node rows: row i is features[i * stride .. i * stride + width).</summary>
-    private Tensor<T> NodeRows(Vector<T> features, int count, int stride, int width)
-    {
-        var blocks = Engine.Reshape(Tensor<T>.FromVector(features.GetSubVector(0, count * stride)), new[] { count, stride });
-        return width == stride ? blocks : Engine.TensorSlice(blocks, new[] { 0, 0 }, new[] { count, width });
-    }
-
-}
-
-/// <summary>
-/// Adapted model wrapper for DeepEMD using EMD-based classification.
-/// </summary>
-/// <remarks>
-/// <para><b>For Beginners:</b> This model classifies new examples by computing the
-/// Earth Mover's Distance between the query's local features and each class's
-/// stored support features. The class with the smallest EMD wins.
-/// </para>
-/// </remarks>
-internal class DeepEMDModel<T, TInput, TOutput> : IModel<TInput, TOutput, ModelMetadata<T>>, IAdaptedMetaModel<T>
-{
-    private readonly IFullModel<T, TInput, TOutput> _model;
-    private readonly Vector<T> _backboneParams;
-    private readonly Vector<T>? _supportFeatures;
-    private readonly double _temperature;
-    private readonly int _sinkhornIterations;
-    private readonly double _sinkhornRegularization;
-    // Not readonly: a readonly Vector<T> field is not persisted by the generated model state, and these
-    // factors belong in the adapted model's checkpoint as the double[] they replace did.
-    private Vector<T>? _modulationFactors;
-
-    /// <inheritdoc/>
-    public Vector<T>? AdaptedSupportFeatures => _supportFeatures;
-
-    /// <inheritdoc/>
-    public Vector<T>? ParameterModulationFactors => _modulationFactors;
-
-    /// <inheritdoc/>
-    public ModelMetadata<T> Metadata { get; } = new ModelMetadata<T>();
-
-    public DeepEMDModel(
-        IFullModel<T, TInput, TOutput> model,
-        Vector<T> backboneParams,
-        Vector<T>? supportFeatures,
-        double temperature,
-        int sinkhornIterations,
-        double sinkhornRegularization,
-        Vector<T>? modulationFactors)
-    {
-        // Predict pushes the adapted parameters into this model, so it is a copy: holding the meta-learner's
-        // MetaModel would let every prediction overwrite the meta-model.
-        _model = (model ?? throw new ArgumentNullException(nameof(model))).Clone();
-        _backboneParams = backboneParams;
-        _supportFeatures = supportFeatures;
-        _temperature = temperature;
-        _sinkhornIterations = sinkhornIterations;
-        _sinkhornRegularization = sinkhornRegularization;
-        _modulationFactors = modulationFactors;
-    }
-
-    /// <inheritdoc/>
-    public TOutput Predict(TInput input)
-    {
-        if (_modulationFactors != null && _modulationFactors.Length > 0)
-        {
-            var modulated = ParameterModulation.Apply(AiDotNetEngine.Current, _backboneParams, _modulationFactors);
-            InterfaceGuard.Parameterizable(_model).SetParameters(modulated);
-        }
-        else
-        {
-            InterfaceGuard.Parameterizable(_model).SetParameters(_backboneParams);
-        }
-        return _model.Predict(input);
-    }
-
-    /// <summary>Training not supported on adapted models.</summary>
-    public void Train(TInput inputs, TOutput targets) =>
-        throw new NotSupportedException("Adapted meta-learning models do not support direct training. Use the meta-learning algorithm's MetaTrain method instead.");
-
-    /// <inheritdoc/>
-    public ModelMetadata<T> GetModelMetadata() => Metadata;
+    private static Tensor<T> Head(FewShotSupport<T> support, Tensor<T> query, double temperature, double epsilon, int iterations)
+        => support.LocationsPerExample == 1
+            ? FewShotHeads<T>.Cosine(query, support.Prototypes(), temperature)
+            : FewShotHeads<T>.EarthMoversSimilarity(support, query, temperature, epsilon, iterations);
 }
