@@ -17,8 +17,8 @@ internal static class GpuDeviceSelection
 {
     /// <summary>
     /// Makes a CUDA engine on <paramref name="config"/>'s device current when that is not device 0 (which detection
-    /// opens) and the current engine is not already on it. A device that does not exist or cannot be initialized falls
-    /// back to detection (the first GPU) with a warning, as <see cref="GpuAccelerationConfig.DeviceIndex"/> documents.
+    /// opens) and the current engine is not already on it. A device that does not exist or cannot be initialized selects
+    /// the first GPU instead, with a warning, as <see cref="GpuAccelerationConfig.DeviceIndex"/> documents.
     /// </summary>
     internal static void ApplyRequestedDevice(GpuAccelerationConfig? config)
     {
@@ -34,23 +34,44 @@ internal static class GpuDeviceSelection
         if (config.DeviceType != GpuDeviceType.Auto && config.DeviceType != GpuDeviceType.CUDA)
         {
             if (index != 0)
-                Console.WriteLine($"[AiDotNet] Warning: GPU DeviceIndex {index} is applied to CUDA only; the {config.DeviceType} backend uses its default device.");
+                System.Diagnostics.Trace.TraceWarning(
+                    $"[AiDotNet] GPU DeviceIndex {index} is applied to CUDA only; the {config.DeviceType} backend uses its default device.");
             return;
         }
 
         if (!CudaBackend.IsCudaAvailable) return;   // detection decides what to use instead
 
-        var backend = new CudaBackend(index);
-        if (!backend.IsAvailable)
+        if (TryInstall(index, out string? reason))
         {
-            string reason = backend.InitializationError ?? "the device could not be initialized";
-            backend.Dispose();
-            Console.WriteLine($"[AiDotNet] Warning: GPU DeviceIndex {index} is not usable ({reason}); using the first available GPU.");
+            System.Diagnostics.Trace.TraceInformation($"[AiDotNet] GPU device {index} selected.");
             return;
         }
 
+        System.Diagnostics.Trace.TraceWarning(
+            $"[AiDotNet] GPU DeviceIndex {index} is not usable ({reason}); using the first available GPU.");
+
+        // Detection adopts whatever GPU engine is current, so a previous build's device would otherwise stay selected.
+        // Select the first GPU explicitly; when it cannot be initialized either, the current engine is left for
+        // detection, which keeps its CPU fallback.
+        if (current is not null && current != 0) TryInstall(0, out _);
+    }
+
+    /// <summary>
+    /// Initializes a CUDA backend on <paramref name="index"/> and, only once that succeeded, makes it the current engine.
+    /// </summary>
+    private static bool TryInstall(int index, out string? reason)
+    {
+        var backend = new CudaBackend(index);
+        if (!backend.IsAvailable)
+        {
+            reason = backend.InitializationError ?? "the device could not be initialized";
+            backend.Dispose();
+            return false;
+        }
+
         AiDotNetEngine.Current = new DirectGpuTensorEngine(new DirectGpuEngine(backend));
-        Console.WriteLine($"[AiDotNet] GPU device {index} selected: {backend.DeviceName}");
+        reason = null;
+        return true;
     }
 
     /// <summary>The CUDA device the current engine runs on, or <c>null</c> when it is not a CUDA engine.</summary>

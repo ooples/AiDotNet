@@ -148,8 +148,12 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
             throw new ArgumentException("Invalid options type. Expected ExactWriteOptimizerOptions.", nameof(options));
         ew.Validate();
         base.UpdateOptions(options);
+        // The capture samples at the rate it was created with: options with another rate (a restored checkpoint) need a
+        // new capture, and the compiled plans that fed the old one are dropped with it (LayerStatisticsGeneration).
+        bool captureChanged = _ewOptions is { } previous && previous.StatSubsample != ew.StatSubsample;
         _ewOptions = ew;
         ReleaseStepGraphs();
+        if (captureChanged) ResetLayerStatistics();
     }
 
     /// <inheritdoc />
@@ -193,8 +197,9 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
         foreach (var p in context.Parameters)
         {
             // Statistics warm-up: no capture existed during this step's backward (the first step, or the first after a
-            // restore, whose capture Step opens only now), so a matrix is left unchanged rather than given an AdamW step.
-            if (p.Rank == 2 && (!_firstStepDone || capture is null || capture.StepIndex < 0))
+            // restore, whose capture Step opens only now), so a matrix that will take the exact write is left unchanged
+            // rather than given an AdamW step. A matrix too wide for the output factor always takes AdamW, from step one.
+            if (p.Rank == 2 && WantsLayerStatistics(p) && (!_firstStepDone || capture is null || capture.StepIndex < 0))
                 continue;
             if (p.Rank == 2 && WantsLayerStatistics(p) && capture is not null && capture.Statistics.TryGetValue(p, out var stats)
                 && stats.Step == capture.StepIndex && stats.CaptureCount == 1
@@ -272,6 +277,9 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
         var g = s.PreActivationGradientRows ?? throw new InvalidOperationException("Missing gradient rows.");
         double sw = s.RowScale;
         var grad = context.Gradients[w];
+        // The base step rescales this weight's change by its layer's learning-rate factor after StepCore; the trust region
+        // bounds the change after that rescale.
+        double layerFactor = LayerLearningRateFactor(w);
 
         var st = LayerFor(w);
         st.Seen++;
@@ -298,7 +306,7 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
             }
         }
 
-        bool warm = st.Seen >= WarmupRefreshMultiple * _ewOptions.FactorRefreshEvery;
+        bool warm = st.Seen >= (long)WarmupRefreshMultiple * _ewOptions.FactorRefreshEvery;
         // Warm: every FactorRefreshEvery steps, when the factor moves at most 1/WarmupRefreshMultiple of itself between
         // refreshes (A grows linearly in the step count). Warming up, the same bound sets the interval: Seen /
         // WarmupRefreshMultiple steps, so the first WarmupRefreshMultiple steps refresh every step and the interval grows
@@ -313,7 +321,7 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
             // jumped). The re-anchors fall on fixed step counts, so a resumed run re-anchors on the same
             // steps and the warm-up's frequent refreshes do not bring them closer together.
             newtonSchulz = _ewOptions.UseNewtonSchulzRefresh && !transportNow && st.HInv is not null && typeof(T) == typeof(float)
-                && st.Seen % (NewtonSchulzReanchorEvery * _ewOptions.FactorRefreshEvery) != 0;
+                && st.Seen % ((long)NewtonSchulzReanchorEvery * _ewOptions.FactorRefreshEvery) != 0;
         }
         // Only on the refresh schedule: a capture opened before restored state was bound to its weight requests a Gram
         // for a layer it has no count for, and that extra Gram must not change the factor.
@@ -340,7 +348,8 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
         _planKey.Append(st.HInv is null ? 'h' : '-').Append(gram is not null && st.SInv is null ? 's' : '-');
         _planKey.Append(refresh ? 'R' : '-').Append(newtonSchulz ? 'N' : '-').Append(gram is null ? '-' : 'S')
             .Append(below is null ? '-' : transportNow ? 'T' : 'K').Append(st.SInv is null ? '-' : 'I')
-            .Append(x.Shape[0]).Append(':').Append(sw.ToString("R", System.Globalization.CultureInfo.InvariantCulture));
+            .Append(x.Shape[0]).Append(':').Append(sw.ToString("R", System.Globalization.CultureInfo.InvariantCulture))
+            .Append(':').Append(layerFactor.ToString("R", System.Globalization.CultureInfo.InvariantCulture));
         foreach (var (_, fresh) in recipients) _planKey.Append(fresh ? 'f' : 'a');
         _planKey.Append('|');
         _bound.Add(st.StepCount);
@@ -362,13 +371,13 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
         if (gram is not null) _bound.Add(gram);
 
         _deviceWork.Add(() => Apply(w, st, x, g, z, sw, grad, below, xb, feederDerivative, transportNow, refresh, newtonSchulz,
-            gram, recipients));
+            gram, recipients, layerFactor));
     }
 
     // The device half of a layer's step.
     private void Apply(Tensor<T> w, LayerState st, Tensor<T> x, Tensor<T> g, Tensor<T> z, double sw, Tensor<T> grad,
         LayerState? below, Tensor<T>? xb, Tensor<T>? feederDerivative, bool transportNow, bool refresh, bool newtonSchulz,
-        Tensor<T>? gram, List<(LayerState Above, bool Fresh)> recipients)
+        Tensor<T>? gram, List<(LayerState Above, bool Fresh)> recipients, double layerFactor)
     {
         var e = Engine;
         int inF = w.Shape[0], outF = w.Shape[1];
@@ -420,7 +429,8 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
             st.SInv = Persist(st.SInv, SpdInverse(e.TensorAdd(sn, e.TensorMultiplyScalar(Eye(outF), NumOps.FromDouble(OutputFactorDamping))), outF, st.SInv));
         }
 
-        // dW = eta t0 lrScale rsc gsc HInv (dL/dW) SInv, capped at TrustRegion ||W||
+        // dW = eta t0 lrScale rsc gsc HInv (dL/dW) SInv, with the change the step finally applies (layerFactor dW, after the
+        // base step's layer learning-rate rescale) capped at TrustRegion ||W||
         if (!grad._shape.SequenceEqual(w._shape)) grad = e.Reshape(grad, w._shape);
         var step = e.TensorMatMul(st.HInv ?? throw new InvalidOperationException("Missing factor."), grad);
         if (st.SInv is { } sInv) step = e.TensorMatMul(step, sInv);
@@ -428,16 +438,19 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
             _lrScale ?? throw new InvalidOperationException("Missing step scalar."));
         step = e.TensorMultiply(step, coef);
         var wNorm = e.TensorSqrt(e.ReduceSum(e.TensorSquare(w), null));
-        var dNorm = e.TensorAddScalar(e.TensorSqrt(e.ReduceSum(e.TensorSquare(step), null)), NumOps.FromDouble(1e-30));
+        var dNorm = e.TensorAddScalar(
+            e.TensorMultiplyScalar(e.TensorSqrt(e.ReduceSum(e.TensorSquare(step), null)), NumOps.FromDouble(Math.Abs(layerFactor))),
+            NumOps.FromDouble(1e-30));
         var cap = e.TensorMin(e.TensorMultiplyScalar(e.TensorDivide(wNorm, dNorm), NumOps.FromDouble(_ewOptions.TrustRegion)), NumOps.One);
         step = e.TensorMultiply(step, cap);
         if (!TrySubtractFromParameterOnDevice(w, step)) e.TensorSubtractInPlace(w, step);
 
-        // applied change = -step
+        // applied change = -layerFactor step
+        var applied = layerFactor == 1.0 ? step : e.TensorMultiplyScalar(step, NumOps.FromDouble(layerFactor));
         foreach (var (above, fresh) in recipients)
         {
-            if (fresh || above.Pending is null) above.Pending = Persist(above.Pending, e.TensorNegate(step));
-            else e.TensorSubtractInPlace(above.Pending, step);
+            if (fresh || above.Pending is null) above.Pending = Persist(above.Pending, e.TensorNegate(applied));
+            else e.TensorSubtractInPlace(above.Pending, applied);
         }
     }
 

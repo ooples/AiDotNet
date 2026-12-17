@@ -28271,6 +28271,7 @@ AiDotNet.Models.Options.VarianceReductionOptions.StartEpoch.get -> int
 AiDotNet.Models.Options.VarianceReductionOptions.StartEpoch.set -> void
 AiDotNet.Models.Options.VarianceReductionOptions.Validate() -> void
 AiDotNet.Models.Options.VarianceReductionOptions.VarianceReductionOptions() -> void
+AiDotNet.Models.Options.VarianceReductionOptions.VarianceReductionOptions(AiDotNet.Models.Options.VarianceReductionOptions! other) -> void
 AiDotNet.Diffusion.DiffusionModelBase<T>.PredictorSize.get -> AiDotNet.Models.Options.DiffusionNoisePredictorOptions!
 AiDotNet.Diffusion.DiffusionModelBase<T>.VaeSize.get -> AiDotNet.Models.Options.DiffusionVaeOptions!
 AiDotNet.Models.Options.DiffusionModelOptions<T>.NoisePredictor.get -> AiDotNet.Models.Options.DiffusionNoisePredictorOptions!
