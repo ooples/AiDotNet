@@ -972,19 +972,22 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal)
     {
         // GRADUATION (#1622). Every class below now runs with a bounded CI fixture (see its constructor
-        // branch), so the tag is the only thing still keeping it out of the PR gate. Twenty classes were
+        // branch), so the tag is the only thing still keeping it out of the PR gate. These classes were
         // measured on two consecutive green nightly runs of this lane (49225383864 on 2026-12-14 and
         // 49476955750 on 2026-12-15, ubuntu-latest, one class per process, serialized like the PR gate's
         // generated shards): KimiVL, KimiVLThinking, TrOCR, MiniGPTv2, MiniGPT4, LLaVANeuralNetwork,
         // MPLUGOwl2, MPLUGOwl3, Llama32Vision, MemFlow, LegalBERTNER, DocPedia, MedSAM, MetaCLIP, InternViT,
         // IDEFICS and InternVideo2 passed every test with the slowest single test at 9 s; MelBandRoFormer,
         // OMGSeg and MaskDINO passed every test with the slowest (LossStrictlyDecreasesOnMemorizationTask)
-        // at 21-41 s, all against the PR gate's 120 s [Fact(Timeout)]. They were removed from this
-        // set and run in the default lane again, with unchanged fixtures, iteration counts and
-        // timeouts; the per-entry notes below record why each was tagged at paper scale. The entries that
-        // remain were not graduated because their slowest test reached 62-143 s in the same runs
-        // (KMaXDeepLab, MiDaS, LXMERT, CascadeRCNN) or because those runs did not report them (METER,
-        // MedSAM2, LISA).
+        // at 21-41 s, well inside the PR gate's budgets. MiDaS and LXMERT passed with every
+        // test at most 27 s except that same memorization probe, which reached 66-122 s only because it
+        // trains until a 120 s wall-clock budget runs out, inside its own 180 s [ScaledFact]; the gate
+        // gives it the same budget. These twenty-two classes were removed from this set and run in
+        // the default lane again, with unchanged fixtures, iteration counts and timeouts; the per-entry
+        // notes below record why each was tagged at paper scale. The entries that remain were not
+        // graduated because a test with a fixed budget reached 62-143 s in the same runs (KMaXDeepLab's
+        // TrainingStep_ShouldDependOnTheTarget, CascadeRCNN's one-image detection overfit) or because
+        // those runs did not report them (METER, MedSAM2, LISA).
         // HeavyTimeoutScalingExecutorTests.GraduatedGeneratedClasses_CarryNoHeavyTimeoutTrait pins the list.
         // KimiVL / KimiVLThinking (Kimi-VL, Moonshot 2025): 16B-parameter Mixture-of-Experts VLM (2B active) at its paper
         // defaults (MoonViT encoder + MoE reasoning LM). Verified locally on the CI-matched serial J-M
@@ -1030,7 +1033,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         // nightly HeavyTimeout lane. Paper defaults intact and user-customizable.
         "KMaXDeepLab", // MemFlow and LegalBERTNER graduated (#1622).
         // Generated A-M shard foundation-scale training timeouts (#1719): DPT-Large depth, 768-dim VLMs.
-        "MiDaS", "METER", "LXMERT", // DocPedia graduated (#1622).
+        "METER", // MiDaS, DocPedia and LXMERT graduated (#1622).
         // Shard M MedS-Meta. These three exhausted the float -> cap -> shrink ladder, each rung
         // measured rather than assumed:
         //   float  - all three already emit as <base>TestBase<float> via the A-Z shard rule.
