@@ -42,8 +42,9 @@ namespace AiDotNet.ComputerVision.Segmentation.Medical;
 /// <c>[C, D, H, W]</c> or <c>[B, C, D, H, W]</c> with the 3D network; the cascade's stages use the same network (its
 /// second stage also takes the first stage's one-hot segmentation as extra input channels, which the caller
 /// concatenates and counts in the architecture's channel count). Every spatial side, the depth included, must be a
-/// multiple of the network's total downsampling, and the plan is computed from height and width (non-square patches
-/// use the smaller side's stage count on both axes, where nnU-Net would pool the longer axis more often).
+/// multiple of the network's total downsampling. The 3D plan is computed for a patch whose depth equals its height
+/// (non-cubic patches use the smallest side's stage count on every axis, where nnU-Net would pool the longer axes
+/// more often). The default is <see cref="NnUNetModelSize.UNet3DFull"/>, the configuration nnU-Net uses for volumes.
 /// </para>
 /// <para>
 /// Not covered: nnU-Net's data fingerprinting, preprocessing, patch sampling, sliding-window inference and its
@@ -64,7 +65,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Medical;
 /// var model = new NnUNet&lt;double&gt;(architecture);
 /// // Every tunable is now set through the options object; these are the defaults:
 /// var custom = new NnUNet&lt;double&gt;(architecture,
-///     options: new NnUNetOptions { NumClasses = 14, DropRate = 0, ModelSize = NnUNetModelSize.UNet2D });
+///     options: new NnUNetOptions { NumClasses = 14, DropRate = 0, ModelSize = NnUNetModelSize.UNet3DFull });
 ///
 /// // Or load a pre-trained ONNX model for organ segmentation
 /// var onnxModel = new NnUNet&lt;double&gt;(architecture, "nnunet.onnx");
@@ -102,6 +103,9 @@ public partial class NnUNet<T> : Common.MedicalSegmentationBase<T>
 
     // 2 for the 2D configuration, 3 for the 3D ones.
     private int SpatialDims => _modelSize == NnUNetModelSize.UNet2D ? 2 : 3;
+
+    // The planned patch: [H, W] in 2D, and a volume whose depth equals its height in 3D.
+    private int[] Patch => SpatialDims == 2 ? new[] { _height, _width } : new[] { _height, _height, _width };
     #endregion
 
     #region Constructors
@@ -229,7 +233,7 @@ public partial class NnUNet<T> : Common.MedicalSegmentationBase<T>
         if (!_useNativeMode) { ClearLayers(); return; }
         if (Architecture.Layers is { Count: > 0 })
             throw new NotSupportedException("NnUNet builds the paper's network; custom layers are not supported.");
-        var (features, strides, convs, decoderConvs) = PlainConvUNet<T>.Plan(SpatialDims, new[] { _height, _width });
+        var (features, strides, convs, decoderConvs) = PlainConvUNet<T>.Plan(SpatialDims, Patch);
         var layers = new List<LayerBase<T>>();
         _network = new PlainConvUNet<T>(SpatialDims, features, strides, convs, decoderConvs, _numClasses, layers);
         _network.Materialize(_channels);

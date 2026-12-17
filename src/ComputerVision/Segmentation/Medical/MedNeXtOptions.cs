@@ -58,7 +58,7 @@ public class MedNeXtOptions : SegmentationModelOptions
 
     /// <summary>
     /// Gets or sets whether the network convolves images (2) or volumes (3).
-    /// Default: <c>2</c>.
+    /// Default: <c>3</c>, the paper's volumetric setting.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -67,7 +67,7 @@ public class MedNeXtOptions : SegmentationModelOptions
     /// reference implementation offers both. Every spatial side must be a multiple of 16.
     /// </para>
     /// </remarks>
-    public int SpatialDimensions { get; set; } = 2;
+    public int SpatialDimensions { get; set; } = 3;
 
     /// <summary>
     /// Gets or sets the side of the depthwise convolution kernels.

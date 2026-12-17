@@ -7642,6 +7642,18 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "NumClasses = 1, DropRate = 0.0, ChannelDimensions = new[] { 8, 16, 24, 32 }, StageDepths = new[] { 1, 1, 1, 1 }, " +
                     "DecoderDimension = 16, LearningRate = 1e-4, WeightDecay = 0.01 })";
             }
+            else if (model.ClassName is "NnUNet" or "MedNeXt" or "UMamba" && model.TypeParameterCount == 1
+                && model.FullyQualifiedName.IndexOf("Segmentation.Medical.", System.StringComparison.Ordinal) >= 0)
+            {
+                // nnU-Net (3D full resolution), MedNeXt and U-Mamba default to the papers' volumetric networks, so the
+                // fixture keeps every option at its default and only bounds the input: a single-channel 16^3 volume
+                // (inputHeight 16 plans a 16x16x16 patch; inputDepth is the channel count) and four classes.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputHeight: 16, inputWidth: 16, inputDepth: 1, outputSize: 4), " +
+                    $"options: new AiDotNet.ComputerVision.Segmentation.Medical.{model.ClassName}Options {{ NumClasses = 4 }})";
+            }
             else if (model.ClassName == "SegMamba" && model.TypeParameterCount == 1)
             {
                 // SegMamba keeps the paper's [48,96,192,384] widths, [2,2,2,2]
@@ -15743,6 +15755,22 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             sb.AppendLine("    protected override int[] InputShape => new[] { 36, 2048 };");
             sb.AppendLine("    protected override int[] OutputShape => new[] { 4 };");
         }
+        else if (model.ClassName is "NnUNet" or "MedNeXt" or "UMamba"
+            && model.FullyQualifiedName.IndexOf("Segmentation.Medical.", System.StringComparison.Ordinal) >= 0)
+        {
+            // These default to the papers' 3D networks: keep in lockstep with the constructor above, which plans a
+            // single-channel 16^3 volume with four classes. The generic vision branch's [3, H, W] image is rank 3,
+            // which the volumetric networks reject. A 3D U-Net step over a volume costs seconds in FP64, so the
+            // multi-iteration training invariants run at the same smoke counts SegMamba uses.
+            sb.AppendLine("    protected override int[] InputShape => new[] { 1, 16, 16, 16 };");
+            sb.AppendLine("    protected override int[] OutputShape => new[] { 4, 16, 16, 16 };");
+            sb.AppendLine("    protected override int TrainingIterations => 1;");
+            sb.AppendLine("    protected override int MoreDataShortIterations => 1;");
+            sb.AppendLine("    protected override int MoreDataLongIterations => 2;");
+            sb.AppendLine("    protected override double MoreDataTolerance => 0.5;");
+            sb.AppendLine("    protected override int MemorizationTaskIterations => 2;");
+            sb.AppendLine("    protected override double MemorizationTaskLossThreshold => 0.99999;");
+        }
         else if (model.ClassName == "SegMamba")
         {
             // SegMamba (Xing et al. 2024) is a 3D volumetric segmentation model: it
@@ -16473,7 +16501,8 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     // (reference nn.init.zeros_), so its untrained denoiser predicts a constant whatever the condition.
                     if (model.ClassName is "E2TTS" or "F5TTS" or "ProDiff")
                         sb.AppendLine("    protected override int InputSensitivityWarmUpSteps => 2;");
-                    int memorizationSteps = model.ClassName is "E2TTS" or "F5TTS" ? E2TtsMemorizationIterations
+                    int memorizationSteps = model.ClassName is "E2TTS" or "F5TTS" ? E2TtsMemorizationIterations
+
                         : naturalSpeechWarmup || model.ClassName == "NonAttentiveTacotron" ? PastWarmupTtsIterations
 
                         // VoiceFlow trains at its reference 5e-5 and fell 5.4866 -> 5.4382 (0.88 %) in one step.

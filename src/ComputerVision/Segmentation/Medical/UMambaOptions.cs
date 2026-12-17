@@ -50,7 +50,7 @@ public class UMambaOptions : SegmentationModelOptions
 
     /// <summary>
     /// Gets or sets whether the network convolves images (2) or volumes (3).
-    /// Default: <c>2</c>.
+    /// Default: <c>3</c>, the volumetric setting of the paper's CT and MR experiments.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -58,7 +58,7 @@ public class UMambaOptions : SegmentationModelOptions
     /// <c>[C, D, H, W]</c> with U-Mamba's 3D networks, planned for a patch whose depth equals its height.
     /// </para>
     /// </remarks>
-    public int SpatialDimensions { get; set; } = 2;
+    public int SpatialDimensions { get; set; } = 3;
 
     /// <summary>
     /// Throws when a value on this instance cannot produce a working model.

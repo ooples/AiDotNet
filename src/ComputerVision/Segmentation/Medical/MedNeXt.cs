@@ -47,8 +47,8 @@ namespace AiDotNet.ComputerVision.Segmentation.Medical;
 /// blocks) and L (ratios and blocks 3,4,8,8,8,8,8,4,3), with k = 3 by default.
 /// </para>
 /// <para>
-/// <see cref="MedNeXtOptions.SpatialDimensions"/> selects 2D images (the default, the input every segmentation model
-/// here takes) or 3D volumes <c>[C, D, H, W]</c> (the paper's experiments). Sides must be multiples of 16. Not covered:
+/// <see cref="MedNeXtOptions.SpatialDimensions"/> selects 3D volumes <c>[C, D, H, W]</c> (the default, the paper's
+/// experiments) or 2D images <c>[C, H, W]</c>. Sides must be multiples of 16. Not covered:
 /// the nnU-Net training pipeline MedNeXt trains in and its deep-supervision loss; <c>Train</c> fits the
 /// full-resolution logits with the configured loss.
 /// </para>
