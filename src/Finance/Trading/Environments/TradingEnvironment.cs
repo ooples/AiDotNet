@@ -248,13 +248,19 @@ public abstract partial class TradingEnvironment<T> : IEnvironment<T>, IMaskedAc
         var prices = GetPricesAt(_currentStep);
         T previousValue = _portfolioValue;
 
+        // Execute at day t's prices, then advance and mark the portfolio at day t + 1 (FinRL StockTradingEnv), so
+        // the reward is the consequence of this action: its costs plus the price move of the exposure it created.
+        // Revaluing at day t credited each action's price move to the NEXT step's reward, whatever action was
+        // taken there, and never rewarded the exposure of an episode's last action.
         ApplyAction(action, prices);
-        UpdatePortfolioValue(prices);
-
-        T reward = ComputeReward(previousValue, _portfolioValue);
 
         _currentStep++;
         _episodeStep++;
+
+        var valuationPrices = _currentStep < MarketData.Shape[0] ? GetPricesAt(_currentStep) : prices;
+        UpdatePortfolioValue(valuationPrices);
+
+        T reward = ComputeReward(previousValue, _portfolioValue);
 
         bool done = _currentStep >= MarketData.Shape[0]
             || (MaxEpisodeLength > 0 && _episodeStep >= MaxEpisodeLength);

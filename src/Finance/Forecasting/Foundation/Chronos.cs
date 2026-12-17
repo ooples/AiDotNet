@@ -350,6 +350,13 @@ public partial class Chronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObj
     public override Tensor<T> ApplyInstanceNormalization(Tensor<T> input) => input;
 
     /// <inheritdoc/>
+    /// <remarks>Callers pass the real-valued series: the tokenizer (mean scaling and uniform binning) turns it into
+    /// token ids before the embedding, so the embedding's index domain describes the tokenizer's output, not the
+    /// model's input. Reading it off Layers[0] made <c>Predict</c> reject the raw series that <c>Forecast</c> and
+    /// <c>PredictCore</c> accept.</remarks>
+    public override LayerInputDomain GetInputDomain(int[]? inputShape) => LayerInputDomain.Continuous;
+
+    /// <inheritdoc/>
     public override Dictionary<string, T> GetFinancialMetrics()
     {
         return new Dictionary<string, T>

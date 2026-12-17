@@ -175,6 +175,7 @@ public partial class MQCNN<T> : ForecastingModelBase<T>
     private int _decoderChannels;
     private int _numEncoderLayers;
     private int _numDecoderLayers;
+    private int _kernelSize = 3;
     private double _dropout;
 
     #endregion
@@ -280,6 +281,7 @@ public partial class MQCNN<T> : ForecastingModelBase<T>
         _encoderChannels = options.EncoderChannels;
         _decoderChannels = options.DecoderChannels;
         _numEncoderLayers = options.NumEncoderLayers;
+        _kernelSize = options.KernelSize;
         _numDecoderLayers = options.NumDecoderLayers;
         _dropout = options.DropoutRate;
     }
@@ -330,6 +332,7 @@ public partial class MQCNN<T> : ForecastingModelBase<T>
         _encoderChannels = options.EncoderChannels;
         _decoderChannels = options.DecoderChannels;
         _numEncoderLayers = options.NumEncoderLayers;
+        _kernelSize = options.KernelSize;
         _numDecoderLayers = options.NumDecoderLayers;
         _dropout = options.DropoutRate;
 
@@ -365,7 +368,7 @@ public partial class MQCNN<T> : ForecastingModelBase<T>
             Layers.AddRange(LayerHelper<T>.CreateDefaultMQCNNLayers(
                 _lookbackWindow, _forecastHorizon, _numFeatures,
                 _quantiles.Length, _encoderChannels, _decoderChannels,
-                _numEncoderLayers, _numDecoderLayers, _dropout));
+                _numEncoderLayers, _numDecoderLayers, _dropout, _kernelSize));
 
             ExtractLayerReferences();
         }
@@ -397,7 +400,9 @@ public partial class MQCNN<T> : ForecastingModelBase<T>
         _encoderLayers.Clear();
         int encoderLayersWithDropout = _dropout > 0 ? _numEncoderLayers * 2 : _numEncoderLayers;
         int decoderLayersWithDropoutBound = _dropout > 0 ? _numDecoderLayers * 2 : _numDecoderLayers;
-        for (int i = 0; i < encoderLayersWithDropout && idx < Layers.Count - 3 - decoderLayersWithDropoutBound; i++)
+        // Room after the encoder: [pooling (only in layer lists that have one)] + context + decoder + output.
+        int pooling = Layers.Any(l => l is GlobalPoolingLayer<T>) ? 1 : 0;
+        for (int i = 0; i < encoderLayersWithDropout && idx < Layers.Count - 2 - pooling - decoderLayersWithDropoutBound; i++)
         {
             _encoderLayers.Add(Layers[idx++]);
         }
@@ -833,19 +838,30 @@ public partial class MQCNN<T> : ForecastingModelBase<T>
         if (_encoderInputProjection is not null)
             current = _encoderInputProjection.Forward(current);
 
-        // Encoder layers
+        // Encoder: dilated causal convolutions, layer i with dilation 2^i, over [B, seq, C].
+        int convolution = 0;
         foreach (var layer in _encoderLayers)
         {
-            current = layer.Forward(current);
+            if (layer is Conv1DLayer<T> && current.Rank >= 2)
+            {
+                int leftPadding = (_kernelSize - 1) * (1 << convolution);
+                current = CausalConv1D(layer, current, leftPadding);
+                convolution++;
+            }
+            else
+            {
+                current = layer.Forward(current);
+            }
         }
 
-        // Aggregation: collapse [B, seq, C] → [B, C] (Wen et al. 2017).
-        // Only meaningful when the encoder produced a rank-3 sequence
-        // tensor; for rank-1/rank-2 inputs (e.g. generic-shape model-family
-        // smoke tests) DenseLayers already produce flat vectors and the
-        // pooling layer's rank guard would throw. Skip it harmlessly.
+        // Aggregation (Wen et al. 2017): the context is the encoder state at the last input step, [B, seq, C] -> [B, C].
+        // Custom layer lists that include a pooling layer keep it.
         if (_aggregationLayer is not null && current.Shape.Length >= 3)
             current = _aggregationLayer.Forward(current);
+        else if (convolution > 0 && current.Rank == 3)
+            current = Engine.TensorSliceAxis(current, 1, current.Shape[1] - 1);
+        else if (convolution > 0 && current.Rank == 2 && input.Rank == 2)
+            current = Engine.Reshape(Engine.TensorSliceAxis(current, 0, current.Shape[0] - 1), new[] { 1, current.Shape[1] });
 
         // Context layer
         if (_contextLayer is not null)

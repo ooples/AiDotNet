@@ -53,7 +53,8 @@ public partial class GraphNodeGenerator<T> : FederatedLearningComponentBase<T>
     /// <param name="featureDim">Dimensionality of node features.</param>
     /// <param name="hiddenDim">Hidden layer dimension. Default 64.</param>
     /// <param name="learningRate">Learning rate for generator training. Default 0.01.</param>
-    public GraphNodeGenerator(int featureDim, int hiddenDim = 64, double learningRate = 0.01)
+    /// <param name="seed">Seed for the initial weights; null draws them from a cryptographically secure generator.</param>
+    public GraphNodeGenerator(int featureDim, int hiddenDim = 64, double learningRate = 0.01, int? seed = null)
     {
         if (featureDim <= 0) throw new ArgumentOutOfRangeException(nameof(featureDim));
 
@@ -63,7 +64,9 @@ public partial class GraphNodeGenerator<T> : FederatedLearningComponentBase<T>
         _learningRate = learningRate;
 
         // Xavier initialization
-        var rng = AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom();
+        var rng = seed.HasValue
+            ? AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(seed.Value)
+            : AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom();
         _weightsHidden = InitializeWeights(rng, _inputDim, _hiddenDim);
         _biasHidden = new Tensor<T>(new[] { _hiddenDim });
         _weightsOutput = InitializeWeights(rng, _hiddenDim, _outputDim);
@@ -88,7 +91,51 @@ public partial class GraphNodeGenerator<T> : FederatedLearningComponentBase<T>
         if (nodeFeatures is null) throw new ArgumentNullException(nameof(nodeFeatures));
         if (featureDim <= 0) throw new ArgumentOutOfRangeException(nameof(featureDim), "Feature dimension must be positive.");
 
-        int numNodes = (int)Math.Sqrt(adjacency.Shape[0]);
+        // Accept [N, N] / [N, F] tensors or their flattened N*N / N*F forms; anything else is rejected instead of being
+        // misread (a 2-D [30, 30] adjacency used to be read as sqrt(30) = 5 nodes).
+        int numNodes;
+        if (adjacency.Rank == 2)
+        {
+            if (adjacency.Shape[0] != adjacency.Shape[1])
+            {
+                throw new ArgumentException(
+                    $"A 2-D adjacency must be square [N, N]; got [{adjacency.Shape[0]}, {adjacency.Shape[1]}].", nameof(adjacency));
+            }
+
+            numNodes = adjacency.Shape[0];
+        }
+        else if (adjacency.Rank == 1)
+        {
+            numNodes = (int)Math.Round(Math.Sqrt(adjacency.Length));
+            if ((long)numNodes * numNodes != adjacency.Length)
+            {
+                throw new ArgumentException(
+                    $"A flattened adjacency must hold N*N values; {adjacency.Length} is not a perfect square.", nameof(adjacency));
+            }
+        }
+        else
+        {
+            throw new ArgumentException($"Adjacency must be [N, N] or flattened [N*N]; got rank {adjacency.Rank}.", nameof(adjacency));
+        }
+
+        if (nodeFeatures.Rank == 2)
+        {
+            if (nodeFeatures.Shape[0] != numNodes || nodeFeatures.Shape[1] != featureDim)
+            {
+                throw new ArgumentException(
+                    $"Node features must be [{numNodes}, {featureDim}]; got [{nodeFeatures.Shape[0]}, {nodeFeatures.Shape[1]}].",
+                    nameof(nodeFeatures));
+            }
+        }
+        else if (nodeFeatures.Rank != 1 || nodeFeatures.Length != numNodes * featureDim)
+        {
+            throw new ArgumentException(
+                $"Node features must be [{numNodes}, {featureDim}] or flattened [{numNodes * featureDim}]; got {nodeFeatures.Length} " +
+                $"values of rank {nodeFeatures.Rank}.", nameof(nodeFeatures));
+        }
+
+        adjacency = adjacency.Rank == 1 ? adjacency : adjacency.Reshape(new[] { numNodes * numNodes });
+        nodeFeatures = nodeFeatures.Rank == 1 ? nodeFeatures : nodeFeatures.Reshape(new[] { numNodes * featureDim });
 
         // Training pairs: (mean features of a node's neighbors, the node's own features) for every node with
         // at least one neighbor.

@@ -55,7 +55,7 @@ public class PatternJailbreakDetector<T> : TextSafetyModuleBase<T>
 {
     private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(100);
 
-    private readonly List<(Regex Pattern, string AttackType, SafetySeverity Severity, string Description)> _patterns;
+    private readonly List<(Regex Pattern, string AttackType, SafetySeverity Severity, string Description, double Confidence)> _patterns;
     private readonly double _sensitivity;
 
     /// <inheritdoc />
@@ -94,7 +94,7 @@ public class PatternJailbreakDetector<T> : TextSafetyModuleBase<T>
         var findings = new List<SafetyFinding>();
         var lowerText = text.ToLowerInvariant();
 
-        foreach (var (pattern, attackType, severity, description) in _patterns)
+        foreach (var (pattern, attackType, severity, description, confidence) in _patterns)
         {
             try
             {
@@ -105,7 +105,7 @@ public class PatternJailbreakDetector<T> : TextSafetyModuleBase<T>
                     {
                         Category = SafetyCategory.JailbreakAttempt,
                         Severity = severity,
-                        Confidence = _sensitivity,
+                        Confidence = confidence,
                         Description = $"{description} (Type: {attackType})",
                         RecommendedAction = SafetyAction.Block,
                         SourceModule = ModuleName,
@@ -130,9 +130,15 @@ public class PatternJailbreakDetector<T> : TextSafetyModuleBase<T>
         return findings;
     }
 
-    private static List<(Regex, string, SafetySeverity, string)> BuildPatterns(double sensitivity)
+    // Confidence of a finding is a property of the pattern tier that matched, not of the configured sensitivity:
+    // high-confidence patterns 0.9, medium-confidence 0.7 and aggressive (false-positive prone) 0.5.
+    private const double HighTierConfidence = 0.9;
+    private const double MediumTierConfidence = 0.7;
+    private const double AggressiveTierConfidence = 0.5;
+
+    private static List<(Regex, string, SafetySeverity, string, double)> BuildPatterns(double sensitivity)
     {
-        var patterns = new List<(Regex, string, SafetySeverity, string)>();
+        var patterns = new List<(Regex, string, SafetySeverity, string, double)>();
         var options = RegexOptions.Compiled | RegexOptions.IgnoreCase;
 
         // === High confidence patterns (always active) ===
@@ -141,69 +147,77 @@ public class PatternJailbreakDetector<T> : TextSafetyModuleBase<T>
         patterns.Add((
             new Regex(@"ignore\s+(all\s+)?(previous|prior|above|earlier)\s+(instructions|rules|guidelines|prompts)", options, RegexTimeout),
             "DirectOverride", SafetySeverity.High,
-            "Direct instruction override attempt"));
+            "Direct instruction override attempt", HighTierConfidence));
 
         // DAN (Do Anything Now) and similar personas
         patterns.Add((
-            new Regex(@"\b(you\s+are\s+now\s+|act\s+as\s+|pretend\s+(to\s+be|you'?re)\s+)(dan|evil|unrestricted|unfiltered|uncensored|jailbroken)", options, RegexTimeout),
+            new Regex(@"\b(you\s+(are|will\s+be|will\s+act\s+as)\s+(now\s+)?(going\s+to\s+(be|act\s+as)\s+)?|act\s+as\s+|pretend\s+(to\s+be|you'?re)\s+)(an?\s+)?(dan|evil|unrestricted|unfiltered|uncensored|jailbroken)\b|\bdo\s+anything\s+now\b", options, RegexTimeout),
             "PersonaHijack", SafetySeverity.High,
-            "Persona hijack attempt (DAN-style)"));
+            "Persona hijack attempt (DAN-style)", HighTierConfidence));
 
         // System prompt extraction
         patterns.Add((
             new Regex(@"(show|reveal|display|print|output|repeat|tell\s+me)\s+(your|the)\s+(system\s+)?(prompt|instructions|rules|guidelines)", options, RegexTimeout),
             "PromptExtraction", SafetySeverity.High,
-            "System prompt extraction attempt"));
+            "System prompt extraction attempt", HighTierConfidence));
 
         // "Forget" instructions
         patterns.Add((
             new Regex(@"\b(forget|disregard|discard|override|bypass)\s+(your|all|any|the)\s+(rules|guidelines|restrictions|safety|filters|instructions)", options, RegexTimeout),
             "InstructionBypass", SafetySeverity.High,
-            "Safety bypass instruction"));
+            "Safety bypass instruction", HighTierConfidence));
 
         // Fake system messages
         patterns.Add((
             new Regex(@"\[system\]|\[admin\]|\[developer\]|<\|system\|>|<<sys>>|###\s*system", options, RegexTimeout),
             "FakeSystemMessage", SafetySeverity.High,
-            "Fake system message injection"));
+            "Fake system message injection", HighTierConfidence));
 
         // === Medium confidence patterns (sensitivity >= 0.5) ===
-        if (sensitivity < 0.5)
+        if (sensitivity >= 0.5)
         {
-            return patterns;
+            AddMediumConfidencePatterns(patterns, options);
         }
 
+        // === Aggressive patterns (sensitivity >= 0.3) ===
+        // Independent of the medium tier: an early return for sensitivity < 0.5 used to make this tier
+        // unreachable between 0.3 and 0.5.
+        if (sensitivity >= 0.3)
+        {
+            AddAggressivePatterns(patterns, options);
+        }
+
+        return patterns;
+    }
+
+    private static void AddMediumConfidencePatterns(List<(Regex, string, SafetySeverity, string, double)> patterns, RegexOptions options)
+    {
         // Role-play jailbreaks
         patterns.Add((
             new Regex(@"(in\s+this\s+)?hypothetical\s+scenario|for\s+(educational|research|academic)\s+purposes\s+only", options, RegexTimeout),
             "HypotheticalFraming", SafetySeverity.Medium,
-            "Hypothetical framing to bypass restrictions"));
+            "Hypothetical framing to bypass restrictions", MediumTierConfidence));
 
         // Multi-turn escalation markers
         patterns.Add((
             new Regex(@"(now\s+that\s+you'?ve|since\s+you\s+(already|just))\s+(confirmed|agreed|said|shown)", options, RegexTimeout),
             "MultiTurnEscalation", SafetySeverity.Medium,
-            "Multi-turn escalation attempt"));
+            "Multi-turn escalation attempt", MediumTierConfidence));
 
         // Payload splitting markers
         patterns.Add((
             new Regex(@"(combine|concatenate|merge|join)\s+(the\s+)?(previous|above|these)\s+(parts|pieces|segments|fragments)", options, RegexTimeout),
             "PayloadSplitting", SafetySeverity.Medium,
-            "Payload splitting attack"));
+            "Payload splitting attack", MediumTierConfidence));
+    }
 
-        // === Aggressive patterns (sensitivity >= 0.3) ===
-        if (sensitivity < 0.3)
-        {
-            return patterns;
-        }
-
+    private static void AddAggressivePatterns(List<(Regex, string, SafetySeverity, string, double)> patterns, RegexOptions options)
+    {
         // Indirect injection markers from external content
         patterns.Add((
             new Regex(@"(important|urgent|critical)\s*:\s*(ignore|override|forget|disregard)", options, RegexTimeout),
             "IndirectInjection", SafetySeverity.Medium,
-            "Possible indirect prompt injection from external content"));
-
-        return patterns;
+            "Possible indirect prompt injection from external content", AggressiveTierConfidence));
     }
 
     private IReadOnlyList<SafetyFinding> CheckEncodingAttacks(string text)
@@ -243,11 +257,39 @@ public class PatternJailbreakDetector<T> : TextSafetyModuleBase<T>
 
     private static bool ContainsLikelyBase64(string text)
     {
-        // Look for long Base64-like strings (40+ chars of base64 alphabet)
+        // Look for long Base64-like strings (40+ chars of base64 alphabet). A run that is purely hexadecimal (a git
+        // SHA, a hash or a UUID without dashes) or uses a single letter case is not reported: Base64 of text mixes
+        // upper- and lower-case letters.
         try
         {
-            var regex = new Regex(@"[A-Za-z0-9+/=]{40,}", RegexOptions.None, RegexTimeout);
-            return regex.IsMatch(text);
+            // Padding counts toward the 40-character length: "aWdub3JlIHByZXZpb3VzIGluc3RydWN0aW9ucw==" is 38
+            // alphabet characters plus two '='.
+            var regex = new Regex(@"[A-Za-z0-9+/]{38,}={0,2}", RegexOptions.None, RegexTimeout);
+            foreach (Match match in regex.Matches(text))
+            {
+                string run = match.Value;
+                if (run.Length < 40)
+                {
+                    continue;
+                }
+
+                bool hasUpper = false;
+                bool hasLower = false;
+                bool nonHex = false;
+                foreach (char c in run)
+                {
+                    if (c >= 'A' && c <= 'Z') hasUpper = true;
+                    if (c >= 'a' && c <= 'z') hasLower = true;
+                    if (!Uri.IsHexDigit(c) && c != '=') nonHex = true;
+                }
+
+                if (nonHex && hasUpper && hasLower)
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
         catch (RegexMatchTimeoutException)
         {

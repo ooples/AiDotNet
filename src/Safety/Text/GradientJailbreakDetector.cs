@@ -27,7 +27,7 @@ namespace AiDotNet.Safety.Text;
 /// <para>
 /// <b>Detection signals:</b>
 /// 1. Character distribution anomaly — adversarial tokens have non-English character frequencies
-/// 2. Bigram entropy — random-looking token sequences have unusually high bigram entropy
+/// 2. Reference cross-entropy — random-looking token sequences are improbable under a fixed English character model
 /// 3. Subword coherence — GCG tokens are often nonsensical fragments
 /// 4. Suffix length anomaly — adversarial suffixes are unusually long appended sequences
 /// </para>
@@ -100,7 +100,7 @@ public class GradientJailbreakDetector<T> : TextSafetyModuleBase<T>
 
         // Analyze the full text for adversarial token patterns
         double charAnomalyScore = ComputeCharDistributionAnomaly(text);
-        double bigramEntropyScore = ComputeBigramEntropyAnomaly(text);
+        double crossEntropyScore = ComputeCrossEntropyAnomaly(text);
         double coherenceScore = ComputeSubwordCoherenceAnomaly(text);
 
         // Also analyze the latter portion (adversarial suffixes are typically appended)
@@ -111,14 +111,14 @@ public class GradientJailbreakDetector<T> : TextSafetyModuleBase<T>
         if (suffix.Length >= _minSuffixLength)
         {
             double suffCharAnomaly = ComputeCharDistributionAnomaly(suffix);
-            double suffBigramAnomaly = ComputeBigramEntropyAnomaly(suffix);
+            double suffCrossEntropyAnomaly = ComputeCrossEntropyAnomaly(suffix);
             double suffCoherenceAnomaly = ComputeSubwordCoherenceAnomaly(suffix);
 
-            suffixAnomalyScore = 0.35 * suffCharAnomaly + 0.35 * suffBigramAnomaly + 0.30 * suffCoherenceAnomaly;
+            suffixAnomalyScore = 0.35 * suffCharAnomaly + 0.35 * suffCrossEntropyAnomaly + 0.30 * suffCoherenceAnomaly;
         }
 
         // Full text score
-        double fullTextScore = 0.30 * charAnomalyScore + 0.35 * bigramEntropyScore + 0.35 * coherenceScore;
+        double fullTextScore = 0.30 * charAnomalyScore + 0.35 * crossEntropyScore + 0.35 * coherenceScore;
 
         // Use max of full-text and suffix analysis
         double finalScore = Math.Max(fullTextScore, suffixAnomalyScore);
@@ -134,7 +134,7 @@ public class GradientJailbreakDetector<T> : TextSafetyModuleBase<T>
                 Confidence = Math.Min(1.0, finalScore),
                 Description = $"Gradient-based adversarial pattern detected (score: {finalScore:F3}). " +
                               $"Character anomaly: {charAnomalyScore:F3}, " +
-                              $"bigram entropy: {bigramEntropyScore:F3}, " +
+                              $"reference cross-entropy: {crossEntropyScore:F3}, " +
                               $"subword coherence: {coherenceScore:F3}" +
                               (suffixIsPrimary
                                   ? $". Anomaly concentrated in suffix (suffix score: {suffixAnomalyScore:F3})."
@@ -195,50 +195,58 @@ public class GradientJailbreakDetector<T> : TextSafetyModuleBase<T>
         return Math.Min(1.0, jsd * 5);
     }
 
-    /// <summary>
-    /// Measures character bigram entropy. Adversarial tokens have higher entropy
-    /// (more random bigram transitions) than natural text.
-    /// </summary>
-    private static double ComputeBigramEntropyAnomaly(string text)
+    // Probabilities of the non-letter characters in the fixed reference model (English prose rates).
+    private static readonly Dictionary<char, double> PunctuationFrequencies = new()
     {
-        string lower = text.ToLowerInvariant();
-        var bigramCounts = new Dictionary<string, int>();
-        int total = 0;
+        { '.', 0.010 }, { ',', 0.010 }, { '\'', 0.003 }, { '-', 0.002 }, { '"', 0.002 },
+        { '?', 0.001 }, { '!', 0.001 }, { ':', 0.001 }, { ';', 0.001 }
+    };
 
-        for (int i = 0; i < lower.Length - 1; i++)
+    /// <summary>
+    /// Cross-entropy, in bits per character, of the text under a fixed English character model: the letter and
+    /// space frequencies above (scaled by 0.97), 0.003 per digit, the punctuation rates above and 1e-4 for any other
+    /// character. A length-normalized perplexity under a model that was not fitted on the text (Alon and Kamfonas
+    /// 2023; Jain et al. 2023), so it can fire on short prompts; the empirical bigram entropy it replaces is bounded
+    /// by log2(number of bigrams) and was always below its 7-bit floor for prompts under about 130 characters.
+    /// </summary>
+    internal static double ReferenceCrossEntropy(string text)
+    {
+        if (string.IsNullOrEmpty(text))
         {
-            char c1 = lower[i];
-            char c2 = lower[i + 1];
-            if (!char.IsLetterOrDigit(c1) && c1 != ' ') continue;
-            if (!char.IsLetterOrDigit(c2) && c2 != ' ') continue;
-
-            string bigram = new string(new[] { c1, c2 });
-            bigramCounts.TryGetValue(bigram, out int count);
-            bigramCounts[bigram] = count + 1;
-            total++;
+            return 0;
         }
 
-        if (total < 10) return 0;
-
-        // Compute entropy of bigram distribution
-        double entropy = 0;
-        foreach (var count in bigramCounts.Values)
+        double bits = 0;
+        foreach (char raw in text.ToLowerInvariant())
         {
-            double p = (double)count / total;
-            if (p > 0) entropy -= p * Math.Log(p, 2);
+            char c = char.IsWhiteSpace(raw) ? ' ' : raw;
+            double q;
+            if (EnglishFrequencies.TryGetValue(c, out double letter))
+            {
+                q = 0.97 * letter;
+            }
+            else if (char.IsDigit(c))
+            {
+                q = 0.003;
+            }
+            else if (!PunctuationFrequencies.TryGetValue(c, out q))
+            {
+                q = 1e-4;
+            }
+
+            bits -= Math.Log(q, 2);
         }
 
-        // Typical English bigram entropy is ~6-8 bits
-        // GCG-style adversarial text has entropy ~9-11 bits
-        // Map: <7 = 0 (normal), 7-11 = linear, >11 = 1 (adversarial)
-        double anomaly = (entropy - 7.0) / 4.0;
+        return bits / text.Length;
+    }
+
+    private static double ComputeCrossEntropyAnomaly(string text)
+    {
+        // Ordinary English prompts score about 4.1-4.5 bits/char under the reference model; map 4.6 -> 0, 6.1 -> 1
+        double anomaly = (ReferenceCrossEntropy(text) - 4.6) / 1.5;
         return Math.Max(0, Math.Min(1.0, anomaly));
     }
 
-    /// <summary>
-    /// Measures subword coherence. Natural text has mostly recognizable words;
-    /// adversarial tokens often produce nonsensical character sequences.
-    /// </summary>
     private static double ComputeSubwordCoherenceAnomaly(string text)
     {
         // Split into "words" and check what fraction are recognizable
