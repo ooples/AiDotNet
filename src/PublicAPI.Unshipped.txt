@@ -28886,3 +28886,5 @@ override AiDotNet.NeuralNetworks.SyntheticData.REaLTabFormerGenerator<T>.Dispose
 override AiDotNet.NeuralNetworks.Tasks.Graph.GraphClassificationModel<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 static AiDotNet.TransferLearning.Algorithms.TransferLearningBase<T, TInput, TOutput>.SourceInputWidth(object! sourceModel, int? sourceDataColumns = null) -> int
 *REMOVED*override AiDotNet.MetaLearning.Algorithms.NeuralProcessBase<T, TInput, TOutput>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+*REMOVED*AiDotNet.MetaLearning.Options.R2D2Options<T, TInput, TOutput>.EmbeddingDimension.get -> int
+*REMOVED*AiDotNet.MetaLearning.Options.R2D2Options<T, TInput, TOutput>.EmbeddingDimension.set -> void
