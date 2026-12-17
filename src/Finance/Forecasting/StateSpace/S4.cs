@@ -12,6 +12,7 @@ using AiDotNet.LossFunctions;
 using AiDotNet.Models;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.NeuralNetworks.Layers.SSM;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors;
 using Microsoft.ML.OnnxRuntime;
@@ -347,7 +348,10 @@ public partial class S4<T> : ForecastingModelBase<T>
                 _numLayers,
                 _useLowRankCorrection,
                 _lowRankRank,
-                _numFeatures));
+                _numFeatures,
+                _hippoMethod,
+                _discretizationMethod,
+                _options.DropoutRate));
 
             BuildResidualBlockLayout();
             ExtractLayerReferences();
@@ -356,21 +360,14 @@ public partial class S4<T> : ForecastingModelBase<T>
     }
 
     /// <summary>
-    /// Caps the learning rate of each block's HiPPO-derived layers (B, A and, with low-rank correction, P and Q),
-    /// as the paper does (Gu et al. 2022, Sec. 4).
+    /// Caps the learning rate of each S4 layer's state space parameters (A, P, B and the step size), as the paper
+    /// does (Gu et al. 2022, Sec. 4); C, D and the output projection keep the model-wide rate.
     /// </summary>
     private void ApplyHippoLearningRateCap()
     {
-        if (_options.HippoMaxLearningRate is not { } cap || _residualBlockStarts is null) return;
-        int hippoLayers = _useLowRankCorrection ? 4 : 2; // B, A, [P, Q] follow each block's LayerNorm
-        for (int block = 0; block < _numLayers; block++)
-        {
-            for (int offset = 1; offset <= hippoLayers; offset++)
-            {
-                if (Layers[_residualBlockStarts[block] + offset] is LayerBase<T> layer)
-                    layer.MaxLearningRate = cap;
-            }
-        }
+        if (_options.HippoMaxLearningRate is not { } cap) return;
+        foreach (var layer in Layers.OfType<S4Layer<T>>())
+            layer.StateSpaceMaxLearningRate = cap;
     }
 
     /// <summary>
@@ -380,8 +377,8 @@ public partial class S4<T> : ForecastingModelBase<T>
     /// <para>
     /// S4 (Gu, Goel and Re, ICLR 2022) wraps every S4 layer and the feed-forward block in a
     /// residual connection around a pre-norm sub-block. Running the emitted layers as one plain
-    /// chain instead leaves a 50-layer dense stack with no identity path: the untrained output is
-    /// large, and a single Adam step perturbs all fifty transforms at once, so the loss jumps an
+    /// chain instead leaves a deep stack with no identity path: the untrained output is
+    /// large, and a single Adam step perturbs every block at once, so the loss jumps an
     /// order of magnitude on the first update and cannot recover inside a short training budget.
     /// </para>
     /// <para>
@@ -396,7 +393,7 @@ public partial class S4<T> : ForecastingModelBase<T>
         const int EmbeddingLayers = 1;        // Dense(features -> modelDim)
         const int FeedForwardLayers = 4;      // LayerNorm, Dense(2H), Dense(H), Dropout
         const int HeadLayers = 4;             // LayerNorm, Dense(-> 1), Flatten, Dense(-> horizon)
-        int ssmBlockLayers = _useLowRankCorrection ? 8 : 6; // LN, B, A, [P, Q], C, D, Dropout
+        const int ssmBlockLayers = 3;          // LayerNorm, S4Layer, Dropout
 
         int expected = EmbeddingLayers + (_numLayers * ssmBlockLayers) + FeedForwardLayers + HeadLayers;
         if (expected != Layers.Count)

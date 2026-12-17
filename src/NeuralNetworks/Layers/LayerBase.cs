@@ -9949,14 +9949,27 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     internal virtual IReadOnlyList<(int Offset, int Length, double Factor)>? OwnParameterLearningRateSegments => null;
 
     /// <summary>
+    /// Learning-rate caps for slices of this layer's OWN flat parameter vector (offset and length into
+    /// <see cref="GetParameters"/>); null for none.
+    /// </summary>
+    /// <remarks>
+    /// The per-tensor form of <see cref="MaxLearningRate"/>, for layers where only some tensors are capped (S4 caps
+    /// its state space parameters A, B and dt at 0.001 while C, D and the projections train at the model rate; Gu et
+    /// al. 2022, Sec. 4). A layer that returns caps must call <see cref="NoteLearningRatePolicyChanged"/> whenever
+    /// they change.
+    /// </remarks>
+    internal virtual IReadOnlyList<(int Offset, int Length, double MaxLearningRate)>? OwnParameterMaxLearningRates => null;
+
+    /// <summary>
     /// Invalidates cached learning-rate policy walks after a change to <see cref="OwnParameterLearningRateSegments"/>.
     /// </summary>
     internal static void NoteLearningRatePolicyChanged() =>
         System.Threading.Interlocked.Increment(ref s_learningRatePolicyEpoch);
 
-    /// <summary>Whether this layer declares any learning-rate policy of its own (scale, cap or segments).</summary>
+    /// <summary>Whether this layer declares any learning-rate policy of its own (scale, cap, segments or segment caps).</summary>
     internal bool DeclaresLearningRatePolicy =>
-        _learningRateScale != 1.0 || _maxLearningRate.HasValue || OwnParameterLearningRateSegments is { Count: > 0 };
+        _learningRateScale != 1.0 || _maxLearningRate.HasValue || OwnParameterLearningRateSegments is { Count: > 0 }
+        || OwnParameterMaxLearningRates is { Count: > 0 };
 
     /// <summary>
     /// Gets the number of tensors held by this layer's base registration list.

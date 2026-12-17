@@ -14885,6 +14885,10 @@ public static partial class LayerHelper<T>
     /// <param name="numLayers">Number of S4 layers (default: 6).</param>
     /// <param name="useLowRankCorrection">Whether to use DPLR (default: true).</param>
     /// <param name="lowRankRank">Rank of low-rank correction (default: 1).</param>
+    /// <param name="numFeatures">Input features per time step (default: 1).</param>
+    /// <param name="hippoMethod">HiPPO initialization of each S4 layer: "legs" (default), "legt", "lagt" or "fourier".</param>
+    /// <param name="discretizationMethod">"bilinear" (default) or "zoh".</param>
+    /// <param name="dropoutRate">Dropout after each S4 layer and in the feed-forward block (default: 0.1).</param>
     /// <returns>An enumerable collection of layers for the S4 model.</returns>
     /// <remarks>
     /// <para><b>For Beginners:</b> S4 (Structured State Space) is a foundational model
@@ -14892,25 +14896,15 @@ public static partial class LayerHelper<T>
     ///
     /// <b>The S4 Computation Flow:</b>
     /// 1. Input embedding to model dimension
-    /// 2. For each S4 layer:
-    ///    - State Space Model (SSM) using HiPPO-structured A matrix
-    ///    - Compute as convolution using FFT (O(n log n))
-    ///    - Residual connection and normalization
+    /// 2. For each S4 layer (pre-norm, residual-wrapped by the model):
+    ///    - A state space model per channel, A and B initialized from a HiPPO matrix
+    ///    - Discretized, and the length-L convolution kernel computed from the discretized A, B and C
+    ///    - Causal convolution of the sequence with that kernel, plus the skip term D, GELU and a GLU projection
     /// 3. Output projection to forecast
     ///
-    /// <b>Key Innovation - DPLR Decomposition:</b>
-    /// The HiPPO matrix A is decomposed as A = diagonal + low-rank.
-    /// This allows efficient computation while preserving the structure that
-    /// makes HiPPO effective at compressing long sequences.
-    ///
-    /// <b>What Each Layer Does:</b>
-    /// - Diagonal projection: The diagonal part of A (eigenvalues)
-    /// - Low-rank projections: P and Q for the off-diagonal correction
-    /// - State update: Simulates the state dynamics x' = Ax + Bu
-    /// - Output: Computes y = Cx + Du from the state
-    ///
-    /// Since we don't have explicit FFT layers, we simulate the SSM
-    /// computation using dense layers that learn the effective convolution kernel.
+    /// <b>Key Innovation - normal plus low-rank A:</b>
+    /// The HiPPO matrix A is held as a normal matrix minus a low-rank correction, A = A_N - P^T P,
+    /// which preserves the structure that makes HiPPO effective at compressing long sequences.
     /// </para>
     /// </remarks>
     public static IEnumerable<ILayer<T>> CreateDefaultS4Layers(
@@ -14921,21 +14915,15 @@ public static partial class LayerHelper<T>
         int numLayers = 6,
         bool useLowRankCorrection = true,
         int lowRankRank = 1,
-        int numFeatures = 1)
+        int numFeatures = 1,
+        string hippoMethod = "legs",
+        string discretizationMethod = "bilinear",
+        double dropoutRate = 0.1)
     {
-
-        // S4 (Gu, Goel and Re, ICLR 2022) keeps its parameter count independent of the sequence
-        // length: a layer holds H independent single-input single-output state space models of
-        // state size N, so it costs O(H * N) whatever L is. Sizing these dense stand-ins by
-        // modelDim * contextLength instead made a default S4 (H=256, N=64, L=1024) declare
-        // 921,679,114,336 parameters. That crosses the 500M foundation-scale threshold in
-        // NeuralNetworkBase.TryAutoEnableWeightStreaming, which switches the weight store to an
-        // int4 inference encoding, and the first dense forward then throws "Cannot mutate a
-        // streaming tensor stored with a quantized inference encoding".
-        //
-        // The widths below are per time step and every dense layer applies position-wise, with the
-        // sequence kept as a real tensor axis ([batch, sequence, channels]) the way the paper's
-        // per-position mixing does.
+        // S4 (Gu, Goel and Re, ICLR 2022) keeps its parameter count independent of the sequence length: a
+        // layer holds H independent single-input single-output state space models of state size N. The
+        // embedding, feed-forward and head layers apply position-wise, with the sequence kept as a real tensor
+        // axis ([batch, sequence, channels]).
 
         // === Input Embedding === [batch, sequence, features] -> [batch, sequence, modelDim]
         yield return new DenseLayer<T>(
@@ -14948,65 +14936,22 @@ public static partial class LayerHelper<T>
         // S4.BuildResidualBlockLayout in step with any change to the shape of a block.
         for (int layer = 0; layer < numLayers; layer++)
         {
-            // Pre-norm: the block reads a normalized copy and its output is added back to the input.
             yield return new LayerNormalizationLayer<T>();
-
-            // === SSM Block (simulated with dense layers) ===
-
-            // B projection (input to state)
-            // In S4, B projects input u into the state space
-            yield return new DenseLayer<T>(
-                outputSize: stateDim,
-                activationFunction: null);
-
-            // Diagonal component of A (discretized)
-            // This simulates A_bar_diagonal * x where A_bar = discrete(A)
-            yield return new DenseLayer<T>(
-                outputSize: stateDim,
-                activationFunction: new TanhActivation<T>()); // Tanh for stability (SSM eigenvalues)
-
-            if (useLowRankCorrection)
-            {
-                // Low-rank correction: P projection
-                yield return new DenseLayer<T>(
-                    outputSize: lowRankRank,
-                    activationFunction: null);
-
-                // Low-rank correction: Q^T projection (reconstructs contribution to state)
-                yield return new DenseLayer<T>(
-                    outputSize: stateDim,
-                    activationFunction: null);
-            }
-
-            // C projection (state to output)
-            // In S4, C projects the state x back to the output
-            yield return new DenseLayer<T>(
-                outputSize: modelDim,
-                activationFunction: null);
-
-            // D (direct feedthrough)
-            // Skip connection from input to output (simulated via residual)
-            yield return new DenseLayer<T>(
-                outputSize: modelDim,
-                activationFunction: new GELUActivation<T>());
-
-            // Dropout for regularization
-            yield return new DropoutLayer<T>(0.1);
+            yield return new S4Layer<T>(
+                contextLength, modelDim, stateDim, hippoMethod, discretizationMethod, useLowRankCorrection, lowRankRank);
+            yield return new DropoutLayer<T>(dropoutRate);
         }
 
         // === FFN Block (post-SSM processing) ===
         // Also pre-norm, and also residual-wrapped by S4.Forward.
         yield return new LayerNormalizationLayer<T>();
-
         yield return new DenseLayer<T>(
             outputSize: modelDim * 2,
             activationFunction: new GELUActivation<T>());
-
         yield return new DenseLayer<T>(
             outputSize: modelDim,
             activationFunction: null);
-
-        yield return new DropoutLayer<T>(0.1);
+        yield return new DropoutLayer<T>(dropoutRate);
 
         // === Output Projection ===
         // Collapse the channel axis first ([batch, sequence, modelDim] -> [batch, sequence, 1]), then
@@ -15016,13 +14961,10 @@ public static partial class LayerHelper<T>
         // over the time axis is the standard long-horizon head (DLinear, and PatchTST's flatten head
         // once patching has already reduced the length).
         yield return new LayerNormalizationLayer<T>();
-
         yield return new DenseLayer<T>(
             outputSize: 1,
             activationFunction: null);
-
         yield return new FlattenLayer<T>();
-
         yield return new DenseLayer<T>(
             outputSize: forecastHorizon,
             activationFunction: null);
@@ -15040,8 +14982,11 @@ public static partial class LayerHelper<T>
         int numLayers = 6,
         bool useLowRankCorrection = true,
         int lowRankRank = 1,
-        int numFeatures = 1)
-        => CreateDefaultS4Layers(contextLength: contextLength, forecastHorizon: forecastHorizon, modelDim: modelDim, stateDim: stateDim, numLayers: numLayers, useLowRankCorrection: useLowRankCorrection, lowRankRank: lowRankRank, numFeatures: numFeatures);
+        int numFeatures = 1,
+        string hippoMethod = "legs",
+        string discretizationMethod = "bilinear",
+        double dropoutRate = 0.1)
+        => CreateDefaultS4Layers(contextLength: contextLength, forecastHorizon: forecastHorizon, modelDim: modelDim, stateDim: stateDim, numLayers: numLayers, useLowRankCorrection: useLowRankCorrection, lowRankRank: lowRankRank, numFeatures: numFeatures, hippoMethod: hippoMethod, discretizationMethod: discretizationMethod, dropoutRate: dropoutRate);
 
     /// <summary>
     /// Creates default layers for the TimeMachine (Time Series State Space Model) architecture.
