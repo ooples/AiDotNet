@@ -63,11 +63,6 @@ public class OpenMAMLPlusOptions<T, TInput, TOutput> : ModelOptions, IMetaLearne
     public IEpisodicDataLoader<T, TInput, TOutput>? DataLoader { get; set; }
 
     /// <summary>
-    /// Initial novelty threshold (entropy-based). Default: 1.0.
-    /// </summary>
-    public double InitialNoveltyThreshold { get; set; } = 1.0;
-
-    /// <summary>
     /// Weight for the entropy regularization loss. Default: 0.1.
     /// </summary>
     public double EntropyRegWeight { get; set; } = 0.1;
@@ -88,8 +83,7 @@ public class OpenMAMLPlusOptions<T, TInput, TOutput> : ModelOptions, IMetaLearne
     { Guard.NotNull(metaModel); MetaModel = metaModel; }
 
     /// <inheritdoc/>
-    public bool IsValid() => MetaModel != null && OuterLearningRate > 0 && MetaBatchSize > 0
-        && InitialNoveltyThreshold > 0;
+    public bool IsValid() => MetaModel != null && OuterLearningRate > 0 && MetaBatchSize > 0;
     /// <inheritdoc/>
     public IMetaLearnerOptions<T> Clone() => new OpenMAMLPlusOptions<T, TInput, TOutput>(MetaModel)
     {
@@ -99,7 +93,7 @@ public class OpenMAMLPlusOptions<T, TInput, TOutput> : ModelOptions, IMetaLearne
         GradientClipThreshold = GradientClipThreshold, RandomSeed = RandomSeed, EvaluationTasks = EvaluationTasks,
         EvaluationFrequency = EvaluationFrequency, EnableCheckpointing = EnableCheckpointing,
         CheckpointFrequency = CheckpointFrequency, UseFirstOrder = UseFirstOrder,
-        InitialNoveltyThreshold = InitialNoveltyThreshold, EntropyRegWeight = EntropyRegWeight,
+        EntropyRegWeight = EntropyRegWeight,
         LearnPerParamLR = LearnPerParamLR, MultiStepLossWeight = MultiStepLossWeight
     };
 }

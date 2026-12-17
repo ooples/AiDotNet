@@ -580,13 +580,14 @@ public partial class GenreClassifier<T> : AudioClassifierBase<T>, IGenreClassifi
                 $"[{string.Join(", ", input.Shape)}] and [{string.Join(", ", target.Shape)}].");
         var vectors = new List<double[]>(samples);
         var labels = new List<int>(samples);
+        var inputValues = ConversionsHelper.ToDoubles<T>(input.Data.Span.Slice(0, input.Length));
+        var targetValues = ConversionsHelper.ToDoubles<T>(target.Data.Span.Slice(0, target.Length));
         for (int i = 0; i < samples; i++)
         {
-            var vector = new double[features];
-            for (int j = 0; j < features; j++) vector[j] = NumOps.ToDouble(input.Data.Span[i * features + j]);
+            var vector = inputValues.AsSpan(i * features, features).ToArray();
             int label = 0;
             for (int g = 1; g < genres; g++)
-                if (NumOps.ToDouble(target.Data.Span[i * genres + g]) > NumOps.ToDouble(target.Data.Span[i * genres + label])) label = g;
+                if (targetValues[i * genres + g] > targetValues[i * genres + label]) label = g;
             vectors.Add(vector);
             labels.Add(label);
         }
@@ -650,19 +651,20 @@ public partial class GenreClassifier<T> : AudioClassifierBase<T>, IGenreClassifi
 
     private (Tensor<T> Tensor, GenreFeatures<T> Features) ExtractFeaturesWithMeta(Tensor<T> audio)
     {
-        var samples = new double[audio.Length];
-        for (int i = 0; i < samples.Length; i++) samples[i] = NumOps.ToDouble(audio.Data.Span[i]);
+        var samples = ConversionsHelper.ToDoubles<T>(audio.Data.Span.Slice(0, audio.Length));
         var vector = _features.Extract(samples);
 
         var features = new Tensor<T>([1, MusicalSurfaceFeatures.Length]);
-        for (int i = 0; i < vector.Length; i++) features[0, i] = NumOps.FromDouble(vector[i]);
+        ConversionsHelper.FromDoubles<T>(vector, features.AsWritableSpan());
+        var mfccStd = new double[5];
+        for (int i = 0; i < mfccStd.Length; i++) mfccStd[i] = Math.Sqrt(Math.Max(0, vector[14 + i]));
 
         // Vector layout (MusicalSurfaceFeatures.Names): MFCC 1-5 means at 9-13, their variances at 14-18, and the beat
         // histogram's strongest periodicity P1, in beats per minute, at 22.
         var genreFeatures = new GenreFeatures<T>
         {
-            MfccMean = Enumerable.Range(9, 5).Select(i => NumOps.FromDouble(vector[i])).ToArray(),
-            MfccStd = Enumerable.Range(14, 5).Select(i => NumOps.FromDouble(Math.Sqrt(Math.Max(0, vector[i])))).ToArray(),
+            MfccMean = ConversionsHelper.FromDoubles<T>(vector.AsSpan(9, 5).ToArray()),
+            MfccStd = ConversionsHelper.FromDoubles<T>(mfccStd),
             Tempo = NumOps.FromDouble(vector[22])
         };
 

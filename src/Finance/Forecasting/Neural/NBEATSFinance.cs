@@ -1,4 +1,5 @@
 ﻿using System.IO;
+using AiDotNet.ActivationFunctions;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Finance.Interfaces;
@@ -116,6 +117,21 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
     /// Final output projection layer.
     /// </summary>
     private ILayer<T>? _outputProjection;
+
+    /// <summary>
+    /// The fixed basis of each block's backcast and forecast thetas ([thetaSize, lookback] and [thetaSize, horizon]),
+    /// or null for a generic block whose heads output the backcast and forecast directly.
+    /// </summary>
+    /// <remarks>
+    /// N-BEATS-I (Oreshkin et al. 2020, Sec. 3.3; ElementAI's TrendBasis and SeasonalityBasis): a trend block's thetas
+    /// are the coefficients of a polynomial of degree PolynomialDegree in time, a seasonality block's the coefficients
+    /// of a Fourier series, so each stack's output is a trend or a seasonal component.
+    /// </remarks>
+    [Scratch]
+    private readonly List<(Tensor<T> Backcast, Tensor<T> Forecast)?> _blockBases = [];
+
+    /// <summary>The harmonics of the seasonality basis: the reference interpretable configuration's 1.</summary>
+    private const int SeasonalityHarmonics = 1;
 
     #endregion
 
@@ -333,9 +349,11 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
         }
         else if (_useNativeMode)
         {
-            Layers.AddRange(LayerHelper<T>.CreateDefaultNBEATSLayers(
-                _lookbackWindow, _forecastHorizon, _numStacks,
-                _numBlocksPerStack, _hiddenSize, _numHiddenLayers));
+            Layers.AddRange(_useInterpretableBasis
+                ? CreateInterpretableLayers()
+                : LayerHelper<T>.CreateDefaultNBEATSLayers(
+                    _lookbackWindow, _forecastHorizon, _numStacks,
+                    _numBlocksPerStack, _hiddenSize, _numHiddenLayers));
 
             ExtractLayerReferences();
             InitializeLikeReference();
@@ -367,13 +385,14 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
         }
 
         // A block is its hidden stack (the first layer reads the lookback window), then the backcast and forecast heads.
-        foreach (var block in _blocks)
+        for (int blockIndex = 0; blockIndex < _blocks.Count; blockIndex++)
         {
+            var block = _blocks[blockIndex];
             int hidden = block.Count - 2;
             for (int i = 0; i < block.Count; i++)
             {
                 int inputs = i == 0 ? _lookbackWindow : _hiddenSize;
-                int outputs = i < hidden ? _hiddenSize : i == hidden ? _lookbackWindow : _forecastHorizon;
+                int outputs = i < hidden ? _hiddenSize : HeadSize(blockIndex, backcast: i == hidden);
                 Uniform(block[i], inputs, outputs);
             }
         }
@@ -393,25 +412,174 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
     {
         int idx = 0;
         int layersPerBlock = _numHiddenLayers + 2; // hidden layers + backcast + forecast
+        // The interpretable layout ends with the last seasonality block: its forecast is the sum of the stacks'
+        // components, with no output projection mixing them (Oreshkin et al. 2020, Sec. 3.3).
+        bool interpretable = UsesInterpretableLayout;
+        int blockLayerEnd = interpretable ? Layers.Count : Layers.Count - 1;
 
         _blocks.Clear();
+        _blockBases.Clear();
+        _outputProjection = null;
 
         for (int stack = 0; stack < _numStacks; stack++)
         {
             for (int block = 0; block < _numBlocksPerStack; block++)
             {
                 var blockLayers = new List<ILayer<T>>();
-                for (int i = 0; i < layersPerBlock && idx < Layers.Count - 1; i++)
+                for (int i = 0; i < layersPerBlock && idx < blockLayerEnd; i++)
                 {
                     blockLayers.Add(Layers[idx++]);
                 }
                 _blocks.Add(blockLayers);
+                _blockBases.Add(interpretable ? BlockBasis(stack) : null);
             }
         }
 
         // Final output projection
-        if (idx < Layers.Count)
+        if (!interpretable && idx < Layers.Count)
             _outputProjection = Layers[idx];
+    }
+
+    /// <summary>
+    /// Expands a block's theta heads through its fixed basis (theta [batch, p] times basis [p, steps]); a generic block's
+    /// heads are already the backcast and forecast.
+    /// </summary>
+    private (Tensor<T>? Backcast, Tensor<T>? Forecast) ExpandBasis(int blockIndex, Tensor<T>? backcastTheta, Tensor<T>? forecastTheta)
+    {
+        if (blockIndex < 0 || blockIndex >= _blockBases.Count || _blockBases[blockIndex] is not { } basis)
+            return (backcastTheta, forecastTheta);
+
+        Tensor<T>? Expand(Tensor<T>? theta, Tensor<T> fixedBasis)
+        {
+            if (theta is null) return null;
+            int p = fixedBasis.Shape[0];
+            var rows = Engine.Reshape(theta, new[] { theta.Length / p, p });
+            return Engine.TensorMatMul(rows, fixedBasis);
+        }
+
+        return (Expand(backcastTheta, basis.Backcast), Expand(forecastTheta, basis.Forecast));
+    }
+
+    /// <summary>
+    /// Whether the layers are the default interpretable layout (built from the options, not supplied by the caller).
+    /// </summary>
+    private bool UsesInterpretableLayout
+        => _useInterpretableBasis && _useNativeMode && (Architecture.Layers is null || Architecture.Layers.Count == 0);
+
+    /// <summary>
+    /// Whether stack <paramref name="stack"/> is a trend stack. The first ceil(NumStacks / 2) stacks are trend stacks and
+    /// the rest seasonality stacks, so two stacks are the paper's trend stack followed by its seasonality stack.
+    /// </summary>
+    private bool IsTrendStack(int stack) => stack < (_numStacks + 1) / 2;
+
+    /// <summary>The seasonality basis frequencies: 0, then arange(h, h / 2 * horizon) / h (the reference SeasonalityBasis).</summary>
+    private double[] SeasonalityFrequencies()
+    {
+        double h = SeasonalityHarmonics;
+        double stop = h / 2.0 * _forecastHorizon;
+        var frequencies = new List<double> { 0.0 };
+        for (double value = h; value < stop; value += 1.0)
+            frequencies.Add(value / h);
+        return frequencies.ToArray();
+    }
+
+    /// <summary>The theta size of a stack's heads: degree + 1 for trend, twice the frequency count (cos and sin) for seasonality.</summary>
+    private int ThetaSize(int stack)
+        => IsTrendStack(stack) ? _polynomialDegree + 1 : 2 * SeasonalityFrequencies().Length;
+
+    /// <summary>The output size of a block's backcast or forecast head.</summary>
+    private int HeadSize(int blockIndex, bool backcast)
+    {
+        if (blockIndex < _blockBases.Count && _blockBases[blockIndex] is { } basis)
+            return backcast ? basis.Backcast.Shape[0] : basis.Forecast.Shape[0];
+        return backcast ? _lookbackWindow : _forecastHorizon;
+    }
+
+    /// <summary>
+    /// The default interpretable layers: each block is its ReLU stack and two linear theta heads; there is no output
+    /// projection.
+    /// </summary>
+    private IEnumerable<ILayer<T>> CreateInterpretableLayers()
+    {
+        for (int stack = 0; stack < _numStacks; stack++)
+        {
+            int thetaSize = ThetaSize(stack);
+            for (int block = 0; block < _numBlocksPerStack; block++)
+            {
+                for (int layer = 0; layer < _numHiddenLayers; layer++)
+                {
+                    yield return new DenseLayer<T>(
+                        outputSize: _hiddenSize,
+                        activationFunction: new ReLUActivation<T>());
+                }
+
+                // Backcast theta, then forecast theta.
+                yield return new DenseLayer<T>(
+                    outputSize: thetaSize,
+                    activationFunction: null);
+                yield return new DenseLayer<T>(
+                    outputSize: thetaSize,
+                    activationFunction: null);
+            }
+        }
+    }
+
+    /// <summary>
+    /// The fixed backcast and forecast bases of stack <paramref name="stack"/>, as the reference builds them for its
+    /// time-reversed input. The input here is in time order, so backcast column t is the reference's column
+    /// L - 1 - t, the most recent step: the backcast and forecast bases meet at the forecast origin.
+    /// </summary>
+    /// <remarks>
+    /// Trend (TrendBasis): row i is (j / L)^i over the backcast and (t / H)^i over the forecast, i = 0 .. degree.
+    /// Seasonality (SeasonalityBasis): rows cos(2 pi f t / H) for every frequency f, then sin(2 pi f t / H); the
+    /// backcast uses -2 pi f j / H.
+    /// </remarks>
+    private (Tensor<T> Backcast, Tensor<T> Forecast) BlockBasis(int stack)
+    {
+        int lookback = _lookbackWindow, horizon = _forecastHorizon;
+        double[] backcast, forecast;
+        int rows;
+        if (IsTrendStack(stack))
+        {
+            rows = _polynomialDegree + 1;
+            backcast = new double[rows * lookback];
+            forecast = new double[rows * horizon];
+            for (int i = 0; i < rows; i++)
+            {
+                for (int t = 0; t < lookback; t++)
+                    backcast[i * lookback + t] = Math.Pow((double)(lookback - 1 - t) / lookback, i);
+                for (int t = 0; t < horizon; t++)
+                    forecast[i * horizon + t] = Math.Pow((double)t / horizon, i);
+            }
+        }
+        else
+        {
+            var frequencies = SeasonalityFrequencies();
+            int count = frequencies.Length;
+            rows = 2 * count;
+            backcast = new double[rows * lookback];
+            forecast = new double[rows * horizon];
+            for (int k = 0; k < count; k++)
+            {
+                for (int t = 0; t < lookback; t++)
+                {
+                    double angle = -2.0 * Math.PI * (lookback - 1 - t) / horizon * frequencies[k];
+                    backcast[k * lookback + t] = Math.Cos(angle);
+                    backcast[(count + k) * lookback + t] = Math.Sin(angle);
+                }
+
+                for (int t = 0; t < horizon; t++)
+                {
+                    double angle = 2.0 * Math.PI * t / horizon * frequencies[k];
+                    forecast[k * horizon + t] = Math.Cos(angle);
+                    forecast[(count + k) * horizon + t] = Math.Sin(angle);
+                }
+            }
+        }
+
+        return (
+            new Tensor<double>(new[] { rows, lookback }, new Vector<double>(backcast)).Cast<T>(),
+            new Tensor<double>(new[] { rows, horizon }, new Vector<double>(forecast)).Cast<T>());
     }
 
     /// <summary>
@@ -462,6 +630,8 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
             errors.Add("HiddenLayerSize must be at least 1.");
         if (options.NumHiddenLayers < 1)
             errors.Add("NumHiddenLayers must be at least 1.");
+        if (options.UseInterpretableBasis && options.PolynomialDegree < 0)
+            errors.Add("PolynomialDegree must be at least 0 when UseInterpretableBasis is true.");
 
         if (errors.Count > 0)
             throw new ArgumentException($"Invalid options: {string.Join(", ", errors)}");
@@ -532,8 +702,10 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
         var residual = normalizedInput;
         Tensor<T>? totalForecast = null;
 
+        int blockIndex = -1;
         foreach (var blockLayers in _blocks)
         {
+            blockIndex++;
             if (blockLayers.Count == 0)
             {
                 _cachedBlockHiddenOutputs.Add(new Tensor<T>(new[] { 1 }));
@@ -552,6 +724,8 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
             Tensor<T>? forecast = numHidden + 1 < blockLayers.Count
                 ? blockLayers[numHidden + 1].Forward(current)
                 : null;
+
+            (backcast, forecast) = ExpandBasis(blockIndex, backcast, forecast);
 
             if (backcast is not null)
             {
@@ -843,8 +1017,10 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
         var totalForecast = new Tensor<T>(new[] { batchSize, _forecastHorizon });
 
         // Process each block
+        int blockIndex = -1;
         foreach (var blockLayers in _blocks)
         {
+            blockIndex++;
             if (blockLayers.Count == 0)
             {
                 _cachedBlockHiddenOutputs.Add(new Tensor<T>(new[] { 1 }));
@@ -876,6 +1052,8 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
             {
                 forecast = blockLayers[numHidden + 1].Forward(current);
             }
+
+            (backcast, forecast) = ExpandBasis(blockIndex, backcast, forecast);
 
             // Update residual (subtract backcast)
             if (backcast is not null)

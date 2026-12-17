@@ -309,10 +309,11 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
         int perElement = noisySample.Length / batch;
         var packedData = new T[batch * (perElement + 1)];
         var sampleSpan = noisySample.AsSpan();
+        var stepValues = ConversionsHelper.FromDoubles<T>(Array.ConvertAll(timesteps, step => (double)step));
         for (int b = 0; b < batch; b++)
         {
             sampleSpan.Slice(b * perElement, perElement).CopyTo(packedData.AsSpan(b * (perElement + 1), perElement));
-            packedData[b * (perElement + 1) + perElement] = NumOps.FromDouble(timesteps[b]);
+            packedData[b * (perElement + 1) + perElement] = stepValues[b];
         }
 
         var sampleShape = noisySample._shape;
@@ -354,7 +355,7 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
     private static void RestoreShadow(Tensor<T> param, Vector<T> shadow)
     {
         var span = param.Data.Span;
-        for (int k = 0; k < span.Length && k < shadow.Length; k++) span[k] = shadow[k];
+        shadow.AsSpan().Slice(0, Math.Min(span.Length, shadow.Length)).CopyTo(span);
     }
 
     /// <summary>
@@ -914,8 +915,7 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
                     $"PredictNoise output length ({predSpan.Length}) does not match the " +
                     $"latent/sample length ({noisePredVec.Length}). Check that the noise " +
                     $"predictor's output shape matches the input tensor shape.");
-            for (int idx = 0; idx < predSpan.Length; idx++)
-                noisePredVec[idx] = predSpan[idx];
+            predSpan.CopyTo(noisePredVec.AsWritableSpan());
 
             sample = _scheduler.Step(noisePredVec, timestep, sample, NumOps.Zero);
 
@@ -1075,12 +1075,15 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
     private int SanitizeNonFiniteElements(Vector<T> sample)
     {
         int sanitizedCount = 0;
-        for (int si = 0; si < sample.Length; si++)
+        var values = ConversionsHelper.ToDoubles<T>(sample.AsSpan());
+        var span = sample.AsWritableSpan();
+        var zero = NumOps.Zero;
+        for (int si = 0; si < values.Length; si++)
         {
-            double v = NumOps.ToDouble(sample[si]);
+            double v = values[si];
             if (double.IsNaN(v) || double.IsInfinity(v))
             {
-                sample[si] = NumOps.Zero;
+                span[si] = zero;
                 sanitizedCount++;
             }
         }
@@ -1243,8 +1246,7 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
                     $"latent/sample length ({noisePredVec.Length}). Check that the noise " +
                     $"predictor's output shape matches the input tensor shape.");
             }
-            for (int idx = 0; idx < predSpan.Length; idx++)
-                noisePredVec[idx] = predSpan[idx];
+            predSpan.CopyTo(noisePredVec.AsWritableSpan());
 
             // Perform one denoising step
             // eta=0 for deterministic generation
@@ -1649,7 +1651,7 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
                     if (qatShadows[i].Length == 0) continue;
                     var quantized = _qatHook.ApplyFakeQuantization(qatShadows[i], "qat_param_" + i);
                     var span = qatParams[i].Data.Span;
-                    for (int k = 0; k < span.Length && k < quantized.Length; k++) span[k] = quantized[k];
+                    quantized.AsSpan().Slice(0, Math.Min(span.Length, quantized.Length)).CopyTo(span);
                 }
             }
         }
@@ -1696,8 +1698,8 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
         {
             var noiseBatch = new Tensor<T>(trainingSample._shape);
             var noiseSpan = noiseBatch.AsWritableSpan();
-            for (int i = 0; i < noiseSpan.Length; i++)
-                noiseSpan[i] = NumOps.FromDouble(RandomGenerator.NextGaussian());
+            SeededNoiseTensors.WriteNextGaussian(noiseSpan, RandomGenerator);
+
             // AddNoiseBatched lives on NoiseSchedulerBase (not INoiseScheduler — that
             // interface can't carry a default implementation on net471). Fall back to
             // per-element scalar AddNoise if a caller passed a scheduler that doesn't
@@ -1716,14 +1718,10 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
                 {
                     var cleanVec = new Vector<T>(perElement);
                     var noiseVec = new Vector<T>(perElement);
-                    for (int j = 0; j < perElement; j++)
-                    {
-                        cleanVec[j] = cleanSpan[b * perElement + j];
-                        noiseVec[j] = noiseSpan[b * perElement + j];
-                    }
+                    cleanSpan.Slice(b * perElement, perElement).CopyTo(cleanVec.AsWritableSpan());
+                    noiseSpan.Slice(b * perElement, perElement).CopyTo(noiseVec.AsWritableSpan());
                     var noised = _scheduler.AddNoise(cleanVec, noiseVec, timesteps[b]);
-                    for (int j = 0; j < perElement; j++)
-                        noisedSpan[b * perElement + j] = noised[j];
+                    noised.AsSpan().Slice(0, perElement).CopyTo(noisedSpan.Slice(b * perElement, perElement));
                 }
             }
             noiseVector = noiseBatch.ToVector();
@@ -1776,7 +1774,7 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
         if (isBatched && CanPredictFromTimestepTensor)
         {
             timestepTensor = new Tensor<T>([timesteps.Length]);
-            for (int b = 0; b < timesteps.Length; b++) timestepTensor[b] = NumOps.FromDouble(timesteps[b]);
+            ConversionsHelper.FromDoubles<T>(Array.ConvertAll(timesteps, step => (double)step), timestepTensor.AsWritableSpan());
         }
 
         Tensor<T>? noiseTensor = null;
@@ -2804,9 +2802,7 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
         {
             if (grads.TryGetValue(p, out var grad))
             {
-                var gradSpan = grad.AsSpan();
-                for (int i = 0; i < gradSpan.Length; i++)
-                    flat[offset + i] = gradSpan[i];
+                grad.AsSpan().CopyTo(flat.AsWritableSpan().Slice(offset));
             }
             offset += p.Length;
         }
@@ -2859,12 +2855,7 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
     protected virtual Vector<T> SampleNoise(int length, Random rng)
     {
         var noise = new Vector<T>(length);
-
-        for (int i = 0; i < length; i++)
-        {
-            noise[i] = NumOps.FromDouble(rng.NextGaussian());
-        }
-
+        SeededNoiseTensors.WriteNextGaussian(noise.AsWritableSpan(), rng);
         return noise;
     }
 

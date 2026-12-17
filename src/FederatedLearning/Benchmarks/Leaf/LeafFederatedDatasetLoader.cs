@@ -290,11 +290,11 @@ public sealed class LeafFederatedDatasetLoader<T> : FederatedLearningComponentBa
                     throw new InvalidDataException($"LEAF user '{userId}' labels must be numeric for the numeric loader.");
                 }
 
-                return NumOps.FromDouble(label.Value<double>());
+                return label.Value<double>();
             })
             .ToArray();
 
-        var labels = new Vector<T>(labelValues);
+        var labels = Vector<T>.Wrap(ConversionsHelper.FromDoubles<T>(labelValues));
 
         return new AiDotNet.Models.FederatedClientDataset<Matrix<T>, Vector<T>>(features, labels, sampleCount);
     }

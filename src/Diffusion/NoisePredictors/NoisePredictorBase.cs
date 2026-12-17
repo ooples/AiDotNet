@@ -2350,14 +2350,17 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
 
         var logScale = Math.Log(10000.0) / (halfDim - 1);
 
+        var values = new double[2 * halfDim];
         for (int i = 0; i < halfDim; i++)
         {
             var freq = Math.Exp(-i * logScale);
             var angle = timestep * freq;
 
-            embSpan[i] = NumOps.FromDouble(Math.Sin(angle));
-            embSpan[i + halfDim] = NumOps.FromDouble(Math.Cos(angle));
+            values[i] = Math.Sin(angle);
+            values[i + halfDim] = Math.Cos(angle);
         }
+
+        ConversionsHelper.FromDoubles<T>(values, embSpan);
 
         _timestepEmbeddingCache[timestep] = embedding;
         return embedding;
@@ -2391,9 +2394,10 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
         if (_timestepFrequencies is { } cached && cached.Length == halfDim)
             return cached;
         var logScale = Math.Log(10000.0) / (halfDim - 1);
-        var data = new Vector<T>(halfDim);
+        var frequencies = new double[halfDim];
         for (int i = 0; i < halfDim; i++)
-            data[i] = NumOps.FromDouble(Math.Exp(-i * logScale));
+            frequencies[i] = Math.Exp(-i * logScale);
+        var data = Vector<T>.Wrap(ConversionsHelper.FromDoubles<T>(frequencies));
         return _timestepFrequencies = new Tensor<T>(new[] { 1, halfDim }, data);
     }
 
@@ -3042,10 +3046,7 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
         var noise = new Tensor<T>(shape);
         var noiseSpan = noise.AsWritableSpan();
 
-        for (int i = 0; i < noiseSpan.Length; i++)
-        {
-            noiseSpan[i] = NumOps.FromDouble(rng.NextGaussian());
-        }
+        SeededNoiseTensors.WriteNextGaussian(noiseSpan, rng);
 
         return noise;
     }

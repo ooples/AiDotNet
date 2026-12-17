@@ -1277,10 +1277,7 @@ public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape,
         var noise = new Tensor<T>(shape);
         var noiseSpan = noise.AsWritableSpan();
 
-        for (int i = 0; i < noiseSpan.Length; i++)
-        {
-            noiseSpan[i] = NumOps.FromDouble(rng.NextGaussian());
-        }
+        SeededNoiseTensors.WriteNextGaussian(noiseSpan, rng);
 
         return noise;
     }

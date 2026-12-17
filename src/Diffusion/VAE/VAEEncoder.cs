@@ -548,10 +548,7 @@ public partial class VAEEncoder<T> : LayerBase<T>, IShapeContract
         var noise = new Tensor<T>(shape);
         var noiseSpan = noise.AsWritableSpan();
 
-        for (int i = 0; i < noiseSpan.Length; i++)
-        {
-            noiseSpan[i] = NumOps.FromDouble(rng.NextGaussian());
-        }
+        SeededNoiseTensors.WriteNextGaussian(noiseSpan, rng);
 
         return noise;
     }

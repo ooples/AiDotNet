@@ -1025,7 +1025,8 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         var noiseSpan = noise.AsWritableSpan();
 
         // Box-Muller transform
-        for (int i = 0; i < noiseSpan.Length; i += 2)
+        var values = new double[noiseSpan.Length];
+        for (int i = 0; i < values.Length; i += 2)
         {
             var u1 = rng.NextDouble();
             var u2 = rng.NextDouble();
@@ -1037,10 +1038,12 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
             var z0 = mag * Math.Cos(2.0 * Math.PI * u2);
             var z1 = mag * Math.Sin(2.0 * Math.PI * u2);
 
-            noiseSpan[i] = NumOps.FromDouble(z0);
-            if (i + 1 < noiseSpan.Length)
-                noiseSpan[i + 1] = NumOps.FromDouble(z1);
+            values[i] = z0;
+            if (i + 1 < values.Length)
+                values[i + 1] = z1;
         }
+
+        ConversionsHelper.FromDoubles<T>(values, noiseSpan);
 
         return noise;
     }
