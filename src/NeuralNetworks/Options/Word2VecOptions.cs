@@ -34,12 +34,13 @@ public class Word2VecOptions : EmbeddingModelOptions
 
 
     /// <summary>
-    /// Gets or sets the window size.
+    /// Gets or sets how many words on each side of a word count as its context (word2vec's <c>-window</c>; 5 by default).
     /// </summary>
     public int WindowSize { get; set; }
 
     /// <summary>
-    /// Gets or sets the type.
+    /// Gets or sets the training objective: skip-gram predicts each context word from the center word, CBOW predicts the
+    /// center word from the mean of its context words.
     /// </summary>
     public Word2VecType Type { get; set; }
 
@@ -52,5 +53,6 @@ public class Word2VecOptions : EmbeddingModelOptions
     public void Validate()
     {
         ValidateCore();
+        Require(WindowSize, nameof(WindowSize));
     }
 }

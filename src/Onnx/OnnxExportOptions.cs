@@ -37,4 +37,17 @@ public sealed class OnnxExportOptions
     /// Must match the count of outputs the model produces.
     /// </summary>
     public IReadOnlyList<string>? OutputNames { get; init; }
+
+    /// <summary>
+    /// The ONNX <c>model_version</c> (a non-negative integer, as ONNX defines it). 0 leaves it unset.
+    /// </summary>
+    public long ModelVersion { get; init; }
+
+    /// <summary>
+    /// Key/value pairs written to the ONNX <c>metadata_props</c>, in ordinal key order. When null, the model card
+    /// configured with <c>ConfigureExport(ExportConfig)</c> is written: <c>name</c>, <c>version</c>,
+    /// <c>description</c>, <c>license</c> (SPDX), <c>authors</c> and <c>tags</c> (JSON arrays), <c>element_type</c>
+    /// and the configured properties. <see cref="OnnxModelMetadata.ModelCard"/> reads them back on import.
+    /// </summary>
+    public IReadOnlyDictionary<string, string>? MetadataProps { get; init; }
 }

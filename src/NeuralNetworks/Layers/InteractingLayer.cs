@@ -64,10 +64,6 @@ public partial class InteractingLayer<T> : LayerBase<T>, IShapeContract
 
     private Tensor<T> _outputWeights;  // [attentionDim, embeddingDim]
 
-    // Residual projection (if dimensions don't match)
-    [AiDotNet.Attributes.TrainableParameter]
-    private Tensor<T>? _residualWeights;  // [embeddingDim, embeddingDim] if needed
-
     // Gradients
     [Scratch]
     private Tensor<T> _queryWeightsGrad;
@@ -77,8 +73,6 @@ public partial class InteractingLayer<T> : LayerBase<T>, IShapeContract
     private Tensor<T> _valueWeightsGrad;
     [Scratch]
     private Tensor<T> _outputWeightsGrad;
-    [Scratch]
-    private Tensor<T>? _residualWeightsGrad;
 
     // Cached values
     [Scratch]
@@ -130,13 +124,6 @@ public partial class InteractingLayer<T> : LayerBase<T>, IShapeContract
         _valueWeightsGrad = new Tensor<T>([embeddingDim, _attentionDim]);
         _outputWeightsGrad = new Tensor<T>([_attentionDim, embeddingDim]);
 
-        // Initialize residual projection if needed
-        if (_useResidual && _attentionDim != embeddingDim)
-        {
-            _residualWeights = new Tensor<T>([embeddingDim, embeddingDim]);
-            _residualWeightsGrad = new Tensor<T>([embeddingDim, embeddingDim]);
-        }
-
         InitializeWeights(initScale);
     }
 
@@ -164,14 +151,6 @@ public partial class InteractingLayer<T> : LayerBase<T>, IShapeContract
         for (int i = 0; i < _outputWeights.Length; i++)
         {
             _outputWeights[i] = NumOps.FromDouble(Random.NextGaussian() * outputScale);
-        }
-
-        if (_residualWeights != null)
-        {
-            for (int i = 0; i < _residualWeights.Length; i++)
-            {
-                _residualWeights[i] = NumOps.FromDouble(Random.NextGaussian() * scale);
-            }
         }
     }
 
@@ -202,8 +181,10 @@ public partial class InteractingLayer<T> : LayerBase<T>, IShapeContract
         var attended = Engine.Reshape(Engine.TensorPermute(context, new[] { 0, 2, 1, 3 }),
             new[] { batchSize, numFeatures, _attentionDim });
         var output = ProjectInput(attended, _outputWeights, batchSize, numFeatures, _attentionDim, _embeddingDim);
+        // The output projection already maps the attended heads back to embeddingDim, so the residual
+        // has the same shape as the output and is the identity (no projection, whatever attentionDim is).
         if (_useResidual)
-            output = AddResidual(input, output, batchSize, numFeatures, _embeddingDim);
+            output = Engine.TensorAdd(output, input);
         return Engine.ReLU(output);
     }
 
@@ -212,22 +193,6 @@ public partial class InteractingLayer<T> : LayerBase<T>, IShapeContract
     {
         var flat = Engine.Reshape(input, new[] { batchSize * numFeatures, inputDim });
         return Engine.Reshape(Engine.TensorMatMul(flat, weights), new[] { batchSize, numFeatures, outputDim });
-    }
-
-    private Tensor<T> AddResidual(Tensor<T> input, Tensor<T> output,
-        int batchSize, int numFeatures, int embDim)
-    {
-        if (_residualWeights != null)
-        {
-            // Project residual if dimensions differ
-            var flat = Engine.Reshape(input, new[] { batchSize * numFeatures, embDim });
-            var projected = Engine.TensorMatMul(flat, _residualWeights);
-            var residual = Engine.Reshape(projected, new[] { batchSize, numFeatures, embDim });
-            return Engine.TensorAdd(output, residual);
-        }
-
-        // Direct addition
-        return Engine.TensorAdd(output, input);
     }
 
     /// <summary>
@@ -245,11 +210,6 @@ public partial class InteractingLayer<T> : LayerBase<T>, IShapeContract
         Engine.TensorSubtractInPlace(_keyWeights, Engine.TensorMultiplyScalar(_keyWeightsGrad, learningRate));
         Engine.TensorSubtractInPlace(_valueWeights, Engine.TensorMultiplyScalar(_valueWeightsGrad, learningRate));
         Engine.TensorSubtractInPlace(_outputWeights, Engine.TensorMultiplyScalar(_outputWeightsGrad, learningRate));
-
-        if (_residualWeights != null && _residualWeightsGrad != null)
-        {
-            Engine.TensorSubtractInPlace(_residualWeights, Engine.TensorMultiplyScalar(_residualWeightsGrad, learningRate));
-        }
 
         // Register trainable parameters for tape-based autodiff
         RegisterTrainableParameter(_queryWeights, PersistentTensorRole.Weights);
@@ -270,9 +230,5 @@ public partial class InteractingLayer<T> : LayerBase<T>, IShapeContract
         Engine.TensorFill(_keyWeightsGrad, NumOps.Zero);
         Engine.TensorFill(_valueWeightsGrad, NumOps.Zero);
         Engine.TensorFill(_outputWeightsGrad, NumOps.Zero);
-        if (_residualWeightsGrad != null)
-        {
-            Engine.TensorFill(_residualWeightsGrad, NumOps.Zero);
-        }
     }
 }
