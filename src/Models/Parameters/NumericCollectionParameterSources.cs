@@ -185,14 +185,8 @@ public sealed class TensorCollectionParameterSource<T> : IParameterSource<T>, IP
     {
         _inner = new NumericCollectionParameterSource<T, Tensor<T>>(
             () => Enumerate(get), tensor => tensor.Length,
-            (tensor, destination, offset) =>
-            {
-                for (int i = 0; i < tensor.Length; i++) destination[offset + i] = tensor[i];
-            },
-            (tensor, source, offset) =>
-            {
-                for (int i = 0; i < tensor.Length; i++) tensor[i] = source[offset + i];
-            });
+            (tensor, destination, offset) => tensor.ToArray().AsSpan().CopyTo(destination.AsWritableSpan().Slice(offset)),
+            (tensor, source, offset) => source.AsSpan().Slice(offset, tensor.Length).CopyTo(tensor.AsWritableSpan()));
     }
 
     private static IEnumerable<KeyValuePair<string, Tensor<T>>> Enumerate(Func<IEnumerable<Tensor<T>?>?> get)
@@ -228,17 +222,9 @@ public sealed class MatrixCollectionParameterSource<T> : IParameterSource<T>, IP
         _inner = new NumericCollectionParameterSource<T, Matrix<T>>(
             () => Enumerate(get), matrix => (long)matrix.Rows * matrix.Columns,
             (matrix, destination, offset) =>
-            {
-                int at = offset;
-                for (int r = 0; r < matrix.Rows; r++)
-                    for (int c = 0; c < matrix.Columns; c++) destination[at++] = matrix[r, c];
-            },
+                matrix.AsSpan().Slice(0, matrix.Rows * matrix.Columns).CopyTo(destination.AsWritableSpan().Slice(offset)),
             (matrix, source, offset) =>
-            {
-                int at = offset;
-                for (int r = 0; r < matrix.Rows; r++)
-                    for (int c = 0; c < matrix.Columns; c++) matrix[r, c] = source[at++];
-            });
+                source.AsSpan().Slice(offset, matrix.Rows * matrix.Columns).CopyTo(matrix.AsWritableSpan()));
     }
 
     private static IEnumerable<KeyValuePair<string, Matrix<T>>> Enumerate(Func<IEnumerable<Matrix<T>?>?> get)
@@ -273,14 +259,8 @@ public sealed class VectorCollectionParameterSource<T> : IParameterSource<T>, IP
     {
         _inner = new NumericCollectionParameterSource<T, Vector<T>>(
             () => Enumerate(get), vector => vector.Length,
-            (vector, destination, offset) =>
-            {
-                for (int i = 0; i < vector.Length; i++) destination[offset + i] = vector[i];
-            },
-            (vector, source, offset) =>
-            {
-                for (int i = 0; i < vector.Length; i++) vector[i] = source[offset + i];
-            });
+            (vector, destination, offset) => vector.AsSpan().CopyTo(destination.AsWritableSpan().Slice(offset)),
+            (vector, source, offset) => source.AsSpan().Slice(offset, vector.Length).CopyTo(vector.AsWritableSpan()));
     }
 
     private static IEnumerable<KeyValuePair<string, Vector<T>>> Enumerate(Func<IEnumerable<Vector<T>?>?> get)
@@ -315,14 +295,8 @@ public sealed class KeyedTensorCollectionParameterSource<T, TKey> : IParameterSo
     {
         _inner = new NumericCollectionParameterSource<T, Tensor<T>>(
             () => Enumerate(get), tensor => tensor.Length,
-            (tensor, destination, offset) =>
-            {
-                for (int i = 0; i < tensor.Length; i++) destination[offset + i] = tensor[i];
-            },
-            (tensor, source, offset) =>
-            {
-                for (int i = 0; i < tensor.Length; i++) tensor[i] = source[offset + i];
-            });
+            (tensor, destination, offset) => tensor.ToArray().AsSpan().CopyTo(destination.AsWritableSpan().Slice(offset)),
+            (tensor, source, offset) => source.AsSpan().Slice(offset, tensor.Length).CopyTo(tensor.AsWritableSpan()));
     }
 
     private static IEnumerable<KeyValuePair<string, Tensor<T>>> Enumerate(
@@ -358,17 +332,9 @@ public sealed class KeyedMatrixCollectionParameterSource<T, TKey> : IParameterSo
         _inner = new NumericCollectionParameterSource<T, Matrix<T>>(
             () => Enumerate(get), matrix => (long)matrix.Rows * matrix.Columns,
             (matrix, destination, offset) =>
-            {
-                int at = offset;
-                for (int r = 0; r < matrix.Rows; r++)
-                    for (int c = 0; c < matrix.Columns; c++) destination[at++] = matrix[r, c];
-            },
+                matrix.AsSpan().Slice(0, matrix.Rows * matrix.Columns).CopyTo(destination.AsWritableSpan().Slice(offset)),
             (matrix, source, offset) =>
-            {
-                int at = offset;
-                for (int r = 0; r < matrix.Rows; r++)
-                    for (int c = 0; c < matrix.Columns; c++) matrix[r, c] = source[at++];
-            });
+                source.AsSpan().Slice(offset, matrix.Rows * matrix.Columns).CopyTo(matrix.AsWritableSpan()));
     }
 
     private static IEnumerable<KeyValuePair<string, Matrix<T>>> Enumerate(
@@ -403,14 +369,8 @@ public sealed class KeyedVectorCollectionParameterSource<T, TKey> : IParameterSo
     {
         _inner = new NumericCollectionParameterSource<T, Vector<T>>(
             () => Enumerate(get), vector => vector.Length,
-            (vector, destination, offset) =>
-            {
-                for (int i = 0; i < vector.Length; i++) destination[offset + i] = vector[i];
-            },
-            (vector, source, offset) =>
-            {
-                for (int i = 0; i < vector.Length; i++) vector[i] = source[offset + i];
-            });
+            (vector, destination, offset) => vector.AsSpan().CopyTo(destination.AsWritableSpan().Slice(offset)),
+            (vector, source, offset) => source.AsSpan().Slice(offset, vector.Length).CopyTo(vector.AsWritableSpan()));
     }
 
     private static IEnumerable<KeyValuePair<string, Vector<T>>> Enumerate(
@@ -504,10 +464,10 @@ public sealed class KeyedScalarCollectionParameterSource<T, TKey> :
     {
         var values = _get();
         var entries = Entries();
-        var result = new Vector<T>(entries.Count);
-        if (values is null) return result;
+        if (values is null) return new Vector<T>(entries.Count);
+        var result = new T[entries.Count];
         for (int i = 0; i < entries.Count; i++) result[i] = values[entries[i].Key];
-        return result;
+        return new Vector<T>(result);
     }
 
     /// <inheritdoc />
@@ -521,7 +481,8 @@ public sealed class KeyedScalarCollectionParameterSource<T, TKey> :
                 $"Expected {entries.Count} keyed scalar parameters, got {parameters.Length}.",
                 nameof(parameters));
         if (values is null) return;
-        for (int i = 0; i < entries.Count; i++) values[entries[i].Key] = parameters[i];
+        var source = parameters.AsSpan();
+        for (int i = 0; i < entries.Count; i++) values[entries[i].Key] = source[i];
     }
 
     /// <inheritdoc />
@@ -633,11 +594,11 @@ public sealed class NestedKeyedScalarCollectionParameterSource<T, TOuterKey, TIn
     {
         var values = _get();
         var entries = Entries();
-        var result = new Vector<T>(entries.Count);
-        if (values is null) return result;
+        if (values is null) return new Vector<T>(entries.Count);
+        var result = new T[entries.Count];
         for (int i = 0; i < entries.Count; i++)
             result[i] = values[entries[i].OuterKey][entries[i].InnerKey];
-        return result;
+        return new Vector<T>(result);
     }
 
     /// <inheritdoc />
@@ -651,8 +612,9 @@ public sealed class NestedKeyedScalarCollectionParameterSource<T, TOuterKey, TIn
                 $"Expected {entries.Count} nested keyed scalar parameters, got {parameters.Length}.",
                 nameof(parameters));
         if (values is null) return;
+        var source = parameters.AsSpan();
         for (int i = 0; i < entries.Count; i++)
-            values[entries[i].OuterKey][entries[i].InnerKey] = parameters[i];
+            values[entries[i].OuterKey][entries[i].InnerKey] = source[i];
     }
 
     /// <inheritdoc />
