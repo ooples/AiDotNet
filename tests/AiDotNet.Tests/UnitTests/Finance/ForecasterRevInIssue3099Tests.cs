@@ -116,4 +116,45 @@ public class ForecasterRevInIssue3099Tests
             Assert.Equal(5, (int)(inputSize.GetValue(gru) ?? 0));
         }
     }
+
+    private static object NHiTSCall(string method, params object[] args)
+    {
+        var model = new AiDotNet.Finance.Forecasting.Neural.NHiTSFinance<double>(Arch(), new NHiTSOptions<double>
+        {
+            LookbackWindow = 8, ForecastHorizon = 8, NumStacks = 1, HiddenLayerSize = 4, NumHiddenLayers = 1, DropoutRate = 0, Seed = 3,
+        });
+        var info = typeof(AiDotNet.Finance.Forecasting.Neural.NHiTSFinance<double>)
+            .GetMethod(method, System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+            ?? throw new InvalidOperationException(method);
+        return info.Invoke(model, args) ?? throw new InvalidOperationException(method + " returned null");
+    }
+
+    /// <summary>Issue #3099 item 7: N-HiTS pools with the stack's mode (MaxPool1d for the first stack by default).</summary>
+    [Fact]
+    public void NHiTS_Pooling_HonoursTheStacksMode()
+    {
+        var x = new Tensor<double>(new[] { 2, 8 }, new Vector<double>(Enumerable.Range(0, 16).Select(i => Math.Sin(0.3 + 0.75 * i)).ToArray()));
+        var max = ((Tensor<double>)NHiTSCall("ApplyPoolingTape", x, 2, NHiTSPoolingMode.MaxPool)).ToArray();
+        var avg = ((Tensor<double>)NHiTSCall("ApplyPoolingTape", x, 2, NHiTSPoolingMode.AvgPool)).ToArray();
+        for (int j = 0; j < 8; j++)
+        {
+            Assert.Equal(Math.Max(x[j / 4, 2 * (j % 4)], x[j / 4, 2 * (j % 4) + 1]), max[j], 15);
+            Assert.Equal(0.5 * (x[j / 4, 2 * (j % 4)] + x[j / 4, 2 * (j % 4) + 1]), avg[j], 15);
+        }
+    }
+
+    /// <summary>
+    /// Issue #3099 item 7: knots are interpolated as torch F.interpolate (align_corners=False) does in neuralforecast:
+    /// linear, and bicubic (A = -0.75) for the cubic mode. Reference: torch 2, float64, knots [0.3, -0.7, 1.1] to 8.
+    /// </summary>
+    [Theory]
+    [InlineData(NHiTSInterpolationMode.Linear, new[] { 0.3, 0.2375, -0.13749999999999998, -0.5125, -0.36249999999999993, 0.31250000000000006, 0.9875, 1.1 })]
+    [InlineData(NHiTSInterpolationMode.Cubic, new[] { 0.41077880859375, 0.24537353515625, -0.27515869140625, -0.7034057617187499, -0.4981811523437499, 0.24559326171875007, 1.00782470703125, 1.29940185546875 })]
+    public void NHiTS_Interpolation_MatchesTorch(NHiTSInterpolationMode mode, double[] expected)
+    {
+        var knots = new Tensor<double>(new[] { 1, 3 }, new Vector<double>(new[] { 0.3, -0.7, 1.1 }));
+        var actual = ((Tensor<double>)NHiTSCall("InterpolateToLengthTape", knots, 8, mode)).ToArray();
+        Assert.Equal(expected.Length, actual.Length);
+        for (int t = 0; t < expected.Length; t++) Assert.Equal(expected[t], actual[t], 12);
+    }
 }
