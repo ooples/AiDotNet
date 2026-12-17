@@ -1,3 +1,5 @@
+﻿using AiDotNet.Tensors.Engines.Autodiff;
+using System.Linq;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
@@ -123,280 +125,147 @@ public partial class DPGNAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
             optimizerUse: MetaLearnerOptimizerUse.Outer)
     {
         _dpgnOptions = options;
-        InitializeGraphParams();
     }
 
-    /// <summary>Initializes dual graph parameters.</summary>
-    private void InitializeGraphParams()
+    /// <summary>The point-graph and distribution-graph layouts for the current embedding width, and the layer count.</summary>
+    [AiDotNet.Attributes.Scratch]
+    private HeadLayout? _pointLayout;
+
+    [AiDotNet.Attributes.Scratch]
+    private HeadLayout? _distLayout;
+
+    [AiDotNet.Attributes.Scratch]
+    private int _layers;
+
+    /// <summary>
+    /// Builds the dual graph for embedding width <c>d</c>, node width <c>Nd = NodeFeatureDim</c> and edge width
+    /// <c>Ed = EdgeFeatureDim</c>. Point graph: an input map <c>d -> Nd</c>, then per layer a point-edge MLP
+    /// <c>Nd -> Ed -> 1</c> on <c>(v_i - v_j)^2</c> and a distribution-to-point update <c>[E^d V, V] -> Nd</c>.
+    /// Distribution graph: per layer a point-to-distribution MLP <c>2 -> Ed -> 1</c> on each <c>(e^p_ij, d_ij)</c> and a
+    /// distribution-edge MLP <c>1 -> Ed -> 1</c> on <c>||d_i - d_j||^2</c>.
+    /// </summary>
+    private protected override void AllocateHead(int[] layout)
     {
-        int nodeDim = _dpgnOptions.NodeFeatureDim;
-        int edgeDim = _dpgnOptions.EdgeFeatureDim;
-        int layers = _dpgnOptions.NumPropagationLayers;
-
-        // Per-layer: edge MLP + node update MLP
-        int paramsPerLayer = nodeDim * edgeDim + edgeDim + edgeDim * nodeDim + nodeDim;
-        int totalPerGraph = layers * paramsPerLayer;
-
-        _pointGraphParams = new Vector<T>(totalPerGraph);
-        _distGraphParams = new Vector<T>(totalPerGraph);
-
-        double scale = Math.Sqrt(2.0 / nodeDim);
-        for (int i = 0; i < totalPerGraph; i++)
+        int width = layout[0];
+        int nodeDim = Math.Max(1, _dpgnOptions.NodeFeatureDim);
+        int edgeDim = Math.Max(1, _dpgnOptions.EdgeFeatureDim);
+        _layers = Math.Max(1, _dpgnOptions.NumPropagationLayers);
+        var point = new HeadLayout();
+        point.Linear(width, nodeDim);
+        var dist = new HeadLayout();
+        for (int l = 0; l < _layers; l++)
         {
-            _pointGraphParams[i] = NumOps.FromDouble((RandomGenerator.NextDouble() - 0.5) * 2.0 * scale);
-            _distGraphParams[i] = NumOps.FromDouble((RandomGenerator.NextDouble() - 0.5) * 2.0 * scale);
+            HeadOps<T>.AddMlp(point, nodeDim, edgeDim, 1, hiddenLayers: 1);
+            point.Linear(2 * nodeDim, nodeDim);
+            HeadOps<T>.AddMlp(dist, 2, edgeDim, 1, hiddenLayers: 1);
+            HeadOps<T>.AddMlp(dist, 1, edgeDim, 1, hiddenLayers: 1);
         }
+
+        _pointLayout = point;
+        _distLayout = dist;
+        _pointGraphParams = point.Initialize<T>(RandomGenerator);
+        _distGraphParams = dist.Initialize<T>(RandomGenerator);
     }
 
-    /// <inheritdoc/>
+    /// <summary>
+    /// Meta-trains the embedding network and both graphs together: every episode's support and query examples form one
+    /// transductive graph, and the query loss on the final point-edge class scores reaches all three.
+    /// </summary>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)
     {
-        var metaGradients = new List<Vector<T>>();
-        var losses = new List<T>();
-        var initParams = ParamModel.GetParameters();
-
-        foreach (var task in taskBatch.Tasks)
-        {
-            ParamModel.SetParameters(initParams);
-            var queryLoss = ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput);
-            losses.Add(queryLoss);
-            metaGradients.Add(ClipGradients(ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput)));
-        }
-
-        // Update backbone
-        ApplyOuterUpdate(initParams, metaGradients, _dpgnOptions.OuterLearningRate);
-
-        // Update dual graph params via multi-sample SPSA
-        UpdateAuxiliaryParamsSPSA(taskBatch, ref _pointGraphParams, _dpgnOptions.OuterLearningRate, ComputeAuxLoss);
-        UpdateAuxiliaryParamsSPSA(taskBatch, ref _distGraphParams, _dpgnOptions.OuterLearningRate, ComputeAuxLoss);
-
-        return ComputeMean(losses);
+        EnsureEmbeddingHead(taskBatch);
+        var point = _pointLayout ?? throw new InvalidOperationException("The point graph was not allocated.");
+        var dist = _distLayout ?? throw new InvalidOperationException("The distribution graph was not allocated.");
+        int layers = _layers;
+        var (loss, head) = MetaTrainThroughHead(
+            taskBatch, _dpgnOptions.OuterLearningRate, new[] { _pointGraphParams, _distGraphParams },
+            p => (support, query) => Head(support, query, point.Split(p[0]), dist.Split(p[1]), layers));
+        _pointGraphParams = head[0];
+        _distGraphParams = head[1];
+        return loss;
     }
 
     /// <summary>
-    /// Computes the average loss over a task batch using dual graph propagation.
-    /// Called by SPSA to measure how perturbed graph params affect loss.
+    /// Adapts by storing the support embeddings with copies of both trained graphs; the adapted model propagates the
+    /// support and query examples through them, one score column per support class.
     /// </summary>
-    private double ComputeAuxLoss(TaskBatch<T, TInput, TOutput> taskBatch)
-    {
-        var initParams = ParamModel.GetParameters();
-        double totalLoss = 0;
-
-        foreach (var task in taskBatch.Tasks)
-        {
-            ParamModel.SetParameters(initParams);
-
-            var supportPred = MetaModel.Predict(task.SupportInput);
-            var supportFeatures = ConvertToVector(supportPred);
-
-            if (supportFeatures != null && supportFeatures.Length >= 2)
-            {
-                var (refinedFeatures, refinedDistributions) = DualGraphPropagate(supportFeatures);
-
-                if (refinedDistributions.Length > 0)
-                {
-                    // Mean confidence 0.5 + 0.5 * sigmoid(d) over the refined distributions scales the backbone.
-                    ParamModel.SetParameters(Engine.Multiply(ParamModel.GetParameters(), MeanConfidence(refinedDistributions)));
-                }
-            }
-
-            var queryPred = MetaModel.Predict(task.QueryInput);
-            totalLoss += NumOps.ToDouble(ComputeLossFromOutput(queryPred, task.QueryOutput));
-        }
-
-        ParamModel.SetParameters(initParams);
-        return totalLoss / Math.Max(taskBatch.Tasks.Length, 1);
-    }
-
-    /// <summary>
-    /// Performs one layer of graph propagation: computes pairwise similarity-based edge weights
-    /// via softmax, then updates each node via weighted neighbor aggregation with a residual connection.
-    /// </summary>
-    /// <param name="nodes">Current node features/distributions.</param>
-    /// <param name="graphParams">Parameters for edge weight computation and node update.</param>
-    /// <param name="layerIdx">Which propagation layer (for parameter offset).</param>
-    /// <returns>Updated node features after one round of message passing.</returns>
-    private Vector<T> PropagateOneLayer(Vector<T> nodes, Vector<T> graphParams, int layerIdx)
-    {
-        int n = nodes.Length;
-        int nodeDim = _dpgnOptions.NodeFeatureDim;
-        int edgeDim = _dpgnOptions.EdgeFeatureDim;
-        int paramsPerLayer = nodeDim * edgeDim + edgeDim + edgeDim * nodeDim + nodeDim;
-        int offset = layerIdx * paramsPerLayer;
-
-        // Compute pairwise edge weights (scaled dot-product similarity)
-        // Edge params occupy the first portion of each layer's parameter block
-        int edgeParamCount = nodeDim * edgeDim + edgeDim;
-
-        // Edge (i, j) reads parameter offset + ((i * n + j) mod edgeParamCount), wrapped into the parameter vector.
-        var edgeIndex = new int[n * n];
-        for (int k = 0; k < n * n; k++)
-        {
-            int pIdx = offset + (k % Math.Max(edgeParamCount, 1));
-            edgeIndex[k] = pIdx >= graphParams.Length ? pIdx % graphParams.Length : pIdx;
-        }
-
-        var w = Engine.Reshape(
-            Engine.TensorIndexSelect(Tensor<T>.FromVector(graphParams), new Tensor<int>(edgeIndex, new[] { n * n }), 0),
-            new[] { n, n });
-
-        // Scaled pairwise scores f_i * f_j * w_ij / sqrt(n), shifted by the global maximum, then a row softmax.
-        var x = Tensor<T>.FromVector(nodes);
-        var scores = Engine.TensorMultiplyScalar(
-            Engine.TensorMultiply(Engine.TensorOuter(x, x), w), NumOps.FromDouble(1.0 / Math.Sqrt(Math.Max(n, 1))));
-        var maxW = Engine.TensorBroadcastTo(Engine.ReduceMax(scores, new[] { 0, 1 }, true), new[] { n, n });
-        var exps = Engine.TensorExp(Engine.TensorMin(Engine.TensorSubtract(scores, maxW), NumOps.FromDouble(10.0)));
-        var sumExp = Engine.TensorMax(Engine.ReduceSum(exps, new[] { 1 }, true), NumOps.FromDouble(1e-10));
-        var edgeWeights = Engine.TensorDivide(exps, Engine.TensorBroadcastTo(sumExp, new[] { n, n }));
-
-        // Message passing: aggregate neighbors, project through shared MLP, add residual
-        // Standard GNN pattern: shared weights applied identically to each node's aggregated message
-        int projOffset = offset + edgeParamCount;
-        if (projOffset >= graphParams.Length) projOffset = projOffset % graphParams.Length;
-        T wProj = graphParams[projOffset % graphParams.Length];
-        T bProj = graphParams[(projOffset + 1) % graphParams.Length];
-        var aggregated = Engine.Reshape(
-            Engine.TensorMatMul(edgeWeights, Engine.Reshape(x, new[] { n, 1 })), new[] { n }).ToVector();
-
-        // Shared projection: ReLU(w * aggregated + b), the same weights for all nodes, plus the residual connection
-        var projected = Engine.TensorMax(
-            Tensor<T>.FromVector(Engine.Add(Engine.Multiply(aggregated, wProj), Engine.Fill(n, bProj))), NumOps.Zero);
-        return Engine.Add(nodes, projected.ToVector());
-    }
-
-    /// <summary>
-    /// The mean confidence 0.5 + 0.5 * mean(sigmoid(d)) over the refined distributions. The sigmoids are taken in T
-    /// and their mean accumulated in double, as the scalar loop did: a Half running sum over more than 2048 nodes
-    /// stops growing.
-    /// </summary>
-    private T MeanConfidence(Vector<T> refinedDistributions)
-        => NumOps.FromDouble(0.5 + 0.5 * WideReduction.Mean(Engine, Engine.Sigmoid(refinedDistributions)));
-
-    /// <summary>
-    /// Performs multi-layer dual graph propagation: alternating point graph (feature refinement)
-    /// and distribution graph (confidence refinement) for the configured number of layers.
-    /// Per the DPGN paper, both graphs interact and refine each other iteratively.
-    /// </summary>
-    /// <param name="features">Initial node features from the backbone.</param>
-    /// <returns>Refined features and distribution estimates after dual propagation.</returns>
-    private (Vector<T> refinedFeatures, Vector<T> refinedDistributions) DualGraphPropagate(Vector<T> features)
-    {
-        int n = features.Length;
-        int numLayers = _dpgnOptions.NumPropagationLayers;
-
-        // Initialize working copies
-        var nodeFeatures = features.Clone();
-        var nodeDistributions = Engine.Fill(n, NumOps.FromDouble(1.0 / Math.Max(n, 1))); // Uniform init
-
-        // Multi-layer dual propagation
-        for (int layer = 0; layer < numLayers; layer++)
-        {
-            // Point graph: refine features using feature-based edge weights
-            nodeFeatures = PropagateOneLayer(nodeFeatures, _pointGraphParams, layer);
-
-            // Distribution graph: refine confidence using distribution-based edge weights
-            nodeDistributions = PropagateOneLayer(nodeDistributions, _distGraphParams, layer);
-        }
-
-        return (nodeFeatures, nodeDistributions);
-    }
-
-    /// <inheritdoc/>
     public override IModel<TInput, TOutput, ModelMetadata<T>> Adapt(IMetaLearningTask<T, TInput, TOutput> task)
     {
-        var currentParams = ParamModel.GetParameters();
-
-        // Extract support features
-        var supportPred = MetaModel.Predict(task.SupportInput);
-        var supportFeatures = ConvertToVector(supportPred);
-
-        // Run dual graph propagation (point + distribution graphs)
-        Vector<T>? refinedFeatures = null;
-        Vector<T>? refinedDistributions = null;
-        if (supportFeatures != null && supportFeatures.Length >= 2)
-        {
-            (refinedFeatures, refinedDistributions) = DualGraphPropagate(supportFeatures);
-        }
-
-        // Compute modulation factors from distribution confidence estimates
-        // The distribution graph estimates per-node confidence — use as parameter modulation
-        Vector<T>? modulationFactors = null;
-        if (refinedDistributions != null && refinedDistributions.Length > 0)
-        {
-            // Convert distribution to confidence via sigmoid, centered around 1.0: 0.5 + 0.5 * sigmoid(d)
-            T half = NumOps.FromDouble(0.5);
-            modulationFactors = Engine.Add(
-                Engine.Multiply(Engine.Sigmoid(refinedDistributions), half),
-                Engine.Fill(refinedDistributions.Length, half));
-        }
-
-        return new DPGNModel<T, TInput, TOutput>(
-            MetaModel, currentParams, refinedFeatures, refinedDistributions, modulationFactors);
+        if (task == null) throw new ArgumentNullException(nameof(task));
+        EnsureHeadLayout(EmbeddingWidth(task.SupportInput));
+        var point = (_pointLayout ?? throw new InvalidOperationException("The point graph was not allocated."))
+            .Split(Tensor<T>.FromVector(_pointGraphParams.Clone()));
+        var dist = (_distLayout ?? throw new InvalidOperationException("The distribution graph was not allocated."))
+            .Split(Tensor<T>.FromVector(_distGraphParams.Clone()));
+        int layers = _layers;
+        return new FewShotHeadModel<T, TInput, TOutput>(MetaModel, task.SupportInput, task.SupportOutput,
+            (support, query) => Head(support, query, point, dist, layers));
     }
 
-}
-
-/// <summary>Adapted model wrapper for DPGN with dual graph-propagated features.</summary>
-/// <remarks>
-/// <para><b>For Beginners:</b> This model uses features refined through dual graph propagation.
-/// The distribution graph's confidence estimates are used to modulate backbone parameters,
-/// making predictions task-specific based on the confidence structure of the support set.
-/// </para>
-/// </remarks>
-internal class DPGNModel<T, TInput, TOutput> : IModel<TInput, TOutput, ModelMetadata<T>>, IAdaptedMetaModel<T>
-{
-    private readonly IFullModel<T, TInput, TOutput> _model;
-    private readonly Vector<T> _backboneParams;
-    private readonly Vector<T>? _refinedFeatures;
-    private readonly Vector<T>? _refinedDistributions;
-    // Not readonly: a readonly Vector<T> field is not persisted by the generated model state, and these
-    // factors belong in the adapted model's checkpoint as the double[] they replace did.
-    private Vector<T>? _modulationFactors;
-
-    /// <inheritdoc/>
-    public ModelMetadata<T> Metadata { get; } = new ModelMetadata<T>();
-
-    /// <inheritdoc/>
-    public Vector<T>? AdaptedSupportFeatures => _refinedFeatures;
-
-    /// <inheritdoc/>
-    public Vector<T>? ParameterModulationFactors => _modulationFactors;
-
-    public DPGNModel(
-        IFullModel<T, TInput, TOutput> model,
-        Vector<T> backboneParams,
-        Vector<T>? refinedFeatures,
-        Vector<T>? refinedDistributions,
-        Vector<T>? modulationFactors)
+    /// <summary>
+    /// Distribution propagation (Yang et al. 2020) over the <c>n = s + m</c> support and query nodes. Point nodes start
+    /// at the mapped embeddings; distribution nodes <c>[n, s]</c> start at the support label agreement (support rows) or
+    /// uniform (query rows). Each layer: point edges <c>e^p_ij = sigmoid(MLP((v_i - v_j)^2))</c>; distribution nodes
+    /// <c>d_ij = sigmoid(MLP(e^p_ij, d_ij))</c> over the support columns, row-normalized (P2D); distribution edges
+    /// <c>e^d_ij = sigmoid(MLP(||d_i - d_j||^2))</c>, row-normalized; point nodes <c>ReLU([E^d V, V] W + b)</c> (D2P).
+    /// A query's class score is its share of final point-edge mass on that class's support nodes; the logits are its log.
+    /// </summary>
+    private static Tensor<T> Head(FewShotSupport<T> support, Tensor<T> query, Tensor<T>[] point, Tensor<T>[] dist, int layers)
     {
-        // Predict pushes the adapted parameters into this model, so it is a copy: holding the meta-learner's
-        // MetaModel would let every prediction overwrite the meta-model.
-        _model = (model ?? throw new ArgumentNullException(nameof(model))).Clone();
-        _backboneParams = backboneParams;
-        _refinedFeatures = refinedFeatures;
-        _refinedDistributions = refinedDistributions;
-        _modulationFactors = modulationFactors;
+        var engine = AiDotNetEngine.Current;
+        var ops = MathHelper.GetNumericOperations<T>();
+        int s = support.Embeddings.Shape[0];
+        int m = query.Shape[0];
+        int n = s + m;
+        var oneHot = support.OneHot;
+        var nodes = HeadOps<T>.Linear(engine.TensorConcatenate(new[] { support.Embeddings, query }, 0), point[0], point[1]);
+        var agreement = engine.TensorMatMul(oneHot, engine.TensorTranspose(oneHot));
+        var uniform = new Tensor<double>(System.Linq.Enumerable.Repeat(1.0 / s, m * s).ToArray(), new[] { m, s }).Cast<T>();
+        var distribution = RowNormalize(engine.TensorConcatenate(new[] { engine.StopGradient(agreement), engine.StopGradient(uniform) }, 0));
+        Tensor<T> pointEdges = agreement;
+        for (int l = 0; l < layers; l++)
+        {
+            int pi = 2 + l * 6, di = l * 8;
+            pointEdges = HeadOps<T>.Sigmoid(PairMlp(Pairwise(nodes), point, pi, n));
+            var pointToSupport = engine.TensorSlice(pointEdges, new[] { 0, 0 }, new[] { n, s });
+            var pairs = engine.TensorConcatenate(new[]
+            {
+                engine.Reshape(pointToSupport, new[] { n * s, 1 }),
+                engine.Reshape(distribution, new[] { n * s, 1 })
+            }, 1);
+            distribution = RowNormalize(engine.Reshape(HeadOps<T>.Sigmoid(HeadOps<T>.Mlp(pairs, dist, di, 1)), new[] { n, s }));
+            var gaps = engine.ReduceSum(Pairwise(distribution), new[] { 1 }, keepDims: true);
+            var distEdges = RowNormalize(HeadOps<T>.Sigmoid(PairMlp(gaps, dist, di + 4, n)));
+            nodes = HeadOps<T>.Relu(HeadOps<T>.Linear(
+                engine.TensorConcatenate(new[] { engine.TensorMatMul(distEdges, nodes), nodes }, 1), point[pi + 4], point[pi + 5]));
+        }
+
+        var queryToSupport = engine.TensorSlice(pointEdges, new[] { s, 0 }, new[] { m, s });
+        var classMass = engine.TensorMatMul(RowNormalize(queryToSupport), oneHot);
+        return engine.TensorLog(engine.TensorClampMin(classMass, ops.FromDouble(1e-12)));
     }
 
-    /// <inheritdoc/>
-    public TOutput Predict(TInput input)
+    /// <summary>The elementwise squared differences of every row pair of <paramref name="x"/> <c>[n, w]</c>: <c>[n * n, w]</c>.</summary>
+    private static Tensor<T> Pairwise(Tensor<T> x)
     {
-        if (_modulationFactors != null && _modulationFactors.Length > 0)
-        {
-            // Apply distribution-confidence-based parameter modulation
-            var modulatedParams = ParameterModulation.Apply(AiDotNetEngine.Current, _backboneParams, _modulationFactors);
-            InterfaceGuard.Parameterizable(_model).SetParameters(modulatedParams);
-        }
-        else
-        {
-            InterfaceGuard.Parameterizable(_model).SetParameters(_backboneParams);
-        }
-        return _model.Predict(input);
+        var engine = AiDotNetEngine.Current;
+        int n = x.Shape[0], w = x.Shape[1];
+        var shape = new[] { n, n, w };
+        var left = engine.TensorBroadcastTo(engine.Reshape(x, new[] { n, 1, w }), shape);
+        var right = engine.TensorBroadcastTo(engine.Reshape(x, new[] { 1, n, w }), shape);
+        var gap = engine.TensorSubtract(left, right);
+        return engine.Reshape(engine.TensorMultiply(gap, gap), new[] { n * n, w });
     }
 
-    /// <summary>Training not supported on adapted models.</summary>
-    public void Train(TInput inputs, TOutput targets) =>
-        throw new NotSupportedException("Adapted meta-learning models do not support direct training. Use the meta-learning algorithm's MetaTrain method instead.");
-    /// <inheritdoc/>
-    public ModelMetadata<T> GetModelMetadata() => Metadata;
+    /// <summary>An edge MLP over <c>[n * n, w]</c> pair features, reshaped to the <c>[n, n]</c> edge matrix.</summary>
+    private static Tensor<T> PairMlp(Tensor<T> pairs, Tensor<T>[] p, int first, int n)
+        => AiDotNetEngine.Current.Reshape(HeadOps<T>.Mlp(pairs, p, first, 1), new[] { n, n });
+
+    /// <summary>Each row of a positive matrix divided by its sum.</summary>
+    private static Tensor<T> RowNormalize(Tensor<T> x)
+    {
+        var engine = AiDotNetEngine.Current;
+        var sums = engine.TensorClampMin(engine.ReduceSum(x, new[] { 1 }, keepDims: true), MathHelper.GetNumericOperations<T>().FromDouble(1e-12));
+        return engine.TensorDivide(x, engine.TensorBroadcastTo(sums, x._shape));
+    }
 }
