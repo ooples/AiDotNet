@@ -159,8 +159,9 @@ internal sealed class SpeechBrainEcapa<T>
         var mean = _engine.ReduceSum(_engine.TensorMultiply(weights, x), new[] { 2 }, true);
         var centered = _engine.TensorSubtract(x, _engine.TensorBroadcastTo(mean, x._shape));
         var variance = _engine.ReduceSum(_engine.TensorMultiply(weights, _engine.TensorMultiply(centered, centered)), new[] { 2 }, true);
-        var floor = new Tensor<T>(variance._shape);
-        for (int i = 0; i < floor.Length; i++) floor[i] = NumOps.FromDouble(Math.Max(1e-12 - NumOps.ToDouble(variance[i]), 0));
+        var floorValues = ConversionsHelper.ToDoubles<T>(variance.ToArray());
+        for (int i = 0; i < floorValues.Length; i++) floorValues[i] = Math.Max(1e-12 - floorValues[i], 0);
+        var floor = new Tensor<T>(ConversionsHelper.FromDoubles<T>(floorValues), variance._shape);
         return (mean, _engine.TensorSqrt(_engine.TensorAdd(variance, floor)));
     }
 
@@ -169,9 +170,11 @@ internal sealed class SpeechBrainEcapa<T>
     {
         var features = Features(wave);
         int frames = features.GetLength(0);
-        var x = new Tensor<T>(new[] { 1, _c.Mels, frames });
+        int mels = _c.Mels;
+        var channelMajor = new double[mels * frames];
         for (int f = 0; f < frames; f++)
-            for (int m = 0; m < _c.Mels; m++) x[0, m, f] = NumOps.FromDouble(features[f, m]);
+            for (int m = 0; m < mels; m++) channelMajor[m * frames + f] = features[f, m];
+        var x = new Tensor<T>(ConversionsHelper.FromDoubles<T>(channelMajor), new[] { 1, mels, frames });
         x = Run(First, x);
         var outputs = new List<Tensor<T>>();
         foreach (var block in Blocks)
@@ -182,7 +185,7 @@ internal sealed class SpeechBrainEcapa<T>
         x = Run(Mfa, _engine.TensorConcatenate(outputs.ToArray(), 1));
         int channels = x.Shape[1];
         var uniform = new Tensor<T>(new[] { 1, 1, frames });
-        for (int f = 0; f < frames; f++) uniform[0, 0, f] = NumOps.FromDouble(1.0 / frames);
+        uniform.AsWritableSpan().Fill(NumOps.FromDouble(1.0 / frames));
         var (globalMean, globalStd) = Statistics(x, _engine.TensorBroadcastTo(uniform, x._shape));
         var context = _engine.TensorConcatenate(new[] { x, _engine.TensorBroadcastTo(globalMean, x._shape), _engine.TensorBroadcastTo(globalStd, x._shape) }, 1);
         var scores = AttentionScore.Forward(_engine.Tanh(Run(AttentionTdnn, context)));

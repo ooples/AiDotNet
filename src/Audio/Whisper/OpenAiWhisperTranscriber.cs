@@ -300,7 +300,8 @@ internal sealed class OpenAiWhisperTranscriber<T>
         var logits = _model.Logits(new[] { Sot }, audioFeatures);
         var codes = LanguageCodes;
         var allowed = codes.Select(LanguageToken).ToArray();
-        var values = allowed.Select(t => NumOps.ToDouble(logits[0, t])).ToArray();
+        var firstRow = Row(logits, 0);
+        var values = allowed.Select(t => firstRow[t]).ToArray();
         double max = values.Max();
         double sum = values.Sum(v => Math.Exp(v - max));
         var probs = new Dictionary<string, double>(StringComparer.Ordinal);
@@ -450,9 +451,7 @@ internal sealed class OpenAiWhisperTranscriber<T>
     private static double[] Row(Tensor<T> logits, int row)
     {
         int v = logits.Shape[1];
-        var values = new double[v];
-        for (int i = 0; i < v; i++) values[i] = NumOps.ToDouble(logits[row, i]);
-        return values;
+        return ConversionsHelper.ToDoubles<T>(logits.Contiguous().AsSpan().Slice(row * v, v));
     }
 
     private static double[] Softmax(double[] logits)
@@ -580,15 +579,21 @@ internal sealed class OpenAiWhisperTranscriber<T>
         foreach (var (layer, head) in _model.AlignmentHeads)
         {
             var qk = scores[layer];
+            int qkRows = qk.Shape[1], qkFrames = qk.Shape[2];
+            // Convert only the selected head's [rows, frames] block.
+            int headSize = qkRows * qkFrames;
+            var qkValues = ConversionsHelper.ToDoubles<T>(qk.Contiguous().AsSpan().Slice(head * headSize, headSize));
+            int headOffset = 0;
             // softmax over the frames kept, then per frame the z-score across tokens, then the median filter.
             var weights = new double[rows, frames];
             for (int r = 0; r < rows; r++)
             {
                 double max = double.NegativeInfinity;
-                for (int f = 0; f < frames; f++) max = Math.Max(max, NumOps.ToDouble(qk[head, r, f]));
+                int rowOffset = headOffset + r * qkFrames;
+                for (int f = 0; f < frames; f++) max = Math.Max(max, qkValues[rowOffset + f]);
                 double sum = 0;
-                for (int f = 0; f < frames; f++) sum += Math.Exp(NumOps.ToDouble(qk[head, r, f]) - max);
-                for (int f = 0; f < frames; f++) weights[r, f] = Math.Exp(NumOps.ToDouble(qk[head, r, f]) - max) / sum;
+                for (int f = 0; f < frames; f++) sum += Math.Exp(qkValues[rowOffset + f] - max);
+                for (int f = 0; f < frames; f++) weights[r, f] = Math.Exp(qkValues[rowOffset + f] - max) / sum;
             }
             for (int f = 0; f < frames; f++)
             {

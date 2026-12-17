@@ -90,10 +90,10 @@ internal sealed class WhisperSpeechT2S<T>
 
     private static Tensor<T> Table(double[,] values)
     {
-        var t = new Tensor<T>(new[] { values.GetLength(0), values.GetLength(1) });
-        for (int i = 0; i < values.GetLength(0); i++)
-            for (int j = 0; j < values.GetLength(1); j++) t[i, j] = NumOps.FromDouble(values[i, j]);
-        return t;
+        // A double[,] is stored row-major, the tensor's own order.
+        var flat = new double[values.Length];
+        Buffer.BlockCopy(values, 0, flat, 0, flat.Length * sizeof(double));
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(flat), new[] { values.GetLength(0), values.GetLength(1) });
     }
 
     private Tensor<T> Row(BiasFreeLinearLayer<T> table, int rows, int index)
@@ -113,7 +113,9 @@ internal sealed class WhisperSpeechT2S<T>
         void Fill(BiasFreeLinearLayer<T> table, double std)
         {
             var w = table.Weights;
-            for (int i = 0; i < w.Length; i++) w[i] = NumOps.FromDouble(WhisperSpeechOps.TruncatedNormal(random, std));
+            var draws = new double[w.Length];
+            for (int i = 0; i < draws.Length; i++) draws[i] = WhisperSpeechOps.TruncatedNormal(random, std);
+            ConversionsHelper.FromDoubles<T>(draws, w.AsWritableSpan());
             _engine.InvalidatePersistentTensor(w);
         }
         Fill(LanguageEmbeddings, c.EmbeddingsStd);
@@ -240,8 +242,10 @@ internal sealed class WhisperSpeechT2S<T>
     {
         int n = targets.Length, vocabulary = logits.Shape[1];
         var log = _engine.TensorLogSoftmax(logits, axis: 1);
-        var picks = new Tensor<T>(log._shape);
-        for (int i = 0; i < n; i++) picks[i, targets[i]] = NumOps.FromDouble(-1.0 / n);
+        var pickValues = new T[log.Shape[0] * vocabulary];
+        var weight = NumOps.FromDouble(-1.0 / n);
+        for (int i = 0; i < n; i++) pickValues[i * vocabulary + targets[i]] = weight;
+        var picks = new Tensor<T>(pickValues, log._shape);
         return _engine.ReduceSum(_engine.TensorMultiply(log, picks), new[] { 0, 1 }, false);
     }
 
@@ -265,8 +269,8 @@ internal sealed class WhisperSpeechT2S<T>
         int Sample(Tensor<T> logits)
         {
             int vocabulary = logits.Shape[1], last = logits.Shape[0] - 1;
-            var row = new double[vocabulary];
-            for (int v = 0; v < vocabulary; v++) row[v] = NumOps.ToDouble(logits[last, v]) / Math.Max(temperature, 1e-5);
+            var row = ConversionsHelper.ToDoubles<T>(_engine.TensorSlice(logits, new[] { last, 0 }, new[] { 1, vocabulary }).ToArray());
+            for (int v = 0; v < vocabulary; v++) row[v] /= Math.Max(temperature, 1e-5);
             if (topK is int k && k < vocabulary)
             {
                 double pivot = row.OrderByDescending(v => v).ElementAt(k - 1);

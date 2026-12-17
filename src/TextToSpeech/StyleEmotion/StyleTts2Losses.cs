@@ -28,7 +28,7 @@ internal sealed class TorchaudioResample<T>
         double baseFrequency = Math.Min(_orig, _new) * rolloff;
         _width = (int)Math.Ceiling((double)lowpassFilterWidth * _orig / baseFrequency);
         int taps = 2 * _width + _orig;
-        _kernel = new Tensor<T>(new[] { _new, 1, 1, taps });
+        var kernel = new double[_new * taps];
         double scale = baseFrequency / _orig;
         for (int phase = 0; phase < _new; phase++)
             for (int i = 0; i < taps; i++)
@@ -39,8 +39,9 @@ internal sealed class TorchaudioResample<T>
                 window *= window;
                 t *= Math.PI;
                 double sinc = t == 0 ? 1.0 : Math.Sin(t) / t;
-                _kernel[phase, 0, 0, i] = NumOps.FromDouble(sinc * window * scale);
+                kernel[phase * taps + i] = sinc * window * scale;
             }
+        _kernel = new Tensor<T>(ConversionsHelper.FromDoubles<T>(kernel), new[] { _new, 1, 1, taps });
     }
 
     private static int Gcd(int a, int b) => b == 0 ? a : Gcd(b, a % b);
@@ -80,9 +81,10 @@ internal sealed class StyleTts2Losses<T>
         foreach (var (fft, hop, window) in new[] { (1024, 120, 600), (2048, 240, 1200), (512, 50, 240) })
         {
             var basis = MelFilterbanks.Htk(sampleRate, fft, 128, 0.0, Math.Floor(sampleRate / 2.0));
-            var mel = new Tensor<T>(new[] { 128, fft / 2 + 1 });
-            for (int m = 0; m < 128; m++)
-                for (int k = 0; k < fft / 2 + 1; k++) mel[m, k] = NumOps.FromDouble(basis[m, k]);
+            // The filterbank is [128, fft / 2 + 1], row-major like the tensor.
+            var flat = new double[128 * (fft / 2 + 1)];
+            Buffer.BlockCopy(basis, 0, flat, 0, flat.Length * sizeof(double));
+            var mel = new Tensor<T>(ConversionsHelper.FromDoubles<T>(flat), new[] { 128, fft / 2 + 1 });
             _resolutions.Add((new CenteredComplexStft<T>(engine, fft, hop, window), mel));
         }
         _resample = new TorchaudioResample<T>(engine, sampleRate, slmSampleRate);
@@ -134,31 +136,38 @@ internal sealed class StyleTts2Losses<T>
     private Tensor<T> Tpr(List<Tensor<T>> real, List<Tensor<T>> generated)
     {
         var terms = new List<Tensor<T>>();
-        for (int d = 0; d < real.Count; d++)
-        {
-            int n = real[d].Length;
-            var diff = _engine.Reshape(_engine.TensorSubtract(real[d], generated[d]), new[] { n });
-            var order = Enumerable.Range(0, n).OrderBy(i => NumOps.ToDouble(diff[i])).ThenBy(i => i).ToArray();
-            var median = _engine.TensorSlice(diff, new[] { order[(n - 1) / 2] }, new[] { 1 });
-            double m = NumOps.ToDouble(median[0]);
-            var mask = new Tensor<T>(new[] { n });
-            int count = 0;
-            for (int i = 0; i < n; i++)
-                if (NumOps.ToDouble(real[d][i]) < NumOps.ToDouble(generated[d][i]) + m)
-                {
-                    mask[i] = NumOps.One;
-                    count++;
-                }
-            var centered = _engine.TensorSubtract(diff, _engine.TensorTile(median, new[] { n }));
-            // The mean over an empty selection is NaN in the reference; it never selects nothing when m is a median of
-            // distinct values, and the term is then τ − relu(τ − NaN).
-            var relative = _engine.TensorMultiplyScalar(Sum(_engine.TensorMultiply(_engine.TensorMultiply(centered, centered), mask)),
-                NumOps.FromDouble(count == 0 ? double.NaN : 1.0 / count));
-            var tau = new Tensor<T>(new[] { 1 });
-            tau[0] = NumOps.FromDouble(TprTau);
-            terms.Add(_engine.TensorSubtract(tau, _engine.ReLU(_engine.TensorSubtract(tau, relative))));
-        }
+        for (int d = 0; d < real.Count; d++) terms.Add(TprTerm(real[d], generated[d]));
         return AddAll(terms);
+    }
+
+    // One discriminator's TPR term.
+    private Tensor<T> TprTerm(Tensor<T> real, Tensor<T> generated)
+    {
+        int n = real.Length;
+        var diff = _engine.Reshape(_engine.TensorSubtract(real, generated), new[] { n });
+        var diffValues = ConversionsHelper.ToDoubles<T>(diff.ToArray());
+        var order = Enumerable.Range(0, n).OrderBy(i => diffValues[i]).ThenBy(i => i).ToArray();
+        var median = _engine.TensorSlice(diff, new[] { order[(n - 1) / 2] }, new[] { 1 });
+        double m = ConversionsHelper.ToDoubles<T>(median.ToArray())[0];
+        var realValues = ConversionsHelper.ToDoubles<T>(real.ToArray());
+        var generatedValues = ConversionsHelper.ToDoubles<T>(generated.ToArray());
+        var maskValues = new T[n];
+        T one = NumOps.One;
+        int count = 0;
+        for (int i = 0; i < n; i++)
+            if (realValues[i] < generatedValues[i] + m)
+            {
+                maskValues[i] = one;
+                count++;
+            }
+        var mask = new Tensor<T>(maskValues, new[] { n });
+        var centered = _engine.TensorSubtract(diff, _engine.TensorTile(median, new[] { n }));
+        // The mean over an empty selection is NaN in the reference; it never selects nothing when m is a median of
+        // distinct values, and the term is then τ − relu(τ − NaN).
+        var relative = _engine.TensorMultiplyScalar(Sum(_engine.TensorMultiply(_engine.TensorMultiply(centered, centered), mask)),
+            NumOps.FromDouble(count == 0 ? double.NaN : 1.0 / count));
+        var tau = new Tensor<T>(new[] { NumOps.FromDouble(TprTau) }, new[] { 1 });
+        return _engine.TensorSubtract(tau, _engine.ReLU(_engine.TensorSubtract(tau, relative)));
     }
 
     /// <summary>The generator's adversarial objective against the wave discriminators (the reference's
@@ -245,25 +254,30 @@ internal sealed class StyleTts2Losses<T>
     {
         int length = logits.Shape[0], bins = logits.Shape[1];
         var durations = _engine.ReduceSum(_engine.Sigmoid(logits), new[] { 1 }, keepDims: true);                          // [L, 1]
-        var lower = new Tensor<T>(new[] { length, length });
-        for (int i = 0; i < length; i++)
-            for (int j = 0; j <= i; j++) lower[i, j] = NumOps.One;
+        var lowerValues = new T[length * length];
+        T one = NumOps.One;
+        for (int i = 0; i < length; i++) lowerValues.AsSpan(i * length, i + 1).Fill(one);
+        var lower = new Tensor<T>(lowerValues, new[] { length, length });
         var centres = _engine.TensorSubtract(_engine.TensorMatMul(lower, durations), _engine.TensorMultiplyScalar(durations, NumOps.FromDouble(0.5)));            // [L, 1]
-        var offsets = new Tensor<T>(new[] { length, frames });
-        for (int i = 0; i < length; i++)
-            for (int t = 0; t < frames; t++) offsets[i, t] = NumOps.FromDouble(t - frames);
+        var offsetRow = new double[frames];
+        for (int t = 0; t < frames; t++) offsetRow[t] = t - frames;
+        var offsetValues = ConversionsHelper.FromDoubles<T>(offsetRow);
+        var offsetTable = new T[length * frames];
+        for (int i = 0; i < length; i++) offsetValues.CopyTo(offsetTable, i * frames);
+        var offsets = new Tensor<T>(offsetTable, new[] { length, frames });
         var distance = _engine.TensorAdd(offsets, _engine.TensorTile(centres, new[] { 1, frames }));                    // t − (l − c)
         var kernel = _engine.TensorExp(_engine.TensorMultiplyScalar(_engine.TensorMultiply(distance, distance), NumOps.FromDouble(-0.5 / (sigma * sigma))));      // h [L, l]
         // conv1d(logits, h, padding l − 1, groups L)[..., :l]: out[i, j] = Σ_{n ≤ j} logits[i, n] · h[i, l − 1 − j + n].
         var index = new int[frames * bins];
-        var mask = new Tensor<T>(new[] { 1, frames, bins });
+        var maskValues = new T[frames * bins];
         for (int j = 0; j < frames; j++)
             for (int n = 0; n < bins; n++)
             {
                 bool inside = n <= j;
                 index[j * bins + n] = inside ? frames - 1 - j + n : 0;
-                if (inside) mask[0, j, n] = NumOps.One;
+                if (inside) maskValues[j * bins + n] = one;
             }
+        var mask = new Tensor<T>(maskValues, new[] { 1, frames, bins });
         var gathered = _engine.Reshape(_engine.TensorGather(kernel, new Tensor<int>(new[] { index.Length }, new Vector<int>(index)), axis: 1),
             new[] { length, frames, bins });
         var weights = _engine.TensorMultiply(gathered, _engine.TensorTile(mask, new[] { length, 1, 1 }));

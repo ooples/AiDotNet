@@ -289,9 +289,9 @@ internal static class YaaptPitchTracker
 
     private static double[] Magnitude(double[] frame, int nfft)
     {
-        var input = new Vector<double>(nfft);
-        for (int i = 0; i < Math.Min(frame.Length, nfft); i++) input[i] = frame[i];
-        var spectrum = new FastFourierTransform<double>().Forward(input);
+        var padded = new double[nfft];
+        Array.Copy(frame, padded, Math.Min(frame.Length, nfft));
+        var spectrum = new FastFourierTransform<double>().Forward(Vector<double>.Wrap(padded)).ToArray();
         var result = new double[nfft / 2 + 1];
         for (int k = 0; k < result.Length; k++)
         {

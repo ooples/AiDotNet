@@ -72,7 +72,7 @@ public partial class Zonos<T>
         Validation.Guard.NotNull(sample);
         var ids = sample.Text is not null
             ? ZonosPrefixConditioner<T>.PhonemeIds(Phonemes(sample.Text, _options.Language))
-            : sample.Tokens.ToArray().Select(v => (int)Math.Round(Ops.ToDouble(v))).ToArray();
+            : ConversionsHelper.ToDoubles<T>(sample.Tokens.ToArray()).Select(v => (int)Math.Round(v)).ToArray();
         if (ids.Length == 0) throw new ArgumentException("The sample has no text.", nameof(sample));
         var inputs = new Dictionary<string, object>(StringComparer.Ordinal) { ["espeak"] = ids };
         if (sample.SpeakerReference is not null && _speakerEncoder is not null)
