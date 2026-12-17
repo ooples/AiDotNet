@@ -91,8 +91,9 @@ internal sealed class ParallelWaveGanGenerator<T>
         foreach (var (s, smooth) in _upsample)
         {
             int t = x.Shape[2];
-            var index = new Tensor<int>(new[] { t * s });
-            for (int i = 0; i < index.Length; i++) index[i] = i / s;
+            var sources = new int[t * s];
+            for (int i = 0; i < sources.Length; i++) sources[i] = i / s;
+            var index = new Tensor<int>(sources, new[] { sources.Length });
             var stretched = _engine.TensorIndexSelect(_engine.TensorTranspose(_engine.Reshape(x, new[] { c, t })), index, 0);   // [t·s, c]
             // Each mel band is smoothed by the same single-channel kernel: bands become the batch.
             var bands = _engine.Reshape(_engine.TensorTranspose(stretched), new[] { c, 1, t * s });
@@ -105,8 +106,9 @@ internal sealed class ParallelWaveGanGenerator<T>
     {
         if (pad == 0) return x;
         int c = x.Shape[1], t = x.Shape[2];
-        var index = new Tensor<int>(new[] { t + 2 * pad });
-        for (int i = 0; i < index.Length; i++) index[i] = Math.Min(Math.Max(i - pad, 0), t - 1);
+        var positions = new int[t + 2 * pad];
+        for (int i = 0; i < positions.Length; i++) positions[i] = Math.Min(Math.Max(i - pad, 0), t - 1);
+        var index = new Tensor<int>(positions, new[] { positions.Length });
         var rows = _engine.TensorIndexSelect(_engine.TensorTranspose(_engine.Reshape(x, new[] { c, t })), index, 0);
         return _engine.Reshape(_engine.TensorTranspose(rows), new[] { 1, c, t + 2 * pad });
     }

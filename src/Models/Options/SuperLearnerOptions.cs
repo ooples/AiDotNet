@@ -62,15 +62,25 @@ public class SuperLearnerOptions
     /// </summary>
     /// <value>Default is false.</value>
     /// <remarks>
-    /// When true, the meta-learner sees both base model predictions AND original features.
-    /// This can improve performance but increases complexity.
+    /// When true, the meta-learner is fitted on the out-of-fold base-model predictions followed by the original
+    /// features, as scikit-learn's StackingRegressor with passthrough=True, and predicts from the same columns. It needs
+    /// a meta-learner with a free coefficient per column (<see cref="SuperLearnerMetaLearner.Ridge"/>,
+    /// <see cref="SuperLearnerMetaLearner.LinearRegression"/> or <see cref="SuperLearnerMetaLearner.Lasso"/>); the
+    /// convex and averaging meta-learners combine base models with weights that sum to one, and training with them
+    /// throws.
     /// </remarks>
     public bool IncludeOriginalFeatures { get; set; } = false;
 
     /// <summary>
-    /// Gets or sets whether to use stratified cross-validation (for classification).
+    /// Gets or sets whether the cross-validation folds are stratified on binned targets.
     /// </summary>
     /// <value>Default is true.</value>
+    /// <remarks>
+    /// When true, the samples are ordered by target and cut into consecutive bins of <see cref="NumFolds"/> samples,
+    /// and each bin deals one sample to every fold in random order (scikit-learn's StratifiedKFold over the bin labels),
+    /// so every fold covers the whole range of the target, and a target of class labels is split in proportion. When
+    /// false, the samples are shuffled and dealt round-robin.
+    /// </remarks>
     public bool UseStratifiedFolds { get; set; } = true;
 
     /// <summary>

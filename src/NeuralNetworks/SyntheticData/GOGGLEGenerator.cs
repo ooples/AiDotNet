@@ -771,12 +771,11 @@ public partial class GOGGLEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         EnsureSizedForInput(input);
         if (_meanHead is null) return input;
 
-        var row = TensorToVector(input, _dataWidth);
-        var gnnOut = GNNEncoderForward(row);
-        var meanTensor = _meanHead.Forward(VectorToTensor(gnnOut));
-        var mean = TensorToVector(meanTensor, _options.LatentDimension);
-        var decoded = DecoderForward(mean);
-        return VectorToTensor(decoded);
+        // [batch, width] in, [batch, width] out: each row is encoded to its posterior mean and decoded on its own
+        // (x + x Aᵀ message passing is row-wise, as in the training encoder).
+        var rows = SyntheticTensorOps<T>.AsRows(input, _dataWidth);
+        var (mean, _) = EncoderForwardTape(rows);
+        return SyntheticTensorOps<T>.RestoreRows(DecoderForwardTape(mean), input);
     }
 
     /// <summary>
@@ -874,8 +873,8 @@ public partial class GOGGLEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     /// </summary>
     private void EnsureSizedForInput(Tensor<T> input)
     {
-        int width = input.Length;
-        if (input.Rank == 2) width = input.Shape[input.Shape.Length - 1];
+        // Sized from the feature (last) axis: a [batch, width] input is batch rows of width features.
+        int width = SyntheticTensorOps<T>.FeatureCount(input);
         if (!IsFitted && (_dataWidth != width || _adjacency is null || _meanHead is null))
         {
             _dataWidth = width;

@@ -72,7 +72,7 @@ internal sealed class MaskGctTransformer<T>
         {
             var layer = Own(new DenseLayer<T>(outputs, (IActivationFunction<T>)new IdentityActivation<T>()));
             var w = TorchParameters.Gaussian<T>(initialization, inputs * outputs, weightStd);
-            TorchParameters.Linear(_engine, layer, inputs, outputs, w.Select(v => NumOps.ToDouble(v)).ToArray(), Enumerable.Repeat(bias, outputs).ToArray());
+            TorchParameters.Linear(_engine, layer, inputs, outputs, ConversionsHelper.ToDoubles<T>(w.ToArray()), Enumerable.Repeat(bias, outputs).ToArray());
             return layer;
         }
         // LlamaAdaptiveRMSNorm: to_weight zero-initialized with a bias of ones, so it starts as a plain RMSNorm.
@@ -100,14 +100,14 @@ internal sealed class MaskGctTransformer<T>
     {
         int half = _c.Hidden / 2;
         double scale = Math.Log(10000) / (half - 1);
-        var e = new Tensor<T>(new[] { 1, _c.Hidden });
+        var values = new double[_c.Hidden];
         for (int i = 0; i < half; i++)
         {
             double a = t * Math.Exp(-scale * i);
-            e[0, i] = NumOps.FromDouble(Math.Sin(a));
-            e[0, half + i] = NumOps.FromDouble(Math.Cos(a));
+            values[i] = Math.Sin(a);
+            values[half + i] = Math.Cos(a);
         }
-        return Mlp(StepMlp, e);
+        return Mlp(StepMlp, new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), new[] { 1, _c.Hidden }));
     }
 
     // LlamaAdaptiveRMSNorm: x / sqrt(mean(x²) + ε) scaled by to_weight(step).
@@ -174,23 +174,26 @@ internal sealed class MaskGctTransformer<T>
         int l = x.Shape[0], hd = _c.Hidden / _c.Heads, half = hd / 2;
         if (keyMask is not null && keyMask.Length != l) throw new ArgumentException($"The key mask covers {keyMask.Length} positions; the sequence has {l}.", nameof(keyMask));
         var step = Step(t);
-        var cos = new Tensor<T>(new[] { 1, l, hd });
-        var sin = new Tensor<T>(new[] { 1, l, hd });
+        var cosValues = new double[l * hd];
+        var sinValues = new double[l * hd];
         for (int j = 0; j < l; j++)
             for (int k = 0; k < half; k++)
             {
                 double angle = j / Math.Pow(_c.RopeTheta, 2.0 * k / hd);
-                cos[0, j, k] = cos[0, j, k + half] = NumOps.FromDouble(Math.Cos(angle));
-                sin[0, j, k] = sin[0, j, k + half] = NumOps.FromDouble(Math.Sin(angle));
+                cosValues[j * hd + k] = cosValues[j * hd + k + half] = Math.Cos(angle);
+                sinValues[j * hd + k] = sinValues[j * hd + k + half] = Math.Sin(angle);
             }
+        var cos = new Tensor<T>(ConversionsHelper.FromDoubles<T>(cosValues), new[] { 1, l, hd });
+        var sin = new Tensor<T>(ConversionsHelper.FromDoubles<T>(sinValues), new[] { 1, l, hd });
         Tensor<T>? bias = null;
         if (keyMask is not null && keyMask.Any(m => !m))
         {
-            bias = new Tensor<T>(new[] { 1, l, l });
+            var biasValues = new T[l * l];
             var blocked = NumOps.FromDouble(typeof(T) == typeof(float) ? float.MinValue : double.MinValue);
             for (int q = 0; q < l; q++)
                 for (int k = 0; k < l; k++)
-                    if (!keyMask[k]) bias[0, q, k] = blocked;
+                    if (!keyMask[k]) biasValues[q * l + k] = blocked;
+            bias = new Tensor<T>(biasValues, new[] { 1, l, l });
         }
         foreach (var layer in Layers) x = Run(layer, x, step, cos, sin, bias);
         var hidden = Norm(FinalNorm, x, step);

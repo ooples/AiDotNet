@@ -99,8 +99,8 @@ public partial class NEAT<T> : VectorModelLayoutBase<T>
     private readonly int _populationSize;
 
     /// <summary>
-    /// Per-instance deterministic RNG for the evolutionary search. Seeded from the architecture's
-    /// RandomSeed when present; otherwise the shared thread-safe RNG.
+    /// Per-instance deterministic RNG for the evolutionary search. Seeded from <c>NEATOptions.Seed</c>, else the
+    /// architecture's RandomSeed, when present; otherwise the shared thread-safe RNG.
     /// </summary>
     private readonly Random _rng;
 
@@ -187,8 +187,10 @@ public partial class NEAT<T> : VectorModelLayoutBase<T>
         Options = _options;
         _populationSize = populationSize;
         _populationBestFitness = NumOps.Zero;
-        _rng = Architecture.RandomSeed.HasValue
-            ? RandomHelper.CreateSeededRandom(Architecture.RandomSeed.Value)
+        // NEATOptions.Seed first, then the architecture's RandomSeed, so a seeded search is reproducible.
+        int? seed = options.Seed ?? Architecture.RandomSeed;
+        _rng = seed.HasValue
+            ? RandomHelper.CreateSeededRandom(seed.Value)
             : RandomHelper.ThreadSafeRandom;
         _nextNodeId = BiasNodeId + 1;
         _population = InitializePopulation();

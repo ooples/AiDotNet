@@ -7636,9 +7636,15 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         var onnxConfig = new ExportConfiguration
         {
             ModelName = exportConfig.ModelName,
+            ModelVersion = exportConfig.ModelVersion,
+            ModelDescription = exportConfig.ModelDescription,
+            IncludeMetadata = exportConfig.IncludeMetadata,
             TargetPlatform = exportConfig.TargetPlatform,
             OptimizeModel = exportConfig.OptimizeModel,
-            BatchSize = exportConfig.BatchSize
+            BatchSize = exportConfig.BatchSize,
+            ModelCard = exportConfig.IncludeMetadata
+                ? AiDotNet.Helpers.ModelFileMetadata.FromExportConfig(exportConfig, typeof(T))
+                : null
         };
 
         onnxConfig.SelectedFeatureIndices = ModelLevelExportFeatureSelection();

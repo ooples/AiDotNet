@@ -390,6 +390,23 @@ public partial class DifferentiableNeuralComputer<T> : SequenceModelLayoutBase<T
     private Tensor<T>? _controllerCell;
 
     /// <summary>
+    /// True while a multi-step training sequence runs: the carried state (controller hidden and cell, memory, read
+    /// vectors) then stays on the tape across the sequence's timesteps, so a loss on a later output backpropagates
+    /// through time to earlier steps (Graves et al. 2016 train the DNC by BPTT over each sequence). Between
+    /// independent sequences the state is reset, which is where the graph is cut.
+    /// </summary>
+    [Scratch]
+    private bool _connectSequenceState;
+
+    /// <summary>The tape-connected memory M_t carried to the next step of a training sequence.</summary>
+    [Scratch]
+    private Tensor<T>? _carriedMemory;
+
+    /// <summary>The tape-connected read vectors [1, R*W] carried to the next step of a training sequence.</summary>
+    [Scratch]
+    private Tensor<T>? _carriedReadVectors;
+
+    /// <summary>
     /// Whether InitializeLayers built the DEFAULT recurrent controller, and therefore whether the
     /// first layer's output is this model's LSTM gate block.
     /// </summary>
@@ -910,23 +927,119 @@ public partial class DifferentiableNeuralComputer<T> : SequenceModelLayoutBase<T
     /// allowing it to build up knowledge over a sequence of inputs.
     /// </para>
     /// </remarks>
-    protected override Tensor<T> PredictCore(Tensor<T> input)
-    {
+    protected override Tensor<T> PredictCore(Tensor<T> input) => ForwardBatched(input, isTraining: false);
 
+    /// <summary>
+    /// Runs the DNC over every example of <paramref name="input"/>. The external memory, its bookkeeping and the
+    /// controller state are one sequence's state, so each example gets its own fresh state (Graves et al. 2016 and
+    /// the DeepMind reference build the initial state per batch element) instead of a batch being flattened into one
+    /// wide example:
+    /// <list type="bullet">
+    /// <item>one example (<c>[features]</c>, <c>[1, features]</c>): output <c>[1, outputSize]</c>;</item>
+    /// <item><c>[batch, features]</c>: <c>batch</c> independent one-step sequences, output <c>[batch, outputSize]</c>;</item>
+    /// <item><c>[batch, steps, features]</c>: <c>batch</c> sequences whose memory is carried across their steps,
+    /// output <c>[batch, steps, outputSize]</c>.</item>
+    /// </list>
+    /// The per-example width must equal the architecture's declared input size.
+    /// </summary>
+    private Tensor<T> ForwardBatched(Tensor<T> input, bool isTraining)
+    {
+        int expectedWidth = Architecture.CalculatedInputSize;
+        // The single-example shortcut covers [features] and [1, features] only: an explicit sequence tensor such as
+        // [1, 1, features] takes the batched path below, which restores its [batch, steps, outputSize] shape.
+        if (expectedWidth <= 0 || _suppressMemoryReset || (input.Length == expectedWidth && input.Rank <= 2))
+        {
+            // A single example, or one timestep of a sequence ProcessSequence is carrying.
+            if (expectedWidth > 0 && input.Length != expectedWidth)
+                throw new ArgumentException(
+                    $"DifferentiableNeuralComputer expects {expectedWidth} input features per timestep; got {input.Length}.",
+                    nameof(input));
+            return RunSequenceStep(input, isTraining, resetState: !_suppressMemoryReset);
+        }
+
+        // The trailing axes that hold one example's features; the leading axes index examples (and steps).
+        int exampleAxes = 0;
+        long trailing = 1;
+        // At least one trailing axis is always the feature axis: with one feature per timestep the product already
+        // equals the width before any axis is taken, which left [batch, steps, 1] with three leading axes.
+        for (int axis = input.Rank - 1; axis >= 0 && (exampleAxes == 0 || trailing < expectedWidth); axis--)
+        {
+            trailing *= input.Shape[axis];
+            exampleAxes++;
+        }
+
+        int leadingAxes = input.Rank - exampleAxes;
+        if (trailing != expectedWidth || leadingAxes < 1 || leadingAxes > 2)
+            throw new ArgumentException(
+                $"DifferentiableNeuralComputer expects input [features], [batch, features] or [batch, steps, features] "
+                + $"with {expectedWidth} features per timestep; got shape [{string.Join(", ", input._shape)}].",
+                nameof(input));
+
+        int batchSize = input.Shape[0];
+        int steps = leadingAxes == 2 ? input.Shape[1] : 1;
+        var shaped = Engine.Reshape(input, [batchSize, steps, expectedWidth]);
+
+        var sequenceOutputs = new Tensor<T>[batchSize];
+        bool previousSuppress = _suppressMemoryReset;
+        try
+        {
+            for (int b = 0; b < batchSize; b++)
+            {
+                // Fresh memory and controller state for each sequence, carried across its own steps only.
+                ResetMemoryState();
+                if (!isTraining)
+                {
+                    foreach (var layer in Layers)
+                        layer.ResetState();
+                }
+
+                _suppressMemoryReset = true;
+                _connectSequenceState = isTraining && steps > 1;
+
+                var stepOutputs = new Tensor<T>[steps];
+                for (int t = 0; t < steps; t++)
+                {
+                    var step = Engine.Reshape(
+                        Engine.TensorSlice(shaped, [b, t, 0], [1, 1, expectedWidth]), [1, expectedWidth]);
+                    stepOutputs[t] = RunSequenceStep(step, isTraining, resetState: false);
+                }
+
+                _suppressMemoryReset = previousSuppress;
+                _connectSequenceState = false;
+                var sequence = steps == 1 ? stepOutputs[0] : Engine.TensorConcatenate(stepOutputs, axis: 0);
+                sequenceOutputs[b] = leadingAxes == 2
+                    ? Engine.Reshape(sequence, [1, steps, sequence.Shape[sequence.Rank - 1]])
+                    : sequence;
+            }
+        }
+        finally
+        {
+            _suppressMemoryReset = previousSuppress;
+            _connectSequenceState = false;
+            _carriedMemory = null;
+            _carriedReadVectors = null;
+        }
+
+        return batchSize == 1 ? sequenceOutputs[0] : Engine.TensorConcatenate(sequenceOutputs, axis: 0);
+    }
+
+    /// <summary>One DNC timestep on a single example, optionally from a fresh memory and controller state.</summary>
+    private Tensor<T> RunSequenceStep(Tensor<T> input, bool isTraining, bool resetState)
+    {
         // Reset memory and layer state for deterministic inference -- UNLESS a sequence is being
         // carried. ProcessSequence suppresses the reset precisely so memory, the temporal links and
         // the controller's recurrence evolve across its timesteps, and it drives those timesteps
         // through Predict; resetting unconditionally here undid that suppression on every step, so
         // the controller saw a zero hidden state throughout and the allocation and link mechanisms
         // never left their initial state.
-        if (!_suppressMemoryReset)
+        if (resetState && !isTraining)
         {
             ResetMemoryState();
             foreach (var layer in Layers)
                 layer.ResetState();
         }
 
-        return ProcessInput(input, false);
+        return ProcessInput(input, isTraining);
     }
 
     /// <summary>
@@ -980,7 +1093,7 @@ public partial class DifferentiableNeuralComputer<T> : SequenceModelLayoutBase<T
     /// </remarks>
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
     {
-        return ProcessInput(input, true);
+        return ForwardBatched(input, isTraining: true);
     }
 
     /// <inheritdoc/>
@@ -1174,7 +1287,9 @@ public partial class DifferentiableNeuralComputer<T> : SequenceModelLayoutBase<T
         int modesBase = readOff + r * (w + 1);
 
         // Carried memory state M_{t-1} as a tape leaf (detached values from the previous step / reset).
-        Tensor<T> memory = MemoryToLeaf();                                            // [N,W]
+        Tensor<T> memory = _connectSequenceState && _carriedMemory is not null
+            ? _carriedMemory                                                          // BPTT within a training sequence
+            : MemoryToLeaf();                                                         // [N,W]
 
         // ---- write addressing: usage → allocation (detached bookkeeping, Graves §2.1.1–2.1.2) ----
         // Retention ψ_t = ∏_i (1 − f^i_t w^{r,i}_{t-1});  u_t = (u_{t-1} + w^w_{t-1} − u_{t-1}∘w^w_{t-1}) ∘ ψ_t.
@@ -1277,7 +1392,14 @@ public partial class DifferentiableNeuralComputer<T> : SequenceModelLayoutBase<T
         MirrorMemoryState(memoryAfter, usage, wwNew, precNew, linkNew, readWeightVals);
         UpdateReadVectorState(readVecs);
 
-        return r == 1 ? readVecs[0] : Engine.TensorConcatenate(readVecs.ToArray(), axis: 1); // [1, R*W]
+        var readVectors = r == 1 ? readVecs[0] : Engine.TensorConcatenate(readVecs.ToArray(), axis: 1); // [1, R*W]
+        if (_connectSequenceState)
+        {
+            _carriedMemory = memoryAfter;
+            _carriedReadVectors = readVectors;
+        }
+
+        return readVectors;
     }
 
     /// <summary>
@@ -1468,7 +1590,13 @@ public partial class DifferentiableNeuralComputer<T> : SequenceModelLayoutBase<T
         // the previous step's graph alive through this concat, so a sequence would accumulate one
         // graph per timestep and backpropagate through all of them while the cell half stopped at
         // one step -- neither truncated recurrence nor full BPTT, and unbounded in memory.
-        var previousHidden = Engine.StopGradient(_controllerHidden ?? ZeroControllerState());
+        // Within a multi-step training sequence both halves stay attached instead (full BPTT over the sequence).
+        var carriedHidden = _controllerHidden ?? ZeroControllerState();
+        var previousHidden = _connectSequenceState ? carriedHidden : Engine.StopGradient(carriedHidden);
+        if (_connectSequenceState && _carriedReadVectors is not null && _carriedReadVectors.Length == readVecLen)
+        {
+            readVecTensor = Engine.Reshape(_carriedReadVectors, [1, readVecLen]);
+        }
 
         return Engine.TensorConcatenate(new[] { inputFlat, readVecTensor, previousHidden }, axis: 1);
     }
@@ -1538,7 +1666,8 @@ public partial class DifferentiableNeuralComputer<T> : SequenceModelLayoutBase<T
     /// </remarks>
     private Tensor<T> ApplyControllerCell(Tensor<T> gates)
     {
-        Tensor<T> previousCell = Engine.StopGradient(_controllerCell ?? ZeroControllerState());
+        var carriedCell = _controllerCell ?? ZeroControllerState();
+        Tensor<T> previousCell = _connectSequenceState ? carriedCell : Engine.StopGradient(carriedCell);
         Tensor<T> hidden = LstmGateDispatch<T>.Forward(Engine, gates, previousCell, out var cell);
 
         _controllerCell = cell;
@@ -1699,6 +1828,8 @@ public partial class DifferentiableNeuralComputer<T> : SequenceModelLayoutBase<T
 
         // Reset read vectors
         _readVectors.Clear();
+        _carriedMemory = null;
+        _carriedReadVectors = null;
     }
 
     /// <summary>

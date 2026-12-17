@@ -93,14 +93,15 @@ internal sealed class MegaTts3Duration<T>
     public Tensor<T> EncodeLinguistic(IReadOnlyList<int> phones, IReadOnlyList<int> tones)
     {
         int l = phones.Count, h = Configuration.EncoderWidth;
-        var toneIds = new Tensor<T>(new[] { l });
-        var positions = new Tensor<T>(new[] { 1, l, h });
+        var toneValues = new double[l];
+        var positionValues = new double[l * h];
         for (int j = 0; j < l; j++)
         {
-            toneIds[j] = NumOps.FromDouble(tones[j]);
-            var e = MegaTts3Ops.Sinusoid(j, h);
-            for (int d = 0; d < h; d++) positions[0, j, d] = NumOps.FromDouble(e[d]);
+            toneValues[j] = tones[j];
+            Array.Copy(MegaTts3Ops.Sinusoid(j, h), 0, positionValues, j * h, h);
         }
+        var toneIds = new Tensor<T>(ConversionsHelper.FromDoubles<T>(toneValues), new[] { l });
+        var positions = new Tensor<T>(ConversionsHelper.FromDoubles<T>(positionValues), new[] { 1, l, h });
         var other = _engine.TensorAdd(_engine.Reshape(ToneEmbedding.Forward(toneIds), new[] { 1, l, h }), positions);
         var row = new int[1, l];
         for (int j = 0; j < l; j++) row[0, j] = phones[j];
@@ -117,15 +118,17 @@ internal sealed class MegaTts3Duration<T>
     private Tensor<T> Rotate(Tensor<T> x, IReadOnlyList<int> positions)
     {
         int heads = x.Shape[0], l = x.Shape[1], hd = x.Shape[2], half = hd / 2;
-        var cos = new Tensor<T>(new[] { 1, l, hd });
-        var sin = new Tensor<T>(new[] { 1, l, hd });
+        var cosValues = new double[l * hd];
+        var sinValues = new double[l * hd];
         for (int j = 0; j < l; j++)
             for (int k = 0; k < half; k++)
             {
                 double angle = positions[j] * Math.Pow(10000.0, -2.0 * k / hd);
-                cos[0, j, k] = cos[0, j, k + half] = NumOps.FromDouble(Math.Cos(angle));
-                sin[0, j, k] = sin[0, j, k + half] = NumOps.FromDouble(Math.Sin(angle));
+                cosValues[j * hd + k] = cosValues[j * hd + k + half] = Math.Cos(angle);
+                sinValues[j * hd + k] = sinValues[j * hd + k + half] = Math.Sin(angle);
             }
+        var cos = new Tensor<T>(ConversionsHelper.FromDoubles<T>(cosValues), new[] { 1, l, hd });
+        var sin = new Tensor<T>(ConversionsHelper.FromDoubles<T>(sinValues), new[] { 1, l, hd });
         var first = _engine.TensorSlice(x, new[] { 0, 0, 0 }, new[] { heads, l, half });
         var second = _engine.TensorSlice(x, new[] { 0, 0, half }, new[] { heads, l, half });
         var rotated = _engine.TensorConcatenate(new[] { _engine.TensorNegate(second), first }, 2);
@@ -167,9 +170,11 @@ internal sealed class MegaTts3Duration<T>
             var scores = _engine.BatchMatMul(q, _engine.TensorPermute(Rotate(k, keyPositions), new[] { 0, 2, 1 }));       // [heads, L, keys]
             if (cache is null)
             {
-                var mask = new Tensor<T>(new[] { 1, l, keys });
+                var maskValues = new T[l * keys];
+                var blocked = NumOps.FromDouble(-1e8);
                 for (int a = 0; a < l; a++)
-                    for (int b = a + 1; b < keys; b++) mask[0, a, b] = NumOps.FromDouble(-1e8);
+                    if (a + 1 < keys) maskValues.AsSpan(a * keys + a + 1, keys - a - 1).Fill(blocked);
+                var mask = new Tensor<T>(maskValues, new[] { 1, l, keys });
                 scores = _engine.TensorAdd(scores, _engine.TensorBroadcastTo(mask, new[] { heads, l, keys }));
             }
             var context = _engine.BatchMatMul(_engine.Softmax(scores, axis: 2), v);                                        // [heads, L, hd]

@@ -1216,9 +1216,7 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
     protected T GuardPrediction(T value, double maxAbsValue = -1)
     {
         // Priority chain: explicit parameter > user option > auto-scaled > 1e15 fallback
-        double threshold = maxAbsValue > 0
-            ? maxAbsValue
-            : Options.MaxPredictionAbsValue ?? _autoGuardThreshold;
+        double threshold = GuardThreshold(maxAbsValue);
 
         var d = NumOps.ToDouble(value);
         if (double.IsNaN(d) || double.IsInfinity(d) || Math.Abs(d) > threshold)
@@ -1231,15 +1229,25 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
     }
 
     /// <summary>
+    /// Set when this model is a component whose output is combined with other terms before the user-facing cap is
+    /// applied (TimeSeriesRegression's error model): the component then keeps only its numerical guard, since capping
+    /// it to <see cref="TimeSeriesRegressionOptions{T}.MaxPredictionAbsValue"/> first could change the sign of the sum.
+    /// </summary>
+    internal bool IsCombinedComponent { get; set; }
+
+    private double GuardThreshold(double maxAbsValue)
+        => maxAbsValue > 0
+            ? maxAbsValue
+            : (IsCombinedComponent ? null : Options.MaxPredictionAbsValue) ?? _autoGuardThreshold;
+
+    /// <summary>
     /// <see cref="GuardPrediction"/> applied to every element of <paramref name="values"/> as whole-tensor ops:
     /// NaN becomes zero and anything beyond the threshold, infinities included, is clamped to it.
     /// </summary>
     /// <returns>The guarded values, flattened in row-major order.</returns>
     protected Vector<T> GuardPredictions(Tensor<T> values, double maxAbsValue = -1)
     {
-        double threshold = maxAbsValue > 0
-            ? maxAbsValue
-            : Options.MaxPredictionAbsValue ?? _autoGuardThreshold;
+        double threshold = GuardThreshold(maxAbsValue);
         var finite = AiDotNet.Helpers.NanToNumHelper.Apply(Engine, values, 0.0, threshold, -threshold);
         return Engine.TensorClamp(finite, NumOps.FromDouble(-threshold), NumOps.FromDouble(threshold)).ToVector();
     }

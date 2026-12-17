@@ -66,8 +66,9 @@ internal sealed class SpeechT5Core<T>
     public Tensor<T> DecoderInputs(Tensor<T> mel)
     {
         int r = Configuration.ReductionFactor, steps = mel.Shape[0] / r, mels = Configuration.MelChannels;
-        var rows = new Tensor<int>(new[] { Math.Max(steps - 1, 0) });
-        for (int i = 0; i < steps - 1; i++) rows[i] = i * r + r - 1;
+        var rowValues = new int[Math.Max(steps - 1, 0)];
+        for (int i = 0; i < steps - 1; i++) rowValues[i] = i * r + r - 1;
+        var rows = new Tensor<int>(rowValues, new[] { rowValues.Length });
         var zero = new Tensor<T>(new[] { 1, mels });
         return steps <= 1 ? zero : _engine.TensorConcatenate(new[] { zero, _engine.TensorIndexSelect(mel, rows, 0) }, 0);
     }
@@ -108,9 +109,10 @@ internal sealed class SpeechT5Core<T>
             outputs.Add(emitted);
             bool stop = false;
             double sum = 0;
+            var logitValues = ConversionsHelper.ToDoubles<T>(logits.ToArray());
             for (int i = 0; i < c.ReductionFactor; i++)
             {
-                double p = 1.0 / (1.0 + Math.Exp(-NumOps.ToDouble(logits[i])));
+                double p = 1.0 / (1.0 + Math.Exp(-logitValues[i]));
                 probabilities.Add(p);
                 sum += p;
                 stop |= p >= threshold;
@@ -149,13 +151,15 @@ internal sealed class SpeechT5Core<T>
         var loss = _engine.TensorAdd(l1, _engine.TensorMultiplyScalar(_engine.ReduceSum(bce, null, false), NumOps.FromDouble(1.0 / olen)));
         if (guidedHeads <= 0) return loss;
         int steps = frames / c.ReductionFactor;
-        var mask = new Tensor<T>(new[] { guidedHeads, steps, sourceLength });
+        var plane = new double[steps * sourceLength];
         for (int o = 0; o < steps; o++)
             for (int i = 0; i < sourceLength; i++)
-            {
-                double value = 1.0 - Math.Exp(-Math.Pow((double)i / sourceLength - (double)o / steps, 2) / (2 * sigma * sigma));
-                for (int h = 0; h < guidedHeads; h++) mask[h, o, i] = NumOps.FromDouble(value);
-            }
+                plane[o * sourceLength + i] = 1.0 - Math.Exp(-Math.Pow((double)i / sourceLength - (double)o / steps, 2) / (2 * sigma * sigma));
+        // Every guided head gets the same [steps, source] plane.
+        var planeValues = ConversionsHelper.FromDoubles<T>(plane);
+        var maskValues = new T[guidedHeads * plane.Length];
+        for (int h = 0; h < guidedHeads; h++) planeValues.CopyTo(maskValues, h * plane.Length);
+        var mask = new Tensor<T>(maskValues, new[] { guidedHeads, steps, sourceLength });
         Tensor<T>? guided = null;
         foreach (var w in outputs.CrossWeights)
         {
@@ -176,11 +180,13 @@ internal sealed class SpeechT5Core<T>
     {
         int t = states.Shape[0], d = Configuration.Hidden;
         var (quantized, perplexity) = Quantizer.Forward(states, training, random);
-        var choose = new Tensor<T>(new[] { t, d });
-        var keep = new Tensor<T>(new[] { t, d });
+        var chooseValues = new T[t * d];
+        var keepValues = new T[t * d];
         var chosen = new HashSet<int>(permutation.Take((int)(t * probability)));
-        for (int i = 0; i < t; i++)
-            for (int k = 0; k < d; k++) (chosen.Contains(i) ? choose : keep)[i, k] = NumOps.One;
+        T one = NumOps.One;
+        for (int i = 0; i < t; i++) (chosen.Contains(i) ? chooseValues : keepValues).AsSpan(i * d, d).Fill(one);
+        var choose = new Tensor<T>(chooseValues, new[] { t, d });
+        var keep = new Tensor<T>(keepValues, new[] { t, d });
         return (_engine.TensorAdd(_engine.TensorMultiply(quantized, choose), _engine.TensorMultiply(states, keep)), perplexity);
     }
 
@@ -264,10 +270,12 @@ internal sealed class SpeechT5Core<T>
         foreach (var dense in layers.OfType<DenseLayer<T>>())
         {
             var w = dense.GetWeights();
-            for (int i = 0; i < w.Length; i++) w.SetFlat(i, NumOps.FromDouble(0.02 * IndexTtsOps.Gaussian(random)));
+            var draws = new double[w.Length];
+            for (int i = 0; i < draws.Length; i++) draws[i] = 0.02 * IndexTtsOps.Gaussian(random);
+            ConversionsHelper.FromDoubles<T>(draws, w.AsWritableSpan());
             _engine.InvalidatePersistentTensor(w);
             var b = dense.GetBiases();
-            for (int i = 0; i < b.Length; i++) b.SetFlat(i, NumOps.Zero);
+            b.AsWritableSpan().Fill(NumOps.Zero);
             _engine.InvalidatePersistentTensor(b);
         }
         Embedding.Reinitialize(() => 0.02 * IndexTtsOps.Gaussian(random), Configuration.PadId);

@@ -266,6 +266,44 @@ public class TransferLearningAlgorithmsIntegrationTests
     }
 
     [Fact(Timeout = 120000)]
+    public async Task TransferRandomForest_CrossDomain_MapsToTheSourceTrainingWidthNotTheActiveFeatureCount()
+    {
+        await Task.Yield();
+        // The source model was trained on 3 columns but uses only features 0 and 2. Its Predict still reads 3 columns,
+        // and the mapper was trained to produce 3, so the target rows are mapped to the full training width.
+        var transfer = new TransferRandomForest<double>(new RandomForestRegressionOptions
+        {
+            NumberOfTrees = 3,
+            MaxDepth = 2,
+            MinSamplesSplit = 2
+        });
+        var sourceModel = new MockFullModel<double>(featureCount: 3);
+        sourceModel.SetActiveFeatureIndices(new[] { 0, 2 });
+        var sourceData = new Matrix<double>(new double[,]
+        {
+            { 1.0, 2.0, 3.5 },
+            { 4.0, 5.5, 6.0 },
+            { 7.5, 8.0, 9.0 },
+            { 10.0, 11.0, 12.5 }
+        });
+        var targetData = new Matrix<double>(new double[,]
+        {
+            { 1.0, 2.0, 3.0, 4.5, 5.0 },
+            { 2.0, 3.5, 4.0, 5.0, 6.0 },
+            { 3.5, 4.0, 5.0, 6.0, 7.5 },
+            { 4.0, 5.0, 6.5, 7.0, 8.0 }
+        });
+        var targetLabels = Vector<double>.FromArray(new double[] { 1.0, 2.0, 3.0, 4.0 });
+        transfer.SetFeatureMapper(new LinearFeatureMapper<double>());
+
+        var result = transfer.Transfer(sourceModel, sourceData, targetData, targetLabels);
+
+        Assert.NotNull(result);
+        Assert.NotEmpty(sourceModel.PredictColumnCounts);
+        Assert.All(sourceModel.PredictColumnCounts, columns => Assert.Equal(3, columns));
+    }
+
+    [Fact(Timeout = 120000)]
     public async Task TransferRandomForest_CrossDomainWithEmbeddingAdapter_FeedsSourceModelOnlySourceSpaceRows()
     {
         // Transfer Component Analysis outputs 2 transfer components, not the 3 source features.

@@ -110,8 +110,9 @@ public partial class SpiritLM<T>
             if (!tensors.TryGetValue("cluster_centers", out var table)) throw new InvalidDataException("The torch file has no 'cluster_centers'.");
             int clusters = table.Shape[0], width = table.Shape[1];
             centers = new double[clusters, width];
+            var values = table.ToArray();
             for (int k = 0; k < clusters; k++)
-                for (int i = 0; i < width; i++) centers[k, i] = table[k, i];
+                for (int i = 0; i < width; i++) centers[k, i] = values[k * width + i];
         }
         catch (Exception e) when (e is not InvalidDataException)
         {

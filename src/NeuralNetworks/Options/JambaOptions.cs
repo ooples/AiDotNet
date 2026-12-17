@@ -44,6 +44,7 @@ public class JambaOptions : SequenceModelOptions
         NumLayers = 8;
         StateDimension = 16;
         AttentionInterval = 8;
+        NumHeads = 8;
         MaxSequenceLength = 512;
     }
 
@@ -63,7 +64,10 @@ public class JambaOptions : SequenceModelOptions
     /// </exception>
     internal void Validate()
     {
-        ValidateCore(requiresHeads: false, requiresState: true);
+        ValidateCore(requiresHeads: true, requiresState: true);
+        if (ModelDimension % NumHeads != 0)
+            throw new ArgumentException(
+                $"ModelDimension ({ModelDimension}) must be divisible by NumHeads ({NumHeads}).", nameof(NumHeads));
         Require(AttentionInterval, nameof(AttentionInterval));
     }
 }
