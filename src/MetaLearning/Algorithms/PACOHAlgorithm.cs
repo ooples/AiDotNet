@@ -140,11 +140,13 @@ public partial class PACOHAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
         // Compute PAC-Bayesian bound terms
         var pacBayesLoss = BoundPenalty(ComputeAggregateKL(adaptedParamsList), taskBatch.Tasks.Length);
 
-        // Update prior mean via meta-gradients
+        // Update prior mean along the gradient of the whole objective: the Gibbs risk's meta-gradient plus the
+        // bound penalty's KL gradient (#3034), both at the current prior.
         ParamModel.SetParameters(_priorMean);
         if (metaGradients.Count > 0)
         {
-            var avgGrad = AverageVectors(metaGradients);
+            var avgGrad = Engine.Add(AverageVectors(metaGradients),
+                BoundPenaltyMeanGradient(adaptedParamsList, taskBatch.Tasks.Length));
             _priorMean = ApplyOuterGradients(_priorMean, avgGrad, _algoOptions.OuterLearningRate);
             ParamModel.SetParameters(_priorMean);
         }
@@ -234,6 +236,19 @@ public partial class PACOHAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
         double confidence = Math.Log(2.0 * Math.Sqrt(n) / _algoOptions.Delta);
         return NumOps.Multiply(
             NumOps.FromDouble(_algoOptions.KLCoefficient / n), NumOps.Add(kl, NumOps.FromDouble(confidence)));
+    }
+
+    /// <summary>
+    /// The gradient of <see cref="BoundPenalty"/> with respect to the prior mean, with the posterior moments held
+    /// fixed: (KLCoefficient / n) * dKL/dμ_P = (KLCoefficient / n) * (μ_P - μ_Q) / σ²_P.
+    /// </summary>
+    internal Vector<T> BoundPenaltyMeanGradient(List<Vector<T>> adaptedParams, int taskCount)
+    {
+        if (adaptedParams.Count == 0) return new Vector<T>(_paramDim);
+        var (posteriorMean, _) = EmpiricalMoments(adaptedParams, _paramDim);
+        var priorVar = Engine.Exp(_priorLogVar) + NumOps.FromDouble(1e-10);
+        var klGradient = Engine.Divide(Engine.Subtract(_priorMean, posteriorMean), priorVar);
+        return Engine.Multiply(klGradient, NumOps.FromDouble(_algoOptions.KLCoefficient / Math.Max(taskCount, 1)));
     }
 
     /// <summary>

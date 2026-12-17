@@ -173,15 +173,17 @@ public class CSDIOptions<T> : TimeSeriesRegressionOptions<T>
     /// <summary>
     /// Gets or sets the noise schedule type.
     /// </summary>
-    /// <value>The beta schedule, defaulting to "quad".</value>
+    /// <value>Defaults to <see cref="AiDotNet.Enums.BetaSchedule.ScaledLinear"/>, the CSDI reference "quad" schedule.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> How noise levels change across diffusion steps:
-    /// - "quad": Quadratic schedule (default for CSDI, smooth transition)
-    /// - "linear": Uniform increase from beta_start to beta_end
-    /// - "cosine": Smoother schedule based on cosine function
+    /// - <see cref="AiDotNet.Enums.BetaSchedule.ScaledLinear"/>: the CSDI "quad" schedule,
+    ///   <c>linspace(sqrt(BetaStart), sqrt(BetaEnd), NumDiffusionSteps)^2</c> (default)
+    /// - <see cref="AiDotNet.Enums.BetaSchedule.Linear"/>: uniform increase from BetaStart to BetaEnd
+    /// - <see cref="AiDotNet.Enums.BetaSchedule.SquaredCosine"/>: the cosine schedule of Nichol and Dhariwal (2021);
+    ///   BetaStart and BetaEnd are not used
     /// </para>
     /// </remarks>
-    public string BetaSchedule { get; set; } = "quad";
+    public AiDotNet.Enums.BetaSchedule BetaSchedule { get; set; } = AiDotNet.Enums.BetaSchedule.ScaledLinear;
 
     /// <summary>
     /// Gets or sets the number of samples to generate for uncertainty estimation.
