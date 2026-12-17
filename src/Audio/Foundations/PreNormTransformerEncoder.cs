@@ -71,13 +71,15 @@ internal sealed class PreNormTransformerEncoder<T>
         var direction = new double[v.Length];
         SeededNoiseTensors.WriteStandardNormal<double>(direction, random, std);
         new Tensor<double>(direction, v.Shape.ToArray()).Cast<T>().Data.Span.CopyTo(v.AsWritableSpan());
+        var magnitudes = new double[kernel];
         for (int t = 0; t < kernel; t++)
         {
             double sum = 0;
             for (int o = 0; o < channels * perGroup; o++) sum += direction[o * kernel + t] * direction[o * kernel + t];
-            g[t] = NumOps.FromDouble(Math.Sqrt(sum));
+            magnitudes[t] = Math.Sqrt(sum);
         }
-        for (int i = 0; i < b.Length; i++) b[i] = NumOps.Zero;
+        ConversionsHelper.FromDoubles<T>(magnitudes, g.AsWritableSpan().Slice(0, kernel));
+        b.AsWritableSpan().Fill(NumOps.Zero);
         _engine.InvalidatePersistentTensor(v);
         _engine.InvalidatePersistentTensor(g);
         _engine.InvalidatePersistentTensor(b);
