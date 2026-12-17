@@ -25,10 +25,10 @@ namespace AiDotNet.NeuralNetworks.Layers.SSM;
 ///     4. Output: sigmoid(r_t) * GroupNorm(state_t * k_t)
 ///     5. Linear output projection
 ///
-///   Channel Mixing (SiLU gating):
+///   Channel Mixing (squared-ReLU FFN, no receptance gate):
 ///     1. Token shift: lerp between current and previous token
-///     2. r_t = W_r * shifted_r, k_t = W_k * shifted_k
-///     3. output = sigmoid(r_t) * (W_v * SiLU(k_t))
+///     2. k_t = W_k * shifted_k
+///     3. output = W_v * ReLU(k_t)^2
 /// </code>
 /// </para>
 /// <para>
@@ -37,7 +37,7 @@ namespace AiDotNet.NeuralNetworks.Layers.SSM;
 ///   <item>Learnable transition vectors a_t (diagonal state decay) and b_t (additive state injection)</item>
 ///   <item>State evolution: S_t = diag(a_t) * S_{t-1} + b_t * (k_t * v_t), replacing fixed exp decay</item>
 ///   <item>Group normalization on WKV output for stability</item>
-///   <item>SiLU activation in channel mixing instead of squared ReLU</item>
+///   <item>Channel mixing drops RWKV-6's receptance gate and keeps the squared-ReLU FFN</item>
 /// </list>
 /// </para>
 /// <para><b>For Beginners:</b> This is one layer in the RWKV-7 model. Think of it as a smart
@@ -239,7 +239,6 @@ public partial class RWKV7Block<T> : LayerBase<T>, IShapeContract
 
     // ============ Channel Mixing Parameters ============
 
-    private Tensor<T> _channelMixR;  // [modelDim]
     private Tensor<T> _channelMixK;  // [modelDim]
     [TrainableParameter(Role = PersistentTensorRole.Weights)]
 
@@ -247,9 +246,6 @@ public partial class RWKV7Block<T> : LayerBase<T>, IShapeContract
     [TrainableParameter(Role = PersistentTensorRole.Weights)]
 
     private Tensor<T> _channelValueWeights;      // [ffnDim, modelDim]
-    [TrainableParameter(Role = PersistentTensorRole.Weights)]
-
-    private Tensor<T> _channelReceptanceWeights; // [modelDim, modelDim]
 
     // ============ Layer Norms ============
 
@@ -337,15 +333,11 @@ public partial class RWKV7Block<T> : LayerBase<T>, IShapeContract
     [AiDotNet.Attributes.Scratch]
     private Tensor<T>? _groupNormBetaGrad;
     [AiDotNet.Attributes.Scratch]
-    private Tensor<T>? _channelMixRGrad;
-    [AiDotNet.Attributes.Scratch]
     private Tensor<T>? _channelMixKGrad;
     [AiDotNet.Attributes.Scratch]
     private Tensor<T>? _channelKeyWeightsGrad;
     [AiDotNet.Attributes.Scratch]
     private Tensor<T>? _channelValueWeightsGrad;
-    [AiDotNet.Attributes.Scratch]
-    private Tensor<T>? _channelReceptanceWeightsGrad;
     [AiDotNet.Attributes.Scratch]
     private Tensor<T>? _normGamma1Grad;
     [AiDotNet.Attributes.Scratch]
@@ -486,11 +478,9 @@ public partial class RWKV7Block<T> : LayerBase<T>, IShapeContract
         _groupNormBeta = new Tensor<T>([modelDimension]);
 
         // Channel mixing
-        _channelMixR = new Tensor<T>([modelDimension]);
         _channelMixK = new Tensor<T>([modelDimension]);
         _channelKeyWeights = new Tensor<T>([modelDimension, _ffnDimension]);
         _channelValueWeights = new Tensor<T>([_ffnDimension, modelDimension]);
-        _channelReceptanceWeights = new Tensor<T>([modelDimension, modelDimension]);
 
         // Layer norms
         _normGamma1 = new Tensor<T>([modelDimension]);
@@ -522,7 +512,6 @@ public partial class RWKV7Block<T> : LayerBase<T>, IShapeContract
         RegisterTrainableParameter(_ka, PersistentTensorRole.Weights);
         RegisterTrainableParameter(_channelKeyWeights, PersistentTensorRole.Weights);
         RegisterTrainableParameter(_channelValueWeights, PersistentTensorRole.Weights);
-        RegisterTrainableParameter(_channelReceptanceWeights, PersistentTensorRole.Weights);
 
         // Token-shift interpolation (mu) vectors, group-norm and layer-norm affine
         // parameters are all learnable in RWKV-7. With the forward now fully
@@ -532,7 +521,6 @@ public partial class RWKV7Block<T> : LayerBase<T>, IShapeContract
         RegisterTrainableParameter(_timeMixV, PersistentTensorRole.Weights);
         RegisterTrainableParameter(_timeMixA, PersistentTensorRole.Weights);
         RegisterTrainableParameter(_timeMixB, PersistentTensorRole.Weights);
-        RegisterTrainableParameter(_channelMixR, PersistentTensorRole.Weights);
         RegisterTrainableParameter(_channelMixK, PersistentTensorRole.Weights);
         RegisterTrainableParameter(_groupNormGamma, PersistentTensorRole.Weights);
         RegisterTrainableParameter(_groupNormBeta, PersistentTensorRole.Biases);
@@ -556,7 +544,7 @@ public partial class RWKV7Block<T> : LayerBase<T>, IShapeContract
     // The tensors InitializeParameters writes, in a fixed order, for the construction fingerprint.
     private Tensor<T>[] InitializedTensors() => new[]
     {
-        _receptanceWeights, _keyWeights, _valueWeights, _outputWeights, _w1, _w2, _aBias, _a1, _a2, _bBias, _v0, _v1, _v2, _rk, _timeMixG, _g1, _g2, _kk, _ka, _channelKeyWeights, _channelValueWeights, _channelReceptanceWeights, _timeMixR, _timeMixK, _timeMixV, _timeMixA, _timeMixB, _channelMixR, _channelMixK, _groupNormGamma, _groupNormBeta, _normGamma1, _normBeta1, _normGamma2, _normBeta2
+        _receptanceWeights, _keyWeights, _valueWeights, _outputWeights, _w1, _w2, _aBias, _a1, _a2, _bBias, _v0, _v1, _v2, _rk, _timeMixG, _g1, _g2, _kk, _ka, _channelKeyWeights, _channelValueWeights, _timeMixR, _timeMixK, _timeMixV, _timeMixA, _timeMixB, _channelMixK, _groupNormGamma, _groupNormBeta, _normGamma1, _normBeta1, _normGamma2, _normBeta2
     };
 
     /// <summary>
@@ -598,7 +586,6 @@ public partial class RWKV7Block<T> : LayerBase<T>, IShapeContract
         _timeMixV.Fill(half);
         _timeMixA.Fill(half);
         _timeMixB.Fill(half);
-        _channelMixR.Fill(half);
         _channelMixK.Fill(half);
 
         // Channel index n = 0..C-1 and its fraction n/(C-1) (all zeros when C == 1), shared by the ramps below.
@@ -705,7 +692,6 @@ public partial class RWKV7Block<T> : LayerBase<T>, IShapeContract
         // this projection after the first update while the residual stream starts
         // numerically stable.
         _channelValueWeights.Fill(NumOps.Zero);
-        InitializeProjection(_channelReceptanceWeights);
 
         _normGamma1.Fill(NumOps.One);
         _normBeta1.Fill(NumOps.Zero);
@@ -722,9 +708,8 @@ public partial class RWKV7Block<T> : LayerBase<T>, IShapeContract
         Workspace.DeclareTimestep(TsBInput, _modelDimension);
         Workspace.DeclareTimestep(TsWkvOut, _modelDimension);
         // ChannelMixing timestep buffers
-        Workspace.DeclareTimestep(TsCmRInput, _modelDimension);
         Workspace.DeclareTimestep(TsCmKInput, _modelDimension);
-        Workspace.DeclareTimestep(TsCmKSiLU, _ffnDimension);
+        Workspace.DeclareTimestep(TsCmKSquared, _ffnDimension);
         // TimeMixing sequence buffers
         Workspace.DeclareSequence(SqAllR, _modelDimension);
         Workspace.DeclareSequence(SqAllK, _modelDimension);
@@ -735,9 +720,8 @@ public partial class RWKV7Block<T> : LayerBase<T>, IShapeContract
         Workspace.DeclareSequence(SqAllWkvPre, _modelDimension);
         Workspace.DeclareSequence(SqAllWkvGated, _modelDimension);
         // ChannelMixing sequence buffers
-        Workspace.DeclareSequence(SqCmAllRGate, _modelDimension);
         Workspace.DeclareSequence(SqCmAllVProj, _modelDimension);
-        Workspace.DeclareSequence(SqCmAllSiLU, _ffnDimension);
+        Workspace.DeclareSequence(SqCmAllKSquared, _ffnDimension);
         Workspace.DeclareSequence(SqCmAllKProj, _ffnDimension);
     }
 
@@ -749,14 +733,14 @@ public partial class RWKV7Block<T> : LayerBase<T>, IShapeContract
     private const int TsRInput = 0, TsKInput = 1, TsVInput = 2;
     private const int TsAInput = 3, TsBInput = 4, TsWkvOut = 5;
     // Workspace buffer indices â€” ChannelMixing timestep buffers
-    private const int TsCmRInput = 7, TsCmKInput = 8, TsCmKSiLU = 9;
+    private const int TsCmKInput = 8, TsCmKSquared = 9;
     // Workspace buffer indices â€” TimeMixing sequence buffers
     private const int SqAllR = 0, SqAllK = 1, SqAllV = 2, SqAllA = 3;
     private const int SqAllB = 4, SqAllWkv = 5, SqAllWkvPre = 6, SqAllWkvGated = 7;
     // Workspace buffer indices â€” ChannelMixing sequence buffers
-    private const int SqCmAllRGate = 8, SqCmAllVProj = 9;
+    private const int SqCmAllVProj = 9;
     // FFN-dimension sequence buffers (separate indices since different shape suffix)
-    private const int SqCmAllSiLU = 10, SqCmAllKProj = 11;
+    private const int SqCmAllKSquared = 10, SqCmAllKProj = 11;
 
     /// <summary>
     /// The reference's orthogonal LoRA initialisation (gain 0.1), driven by this layer's seeded stream
@@ -848,7 +832,8 @@ public partial class RWKV7Block<T> : LayerBase<T>, IShapeContract
         // sequence is independent, so start from a fresh zero state every Forward (otherwise
         // repeated forwards over the same input are not idempotent â€” carried state poisons
         // finite-difference gradient checks). Streaming callers run in inference mode.
-        var state = (!IsTrainingMode && _recurrentState != null)
+        bool continuing = !IsTrainingMode && _recurrentState != null && _recurrentState.Shape[0] == batchSize;
+        var state = continuing && _recurrentState is not null
             ? _recurrentState
             : new Tensor<T>(new[] { batchSize, _numHeads, _headDimension, _headDimension });
         var xPrev = (!IsTrainingMode && _prevToken != null)
@@ -1010,7 +995,27 @@ public partial class RWKV7Block<T> : LayerBase<T>, IShapeContract
             ? iclRate
             : Engine.TensorMultiplyScalar(iclRate, NumOps.FromDouble(_globalIclrMultiplier));
 
-        var wkvAll = Engine.Rwkv7SequenceForward(Rall, kappa, kTilde, Vall, Aall, iclRateTransition, _numHeads);
+        // The fused kernel starts from a zero state. An inference forward that continues a sequence (a carried
+        // state from the previous call) runs the same recurrence from that state instead, and every inference
+        // forward ends with the state the next call continues from.
+        Tensor<T> wkvAll;
+        Tensor<T>? finalWkvState = null;
+        if (continuing)
+        {
+            wkvAll = WkvRecurrence(state, Rall, kappa, kTilde, Vall, Aall, iclRateTransition,
+                batchSize, seqLen, computeOutputs: true, out var carried);
+            finalWkvState = carried;
+        }
+        else
+        {
+            wkvAll = Engine.Rwkv7SequenceForward(Rall, kappa, kTilde, Vall, Aall, iclRateTransition, _numHeads);
+            if (!IsTrainingMode)
+            {
+                WkvRecurrence(state, Rall, kappa, kTilde, Vall, Aall, iclRateTransition,
+                    batchSize, seqLen, computeOutputs: false, out var carried);
+                finalWkvState = carried;
+            }
+        }
 
         // Group-normalize (per head, per position) and project to the output â€” both batched over all
         // positions as [batch*seqLen, modelDim], so NO per-timestep ops remain in time-mixing.
@@ -1023,7 +1028,9 @@ public partial class RWKV7Block<T> : LayerBase<T>, IShapeContract
         // agreement, scaled per channel by r_k, admits a copy of v straight to the output. Reduced
         // over headDim and broadcast back across it.
         var rHeads = Engine.Reshape(Rall, new[] { bsl, _numHeads, _headDimension });
-        var kHeads = Engine.Reshape(Kall, new[] { bsl, _numHeads, _headDimension });
+        // The key here is the replacement key kTilde (RWKV_Tmix_x070 reassigns k before the bonus); the raw key
+        // was used before (#3020).
+        var kHeads = Engine.Reshape(kTilde, new[] { bsl, _numHeads, _headDimension });
         var vHeads = Engine.Reshape(Vall, new[] { bsl, _numHeads, _headDimension });
         var rk3 = Engine.Reshape(_rk, new[] { 1, _numHeads, _headDimension });
         var rkAgreement = Engine.ReduceSum(
@@ -1052,13 +1059,10 @@ public partial class RWKV7Block<T> : LayerBase<T>, IShapeContract
             new[] { batchSize, seqLen, _modelDimension });
 
         // Recurrent-state persistence. In TRAINING each sequence is independent and the carried state is
-        // never read back (the read gate above is `!IsTrainingMode`), so we skip the recurrence entirely â€”
-        // keeping the #1464 per-step-overhead win. In INFERENCE the autoregressive streaming contract
-        // requires the final WKV state S_T so the next call can continue the sequence; the fused
-        // Rwkv7SequenceForward returns only the gated outputs (not S_T), so compute S_T from the same
-        // documented recurrence (off-tape; inference only):
-        //   S_t[di,vi] = sigmoid(A_t)[di]*S_{t-1}[di,vi] + (sigmoid(B_t)[di]*K_t[di])*V_t[vi]
-        // seeded from the prior state (`state`) so token-by-token streaming accumulates correctly.
+        // never read back, so the recurrence is not rerun. In INFERENCE the next call continues from the final
+        // WKV state, computed above by WkvRecurrence with the kernel's own recurrence. (The state used to be
+        // computed with a different, sigmoid-decay recurrence and was never read back, so a sequence fed in chunks
+        // restarted from zero at every call.)
         if (IsTrainingMode)
         {
             // Training sequences are independent â€” clear ALL carried state,
@@ -1072,7 +1076,7 @@ public partial class RWKV7Block<T> : LayerBase<T>, IShapeContract
         }
         else
         {
-            _recurrentState = ComputeFinalWkvState(state, Aall, Ball, Kall, Vall, batchSize, seqLen);
+            _recurrentState = finalWkvState;
             _prevToken = seqLen > 0 ? x.GetSliceAlongDimension(seqLen - 1, 1) : xPrev;
         }
 
@@ -1091,67 +1095,71 @@ public partial class RWKV7Block<T> : LayerBase<T>, IShapeContract
     }
 
     /// <summary>
-    /// Computes the final WKV recurrent state S_T after processing a sequence, for autoregressive streaming
-    /// inference. Mirrors the recurrence the fused <c>Rwkv7SequenceForward</c> kernel applies internally:
-    /// <c>S_t[h,di,vi] = sigmoid(A_t)[h,di]*S_{t-1}[h,di,vi] + sigmoid(B_t)[h,di]*K_t[h,di]*V_t[h,vi]</c>,
-    /// per head. Runs off the autodiff tape (scalar arithmetic over the projected A/B/K/V values) since the
-    /// streaming state carries no gradient â€” it only seeds the next inference call.
+    /// The WKV-7 recurrence the fused <c>Rwkv7SequenceForward</c> kernel applies, run from <paramref name="seed"/>
+    /// (zeros, or the state a previous inference call ended in), for streaming inference. Per head, with the state
+    /// <c>S</c> as [value, key]:
+    /// <c>S_t = S_{t-1} (diag(w_t) - kappaHat_t^T (a_t * kappaHat_t)) + v_t^T kTilde_t</c>, <c>o_t = S_t r_t</c>,
+    /// where <c>w_t = exp(-e^(-1/2) sigmoid(decayLogit_t))</c> and kappaHat is kappa L2-normalized per head.
+    /// Off the tape: the streaming state carries no gradient.
     /// </summary>
-    /// <param name="seed">The prior state to continue from (zeros on the first call), [batch, heads, headDim, headDim].</param>
-    /// <param name="aAll">Decay projection A over the sequence, [batch, seqLen, modelDim].</param>
-    /// <param name="bAll">Injection-gate projection B over the sequence, [batch, seqLen, modelDim].</param>
-    /// <param name="kAll">Key projection over the sequence, [batch, seqLen, modelDim].</param>
-    /// <param name="vAll">Value projection over the sequence, [batch, seqLen, modelDim].</param>
-    /// <param name="batchSize">The batch size.</param>
-    /// <param name="seqLen">The sequence length.</param>
-    /// <returns>The final state S_T, shape [batch, numHeads, headDim, headDim].</returns>
-    private Tensor<T> ComputeFinalWkvState(
-        Tensor<T> seed, Tensor<T> aAll, Tensor<T> bAll, Tensor<T> kAll, Tensor<T> vAll, int batchSize, int seqLen)
+    /// <returns>The readout o [batch, seqLen, modelDim] when <paramref name="computeOutputs"/>, otherwise the seed.</returns>
+    private Tensor<T> WkvRecurrence(
+        Tensor<T> seed, Tensor<T> r, Tensor<T> kappa, Tensor<T> kTilde, Tensor<T> v, Tensor<T> decayLogit,
+        Tensor<T> iclRate, int batchSize, int seqLen, bool computeOutputs, out Tensor<T> finalState)
     {
-        int hd = _headDimension;
+        int hd = _headDimension, bh = batchSize * _numHeads;
         int[] stateShape = [batchSize, _numHeads, hd, hd];
         using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
         {
-            // Seed from the prior state so streaming (seqLen == 1 per call) accumulates across calls.
-            var s = new Tensor<T>(stateShape);
-            Engine.TensorCopy(Engine.Reshape(seed, stateShape), s);
+            // Whole-sequence element-wise parts first: the decay, and kappa normalized per head (eps as the kernel).
+            var decay = Engine.TensorExp(Engine.TensorMultiplyScalar(
+                Engine.Sigmoid(decayLogit), NumOps.FromDouble(-Math.Exp(-0.5))));
+            var kappaHeads = Engine.Reshape(kappa, new[] { batchSize, seqLen, _numHeads, hd });
+            var norm = Engine.TensorSqrt(Engine.TensorAddScalar(
+                Engine.ReduceSum(Engine.TensorSquare(kappaHeads), new[] { 3 }, keepDims: true), NumOps.FromDouble(1e-12)));
+            // The epsilon rounds to zero in Half, so an all-zero kappa head has a zero norm: its reciprocal is taken as
+            // zero (kappa_hat = 0) rather than infinity, whose product with kappa would store a NaN streaming state.
+            var inverseNorm = Engine.TensorWhere(Engine.TensorGreaterThan(norm, NumOps.Zero),
+                Engine.TensorReciprocal(norm), new Tensor<T>((int[])norm._shape.Clone()));
+            var kappaHat = Engine.Reshape(Engine.TensorMultiply(kappaHeads, inverseNorm), new[] { batchSize, seqLen, _modelDimension });
+            var removal = Engine.TensorNegate(Engine.TensorMultiply(kappaHat, iclRate));
 
-            var decay = Engine.Sigmoid(aAll);
-            var injection = Engine.TensorMultiply(Engine.Sigmoid(bAll), kAll);
+            Tensor<T> Step(Tensor<T> source, int t, int rows, int cols)
+                => Engine.Reshape(Engine.TensorSliceAxis(source, axis: 1, index: t), new[] { bh, rows, cols });
+
+            var s = Engine.Reshape(seed, new[] { bh, hd, hd }).Clone();
+            var outputs = computeOutputs ? new Tensor<T>[seqLen] : Array.Empty<Tensor<T>>();
             for (int t = 0; t < seqLen; t++)
             {
-                // a and bk index the state row di, v indexes the state column vi.
-                // The decay broadcasts along the columns inside the multiply, and bk v^T is a batched outer product,
-                // so no full-state copy of a, bk or v is made per token.
-                var a = Engine.Reshape(Engine.TensorSlice(decay, [0, t, 0], [batchSize, 1, _modelDimension]), [batchSize, _numHeads, hd, 1]);
-                var bk = Engine.Reshape(Engine.TensorSlice(injection, [0, t, 0], [batchSize, 1, _modelDimension]), [batchSize * _numHeads, hd, 1]);
-                var v = Engine.Reshape(Engine.TensorSlice(vAll, [0, t, 0], [batchSize, 1, _modelDimension]), [batchSize * _numHeads, 1, hd]);
+                // S diag(w): w scales the key columns. S kappaHat^T (a * kappaHat) with the sign folded into removal.
                 s = Engine.TensorAdd(
-                    Engine.TensorMultiply(s, a),
-                    Engine.Reshape(Engine.BatchMatMul(bk, v), stateShape));
+                    Engine.TensorAdd(
+                        Engine.TensorMultiply(s, Step(decay, t, 1, hd)),
+                        Engine.BatchMatMul(Engine.BatchMatMul(s, Step(kappaHat, t, hd, 1)), Step(removal, t, 1, hd))),
+                    Engine.BatchMatMul(Step(v, t, hd, 1), Step(kTilde, t, 1, hd)));
+                if (computeOutputs)
+                    outputs[t] = Engine.Reshape(Engine.BatchMatMul(s, Step(r, t, hd, 1)), new[] { batchSize, 1, _modelDimension });
             }
 
-            return s;
+            finalState = Engine.Reshape(s, stateShape);
+            return computeOutputs ? Engine.TensorConcatenate(outputs, 1) : seed;
         }
     }
 
     /// <summary>
-    /// Channel mixing forward with SiLU gating (RWKV-7 style).
+    /// Channel mixing forward: RWKV-7's squared-ReLU FFN, <c>W_v relu(W_k x_k)^2</c>, with no receptance gate.
     /// </summary>
     private Tensor<T> ChannelMixingForward(Tensor<T> x, int batchSize, int seqLen)
     {
-        // ---- #1464: channel mixing is purely position-wise (token-shift + a SiLU-gated FFN, NO
-        // recurrence), so the whole sub-layer runs as batched GEMMs over [batch*seqLen, modelDim]
-        // â€” no per-timestep loop. The previous per-step loop issued ~8 Engine dispatches Ã— seqLen Ã—
-        // numLayers (â‰ˆ16K dispatches/forward at seqLen=512, 4 layers); that per-op DISPATCH overhead
-        // â€” NOT GEMM FLOPs (the GEMMs run at 30â€“90 GFLOP/s) â€” dominated the forward (~9.5s measured
-        // for one Predict) and the training step. The tape backs the gradients automatically (the
-        // layer has no manual backward), so weights/activations are identical to the per-step form.
+        // ---- #1464: channel mixing is purely position-wise (token-shift + an FFN, NO recurrence), so the whole
+        // sub-layer runs as batched GEMMs over [batch*seqLen, modelDim], with no per-timestep loop.
+        //
+        // RWKV-7 (RWKV-LM RWKV_CMix_x070): k = x + (shift(x) - x) * x_k; return value(relu(key(k)) ** 2).
+        // This used RWKV-6's receptance-gated SiLU FFN, sigmoid(W_r x_r) * W_v SiLU(W_k x_k), instead (#3020).
+        // _channelMixK is the lerp weight on the current token, i.e. 1 - x_k.
         int bsl = batchSize * seqLen;
         var ones1D = Tensor<T>.CreateDefault(new[] { _modelDimension }, NumOps.One);
-        var mixR3 = Engine.Reshape(_channelMixR, new[] { 1, 1, _modelDimension });
         var mixK3 = Engine.Reshape(_channelMixK, new[] { 1, 1, _modelDimension });
-        var invR3 = Engine.Reshape(Engine.TensorSubtract(ones1D, _channelMixR), new[] { 1, 1, _modelDimension });
         var invK3 = Engine.Reshape(Engine.TensorSubtract(ones1D, _channelMixK), new[] { 1, 1, _modelDimension });
 
         // Token-shift over the whole sequence: xShifted[:, t, :] = x[:, t-1, :].
@@ -1162,19 +1170,16 @@ public partial class RWKV7Block<T> : LayerBase<T>, IShapeContract
             ? Engine.TensorConcatenate(new[] { xPrev0, Engine.TensorNarrow(x, 1, 0, seqLen - 1) }, axis: 1)
             : xPrev0;
 
-        var rIn = Engine.TensorAdd(Engine.TensorMultiply(x, mixR3), Engine.TensorMultiply(xShifted, invR3));
         var kIn = Engine.TensorAdd(Engine.TensorMultiply(x, mixK3), Engine.TensorMultiply(xShifted, invK3));
 
-        // r = sigmoid(W_r Â· rIn); k = W_k Â· kIn; SiLU(k); v = W_v Â· SiLU(k); out = sigmoid(r) Â· v.
-        var rGate = Engine.Sigmoid(Engine.TensorMatMul(Engine.Reshape(rIn, new[] { bsl, _modelDimension }), _channelReceptanceWeights)); // [bsl, modelDim]
         var kProj = Engine.TensorMatMul(Engine.Reshape(kIn, new[] { bsl, _modelDimension }), _channelKeyWeights); // [bsl, ffnDim]
-        var kSiLU = Engine.TensorMultiply(kProj, Engine.Sigmoid(kProj));
+        var kRelu = Engine.ReLU(kProj);
+        var kSquared = Engine.TensorMultiply(kRelu, kRelu);
         // Preserve the trainable dependency for the other zero-initialized RWKV
         // projection for the same reason as the time-mix output projection above.
         var trainableChannelValueWeights = Engine.Reshape(
             _channelValueWeights, _channelValueWeights.Shape.ToArray());
-        var vProj = Engine.TensorMatMul(kSiLU, trainableChannelValueWeights); // [bsl, modelDim]
-        var y = Engine.TensorMultiply(rGate, vProj); // [bsl, modelDim]
+        var y = Engine.TensorMatMul(kSquared, trainableChannelValueWeights); // [bsl, modelDim]
 
         // Carry the channel token-shift cache only for the inference streaming
         // contract; in training the sequences are independent and a live cache
@@ -1249,11 +1254,9 @@ public partial class RWKV7Block<T> : LayerBase<T>, IShapeContract
         _kaGrad = new Tensor<T>([_modelDimension]);
         _groupNormGammaGrad = new Tensor<T>([_modelDimension]);
         _groupNormBetaGrad = new Tensor<T>([_modelDimension]);
-        _channelMixRGrad = new Tensor<T>([_modelDimension]);
         _channelMixKGrad = new Tensor<T>([_modelDimension]);
         _channelKeyWeightsGrad = new Tensor<T>([_modelDimension, _ffnDimension]);
         _channelValueWeightsGrad = new Tensor<T>([_ffnDimension, _modelDimension]);
-        _channelReceptanceWeightsGrad = new Tensor<T>([_modelDimension, _modelDimension]);
         _normGamma1Grad = new Tensor<T>([_modelDimension]);
         _normBeta1Grad = new Tensor<T>([_modelDimension]);
         _normGamma2Grad = new Tensor<T>([_modelDimension]);
@@ -1318,11 +1321,9 @@ public partial class RWKV7Block<T> : LayerBase<T>, IShapeContract
         _kaGrad = null;
         _groupNormGammaGrad = null;
         _groupNormBetaGrad = null;
-        _channelMixRGrad = null;
         _channelMixKGrad = null;
         _channelKeyWeightsGrad = null;
         _channelValueWeightsGrad = null;
-        _channelReceptanceWeightsGrad = null;
         _normGamma1Grad = null;
         _normBeta1Grad = null;
         _normGamma2Grad = null;
@@ -1395,11 +1396,9 @@ public partial class RWKV7Block<T> : LayerBase<T>, IShapeContract
         _kaGrad = null;
         _groupNormGammaGrad = null;
         _groupNormBetaGrad = null;
-        _channelMixRGrad = null;
         _channelMixKGrad = null;
         _channelKeyWeightsGrad = null;
         _channelValueWeightsGrad = null;
-        _channelReceptanceWeightsGrad = null;
         _normGamma1Grad = null;
         _normBeta1Grad = null;
         _normGamma2Grad = null;
@@ -1416,8 +1415,8 @@ public partial class RWKV7Block<T> : LayerBase<T>, IShapeContract
         "receptanceWeights", "keyWeights", "valueWeights", "outputWeights",
         "w1", "w2", "aBias", "a1", "a2", "bBias", "kk", "ka", "rk", "timeMixG", "g1", "g2", "v0", "v1", "v2",
         "groupNormGamma", "groupNormBeta",
-        "channelMixR", "channelMixK",
-        "channelKeyWeights", "channelValueWeights", "channelReceptanceWeights",
+        "channelMixK",
+        "channelKeyWeights", "channelValueWeights",
         "normGamma1", "normBeta1", "normGamma2", "normBeta2"
     ];
 
@@ -1427,8 +1426,8 @@ public partial class RWKV7Block<T> : LayerBase<T>, IShapeContract
         _receptanceWeights, _keyWeights, _valueWeights, _outputWeights,
         _w1, _w2, _aBias, _a1, _a2, _bBias, _kk, _ka, _rk, _timeMixG, _g1, _g2, _v0, _v1, _v2,
         _groupNormGamma, _groupNormBeta,
-        _channelMixR, _channelMixK,
-        _channelKeyWeights, _channelValueWeights, _channelReceptanceWeights,
+        _channelMixK,
+        _channelKeyWeights, _channelValueWeights,
         _normGamma1, _normBeta1, _normGamma2, _normBeta2
     ];
 
@@ -1438,8 +1437,8 @@ public partial class RWKV7Block<T> : LayerBase<T>, IShapeContract
         _receptanceWeightsGrad, _keyWeightsGrad, _valueWeightsGrad, _outputWeightsGrad,
         _w1Grad, _w2Grad, _aBiasGrad, _a1Grad, _a2Grad, _bBiasGrad, _kkGrad, _kaGrad, _rkGrad, _timeMixGGrad, _g1Grad, _g2Grad, _v0Grad, _v1Grad, _v2Grad,
         _groupNormGammaGrad, _groupNormBetaGrad,
-        _channelMixRGrad, _channelMixKGrad,
-        _channelKeyWeightsGrad, _channelValueWeightsGrad, _channelReceptanceWeightsGrad,
+        _channelMixKGrad,
+        _channelKeyWeightsGrad, _channelValueWeightsGrad,
         _normGamma1Grad, _normBeta1Grad, _normGamma2Grad, _normBeta2Grad
     ];
 
