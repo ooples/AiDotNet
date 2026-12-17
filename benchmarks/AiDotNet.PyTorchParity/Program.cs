@@ -745,6 +745,9 @@ internal abstract class AiDotNetBenchmarkModel : IBenchmarkModel
                     Eta = double.TryParse(Environment.GetEnvironmentVariable("AIDOTNET_PARITY_EW_ETA"),
                         System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var eta) ? eta : 0.3,
                 }) { StepGraphsEnabled = Environment.GetEnvironmentVariable("AIDOTNET_PARITY_STEP_GRAPHS") != "0" },
+            // Muon steps its non-orthogonalized parameters (biases, embeddings, the output head) with its auxiliary AdamW
+            // at the same learning rate and weight decay; the PyTorch twin (benchmark.py MuonWithAdamW) uses the same
+            // routing, learning rate, weight decay, betas and epsilon for that partition.
             "muon" => new MuonOptimizer<float, Tensor<float>, Tensor<float>>(null,
                 new MuonOptimizerOptions<float, Tensor<float>, Tensor<float>> { InitialLearningRate = lrOverride ?? 0.02, WeightDecay = 0.01 }),
             _ => new AdamWOptimizer<float, Tensor<float>, Tensor<float>>(null,
