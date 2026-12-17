@@ -478,9 +478,9 @@ public partial class StandardVAE<T> : VAEModelBase<T>
         // backbone is what dominates the encode forward — multi-second on
         // 512×512 input — so caching just the backbone captures the bulk of
         // the speedup. (#1272 W1.)
-        var x = EncodeCompiled(image, () =>
+        var x = EncodeCompiled(image, input =>
         {
-            var y = _inputConv.Forward(image);
+            var y = _inputConv.Forward(input);
             foreach (var layer in _encoderLayers)
                 y = layer.Forward(y);
             return y;
@@ -523,10 +523,10 @@ public partial class StandardVAE<T> : VAEModelBase<T>
         // generation that decodes once at the end at the same
         // [B, latentChannels, H/8, W/8]) replays a cached compiled plan
         // instead of re-tracing the entire ResBlock + Conv stack. (#1272 W1.)
-        return DecodeCompiled(latent, () =>
+        return DecodeCompiled(latent, z =>
         {
             // Post-quant convolution
-            var x = _postQuantConv.Forward(latent);
+            var x = _postQuantConv.Forward(z);
 
             // Apply decoder blocks
             foreach (var layer in _decoderLayers)

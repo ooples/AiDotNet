@@ -1857,6 +1857,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.SelfSupervisedLearning.SelfSupervisedTrainingContractTests.|
       FullyQualifiedName~AiDotNet.Tests.Diffusion.Causal3DVAEReferenceTests.|
       FullyQualifiedName~AiDotNet.Tests.Diffusion.AudioVAEReferenceTests.|
+      FullyQualifiedName~AiDotNet.Tests.Diffusion.VaeIssue3011Tests.|
       FullyQualifiedName~AiDotNet.Tests.Diffusion.AutoencoderKLReferenceTests.|
       FullyQualifiedName~AiDotNet.Tests.Diffusion.TemporalInterpolationVAEReferenceTests.|
       FullyQualifiedName~AiDotNet.Tests.Diffusion.DiffusionContractTests.|
