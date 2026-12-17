@@ -255,6 +255,48 @@ public class ImageGenerationReferenceTests
         Assert.Equal(new[] { 999, 904, 759, 513 }, model.Scheduler.Timesteps);
     }
 
+    // FLUX.2's shift. diffusers Flux2Pipeline: mu = compute_empirical_mu(image_seq_len, num_inference_steps), passed to
+    // FlowMatchEulerDiscreteScheduler(use_dynamic_shifting=True).set_timesteps(..., mu=mu). With 4 steps on the base grid
+    // (sigmas = [k / 999 for k in (999, 749, 500, 250)]):
+    //   1024 tokens: mu = 2.0306897079499455, sigmas 1.0, 0.95803, 0.88419, 0.71777 -> timesteps 999, 957, 883, 717
+    //   6400 tokens (> 4300, the linear branch): mu = 1.53999466 -> timesteps 999, 932, 823, 608
+    //   Euler x = [1.3, -0.7, 0.2, 2.1], v = 0.3 x + 0.1 at 1024 tokens, sigmas in float64 (diffusers' float32 sigmas:
+    //   0.842341659357208, -0.597260385506661, 0.0505605500842364, 1.41818242449085)
+    private static readonly double[] Flux2EulerReference =
+        { 0.842341672458781, -0.59726037544993, 0.0505605461089896, 1.41818249162227 };
+
+    [Fact]
+    public void Flux2_empirical_mu_matches_diffusers_flux2_pipeline()
+    {
+        var scheduler = new FlowMatchingScheduler<double>(SchedulerConfig<double>.CreateRectifiedFlow(),
+            useDynamicShifting: true, dynamicShiftRule: AiDotNet.Enums.FlowMatchingDynamicShiftRule.Flux2Empirical);
+        var aware = typeof(FlowMatchingScheduler<double>).GetInterfaces().Single(i => i.Name == "IImageSequenceLengthAware");
+        var setLength = aware.GetMethod("SetImageSequenceLength");
+
+        setLength?.Invoke(scheduler, new object[] { 6400 });
+        scheduler.SetTimesteps(4);
+        Assert.Equal(new[] { 999, 932, 823, 608 }, scheduler.Timesteps);
+
+        setLength?.Invoke(scheduler, new object[] { 1024 });
+        scheduler.SetTimesteps(4);
+        Assert.Equal(new[] { 999, 957, 883, 717 }, scheduler.Timesteps);
+        var sample = new Vector<double>(new[] { 1.3, -0.7, 0.2, 2.1 });
+        foreach (int t in scheduler.Timesteps)
+        {
+            var velocity = new Vector<double>(sample.ToArray().Select(v => 0.3 * v + 0.1).ToArray());
+            sample = scheduler.Step(velocity, t, sample, 0.0);
+        }
+        var actual = sample.ToArray();
+        for (int i = 0; i < actual.Length; i++)
+            Assert.Equal(Flux2EulerReference[i], actual[i], 1e-12);
+
+        // The model's default scheduler uses the rule, with the token count of the latent it generates.
+        var model = new Flux2Model<float>();
+        var setTimesteps = typeof(AiDotNet.Diffusion.DiffusionModelBase<float>).GetMethod("SetSchedulerTimesteps", Private);
+        setTimesteps?.Invoke(model, new object[] { 4, new[] { 1, 32, 64, 64 } });
+        Assert.Equal(new[] { 999, 957, 883, 717 }, model.Scheduler.Timesteps);
+    }
+
     [Fact]
     public void Rectified_flow_models_default_to_the_flow_matching_scheduler()
     {
