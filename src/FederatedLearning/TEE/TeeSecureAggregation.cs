@@ -173,10 +173,7 @@ public class TeeSecureAggregation<T> : FederatedLearningComponentBase<T>, ITeeSe
 
         // Convert to tensor
         var result = new Tensor<T>(new[] { paramCount });
-        for (int i = 0; i < paramCount; i++)
-        {
-            result[i] = NumOps.FromDouble(aggregated[i]);
-        }
+        ConversionsHelper.FromDoubles<T>(aggregated, result.AsWritableSpan());
 
         return result;
     }
@@ -239,16 +236,7 @@ public class TeeSecureAggregation<T> : FederatedLearningComponentBase<T>, ITeeSe
     private byte[] SerializeTensor(Tensor<T> tensor)
     {
         int totalElements = ComputeTotalElements(tensor);
-        var bytes = new byte[totalElements * 8]; // 8 bytes per double
-
-        for (int i = 0; i < totalElements; i++)
-        {
-            double val = NumOps.ToDouble(tensor[i]);
-            var doubleBytes = BitConverter.GetBytes(val);
-            Buffer.BlockCopy(doubleBytes, 0, bytes, i * 8, 8);
-        }
-
-        return bytes;
+        return ConversionsHelper.ToDoubleBytes<T>(tensor.ToArray().AsSpan(0, totalElements));
     }
 
     private static double[] DeserializeDoubleArray(byte[] data)

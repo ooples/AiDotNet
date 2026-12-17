@@ -146,12 +146,13 @@ public class LabelDifferentialPrivacy<T> : FederatedLearningComponentBase<T>, IL
         }
 
         var noisy = new Tensor<T>(tensor._shape);
-        for (int i = 0; i < totalElements; i++)
+        var values = ConversionsHelper.ToDoubles<T>(tensor.ToArray().AsSpan(0, totalElements));
+        for (int i = 0; i < values.Length; i++)
         {
-            double val = NumOps.ToDouble(tensor[i]);
-            double noise = SampleGaussian(0.0, stddev);
-            noisy[i] = NumOps.FromDouble(val + noise);
+            values[i] += SampleGaussian(0.0, stddev);
         }
+
+        ConversionsHelper.FromDoubles<T>(values, noisy.AsWritableSpan());
 
         return noisy;
     }

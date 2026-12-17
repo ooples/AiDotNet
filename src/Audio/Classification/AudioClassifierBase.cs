@@ -193,7 +193,8 @@ public abstract class AudioClassifierBase<T> : AudioNeuralNetworkBase<T>,
         if (nonZeroCounts.Count == 0)
         {
             // Return equal weights of 1.0 for all classes if all counts are zero
-            return classCounts.ToDictionary(kvp => kvp.Key, _ => NumOps.FromDouble(1.0));
+            var one = NumOps.FromDouble(1.0);
+            return classCounts.ToDictionary(kvp => kvp.Key, _ => one);
         }
 
         int totalSamples = nonZeroCounts.Sum(kvp => kvp.Value);

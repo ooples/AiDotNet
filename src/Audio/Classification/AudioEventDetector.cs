@@ -791,12 +791,14 @@ public partial class AudioEventDetector<T> : AudioClassifierBase<T>, IAudioEvent
         double lowFreqEnergy = ComputeBandEnergy(melSpec, 0, 10);
         double highFreqEnergy = ComputeBandEnergy(melSpec, melSpec.Shape[1] - 20, melSpec.Shape[1]);
 
+        var scoreValues = new double[scores.Length];
         for (int i = 0; i < ClassLabels.Count; i++)
         {
-            double score = ComputeEventScore(ClassLabels[i], energy, zcr, spectralCentroid,
+            scoreValues[i] = ComputeEventScore(ClassLabels[i], energy, zcr, spectralCentroid,
                 spectralFlatness, lowFreqEnergy, highFreqEnergy);
-            scores[i] = NumOps.FromDouble(score);
         }
+
+        ConversionsHelper.FromDoubles<T>(scoreValues, scores);
 
         return scores;
     }

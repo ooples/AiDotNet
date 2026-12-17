@@ -144,21 +144,19 @@ public class BucketingAggregationStrategy<T> : ParameterDictionaryAggregationStr
                 totalBucketWeight += w;
                 var clientModel = clientModels[clientId];
 
-                var wT = NumOps.FromDouble(w);
                 foreach (var layerName in layerNames)
                 {
-                    AddScaledInto(bucketAvg[layerName], clientModel[layerName], wT);
+                    AddScaledInto(bucketAvg[layerName], clientModel[layerName], w);
                 }
             }
 
             // Normalize by total bucket weight.
             if (totalBucketWeight > 0)
             {
-                var invWeight = NumOps.FromDouble(1.0 / totalBucketWeight);
+                double invWeight = 1.0 / totalBucketWeight;
                 foreach (var layerName in layerNames)
                 {
-                    var bp = bucketAvg[layerName];
-                    Engine.Multiply(Vector<T>.Wrap(bp), invWeight).AsSpan().CopyTo(bp);
+                    ScaleInPlace(bucketAvg[layerName], invWeight);
                 }
             }
 

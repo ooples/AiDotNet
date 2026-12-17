@@ -39,6 +39,91 @@ public static class ConversionsHelper
     }
 
     /// <summary>
+    /// Writes each element of <paramref name="source"/> converted to <typeparamref name="T"/> into
+    /// <paramref name="destination"/>; the value of each element is <c>FromDouble(source[i])</c>.
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Converts a buffer once; float and double take direct loops, other types the numeric conversion of each element.")]
+    internal static void FromDoubles<T>(ReadOnlySpan<double> source, Span<T> destination)
+    {
+        if (destination.Length < source.Length)
+            throw new ArgumentException("The destination is shorter than the source.", nameof(destination));
+#if NET
+        if (typeof(T) == typeof(double))
+        {
+            source.CopyTo(System.Runtime.InteropServices.MemoryMarshal.CreateSpan(
+                ref System.Runtime.CompilerServices.Unsafe.As<T, double>(
+                    ref System.Runtime.InteropServices.MemoryMarshal.GetReference(destination)), source.Length));
+            return;
+        }
+
+        if (typeof(T) == typeof(float))
+        {
+            var singles = System.Runtime.InteropServices.MemoryMarshal.CreateSpan(
+                ref System.Runtime.CompilerServices.Unsafe.As<T, float>(
+                    ref System.Runtime.InteropServices.MemoryMarshal.GetReference(destination)), source.Length);
+            for (int i = 0; i < source.Length; i++) singles[i] = (float)source[i];
+            return;
+        }
+#endif
+
+        var numOps = MathHelper.GetNumericOperations<T>();
+        for (int i = 0; i < source.Length; i++) destination[i] = numOps.FromDouble(source[i]);
+    }
+
+    /// <summary>
+    /// Writes each element of <paramref name="source"/> as a double into <paramref name="destination"/>; the value of
+    /// each element is <c>ToDouble(source[i])</c>.
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Converts a buffer once; float and double take direct loops, other types the numeric conversion of each element.")]
+    internal static void ToDoubles<T>(ReadOnlySpan<T> source, Span<double> destination)
+    {
+        if (destination.Length < source.Length)
+            throw new ArgumentException("The destination is shorter than the source.", nameof(destination));
+#if NET
+        if (typeof(T) == typeof(double))
+        {
+            System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(
+                ref System.Runtime.CompilerServices.Unsafe.As<T, double>(
+                    ref System.Runtime.InteropServices.MemoryMarshal.GetReference(source)), source.Length)
+                .CopyTo(destination);
+            return;
+        }
+
+        if (typeof(T) == typeof(float))
+        {
+            var singles = System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(
+                ref System.Runtime.CompilerServices.Unsafe.As<T, float>(
+                    ref System.Runtime.InteropServices.MemoryMarshal.GetReference(source)), source.Length);
+            for (int i = 0; i < singles.Length; i++) destination[i] = singles[i];
+            return;
+        }
+#endif
+
+        var numOps = MathHelper.GetNumericOperations<T>();
+        for (int i = 0; i < source.Length; i++) destination[i] = numOps.ToDouble(source[i]);
+    }
+
+    /// <summary>The elements of <paramref name="source"/> as doubles (<c>ToDouble(source[i])</c>).</summary>
+    internal static double[] ToDoubles<T>(ReadOnlySpan<T> source)
+    {
+        var result = new double[source.Length];
+        ToDoubles(source, result);
+        return result;
+    }
+
+    /// <summary>
+    /// The elements of <paramref name="source"/> as doubles, laid out as consecutive 8-byte doubles in the machine's
+    /// byte order: the same bytes as concatenating <c>BitConverter.GetBytes(ToDouble(source[i]))</c> over the buffer.
+    /// </summary>
+    internal static byte[] ToDoubleBytes<T>(ReadOnlySpan<T> source)
+    {
+        var doubles = ToDoubles(source);
+        var bytes = new byte[doubles.Length * sizeof(double)];
+        Buffer.BlockCopy(doubles, 0, bytes, 0, bytes.Length);
+        return bytes;
+    }
+
+    /// <summary>
     /// Converts an input of generic type to a Matrix.
     /// </summary>
     /// <typeparam name="T">The numeric type used for calculations (e.g., double, float).</typeparam>

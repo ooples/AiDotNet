@@ -179,9 +179,10 @@ public partial class AudioLM<T> : AudioNeuralNetworkBase<T>, IAudioGenerator<T>,
     private int[] ToIds(Tensor<T> tensor, string name)
     {
         var ids = new int[tensor.Length];
+        var values = ConversionsHelper.ToDoubles<T>(tensor.ToArray());
         for (int i = 0; i < ids.Length; i++)
         {
-            double value = NumOps.ToDouble(tensor[i]);
+            double value = values[i];
             ids[i] = (int)Math.Round(value);
             if (ids[i] < 0 || ids[i] >= _options.SemanticCodes)
                 throw new ArgumentOutOfRangeException(name, $"Semantic tokens lie in [0, {_options.SemanticCodes}).");
@@ -197,9 +198,10 @@ public partial class AudioLM<T> : AudioNeuralNetworkBase<T>, IAudioGenerator<T>,
         {
             int frames = target.Shape[0];
             var codes = new int[_options.NumCodebooks, frames];
+            var values = ConversionsHelper.ToDoubles<T>(target.ToArray());
             for (int f = 0; f < frames; f++)
                 for (int q = 0; q < _options.NumCodebooks; q++)
-                    codes[q, f] = Math.Max(0, Math.Min(_options.CodebookSize - 1, (int)Math.Round(NumOps.ToDouble(target[f, q]))));
+                    codes[q, f] = Math.Max(0, Math.Min(_options.CodebookSize - 1, (int)Math.Round(values[f * _options.NumCodebooks + q])));
             return codes;
         }
         var recording = target.Rank == 1 ? target : target.Reshape(new[] { target.Length });

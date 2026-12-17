@@ -172,10 +172,11 @@ public partial class EnCodec<T> : NeuralAudioCodecBase<T>
     {
         int channels = audio.Shape[1], length = audio.Shape[2];
         double sum = 0;
+        var samples = ConversionsHelper.ToDoubles<T>(audio.ToArray());
         for (int t = 0; t < length; t++)
         {
             double mono = 0;
-            for (int c = 0; c < channels; c++) mono += NumOps.ToDouble(audio[0, c, t]);
+            for (int c = 0; c < channels; c++) mono += samples[c * length + t];
             mono /= channels;
             sum += mono * mono;
         }

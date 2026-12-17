@@ -220,7 +220,8 @@ public partial class ASTModel<T> : AudioNeuralNetworkBase<T>, IAudioFingerprinte
     {
         var probabilities = Predict(audio);
         int count = _labels.Length;
-        var row = probabilities.ToArray().Take(count).Select((p, i) => (Label: _labels[i], Probability: NumOps.ToDouble(p)));
+        var values = ConversionsHelper.ToDoubles<T>(probabilities.ToArray());
+        var row = values.Take(count).Select((p, i) => (Label: _labels[i], Probability: p));
         return row.OrderByDescending(r => r.Probability).Take(Math.Min(topK, count)).ToList();
     }
 
@@ -258,10 +259,12 @@ public partial class ASTModel<T> : AudioNeuralNetworkBase<T>, IAudioFingerprinte
         if (fp1.Data.Length != fp2.Data.Length)
             throw new ArgumentException("Fingerprint dimensions do not match.");
         double dot = 0.0, n1 = 0.0, n2 = 0.0;
-        for (int i = 0; i < fp1.Data.Length; i++)
+        var first = ConversionsHelper.ToDoubles<T>(fp1.Data);
+        var second = ConversionsHelper.ToDoubles<T>(fp2.Data);
+        for (int i = 0; i < first.Length; i++)
         {
-            double a = NumOps.ToDouble(fp1.Data[i]);
-            double b = NumOps.ToDouble(fp2.Data[i]);
+            double a = first[i];
+            double b = second[i];
             dot += a * b; n1 += a * a; n2 += b * b;
         }
         return dot / (Math.Sqrt(n1) * Math.Sqrt(n2) + 1e-12);
