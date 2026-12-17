@@ -177,12 +177,15 @@ internal sealed class Vgg19PerceptualBlock<T>
 
     private List<Tensor<T>> Features(IEngine engine, IReadOnlyList<ILayer<T>> layers, Tensor<T> images)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
+        var normalization = ConversionsHelper.FromDoubles<T>(new[]
+        {
+            1.0 / Std[0], 1.0 / Std[1], 1.0 / Std[2], -Mean[0] / Std[0], -Mean[1] / Std[1], -Mean[2] / Std[2],
+        });
         var channels = new Tensor<T>[3];
         for (int c = 0; c < 3; c++)
             channels[c] = engine.TensorAddScalar(
-                engine.TensorMultiplyScalar(engine.TensorNarrow(images, 1, c, 1), ops.FromDouble(1.0 / Std[c])),
-                ops.FromDouble(-Mean[c] / Std[c]));
+                engine.TensorMultiplyScalar(engine.TensorNarrow(images, 1, c, 1), normalization[c]),
+                normalization[3 + c]);
         var x = engine.TensorConcatenate(channels, 1);
         var features = new List<Tensor<T>>();
         int tap = 0;
@@ -203,7 +206,7 @@ internal sealed class Vgg19PerceptualBlock<T>
     /// <summary>Σ wₖ · mean |φₖ(output) - φₖ(target)| for images [N, 3, H, W] in [0, 1].</summary>
     internal Tensor<T> Loss(IEngine engine, IReadOnlyList<ILayer<T>> layers, Tensor<T> output, Tensor<T> target)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
+        var tapWeights = ConversionsHelper.FromDoubles<T>(Taps.Select(tap => tap.Weight).ToArray());
         List<Tensor<T>> targets;
         using (new NoGradScope<T>()) targets = Features(engine, layers, target);
         var outputs = Features(engine, layers, output);
@@ -212,7 +215,7 @@ internal sealed class Vgg19PerceptualBlock<T>
         {
             var diff = engine.TensorAbs(engine.TensorSubtract(outputs[k], targets[k]));
             var term = engine.TensorMultiplyScalar(
-                engine.ReduceMean(diff, Enumerable.Range(0, diff.Rank).ToArray(), false), ops.FromDouble(Taps[k].Weight));
+                engine.ReduceMean(diff, Enumerable.Range(0, diff.Rank).ToArray(), false), tapWeights[k]);
             total = total is null ? term : engine.TensorAdd(total, term);
         }
         return total ?? throw new InvalidOperationException("The perceptual block produced no features.");

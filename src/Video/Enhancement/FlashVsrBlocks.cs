@@ -119,12 +119,15 @@ internal static class WanSparseMask
             }
 
         int first = Math.Min(3, chunks);
-        var mask = new Tensor<T>(new[] { bh, l, l });
+        var maskValues = new T[bh * l * l];
+        T one = ops.One;
         var keep = new bool[blocks, blocks];
+        var qValues = ConversionsHelper.ToDoubles<T>(q.ToArray());
+        var kValues = ConversionsHelper.ToDoubles<T>(k.ToArray());
         for (int n = 0; n < bh; n++)
         {
-            var qMean = Means(q, n, blockOf, blocks, hd, l);
-            var kMean = Means(k, n, blockOf, blocks, hd, l);
+            var qMean = Means(qValues, n, blockOf, blocks, hd, l);
+            var kMean = Means(kValues, n, blockOf, blocks, hd, l);
             Array.Clear(keep, 0, keep.Length);
             for (int i = 0; i < chunks; i++)
             {
@@ -161,21 +164,20 @@ internal static class WanSparseMask
             int baseIndex = n * l * l;
             for (int a = 0; a < l; a++)
                 for (int b = 0; b < l; b++)
-                    if (keep[blockOf[a], blockOf[b]]) mask[baseIndex + a * l + b] = ops.One;
+                    if (keep[blockOf[a], blockOf[b]]) maskValues[baseIndex + a * l + b] = one;
         }
-        return mask;
+        return new Tensor<T>(maskValues, new[] { bh, l, l });
     }
 
-    private static double[,] Means<T>(Tensor<T> x, int n, int[] blockOf, int blocks, int hd, int l)
+    private static double[,] Means(double[] x, int n, int[] blockOf, int blocks, int hd, int l)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
         var sums = new double[blocks, hd];
         var counts = new int[blocks];
         for (int a = 0; a < l; a++)
         {
             int b = blockOf[a];
             counts[b]++;
-            for (int d = 0; d < hd; d++) sums[b, d] += ops.ToDouble(x[(n * l + a) * hd + d]);
+            for (int d = 0; d < hd; d++) sums[b, d] += x[(n * l + a) * hd + d];
         }
         for (int b = 0; b < blocks; b++)
             for (int d = 0; d < hd; d++) sums[b, d] /= Math.Max(1, counts[b]);

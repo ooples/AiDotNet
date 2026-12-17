@@ -48,8 +48,8 @@ internal sealed class RealBasicVsrCore<T>
             var residues = BasicVsrBlocks.Run(layers, _cleaningOut, _cleaning.Forward(engine, layers, frames));
             frames = engine.TensorAdd(frames, residues);
             double meanAbs = 0;
-            var span = residues.Data.Span;
-            for (int i = 0; i < span.Length; i++) meanAbs += Math.Abs(ops.ToDouble(span[i]));
+            var span = ConversionsHelper.ToDoubles<T>(residues.Data.Span);
+            for (int i = 0; i < span.Length; i++) meanAbs += Math.Abs(span[i]);
             if (meanAbs / Math.Max(1, span.Length) < threshold) break;
         }
         var cleaned = engine.Reshape(frames, new[] { n, t, c, h, w });
@@ -97,24 +97,23 @@ internal sealed class RealBasicVsrCore<T>
         }
         for (int i = 0; i < kernelSize; i++) kernel[i] /= total;
 
-        var result = new Tensor<T>(frames.Shape.ToArray());
-        var source = frames.Data.Span;
-        var target = result.Data.Span;
+        var source = ConversionsHelper.ToDoubles<T>(frames.ToArray());
+        var target = new double[source.Length];
         var image = new double[h * w];
         var mask = new double[h * w];
         for (int p = 0; p < planes; p++)
         {
-            for (int i = 0; i < h * w; i++) image[i] = ops.ToDouble(source[p * h * w + i]);
+            Array.Copy(source, p * h * w, image, 0, h * w);
             var blurred = Blur(image, h, w, kernel);
             for (int i = 0; i < h * w; i++) mask[i] = Math.Abs(image[i] - blurred[i]) * 255 > threshold ? 1.0 : 0.0;
             var soft = Blur(mask, h, w, kernel);
             for (int i = 0; i < h * w; i++)
             {
                 double sharpened = Math.Min(1.0, Math.Max(0.0, image[i] + weight * (image[i] - blurred[i])));
-                target[p * h * w + i] = ops.FromDouble(soft[i] * sharpened + (1 - soft[i]) * image[i]);
+                target[p * h * w + i] = soft[i] * sharpened + (1 - soft[i]) * image[i];
             }
         }
-        return result;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(target), frames.Shape.ToArray());
     }
 
     private static double[] Blur(double[] image, int h, int w, double[] kernel)
