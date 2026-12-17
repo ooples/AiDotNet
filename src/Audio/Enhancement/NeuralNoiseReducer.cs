@@ -471,11 +471,9 @@ public partial class NeuralNoiseReducer<T> : AudioNeuralNetworkBase<T>, IAudioEn
             return audio.Clone();
         }
 
-        var d = new double[n];
-        for (int i = 0; i < n; i++) d[i] = NumOps.ToDouble(audio[i]);
+        var d = ConversionsHelper.ToDoubles<T>(audio.ToArray().AsSpan(0, n));
 
-        var x = new double[refLen];
-        for (int i = 0; i < refLen; i++) x[i] = NumOps.ToDouble(reference[i]);
+        var x = ConversionsHelper.ToDoubles<T>(reference.ToArray().AsSpan(0, refLen));
 
         // Sample-rate-aware filter length: NLMS filter taps cover a fixed
         // impulse-response DURATION (~32 ms), not a fixed sample count.
@@ -497,11 +495,12 @@ public partial class NeuralNoiseReducer<T> : AudioNeuralNetworkBase<T>, IAudioEn
         // Math.Clamp is net5+ — fall back to Math.Max/Min for net471 compatibility.
         double mix = Math.Max(0.0, Math.Min(1.0, EnhancementStrength));
         var result = new Tensor<T>(audio._shape);
+        var mixed = new double[n];
         for (int i = 0; i < n; i++)
         {
-            double value = d[i] + mix * (enhanced[i] - d[i]);
-            result[i] = NumOps.FromDouble(value);
+            mixed[i] = d[i] + mix * (enhanced[i] - d[i]);
         }
+        ConversionsHelper.FromDoubles<T>(mixed, result.AsWritableSpan());
         return result;
     }
 

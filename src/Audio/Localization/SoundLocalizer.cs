@@ -433,10 +433,12 @@ public class SoundLocalizer<T> : IDisposable
     private Complex[] ComputeFrameFft(Tensor<T> channel, int start, int size)
     {
         var fft = new Complex[size];
+        int count = Math.Max(0, Math.Min(size, channel.Length - start));
+        var samples = count > 0 ? ConversionsHelper.ToDoubles<T>(channel.Contiguous().AsSpan().Slice(start, count)) : Array.Empty<double>();
 
-        for (int i = 0; i < size && start + i < channel.Length; i++)
+        for (int i = 0; i < samples.Length; i++)
         {
-            fft[i] = new Complex(_numOps.ToDouble(channel[start + i]), 0);
+            fft[i] = new Complex(samples[i], 0);
         }
 
         Fft(fft, false);
