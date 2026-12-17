@@ -14,8 +14,8 @@ using AiDotNet.Data.Structures;
 namespace AiDotNet.MetaLearning.Algorithms;
 
 /// <summary>
-/// Implementation of Open-MAML++: MAML with per-parameter learning rates and
-/// open-set novelty detection.
+/// Implementation of Open-MAML++: MAML with per-parameter learning rates and an entropy regularizer for open-set
+/// training.
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <typeparam name="TInput">The input data type.</typeparam>
@@ -23,14 +23,15 @@ namespace AiDotNet.MetaLearning.Algorithms;
 /// <remarks>
 /// <para>
 /// Open-MAML++ combines MAML++ improvements (per-parameter learning rates, multi-step
-/// loss, learned layer-specific LR) with open-set recognition. The algorithm meta-learns
-/// a novelty threshold based on prediction entropy: samples with entropy exceeding the
-/// threshold are classified as novel/unknown. The multi-step loss ensures stable
-/// intermediate adaptation steps.
+/// loss) with an entropy regularizer that pushes the adapted model toward confident predictions on known classes,
+/// so that a high prediction entropy can mark an input as novel. This class trains that objective; it does not make
+/// a novel/unknown decision itself, and the adapted model returns the base model's output. A caller who wants
+/// open-set rejection compares each prediction's entropy <c>H(softmax(z))</c> with a threshold of its choosing. The
+/// multi-step loss ensures stable intermediate adaptation steps.
 /// </para>
 /// <para><b>Algorithm:</b>
 /// <code>
-/// Meta-learned: θ_0, per-param learning rates α (MAML++), novelty threshold τ
+/// Meta-learned: θ_0, per-param learning rates α (MAML++)
 ///
 /// Inner loop (MAML++ style):
 ///   θ_τ = θ_0
@@ -41,17 +42,13 @@ namespace AiDotNet.MetaLearning.Algorithms;
 ///
 ///   L_total = L_K + w_ms * mean(L_1..L_{K-1})  (multi-step loss)
 ///
-/// Novelty detection:
+/// Entropy, per query example over its classes:
 ///   For prediction p = softmax(f(x; θ_τ)):
-///     H(p) = -Σ p_i log(p_i)  (entropy)
-///     novel = H(p) > τ
+///     H(p) = -Σ p_i log(p_i)
 ///
 /// Outer loop:
-///   Update θ_0 along the first-order gradient of L_total + λ_H H(p)
+///   Update θ_0 along the first-order gradient of L_total + λ_H mean_x H(p(x))
 ///   Update α via SPSA
-///
-/// Entropy regularization: encourage low entropy for known classes
-///   L_entropy = mean(H(p)) for correctly classified samples
 /// </code>
 /// </para>
 /// </remarks>
@@ -79,10 +76,6 @@ public partial class OpenMAMLPlusAlgorithm<T, TInput, TOutput> : MetaLearnerBase
     [AiDotNet.Attributes.TrainableParameter]
     private Vector<T> _perParamLR;
 
-    /// <summary>Meta-learned novelty threshold (on prediction entropy).</summary>
-    [AiDotNet.Attributes.TrainableParameter]
-    private Vector<T> _noveltyThreshold;
-
     /// <inheritdoc/>
     public override MetaLearningAlgorithmType AlgorithmType => MetaLearningAlgorithmType.OpenMAMLPlus;
 
@@ -94,10 +87,6 @@ public partial class OpenMAMLPlusAlgorithm<T, TInput, TOutput> : MetaLearnerBase
         _algoOptions = options;
         RequirePlainSgdInnerSteps(options.LearnPerParamLR, "learned per-parameter inner learning rates");
         SizeForMetaModel();
-
-        // Novelty threshold (single scalar stored as 1-dim vector for SPSA)
-        _noveltyThreshold = new Vector<T>(1);
-        _noveltyThreshold[0] = NumOps.FromDouble(options.InitialNoveltyThreshold);
     }
 
     /// <summary>
@@ -182,8 +171,7 @@ public partial class OpenMAMLPlusAlgorithm<T, TInput, TOutput> : MetaLearnerBase
             }
 
             // Entropy regularization on the final predictions
-            var queryPred = ConvertToVector(queryPrediction) ?? new Vector<T>(1);
-            double entropy = ComputePredictionEntropy(queryPred);
+            double entropy = ComputePredictionEntropy(queryPrediction);
             totalTaskLoss = NumOps.Add(totalTaskLoss, NumOps.FromDouble(_algoOptions.EntropyRegWeight * entropy));
             if (_algoOptions.EntropyRegWeight != 0)
             {
@@ -210,8 +198,8 @@ public partial class OpenMAMLPlusAlgorithm<T, TInput, TOutput> : MetaLearnerBase
     /// <remarks>
     /// The adapted model is the plain inner-loop result. Adapt used to multiply the second half of the flat
     /// parameter vector by sigmoid(novelty threshold), about 0.731, which shrank ordinary weights and biases and
-    /// detected nothing (#3034). Open-set rejection compares a prediction's entropy with the threshold instead
-    /// (see <see cref="IsNovel"/>); it never changes the weights.
+    /// detected nothing (#3034). Open-set rejection, if wanted, compares a prediction's entropy with a threshold; it
+    /// never changes the weights.
     /// </remarks>
     public override IModel<TInput, TOutput, ModelMetadata<T>> Adapt(IMetaLearningTask<T, TInput, TOutput> task)
     {
@@ -231,11 +219,6 @@ public partial class OpenMAMLPlusAlgorithm<T, TInput, TOutput> : MetaLearnerBase
     }
 
     /// <summary>
-    /// Open-set decision: whether a prediction's entropy <c>H(softmax(prediction))</c> exceeds the novelty threshold.
-    /// </summary>
-    internal bool IsNovel(Vector<T> prediction) => ComputePredictionEntropy(prediction) > NumOps.ToDouble(_noveltyThreshold[0]);
-
-    /// <summary>
     /// One inner step: <c>theta - |alpha| (.) grad</c> with the learned per-parameter rates, or the configured inner
     /// optimizer's step.
     /// </summary>
@@ -249,13 +232,14 @@ public partial class OpenMAMLPlusAlgorithm<T, TInput, TOutput> : MetaLearnerBase
     }
 
     /// <summary>
-    /// Computes prediction entropy: H(p) = -Σ p_i log(p_i).
-    /// Treats the output vector as logits and applies softmax first.
+    /// The mean over query examples of each example's prediction entropy H(p) = -Σ p_i log(p_i), with
+    /// p = softmax over that example's classes (its row of logits).
     /// </summary>
-    private double ComputePredictionEntropy(Vector<T> prediction)
+    private double ComputePredictionEntropy(TOutput prediction)
     {
-        if (prediction.Length == 0) return 0;
-        return NumOps.ToDouble(PredictionEntropyLoss<T>.EntropyValue(Tensor<T>.FromVector(prediction)));
+        var rows = ClassifierOutputs<T>.AsRows(prediction);
+        if (rows.Length == 0) return 0;
+        return NumOps.ToDouble(PredictionEntropyLoss<T>.EntropyValue(rows));
     }
 
     private double ComputeOpenMAMLLoss(TaskBatch<T, TInput, TOutput> taskBatch)
@@ -276,8 +260,7 @@ public partial class OpenMAMLPlusAlgorithm<T, TInput, TOutput> : MetaLearnerBase
 
             ParamModel.SetParameters(adaptedParams);
             double loss = NumOps.ToDouble(ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput));
-            var pred = ConvertToVector(MetaModel.Predict(task.QueryInput)) ?? new Vector<T>(1);
-            loss += _algoOptions.EntropyRegWeight * ComputePredictionEntropy(pred);
+            loss += _algoOptions.EntropyRegWeight * ComputePredictionEntropy(MetaModel.Predict(task.QueryInput));
             totalLoss += loss;
         }
 
@@ -287,44 +270,69 @@ public partial class OpenMAMLPlusAlgorithm<T, TInput, TOutput> : MetaLearnerBase
 }
 
 /// <summary>
-/// The entropy <c>H(softmax(z)) = -sum_i p_i log p_i</c> of a prediction read as one flat logit vector, as a loss
-/// whose target is ignored, so the entropy regulariser's gradient can be taken like any other loss's.
+/// The mean prediction entropy <c>mean_rows H(softmax(z_row)) = -mean_rows sum_i p_i log p_i</c> of a batch of logit
+/// rows, as a loss whose target is ignored, so the entropy regulariser's gradient can be taken like any other loss's.
+/// Each example's softmax runs over its own classes: one softmax over the whole flattened batch would couple unrelated
+/// examples. A single row keeps the value of the flat form.
 /// </summary>
 internal sealed class PredictionEntropyLoss<T> : ILossFunction<T>
 {
     private static readonly INumericOperations<T> Ops = MathHelper.GetNumericOperations<T>();
+    private readonly int? _classes;
 
-    /// <summary>The entropy of the flattened logits, reduced to a scalar tensor (recorded on a live tape).</summary>
-    internal static Tensor<T> Entropy(Tensor<T> logits)
+    /// <param name="classes">The class count of a flattened prediction (a vector loses its rows); null reads it from
+    /// the trailing dimension of a rank-2 or higher prediction, and treats a rank-1 prediction as one row.</param>
+    internal PredictionEntropyLoss(int? classes = null)
     {
-        var engine = AiDotNetEngine.Current;
-        var flat = engine.Reshape(logits, new[] { logits.Length });
-        var logProbabilities = engine.TensorLogSoftmax(flat, 0);
-        var plogp = engine.TensorMultiply(engine.TensorExp(logProbabilities), logProbabilities);
-        return engine.TensorNegate(engine.ReduceSum(plogp, new[] { 0 }, keepDims: false));
+        if (classes is <= 0) throw new ArgumentOutOfRangeException(nameof(classes), "The class count must be positive.");
+        _classes = classes;
     }
 
-    /// <summary>The entropy of the flattened logits as a number.</summary>
-    internal static T EntropyValue(Tensor<T> logits)
+    // [rows, classes] view of the logits.
+    private static Tensor<T> Rows(Tensor<T> logits, int? classes)
+    {
+        int width = classes ?? (logits.Rank >= 2 ? logits.Shape[logits.Rank - 1] : logits.Length);
+        if (width <= 0 || logits.Length % width != 0)
+            throw new ArgumentException($"{logits.Length} logits do not split into rows of {width} classes.", nameof(logits));
+        return AiDotNetEngine.Current.Reshape(logits, new[] { logits.Length / width, width });
+    }
+
+    /// <summary>The mean row entropy of the logits, reduced to a scalar tensor (recorded on a live tape).</summary>
+    internal static Tensor<T> Entropy(Tensor<T> logits, int? classes = null)
+    {
+        var engine = AiDotNetEngine.Current;
+        var logProbabilities = engine.TensorLogSoftmax(Rows(logits, classes), 1);
+        var plogp = engine.TensorMultiply(engine.TensorExp(logProbabilities), logProbabilities);
+        var rowEntropy = engine.TensorNegate(engine.ReduceSum(plogp, new[] { 1 }, keepDims: false));
+        return engine.ReduceMean(rowEntropy, new[] { 0 }, keepDims: false);
+    }
+
+    /// <summary>The mean row entropy of the logits as a number.</summary>
+    internal static T EntropyValue(Tensor<T> logits, int? classes = null)
     {
         using var noGrad = new NoGradScope<T>();
-        return AiDotNetEngine.Current.TensorSum(Entropy(logits));
+        return AiDotNetEngine.Current.TensorSum(Entropy(logits, classes));
     }
 
     public T CalculateLoss(Vector<T> predicted, Vector<T> actual)
-        => predicted.Length == 0 ? Ops.Zero : EntropyValue(Tensor<T>.FromVector(predicted));
+        => predicted.Length == 0 ? Ops.Zero : EntropyValue(Tensor<T>.FromVector(predicted), _classes);
 
-    public Tensor<T> ComputeTapeLoss(Tensor<T> predicted, Tensor<T> target) => Entropy(predicted);
+    public Tensor<T> ComputeTapeLoss(Tensor<T> predicted, Tensor<T> target) => Entropy(predicted, _classes);
 
     public (T Loss, Tensor<T> Gradient) CalculateLossAndGradientGpu(Tensor<T> predicted, Tensor<T> actual)
     {
-        // dH/dz_i = -p_i (log p_i + H).
+        // Per row r: dH_r/dz_ri = -p_ri (log p_ri + H_r); the mean over the rows divides by their count.
         var engine = AiDotNetEngine.Current;
-        var flat = engine.Reshape(predicted, new[] { predicted.Length });
-        var logProbabilities = engine.TensorLogSoftmax(flat, 0);
+        var rows = Rows(predicted, _classes);
+        int count = rows.Shape[0];
+        var logProbabilities = engine.TensorLogSoftmax(rows, 1);
         var probabilities = engine.TensorExp(logProbabilities);
-        T entropy = Ops.Negate(engine.TensorSum(engine.TensorMultiply(probabilities, logProbabilities)));
-        var gradient = engine.TensorNegate(engine.TensorMultiply(probabilities, engine.TensorAddScalar(logProbabilities, entropy)));
+        var rowEntropy = engine.TensorNegate(
+            engine.ReduceSum(engine.TensorMultiply(probabilities, logProbabilities), new[] { 1 }, keepDims: true)); // [rows, 1]
+        T entropy = Ops.Divide(engine.TensorSum(rowEntropy), Ops.FromDouble(count));
+        var gradient = engine.TensorMultiplyScalar(
+            engine.TensorNegate(engine.TensorMultiply(probabilities, engine.TensorAdd(logProbabilities, rowEntropy))),
+            Ops.FromDouble(1.0 / count));
         return (entropy, engine.Reshape(gradient, predicted.Shape.ToArray()));
     }
 }

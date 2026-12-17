@@ -65,6 +65,28 @@ internal sealed class CNAPClassMeanHead<T>
     internal Tensor<T> Probabilities(Tensor<T> features) => AiDotNetEngine.Current.Softmax(Logits(features), axis: 1);
 
     /// <summary>
+    /// The query probabilities of one episode, recorded on the tape from the features of the support rows then the query
+    /// rows <c>[support + query, width]</c>: the class means are rebuilt from the support features rather than frozen,
+    /// so a gradient reaches the encoder through both the means and the queries, as the query loss depends on both.
+    /// </summary>
+    internal static Tensor<T> EpisodeProbabilities(Tensor<T> features, Tensor<T> supportOneHot, int supportRows)
+    {
+        var engine = AiDotNetEngine.Current;
+        int rows = features.Shape[0];
+        var support = engine.TensorNarrow(features, 0, 0, supportRows);
+        var query = engine.TensorNarrow(features, 0, supportRows, rows - supportRows);
+        var membership = engine.TensorTranspose(supportOneHot);
+        var counts = engine.TensorClampMin(engine.ReduceSum(membership, new[] { 1 }, keepDims: true), Ops.One);
+        var means = engine.TensorDivide(engine.TensorMatMul(membership, support), counts);                    // [C, W]
+        var squaredNorms = engine.Reshape(
+            engine.ReduceSum(engine.TensorMultiply(means, means), new[] { 1 }, keepDims: false), new[] { 1, means.Shape[0] });
+        var logits = engine.TensorSubtract(
+            engine.TensorMultiplyScalar(engine.TensorMatMul(query, engine.TensorTranspose(means)), Ops.FromDouble(2.0)),
+            squaredNorms);
+        return engine.Softmax(logits, axis: 1);
+    }
+
+    /// <summary>
     /// Reads classification labels for <paramref name="rows"/> examples as one-hot rows: either one-hot rows already
     /// (0/1 entries, one 1 per row), or one non-negative whole class index per example.
     /// </summary>

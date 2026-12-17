@@ -306,6 +306,7 @@ public partial class MTGNN<T> : ForecastingModelBase<T>
             throw new ArgumentOutOfRangeException(nameof(options), "GraphTanhAlpha must be a positive, finite number.");
 
         RequireAdjacencyNodeCount(predefinedAdjacency, _numNodes, nameof(predefinedAdjacency));
+        RequireNonNegativeFiniteAdjacency(predefinedAdjacency);
         _predefinedAdjacency = predefinedAdjacency;
         _random = LayerInitializationSeedScope.CreateComponentRandom(_options.Seed);
 
@@ -363,6 +364,7 @@ public partial class MTGNN<T> : ForecastingModelBase<T>
             throw new ArgumentOutOfRangeException(nameof(options), "GraphTanhAlpha must be a positive, finite number.");
 
         RequireAdjacencyNodeCount(predefinedAdjacency, _numNodes, nameof(predefinedAdjacency));
+        RequireNonNegativeFiniteAdjacency(predefinedAdjacency);
         _predefinedAdjacency = predefinedAdjacency;
         _random = LayerInitializationSeedScope.CreateComponentRandom(_options.Seed);
 
@@ -472,9 +474,30 @@ public partial class MTGNN<T> : ForecastingModelBase<T>
     }
 
     /// <summary>
+    /// Rejects a predefined adjacency with a negative or non-finite weight. Propagation normalizes the blended graph by
+    /// the row degrees of A + I (the reference mixprop); with non-negative weights every degree is at least 1, while a
+    /// signed graph can cancel a row to a zero degree (and the division by it to NaN).
+    /// </summary>
+    private void RequireNonNegativeFiniteAdjacency(Tensor<T>? adjacency)
+    {
+        if (adjacency is null || adjacency.Length == 0) return;
+        // A NaN or infinite weight makes the sum non-finite; a negative one makes the minimum negative.
+        double sum = NumOps.ToDouble(Engine.TensorSum(adjacency));
+        double min = NumOps.ToDouble(Engine.TensorMinValue(adjacency));
+        if (double.IsNaN(sum) || double.IsInfinity(sum) || !(min >= 0))
+        {
+            throw new ArgumentException(
+                $"The predefined adjacency has a negative or non-finite weight (minimum {min}, sum {sum}); MTGNN needs " +
+                "non-negative, finite edge weights, because its propagation divides by each row's degree.", "predefinedAdjacency");
+        }
+    }
+
+    /// <summary>
     /// Zeroes every entry of a row of <paramref name="adjacency"/> [N, N] that is not among the row's
-    /// <paramref name="k"/> largest (the reference's top-k mask). The mask is a comparison with each row's k-th largest
-    /// value, so it is part of the graph a compiled plan replays; gradients flow through the kept entries.
+    /// <paramref name="k"/> largest (the reference's top-k mask), keeping exactly <paramref name="k"/> per row. Entries
+    /// above the row's k-th largest value are kept; of the entries equal to it, the first (lowest-index) ones fill the
+    /// remaining places, as torch.topk picks one index per slot. The mask is built from element-wise comparisons and a
+    /// cumulative sum, so it is part of the graph a compiled plan replays; gradients flow through the kept entries.
     /// </summary>
     private Tensor<T> KeepTopKPerRow(Tensor<T> adjacency, int k)
     {
@@ -487,8 +510,17 @@ public partial class MTGNN<T> : ForecastingModelBase<T>
         {
             var top = Engine.TensorTopK(adjacency, k, 1, out _);                                     // [N, k]
             var kth = Engine.TensorNegate(Engine.ReduceMax(Engine.TensorNegate(top), new[] { 1 }, keepDims: true));   // [N, 1]
-            var below = Engine.TensorGreaterThan(Engine.TensorTile(kth, new[] { 1, n }), adjacency);    // 1 where a < kth
-            mask = Engine.TensorSubtract(Engine.TensorFullLike(below, NumOps.One), below);
+            var kthRow = Engine.TensorTile(kth, new[] { 1, n });
+            var above = Engine.TensorGreaterThan(adjacency, kthRow);                                    // 1 where a > kth
+            var below = Engine.TensorGreaterThan(kthRow, adjacency);                                    // 1 where a < kth
+            var tie = Engine.TensorSubtract(Engine.TensorSubtract(Engine.TensorFullLike(above, NumOps.One), above), below);
+            // Places left for ties in each row (k minus the entries strictly above), and each tie's 1-based order.
+            var quota = Engine.TensorTile(Engine.ScalarMinusTensor(NumOps.FromDouble(k),
+                Engine.ReduceSum(above, new[] { 1 }, keepDims: true)), new[] { 1, n });
+            var tieOrder = Engine.TensorCumSum(tie, 1);
+            var overQuota = Engine.TensorGreaterThan(tieOrder, quota);
+            var keptTies = Engine.TensorMultiply(tie, Engine.TensorSubtract(Engine.TensorFullLike(overQuota, NumOps.One), overQuota));
+            mask = Engine.TensorAdd(above, keptTies);
         }
 
         return Engine.TensorMultiply(adjacency, mask);

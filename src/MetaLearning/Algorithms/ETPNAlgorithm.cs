@@ -178,44 +178,60 @@ public partial class ETPNAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
 
     /// <summary>
     /// The task's inner loop, shared by <see cref="MetaTrain"/>, <see cref="Adapt"/> and the transform's SPSA loss:
-    /// <c>AdaptationSteps</c> transformed gradient steps on the support loss. The transform reads the support-gradient
-    /// embedding and, for the first <c>TransductiveIterations</c> steps, the embedding of the model's predictions on
-    /// the unlabeled query inputs, weighted by <c>QueryInfluenceWeight</c>. The query labels are never read.
+    /// <c>AdaptationSteps</c> gradient steps on the support loss. The first <c>TransductiveIterations</c> of them are
+    /// transformed steps, whose transform reads the support-gradient embedding and the embedding of the model's
+    /// predictions on the unlabeled query inputs, weighted by <c>QueryInfluenceWeight</c>. The steps after that window
+    /// are ordinary inner steps, through <c>InnerOptimizer</c> when one is configured, otherwise plain SGD at
+    /// <c>InnerLearningRate</c>. The query labels are never read.
     /// </summary>
     /// <remarks>
     /// This used to take the transductive embedding from the gradient of the labeled query loss, and only in
     /// MetaTrain, so the inner loop saw the labels the outer loss was scored on and MetaTrain adapted differently
-    /// from Adapt (#3034). The meta-model's parameters are restored to <paramref name="initParams"/> on return.
+    /// from Adapt (#3034). The meta-model's parameters are restored to <paramref name="initParams"/> on return, and
+    /// also when an inner step throws, so no caller reads partially adapted weights as its initialization.
     /// </remarks>
     internal Vector<T> AdaptParameters(IMetaLearningTask<T, TInput, TOutput> task, Vector<T> initParams)
     {
         var adaptedParams = initParams.Clone();
-
-        ParamModel.SetParameters(adaptedParams);
-        var supportGrad = ClipGradients(ComputeGradients(MetaModel, task.SupportInput, task.SupportOutput));
-        var supportEmb = FitToTransform(CompressVector(supportGrad, _algoOptions.TransformDim));
-        var transform = ComputeTransform(supportEmb);
-
-        int transductiveSteps = Math.Min(_algoOptions.TransductiveIterations, _algoOptions.AdaptationSteps);
-        bool useQuery = _algoOptions.QueryInfluenceWeight > 0;
-        for (int step = 0; step < _algoOptions.AdaptationSteps; step++)
+        try
         {
             ParamModel.SetParameters(adaptedParams);
-            if (useQuery && step < transductiveSteps)
+            var supportGrad = ClipGradients(ComputeGradients(MetaModel, task.SupportInput, task.SupportOutput));
+            var supportEmb = FitToTransform(CompressVector(supportGrad, _algoOptions.TransformDim));
+
+            int transductiveSteps = Math.Min(_algoOptions.TransductiveIterations, _algoOptions.AdaptationSteps);
+            bool useQuery = _algoOptions.QueryInfluenceWeight > 0;
+            for (int step = 0; step < _algoOptions.AdaptationSteps; step++)
             {
-                // Unlabeled query signal: the model's own predictions on the query inputs at the current parameters.
-                var queryPredictions = ConvertToVector(MetaModel.Predict(task.QueryInput)) ?? new Vector<T>(0);
-                var queryEmb = FitToTransform(CompressVector(queryPredictions, _algoOptions.TransformDim));
-                transform = ComputeTransform(Engine.Add(supportEmb,
-                    Engine.Multiply(queryEmb, NumOps.FromDouble(_algoOptions.QueryInfluenceWeight))));
+                ParamModel.SetParameters(adaptedParams);
+                if (step >= transductiveSteps)
+                {
+                    var plainGrad = ClipGradients(ComputeGradients(MetaModel, task.SupportInput, task.SupportOutput));
+                    adaptedParams = ApplyInnerGradients(adaptedParams, plainGrad, _algoOptions.InnerLearningRate,
+                        step == transductiveSteps);
+                    continue;
+                }
+
+                var combined = supportEmb;
+                if (useQuery)
+                {
+                    // Unlabeled query signal: the model's own predictions on the query inputs at the current parameters.
+                    var queryPredictions = ConvertToVector(MetaModel.Predict(task.QueryInput)) ?? new Vector<T>(0);
+                    var queryEmb = FitToTransform(CompressVector(queryPredictions, _algoOptions.TransformDim));
+                    combined = Engine.Add(supportEmb,
+                        Engine.Multiply(queryEmb, NumOps.FromDouble(_algoOptions.QueryInfluenceWeight)));
+                }
+
+                var grad = ClipGradients(ComputeGradients(MetaModel, task.SupportInput, task.SupportOutput));
+                adaptedParams = TransformedStep(adaptedParams, grad, ComputeTransform(combined));
             }
 
-            var grad = ClipGradients(ComputeGradients(MetaModel, task.SupportInput, task.SupportOutput));
-            adaptedParams = TransformedStep(adaptedParams, grad, transform);
+            return adaptedParams;
         }
-
-        ParamModel.SetParameters(initParams);
-        return adaptedParams;
+        finally
+        {
+            ParamModel.SetParameters(initParams);
+        }
     }
 
     /// <summary>0.5 + sigmoid(W c), shifted to [0.5, 1.5] so it doesn't kill gradients.</summary>

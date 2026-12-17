@@ -700,10 +700,20 @@ public partial class STGNN<T> : ForecastingModelBase<T>
     }
 
     /// <summary>
-    /// theta = [1/2, 1/2, 0, ...]: with lambda_max = 2, theta_0 T_0 + theta_1 T_1 = (I + D^-1/2 A D^-1/2) / 2, an even
-    /// mix of each node and its normalized neighbourhood (STGCN eq. 6 with theta = theta_0 = -theta_1). Order 1 starts
-    /// as the identity.
+    /// theta = [1/2, -1/2, 0, ...]: with lambda_max = 2, T_1 = L~ = -D^-1/2 A D^-1/2, so theta_0 T_0 + theta_1 T_1 =
+    /// (I + D^-1/2 A D^-1/2) / 2, an even mix of each node and its normalized neighbourhood (STGCN eq. 6 with
+    /// theta = theta_0 = -theta_1). Order 1 starts as the identity.
     /// </summary>
+    /// <summary>
+    /// A checkpoint restores the options and the Chebyshev coefficients but not the enum field, so the convolution kind
+    /// is reread from the restored options. The coefficients are not reinitialized: they are the restored ones.
+    /// </summary>
+    protected override void OnMutableConstructorConfigurationRestored()
+    {
+        base.OnMutableConstructorConfigurationRestored();
+        _graphConvType = _options.GraphConvType;
+    }
+
     private void InitializeChebyshevCoefficients()
     {
         if (_graphConvType != GraphConvolutionKind.Chebyshev)
@@ -720,7 +730,7 @@ public partial class STGNN<T> : ForecastingModelBase<T>
         else
         {
             initial[0] = NumOps.FromDouble(0.5);
-            initial[1] = NumOps.FromDouble(0.5);
+            initial[1] = NumOps.FromDouble(-0.5);
         }
 
         _chebyshevCoefficients = new Tensor<T>(new[] { _chebyshevOrder }, new Vector<T>(initial));

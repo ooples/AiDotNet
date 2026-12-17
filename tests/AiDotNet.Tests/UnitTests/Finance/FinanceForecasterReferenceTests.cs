@@ -327,11 +327,12 @@ public class FinanceForecasterReferenceTests
     [Fact]
     public void Stgnn_chebyshev_convolution_matches_the_stgcn_polynomial_filter()
     {
-        // sum_k theta_k T_k(L~) H with L~ = -D^-1/2 A D^-1/2 (lambda_max = 2); default theta = [1/2, 1/2, 0].
+        // sum_k theta_k T_k(L~) H with L~ = -D^-1/2 A D^-1/2 (lambda_max = 2); default theta = [1/2, -1/2, 0], which is
+        // (I + D^-1/2 A D^-1/2) H / 2.
         AssertClose(new[]
         {
-            -0.5518868289447505, -0.5801989924577182, -0.0971197119306978, 0.7479379273840342, 0.15412414523193152, -0.6658248290463863,
-            -0.6770620726159657, 0.5291241452319315, 0.6841751709536137, 0.8556624327025936, 0.03867513459481292, 0.14226497308103742,
+            1.0518868289447505, -0.4198010075422818, 0.2971197119306978, 0.7520620726159658, 0.14587585476806847, -0.034175170953613665,
+            0.27706207261596577, 0.27087585476806847, 0.4158248290463864, 1.1443375672974065, -0.5386751345948129, 0.2577350269189626,
         }, StgnnConvolution(GraphConvolutionKind.Chebyshev), 1e-12);
         AssertClose(new[]
         {

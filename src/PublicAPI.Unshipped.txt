@@ -28563,3 +28563,7 @@ static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultDeepStateLayers(int latentDi
 override AiDotNet.Finance.Forecasting.Neural.DeepState<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
 override AiDotNet.Finance.Graph.STGNN<T>.CopyGeneratedTrainableTensorsTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
 override AiDotNet.Finance.Graph.STGNN<T>.GetExtraTrainableTensors() -> System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+AiDotNet.MetaLearning.Options.CNAPOptions<T, TInput, TOutput>.UseClassMeanHead.get -> bool
+AiDotNet.MetaLearning.Options.CNAPOptions<T, TInput, TOutput>.UseClassMeanHead.set -> void
+*REMOVED*AiDotNet.MetaLearning.Options.OpenMAMLPlusOptions<T, TInput, TOutput>.InitialNoveltyThreshold.get -> double
+*REMOVED*AiDotNet.MetaLearning.Options.OpenMAMLPlusOptions<T, TInput, TOutput>.InitialNoveltyThreshold.set -> void

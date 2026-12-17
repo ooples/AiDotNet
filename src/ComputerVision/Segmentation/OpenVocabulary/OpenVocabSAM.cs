@@ -38,14 +38,18 @@ namespace AiDotNet.ComputerVision.Segmentation.OpenVocabulary;
 /// <b>Reference:</b> Yuan et al., "Open-Vocabulary SAM: Segment and Recognize Twenty-thousand Classes Interactively", ECCV 2024.
 /// </para>
 /// <para>
-/// <b>Implementation status:</b> this class does not build the architecture described above. Its layers are the
-/// library's shared convolutional segmentation baseline: strided convolution stages with normalization and
-/// ReLU, followed by a small convolutional head that predicts per-pixel class logits. Several segmentation
+/// <b>Implementation status:</b> this class does not build the architecture described above. This note describes its
+/// default native layers; layers supplied through <c>Architecture.Layers</c>, or an ONNX model, run in their place
+/// and are whatever the caller provides. The default layers are the library's shared convolutional segmentation
+/// baseline: strided convolution stages with normalization and
+/// ReLU, followed by a small convolutional head that predicts a per-pixel embedding (not class logits). Several segmentation
 /// classes use this same network, so it trains and predicts as a dense segmentation CNN but has none of this
 /// paper's specific components (such as transformer attention, mask queries, state-space blocks or prompt
 /// encoders), its receptive field is bounded by its convolutions, and the paper's published checkpoints do not
-/// load into it. Prompts re-weight the encoder features before the shared convolutional decoder; there is no
-/// prompt encoder or two-way mask decoder.
+/// load into it. The prompt is text: it is not a point or box prompt,
+/// and there is no prompt encoder or two-way mask decoder.
+/// After the head, <c>ClassifyPixels</c> scores each pixel embedding against the embeddings of the requested class names from the text
+/// encoder (cosine similarity over a temperature), so the predicted classes follow the text supplied at run time.
 /// </para>
 /// </remarks>
 /// <example>

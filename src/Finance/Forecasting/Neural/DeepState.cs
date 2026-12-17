@@ -763,8 +763,11 @@ public partial class DeepState<T> : ForecastingModelBase<T>
     /// </summary>
     /// <remarks>
     /// Step t: predicted observation m = a^T mu + b_t with variance v = a^T P a + sigma_t^2; the negative log-likelihood
-    /// adds 0.5 (log 2 pi + log v + (z_t - m)^2 / v); the update is mu += K (z_t - m), P -= K v K^T with K = P a / v;
-    /// then the prediction step with the step's innovation g_t. Steps at or after <paramref name="paramSteps"/> - 1 use
+    /// adds 0.5 (log 2 pi + log v + (z_t - m)^2 / v); the update is mu += K (z_t - m) and the Joseph form
+    /// P = (I - K a^T) P (I - K a^T)^T + K sigma_t^2 K^T with K = P a / v, which equals P - K v K^T exactly but stays
+    /// positive semidefinite under rounding (the subtractive form can go indefinite in float32 when sigma_t is tiny and
+    /// a^T P a large, making v negative). a^T P a is also clamped at zero, so v is at least sigma_t^2 > 0 and the log
+    /// and division stay finite; then the prediction step with the step's innovation g_t. Steps at or after <paramref name="paramSteps"/> - 1 use
     /// the last step's parameters.
     /// </remarks>
     private (Tensor<T> Nll, Tensor<T> Mean, Tensor<T> Covariance) Filter(
@@ -792,7 +795,8 @@ public partial class DeepState<T> : ForecastingModelBase<T>
 
             var pa = Engine.Reshape(Engine.TensorBatchMatMul(covariance, emission), new[] { rows, d });  // P a
             var predicted = Engine.TensorAdd(Engine.TensorMatMul(mean, emission), residual);           // a^T mu + b
-            var variance = Engine.TensorAdd(Engine.TensorMatMul(pa, emission), Engine.TensorMultiply(noise, noise));
+            var noiseVariance = Engine.TensorMultiply(noise, noise);                                       // [rows, 1]
+            var variance = Engine.TensorAdd(Engine.ReLU(Engine.TensorMatMul(pa, emission)), noiseVariance);
             var error = Engine.TensorSubtract(z, predicted);
 
             var term = Engine.TensorAdd(
@@ -802,9 +806,18 @@ public partial class DeepState<T> : ForecastingModelBase<T>
 
             var gain = Engine.TensorDivide(pa, variance);                                                // [rows, d]
             mean = Engine.TensorAdd(mean, Engine.TensorMultiply(gain, error));
-            var outer = Engine.TensorBatchMatMul(
-                Engine.Reshape(pa, new[] { rows, d, 1 }), Engine.Reshape(gain, new[] { rows, 1, d }));     // P a a^T P / v
-            covariance = Engine.TensorSubtract(covariance, outer);
+            // Joseph form without forming I - K a^T: (I - K a^T) P = P - K (P a)^T, then times (I - K a^T)^T on the
+            // right subtracts ((I - K a^T) P a) K^T; plus K sigma^2 K^T, and symmetrized against rounding.
+            var gainColumn = Engine.Reshape(gain, new[] { rows, d, 1 });
+            var gainRow = Engine.Reshape(gain, new[] { rows, 1, d });
+            var left = Engine.TensorSubtract(covariance,
+                Engine.TensorBatchMatMul(gainColumn, Engine.Reshape(pa, new[] { rows, 1, d })));         // (I - K a^T) P
+            var leftA = Engine.TensorBatchMatMul(left, emission);                                        // [rows, d, 1]
+            var noiseTerm = Engine.TensorBatchMatMul(
+                Engine.TensorMultiply(gainColumn, Engine.Reshape(noiseVariance, new[] { rows, 1, 1 })), gainRow); // K sigma^2 K^T
+            var joseph = Engine.TensorAdd(Engine.TensorSubtract(left, Engine.TensorBatchMatMul(leftA, gainRow)), noiseTerm);
+            covariance = Engine.TensorMultiplyScalar(
+                Engine.TensorAdd(joseph, Engine.TensorPermute(joseph, new[] { 0, 2, 1 })), half);
 
             (mean, covariance) = PredictState(mean, covariance, innovation, transitionT);
         }

@@ -375,7 +375,7 @@ public partial class CNAPAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
             var targets = ClassifierOutputs<T>.AsRows(supportOutput);
             if (targets.Shape[0] == rows && targets.Shape[1] == width)
                 encodings = Engine.TensorSubtract(targets, predictions);
-            else if (CNAPClassMeanHead<T>.TryOneHot(supportOutput, rows, width, out var oneHot))
+            else if (_cnapOptions.UseClassMeanHead && CNAPClassMeanHead<T>.TryOneHot(supportOutput, rows, width, out var oneHot))
                 encodings = Engine.TensorSubtract(oneHot, predictions);
         }
 
@@ -399,11 +399,13 @@ public partial class CNAPAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
     }
 
     /// <summary>
-    /// The class-mean head of a fast-weight-adapted model on the task's support set, or null when the support labels
-    /// are not class labels.
+    /// The class-mean head of a fast-weight-adapted model on the task's support set, or null for a regression task
+    /// (<see cref="CNAPOptions{T, TInput, TOutput}.UseClassMeanHead"/> off) or support labels that are not class labels.
+    /// The task type comes from the options, not from the label values: whole-number regression targets are not classes.
     /// </summary>
     private CNAPClassMeanHead<T>? BuildClassMeanHead(IFullModel<T, TInput, TOutput> taskModel, IMetaLearningTask<T, TInput, TOutput> task)
     {
+        if (!_cnapOptions.UseClassMeanHead) return null;
         var supportFeatures = ClassifierOutputs<T>.AsRows(taskModel.Predict(task.SupportInput));
         return CNAPClassMeanHead<T>.TryOneHot(task.SupportOutput, supportFeatures.Shape[0], null, out var oneHot)
             ? CNAPClassMeanHead<T>.Build(supportFeatures, oneHot)
@@ -652,7 +654,7 @@ public partial class CNAPAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
             var head = BuildClassMeanHead(taskModel, task);
             var gradients = head is null
                 ? ComputeGradients(taskModel, task.QueryInput, task.QueryOutput)
-                : ComputeGradients(taskModel, task.QueryInput, task.QueryOutput, new CNAPClassMeanHeadLoss<T>(head, LossFunction));
+                : ClassMeanEpisodeGradients(taskModel, task, head);
 
             if (accumulatedGradients == null)
             {
@@ -671,6 +673,40 @@ public partial class CNAPAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
         }
 
         return accumulatedGradients;
+    }
+
+    /// <summary>
+    /// The base-model gradient of a classification task's query loss, with the class means differentiated too: the
+    /// support and query inputs run as one stacked batch, and the loss rebuilds the means from the support rows on the
+    /// tape (<see cref="CNAPClassMeanHead{T}.EpisodeProbabilities"/>). The query loss <see cref="TaskQueryLoss"/>
+    /// reports depends on the parameters through both, so a gradient of the queries against frozen means is not its
+    /// gradient.
+    /// </summary>
+    private Vector<T> ClassMeanEpisodeGradients(
+        IFullModel<T, TInput, TOutput> taskModel, IMetaLearningTask<T, TInput, TOutput> task, CNAPClassMeanHead<T> head)
+    {
+        Tensor<T> supportOneHot, queryOneHot;
+        int supportRows, queryRows;
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        {
+            supportRows = ClassifierOutputs<T>.AsRows(taskModel.Predict(task.SupportInput)).Shape[0];
+            queryRows = ClassifierOutputs<T>.AsRows(taskModel.Predict(task.QueryInput)).Shape[0];
+        }
+
+        if (!CNAPClassMeanHead<T>.TryOneHot(task.SupportOutput, supportRows, head.Classes, out supportOneHot))
+            throw new ArgumentException("The support labels are not class labels.", nameof(task));
+        if (!CNAPClassMeanHead<T>.TryOneHot(task.QueryOutput, queryRows, head.Classes, out queryOneHot))
+            throw new ArgumentException(
+                $"The query labels are not class labels for {queryRows} examples over the support set's {head.Classes} classes.",
+                nameof(task));
+
+        var stackedInput = ClassifierOutputs<T>.StackRows(task.SupportInput, task.QueryInput);
+        var stackedTarget = ClassifierOutputs<T>.ToOutput<TOutput>(new Tensor<T>(new[] { supportRows + queryRows, 1 }));
+        var episodeLoss = new EmbeddingClassificationLoss<T>(
+            features => CNAPClassMeanHead<T>.EpisodeProbabilities(features, supportOneHot, supportRows),
+            LossFunction,
+            queryOneHot);
+        return ComputeGradients(taskModel, stackedInput, stackedTarget, episodeLoss);
     }
 
     /// <summary>

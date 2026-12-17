@@ -40,8 +40,10 @@ namespace AiDotNet.ComputerVision.Segmentation.Semantic;
 /// ICLR 2023 Spotlight.
 /// </para>
 /// <para>
-/// <b>Implementation status:</b> this class does not build the architecture described above. Its layers are the
-/// library's shared convolutional segmentation baseline: strided convolution stages with normalization and
+/// <b>Implementation status:</b> this class does not build the architecture described above. This note describes its
+/// default native layers; layers supplied through <c>Architecture.Layers</c>, or an ONNX model, run in their place
+/// and are whatever the caller provides. The default layers are the library's shared convolutional segmentation
+/// baseline: strided convolution stages with normalization and
 /// ReLU, followed by a small convolutional head that predicts per-pixel class logits. Several segmentation
 /// classes use this same network, so it trains and predicts as a dense segmentation CNN but has none of this
 /// paper's specific components (such as transformer attention, mask queries, state-space blocks or prompt

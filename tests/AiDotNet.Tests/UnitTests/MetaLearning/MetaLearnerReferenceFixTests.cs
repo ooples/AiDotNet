@@ -237,11 +237,13 @@ public class MetaLearnerReferenceFixTests
         var algorithm = OpenMaml();
         algorithm.MetaTrain(Batch());
 
-        // theta_0 - 0.05 * mean_tasks[grad L_q(theta_2) + 0.5 grad L_q(theta_1) + 0.1 grad H(f(x_q; theta_2))] (torch).
+        // theta_0 - 0.05 * mean_tasks[grad L_q(theta_2) + 0.5 grad L_q(theta_1) + 0.1 grad H(f(x_q; theta_2))], with H the
+        // mean over query examples of each row's softmax entropy (an analytic replica of the update; the flattened
+        // single-softmax entropy it used before coupled the examples).
         AssertClose(new[]
         {
-            0.13902394272590418, 0.40395250089478774, 0.43375478213355734, 0.22645696241112034, -0.08459413949973243, -0.3633838826138464,
-            -0.4404660725187084, -0.30251948405834245, 0.02488015761642583, 0.33220065951317684, 0.4992695289521596, 0.3889873246181741,
+            0.13907657729131076, 0.4037063533771381, 0.4337344365819033, 0.22658752277085997, -0.0845820890072667, -0.36335404641245617,
+            -0.4404627721670866, -0.3025305901903964, 0.02488243901787461, 0.33214174499339316, 0.4993280062611283, 0.38898776182898903,
         }, algorithm.BaseModel.GetParameters().ToArray(), 1e-10);
     }
 

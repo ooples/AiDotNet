@@ -250,6 +250,11 @@ public class MTGNNOptions<T> : TimeSeriesRegressionOptions<T>
     /// <para>The graph learner computes M_i = tanh(alpha (E_i Theta_i + b_i)) and
     /// A = ReLU(tanh(alpha (M1 M2^T - M2 M1^T))) (Wu et al. 2020, eqs. 1-3). A larger alpha saturates the
     /// tanh sooner, pushing the learned edge weights toward 0 or 1.</para>
+    /// <para><b>For Beginners:</b> The model learns how strongly each series influences each other series, as an
+    /// edge weight between 0 (no link) and 1 (strong link). This setting controls how quickly those weights snap to
+    /// the extremes. A small value (around 1) keeps them graded, so many links are partly on; a large value (5 or more)
+    /// makes the graph close to on/off. The value must be a positive, finite number; the constructor rejects anything
+    /// else. The default of 3 matches the paper's code.</para>
     /// </remarks>
     public double GraphTanhAlpha { get; set; } = 3.0;
 

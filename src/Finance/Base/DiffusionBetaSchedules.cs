@@ -23,6 +23,13 @@ internal static class DiffusionBetaSchedules
     {
         if (steps <= 0)
             throw new ArgumentOutOfRangeException(nameof(steps), "The number of diffusion steps must be positive.");
+        if (schedule is BetaSchedule.Linear or BetaSchedule.ScaledLinear)
+        {
+            // Every beta is a variance fraction in (0, 1); the scaled-linear schedule also takes their square roots.
+            // Squared cosine does not read the bounds.
+            RequireBeta(betaStart, nameof(betaStart));
+            RequireBeta(betaEnd, nameof(betaEnd));
+        }
 
         var engine = AiDotNetEngine.Current;
         var numOps = MathHelper.GetNumericOperations<T>();
@@ -64,5 +71,11 @@ internal static class DiffusionBetaSchedules
             default:
                 throw new ArgumentOutOfRangeException(nameof(schedule), $"Unknown beta schedule {schedule}.");
         }
+    }
+
+    private static void RequireBeta(double beta, string name)
+    {
+        if (!(beta > 0 && beta < 1))
+            throw new ArgumentOutOfRangeException(name, beta, "A beta bound must be a finite number in (0, 1).");
     }
 }

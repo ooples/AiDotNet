@@ -483,12 +483,18 @@ public partial class LFTAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInpu
         return features;
     }
 
+    /// <summary>
+    /// The categorical target row of each of the first <paramref name="count"/> examples: a full-width row as it is,
+    /// a single class index as its one-hot row (as <c>MbPAAlgorithm.ExtractTargets</c> converts). Resizing a class
+    /// index to OutputDimension zero-padded it instead, so label 0 became an all-zero row and label 1 scored class 0.
+    /// A row of any other width is rejected.
+    /// </summary>
     private List<Vector<T>> TargetVectors(TOutput targets, int count)
     {
         var values = new List<Vector<T>>(count);
         for (int i = 0; i < count; i++)
         {
-            values.Add(MbPAConversions<T>.ResizeTo(
+            values.Add(MbPAConversions<T>.CategoricalTarget(
                 MbPAConversions<T>.SliceTargetRow(targets, i), _algoOptions.OutputDimension));
         }
         return values;
