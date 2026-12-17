@@ -230,6 +230,7 @@ public partial class SceneClassifier<T> : AudioClassifierBase<T>, ISceneClassifi
         return new MfccExtractor<T>(new MfccOptions
         {
             SampleRate = _options.SampleRate,
+            NumMels = Math.Max(40, _options.NumMfccs),
             NumCoefficients = _options.NumMfccs,
             FftSize = _options.FftSize,
             HopLength = _options.HopLength

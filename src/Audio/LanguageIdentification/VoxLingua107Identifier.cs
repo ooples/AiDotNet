@@ -192,9 +192,13 @@ public partial class VoxLingua107Identifier<T> : AudioNeuralNetworkBase<T>, ILan
             SampleRate = _options.SampleRate,
             FftSize = _options.FftSize,
             HopLength = _options.HopLength,
+            // ECAPA-TDNN's 80-dimensional features over 80 mel bands (Desplanques et al. 2020). Asking for 80
+            // coefficients from MfccOptions' default 40 bands aliased coefficients 40-79 onto 0-39 (c40 = 0,
+            // c(80 - k) = -c(k)), and the appended deltas tripled the width with that redundancy.
+            NumMels = _options.NumMels,
             NumCoefficients = _options.NumMels,
-            AppendDelta = true,
-            AppendDeltaDelta = true
+            AppendDelta = false,
+            AppendDeltaDelta = false
         });
 
         // Initialize all 107 language mappings
@@ -245,9 +249,13 @@ public partial class VoxLingua107Identifier<T> : AudioNeuralNetworkBase<T>, ILan
             SampleRate = _options.SampleRate,
             FftSize = _options.FftSize,
             HopLength = _options.HopLength,
+            // ECAPA-TDNN's 80-dimensional features over 80 mel bands (Desplanques et al. 2020). Asking for 80
+            // coefficients from MfccOptions' default 40 bands aliased coefficients 40-79 onto 0-39 (c40 = 0,
+            // c(80 - k) = -c(k)), and the appended deltas tripled the width with that redundancy.
+            NumMels = _options.NumMels,
             NumCoefficients = _options.NumMels,
-            AppendDelta = true,
-            AppendDeltaDelta = true
+            AppendDelta = false,
+            AppendDeltaDelta = false
         });
 
         // Initialize all 107 language mappings

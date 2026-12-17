@@ -870,16 +870,11 @@ public partial class DeepFilterNet<T> : AudioNeuralNetworkBase<T>, IAudioEnhance
         // reissued buffer (backward failed with ArgumentOutOfRangeException in the GEMM input gradient).
         using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
 
-        // Band membership (every band holds at least its start bin); pooling averages over it.
+        // Band membership over libDF's ERB-scale bands; pooling averages over each band.
         var member = new int[F * E];
-        for (int erb = 0; erb < E; erb++)
-        {
-            int startBin = erb * F / E;
-            int endBin = (erb + 1) * F / E;
-            if (endBin <= startBin) endBin = startBin + 1;
-            for (int bin = startBin; bin < endBin && bin < F; bin++)
-                member[bin * E + erb] = 1;
-        }
+        var bandOfBin = ErbBandOfBin(F, E);
+        for (int bin = 0; bin < F; bin++)
+            member[bin * E + bandOfBin[bin]] = 1;
 
         var membership = new Tensor<int>(member, [F, E]).Cast<T>();
         if (F == 0 || E == 0)
@@ -895,6 +890,86 @@ public partial class DeepFilterNet<T> : AudioNeuralNetworkBase<T>, IAudioEnhance
         }
         _cachedNumFreqs = NumFreqs;
     }
+
+    /// <summary>
+    /// The ERB band each of <paramref name="numBins"/> frequency bins (an FFT of 2 (numBins - 1) points at this
+    /// model's sample rate) belongs to.
+    /// </summary>
+    private int[] ErbBandOfBin(int numBins, int numBands)
+    {
+        var bandOfBin = new int[numBins];
+        if (numBins == 0 || numBands == 0) return bandOfBin;
+        int fftSize = 2 * (numBins - 1);
+        var widths = fftSize > 0 && numBins >= numBands * MinFrequenciesPerErbBand
+            ? ErbBandWidths(SampleRate, fftSize, numBands, MinFrequenciesPerErbBand)
+            : null;
+        int bin = 0;
+        for (int band = 0; band < numBands && bin < numBins; band++)
+        {
+            // Too few bins for the ERB layout: one bin per band, the rest in the last band.
+            int width = widths?[band] ?? (band == numBands - 1 ? numBins - bin : 1);
+            for (int k = 0; k < width && bin < numBins; k++) bandOfBin[bin++] = band;
+        }
+        while (bin < numBins) bandOfBin[bin++] = numBands - 1;
+        return bandOfBin;
+    }
+
+    /// <summary>The fewest frequency bins one ERB band holds (libDF's min_nb_freqs; DeepFilterNet uses 2).</summary>
+    private const int MinFrequenciesPerErbBand = 2;
+
+    /// <summary>
+    /// The number of frequency bins in each ERB band, as libDF's <c>erb_fb(sr, fft_size, nb_bands, min_nb_freqs)</c>
+    /// (Schroeter et al. 2022): band edges equally spaced on the ERB scale, erb(f) = 9.265 ln(1 + f / (24.7 * 9.265)),
+    /// rounded to bins, with at least <paramref name="minFrequencies"/> bins per band. The widths sum to
+    /// fft_size / 2 + 1. Bands are about two bins wide at low frequency and widen with frequency; equal-width linear
+    /// bands put all of the speech range below 750 Hz (at 48 kHz) in one band.
+    /// </summary>
+    internal static int[] ErbBandWidths(int sampleRate, int fftSize, int numBands, int minFrequencies)
+    {
+        if (sampleRate <= 0) throw new ArgumentOutOfRangeException(nameof(sampleRate));
+        if (fftSize <= 0) throw new ArgumentOutOfRangeException(nameof(fftSize));
+        if (numBands <= 0) throw new ArgumentOutOfRangeException(nameof(numBands));
+        int numFreqs = fftSize / 2 + 1;
+        // libDF computes in f32: the band edges round to the same bins only with the same precision.
+        float nyquist = sampleRate / 2;
+        float frequencyWidth = (float)sampleRate / fftSize;
+        float erbLow = FrequencyToErb(0f);
+        float erbHigh = FrequencyToErb(nyquist);
+        float step = (erbHigh - erbLow) / numBands;
+        var widths = new int[numBands];
+        int previousBin = 0, carriedOver = 0;
+        for (int i = 1; i <= numBands; i++)
+        {
+            float frequency = ErbToFrequency(erbLow + i * step);
+            int edgeBin = (int)Math.Round(frequency / frequencyWidth, MidpointRounding.AwayFromZero);
+            int width = edgeBin - previousBin - carriedOver;
+            if (width < minFrequencies)
+            {
+                carriedOver = minFrequencies - width;
+                width = minFrequencies;
+            }
+            else
+            {
+                carriedOver = 0;
+            }
+            widths[i - 1] = width;
+            previousBin = edgeBin;
+        }
+
+        // The last band takes the Nyquist bin, and gives back whatever the minimum widths pushed past it.
+        widths[numBands - 1] += 1;
+        int total = 0;
+        for (int i = 0; i < numBands; i++) total += widths[i];
+        if (total > numFreqs) widths[numBands - 1] -= total - numFreqs;
+        if (widths[numBands - 1] <= 0)
+            throw new ArgumentException(
+                $"{numBands} ERB bands of at least {minFrequencies} bins do not fit in {numFreqs} frequency bins.", nameof(numBands));
+        return widths;
+    }
+
+    private static float FrequencyToErb(float hertz) => 9.265f * (float)Math.Log(1.0 + hertz / (24.7f * 9.265f));
+
+    private static float ErbToFrequency(float erb) => 24.7f * 9.265f * ((float)Math.Exp(erb / 9.265f) - 1f);
 
     /// <summary>
     /// Computes STFT of audio signal using ShortTimeFourierTransform.
@@ -919,15 +994,8 @@ public partial class DeepFilterNet<T> : AudioNeuralNetworkBase<T>, IAudioEnhance
         if (numBins == 0)
             return Tensor<T>.CreateDefault([numFrames, _numErbBands], NumOps.FromDouble(Math.Log(1e-8)));
 
-        // ERB band of each bin: band e covers [e * numBins / E, (e + 1) * numBins / E).
-        var bandOfBin = new int[numBins];
-        for (int erb = 0; erb < _numErbBands; erb++)
-        {
-            int startBin = erb * numBins / _numErbBands;
-            int endBin = (erb + 1) * numBins / _numErbBands;
-            for (int bin = startBin; bin < endBin && bin < numBins; bin++)
-                bandOfBin[bin] = erb;
-        }
+        // ERB band of each bin, libDF's ERB-scale bands.
+        var bandOfBin = ErbBandOfBin(numBins, _numErbBands);
 
         // log(sum of |X| over the band's bins + 1e-8)
         var magnitude = Engine.Reshape(
