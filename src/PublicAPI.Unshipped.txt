@@ -28538,3 +28538,61 @@ AiDotNet.Diffusion.Schedulers.FlowMatchingScheduler<T>.FlowMatchingScheduler(AiD
 AiDotNet.Enums.FlowMatchingDynamicShiftRule
 AiDotNet.Enums.FlowMatchingDynamicShiftRule.Flux2Empirical = 1 -> AiDotNet.Enums.FlowMatchingDynamicShiftRule
 AiDotNet.Enums.FlowMatchingDynamicShiftRule.Linear = 0 -> AiDotNet.Enums.FlowMatchingDynamicShiftRule
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.MeshPoolLayer<T>.AppendDeclaredParameterComponents(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>.DeclaredParameterComponent>! components) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.MeshPoolLayer<T>.DeclaredParameterTensors() -> System.Collections.Generic.IReadOnlyList<(AiDotNet.Tensors.LinearAlgebra.Tensor<T>? Tensor, AiDotNet.Tensors.Engines.PersistentTensorRole Role)>!
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.MeshPoolLayer<T>.GetBiases() -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.MeshPoolLayer<T>.GetTrainableParameters() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.MeshPoolLayer<T>.GetTrainableParametersUnmaterialized() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.MeshPoolLayer<T>.GetWeights() -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.MeshPoolLayer<T>.ReturnPooledParameters() -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.MeshPoolLayer<T>.SetTrainableParameters(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.MeshPoolLayer<T>.UpdateParameters(T learningRate) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.MeshPoolLayer<T>.ZeroGrad() -> void
+*REMOVED*virtual AiDotNet.NeuralNetworks.Layers.MeshPoolLayer<T>.GetParameterRoles() -> System.Collections.Generic.Dictionary<string!, string!>!
+override AiDotNet.NeuralNetworks.Layers.MeshPoolLayer<T>.IsDeclaredParameterFree.get -> bool
+override AiDotNet.NeuralNetworks.SpiralNet<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.SpiralNet<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.NeuralNetworks.Layers.ModulatedConv2DLayer<T>.AppendDeclaredParameterComponents(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>.DeclaredParameterComponent>! components) -> void
+override AiDotNet.NeuralNetworks.Layers.ModulatedConv2DLayer<T>.DeclaredParameterTensors() -> System.Collections.Generic.IReadOnlyList<(AiDotNet.Tensors.LinearAlgebra.Tensor<T>? Tensor, AiDotNet.Tensors.Engines.PersistentTensorRole Role)>!
+override AiDotNet.NeuralNetworks.Layers.ModulatedConv2DLayer<T>.ForwardTraced(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.Layers.ModulatedConv2DLayer<T>.GetTrainableParameters() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.NeuralNetworks.Layers.ModulatedConv2DLayer<T>.GetTrainableParametersUnmaterialized() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.NeuralNetworks.Layers.ModulatedConv2DLayer<T>.HasCompleteConstructionObjectState.get -> bool
+override AiDotNet.NeuralNetworks.Layers.ModulatedConv2DLayer<T>.ResetState() -> void
+override AiDotNet.NeuralNetworks.Layers.ModulatedConv2DLayer<T>.ReturnPooledParameters() -> void
+override AiDotNet.NeuralNetworks.Layers.ModulatedConv2DLayer<T>.SetTrainableParameters(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> void
+override AiDotNet.NeuralNetworks.Layers.ModulatedConv2DLayer<T>.SupportsTraining.get -> bool
+override AiDotNet.NeuralNetworks.Layers.ModulatedConv2DLayer<T>.WriteConstructionObjects(System.Collections.Generic.Dictionary<string!, object!>! __values) -> void
+override AiDotNet.NeuralNetworks.Layers.ModulatedConv2DLayer<T>.WriteConstructionState(System.Collections.Generic.Dictionary<string!, string!>! __metadata) -> void
+virtual AiDotNet.NeuralNetworks.Layers.ModulatedConv2DLayer<T>.GetParameterRoles() -> System.Collections.Generic.Dictionary<string!, string!>!
+override AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.AppendDeclaredParameterComponents(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>.DeclaredParameterComponent>! components) -> void
+override AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.DeclaredParameterTensors() -> System.Collections.Generic.IReadOnlyList<(AiDotNet.Tensors.LinearAlgebra.Tensor<T>? Tensor, AiDotNet.Tensors.Engines.PersistentTensorRole Role)>!
+override AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.ForwardTraced(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.GetTrainableParameters() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.GetTrainableParametersUnmaterialized() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.HasCompleteConstructionObjectState.get -> bool
+override AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.ResetState() -> void
+override AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.ReturnPooledParameters() -> void
+override AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.SetTrainableParameters(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> void
+override AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.SupportsTraining.get -> bool
+override AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.WriteConstructionObjects(System.Collections.Generic.Dictionary<string!, object!>! __values) -> void
+override AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.WriteConstructionState(System.Collections.Generic.Dictionary<string!, string!>! __metadata) -> void
+virtual AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.GetParameterRoles() -> System.Collections.Generic.Dictionary<string!, string!>!
+AiDotNet.NeuralNetworks.Layers.ModulatedConv2DLayer<T>
+AiDotNet.NeuralNetworks.Layers.ModulatedConv2DLayer<T>.ModulatedConv2DLayer(int inputChannels, int outputChannels, int kernelSize, int styleDimension, bool demodulate = true, bool upsample = false, bool useNoise = true, AiDotNet.Interfaces.IActivationFunction<T>? activationFunction = null) -> void
+AiDotNet.NeuralNetworks.Layers.ModulatedConv2DLayer<T>.InputChannels.get -> int
+AiDotNet.NeuralNetworks.Layers.ModulatedConv2DLayer<T>.OutputChannels.get -> int
+AiDotNet.NeuralNetworks.Layers.ModulatedConv2DLayer<T>.KernelSize.get -> int
+AiDotNet.NeuralNetworks.Layers.ModulatedConv2DLayer<T>.StyleDimension.get -> int
+AiDotNet.NeuralNetworks.Layers.ModulatedConv2DLayer<T>.Demodulate.get -> bool
+AiDotNet.NeuralNetworks.Layers.ModulatedConv2DLayer<T>.Upsample.get -> bool
+AiDotNet.NeuralNetworks.Layers.ModulatedConv2DLayer<T>.UseNoise.get -> bool
+AiDotNet.NeuralNetworks.Layers.ModulatedConv2DLayer<T>.SetStyle(AiDotNet.Tensors.LinearAlgebra.Tensor<T>? style) -> void
+AiDotNet.NeuralNetworks.Layers.ModulatedConv2DLayer<T>.SetNoise(AiDotNet.Tensors.LinearAlgebra.Tensor<T>? noise) -> void
+AiDotNet.NeuralNetworks.Layers.ModulatedConv2DLayer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
+AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>
+AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.LearnedConstantInputLayer(int channels, int height, int width) -> void
+AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.Channels.get -> int
+AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.Height.get -> int
+AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.Width.get -> int
+AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?

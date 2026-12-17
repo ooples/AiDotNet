@@ -1602,6 +1602,8 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.QuantizationAwareTrainingTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.TemporalVAEDecodeChannelTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.ArchitectureLayerAgreementTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.MeshCnnReferenceTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.VolumeAndSpiralMeshModelTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.SuperNetTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.OptionsSeedReassignmentTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.LazyLayerSeedSequenceTests.|
@@ -1625,6 +1627,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.RestrictedBackwardSourcesParityTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.VariationalAutoencoderPosteriorTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.GANs.GanFusedTrainingTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.GANs.StyleGANSynthesisTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Blip2OnnxContractTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.BlipOnnxContractTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.CompiledModelHostTests.|
