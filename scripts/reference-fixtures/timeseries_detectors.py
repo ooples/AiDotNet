@@ -247,6 +247,9 @@ def build():
     nile, sunspots, elnino = datasets()
     cases = {}
 
+    # The committed values of this case were generated with pandas 2.3.3, not the pinned 3.1.2, and the case is
+    # tagged "generated_with" in the fixture (drop the tag when regenerating everything with the pinned versions).
+    # rolling(window).mean()/std() with shift(1) is the same computation in both versions.
     s = moving_average_scores(nile, 10)
     cases["pandas rolling(window=10).shift(1) z-score"] = case(
         "MovingAverageDetector", nile, "Nile flow 1871-1970 (statsmodels.datasets.nile), all 100 years",

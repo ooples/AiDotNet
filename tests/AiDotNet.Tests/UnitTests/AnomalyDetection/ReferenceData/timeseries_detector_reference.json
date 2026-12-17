@@ -11,6 +11,10 @@
  "cases": {
   "pandas rolling(window=10).shift(1) z-score": {
    "detector": "MovingAverageDetector",
+   "generated_with": {
+    "pandas": "2.3.3",
+    "note": "This case was regenerated with pandas 2.3.3; the other cases were generated with the versions listed above."
+   },
    "dataset": "Nile flow 1871-1970 (statsmodels.datasets.nile), all 100 years",
    "reference": "|x_t - mean| / sample std of the previous 10 values (pandas rolling(10).mean().shift(1), rolling(10).std().shift(1), std floored at 1e-10; the first 10 points score 0), anomaly when above 2.5",
    "series": [
