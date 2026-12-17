@@ -327,18 +327,21 @@ public partial class NeuralNetworkRegression<T> : NonLinearRegressionBase<T>
                 // slope it drew), so each sample is then back-propagated before the next sample's forward pass.
                 bool forwardBatchFirst = ActivationsBatchElementwise();
                 var batchActivations = new List<List<Vector<T>>>(forwardBatchFirst ? batchX.Rows : 0);
+                var batchPreActivations = new List<List<Vector<T>>>(forwardBatchFirst ? batchX.Rows : 0);
                 for (int sample = 0; sample < batchX.Rows; sample++)
                 {
-                    var activations = ForwardPass(batchX.GetRow(sample));
+                    var preActivations = new List<Vector<T>>(_weights.Count);
+                    var activations = ForwardPass(batchX.GetRow(sample), preActivations);
                     if (forwardBatchFirst)
                     {
                         batchActivations.Add(activations);
+                        batchPreActivations.Add(preActivations);
                         continue;
                     }
 
                     var target = batchY.GetSubVector(sample, 1);
                     var error = OutputErrors(new List<List<Vector<T>>>(1) { activations }, target)[0];
-                    BackpropagateSample(activations, target, error);
+                    BackpropagateSample(activations, preActivations, target, error);
                 }
 
                 if (forwardBatchFirst)
@@ -346,17 +349,17 @@ public partial class NeuralNetworkRegression<T> : NonLinearRegressionBase<T>
                     var outputErrors = OutputErrors(batchActivations, batchY);
                     for (int sample = 0; sample < batchX.Rows; sample++)
                     {
-                        BackpropagateSample(batchActivations[sample], batchY.GetSubVector(sample, 1), outputErrors[sample]);
+                        BackpropagateSample(batchActivations[sample], batchPreActivations[sample], batchY.GetSubVector(sample, 1), outputErrors[sample]);
                     }
                 }
 
                 // One sample's loss and backward pass, accumulated into the minibatch's gradients.
-                void BackpropagateSample(List<Vector<T>> activations, Vector<T> target, Vector<T> error)
+                void BackpropagateSample(List<Vector<T>> activations, List<Vector<T>> preActivations, Vector<T> target, Vector<T> error)
                 {
                     var prediction = activations[activations.Count - 1];
                     sampleLosses.Add(_options.LossFunction.CalculateLoss(prediction, target));
 
-                    var deltas = BackwardPass(activations, error);
+                    var deltas = BackwardPass(activations, preActivations, error);
                     AccumulateGradients(activations, deltas, weightGradients, biasGradients);
                 }
 
@@ -478,13 +481,16 @@ public partial class NeuralNetworkRegression<T> : NonLinearRegressionBase<T>
     /// (which introduces non-linearity, allowing the network to learn complex patterns).
     /// </para>
     /// </remarks>
-    private List<Vector<T>> ForwardPass(Vector<T> input)
+    private List<Vector<T>> ForwardPass(Vector<T> input, List<Vector<T>>? preActivations = null)
     {
         List<Vector<T>> activations = new List<Vector<T>> { input };
 
         for (int i = 0; i < _weights.Count; i++)
         {
             Vector<T> z = _weights[i].Multiply(activations[i]).Add(_biases[i]);
+            // The backward pass differentiates each activation at its input z (IActivationFunction.Derivative takes the
+            // pre-activation), so the caller that trains keeps every layer's z.
+            preActivations?.Add(z);
             Vector<T> a = ApplyActivation(z, i == _weights.Count - 1);
             activations.Add(a);
         }
@@ -496,6 +502,9 @@ public partial class NeuralNetworkRegression<T> : NonLinearRegressionBase<T>
     /// Performs a backward pass through the neural network to compute the gradients.
     /// </summary>
     /// <param name="activations">The list of activation vectors from the forward pass.</param>
+    /// <param name="preActivations">Each layer's pre-activation z (weights times input plus bias) from the forward pass.
+    /// The activation derivatives are evaluated at z, not at the activation's output: tanh'(z) = 1 - tanh(z)^2, which
+    /// evaluated at the output a = tanh(z) would give 1 - tanh(a)^2 instead of 1 - a^2.</param>
     /// <param name="error">d loss / d output for this sample (see OutputErrors).</param>
     /// <returns>A list of delta vectors for each layer (excluding the input layer).</returns>
     /// <remarks>
@@ -520,19 +529,20 @@ public partial class NeuralNetworkRegression<T> : NonLinearRegressionBase<T>
     /// (weights and biases) to make better predictions in the future.
     /// </para>
     /// </remarks>
-    private List<Vector<T>> BackwardPass(List<Vector<T>> activations, Vector<T> error)
+    private List<Vector<T>> BackwardPass(List<Vector<T>> activations, List<Vector<T>> preActivations, Vector<T> error)
     {
         var deltas = new List<Vector<T>>();
 
-        // Output layer error: error is d loss / d output for this sample (OutputErrors)
-        int lastIndex = activations.Count - 1;
-        Vector<T> delta = error.PointwiseMultiply(ApplyActivationDerivative(activations[lastIndex], true));
+        // Output layer error: error is d loss / d output for this sample (OutputErrors). activations[i + 1] is the
+        // activation of preActivations[i].
+        int lastIndex = _weights.Count - 1;
+        Vector<T> delta = error.PointwiseMultiply(ApplyActivationDerivative(preActivations[lastIndex], true));
         deltas.Add(delta);
 
         // Hidden layers
         for (int i = _weights.Count - 1; i > 0; i--)
         {
-            delta = _weights[i].Transpose().Multiply(delta).PointwiseMultiply(ApplyActivationDerivative(activations[i], false));
+            delta = _weights[i].Transpose().Multiply(delta).PointwiseMultiply(ApplyActivationDerivative(preActivations[i - 1], false));
             deltas.Insert(0, delta);
         }
 
@@ -573,13 +583,8 @@ public partial class NeuralNetworkRegression<T> : NonLinearRegressionBase<T>
         int batchSize = x.Rows;
         int outputs = _weights[layers - 1].Rows;
 
-        var activations = new List<Matrix<T>>(layers + 1) { x };
-        for (int i = 0; i < layers; i++)
-        {
-            var z = RegressionEngineOps2.DenseForward(activations[i], _weights[i], _biases[i]);
-            activations.Add(RegressionEngineOps2.FromRowMajor(
-                ApplyActivation(RegressionEngineOps.FlattenRowMajor(z), i == layers - 1), z.Rows, z.Columns));
-        }
+        var preActivations = new List<Matrix<T>>(layers);
+        var activations = ForwardBatch(x, preActivations);
 
         // d loss / d output for every sample: each sample's loss is over its own outputs against its one target, so
         // each element's l'(p, t) comes from one tape and the per-sample mean over the outputs scales it by 1 / outputs.
@@ -603,7 +608,7 @@ public partial class NeuralNetworkRegression<T> : NonLinearRegressionBase<T>
         var weightGradients = new List<Matrix<T>>(new Matrix<T>[layers]);
         var biasGradients = new List<Vector<T>>(new Vector<T>[layers]);
         var delta = RegressionEngineOps2.FromRowMajor(
-            Engine.Multiply(flatErrors, ActivationDerivativeBatch(activations[layers], true)), batchSize, outputs);
+            Engine.Multiply(flatErrors, ActivationDerivativeBatch(preActivations[layers - 1], true)), batchSize, outputs);
         for (int i = layers - 1; i >= 0; i--)
         {
             weightGradients[i] = RegressionEngineOps2.BatchOuterProductSum(delta, activations[i]);
@@ -612,7 +617,7 @@ public partial class NeuralNetworkRegression<T> : NonLinearRegressionBase<T>
             {
                 var carried = RegressionEngineOps2.BackpropagateThroughDense(delta, _weights[i]);
                 delta = RegressionEngineOps2.FromRowMajor(
-                    Engine.Multiply(RegressionEngineOps.FlattenRowMajor(carried), ActivationDerivativeBatch(activations[i], false)),
+                    Engine.Multiply(RegressionEngineOps.FlattenRowMajor(carried), ActivationDerivativeBatch(preActivations[i - 1], false)),
                     carried.Rows, carried.Columns);
             }
         }
@@ -621,13 +626,34 @@ public partial class NeuralNetworkRegression<T> : NonLinearRegressionBase<T>
     }
 
     /// <summary>
+    /// The forward pass for every row of a batch at once: one matrix product per layer, then the activation applied
+    /// element-wise to the whole layer. Only valid when <see cref="ActivationsBatchElementwise"/> holds (a vector
+    /// activation such as softmax must see one row at a time). Returns the activations, input first; each layer's
+    /// pre-activation is added to <paramref name="preActivations"/> when it is given.
+    /// </summary>
+    private List<Matrix<T>> ForwardBatch(Matrix<T> x, List<Matrix<T>>? preActivations)
+    {
+        int layers = _weights.Count;
+        var activations = new List<Matrix<T>>(layers + 1) { x };
+        for (int i = 0; i < layers; i++)
+        {
+            var z = RegressionEngineOps2.DenseForward(activations[i], _weights[i], _biases[i]);
+            preActivations?.Add(z);
+            activations.Add(RegressionEngineOps2.FromRowMajor(
+                ApplyActivation(RegressionEngineOps.FlattenRowMajor(z), i == layers - 1), z.Rows, z.Columns));
+        }
+
+        return activations;
+    }
+
+    /// <summary>
     /// <see cref="ApplyActivationDerivative"/> for every row of a batch at once, as one flat vector. For an element-wise
     /// vector activation the per-sample path took the diagonal of its Jacobian, which for these activations is the
     /// element-wise derivative; taking that directly avoids building a (batch x width)-square Jacobian.
     /// </summary>
-    private Vector<T> ActivationDerivativeBatch(Matrix<T> activated, bool isOutputLayer)
+    private Vector<T> ActivationDerivativeBatch(Matrix<T> preActivation, bool isOutputLayer)
     {
-        var flat = RegressionEngineOps.FlattenRowMajor(activated);
+        var flat = RegressionEngineOps.FlattenRowMajor(preActivation);
         var scalarActivation = isOutputLayer ? _options.OutputActivationFunction : _options.HiddenActivationFunction;
         var vectorActivation = isOutputLayer ? _options.OutputVectorActivation : _options.HiddenVectorActivation;
         if (scalarActivation is null && vectorActivation is IActivationFunction<T> elementwise)
@@ -890,7 +916,14 @@ public partial class NeuralNetworkRegression<T> : NonLinearRegressionBase<T>
         }
 
         // The network is trained on standardized targets, so map its first output back to the
-        // original response scale.
+        // original response scale. With element-wise activations the whole batch goes through one matrix product per
+        // layer; a vector activation (softmax and the like) must see one row at a time.
+        if (ActivationsBatchElementwise())
+        {
+            var output = ForwardBatch(X, null);
+            return Engine.Add(Engine.Multiply(output[output.Count - 1].GetColumn(0), _targetScale), Engine.Fill(X.Rows, _targetMean));
+        }
+
         Vector<T> standardized = Vector<T>.Concatenate(X.GetRows().Select(row =>
         {
             List<Vector<T>> activations = ForwardPass(row);
