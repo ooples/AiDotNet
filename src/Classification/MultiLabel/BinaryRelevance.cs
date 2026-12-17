@@ -230,7 +230,7 @@ public class BinaryRelevance<T> : MultiLabelClassifierBase<T>
                 var labelProbs = probabilisticClassifier.PredictProbabilities(input);
 
                 // Assuming binary classification, column 1 is probability of class 1 (label present)
-                columns[labelIndex] = labelProbs.GetColumn(labelProbs.Columns > 1 ? 1 : 0);
+                columns[labelIndex] = PositiveClassProbability.Extract(classifier, labelProbs);
             }
             else
             {

@@ -24,6 +24,15 @@ namespace AiDotNet.Models.Options;
 public class NGBoostRegressionOptions<T> : DecisionTreeOptions
 {
     /// <summary>
+    /// Initializes the options with ngboost's defaults: 500 rounds at learning rate 0.01 on the full training set
+    /// (minibatch_frac = 1.0), each fitting a depth-3 regression tree (ngboost's default_tree_learner).
+    /// </summary>
+    public NGBoostRegressionOptions()
+    {
+        MaxDepth = 3;
+    }
+
+    /// <summary>
     /// Gets or sets the number of boosting iterations (trees).
     /// </summary>
     /// <value>Default is 500.</value>
@@ -56,24 +65,26 @@ public class NGBoostRegressionOptions<T> : DecisionTreeOptions
     /// </remarks>
     public double LearningRate { get; set; } = 0.01;
 
+    // MaxDepth defaults to 3 (set in the constructor; ngboost's default base learner is
+    // DecisionTreeRegressor(criterion="friedman_mse", max_depth=3)).
     // MinSamplesSplit inherited from DecisionTreeOptions (default=2).
-    // MinSamplesLeaf inherited from DecisionTreeOptions (default=1), matching NGBoost paper (Duan 2020)
+    // MinSamplesLeaf inherited from DecisionTreeOptions (default=1), matching ngboost's default base learner.
 
     /// <summary>
-    /// Gets or sets the subsampling ratio for each iteration.
+    /// Gets or sets the subsampling ratio for each iteration (ngboost's minibatch_frac).
     /// </summary>
-    /// <value>Default is 0.5.</value>
+    /// <value>Default is 1.0, ngboost's default: every round uses the whole training set.</value>
     /// <remarks>
     /// <para>
     /// Values less than 1.0 enable stochastic gradient boosting where each tree
     /// is trained on a random subset of the data. This can improve generalization.
     /// </para>
     /// <para><b>For Beginners:</b> This determines what fraction of your data
-    /// is used to train each tree. Using 0.5 means each tree only sees half the
-    /// data, which often leads to better generalization and faster training.
+    /// is used to train each tree. The default 1.0 uses all of it; 0.5 would give each
+    /// tree half the data, which adds randomness and can help generalization.
     /// </para>
     /// </remarks>
-    public double SubsampleRatio { get; set; } = 0.5;
+    public double SubsampleRatio { get; set; } = 1.0;
 
     /// <summary>
     /// Gets or sets the type of distribution to fit.
