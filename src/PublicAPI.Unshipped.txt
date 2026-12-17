@@ -28740,3 +28740,7 @@ override AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLOv12Seg<T>
 AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLOv12Seg<T>.TrainInstances(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyList<AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.InstanceSegmentationTrainingTarget<T>!>!>! targets) -> void
 override AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLO26Seg<T>.SupportsFusedCompiledTraining.get -> bool
 AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLO26Seg<T>.TrainInstances(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyList<AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.InstanceSegmentationTrainingTarget<T>!>!>! targets) -> void
+AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLO26SegOptions.StepsPerEpoch.get -> int
+AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLO26SegOptions.StepsPerEpoch.set -> void
+AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLO26SegOptions.TrainingEpochs.get -> int
+AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLO26SegOptions.TrainingEpochs.set -> void

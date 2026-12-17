@@ -44,7 +44,9 @@ namespace AiDotNet.ComputerVision.Segmentation.InstanceSegmentation;
 /// </para>
 /// <para>
 /// <b>Training:</b> <see cref="TrainInstances"/> trains with ultralytics' YOLO26 loss (<c>E2ELoss</c> over
-/// <c>SegmentLoss26</c>): both heads, 0.8 times the one-to-many loss plus 0.2 times the one-to-one loss, each with
+/// <c>SegmentLoss26</c>): both heads, 0.8 times the one-to-many loss plus 0.2 times the one-to-one loss at first,
+/// the one-to-many weight falling linearly to 0.1 over <see cref="YOLO26SegOptions.TrainingEpochs"/> epochs of
+/// <see cref="YOLO26SegOptions.StepsPerEpoch"/> steps each, each loss with
 /// task-aligned assignment that also scores the predicted masks, BCE classes, CIoU and L1 box losses, per-instance mask
 /// BCE over the prototypes and the <c>Proto26</c> semantic loss. <c>Train</c> fits the prediction tensor to a target of
 /// the same shape with the configured loss.
@@ -67,6 +69,9 @@ public partial class YOLO26Seg<T> : Common.InstanceSegmentationBase<T>
     private readonly YOLO26SegModelSize _modelSize;
     private YoloSegmentationRuntime<T>? _runtime;
 
+    // TrainInstances steps taken; places the loss in its one-to-many/one-to-one schedule (persisted with the model).
+    private long _trainingSteps;
+
     internal bool UseNativeMode => _useNativeMode;
 
     internal YOLO26SegModelSize ModelSize => _modelSize;
@@ -87,6 +92,7 @@ public partial class YOLO26Seg<T> : Common.InstanceSegmentationBase<T>
         YOLO26SegOptions? options = null)
         : base(architecture, optimizer, lossFunction, (options ??= new YOLO26SegOptions()).NumClasses)
     {
+        options.Validate();
         _options = options;
         Options = _options;
         _modelSize = _options.ModelSize;
@@ -102,6 +108,7 @@ public partial class YOLO26Seg<T> : Common.InstanceSegmentationBase<T>
         YOLO26SegOptions? options = null)
         : base(architecture, onnxModelPath, (options ??= new YOLO26SegOptions()).NumClasses)
     {
+        options.Validate();
         _options = options;
         Options = _options;
         _modelSize = _options.ModelSize;
@@ -204,8 +211,15 @@ public partial class YOLO26Seg<T> : Common.InstanceSegmentationBase<T>
         if (!_useNativeMode) throw new InvalidOperationException("Training is not supported in ONNX mode.");
         var runtime = Runtime;
         var batch = runtime.PrepareTargets(input, targets);
-        TrainWithCustomObjective(input, input, (images, _) => runtime.TrainingObjective(images, batch));
+        double oneToManyWeight = NextOneToManyWeight;
+        TrainWithCustomObjective(input, input, (images, _) => runtime.TrainingObjective(images, batch, oneToManyWeight));
+        _trainingSteps++;
     }
+
+    /// <summary>The one-to-many loss weight the next <see cref="TrainInstances"/> step uses.</summary>
+    internal double NextOneToManyWeight
+        => YoloSegmentationLoss<T>.OneToManyWeightAt((int)Math.Min(_trainingSteps / _options.StepsPerEpoch, int.MaxValue),
+            _options.TrainingEpochs);
 
     /// <summary>
     /// The loss assigns targets on the host from each step's predictions, which a compiled training plan would replay

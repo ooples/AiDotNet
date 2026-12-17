@@ -50,9 +50,13 @@ internal sealed class YoloSegmentationRuntime<T>
         return YoloSegmentationTargets.FromInstances(targets, input.Shape[2], input.Shape[3], NumClasses);
     }
 
-    /// <summary>The training objective: the network's training forward scored by <see cref="Loss"/>.</summary>
-    internal Tensor<T> TrainingObjective(Tensor<T> input, YoloSegmentationTargets targets)
-        => Loss.Compute(Network.ForwardTraining(input), targets, out _);
+    /// <summary>
+    /// The training objective: the network's training forward scored by <see cref="Loss"/>, with YOLO26's
+    /// one-to-many weight <paramref name="oneToManyWeight"/>.
+    /// </summary>
+    internal Tensor<T> TrainingObjective(Tensor<T> input, YoloSegmentationTargets targets,
+        double oneToManyWeight = YoloSegmentationLoss<T>.InitialOneToManyWeight)
+        => Loss.Compute(Network.ForwardTraining(input), targets, out _, oneToManyWeight);
 
     internal YoloSegmentationNetwork<T> Network { get; }
 

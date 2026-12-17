@@ -194,15 +194,31 @@ def loss_reference(yaml, gain):
     # The loss casts a few tensors with .float() (float32); keep the whole computation in float64 instead.
     original_float = torch.Tensor.float
     torch.Tensor.float = lambda self, *args, **kwargs: self.double()
+    schedule = None
     try:
         with torch.no_grad():
             loss, items = criterion(outputs, batch)
+            if hasattr(criterion, "update"):
+                # E2ELoss's one-to-many/one-to-one schedule: the loss after 37 of 100 epochs, and decay() samples.
+                criterion.updates = 36
+                criterion.update()
+                later, _ = criterion(outputs, batch)
+                hyp = criterion.one2one.hyp
+                epochs = hyp.epochs
+                samples = []
+                for total in (1, 2, 10, 100, 300):
+                    hyp.epochs = total
+                    for done in (0, 1, 5, 37, 99, 150, 299, 400):
+                        samples.append([done, total, float(criterion.decay(done))])
+                hyp.epochs = epochs
+                schedule = {"completed_epochs": 37, "total_epochs": epochs, "one_to_many": float(criterion.o2m),
+                            "loss": float(later.sum()), "decay": samples}
     finally:
         tal.torch.topk = original_topk
         torch.Tensor.float = original_float
     assert not ties, f"{yaml}: tied top-k rankings {ties}"
     torch.set_default_dtype(torch.float32)
-    return float(loss.sum()), [float(v) for v in items.values()], images
+    return float(loss.sum()), [float(v) for v in items.values()], images, schedule
 
 
 def main():
@@ -224,9 +240,12 @@ def main():
         }
         print(cls, list(preds.shape), list(proto.shape), float(p.abs().sum()), float(q.abs().sum()))
         if cls in LOSS_MODELS:
-            total, items, images = loss_reference(yaml, gain)
+            total, items, images, schedule = loss_reference(yaml, gain)
             data["models"][cls]["loss"] = total
             data["models"][cls]["loss_items"] = items
+            if schedule is not None:
+                data["models"][cls]["loss_schedule"] = schedule
+                print("  schedule", schedule["one_to_many"], schedule["loss"])
             print("  loss", total, items)
             data["loss_batch"] = {
                 "classes": [classes for classes, _, _ in images],

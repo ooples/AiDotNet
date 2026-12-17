@@ -25,8 +25,9 @@ namespace AiDotNet.ComputerVision.Segmentation.InstanceSegmentation;
 /// objects' classes. The total is the sum times the batch size.</para>
 /// <para><b>YOLO26</b> trains both heads: <c>0.8 ·</c> the one-to-many loss (top 10) <c>+ 0.2 ·</c> the one-to-one loss
 /// (top 7, then each object keeps its single best anchor), the latter over detached prototypes. These are
-/// <c>E2ELoss</c>'s initial weights; ultralytics moves 0.7 of the weight to the one-to-one loss linearly over the
-/// epochs, a schedule a per-step objective has no epochs for.</para>
+/// <c>E2ELoss</c>'s initial weights; after each epoch <c>e</c> of <c>E</c> the one-to-many weight becomes
+/// <c>max(1 - e / max(E - 1, 1), 0) · 0.7 + 0.1</c> and the one-to-one weight the rest of 1
+/// (<see cref="OneToManyWeightAt"/>); the caller passes the weight for its epoch.</para>
 /// <para>Ties in a top-k ranking keep the lower anchor index.</para>
 /// </remarks>
 internal sealed class YoloSegmentationLoss<T>
@@ -41,8 +42,8 @@ internal sealed class YoloSegmentationLoss<T>
     private const int TopK = 10;
     private const int OneToOneTopK = 7;
     private const int OneToOneTopK2 = 1;
-    private const double OneToManyWeight = 0.8;
-    private const double OneToOneWeight = 0.2;
+    internal const double InitialOneToManyWeight = 0.8;
+    private const double FinalOneToManyWeight = 0.1;
     private const int MinimumSide = 16;
 
     private readonly int _numClasses;
@@ -62,13 +63,30 @@ internal sealed class YoloSegmentationLoss<T>
     }
 
     /// <summary>
+    /// <c>E2ELoss.decay</c>: the one-to-many weight after <paramref name="completedEpochs"/> of
+    /// <paramref name="totalEpochs"/> epochs, from 0.8 down to 0.1 at the last epoch.
+    /// </summary>
+    internal static double OneToManyWeightAt(int completedEpochs, int totalEpochs)
+    {
+        if (completedEpochs < 0) throw new ArgumentOutOfRangeException(nameof(completedEpochs));
+        if (totalEpochs <= 0) throw new ArgumentOutOfRangeException(nameof(totalEpochs));
+        double remaining = Math.Max(1.0 - completedEpochs / (double)Math.Max(totalEpochs - 1, 1), 0.0);
+        return remaining * (InitialOneToManyWeight - FinalOneToManyWeight) + FinalOneToManyWeight;
+    }
+
+    /// <summary>
     /// The differentiable total loss. <paramref name="items"/> receives the reported loss items (box, seg, cls, dfl
     /// or L1, semantic) before the batch-size factor: the one-to-one head's for YOLO26, as <c>E2ELoss</c> reports them.
+    /// <paramref name="oneToManyWeight"/> weighs YOLO26's one-to-many loss (the one-to-one loss gets
+    /// <c>max(1 - w, 0)</c>); other models ignore it.
     /// </summary>
-    internal Tensor<T> Compute(YoloSegmentationTrainingOutputs<T> outputs, YoloSegmentationTargets targets, out double[] items)
+    internal Tensor<T> Compute(YoloSegmentationTrainingOutputs<T> outputs, YoloSegmentationTargets targets, out double[] items,
+        double oneToManyWeight = InitialOneToManyWeight)
     {
         if (outputs is null) throw new ArgumentNullException(nameof(outputs));
         if (targets is null) throw new ArgumentNullException(nameof(targets));
+        if (oneToManyWeight < 0 || oneToManyWeight > 1 || double.IsNaN(oneToManyWeight))
+            throw new ArgumentOutOfRangeException(nameof(oneToManyWeight), oneToManyWeight, "The weight must lie in [0, 1].");
         var engine = AiDotNetEngine.Current;
         if (!_endToEnd)
             return BranchLoss(outputs.OneToMany, outputs.Prototypes, null, outputs.Levels, targets, TopK, TopK, false, out items);
@@ -77,7 +95,7 @@ internal sealed class YoloSegmentationLoss<T>
         var one = BranchLoss(outputs.OneToOne, engine.StopGradient(outputs.Prototypes),
             outputs.Semantic is null ? null : engine.StopGradient(outputs.Semantic), outputs.Levels, targets,
             OneToOneTopK, OneToOneTopK2, true, out items);
-        return engine.TensorAdd(Scale(many, OneToManyWeight), Scale(one, OneToOneWeight));
+        return engine.TensorAdd(Scale(many, oneToManyWeight), Scale(one, Math.Max(1.0 - oneToManyWeight, 0.0)));
     }
 
     private static Tensor<T> Scale(Tensor<T> x, double factor)

@@ -244,6 +244,54 @@ public class YoloSegmentationReferenceTests
         for (int i = 0; i < expectedItems.Length; i++)
             Assert.True(Math.Abs(expectedItems[i] - items[i]) <= 1e-9 * Math.Max(1.0, Math.Abs(expectedItems[i])),
                 $"{model} {names[i]} loss: ultralytics {expectedItems[i]:R}, AiDotNet {items[i]:R}.");
+
+        // YOLO26: E2ELoss's one-to-many weight after 37 of 100 epochs, and the loss it gives on the same batch.
+        if (expected.TryGetProperty("loss_schedule", out var schedule))
+        {
+            double weight = YoloSegmentationLoss<double>.OneToManyWeightAt(schedule.GetProperty("completed_epochs").GetInt32(),
+                schedule.GetProperty("total_epochs").GetInt32());
+            double expectedWeight = schedule.GetProperty("one_to_many").GetDouble();
+            Assert.True(Math.Abs(expectedWeight - weight) <= 1e-15, $"one-to-many weight: ultralytics {expectedWeight:R}, AiDotNet {weight:R}.");
+            var later = new YoloSegmentationLoss<double>(classes, network.Head.RegMax, network.Head.EndToEnd)
+                .Compute(outputs, targets, out _, weight);
+            double expectedLater = schedule.GetProperty("loss").GetDouble();
+            Assert.True(Math.Abs(expectedLater - later[0]) <= 1e-9 * Math.Abs(expectedLater),
+                $"{model} scheduled loss: ultralytics {expectedLater:R}, AiDotNet {later[0]:R}.");
+        }
+    }
+
+    [Fact]
+    public void OneToManyWeight_FollowsTheE2ELossDecay()
+    {
+        var schedule = Model("YOLO26Seg").GetProperty("loss_schedule").GetProperty("decay");
+        foreach (var sample in schedule.EnumerateArray())
+        {
+            int done = sample[0].GetInt32(), total = sample[1].GetInt32();
+            double expected = sample[2].GetDouble(), actual = YoloSegmentationLoss<double>.OneToManyWeightAt(done, total);
+            Assert.True(Math.Abs(expected - actual) <= 1e-15, $"decay({done}) of {total} epochs: ultralytics {expected:R}, AiDotNet {actual:R}.");
+        }
+    }
+
+    [Fact]
+    public void TrainInstances_AdvancesTheYolo26LossSchedulePerEpoch()
+    {
+        int size = 64, classes = 4;
+        var model = new YOLO26Seg<double>(Architecture(size, classes),
+            options: new YOLO26SegOptions { NumClasses = classes, TrainingEpochs = 3, StepsPerEpoch = 2 });
+        var images = LossImages(size);
+        IReadOnlyList<IReadOnlyList<InstanceSegmentationTrainingTarget<double>>> targets = new[]
+        {
+            new[] { Circle(1, 22, 26, 14, size) },
+            new[] { Circle(0, 30, 22, 14, size) },
+        };
+        // Epochs of two steps: 0.8 for epoch 0, 0.45 after one of three epochs, 0.1 after two.
+        double[] expected = { 0.8, 0.8, 0.45, 0.45, 0.1 };
+        for (int step = 0; step < expected.Length; step++)
+        {
+            Assert.True(Math.Abs(expected[step] - model.NextOneToManyWeight) <= 1e-12,
+                $"Step {step}: expected weight {expected[step]:R}, got {model.NextOneToManyWeight:R}.");
+            if (step < expected.Length - 1) model.TrainInstances(images, targets);
+        }
     }
 
     [Fact]
