@@ -27140,10 +27140,6 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         var trainingInput = ForwardForTrainingOwnsPublicInputPreparation()
             ? pair.Input
             : PrepareInputForTraining(pair.Input);
-<<<<<<< HEAD
-=======
-        // The objective the trainer differentiates scores the adapted output (GuardedTrainingForward); evaluate the same.
->>>>>>> origin/fix/neural-batch-followup
         var prediction = AdaptedTrainingForward(trainingInput);
         var objective = ComputeObjectiveFromPrediction(pair.Input, prediction, pairedTarget, lossFunction);
         return objective.Length > 0 ? objective[0] : NumOps.Zero;

@@ -28481,20 +28481,6 @@ AiDotNet.SurvivalAnalysis.CoxProportionalHazards<T>.CoxProportionalHazards(int m
 AiDotNet.Enums.CoxTieMethod
 AiDotNet.Enums.CoxTieMethod.Breslow = 1 -> AiDotNet.Enums.CoxTieMethod
 AiDotNet.Enums.CoxTieMethod.Efron = 0 -> AiDotNet.Enums.CoxTieMethod
-*REMOVED*AiDotNet.PhysicsInformed.PDEs.AdvectionDiffusionEquation<T>.AdvectionDiffusionEquation(T diffusionCoeff, T velocityX, T velocityY, T? sourceTerm = default(T?)) -> void
-*REMOVED*AiDotNet.PhysicsInformed.PDEs.AdvectionDiffusionEquation<T>.AdvectionDiffusionEquation(T diffusionCoeff, T velocityX, T? sourceTerm = default(T?)) -> void
-*REMOVED*AiDotNet.PhysicsInformed.PDEs.AdvectionDiffusionEquation<T>.AdvectionDiffusionEquation(double diffusionCoeff = 0.1, double velocityX = 1, double sourceTerm = 0) -> void
-*REMOVED*AiDotNet.PhysicsInformed.PDEs.AdvectionDiffusionEquation<T>.AdvectionDiffusionEquation(double diffusionCoeff, double velocityX, double velocityY, double sourceTerm = 0) -> void
-AiDotNet.PhysicsInformed.Options.AdvectionDiffusionOptions<T>
-AiDotNet.PhysicsInformed.Options.AdvectionDiffusionOptions<T>.AdvectionDiffusionOptions() -> void
-AiDotNet.PhysicsInformed.Options.AdvectionDiffusionOptions<T>.DiffusionCoefficient.get -> T
-AiDotNet.PhysicsInformed.Options.AdvectionDiffusionOptions<T>.DiffusionCoefficient.set -> void
-AiDotNet.PhysicsInformed.Options.AdvectionDiffusionOptions<T>.SourceTerm.get -> T
-AiDotNet.PhysicsInformed.Options.AdvectionDiffusionOptions<T>.SourceTerm.set -> void
-AiDotNet.PhysicsInformed.Options.AdvectionDiffusionOptions<T>.Validate() -> void
-AiDotNet.PhysicsInformed.Options.AdvectionDiffusionOptions<T>.Velocity.get -> T[]!
-AiDotNet.PhysicsInformed.Options.AdvectionDiffusionOptions<T>.Velocity.set -> void
-AiDotNet.PhysicsInformed.PDEs.AdvectionDiffusionEquation<T>.AdvectionDiffusionEquation(AiDotNet.PhysicsInformed.Options.AdvectionDiffusionOptions<T>? options = null) -> void
 *REMOVED*AiDotNet.AnomalyDetection.DistanceBased.LDCOFDetector<T>.LDCOFDetector(int numClusters = 8, int numNeighbors = 10, double contamination = 0.1, int randomSeed = 42) -> void
 *REMOVED*AiDotNet.AnomalyDetection.DistanceBased.LDCOFDetector<T>.NumNeighbors.get -> int
 AiDotNet.AnomalyDetection.DistanceBased.LDCOFDetector<T>.Alpha.get -> double
@@ -28511,6 +28497,20 @@ AiDotNet.Models.Options.LDCOFDetectorOptions.LDCOFDetectorOptions() -> void
 AiDotNet.Models.Options.LDCOFDetectorOptions.NumClusters.get -> int
 AiDotNet.Models.Options.LDCOFDetectorOptions.NumClusters.set -> void
 AiDotNet.Models.Options.LDCOFDetectorOptions.Validate() -> void
+*REMOVED*AiDotNet.PhysicsInformed.PDEs.AdvectionDiffusionEquation<T>.AdvectionDiffusionEquation(T diffusionCoeff, T velocityX, T velocityY, T? sourceTerm = default(T?)) -> void
+*REMOVED*AiDotNet.PhysicsInformed.PDEs.AdvectionDiffusionEquation<T>.AdvectionDiffusionEquation(T diffusionCoeff, T velocityX, T? sourceTerm = default(T?)) -> void
+*REMOVED*AiDotNet.PhysicsInformed.PDEs.AdvectionDiffusionEquation<T>.AdvectionDiffusionEquation(double diffusionCoeff = 0.1, double velocityX = 1, double sourceTerm = 0) -> void
+*REMOVED*AiDotNet.PhysicsInformed.PDEs.AdvectionDiffusionEquation<T>.AdvectionDiffusionEquation(double diffusionCoeff, double velocityX, double velocityY, double sourceTerm = 0) -> void
+AiDotNet.PhysicsInformed.Options.AdvectionDiffusionOptions<T>
+AiDotNet.PhysicsInformed.Options.AdvectionDiffusionOptions<T>.AdvectionDiffusionOptions() -> void
+AiDotNet.PhysicsInformed.Options.AdvectionDiffusionOptions<T>.DiffusionCoefficient.get -> T
+AiDotNet.PhysicsInformed.Options.AdvectionDiffusionOptions<T>.DiffusionCoefficient.set -> void
+AiDotNet.PhysicsInformed.Options.AdvectionDiffusionOptions<T>.SourceTerm.get -> T
+AiDotNet.PhysicsInformed.Options.AdvectionDiffusionOptions<T>.SourceTerm.set -> void
+AiDotNet.PhysicsInformed.Options.AdvectionDiffusionOptions<T>.Validate() -> void
+AiDotNet.PhysicsInformed.Options.AdvectionDiffusionOptions<T>.Velocity.get -> T[]!
+AiDotNet.PhysicsInformed.Options.AdvectionDiffusionOptions<T>.Velocity.set -> void
+AiDotNet.PhysicsInformed.PDEs.AdvectionDiffusionEquation<T>.AdvectionDiffusionEquation(AiDotNet.PhysicsInformed.Options.AdvectionDiffusionOptions<T>? options = null) -> void
 *REMOVED*AiDotNet.CurriculumLearning.Schedulers.CompetenceBasedScheduler<T>.CompetenceBasedScheduler(int totalEpochs, T? competenceThreshold = default(T?), AiDotNet.CurriculumLearning.Schedulers.CompetenceMetricType metricType = AiDotNet.CurriculumLearning.Schedulers.CompetenceMetricType.Combined, int patienceEpochs = 5, T? minImprovement = default(T?), T? smoothingFactor = default(T?), T? minFraction = default(T?), T? maxFraction = default(T?), int? totalPhases = null) -> void
 AiDotNet.CurriculumLearning.Schedulers.CompetenceBasedScheduler<T>.CompetenceBasedScheduler(int totalEpochs, T? competenceThreshold = default(T?), AiDotNet.CurriculumLearning.Schedulers.CompetenceMetricType metricType = AiDotNet.CurriculumLearning.Schedulers.CompetenceMetricType.Combined, int patienceEpochs = 5, T? minImprovement = default(T?), T? smoothingFactor = default(T?), double? minFraction = null, double? maxFraction = null, int? totalPhases = null) -> void
 *REMOVED*AiDotNet.CurriculumLearning.Schedulers.CosineScheduler<T>.CosineScheduler(int totalEpochs, T? minFraction = default(T?), T? maxFraction = default(T?)) -> void
