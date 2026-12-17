@@ -298,7 +298,8 @@ public class PointCloudMedicalSegmentationIntegrationTests
     {
         var model = new TransUNet<double>(Arch(), options: new TransUNetOptions { ModelSize = TransUNetModelSize.Base, HiddenSize = 32, TransformerLayers = 2, AttentionHeads = 4, MlpSize = 64 });
         var output = model.Predict(Rand(1, 3, 32, 32));
-        Assert.Equal(new[] { 1, 9, 1, 1 }, output.Shape.ToArray());
+        // Nine class logits at the input's resolution (the decoder restores it).
+        Assert.Equal(new[] { 1, 9, 32, 32 }, output.Shape.ToArray());
         Assert.All(output.ToArray(), v => Assert.True(!double.IsNaN(v) && !double.IsInfinity(v)));
     }
 

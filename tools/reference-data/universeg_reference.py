@@ -23,6 +23,9 @@ import urllib.request
 import numpy as np
 import torch
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _fixture  # noqa: E402  (beside this script)
+
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 OUT = os.path.join(REPO, "tests", "AiDotNet.Tests", "ComputerVision", "ReferenceData", "universeg_reference.json")
 COMMIT = "833a0c34c65e38d675e21bd48ddec6797cc03259"
@@ -120,8 +123,7 @@ def main():
         losses[name] = {"shape": shape, "loss": soft_dice_loss(logits, labels)}
         print(name, losses[name]["loss"])
     data["loss"] = losses
-    with open(OUT, "w", encoding="utf-8", newline="\n") as handle:
-        json.dump(data, handle)
+    _fixture.write_json(OUT, data)
 
 
 if __name__ == "__main__":

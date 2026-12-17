@@ -61,13 +61,23 @@ internal sealed record SwinUNETRConfiguration
 /// </para>
 /// </remarks>
 /// <typeparam name="T">The numeric type.</typeparam>
-internal sealed class SwinUNETRNetwork<T>
+internal sealed class SwinUNETRNetwork<T> : ILayerAliasOwner<T>
 {
+    /// <inheritdoc />
+    /// <remarks>A restore or clone that replaces the model's layers repoints this graph at them, so prediction runs the
+    /// restored weights; a saved model of another configuration (another layer count) is rejected.</remarks>
+    public void RebindLayerAliases(IReadOnlyList<AiDotNet.Interfaces.ILayer<T>> previousLayers, IReadOnlyList<AiDotNet.Interfaces.ILayer<T>> replacementLayers)
+        => LayerAliasGraph.RebindFixedGraph(this, previousLayers, replacementLayers, "SwinUNETR");
+
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private readonly IEngine _engine;
     private readonly int[] _fullIndex;
     private readonly Dictionary<int, Tensor<int>> _indexCache = new();
     private readonly Dictionary<string, Tensor<T>> _maskCache = new();
+    private string? _maskGeometry;
+
+    /// <summary>The shifted-window masks held for the current input size.</summary>
+    internal int CachedMaskCount => _maskCache.Count;
 
     /// <summary>A Swin block (<c>SwinTransformerBlock</c>).</summary>
     internal sealed record SwinBlock(LayerNormalizationLayer<T> Norm1, DenseLayer<T> Qkv, BiasFreeLinearLayer<T> BiasTable,
@@ -109,7 +119,13 @@ internal sealed class SwinUNETRNetwork<T>
             layers.Add(layer);
             return layer;
         }
-        DenseLayer<T> Linear(int outputs) => Add(new DenseLayer<T>(outputs, (IActivationFunction<T>)new IdentityActivation<T>()));
+        // Sized now, so the model's parameters are all there before its first forward.
+        DenseLayer<T> Linear(int inputs, int outputs)
+        {
+            var dense = Add(new DenseLayer<T>(outputs, (IActivationFunction<T>)new IdentityActivation<T>()));
+            dense.ResolveFromShape(new[] { 1, inputs });
+            return dense;
+        }
         int dims = c.SpatialDims, fs = c.FeatureSize;
 
         PatchEmbedding = Add(new SpatialConvolutionLayer<T>(dims, c.InputChannels, fs, 2, 2, 0, bias: true));
@@ -122,13 +138,13 @@ internal sealed class SwinUNETRNetwork<T>
             for (int i = 0; i < c.Depths[s]; i++)
             {
                 var norm1 = Add(new LayerNormalizationLayer<T>(width, 1e-5));
-                var qkv = Linear(3 * width);
+                var qkv = Linear(width, 3 * width);
                 var table = Add(new BiasFreeLinearLayer<T>(1, tableRows * c.Heads[s]));
-                var proj = Linear(width);
+                var proj = Linear(width, width);
                 var projDrop = Add(new DropoutLayer<T>(c.DropRate));
                 var norm2 = Add(new LayerNormalizationLayer<T>(width, 1e-5));
-                var fc1 = Linear(c.MlpRatio * width);
-                var fc2 = Linear(width);
+                var fc1 = Linear(width, c.MlpRatio * width);
+                var fc2 = Linear(c.MlpRatio * width, width);
                 blocks.Add(new SwinBlock(norm1, qkv, table, proj, projDrop, norm2, fc1, fc2,
                     Add(new DropoutLayer<T>(c.DropRate)), Add(new DropoutLayer<T>(c.DropRate)), c.Heads[s], i % 2 == 1));
             }
@@ -208,6 +224,14 @@ internal sealed class SwinUNETRNetwork<T>
         for (int a = 2; a < input.Rank; a++)
             if (input.Shape[a] % SwinUNETRConfiguration.Divisor != 0)
                 throw new ArgumentException($"Every spatial side must be a multiple of {SwinUNETRConfiguration.Divisor}, got [{string.Join(", ", input.Shape.ToArray())}].", nameof(input));
+        // The shifted-window masks depend only on the input's spatial size; only the current size's are kept, so a
+        // run over many sizes does not retain a mask set per size (a 96³ float64 input's first-stage mask is ~320 MB).
+        string geometry = string.Join(",", input.Shape.ToArray().Skip(2));
+        if (geometry != _maskGeometry)
+        {
+            _maskCache.Clear();
+            _maskGeometry = geometry;
+        }
 
         var hidden = new List<Tensor<T>>();
         var x = EmbeddingDropout.Forward(PatchEmbedding.Forward(input));

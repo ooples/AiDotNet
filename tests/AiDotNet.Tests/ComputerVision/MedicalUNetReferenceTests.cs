@@ -150,6 +150,9 @@ public class MedicalUNetReferenceTests
         AssertMatches($"{name} Predict", expected.GetProperty("output"), model.Predict(input), Tolerance);
         var single = model.Predict(new Tensor<double>(input.Contiguous().ToArray(), inputShape.Skip(1).ToArray()));
         Assert.Equal(inputShape.Skip(1).Select((d, i) => i == 0 ? classes : d), single.Shape.ToArray());
+        // The unbatched logits are the reference's too, not only of its shape.
+        var batchedSingle = new Tensor<double>(single.Contiguous().ToArray(), new[] { 1 }.Concat(single.Shape.ToArray()).ToArray());
+        AssertMatches($"{name} unbatched Predict", expected.GetProperty("output"), batchedSingle, Tolerance);
     }
 
     [Theory]

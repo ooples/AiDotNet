@@ -9,7 +9,6 @@ using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
 using Microsoft.ML.OnnxRuntime;
-using OnnxTensors = Microsoft.ML.OnnxRuntime.Tensors;
 
 namespace AiDotNet.ComputerVision.Segmentation.Medical;
 
@@ -213,10 +212,20 @@ public partial class NnUNet<T> : Common.MedicalSegmentationBase<T>, ITrainingObj
     /// With nnU-Net's loss, a training step fits every decoder output (deep supervision); any other loss trains the
     /// full-resolution logits.
     /// </summary>
+    /// <remarks>Class-index targets are checked here, on the host, before the objective runs: each must name a class
+    /// (<c>[0, classes)</c>), since the loss one-hots them and any other value would become an all-zero target.</remarks>
     protected override IReadOnlyList<AiDotNet.Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> expectedOutput)
-        => _useNativeMode && LossFunction is NnUNetDiceCrossEntropyLoss<T> loss
-            ? new[] { new AiDotNet.Training.TrainingObjective<T>(new[] { input, expectedOutput }, data => DeepSupervisionLoss(loss, data[0], data[1])) }
-            : null;
+    {
+        if (!(_useNativeMode && LossFunction is NnUNetDiceCrossEntropyLoss<T> loss)) return null;
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        if (expectedOutput is null) throw new ArgumentNullException(nameof(expectedOutput));
+        var batchedTarget = input.Rank == SpatialDims + 1
+            ? Engine.Reshape(expectedOutput, new[] { 1 }.Concat(expectedOutput.Shape.ToArray()).ToArray())
+            : expectedOutput;
+        if (Common.SegmentationTargets.IsClassLabels(batchedTarget, SpatialDims, _numClasses))
+            Common.SegmentationTargets.ValidateClassLabels(batchedTarget, _numClasses, nameof(expectedOutput));
+        return new[] { new AiDotNet.Training.TrainingObjective<T>(new[] { input, expectedOutput }, data => DeepSupervisionLoss(loss, data[0], data[1])) };
+    }
 
     // The deep-supervised loss of one (input, target) pair; an unbatched input and its target gain a batch axis.
     internal Tensor<T> DeepSupervisionLoss(NnUNetDiceCrossEntropyLoss<T> loss, Tensor<T> input, Tensor<T> target)
@@ -253,25 +262,20 @@ public partial class NnUNet<T> : Common.MedicalSegmentationBase<T>, ITrainingObj
     protected override Tensor<T> Forward(Tensor<T> input)
         => MedicalUNetIO<T>.RunBatched(input, SpatialDims, Network.Forward);
 
-    /// <summary>The output has the input's resolution already.</summary>
-    private protected override bool ResamplesToInputResolution => false;
+    /// <summary>The native output has the input's resolution already; an ONNX export's logits are resampled as before.</summary>
+    private protected override bool ResamplesToInputResolution => !_useNativeMode;
+
+    /// <inheritdoc />
+    /// <remarks>The nnU-Net network is a graph (skips, residuals, upsampling), not a chain of its layers, so a training
+    /// forward runs it as prediction does.</remarks>
+    public override Tensor<T> ForwardForTraining(Tensor<T> input) => Forward(input);
 
     /// <inheritdoc />
     protected override Tensor<T> PredictOnnx(Tensor<T> input)
     {
         if (_onnxSession is null) throw new InvalidOperationException("ONNX session is not initialized.");
-        bool hasBatch = input.Rank == 4; if (!hasBatch) input = AddBatchDimension(input);
-        var inputData = new float[input.Length];
-        NumOps.ToFloatSpan(input.Data.Span.Slice(0, input.Length), inputData);
-        var onnxInput = new OnnxTensors.DenseTensor<float>(inputData, input._shape);
-        string inputName = _onnxSession.InputMetadata.Keys.FirstOrDefault() ?? "images";
-        var inputs = new List<NamedOnnxValue> { NamedOnnxValue.CreateFromTensor(inputName, onnxInput) };
-        using var results = _onnxSession.Run(inputs);
-        var outputTensor = results.First().AsTensor<float>();
-        var outputData = new T[outputTensor.Length];
-        NumOps.FromFloatSpan(outputTensor.ToDenseTensor().Buffer.Span, outputData);
-        var result = new Tensor<T>(outputTensor.Dimensions.ToArray(), new Vector<T>(outputData));
-        if (!hasBatch) result = RemoveBatchDimension(result); return result;
+        // The export's input rank says whether it takes images or volumes; the batch axis is added and removed to match.
+        return MedicalUNetIO<T>.RunOnnx(_onnxSession, input, SpatialDims);
     }
 
     // AddBatchDimension / RemoveBatchDimension are inherited from SegmentationModelBase; the copies

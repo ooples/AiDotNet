@@ -107,6 +107,39 @@ with the values that differ. A mismatch exits with code 1.
   and pycwt are compiled code, and different builds disagree in the last few digits. That is far tighter than
   the C# tests themselves, which allow 1e-9 to 1e-6.
 
+## Segmentation references
+
+The segmentation generators (`medical_unet_reference.py`, `swinunetr_reference.py`, `transunet_reference.py`,
+`universeg_reference.py`, `vimunet_reference.py`, `yolo_seg_reference.py`) run in their own environment, built with
+the PyTorch release their fixtures record (`"torch": "2.15.0+cpu"`) rather than the shared `requirements.txt` pin.
+Every package goes in with `--no-deps`, so nothing upgrades numpy or torch behind the pins:
+
+```
+python -m venv .venv-seg
+.venv-seg\Scripts\python -m pip install --no-deps torch==2.15.0+cpu --extra-index-url https://download.pytorch.org/whl/cpu
+.venv-seg\Scripts\python -m pip install --no-deps numpy==2.5.5 scipy==1.18.1 einops==0.8.2 timm==1.0.32 pydantic==2.14.4 monai==1.5.1 ultralytics==8.4.244 dynamic_network_architectures==0.4.4
+.venv-seg\Scripts\python -m pip install --no-deps git+https://github.com/MIC-DKFZ/MedNeXt.git@0b78ed869fbd1cc2fd38754d2f8519f1b72d43ba
+```
+
+`medical_unet_reference.py` also reads three source trees, named by environment variables:
+
+| Variable | Contents |
+|---|---|
+| `NNUNETV2_SRC` | the extracted nnunetv2 2.9.0 sdist (`pip download nnunetv2==2.9.0 --no-deps --no-binary :all:`) |
+| `MAMBA_SSM_SRC` | the extracted mamba_ssm 2.2.2 sdist (`pip download mamba_ssm==2.2.2 --no-deps --no-binary :all:`); only its Python sources are imported |
+| `UMAMBA_NETS` | `umamba/nnunetv2/nets` of bowang-lab/U-Mamba at commit `28459e33ca03769800dd35e23c6e62491d1925b5` |
+
+```
+set NNUNETV2_SRC=C:\src\nnunetv2-2.9.0
+set MAMBA_SSM_SRC=C:\src\mamba_ssm-2.2.2
+set UMAMBA_NETS=C:\src\U-Mamba\umamba\nnunetv2\nets
+.venv-seg\Scripts\python tools/reference-data/medical_unet_reference.py
+```
+
+The other generators download the upstream files they need at the commits pinned in each script (Beckschen/TransUNet,
+JJGO/UniverSeg, constantinpape/torch-em and hustvl/Vim). Every generator writes its fixture atomically (a temporary
+file, then a rename), so an interrupted run leaves the committed fixture intact.
+
 ## Regenerate a fixture
 
 Add `--write`:

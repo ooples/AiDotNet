@@ -27,6 +27,9 @@ import urllib.request
 import numpy as np
 import torch
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _fixture  # noqa: E402  (beside this script)
+
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 OUT = os.path.join(REPO, "tests", "AiDotNet.Tests", "ComputerVision", "ReferenceData", "transunet_reference.json")
 COMMIT = "02ef0010b36eb8328b5e689eadaf613602edf9b8"
@@ -168,8 +171,7 @@ def main():
                                "parameter_count": sum(p.numel() for p in model.parameters()), "output": record(output)}
         print(name, list(output.shape), float(output.abs().sum()))
     data["loss"] = loss_cases(load_dice_loss())
-    with open(OUT, "w", encoding="utf-8", newline="\n") as handle:
-        json.dump(data, handle)
+    _fixture.write_json(OUT, data)
 
 
 if __name__ == "__main__":

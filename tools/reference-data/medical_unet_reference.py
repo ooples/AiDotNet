@@ -19,14 +19,19 @@ test regenerates the same values by name), runs it in float64 eval mode on a fix
   (the slow path mamba_ssm.Mamba takes without causal_conv1d), run in float64. Set UMAMBA_NETS to the directory with
   the four nets files and MAMBA_SSM_SRC to the extracted mamba_ssm-2.2.2 sdist.
 
-Run with the packages in F:/refvenv: python tools/reference-data/medical_unet_reference.py
+Set up the environment and the three source directories as tools/reference-data/README.md describes (its
+"Segmentation references" section), then run: python tools/reference-data/medical_unet_reference.py
 """
 import json
 import math
 import os
+import sys
 
 import numpy as np
 import torch
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _fixture  # noqa: E402  (beside this script)
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 OUT = os.path.join(REPO, "tests", "AiDotNet.Tests", "ComputerVision", "ReferenceData", "medical_unet_reference.json")
@@ -236,8 +241,7 @@ def main():
             print(name, "loss", entry["training_loss"])
         data["models"][name] = entry
         print(name, entry["output"]["shape"], entry["output"]["abs_sum"], entry["parameter_count"])
-    with open(OUT, "w", encoding="utf-8", newline="\n") as handle:
-        json.dump(data, handle)
+    _fixture.write_json(OUT, data)
 
 
 if __name__ == "__main__":

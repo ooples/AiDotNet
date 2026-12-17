@@ -168,7 +168,11 @@ internal sealed class UNetLayerFactory<T>
     {
         if (values.Length != destination.Length)
             throw new ArgumentException($"Expected {destination.Length} values, got {values.Length}.", nameof(values));
-        new Tensor<double>(values, destination.Shape.ToArray()).Cast<T>().Data.Span.CopyTo(destination.Data.Span);
+        new Tensor<double>(values, destination.Shape.ToArray()).Cast<T>().Data.Span.CopyTo(destination.AsWritableSpan());
+        // A write through the span changes the values behind the tensor's version; bumping it (as TorchTensorSource.CopyTo
+        // does) drops any derived copy made before the load, such as a transposed kernel cached by a materializing forward.
+        destination.IncrementVersion();
+        AiDotNet.Tensors.Engines.AiDotNetEngine.Current.InvalidatePersistentTensor(destination);
     }
 }
 
@@ -208,8 +212,14 @@ internal sealed class ConvNormNonlin<T>
 /// skip and runs another stack; and a 1x1 segmentation convolution after every decoder stage (deep supervision),
 /// of which inference uses only the last, full-resolution one.
 /// </summary>
-internal sealed class PlainConvUNet<T>
+internal sealed class PlainConvUNet<T> : ILayerAliasOwner<T>
 {
+    /// <inheritdoc />
+    /// <remarks>A restore or clone that replaces the model's layers repoints this graph at them, so prediction runs the
+    /// restored weights; a saved model of another configuration (another layer count) is rejected.</remarks>
+    public void RebindLayerAliases(IReadOnlyList<AiDotNet.Interfaces.ILayer<T>> previousLayers, IReadOnlyList<AiDotNet.Interfaces.ILayer<T>> replacementLayers)
+        => LayerAliasGraph.RebindFixedGraph(this, previousLayers, replacementLayers, "nnU-Net");
+
     private readonly UNetLayerFactory<T> _factory;
     private readonly ConvNormNonlin<T>[][] _encoder;
     private readonly LayerBase<T>[] _upsample;
@@ -357,6 +367,12 @@ internal sealed class PlainConvUNet<T>
         if (side < 8) throw new ArgumentOutOfRangeException(nameof(patch), "Every side must be at least 8.");
         int pools = 0;
         while (patch.All(p => (p >> pools) % 2 == 0 && (p >> (pools + 1)) >= 4)) pools++;
+        // A U-Net needs at least one downsampling (an encoder stage below the input and a decoder stage with its
+        // segmentation head); a patch that cannot be halved even once has no decoder to produce logits.
+        if (pools == 0)
+            throw new ArgumentException(
+                $"The patch [{string.Join(", ", patch)}] cannot be halved (every side even, with at least 4 after halving), so the network would have no decoder.",
+                nameof(patch));
         int cap = spatialDims == 2 ? 512 : 320;
         int stages = pools + 1;
         var features = Enumerable.Range(0, stages).Select(s => Math.Min(32 << Math.Min(s, 20), cap)).ToArray();

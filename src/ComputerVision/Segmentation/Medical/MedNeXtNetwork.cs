@@ -145,8 +145,14 @@ internal static class UNetResampling<T>
 /// added to the matching encoder output and followed by more blocks, and a 1x1 output head, plus deep-supervision
 /// heads on the bottleneck and the three lower decoder stages.
 /// </summary>
-internal sealed class MedNeXtNetwork<T>
+internal sealed class MedNeXtNetwork<T> : ILayerAliasOwner<T>
 {
+    /// <inheritdoc />
+    /// <remarks>A restore or clone that replaces the model's layers repoints this graph at them, so prediction runs the
+    /// restored weights; a saved model of another configuration (another layer count) is rejected.</remarks>
+    public void RebindLayerAliases(IReadOnlyList<AiDotNet.Interfaces.ILayer<T>> previousLayers, IReadOnlyList<AiDotNet.Interfaces.ILayer<T>> replacementLayers)
+        => LayerAliasGraph.RebindFixedGraph(this, previousLayers, replacementLayers, "MedNeXt");
+
     private const int Stages = 9;
     private readonly LayerBase<T> _stem;
     private readonly MedNeXtBlock<T>[][] _blocks = new MedNeXtBlock<T>[Stages][];

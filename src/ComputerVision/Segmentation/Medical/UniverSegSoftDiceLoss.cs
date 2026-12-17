@@ -9,11 +9,17 @@ namespace AiDotNet.ComputerVision.Segmentation.Medical;
 /// <typeparam name="T">The numeric type.</typeparam>
 /// <remarks>
 /// The prediction is logits <c>[B, C, H, W]</c> (or one unbatched <c>[C, H, W]</c>) and the target a label map of the
-/// same shape, or <c>[B, H, W]</c> for one channel. The paper adds no smoothing term; the sigmoid keeps
-/// <c>Σ ŷ²</c> positive, so the denominator never vanishes.
+/// same shape, or <c>[B, H, W]</c> for one channel. The paper adds no smoothing term. In exact arithmetic the sigmoid
+/// keeps <c>Σ ŷ²</c> positive, but in floating point it underflows to 0 for very negative logits, so an empty target
+/// channel would give 0 / 0; the denominator is therefore floored at <see cref="DenominatorFloor"/>. That leaves every
+/// denominator above the floor (all but such degenerate channels) and so Eq. 4's value unchanged, and gives an empty,
+/// fully suppressed channel the Dice 0 (loss 1) with finite, zero gradients.
 /// </remarks>
 internal sealed class UniverSegSoftDiceLoss<T> : LossFunctionBase<T>
 {
+    /// <summary>The smallest denominator the Dice ratio divides by.</summary>
+    internal const double DenominatorFloor = 1e-7;
+
     /// <inheritdoc />
     /// <remarks>The vectors are read as one single-channel sample: logits and the label map.</remarks>
     public override T CalculateLoss(Vector<T> predicted, Vector<T> actual)
@@ -53,7 +59,8 @@ internal sealed class UniverSegSoftDiceLoss<T> : LossFunctionBase<T>
         var intersect = Engine.ReduceSum(Engine.TensorMultiply(p, target), spatial, keepDims: false);          // [B, C]
         var denominator = Engine.TensorAdd(Engine.ReduceSum(Engine.TensorMultiply(target, target), spatial, keepDims: false),
             Engine.ReduceSum(Engine.TensorMultiply(p, p), spatial, keepDims: false));
-        var dice = Engine.TensorDivide(Engine.TensorMultiplyScalar(intersect, NumOps.FromDouble(2.0)), denominator);
+        var dice = Engine.TensorDivide(Engine.TensorMultiplyScalar(intersect, NumOps.FromDouble(2.0)),
+            Engine.TensorClampMin(denominator, NumOps.FromDouble(DenominatorFloor)));
         return Engine.ScalarMinusTensor(NumOps.One,
             Engine.TensorMultiplyScalar(Engine.ReduceSum(dice, new[] { 0, 1 }, keepDims: false), NumOps.FromDouble(1.0 / (batch * channels))));
     }

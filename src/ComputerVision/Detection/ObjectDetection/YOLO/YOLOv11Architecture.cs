@@ -124,7 +124,9 @@ public partial class C3k2Block<T> : LayerBase<T>, IShapeContract
     /// <c>Sequential(Bottleneck(c, c, shortcut), PSABlock(c, attn_ratio=0.5, num_heads=max(c // 64, 1)))</c>
     /// (<c>C3k2(..., attn=True)</c>, YOLO26's last neck stage), whatever <paramref name="c3k"/> says.
     /// </summary>
-    internal C3k2Block(int outChannels, int depth, bool c3k, double expansion, bool shortcut, bool attention)
+    /// <remarks>Its parameters are the saved construction state, so a clone rebuilds YOLO26's attention block as one.</remarks>
+    internal C3k2Block([LayerState] int outChannels, [LayerState] int depth, [LayerState] bool c3k, [LayerState] double expansion,
+        [LayerState] bool shortcut, [LayerState] bool attention)
         : base(new[] { -1, -1, -1 }, new[] { outChannels, -1, -1 }, (IActivationFunction<T>)new IdentityActivation<T>())
     {
         _outChannels = outChannels; _depth = depth; _c3k = c3k; _expansion = expansion; _shortcut = shortcut;

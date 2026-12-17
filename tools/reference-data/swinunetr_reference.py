@@ -17,9 +17,13 @@ python tools/reference-data/swinunetr_reference.py
 import json
 import math
 import os
+import sys
 
 import numpy as np
 import torch
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _fixture  # noqa: E402  (beside this script)
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 OUT = os.path.join(REPO, "tests", "AiDotNet.Tests", "ComputerVision", "ReferenceData", "swinunetr_reference.json")
@@ -102,8 +106,7 @@ def main():
                                "parameter_count": sum(p.numel() for p in model.parameters()), "output": record(output)}
         print(name, list(output.shape), float(output.abs().sum()))
     data["loss"] = loss_cases()
-    with open(OUT, "w", encoding="utf-8", newline="\n") as handle:
-        json.dump(data, handle)
+    _fixture.write_json(OUT, data)
 
 
 if __name__ == "__main__":

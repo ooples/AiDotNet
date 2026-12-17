@@ -174,8 +174,27 @@ public partial class ViMUNet<T> : Common.SemanticSegmentationBase<T>
         return hasBatch ? output : RemoveBatchDimension(output);
     }
 
-    /// <summary>The output has the input's resolution already.</summary>
-    private protected override bool ResamplesToInputResolution => false;
+    /// <summary>The native output has the input's resolution already; an ONNX export's logits are resampled as before.</summary>
+    private protected override bool ResamplesToInputResolution => !_useNativeMode;
+
+    /// <inheritdoc/>
+    /// <remarks>With the default per-channel Dice loss, a class-index mask <c>[B, H, W]</c> (or <c>[B, 1, H, W]</c>)
+    /// becomes per-class channel masks; each index must name a class. Channel masks and other losses' targets pass
+    /// unchanged.</remarks>
+    protected override (Tensor<T> Input, Tensor<T>? Target) PrepareTrainingPair(Tensor<T> input, Tensor<T>? target, long draw)
+    {
+        var (preparedInput, preparedTarget) = base.PrepareTrainingPair(input, target, draw);
+        if (preparedTarget is null || !_useNativeMode || LossFunction is not ChannelwiseDiceLoss<T> || preparedInput.Rank != 4)
+            return (preparedInput, preparedTarget);
+        if (preparedTarget.Rank == 2 && preparedInput.Shape[0] == 1)
+            preparedTarget = Engine.Reshape(preparedTarget, new[] { 1, preparedTarget.Shape[0], preparedTarget.Shape[1] });
+        return (preparedInput, Common.SegmentationTargets.ChannelTarget(Engine, preparedTarget, 2, _numClasses, nameof(target)));
+    }
+
+    /// <summary>Per-class probabilities: the native network ends in a sigmoid per channel (torch_em's ViM-UNet), so they
+    /// are its output as it is; an ONNX export's logits are normalized by the base.</summary>
+    public override Tensor<T> GetProbabilityMap(Tensor<T> image)
+        => _useNativeMode ? Segment(image) : base.GetProbabilityMap(image);
 
     /// <inheritdoc/>
     public override Tensor<T> ForwardForTraining(Tensor<T> input) => Forward(input);

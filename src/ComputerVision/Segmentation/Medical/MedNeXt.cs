@@ -212,21 +212,20 @@ public partial class MedNeXt<T> : Common.MedicalSegmentationBase<T>
     protected override Tensor<T> Forward(Tensor<T> input)
         => MedicalUNetIO<T>.RunBatched(input, SpatialDims, Network.Forward);
 
-    /// <summary>The output has the input's resolution already.</summary>
-    private protected override bool ResamplesToInputResolution => false;
+    /// <summary>The native output has the input's resolution already; an ONNX export's logits are resampled as before.</summary>
+    private protected override bool ResamplesToInputResolution => !_useNativeMode;
+
+    /// <inheritdoc />
+    /// <remarks>The MedNeXt network is a graph (skips, residuals, upsampling), not a chain of its layers, so a training
+    /// forward runs it as prediction does.</remarks>
+    public override Tensor<T> ForwardForTraining(Tensor<T> input) => Forward(input);
 
     /// <inheritdoc />
     protected override Tensor<T> PredictOnnx(Tensor<T> input)
     {
         if (_onnxSession is null) throw new InvalidOperationException("ONNX session is not initialized.");
-        bool hasBatch = input.Rank == 4; if (!hasBatch) input = AddBatchDimension(input);
-        var onnxInput = CvTensorOps<T>.ToOnnxFloat(input);
-        string inputName = _onnxSession.InputMetadata.Keys.FirstOrDefault() ?? "images";
-        var inputs = new List<NamedOnnxValue> { NamedOnnxValue.CreateFromTensor(inputName, onnxInput) };
-        using var results = _onnxSession.Run(inputs);
-        var outputTensor = results.First().AsTensor<float>();
-        var result = CvTensorOps<T>.FromOnnxFloat(outputTensor);
-        if (!hasBatch) result = RemoveBatchDimension(result); return result;
+        // The export's input rank says whether it takes images or volumes; the batch axis is added and removed to match.
+        return MedicalUNetIO<T>.RunOnnx(_onnxSession, input, SpatialDims);
     }
 
     // AddBatchDimension and RemoveBatchDimension are inherited from SegmentationModelBase.

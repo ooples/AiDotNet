@@ -279,7 +279,11 @@ internal partial class A2C2fBlock<T> : LayerBase<T>, IShapeContract
         }
         _cv2.LoadTorchWeights(source, prefix + ".cv2");
         // gamma is stored as [c2]; the depth-wise kernel holds the same values as [c2, 1, 1, 1].
-        if (_gamma is not null) YoloTorchWeights.Copy(source, prefix + ".gamma", _gamma.GetFilters());
+        if (_gamma is not null)
+        {
+            var kernel = _gamma.GetFilters();
+            YoloTorchWeights.Copy(source, prefix + ".gamma", kernel, new[] { kernel.Shape[0] });
+        }
     }
 
     /// <inheritdoc/>

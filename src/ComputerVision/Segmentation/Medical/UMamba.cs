@@ -10,7 +10,6 @@ using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
 using Microsoft.ML.OnnxRuntime;
-using OnnxTensors = Microsoft.ML.OnnxRuntime.Tensors;
 
 namespace AiDotNet.ComputerVision.Segmentation.Medical;
 
@@ -197,32 +196,22 @@ public partial class UMamba<T> : Common.MedicalSegmentationBase<T>
     protected override Tensor<T> Forward(Tensor<T> input)
         => MedicalUNetIO<T>.RunBatched(input, SpatialDims, Network.Forward);
 
-    /// <summary>The output has the input's resolution already.</summary>
-    private protected override bool ResamplesToInputResolution => false;
+    /// <summary>The native output has the input's resolution already; an ONNX export's logits are resampled as before.</summary>
+    private protected override bool ResamplesToInputResolution => !_useNativeMode;
+
+    /// <inheritdoc />
+    /// <remarks>The U-Mamba network is a graph (skips, residuals, upsampling), not a chain of its layers, so a training
+    /// forward runs it as prediction does.</remarks>
+    public override Tensor<T> ForwardForTraining(Tensor<T> input) => Forward(input);
 
     /// <inheritdoc />
     protected override Tensor<T> PredictOnnx(Tensor<T> input)
     {
         if (_onnxSession is null) throw new InvalidOperationException("ONNX session is not initialized.");
-        bool hasBatch = input.Rank == 4 || input.Rank == 5; if (!hasBatch) input = AddLeadingBatchDimension(input);
-        var inputData = new float[input.Length];
-        NumOps.ToFloatSpan(input.Data.Span.Slice(0, input.Length), inputData);
-        var onnxInput = new OnnxTensors.DenseTensor<float>(inputData, input._shape);
-        string inputName = _onnxSession.InputMetadata.Keys.FirstOrDefault() ?? "images";
-        var inputs = new List<NamedOnnxValue> { NamedOnnxValue.CreateFromTensor(inputName, onnxInput) };
-        using var results = _onnxSession.Run(inputs);
-        var outputTensor = results.First().AsTensor<float>();
-        var outputData = new T[outputTensor.Length];
-        NumOps.FromFloatSpan(outputTensor.ToDenseTensor().Buffer.Span, outputData);
-        var result = new Tensor<T>(outputTensor.Dimensions.ToArray(), new Vector<T>(outputData));
-        if (!hasBatch) result = RemoveBatchDimension(result); return result;
+        // The export's input rank says whether it takes images or volumes; the batch axis is added and removed to match.
+        return MedicalUNetIO<T>.RunOnnx(_onnxSession, input, SpatialDims);
     }
 
-    // RemoveBatchDimension comes from SegmentationModelBase (identical, plus a Shape[0] == 1 guard).
-    // AddBatchDimension does NOT: the base's promotes rank-3 [C,H,W] only, while U-Mamba promotes
-    // 2D masks and 3D volumes too, so the rank-agnostic version keeps its own name.
-    private static Tensor<T> AddLeadingBatchDimension(Tensor<T> tensor)
-    { var s = new int[tensor.Shape.Length + 1]; s[0] = 1; for (int i = 0; i < tensor.Shape.Length; i++) s[i + 1] = tensor.Shape[i]; var result = new Tensor<T>(s); tensor.Data.Span.CopyTo(result.Data.Span); return result; }
     #endregion
 
     #region Abstract Implementation

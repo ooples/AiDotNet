@@ -63,12 +63,26 @@ internal sealed partial class SpatialConvolutionLayer<T> : LayerBase<T>, IShapeC
         _weight = new Tensor<T>((transposed ? new[] { inputChannels, outputChannels } : new[] { outputChannels, inputChannels })
             .Concat(kernel).ToArray());
         int volume = (int)Math.Pow(kernelSize, spatialDimensions);
-        // PyTorch's default: uniform with bound 1 / sqrt(fan_in), fan_in from the weight's second axis.
+        // PyTorch's default (kaiming_uniform_ with a = sqrt(5) for the weight, then the bias): uniform with bound
+        // 1 / sqrt(fan_in) for both, fan_in from the weight's second axis (in · k^d, or out · k^d when transposed).
         int fanIn = _weight.Shape[1] * volume;
-        InitializeLayerWeights(_weight, fanIn, _weight.Shape[0] * volume);
+        double bound = 1.0 / Math.Sqrt(fanIn);
+        var random = Random;
         _bias = new Tensor<T>(new[] { bias ? outputChannels : 0 });
+        FillUniform(_weight, bound, random);
+        FillUniform(_bias, bound, random);
         RegisterTrainableParameter(_weight, PersistentTensorRole.Weights);
         if (bias) RegisterTrainableParameter(_bias, PersistentTensorRole.Biases);
+    }
+
+    // Uniform draws in [-bound, bound) on the host, written in one copy.
+    private static void FillUniform(Tensor<T> tensor, double bound, Random random)
+    {
+        if (tensor.Length == 0) return;
+        var values = new double[tensor.Length];
+        for (int i = 0; i < values.Length; i++) values[i] = (2 * random.NextDouble() - 1) * bound;
+        new Tensor<double>(values, tensor.Shape.ToArray()).Cast<T>().Data.Span.CopyTo(tensor.AsWritableSpan());
+        tensor.IncrementVersion();
     }
 
     /// <summary>Whether the layer has a bias.</summary>
@@ -123,10 +137,17 @@ internal sealed partial class SpatialConvolutionLayer<T> : LayerBase<T>, IShapeC
     }
 
     /// <summary>Copies a PyTorch weight (and, when the layer has one, the bias) from <paramref name="source"/>.</summary>
-    internal void Load(AiDotNet.ModelLoading.TorchTensorSource source, string weightName, string? biasName)
+    /// <param name="source">The tensors.</param>
+    /// <param name="weightName">The weight's name.</param>
+    /// <param name="biasName">The bias's name; required when the layer has a bias.</param>
+    /// <param name="storedShape">The weight's stored shape when it is not the layer's (a 1x1 <c>nn.Conv1d</c> kernel
+    /// <c>[out, in, 1]</c> applied as a 1x1 image convolution); the element order must be the same.</param>
+    internal void Load(AiDotNet.ModelLoading.TorchTensorSource source, string weightName, string? biasName, int[]? storedShape = null)
     {
         if (source is null) throw new ArgumentNullException(nameof(source));
-        source.CopyTo(weightName, _weight.Shape.ToArray(), _weight);
+        if (storedShape is not null && storedShape.Aggregate(1, (a, b) => a * b) != _weight.Length)
+            throw new ArgumentException($"A stored shape [{string.Join(", ", storedShape)}] does not hold the {_weight.Length} weights.", nameof(storedShape));
+        source.CopyTo(weightName, storedShape ?? _weight.Shape.ToArray(), _weight);
         _weight.IncrementVersion();
         Engine.InvalidatePersistentTensor(_weight);
         if (!_hasBias) return;

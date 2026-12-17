@@ -23,6 +23,29 @@ internal static class MedicalUNetIO<T>
     }
 
     /// <summary>
+    /// Runs an ONNX export on an image or volume, batched or not. The export's declared input rank decides where the
+    /// batch axis is (4 for 2D images, 5 for 3D volumes), so a 2D export and a 3D export each receive their batched
+    /// form whatever the options say; <paramref name="fallbackSpatialDims"/> applies when the export declares no rank.
+    /// </summary>
+    internal static Tensor<T> RunOnnx(Microsoft.ML.OnnxRuntime.InferenceSession session, Tensor<T> input, int fallbackSpatialDims)
+    {
+        if (session is null) throw new ArgumentNullException(nameof(session));
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        var declared = session.InputMetadata.Values.FirstOrDefault();
+        int rank = declared is not null && declared.Dimensions.Length >= 3 ? declared.Dimensions.Length : fallbackSpatialDims + 2;
+        string inputName = session.InputMetadata.Keys.FirstOrDefault() ?? "images";
+        return RunBatched(input, rank - 2, batched =>
+        {
+            var inputs = new List<Microsoft.ML.OnnxRuntime.NamedOnnxValue>
+            {
+                Microsoft.ML.OnnxRuntime.NamedOnnxValue.CreateFromTensor(inputName, CvTensorOps<T>.ToOnnxFloat(batched)),
+            };
+            using var results = session.Run(inputs);
+            return CvTensorOps<T>.FromOnnxFloat(results.First().AsTensor<float>());
+        });
+    }
+
+    /// <summary>
     /// The output axes of one volume: a rank-4 input <c>[C, D, H, W]</c> (whose inherited axis names are Batch,
     /// Channels, Height and Width) gives <c>[classes, D, H, W]</c>, as SegMamba declares it.
     /// </summary>

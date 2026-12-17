@@ -90,6 +90,8 @@ internal sealed class UMambaLayer<T>
         _channelTokens = channelTokens;
         _norm = new LayerNormalizationLayer<T>(dim, 1e-5);
         _mamba = new MambaBlock<T>(Math.Max(1, maxTokens), dim, 16, 2, 4);
+        // mamba_ssm.Mamba is the mixer alone: U-Mamba's MambaLayer returns mamba(norm(x)) with no residual.
+        ((ISelfResidualLayer)_mamba).AppliesOwnResidual = false;
         layers.Add(_norm);
         layers.Add(_mamba);
     }
@@ -97,6 +99,8 @@ internal sealed class UMambaLayer<T>
     internal Tensor<T> Forward(Tensor<T> x)
     {
         var engine = AiDotNetEngine.Current;
+        // A restored or cloned block is rebuilt with the stand-alone default (its own residual); the mixer is used here.
+        ((ISelfResidualLayer)_mamba).AppliesOwnResidual = false;
         int[] shape = x.Shape.ToArray();
         int b = shape[0], c = shape[1], n = shape.Skip(2).Aggregate(1, (p, q) => p * q);
         var flat = engine.Reshape(x, new[] { b, c, n });
@@ -167,8 +171,14 @@ internal static class MambaWeights<T>
 /// deeper half); the decoder upsamples (nearest, then 1x1 convolution), concatenates the skip (except at full
 /// resolution, as the reference does), runs the same blocks and has a segmentation convolution per stage.
 /// </summary>
-internal sealed class UMambaNetwork<T>
+internal sealed class UMambaNetwork<T> : ILayerAliasOwner<T>
 {
+    /// <inheritdoc />
+    /// <remarks>A restore or clone that replaces the model's layers repoints this graph at them, so prediction runs the
+    /// restored weights; a saved model of another configuration (another layer count) is rejected.</remarks>
+    public void RebindLayerAliases(IReadOnlyList<AiDotNet.Interfaces.ILayer<T>> previousLayers, IReadOnlyList<AiDotNet.Interfaces.ILayer<T>> replacementLayers)
+        => LayerAliasGraph.RebindFixedGraph(this, previousLayers, replacementLayers, "U-Mamba");
+
     private readonly UMambaResBlock<T> _stem;
     private readonly ResidualBasicBlock<T>[] _stemBlocks;
     private readonly UMambaResBlock<T>[] _stageHeads;

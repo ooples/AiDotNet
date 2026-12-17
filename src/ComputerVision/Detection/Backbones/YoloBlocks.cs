@@ -301,7 +301,9 @@ public partial class SPPFLayer<T> : LayerBase<T>, IShapeContract
     /// The YOLO26 SPPF (<c>SPPF(c1, c2, k, n=3, shortcut=True)</c>): its 1x1 reduction has no activation and the
     /// block adds its input back when the widths agree. Every earlier YOLO activates the reduction and has no shortcut.
     /// </summary>
-    internal SPPFLayer(int inChannels, int outChannels, int poolSize, bool activateReduction, bool shortcut)
+    /// <remarks>Its parameters are the saved construction state, so a clone rebuilds a YOLO26 block as one.</remarks>
+    internal SPPFLayer([LayerState] int inChannels, [LayerState] int outChannels, [LayerState] int poolSize,
+        [LayerState] bool activateReduction, [LayerState] bool shortcut)
         : base(new[] { inChannels, -1, -1 }, new[] { outChannels, -1, -1 }, (IActivationFunction<T>)new IdentityActivation<T>())
     {
         _inChannels = inChannels;

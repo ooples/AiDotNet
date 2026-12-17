@@ -15,7 +15,8 @@ tensor (BatchNorm running statistics included) is filled from the formula below,
 name; the model runs in float64 eval mode on fixed inputs: a batch of two 32x32 images, and a 40x44 image that the
 UNETR pads to 48x48 and crops back.
 
-Run with the packages in F:/refvenv (torch, timm, einops): python tools/reference-data/vimunet_reference.py
+Set up the environment as tools/reference-data/README.md ("Segmentation references") describes, then run:
+python tools/reference-data/vimunet_reference.py
 """
 import importlib.util
 import json
@@ -31,6 +32,7 @@ import torch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import vim_reference  # noqa: E402
+import _fixture  # noqa: E402  (beside this script)
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 OUT = os.path.join(REPO, "tests", "AiDotNet.Tests", "ComputerVision", "ReferenceData", "vimunet_reference.json")
@@ -168,8 +170,7 @@ def main():
                                "classifier_head_parameters": head, "output": record(output)}
         print(name, list(output.shape), float(output.abs().sum()))
     data["dice_loss"] = loss_cases()
-    with open(OUT, "w", encoding="utf-8", newline="\n") as handle:
-        json.dump(data, handle)
+    _fixture.write_json(OUT, data)
 
 
 if __name__ == "__main__":

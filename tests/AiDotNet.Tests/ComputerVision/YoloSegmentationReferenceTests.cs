@@ -5,6 +5,8 @@ using System.Linq;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using AiDotNet.ComputerVision.Detection;
+using AiDotNet.ComputerVision.Detection.Backbones;
+using AiDotNet.ComputerVision.Detection.ObjectDetection.YOLO;
 using AiDotNet.ComputerVision.Segmentation.InstanceSegmentation;
 using AiDotNet.Enums;
 using AiDotNet.ModelLoading;
@@ -319,7 +321,7 @@ public class YoloSegmentationReferenceTests
         double before = Evaluate();
         for (int step = 0; step < 3; step++) model.TrainInstances(images, targets);
         double after = Evaluate();
-        Assert.True(double.IsFinite(after), "The loss is not finite after training.");
+        Assert.True(!double.IsNaN(after) && !double.IsInfinity(after), "The loss is not finite after training.");
         Assert.True(after < before, $"Three steps did not lower the loss: {before:R} -> {after:R}.");
     }
 
@@ -342,11 +344,14 @@ public class YoloSegmentationReferenceTests
     {
         var expected = Model("YOLOv8Seg");
         int size = Data.Value.GetProperty("size").GetInt32(), classes = Data.Value.GetProperty("num_classes").GetInt32();
-        var built = Build("YOLOv8Seg", size, classes);
-        built.Load(TorchTensorSource.From((name, shape) => Weights(name, shape, expected.GetProperty("gain").GetDouble())));
-        var result = built.Detect(Image(size));
+        // A zero threshold keeps every surviving anchor, so the decoder always has instances to check.
+        var model = new YOLOv8Seg<double>(Architecture(size, classes), options: new YOLOv8SegOptions { NumClasses = classes }) { ConfidenceThreshold = 0.0 };
+        model.LoadTorchWeights(TorchTensorSource.From((name, shape) => Weights(name, shape, expected.GetProperty("gain").GetDouble())));
+        var result = model.DetectInstances(Image(size));
         Assert.Equal(size, result.ImageHeight);
         Assert.Equal(size, result.ImageWidth);
+        Assert.NotEmpty(result.Instances);
+        Assert.Contains(result.Instances, instance => Enumerable.Range(0, instance.Mask.Length).Any(i => instance.Mask[i] > 0.5));
         foreach (var instance in result.Instances)
         {
             Assert.InRange(instance.ClassId, 0, classes - 1);
@@ -357,5 +362,118 @@ public class YoloSegmentationReferenceTests
                     if (instance.Mask[y * size + x] > 0.5)
                         Assert.True(x >= x1 && x < x2 && y >= y1 && y < y2, $"Mask pixel ({x}, {y}) lies outside its box.");
         }
+    }
+
+    // An image whose sides are not multiples of 32 runs padded: its boxes are clipped to it, none lies wholly in the
+    // padding, and each mask is the padded image's mask read at the original pixels.
+    [Fact]
+    public void DetectInstances_OnAnUnpaddedSize_ClipsBoxesAndReadsMasksInPaddedCoordinates()
+    {
+        int size = 40, padded = 64, classes = 4;
+        var model = new YOLOv8Seg<double>(Architecture(size, classes), options: new YOLOv8SegOptions { NumClasses = classes }) { ConfidenceThreshold = 0.0 };
+        var image = Image(size);
+        var paddedImage = new Tensor<double>(new[] { 1, 3, padded, padded });
+        for (int c = 0; c < 3; c++)
+            for (int y = 0; y < padded; y++)
+                for (int x = 0; x < padded; x++)
+                    paddedImage[(c * padded + y) * padded + x] = y < size && x < size ? image[(c * size + y) * size + x] : 114.0 / 255.0;
+        var small = model.DetectInstances(image);
+        var large = model.DetectInstances(paddedImage);
+        Assert.NotEmpty(small.Instances);
+        int matched = 0;
+        foreach (var instance in small.Instances)
+        {
+            double x1 = instance.Box.X1, y1 = instance.Box.Y1, x2 = instance.Box.X2, y2 = instance.Box.Y2;
+            Assert.True(x1 >= 0 && y1 >= 0 && x2 <= size && y2 <= size && x2 > x1 && y2 > y1, $"Box ({x1}, {y1}, {x2}, {y2}) is not a clipped box inside the image.");
+            var twin = large.Instances.FirstOrDefault(other => other.ClassId == instance.ClassId && other.Confidence == instance.Confidence
+                && other.Box.X1 == x1 && other.Box.Y1 == y1 && other.Box.X2 == x2 && other.Box.Y2 == y2);
+            if (twin is null) continue;
+            matched++;
+            for (int y = 0; y < size; y++)
+                for (int x = 0; x < size; x++)
+                    Assert.Equal(twin.Mask[y * padded + x], instance.Mask[y * size + x]);
+        }
+        Assert.True(matched > 0, "No instance of the unpadded image was found in the padded image's result.");
+    }
+
+    [Fact]
+    public void DetectInstances_RestoresTheCallersMode_AndSegmentGivesClassScoresPerPixel()
+    {
+        int size = 64, classes = 4;
+        var model = new YOLOv8Seg<double>(Architecture(size, classes), options: new YOLOv8SegOptions { NumClasses = classes }) { ConfidenceThreshold = 0.0 };
+        model.SetTrainingMode(true);
+        var result = model.DetectInstances(Image(size));
+        Assert.True(model.IsTrainingMode, "DetectInstances left the model in evaluation mode.");
+        var scores = model.Segment(Image(size));
+        Assert.Equal(new[] { classes, size, size }, scores.Shape.ToArray());
+        // Each pixel's class score is the best confidence of that class's instances covering it.
+        var instance = result.Instances.First(i => Enumerable.Range(0, i.Mask.Length).Any(k => i.Mask[k] > 0.5));
+        int pixel = Enumerable.Range(0, instance.Mask.Length).First(k => instance.Mask[k] > 0.5);
+        Assert.True(scores[instance.ClassId * size * size + pixel] >= instance.Confidence);
+    }
+
+    [Fact]
+    public void Train_RunsTheBranchedNetwork()
+    {
+        int size = 64, classes = 4;
+        var model = new YOLO26Seg<double>(Architecture(size, classes), options: new YOLO26SegOptions { NumClasses = classes });
+        var image = Image(size);
+        var target = model.Predict(image);
+        Assert.Null(Record.Exception(() => model.Train(image, target)));
+    }
+
+    [Fact]
+    public void DenseOnnxOutput_DecodesConnectedComponents_AndOtherLayoutsAreRejected()
+    {
+        var logits = new Tensor<double>(new[] { 1, 2, 8, 8 });
+        for (int y = 0; y < 8; y++)
+            for (int x = 0; x < 8; x++)
+            {
+                bool inside = x >= 2 && x < 6 && y >= 2 && y < 6;
+                logits[(0 * 8 + y) * 8 + x] = inside ? -4.0 : 4.0;
+                logits[(1 * 8 + y) * 8 + x] = inside ? 4.0 : -4.0;
+            }
+        var result = YoloSegmentationRuntime<double>.DenseInstances(logits, 2, 10, 0.5, 0.5, "YOLOv8Seg");
+        Assert.Contains(result.Instances, i => i.ClassId == 1);
+        Assert.Throws<NotSupportedException>(() => YoloSegmentationRuntime<double>.DenseInstances(new Tensor<double>(new[] { 1, 38, 84 }), 2, 10, 0.5, 0.5, "YOLOv8Seg"));
+    }
+
+    // Clone rebuilds a layer from its saved construction state; YOLO26's SPPF (no reduction activation, shortcut) and
+    // attention C3k2 must come back as themselves.
+    [Fact]
+    public void Yolo26Blocks_CloneAsThemselves()
+    {
+        var input = new Tensor<double>(new[] { 1, 64, 8, 8 });
+        for (int i = 0; i < input.Length; i++) input[i] = Math.Sin(0.37 * i + 0.1);
+        LayerBaseCheck(new SPPFLayer<double>(64, 64, 5, activateReduction: false, shortcut: true), input);
+        LayerBaseCheck(new C3k2Block<double>(64, 1, true, 0.5, true, attention: true), input);
+    }
+
+    private static void LayerBaseCheck(AiDotNet.NeuralNetworks.Layers.LayerBase<double> layer, Tensor<double> input)
+    {
+        layer.SetTrainingMode(false);
+        var original = layer.Forward(input).ToArray();
+        var clone = layer.Clone();
+        clone.SetTrainingMode(false);
+        var cloned = clone.Forward(input).ToArray();
+        Assert.Equal(original.Length, cloned.Length);
+        for (int i = 0; i < original.Length; i++)
+            Assert.True(Math.Abs(original[i] - cloned[i]) <= 1e-12, $"{layer.GetType().Name} clone differs at {i}: {original[i]:R} vs {cloned[i]:R}.");
+    }
+
+    // A strict checkpoint checks each tensor's stored shape; YOLOv12's A2C2f gamma is stored as [C].
+    [Fact]
+    public void A2C2fGamma_LoadsWithItsStoredShape()
+    {
+        var block = new A2C2fBlock<double>(64, 1, true, 1, residual: true);
+        var input = new Tensor<double>(new[] { 1, 64, 8, 8 });
+        block.Forward(input);
+        int[]? gammaShape = null;
+        block.LoadTorchWeights(TorchTensorSource.From((name, shape) =>
+        {
+            if (name.EndsWith(".gamma", StringComparison.Ordinal)) gammaShape = shape;
+            return new double[shape.Aggregate(1, (a, b) => a * b)];
+        }), "model.0");
+        Assert.Equal(new[] { 64 }, gammaShape);
     }
 }

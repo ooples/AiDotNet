@@ -175,6 +175,21 @@ public partial class TransUNet<T> : Common.MedicalSegmentationBase<T>
     /// </remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input) => _useNativeMode ? Forward(input) : PredictOnnx(input);
 
+    /// <inheritdoc/>
+    /// <remarks>A single image's class-index mask <c>[H, W]</c> gains the batch axis with the image, and class indices
+    /// must name a class (<c>[0, classes)</c>): the loss one-hots them, so any other value would silently become an
+    /// all-background target.</remarks>
+    protected override (Tensor<T> Input, Tensor<T>? Target) PrepareTrainingPair(Tensor<T> input, Tensor<T>? target, long draw)
+    {
+        var (preparedInput, preparedTarget) = base.PrepareTrainingPair(input, target, draw);
+        if (preparedTarget is null || preparedInput.Rank != 4) return (preparedInput, preparedTarget);
+        if (preparedTarget.Rank == 2 && preparedInput.Shape[0] == 1)
+            preparedTarget = Engine.Reshape(preparedTarget, new[] { 1, preparedTarget.Shape[0], preparedTarget.Shape[1] });
+        if (Common.SegmentationTargets.IsClassLabels(preparedTarget, 2, _numClasses))
+            Common.SegmentationTargets.ValidateClassLabels(preparedTarget, _numClasses, nameof(target));
+        return (preparedInput, preparedTarget);
+    }
+
     #endregion
 
     #region Private Methods
@@ -216,8 +231,8 @@ public partial class TransUNet<T> : Common.MedicalSegmentationBase<T>
         return hasBatch ? output : RemoveBatchDimension(output);
     }
 
-    /// <summary>The output has the input's resolution already.</summary>
-    private protected override bool ResamplesToInputResolution => false;
+    /// <summary>The native output has the input's resolution already; an ONNX export's logits are resampled as before.</summary>
+    private protected override bool ResamplesToInputResolution => !_useNativeMode;
 
     /// <inheritdoc/>
     public override Tensor<T> ForwardForTraining(Tensor<T> input) => Forward(input);

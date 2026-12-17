@@ -9,7 +9,6 @@ using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
 using Microsoft.ML.OnnxRuntime;
-using OnnxTensors = Microsoft.ML.OnnxRuntime.Tensors;
 
 namespace AiDotNet.ComputerVision.Segmentation.Medical;
 
@@ -101,6 +100,10 @@ public partial class SwinUNETR<T> : Common.MedicalSegmentationBase<T>
     #endregion
 
     #region Properties
+    /// <summary>Whether <see cref="SegmentSlice"/> is available: only a 2D model takes slices (a 2D model still
+    /// segments volumes, slice by slice).</summary>
+    public override bool Supports2D => _options is not null && SpatialDims == 2;
+
     // SupportsTraining, NumClasses, InputHeight, InputWidth, IsOnnxMode, Segment, SupportedModalities,
     // Supports3D, Supports2D and SupportsFewShot are all supplied identically by the base.
     internal bool UseNativeMode => _useNativeMode;
@@ -132,16 +135,24 @@ public partial class SwinUNETR<T> : Common.MedicalSegmentationBase<T>
         SwinUNETROptions? options = null)
         // `optimizer` is passed straight through - INCLUDING null. The base resolves the default
         // lazily via CreateDefaultOptimizer(), overridden below to keep the paper's AdamW recipe.
-        : base(architecture, optimizer, lossFunction ?? DefaultTrainingLoss(options ??= new SwinUNETROptions()),
-            (options ??= new SwinUNETROptions()).NumClasses, ModalitiesSupported)
+        : base(architecture, optimizer, lossFunction ?? DefaultTrainingLoss(options = Snapshot(options)),
+            (options = Snapshot(options)).NumClasses, ModalitiesSupported)
     {
-        options.Validate();
         _options = options; Options = _options;
         // Swin UNETR defaults to 96x96 crops, not the base's 512x512, so the fallback stays here.
         _height = architecture.InputHeight > 0 ? architecture.InputHeight : 96;
         _width = architecture.InputWidth > 0 ? architecture.InputWidth : 96;
         _modelSize = _options.ModelSize;
         InitializeLayers();
+    }
+
+    // A validated copy of the caller's options: the model keeps the settings it was built with (its spatial
+    // dimensions above all), whatever later edits do to the caller's object.
+    private static SwinUNETROptions Snapshot(SwinUNETROptions? options)
+    {
+        var copy = new SwinUNETROptions(options ?? new SwinUNETROptions());
+        copy.Validate();
+        return copy;
     }
 
     // DiceCELoss needs a softmax over at least two classes; a single class keeps the family default.
@@ -189,9 +200,9 @@ public partial class SwinUNETR<T> : Common.MedicalSegmentationBase<T>
         string onnxModelPath,
         SwinUNETROptions? options = null)
         // The base validates the path, sets ONNX mode and opens the InferenceSession.
-        : base(architecture, onnxModelPath, (options ??= new SwinUNETROptions()).NumClasses, ModalitiesSupported)
+        // The options are checked before the base opens the session, so invalid options never leave one open.
+        : base(architecture, onnxModelPath, (options = Snapshot(options)).NumClasses, ModalitiesSupported)
     {
-        options.Validate();
         _options = options; Options = _options;
         _height = architecture.InputHeight > 0 ? architecture.InputHeight : 96;
         _width = architecture.InputWidth > 0 ? architecture.InputWidth : 96;
@@ -226,7 +237,7 @@ public partial class SwinUNETR<T> : Common.MedicalSegmentationBase<T>
         else if (input.Shape.Length != SpatialDims + 2)
             throw new ArgumentException(
                 $"This {SpatialDims}D SwinUNETR takes rank {SpatialDims + 1} or {SpatialDims + 2} (batched) inputs. Got rank {input.Shape.Length}.", nameof(input));
-        return (input, target is null ? null : NormalizeTrainingTarget(target, inputWasUnbatched));
+        return (input, target is null ? null : NormalizeTrainingTarget(target, input));
     }
     #endregion
 
@@ -275,8 +286,8 @@ public partial class SwinUNETR<T> : Common.MedicalSegmentationBase<T>
         return Engine.TensorSlice(output, new int[shape.Length], length);
     }
 
-    /// <summary>The logits already have the input's resolution.</summary>
-    private protected override bool ResamplesToInputResolution => false;
+    /// <summary>The native logits already have the input's resolution; an ONNX export's are resampled as before.</summary>
+    private protected override bool ResamplesToInputResolution => !_useNativeMode;
 
     /// <inheritdoc />
     public override Tensor<T> ForwardForTraining(Tensor<T> input) => Forward(input);
@@ -295,18 +306,8 @@ public partial class SwinUNETR<T> : Common.MedicalSegmentationBase<T>
     protected override Tensor<T> PredictOnnx(Tensor<T> input)
     {
         if (_onnxSession is null) throw new InvalidOperationException("ONNX session is not initialized.");
-        bool hasBatch = input.Rank == SpatialDims + 2; if (!hasBatch) input = AddLeadingBatchDimension(input);
-        var inputData = new float[input.Length];
-        NumOps.ToFloatSpan(input.Data.Span.Slice(0, input.Length), inputData);
-        var onnxInput = new OnnxTensors.DenseTensor<float>(inputData, input._shape);
-        string inputName = _onnxSession.InputMetadata.Keys.FirstOrDefault() ?? "images";
-        var inputs = new List<NamedOnnxValue> { NamedOnnxValue.CreateFromTensor(inputName, onnxInput) };
-        using var results = _onnxSession.Run(inputs);
-        var outputTensor = results.First().AsTensor<float>();
-        var outputData = new T[outputTensor.Length];
-        NumOps.FromFloatSpan(outputTensor.ToDenseTensor().Buffer.Span, outputData);
-        var result = new Tensor<T>(outputTensor.Dimensions.ToArray(), new Vector<T>(outputData));
-        if (!hasBatch) result = RemoveBatchDimension(result); return result;
+        // The export's input rank says whether it takes images or volumes; the batch axis is added and removed to match.
+        return MedicalUNetIO<T>.RunOnnx(_onnxSession, input, SpatialDims);
     }
 
     // RemoveBatchDimension comes from SegmentationModelBase (identical, plus a Shape[0] == 1 guard).
@@ -315,15 +316,29 @@ public partial class SwinUNETR<T> : Common.MedicalSegmentationBase<T>
     private static Tensor<T> AddLeadingBatchDimension(Tensor<T> tensor)
     { var s = new int[tensor.Shape.Length + 1]; s[0] = 1; for (int i = 0; i < tensor.Shape.Length; i++) s[i + 1] = tensor.Shape[i]; var result = new Tensor<T>(s); tensor.Data.Span.CopyTo(result.Data.Span); return result; }
 
-    private Tensor<T> NormalizeTrainingTarget(Tensor<T> target, bool inputWasUnbatched)
+    private Tensor<T> NormalizeTrainingTarget(Tensor<T> target, Tensor<T> input)
     {
-        // Class-index masks [(B,) spatial...] or one-hot / probability masks [(B,) C, spatial...]; an unbatched input's
-        // target gains the batch axis with it.
-        int rank = target.Shape.Length;
-        if (rank < SpatialDims || rank > SpatialDims + 2)
-            throw new ArgumentException(
-                $"SwinUNETR targets are class-index masks or one-hot masks over {SpatialDims} spatial axes. Got rank {rank}.", nameof(target));
-        return inputWasUnbatched ? AddLeadingBatchDimension(target) : target;
+        // Matched against the prepared (batched) input [B, C, spatial...]: class-index masks [B, spatial...] or
+        // [B, 1, spatial...], or per-class masks [B, classes, spatial...]; with a batch of one, the same forms without
+        // the batch axis gain it. Class indices must name a class.
+        int batch = input.Shape[0];
+        var spatial = input.Shape.ToArray().Skip(2).ToArray();
+        var shape = target.Shape.ToArray();
+        bool Batched(int extra) => shape.Length == SpatialDims + 1 + extra && shape[0] == batch
+            && shape.Skip(1 + extra).SequenceEqual(spatial) && (extra == 0 || shape[1] == 1 || shape[1] == _numClasses);
+        bool Unbatched(int extra) => batch == 1 && shape.Length == SpatialDims + extra
+            && shape.Skip(extra).SequenceEqual(spatial) && (extra == 0 || shape[0] == 1 || shape[0] == _numClasses);
+        if (!Batched(0) && !Batched(1))
+        {
+            if (!Unbatched(0) && !Unbatched(1))
+                throw new ArgumentException(
+                    $"The target [{string.Join(", ", shape)}] is neither class indices nor per-class masks for the input [{string.Join(", ", input.Shape.ToArray())}].",
+                    nameof(target));
+            target = AddLeadingBatchDimension(target);
+        }
+        if (Common.SegmentationTargets.IsClassLabels(target, SpatialDims, _numClasses))
+            Common.SegmentationTargets.ValidateClassLabels(target, _numClasses, nameof(target));
+        return target;
     }
     #endregion
 
@@ -401,9 +416,19 @@ public partial class SwinUNETR<T> : Common.MedicalSegmentationBase<T>
         return new MedicalSegmentationResult<T> { Labels = labels, Probabilities = probs, Structures = structures };
     }
     /// <summary>Segments a 3D volume <c>[C, D, H, W]</c>: in one pass in 3D, slice by slice in 2D.</summary>
+    /// <exception cref="ArgumentException">The volume is not <c>[C, D, H, W]</c> (a batch of one <c>[1, C, D, H, W]</c>
+    /// is accepted in 3D and its batch axis removed).</exception>
     public override MedicalSegmentationResult<T> SegmentVolume(Tensor<T> volume)
     {
-        if (SpatialDims == 3) return MedicalUNetIO<T>.VolumeResult(Predict(volume));
+        if (volume is null) throw new ArgumentNullException(nameof(volume));
+        if (SpatialDims == 3)
+        {
+            if (volume.Rank == 5 && volume.Shape[0] == 1)
+                volume = Engine.Reshape(volume, volume.Shape.ToArray().Skip(1).ToArray());
+            if (volume.Rank != 4)
+                throw new ArgumentException($"SegmentVolume takes one volume [C, D, H, W]; got rank {volume.Rank}.", nameof(volume));
+            return MedicalUNetIO<T>.VolumeResult(Predict(volume));
+        }
         if (volume.Rank <= 3)
             return SegmentSlice(volume);
         int inChannels = volume.Shape[0], depth = volume.Shape[1], h = volume.Shape[2], w = volume.Shape[3];

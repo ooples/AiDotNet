@@ -33,8 +33,14 @@ namespace AiDotNet.ComputerVision.Segmentation.Mamba;
 /// </para>
 /// </remarks>
 /// <typeparam name="T">The numeric type.</typeparam>
-internal sealed class ViMUNetNetwork<T>
+internal sealed class ViMUNetNetwork<T> : ILayerAliasOwner<T>
 {
+    /// <inheritdoc />
+    /// <remarks>A restore or clone that replaces the model's layers repoints this graph at them, so prediction runs the
+    /// restored weights; a saved model of another configuration (another layer count) is rejected.</remarks>
+    public void RebindLayerAliases(IReadOnlyList<AiDotNet.Interfaces.ILayer<T>> previousLayers, IReadOnlyList<AiDotNet.Interfaces.ILayer<T>> replacementLayers)
+        => LayerAliasGraph.RebindFixedGraph(this, previousLayers, replacementLayers, "ViM-UNet");
+
     private const int InitialFeatures = 64;
     private static readonly int[] Widths = { InitialFeatures * 8, InitialFeatures * 4, InitialFeatures * 2, InitialFeatures };
 

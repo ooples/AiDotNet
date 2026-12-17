@@ -82,8 +82,14 @@ internal sealed record TransUNetConfiguration
 /// </para>
 /// </remarks>
 /// <typeparam name="T">The numeric type.</typeparam>
-internal sealed class TransUNetNetwork<T>
+internal sealed class TransUNetNetwork<T> : ILayerAliasOwner<T>
 {
+    /// <inheritdoc />
+    /// <remarks>A restore or clone that replaces the model's layers repoints this graph at them, so prediction runs the
+    /// restored weights; a saved model of another configuration (another layer count) is rejected.</remarks>
+    public void RebindLayerAliases(IReadOnlyList<AiDotNet.Interfaces.ILayer<T>> previousLayers, IReadOnlyList<AiDotNet.Interfaces.ILayer<T>> replacementLayers)
+        => LayerAliasGraph.RebindFixedGraph(this, previousLayers, replacementLayers, "TransUNet");
+
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private readonly IEngine _engine;
 
@@ -100,6 +106,9 @@ internal sealed class TransUNetNetwork<T>
 
     /// <summary>A convolution, BatchNorm and ReLU (<c>Conv2dReLU</c>).</summary>
     internal sealed record ConvUnit(ConvolutionalLayer<T> Conv, BatchNormalizationLayer<T> Norm);
+
+    // A class rather than a value tuple, so the layer-alias rebinding reaches its layers.
+    internal sealed record DecoderBlock(ConvUnit First, ConvUnit Second);
 
     /// <summary>Builds the network; its layers are appended to <paramref name="layers"/>.</summary>
     internal TransUNetNetwork(IEngine engine, List<LayerBase<T>> layers, TransUNetConfiguration configuration)
@@ -181,7 +190,7 @@ internal sealed class TransUNetNetwork<T>
         for (int i = 0; i < 4; i++)
         {
             int outputs = c.DecoderChannels[i];
-            DecoderBlocks.Add((ConvRelu(decoderIn + skips[i], outputs), ConvRelu(outputs, outputs)));
+            DecoderBlocks.Add(new DecoderBlock(ConvRelu(decoderIn + skips[i], outputs), ConvRelu(outputs, outputs)));
             decoderIn = outputs;
         }
         Head = Add(ConvolutionalLayer<T>.WithInputDepth(decoderIn, c.Classes, 3, 1, padding: 1, biasMode: Enums.BiasMode.Always));
@@ -223,7 +232,7 @@ internal sealed class TransUNetNetwork<T>
 
     internal ConvUnit ConvMore { get; }
 
-    internal List<(ConvUnit First, ConvUnit Second)> DecoderBlocks { get; } = new();
+    internal List<DecoderBlock> DecoderBlocks { get; } = new();
 
     internal ConvolutionalLayer<T> Head { get; }
 

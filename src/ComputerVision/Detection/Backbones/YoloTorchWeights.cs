@@ -15,9 +15,16 @@ namespace AiDotNet.ComputerVision.Detection.Backbones;
 internal static class YoloTorchWeights
 {
     /// <summary>Copies the whole stored tensor <paramref name="name"/> into <paramref name="target"/>.</summary>
-    internal static void Copy<T>(TorchTensorSource source, string name, Tensor<T> target)
+    /// <param name="source">The state dict.</param>
+    /// <param name="name">The stored tensor's name.</param>
+    /// <param name="target">The layer tensor to fill.</param>
+    /// <param name="storedShape">The stored shape when it differs from the target's (the same values in the same order,
+    /// such as a <c>[C]</c> scale held as a <c>[C, 1, 1, 1]</c> depth-wise kernel); a strict checkpoint checks it.</param>
+    internal static void Copy<T>(TorchTensorSource source, string name, Tensor<T> target, int[]? storedShape = null)
     {
-        source.CopyTo(name, target.Shape.ToArray(), target);
+        if (storedShape is not null && storedShape.Aggregate(1L, (a, b) => a * b) != target.Length)
+            throw new ArgumentException($"'{name}': the stored shape [{string.Join(", ", storedShape)}] does not hold the layer's {target.Length} values.", nameof(storedShape));
+        source.CopyTo(name, storedShape ?? target.Shape.ToArray(), target);
         AiDotNetEngine.Current.InvalidatePersistentTensor(target);
     }
 

@@ -218,8 +218,32 @@ public partial class YOLOv9Seg<T> : Common.InstanceSegmentationBase<T>
     {
         if (image is null) throw new ArgumentNullException(nameof(image));
         if (!_useNativeMode)
-            throw new NotSupportedException("YOLOv9Seg decodes instances from the native network's outputs; ONNX mode returns the raw tensor from Predict.");
+            return YoloSegmentationRuntime<T>.DenseInstances(Predict(image), _numClasses, MaxInstances, ConfidenceThreshold, NmsThreshold, "YOLOv9Seg");
+        // Evaluation-mode forward (batch-norm running statistics); the caller's mode is restored either way.
+        bool wasTraining = IsTrainingMode;
         SetTrainingMode(false);
-        return Runtime.DetectInstances(image, MaxInstances, ConfidenceThreshold, NmsThreshold);
+        try
+        {
+            using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+                return Runtime.DetectInstances(image, MaxInstances, ConfidenceThreshold, NmsThreshold);
+        }
+        finally
+        {
+            SetTrainingMode(wasTraining);
+        }
     }
+
+    /// <summary>
+    /// Per-pixel class scores <c>[classes, H, W]</c> for one image: each class's score is the highest confidence among
+    /// its detected instances whose mask covers the pixel (0 where none does). <see cref="Common.SegmentationModelBase{T}.Predict"/>
+    /// keeps the raw detection output.
+    /// </summary>
+    /// <param name="image">One image <c>[C, H, W]</c> or <c>[1, C, H, W]</c>.</param>
+    public override Tensor<T> Segment(Tensor<T> image)
+        => YoloSegmentationRuntime<T>.ClassScores(DetectInstances(image), _numClasses);
+
+    /// <inheritdoc />
+    /// <remarks>The network is a graph (backbone, neck and head with skips), not a chain of its layers, so a training
+    /// forward runs it as <see cref="Forward"/> does.</remarks>
+    public override Tensor<T> ForwardForTraining(Tensor<T> input) => Forward(input);
 }

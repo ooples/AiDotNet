@@ -12,15 +12,20 @@ in eval mode (Proto26 alone in training mode so it returns its semantic logits).
 output bias 2.0 and class-branch output bias -4.0 (plus the hash term), like Detect.bias_init, so the untrained
 predictions overlap the objects and every task-aligned ranking is free of ties; the generator checks that.
 
-Run with the ultralytics in F:/refvenv: python tools/reference-data/yolo_seg_reference.py
+Set up the environment as tools/reference-data/README.md ("Segmentation references") describes, then run:
+python tools/reference-data/yolo_seg_reference.py
 """
 import json
 import math
 import os
+import sys
 
 import torch
 import ultralytics
 from ultralytics.nn.tasks import SegmentationModel
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _fixture  # noqa: E402  (beside this script)
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 OUT = os.path.join(REPO, "tests", "AiDotNet.Tests", "ComputerVision", "ReferenceData", "yolo_seg_reference.json")
@@ -253,8 +258,7 @@ def main():
                 "masks": [[int(v) for v in index.reshape(-1)] for _, _, index in images],
                 "mask_size": MASK,
             }
-    with open(OUT, "w", encoding="utf-8", newline="\n") as handle:
-        json.dump(data, handle)
+    _fixture.write_json(OUT, data)
 
 
 if __name__ == "__main__":

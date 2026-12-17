@@ -67,9 +67,12 @@ public class UMambaOptions : SegmentationModelOptions
     /// Thrown when <see cref="SegmentationModelOptions.NumClasses"/> is not positive, or when
     /// <see cref="SegmentationModelOptions.DropRate"/> is not a fraction in [0, 1).
     /// </exception>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <see cref="Variant"/> is not a defined variant.</exception>
     public void Validate()
     {
         ValidateSegmentationCore();
+        if (!Enum.IsDefined(typeof(UMambaVariant), Variant))
+            throw new ArgumentOutOfRangeException(nameof(Variant), Variant, "Unknown U-Mamba variant.");
         if (SpatialDimensions != 2 && SpatialDimensions != 3)
             throw new ArgumentException($"SpatialDimensions must be 2 or 3 (was {SpatialDimensions}).", nameof(SpatialDimensions));
     }
