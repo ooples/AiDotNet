@@ -53,7 +53,6 @@ public partial class YOLOv9<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<
     private readonly YOLOv8Head<T> _head;
     private readonly YOLOv8Head<T> _auxHead; // PGI's auxiliary head: trained jointly, dropped at inference.
     private readonly int[] _strides;
-    private readonly NMS<T> _nms;
     private bool _auxHeadShapesResolved;
 
     /// <inheritdoc/>
@@ -92,7 +91,6 @@ public partial class YOLOv9<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<
         _strides = Backbone.Strides.ToArray();
         _detectionLoss = new AiDotNet.ComputerVision.Detection.Losses.TaskAlignedDetectionLoss<T>(options.NumClasses,
             _head.RegMax, options.TaskAlignedLoss ?? new AiDotNet.ComputerVision.Detection.Losses.TaskAlignedLossOptions());
-        _nms = new NMS<T>();
     }
 
     private YOLOv9Backbone<T> EnsureYoloV9Backbone => EnsureBackbone as YOLOv9Backbone<T>
@@ -227,7 +225,7 @@ public partial class YOLOv9<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<
         }
 
         // Apply NMS
-        var nmsResults = _nms.Apply(candidateDetections, nmsThreshold);
+        var nmsResults = ApplyNms(candidateDetections, nmsThreshold);
 
         // Limit to max detections
         if (nmsResults.Count > Options.MaxDetections)
@@ -236,6 +234,13 @@ public partial class YOLOv9<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<
         }
 
         return nmsResults;
+    }
+
+    /// <inheritdoc/>
+    private protected override void SetHeadTrainingMode(bool training)
+    {
+        _head.SetTrainingMode(training);
+        _auxHead.SetTrainingMode(training);
     }
 
     /// <inheritdoc/>
@@ -257,7 +262,7 @@ public partial class YOLOv9<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<
 
         // Version 2: the GELAN/PGI architecture; version 1 stored the old CSPDarknet with per-level GELAN convs.
         int version = reader.ReadInt32();
-        if (version != 2)
+        if (version != 3)
         {
             throw new InvalidDataException($"Unsupported weight file version: {version}.");
         }
@@ -281,7 +286,7 @@ public partial class YOLOv9<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<
         using var stream = File.Create(path);
         using var writer = new BinaryWriter(stream);
         writer.Write(0x594F4C4F); // "YOLO" in ASCII
-        writer.Write(2); // Version 2
+        writer.Write(3); // Version 3: the ultralytics Detect head (Conv+BN+SiLU branches); version 2 stored a bias-only 256-wide head
         writer.Write(Name);
         EnsureBackbone.WriteParameters(writer);
         EnsureNeck.WriteParameters(writer);

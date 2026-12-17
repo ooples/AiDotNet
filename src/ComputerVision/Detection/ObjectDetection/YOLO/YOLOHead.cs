@@ -26,6 +26,18 @@ internal class YOLOHead<T> : CvParameterModule<T>
     private readonly List<Conv2D<T>> _convLayers;
     private readonly int[] _inputChannels;
     private readonly int _outputPerAnchor;
+    private readonly double[][]? _anchors;
+
+    /// <summary>
+    /// The YOLOv3 COCO anchor priors in pixels (Redmon &amp; Farhadi 2018, Sec. 2.3), as (width, height) pairs for the
+    /// stride-8, stride-16 and stride-32 levels.
+    /// </summary>
+    internal static readonly double[][] DefaultAnchors =
+    {
+        new[] { 10.0, 13, 16, 30, 33, 23 },
+        new[] { 30.0, 61, 62, 45, 59, 119 },
+        new[] { 116.0, 90, 156, 198, 373, 326 },
+    };
 
     /// <summary>
     /// Creates a new YOLO detection head.
@@ -33,8 +45,24 @@ internal class YOLOHead<T> : CvParameterModule<T>
     /// <param name="inputChannels">Input channels for each feature level.</param>
     /// <param name="numClasses">Number of detection classes.</param>
     /// <param name="numAnchors">Number of anchors per grid cell.</param>
-    public YOLOHead(int[] inputChannels, int numClasses, int numAnchors = 3)
+    /// <param name="anchors">
+    /// Anchor priors in pixels per level, <c>2 * numAnchors</c> values (w0, h0, w1, h1, ...) each. Null uses the
+    /// YOLOv3 COCO anchors when the head has 3 anchors on at most 3 levels; otherwise each prior is a square of the
+    /// level's stride.
+    /// </param>
+    public YOLOHead(int[] inputChannels, int numClasses, int numAnchors = 3, double[][]? anchors = null)
     {
+        if (anchors is not null)
+        {
+            if (anchors.Length < inputChannels.Length || anchors.Any(level => level is null || level.Length != 2 * numAnchors))
+                throw new ArgumentException($"One array of {2 * numAnchors} anchor values per level is required.", nameof(anchors));
+            _anchors = anchors;
+        }
+        else if (numAnchors == 3 && inputChannels.Length <= DefaultAnchors.Length)
+        {
+            _anchors = DefaultAnchors;
+        }
+
         _numOps = Tensors.Helpers.MathHelper.GetNumericOperations<T>();
         _numClasses = numClasses;
         _numAnchors = numAnchors;
@@ -194,8 +222,11 @@ internal class YOLOHead<T> : CvParameterModule<T>
                             double cx = (Sigmoid(tx) + w) * stride;
                             double cy = (Sigmoid(ty) + h) * stride;
                             // Clamp exponential inputs to prevent overflow (exp(88) ≈ 1.65e38, near double.MaxValue)
-                            double bw = Math.Exp(MathHelper.Clamp(tw, -88.0, 88.0)) * stride;
-                            double bh = Math.Exp(MathHelper.Clamp(th, -88.0, 88.0)) * stride;
+                            // b_w = p_w * exp(t_w) (YOLOv3, Sec. 2.1) with this anchor's prior p_w, p_h.
+                            double priorW = _anchors is null ? stride : _anchors[levelIdx][2 * a];
+                            double priorH = _anchors is null ? stride : _anchors[levelIdx][2 * a + 1];
+                            double bw = Math.Exp(MathHelper.Clamp(tw, -88.0, 88.0)) * priorW;
+                            double bh = Math.Exp(MathHelper.Clamp(th, -88.0, 88.0)) * priorH;
 
                             // Convert to xyxy format
                             // Map from the network-input frame to the source image before clipping.
@@ -323,38 +354,43 @@ internal class YOLOHead<T> : CvParameterModule<T>
 }
 
 /// <summary>
-/// Anchor-free detection head used in YOLOv8+.
+/// Anchor-free detection head used in YOLOv8+: the ultralytics <c>Detect</c> head.
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para><b>For Beginners:</b> Unlike earlier YOLO versions that use predefined anchor boxes,
 /// YOLOv8+ uses an anchor-free approach where the network directly predicts box sizes
 /// relative to each grid cell. This simplifies the architecture and often improves accuracy.</para>
+/// <para>
+/// Per level with <c>x</c> input channels (ultralytics/nn/modules/head.py, <c>Detect.__init__</c>):
+/// <c>cv2 = Conv(x, c2, 3), Conv(c2, c2, 3), Conv2d(c2, 4 * reg_max, 1)</c> for the box distribution and
+/// <c>cv3 = Conv(x, c3, 3), Conv(c3, c3, 3), Conv2d(c3, nc, 1)</c> for the classes, where Conv is a bias-free
+/// convolution, batch norm and SiLU, <c>c2 = max(16, ch[0] / 4, 4 * reg_max)</c> and
+/// <c>c3 = max(ch[0], min(nc, 100))</c>. YOLOv10 and YOLO11 build the class branch from depthwise pairs instead:
+/// <c>DWConv(x, x, 3), Conv(x, c3, 1), DWConv(c3, c3, 3), Conv(c3, c3, 1), Conv2d(c3, nc, 1)</c>.
+/// </para>
 /// </remarks>
 internal class YOLOv8Head<T> : CvParameterModule<T>
 {
     private readonly INumericOperations<T> _numOps;
     private readonly int _numClasses;
     private readonly int _regMax;
-    private readonly List<Conv2D<T>> _clsConvs;
-    private readonly List<Conv2D<T>> _regConvs;
+    private readonly bool _depthwiseClassBranch;
+    private readonly int _boxChannels;
+    private readonly int _classChannels;
+    private readonly List<List<YoloConv<T>>> _clsConvs;
+    private readonly List<List<YoloConv<T>>> _regConvs;
     private readonly List<Conv2D<T>> _clsHeads;
     private readonly List<Conv2D<T>> _regHeads;
     private readonly int[] _inputChannels;
 
-    /// <summary>
-    /// Creates a new YOLOv8 anchor-free detection head.
-    /// </summary>
-    /// <param name="inputChannels">Input channels for each feature level.</param>
-    /// <param name="numClasses">Number of detection classes.</param>
-    /// <param name="regMax">Maximum value for regression distribution (default 16).</param>
     /// <summary>Distribution bins predicted per box side.</summary>
     internal int RegMax => _regMax;
 
     internal bool HasAnyResolvedLayers =>
-        _clsConvs.Any(c => c.Layer.IsShapeResolved)
+        _clsConvs.Any(level => level.Any(c => c.IsShapeResolved))
         || _clsHeads.Any(c => c.Layer.IsShapeResolved)
-        || _regConvs.Any(c => c.Layer.IsShapeResolved)
+        || _regConvs.Any(level => level.Any(c => c.IsShapeResolved))
         || _regHeads.Any(c => c.Layer.IsShapeResolved);
 
     /// <summary>
@@ -365,18 +401,33 @@ internal class YOLOv8Head<T> : CvParameterModule<T>
     {
         for (int i = 0; i < _clsConvs.Count; i++)
         {
-            _clsConvs[i].SetParameters(source._clsConvs[i].GetParameters());
+            for (int j = 0; j < _clsConvs[i].Count; j++)
+                _clsConvs[i][j].SetParameters(source._clsConvs[i][j].GetParameters());
             _clsHeads[i].SetParameters(source._clsHeads[i].GetParameters());
         }
         for (int i = 0; i < _regConvs.Count; i++)
         {
-            _regConvs[i].SetParameters(source._regConvs[i].GetParameters());
+            for (int j = 0; j < _regConvs[i].Count; j++)
+                _regConvs[i][j].SetParameters(source._regConvs[i][j].GetParameters());
             _regHeads[i].SetParameters(source._regHeads[i].GetParameters());
         }
     }
 
-    public YOLOv8Head(int[] inputChannels, int numClasses, int regMax = 16, int[]? strides = null)
+    /// <summary>
+    /// Creates a new YOLOv8 anchor-free detection head.
+    /// </summary>
+    /// <param name="inputChannels">Input channels for each feature level.</param>
+    /// <param name="numClasses">Number of detection classes.</param>
+    /// <param name="regMax">Maximum value for regression distribution (default 16).</param>
+    /// <param name="strides">Stride of each level (default 8, 16, 32, ...).</param>
+    /// <param name="depthwiseClassBranch">
+    /// True for the YOLOv10 / YOLO11 class branch built from depthwise pairs; false for the YOLOv8 / YOLOv9 one.
+    /// </param>
+    public YOLOv8Head(int[] inputChannels, int numClasses, int regMax = 16, int[]? strides = null,
+        bool depthwiseClassBranch = false)
     {
+        if (inputChannels is null || inputChannels.Length == 0)
+            throw new ArgumentException("At least one feature level is required.", nameof(inputChannels));
         // P3-P5 at strides 8, 16, 32 unless stated: the levels every YOLO in this library feeds the head.
         strides ??= Enumerable.Range(0, inputChannels.Length).Select(level => 8 << level).ToArray();
         if (strides.Length != inputChannels.Length)
@@ -387,23 +438,42 @@ internal class YOLOv8Head<T> : CvParameterModule<T>
         _numClasses = numClasses;
         _regMax = regMax;
         _inputChannels = inputChannels;
+        _depthwiseClassBranch = depthwiseClassBranch;
+        _boxChannels = Math.Max(Math.Max(16, inputChannels[0] / 4), 4 * regMax);
+        _classChannels = Math.Max(inputChannels[0], Math.Min(numClasses, 100));
 
-        _clsConvs = new List<Conv2D<T>>();
-        _regConvs = new List<Conv2D<T>>();
+        _clsConvs = new List<List<YoloConv<T>>>();
+        _regConvs = new List<List<YoloConv<T>>>();
         _clsHeads = new List<Conv2D<T>>();
         _regHeads = new List<Conv2D<T>>();
 
-        int hiddenChannels = 256;
-
         for (int i = 0; i < inputChannels.Length; i++)
         {
-            // Classification branch
-            _clsConvs.Add(new Conv2D<T>(inputChannels[i], hiddenChannels, kernelSize: 3, padding: 1));
-            _clsHeads.Add(new Conv2D<T>(hiddenChannels, numClasses, kernelSize: 1));
+            int x = inputChannels[i];
 
-            // Regression branch (predicts distribution over regMax values for each of 4 box sides)
-            _regConvs.Add(new Conv2D<T>(inputChannels[i], hiddenChannels, kernelSize: 3, padding: 1));
-            _regHeads.Add(new Conv2D<T>(hiddenChannels, 4 * regMax, kernelSize: 1));
+            // Classification branch (cv3)
+            _clsConvs.Add(depthwiseClassBranch
+                ? new List<YoloConv<T>>
+                {
+                    new YoloConv<T>(x, kernelSize: 3, groups: x),
+                    new YoloConv<T>(_classChannels, kernelSize: 1),
+                    new YoloConv<T>(_classChannels, kernelSize: 3, groups: _classChannels),
+                    new YoloConv<T>(_classChannels, kernelSize: 1),
+                }
+                : new List<YoloConv<T>>
+                {
+                    new YoloConv<T>(_classChannels, kernelSize: 3),
+                    new YoloConv<T>(_classChannels, kernelSize: 3),
+                });
+            _clsHeads.Add(new Conv2D<T>(_classChannels, numClasses, kernelSize: 1));
+
+            // Regression branch (cv2): a distribution over regMax values for each of the 4 box sides
+            _regConvs.Add(new List<YoloConv<T>>
+            {
+                new YoloConv<T>(_boxChannels, kernelSize: 3),
+                new YoloConv<T>(_boxChannels, kernelSize: 3),
+            });
+            _regHeads.Add(new Conv2D<T>(_boxChannels, 4 * regMax, kernelSize: 1));
 
             // Detect.bias_init (ultralytics/nn/modules/head.py; YOLOv9's DDetect is the same): box bias 1.0, class
             // bias log(5 / nc / (640 / s)^2), the prior of ~5 objects per 640-pixel image spread over the level's
@@ -413,6 +483,15 @@ internal class YOLOv8Head<T> : CvParameterModule<T>
             _regHeads[i].InitializeBias(1.0);
             _clsHeads[i].InitializeBias(Math.Log(5.0 / numClasses / Math.Pow(640.0 / strides[i], 2)));
         }
+
+        SetTrainingMode(false);
+    }
+
+    /// <summary>Switches the batch norms of every Conv block between batch and running statistics.</summary>
+    internal void SetTrainingMode(bool training)
+    {
+        foreach (var conv in _clsConvs.SelectMany(level => level)) conv.SetTrainingMode(training);
+        foreach (var conv in _regConvs.SelectMany(level => level)) conv.SetTrainingMode(training);
     }
 
     /// <summary>
@@ -446,16 +525,14 @@ internal class YOLOv8Head<T> : CvParameterModule<T>
         for (int i = 0; i < features.Count; i++)
         {
             // Classification branch
-            var clsFeat = _clsConvs[i].Forward(features[i]);
-            clsFeat = ApplySiLU(clsFeat);
-            var clsOut = _clsHeads[i].Forward(clsFeat);
-            clsOutputs.Add(clsOut);
+            var clsFeat = features[i];
+            foreach (var conv in _clsConvs[i]) clsFeat = conv.Forward(clsFeat);
+            clsOutputs.Add(_clsHeads[i].Forward(clsFeat));
 
             // Regression branch
-            var regFeat = _regConvs[i].Forward(features[i]);
-            regFeat = ApplySiLU(regFeat);
-            var regOut = _regHeads[i].Forward(regFeat);
-            regOutputs.Add(regOut);
+            var regFeat = features[i];
+            foreach (var conv in _regConvs[i]) regFeat = conv.Forward(regFeat);
+            regOutputs.Add(_regHeads[i].Forward(regFeat));
         }
 
         return (clsOutputs, regOutputs);
@@ -630,20 +707,37 @@ internal class YOLOv8Head<T> : CvParameterModule<T>
     /// <summary>
     /// Gets the total parameter count for the head.
     /// </summary>
+    /// <remarks>Counts batch-norm scale and shift, as <c>sum(p.numel() for p in Detect.parameters())</c> does.</remarks>
     public long GetParameterCount()
     {
+        long c2 = _boxChannels;
+        long c3 = _classChannels;
         long count = 0;
-        int hiddenChannels = 256;
 
         for (int i = 0; i < _inputChannels.Length; i++)
         {
-            // Classification branch
-            count += _inputChannels[i] * hiddenChannels * 9 + hiddenChannels; // 3x3 conv
-            count += hiddenChannels * _numClasses + _numClasses; // 1x1 conv
+            long x = _inputChannels[i];
 
-            // Regression branch
-            count += _inputChannels[i] * hiddenChannels * 9 + hiddenChannels; // 3x3 conv
-            count += hiddenChannels * (4 * _regMax) + (4 * _regMax); // 1x1 conv
+            // cv2: Conv(x, c2, 3), Conv(c2, c2, 3), Conv2d(c2, 4 * reg_max, 1)
+            count += 9 * x * c2 + 2 * c2;
+            count += 9 * c2 * c2 + 2 * c2;
+            count += c2 * (4L * _regMax) + 4L * _regMax;
+
+            // cv3
+            if (_depthwiseClassBranch)
+            {
+                count += 9 * x + 2 * x;           // DWConv(x, x, 3)
+                count += x * c3 + 2 * c3;         // Conv(x, c3, 1)
+                count += 9 * c3 + 2 * c3;         // DWConv(c3, c3, 3)
+                count += c3 * c3 + 2 * c3;        // Conv(c3, c3, 1)
+            }
+            else
+            {
+                count += 9 * x * c3 + 2 * c3;     // Conv(x, c3, 3)
+                count += 9 * c3 * c3 + 2 * c3;    // Conv(c3, c3, 3)
+            }
+
+            count += c3 * _numClasses + _numClasses; // Conv2d(c3, nc, 1)
         }
 
         return count;
@@ -663,11 +757,13 @@ internal class YOLOv8Head<T> : CvParameterModule<T>
             writer.Write(ic);
         }
 
+        writer.Write(_depthwiseClassBranch);
+
         // Write classification branch parameters
         writer.Write(_clsConvs.Count);
         for (int i = 0; i < _clsConvs.Count; i++)
         {
-            _clsConvs[i].WriteParameters(writer);
+            foreach (var conv in _clsConvs[i]) BackboneSerialization.WriteLayerParameters(writer, conv);
             _clsHeads[i].WriteParameters(writer);
         }
 
@@ -675,7 +771,7 @@ internal class YOLOv8Head<T> : CvParameterModule<T>
         writer.Write(_regConvs.Count);
         for (int i = 0; i < _regConvs.Count; i++)
         {
-            _regConvs[i].WriteParameters(writer);
+            foreach (var conv in _regConvs[i]) BackboneSerialization.WriteLayerParameters(writer, conv);
             _regHeads[i].WriteParameters(writer);
         }
     }
@@ -714,6 +810,13 @@ internal class YOLOv8Head<T> : CvParameterModule<T>
             }
         }
 
+        bool depthwise = reader.ReadBoolean();
+        if (depthwise != _depthwiseClassBranch)
+        {
+            throw new InvalidOperationException(
+                $"YOLOv8Head class-branch mismatch: expected depthwise={_depthwiseClassBranch}, got {depthwise}.");
+        }
+
         // Read classification branch parameters
         int clsCount = reader.ReadInt32();
         if (clsCount != _clsConvs.Count)
@@ -723,7 +826,7 @@ internal class YOLOv8Head<T> : CvParameterModule<T>
 
         for (int i = 0; i < _clsConvs.Count; i++)
         {
-            _clsConvs[i].ReadParameters(reader);
+            foreach (var conv in _clsConvs[i]) BackboneSerialization.ReadLayerParameters(reader, conv);
             _clsHeads[i].ReadParameters(reader);
         }
 
@@ -736,21 +839,10 @@ internal class YOLOv8Head<T> : CvParameterModule<T>
 
         for (int i = 0; i < _regConvs.Count; i++)
         {
-            _regConvs[i].ReadParameters(reader);
+            foreach (var conv in _regConvs[i]) BackboneSerialization.ReadLayerParameters(reader, conv);
             _regHeads[i].ReadParameters(reader);
         }
     }
-
-    /// <summary>
-    /// Elementwise Swish, delegated to the engine.
-    /// </summary>
-    /// <remarks>
-    /// This was a scalar loop that read each element out to <c>double</c> and wrote a fresh
-    /// tensor. Arithmetically identical, but it severed the autodiff tape: the gradient chain
-    /// stopped here, so every trainable layer UPSTREAM of this call received no gradient and
-    /// silently never trained. The engine op records itself on the tape.
-    /// </remarks>
-    private Tensor<T> ApplySiLU(Tensor<T> x) => AiDotNetEngine.Current.Swish(x);
 
     private static double Sigmoid(double x)
     {
@@ -760,8 +852,8 @@ internal class YOLOv8Head<T> : CvParameterModule<T>
     /// <inheritdoc />
     protected override IEnumerable<IParameterSource<T>?> ParameterChildren()
     {
-        foreach (var child in _clsConvs) yield return child;
-        foreach (var child in _regConvs) yield return child;
+        foreach (var child in _clsConvs.SelectMany(level => level)) yield return child;
+        foreach (var child in _regConvs.SelectMany(level => level)) yield return child;
         foreach (var child in _clsHeads) yield return child;
         foreach (var child in _regHeads) yield return child;
     }

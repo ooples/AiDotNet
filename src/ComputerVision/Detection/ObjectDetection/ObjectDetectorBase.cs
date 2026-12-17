@@ -338,7 +338,32 @@ public abstract partial class ObjectDetectorBase<T> : VisionTaskModelBase<T>
         base.SetTrainingMode(training);
         Backbone?.SetTrainingMode(training);
         Neck?.SetTrainingMode(training);
+        SetHeadTrainingMode(training);
     }
+
+    /// <summary>
+    /// Switches the detection head(s) between training and inference behaviour (batch-norm statistics). Heads built
+    /// from plain convolutions have nothing to switch; heads with batch norms override this.
+    /// </summary>
+    /// <param name="training">True for training mode, false for inference.</param>
+    private protected virtual void SetHeadTrainingMode(bool training)
+    {
+    }
+
+    /// <summary>
+    /// Non-Maximum Suppression as configured by <see cref="ObjectDetectionOptions{T}.AgnosticNms"/>: per class by
+    /// default (torchvision <c>batched_nms</c>, ultralytics <c>agnostic=False</c>), across classes when asked.
+    /// </summary>
+    /// <param name="detections">Candidate detections of one image.</param>
+    /// <param name="iouThreshold">IoU above which the lower-scored box is suppressed.</param>
+    /// <returns>The kept detections, highest confidence first.</returns>
+    private protected List<Detection<T>> ApplyNms(List<Detection<T>> detections, double iouThreshold)
+    {
+        var nms = _postProcessNms;
+        return Options.AgnosticNms ? nms.Apply(detections, iouThreshold) : nms.ApplyClassAware(detections, iouThreshold);
+    }
+
+    private readonly NMS<T> _postProcessNms = new NMS<T>();
 
     /// <summary>
     /// Loads pre-trained weights from a file or URL.
