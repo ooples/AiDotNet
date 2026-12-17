@@ -139,20 +139,18 @@ internal static class MegaTtsPositions
 {
     public static Tensor<T> Of<T>(bool[,] padding, int width)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
         int b = padding.GetLength(0), t = padding.GetLength(1);
-        var positions = new Tensor<T>(new[] { b, t, width });
+        var positions = new double[b * t * width];                               // padded positions stay zero
         for (int i = 0; i < b; i++)
         {
             int p = 0;
             for (int j = 0; j < t; j++)
             {
                 if (padding[i, j]) continue;
-                var e = MegaTts3Ops.Sinusoid(++p, width);
-                for (int d = 0; d < width; d++) positions[i, j, d] = ops.FromDouble(e[d]);
+                Array.Copy(MegaTts3Ops.Sinusoid(++p, width), 0, positions, (i * t + j) * width, width);
             }
         }
-        return positions;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(positions), new[] { b, t, width });
     }
 }
 

@@ -180,7 +180,7 @@ internal sealed class MaskGctTextToSemantic<T>
         Phone = Table(phones, phones - 1);
         Head = new DenseLayer<T>(semanticCodes, (IActivationFunction<T>)new IdentityActivation<T>());
         owner.Add(Head);
-        TorchParameters.Linear(engine, Head, h, semanticCodes, TorchParameters.Gaussian<T>(initialization, h * semanticCodes, 0.02).Select(v => NumOps.ToDouble(v)).ToArray(), null);
+        TorchParameters.Linear(engine, Head, h, semanticCodes, ConversionsHelper.ToDoubles<T>(TorchParameters.Gaussian<T>(initialization, h * semanticCodes, 0.02).ToArray()), null);
         Backbone = new MaskGctTransformer<T>(engine, owner, backbone with { PrefixCondition = true }, initialization);
     }
 
@@ -200,9 +200,11 @@ internal sealed class MaskGctTextToSemantic<T>
     private Tensor<T> Masked(IReadOnlyList<int> tokens, IReadOnlyList<bool> masked)
     {
         int n = tokens.Count, h = Mask.Table.Shape[1];
-        var m = new Tensor<T>(new[] { n, h });
+        var maskValues = new T[n * h];
+        T one = NumOps.One;
         for (int i = 0; i < n; i++)
-            if (masked[i]) for (int j = 0; j < h; j++) m[i, j] = NumOps.One;
+            if (masked[i]) maskValues.AsSpan(i * h, h).Fill(one);
+        var m = new Tensor<T>(maskValues, new[] { n, h });
         var keep = _engine.TensorAddScalar(_engine.TensorNegate(m), NumOps.One);
         return _engine.TensorAdd(_engine.TensorMultiply(m, MaskRow(n)), _engine.TensorMultiply(keep, Semantic.Forward(MaskGctSampling.Ids<T>(tokens))));
     }

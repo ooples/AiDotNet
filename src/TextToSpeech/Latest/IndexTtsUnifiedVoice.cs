@@ -371,7 +371,11 @@ internal sealed class IndexTtsUnifiedVoice<T>
         double[][] LogitsOfLast()
         {
             var logits = Logits(FinalNorm.Forward(_engine.TensorConcatenate(lastRows, 0)));
-            return Enumerable.Range(0, beams).Select(b => Enumerable.Range(0, c.MelCodes).Select(t => NumOps.ToDouble(logits[b, t])).ToArray()).ToArray();
+            var scores = ConversionsHelper.ToDoubles<T>(logits.ToArray());
+            int width = logits.Shape[1];
+            var rows = new double[beams][];
+            for (int b = 0; b < beams; b++) rows[b] = scores.AsSpan(b * width, c.MelCodes).ToArray();
+            return rows;
         }
         void Advance(int[] sourceBeams, int[] tokens, int generated)
         {

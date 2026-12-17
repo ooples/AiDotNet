@@ -405,7 +405,8 @@ internal sealed class MegaTts2CrossAttention<T>
         {
             TorchParameters.Linear(_engine, layer, inputs, h, source, name, null);
             var b = layer.GetBiases();
-            for (int o = 0; o < h; o++) b[o] = NumOps.FromDouble(bias[offset + o]);
+            if (!b.IsContiguous) throw new InvalidOperationException("The projection bias is a contiguous tensor.");
+            ConversionsHelper.FromDoubles<T>(bias.AsSpan(offset, h), b.AsWritableSpan().Slice(0, h));
             _engine.InvalidatePersistentTensor(b);
         }
         Projection(Query, $"{prefix}.q_proj_weight", h, 0);
