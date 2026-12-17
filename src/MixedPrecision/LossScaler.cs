@@ -269,12 +269,9 @@ public class LossScaler<T>
     public void UnscaleGradients(Tensor<T> gradients)
     {
         T inverseScale = _numOps.FromDouble(1.0 / Scale);
-
-        for (int i = 0; i < gradients.Length; i++)
-        {
-            T scaledValue = gradients.GetFlatIndexValue(i);
-            gradients.SetFlatIndex(i, _numOps.Multiply(scaledValue, inverseScale));
-        }
+        var values = gradients.ToArray();
+        _numOps.MultiplyScalar(values, inverseScale, values);
+        gradients.CopyFromArray(values);
     }
 
     /// <summary>
@@ -284,12 +281,7 @@ public class LossScaler<T>
     public void UnscaleGradients(Vector<T> gradients)
     {
         T inverseScale = _numOps.FromDouble(1.0 / Scale);
-
-        for (int i = 0; i < gradients.Length; i++)
-        {
-            T scaledValue = gradients[i];
-            gradients[i] = _numOps.Multiply(scaledValue, inverseScale);
-        }
+        _numOps.MultiplyScalar(gradients.AsSpan(), inverseScale, gradients.AsWritableSpan());
     }
 
     /// <summary>
@@ -326,13 +318,14 @@ public class LossScaler<T>
     /// <returns>True if any gradient is NaN or infinity; otherwise, false.</returns>
     public bool DetectOverflow(Vector<T> gradients)
     {
-        for (int i = 0; i < gradients.Length; i++)
+        foreach (double value in ConversionsHelper.ToDoubles<T>(gradients.AsSpan()))
         {
-            if (HasOverflow(gradients[i]))
+            if (double.IsNaN(value) || double.IsInfinity(value))
             {
                 return true;
             }
         }
+
         return false;
     }
 
@@ -357,17 +350,18 @@ public class LossScaler<T>
         _totalUpdates++;
 
         // Combine unscaling and overflow check in single pass for better cache locality
+        // Unscale in one vectorized pass, write back once, then scan the unscaled values for NaN/Inf.
         T inverseScale = _numOps.FromDouble(1.0 / Scale);
+        var values = gradients.ToArray();
+        _numOps.MultiplyScalar(values, inverseScale, values);
+        gradients.CopyFromArray(values);
         bool hasOverflow = false;
-
-        for (int i = 0; i < gradients.Length; i++)
+        foreach (double value in ConversionsHelper.ToDoubles<T>(values))
         {
-            T unscaled = _numOps.Multiply(gradients.GetFlatIndexValue(i), inverseScale);
-            gradients.SetFlatIndex(i, unscaled);
-
-            if (!hasOverflow && (_numOps.IsNaN(unscaled) || _numOps.IsInfinity(unscaled)))
+            if (double.IsNaN(value) || double.IsInfinity(value))
             {
                 hasOverflow = true;
+                break;
             }
         }
 

@@ -223,7 +223,7 @@ public class OrdinalRegressionLossFitnessCalculator<T, TInput, TOutput> : Fitnes
         }
 
         // Check if values are within a specific range (e.g., 0 to 1 for probabilities)
-        bool withinProbabilityRange = uniqueValues.All(v => _numOps.GreaterThanOrEquals(v, _numOps.Zero) && _numOps.LessThanOrEquals(v, _numOps.One));
+        bool withinProbabilityRange = ConversionsHelper.ToDoubles<T>(uniqueValues.ToArray()).All(v => v >= 0.0 && v <= 1.0);
 
         // Combine all checks
         return (allIntegers && fewUniqueValues) || evenlySpaced || withinProbabilityRange;
