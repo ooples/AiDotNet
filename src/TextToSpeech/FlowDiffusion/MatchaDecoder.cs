@@ -109,12 +109,16 @@ internal sealed partial class KaimingLinearLayer<T> : LayerBase<T>, IShapeContra
     {
         int inputs = _weight.Shape[0], outputs = _weight.Shape[1];
         if (weight.Length != inputs * outputs) throw new ArgumentException($"Expected {inputs * outputs} weights, got {weight.Length}.", nameof(weight));
+        // The torch weight is [out, in]; ours is [in, out]. Both are written into the layer's own tensors.
+        if (!_weight.IsContiguous || !_bias.IsContiguous) throw new InvalidOperationException("The parameters are contiguous tensors.");
+        var transposed = new double[inputs * outputs];
         for (int o = 0; o < outputs; o++)
-            for (int i = 0; i < inputs; i++) _weight[i, o] = NumOps.FromDouble(weight[o * inputs + i]);
+            for (int i = 0; i < inputs; i++) transposed[i * outputs + o] = weight[o * inputs + i];
+        ConversionsHelper.FromDoubles<T>(transposed, _weight.AsWritableSpan());
         if (bias is not null)
         {
             if (bias.Length != outputs) throw new ArgumentException($"Expected {outputs} biases, got {bias.Length}.", nameof(bias));
-            for (int o = 0; o < outputs; o++) _bias[o] = NumOps.FromDouble(bias[o]);
+            ConversionsHelper.FromDoubles<T>(bias, _bias.AsWritableSpan().Slice(0, outputs));
         }
         Engine.InvalidatePersistentTensor(_weight);
         Engine.InvalidatePersistentTensor(_bias);
@@ -211,8 +215,9 @@ internal sealed partial class KaimingConv1DLayer<T> : LayerBase<T>, IShapeContra
     {
         if (weight.Length != _weight.Length) throw new ArgumentException($"Expected {_weight.Length} weights, got {weight.Length}.", nameof(weight));
         if (bias.Length != _out) throw new ArgumentException($"Expected {_out} biases, got {bias.Length}.", nameof(bias));
-        for (int i = 0; i < weight.Length; i++) _weight[i] = NumOps.FromDouble(weight[i]);
-        for (int o = 0; o < _out; o++) _bias[o] = NumOps.FromDouble(bias[o]);
+        if (!_weight.IsContiguous || !_bias.IsContiguous) throw new InvalidOperationException("The parameters are contiguous tensors.");
+        ConversionsHelper.FromDoubles<T>(weight, _weight.AsWritableSpan());
+        ConversionsHelper.FromDoubles<T>(bias, _bias.AsWritableSpan().Slice(0, _out));
         Engine.InvalidatePersistentTensor(_weight);
         Engine.InvalidatePersistentTensor(_bias);
     }

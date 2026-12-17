@@ -400,9 +400,10 @@ internal sealed class MaskGctPolyphoneModel<T>
     public string Predict(string text, int index)
     {
         var logits = Logits(text);
+        var row = ConversionsHelper.ToDoubles<T>(logits.ToArray().AsSpan(index * logits.Shape[1], logits.Shape[1]));
         int best = 0;
         for (int k = 1; k < Classes; k++)
-            if (NumOps.ToDouble(logits[index, k]) > NumOps.ToDouble(logits[index, best])) best = k;
+            if (row[k] > row[best]) best = k;
         string label = MaskGctMandarinFrontEnd.PolyphoneLabel(best + 1);
         return label.Substring(2, label.Length - 3);
     }

@@ -442,16 +442,15 @@ internal sealed class DiTToDiffusionTransformer<T>
 
     internal static Tensor<TValue> TimestepEmbedding<TValue>(double time, int dimension)
     {
-        var ops = MathHelper.GetNumericOperations<TValue>();
-        var result = new Tensor<TValue>(new[] { 1, dimension });
+        var result = new double[dimension];
         int half = dimension / 2;
         for (int i = 0; i < half; i++)
         {
             double frequency = Math.Exp(-Math.Log(10000.0) * i / Math.Max(half, 1));
-            result[0, i] = ops.FromDouble(Math.Cos(time * 1000 * frequency));
-            if (i + half < dimension) result[0, i + half] = ops.FromDouble(Math.Sin(time * 1000 * frequency));
+            result[i] = Math.Cos(time * 1000 * frequency);
+            if (i + half < dimension) result[i + half] = Math.Sin(time * 1000 * frequency);
         }
-        return result;
+        return new Tensor<TValue>(ConversionsHelper.FromDoubles<TValue>(result), new[] { 1, dimension });
     }
 
     private Tensor<T> Attention(Tensor<T> q, Tensor<T> k, Tensor<T> v, bool rotary)
