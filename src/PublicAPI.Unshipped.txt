@@ -89,8 +89,6 @@ override AiDotNet.TextToSpeech.CodecBased.NaturalSpeechOptions.HopSize.get -> in
 override AiDotNet.TextToSpeech.CodecBased.NaturalSpeechOptions.HopSize.set -> void
 override AiDotNet.TextToSpeech.CodecBased.NaturalSpeechOptions.NumDecoderLayers.get -> int
 override AiDotNet.TextToSpeech.CodecBased.NaturalSpeechOptions.NumDecoderLayers.set -> void
-*REMOVED*AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.AddBlank.get -> bool
-*REMOVED*AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.AddBlank.set -> void
 virtual AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.AddBlank.get -> bool
 virtual AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.AddBlank.set -> void
 override AiDotNet.TextToSpeech.EndToEnd.PiperOptions.AddBlank.get -> bool
@@ -108,8 +106,6 @@ override AiDotNet.TextToSpeech.Classic.GlowTTSOptions.NumDecoderLayers.set -> vo
 override AiDotNet.TextToSpeech.Classic.GlowTTS<T>.GradientValueClip.get -> double
 override AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.NumDecoderLayers.get -> int
 override AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.NumDecoderLayers.set -> void
-*REMOVED*AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.SpeakerEmbeddingDim.get -> int
-*REMOVED*AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.SpeakerEmbeddingDim.set -> void
 virtual AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.SpeakerEmbeddingDim.get -> int
 virtual AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.SpeakerEmbeddingDim.set -> void
 override AiDotNet.TextToSpeech.EndToEnd.YourTTSOptions.SpeakerEmbeddingDim.get -> int
@@ -3822,13 +3818,9 @@ AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.LearningRateDecay.get -> double
 AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.LearningRateDecay.set -> void
 AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.UpdatesPerEpoch.get -> int
 AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.UpdatesPerEpoch.set -> void
-AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.AddBlank.get -> bool
-AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.AddBlank.set -> void
 AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.NumSpeakers.get -> int
 AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.NumSpeakers.set -> void
-AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.SpeakerEmbeddingDim.get -> int
 AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.NumLanguages.get -> int
-AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.SpeakerEmbeddingDim.set -> void
 AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.NumLanguages.set -> void
 AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.LanguageEmbeddingDim.get -> int
 AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.NoiseScale.get -> double
@@ -28580,6 +28572,102 @@ AiDotNet.Models.Options.MarketMakingOptions<T>.BaseSpread.get -> double?
 *REMOVED*AiDotNet.Models.Options.FinRLAgentOptions<T>.UseEnsemble.set -> void
 AiDotNet.Models.Options.GeneticAlgorithmOptimizerOptions<T, TInput, TOutput>.MaxGenerationsWithoutImprovement.get -> int
 AiDotNet.Models.Options.GeneticAlgorithmOptimizerOptions<T, TInput, TOutput>.MaxGenerationsWithoutImprovement.set -> void
+AiDotNet.NeuralNetworks.Options.GloVeOptions.Alpha.get -> double
+AiDotNet.NeuralNetworks.Options.GloVeOptions.Alpha.set -> void
+AiDotNet.NeuralNetworks.Options.GloVeOptions.WindowSize.get -> int
+AiDotNet.NeuralNetworks.Options.GloVeOptions.WindowSize.set -> void
+AiDotNet.NeuralNetworks.Options.GloVeOptions.XMax.get -> double
+AiDotNet.NeuralNetworks.Options.GloVeOptions.XMax.set -> void
+*REMOVED*AiDotNet.Models.Options.DARTOptions.SampleDroppedTreesProbability.get -> double
+*REMOVED*AiDotNet.Models.Options.DARTOptions.SampleDroppedTreesProbability.set -> void
+AiDotNet.Models.Options.DARTOptions.SkipDropRate.get -> double
+AiDotNet.Models.Options.DARTOptions.SkipDropRate.set -> void
+*REMOVED*AiDotNet.NeuralNetworks.Layers.GroupedQueryAttentionLayer<T>.GroupedQueryAttentionLayer(int sequenceLength, int embeddingDimension, int numHeads, int numKVHeads, AiDotNet.Interfaces.IActivationFunction<T>? activationFunction = null, AiDotNet.Initialization.IInitializationStrategy<T>? initializationStrategy = null, bool deferAllocation = false, int? headDimension = null, bool useProjectionBias = false, double attnLogitSoftcap = 0, bool useCausalMask = false) -> void
+AiDotNet.NeuralNetworks.Layers.GroupedQueryAttentionLayer<T>.GroupedQueryAttentionLayer(int sequenceLength, int embeddingDimension, int numHeads, int numKVHeads, AiDotNet.Interfaces.IActivationFunction<T>? activationFunction = null, AiDotNet.Initialization.IInitializationStrategy<T>? initializationStrategy = null, bool deferAllocation = false, int? headDimension = null, bool useProjectionBias = false, double attnLogitSoftcap = 0, bool useCausalMask = false, int slidingWindowSize = 0) -> void
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateGriffinLayers(int vocabSize = 256000, int modelDimension = 2048, int numLayers = 24, int maxSeqLength = 2048, int recurrenceDimension = 2560) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+static AiDotNet.Helpers.LayerHelper<T>.CreateGriffinLayers(int vocabSize = 256000, int modelDimension = 2048, int numLayers = 24, int maxSeqLength = 2048, int recurrenceDimension = 2560, int numHeads = 16, int attentionInterval = 3, int localAttentionWindowSize = 1024) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateJambaLayers(int vocabSize = 65536, int modelDimension = 256, int numLayers = 4, int stateDimension = 16, int attentionInterval = 4, int maxSeqLength = 512) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+static AiDotNet.Helpers.LayerHelper<T>.CreateJambaLayers(int vocabSize = 65536, int modelDimension = 256, int numLayers = 4, int stateDimension = 16, int attentionInterval = 4, int maxSeqLength = 512, int numHeads = 8) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateSambaLayers(int vocabSize = 32000, int modelDimension = 256, int numLayers = 4, int stateDimension = 16, int attentionInterval = 2, int maxSeqLength = 512) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+static AiDotNet.Helpers.LayerHelper<T>.CreateSambaLayers(int vocabSize = 32000, int modelDimension = 256, int numLayers = 4, int stateDimension = 16, int attentionInterval = 2, int maxSeqLength = 512, int numHeads = 8, int slidingWindowSize = 2048) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateZambaLayers(int vocabSize = 32000, int modelDimension = 256, int numLayers = 4, int stateDimension = 16, int attentionInterval = 4, int maxSeqLength = 512) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+static AiDotNet.Helpers.LayerHelper<T>.CreateZambaLayers(int vocabSize = 32000, int modelDimension = 256, int numLayers = 4, int stateDimension = 16, int attentionInterval = 4, int maxSeqLength = 512, int numHeads = 8) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+AiDotNet.NeuralNetworks.Options.GriffinOptions.LocalAttentionWindowSize.get -> int
+AiDotNet.NeuralNetworks.Options.GriffinOptions.LocalAttentionWindowSize.set -> void
+AiDotNet.NeuralNetworks.Options.SambaOptions.SlidingWindowSize.get -> int
+AiDotNet.NeuralNetworks.Options.SambaOptions.SlidingWindowSize.set -> void
+AiDotNet.NeuralNetworks.Layers.SSM.RWKV5Layer<T>
+AiDotNet.NeuralNetworks.Layers.SSM.RWKV5Layer<T>.HeadDimension.get -> int
+AiDotNet.NeuralNetworks.Layers.SSM.RWKV5Layer<T>.ModelDimension.get -> int
+AiDotNet.NeuralNetworks.Layers.SSM.RWKV5Layer<T>.NumHeads.get -> int
+AiDotNet.NeuralNetworks.Layers.SSM.RWKV5Layer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
+AiDotNet.NeuralNetworks.Layers.SSM.RWKV5Layer<T>.RWKV5Layer(int sequenceLength, int modelDimension = 256, int numHeads = 8, AiDotNet.Interfaces.IActivationFunction<T>? activationFunction = null, AiDotNet.Initialization.IInitializationStrategy<T>? initializationStrategy = null) -> void
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV5Layer<T>.AppendDeclaredParameterComponents(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>.DeclaredParameterComponent>! components) -> void
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV5Layer<T>.DeclaredParameterTensors() -> System.Collections.Generic.IReadOnlyList<(AiDotNet.Tensors.LinearAlgebra.Tensor<T>? Tensor, AiDotNet.Tensors.Engines.PersistentTensorRole Role)>!
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV5Layer<T>.ForwardTraced(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV5Layer<T>.GetTrainableParameters() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV5Layer<T>.GetTrainableParametersUnmaterialized() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV5Layer<T>.HasCompleteConstructionObjectState.get -> bool
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV5Layer<T>.ParametersAreConstructionSized.get -> bool
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV5Layer<T>.ResetState() -> void
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV5Layer<T>.ReturnPooledParameters() -> void
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV5Layer<T>.SetTrainableParameters(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> void
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV5Layer<T>.SupportsTraining.get -> bool
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV5Layer<T>.WriteConstructionObjects(System.Collections.Generic.Dictionary<string!, object!>! __values) -> void
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV5Layer<T>.WriteConstructionState(System.Collections.Generic.Dictionary<string!, string!>! __metadata) -> void
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV5Layer<T>.ZeroGrad() -> void
+virtual AiDotNet.NeuralNetworks.Layers.SSM.RWKV5Layer<T>.GetParameterRoles() -> System.Collections.Generic.Dictionary<string!, string!>!
+AiDotNet.NeuralNetworks.Layers.SSM.RWKV6Layer<T>
+AiDotNet.NeuralNetworks.Layers.SSM.RWKV6Layer<T>.HeadDimension.get -> int
+AiDotNet.NeuralNetworks.Layers.SSM.RWKV6Layer<T>.ModelDimension.get -> int
+AiDotNet.NeuralNetworks.Layers.SSM.RWKV6Layer<T>.NumHeads.get -> int
+AiDotNet.NeuralNetworks.Layers.SSM.RWKV6Layer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
+AiDotNet.NeuralNetworks.Layers.SSM.RWKV6Layer<T>.RWKV6Layer(int sequenceLength, int modelDimension = 256, int numHeads = 8, int mixLoraRank = 32, int decayLoraRank = 64, AiDotNet.Interfaces.IActivationFunction<T>? activationFunction = null, AiDotNet.Initialization.IInitializationStrategy<T>? initializationStrategy = null) -> void
+AiDotNet.NeuralNetworks.Layers.SSM.RWKV6Layer<T>.DecayLoraRank.get -> int
+AiDotNet.NeuralNetworks.Layers.SSM.RWKV6Layer<T>.MixLoraRank.get -> int
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV6Layer<T>.AppendDeclaredParameterComponents(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>.DeclaredParameterComponent>! components) -> void
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV6Layer<T>.DeclaredParameterTensors() -> System.Collections.Generic.IReadOnlyList<(AiDotNet.Tensors.LinearAlgebra.Tensor<T>? Tensor, AiDotNet.Tensors.Engines.PersistentTensorRole Role)>!
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV6Layer<T>.ForwardTraced(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV6Layer<T>.GetTrainableParameters() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV6Layer<T>.GetTrainableParametersUnmaterialized() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV6Layer<T>.HasCompleteConstructionObjectState.get -> bool
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV6Layer<T>.ParametersAreConstructionSized.get -> bool
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV6Layer<T>.ResetState() -> void
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV6Layer<T>.ReturnPooledParameters() -> void
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV6Layer<T>.SetTrainableParameters(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> void
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV6Layer<T>.SupportsTraining.get -> bool
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV6Layer<T>.WriteConstructionObjects(System.Collections.Generic.Dictionary<string!, object!>! __values) -> void
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV6Layer<T>.WriteConstructionState(System.Collections.Generic.Dictionary<string!, string!>! __metadata) -> void
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV6Layer<T>.ZeroGrad() -> void
+virtual AiDotNet.NeuralNetworks.Layers.SSM.RWKV6Layer<T>.GetParameterRoles() -> System.Collections.Generic.Dictionary<string!, string!>!
+*REMOVED*static AiDotNet.NeuralNetworks.Layers.SSM.HybridBlockScheduler<T>.CreateJambaSchedule(int sequenceLength, int modelDimension, int numLayers, int attentionFrequency = 4, int stateDimension = 16, int numAttentionHeads = 8) -> AiDotNet.NeuralNetworks.Layers.SSM.HybridBlockScheduler<T>!
+*REMOVED*static AiDotNet.NeuralNetworks.Layers.SSM.HybridBlockScheduler<T>.CreateSambaSchedule(int sequenceLength, int modelDimension, int numLayers, int stateDimension = 16, int numAttentionHeads = 8) -> AiDotNet.NeuralNetworks.Layers.SSM.HybridBlockScheduler<T>!
+*REMOVED*static AiDotNet.NeuralNetworks.Layers.SSM.HybridBlockScheduler<T>.CreateZambaSchedule(int sequenceLength, int modelDimension, int numLayers, int attentionFrequency = 3, int stateDimension = 16, int numAttentionHeads = 8) -> AiDotNet.NeuralNetworks.Layers.SSM.HybridBlockScheduler<T>!
+AiDotNet.NeuralNetworks.Layers.TanhGateLayer<T>
+AiDotNet.NeuralNetworks.Layers.TanhGateLayer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
+override AiDotNet.NeuralNetworks.Layers.TanhGateLayer<T>.AppendDeclaredParameterComponents(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>.DeclaredParameterComponent>! components) -> void
+override AiDotNet.NeuralNetworks.Layers.TanhGateLayer<T>.DeclaredParameterTensors() -> System.Collections.Generic.IReadOnlyList<(AiDotNet.Tensors.LinearAlgebra.Tensor<T>? Tensor, AiDotNet.Tensors.Engines.PersistentTensorRole Role)>!
+override AiDotNet.NeuralNetworks.Layers.TanhGateLayer<T>.ForwardTraced(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.Layers.TanhGateLayer<T>.GetTrainableParameters() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.NeuralNetworks.Layers.TanhGateLayer<T>.GetTrainableParametersUnmaterialized() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.NeuralNetworks.Layers.TanhGateLayer<T>.HasCompleteConstructionObjectState.get -> bool
+override AiDotNet.NeuralNetworks.Layers.TanhGateLayer<T>.IsShapePreserving.get -> bool
+override AiDotNet.NeuralNetworks.Layers.TanhGateLayer<T>.ResetState() -> void
+override AiDotNet.NeuralNetworks.Layers.TanhGateLayer<T>.ReturnPooledParameters() -> void
+override AiDotNet.NeuralNetworks.Layers.TanhGateLayer<T>.SetTrainableParameters(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> void
+override AiDotNet.NeuralNetworks.Layers.TanhGateLayer<T>.SupportsTraining.get -> bool
+override AiDotNet.NeuralNetworks.Layers.TanhGateLayer<T>.UpdateParameters(T learningRate) -> void
+override AiDotNet.NeuralNetworks.Layers.TanhGateLayer<T>.WriteConstructionObjects(System.Collections.Generic.Dictionary<string!, object!>! __values) -> void
+override AiDotNet.NeuralNetworks.Layers.TanhGateLayer<T>.WriteConstructionState(System.Collections.Generic.Dictionary<string!, string!>! __metadata) -> void
+override AiDotNet.NeuralNetworks.Layers.TanhGateLayer<T>.ZeroGrad() -> void
+virtual AiDotNet.NeuralNetworks.Layers.TanhGateLayer<T>.GetParameterRoles() -> System.Collections.Generic.Dictionary<string!, string!>!
+AiDotNet.NeuralNetworks.Layers.TanhGateLayer<T>.TanhGateLayer(double initialAlpha = 0) -> void
+AiDotNet.NeuralNetworks.Layers.TanhGateLayer<T>.Gate.get -> T
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultMQCNNLayers(int lookbackWindow = 168, int forecastHorizon = 24, int numFeatures = 1, int numQuantiles = 3, int encoderChannels = 64, int decoderChannels = 32, int numEncoderLayers = 4, int numDecoderLayers = 2, double dropout = 0.2) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultMQCNNLayers(int lookbackWindow = 168, int forecastHorizon = 24, int numFeatures = 1, int numQuantiles = 3, int encoderChannels = 64, int decoderChannels = 32, int numEncoderLayers = 4, int numDecoderLayers = 2, double dropout = 0.2, int kernelSize = 3) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+override AiDotNet.NeuralNetworks.GloVe<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
+override AiDotNet.NeuralNetworks.SyntheticData.TimeGANGenerator<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+override AiDotNet.NeuralNetworks.Word2Vec<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
 AiDotNet.Models.Options.NBEATSModelOptions<T>.Harmonics.get -> int
 AiDotNet.Models.Options.NBEATSModelOptions<T>.Harmonics.set -> void
 *REMOVED*AiDotNet.AnomalyDetection.TimeSeries.MovingAverageDetector<T>.MovingAverageDetector(int windowSize = 20, double stdThreshold = 3, double contamination = 0.1, int randomSeed = 42) -> void
@@ -28590,8 +28678,6 @@ AiDotNet.AnomalyDetection.TimeSeries.MovingAverageDetector<T>.MovingAverageDetec
 *REMOVED*AiDotNet.Models.Options.TemporalFusionTransformerOptions<T>.TimeVaryingKnownSize.set -> void
 *REMOVED*AiDotNet.Models.Options.TemporalFusionTransformerOptions<T>.TimeVaryingUnknownSize.get -> int
 *REMOVED*AiDotNet.Models.Options.TemporalFusionTransformerOptions<T>.TimeVaryingUnknownSize.set -> void
-*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultMQCNNLayers(int lookbackWindow = 168, int forecastHorizon = 24, int numFeatures = 1, int numQuantiles = 3, int encoderChannels = 64, int decoderChannels = 32, int numEncoderLayers = 4, int numDecoderLayers = 2, double dropout = 0.2) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
-static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultMQCNNLayers(int lookbackWindow = 168, int forecastHorizon = 24, int numFeatures = 1, int numQuantiles = 3, int encoderChannels = 64, int decoderChannels = 32, int numEncoderLayers = 4, int numDecoderLayers = 2, double dropout = 0.2, int kernelSize = 3) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 *REMOVED*const AiDotNet.Helpers.ModelFileHeader.CurrentEnvelopeVersion = 1 -> int
 const AiDotNet.Helpers.ModelFileHeader.CurrentEnvelopeVersion = 2 -> int
 AiDotNet.Helpers.ModelFileInfo.Metadata.get -> AiDotNet.Helpers.ModelFileMetadata!
@@ -28768,6 +28854,11 @@ AiDotNet.NeuralNetworks.Layers.SSM.HybridBlockScheduler<T>.CarriesStateAcrossCal
 *REMOVED*override AiDotNet.NeuralNetworks.Layers.TabNetEncoderLayer<T>.SetTrainableParameters(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> void
 *REMOVED*override AiDotNet.NeuralNetworks.Layers.TabNetEncoderLayer<T>.ZeroGrad() -> void
 *REMOVED*virtual AiDotNet.NeuralNetworks.Layers.TabNetEncoderLayer<T>.GetParameterRoles() -> System.Collections.Generic.Dictionary<string!, string!>!
+AiDotNet.NeuralNetworks.FlamingoNeuralNetwork<T>.TrainRecognition(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! images, System.Collections.Generic.IReadOnlyList<string!>! transcriptions) -> void
+*REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.InitScale.get -> double
+*REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.InitScale.set -> void
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultGANDALFLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int numFeatures = 50, int outputSize = 1, int numTrees = 20, int treeDepth = 6, int gatingHiddenDim = 128, int numGatingLayers = 2, int leafDimension = 1, double temperature = 1, double initScale = 0.01, bool useBatchNorm = true, double dropoutRate = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultGANDALFLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int numFeatures = 50, int outputSize = 1, int numTrees = 20, int treeDepth = 6, int gatingHiddenDim = 128, int numGatingLayers = 2, int leafDimension = 1, double temperature = 1, bool useBatchNorm = true, double dropoutRate = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 *REMOVED*AiDotNet.MetaLearning.Options.ContextMetaRLOptions<T, TInput, TOutput>.NumAttentionHeads.get -> int
 *REMOVED*AiDotNet.MetaLearning.Options.ContextMetaRLOptions<T, TInput, TOutput>.NumAttentionHeads.set -> void
 *REMOVED*AiDotNet.MetaLearning.Options.ContextMetaRLOptions<T, TInput, TOutput>.ModulationStrength.get -> double

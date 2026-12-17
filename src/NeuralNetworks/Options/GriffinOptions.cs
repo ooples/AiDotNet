@@ -37,12 +37,24 @@ public class GriffinOptions : SequenceModelOptions
     /// <summary>Gets or sets the maximum gradient norm.</summary>
     public double MaxGradientNorm { get; set; } = 1.0;
 
+    /// <summary>
+    /// Gets or sets how many keys each local-attention query sees, its own position included.
+    /// </summary>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Griffin's attention blocks only look back this many tokens; older
+    /// context reaches them through the recurrent blocks. De et al. (2024) use 1024.</para>
+    /// </remarks>
+    public int LocalAttentionWindowSize { get; set; } = 1024;
+
     /// <summary>Initializes an options instance with default values.</summary>
     public GriffinOptions()
     {
         VocabSize = 256000;
         ModelDimension = 2048;
         NumLayers = 24;
+        NumHeads = 16;
+        // De et al. (2024): two RG-LRU blocks per local-attention block.
+        AttentionInterval = 3;
         MaxSequenceLength = 2048;
     }
 
@@ -51,6 +63,7 @@ public class GriffinOptions : SequenceModelOptions
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="other"/> is null.</exception>
     public GriffinOptions(GriffinOptions other) : base(other)
     {
+        LocalAttentionWindowSize = other.LocalAttentionWindowSize;
         RecurrenceDimension = other.RecurrenceDimension;
         LearningRate = other.LearningRate;
         WeightDecay = other.WeightDecay;
@@ -70,7 +83,12 @@ public class GriffinOptions : SequenceModelOptions
     /// </exception>
     internal void Validate()
     {
-        ValidateCore(requiresHeads: false, requiresState: false);
+        ValidateCore(requiresHeads: true, requiresState: false);
+        if (ModelDimension % NumHeads != 0)
+            throw new ArgumentException(
+                $"ModelDimension ({ModelDimension}) must be divisible by NumHeads ({NumHeads}).", nameof(NumHeads));
+        Require(LocalAttentionWindowSize, nameof(LocalAttentionWindowSize));
+        RequireNonNegative(AttentionInterval, nameof(AttentionInterval));
         Require(LearningRate, nameof(LearningRate));
         RequireNonNegative(WeightDecay, nameof(WeightDecay));
         RequireDecayCoefficient(Beta1, nameof(Beta1));

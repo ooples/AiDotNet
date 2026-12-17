@@ -129,4 +129,41 @@ public class AutoIntTrainingGradientTests
         Assert.Equal(Expected(2, 1, 2), output[2], 10);
         Assert.Equal(Expected(1, 3, 1), output[3], 10);
     }
+
+    /// <summary>
+    /// Issue #2982 item 3: with attentionDim != embeddingDim the layer added a residual projection initialized at
+    /// 0.01 scale, which shrank the signal ~30x per layer. The output projection already maps back to
+    /// embeddingDim, so the residual is the identity (AutoInt eq. 8, ReLU(attention + residual)): with every weight
+    /// zero the layer returns ReLU(input) exactly, and it holds only the Q, K, V and output projections.
+    /// </summary>
+    [Fact]
+    public void InteractingLayer_ResidualIsTheIdentity_WhenAttentionDimDiffers()
+    {
+        var layer = new InteractingLayer<double>(4, numHeads: 2, attentionDim: 8, useResidual: true);
+        Assert.Equal(3 * 4 * 8 + 8 * 4, layer.ParameterCount);
+        layer.SetParameters(new Vector<double>((int)layer.ParameterCount));
+
+        var values = new[] { 0.5, -1.0, 2.0, 0.0, -0.3, 0.7, 1.5, -2.0, 0.1, 0.2, -0.4, 3.0 };
+        var output = layer.Forward(new Tensor<double>(new[] { 1, 3, 4 }, new Vector<double>(values)));
+        Assert.Equal(new[] { 1, 3, 4 }, output.Shape.ToArray());
+        for (int i = 0; i < values.Length; i++) Assert.Equal(Math.Max(0.0, values[i]), output[i], 12);
+    }
+
+    [Fact]
+    public void DefaultClassifier_SeparatesDistinctRows()
+    {
+        // The default model used to give every row the same probabilities (spread 3.3e-7 across rows).
+        var model = new AutoIntClassifier<double>(4, 3, new AutoIntOptions<double> { Seed = 42 });
+        var x = new Tensor<double>(new[] { 3, 4 }, new Vector<double>(new[]
+        {
+            -0.9, 1.0, -1.3, -1.3,
+            0.3, -0.6, 0.5, 0.3,
+            1.0, 0.1, 1.0, 1.2,
+        }));
+        var p = model.PredictProbabilities(x);
+        double spread = 0;
+        for (int c = 0; c < 3; c++)
+            for (int i = 1; i < 3; i++) spread = Math.Max(spread, Math.Abs(p[i, c] - p[0, c]));
+        Assert.True(spread > 1e-4, $"AutoInt probabilities barely differ across rows (spread {spread}).");
+    }
 }

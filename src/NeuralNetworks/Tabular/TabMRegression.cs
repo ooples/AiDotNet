@@ -99,7 +99,7 @@ public class TabMRegression<T> : TabMBase<T>
         var backboneOutput = ForwardBackbone(features);
 
         // Forward through regression head
-        var predictions = _regressionHead.Forward(backboneOutput);
+        var predictions = _regressionHead.ForwardExpanded(backboneOutput);
 
         return predictions;
     }

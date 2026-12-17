@@ -107,6 +107,35 @@ public abstract class TransferLearningBase<T, TInput, TOutput>
     }
 
     /// <summary>
+    /// The input width the source model was trained on, which is what its <c>Predict</c> reads and what a feature
+    /// mapper must produce for it: the source training data's columns when they are at hand, else the model's
+    /// declared input shape. A model that declares neither falls back to the highest active feature index + 1 (the
+    /// active-feature count is smaller than the width whenever a feature goes unused).
+    /// </summary>
+    /// <param name="sourceModel">The trained source model.</param>
+    /// <param name="sourceDataColumns">The source training data's column count, when the caller has that data.</param>
+    protected static int SourceInputWidth(object sourceModel, int? sourceDataColumns = null)
+    {
+        if (sourceDataColumns is int columns && columns > 0) return columns;
+        if (sourceModel is IModelShape shapeModel)
+        {
+            var shape = shapeModel.GetInputShape();
+            if (shape.Length > 0 && shape[shape.Length - 1] > 0) return shape[shape.Length - 1];
+        }
+
+        if (sourceModel is IFeatureAware featureAware)
+        {
+            int width = 0;
+            foreach (int index in featureAware.GetActiveFeatureIndices()) width = Math.Max(width, index + 1);
+            if (width > 0) return width;
+        }
+
+        throw new InvalidOperationException(
+            "The source model's input width cannot be determined: it declares no input shape and no active features. "
+            + "Use the Transfer overload that takes the source training data.");
+    }
+
+    /// <summary>
     /// Computes a confidence score for transfer learning success.
     /// </summary>
     /// <param name="sourceData">Source domain data.</param>
