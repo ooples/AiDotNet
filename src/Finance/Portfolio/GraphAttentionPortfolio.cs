@@ -147,6 +147,18 @@ public partial class GraphAttentionPortfolio<T> : PortfolioOptimizerBase<T>
             return;
         }
 
+        // The paper's graph attention over the TMFG graph: each firm attends to its neighbours with learned edge
+        // coefficients alpha_uv = softmax_v(LeakyReLU(a^T [W x_u || W x_v])) and aggregates F(sum_v alpha_uv W x_v),
+        // F = ReLU, with heads concatenated. The adjacency of each window is set on it before every forward
+        // (AssetTokens). It used to be the non-trainable GraphAttentionLayerCore helper that nothing called.
+        Layers.Add(new GraphAttentionLayer<T>(
+            _options.CorrelationWindow,
+            _options.AttentionFeatureDimension,
+            _options.NumHeads,
+            _options.LeakyReLUSlope,
+            _options.DropoutRate,
+            new AiDotNet.ActivationFunctions.ReLUActivation<T>(),
+            concatenateHeads: true));
         Layers.AddRange(LayerHelper<T>.CreateDefaultGraphAttentionPortfolioLayers(
             NumFeatures,
             _options.AttentionFeatureDimension * _options.NumHeads,
@@ -209,15 +221,16 @@ public partial class GraphAttentionPortfolio<T> : PortfolioOptimizerBase<T>
         => ScoreAssetTokens(input, AssetTokens);
 
     /// <summary>
-    /// The per-asset node features the network reads, <c>[assets, 2 x window]</c>, for a <c>[window, assets]</c>
-    /// return panel.
+    /// The per-asset node features the network reads, <c>[assets, window]</c>, for a <c>[window, assets]</c> return
+    /// panel; the window's TMFG graph is set on the network's graph-attention layers.
     /// </summary>
     /// <remarks>
     /// <para>
     /// A node's features are its own return history (oldest to most recent, divided by the panel's root mean square
-    /// so the network sees a stable scale) followed by the mean history of its neighbourhood in the TMFG graph of
-    /// <see cref="BuildAdjacency"/> (self-loop included), as the paper's nodes carry their return series and
-    /// aggregate over the filtered graph. The network's attention then runs across the assets.
+    /// so the network sees a stable scale), as the paper's nodes carry their return series. The graph of
+    /// <see cref="BuildAdjacency"/> (TMFG, self-loops included) is set on every graph layer, which aggregates each
+    /// node's neighbourhood with learned edge attention. A custom stack with no graph layer gets the neighbourhood's
+    /// mean history appended to each node's features instead, <c>[assets, 2 x window]</c>.
     /// </para>
     /// <para>
     /// Every feature is computed per asset with the same rule, so the tokens permute with the assets. A panel of
@@ -241,9 +254,20 @@ public partial class GraphAttentionPortfolio<T> : PortfolioOptimizerBase<T>
         var adjacency = assets >= 3
             ? BuildAdjacency(window).Cast<double>()
             : engine.TensorEye<double>(assets);
+
+        // The graph layers aggregate over this window's graph with learned attention; a stack without one gets the
+        // neighbourhood mean as extra features instead, so the graph still reaches it.
+        var graphLayers = Layers.OfType<IGraphConvolutionLayer<T>>().ToList();
+        if (graphLayers.Count > 0)
+        {
+            var mask = adjacency.Cast<T>();
+            foreach (var graphLayer in graphLayers)
+                graphLayer.SetAdjacencyMatrix(mask);
+            return own.Cast<T>();
+        }
+
         var degree = engine.TensorMax(engine.ReduceSum(adjacency, new[] { 1 }, true), 1.0);              // [assets, 1]
         var neighbours = engine.TensorDivide(engine.TensorMatMul(adjacency, own), degree);              // [assets, window]
-
         return engine.TensorConcatenate(new[] { own, neighbours.Contiguous() }, 1).Cast<T>();
     }
 
