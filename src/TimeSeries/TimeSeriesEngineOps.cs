@@ -1,3 +1,10 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
+using AiDotNet.Tensors.LinearAlgebra;
+
 namespace AiDotNet.TimeSeries;
 
 /// <summary>
@@ -11,12 +18,26 @@ internal static class TimeSeriesEngineOps<T>
 
     private static INumericOperations<T> NumOps => MathHelper.GetNumericOperations<T>();
 
+    private static bool IsDirectCpu()
+        => AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null;
+
     /// <summary>The elements of <paramref name="v"/> in reverse order.</summary>
     public static Vector<T> Reverse(Vector<T> v)
     {
         if (v.Length <= 1)
         {
             return v.Clone();
+        }
+
+        if (IsDirectCpu())
+        {
+            var result = new Vector<T>(v.Length);
+            var dst = result.AsWritableSpan();
+            v.AsSpan().CopyTo(dst);
+            dst.Reverse();
+            return result;
         }
 
         var order = new Tensor<int>(new[] { v.Length }, new Vector<int>(Enumerable.Range(0, v.Length).Reverse()));
@@ -33,6 +54,21 @@ internal static class TimeSeriesEngineOps<T>
         if (count <= 0 || p <= 0)
         {
             return new Matrix<T>(Math.Max(count, 0), Math.Max(p, 0));
+        }
+
+        if (IsDirectCpu() && stride >= 0 && start - p * stride >= 0 && start - stride + count - 1 < y.Length)
+        {
+            var result = new Matrix<T>(count, p);
+            ref T src = ref MemoryMarshal.GetReference(y.AsSpan());
+            ref T dst = ref MemoryMarshal.GetReference(result.AsWritableSpan());
+            for (int r = 0; r < count; r++)
+            {
+                int t = start + r;
+                int dOff = r * p;
+                for (int c = 0; c < p; c++)
+                    Unsafe.Add(ref dst, dOff + c) = Unsafe.Add(ref src, t - (c + 1) * stride);
+            }
+            return result;
         }
 
         // Windows y[t-p·s .. t-s] in forward order; column i (lag (i + 1)·s) sits at offset (p - 1 - i)·s.
@@ -59,7 +95,35 @@ internal static class TimeSeriesEngineOps<T>
 
     /// <summary>Dot product of the first <paramref name="count"/> elements of two vectors (zero when count is 0).</summary>
     public static T DotPrefix(Vector<T> a, Vector<T> b, int count)
-        => count > 0 ? Engine.DotProduct(a.GetSubVector(0, count), b.GetSubVector(0, count)) : NumOps.Zero;
+    {
+        if (count <= 0)
+            return NumOps.Zero;
+
+        if (IsDirectCpu() && count <= a.Length && count <= b.Length
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            if (typeof(T) == typeof(double))
+            {
+                ref double pa = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(a.AsSpan()));
+                ref double pb = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(b.AsSpan()));
+                double sum = 0.0;
+                for (int i = 0; i < count; i++)
+                    sum += Unsafe.Add(ref pa, i) * Unsafe.Add(ref pb, i);
+                return Unsafe.As<double, T>(ref sum);
+            }
+            else
+            {
+                ref float pa = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(a.AsSpan()));
+                ref float pb = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(b.AsSpan()));
+                float sum = 0.0f;
+                for (int i = 0; i < count; i++)
+                    sum += Unsafe.Add(ref pa, i) * Unsafe.Add(ref pb, i);
+                return Unsafe.As<float, T>(ref sum);
+            }
+        }
+
+        return Engine.DotProduct(a.GetSubVector(0, count), b.GetSubVector(0, count));
+    }
 
     /// <summary>
     /// The most recent <paramref name="count"/> values of <paramref name="history"/>, newest first
@@ -68,6 +132,18 @@ internal static class TimeSeriesEngineOps<T>
     public static Vector<T> NewestFirst(Vector<T> history, int count)
     {
         int take = Math.Min(count, history.Length);
+        if (IsDirectCpu() && count >= 0)
+        {
+            var result = new Vector<T>(count);
+            if (take > 0)
+            {
+                var dst = result.AsWritableSpan().Slice(0, take);
+                history.AsSpan().Slice(history.Length - take, take).CopyTo(dst);
+                dst.Reverse();
+            }
+            return result;
+        }
+
         var recent = take > 0 ? Reverse(history.GetSubVector(history.Length - take, take)) : new Vector<T>(0);
         return take < count ? Vector<T>.Concatenate(recent, new Vector<T>(count - take)) : recent;
     }
@@ -90,9 +166,30 @@ internal static class TimeSeriesEngineOps<T>
     /// <summary>Element-wise <c>v[i] &gt; threshold</c> as a bool mask (NaN compares false).</summary>
     public static bool[] GreaterThan(Vector<T> v, T threshold)
     {
-        if (v.Length == 0)
+        int n = v.Length;
+        if (n == 0)
         {
             return Array.Empty<bool>();
+        }
+
+        if (IsDirectCpu() && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            var result = new bool[n];
+            if (typeof(T) == typeof(double))
+            {
+                double t = Unsafe.As<T, double>(ref threshold);
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(v.AsSpan()));
+                for (int i = 0; i < n; i++)
+                    result[i] = Unsafe.Add(ref src, i) > t;
+            }
+            else
+            {
+                float t = Unsafe.As<T, float>(ref threshold);
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(v.AsSpan()));
+                for (int i = 0; i < n; i++)
+                    result[i] = Unsafe.Add(ref src, i) > t;
+            }
+            return result;
         }
 
         var above = Engine.TensorGreaterThan(Tensor<T>.FromVector(v), threshold);
@@ -107,6 +204,26 @@ internal static class TimeSeriesEngineOps<T>
         if (n <= 0)
         {
             return new Vector<T>(0);
+        }
+
+        if (IsDirectCpu() && lag >= 0 && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            var result = new Vector<T>(n);
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(y.AsSpan()));
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int i = 0; i < n; i++)
+                    Unsafe.Add(ref dst, i) = Unsafe.Add(ref src, i + lag) - Unsafe.Add(ref src, i);
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(y.AsSpan()));
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int i = 0; i < n; i++)
+                    Unsafe.Add(ref dst, i) = Unsafe.Add(ref src, i + lag) - Unsafe.Add(ref src, i);
+            }
+            return result;
         }
 
         return Engine.Subtract(y.GetSubVector(lag, n), y.GetSubVector(0, n));
@@ -156,9 +273,38 @@ internal static class TimeSeriesEngineOps<T>
     /// <summary>Running sum of <paramref name="v"/> (<c>out[i] = v[0] + ... + v[i]</c>).</summary>
     public static Vector<T> CumulativeSum(Vector<T> v)
     {
-        if (v.Length == 0)
+        int n = v.Length;
+        if (n == 0)
         {
             return new Vector<T>(0);
+        }
+
+        if (IsDirectCpu() && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            var result = new Vector<T>(n);
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(v.AsSpan()));
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                double acc = 0.0;
+                for (int i = 0; i < n; i++)
+                {
+                    acc += Unsafe.Add(ref src, i);
+                    Unsafe.Add(ref dst, i) = acc;
+                }
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(v.AsSpan()));
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                float acc = 0.0f;
+                for (int i = 0; i < n; i++)
+                {
+                    acc += Unsafe.Add(ref src, i);
+                    Unsafe.Add(ref dst, i) = acc;
+                }
+            }
+            return result;
         }
 
         return Engine.TensorCumSum(Tensor<T>.FromVector(v), 0).ToVector();
@@ -169,7 +315,41 @@ internal static class TimeSeriesEngineOps<T>
     /// order (a running sum seeded with <paramref name="start"/>).
     /// </summary>
     public static Vector<T> Integrate(Vector<T> differences, T start)
-        => Integrate(differences, new Vector<T>(new[] { start }));
+    {
+        int n = differences.Length;
+        if (n == 0)
+            return new Vector<T>(0);
+
+        if (IsDirectCpu() && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            var result = new Vector<T>(n);
+            if (typeof(T) == typeof(double))
+            {
+                double acc = Unsafe.As<T, double>(ref start);
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(differences.AsSpan()));
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int i = 0; i < n; i++)
+                {
+                    acc += Unsafe.Add(ref src, i);
+                    Unsafe.Add(ref dst, i) = acc;
+                }
+            }
+            else
+            {
+                float acc = Unsafe.As<T, float>(ref start);
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(differences.AsSpan()));
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int i = 0; i < n; i++)
+                {
+                    acc += Unsafe.Add(ref src, i);
+                    Unsafe.Add(ref dst, i) = acc;
+                }
+            }
+            return result;
+        }
+
+        return Integrate(differences, new Vector<T>(new[] { start }));
+    }
 
     /// <summary>
     /// Inverse of one lag-1 difference seeded with the single value in <paramref name="start"/>.
@@ -179,6 +359,11 @@ internal static class TimeSeriesEngineOps<T>
         if (differences.Length == 0)
         {
             return new Vector<T>(0);
+        }
+
+        if (IsDirectCpu() && start.Length >= 1 && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return Integrate(differences, MemoryMarshal.GetReference(start.AsSpan()));
         }
 
         var seeded = Tensor<T>.FromVector(Vector<T>.Concatenate(start.GetSubVector(0, 1), differences));
@@ -214,9 +399,34 @@ internal static class TimeSeriesEngineOps<T>
             return new Vector<T>(0);
         }
 
-        // Lay the differences out as a [rows, lag] phase grid (zero-padded) under a first row holding the
-        // tail, so a cumulative sum down each phase column continues from that phase's tail value in the
-        // same left-to-right order as the scalar recursion; the tail row is dropped afterwards.
+        if (IsDirectCpu() && lag > 0 && tail.Length >= lag
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            var result = new Vector<T>(h);
+            int head = Math.Min(h, lag);
+            if (typeof(T) == typeof(double))
+            {
+                ref double pd = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(differences.AsSpan()));
+                ref double pt = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(tail.AsSpan()));
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int i = 0; i < head; i++)
+                    Unsafe.Add(ref dst, i) = Unsafe.Add(ref pt, i) + Unsafe.Add(ref pd, i);
+                for (int i = head; i < h; i++)
+                    Unsafe.Add(ref dst, i) = Unsafe.Add(ref dst, i - lag) + Unsafe.Add(ref pd, i);
+            }
+            else
+            {
+                ref float pd = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(differences.AsSpan()));
+                ref float pt = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(tail.AsSpan()));
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int i = 0; i < head; i++)
+                    Unsafe.Add(ref dst, i) = Unsafe.Add(ref pt, i) + Unsafe.Add(ref pd, i);
+                for (int i = head; i < h; i++)
+                    Unsafe.Add(ref dst, i) = Unsafe.Add(ref dst, i - lag) + Unsafe.Add(ref pd, i);
+            }
+            return result;
+        }
+
         int rows = (h + lag - 1) / lag;
         var padded = Vector<T>.Concatenate(tail.GetSubVector(0, lag), differences, new Vector<T>(rows * lag - h));
         var grid = Tensor<T>.FromVector(padded, new[] { rows + 1, lag });
@@ -232,6 +442,39 @@ internal static class TimeSeriesEngineOps<T>
     {
         int n = x.Length;
         int computed = Math.Min(maxLag + 1, n);
+        if (IsDirectCpu() && maxLag >= 0 && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            var result = new Vector<T>(maxLag + 1);
+            if (computed <= 0) return result;
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x.AsSpan()));
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int lag = 0; lag < computed; lag++)
+                {
+                    int len = n - lag;
+                    double sum = 0.0;
+                    for (int i = 0; i < len; i++)
+                        sum += Unsafe.Add(ref src, i + lag) * Unsafe.Add(ref src, i);
+                    Unsafe.Add(ref dst, lag) = sum;
+                }
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x.AsSpan()));
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int lag = 0; lag < computed; lag++)
+                {
+                    int len = n - lag;
+                    float sum = 0.0f;
+                    for (int i = 0; i < len; i++)
+                        sum += Unsafe.Add(ref src, i + lag) * Unsafe.Add(ref src, i);
+                    Unsafe.Add(ref dst, lag) = sum;
+                }
+            }
+            return result;
+        }
+
         var sums = new List<T>(maxLag + 1);
         for (int lag = 0; lag < computed; lag++)
         {
@@ -266,9 +509,46 @@ internal static class TimeSeriesEngineOps<T>
     /// </summary>
     public static int FirstStrictMinimumBelow(Vector<T> values, T start)
     {
-        if (values.Length == 0)
+        int n = values.Length;
+        if (n == 0)
         {
             return -1;
+        }
+
+        if (IsDirectCpu() && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            if (typeof(T) == typeof(double))
+            {
+                double best = Unsafe.As<T, double>(ref start);
+                int bestIdx = -1;
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(values.AsSpan()));
+                for (int i = 0; i < n; i++)
+                {
+                    double v = Unsafe.Add(ref src, i);
+                    if (v < best)
+                    {
+                        best = v;
+                        bestIdx = i;
+                    }
+                }
+                return bestIdx;
+            }
+            else
+            {
+                float best = Unsafe.As<T, float>(ref start);
+                int bestIdx = -1;
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(values.AsSpan()));
+                for (int i = 0; i < n; i++)
+                {
+                    float v = Unsafe.Add(ref src, i);
+                    if (v < best)
+                    {
+                        best = v;
+                        bestIdx = i;
+                    }
+                }
+                return bestIdx;
+            }
         }
 
         var tensor = Tensor<T>.FromVector(values);
@@ -290,9 +570,46 @@ internal static class TimeSeriesEngineOps<T>
     /// </summary>
     public static int FirstStrictMaximumAbove(Vector<T> values, T start)
     {
-        if (values.Length == 0)
+        int n = values.Length;
+        if (n == 0)
         {
             return -1;
+        }
+
+        if (IsDirectCpu() && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            if (typeof(T) == typeof(double))
+            {
+                double best = Unsafe.As<T, double>(ref start);
+                int bestIdx = -1;
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(values.AsSpan()));
+                for (int i = 0; i < n; i++)
+                {
+                    double v = Unsafe.Add(ref src, i);
+                    if (v > best)
+                    {
+                        best = v;
+                        bestIdx = i;
+                    }
+                }
+                return bestIdx;
+            }
+            else
+            {
+                float best = Unsafe.As<T, float>(ref start);
+                int bestIdx = -1;
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(values.AsSpan()));
+                for (int i = 0; i < n; i++)
+                {
+                    float v = Unsafe.Add(ref src, i);
+                    if (v > best)
+                    {
+                        best = v;
+                        bestIdx = i;
+                    }
+                }
+                return bestIdx;
+            }
         }
 
         var tensor = Tensor<T>.FromVector(values);
@@ -316,6 +633,22 @@ internal static class TimeSeriesEngineOps<T>
             return new Vector<T>(Math.Max(length, 0));
         }
 
+        if (IsDirectCpu())
+        {
+            var result = new Vector<T>(length);
+            var src = pattern.AsSpan();
+            var dst = result.AsWritableSpan();
+            int plen = src.Length;
+            int offset = 0;
+            while (offset < length)
+            {
+                int copy = Math.Min(plen, length - offset);
+                src.Slice(0, copy).CopyTo(dst.Slice(offset, copy));
+                offset += copy;
+            }
+            return result;
+        }
+
         int copies = (length + pattern.Length - 1) / pattern.Length;
         var tiled = Engine.TensorTile(Tensor<T>.FromVector(pattern), new[] { copies });
         return Engine.TensorSlice(tiled, new[] { 0 }, new[] { length }).ToVector();
@@ -329,6 +662,22 @@ internal static class TimeSeriesEngineOps<T>
             return new Matrix<T>(0, 0);
         }
 
+        if (IsDirectCpu() && p <= values.Length)
+        {
+            var result = new Matrix<T>(p, p);
+            ref T src = ref MemoryMarshal.GetReference(values.AsSpan());
+            ref T dst = ref MemoryMarshal.GetReference(result.AsWritableSpan());
+            for (int i = 0; i < p; i++)
+            {
+                int row = i * p;
+                for (int j = 0; j < i; j++)
+                    Unsafe.Add(ref dst, row + j) = Unsafe.Add(ref src, i - j);
+                for (int j = i; j < p; j++)
+                    Unsafe.Add(ref dst, row + j) = Unsafe.Add(ref src, j - i);
+            }
+            return result;
+        }
+
         var index = Enumerable.Range(0, p * p).Select(cell => Math.Abs(cell / p - cell % p));
         return Tensor<T>.FromVector(Gather(values, index), new[] { p, p }).ToMatrix();
     }
@@ -339,8 +688,42 @@ internal static class TimeSeriesEngineOps<T>
     /// </summary>
     public static void ShrinkAbsSum(Vector<T> coefficients, T limit, T target)
     {
-        if (coefficients.Length == 0)
+        int n = coefficients.Length;
+        if (n == 0)
         {
+            return;
+        }
+
+        if (IsDirectCpu() && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            if (typeof(T) == typeof(double))
+            {
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(coefficients.AsWritableSpan()));
+                double abs = 0.0;
+                for (int i = 0; i < n; i++)
+                    abs += Math.Abs(Unsafe.Add(ref dst, i));
+                double lim = Unsafe.As<T, double>(ref limit);
+                if (abs > lim)
+                {
+                    double scale = Unsafe.As<T, double>(ref target) / abs;
+                    for (int i = 0; i < n; i++)
+                        Unsafe.Add(ref dst, i) *= scale;
+                }
+            }
+            else
+            {
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(coefficients.AsWritableSpan()));
+                float abs = 0.0f;
+                for (int i = 0; i < n; i++)
+                    abs += Math.Abs(Unsafe.Add(ref dst, i));
+                float lim = Unsafe.As<T, float>(ref limit);
+                if (abs > lim)
+                {
+                    float scale = Unsafe.As<T, float>(ref target) / abs;
+                    for (int i = 0; i < n; i++)
+                        Unsafe.Add(ref dst, i) *= scale;
+                }
+            }
             return;
         }
 
@@ -366,6 +749,64 @@ internal static class TimeSeriesEngineOps<T>
             return new Vector<T>(0);
         }
 
+        if (IsDirectCpu() && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int count = v.Length - size + 1;
+            var result = new Vector<T>(count);
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(v.AsSpan()));
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                if (size <= 32)
+                {
+                    for (int k = 0; k < count; k++)
+                    {
+                        double sum = 0.0;
+                        for (int i = 0; i < size; i++)
+                            sum += Unsafe.Add(ref src, k + i);
+                        Unsafe.Add(ref dst, k) = sum;
+                    }
+                }
+                else
+                {
+                    double sum = 0.0;
+                    for (int k = 0; k < count; k++)
+                    {
+                        if ((k & 31) == 0 || double.IsNaN(sum) || double.IsInfinity(sum))
+                        {
+                            sum = 0.0;
+                            for (int i = 0; i < size; i++)
+                                sum += Unsafe.Add(ref src, k + i);
+                        }
+                        else
+                        {
+                            sum += Unsafe.Add(ref src, k + size - 1) - Unsafe.Add(ref src, k - 1);
+                            if (double.IsNaN(sum) || double.IsInfinity(sum))
+                            {
+                                sum = 0.0;
+                                for (int i = 0; i < size; i++)
+                                    sum += Unsafe.Add(ref src, k + i);
+                            }
+                        }
+                        Unsafe.Add(ref dst, k) = sum;
+                    }
+                }
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(v.AsSpan()));
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int k = 0; k < count; k++)
+                {
+                    double sum = 0.0;
+                    for (int i = 0; i < size; i++)
+                        sum += Unsafe.Add(ref src, k + i);
+                    Unsafe.Add(ref dst, k) = (float)sum;
+                }
+            }
+            return result;
+        }
+
         var windows = Engine.TensorUnfold(Tensor<T>.FromVector(v), 0, size, 1);
         return Engine.ReduceSum(windows, new[] { 1 }, keepDims: false).ToVector();
     }
@@ -381,22 +822,60 @@ internal static class TimeSeriesEngineOps<T>
             return (new Vector<T>(0), new Vector<T>(0));
         }
 
-        int rows = (v.Length + period - 1) / period;
-        if (rows == 0)
+        int n = v.Length;
+        if (n == 0)
         {
             return (new Vector<T>(period), new Vector<T>(period));
         }
 
-        // [rows, period] phase grid, zero-padded at the end; the padding adds exact zeros.
+        if (IsDirectCpu() && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            var sums = new Vector<T>(period);
+            var counts = new Vector<T>(period);
+            int fullP = n / period;
+            int extraP = n % period;
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(v.AsSpan()));
+                ref double ps = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(sums.AsWritableSpan()));
+                ref double pc = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(counts.AsWritableSpan()));
+                int phase = 0;
+                for (int i = 0; i < n; i++)
+                {
+                    Unsafe.Add(ref ps, phase) += Unsafe.Add(ref src, i);
+                    phase++;
+                    if (phase == period) phase = 0;
+                }
+                for (int p = 0; p < period; p++)
+                    Unsafe.Add(ref pc, p) = fullP + (p < extraP ? 1 : 0);
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(v.AsSpan()));
+                ref float ps = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(sums.AsWritableSpan()));
+                ref float pc = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(counts.AsWritableSpan()));
+                int phase = 0;
+                for (int i = 0; i < n; i++)
+                {
+                    Unsafe.Add(ref ps, phase) += Unsafe.Add(ref src, i);
+                    phase++;
+                    if (phase == period) phase = 0;
+                }
+                for (int p = 0; p < period; p++)
+                    Unsafe.Add(ref pc, p) = fullP + (p < extraP ? 1 : 0);
+            }
+            return (sums, counts);
+        }
+
+        int rows = (v.Length + period - 1) / period;
         int padding = rows * period - v.Length;
         var values = Tensor<T>.FromVector(Vector<T>.Concatenate(v, new Vector<T>(padding)), new[] { rows, period });
 
-        // Counts are taken in int: a sum of ones in T saturates (at 2048 for Half).
         int full = v.Length / period;
         int extra = v.Length % period;
-        var counts = new Tensor<int>(new[] { period },
+        var countsT = new Tensor<int>(new[] { period },
             new Vector<int>(Enumerable.Range(0, period).Select(phase => full + (phase < extra ? 1 : 0))));
-        return (Engine.ReduceSum(values, new[] { 0 }, keepDims: false).ToVector(), counts.Cast<T>().ToVector());
+        return (Engine.ReduceSum(values, new[] { 0 }, keepDims: false).ToVector(), countsT.Cast<T>().ToVector());
     }
 
     /// <summary>
@@ -416,15 +895,49 @@ internal static class TimeSeriesEngineOps<T>
     }
 
     /// <summary>
-    /// Population mean and standard deviation of <paramref name="v"/>, accumulated in double. The results are
-    /// doubles, and a reduction in T overflows or stalls (a Half sum tops out at 65504 and stops growing by
-    /// small steps past 2048), so the values are cast once and reduced in double.
+    /// Population mean and standard deviation of <paramref name="v"/>, accumulated in double.
     /// </summary>
     public static (double Mean, double Std) PopulationMeanStd(Vector<T> v)
     {
-        if (v.Length == 0)
+        int n = v.Length;
+        if (n == 0)
         {
             return (double.NaN, double.NaN);
+        }
+
+        if (IsDirectCpu() && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            double inv = 1.0 / n;
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(v.AsSpan()));
+                double sum = 0.0;
+                for (int i = 0; i < n; i++)
+                    sum += Unsafe.Add(ref src, i);
+                double m = sum * inv;
+                double vs = 0.0;
+                for (int i = 0; i < n; i++)
+                {
+                    double d = Unsafe.Add(ref src, i) - m;
+                    vs += d * d;
+                }
+                return (m, Math.Sqrt(vs * inv));
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(v.AsSpan()));
+                double sum = 0.0;
+                for (int i = 0; i < n; i++)
+                    sum += Unsafe.Add(ref src, i);
+                double m = sum * inv;
+                double vs = 0.0;
+                for (int i = 0; i < n; i++)
+                {
+                    double d = Unsafe.Add(ref src, i) - m;
+                    vs += d * d;
+                }
+                return (m, Math.Sqrt(vs * inv));
+            }
         }
 
         var values = Tensor<T>.FromVector(v).Cast<double>();
@@ -435,11 +948,67 @@ internal static class TimeSeriesEngineOps<T>
 
     /// <summary>Element-wise <c>(v[i] - mean) / scale</c>.</summary>
     public static Vector<T> Standardize(Vector<T> v, T mean, T scale)
-        => Engine.TensorDivideScalar(Engine.TensorSubtractScalar(Tensor<T>.FromVector(v), mean), scale).ToVector();
+    {
+        if (IsDirectCpu() && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int n = v.Length;
+            var result = new Vector<T>(n);
+            if (n == 0) return result;
+            if (typeof(T) == typeof(double))
+            {
+                double m = Unsafe.As<T, double>(ref mean);
+                double s = Unsafe.As<T, double>(ref scale);
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(v.AsSpan()));
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int i = 0; i < n; i++)
+                    Unsafe.Add(ref dst, i) = (Unsafe.Add(ref src, i) - m) / s;
+            }
+            else
+            {
+                float m = Unsafe.As<T, float>(ref mean);
+                float s = Unsafe.As<T, float>(ref scale);
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(v.AsSpan()));
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int i = 0; i < n; i++)
+                    Unsafe.Add(ref dst, i) = (Unsafe.Add(ref src, i) - m) / s;
+            }
+            return result;
+        }
+
+        return Engine.TensorDivideScalar(Engine.TensorSubtractScalar(Tensor<T>.FromVector(v), mean), scale).ToVector();
+    }
 
     /// <summary>Element-wise <c>v[i] · scale + mean</c>.</summary>
     public static Vector<T> Destandardize(Vector<T> v, T scale, T mean)
-        => Engine.TensorAddScalar(Engine.TensorMultiplyScalar(Tensor<T>.FromVector(v), scale), mean).ToVector();
+    {
+        if (IsDirectCpu() && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int n = v.Length;
+            var result = new Vector<T>(n);
+            if (n == 0) return result;
+            if (typeof(T) == typeof(double))
+            {
+                double s = Unsafe.As<T, double>(ref scale);
+                double m = Unsafe.As<T, double>(ref mean);
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(v.AsSpan()));
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int i = 0; i < n; i++)
+                    Unsafe.Add(ref dst, i) = Unsafe.Add(ref src, i) * s + m;
+            }
+            else
+            {
+                float s = Unsafe.As<T, float>(ref scale);
+                float m = Unsafe.As<T, float>(ref mean);
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(v.AsSpan()));
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int i = 0; i < n; i++)
+                    Unsafe.Add(ref dst, i) = Unsafe.Add(ref src, i) * s + m;
+            }
+            return result;
+        }
+
+        return Engine.TensorAddScalar(Engine.TensorMultiplyScalar(Tensor<T>.FromVector(v), scale), mean).ToVector();
+    }
 
     /// <summary>Scalar <c>value · scale + mean</c> (one draw of a sequential sampler).</summary>
     public static T Destandardize(T value, T scale, T mean)
@@ -457,6 +1026,13 @@ internal static class TimeSeriesEngineOps<T>
             return new Vector<T>(Math.Max(length, 0));
         }
 
+        if (IsDirectCpu() && length >= 0 && end <= y.Length)
+        {
+            var result = new Vector<T>(length);
+            y.AsSpan().Slice(end - available, available).CopyTo(result.AsWritableSpan().Slice(length - available, available));
+            return result;
+        }
+
         return Vector<T>.Concatenate(new Vector<T>(length - available), y.GetSubVector(end - available, available));
     }
 
@@ -466,6 +1042,33 @@ internal static class TimeSeriesEngineOps<T>
     /// </summary>
     public static Vector<T> Scatter(Vector<T> target, int[] positions, Vector<T> values)
     {
+        if (IsDirectCpu() && positions.Length <= values.Length)
+        {
+            int tLen = target.Length;
+            bool valid = true;
+            for (int k = 0; k < positions.Length; k++)
+            {
+                if ((uint)positions[k] >= (uint)tLen)
+                {
+                    valid = false;
+                    break;
+                }
+            }
+
+            if (valid)
+            {
+                var copy = target.Clone();
+                if (positions.Length > 0)
+                {
+                    ref T dst = ref MemoryMarshal.GetReference(copy.AsWritableSpan());
+                    ref T src = ref MemoryMarshal.GetReference(values.AsSpan());
+                    for (int k = 0; k < positions.Length; k++)
+                        Unsafe.Add(ref dst, positions[k]) = Unsafe.Add(ref src, k);
+                }
+                return copy;
+            }
+        }
+
         var result = Tensor<T>.FromVector(target.Clone());
         if (positions.Length > 0)
         {
@@ -500,22 +1103,16 @@ internal static class TimeSeriesEngineOps<T>
             return result;
         }
 
-        // [count, horizon] sample matrix; each step's column is ranked ascending
         var stacked = Engine.TensorSlice(
             Engine.TensorStack(samples.Select(sample => Tensor<T>.FromVector(sample)).ToArray(), 0),
             new[] { 0, 0 }, new[] { count, horizon });
 
-        // Master ranked the samples as doubles, where NaN sorts before every number. NaN is split out
-        // explicitly so no sort path (including the SIMD float sort) ever sees it: NaN samples become +inf
-        // for the sort, so each column's numbers fill its first (count - nanCount) ranks, and rank r maps
-        // to NaN when r < nanCount and to sorted rank r - nanCount otherwise.
         var nanMask = Engine.TensorIsNan(stacked);
         var shape = new[] { count, horizon };
         var nanFlags = Engine.TensorWhere(nanMask, Engine.TensorFullLike(new Tensor<int>(shape), 1), new Tensor<int>(shape));
         int[] nanCounts = Engine.ReduceSum(nanFlags, new[] { 0 }, keepDims: false).ToArray();
         bool anyNaN = nanCounts.Any(nanCount => nanCount > 0);
 
-        // Only a type that holds NaN reaches the infinity/NaN constants
         var ranked = anyNaN
             ? Engine.TensorWhere(nanMask, Engine.TensorFullLike(stacked, NumOps.FromDouble(double.PositiveInfinity)), stacked)
             : stacked;
