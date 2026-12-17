@@ -62,8 +62,29 @@ namespace AiDotNet.NeuralNetworks.Layers.SSM;
 [TensorLayout(TensorAxis.Batch, TensorAxis.Time, TensorAxis.Features, Direction = TensorLayoutDirection.Input)]
 [TensorLayout(TensorAxis.Batch, TensorAxis.Time, TensorAxis.Features, Direction = TensorLayoutDirection.Output)]
 [AutoParameters]
-public partial class Mamba2Block<T> : LayerBase<T>, IShapeContract
+public partial class Mamba2Block<T> : LayerBase<T>, IShapeContract, IStreamingStateLayer
 {
+    // Streaming inference (IStreamingStateLayer): the SSD state and the last convKernelSize - 1 conv inputs the
+    // previous inference forward ended with.
+    private bool _carriesState;
+
+    [AiDotNet.Attributes.Scratch]
+    private Tensor<T>? _carriedSsdState;     // [batch, innerDim, stateDim]
+
+    [AiDotNet.Attributes.Scratch]
+    private Tensor<T>? _carriedConvTail;     // [batch, convKernelSize - 1, innerDim]
+
+    bool IStreamingStateLayer.CarriesState
+    {
+        get => _carriesState;
+        set
+        {
+            _carriesState = value;
+            _carriedSsdState = null;
+            _carriedConvTail = null;
+        }
+    }
+
     // Configuration
     private readonly int _modelDimension;
     private readonly int _stateDimension;
@@ -412,7 +433,26 @@ public partial class Mamba2Block<T> : LayerBase<T>, IShapeContract
         var xBranch = SliceTensor(projected3D, 2, 0, _innerDimension);
         var zBranch = SliceTensor(projected3D, 2, _innerDimension, _innerDimension);
         // Step 2: Conv1D on x branch
-        var convOutput = DepthwiseConv1DForward(xBranch, batchSize, seqLen);
+        // A streaming forward prepends the previous call's last convKernelSize - 1 conv inputs (zeros at first).
+        bool streaming = _carriesState && !IsTrainingMode;
+        if (streaming && _carriedConvTail is not null && _carriedConvTail.Shape[0] != batchSize)
+        {
+            _carriedConvTail = null;
+            _carriedSsdState = null;
+        }
+        Tensor<T> convOutput;
+        if (streaming && _convKernelSize > 1)
+        {
+            int tail = _convKernelSize - 1;
+            var previous = _carriedConvTail ?? new Tensor<T>(new[] { batchSize, tail, _innerDimension });
+            var extended = Engine.TensorConcatenate(new[] { previous, xBranch }, 1);
+            convOutput = Engine.TensorNarrow(DepthwiseConv1DForward(extended, batchSize, seqLen + tail), 1, tail, seqLen);
+            _carriedConvTail = Engine.TensorNarrow(extended, 1, seqLen, tail).Clone();
+        }
+        else
+        {
+            convOutput = DepthwiseConv1DForward(xBranch, batchSize, seqLen);
+        }
 
         // Step 3: SiLU activation
         var siluOutput = Engine.Swish(convOutput);
@@ -430,7 +470,18 @@ public partial class Mamba2Block<T> : LayerBase<T>, IShapeContract
         var delta = Engine.Softplus(dt3D);
 
         // Step 5: SSD computation (multi-head selective scan)
-        var ssdOutput = SSDForward(siluOutput, delta, bParam, cParam, batchSize, seqLen);
+        Tensor<T> ssdOutput;
+        if (streaming)
+        {
+            // Continue from the carried state; the chunked SSD path always starts from zero.
+            ssdOutput = SSDForwardSequential(siluOutput, delta, bParam, cParam, batchSize, seqLen,
+                _carriedSsdState, out var finalState);
+            _carriedSsdState = finalState;
+        }
+        else
+        {
+            ssdOutput = SSDForward(siluOutput, delta, bParam, cParam, batchSize, seqLen);
+        }
 
         // Step 6: RMS Norm (simplified group norm)
         var normedOutput = ApplyRMSNorm(ssdOutput, batchSize, seqLen);
@@ -488,12 +539,12 @@ public partial class Mamba2Block<T> : LayerBase<T>, IShapeContract
         if (_chunkSize >= 1 && seqLen > 1)
             return SSDForwardChunked(x, delta, b, c, batchSize, seqLen, _chunkSize);
 
-        return SSDForwardSequential(x, delta, b, c, batchSize, seqLen);
+        return SSDForwardSequential(x, delta, b, c, batchSize, seqLen, null, out _);
     }
 
     private Tensor<T> SSDForwardSequential(
         Tensor<T> x, Tensor<T> delta, Tensor<T> b, Tensor<T> c,
-        int batchSize, int seqLen)
+        int batchSize, int seqLen, Tensor<T>? initialState, out Tensor<T> finalState)
     {
         // Tape-aware selective scan. The previous body was a scalar .Data.Span nested loop that wrote a
         // rented output buffer â€” it SEVERED the autodiff tape, so under tape training every Mamba2 block
@@ -523,7 +574,7 @@ public partial class Mamba2Block<T> : LayerBase<T>, IShapeContract
             new[] { 1, innerDim });
 
         // h_0 = 0 : [batch, innerDim, stateDim] (initial recurrent state, a constant).
-        var h = new Tensor<T>(new[] { batchSize, innerDim, sd });
+        var h = initialState ?? new Tensor<T>(new[] { batchSize, innerDim, sd });
 
         var ySteps = new List<Tensor<T>>(seqLen);
         for (int t = 0; t < seqLen; t++)
@@ -557,6 +608,7 @@ public partial class Mamba2Block<T> : LayerBase<T>, IShapeContract
         }
 
         // Assemble [batch, seqLen, innerDim] from the per-timestep outputs.
+        finalState = h;
         return Engine.TensorConcatenate(ySteps.ToArray(), 1);
     }
 
@@ -713,7 +765,7 @@ public partial class Mamba2Block<T> : LayerBase<T>, IShapeContract
     // Test-only hooks: expose both SSD paths so the equivalence test can verify the chunked semiseparable
     // form matches the sequential reference on random inputs. They call the private forwards directly.
     internal Tensor<T> DebugSSDSequential(Tensor<T> x, Tensor<T> delta, Tensor<T> b, Tensor<T> c, int batch, int seq)
-        => SSDForwardSequential(x, delta, b, c, batch, seq);
+        => SSDForwardSequential(x, delta, b, c, batch, seq, null, out _);
 
     internal Tensor<T> DebugSSDChunked(Tensor<T> x, Tensor<T> delta, Tensor<T> b, Tensor<T> c, int batch, int seq, int chunk)
         => SSDForwardChunked(x, delta, b, c, batch, seq, chunk);
@@ -853,6 +905,8 @@ public partial class Mamba2Block<T> : LayerBase<T>, IShapeContract
     /// <inheritdoc />
     public override void ResetState()
     {
+        _carriedSsdState = null;
+        _carriedConvTail = null;
         _originalInputShape = null;
         _inputProjectionWeightsGradient = null;
         _inputProjectionBiasGradient = null;

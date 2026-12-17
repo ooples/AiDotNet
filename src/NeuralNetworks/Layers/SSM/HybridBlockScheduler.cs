@@ -165,6 +165,44 @@ public partial class HybridBlockScheduler<T> : LayerBase<T>, IShapeContract
     public HybridSchedulePattern SchedulePattern => _schedulePattern;
 
     /// <summary>
+    /// Gets or sets whether each inference forward continues the sequence the previous inference forward ended.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// When true, every block keeps its recurrent state (and its short-convolution inputs, and the shared attention's
+    /// keys and values) between inference calls, so feeding a sequence in chunks or one token at a time gives the
+    /// outputs of a single forward over the whole sequence. Call <see cref="ResetState"/> to start a new sequence.
+    /// Training forwards never read or write the carried state. Setting the property clears any carried state.
+    /// Default false: every forward is an independent sequence.
+    /// </para>
+    /// <para><b>For Beginners:</b> turn this on for token-by-token generation, so each new token sees the memory
+    /// of everything before it without re-running the whole prefix.</para>
+    /// </remarks>
+    public bool CarriesStateAcrossCalls
+    {
+        get => _carriesStateAcrossCalls;
+        set
+        {
+            _carriesStateAcrossCalls = value;
+            _sharedKeyCache.Clear();
+            _sharedValueCache.Clear();
+            foreach (var block in _blocks)
+            {
+                if (block is IStreamingStateLayer streaming)
+                    streaming.CarriesState = value;
+            }
+        }
+    }
+
+    private bool _carriesStateAcrossCalls;
+
+    // Streaming keys and values of the shared attention, per invocation: [batch, heads, past, headDim].
+    [AiDotNet.Attributes.Scratch]
+    private readonly Dictionary<int, Tensor<T>> _sharedKeyCache = new();
+    [AiDotNet.Attributes.Scratch]
+    private readonly Dictionary<int, Tensor<T>> _sharedValueCache = new();
+
+    /// <summary>
     /// Creates a new hybrid block scheduler.
     /// </summary>
     /// <param name="sequenceLength">Maximum sequence length.</param>
@@ -370,12 +408,29 @@ public partial class HybridBlockScheduler<T> : LayerBase<T>, IShapeContract
         var k = Heads(Project(_sharedTensors[2], Inv(2), Inv(3)));
         var v = Heads(Project(_sharedTensors[3], Inv(4), Inv(5)));
 
-        var causal = new bool[seq * seq];
+        // A streaming forward attends over the cached keys and values of the earlier calls as well.
+        bool streaming = _carriesStateAcrossCalls && !IsTrainingMode;
+        int past = 0;
+        if (streaming && _sharedKeyCache.TryGetValue(invocation, out var pastKeys)
+            && _sharedValueCache.TryGetValue(invocation, out var pastValues) && pastKeys.Shape[0] == batch)
+        {
+            past = pastKeys.Shape[2];
+            k = Engine.TensorConcatenate(new[] { pastKeys, k }, 2);
+            v = Engine.TensorConcatenate(new[] { pastValues, v }, 2);
+        }
+        if (streaming)
+        {
+            _sharedKeyCache[invocation] = k;
+            _sharedValueCache[invocation] = v;
+        }
+
+        int keys = past + seq;
+        var causal = new bool[seq * keys];
         for (int qi = 0; qi < seq; qi++)
-            for (int ki = 0; ki <= qi; ki++)
-                causal[qi * seq + ki] = true;
+            for (int ki = 0; ki <= past + qi; ki++)
+                causal[qi * keys + ki] = true;
         var context = Engine.ScaledDotProductAttention(
-            q, k, v, new Tensor<bool>(causal, new[] { 1, 1, seq, seq }), Math.Sqrt(2.0 / headDim), out _);
+            q, k, v, new Tensor<bool>(causal, new[] { 1, 1, seq, keys }), Math.Sqrt(2.0 / headDim), out _);
         var merged = Engine.Reshape(Engine.TensorPermute(context, new[] { 0, 2, 1, 3 }), new[] { rows, width });
         var attention = Engine.TensorMatMul(merged, _sharedTensors[4]);
 
@@ -448,6 +503,8 @@ public partial class HybridBlockScheduler<T> : LayerBase<T>, IShapeContract
     /// <inheritdoc />
     public override void ResetState()
     {
+        _sharedKeyCache.Clear();
+        _sharedValueCache.Clear();
         _originalInputShape = null;
         _normGammaGradients = null;
         _normBetaGradients = null;

@@ -832,7 +832,8 @@ public partial class RWKV7Block<T> : LayerBase<T>, IShapeContract
         // sequence is independent, so start from a fresh zero state every Forward (otherwise
         // repeated forwards over the same input are not idempotent â€” carried state poisons
         // finite-difference gradient checks). Streaming callers run in inference mode.
-        var state = (!IsTrainingMode && _recurrentState != null)
+        bool continuing = !IsTrainingMode && _recurrentState != null && _recurrentState.Shape[0] == batchSize;
+        var state = continuing && _recurrentState is not null
             ? _recurrentState
             : new Tensor<T>(new[] { batchSize, _numHeads, _headDimension, _headDimension });
         var xPrev = (!IsTrainingMode && _prevToken != null)
@@ -994,7 +995,27 @@ public partial class RWKV7Block<T> : LayerBase<T>, IShapeContract
             ? iclRate
             : Engine.TensorMultiplyScalar(iclRate, NumOps.FromDouble(_globalIclrMultiplier));
 
-        var wkvAll = Engine.Rwkv7SequenceForward(Rall, kappa, kTilde, Vall, Aall, iclRateTransition, _numHeads);
+        // The fused kernel starts from a zero state. An inference forward that continues a sequence (a carried
+        // state from the previous call) runs the same recurrence from that state instead, and every inference
+        // forward ends with the state the next call continues from.
+        Tensor<T> wkvAll;
+        Tensor<T>? finalWkvState = null;
+        if (continuing)
+        {
+            wkvAll = WkvRecurrence(state, Rall, kappa, kTilde, Vall, Aall, iclRateTransition,
+                batchSize, seqLen, computeOutputs: true, out var carried);
+            finalWkvState = carried;
+        }
+        else
+        {
+            wkvAll = Engine.Rwkv7SequenceForward(Rall, kappa, kTilde, Vall, Aall, iclRateTransition, _numHeads);
+            if (!IsTrainingMode)
+            {
+                WkvRecurrence(state, Rall, kappa, kTilde, Vall, Aall, iclRateTransition,
+                    batchSize, seqLen, computeOutputs: false, out var carried);
+                finalWkvState = carried;
+            }
+        }
 
         // Group-normalize (per head, per position) and project to the output â€” both batched over all
         // positions as [batch*seqLen, modelDim], so NO per-timestep ops remain in time-mixing.
@@ -1038,13 +1059,10 @@ public partial class RWKV7Block<T> : LayerBase<T>, IShapeContract
             new[] { batchSize, seqLen, _modelDimension });
 
         // Recurrent-state persistence. In TRAINING each sequence is independent and the carried state is
-        // never read back (the read gate above is `!IsTrainingMode`), so we skip the recurrence entirely â€”
-        // keeping the #1464 per-step-overhead win. In INFERENCE the autoregressive streaming contract
-        // requires the final WKV state S_T so the next call can continue the sequence; the fused
-        // Rwkv7SequenceForward returns only the gated outputs (not S_T), so compute S_T from the same
-        // documented recurrence (off-tape; inference only):
-        //   S_t[di,vi] = sigmoid(A_t)[di]*S_{t-1}[di,vi] + (sigmoid(B_t)[di]*K_t[di])*V_t[vi]
-        // seeded from the prior state (`state`) so token-by-token streaming accumulates correctly.
+        // never read back, so the recurrence is not rerun. In INFERENCE the next call continues from the final
+        // WKV state, computed above by WkvRecurrence with the kernel's own recurrence. (The state used to be
+        // computed with a different, sigmoid-decay recurrence and was never read back, so a sequence fed in chunks
+        // restarted from zero at every call.)
         if (IsTrainingMode)
         {
             // Training sequences are independent â€” clear ALL carried state,
@@ -1058,7 +1076,7 @@ public partial class RWKV7Block<T> : LayerBase<T>, IShapeContract
         }
         else
         {
-            _recurrentState = ComputeFinalWkvState(state, Aall, Ball, Kall, Vall, batchSize, seqLen);
+            _recurrentState = finalWkvState;
             _prevToken = seqLen > 0 ? x.GetSliceAlongDimension(seqLen - 1, 1) : xPrev;
         }
 
@@ -1077,47 +1095,50 @@ public partial class RWKV7Block<T> : LayerBase<T>, IShapeContract
     }
 
     /// <summary>
-    /// Computes the final WKV recurrent state S_T after processing a sequence, for autoregressive streaming
-    /// inference. Mirrors the recurrence the fused <c>Rwkv7SequenceForward</c> kernel applies internally:
-    /// <c>S_t[h,di,vi] = sigmoid(A_t)[h,di]*S_{t-1}[h,di,vi] + sigmoid(B_t)[h,di]*K_t[h,di]*V_t[h,vi]</c>,
-    /// per head. Runs off the autodiff tape (scalar arithmetic over the projected A/B/K/V values) since the
-    /// streaming state carries no gradient â€” it only seeds the next inference call.
+    /// The WKV-7 recurrence the fused <c>Rwkv7SequenceForward</c> kernel applies, run from <paramref name="seed"/>
+    /// (zeros, or the state a previous inference call ended in), for streaming inference. Per head, with the state
+    /// <c>S</c> as [value, key]:
+    /// <c>S_t = S_{t-1} (diag(w_t) - kappaHat_t^T (a_t * kappaHat_t)) + v_t^T kTilde_t</c>, <c>o_t = S_t r_t</c>,
+    /// where <c>w_t = exp(-e^(-1/2) sigmoid(decayLogit_t))</c> and kappaHat is kappa L2-normalized per head.
+    /// Off the tape: the streaming state carries no gradient.
     /// </summary>
-    /// <param name="seed">The prior state to continue from (zeros on the first call), [batch, heads, headDim, headDim].</param>
-    /// <param name="aAll">Decay projection A over the sequence, [batch, seqLen, modelDim].</param>
-    /// <param name="bAll">Injection-gate projection B over the sequence, [batch, seqLen, modelDim].</param>
-    /// <param name="kAll">Key projection over the sequence, [batch, seqLen, modelDim].</param>
-    /// <param name="vAll">Value projection over the sequence, [batch, seqLen, modelDim].</param>
-    /// <param name="batchSize">The batch size.</param>
-    /// <param name="seqLen">The sequence length.</param>
-    /// <returns>The final state S_T, shape [batch, numHeads, headDim, headDim].</returns>
-    private Tensor<T> ComputeFinalWkvState(
-        Tensor<T> seed, Tensor<T> aAll, Tensor<T> bAll, Tensor<T> kAll, Tensor<T> vAll, int batchSize, int seqLen)
+    /// <returns>The readout o [batch, seqLen, modelDim] when <paramref name="computeOutputs"/>, otherwise the seed.</returns>
+    private Tensor<T> WkvRecurrence(
+        Tensor<T> seed, Tensor<T> r, Tensor<T> kappa, Tensor<T> kTilde, Tensor<T> v, Tensor<T> decayLogit,
+        Tensor<T> iclRate, int batchSize, int seqLen, bool computeOutputs, out Tensor<T> finalState)
     {
-        int hd = _headDimension;
+        int hd = _headDimension, bh = batchSize * _numHeads;
         int[] stateShape = [batchSize, _numHeads, hd, hd];
         using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
         {
-            // Seed from the prior state so streaming (seqLen == 1 per call) accumulates across calls.
-            var s = new Tensor<T>(stateShape);
-            Engine.TensorCopy(Engine.Reshape(seed, stateShape), s);
+            // Whole-sequence element-wise parts first: the decay, and kappa normalized per head (eps as the kernel).
+            var decay = Engine.TensorExp(Engine.TensorMultiplyScalar(
+                Engine.Sigmoid(decayLogit), NumOps.FromDouble(-Math.Exp(-0.5))));
+            var kappaHeads = Engine.Reshape(kappa, new[] { batchSize, seqLen, _numHeads, hd });
+            var norm = Engine.TensorSqrt(Engine.TensorAddScalar(
+                Engine.ReduceSum(Engine.TensorSquare(kappaHeads), new[] { 3 }, keepDims: true), NumOps.FromDouble(1e-12)));
+            var kappaHat = Engine.Reshape(Engine.TensorMultiply(kappaHeads, Engine.TensorReciprocal(norm)), new[] { batchSize, seqLen, _modelDimension });
+            var removal = Engine.TensorNegate(Engine.TensorMultiply(kappaHat, iclRate));
 
-            var decay = Engine.Sigmoid(aAll);
-            var injection = Engine.TensorMultiply(Engine.Sigmoid(bAll), kAll);
+            Tensor<T> Step(Tensor<T> source, int t, int rows, int cols)
+                => Engine.Reshape(Engine.TensorSliceAxis(source, axis: 1, index: t), new[] { bh, rows, cols });
+
+            var s = Engine.Reshape(seed, new[] { bh, hd, hd }).Clone();
+            var outputs = computeOutputs ? new Tensor<T>[seqLen] : Array.Empty<Tensor<T>>();
             for (int t = 0; t < seqLen; t++)
             {
-                // a and bk index the state row di, v indexes the state column vi.
-                // The decay broadcasts along the columns inside the multiply, and bk v^T is a batched outer product,
-                // so no full-state copy of a, bk or v is made per token.
-                var a = Engine.Reshape(Engine.TensorSlice(decay, [0, t, 0], [batchSize, 1, _modelDimension]), [batchSize, _numHeads, hd, 1]);
-                var bk = Engine.Reshape(Engine.TensorSlice(injection, [0, t, 0], [batchSize, 1, _modelDimension]), [batchSize * _numHeads, hd, 1]);
-                var v = Engine.Reshape(Engine.TensorSlice(vAll, [0, t, 0], [batchSize, 1, _modelDimension]), [batchSize * _numHeads, 1, hd]);
+                // S diag(w): w scales the key columns. S kappaHat^T (a * kappaHat) with the sign folded into removal.
                 s = Engine.TensorAdd(
-                    Engine.TensorMultiply(s, a),
-                    Engine.Reshape(Engine.BatchMatMul(bk, v), stateShape));
+                    Engine.TensorAdd(
+                        Engine.TensorMultiply(s, Step(decay, t, 1, hd)),
+                        Engine.BatchMatMul(Engine.BatchMatMul(s, Step(kappaHat, t, hd, 1)), Step(removal, t, 1, hd))),
+                    Engine.BatchMatMul(Step(v, t, hd, 1), Step(kTilde, t, 1, hd)));
+                if (computeOutputs)
+                    outputs[t] = Engine.Reshape(Engine.BatchMatMul(s, Step(r, t, hd, 1)), new[] { batchSize, 1, _modelDimension });
             }
 
-            return s;
+            finalState = Engine.Reshape(s, stateShape);
+            return computeOutputs ? Engine.TensorConcatenate(outputs, 1) : seed;
         }
     }
 

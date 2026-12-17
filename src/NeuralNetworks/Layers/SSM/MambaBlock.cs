@@ -76,7 +76,7 @@ namespace AiDotNet.NeuralNetworks.Layers.SSM;
     Direction = TensorLayoutDirection.Output,
     Note = "Selective scan is a recurrence over Time: the sequence length is consumed, never resized.")]
 [AutoParameters]
-public partial class MambaBlock<T> : LayerBase<T>, IShapeContract, ISelfResidualLayer
+public partial class MambaBlock<T> : LayerBase<T>, IShapeContract, ISelfResidualLayer, IStreamingStateLayer
 {
     // Configuration
     private readonly int _modelDimension;
@@ -202,6 +202,27 @@ public partial class MambaBlock<T> : LayerBase<T>, IShapeContract, ISelfResidual
     {
         get => _appliesOwnResidual;
         set => _appliesOwnResidual = value;
+    }
+
+    // Streaming inference (IStreamingStateLayer): the SSM state and the last convKernelSize - 1 conv inputs the
+    // previous inference forward ended with.
+    private bool _carriesState;
+
+    [AiDotNet.Attributes.Scratch]
+    private Tensor<T>? _carriedSsmState;     // [batch, innerDim, stateDim]
+
+    [AiDotNet.Attributes.Scratch]
+    private Tensor<T>? _carriedConvTail;     // [batch, convKernelSize - 1, innerDim]
+
+    bool IStreamingStateLayer.CarriesState
+    {
+        get => _carriesState;
+        set
+        {
+            _carriesState = value;
+            _carriedSsmState = null;
+            _carriedConvTail = null;
+        }
     }
 
     /// <summary>
@@ -555,8 +576,27 @@ public partial class MambaBlock<T> : LayerBase<T>, IShapeContract, ISelfResidual
         var xBranch = Engine.TensorNarrow(projected3D, 2, 0, _innerDimension);
         var zBranch = Engine.TensorNarrow(projected3D, 2, _innerDimension, _innerDimension);
 
-        // Step 2: Conv1D on x branch (depthwise, causal) - Engine-accelerated
-        var convOutput = DepthwiseConv1DForward(xBranch, seqLen);
+        // Step 2: Conv1D on x branch (depthwise, causal) - Engine-accelerated. A streaming forward prepends the
+        // previous call's last convKernelSize - 1 inputs (zeros on the first call), so the causal window spans calls.
+        bool streaming = _carriesState && !IsTrainingMode;
+        if (streaming && _carriedConvTail is not null && _carriedConvTail.Shape[0] != batchSize)
+        {
+            _carriedConvTail = null;
+            _carriedSsmState = null;
+        }
+        Tensor<T> convOutput;
+        if (streaming && _convKernelSize > 1)
+        {
+            int tail = _convKernelSize - 1;
+            var previous = _carriedConvTail ?? new Tensor<T>(new[] { batchSize, tail, _innerDimension });
+            var extended = Engine.TensorConcatenate(new[] { previous, xBranch }, 1);
+            convOutput = Engine.TensorNarrow(DepthwiseConv1DForward(extended, seqLen + tail), 1, tail, seqLen);
+            _carriedConvTail = Engine.TensorNarrow(extended, 1, seqLen, tail).Clone();
+        }
+        else
+        {
+            convOutput = DepthwiseConv1DForward(xBranch, seqLen);
+        }
 
         // Step 3: SiLU activation via Engine
         var siluOutput = Engine.Swish(convOutput);
@@ -602,7 +642,18 @@ public partial class MambaBlock<T> : LayerBase<T>, IShapeContract, ISelfResidual
         //      caller with no carry to feed into the next chunk.
         bool needsStateOutput = RequireHiddenStateOutput;
         Tensor<T> scanOutput;
-        if (_initialHiddenState is null && !needsStateOutput)
+        if (streaming && _initialHiddenState is null)
+        {
+            // Continue from the carried SSM state; the fused scan always starts from zero.
+            var (so, hiddenStatesResult) = S6Scan<T>.SequentialScanForward(
+                siluOutput, delta, _aLog, bParam, cParam, _dParam,
+                batchSize, seqLen, _innerDimension, _stateDimension,
+                _carriedSsmState);
+            scanOutput = so;
+            _lastHiddenStates = hiddenStatesResult;
+            _carriedSsmState = hiddenStatesResult.GetSliceAlongDimension(seqLen, 1).Clone();
+        }
+        else if (_initialHiddenState is null && !needsStateOutput)
         {
             scanOutput = Engine.MambaSelectiveScanForward(
                 siluOutput, delta, _aLog, bParam, cParam, _dParam);
@@ -750,6 +801,8 @@ public partial class MambaBlock<T> : LayerBase<T>, IShapeContract, ISelfResidual
     public override void ResetState()
     {
         _lastHiddenStates = null;
+        _carriedSsmState = null;
+        _carriedConvTail = null;
         _originalInputShape = null;
         _inputProjectionWeightsGradient = null;
         _inputProjectionBiasGradient = null;

@@ -270,6 +270,94 @@ public class SequenceModelReferenceIssue3020Tests
         Assert.NotEmpty((List<Tensor<double>>)Field(scheduler, "_sharedTensors"));
     }
 
+    // Positions [start, start + length) of a [1, seq, width] tensor.
+    private static Tensor<double> Positions(Tensor<double> x, int start, int length)
+    {
+        int width = x.Shape[2];
+        var data = new double[length * width];
+        Array.Copy(x.ToArray(), start * width, data, 0, data.Length);
+        return new Tensor<double>(data, new[] { 1, length, width });
+    }
+
+    // Feeds x in chunks of the given lengths and concatenates the outputs along the sequence.
+    private static double[] Chunked(Func<Tensor<double>, Tensor<double>> forward, Tensor<double> x, params int[] lengths)
+    {
+        var outputs = new List<double>();
+        int start = 0;
+        foreach (int length in lengths)
+        {
+            outputs.AddRange(forward(Positions(x, start, length)).ToArray());
+            start += length;
+        }
+        Assert.Equal(x.Shape[1], start);
+        return outputs.ToArray();
+    }
+
+    [Fact]
+    public void Rwkv7Block_ChunkedInferenceMatchesTheFullForward()
+    {
+        // RWKV-7 streaming: the WKV state (and the token shifts) carried across inference calls make chunked and
+        // token-by-token decoding equal one forward over the whole sequence.
+        var block = new RWKV7Block<double>(sequenceLength: 7, modelDimension: 8, numHeads: 2, ffnMultiplier: 2.0);
+        var tensors = new[]
+        {
+            "_timeMixR", "_timeMixK", "_timeMixV", "_timeMixA", "_timeMixB", "_receptanceWeights", "_keyWeights",
+            "_valueWeights", "_outputWeights", "_w1", "_w2", "_aBias", "_a1", "_a2", "_bBias", "_kk", "_ka", "_rk",
+            "_timeMixG", "_g1", "_g2", "_v0", "_v1", "_v2", "_channelMixK", "_channelKeyWeights", "_channelValueWeights",
+        };
+        for (int i = 0; i < tensors.Length; i++) FillSine(TensorField(block, tensors[i]), 0.3, 0.3 + 0.1 * i);
+        block.SetTrainingMode(false);
+        var x = Sine(new[] { 1, 7, 8 }, 1.0, 1.2);
+
+        block.ResetState();
+        var full = block.Forward(x).ToArray();
+
+        block.ResetState();
+        var chunked = Chunked(t => block.Forward(t), x, 3, 2, 2);
+        block.ResetState();
+        var stepwise = Chunked(t => block.Forward(t), x, 1, 1, 1, 1, 1, 1, 1);
+
+        for (int i = 0; i < full.Length; i++)
+        {
+            Assert.True(Math.Abs(full[i] - chunked[i]) <= 1e-5, $"chunked [{i}]: {chunked[i]} vs {full[i]}");
+            Assert.True(Math.Abs(full[i] - stepwise[i]) <= 1e-5, $"step [{i}]: {stepwise[i]} vs {full[i]}");
+        }
+    }
+
+    [Fact]
+    public void HybridScheduler_CarryingStateAcrossCalls_ChunkedInferenceMatchesTheFullForward()
+    {
+        // Mamba (SSM state + conv window), GLA (matrix state), Mamba-2 (SSD state + conv window) and the Zamba2 shared
+        // attention (key/value cache), as mamba_ssm's step/forward parity: chunks and single tokens reproduce the
+        // one-shot fused forward.
+        var blocks = new ILayer<double>[]
+        {
+            new MambaBlock<double>(7, 8, 4), new GatedLinearAttentionLayer<double>(7, 8, 2), new Mamba2Block<double>(7, 8, 4, 2),
+        };
+        var scheduler = new HybridBlockScheduler<double>(7, blocks, new[] { false, true, false },
+            HybridSchedulePattern.ZambaStyle, 8);
+        scheduler.EnableSharedAttention(2, 4, 16);
+        scheduler.SetTrainingMode(false);
+        foreach (var block in blocks) block.SetTrainingMode(false);
+        var x = Sine(new[] { 1, 7, 8 }, 1.0, 0.7);
+
+        scheduler.CarriesStateAcrossCalls = false;
+        var full = scheduler.Forward(x).ToArray();
+        var again = scheduler.Forward(x).ToArray();
+        Assert.Equal(full, again);   // without carrying, every call is a fresh sequence
+
+        scheduler.CarriesStateAcrossCalls = true;
+        var chunked = Chunked(t => scheduler.Forward(t), x, 3, 2, 2);
+        scheduler.ResetState();
+        var stepwise = Chunked(t => scheduler.Forward(t), x, 1, 1, 1, 1, 1, 1, 1);
+
+        for (int i = 0; i < full.Length; i++)
+        {
+            Assert.True(Math.Abs(full[i] - chunked[i]) <= 1e-5, $"chunked [{i}]: {chunked[i]} vs {full[i]}");
+            Assert.True(Math.Abs(full[i] - stepwise[i]) <= 1e-5, $"step [{i}]: {stepwise[i]} vs {full[i]}");
+        }
+    }
+
     private sealed class CharTokenizer : ITokenizer
     {
         public IVocabulary Vocabulary => throw new NotSupportedException();
