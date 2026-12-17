@@ -577,7 +577,23 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
         _generatorOptimizer = generatorOptimizer ?? CreateDefaultOptimizer(Generator, defaultGeneratorOptimizerOptions);
         _discriminatorOptimizer = discriminatorOptimizer ?? CreateDefaultOptimizer(Discriminator, defaultDiscriminatorOptimizerOptions);
 
+        // The GAN's optimizers are the ones both updates step with: the discriminator's Train and the generator's
+        // adversarial tape step both resolve each network's configured train optimizer. Without this they fell back
+        // to each network's generic Adam (lr 1e-3, beta1 0.9), and a passed optimizer, or the GAN Adam default
+        // (lr 2e-4, beta1 0.5), was never used. Only a caller's optimizer is installed as explicitly configured; the
+        // library default is adopted as a lazily defaulted optimizer, so an out-of-memory retry may still rebuild it
+        // as 8-bit, as for any defaulted optimizer.
+        InstallTrainOptimizer(Generator, _generatorOptimizer, explicitlyConfigured: generatorOptimizer is not null);
+        InstallTrainOptimizer(Discriminator, _discriminatorOptimizer, explicitlyConfigured: discriminatorOptimizer is not null);
+
         InitializeLayers();
+    }
+
+    private static void InstallTrainOptimizer(NeuralNetworkBase<T> network,
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer, bool explicitlyConfigured)
+    {
+        if (explicitlyConfigured) network.SetBaseTrainOptimizer(optimizer);
+        else network.AdoptConfiguredOptimizer(optimizer);
     }
 
     /// <summary>
@@ -1185,19 +1201,19 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
         try
         {
             // One step on the generator's fused session: the generator forward, the frozen discriminator's score and
-            // the non-saturating loss, -log σ(D(G(z))) = softplus(-D(G(z))) (Goodfellow 2014 §3, on the logits of
-            // the BCE-with-logits discriminator), compiled with the backward and the update. The discriminator is
-            // read, never stepped: only the generator's parameters are trained. The target is unused.
+            // the non-saturating loss -mean log D(G(z)) (Goodfellow 2014 §3), compiled with the backward and the
+            // update. BinaryCrossEntropyOnTape reads the discriminator's output as it is: -log p for a probability
+            // (a Sigmoid head) and softplus(-z) = -log σ(z) for a logit. Taking softplus of a probability was neither
+            // the loss nor its gradient. The discriminator is read, never stepped: only the generator's parameters
+            // are trained. The target is unused.
             var discriminator = Discriminator;
             generatorLossTensor = trainableGen.TrainCustomTapeStepDeferred(
                 input,
                 GeneratorStepTarget,
                 z => discriminator.ForwardFrozenOnTape(trainableGen.ForwardForTraining(z)),
-                (discScore, _) => Engine.ReduceMean(
-                    Engine.Softplus(Engine.TensorNegate(discScore)),
-                    Enumerable.Range(0, discScore.Shape.Length).ToArray(),
-                    keepDims: false),
-                out generatorLoss);        }
+                (discScore, _) => discriminator.BinaryCrossEntropyOnTape(discScore, targetIsReal: true),
+                out generatorLoss);
+        }
         finally
         {
             Discriminator.SetTrainingMode(prevDiscriminatorTrainingMode);
