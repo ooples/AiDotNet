@@ -88,11 +88,24 @@ public class MuonEmbeddingOrthogonalizationTests
 
     private static string LastStats = "";
 
+    private sealed class StepResult
+    {
+        public MuonOptimizerOptions<float, Tensor<float>, Tensor<float>> Options { get; set; } = new();
+        public int[] EmbeddingShape { get; set; } = Array.Empty<int>();
+        public float[] EmbeddingBefore { get; set; } = Array.Empty<float>();
+        public float[] EmbeddingAfter { get; set; } = Array.Empty<float>();
+        public float[] EmbeddingGradient { get; set; } = Array.Empty<float>();
+        public float[] PositionsBefore { get; set; } = Array.Empty<float>();
+        public float[] PositionsAfter { get; set; } = Array.Empty<float>();
+        public float[] PositionsGradient { get; set; } = Array.Empty<float>();
+    }
+
     // One Muon step on the bound network's own parameter tensors with a fixed gradient for each.
-    private static (double Embedding, double Positions) RunOneStep(bool orthogonalizeEmbedding)
+    private static StepResult RunOneStep(bool orthogonalizeEmbedding)
     {
         var (net, embedding, positions) = CreateModel();
-        var muon = new MuonOptimizer<float, Tensor<float>, Tensor<float>>(net, CreateOptions(orthogonalizeEmbedding));
+        var options = CreateOptions(orthogonalizeEmbedding);
+        var muon = new MuonOptimizer<float, Tensor<float>, Tensor<float>>(net, options);
         var parameters = new List<Tensor<float>>();
         foreach (var layer in net.Layers)
             if (layer is LayerBase<float> owner)
@@ -113,29 +126,81 @@ public class MuonEmbeddingOrthogonalizationTests
         var positionTable = positions.PositionTable.GetTrainableParameters()[0];
         var embeddingBefore = embeddingTable.ToArray();
         var positionsBefore = positionTable.ToArray();
+        var embeddingGradient = gradients[embeddingTable].ToArray();
+        var positionsGradient = gradients[positionTable].ToArray();
         muon.Step(new AiDotNet.Tensors.Engines.Autodiff.TapeStepContext<float>(parameters.ToArray(), gradients, 0f));
 
-        double embeddingFraction = FractionAtLearningRate(embeddingBefore, embeddingTable.ToArray());
-        string embeddingStats = LastStats;
-        double positionsFraction = FractionAtLearningRate(positionsBefore, positionTable.ToArray());
-        LastStats = $"embedding: {embeddingStats}; positions: {LastStats}";
-        return (embeddingFraction, positionsFraction);
+        return new StepResult
+        {
+            Options = options,
+            EmbeddingShape = embeddingTable.Shape.ToArray(),
+            EmbeddingBefore = embeddingBefore,
+            EmbeddingAfter = embeddingTable.ToArray(),
+            EmbeddingGradient = embeddingGradient,
+            PositionsBefore = positionsBefore,
+            PositionsAfter = positionTable.ToArray(),
+            PositionsGradient = positionsGradient,
+        };
+    }
+
+    // Every entry against a first AdamW step with zero weight decay: m_hat / sqrt(v_hat) is the gradient's sign, so each
+    // entry moves by exactly the learning rate against its gradient. Catches a partial write as well as another rule.
+    private static void AssertAdamWStep(string table, float[] before, float[] after, float[] gradient)
+    {
+        for (int i = 0; i < before.Length; i++)
+        {
+            double expected = before[i] - LearningRate * Math.Sign(gradient[i]);
+            Assert.True(Math.Abs(after[i] - expected) < 1e-6,
+                $"{table}[{i}]: expected the AdamW step to {expected:G9}, got {after[i]:G9} (was {before[i]:G9}).");
+        }
+    }
+
+    // Every entry against Muon's first orthogonalized step: momentum starts at zero, so M = g and the Nesterov update is
+    // g + mu M = (1 + mu) g; W -= lr * RmsScaleFactor * sqrt(max(m, n)) * NewtonSchulz(update).
+    private static void AssertOrthogonalizedStep(StepResult r)
+    {
+        var o = r.Options;
+        int m = r.EmbeddingShape[0], n = r.EmbeddingShape[1];
+        double factor = o.UseNesterov ? 1.0 + o.Momentum : 1.0;
+        var update = new Tensor<float>(new[] { m, n });
+        for (int i = 0; i < update.Length; i++) update.SetFlat(i, (float)(r.EmbeddingGradient[i] * factor));
+        var ortho = MuonOptimizer<float, Tensor<float>, Tensor<float>>.OrthogonalizeNewtonSchulz(
+            new AiDotNet.Tensors.Engines.CpuEngine(), update, o.NewtonSchulzSteps,
+            o.NewtonSchulzA, o.NewtonSchulzB, o.NewtonSchulzC, o.Epsilon).ToArray();
+        double scale = LearningRate * o.RmsScaleFactor * Math.Sqrt(Math.Max(m, n));
+        double largest = ortho.Max(v => Math.Abs(v)) * scale;
+        for (int i = 0; i < ortho.Length; i++)
+        {
+            double expected = r.EmbeddingBefore[i] - scale * ortho[i];
+            Assert.True(Math.Abs(r.EmbeddingAfter[i] - expected) <= 1e-3 * largest + 1e-7,
+                $"embedding[{i}]: expected the orthogonalized step to {expected:G9}, got {r.EmbeddingAfter[i]:G9}.");
+        }
     }
 
     [Fact]
     public void Default_EmbeddingAndPositionsTakeTheAdamWStep()
     {
-        var (embedding, positions) = RunOneStep(orthogonalizeEmbedding: false);
-        Assert.True(embedding > 0.99, $"The embedding did not take the AdamW step ({embedding:P1} of entries moved by the learning rate; {LastStats}).");
+        var r = RunOneStep(orthogonalizeEmbedding: false);
+        double embedding = FractionAtLearningRate(r.EmbeddingBefore, r.EmbeddingAfter);
+        string embeddingStats = LastStats;
+        double positions = FractionAtLearningRate(r.PositionsBefore, r.PositionsAfter);
+        Assert.True(embedding > 0.99, $"The embedding did not take the AdamW step ({embedding:P1}; {embeddingStats}).");
         Assert.True(positions > 0.99, $"The positional table did not take the AdamW step ({positions:P1}; {LastStats}).");
+        AssertAdamWStep("embedding", r.EmbeddingBefore, r.EmbeddingAfter, r.EmbeddingGradient);
+        AssertAdamWStep("positions", r.PositionsBefore, r.PositionsAfter, r.PositionsGradient);
     }
 
     [Fact]
     public void OrthogonalizeEmbeddingAndHead_OrthogonalizesTheEmbeddingOnly()
     {
-        var (embedding, positions) = RunOneStep(orthogonalizeEmbedding: true);
-        Assert.True(embedding < 0.5, $"The embedding took the AdamW step ({embedding:P1} of entries moved by the learning rate; {LastStats}).");
+        var r = RunOneStep(orthogonalizeEmbedding: true);
+        double embedding = FractionAtLearningRate(r.EmbeddingBefore, r.EmbeddingAfter);
+        string embeddingStats = LastStats;
+        double positions = FractionAtLearningRate(r.PositionsBefore, r.PositionsAfter);
+        Assert.True(embedding < 0.5, $"The embedding took the AdamW step ({embedding:P1}; {embeddingStats}).");
         Assert.True(positions > 0.99, $"The positional table left the AdamW step ({positions:P1}; {LastStats}).");
+        AssertOrthogonalizedStep(r);
+        AssertAdamWStep("positions", r.PositionsBefore, r.PositionsAfter, r.PositionsGradient);
     }
 
     /// <summary>

@@ -309,8 +309,40 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
         int? headDimension = null,
         bool useProjectionBias = false,
         double attnLogitSoftcap = 0.0,
-        bool useCausalMask = false,
-        bool useOutputBias = true)
+        bool useCausalMask = false)
+        : this(sequenceLength, embeddingDimension, numHeads, numKVHeads, activationFunction, initializationStrategy,
+            deferAllocation, headDimension, useProjectionBias, attnLogitSoftcap, useCausalMask, useOutputBias: true)
+    {
+    }
+
+    /// <summary>
+    /// Creates a new Grouped-Query Attention layer, choosing whether the output projection adds a bias.
+    /// </summary>
+    /// <param name="sequenceLength">Maximum sequence length.</param>
+    /// <param name="embeddingDimension">Embedding dimension (must be divisible by numHeads).</param>
+    /// <param name="numHeads">Total number of query heads.</param>
+    /// <param name="numKVHeads">Number of key/value heads (must divide numHeads evenly).</param>
+    /// <param name="activationFunction">Activation function, or null for identity.</param>
+    /// <param name="initializationStrategy">Weight initialization strategy, or null for the default.</param>
+    /// <param name="deferAllocation">Whether to defer weight allocation until first use.</param>
+    /// <param name="headDimension">Per-head dimension, or null for <paramref name="embeddingDimension"/> / <paramref name="numHeads"/>.</param>
+    /// <param name="useProjectionBias">Whether the Q/K/V projections add a bias.</param>
+    /// <param name="attnLogitSoftcap">Attention logit soft cap; 0 disables it.</param>
+    /// <param name="useCausalMask">Whether attention is causal.</param>
+    /// <param name="useOutputBias">Whether the output projection adds a bias (false for LLaMA/Qwen2-style checkpoints).</param>
+    public GroupedQueryAttentionLayer(
+        int sequenceLength,
+        int embeddingDimension,
+        int numHeads,
+        int numKVHeads,
+        IActivationFunction<T>? activationFunction,
+        IInitializationStrategy<T>? initializationStrategy,
+        bool deferAllocation,
+        int? headDimension,
+        bool useProjectionBias,
+        double attnLogitSoftcap,
+        bool useCausalMask,
+        bool useOutputBias)
         : base(
             [sequenceLength, embeddingDimension],
             [sequenceLength, embeddingDimension],

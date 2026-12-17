@@ -762,6 +762,10 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             string typeName = owner.GetType().Name;
             bool isPositional = typeName.IndexOf("Positional", StringComparison.Ordinal) >= 0;
             if (isPositional) AddLayerTreeParameters(owner, positional);
+            // A composite embedding names its position-indexed tables (LayoutLM's 1-D position and 2-D box tables are
+            // plain EmbeddingLayer children): identified by role, so they stay positional without excluding the token table.
+            foreach (var table in owner.PositionIndexedSubLayers)
+                if (table is LayerBase<T> tableLayer) AddLayerTreeParameters(tableLayer, positional);
 
             // A composite embedding (a learned positional table holding its own EmbeddingLayer) keeps its tables in its
             // sublayers, so the whole subtree is collected: the layer's own list alone left them to the hidden-matrix step.
@@ -4837,6 +4841,13 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// is watched, has none.
     /// </remarks>
     protected virtual bool RequiresLayerStatistics => false;
+
+    /// <summary>
+    /// Whether this optimizer's update reads per-layer statistics of the local backward. Such an update is not determined
+    /// by the reduced gradient alone, so data-parallel training (each rank capturing its own shard's statistics) would
+    /// let the replicas drift apart; the training loops refuse that combination.
+    /// </summary>
+    internal bool UsesLayerStatistics => RequiresLayerStatistics;
 
     /// <summary>Creates the capture used when <see cref="RequiresLayerStatistics"/> is true (called once).</summary>
     protected virtual LayerStatisticsCapture<T> CreateLayerStatisticsCapture() => new(0.125, 1, 12345);

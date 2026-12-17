@@ -3501,23 +3501,39 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     cursorSamplesInEpoch);
                 // Variance reduction (SVRG, GradientBasedOptimizerOptions.VarianceReduction): the network's eager tape step
                 // applies the correction, so only the plain per-batch neural-network step supports it.
+                // Detected through the options first: a Matrix/Vector optimizer with VarianceReduction set is not a
+                // Tensor/Tensor optimizer, and treating it as unconfigured would train it without the correction.
+                bool varianceReductionRequested =
+                    _optimizer?.GetOptions() is GradientBasedOptimizerOptions<T, TInput, TOutput> { VarianceReduction: not null };
                 var varianceReductionOptimizer = _optimizer as Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>;
                 if (varianceReductionOptimizer is not { VarianceReductionConfigured: true })
                 {
                     varianceReductionOptimizer = null;
                 }
                 var varianceReductionNetwork = _model as NeuralNetworks.NeuralNetworkBase<T>;
-                if (varianceReductionOptimizer is not null
-                    && (varianceReductionNetwork is null
+                // An update computed from each rank's own layer statistics (ExactWrite) differs between data-parallel
+                // replicas even though their gradients are reduced.
+                if ((distBackend is { WorldSize: > 1 } || distCoordinator is not null)
+                    && _optimizer is Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> { UsesLayerStatistics: true } statisticsOptimizer)
+                {
+                    throw new NotSupportedException(
+                        $"{statisticsOptimizer.GetType().Name} computes its update from each rank's own layer statistics, so "
+                        + "data-parallel replicas would apply different updates; it does not support distributed training.");
+                }
+                if ((varianceReductionRequested || varianceReductionOptimizer is not null)
+                    && (varianceReductionOptimizer is null || varianceReductionNetwork is null
                         || typeof(TInput) != typeof(Tensor<T>) || typeof(TOutput) != typeof(Tensor<T>)
                         || gradientAccumulationSteps > 1
                         || distBackend is { WorldSize: > 1 } || distCoordinator is not null
-                        || distillationStep is not null || rankInvariant))
+                        || distillationStep is not null || rankInvariant
+                        // QAT installs fake-quantized weights for the live forward, while the anchor pass swaps in
+                        // unconditioned anchor weights: the two gradients come from different objectives.
+                        || streamingQat is not null))
                 {
                     throw new NotSupportedException(
-                        "Variance reduction on the streaming path needs a NeuralNetworkBase model with Tensor inputs and "
-                        + "targets, trained one batch per step: no gradient accumulation, data parallelism, distillation or "
-                        + "rank-invariant gradients.");
+                        "Variance reduction on the streaming path needs a gradient-based Tensor optimizer and a NeuralNetworkBase "
+                        + "model with Tensor inputs and targets, trained one batch per step: no gradient accumulation, data "
+                        + "parallelism, distillation, rank-invariant gradients or quantization-aware training.");
                 }
 
                 if (_quantizer is not null
@@ -3536,8 +3552,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     {
                         // Anchor refresh: the full-training-set mean gradient at the current parameters, one unshuffled
                         // pass over the loader at its batch size with the training step's preprocessing, no step taken.
+                        // The unwrapped loader: the full training set, never the resume wrapper whose pending sample skip
+                        // belongs to the resumed training pass (the refresh would consume it and miss those samples).
+                        if (!rawLoader.IsLoaded)
+                            await rawLoader.LoadAsync(cancellationToken).ConfigureAwait(false);
                         using var refresh = varianceReductionNetwork.BeginVarianceReductionRefresh(varianceReductionOptimizer);
-                        await foreach (var (refreshInputs, refreshOutputs) in activeLoader.GetBatchesAsync(shuffle: false, seed: null, cancellationToken: cancellationToken).ConfigureAwait(false))
+                        await foreach (var (refreshInputs, refreshOutputs) in rawLoader.GetBatchesAsync(shuffle: false, seed: null, cancellationToken: cancellationToken).ConfigureAwait(false))
                         {
                             if (refreshInputs.Length == 0) continue;
                             using var refreshCompilation = new SuspendableCompilationScope(PushCompilationSettings);
@@ -3577,6 +3597,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     // device every step, so the next step could not be prepared while the device ran this one.
                     Tensor<T>? deferredEpochLossSum = null;
                     void SettleDeferredEpochLosses() => epochLoss = SettleDeferredLoss(epochLoss, ref deferredEpochLossSum);
+                    // Settlement clears the slot, so this releases only a sum an abnormal exit (a loader or step that
+                    // throws, a cancellation) left unread; it never reads it.
+                    using var unsettledEpochLoss = new DeferredLossRelease(() =>
+                    {
+                        deferredEpochLossSum?.Dispose();
+                        deferredEpochLossSum = null;
+                    });
                     int epochBatches = 0;
                     int batchInEpoch = 0;
                     long samplesInEpoch = (epoch == startEpoch && resumeSkipBatches == 0) ? resumeSkipSamples : 0L;
@@ -4190,7 +4217,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         continue;
                     }
 
-                    EndStreamingGradientModelEpoch();
                     totalLoss = numOps.Add(totalLoss, epochLoss);
                     totalBatches += epochBatches;
 
@@ -4198,6 +4224,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     T avgEpochLoss = epochBatches > 0
                         ? numOps.Divide(epochLoss, numOps.FromDouble(epochBatches))
                         : numOps.Zero;
+                    // The epoch's mean training loss is the metric a metric-driven schedule (reduce-on-plateau) steps on.
+                    EndStreamingGradientModelEpoch(epochBatches > 0 ? numOps.ToDouble(avgEpochLoss) : null);
                     streamingLastEpoch = epoch;
                     streamingLastLoss = avgEpochLoss;
                     _knowledgeDistillationOptions?.OnEpochComplete?.Invoke(epoch, avgEpochLoss);
@@ -4277,6 +4305,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 distillationAccumulator?.Discard();
                 endStreamingDistillationSession?.Invoke();
                 restoreGradNormFlag?.Invoke();
+                // A window that had not reported when training stopped still holds device losses.
+                stepReporter?.Dispose();
 
                 // Notify callbacks that training has ended once OnTrainBegin succeeded, then close the monitor
                 // session — always, even on throw. Isolate the two so a throwing OnTrainEnd can't leak the session.
