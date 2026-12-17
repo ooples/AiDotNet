@@ -131,8 +131,11 @@ internal sealed partial class Wav2Vec2PositionalConvLayer<T> : LayerBase<T>, ISh
         var gradients = GetParameterGradients();
         var parameters = GetParameters();
         if (gradients.Length != parameters.Length) return;
-        for (int i = 0; i < parameters.Length; i++)
-            parameters[i] = NumOps.Subtract(parameters[i], NumOps.Multiply(learningRate, gradients[i]));
+        // parameters - learningRate * gradients, element-wise (the same two roundings per element).
+        var step = new T[parameters.Length];
+        NumOps.MultiplyScalar(gradients.AsSpan(), learningRate, step);
+        var values = parameters.AsWritableSpan();
+        NumOps.Subtract(values, step, values);
         SetParameters(parameters);
     }
 
