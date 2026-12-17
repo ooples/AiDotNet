@@ -276,8 +276,7 @@ public class TabularDataTransformer<T> : IModelSerializer
             AuxLayerSerialization.WriteElements(writer, info.Means.ToVector());
             AuxLayerSerialization.WriteElements(writer, info.Stds.ToVector());
             AuxLayerSerialization.WriteElements(writer, info.Weights.ToVector());
-            writer.Write(NumOps.ToDouble(info.Min));
-            writer.Write(NumOps.ToDouble(info.Max));
+            AuxLayerSerialization.WriteElements(writer, new Vector<T>(new[] { info.Min, info.Max }));
         }
 
         writer.Write(_categoricalColumnInfos.Count);
@@ -335,9 +334,8 @@ public class TabularDataTransformer<T> : IModelSerializer
             var means = Tensor<T>.FromVector(AuxLayerSerialization.ReadElements<T>(reader));
             var stds = Tensor<T>.FromVector(AuxLayerSerialization.ReadElements<T>(reader));
             var weights = Tensor<T>.FromVector(AuxLayerSerialization.ReadElements<T>(reader));
-            T min = NumOps.FromDouble(reader.ReadDouble());
-            T max = NumOps.FromDouble(reader.ReadDouble());
-            _continuousColumnInfos.Add(new VGMColumnInfo(means, stds, weights, isDiscrete: false, min, max));
+            var bounds = AuxLayerSerialization.ReadElements<T>(reader).ToArray();
+            _continuousColumnInfos.Add(new VGMColumnInfo(means, stds, weights, isDiscrete: false, bounds[0], bounds[1]));
         }
 
         int categoricalCount = reader.ReadInt32();
