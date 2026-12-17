@@ -634,9 +634,8 @@ internal sealed class ConformerAsrNetwork<T> : ILayerAliasOwner<T>
         for (int step = 0; step < maxLength; step++)
         {
             var logits = DecoderLogits(tokens, encoded);
-            int last = tokens.Count - 1, best = 0;
-            for (int k = 1; k < _o.VocabSize; k++)
-                if (NumOps.GreaterThan(logits[last, k], logits[last, best])) best = k;
+            int last = tokens.Count - 1;
+            int best = AudioEngineOps.FirstArgMaxSequential(_engine, _engine.TensorSlice(logits, new[] { last, 0 }, new[] { 1, _o.VocabSize }));
             if (best == EndToken) break;
             tokens.Add(best);
         }
@@ -1018,9 +1017,7 @@ internal sealed class ConformerAsrNetwork<T> : ILayerAliasOwner<T>
                 var g = Predict(labels);
                 var last = _engine.TensorSlice(g, new[] { labels.Count, 0 }, new[] { 1, _o.PredictionDim });
                 var logProbs = Joint(frame, last);
-                int best = 0;
-                for (int k = 1; k < _o.VocabSize; k++)
-                    if (NumOps.GreaterThan(logProbs[0, 0, k], logProbs[0, 0, best])) best = k;
+                int best = AudioEngineOps.FirstArgMaxSequential(_engine, _engine.TensorSlice(logProbs, new[] { 0, 0, 0 }, new[] { 1, 1, _o.VocabSize }));
                 if (best == 0) break;
                 labels.Add(best);
             }
@@ -1039,11 +1036,8 @@ internal sealed class ConformerAsrNetwork<T> : ILayerAliasOwner<T>
             var g = Predict(labels);
             var last = _engine.TensorSlice(g, new[] { labels.Count, 0 }, new[] { 1, _o.PredictionDim });
             var logProbs = Joint(_engine.TensorSlice(encoded, new[] { t, 0 }, new[] { 1, d }), last);
-            int token = 0, duration = 0;
-            for (int k = 1; k < v; k++)
-                if (NumOps.GreaterThan(logProbs[0, 0, k], logProbs[0, 0, token])) token = k;
-            for (int i = 1; i < _o.Durations.Length; i++)
-                if (NumOps.GreaterThan(logProbs[0, 0, v + i], logProbs[0, 0, v + duration])) duration = i;
+            int token = AudioEngineOps.FirstArgMaxSequential(_engine, _engine.TensorSlice(logProbs, new[] { 0, 0, 0 }, new[] { 1, 1, v }));
+            int duration = AudioEngineOps.FirstArgMaxSequential(_engine, _engine.TensorSlice(logProbs, new[] { 0, 0, v }, new[] { 1, 1, _o.Durations.Length }));
             int step = _o.Durations[duration];
             if (token != 0) { labels.Add(token); symbols++; }
             if (token == 0 || step > 0 || symbols >= maxSymbolsPerFrame) { t += Math.Max(step, 1); symbols = 0; }

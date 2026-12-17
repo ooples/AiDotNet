@@ -351,9 +351,7 @@ internal sealed class EmformerRnntNetwork<T>
                 var g = Predict(labels);
                 var last = _engine.TensorSlice(g, new[] { labels.Count, 0 }, new[] { 1, _o.EncodingDim });
                 var logProbs = Joint(frame, last);
-                int best = 0;
-                for (int k = 1; k < _o.VocabSize; k++)
-                    if (NumOps.GreaterThan(logProbs[0, 0, k], logProbs[0, 0, best])) best = k;
+                int best = AudioEngineOps.FirstArgMaxSequential(_engine, _engine.TensorSlice(logProbs, new[] { 0, 0, 0 }, new[] { 1, 1, _o.VocabSize }));
                 if (best == 0) break;
                 labels.Add(best);
             }
