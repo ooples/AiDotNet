@@ -4,6 +4,7 @@ using System.Linq;
 using AiDotNet.Data.Structures;
 using AiDotNet.Interfaces;
 using AiDotNet.MetaLearning.Algorithms;
+using AiDotNet.MetaLearning.Models;
 using AiDotNet.MetaLearning.Options;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -17,7 +18,8 @@ namespace AiDotNet.Tests.UnitTests.MetaLearning;
 /// Reference tests for <see cref="NTMAlgorithm{T, TInput, TOutput}"/> against Graves, Wayne and Danihelka,
 /// "Neural Turing Machines" (2014), section 3, and its meta-learning use in Santoro et al., "Meta-Learning with
 /// Memory-Augmented Neural Networks" (ICML 2016). Expected values were computed with NumPy from the paper's
-/// equations.
+/// equations, and the full meta-training step with PyTorch autograd
+/// (<c>tools/reference-data/ntm_metamodel_controller_reference.py</c>).
 /// </summary>
 public class NTMPaperTests
 {
@@ -153,7 +155,7 @@ public class NTMPaperTests
     [InlineData(NTMControllerType.MLP)]
     public void ControllerAddressing_SatisfiesThePaperConstraints(NTMControllerType type)
     {
-        var options = new NTMOptions<double, Matrix<double>, Tensor<double>>(new TensorEmbeddingModel(2, 2))
+        var options = new NTMOptions<double, Matrix<double>, Tensor<double>>(new LinearEmbeddingModel(2, 2))
         {
             MemoryWidth = 3, NumReadHeads = 2, ControllerHiddenSize = 4, NumClasses = 2, ShiftRange = 2, RandomSeed = 3,
         };
@@ -194,7 +196,7 @@ public class NTMPaperTests
         };
 
     private static NTMAlgorithm<double, Matrix<double>, Tensor<double>> Algorithm(NTMControllerType type, double learningRate)
-        => new(new NTMOptions<double, Matrix<double>, Tensor<double>>(new TensorEmbeddingModel(2, 2))
+        => new(new NTMOptions<double, Matrix<double>, Tensor<double>>(new LinearEmbeddingModel(2, 2))
         {
             MemorySize = 4, MemoryWidth = 3, NumReadHeads = 1, NumClasses = 2, ControllerHiddenSize = 5,
             ControllerType = type, InitializeMemory = false, GradientClipThreshold = null,
@@ -243,7 +245,7 @@ public class NTMPaperTests
     [Fact]
     public void Controller_SeesEachInputWithThePreviousLabel()
     {
-        var options = new NTMOptions<double, Matrix<double>, Tensor<double>>(new TensorEmbeddingModel(2, 2))
+        var options = new NTMOptions<double, Matrix<double>, Tensor<double>>(new LinearEmbeddingModel(2, 2))
         {
             MemorySize = 2, MemoryWidth = 2, NumReadHeads = 1, NumClasses = 3, ControllerHiddenSize = 2,
         };
@@ -492,9 +494,10 @@ public class NTMPaperTests
     }
 
     /// <summary>
-    /// Graves et al. 2014 section 4 train by backpropagation through time: the update is exactly -lr times the
-    /// gradient of the episode loss (cross-entropy over the query steps), which a central finite difference of
-    /// that same loss reproduces. The forward finite difference of a squared-error loss used before does not.
+    /// Graves et al. 2014 section 4 train by backpropagation through time: the update of every learner parameter -
+    /// the meta-model's (the controller's network over the examples) and the controller core's - is exactly -lr
+    /// times the gradient of the episode loss (cross-entropy over the query steps), which a central finite
+    /// difference of that same loss reproduces.
     /// </summary>
     [Theory]
     [InlineData(NTMControllerType.LSTM)]
@@ -508,20 +511,23 @@ public class NTMPaperTests
         var algorithm = Algorithm(type, learningRate);
         algorithm.Adapt(task); // resolves the controller's input width without changing any weight
 
-        var initial = algorithm.Controller.GetParameters();
+        var initial = algorithm.GetParameters();
         algorithm.MetaTrain(batch);
-        var updated = algorithm.Controller.GetParameters();
+        var updated = algorithm.GetParameters();
         Assert.Equal(initial.Length, updated.Length);
+        Assert.Equal(algorithm.GetMetaModel().GetParameters().Length + algorithm.Controller.GetParameters().Length, initial.Length);
 
         double EpisodeLoss(int index, double offset)
         {
             var shifted = initial.Clone();
             shifted[index] += offset;
-            algorithm.Controller.SetParameters(shifted);
+            algorithm.SetParameters(shifted);
             return algorithm.MetaTrain(batch); // the loss before its own update
         }
 
-        for (int i = 0; i < initial.Length; i += 5)
+        // Every meta-model parameter (the first six), then every fifth controller parameter.
+        var indices = Enumerable.Range(0, 6).Concat(Enumerable.Range(6, initial.Length - 6).Where(i => i % 5 == 0));
+        foreach (int i in indices)
         {
             double gradient = (initial[i] - updated[i]) / learningRate;
             double numeric = (EpisodeLoss(i, step) - EpisodeLoss(i, -step)) / (2 * step);
@@ -531,34 +537,95 @@ public class NTMPaperTests
     }
 
     /// <summary>
-    /// The controller and memory are the whole learner (Graves et al. 2014; Santoro et al. 2016): meta-training
-    /// leaves the supplied meta-model's parameters untouched. Every outer step used to copy the leading controller
-    /// weights over them.
+    /// #3000 item 6: the meta-model is the controller's network over the examples, so meta-training moves it and an
+    /// adapted model's predictions depend on it. It used to be required but never called: after 200 meta-iterations
+    /// its parameters had moved by exactly 0.
+    /// </summary>
+    [Theory]
+    [InlineData(NTMControllerType.LSTM)]
+    [InlineData(NTMControllerType.MLP)]
+    public void MetaTrain_TrainsTheMetaModelAsPartOfTheController(NTMControllerType type)
+    {
+        var task = Task();
+        var algorithm = Algorithm(type, 0.05);
+        var metaModel = algorithm.GetMetaModel();
+        var before = metaModel.GetParameters().Clone();
+        var predictedBefore = algorithm.Adapt(task).Predict(task.QuerySetX);
+
+        algorithm.MetaTrain(new TaskBatch<double, Matrix<double>, Tensor<double>>(new[] { Task(), OtherTask() }));
+
+        var after = metaModel.GetParameters();
+        Assert.Equal(before.Length, after.Length);
+        Assert.Contains(Enumerable.Range(0, before.Length), i => Math.Abs(after[i] - before[i]) > 1e-9);
+
+        // With the controller core held fixed, changing only the meta-model changes what the adapted model predicts.
+        var controller = algorithm.Controller.GetParameters();
+        metaModel.SetParameters(before);
+        algorithm.Controller.SetParameters(controller);
+        var withOldFeatures = algorithm.Adapt(task).Predict(task.QuerySetX);
+        metaModel.SetParameters(after);
+        var withNewFeatures = algorithm.Adapt(task).Predict(task.QuerySetX);
+        Assert.Contains(Enumerable.Range(0, withOldFeatures.Length),
+            i => Math.Abs(withOldFeatures[i] - withNewFeatures[i]) > 1e-12);
+        Assert.Equal(predictedBefore.Shape.ToArray(), withNewFeatures.Shape.ToArray());
+    }
+
+    /// <summary>
+    /// One meta-training step with the meta-model as the controller's network matches PyTorch autograd
+    /// (<c>tools/reference-data/ntm_metamodel_controller_reference.py</c>): the episode loss, every updated meta-model
+    /// parameter and the updated controller-core parameters across all of its blocks.
     /// </summary>
     [Fact]
-    public void MetaTrain_LeavesTheSuppliedMetaModelUntouched()
+    public void MetaTrain_MatchesPyTorchWithTheMetaModelAsController()
     {
-        var metaModel = new TensorEmbeddingModel(2, 2);
-        var before = metaModel.GetParameters().Clone();
+        var task = Task();
+        var metaModel = new LinearEmbeddingModel(2, 2);
         var algorithm = new NTMAlgorithm<double, Matrix<double>, Tensor<double>>(
             new NTMOptions<double, Matrix<double>, Tensor<double>>(metaModel)
             {
                 MemorySize = 4, MemoryWidth = 3, NumReadHeads = 1, NumClasses = 2, ControllerHiddenSize = 5,
-                ControllerType = NTMControllerType.LSTM, InitializeMemory = false, OuterLearningRate = 0.01,
-                RandomSeed = 11,
+                ControllerType = NTMControllerType.MLP, InitializeMemory = false, GradientClipThreshold = null,
+                OuterLearningRate = 0.1, RandomSeed = 11, ShiftRange = 1, PresentPreviousLabel = true,
             });
+        algorithm.Adapt(task); // resolves the controller's input width (2 features + 2 label slots + 3 read)
 
-        algorithm.MetaTrain(new TaskBatch<double, Matrix<double>, Tensor<double>>(new[] { Task() }));
+        var meta = new Vector<double>(new[] { 0.3, -0.2, 0.1, 0.4, 0.05, -0.1 });
+        metaModel.SetParameters(meta);
+        int count = algorithm.Controller.GetParameters().Length;
+        Assert.Equal(232, count);
+        var controller = new Vector<double>(count);
+        for (int i = 0; i < count; i++)
+            controller[i] = 0.4 * Math.Sin(0.37 * i + 0.2);
+        algorithm.Controller.SetParameters(controller);
 
-        var after = metaModel.GetParameters();
-        Assert.Equal(before.Length, after.Length);
-        for (int i = 0; i < before.Length; i++)
-            Assert.Equal(before[i], after[i]);
+        double loss = algorithm.MetaTrain(new TaskBatch<double, Matrix<double>, Tensor<double>>(new[] { task }));
+
+        Assert.Equal(0.7074535887024512, loss, 1e-10);
+        double[] expectedMeta =
+        {
+            0.299994237657772, -0.1996011200724138, 0.09992554755957316,
+            0.40058788413368546, 0.04981057626640521, -0.10023751885373829,
+        };
+        var updatedMeta = metaModel.GetParameters();
+        for (int i = 0; i < expectedMeta.Length; i++)
+            Assert.Equal(expectedMeta[i], updatedMeta[i], 1e-10);
+
+        int[] indices = { 0, 17, 39, 44, 66, 71, 84, 101, 124, 140, 160, 175, 195, 218, 231 };
+        double[] expectedController =
+        {
+            0.07865818829114402, 0.08247346741859488, 0.35271975182404974, -0.27903839416257886,
+            -0.1962271208129328, 0.3891415284689375, -0.054203343503949855, -0.05150093093352892,
+            0.3457467181817828, 0.3901136532776995, 0.1144807038226987, 0.3415625340722972,
+            -0.037293346046919966, -0.2928582149570484, -0.2997518263668858,
+        };
+        var updatedController = algorithm.Controller.GetParameters();
+        for (int k = 0; k < indices.Length; k++)
+            Assert.Equal(expectedController[k], updatedController[indices[k]], 1e-10);
     }
 
     /// <summary>
-    /// The algorithm's parameters are the controller's: GetParameters reads them and SetParameters writes them
-    /// back. They used to be the supplied meta-model's, which the NTM never trains.
+    /// The algorithm's parameters are the whole controller's: the meta-model's, then the controller core's.
+    /// GetParameters reads them and SetParameters writes them back.
     /// </summary>
     [Theory]
     [InlineData(NTMControllerType.LSTM)]
@@ -568,24 +635,29 @@ public class NTMPaperTests
         var algorithm = Algorithm(type, 0.01);
         algorithm.MetaTrain(new TaskBatch<double, Matrix<double>, Tensor<double>>(new[] { Task() }));
 
+        var metaParameters = algorithm.GetMetaModel().GetParameters();
         var controllerParameters = algorithm.Controller.GetParameters();
         var parameters = algorithm.GetParameters();
-        Assert.Equal(controllerParameters.Length, parameters.Length);
-        Assert.Equal(controllerParameters.Length, algorithm.ParameterCount);
-        var owner = Assert.Single(algorithm.ParameterLayout.Slots);
-        Assert.NotEqual("meta-model", owner.StableId);
-        Assert.DoesNotContain("MetaLearnerBase", owner.StableId);
-        for (int i = 0; i < parameters.Length; i++)
-            Assert.Equal(controllerParameters[i], parameters[i]);
+        int body = metaParameters.Length;
+        Assert.Equal(body + controllerParameters.Length, parameters.Length);
+        Assert.Equal(body + controllerParameters.Length, algorithm.ParameterCount);
+        Assert.Equal(2, algorithm.ParameterLayout.Slots.Count);
+        for (int i = 0; i < body; i++)
+            Assert.Equal(metaParameters[i], parameters[i]);
+        for (int i = 0; i < controllerParameters.Length; i++)
+            Assert.Equal(controllerParameters[i], parameters[body + i]);
 
         var shifted = parameters.Clone();
         for (int i = 0; i < shifted.Length; i++)
             shifted[i] += 0.25;
         algorithm.SetParameters(shifted);
 
+        var restoredMeta = algorithm.GetMetaModel().GetParameters();
         var restored = algorithm.Controller.GetParameters();
-        for (int i = 0; i < shifted.Length; i++)
-            Assert.Equal(shifted[i], restored[i]);
+        for (int i = 0; i < body; i++)
+            Assert.Equal(shifted[i], restoredMeta[i]);
+        for (int i = 0; i < restored.Length; i++)
+            Assert.Equal(shifted[body + i], restored[i]);
     }
 
     /// <summary>
@@ -609,8 +681,8 @@ public class NTMPaperTests
             var loaded = Algorithm(type, 0.01);
             loaded.Load(path);
 
-            var expected = trained.Controller.GetParameters();
-            var actual = loaded.Controller.GetParameters();
+            var expected = trained.GetParameters();
+            var actual = loaded.GetParameters();
             Assert.Equal(expected.Length, actual.Length);
             for (int i = 0; i < expected.Length; i++)
                 Assert.Equal(expected[i], actual[i]);
@@ -637,7 +709,7 @@ public class NTMPaperTests
         {
             trained.Save(path);
             var other = new NTMAlgorithm<double, Matrix<double>, Tensor<double>>(
-                new NTMOptions<double, Matrix<double>, Tensor<double>>(new TensorEmbeddingModel(2, 2))
+                new NTMOptions<double, Matrix<double>, Tensor<double>>(new LinearEmbeddingModel(2, 2))
                 {
                     MemorySize = 4, MemoryWidth = 3, NumReadHeads = 1, NumClasses = 2, ControllerHiddenSize = 6,
                     ControllerType = NTMControllerType.LSTM, InitializeMemory = false, RandomSeed = 11,
@@ -669,8 +741,8 @@ public class NTMPaperTests
         var loaded = Algorithm(type, 0.01);
         loaded.Deserialize(trained.Serialize());
 
-        var expected = trained.Controller.GetParameters();
-        var actual = loaded.Controller.GetParameters();
+        var expected = trained.GetParameters();
+        var actual = loaded.GetParameters();
         Assert.Equal(expected.Length, actual.Length);
         for (int i = 0; i < expected.Length; i++)
             Assert.Equal(expected[i], actual[i]);
@@ -688,7 +760,7 @@ public class NTMPaperTests
         trained.MetaTrain(new TaskBatch<double, Matrix<double>, Tensor<double>>(new[] { Task() }));
 
         var other = new NTMAlgorithm<double, Matrix<double>, Tensor<double>>(
-            new NTMOptions<double, Matrix<double>, Tensor<double>>(new TensorEmbeddingModel(2, 2))
+            new NTMOptions<double, Matrix<double>, Tensor<double>>(new LinearEmbeddingModel(2, 2))
             {
                 MemorySize = 4, MemoryWidth = 3, NumReadHeads = 1, NumClasses = 2, ControllerHiddenSize = 6,
                 ControllerType = NTMControllerType.LSTM, InitializeMemory = false, RandomSeed = 11,

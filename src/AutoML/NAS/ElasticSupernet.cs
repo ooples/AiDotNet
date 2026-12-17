@@ -18,6 +18,25 @@ namespace AiDotNet.AutoML.NAS
             Depth = depth;
             Hidden = hidden;
             Kernel = kernel;
+            LayerHidden = null;
+            LayerKernels = null;
+        }
+
+        /// <summary>
+        /// A sub-network whose blocks each pick their own hidden width and kernel size (BigNAS's layer-wise channel
+        /// and kernel choices, Sec. 3.2). <see cref="Hidden"/> and <see cref="Kernel"/> report the first block's.
+        /// </summary>
+        public ElasticSubnet(int[] layerHidden, int[] layerKernels)
+        {
+            if (layerHidden is null) throw new ArgumentNullException(nameof(layerHidden));
+            if (layerKernels is null) throw new ArgumentNullException(nameof(layerKernels));
+            if (layerHidden.Length == 0 || layerHidden.Length != layerKernels.Length)
+                throw new ArgumentException("Every block needs one hidden width and one kernel size.", nameof(layerKernels));
+            Depth = layerHidden.Length;
+            Hidden = layerHidden[0];
+            Kernel = layerKernels[0];
+            LayerHidden = (int[])layerHidden.Clone();
+            LayerKernels = (int[])layerKernels.Clone();
         }
 
         public int Depth { get; }
@@ -26,11 +45,65 @@ namespace AiDotNet.AutoML.NAS
 
         public int Kernel { get; }
 
-        public bool Equals(ElasticSubnet other) => Depth == other.Depth && Hidden == other.Hidden && Kernel == other.Kernel;
+        /// <summary>Per-block hidden widths, or null when every block uses <see cref="Hidden"/>.</summary>
+        public int[]? LayerHidden { get; }
+
+        /// <summary>Per-block kernel sizes, or null when every block uses <see cref="Kernel"/>.</summary>
+        public int[]? LayerKernels { get; }
+
+        /// <summary>Block <paramref name="layer"/>'s hidden width.</summary>
+        public int HiddenAt(int layer) => LayerHidden is null ? Hidden : LayerHidden[layer];
+
+        /// <summary>Block <paramref name="layer"/>'s kernel size.</summary>
+        public int KernelAt(int layer) => LayerKernels is null ? Kernel : LayerKernels[layer];
+
+        public bool Equals(ElasticSubnet other)
+        {
+            if (Depth != other.Depth) return false;
+            for (int layer = 0; layer < Depth; layer++)
+            {
+                if (HiddenAt(layer) != other.HiddenAt(layer) || KernelAt(layer) != other.KernelAt(layer)) return false;
+            }
+
+            return true;
+        }
 
         public override bool Equals(object? obj) => obj is ElasticSubnet other && Equals(other);
 
-        public override int GetHashCode() => (Depth * 397 ^ Hidden) * 397 ^ Kernel;
+        public override int GetHashCode()
+        {
+            int hash = Depth;
+            for (int layer = 0; layer < Depth; layer++)
+                hash = (hash * 397 ^ HiddenAt(layer)) * 397 ^ KernelAt(layer);
+            return hash;
+        }
+    }
+
+    /// <summary>
+    /// How a supernet step treats the sampled sub-networks beyond the shared gradient accumulation. The defaults
+    /// reproduce the plain recipe (weight decay on every step, no dropout); BigNAS (Yu et al. 2020, Sec. 3.1)
+    /// regularizes only the biggest child.
+    /// </summary>
+    internal sealed class ElasticTrainingRecipe
+    {
+        /// <summary>
+        /// Applies weight decay and dropout only through the teacher (the biggest child, the only one trained on the
+        /// ground truth). The teacher uses every shared weight, so its L2 term decays each of them once; a step with
+        /// no teacher takes no decay.
+        /// </summary>
+        public bool RegularizeTeacherOnly { get; set; }
+
+        /// <summary>Dropout rate on the teacher's features before the head (BigNAS: 0.2 on the full network only).</summary>
+        public double TeacherDropout { get; set; }
+
+        /// <summary>
+        /// Per-epoch learning rates, or null for cosine annealing from 0.05 to 0.001. Epochs past the end reuse the
+        /// last rate.
+        /// </summary>
+        public double[]? LearningRates { get; set; }
+
+        /// <summary>Weight decay coefficient.</summary>
+        public double WeightDecay { get; set; } = 3e-5;
     }
 
     /// <summary>
@@ -53,6 +126,7 @@ namespace AiDotNet.AutoML.NAS
         private readonly int _maxHidden;
         private readonly int[] _kernelSizes;
         private readonly bool _kernelTransforms;
+        private readonly bool _residualScale;
         private readonly Dictionary<string, Vector<T>> _parameters = new(StringComparer.Ordinal);
         private readonly Dictionary<string, int[]> _shapes = new(StringComparer.Ordinal);
         private readonly Dictionary<string, Tensor<T>> _views = new(StringComparer.Ordinal);
@@ -60,7 +134,7 @@ namespace AiDotNet.AutoML.NAS
         private readonly ILossFunction<T> _loss = new MeanSquaredErrorLoss<T>();
 
         public ElasticSupernet(int features, int outputs, int maxDepth, int maxHidden, IEnumerable<int> kernelSizes,
-            bool kernelTransforms, Random random)
+            bool kernelTransforms, Random random, bool zeroInitResidualScale = false)
         {
             if (features <= 0) throw new ArgumentOutOfRangeException(nameof(features));
             if (outputs <= 0) throw new ArgumentOutOfRangeException(nameof(outputs));
@@ -76,6 +150,7 @@ namespace AiDotNet.AutoML.NAS
             if (_kernelSizes.Length == 0)
                 _kernelSizes = new[] { 1 };
             _kernelTransforms = kernelTransforms;
+            _residualScale = zeroInitResidualScale;
 
             var engine = AiDotNetEngine.Current;
             int maxKernel = _kernelSizes[_kernelSizes.Length - 1];
@@ -91,6 +166,13 @@ namespace AiDotNet.AutoML.NAS
                     foreach (int k in _kernelSizes.Take(_kernelSizes.Length - 1))
                         Add(TransformKey(layer, k), new[] { k, k }, Identity(k));
                 }
+
+                // BigNAS Sec. 3.1: the output of every residual block (before the skip connection) starts at zero, through
+                // a learnable per-channel scale initialized to 0 - the gamma of the block's last batch norm - so every
+                // child starts as the identity map whatever its fan-in. Added after the other tensors so the seeded
+                // draws of the shared weights are the same with or without it.
+                if (zeroInitResidualScale)
+                    Add(ScaleKey(layer), new[] { features }, new Tensor<T>(new[] { features }));
             }
 
             Add("head", new[] { features, outputs }, Uniform(new[] { features, outputs }, 1.0 / Math.Sqrt(features), random));
@@ -116,17 +198,23 @@ namespace AiDotNet.AutoML.NAS
         }
 
         /// <summary>The sub-network's prediction for [batch, features] rows (on the tape when one is active).</summary>
-        public Tensor<T> Forward(Tensor<T> rows, ElasticSubnet subnet)
+        public Tensor<T> Forward(Tensor<T> rows, ElasticSubnet subnet) => Forward(rows, subnet, null);
+
+        /// <summary>
+        /// The sub-network's prediction, with inverted dropout of rate <paramref name="dropout"/> on the features
+        /// that enter the head when <paramref name="dropout"/> is given (its rate and random source).
+        /// </summary>
+        private Tensor<T> Forward(Tensor<T> rows, ElasticSubnet subnet, (double Rate, Random Random)? dropout)
         {
             var engine = AiDotNetEngine.Current;
             int batch = rows.Shape[0];
             int depth = Math.Max(1, Math.Min(subnet.Depth, _maxDepth));
-            int hidden = Math.Max(1, Math.Min(subnet.Hidden, _maxHidden));
-            int kernel = ResolveKernel(subnet.Kernel);
 
             var x = rows;
             for (int layer = 0; layer < depth; layer++)
             {
+                int hidden = Math.Max(1, Math.Min(subnet.HiddenAt(layer), _maxHidden));
+                int kernel = ResolveKernel(subnet.KernelAt(layer));
                 var taps = KernelTaps(layer, kernel);
                 var convolved = engine.Reshape(engine.Conv1D(engine.Reshape(x, new[] { batch, 1, _features }),
                     engine.Reshape(taps, new[] { 1, 1, kernel }), stride: 1, padding: (kernel - 1) / 2),
@@ -134,7 +222,27 @@ namespace AiDotNet.AutoML.NAS
                 var w1 = engine.TensorSlice(_views[InKey(layer)], new[] { 0, 0 }, new[] { _features, hidden });
                 var w2 = engine.TensorSlice(_views[OutKey(layer)], new[] { 0, 0 }, new[] { hidden, _features });
                 var h = engine.ReLU(engine.TensorMatMul(convolved, w1));
-                x = engine.TensorAdd(x, engine.TensorMatMul(h, w2));
+                var branch = engine.TensorMatMul(h, w2);
+                if (_residualScale)
+                {
+                    branch = engine.TensorMultiply(branch,
+                        engine.TensorTile(engine.Reshape(_views[ScaleKey(layer)], new[] { 1, _features }), new[] { batch, 1 }));
+                }
+
+                x = engine.TensorAdd(x, branch);
+            }
+
+            if (dropout is { } drop && drop.Rate > 0)
+            {
+                // Inverted dropout: keep each feature with probability 1 - p and scale the kept ones by 1 / (1 - p).
+                double keep = 1.0 - drop.Rate;
+                var mask = new Tensor<T>(new[] { batch, _features });
+                var maskSpan = mask.AsWritableSpan();
+                T kept = Ops.FromDouble(1.0 / keep);
+                T dropped = Ops.Zero;
+                for (int i = 0; i < maskSpan.Length; i++)
+                    maskSpan[i] = drop.Random.NextDouble() < keep ? kept : dropped;
+                x = engine.TensorMultiply(x, mask);
             }
 
             var bias = engine.TensorTile(engine.Reshape(_views["head_bias"], new[] { 1, _outputs }), new[] { batch, 1 });
@@ -149,11 +257,14 @@ namespace AiDotNet.AutoML.NAS
         /// One supernet step on a batch: the gradients of every given sub-network are accumulated and applied with
         /// one SGD step (the sandwich rule's accumulation). The first sub-network marked as teacher is trained on
         /// the targets; every later one on (1 - w) * task loss + w * MSE(student, detached teacher output)
-        /// (in-place distillation, BigNAS Sec. 3.1; OFA Sec. 3.2 distils from the full network as well).
+        /// (in-place distillation, BigNAS Sec. 3.1; OFA Sec. 3.2 distils from the full network as well). With a
+        /// <paramref name="recipe"/> that regularizes the teacher only, dropout (drawn from <paramref name="random"/>)
+        /// applies to the teacher's forward alone and weight decay only to a step that has a teacher.
         /// </summary>
         /// <returns>The per-sub-network task losses, in order.</returns>
         public double[] TrainStep(Tensor<T> rows, Tensor<T> targets, IReadOnlyList<ElasticSubnet> subnets, int teacherIndex,
-            double distillationWeight, T learningRate, T momentum, T weightDecay, T clipNorm)
+            double distillationWeight, T learningRate, T momentum, T weightDecay, T clipNorm,
+            ElasticTrainingRecipe? recipe = null, Random? random = null)
         {
             var engine = AiDotNetEngine.Current;
             var keys = Keys;
@@ -168,7 +279,10 @@ namespace AiDotNet.AutoML.NAS
             {
                 using (var tape = new GradientTape<T>())
                 {
-                    var prediction = Forward(rows, subnets[s]);
+                    bool isTeacher = s == teacherIndex;
+                    var prediction = isTeacher && recipe is { TeacherDropout: > 0 } && random is not null
+                        ? Forward(rows, subnets[s], (recipe.TeacherDropout, random))
+                        : Forward(rows, subnets[s]);
                     var taskLoss = engine.Reshape(_loss.ComputeTapeLoss(prediction, targets), new[] { 1 });
                     losses[s] = ScalarOf(taskLoss);
                     var loss = taskLoss;
@@ -179,7 +293,11 @@ namespace AiDotNet.AutoML.NAS
                     else if (teacherOutput is not null && distillationWeight > 0)
                     {
                         var kd = engine.Reshape(_loss.ComputeTapeLoss(prediction, teacherOutput), new[] { 1 });
-                        loss = engine.TensorAdd(engine.TensorMultiplyScalar(taskLoss, task), engine.TensorMultiplyScalar(kd, distill));
+                        // A weight of 1 is pure in-place distillation (BigNAS Sec. 3.1: every child but the biggest is
+                        // trained only on the biggest child's predictions, with no target-loss mixture).
+                        loss = distillationWeight >= 1.0
+                            ? kd
+                            : engine.TensorAdd(engine.TensorMultiplyScalar(taskLoss, task), engine.TensorMultiplyScalar(kd, distill));
                     }
 
                     var gradients = tape.ComputeGradients(loss, sources, false);
@@ -195,6 +313,8 @@ namespace AiDotNet.AutoML.NAS
             }
 
             T clipScale = NeuralArchitectureSearch<T>.GradientClipScale(accumulated, clipNorm);
+            if (recipe is { RegularizeTeacherOnly: true } && (teacherIndex < 0 || teacherIndex >= subnets.Count))
+                weightDecay = Ops.Zero;
             for (int i = 0; i < keys.Count; i++)
             {
                 if (!_momentum.TryGetValue(keys[i], out var buffer))
@@ -218,7 +338,7 @@ namespace AiDotNet.AutoML.NAS
         public bool Train(Tensor<T> inputs, Tensor<T> targets, int epochs, int batchSize, Random random,
             Func<int, Tensor<T>, Tensor<T>, (IReadOnlyList<ElasticSubnet> Subnets, int Teacher)> sampleSubnets,
             double distillationWeight, System.Diagnostics.Stopwatch stopwatch, TimeSpan timeLimit,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken, ElasticTrainingRecipe? recipe = null)
         {
             int count = inputs.Shape[0];
             if (count == 0)
@@ -226,10 +346,12 @@ namespace AiDotNet.AutoML.NAS
 
             batchSize = Math.Max(1, Math.Min(batchSize, count));
             int batches = (count + batchSize - 1) / batchSize;
-            T[] learningRates = NeuralArchitectureSearch<T>.CosineAnnealedLearningRates(Math.Max(1, epochs),
-                Ops.FromDouble(0.05), Ops.FromDouble(0.001));
+            T[] learningRates = recipe?.LearningRates is { Length: > 0 } rates
+                ? rates.Select(Ops.FromDouble).ToArray()
+                : NeuralArchitectureSearch<T>.CosineAnnealedLearningRates(Math.Max(1, epochs),
+                    Ops.FromDouble(0.05), Ops.FromDouble(0.001));
             T momentum = Ops.FromDouble(0.9);
-            T weightDecay = Ops.FromDouble(3e-5);
+            T weightDecay = Ops.FromDouble(recipe?.WeightDecay ?? 3e-5);
             T clipNorm = Ops.FromDouble(5.0);
             int step = 0;
 
@@ -255,8 +377,9 @@ namespace AiDotNet.AutoML.NAS
                     var batchRows = Rows(inputs, indices);
                     var batchTargets = Rows(targets, indices);
                     var (subnets, teacher) = sampleSubnets(step++, batchRows, batchTargets);
-                    TrainStep(batchRows, batchTargets, subnets, teacher, distillationWeight, learningRates[epoch],
-                        momentum, weightDecay, clipNorm);
+                    TrainStep(batchRows, batchTargets, subnets, teacher, distillationWeight,
+                        learningRates[Math.Min(epoch, learningRates.Length - 1)], momentum, weightDecay, clipNorm,
+                        recipe, random);
                 }
             }
 
@@ -336,5 +459,7 @@ namespace AiDotNet.AutoML.NAS
         private static string OutKey(int layer) => "out_" + layer;
 
         private static string TransformKey(int layer, int size) => "transform_" + layer + "_" + size;
+
+        private static string ScaleKey(int layer) => "scale_" + layer;
     }
 }

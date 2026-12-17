@@ -41,18 +41,29 @@ namespace AiDotNet.MetaLearning.Algorithms;
 /// - NTM: Can learn to store and retrieve information dynamically
 /// - Like giving a neural network a scratchpad to work with
 /// </para>
+/// <para>
+/// <b>The controller.</b> The configured <c>MetaModel</c> is the controller's network over each example: it maps the
+/// example's features x_t to the controller's input representation phi(x_t). The controller core (an LSTM or a
+/// two-layer MLP, <see cref="NTMOptions{T, TInput, TOutput}.ControllerType"/>) reads [phi(x_t), y_{t-1}, r_{t-1}]
+/// - the representation, the previous label (Santoro et al. 2016, section 3.1) and the previous read vectors (Graves
+/// et al. 2014, Fig. 1) - and its linear outputs emit the head parameters and the class scores. Every part of the
+/// controller, the meta-model included, is trained end to end by backpropagation through time on the query
+/// cross-entropy, and the meta-model is saved with the learner. The meta-model must return one row per example
+/// (Tensor, Matrix or Vector output); its exact gradient comes from its own backpropagation
+/// (<see cref="IGradientComputable{T, TInput, TOutput}"/>) through the whole episode.
+/// </para>
 /// <para><b>Algorithm - Neural Turing Machine:</b>
 /// <code>
 /// # Components
-/// controller = LSTM() or MLP()      # Processes inputs and outputs
+/// controller = MetaModel, then LSTM() or MLP()  # phi(x_t), then the recurrent or feed-forward core
 /// memory = MemoryMatrix(N x M)       # N locations, M dimensions each
 /// read_heads = [ReadHead() x R]     # R parallel read heads
 /// write_head = WriteHead()          # Single write head
 ///
 /// # Forward pass
 /// for each timestep t:
-///     # Controller receives input and previous reads
-///     controller_input = concatenate(x_t, read_contents_t-1)
+///     # Controller receives the meta-model's features, the previous label and the previous reads
+///     controller_input = concatenate(MetaModel(x_t), y_t-1, read_contents_t-1)
 ///     controller_output = controller(controller_input)
 ///
 ///     # Generate read/write addressing
@@ -228,13 +239,14 @@ public partial class NTMAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInpu
 
     /// <inheritdoc />
     /// <remarks>
-    /// The NTM's trained parameters are its controller's (Graves et al. 2014: the controller and memory are the
-    /// learner), so GetParameters, SetParameters and ParameterCount expose the controller, in
-    /// <see cref="INTMController{T}.GetParameters"/> order. They used to expose the supplied meta-model, which
-    /// the NTM never trains, so a parameter round trip neither saved nor restored the controller.
+    /// The NTM trains its whole controller (Graves et al. 2014; Santoro et al. 2016): the meta-model, which is the
+    /// controller's network over the examples, and the controller core with its head and output projections. So
+    /// GetParameters, SetParameters and ParameterCount expose the meta-model's parameters followed by the core's,
+    /// in <see cref="INTMController{T}.GetParameters"/> order.
     /// </remarks>
     protected override void RegisterComponents()
     {
+        base.RegisterComponents();
         RegisterParameterComponent(new ControllerParameterSource(() => _controller));
     }
 
@@ -424,27 +436,36 @@ public partial class NTMAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInpu
             throw new ArgumentException("Task batch cannot be null or empty.", nameof(taskBatch));
         }
 
-        var episodeLosses = new List<Tensor<T>>();
+        // One outer step on the batch-mean gradient of the episode losses, as Santoro et al. 2016 train on
+        // mini-batches of episodes. Every episode starts from a wiped memory and a reset controller.
+        var losses = new List<T>();
+        Vector<T>? bodySum = null;
+        Vector<T>? controllerSum = null;
         foreach (var task in taskBatch.Tasks)
         {
-            // Reset memory state for new episode
-            ResetMemoryState();
-
-            // Train on this episode
-            episodeLosses.Add(TrainEpisode(task));
+            var gradient = EpisodeGradient(task);
+            losses.Add(gradient.Loss);
+            bodySum = Accumulate(bodySum, gradient.Body);
+            controllerSum = Accumulate(controllerSum, gradient.Controller);
         }
 
         ReleaseEpisodeState();
 
-        if (episodeLosses.Count == 0)
+        if (losses.Count == 0 || bodySum is null || controllerSum is null)
         {
             return NumOps.Zero;
         }
 
-        // Return average loss
-        T totalLoss = Engine.TensorSum(Engine.TensorConcatenate(episodeLosses.ToArray(), 0));
-        return NumOps.Divide(totalLoss, NumOps.FromDouble(taskBatch.BatchSize));
+        T batchSize = NumOps.FromDouble(losses.Count);
+        UpdateComponents(Engine.Divide(bodySum, batchSize), Engine.Divide(controllerSum, batchSize));
+
+        // The mean episode loss before the update.
+        T totalLoss = Engine.TensorSum(new Tensor<T>(losses.ToArray(), new[] { losses.Count }));
+        return NumOps.Divide(totalLoss, batchSize);
     }
+
+    private Vector<T> Accumulate(Vector<T>? sum, Vector<T> values)
+        => sum is null ? new Vector<T>(values.AsSpan().ToArray()) : Engine.Add(sum, values);
 
     /// <inheritdoc/>
     /// <remarks>
@@ -478,116 +499,138 @@ public partial class NTMAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInpu
             _memory.Clone(),
             _readHeads.Select(rh => rh.Clone()).ToList(),
             _writeHead.Clone(),
-            _ntmOptions);
+            _ntmOptions,
+            MetaModel);
 
-        // Process support set to initialize memory
-        ProcessSupportSet(task.SupportInput, task.SupportOutput, adaptedModel);
+        // Write the support set, each example with its label presented at the next step, into the model's memory.
+        adaptedModel.ProcessSupport(task.SupportInput, task.SupportOutput);
 
         return adaptedModel;
     }
 
-    /// <summary>
-    /// Trains the NTM on a single episode: one forward pass over the support then the query sequence on a
-    /// gradient tape, and one outer step on the controller with the tape's gradient of the query loss.
-    /// </summary>
-    /// <returns>The episode loss before the update, as a one-element tensor.</returns>
-    /// <remarks>
-    /// Graves et al. 2014 train every NTM component end to end by backpropagation through time (section 4).
-    /// This used to approximate the gradient by forward finite differences, re-running the whole episode once
-    /// per controller parameter with a step of 1e-5, which is both O(parameters) episodes per update and too
-    /// coarse to resolve in single precision.
-    /// </remarks>
-    private Tensor<T> TrainEpisode(IMetaLearningTask<T, TInput, TOutput> task)
+    /// <summary>One episode's loss before the update and its gradients.</summary>
+    private sealed class NtmEpisodeGradient
     {
-        Tensor<T> episodeLoss;
-        IReadOnlyList<Tensor<T>> parameters;
-        Dictionary<Tensor<T>, Tensor<T>> tapeGradients;
+        public NtmEpisodeGradient(T loss, Vector<T> body, Vector<T> controller)
+        {
+            Loss = loss;
+            Body = body;
+            Controller = controller;
+        }
+
+        public T Loss { get; }
+
+        /// <summary>The gradient of the meta-model's parameters (the controller's network over the examples).</summary>
+        public Vector<T> Body { get; }
+
+        /// <summary>The gradient of the controller core's parameters, in <see cref="INTMController{T}.GetParameters"/> order.</summary>
+        public Vector<T> Controller { get; }
+    }
+
+    /// <summary>
+    /// One episode's loss and its exact gradients by backpropagation through time (Graves et al. 2014, section 4):
+    /// the support examples, each with the previous label, then the query examples, scored by the query
+    /// cross-entropy (Santoro et al. 2016, eq. 24-25).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The meta-model's features for every support and query example come from one batched forward (it maps each
+    /// example independently). The controller core's gradient is taken on a tape over the episode with those
+    /// features held fixed; the meta-model's gradient by its own backpropagation, with a loss that runs the same
+    /// episode from the features it is handed - so the chain rule runs through the memory, the heads and the
+    /// recurrence into the meta-model. Both passes start from the same initial memory.
+    /// </para>
+    /// <para>
+    /// The meta-model used to be required but never called or trained: the controller read the raw inputs, and a
+    /// meta-model's parameters were unchanged by any amount of meta-training.
+    /// </para>
+    /// </remarks>
+    private NtmEpisodeGradient EpisodeGradient(IMetaLearningTask<T, TInput, TOutput> task)
+    {
+        int support = MbPAConversions<T>.GetBatchSize(task.SupportInput);
+        int query = MbPAConversions<T>.GetBatchSize(task.QueryInput);
+
+        // Heap-owned, because the meta-model's own gradient computation may reset an enclosing step arena, which
+        // would reissue arena tensors under other shapes before the second pass reads them.
+        TInput stacked;
+        TOutput stackedTarget;
+        Tensor<T> features;
+        Tensor<T> initialMemory;
+        Tensor<T>[]? supportLabels;
+        using (AiDotNet.Tensors.Helpers.TensorArena.Suspend())
+        {
+            stacked = ClassifierOutputs<T>.StackRows(task.SupportInput, task.QueryInput);
+            stackedTarget = ClassifierOutputs<T>.ToOutput<TOutput>(new Tensor<T>(new[] { support + query, 1 }));
+            features = NTMSequences<T>.Encode(MetaModel, stacked, support + query);
+            ResetMemoryState(null);
+            initialMemory = NTMControllerMath<T>.CloneNonPooled(_memory.Contents);
+            supportLabels = _ntmOptions.PresentPreviousLabel
+                ? ConvertOutputToSequence(task.SupportOutput, support)
+                : null;
+        }
+
+        T loss;
+        Vector<T> controllerGradient;
         using (var tape = new GradientTape<T>())
         {
-            // Process support set to initialize memory
-            ProcessSupportSet(task.SupportInput, task.SupportOutput, null);
+            var objective = EpisodeObjective(features, support, supportLabels, task.QueryOutput, initialMemory);
 
-            // Process query set
-            var queryScores = ProcessSequence(task.QueryInput);
-
-            // Compute loss, plus memory regularization
-            episodeLoss = AddMemoryRegularizationTerms(ComputeLoss(queryScores, task.QueryOutput));
-
-            // Collected after the forward pass: the LSTM controller resolves its input-gate weights to the real
-            // input width at its first step, so the tensors the episode used are only known now.
-            parameters = _controller.GetParameterTensors();
-            tapeGradients = tape.ComputeGradients(episodeLoss, parameters);
+            // Collected after the forward pass: the controller resolves its first layer to the real input width at
+            // its first step, so the tensors the episode used are only known now.
+            var parameters = _controller.GetParameterTensors();
+            var gradients = tape.ComputeGradients(objective, parameters);
+            loss = objective[0];
+            // Copied to the heap: the meta-model pass below may reset an enclosing step arena.
+            controllerGradient = new Vector<T>(FlattenGradients(parameters, gradients).AsSpan().ToArray());
         }
 
-        // Backpropagate through time and update all components
-        UpdateComponents(FlattenGradients(parameters, tapeGradients));
+        var composed = new EmbeddingObjectiveLoss<T>(
+            rows => EpisodeObjective(rows, support, supportLabels, task.QueryOutput, initialMemory));
+        var bodyGradient = ComputeGradients(MetaModel, stacked, stackedTarget, composed);
 
-        return episodeLoss;
+        return new NtmEpisodeGradient(loss, bodyGradient, controllerGradient);
     }
 
     /// <summary>
-    /// Processes support set to initialize memory state.
+    /// Runs one episode from the controller features <paramref name="features"/> (<c>[support + query, width]</c>)
+    /// and returns its loss: the query cross-entropy plus the memory regularization, as a one-element tensor.
     /// </summary>
-    /// <param name="supportInputs">The support set inputs.</param>
-    /// <param name="supportOutputs">The support set outputs.</param>
-    /// <param name="model">Optional model to use for processing. If null, uses the algorithm's own components.</param>
-    private void ProcessSupportSet(TInput supportInputs, TOutput supportOutputs, NTMModel<T, TInput, TOutput>? model)
+    private Tensor<T> EpisodeObjective(Tensor<T> features, int support, Tensor<T>[]? supportLabels, TOutput queryOutput,
+        Tensor<T> initialMemory)
     {
-        // Convert inputs to sequence format
-        var inputSequence = ConvertToSequence(supportInputs);
-        var labelSequence = _ntmOptions.PresentPreviousLabel
-            ? ConvertOutputToSequence(supportOutputs, inputSequence.Length)
-            : null;
-
-        // Process each time step - use the model's components if provided
-        for (int t = 0; t < inputSequence.Length; t++)
+        ResetMemoryState(initialMemory);
+        var steps = NTMSequences<T>.SplitRows(features);
+        for (int t = 0; t < support; t++)
         {
-            var label = labelSequence?[t];
-            if (model != null)
-            {
-                // Process through the model to prime its memory
-                model.ProcessTimestepInternal(inputSequence[t], label);
-            }
-            else
-            {
-                ProcessTimestep(inputSequence[t], label);
-            }
+            ProcessTimestep(steps[t], supportLabels?[t]);
         }
-    }
 
-    /// <summary>
-    /// Processes a sequence of query inputs, whose labels are not shown to the controller.
-    /// </summary>
-    /// <returns>The controller's class scores, one row per step: <c>[steps, NumClasses]</c>.</returns>
-    /// <remarks>
-    /// This used to return the last step's scores only, which the loss then lined up against the whole label
-    /// tensor, so every query example but the last went unscored.
-    /// </remarks>
-    private Tensor<T> ProcessSequence(TInput inputs)
-    {
-        // Convert to sequence format
-        var inputSequence = ConvertToSequence(inputs);
         int classes = _ntmOptions.NumClasses;
-        if (inputSequence.Length == 0)
+        int query = steps.Length - support;
+        Tensor<T> scores;
+        if (query <= 0)
         {
-            return new Tensor<T>(new int[] { 0, classes });
+            scores = new Tensor<T>(new[] { 0, classes });
+        }
+        else
+        {
+            var rows = new Tensor<T>[query];
+            for (int q = 0; q < query; q++)
+            {
+                var output = ProcessTimestep(steps[support + q], null);
+                rows[q] = Engine.Reshape(NTMSequences<T>.FitLength(output, classes), new[] { 1, classes });
+            }
+
+            scores = Engine.TensorConcatenate(rows, 0);
         }
 
-        // Process each time step
-        var rows = new Tensor<T>[inputSequence.Length];
-        for (int t = 0; t < inputSequence.Length; t++)
-        {
-            var output = ProcessTimestep(inputSequence[t], null);
-            rows[t] = Engine.Reshape(NTMSequences<T>.FitLength(output, classes), new[] { 1, classes });
-        }
-
-        return Engine.TensorConcatenate(rows, 0);
+        return AddMemoryRegularizationTerms(ComputeLoss(scores, queryOutput));
     }
 
     /// <summary>
     /// Processes a single timestep.
     /// </summary>
-    /// <param name="input">The step's input features.</param>
+    /// <param name="input">The step's controller features, the meta-model's output for the example.</param>
     /// <param name="label">The step's one-hot label, presented with the next input; null when it is unknown.</param>
     private Tensor<T> ProcessTimestep(Tensor<T> input, Tensor<T>? label)
     {
@@ -655,10 +698,20 @@ public partial class NTMAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInpu
     /// <summary>
     /// Resets the memory state for a new episode.
     /// </summary>
-    private void ResetMemoryState()
+    private void ResetMemoryState() => ResetMemoryState(null);
+
+    /// <summary>
+    /// Resets the memory state for a new episode, starting the memory from <paramref name="initialMemory"/> when it
+    /// is given (so two passes over one episode see the same initial memory, even a randomly initialized one).
+    /// </summary>
+    private void ResetMemoryState(Tensor<T>? initialMemory)
     {
         // Reset memory to initial state
-        if (_ntmOptions.InitializeMemory)
+        if (initialMemory is not null)
+        {
+            _memory.Load(initialMemory);
+        }
+        else if (_ntmOptions.InitializeMemory)
         {
             InitializeMemory();
         }
@@ -735,28 +788,43 @@ public partial class NTMAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInpu
     }
 
     /// <summary>
-    /// Updates the controller with one outer step along the episode's tape gradient.
+    /// Updates the whole controller - the meta-model and the core - with one outer step along the batch-mean
+    /// gradient, clipped by its global norm across both.
     /// </summary>
-    private void UpdateComponents(Vector<T> gradients)
+    private void UpdateComponents(Vector<T> bodyGradient, Vector<T> controllerGradient)
     {
-        // Get current controller parameters
+        var parameterizable = InterfaceGuard.Parameterizable(MetaModel);
+        var bodyParams = parameterizable.GetParameters();
         var controllerParams = _controller.GetParameters();
-        if (controllerParams.Length == 0)
+        if (bodyParams.Length + controllerParams.Length == 0)
         {
             return;
         }
 
-        // Apply gradient clipping if configured
-        if (_options.GradientClipThreshold.HasValue && _options.GradientClipThreshold.Value > 0)
+        if (bodyGradient.Length != bodyParams.Length || controllerGradient.Length != controllerParams.Length)
         {
-            gradients = ClipGradients(gradients, _options.GradientClipThreshold.Value);
+            throw new InvalidOperationException(
+                $"The episode gradient has {bodyGradient.Length} + {controllerGradient.Length} entries for "
+                + $"{bodyParams.Length} meta-model and {controllerParams.Length} controller parameters.");
         }
 
-        // Update parameters using learning rate
-        var updatedParams = ApplyOuterGradients(controllerParams, gradients, _options.OuterLearningRate);
+        // Clip the joint gradient by its global norm, so the meta-model and the core are scaled together.
+        if (_options.GradientClipThreshold.HasValue && _options.GradientClipThreshold.Value > 0)
+        {
+            var joint = ClipGradients(Vector<T>.Concatenate(bodyGradient, controllerGradient), _options.GradientClipThreshold.Value);
+            bodyGradient = joint.GetSubVector(0, bodyParams.Length);
+            controllerGradient = joint.GetSubVector(bodyParams.Length, controllerParams.Length);
+        }
 
-        // Apply updated parameters to controller
-        SetControllerParameters(updatedParams);
+        var updated = ApplyOuterGradients(_options.OuterLearningRate,
+            (bodyParams, bodyGradient),
+            (controllerParams, controllerGradient));
+        if (bodyParams.Length > 0)
+        {
+            parameterizable.SetParameters(updated[0]);
+        }
+
+        SetControllerParameters(updated[1]);
     }
 
     /// <summary>
@@ -800,10 +868,8 @@ public partial class NTMAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInpu
 
     // Helper methods
 
-    private Tensor<T>[] ConvertToSequence(TInput inputs) => NTMSequences<T>.Steps(inputs);
-
     /// <summary>
-    /// The labels as one one-hot row per timestep, matching <see cref="ConvertToSequence"/>'s one row per step.
+    /// The labels as one one-hot row per timestep, one row per support example.
     /// </summary>
     private Tensor<T>[] ConvertOutputToSequence(TOutput outputs, int steps)
         => NTMSequences<T>.SplitRows(NTMSequences<T>.OneHotRows(outputs, steps, _ntmOptions.NumClasses));
@@ -833,6 +899,24 @@ internal static class NTMSequences<T>
 
     /// <summary>A tensor as a rank-1 tensor of all its elements.</summary>
     internal static Tensor<T> Flatten(Tensor<T> tensor) => Engine.Reshape(tensor, new[] { tensor.Length });
+
+    /// <summary>
+    /// The controller features of every example: the meta-model's output as <c>[rows, width]</c>, one row per
+    /// example.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The meta-model did not return one row per example.</exception>
+    internal static Tensor<T> Encode<TInput, TOutput>(IFullModel<T, TInput, TOutput> featureModel, TInput inputs, int rows)
+    {
+        var features = ClassifierOutputs<T>.AsRows(featureModel.Predict(inputs));
+        if (features.Shape[0] != rows)
+        {
+            throw new InvalidOperationException(
+                $"The NTM meta-model produced {features.Shape[0]} rows for {rows} examples; it must return one row of "
+                + "controller features per example.");
+        }
+
+        return features;
+    }
 
     /// <summary>
     /// A tensor's elements cut or zero-padded to <paramref name="length"/>: the first <paramref name="length"/>
@@ -1058,6 +1142,7 @@ public class NTMModel<T, TInput, TOutput> : IModel<TInput, TOutput, ModelMetadat
     private readonly List<NTMReadHead<T>> _readHeads;
     private readonly NTMWriteHead<T> _writeHead;
     private readonly NTMOptions<T, TInput, TOutput> _options;
+    private readonly IFullModel<T, TInput, TOutput> _featureModel;
     private readonly List<Tensor<T>> _readContents;
 
     // The one-hot label presented with the next input (Santoro et al. 2016: x_t arrives with y_{t-1}).
@@ -1069,7 +1154,8 @@ public class NTMModel<T, TInput, TOutput> : IModel<TInput, TOutput, ModelMetadat
     private object? _controllerState;
 
     /// <summary>
-    /// Initializes a new instance of the NTMModel class.
+    /// Initializes a new instance of the NTMModel class, whose controller reads <paramref name="options"/>'s
+    /// <c>MetaModel</c> features of each example.
     /// </summary>
     public NTMModel(
         INTMController<T> controller,
@@ -1077,7 +1163,26 @@ public class NTMModel<T, TInput, TOutput> : IModel<TInput, TOutput, ModelMetadat
         List<NTMReadHead<T>> readHeads,
         NTMWriteHead<T> writeHead,
         NTMOptions<T, TInput, TOutput> options)
+        : this(controller, memory, readHeads, writeHead, options,
+            options is null ? throw new ArgumentNullException(nameof(options)) : options.MetaModel)
     {
+    }
+
+    /// <summary>
+    /// Initializes an adapted model whose controller reads <paramref name="featureModel"/>'s features of each
+    /// example: the algorithm's current meta-model, which a restore or <c>SetMetaModel</c> may have replaced since
+    /// the options were built.
+    /// </summary>
+    internal NTMModel(
+        INTMController<T> controller,
+        NTMMemory<T> memory,
+        List<NTMReadHead<T>> readHeads,
+        NTMWriteHead<T> writeHead,
+        NTMOptions<T, TInput, TOutput> options,
+        IFullModel<T, TInput, TOutput> featureModel)
+    {
+        Guard.NotNull(featureModel);
+        _featureModel = featureModel;
         Guard.NotNull(controller);
         _controller = controller;
         Guard.NotNull(memory);
@@ -1121,11 +1226,13 @@ public class NTMModel<T, TInput, TOutput> : IModel<TInput, TOutput, ModelMetadat
         }
 
         using var noGrad = new NoGradScope<T>();
+        // The meta-model is the controller's network over each example: its features, one row per example, are
+        // what the controller core reads at each step.
+        var steps = NTMSequences<T>.SplitRows(NTMSequences<T>.Encode(_featureModel, input, count));
         var rows = new Tensor<T>[count];
         for (int r = 0; r < count; r++)
         {
-            var single = MbPAConversions<T>.SliceExample(input, r);
-            var stepOutput = PredictTimestep(ConvertInputToTensor(single));
+            var stepOutput = PredictTimestep(steps[r]);
             rows[r] = Engine.Reshape(NTMSequences<T>.FitLength(stepOutput, classes), new[] { 1, classes });
         }
 
@@ -1145,6 +1252,29 @@ public class NTMModel<T, TInput, TOutput> : IModel<TInput, TOutput, ModelMetadat
         KeepReadContents(currentReadContents);
 
         return output;
+    }
+
+    /// <summary>
+    /// Writes a support set into memory: each example's meta-model features in turn, each presented with the previous
+    /// example's label (Santoro et al. 2016, section 3.1).
+    /// </summary>
+    internal void ProcessSupport(TInput supportInputs, TOutput supportOutputs)
+    {
+        int count = MbPAConversions<T>.GetBatchSize(supportInputs);
+        if (count <= 0)
+        {
+            return;
+        }
+
+        using var noGrad = new NoGradScope<T>();
+        var steps = NTMSequences<T>.SplitRows(NTMSequences<T>.Encode(_featureModel, supportInputs, count));
+        var labels = _options.PresentPreviousLabel
+            ? NTMSequences<T>.SplitRows(NTMSequences<T>.OneHotRows(supportOutputs, count, _options.NumClasses))
+            : null;
+        for (int t = 0; t < steps.Length; t++)
+        {
+            ProcessTimestepInternal(steps[t], labels?[t]);
+        }
     }
 
     /// <summary>
@@ -1219,34 +1349,6 @@ public class NTMModel<T, TInput, TOutput> : IModel<TInput, TOutput, ModelMetadat
         var presented = NTMSequences<T>.WithLabel(input, _pendingLabel, _options.NumClasses);
         _pendingLabel = label;
         return presented;
-    }
-
-    /// <summary>
-    /// Converts input to tensor format.
-    /// </summary>
-    private Tensor<T> ConvertInputToTensor(TInput input)
-    {
-        if (input is Tensor<T> tensor)
-        {
-            return tensor;
-        }
-
-        if (input is Vector<T> vector)
-        {
-            return Tensor<T>.FromVector(vector);
-        }
-
-        // A Matrix<T> [rows, cols] feature vector: take the first row's `cols`
-        // features. This MUST match the training sequence's per-row featureSize (cols)
-        // so the controller's assembled input width is identical on the train
-        // and predict paths — otherwise the input-gate weights silently resize
-        // between training and inference.
-        if (input is Matrix<T> matrix && matrix.Rows > 0)
-        {
-            return Engine.Reshape(Engine.TensorNarrow(Tensor<T>.FromMatrix(matrix), 0, 0, 1), new[] { matrix.Columns });
-        }
-
-        return new Tensor<T>(new int[] { _options.MemoryWidth });
     }
 
     /// <summary>
@@ -1527,6 +1629,22 @@ public class NTMMemory<T>
     public void Reset()
     {
         _contents = new Tensor<T>(new int[] { _size, _width });
+        _lastWriteWeights = null;
+    }
+
+    /// <summary>
+    /// Starts the memory from <paramref name="contents"/>, <c>[Size, Width]</c>. Writes replace the contents rather
+    /// than mutate them, so the given tensor is never changed.
+    /// </summary>
+    internal void Load(Tensor<T> contents)
+    {
+        Guard.NotNull(contents);
+        if (contents.Shape.Length != 2 || contents.Shape[0] != _size || contents.Shape[1] != _width)
+        {
+            throw new ArgumentException($"The memory holds [{_size}, {_width}] values.", nameof(contents));
+        }
+
+        _contents = contents;
         _lastWriteWeights = null;
     }
 
@@ -2051,7 +2169,7 @@ public class LSTMNTMController<T, TInput, TOutput> : INTMController<T>, INTMCont
         // is [external features + numReadHeads × memoryWidth], all fixed — so a
         // later change means the caller assembled the input inconsistently (the
         // train and predict paths now share one Matrix→features convention, see
-        // ConvertToSequence / ConvertInputToTensor). Reinitializing on drift would
+        // NTMSequences.Encode, which both paths use). Reinitializing on drift would
         // silently discard learned/loaded input-gate weights, so we fail fast
         // instead (CodeRabbit #1455).
         if (!_inputSizeResolved)

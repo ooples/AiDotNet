@@ -80,16 +80,20 @@ public class NTMOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOptions<
     #region Required Properties
 
     /// <summary>
-    /// Gets or sets the meta-model the meta-learner contract requires. This is the only required property.
+    /// Gets or sets the controller's network over the examples. This is the only required property.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// The NTM does <b>not</b> use this model for predictions and does not train it. Its controller (the network
-    /// that reads the inputs and read vectors and emits the memory keys, erase/add vectors and outputs) is built from
-    /// <see cref="ControllerType"/> and <see cref="ControllerHiddenSize"/> and is fed the raw inputs, as in Graves et
-    /// al. (2014) and Santoro et al. (2016). The meta-model is kept only because every meta-learner is constructed
-    /// around one (it identifies the learner on save, load and clone). Any model with the task's input and output
-    /// types will do; its parameters stay unchanged by training.
+    /// The meta-model is part of the NTM controller (Graves et al. 2014; Santoro et al. 2016): it maps each example's
+    /// features to the representation the controller core reads, together with the previous label and the previous
+    /// read vectors. The core (<see cref="ControllerType"/>, <see cref="ControllerHiddenSize"/>) then emits the memory
+    /// keys, addressing parameters, erase/add vectors and class scores. The meta-model is trained with the rest of the
+    /// controller by backpropagation through the whole episode, and is saved with the learner.
+    /// </para>
+    /// <para>
+    /// It must return one row of features per example (a Tensor, Matrix or Vector output). A model that implements
+    /// <see cref="IGradientComputable{T, TInput, TOutput}"/> gets its exact gradient; any other is trained with the
+    /// meta-learners' zeroth-order fallback.
     /// </para>
     /// </remarks>
     public IFullModel<T, TInput, TOutput> MetaModel { get; set; }
@@ -273,7 +277,7 @@ public class NTMOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOptions<
     /// <summary>
     /// Initializes a new instance of the NTMOptions class with the required meta-model.
     /// </summary>
-    /// <param name="metaModel">The meta-model the meta-learner contract requires; not used as the controller and not trained.</param>
+    /// <param name="metaModel">The controller's network over the examples, trained with the rest of the controller.</param>
     /// <exception cref="ArgumentNullException">Thrown when metaModel is null.</exception>
     public NTMOptions(IFullModel<T, TInput, TOutput> metaModel)
     {
