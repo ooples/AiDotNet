@@ -198,6 +198,56 @@ public partial class GraphAttentionPortfolio<T> : PortfolioOptimizerBase<T>
     }
 
     /// <summary>
+    /// Scores each asset from its own graph token (see <see cref="AssetTokens"/>).
+    /// </summary>
+    /// <remarks>
+    /// The default stack used to embed each time row of the window, so it scored the assets from the oldest row,
+    /// never built the asset graph, and did not permute its weights with the assets (#3004). Custom layers receive
+    /// the same <c>[assets, features]</c> tokens.
+    /// </remarks>
+    protected override Tensor<T> ForecastNative(Tensor<T> input, double[]? quantiles)
+        => ScoreAssetTokens(input, AssetTokens);
+
+    /// <summary>
+    /// The per-asset node features the network reads, <c>[assets, 2 x window]</c>, for a <c>[window, assets]</c>
+    /// return panel.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A node's features are its own return history (oldest to most recent, divided by the panel's root mean square
+    /// so the network sees a stable scale) followed by the mean history of its neighbourhood in the TMFG graph of
+    /// <see cref="BuildAdjacency"/> (self-loop included), as the paper's nodes carry their return series and
+    /// aggregate over the filtered graph. The network's attention then runs across the assets.
+    /// </para>
+    /// <para>
+    /// Every feature is computed per asset with the same rule, so the tokens permute with the assets. A panel of
+    /// fewer than 3 assets has no TMFG; each node is then its own only neighbour.
+    /// </para>
+    /// </remarks>
+    internal Tensor<T> AssetTokens(Tensor<T> window)
+    {
+        Guard.NotNull(window);
+        if (window.Rank != 2)
+            throw new ArgumentException($"Expected a [window, assets] return panel; got rank {window.Rank}.", nameof(window));
+        int assets = window.Shape[1];
+
+        var engine = AiDotNetEngine.Current;
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        var wide = window.Cast<double>();
+        double meanSquare = wide.Length > 0 ? engine.TensorSum(engine.TensorMultiply(wide, wide)) / wide.Length : 0.0;
+        double scale = meanSquare > 1e-24 && !double.IsInfinity(meanSquare) ? Math.Sqrt(meanSquare) : 1.0;
+        var own = engine.TensorTranspose(engine.TensorDivideScalar(wide, scale)).Contiguous();          // [assets, window]
+
+        var adjacency = assets >= 3
+            ? BuildAdjacency(window).Cast<double>()
+            : engine.TensorEye<double>(assets);
+        var degree = engine.TensorMax(engine.ReduceSum(adjacency, new[] { 1 }, true), 1.0);              // [assets, 1]
+        var neighbours = engine.TensorDivide(engine.TensorMatMul(adjacency, own), degree);              // [assets, window]
+
+        return engine.TensorConcatenate(new[] { own, neighbours.Contiguous() }, 1).Cast<T>();
+    }
+
+    /// <summary>
     /// Produces long-only, fully invested portfolio weights, sparse by construction.
     /// </summary>
     /// <param name="marketData">Daily returns, shaped <c>[steps, assets]</c>.</param>

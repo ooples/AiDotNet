@@ -162,6 +162,75 @@ public partial class SignatureInformedTransformer<T> : PortfolioOptimizerBase<T>
     }
 
     /// <summary>
+    /// Scores each asset from its own signature token (see <see cref="AssetTokens"/>).
+    /// </summary>
+    /// <remarks>
+    /// The default stack used to embed each time row of the window, so it scored the assets from the oldest row, a
+    /// shock to any price moved the weights by about 1e-13, the signatures and lead-lag areas never reached the
+    /// network, and permuting the assets did not permute the weights (#3004). Custom layers receive the same
+    /// <c>[assets, features]</c> tokens.
+    /// </remarks>
+    protected override Tensor<T> ForecastNative(Tensor<T> input, double[]? quantiles)
+        => ScoreAssetTokens(input, AssetTokens);
+
+    /// <summary>
+    /// The per-asset tokens the network reads, <c>[assets, features]</c>, for a <c>[lookback, assets]</c> price window.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Each asset's path is its prices relative to the window's first price, divided by the asset's mean absolute
+    /// price, with time in [0, 1] as a second channel (the time-augmented path of the paper). Its token is the
+    /// truncated signature of that path at <see cref="SignatureInformedTransformerOptions{T}.SignatureLevel"/>
+    /// (<see cref="PathSignatureTransform{T}.Signature"/>), the asset's mean signed area against every other asset
+    /// (its row of <see cref="PathSignatureTransform{T}.CrossSignedAreas"/>: positive when it tends to lead), and its
+    /// latest increment.
+    /// </para>
+    /// <para>
+    /// Every feature is computed per asset with the same rule, so the tokens permute with the assets.
+    /// </para>
+    /// </remarks>
+    internal Tensor<T> AssetTokens(Tensor<T> window)
+    {
+        Guard.NotNull(window);
+        if (window.Rank != 2)
+            throw new ArgumentException($"Expected a [lookback, assets] window; got rank {window.Rank}.", nameof(window));
+        int steps = window.Shape[0];
+        int assets = window.Shape[1];
+        if (steps < 2)
+            throw new ArgumentException("A window needs at least 2 steps to have increments.", nameof(window));
+
+        var engine = AiDotNetEngine.Current;
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        var wide = window.Cast<double>();
+        var scale = engine.TensorMax(engine.ReduceMean(engine.TensorAbs(wide), new[] { 0 }, true), 1e-12);   // [1, assets]
+        var path = engine.TensorDivide(engine.TensorSubtract(wide, engine.TensorNarrow(wide, 0, 0, 1)), scale);   // [steps, assets]
+
+        var clock = new double[steps];
+        for (int k = 0; k < steps; k++) clock[k] = (double)k / (steps - 1);
+        var time = new Tensor<double>(new[] { steps, 1 }, new Vector<double>(clock));
+
+        int signatureWidth = Signatures.FeatureCount(2);
+        var signatureRows = new Tensor<double>[assets];
+        for (int j = 0; j < assets; j++)
+        {
+            var assetPath = engine.TensorConcatenate(new[] { time, engine.TensorNarrow(path, 1, j, 1).Contiguous() }, 1);
+            var signature = Tensor<T>.FromVector(Signatures.Signature(assetPath.Cast<T>())).Cast<double>();
+            signatureRows[j] = engine.Reshape(signature, new[] { 1, signatureWidth });
+        }
+
+        var areas = Signatures.CrossSignedAreas(path.Cast<T>()).Cast<double>();                                   // [assets, assets]
+        var leadScore = engine.TensorDivideScalar(engine.ReduceSum(areas, new[] { 1 }, true), (double)Math.Max(1, assets - 1));
+        var latest = engine.TensorTranspose(engine.TensorSubtract(
+            engine.TensorNarrow(path, 0, steps - 1, 1), engine.TensorNarrow(path, 0, steps - 2, 1))).Contiguous(); // [assets, 1]
+
+        var tokens = engine.TensorConcatenate(new[]
+        {
+            engine.TensorConcatenate(signatureRows, 0), leadScore.Contiguous(), latest,
+        }, 1);
+        return tokens.Cast<T>();
+    }
+
+    /// <summary>
     /// Produces long-only, fully invested portfolio weights for a price window.
     /// </summary>
     /// <param name="marketData">Price history, shaped <c>[lookback, assets]</c>.</param>
