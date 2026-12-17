@@ -387,10 +387,11 @@ public partial class MusicGenModel<T> : AudioNeuralNetworkBase<T>, IAudioGenerat
             if (codes.Rank != 2 || codes.Shape[1] != k)
                 throw new ArgumentException($"MusicGen codes are [frames, {k}], got [{string.Join(", ", codes.Shape)}].", nameof(codes));
             var byCodebook = new int[k, codes.Shape[0]];
+            var codeValues = ConversionsHelper.ToDoubles<T>(codes.ToArray());
             for (int f = 0; f < codes.Shape[0]; f++)
                 for (int q = 0; q < k; q++)
                 {
-                    int code = (int)Math.Round(NumOps.ToDouble(codes[f, q]));
+                    int code = (int)Math.Round(codeValues[f * k + q]);
                     if (code < 0 || code >= n) throw new ArgumentOutOfRangeException(nameof(codes), $"Codes lie in [0, {n}).");
                     byCodebook[q, f] = code;
                 }

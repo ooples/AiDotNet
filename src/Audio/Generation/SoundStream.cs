@@ -129,9 +129,15 @@ public partial class SoundStream<T> : NeuralAudioCodecBase<T>
             _film!.Forward(new Tensor<T>(new[] { 1, 2 }));
         var weights = _film!.GetWeights();                                                      // [2, 2D]
         var bias = _film.GetBiases();
+        var weightValues = weights.AsWritableSpan();
+        int stride = weights.Shape[1];
+        T one = NumOps.One, zero = NumOps.Zero;
         for (int mode = 0; mode < 2; mode++)
-            for (int j = 0; j < 2 * dim; j++) weights[mode, j] = j < dim ? NumOps.One : NumOps.Zero;
-        for (int j = 0; j < bias.Length; j++) bias[j] = NumOps.Zero;
+        {
+            weightValues.Slice(mode * stride, dim).Fill(one);
+            weightValues.Slice(mode * stride + dim, dim).Fill(zero);
+        }
+        bias.AsWritableSpan().Fill(zero);
         Engine.InvalidatePersistentTensor(weights);
         Engine.InvalidatePersistentTensor(bias);
     }

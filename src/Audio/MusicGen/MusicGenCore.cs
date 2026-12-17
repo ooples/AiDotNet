@@ -140,15 +140,16 @@ internal sealed class MusicGenCore<T>
         var scores = _engine.BatchMatMul(q, _engine.TensorPermute(SplitHeads(keys), new[] { 0, 2, 1 }));       // [H, Lq, Lk]
         if (causal && lk > 1)
         {
-            var mask = new Tensor<T>(new[] { 1, lq, lk });
+            var maskValues = new T[lq * lk];
             var blocked = NumOps.FromDouble(-1e9);
             bool any = false;
             for (int i = 0; i < lq; i++)
                 for (int j = queryOffset + i + 1; j < lk; j++)
                 {
-                    mask[0, i, j] = blocked;
+                    maskValues[i * lk + j] = blocked;
                     any = true;
                 }
+            var mask = new Tensor<T>(maskValues, new[] { 1, lq, lk });
             if (any) scores = _engine.TensorAdd(scores, _engine.TensorTile(mask, new[] { heads, 1, 1 }));
         }
         var weights = Drop(_engine.Softmax(scores, axis: 2), training, random);
@@ -198,8 +199,9 @@ internal sealed class MusicGenCore<T>
         Tensor<T>? sum = null;
         for (int q = 0; q < Configuration.Codebooks; q++)
         {
-            var ids = new Tensor<T>(new[] { length });
-            for (int s = 0; s < length; s++) ids[s] = NumOps.FromDouble(sequence[q, from + s]);
+            var idValues = new double[length];
+            for (int s = 0; s < length; s++) idValues[s] = sequence[q, from + s];
+            var ids = new Tensor<T>(ConversionsHelper.FromDoubles<T>(idValues), new[] { length });
             var embedded = Embeddings[q].Forward(ids);                                                         // [L, D]
             sum = sum is null ? embedded : _engine.TensorAdd(sum, embedded);
         }
@@ -301,15 +303,19 @@ internal sealed class MusicGenCore<T>
             Tensor<T>? uncondLogits = unconditional is null || uncondCache is null
                 ? null
                 : Run(sequence, previous, length, unconditional, uncondCache, false, random, added);
+            var condValues = ConversionsHelper.ToDoubles<T>(condLogits.ToArray());
+            var uncondValues = uncondLogits is null ? null : ConversionsHelper.ToDoubles<T>(uncondLogits.ToArray());
+            int vocabulary = condLogits.Shape[2];
             for (int q = 0; q < k; q++)
             {
                 var logits = new double[c.CodebookSize];
+                int row = (q * condLogits.Shape[1] + length - 1) * vocabulary;
                 for (int v = 0; v < logits.Length; v++)
                 {
-                    double conditional = NumOps.ToDouble(condLogits[q, length - 1, v]);
-                    logits[v] = uncondLogits is null
+                    double conditional = condValues[row + v];
+                    logits[v] = uncondValues is null
                         ? conditional
-                        : NumOps.ToDouble(uncondLogits[q, length - 1, v]) + guidance * (conditional - NumOps.ToDouble(uncondLogits[q, length - 1, v]));
+                        : uncondValues[row + v] + guidance * (conditional - uncondValues[row + v]);
                 }
                 if (sequence[q, offset] == Unknown) sequence[q, offset] = choose(logits);
             }
