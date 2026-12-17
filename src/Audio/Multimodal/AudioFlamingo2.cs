@@ -91,10 +91,13 @@ public partial class AudioFlamingo2<T> : AudioNeuralNetworkBase<T>, IAudioLangua
 
     /// <summary>Creates the model without a text conditioner, so prompts are not encoded by a learned text model;
     /// see the overload taking <c>textConditioner</c>.</summary>
+    // The shipped optional-argument constructor is kept (binary compatibility) beside the wider required-argument one.
+#pragma warning disable RS0027
     public AudioFlamingo2(NeuralNetworkArchitecture<T> architecture, string modelPath, AudioFlamingo2Options? options = null)
         : this(architecture, modelPath, options, textConditioner: null)
     {
     }
+#pragma warning restore RS0027
 
     /// <summary>Creates an Audio Flamingo 2 model in ONNX inference mode.</summary>
     public AudioFlamingo2(NeuralNetworkArchitecture<T> architecture, string modelPath, AudioFlamingo2Options? options, IConditioningModule<T>? textConditioner)
@@ -114,10 +117,13 @@ public partial class AudioFlamingo2<T> : AudioNeuralNetworkBase<T>, IAudioLangua
 
     /// <summary>Creates the model without a text conditioner, so prompts are not encoded by a learned text model;
     /// see the overload taking <c>textConditioner</c>.</summary>
+    // The shipped optional-argument constructor is kept (binary compatibility) beside the wider required-argument one.
+#pragma warning disable RS0027
     public AudioFlamingo2(NeuralNetworkArchitecture<T> architecture, AudioFlamingo2Options? options = null, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
         : this(architecture, options, optimizer, textConditioner: null)
     {
     }
+#pragma warning restore RS0027
 
     /// <summary>Creates an Audio Flamingo 2 model in native training mode.</summary>
     public AudioFlamingo2(NeuralNetworkArchitecture<T> architecture, AudioFlamingo2Options? options, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer, IConditioningModule<T>? textConditioner)

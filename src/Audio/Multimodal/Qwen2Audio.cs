@@ -85,10 +85,13 @@ public partial class Qwen2Audio<T> : AudioNeuralNetworkBase<T>, IAudioLanguageMo
 
     /// <summary>Creates the model without a text conditioner, so prompts are not encoded by a learned text model;
     /// see the overload taking <c>textConditioner</c>.</summary>
+    // The shipped optional-argument constructor is kept (binary compatibility) beside the wider required-argument one.
+#pragma warning disable RS0027
     public Qwen2Audio(NeuralNetworkArchitecture<T> architecture, string modelPath, Qwen2AudioOptions? options = null)
         : this(architecture, modelPath, options, textConditioner: null)
     {
     }
+#pragma warning restore RS0027
 
     /// <summary>
     /// Creates a Qwen2-Audio model in ONNX inference mode.
@@ -110,10 +113,13 @@ public partial class Qwen2Audio<T> : AudioNeuralNetworkBase<T>, IAudioLanguageMo
 
     /// <summary>Creates the model without a text conditioner, so prompts are not encoded by a learned text model;
     /// see the overload taking <c>textConditioner</c>.</summary>
+    // The shipped optional-argument constructor is kept (binary compatibility) beside the wider required-argument one.
+#pragma warning disable RS0027
     public Qwen2Audio(NeuralNetworkArchitecture<T> architecture, Qwen2AudioOptions? options = null, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
         : this(architecture, options, optimizer, textConditioner: null)
     {
     }
+#pragma warning restore RS0027
 
     /// <summary>
     /// Creates a Qwen2-Audio model in native training mode.

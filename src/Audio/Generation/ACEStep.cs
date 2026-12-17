@@ -99,10 +99,13 @@ public partial class ACEStep<T> : AudioNeuralNetworkBase<T>, IAudioGenerator<T>
 
     /// <summary>Creates the model without a text conditioner, so prompts are not encoded by a learned text model;
     /// see the overload taking <c>textConditioner</c>.</summary>
+    // The shipped optional-argument constructor is kept (binary compatibility) beside the wider required-argument one.
+#pragma warning disable RS0027
     public ACEStep(NeuralNetworkArchitecture<T> architecture, string modelPath, ACEStepOptions? options = null)
         : this(architecture, modelPath, options, textConditioner: null)
     {
     }
+#pragma warning restore RS0027
 
     /// <summary>Creates an ACE-Step model in ONNX inference mode.</summary>
     public ACEStep(NeuralNetworkArchitecture<T> architecture, string modelPath, ACEStepOptions? options, IConditioningModule<T>? textConditioner)
@@ -121,10 +124,13 @@ public partial class ACEStep<T> : AudioNeuralNetworkBase<T>, IAudioGenerator<T>
 
     /// <summary>Creates the model without a text conditioner, so prompts are not encoded by a learned text model;
     /// see the overload taking <c>textConditioner</c>.</summary>
+    // The shipped optional-argument constructor is kept (binary compatibility) beside the wider required-argument one.
+#pragma warning disable RS0027
     public ACEStep(NeuralNetworkArchitecture<T> architecture, ACEStepOptions? options = null, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
         : this(architecture, options, optimizer, textConditioner: null)
     {
     }
+#pragma warning restore RS0027
 
     /// <summary>Creates an ACE-Step model in native training mode.</summary>
     public ACEStep(NeuralNetworkArchitecture<T> architecture, ACEStepOptions? options, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer, IConditioningModule<T>? textConditioner)

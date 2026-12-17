@@ -87,10 +87,13 @@ public partial class SALMONN<T> : AudioNeuralNetworkBase<T>, IAudioLanguageModel
 
     /// <summary>Creates the model without a text conditioner, so prompts are not encoded by a learned text model;
     /// see the overload taking <c>textConditioner</c>.</summary>
+    // The shipped optional-argument constructor is kept (binary compatibility) beside the wider required-argument one.
+#pragma warning disable RS0027
     public SALMONN(NeuralNetworkArchitecture<T> architecture, string modelPath, SALMONNOptions? options = null)
         : this(architecture, modelPath, options, textConditioner: null)
     {
     }
+#pragma warning restore RS0027
 
     /// <summary>
     /// Creates a SALMONN model in ONNX inference mode.
@@ -120,10 +123,13 @@ public partial class SALMONN<T> : AudioNeuralNetworkBase<T>, IAudioLanguageModel
     // the paper never uses. The head emits raw logits, so use the fused log-softmax/NLL form.
     /// <summary>Creates the model without a text conditioner, so prompts are not encoded by a learned text model;
     /// see the overload taking <c>textConditioner</c>.</summary>
+    // The shipped optional-argument constructor is kept (binary compatibility) beside the wider required-argument one.
+#pragma warning disable RS0027
     public SALMONN(NeuralNetworkArchitecture<T> architecture, SALMONNOptions? options = null, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
         : this(architecture, options, optimizer, textConditioner: null)
     {
     }
+#pragma warning restore RS0027
 
     public SALMONN(NeuralNetworkArchitecture<T> architecture, SALMONNOptions? options, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer, IConditioningModule<T>? textConditioner)
         : base(architecture, new AiDotNet.LossFunctions.CrossEntropyWithLogitsLoss<T>())
