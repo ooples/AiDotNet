@@ -43,9 +43,11 @@ namespace AiDotNet.ComputerVision.Segmentation.InstanceSegmentation;
 /// upsampled bilinearly and cropped to the box.
 /// </para>
 /// <para>
-/// <b>Training:</b> <c>Train</c> fits the prediction tensor to a target of the same shape with the configured loss.
-/// The paper's detection and mask losses (task-aligned assignment, DFL, CIoU and per-instance mask BCE) need box and
-/// mask targets and are not part of this class.
+/// <b>Training:</b> <see cref="TrainInstances"/> trains with ultralytics' YOLO26 loss (<c>E2ELoss</c> over
+/// <c>SegmentLoss26</c>): both heads, 0.8 times the one-to-many loss plus 0.2 times the one-to-one loss, each with
+/// task-aligned assignment that also scores the predicted masks, BCE classes, CIoU and L1 box losses, per-instance mask
+/// BCE over the prototypes and the <c>Proto26</c> semantic loss. <c>Train</c> fits the prediction tensor to a target of
+/// the same shape with the configured loss.
 /// </para>
 /// <para><b>Reference:</b> Ultralytics YOLO26 (2025), https://github.com/ultralytics/ultralytics.</para>
 /// </remarks>
@@ -189,6 +191,27 @@ public partial class YOLO26Seg<T> : Common.InstanceSegmentationBase<T>
         },
         ModelDataProvider = () => SerializeForMetadata()
     };
+
+    /// <summary>
+    /// One training step with the ultralytics segmentation loss (see the class remarks) on a batch of images and their
+    /// objects.
+    /// </summary>
+    /// <param name="input">Images <c>[B, C, H, W]</c> scaled to [0, 1], with sides that are multiples of 32.</param>
+    /// <param name="targets">Per image, its objects: class, normalized box and mask over the input (an empty list for
+    /// an image with none). Masks are reduced to a quarter of the image, as ultralytics trains them.</param>
+    public void TrainInstances(Tensor<T> input, IReadOnlyList<IReadOnlyList<InstanceSegmentationTrainingTarget<T>>> targets)
+    {
+        if (!_useNativeMode) throw new InvalidOperationException("Training is not supported in ONNX mode.");
+        var runtime = Runtime;
+        var batch = runtime.PrepareTargets(input, targets);
+        TrainWithCustomObjective(input, input, (images, _) => runtime.TrainingObjective(images, batch));
+    }
+
+    /// <summary>
+    /// The loss assigns targets on the host from each step's predictions, which a compiled training plan would replay
+    /// as constants, so this model trains eagerly.
+    /// </summary>
+    protected override bool SupportsFusedCompiledTraining => false;
 
     /// <inheritdoc/>
     public override InstanceSegmentationResult<T> DetectInstances(Tensor<T> image)

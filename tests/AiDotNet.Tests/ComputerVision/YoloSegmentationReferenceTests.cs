@@ -1,7 +1,10 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Text.RegularExpressions;
+using AiDotNet.ComputerVision.Detection;
 using AiDotNet.ComputerVision.Segmentation.InstanceSegmentation;
 using AiDotNet.Enums;
 using AiDotNet.ModelLoading;
@@ -13,11 +16,12 @@ namespace AiDotNet.Tests.ComputerVision;
 
 /// <summary>
 /// The YOLO instance segmenters against ultralytics 8.4 (tools/reference-data/yolo_seg_reference.py): each model is
-/// built from its ultralytics YAML (yolov8n-seg, yolov9c-seg, yolo11n-seg, yolo12n-seg, yolo26n-seg; four classes),
-/// every state-dict tensor is filled from the same formula on both sides (a 32-bit hash of the tensor's name and
-/// index, scaled by its role), and the float64 forward pass on a 64x64 image must reproduce the Segment head's
-/// decoded predictions <c>[1, 40, 84]</c> and prototypes <c>[1, 32, 16, 16]</c>. The parameter count is that of the
-/// ultralytics inference network.
+/// built from its ultralytics YAML (yolov8n-seg, yolov9c-seg, yolov9e-seg, yolo11n-seg, yolo12n-seg, yolo26n-seg; four
+/// classes), every state-dict tensor is filled from the same formula on both sides (a 32-bit hash of the tensor's name
+/// and index, scaled by its role), and the float64 forward pass on a 64x64 image must reproduce the Segment head's
+/// decoded predictions <c>[1, 40, 84]</c> and prototypes <c>[1, 32, 16, 16]</c>, and the parameter count the ultralytics
+/// model's (DFL's fixed integral excluded). The training loss on a fixed two-image batch must equal the model's
+/// ultralytics criterion (<c>v8SegmentationLoss</c>; <c>E2ELoss</c> over <c>SegmentLoss26</c> for YOLO26), total and items.
 /// </summary>
 public class YoloSegmentationReferenceTests
 {
@@ -57,8 +61,14 @@ public class YoloSegmentationReferenceTests
         return x / 2147483648.0 - 1.0;
     }
 
-    private static double[] Weights(string name, int[] shape, double gain)
+    // The loss fixture's box- and class-branch output biases (2.0 and -4.0 plus the hash term), as the generator's
+    // head_output_bias.
+    private static readonly Regex BoxOutputBias = new(@"\.(one2one_)?cv2\.\d\.2\.bias$", RegexOptions.CultureInvariant);
+    private static readonly Regex ClassOutputBias = new(@"\.(one2one_)?cv3\.\d\.2\.bias$", RegexOptions.CultureInvariant);
+
+    private static double[] Weights(string name, int[] shape, double gain, bool loss = false)
     {
+        double? offset = !loss ? null : BoxOutputBias.IsMatch(name) ? 2.0 : ClassOutputBias.IsMatch(name) ? -4.0 : null;
         int count = shape.Aggregate(1, (a, b) => a * b);
         int fanIn = shape.Length > 1 ? shape.Skip(1).Aggregate(1, (a, b) => a * b) : 1;
         uint hash = NameHash(name);
@@ -66,7 +76,8 @@ public class YoloSegmentationReferenceTests
         for (int j = 0; j < count; j++)
         {
             double u = Uniform(hash, j);
-            values[j] = name.EndsWith("running_var", StringComparison.Ordinal) ? 0.75 + 0.5 * u * u
+            values[j] = offset.HasValue ? offset.Value + 0.1 * u
+                : name.EndsWith("running_var", StringComparison.Ordinal) ? 0.75 + 0.5 * u * u
                 : name.EndsWith("running_mean", StringComparison.Ordinal) ? 0.1 * u
                 : name.EndsWith("bn.weight", StringComparison.Ordinal) ? 1.0 + 0.2 * u
                 : name.EndsWith("gamma", StringComparison.Ordinal) ? 0.5 + 0.1 * u
@@ -83,17 +94,40 @@ public class YoloSegmentationReferenceTests
         return image;
     }
 
+    // The loss batch: the image and its mirror (torch.flip(-1)).
+    private static Tensor<double> LossImages(int size)
+    {
+        var one = Image(size);
+        var batch = new Tensor<double>(new[] { 2, 3, size, size });
+        int plane = size * size;
+        for (int c = 0; c < 3; c++)
+            for (int y = 0; y < size; y++)
+                for (int x = 0; x < size; x++)
+                {
+                    double v = one[c * plane + y * size + x];
+                    batch[c * plane + y * size + x] = v;
+                    batch[3 * plane + c * plane + y * size + (size - 1 - x)] = v;
+                }
+        return batch;
+    }
+
     private static NeuralNetworkArchitecture<double> Architecture(int size, int classes) =>
         new(InputType.ThreeDimensional, NeuralNetworkTaskType.MultiClassClassification, NetworkComplexity.Deep,
             inputSize: 0, inputHeight: size, inputWidth: size, inputDepth: 3, outputSize: classes);
 
-    // Default options (the paper's default scale: n, or c for YOLOv9) with the fixture's class count.
+    // Default options (the paper's default scale: n, or c for YOLOv9; YOLOv9SegE is the e scale) with the fixture's
+    // class count.
     private static (Func<Tensor<double>, Tensor<double>> Predict, YoloSegmentationNetwork<double> Network, long Parameters,
         Action<TorchTensorSource> Load, Func<Tensor<double>, InstanceSegmentationResult<double>> Detect) Build(string model, int size, int classes)
     {
         var arch = Architecture(size, classes);
         switch (model)
         {
+            case "YOLOv9SegE":
+            {
+                var m = new YOLOv9Seg<double>(arch, options: new YOLOv9SegOptions { NumClasses = classes, ModelSize = YOLOv9SegModelSize.E });
+                return (m.Predict, m.Network, m.ParameterCount, m.LoadTorchWeights, m.DetectInstances);
+            }
             case "YOLOv8Seg":
             {
                 var m = new YOLOv8Seg<double>(arch, options: new YOLOv8SegOptions { NumClasses = classes });
@@ -150,6 +184,7 @@ public class YoloSegmentationReferenceTests
     [InlineData("YOLO11Seg")]
     [InlineData("YOLOv12Seg")]
     [InlineData("YOLO26Seg")]
+    [InlineData("YOLOv9SegE")]
     public void Forward_WithUltralyticsWeights_MatchesTheSegmentHead(string model)
     {
         var expected = Model(model);
@@ -172,6 +207,86 @@ public class YoloSegmentationReferenceTests
         AssertSampled(expected, "prototypes", prototypes, Data.Value.GetProperty("prototype_stride").GetInt32(), $"{model} prototypes");
         AssertSum(expected.GetProperty("prototype_sum").GetDouble(), prototypes, false, $"{model} prototype sum");
         AssertSum(expected.GetProperty("prototype_abs_sum").GetDouble(), prototypes, true, $"{model} prototype |sum|");
+    }
+
+    [Theory]
+    [InlineData("YOLOv8Seg")]
+    [InlineData("YOLOv9Seg")]
+    [InlineData("YOLO11Seg")]
+    [InlineData("YOLOv12Seg")]
+    [InlineData("YOLO26Seg")]
+    public void Loss_OnAFixedBatch_MatchesTheUltralyticsCriterion(string model)
+    {
+        var expected = Model(model);
+        int size = Data.Value.GetProperty("size").GetInt32(), classes = Data.Value.GetProperty("num_classes").GetInt32();
+        double gain = expected.GetProperty("gain").GetDouble();
+        var built = Build(model, size, classes);
+        built.Load(TorchTensorSource.From((name, shape) => Weights(name, shape, gain, loss: true)));
+
+        var batch = Data.Value.GetProperty("loss_batch");
+        int maskSize = batch.GetProperty("mask_size").GetInt32();
+        var targets = new YoloSegmentationTargets(size, size, maskSize, maskSize,
+            batch.GetProperty("classes").EnumerateArray().Select(c => c.EnumerateArray().Select(v => v.GetInt32()).ToArray()).ToArray(),
+            batch.GetProperty("boxes").EnumerateArray().Select(Values).ToArray(),
+            batch.GetProperty("masks").EnumerateArray().Select(m => m.EnumerateArray().Select(v => v.GetInt32()).ToArray()).ToArray());
+
+        // The reference runs the network in evaluation mode (running batch-norm statistics); so does this.
+        var network = built.Network;
+        var outputs = network.ForwardTraining(LossImages(size));
+        var loss = new YoloSegmentationLoss<double>(classes, network.Head.RegMax, network.Head.EndToEnd)
+            .Compute(outputs, targets, out var items);
+
+        double expectedLoss = expected.GetProperty("loss").GetDouble();
+        Assert.True(Math.Abs(expectedLoss - loss[0]) <= 1e-9 * Math.Abs(expectedLoss),
+            $"{model} loss: ultralytics {expectedLoss:R}, AiDotNet {loss[0]:R}.");
+        var expectedItems = Values(expected.GetProperty("loss_items"));
+        string[] names = { "box", "seg", "cls", "dfl", "sem" };
+        for (int i = 0; i < expectedItems.Length; i++)
+            Assert.True(Math.Abs(expectedItems[i] - items[i]) <= 1e-9 * Math.Max(1.0, Math.Abs(expectedItems[i])),
+                $"{model} {names[i]} loss: ultralytics {expectedItems[i]:R}, AiDotNet {items[i]:R}.");
+    }
+
+    [Fact]
+    public void TrainInstances_TakesAStepThatLowersTheLoss()
+    {
+        int size = 64, classes = 4;
+        var model = new YOLOv8Seg<double>(Architecture(size, classes), options: new YOLOv8SegOptions { NumClasses = classes });
+        var images = LossImages(size);
+        IReadOnlyList<IReadOnlyList<InstanceSegmentationTrainingTarget<double>>> targets = new[]
+        {
+            new[] { Circle(1, 22, 26, 14, size), Circle(3, 44, 38, 12, size) },
+            new[] { Circle(0, 30, 22, 14, size) },
+        };
+        var batch = YoloSegmentationTargets.FromInstances<double>(targets, size, size, classes);
+        Assert.Equal(new[] { 16, 16 }, new[] { batch.MaskHeight, batch.MaskWidth });
+
+        // Scored in training mode (batch statistics), the mode the steps train in.
+        double Evaluate()
+        {
+            model.SetTrainingMode(true);
+            var outputs = model.Network.ForwardTraining(images);
+            return new YoloSegmentationLoss<double>(classes, 16, false).Compute(outputs, batch, out _)[0];
+        }
+
+        double before = Evaluate();
+        for (int step = 0; step < 3; step++) model.TrainInstances(images, targets);
+        double after = Evaluate();
+        Assert.True(double.IsFinite(after), "The loss is not finite after training.");
+        Assert.True(after < before, $"Three steps did not lower the loss: {before:R} -> {after:R}.");
+    }
+
+    // A disc of the given class, centre and radius (pixels), with its normalized box.
+    private static InstanceSegmentationTrainingTarget<double> Circle(int classId, double cx, double cy, double radius, int size)
+    {
+        var mask = new Tensor<double>(new[] { size, size });
+        for (int y = 0; y < size; y++)
+            for (int x = 0; x < size; x++)
+            {
+                double dx = x + 0.5 - cx, dy = y + 0.5 - cy;
+                if (dx * dx + dy * dy <= radius * radius) mask[y * size + x] = 1;
+            }
+        var box = new DetectionTrainingTarget<double>(classId, cx / size, cy / size, 2 * radius / size, 2 * radius / size);
+        return new InstanceSegmentationTrainingTarget<double>(box, mask);
     }
 
     [Fact]

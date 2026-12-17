@@ -25,7 +25,8 @@ namespace AiDotNet.ComputerVision.Segmentation.InstanceSegmentation;
 /// centre-size (<c>xywh</c>) or, for the end-to-end YOLO26 head, corners (<c>xyxy</c>), in input pixels; then the
 /// sigmoid class scores; then the raw mask coefficients. YOLO26 is end-to-end: its inference branches are the
 /// one-to-one copies (<c>one2one_cv2/cv3/cv4</c>) and <c>reg_max</c> is 1. Its one-to-many branches and the
-/// <c>Proto26</c> semantic head are training-only auxiliaries and are not built here.</para>
+/// <c>Proto26</c> semantic head (<c>semseg</c>) are training-only auxiliaries: <see cref="ForwardTraining"/> runs them,
+/// inference does not.</para>
 /// </remarks>
 internal sealed class YoloSegmentHead<T>
 {
@@ -35,9 +36,16 @@ internal sealed class YoloSegmentHead<T>
     private readonly int _numMasks;
     private readonly int _regMax;
     private readonly bool _endToEnd;
+    // One-to-many branches (cv2, cv3, cv4): the inference head, except for YOLO26 where they only train.
     private readonly List<LayerBase<T>[]> _box = new();
     private readonly List<LayerBase<T>[]> _cls = new();
     private readonly List<LayerBase<T>[]> _mask = new();
+    // YOLO26's one-to-one branches (one2one_cv2/cv3/cv4): its inference head.
+    private readonly List<LayerBase<T>[]> _box1 = new();
+    private readonly List<LayerBase<T>[]> _cls1 = new();
+    private readonly List<LayerBase<T>[]> _mask1 = new();
+    // Proto26.semseg: Conv(ch0, c_, 3), Conv(c_, c_, 3), Conv2d(c_, nc, 1) on the fused P3 map; training only.
+    private readonly LayerBase<T>[] _semantic = Array.Empty<LayerBase<T>>();
     private readonly List<YoloConv<T>> _protoRefine = new();
     private readonly YoloConv<T>? _protoFuse;
     private readonly YoloConv<T> _protoCv1;
@@ -74,32 +82,40 @@ internal sealed class YoloSegmentHead<T>
         ConvolutionalLayer<T> Output(int channels) => new(channels, 1, 1, 0, linear, initializationStrategy: null,
             nonlinearityForInit: null, groups: 1, biasMode: BiasMode.Always);
 
-        foreach (int x in levelChannels)
+        void AddBranches(List<LayerBase<T>[]> box, List<LayerBase<T>[]> cls, List<LayerBase<T>[]> mask)
         {
-            _box.Add(new LayerBase<T>[] { new YoloConv<T>(c2, 3), new YoloConv<T>(c2, 3), Output(4 * regMax) });
-            _cls.Add(legacyClassBranch
-                ? new LayerBase<T>[] { new YoloConv<T>(c3, 3), new YoloConv<T>(c3, 3), Output(numClasses) }
-                : new LayerBase<T>[]
-                {
-                    new YoloConv<T>(x, 3, groups: x), new YoloConv<T>(c3, 1),
-                    new YoloConv<T>(c3, 3, groups: c3), new YoloConv<T>(c3, 1), Output(numClasses),
-                });
-            _mask.Add(new LayerBase<T>[] { new YoloConv<T>(c4, 3), new YoloConv<T>(c4, 3), Output(numMasks) });
+            foreach (int x in levelChannels)
+            {
+                box.Add(new LayerBase<T>[] { new YoloConv<T>(c2, 3), new YoloConv<T>(c2, 3), Output(4 * regMax) });
+                cls.Add(legacyClassBranch
+                    ? new LayerBase<T>[] { new YoloConv<T>(c3, 3), new YoloConv<T>(c3, 3), Output(numClasses) }
+                    : new LayerBase<T>[]
+                    {
+                        new YoloConv<T>(x, 3, groups: x), new YoloConv<T>(c3, 1),
+                        new YoloConv<T>(c3, 3, groups: c3), new YoloConv<T>(c3, 1), Output(numClasses),
+                    });
+                mask.Add(new LayerBase<T>[] { new YoloConv<T>(c4, 3), new YoloConv<T>(c4, 3), Output(numMasks) });
+            }
+            for (int level = 0; level < levelChannels.Length; level++)
+            {
+                layers.AddRange(box[level]);
+                layers.AddRange(cls[level]);
+                layers.AddRange(mask[level]);
+            }
         }
-        for (int level = 0; level < levelChannels.Length; level++)
-        {
-            layers.AddRange(_box[level]);
-            layers.AddRange(_cls[level]);
-            layers.AddRange(_mask[level]);
-        }
+
+        AddBranches(_box, _cls, _mask);
+        if (endToEnd) AddBranches(_box1, _cls1, _mask1);
 
         if (endToEnd)
         {
             // Proto26: 1x1 refinements of P4 and P5 to P3's width, upsampled and summed into P3, then a 3x3 fusion.
             for (int level = 1; level < levelChannels.Length; level++) _protoRefine.Add(new YoloConv<T>(ch0, 1));
             _protoFuse = new YoloConv<T>(prototypeWidth, 3);
+            _semantic = new LayerBase<T>[] { new YoloConv<T>(prototypeWidth, 3), new YoloConv<T>(prototypeWidth, 3), Output(numClasses) };
             layers.AddRange(_protoRefine);
             layers.Add(_protoFuse);
+            layers.AddRange(_semantic);
         }
         _protoCv1 = new YoloConv<T>(prototypeWidth, 3);
         _protoUpsample = new DeconvolutionalLayer<T>(prototypeWidth, 2, 2, 0, new IdentityActivation<T>());
@@ -114,11 +130,52 @@ internal sealed class YoloSegmentHead<T>
     /// <summary>Channels of the decoded output: four box values, the class scores and the mask coefficients.</summary>
     internal int OutputChannels => 4 + _numClasses + _numMasks;
 
+    /// <summary>Classes (<c>nc</c>).</summary>
+    internal int NumClasses => _numClasses;
+
+    /// <summary>Mask coefficients per anchor (<c>nm</c>).</summary>
+    internal int NumMasks => _numMasks;
+
+    /// <summary>Distribution bins per box side (<c>reg_max</c>).</summary>
+    internal int RegMax => _regMax;
+
+    /// <summary>True for YOLO26's end-to-end head (one-to-one inference branches, <c>Proto26</c>).</summary>
+    internal bool EndToEnd => _endToEnd;
+
+    /// <summary>The strides of P3, P4 and P5.</summary>
+    internal static IReadOnlyList<int> Strides => LevelStrides;
+
     /// <summary>Runs the head on <c>[P3, P4, P5]</c>; returns the decoded predictions and the prototypes.</summary>
     internal (Tensor<T> Predictions, Tensor<T> Prototypes) Forward(IReadOnlyList<Tensor<T>> features)
     {
+        var raw = ForwardBranches(features, _endToEnd);
+        var engine = AiDotNetEngine.Current;
+        int batch = features[0].Shape[0];
+        var distances = Integral(raw.Boxes, batch);
+        var decoded = DecodeBoxes(distances, features, batch);
+        var predictions = engine.TensorConcatenate(new[]
+        {
+            decoded,
+            engine.TensorSigmoid(raw.Scores),
+            raw.Coefficients,
+        }, axis: 1);
+        return (predictions, Prototypes(features).Prototypes);
+    }
+
+    /// <summary>
+    /// The raw outputs ultralytics' <c>Segment.forward_head</c> returns for one set of branches, concatenated over the
+    /// levels: box distribution logits <c>[B, 4 · reg_max, A]</c>, class logits <c>[B, nc, A]</c> and mask
+    /// coefficients <c>[B, nm, A]</c>.
+    /// </summary>
+    /// <param name="features">The neck's P3, P4 and P5 maps.</param>
+    /// <param name="oneToOne">True for YOLO26's one-to-one branches, false for the one-to-many ones.</param>
+    internal YoloSegmentationRawOutputs<T> ForwardBranches(IReadOnlyList<Tensor<T>> features, bool oneToOne)
+    {
         if (features is null || features.Count != LevelStrides.Length)
             throw new ArgumentException("The head reads exactly the P3, P4 and P5 maps.", nameof(features));
+        if (oneToOne && !_endToEnd)
+            throw new InvalidOperationException("Only the end-to-end (YOLO26) head has one-to-one branches.");
+        var (boxBranch, clsBranch, maskBranch) = oneToOne ? (_box1, _cls1, _mask1) : (_box, _cls, _mask);
         var engine = AiDotNetEngine.Current;
         int batch = features[0].Shape[0];
         var boxes = new Tensor<T>[features.Count];
@@ -127,20 +184,22 @@ internal sealed class YoloSegmentHead<T>
         for (int level = 0; level < features.Count; level++)
         {
             int cells = features[level].Shape[2] * features[level].Shape[3];
-            boxes[level] = engine.Reshape(Run(_box[level], features[level]), new[] { batch, 4 * _regMax, cells });
-            scores[level] = engine.Reshape(Run(_cls[level], features[level]), new[] { batch, _numClasses, cells });
-            coefficients[level] = engine.Reshape(Run(_mask[level], features[level]), new[] { batch, _numMasks, cells });
+            boxes[level] = engine.Reshape(Run(boxBranch[level], features[level]), new[] { batch, 4 * _regMax, cells });
+            scores[level] = engine.Reshape(Run(clsBranch[level], features[level]), new[] { batch, _numClasses, cells });
+            coefficients[level] = engine.Reshape(Run(maskBranch[level], features[level]), new[] { batch, _numMasks, cells });
         }
-        var distances = Integral(engine.TensorConcatenate(boxes, axis: 2), batch);
-        var decoded = DecodeBoxes(distances, features, batch);
-        var predictions = engine.TensorConcatenate(new[]
-        {
-            decoded,
-            engine.TensorSigmoid(engine.TensorConcatenate(scores, axis: 2)),
-            engine.TensorConcatenate(coefficients, axis: 2),
-        }, axis: 1);
-        return (predictions, Prototypes(features));
+        return new YoloSegmentationRawOutputs<T>(
+            engine.TensorConcatenate(boxes, axis: 2),
+            engine.TensorConcatenate(scores, axis: 2),
+            engine.TensorConcatenate(coefficients, axis: 2));
     }
+
+    /// <summary>
+    /// The prototypes <c>[B, nm, H/4, W/4]</c> and, for YOLO26 when <paramref name="semantic"/> is set, the
+    /// <c>Proto26</c> semantic logits <c>[B, nc, H/8, W/8]</c> (null otherwise).
+    /// </summary>
+    internal (Tensor<T> Prototypes, Tensor<T>? Semantic) ForwardPrototypes(IReadOnlyList<Tensor<T>> features, bool semantic)
+        => Prototypes(features, semantic);
 
     private static Tensor<T> Run(LayerBase<T>[] branch, Tensor<T> x)
     {
@@ -204,17 +263,19 @@ internal sealed class YoloSegmentHead<T>
         return typed;
     }
 
-    private Tensor<T> Prototypes(IReadOnlyList<Tensor<T>> features)
+    private (Tensor<T> Prototypes, Tensor<T>? Semantic) Prototypes(IReadOnlyList<Tensor<T>> features, bool semantic = false)
     {
         var x = features[0];
+        Tensor<T>? semanticLogits = null;
         if (_protoFuse is not null)
         {
             var engine = AiDotNetEngine.Current;
             for (int i = 0; i < _protoRefine.Count; i++)
                 x = engine.TensorAdd(x, CvTensorOps<T>.ResizeNearest(_protoRefine[i].Forward(features[i + 1]), x.Shape[2], x.Shape[3]));
+            if (semantic) semanticLogits = Run(_semantic, x);
             x = _protoFuse.Forward(x);
         }
-        return _protoCv3.Forward(_protoCv2.Forward(_protoUpsample.Forward(_protoCv1.Forward(x))));
+        return (_protoCv3.Forward(_protoCv2.Forward(_protoUpsample.Forward(_protoCv1.Forward(x)))), semanticLogits);
     }
 
     /// <summary>
@@ -225,10 +286,32 @@ internal sealed class YoloSegmentHead<T>
     {
         for (int level = 0; level < LevelStrides.Length; level++)
         {
-            Fill(((ConvolutionalLayer<T>)_box[level][^1]).GetBiases(), 2.0);
             double cells = 640.0 / LevelStrides[level];
-            Fill(((ConvolutionalLayer<T>)_cls[level][^1]).GetBiases(), Math.Log(5.0 / _numClasses / (cells * cells)));
+            double classBias = Math.Log(5.0 / _numClasses / (cells * cells));
+            Fill(((ConvolutionalLayer<T>)_box[level][^1]).GetBiases(), 2.0);
+            Fill(((ConvolutionalLayer<T>)_cls[level][^1]).GetBiases(), classBias);
+            if (!_endToEnd) continue;
+            Fill(((ConvolutionalLayer<T>)_box1[level][^1]).GetBiases(), 2.0);
+            Fill(((ConvolutionalLayer<T>)_cls1[level][^1]).GetBiases(), classBias);
         }
+    }
+
+    /// <summary>
+    /// YOLO26 builds its one-to-one branches as <c>copy.deepcopy</c> of the one-to-many ones, so both start from the
+    /// same weights. Call once the layers are materialized.
+    /// </summary>
+    internal void CopyOneToManyIntoOneToOne()
+    {
+        if (!_endToEnd) return;
+        void Copy(List<LayerBase<T>[]> from, List<LayerBase<T>[]> to)
+        {
+            for (int level = 0; level < from.Count; level++)
+                for (int i = 0; i < from[level].Length; i++)
+                    to[level][i].SetParameters(from[level][i].GetParameters());
+        }
+        Copy(_box, _box1);
+        Copy(_cls, _cls1);
+        Copy(_mask, _mask1);
     }
 
     private void Fill(Tensor<T>? bias, double value)
@@ -243,16 +326,21 @@ internal sealed class YoloSegmentHead<T>
     /// </summary>
     internal void LoadTorchWeights(TorchTensorSource source, string prefix)
     {
-        string box = _endToEnd ? "one2one_cv2" : "cv2", cls = _endToEnd ? "one2one_cv3" : "cv3", mask = _endToEnd ? "one2one_cv4" : "cv4";
-        for (int level = 0; level < LevelStrides.Length; level++)
+        void LoadBranches(string tag, List<LayerBase<T>[]> box, List<LayerBase<T>[]> cls, List<LayerBase<T>[]> mask)
         {
-            LoadBranch(source, $"{prefix}.{box}.{level}", _box[level], new[] { ".0", ".1", ".2" });
-            LoadBranch(source, $"{prefix}.{cls}.{level}", _cls[level], _cls[level].Length == 3
-                ? new[] { ".0", ".1", ".2" }
-                : new[] { ".0.0", ".0.1", ".1.0", ".1.1", ".2" });
-            LoadBranch(source, $"{prefix}.{mask}.{level}", _mask[level], new[] { ".0", ".1", ".2" });
+            for (int level = 0; level < LevelStrides.Length; level++)
+            {
+                LoadBranch(source, $"{prefix}.{tag}cv2.{level}", box[level], new[] { ".0", ".1", ".2" });
+                LoadBranch(source, $"{prefix}.{tag}cv3.{level}", cls[level], cls[level].Length == 3
+                    ? new[] { ".0", ".1", ".2" }
+                    : new[] { ".0.0", ".0.1", ".1.0", ".1.1", ".2" });
+                LoadBranch(source, $"{prefix}.{tag}cv4.{level}", mask[level], new[] { ".0", ".1", ".2" });
+            }
         }
+        LoadBranches("", _box, _cls, _mask);
+        if (_endToEnd) LoadBranches("one2one_", _box1, _cls1, _mask1);
         string proto = prefix + ".proto";
+        if (_semantic.Length > 0) LoadBranch(source, proto + ".semseg", _semantic, new[] { ".0", ".1", ".2" });
         for (int i = 0; i < _protoRefine.Count; i++) _protoRefine[i].LoadTorchWeights(source, $"{proto}.feat_refine.{i}");
         _protoFuse?.LoadTorchWeights(source, proto + ".feat_fuse");
         _protoCv1.LoadTorchWeights(source, proto + ".cv1");
@@ -274,3 +362,9 @@ internal sealed class YoloSegmentHead<T>
         }
     }
 }
+
+/// <summary>One set of the head's raw outputs, as ultralytics' <c>forward_head</c> returns them.</summary>
+/// <param name="Boxes">Box distribution logits <c>[B, 4 · reg_max, A]</c> (distances in strides when reg_max is 1).</param>
+/// <param name="Scores">Class logits <c>[B, nc, A]</c>.</param>
+/// <param name="Coefficients">Mask coefficients <c>[B, nm, A]</c>.</param>
+internal sealed record YoloSegmentationRawOutputs<T>(Tensor<T> Boxes, Tensor<T> Scores, Tensor<T> Coefficients);

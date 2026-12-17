@@ -26,7 +26,33 @@ internal sealed class YoloSegmentationRuntime<T>
         Network = new YoloSegmentationNetwork<T>(family, size, numClasses, layers);
         Network.Materialize(inputChannels);
         NumClasses = numClasses;
+        Loss = new YoloSegmentationLoss<T>(numClasses, Network.Head.RegMax, Network.Head.EndToEnd);
     }
+
+    /// <summary>The ultralytics training loss of this model's generation.</summary>
+    internal YoloSegmentationLoss<T> Loss { get; }
+
+    /// <summary>
+    /// Checks a training batch and converts its objects to the loss's layout. The images must be <c>[B, C, H, W]</c>
+    /// with sides that are multiples of 32 (ultralytics trains at such sizes; no letterbox is applied here).
+    /// </summary>
+    internal YoloSegmentationTargets PrepareTargets(Tensor<T> input,
+        IReadOnlyList<IReadOnlyList<InstanceSegmentationTrainingTarget<T>>> targets)
+    {
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        if (targets is null) throw new ArgumentNullException(nameof(targets));
+        if (input.Rank != 4 || input.Shape[0] <= 0)
+            throw new ArgumentException("Training takes an image batch [B, C, H, W].", nameof(input));
+        if (input.Shape[2] % 32 != 0 || input.Shape[3] % 32 != 0)
+            throw new ArgumentException($"Training images need sides that are multiples of 32; got {input.Shape[2]}x{input.Shape[3]}.", nameof(input));
+        if (targets.Count != input.Shape[0])
+            throw new ArgumentException($"The batch has {input.Shape[0]} images but {targets.Count} target lists.", nameof(targets));
+        return YoloSegmentationTargets.FromInstances(targets, input.Shape[2], input.Shape[3], NumClasses);
+    }
+
+    /// <summary>The training objective: the network's training forward scored by <see cref="Loss"/>.</summary>
+    internal Tensor<T> TrainingObjective(Tensor<T> input, YoloSegmentationTargets targets)
+        => Loss.Compute(Network.ForwardTraining(input), targets, out _);
 
     internal YoloSegmentationNetwork<T> Network { get; }
 

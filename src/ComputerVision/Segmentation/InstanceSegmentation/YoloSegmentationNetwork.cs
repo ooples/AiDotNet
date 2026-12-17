@@ -188,8 +188,33 @@ internal sealed class YoloSegmentationNetwork<T>
     /// <summary>True when boxes are corners (<c>xyxy</c>, YOLO26) rather than centre and size.</summary>
     internal bool CornerBoxes => Family == YoloSegmentationFamily.V26;
 
+    /// <summary>The segmentation head.</summary>
+    internal YoloSegmentHead<T> Head => _head;
+
     /// <summary>Runs the network; returns <c>[B, 4 + nc + 32, A]</c> predictions and <c>[B, 32, H/4, W/4]</c> prototypes.</summary>
-    internal (Tensor<T> Predictions, Tensor<T> Prototypes) Forward(Tensor<T> input)
+    internal (Tensor<T> Predictions, Tensor<T> Prototypes) Forward(Tensor<T> input) => _head.Forward(Neck(input));
+
+    /// <summary>
+    /// The training forward (ultralytics' head in training mode): the one-to-many raw outputs, the prototypes and, for
+    /// YOLO26, the one-to-one raw outputs over neck features cut from the graph (<c>x.detach()</c>, so the one-to-one
+    /// loss trains only its own branches) and the <c>Proto26</c> semantic logits. The layers' mode is the caller's.
+    /// </summary>
+    internal YoloSegmentationTrainingOutputs<T> ForwardTraining(Tensor<T> input)
+    {
+        var features = Neck(input);
+        var oneToMany = _head.ForwardBranches(features, oneToOne: false);
+        YoloSegmentationRawOutputs<T>? oneToOne = null;
+        if (_head.EndToEnd)
+        {
+            var engine = AiDotNetEngine.Current;
+            oneToOne = _head.ForwardBranches(features.Select(f => engine.StopGradient(f)).ToArray(), oneToOne: true);
+        }
+        var (prototypes, semantic) = _head.ForwardPrototypes(features, semantic: _head.EndToEnd);
+        var levels = features.Select(f => (f.Shape[2], f.Shape[3])).ToArray();
+        return new YoloSegmentationTrainingOutputs<T>(oneToMany, oneToOne, prototypes, semantic, levels);
+    }
+
+    private Tensor<T>[] Neck(Tensor<T> input)
     {
         if (input.Rank != 4)
             throw new ArgumentException($"The YOLO network takes a [B, C, H, W] batch; got rank {input.Rank}.", nameof(input));
@@ -218,7 +243,7 @@ internal sealed class YoloSegmentationNetwork<T>
         var out3 = _topDown3.Forward(engine.TensorConcatenate(new[] { UpTo(n4, p3), p3 }, axis: 1));
         var out4 = _bottomUp4.Forward(engine.TensorConcatenate(new[] { _down3.Forward(out3), n4 }, axis: 1));
         var out5 = _bottomUp5.Forward(engine.TensorConcatenate(new[] { _down4.Forward(out4), p5 }, axis: 1));
-        return _head.Forward(new[] { out3, out4, out5 });
+        return new[] { out3, out4, out5 };
     }
 
     private static Tensor<T> UpTo(Tensor<T> x, Tensor<T> target)
@@ -231,8 +256,11 @@ internal sealed class YoloSegmentationNetwork<T>
     internal void Materialize(int inputChannels)
     {
         foreach (var layer in _layers) layer.SetTrainingMode(false);
-        Forward(new Tensor<T>(new[] { 1, inputChannels, 32, 32 }));
+        // The training forward reaches every layer, the training-only YOLO26 branches included; in evaluation mode it
+        // leaves the batch-norm statistics alone.
+        ForwardTraining(new Tensor<T>(new[] { 1, inputChannels, 32, 32 }));
         _head.InitializeBiases();
+        _head.CopyOneToManyIntoOneToOne();
         foreach (var layer in _layers)
             if (layer is A2C2fBlock<T> a2) a2.InitializeResidualScale();
     }
@@ -290,3 +318,13 @@ internal sealed class YoloSegmentationNetwork<T>
         }
     }
 }
+
+/// <summary>What the training forward returns: the raw head outputs the ultralytics losses read.</summary>
+/// <param name="OneToMany">The one-to-many branches (the only ones before YOLO26).</param>
+/// <param name="OneToOne">YOLO26's one-to-one branches, over detached features; null otherwise.</param>
+/// <param name="Prototypes">The prototypes <c>[B, nm, H/4, W/4]</c>.</param>
+/// <param name="Semantic">YOLO26's semantic logits <c>[B, nc, H/8, W/8]</c>; null otherwise.</param>
+/// <param name="Levels">Height and width of the P3, P4 and P5 maps.</param>
+internal sealed record YoloSegmentationTrainingOutputs<T>(
+    YoloSegmentationRawOutputs<T> OneToMany, YoloSegmentationRawOutputs<T>? OneToOne, Tensor<T> Prototypes,
+    Tensor<T>? Semantic, (int Height, int Width)[] Levels);

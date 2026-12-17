@@ -110,7 +110,9 @@ internal sealed class YoloV9CompositeBackbone<T>
         var widths = config.StageWidths;
         Interfaces.IActivationFunction<T>? linear = null;
         Projections = sourceTaps.Select((_, i) => Enumerable.Range(0, i + 1)
-            .Select(j => new ConvolutionalLayer<T>(widths[fuseAfter[j]], 1, 1, 0, linear))
+            // CBLinear's nn.Conv2d has bias=True; stated, so the layer order around it cannot drop the bias.
+            .Select(j => new ConvolutionalLayer<T>(widths[fuseAfter[j]], 1, 1, 0, linear,
+                initializationStrategy: null, nonlinearityForInit: null, groups: 1, biasMode: BiasMode.Always))
             .ToList()).ToList();
     }
 
