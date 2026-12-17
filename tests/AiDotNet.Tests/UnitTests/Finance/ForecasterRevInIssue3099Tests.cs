@@ -180,4 +180,23 @@ public class ForecasterRevInIssue3099Tests
             Assert.Equal(stack == 0 ? 2 : 4, head.GetOutputShape()[^1]);
         }
     }
+
+    /// <summary>Issue #3099 item 8: a forecast does not grow RWKVForecaster's parameter layout (its recurrent state is runtime state).</summary>
+    [Fact]
+    public void RWKVForecaster_RestoresFromItsOwnParameters_AfterAForecast()
+    {
+        var model = new AiDotNet.Finance.Forecasting.StateSpace.RWKVForecaster<double>(Arch(), new RWKVForecastingOptions<double>
+        {
+            ContextLength = 16, ForecastHorizon = 2, ModelDimension = 8, NumHeads = 2, NumLayers = 1, DropoutRate = 0,
+            NumFeatures = 1, Seed = 3,
+        });
+        model.SetTrainingMode(false);
+        long before = model.ParameterCount;
+        var first = model.Predict(Window(S)).ToArray();
+        var parameters = model.GetParameters();
+        Assert.Equal(before, model.ParameterCount);
+        Assert.Equal(before, parameters.Length);
+        model.SetParameters(parameters);
+        Assert.Equal(first, model.Predict(Window(S)).ToArray());
+    }
 }
