@@ -20,9 +20,6 @@ public class VideoCheckpointNoiseProcessDefaultsTests
         new object[] { "HunyuanVideo15", (Func<DiffusionModelBase<float>>)(() => new HunyuanVideo15Model<float>()) },
         new object[] { "SkyReelsV1", (Func<DiffusionModelBase<float>>)(() => new SkyReelsV1Model<float>()) },
         new object[] { "LTXVideo", (Func<DiffusionModelBase<float>>)(() => new LTXVideoModel<float>()) },
-        new object[] { "Wan21", (Func<DiffusionModelBase<float>>)(() => new Wan21Model<float>()) },
-        new object[] { "WanVideo", (Func<DiffusionModelBase<float>>)(() => new WanVideoModel<float>()) },
-        new object[] { "Wan22", (Func<DiffusionModelBase<float>>)(() => new Wan22Model<float>()) },
         new object[] { "Mochi1", (Func<DiffusionModelBase<float>>)(() => new Mochi1Model<float>()) },
         new object[] { "Mochi1Preview", (Func<DiffusionModelBase<float>>)(() => new Mochi1PreviewModel<float>()) },
         new object[] { "OpenSora", (Func<DiffusionModelBase<float>>)(() => new OpenSoraModel<float>()) },
@@ -42,6 +39,24 @@ public class VideoCheckpointNoiseProcessDefaultsTests
         using var model = create();
         Assert.True(model.Scheduler is FlowMatchingScheduler<float>, name);
         Assert.Equal(DiffusionPredictionType.VPrediction, model.Scheduler.Config.PredictionType);
+    }
+
+    [Fact]
+    public void Wan_UsesUniPcOnTheShiftedFlowPath()
+    {
+        // Wan-AI/Wan2.1-T2V-1.3B / -14B and Wan2.2-T2V-A14B: UniPCMultistepScheduler, bh2, order 2, flow_prediction,
+        // use_flow_sigmas, flow_shift 3.0.
+        foreach (var create in new Func<DiffusionModelBase<float>>[]
+            { () => new Wan21Model<float>(), () => new WanVideoModel<float>(), () => new Wan22Model<float>() })
+        {
+            using var model = create();
+            var scheduler = Assert.IsType<UniPCMultistepScheduler<float>>(model.Scheduler);
+            Assert.Equal(DiffusionPredictionType.VPrediction, scheduler.Config.PredictionType);
+            var state = scheduler.GetState();
+            Assert.Equal(true, state["use_flow_sigmas"]);
+            Assert.Equal(3.0, state["flow_shift"]);
+            Assert.Equal(2, state["solver_order"]);
+        }
     }
 
     private static void AssertVp(DiffusionModelBase<float> model, BetaSchedule schedule, double betaStart, double betaEnd,

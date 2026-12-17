@@ -113,7 +113,9 @@ public partial class Wan21Model<T> : VideoDiffusionModelBase<T>
         int? seed = null)
         : base(
             options ?? CreateDefaultOptions(),
-            scheduler ?? new FlowMatchingScheduler<T>((options ?? CreateDefaultOptions()).CreateSchedulerConfig()),
+            // The checkpoint's sampler: UniPCMultistepScheduler, bh2, order 2, flow_prediction on flow sigmas, flow_shift 3.0.
+            scheduler ?? new UniPCMultistepScheduler<T>((options ?? CreateDefaultOptions()).CreateSchedulerConfig(),
+                solverOrder: 2, useFlowSigmas: true, flowShift: 3.0),
             defaultNumFrames,
             defaultFPS,
             architecture)
