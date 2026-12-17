@@ -9362,6 +9362,25 @@ public static partial class LayerHelper<T>
     }
 
     /// <summary>
+    /// Creates SlowFast's fast-to-slow lateral connections (Feichtenhofer et al. 2019, Sec. 3.4), one after each of
+    /// the first three fast stages.
+    /// </summary>
+    /// <param name="fastChannels">The fast pathway's stem width (beta * C); stage k has <c>fastChannels * 2^k</c>.</param>
+    /// <returns>Three convolutions, lateral k mapping fast stage k to <c>2 * fastChannels * 2^k</c> channels.</returns>
+    /// <remarks>
+    /// The paper's lateral is a time-strided convolution with <c>2 * beta * C</c> output channels whose result is
+    /// concatenated into the slow pathway. Both pathways here fold frames into channels at the stem, so time is
+    /// already reduced and the lateral is the channel-mapping part: a 1x1 convolution to <c>2 * beta * C</c>
+    /// channels at the shared spatial resolution, followed by ReLU.
+    /// </remarks>
+    public static IEnumerable<ILayer<T>> CreateSlowFastLateralLayers(int fastChannels = 8)
+    {
+        if (fastChannels <= 0) throw new ArgumentOutOfRangeException(nameof(fastChannels));
+        for (int stage = 0; stage < 3; stage++)
+            yield return new ConvolutionalLayer<T>(2 * fastChannels * (1 << stage), 1, 1, 0, new ReLUActivation<T>() as IActivationFunction<T>);
+    }
+
+    /// <summary>
     /// Creates the fusion and classification layers for SlowFast.
     /// </summary>
     /// <param name="slowChannels">Base channel count for slow pathway (default: 64).</param>

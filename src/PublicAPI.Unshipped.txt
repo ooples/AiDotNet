@@ -28493,3 +28493,9 @@ override AiDotNet.ComputerVision.Segmentation.PointCloud.Concerto<T>.GetProbabil
 override AiDotNet.ComputerVision.Segmentation.PointCloud.Concerto<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
 AiDotNet.Models.Options.ObjectDetectionOptions<T>.AgnosticNms.get -> bool
 AiDotNet.Models.Options.ObjectDetectionOptions<T>.AgnosticNms.set -> void
+AiDotNet.LossFunctions.ScaleAndShiftInvariantLoss<T>
+AiDotNet.LossFunctions.ScaleAndShiftInvariantLoss<T>.ScaleAndShiftInvariantLoss(double alpha = 0.5, int scales = 4) -> void
+override AiDotNet.LossFunctions.ScaleAndShiftInvariantLoss<T>.CalculateLoss(AiDotNet.Tensors.LinearAlgebra.Vector<T>! predicted, AiDotNet.Tensors.LinearAlgebra.Vector<T>! actual) -> T
+override AiDotNet.LossFunctions.ScaleAndShiftInvariantLoss<T>.ComputeTapeLoss(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! predicted, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+static AiDotNet.Helpers.LayerHelper<T>.CreateSlowFastLateralLayers(int fastChannels = 8) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+AiDotNet.Enums.LossType.ScaleAndShiftInvariantDepth = 36 -> AiDotNet.Enums.LossType
