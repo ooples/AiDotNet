@@ -175,6 +175,8 @@ public partial class PreLNTransformerBlock<T> : LayerBase<T>, IShapeContract
     /// <param name="attention">Pre-constructed self-attention sublayer.</param>
     /// <param name="ffnActivation">FFN activation function, or null for the default.</param>
     /// <param name="gated">Whether the FFN is gated (SwiGLU/GeGLU).</param>
+    // The shipped optional-argument constructor is kept (binary compatibility) beside the wider required-argument one.
+#pragma warning disable RS0027
     public PreLNTransformerBlock(
         int hiddenSize,
         int ffnDim,
@@ -184,6 +186,7 @@ public partial class PreLNTransformerBlock<T> : LayerBase<T>, IShapeContract
         : this(hiddenSize, ffnDim, attention, ffnActivation, gated, BiasMode.Auto)
     {
     }
+#pragma warning restore RS0027
 
     // RMSNormalizationLayer's own default: the epsilon every block used before checkpoints could set it.
     internal const double DefaultNormEpsilon = 1e-6;
