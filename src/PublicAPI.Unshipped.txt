@@ -28935,3 +28935,4 @@ AiDotNet.Diffusion.SuperResolution.UpscaleAVideoOptions<T>.UpscaleAVideoOptions(
 AiDotNet.Diffusion.SuperResolution.UpscaleAVideoOptions<T>.UpscaleAVideoOptions(AiDotNet.Diffusion.SuperResolution.UpscaleAVideoOptions<T>! other) -> void
 AiDotNet.Diffusion.SuperResolution.UpscaleAVideoOptions<T>.MaxNoiseLevel.get -> int
 AiDotNet.Diffusion.SuperResolution.UpscaleAVideoOptions<T>.MaxNoiseLevel.set -> void
+*REMOVED*override AiDotNet.Finance.Forecasting.Transformers.PatchTST<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
