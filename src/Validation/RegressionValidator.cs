@@ -69,14 +69,17 @@ public static class RegressionValidator
     public static void ValidateDataValues<T>(Matrix<T> x, Vector<T> y, string component = "", string operation = "")
     {
         var (resolvedComponent, resolvedOperation) = ValidationHelper<T>.ResolveCallerInfo(component, operation);
-        var numOps = MathHelper.GetNumericOperations<T>();
 
         // Check for NaN or infinity in x
+        // Both inputs are scanned on one double image each (row-major for the matrix).
+        var xValues = ConversionsHelper.ToDoubles<T>(x.AsSpan());
+        var yValues = ConversionsHelper.ToDoubles<T>(y.AsSpan());
         for (int i = 0; i < x.Rows; i++)
         {
             for (int j = 0; j < x.Columns; j++)
             {
-                if (numOps.IsNaN(x[i, j]) || numOps.IsInfinity(x[i, j]))
+                double value = xValues[(i * x.Columns) + j];
+                if (double.IsNaN(value) || double.IsInfinity(value))
                 {
                     throw new InvalidDataValueException(
                         $"Input matrix contains NaN or infinity at position ({i}, {j}).",
@@ -89,7 +92,7 @@ public static class RegressionValidator
         // Check for NaN or infinity in y
         for (int i = 0; i < y.Length; i++)
         {
-            if (numOps.IsNaN(y[i]) || numOps.IsInfinity(y[i]))
+            if (double.IsNaN(yValues[i]) || double.IsInfinity(yValues[i]))
             {
                 throw new InvalidDataValueException(
                     $"Target vector contains NaN or infinity at position {i}.",

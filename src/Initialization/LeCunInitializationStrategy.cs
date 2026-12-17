@@ -42,8 +42,10 @@ public class LeCunInitializationStrategy<T> : InitializationStrategyBase<T>
     {
         var stddev = Math.Sqrt(1.0 / inputSize);
         var span = weights.AsWritableSpan();
-        for (int i = 0; i < span.Length; i++)
-            span[i] = NumOps.FromDouble(SampleGaussian(0, stddev));
+        var draws = new double[span.Length];
+        for (int i = 0; i < draws.Length; i++)
+            draws[i] = SampleGaussian(0, stddev);
+        ConversionsHelper.FromDoubles<T>(draws, span);
     }
 
     /// <inheritdoc />

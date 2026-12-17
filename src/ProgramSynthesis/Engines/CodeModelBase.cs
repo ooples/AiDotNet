@@ -272,13 +272,13 @@ public abstract class CodeModelBase<T> : NeuralNetworkBase<T>, ICodeModel<T>
     {
         int seqLen = Math.Max(1, Math.Min(CodeArchitecture.MaxSequenceLength, tokenIds.Count));
 
-        var tensor = new Tensor<T>([seqLen, 1, 1]);
+        var ids = new double[seqLen];
         for (int i = 0; i < seqLen; i++)
         {
-            tensor[i, 0, 0] = NumOps.FromDouble(tokenIds[i]);
+            ids[i] = tokenIds[i];
         }
 
-        return tensor;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(ids), new[] { seqLen, 1, 1 });
     }
 
     private List<int> ExtractTokenIdsForDecode(Tensor<T> encoding)
@@ -297,12 +297,15 @@ public abstract class CodeModelBase<T> : NeuralNetworkBase<T>, ICodeModel<T>
             throw new ArgumentException("Batch dimension must be >= 1.", nameof(encoding));
         }
 
+        // [seq, batch, dim] converted once; only batch row 0 is read.
+        var values = ConversionsHelper.ToDoubles<T>(encoding.ToArray());
+
         if (dim == 1)
         {
             var ids = new List<int>(seq);
             for (int t = 0; t < seq; t++)
             {
-                ids.Add(Convert.ToInt32(encoding[t, 0, 0]));
+                ids.Add(Convert.ToInt32(values[t * batch]));
             }
 
             return ids;
@@ -317,7 +320,7 @@ public abstract class CodeModelBase<T> : NeuralNetworkBase<T>, ICodeModel<T>
 
             for (int i = 0; i < limit; i++)
             {
-                var value = NumOps.ToDouble(encoding[t, 0, i]);
+                var value = values[(t * batch * dim) + i];
                 if (value > bestValue)
                 {
                     bestValue = value;

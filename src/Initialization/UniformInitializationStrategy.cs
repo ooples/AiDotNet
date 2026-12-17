@@ -36,8 +36,10 @@ public class UniformInitializationStrategy<T> : InitializationStrategyBase<T>
     public override void InitializeWeights(Tensor<T> weights, int inputSize, int outputSize)
     {
         var span = weights.AsWritableSpan();
-        for (int i = 0; i < span.Length; i++)
-            span[i] = NumOps.FromDouble((Random.NextDouble() * 2.0 - 1.0) * _bound);
+        var draws = new double[span.Length];
+        for (int i = 0; i < draws.Length; i++)
+            draws[i] = (Random.NextDouble() * 2.0 - 1.0) * _bound;
+        ConversionsHelper.FromDoubles<T>(draws, span);
     }
 
     /// <inheritdoc />

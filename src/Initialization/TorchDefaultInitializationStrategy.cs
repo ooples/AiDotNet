@@ -53,7 +53,9 @@ public class TorchDefaultInitializationStrategy<T> : InitializationStrategyBase<
 
     private void Fill(Span<T> span, double bound)
     {
-        for (int i = 0; i < span.Length; i++)
-            span[i] = NumOps.FromDouble((Random.NextDouble() * 2.0 - 1.0) * bound);
+        var draws = new double[span.Length];
+        for (int i = 0; i < draws.Length; i++)
+            draws[i] = (Random.NextDouble() * 2.0 - 1.0) * bound;
+        ConversionsHelper.FromDoubles<T>(draws, span);
     }
 }

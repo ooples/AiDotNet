@@ -30,7 +30,10 @@ public class GlorotUniformInitializationStrategy<T> : InitializationStrategyBase
     {
         double limit = Math.Sqrt(6.0 / (inputSize + outputSize));
         var span = weights.AsWritableSpan();
-        for (int i = 0; i < span.Length; i++) span[i] = NumOps.FromDouble((Random.NextDouble() * 2.0 - 1.0) * limit);
+        var draws = new double[span.Length];
+        for (int i = 0; i < draws.Length; i++)
+            draws[i] = (Random.NextDouble() * 2.0 - 1.0) * limit;
+        ConversionsHelper.FromDoubles<T>(draws, span);
     }
 
     /// <inheritdoc />

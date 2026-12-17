@@ -78,11 +78,9 @@ public class OrthogonalInitializationStrategy<T> : InitializationStrategyBase<T>
         // Copy to tensor
         var span = weights.AsWritableSpan();
         int len = Math.Min(span.Length, flat.Length);
-        for (int i = 0; i < len; i++)
-            span[i] = NumOps.FromDouble(flat[i]);
+        ConversionsHelper.FromDoubles<T>(flat.AsSpan(0, len), span.Slice(0, len));
         // Zero any remaining elements
-        for (int i = len; i < span.Length; i++)
-            span[i] = NumOps.Zero;
+        span.Slice(len).Fill(NumOps.Zero);
     }
 
     /// <inheritdoc />
