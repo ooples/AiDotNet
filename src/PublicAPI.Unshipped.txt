@@ -28596,3 +28596,4 @@ AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.Channels.get -> int
 AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.Height.get -> int
 AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.Width.get -> int
 AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
+override AiDotNet.ProgramSynthesis.Engines.CodeModelBase<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!

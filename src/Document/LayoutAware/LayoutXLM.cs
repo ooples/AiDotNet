@@ -490,6 +490,9 @@ public partial class LayoutXLM<T> : DocumentNeuralNetworkBase<T>, ILayoutDetecto
     #region NeuralNetworkBase Implementation
 
     /// <inheritdoc/>
+    private protected override bool AcceptsPackedLayoutRows => true;
+
+    /// <inheritdoc/>
     /// <remarks>
     /// Per Xu et al. ACL 2022 §3.1, LayoutXLM (and its LayoutLMv2 backbone) admits two
     /// paper-explicit operating modes:
@@ -521,10 +524,11 @@ public partial class LayoutXLM<T> : DocumentNeuralNetworkBase<T>, ILayoutDetecto
             return RunOnnxInference(preprocessed);
         }
 
-        // Text-only path: rank-1 [seq] or rank-2 [batch, seq] token-id tensors enter at
+        // Text-only path: rank-1 [seq] or rank-2 [batch, seq] token-id tensors (or packed
+        // [seq, 5] / [batch, seq, 5] layout rows) enter at
         // the XLM-RoBERTa embedding layer; the upstream Conv visual backbone is bypassed
         // since there is no image to encode (paper §3.1, §4.2).
-        if (input.Rank <= 2)
+        if (IsTokenSequenceInput(input))
         {
             return ForwardFromLayer(input, VisualBackbonePrefixLength);
         }
@@ -687,7 +691,7 @@ public partial class LayoutXLM<T> : DocumentNeuralNetworkBase<T>, ILayoutDetecto
         if (input is null)
             throw new ArgumentNullException(nameof(input));
 
-        if (_useNativeMode && input.Rank <= 2)
+        if (_useNativeMode && IsTokenSequenceInput(input))
         {
             return ForwardFromLayer(input, VisualBackbonePrefixLength);
         }
@@ -714,7 +718,7 @@ public partial class LayoutXLM<T> : DocumentNeuralNetworkBase<T>, ILayoutDetecto
         if (!_useNativeMode)
             return base.GetNamedLayerActivations(input);
 
-        int startIndex = input.Rank <= 2 ? VisualBackbonePrefixLength : 0;
+        int startIndex = IsTokenSequenceInput(input) ? VisualBackbonePrefixLength : 0;
         var activations = new Dictionary<string, Tensor<T>>();
         var current = input;
         Tensor<T>? encoderOutput = null;
