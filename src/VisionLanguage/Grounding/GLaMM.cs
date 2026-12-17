@@ -289,9 +289,9 @@ public partial class GLaMM<T> : VisionLanguageModelBase<T>, IGroundedConversatio
         {
             var (embeddings, _, _) = Network.Multimodal(ids, null, imageFeatures, regionFeatures, Tokenizer.BboxId);
             var (_, logits) = Network.Llm.ForwardWithLogits(embeddings);
-            int last = logits.Shape[1] - 1, vocabulary = logits.Shape[2], next = 0;
-            for (int v = 1; v < vocabulary; v++)
-                if (NumOps.GreaterThan(logits[0, last, v], logits[0, last, next])) next = v;
+            int last = logits.Shape[1] - 1, vocabulary = logits.Shape[2];
+            int next = AiDotNet.Audio.AudioEngineOps.FirstArgMaxSequential(Engine,
+                Engine.TensorSlice(logits, new[] { 0, last, 0 }, new[] { 1, 1, vocabulary }));
             ids.Add(next);
             if (next == Tokenizer.EosId) break;
         }
