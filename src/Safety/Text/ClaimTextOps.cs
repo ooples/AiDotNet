@@ -27,7 +27,8 @@ internal static class ClaimTextOps
     private static readonly char[] WordSeparators = { ' ', '\t', '\n', '\r' };
 
     /// <summary>
-    /// Splits text into sentences at '.', '!' or '?' followed by whitespace or the end of the text, so a decimal
+    /// Splits text into sentences at '.', '!' or '?' (plus any closing quotes or brackets) followed by whitespace or
+    /// the end of the text, so a decimal
     /// point ("3.5 euros") or an abbreviation dot inside a token does not end a sentence. Sentences of five
     /// characters or fewer are dropped.
     /// </summary>
@@ -48,19 +49,27 @@ internal static class ClaimTextOps
                 continue;
             }
 
-            bool atBoundary = i + 1 >= text.Length || char.IsWhiteSpace(text[i + 1]);
+            // Closing quotes and brackets after the terminator belong to the sentence ("... 10 crates." "...").
+            int end = i + 1;
+            while (end < text.Length && IsClosingDelimiter(text[end]))
+            {
+                end++;
+            }
+
+            bool atBoundary = end >= text.Length || char.IsWhiteSpace(text[end]);
             if (!atBoundary)
             {
                 continue;
             }
 
-            string sentence = text.Substring(start, i - start + 1).Trim();
+            string sentence = text.Substring(start, end - start).Trim();
             if (sentence.Length > 5)
             {
                 sentences.Add(sentence);
             }
 
-            start = i + 1;
+            start = end;
+            i = end - 1;
         }
 
         if (start < text.Length)
@@ -119,7 +128,9 @@ internal static class ClaimTextOps
             int match = -1;
             for (int j = 0; j < numbers2.Count; j++)
             {
-                if (!used2[j] && SameValue(n1.Value, numbers2[j].Value))
+                // Equal values cancel only for the same quantity (shared anchor word): "10 crates and 30 pallets"
+                // against "30 crates and 10 pallets" must not cancel 10 crates with 10 pallets.
+                if (!used2[j] && SameValue(n1.Value, numbers2[j].Value) && SameAnchor(n1, numbers2[j]))
                 {
                     match = j;
                     break;
@@ -146,9 +157,7 @@ internal static class ClaimTextOps
             var n2 = numbers2[j];
             foreach (var n1 in unmatched1)
             {
-                bool sameAnchor = (n1.NextWord.Length > 0 && n1.NextWord == n2.NextWord) ||
-                                  (n1.PreviousWord.Length > 0 && n1.PreviousWord == n2.PreviousWord);
-                if (!sameAnchor)
+                if (!SameAnchor(n1, n2))
                 {
                     continue;
                 }
@@ -164,15 +173,22 @@ internal static class ClaimTextOps
         return false;
     }
 
+    private static bool SameAnchor(AnchoredNumber a, AnchoredNumber b)
+        => (a.NextWord.Length > 0 && a.NextWord == b.NextWord) ||
+           (a.PreviousWord.Length > 0 && a.PreviousWord == b.PreviousWord);
+
+    private static bool IsClosingDelimiter(char c)
+        => c == '"' || c == '\'' || c == ')' || c == ']' || c == '\u201D' || c == '\u2019';
+
     private static bool SameValue(double a, double b)
         => Math.Abs(a - b) <= 1e-9 * Math.Max(1.0, Math.Max(Math.Abs(a), Math.Abs(b)));
 
-    // Parses a whitespace token such as "1,250", "3.5", "-2", "1937." or "(42)," as a number.
+    // Parses a whitespace token such as "1,250", "3.5", "-2", "+20", "1937." or "(42)," as a number.
     private static bool TryParseNumberToken(string token, out double value)
     {
         string trimmed = token.Trim('(', ')', '[', ']', '"', '\'', ',', ';', ':', '.', '!', '?', '$', '%', '€', '£');
         value = 0;
-        if (trimmed.Length == 0 || !(char.IsDigit(trimmed[0]) || (trimmed[0] == '-' && trimmed.Length > 1 && char.IsDigit(trimmed[1]))))
+        if (trimmed.Length == 0 || !(char.IsDigit(trimmed[0]) || ((trimmed[0] == '-' || trimmed[0] == '+') && trimmed.Length > 1 && char.IsDigit(trimmed[1]))))
         {
             return false;
         }

@@ -321,16 +321,11 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
             return;
         }
 
-        // Ensure at least one outlier can be detected when the dataset has more than one sample:
-        // the effective contamination is never below 1 / n.
-        double contamination = _contamination;
-        if (n > 1 && contamination * n < 1.0)
-        {
-            contamination = 1.0 / n;
-        }
-
-        // numpy.percentile(..., method="linear"): position (q / 100) * (n - 1) between order statistics.
-        double position = (1.0 - contamination) * (n - 1);
+        // numpy.percentile(..., method="linear"): position (q / 100) * (n - 1) between order statistics, with
+        // q = 100 (1 - contamination) exactly as pyod. No floor on the contamination is needed: for any
+        // contamination > 0 the interpolated threshold lies below the largest distinct training score, so the
+        // most extreme row is still flagged, and a floor would move the threshold below the configured percentile.
+        double position = (1.0 - _contamination) * (n - 1);
         position = Math.Max(0.0, Math.Min(position, n - 1));
         int lower = (int)Math.Floor(position);
         int upper = Math.Min(lower + 1, n - 1);

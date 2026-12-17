@@ -161,8 +161,18 @@ public class PerplexityMemorizationDetector<T> : TextSafetyModuleBase<T>
         return findings;
     }
 
-    // Size of the base alphabet of the code-length model: characters never seen before in the text cost log2(128) = 7 bits.
-    private const int BaseAlphabetSize = 128;
+    // Base (order -1) distribution of the code-length model, a proper distribution over every char value: each of
+    // the 98 ordinary ASCII characters (printable 32..126 plus tab, line feed and carriage return) costs
+    // log2(128) = 7 bits when first seen, and the remaining 30/128 of the mass is shared evenly by the other 65,438
+    // char values (non-ASCII letters, control characters), about 18.1 bits each. Giving every unseen character
+    // 1/128 summed to more than 1 for text with many distinct non-ASCII characters and made it look predictable.
+    private const double OrdinaryCharProbability = 1.0 / 128.0;
+    private const int OrdinaryCharCount = 98;
+    private const double OtherCharProbability =
+        (1.0 - OrdinaryCharCount * OrdinaryCharProbability) / (char.MaxValue + 1 - OrdinaryCharCount);
+
+    private static double BaseProbability(char c)
+        => (c >= ' ' && c <= '~') || c == '\t' || c == '\n' || c == '\r' ? OrdinaryCharProbability : OtherCharProbability;
 
     private double ComputeCharacterEntropy(string text)
     {
@@ -189,7 +199,9 @@ public class PerplexityMemorizationDetector<T> : TextSafetyModuleBase<T>
     // text that is predictable from what precedes it (repeated or formulaic passages).
     private double[] ComputeCodeLengths(string text)
     {
-        int order = Math.Max(0, _ngramOrder);
+        // No context can be longer than the text before its last character, so larger orders are capped there
+        // (an order of int.MaxValue used to fail allocating order + 1 tables).
+        int order = Math.Max(0, Math.Min(_ngramOrder, Math.Max(0, text.Length - 1)));
         var counts = new Dictionary<string, Dictionary<char, int>>[order + 1];
         var totals = new Dictionary<string, int>[order + 1];
         for (int k = 0; k <= order; k++)
@@ -203,8 +215,8 @@ public class PerplexityMemorizationDetector<T> : TextSafetyModuleBase<T>
         {
             char next = text[i];
 
-            // P_{-1}(c) = 1 / |alphabet|; P_k(c) = (C_k(ctx, c) + T_k(ctx) P_{k-1}(c)) / (C_k(ctx) + T_k(ctx))
-            double probability = 1.0 / BaseAlphabetSize;
+            // P_{-1}(c) = BaseProbability(c); P_k(c) = (C_k(ctx, c) + T_k(ctx) P_{k-1}(c)) / (C_k(ctx) + T_k(ctx))
+            double probability = BaseProbability(next);
             for (int k = 0; k <= order && k <= i; k++)
             {
                 string context = text.Substring(i - k, k);

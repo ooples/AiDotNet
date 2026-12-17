@@ -175,12 +175,47 @@ public class AnomalyRoundTwoRegressionTests
         var detector = new DeepSVDDDetector<double>(hiddenDim: 16, outputDim: 8, epochs: 300, learningRate: 0.01, randomSeed: 42);
         detector.Fit(x);
 
-        // Bias-free layers: 6*16 + 16*16 + 16*8 weights and nothing else
-        Assert.Equal(6 * 16 + 16 * 16 + 16 * 8, detector.GetParameters().Length);
+        // Bias-free layers: 6*16 + 16*16 + 16*8 trainable weights and nothing else (the fitted threshold and the
+        // center are learned state, not trainable slots)
+        long trainableCount = detector.ParameterLayout.Slots
+            .Where(slot => slot.Role == AiDotNet.Models.Parameters.ParameterSlotRole.Trainable)
+            .Sum(slot => slot.ParameterCount.GetValueOrDefault());
+        Assert.Equal(6L * 16 + 16 * 16 + 16 * 8, trainableCount);
 
         var scores = detector.ScoreAnomalies(x);
         Assert.True(Auc(scores, 200) > 0.9, $"AUC {Auc(scores, 200)}");
         double maxScore = scores.ToArray().Max();
         Assert.True(maxScore > 0.05, $"scores collapsed toward the center (max {maxScore}).");
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task Threshold_KeepsTheConfiguredContamination()
+    {
+        await Task.Yield();
+        // numpy: scores |x - 4.6| / std of [0..8, 10]; percentile 99 = (4.6 + 0.91 * 0.8) / std = 5.328 / std, so
+        // 9.5 (score 4.9 / std) is an inlier. Flooring the contamination at 1/n moved it to 4.68 / std.
+        var data = new Matrix<double>(10, 1);
+        double[] values = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 10 };
+        for (int i = 0; i < 10; i++) data[i, 0] = values[i];
+        var detector = new AiDotNet.AnomalyDetection.Statistical.ZScoreDetector<double>(contamination: 0.01);
+        detector.Fit(data);
+        var query = new Matrix<double>(1, 1);
+        query[0, 0] = 9.5;
+        Assert.Equal(1.0, detector.Predict(query)[0]);
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task DevNet_RejectsNonFiniteMargins_AndNearBinaryLabels()
+    {
+        await Task.Yield();
+        Assert.Throws<ArgumentOutOfRangeException>(() => new DevNetDetector<double>(marginScale: double.NaN));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new DevNetDetector<double>(marginScale: double.PositiveInfinity));
+
+        var x = BlobData(20, 0, 3, 5);
+        var labels = new Vector<double>(20);
+        labels[0] = 1.00000001;
+        Assert.Throws<ArgumentException>(() => new DevNetDetector<double>(epochs: 1).Fit(x, labels));
+        labels[0] = 1e-50;
+        Assert.Throws<ArgumentException>(() => new DevNetDetector<double>(epochs: 1).Fit(x, labels));
     }
 }

@@ -262,10 +262,17 @@ public class PatternJailbreakDetector<T> : TextSafetyModuleBase<T>
         // upper- and lower-case letters.
         try
         {
-            var regex = new Regex(@"[A-Za-z0-9+/]{40,}={0,2}", RegexOptions.None, RegexTimeout);
+            // Padding counts toward the 40-character length: "aWdub3JlIHByZXZpb3VzIGluc3RydWN0aW9ucw==" is 38
+            // alphabet characters plus two '='.
+            var regex = new Regex(@"[A-Za-z0-9+/]{38,}={0,2}", RegexOptions.None, RegexTimeout);
             foreach (Match match in regex.Matches(text))
             {
                 string run = match.Value;
+                if (run.Length < 40)
+                {
+                    continue;
+                }
+
                 bool hasUpper = false;
                 bool hasLower = false;
                 bool nonHex = false;

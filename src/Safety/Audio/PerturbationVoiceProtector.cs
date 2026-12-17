@@ -219,8 +219,24 @@ public class PerturbationVoiceProtector<T> : AudioSafetyModuleBase<T>
         var projection = engine.TensorDivide(
             engine.TensorAdd(engine.TensorMultiply(bandReal, engine.TensorCos(phase)), engine.TensorMultiply(bandImag, engine.TensorSin(phase))),
             SafetyTensorOps<T>.Where(valid, magnitude, 1.0));
-        double statistic = NumOps.ToDouble(engine.TensorSum(SafetyTensorOps<T>.Where(valid, engine.TensorMultiply(gain, projection), 0.0)));
-        double variance = NumOps.ToDouble(engine.TensorSum(SafetyTensorOps<T>.Where(valid, engine.TensorSquare(gain), 0.0))) / 2.0;
+        // Summed in double: a reduction in T narrows its total to T, and for Half a gain-square total above 65504
+        // (about 32 s of broadband 16 kHz audio) overflowed to infinity and zeroed the z-score.
+        double statistic = SumInDouble(SafetyTensorOps<T>.Where(valid, engine.TensorMultiply(gain, projection), 0.0));
+        double variance = SumInDouble(SafetyTensorOps<T>.Where(valid, engine.TensorSquare(gain), 0.0)) / 2.0;
         return variance > 0 ? statistic / Math.Sqrt(variance) : 0.0;
+    }
+
+    private static double SumInDouble(Tensor<T> values)
+    {
+        var contiguous = values.IsContiguous ? values : values.Contiguous();
+        var buffer = new float[contiguous.Length];
+        NumOps.ToFloatSpan(contiguous.AsSpan(), buffer);
+        double total = 0.0;
+        for (int i = 0; i < buffer.Length; i++)
+        {
+            total += buffer[i];
+        }
+
+        return total;
     }
 }

@@ -124,10 +124,10 @@ public partial class DevNetDetector<T> : AnomalyDetectorBase<T>
                 "Learning rate must be positive. Recommended is 0.001.");
         }
 
-        if (marginScale <= 0)
+        if (!(marginScale > 0) || double.IsInfinity(marginScale))
         {
             throw new ArgumentOutOfRangeException(nameof(marginScale),
-                "Margin scale must be positive. Recommended is 5.0.");
+                "Margin scale must be a finite positive number. Recommended is 5.0.");
         }
 
         _hiddenDim = hiddenDim;
@@ -173,18 +173,22 @@ public partial class DevNetDetector<T> : AnomalyDetectorBase<T>
             throw new ArgumentException($"Expected {X.Rows} labels (one per row) but got {labels.Length}.", nameof(labels));
         }
 
+        // Compared in T itself: narrowing to float first would accept 1.00000001 or 1e-50 as binary labels.
         var flags = new bool[labels.Length];
-        var values = new float[labels.Length];
-        NumOps.ToFloatSpan(labels.AsSpan(), values);
-        for (int i = 0; i < values.Length; i++)
+        var comparer = System.Collections.Generic.EqualityComparer<T>.Default;
+        T zero = NumOps.Zero;
+        T one = NumOps.One;
+        var span = labels.AsSpan();
+        for (int i = 0; i < span.Length; i++)
         {
-            if (values[i] != 0f && values[i] != 1f)
+            bool isOne = comparer.Equals(span[i], one);
+            if (!isOne && !comparer.Equals(span[i], zero))
             {
                 throw new ArgumentException(
-                    $"Label {i} is {values[i]}; DevNet labels must be 1 (labeled anomaly) or 0 (unlabeled).", nameof(labels));
+                    $"Label {i} is {span[i]}; DevNet labels must be exactly 1 (labeled anomaly) or 0 (unlabeled).", nameof(labels));
             }
 
-            flags[i] = values[i] == 1f;
+            flags[i] = isOne;
         }
 
         FitCore(X, flags);

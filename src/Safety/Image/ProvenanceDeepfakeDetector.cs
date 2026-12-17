@@ -130,13 +130,25 @@ public class ProvenanceDeepfakeDetector<T> : DeepfakeDetectorBase<T>
 
         var layout = DetermineLayout(image._shape, span.Length);
         if (layout.Height < 16 || layout.Width < 16) return null;
-        layout.Scale = SafetyTensorOps<T>.ImagePixelScale(image);
+        // The measurements read the first image of a [B, ...] batch, so the scale and the no-signal check are taken
+        // from that image alone: a batch of two flat images of different gray levels must still score 0.
+        var engine = SafetyTensorOps<T>.Engine;
+        var measured = image.Rank >= 4 && image.Shape[0] > 1
+            ? engine.TensorNarrow(image.IsContiguous ? image : image.Contiguous(), 0, 0, 1)
+            : image;
+        layout.Scale = SafetyTensorOps<T>.ImagePixelScale(measured);
+
+        double max = NumOps.ToDouble(engine.TensorMaxValue(measured));
+        double min = NumOps.ToDouble(engine.TensorMinValue(measured));
+        if (double.IsNaN(max) || double.IsNaN(min) || double.IsInfinity(max) || double.IsInfinity(min))
+        {
+            throw new ArgumentException("The image contains non-finite pixel values (NaN or infinity).", nameof(image));
+        }
 
         // An image without content (every pixel equal) carries no provenance signal: no noise floor, no block
         // structure, no texture. Report "no evidence" rather than reading the absent noise as a maximally "too
         // smooth" synthetic image (a flat gray image scored 0.683 and was flagged).
-        var engine = SafetyTensorOps<T>.Engine;
-        double range = NumOps.ToDouble(engine.TensorMaxValue(image)) - NumOps.ToDouble(engine.TensorMinValue(image));
+        double range = max - min;
         if (!(range * layout.Scale > 1e-9))
         {
             return new Analysis();
