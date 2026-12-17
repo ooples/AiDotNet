@@ -5533,6 +5533,11 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     {
         return activation switch
         {
+            // A parametric activation whose parameter the fused kernel cannot reproduce (LeakyReLU with a slope other
+            // than the kernel's 0.01, ELU with another alpha) declines fusion, so the layer applies it unfused instead
+            // of silently getting the kernel's default parameter (#3096).
+            AiDotNet.ActivationFunctions.Fused.IFusedActivation declined when !declined.TryGetFusedActivation(out _)
+                => FusedActivationType.None,
             ReLUActivation<T> => FusedActivationType.ReLU,
             GELUActivation<T> => FusedActivationType.GELU,
             SigmoidActivation<T> => FusedActivationType.Sigmoid,
@@ -11041,6 +11046,11 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     {
         return ScalarActivation switch
         {
+            // A parametric activation whose parameter the fused kernel cannot reproduce (LeakyReLU with a slope other
+            // than the kernel's 0.01, ELU with another alpha) declines fusion, so the layer applies it unfused instead
+            // of silently getting the kernel's default parameter (#3096).
+            AiDotNet.ActivationFunctions.Fused.IFusedActivation declined when !declined.TryGetFusedActivation(out _)
+                => FusedActivationType.None,
             ReLUActivation<T> => FusedActivationType.ReLU,
             SigmoidActivation<T> => FusedActivationType.Sigmoid,
             TanhActivation<T> => FusedActivationType.Tanh,
