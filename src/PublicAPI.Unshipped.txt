@@ -28543,3 +28543,5 @@ static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultMQCNNLayers(int lookbackWind
 *REMOVED*AiDotNet.AnomalyDetection.NeuralNetwork.AnoGANDetector<T>.AnoGANDetector(int latentDim = 64, int hiddenDim = 128, int epochs = 100, double learningRate = 0.0002, int inferenceSteps = 100, double contamination = 0.1, int randomSeed = 42) -> void
 AiDotNet.AnomalyDetection.NeuralNetwork.AnoGANDetector<T>.AnoGANDetector(int latentDim = 64, int hiddenDim = 128, int epochs = 100, double learningRate = 0.0002, int inferenceSteps = 100, double contamination = 0.1, int randomSeed = 42, double discriminationWeight = 0.1) -> void
 AiDotNet.AnomalyDetection.NeuralNetwork.AnoGANDetector<T>.DiscriminationWeight.get -> double
+*REMOVED*AiDotNet.Models.Options.MisGANOptions<T>.MissingRate.get -> double
+*REMOVED*AiDotNet.Models.Options.MisGANOptions<T>.MissingRate.set -> void
