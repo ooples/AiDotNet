@@ -132,14 +132,17 @@ internal sealed class HubertNetwork<T>
         if (padded is not null)
         {
             var mask = FitPaddingMask(padded, frames);
-            var keep = new Tensor<T>(new[] { frames, 1 });
-            keyBias = new Tensor<T>(new[] { frames, frames });
+            T zero = NumOps.Zero, one = NumOps.One, blocked = NumOps.FromDouble(double.NegativeInfinity);
+            var keepValues = new T[frames];
+            var biasValues = new T[frames * frames];
             for (int t = 0; t < frames; t++)
             {
-                keep[t, 0] = mask[t] ? NumOps.Zero : NumOps.One;
+                keepValues[t] = mask[t] ? zero : one;
                 if (mask[t])
-                    for (int q = 0; q < frames; q++) keyBias[q, t] = NumOps.FromDouble(double.NegativeInfinity);
+                    for (int q = 0; q < frames; q++) biasValues[q * frames + t] = blocked;
             }
+            var keep = new Tensor<T>(keepValues, new[] { frames, 1 });
+            keyBias = new Tensor<T>(biasValues, new[] { frames, frames });
             hidden = _engine.TensorMultiply(hidden, _engine.TensorTile(keep, new[] { 1, hidden.Shape[1] }));
         }
         hidden = _engine.TensorAdd(hidden, ActivationHelper.ExactGelu(Positional(hidden), _engine));
