@@ -610,9 +610,11 @@ public partial class DeepFactor<T> : ForecastingModelBase<T>
         var expandedShape = new int[mean.Rank + 1];
         for (int d = 0; d < mean.Rank; d++) expandedShape[d] = mean.Shape[d];
         expandedShape[mean.Rank] = 1;
-        for (int k = 0; k < quantiles.Length; k++)
+        // Convert the quantile levels to T in one bulk cast rather than one numeric call per level.
+        T[] levels = new Tensor<double>(new[] { quantiles.Length }, new Vector<double>(quantiles)).Cast<T>().ToArray();
+        for (int k = 0; k < levels.Length; k++)
         {
-            var z = standardNormal.InverseCdf(NumOps.FromDouble(quantiles[k]));
+            var z = standardNormal.InverseCdf(levels[k]);
             var quantile = Engine.TensorAdd(mean, Engine.TensorMultiplyScalar(scale, z));
             outputs[k] = Engine.Reshape(quantile, expandedShape);
         }
