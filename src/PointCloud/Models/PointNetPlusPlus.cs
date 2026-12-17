@@ -257,10 +257,30 @@ public partial class PointNetPlusPlus<T> : NeuralNetworkBase<T>, IPointCloudMode
             NumClasses = numClasses,
             SamplingRates = samplingRates,
             SearchRadii = searchRadii,
-            MlpDimensions = mlpDimensions
+            MlpDimensions = mlpDimensions,
+            // The options default holds exactly three levels, so a hierarchy of any other depth used to
+            // fail validation ("NeighborSamples must have the same length as SamplingRates"). Custom
+            // neighbor counts go through the options constructor (PointNetPlusPlusOptions.NeighborSamples).
+            NeighborSamples = DefaultNeighborSamples(samplingRates)
         },
             lossFunction)
     {
+    }
+
+    /// <summary>
+    /// <c>32 * 2^level</c> neighbors per level (32, 64, 128, ...), the progression of the reference
+    /// configuration and of <see cref="PointNetPlusPlusOptions.NeighborSamples"/>'s default.
+    /// </summary>
+    private static int[] DefaultNeighborSamples(int[]? samplingRates)
+    {
+        int levels = samplingRates?.Length ?? 0;
+        var samples = new int[levels];
+        for (int i = 0; i < levels; i++)
+        {
+            samples[i] = 32 << Math.Min(i, 20);
+        }
+
+        return samples;
     }
 
     private static NeuralNetworkArchitecture<T> CreateArchitecture(int numClasses, int inputFeatureDim = 3)
@@ -322,10 +342,16 @@ public partial class PointNetPlusPlus<T> : NeuralNetworkBase<T>, IPointCloudMode
 
             _setAbstractionLayers.Add(saLayer);
             AddLayerToCollection(saLayer);
+            // The next level takes [centroid xyz | features] and groups on the xyz.
             inputChannels = saLayer.OutputChannels;
         }
 
-        AddLayerToCollection(new AiDotNet.PointCloud.Layers.MaxPoolingLayer<T>(inputChannels));
+        // The global feature pools the last level's FEATURES; the pooling layer drops its centroid coordinates
+        // first, so the classifier stays invariant to translating the cloud. Keeping the drop inside a layer makes
+        // the classifier one plain layer chain, which the base training forward (and gradient checkpointing) walks.
+        inputChannels -= SetAbstractionLayer<T>.CoordinateChannels;
+        AddLayerToCollection(new AiDotNet.PointCloud.Layers.MaxPoolingLayer<T>(
+            inputChannels, SetAbstractionLayer<T>.CoordinateChannels));
 
         int classifierInput = inputChannels;
         if (_classifierChannels.Length == 0)
@@ -375,6 +401,11 @@ public partial class PointNetPlusPlus<T> : NeuralNetworkBase<T>, IPointCloudMode
         // Forward through all layers
         for (int i = 0; i < Layers.Count; i++)
         {
+            if (DropsCoordinatesBefore(i))
+            {
+                x = DropCoordinates(x);
+            }
+
             x = Layers[i].Forward(x);
 
             // Capture global features after max pooling
@@ -385,6 +416,91 @@ public partial class PointNetPlusPlus<T> : NeuralNetworkBase<T>, IPointCloudMode
         }
 
         return x;
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// The built-in graph drops the last level's centroid xyz inside its pooling layer, so it is a plain layer chain
+    /// and trains through the base forward, gradient checkpointing included. Only a custom layer stack that follows a
+    /// set-abstraction level with a layer that does not drop the coordinates itself needs the manual drop of
+    /// <see cref="ForwardWithMemory"/>.
+    /// </remarks>
+    public override Tensor<T> ForwardForTraining(Tensor<T> input)
+    {
+        for (int i = 0; i < Layers.Count; i++)
+        {
+            if (DropsCoordinatesBefore(i)) return ForwardWithMemory(input);
+        }
+
+        return base.ForwardForTraining(input);
+    }
+
+    /// <summary>
+    /// Rejects a restored layer list from before set-abstraction levels carried their centroid xyz.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Set-abstraction levels now pass their centroid xyz in front of their features, so a level reads
+    /// <c>3 + C</c> channels from the level before it. A multi-level checkpoint saved before that change declares each
+    /// later level with the old <c>C</c>-channel input; its weights were trained on the old geometry (later levels
+    /// grouped on learned activations rather than coordinates), so no mapping onto the new graph exists.
+    /// </para>
+    /// <para>
+    /// This hook runs once deserialization (or a clone) has restored the layers, so loading such a checkpoint throws
+    /// <see cref="InvalidDataException"/> naming the mismatched levels, instead of failing later inside a forward
+    /// pass. The instance that attempted the load holds the rejected layers and should be discarded. To recover,
+    /// retrain on this version and save again. Single-level checkpoints and checkpoints from this version load
+    /// unchanged.
+    /// </para>
+    /// </remarks>
+    protected override void OnMutableConstructorConfigurationRestored()
+    {
+        base.OnMutableConstructorConfigurationRestored();
+        if (LegacySetAbstractionLayout() is { } problem) throw new InvalidDataException(problem);
+    }
+
+    /// <summary>
+    /// Describes the first pair of consecutive set-abstraction levels whose channel counts disagree - the signature of
+    /// a checkpoint written before levels carried their centroid xyz - or returns null when the chain is consistent.
+    /// </summary>
+    private string? LegacySetAbstractionLayout()
+    {
+        for (int i = 1; i < Layers.Count; i++)
+        {
+            if (Layers[i - 1] is not SetAbstractionLayer<T> previous || Layers[i] is not SetAbstractionLayer<T> next)
+                continue;
+
+            int produced = previous.GetOutputShape()[^1];
+            int expected = next.GetInputShape()[^1];
+            if (produced == expected) continue;
+
+            return $"This PointNet++ checkpoint predates set-abstraction levels carrying their centroid coordinates: "
+                + $"layer {i} expects {expected} input channels but layer {i - 1} produces {produced} "
+                + $"({SetAbstractionLayer<T>.CoordinateChannels} xyz + features). Its weights were trained on the old "
+                + "geometry and cannot be migrated; retrain the model on this version and save it again.";
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// True when layer <paramref name="index"/> follows a set-abstraction level but neither is one nor drops the
+    /// level's centroid xyz itself, so the forward has to drop them first.
+    /// </summary>
+    private bool DropsCoordinatesBefore(int index)
+        => index > 0
+           && Layers[index - 1] is SetAbstractionLayer<T>
+           && Layers[index] is not SetAbstractionLayer<T>
+           && Layers[index] is not AiDotNet.PointCloud.Layers.MaxPoolingLayer<T> { LeadingChannelsDropped: > 0 };
+
+    /// <summary>
+    /// Removes the leading xyz channels of a set-abstraction output <c>[M, 3 + C]</c>, leaving the features.
+    /// </summary>
+    private Tensor<T> DropCoordinates(Tensor<T> levelOutput)
+    {
+        int coordinates = SetAbstractionLayer<T>.CoordinateChannels;
+        return Engine.TensorSlice(levelOutput, [0, coordinates],
+            [levelOutput.Shape[0], levelOutput.Shape[1] - coordinates]);
     }
 
     /// <inheritdoc />
@@ -426,7 +542,8 @@ public partial class PointNetPlusPlus<T> : NeuralNetworkBase<T>, IPointCloudMode
             x = layer.Forward(x);
         }
 
-        return x;
+        // The deepest level's features, without the centroid coordinates that travel with them.
+        return _setAbstractionLayers.Count > 0 ? DropCoordinates(x) : x;
     }
 
     /// <inheritdoc />
@@ -437,11 +554,35 @@ public partial class PointNetPlusPlus<T> : NeuralNetworkBase<T>, IPointCloudMode
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// <para>
+    /// The deepest level's features are carried back to every input point by PointNet++'s feature
+    /// propagation (Qi et al. 2017, Sec. 3.4, Eq. 2): at each level, every point of the finer level takes
+    /// the inverse-squared-distance weighted average of its three nearest coarser-level points
+    /// (<c>w_i = 1 / d(x, x_i)^2</c>, k = 3, p = 2), level by level down to the input cloud. All distances
+    /// are between real xyz coordinates, which every set-abstraction level now carries.
+    /// </para>
+    /// <para>
+    /// The per-point classifier is the classification head applied to each point's propagated
+    /// feature (the shared-head convention DGCNN's segmentation also uses); the reference segmentation
+    /// network's skip-link unit PointNets would need their own segmentation objective to train.
+    /// </para>
+    /// </remarks>
     public Tensor<T> SegmentPointCloud(Tensor<T> pointCloud)
     {
         if (pointCloud.Shape.Length != 2 || pointCloud.Shape[1] != _inputFeatureDim)
         {
             throw new ArgumentException($"Input must have shape [N, {_inputFeatureDim}].", nameof(pointCloud));
+        }
+        if (_setAbstractionLayers.Count == 0)
+        {
+            throw new InvalidOperationException("Segmentation needs the built-in set-abstraction hierarchy.");
+        }
+        if (pointCloud.Shape[0] == 0)
+        {
+            // A fresh and a reused instance must answer alike: there is no point to label and no centroid to
+            // interpolate from, and the set-abstraction levels would otherwise expose an earlier call's coordinates.
+            throw new ArgumentException("Segmentation needs at least one point.", nameof(pointCloud));
         }
 
         bool originalMode = IsTrainingMode;
@@ -449,20 +590,36 @@ public partial class PointNetPlusPlus<T> : NeuralNetworkBase<T>, IPointCloudMode
 
         try
         {
-            Tensor<T> features = pointCloud;
-            foreach (var layer in _setAbstractionLayers)
+            // Level l's xyz (as a tensor for the weights, as doubles for the neighbour search).
+            int levels = _setAbstractionLayers.Count;
+            var levelXyz = new Tensor<T>[levels + 1];
+            var levelCoordinates = new double[levels + 1][];
+            levelXyz[0] = Engine.TensorSlice(pointCloud, [0, 0], [pointCloud.Shape[0], SetAbstractionLayer<T>.CoordinateChannels]);
+
+            Tensor<T> output = pointCloud;
+            for (int l = 0; l < levels; l++)
             {
-                features = layer.Forward(features);
+                var layer = _setAbstractionLayers[l];
+                output = layer.Forward(output);
+                if (l == 0)
+                {
+                    levelCoordinates[0] = layer.InputCoordinates
+                        ?? throw new InvalidOperationException("Set abstraction did not record its input coordinates.");
+                }
+
+                levelCoordinates[l + 1] = layer.CentroidCoordinates
+                    ?? throw new InvalidOperationException("Set abstraction did not record its centroid coordinates.");
+                levelXyz[l + 1] = Engine.TensorSlice(output, [0, 0], [output.Shape[0], SetAbstractionLayer<T>.CoordinateChannels]);
             }
 
-            var lastLayer = _setAbstractionLayers.Count > 0 ? _setAbstractionLayers[^1] : null;
-            if (lastLayer == null || lastLayer.LastCentroidPositions == null)
+            Tensor<T> features = DropCoordinates(output);
+            for (int l = levels; l > 0; l--)
             {
-                throw new InvalidOperationException("Centroid positions are not available for segmentation.");
+                features = PropagateFeatures(
+                    levelXyz[l - 1], levelCoordinates[l - 1], levelXyz[l], levelCoordinates[l], features);
             }
 
-            var upsampled = UpsampleFeatures(pointCloud, lastLayer.LastCentroidPositions, features);
-            Tensor<T> x = upsampled;
+            Tensor<T> x = features;
             foreach (var layer in _classificationHeadLayers)
             {
                 x = layer.Forward(x);
@@ -476,62 +633,92 @@ public partial class PointNetPlusPlus<T> : NeuralNetworkBase<T>, IPointCloudMode
         }
     }
 
-    private Tensor<T> UpsampleFeatures(
-        Tensor<T> pointCloud,
-        Tensor<T> centroidPositions,
-        Tensor<T> centroidFeatures)
+    /// <summary>Neighbours each finer point interpolates from (k in Eq. 2 of Qi et al. 2017).</summary>
+    private const int PropagationNeighbors = 3;
+
+    /// <summary>
+    /// PointNet++ feature propagation (Eq. 2): <c>f(x) = sum_i w_i f_i / sum_i w_i</c> over the three nearest
+    /// coarse points, <c>w_i = 1 / max(d(x, x_i)^2, 1e-10)</c>, as engine operations on the tape.
+    /// </summary>
+    /// <param name="targetXyz">Finer level's xyz, <c>[n, 3]</c>.</param>
+    /// <param name="targetCoordinates">The same coordinates as doubles, flattened, for the neighbour search.</param>
+    /// <param name="sourceXyz">Coarser level's xyz, <c>[m, 3]</c>.</param>
+    /// <param name="sourceCoordinates">The same coordinates as doubles, flattened.</param>
+    /// <param name="sourceFeatures">Coarser level's features, <c>[m, C]</c>.</param>
+    /// <returns>The interpolated features of the finer level, <c>[n, C]</c>.</returns>
+    private Tensor<T> PropagateFeatures(
+        Tensor<T> targetXyz, double[] targetCoordinates, Tensor<T> sourceXyz, double[] sourceCoordinates,
+        Tensor<T> sourceFeatures)
     {
-        int numPoints = pointCloud.Shape[0];
-        int numCentroids = centroidPositions.Shape[0];
-        int featureDim = centroidFeatures.Shape[1];
-
-        if (centroidPositions.Shape.Length != 2 || centroidPositions.Shape[1] != 3)
+        int n = targetCoordinates.Length / 3;
+        int m = sourceCoordinates.Length / 3;
+        int k = Math.Min(PropagationNeighbors, m);
+        int channels = sourceFeatures.Shape[1];
+        if (k == 0)
         {
-            throw new ArgumentException("Centroid positions must have shape [M, 3].", nameof(centroidPositions));
-        }
-        if (centroidFeatures.Shape.Length != 2 || centroidFeatures.Shape[0] != numCentroids)
-        {
-            throw new ArgumentException("Centroid features must have shape [M, F].", nameof(centroidFeatures));
+            return new Tensor<T>([n, channels]);
         }
 
-        var pointData = pointCloud.Data.Span;
-        var centroidPosData = centroidPositions.Data.Span;
-        var centroidFeatureData = centroidFeatures.Data.Span;
-        var output = new T[numPoints * featureDim];
+        var neighbors = new int[n * k];
+        var targets = new int[n * k];
+        var best = new double[k];
+        var bestIndex = new int[k];
 
-        for (int i = 0; i < numPoints; i++)
+        // The k nearest coarse points by squared distance; the indices are discrete and detached.
+        for (int i = 0; i < n; i++)
         {
-            double px = NumOps.ToDouble(pointData[i * _inputFeatureDim]);
-            double py = NumOps.ToDouble(pointData[i * _inputFeatureDim + 1]);
-            double pz = NumOps.ToDouble(pointData[i * _inputFeatureDim + 2]);
-
-            double bestDist = double.PositiveInfinity;
-            int bestIdx = 0;
-            for (int c = 0; c < numCentroids; c++)
+            for (int j = 0; j < k; j++)
             {
-                double cx = NumOps.ToDouble(centroidPosData[c * 3]);
-                double cy = NumOps.ToDouble(centroidPosData[c * 3 + 1]);
-                double cz = NumOps.ToDouble(centroidPosData[c * 3 + 2]);
-                double dx = px - cx;
-                double dy = py - cy;
-                double dz = pz - cz;
-                double dist = dx * dx + dy * dy + dz * dz;
-                if (dist < bestDist)
+                best[j] = double.PositiveInfinity;
+                bestIndex[j] = 0;
+            }
+
+            for (int c = 0; c < m; c++)
+            {
+                double dx = targetCoordinates[i * 3] - sourceCoordinates[c * 3];
+                double dy = targetCoordinates[i * 3 + 1] - sourceCoordinates[c * 3 + 1];
+                double dz = targetCoordinates[i * 3 + 2] - sourceCoordinates[c * 3 + 2];
+                double d = dx * dx + dy * dy + dz * dz;
+                if (!(d < best[k - 1])) continue;
+
+                int slot = k - 1;
+                while (slot > 0 && d < best[slot - 1])
                 {
-                    bestDist = dist;
-                    bestIdx = c;
+                    best[slot] = best[slot - 1];
+                    bestIndex[slot] = bestIndex[slot - 1];
+                    slot--;
                 }
+
+                best[slot] = d;
+                bestIndex[slot] = c;
             }
 
-            int dstOffset = i * featureDim;
-            int srcOffset = bestIdx * featureDim;
-            for (int f = 0; f < featureDim; f++)
+            for (int j = 0; j < k; j++)
             {
-                output[dstOffset + f] = centroidFeatureData[srcOffset + f];
+                neighbors[i * k + j] = bestIndex[j];
+                targets[i * k + j] = i;
             }
         }
 
-        return new Tensor<T>(output, [numPoints, featureDim]);
+        var neighborIndex = new Tensor<int>(neighbors, [n * k]);
+        var targetIndex = new Tensor<int>(targets, [n * k]);
+
+        // Squared distances from the coordinates themselves, so the weights are exact in T.
+        var offsets = Engine.TensorSubtract(
+            Engine.TensorGather(targetXyz, targetIndex, axis: 0),
+            Engine.TensorGather(sourceXyz, neighborIndex, axis: 0));
+        var squared = Engine.ReduceSum(Engine.TensorMultiply(offsets, offsets), [1], keepDims: true); // [n*k, 1]
+        // Floored so a target sitting on a coarse point gets a finite weight; 1e-10 rounds to zero in Half, where the
+        // reciprocal became infinite and the normalization infinity / infinity = NaN, so Half floors at its smallest normal.
+        var clamped = Engine.TensorMax(squared, AiDotNet.Extensions.MatrixExtensions.SafeTolerance<T>(1e-10));
+        var ones = new Tensor<T>([n * k, 1]);
+        ones.Fill(NumOps.One);
+        var inverse = Engine.Reshape(Engine.TensorDivide(ones, clamped), [n, k, 1]);
+        var normalizer = Engine.TensorBroadcastTo(Engine.ReduceSum(inverse, [1], keepDims: true), [n, k, 1]);
+        var weights = Engine.TensorBroadcastTo(Engine.TensorDivide(inverse, normalizer), [n, k, channels]);
+
+        var gathered = Engine.Reshape(Engine.TensorGather(sourceFeatures, neighborIndex, axis: 0), [n, k, channels]);
+        return Engine.ReduceSum(Engine.TensorMultiply(gathered, weights), [1], keepDims: false);
     }
 
     /// <inheritdoc />
@@ -942,9 +1129,10 @@ public partial class SetAbstractionLayer<T> : LayerBase<T>, IShapeContract
     /// <para>
     /// Channels: <c>Fixed(_outputChannels)</c>. Every branch's mini-PointNet ends at its own
     /// <c>MlpDimensions[^1]</c> and the multi-scale path concatenates them, which is exactly what
-    /// <c>_outputChannels</c> is computed as (<c>_branches.Sum(b =&gt; b.OutputChannels)</c>). The
+    /// <c>_outputChannels</c> is computed as (<c>3 + _branches.Sum(b =&gt; b.OutputChannels)</c>). The
     /// forward then shapes its result with that same field - <c>[numCentroids, _outputChannels]</c> -
-    /// so this reads the layer's own arithmetic rather than a width observed once.
+    /// so this reads the layer's own arithmetic rather than a width observed once. It includes the
+    /// three centroid coordinates that lead every output row.
     /// </para>
     /// <para>
     /// Points: <c>Unknown</c>, and that is the accurate answer rather than a cautious one. The count is
@@ -1048,10 +1236,24 @@ public partial class SetAbstractionLayer<T> : LayerBase<T>, IShapeContract
     private int[]? _centroidIndices;
     [Scratch]
     private Tensor<T>? _lastCentroidPositions;
+    private double[]? _inputCoordinates;
+    private double[]? _centroidCoordinates;
     private readonly int _outputChannels;
 
+    /// <summary>The xyz of the centroids the most recent forward sampled, <c>[M, 3]</c>.</summary>
     public Tensor<T>? LastCentroidPositions => _lastCentroidPositions;
+
+    /// <summary>
+    /// Width of each output row: the centroid's three coordinates followed by the pooled features of
+    /// every scale (<c>3 + sum of each branch's last MLP width</c>).
+    /// </summary>
     public int OutputChannels => _outputChannels;
+
+    /// <summary>The input points' xyz the most recent forward grouped on, flattened <c>[N * 3]</c>.</summary>
+    internal double[]? InputCoordinates => _inputCoordinates;
+
+    /// <summary>The sampled centroids' xyz from the most recent forward, flattened <c>[M * 3]</c>.</summary>
+    internal double[]? CentroidCoordinates => _centroidCoordinates;
 
     /// <summary>Single-scale construction, expressed as the one-branch case of the multi-scale form.</summary>
     /// <remarks>
@@ -1079,7 +1281,7 @@ public partial class SetAbstractionLayer<T> : LayerBase<T>, IShapeContract
         int inputChannels,
         int[][] mlpDimensions,
         int[] neighborSamples)
-        : base([0, inputChannels], [0, CalculateOutputChannels(mlpDimensions)])
+        : base([0, inputChannels], [0, CoordinateChannels + CalculateOutputChannels(mlpDimensions)])
     {
         if (numPoints <= 0)
         {
@@ -1114,7 +1316,9 @@ public partial class SetAbstractionLayer<T> : LayerBase<T>, IShapeContract
             _branches.Add(new ScaleBranch(radii[i], neighborSamples[i], inputChannels, mlpDimensions[i]));
         }
 
-        _outputChannels = _branches.Sum(branch => branch.OutputChannels);
+        // The centroids' xyz travel with their features (Qi et al. 2017: every set-abstraction level
+        // outputs (new_xyz, new_points)), so the next level samples and groups on real coordinates.
+        _outputChannels = CoordinateChannels + _branches.Sum(branch => branch.OutputChannels);
         RegisterBranchLayers();
         Parameters = GetParameters();
     }
@@ -1194,29 +1398,57 @@ public partial class SetAbstractionLayer<T> : LayerBase<T>, IShapeContract
         int numPoints = input.Shape[0];
         if (numPoints == 0)
         {
+            // Nothing was sampled: drop the previous call's coordinates so no caller can read them as this call's.
+            _inputCoordinates = null;
+            _centroidCoordinates = null;
+            _centroidIndices = null;
+            _lastCentroidPositions = null;
             return new Tensor<T>([], [0, _outputChannels]);
         }
 
+        // Channels 0-2 are xyz at EVERY level: the raw cloud's coordinates for the first layer, and the
+        // previous layer's centroid coordinates after that (its output is [centroid xyz | features]).
+        // Sampling and grouping therefore always run in Euclidean space. Before, each layer returned only
+        // its pooled ReLU features and the next layer read the first three as positions, so from the
+        // second level on farthest-point sampling, the ball query radius and the "relative
+        // coordinates" all operated on learned activations.
         int numCentroids = Math.Min(_numPoints, numPoints);
         var positions = ExtractPositions(input);
+        _inputCoordinates = positions;
         _centroidIndices = FarthestPointSampling(positions, numCentroids);
+        _centroidCoordinates = GatherCoordinates(positions, _centroidIndices);
         _lastCentroidPositions = BuildCentroidPositions(input, _centroidIndices);
 
-        var outputs = new List<Tensor<T>>();
+        var outputs = new List<Tensor<T>>
+        {
+            // Gathered rather than rebuilt, so the coordinates are the input's own values on the tape.
+            Engine.TensorSlice(
+                Engine.TensorGather(input, new Tensor<int>((int[])_centroidIndices.Clone(), [numCentroids]), axis: 0),
+                [0, 0], [numCentroids, CoordinateChannels])
+        };
         foreach (var branch in _branches)
         {
             outputs.Add(ProcessBranch(branch, input, positions, _centroidIndices));
         }
 
-        if (outputs.Count == 1)
+        // Concatenate through the engine so every scale remains connected to its MLP parameters on
+        // the autodiff tape. Scalar copies into a fresh tensor preserve forward values but make every
+        // earlier branch look constant to reverse-mode autodiff.
+        return Engine.Concat(outputs.ToArray(), 1);
+    }
+
+    /// <summary>Number of leading coordinate channels (xyz) in this layer's input and output rows.</summary>
+    internal const int CoordinateChannels = 3;
+
+    private static double[] GatherCoordinates(double[] positions, int[] indices)
+    {
+        var gathered = new double[indices.Length * 3];
+        for (int i = 0; i < indices.Length; i++)
         {
-            return outputs[0];
+            Array.Copy(positions, indices[i] * 3, gathered, i * 3, 3);
         }
 
-        // Concatenate branch values through the engine so every scale remains connected to
-        // its MLP parameters on the autodiff tape. Scalar copies into a fresh tensor preserve
-        // forward values but make every earlier branch look constant to reverse-mode autodiff.
-        return Engine.Concat(outputs.ToArray(), 1);
+        return gathered;
     }
 
 
@@ -1251,6 +1483,8 @@ public partial class SetAbstractionLayer<T> : LayerBase<T>, IShapeContract
     {
         _centroidIndices = null;
         _lastCentroidPositions = null;
+        _inputCoordinates = null;
+        _centroidCoordinates = null;
 
         foreach (var branch in _branches)
         {

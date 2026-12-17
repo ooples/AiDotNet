@@ -695,6 +695,13 @@ internal static class PointCloudTestOptions
         UpCastLevel = 1, HeadHiddenChannels = 16, HeadEmbedChannels = 8, PrototypeCount = 16, Seed = 7
     };
 
+    /// <summary>Concerto on the same two-stage encoder-only backbone as <see cref="SmallSonata"/> (24 up-cast channels).</summary>
+    internal static ConcertoOptions SmallConcerto(int classes = 20) => new()
+    {
+        NumClasses = classes, InputChannels = 9, GridSize = 0.05, Strides = new[] { 2 }, EncoderDepths = new[] { 1, 1 },
+        EncoderChannels = new[] { 8, 16 }, EncoderNumHeads = new[] { 2, 2 }, EncoderPatchSizes = new[] { 16, 16 }, Seed = 7
+    };
+
     /// <summary>A <c>[points, width]</c> cloud in the unit cube: xyz, then values in [-1, 1].</summary>
     internal static Tensor<float> Cloud(int points, int width, int seed)
     {

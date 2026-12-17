@@ -376,11 +376,50 @@ public partial class DocumentReader<T> : ModelBase<T, Tensor<T>, Tensor<T>>
 
     #region ModelBase Overrides
 
-    /// <inheritdoc />
-    public override Tensor<T> Predict(Tensor<T> input) => PreprocessDocument(input);
+    /// <summary>
+    /// Runs the full document pipeline (<see cref="ReadDocument"/>) and returns one row per recognized word,
+    /// <c>[words, 6]</c>: confidence, text length, x1, y1, x2, y2 (the layout of <c>SceneTextReader.Predict</c>).
+    /// </summary>
+    public override Tensor<T> Predict(Tensor<T> input)
+    {
+        var words = ReadDocument(input).Blocks
+            .SelectMany(block => block.Lines)
+            .SelectMany(line => line.Words)
+            .ToList();
+        if (words.Count == 0)
+            return new Tensor<T>([0, 6]);
 
-    /// <inheritdoc />
-    public override void Train(Tensor<T> input, Tensor<T> expectedOutput) { }
+        // Text lengths convert to T in one pass; the rest are already T and are laid out row-major.
+        var lengths = new Tensor<double>(words.Select(w => (double)w.Text.Length).ToArray(), [words.Count])
+            .Cast<T>().ToArray();
+        var rows = new T[words.Count * 6];
+        for (int i = 0; i < words.Count; i++)
+        {
+            var word = words[i];
+            int row = i * 6;
+            rows[row] = word.Confidence;
+            rows[row + 1] = lengths[i];
+            if (word.Box is not null)
+            {
+                rows[row + 2] = word.Box.X1;
+                rows[row + 3] = word.Box.Y1;
+                rows[row + 4] = word.Box.X2;
+                rows[row + 5] = word.Box.Y2;
+            }
+        }
+
+        return new Tensor<T>(rows, [words.Count, 6]);
+    }
+
+    /// <summary>
+    /// Not supported: the detector and the recognizer need different targets (text maps and character
+    /// sequences), which a single expected-output tensor cannot carry. Train each component on its own data.
+    /// </summary>
+    /// <exception cref="NotSupportedException">Always.</exception>
+    public override void Train(Tensor<T> input, Tensor<T> expectedOutput)
+        => throw new NotSupportedException(
+            "DocumentReader is an inference pipeline: train its text detector and recognizer separately (they need "
+            + "text-map and character-sequence targets), then compose them.");
 
     /// <inheritdoc />
     public override ILossFunction<T> DefaultLossFunction => new MeanSquaredErrorLoss<T>();

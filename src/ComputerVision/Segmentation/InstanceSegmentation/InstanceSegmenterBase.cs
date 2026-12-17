@@ -272,8 +272,16 @@ public abstract partial class InstanceSegmenterBase<T> : ModelBase<T, Tensor<T>,
     public override Tensor<T> Predict(Tensor<T> input)
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
-        return CvTensorOps<T>.ConcatenateOutputs(Forward(input));
+        return ForwardHandlesOneImage
+            ? CvTensorOps<T>.ConcatenateOutputsPerImage(input, Forward)
+            : CvTensorOps<T>.ConcatenateOutputs(Forward(input));
     }
+
+    /// <summary>
+    /// True for a segmenter whose <see cref="Forward"/> handles one image (a two-stage RoI head), so
+    /// <see cref="Predict"/> runs it per image and returns one row per image.
+    /// </summary>
+    internal virtual bool ForwardHandlesOneImage => false;
 
     /// <summary>Gets the step size used by <see cref="Train"/>.</summary>
     protected virtual double TrainingLearningRate => 0.001;
@@ -293,10 +301,15 @@ public abstract partial class InstanceSegmenterBase<T> : ModelBase<T, Tensor<T>,
         {
             // The mean runs over the predictions only: the padding rows of the per-RoI heads and the data outputs
             // carry the target's values, and counting them made the loss depend on how many proposals survived NMS.
+            // A one-image forward (a two-stage RoI head) runs per image here too, so the step's layout is Predict's.
             int predictionCount = -1;
             RecordTrainingLoss(TensorModelTrainer<T>.Step(
                 this, input, expectedOutput, NumOps.FromDouble(TrainingLearningRate),
-                x => CvTensorOps<T>.ConcatenateTrainableOutputs(Forward(x), DataOutputIndices, expectedOutput, out predictionCount),
+                x => ForwardHandlesOneImage
+                    ? CvTensorOps<T>.ConcatenateTrainableOutputsPerImage(
+                        x, Forward, DataOutputIndices, expectedOutput, out predictionCount)
+                    : CvTensorOps<T>.ConcatenateTrainableOutputs(
+                        Forward(x), DataOutputIndices, expectedOutput, out predictionCount),
                 (predicted, target) => CvTensorOps<T>.MeanSquaredErrorOverPredictions(predicted, target, predictionCount)));
         }
         finally
