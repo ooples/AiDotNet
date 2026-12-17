@@ -208,6 +208,25 @@ public abstract partial class TextConditioningBase<T> : NeuralNetworkBase<T>, IC
     }
 
     /// <summary>
+    /// Tokenizes <paramref name="text"/> into a <c>[1, n]</c> tensor of its real tokens only: the conditioner's own
+    /// encoding options (special tokens, truncation to <see cref="MaxSequenceLength"/>) without the padding.
+    /// Encoding this tensor is what an attention mask over the padded <see cref="Tokenize"/> output would compute, and
+    /// the last position is the last real token, which last-token (decoder, CLIP end-of-text) pooling reads.
+    /// Returns null for text that produces no tokens.
+    /// </summary>
+    internal Tensor<T>? TokenizeContent(string text)
+    {
+        var options = BuildEncodingOptions();
+        options.Padding = false;
+        var ids = Tokenizer.Encode(text, options).TokenIds;
+        int count = Math.Min(ids.Count, MaxSequenceLength);
+        if (count == 0) return null;
+        var packed = new int[count];
+        ids.CopyTo(0, packed, 0, count);
+        return new Tensor<int>(new[] { 1, count }, new Vector<int>(packed)).Cast<T>();
+    }
+
+    /// <summary>
     /// Per-conditioner encoding options. Subclasses can override to alter
     /// padding / truncation / special-token policy; the default produces
     /// max-length padding to <see cref="MaxSequenceLength"/>.

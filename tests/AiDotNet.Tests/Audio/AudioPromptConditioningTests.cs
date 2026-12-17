@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Threading.Tasks;
 using AiDotNet.Audio;
 using AiDotNet.Audio.Generation;
 using AiDotNet.Audio.Multimodal;
@@ -54,11 +55,12 @@ namespace AiDotNet.Tests.Audio
                 VocabSize = 64,
                 AdapterDim = Width,
                 NumLatentTokens = 4,
-            }, textConditioner: conditioner);
+            }, optimizer: null, textConditioner: conditioner);
 
         [Fact(Timeout = 120000)]
-        public void QwenTokenizer_MatchesHuggingFaceIdsForTheQwenBackedModels()
+        public async Task QwenTokenizer_MatchesHuggingFaceIdsForTheQwenBackedModels()
         {
+            await Task.Yield();
             // Qwen2-Audio (Qwen-7B), Audio Flamingo 2 (Qwen2.5-3B) and Music Flamingo (Qwen2.5-7B) share this vocabulary;
             // the ids are transformers' AutoTokenizer output for each released tokenizer.
             var root = Load("qwen_audio_prompt_tokenizer_reference.json");
@@ -81,8 +83,9 @@ namespace AiDotNet.Tests.Audio
         }
 
         [Fact(Timeout = 300000)]
-        public void Qwen2Audio_PromptsWithDifferentMeaningsGetDifferentConditioning()
+        public async Task Qwen2Audio_PromptsWithDifferentMeaningsGetDifferentConditioning()
         {
+            await Task.Yield();
             var model = TinyQwen2Audio(TinyQwenConditioner());
 
             var dog = model.EncodePrompt("Is there a dog barking in this clip?").ToArray();
@@ -96,8 +99,9 @@ namespace AiDotNet.Tests.Audio
         }
 
         [Fact(Timeout = 300000)]
-        public void Conditioning_FollowsTheTokensNotAHashOfTheString()
+        public async Task Conditioning_FollowsTheTokensNotAHashOfTheString()
         {
+            await Task.Yield();
             // The old placeholder seeded a sine with a hash of the string, so any edit moved every element. Through a
             // tokenizer, prompts that differ only in a word differ in that token, and a conditioner reads the tokens.
             var conditioner = TinyQwenConditioner();
@@ -106,6 +110,15 @@ namespace AiDotNet.Tests.Audio
             var b = AudioPromptConditioning.Encode(engine, conditioner, "an angry metal riff", Width, "test", "reference").ToArray();
             Assert.NotEqual(a, b);
 
+            // The vector is the conditioner's own pooled output for the prompt's tokens (a hash of the string would
+            // differ between prompts too, but would not equal this).
+            var content = conditioner.TokenizeContent("a calm piano melody") ?? throw new InvalidOperationException("No tokens.");
+            var hidden = conditioner.EncodeText(content);
+            if (hidden.Shape.Length == 2) hidden = engine.Reshape(hidden, new[] { 1, hidden.Shape[0], hidden.Shape[1] });
+            var pooled = conditioner.GetPooledEmbedding(hidden).ToArray();
+            Assert.Equal(Width, pooled.Length);
+            Assert.Equal(pooled, a);
+
             // The conditioner's ids are the tokenizer's, padded after the prompt.
             var expected = Qwen.Value.Encode("a calm piano melody", new EncodingOptions()).TokenIds.Select(i => (float)i).ToArray();
             var ids = conditioner.Tokenize("a calm piano melody").ToArray();
@@ -113,8 +126,9 @@ namespace AiDotNet.Tests.Audio
         }
 
         [Fact(Timeout = 120000)]
-        public void PromptWithoutConditioner_ThrowsAndNamesTheReferenceEncoder()
+        public async Task PromptWithoutConditioner_ThrowsAndNamesTheReferenceEncoder()
         {
+            await Task.Yield();
             var model = TinyQwen2Audio(null);
             var error = Assert.Throws<InvalidOperationException>(() => model.EncodePrompt("Describe this audio."));
             Assert.Contains("Qwen", error.Message);
@@ -128,8 +142,9 @@ namespace AiDotNet.Tests.Audio
 
         [Theory(Timeout = 120000)]
         [MemberData(nameof(Models))]
-        public void ConditionerOfTheWrongWidth_IsRejectedAtConstruction(string name)
+        public async Task ConditionerOfTheWrongWidth_IsRejectedAtConstruction(string name)
         {
+            await Task.Yield();
             // Every model keeps its documented prompt width by default, so a 16-wide conditioner cannot fit any of them.
             var conditioner = TinyQwenConditioner();
             var arch = Architecture();

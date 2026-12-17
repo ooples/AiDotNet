@@ -10,8 +10,8 @@ namespace AiDotNet.Audio;
 /// <remarks>
 /// <para>
 /// The prompt is tokenized by the conditioner's own tokenizer, run through its encoder, and pooled with the
-/// conditioner's own pooling (CLIP's end-of-text token, mean pooling for T5, the last token for decoder LMs). The
-/// pooled width must equal the model's prompt width: the check runs when the model is built and again on every call.
+/// conditioner's own pooling (CLIP's end-of-text token, mean pooling for T5, the last token for decoder LMs). Padding
+/// is not encoded, so the pooling covers the prompt's tokens only. The pooled width must equal the model's prompt width: the check runs when the model is built and again on every call.
 /// </para>
 /// <para>
 /// There is no fallback. Without a conditioner a prompt-conditioned call throws, naming the encoder the model's
@@ -30,6 +30,15 @@ internal static class AudioPromptConditioning
     internal static void Validate<T>(IConditioningModule<T>? conditioner, int promptWidth, string widthSetting, string model)
     {
         if (conditioner is null) return;
+        // A dual conditioner encodes the prompt with T5 but pools with CLIP, which accepts only CLIP-wide states.
+        if (conditioner is DualTextConditioner<T> dual && dual.EmbeddingDimension != dual.CLIPEmbeddingDimension)
+        {
+            throw new ArgumentException(
+                $"{model} cannot pool a DualTextConditioner whose T5 width ({dual.EmbeddingDimension}) differs from its " +
+                $"CLIP width ({dual.CLIPEmbeddingDimension}): every prompt would fail. Pass a single text encoder.",
+                nameof(conditioner));
+        }
+
         if (conditioner.ConditioningType != ConditioningType.Text && conditioner.ConditioningType != ConditioningType.MultiModal)
         {
             throw new ArgumentException(
@@ -67,7 +76,9 @@ internal static class AudioPromptConditioning
                 $"(textConditioner); the reference implementation uses {reference}.");
         }
 
-        var tokenIds = conditioner.Tokenize(prompt);
+        // Only the prompt's real tokens are encoded, which is what masking the padding computes: last-token pooling
+        // then reads the last prompt token instead of padding, and mean pooling averages the prompt tokens only.
+        var tokenIds = (conditioner as TextConditioningBase<T>)?.TokenizeContent(prompt) ?? conditioner.Tokenize(prompt);
         var hidden = conditioner.EncodeText(tokenIds);
         if (hidden.Shape.Length == 2)
         {
