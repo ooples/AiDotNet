@@ -134,7 +134,7 @@ public class ConcertoOptions : PointTransformerV3EncoderOptions
     /// Thrown when the encoder-only backbone settings cannot build a network, when
     /// <see cref="SegmentationModelOptions.NumClasses"/> is not positive, when
     /// <see cref="SegmentationModelOptions.DropRate"/> is not a fraction in [0, 1), or when
-    /// <see cref="InputChannels"/> is below 3 (the xyz every point starts with).
+    /// <see cref="PointTransformerV3EncoderOptions.InputChannels"/> is below 3 (the xyz every point starts with).
     /// </exception>
     public void Validate()
     {

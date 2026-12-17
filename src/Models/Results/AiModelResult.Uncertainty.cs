@@ -163,7 +163,9 @@ public partial class AiModelResult<T, TInput, TOutput>
     /// <c>Auto</c>, the first available of these is used: conformal prediction (when calibrated), a deep ensemble,
     /// a SWAG posterior, a Laplace posterior, the model's own Bayesian estimator, and finally Monte Carlo dropout.
     /// When uncertainty quantification is not enabled, or Monte Carlo dropout finds no dropout layers, this returns
-    /// the ordinary <see cref="Predict(TInput)"/> result with zero variance.
+    /// the ordinary <see cref="Predict(TInput)"/> result with zero variance. After <see cref="Adapt"/> with a
+    /// probabilistic meta-learner (a neural process), the adapted model's own predictive variance is returned, with
+    /// <see cref="UncertaintyQuantificationMethod.BayesianNeuralNetwork"/> as the method used.
     /// </para>
     /// <para><b>For Beginners:</b> A normal prediction gives you one answer. This also tells you how much to trust
     /// it: a large variance means the model is unsure, which is a signal to review the case or gather more data.
@@ -178,6 +180,13 @@ public partial class AiModelResult<T, TInput, TOutput>
         if (Model == null)
         {
             throw new InvalidOperationException("Model is not initialized.");
+        }
+
+        // A model adapted by a probabilistic meta-learner (a neural process) predicts a Gaussian for every target, so
+        // its own predictive variance is the answer whatever uncertainty method is configured.
+        if (_adaptedMetaModel is AiDotNet.MetaLearning.Algorithms.IPredictiveDistributionModel<T, TInput> distributionModel)
+        {
+            return PredictWithAdaptedDistribution(newData, distributionModel);
         }
 
         var uq = UncertaintyQuantificationOptions;
@@ -306,6 +315,35 @@ public partial class AiModelResult<T, TInput, TOutput>
                 SetMonteCarloMode(mcDropoutLayers, enabled: false);
             }
         }
+    }
+
+    /// <summary>
+    /// The prediction and predictive variance of a model adapted by a probabilistic meta-learner: the prediction is the
+    /// ordinary <see cref="Predict(TInput)"/> result (the predictive mean) and the variance is the square of the
+    /// predictive standard deviation the adapted model reports, in the shape of the prediction.
+    /// </summary>
+    private UncertaintyPredictionResult<T, TOutput> PredictWithAdaptedDistribution(
+        TInput newData,
+        AiDotNet.MetaLearning.Algorithms.IPredictiveDistributionModel<T, TInput> distributionModel)
+    {
+        var prediction = Predict(newData);
+        var features = PreprocessingInfo?.IsFitted == true ? PreprocessingInfo.TransformFeatures(newData) : newData;
+        features = ApplySelectedFeaturesForPrediction(features);
+        var (_, std) = distributionModel.PredictDistribution(features);
+        var engine = AiDotNetEngine.Current;
+        var variance = DenormalizeVarianceIfSupported(engine.TensorMultiply(std, std));
+        var predictionTensor = ConvertToTensorSafe(prediction, "prediction");
+        if (predictionTensor.Length == variance.Length)
+        {
+            variance = variance.Reshape(predictionTensor.Shape.ToArray());
+        }
+
+        var metrics = CreateDefaultUncertaintyMetrics(prediction, mutualInformation: null);
+        return new UncertaintyPredictionResult<T, TOutput>(
+            methodUsed: UncertaintyQuantificationMethod.BayesianNeuralNetwork,
+            prediction: prediction,
+            variance: ConvertFromTensor(variance),
+            metrics: metrics);
     }
 
     private UncertaintyPredictionResult<T, TOutput> PredictWithConformal(

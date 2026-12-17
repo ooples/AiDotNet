@@ -1,3 +1,5 @@
+﻿using AiDotNet.Tensors.Engines.Autodiff;
+using System.Linq;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
@@ -102,16 +104,22 @@ public partial class FEATAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
     private readonly FEATOptions<T, TInput, TOutput> _featOptions;
 
     /// <summary>
-    /// Elements (rows x n) of the attention matrix held at once by <see cref="AdaptPrototypes"/>; larger inputs are
-    /// processed in blocks of rows.
-    /// </summary>
-    private const int AttentionBlockElements = 1 << 20;
-
-    /// <summary>
-    /// Parameters for the set-to-set transformer that adapts prototypes.
+    /// The set-to-set transformer's parameters (Ye et al. 2020): per layer, multi-head attention projections
+    /// <c>Wq, Wk, Wv [d, heads * TransformerDim]</c>, the output map <c>Wo, bo</c> and a layer norm, for embedding
+    /// width <c>d</c>. Allocated when the first episode reveals <c>d</c>.
     /// </summary>
     [AiDotNet.Attributes.TrainableParameter]
     private Vector<T> _transformerParams = new Vector<T>(0);
+
+    /// <summary>The transformer's layout and the layer and head counts it was built with.</summary>
+    [AiDotNet.Attributes.Scratch]
+    private HeadLayout? _layout;
+
+    [AiDotNet.Attributes.Scratch]
+    private int _layers;
+
+    [AiDotNet.Attributes.Scratch]
+    private int _heads = 1;
 
     /// <inheritdoc/>
     public override MetaLearningAlgorithmType AlgorithmType => MetaLearningAlgorithmType.FEAT;
@@ -138,376 +146,89 @@ public partial class FEATAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
             optimizerUse: MetaLearnerOptimizerUse.Outer)
     {
         _featOptions = options;
-        InitializeTransformer();
     }
 
     /// <summary>
-    /// Initializes the set-to-set transformer parameters.
+    /// Builds the transformer for embedding width <c>d</c>: <see cref="FEATOptions{T, TInput, TOutput}.NumTransformerLayers"/>
+    /// post-norm attention blocks of <see cref="FEATOptions{T, TInput, TOutput}.NumTransformerHeads"/> heads, each head
+    /// projecting to <see cref="FEATOptions{T, TInput, TOutput}.TransformerDim"/> dimensions (Glorot weights, zero biases,
+    /// unit layer-norm gains).
     /// </summary>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Sets up the transformer that will adapt prototypes.
-    /// The transformer has key, query, and value projection matrices for self-attention,
-    /// allowing prototypes to "attend" to each other and adjust their positions in
-    /// feature space accordingly.
-    /// </para>
-    /// </remarks>
-    private void InitializeTransformer()
+    private protected override void AllocateHead(int[] layout)
     {
-        int heads = _featOptions.NumTransformerHeads;
-        int layers = _featOptions.NumTransformerLayers;
-        int dim = Math.Max(_featOptions.TransformerDim, 1);
-
-        // Each layer needs: Q, K, V projections + output projection + layer norm
-        int paramsPerLayer = heads * (dim * dim * 3) + dim * dim + dim * 2;
-        int totalParams = layers * paramsPerLayer;
-
-        _transformerParams = new Vector<T>(totalParams);
-        double scale = Math.Sqrt(2.0 / dim);
-
-        for (int i = 0; i < totalParams; i++)
-        {
-            _transformerParams[i] = NumOps.FromDouble((RandomGenerator.NextDouble() - 0.5) * 2.0 * scale);
-        }
+        int width = layout[0];
+        _layers = Math.Max(0, _featOptions.NumTransformerLayers);
+        _heads = Math.Max(1, _featOptions.NumTransformerHeads);
+        int keyDim = Math.Max(1, _featOptions.TransformerDim);
+        var head = new HeadLayout();
+        for (int l = 0; l < _layers; l++) HeadOps<T>.AddAttentionBlock(head, width, _heads, keyDim);
+        _layout = head;
+        _transformerParams = head.Count == 0 ? new Vector<T>(0) : head.Initialize<T>(RandomGenerator);
     }
 
     /// <summary>
-    /// Performs one meta-training step for FEAT.
+    /// Meta-trains the embedding network and the set-to-set transformer together: each episode's class prototypes
+    /// are adapted by the transformer, the queries are scored by <c>-||q - p'||^2 / temperature</c>, and the query loss
+    /// is backpropagated into both.
     /// </summary>
-    /// <param name="taskBatch">Batch of meta-learning tasks.</param>
-    /// <returns>The average meta-loss across the batch.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Each training step:
-    /// 1. For each task, compute prototypes from support examples
-    /// 2. Adapt prototypes using the transformer
-    /// 3. Classify queries using adapted prototypes
-    /// 4. Compute combined loss (classification + contrastive)
-    /// 5. Update both the backbone and transformer
-    /// </para>
-    /// </remarks>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)
     {
-        var metaGradients = new List<Vector<T>>();
-        var losses = new List<T>();
-
-        var initParams = ParamModel.GetParameters();
-        T contrastiveWeight = NumOps.FromDouble(_featOptions.ContrastiveWeight);
-
-        foreach (var task in taskBatch.Tasks)
-        {
-            ParamModel.SetParameters(initParams);
-
-            // Extract features
-            var supportPred = MetaModel.Predict(task.SupportInput);
-
-            // Compute prototypes and adapt them
-            var supportFeatures = ConvertToVector(supportPred);
-            Vector<T>? adaptedPrototypes = null;
-            if (supportFeatures != null)
-            {
-                adaptedPrototypes = AdaptPrototypes(supportFeatures);
-            }
-
-            // Apply adaptation-derived modulation to backbone before computing query loss
-            // This connects the transformer adaptation to the training loss
-            var modFactor = ComputeModulationFactor(supportFeatures, adaptedPrototypes);
-            if (modFactor is not null)
-            {
-                var currentParams = ParamModel.GetParameters();
-                ParamModel.SetParameters(ParameterModulation.Apply(Engine, currentParams, modFactor));
-            }
-
-            // Classification loss on modulated backbone (transformer affects loss)
-            var queryPred = MetaModel.Predict(task.QueryInput);
-            var queryLoss = ComputeLossFromOutput(queryPred, task.QueryOutput);
-
-            // Contrastive loss: adapted prototypes should stay close to original
-            // L_contrastive = ||adapted - original||^2 / dim
-            T contrastiveLoss = NumOps.Zero;
-            if (_featOptions.ContrastiveWeight > 0 && adaptedPrototypes != null && supportFeatures != null)
-            {
-                contrastiveLoss = ContrastiveLoss(adaptedPrototypes, supportFeatures);
-            }
-
-            // Combined loss = classification + contrastive
-            T totalLoss = NumOps.Add(queryLoss,
-                NumOps.Multiply(contrastiveWeight, contrastiveLoss));
-            losses.Add(totalLoss);
-
-            // Compute meta-gradients
-            var metaGrad = ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput);
-            metaGradients.Add(ClipGradients(metaGrad));
-        }
-
-        // Update backbone
-        ApplyOuterUpdate(initParams, metaGradients, _featOptions.OuterLearningRate);
-
-        // Update transformer parameters via multi-sample SPSA
-        UpdateAuxiliaryParamsSPSA(taskBatch, ref _transformerParams, _featOptions.OuterLearningRate, ComputeAuxLoss);
-
-        return ComputeMean(losses);
+        EnsureEmbeddingHead(taskBatch);
+        var layout = _layout ?? new HeadLayout();
+        int layers = _layers, heads = _heads;
+        double temperature = Math.Max(_featOptions.Temperature, 1e-8);
+        var (loss, head) = MetaTrainThroughHead(
+            taskBatch, _featOptions.OuterLearningRate, new[] { _transformerParams },
+            p => (support, query) => Head(support, query, Blocks(layout, p[0]), layers, heads, temperature));
+        _transformerParams = head[0];
+        return loss;
     }
 
     /// <summary>
-    /// Adapts to a new task using transformer-adapted prototypes.
+    /// Adapts by storing the support embeddings with a copy of the trained transformer; the adapted model scores each
+    /// query against the transformer-adapted prototypes, one column per support class.
     /// </summary>
-    /// <param name="task">The task to adapt to.</param>
-    /// <returns>An adapted model with task-specific prototypes.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> For a new task:
-    /// 1. Extract support features and compute initial prototypes
-    /// 2. Feed prototypes through the transformer for task-specific adaptation
-    /// 3. Store the adapted prototypes for query classification
-    /// Fast adaptation - just two forward passes (backbone + transformer).
-    /// </para>
-    /// </remarks>
     public override IModel<TInput, TOutput, ModelMetadata<T>> Adapt(IMetaLearningTask<T, TInput, TOutput> task)
     {
-        var currentParams = ParamModel.GetParameters();
-        var supportPred = MetaModel.Predict(task.SupportInput);
-        var supportFeatures = ConvertToVector(supportPred);
-        var adaptedPrototypes = supportFeatures != null ? AdaptPrototypes(supportFeatures) : null;
-
-        // Compute modulation factors from adapted vs raw prototypes
-        Vector<T>? modulationFactors = ComputeModulationFactor(supportFeatures, adaptedPrototypes);
-
-        return new FEATModel<T, TInput, TOutput>(
-            MetaModel, currentParams, adaptedPrototypes, _featOptions.Temperature, modulationFactors);
+        if (task == null) throw new ArgumentNullException(nameof(task));
+        EnsureHeadLayout(EmbeddingWidth(task.SupportInput));
+        var blocks = Blocks(_layout ?? new HeadLayout(), Tensor<T>.FromVector(_transformerParams.Clone()));
+        int layers = _layers, heads = _heads;
+        double temperature = Math.Max(_featOptions.Temperature, 1e-8);
+        return new FewShotHeadModel<T, TInput, TOutput>(MetaModel, task.SupportInput, task.SupportOutput,
+            (support, query) => Head(support, query, blocks, layers, heads, temperature));
     }
 
     /// <summary>
-    /// Computes the average loss over a task batch using the transformer-adapted prototypes.
-    /// Called by SPSA to measure how perturbed transformer params affect loss.
+    /// The transformer-adapted prototypes for <paramref name="prototypes"/> <c>[classes, d]</c>; with no transformer
+    /// layers the set-to-set function is the identity and the prototypes come back unchanged (as a copy).
     /// </summary>
-    private double ComputeAuxLoss(TaskBatch<T, TInput, TOutput> taskBatch)
+    internal Tensor<T> AdaptPrototypes(Tensor<T> prototypes)
     {
-        var initParams = ParamModel.GetParameters();
-        double totalLoss = 0;
-
-        foreach (var task in taskBatch.Tasks)
-        {
-            ParamModel.SetParameters(initParams);
-
-            var supportPred = MetaModel.Predict(task.SupportInput);
-            var supportFeatures = ConvertToVector(supportPred);
-            Vector<T>? adaptedPrototypes = null;
-            if (supportFeatures != null)
-                adaptedPrototypes = AdaptPrototypes(supportFeatures);
-
-            var auxModFactor = ComputeModulationFactor(supportFeatures, adaptedPrototypes);
-            if (auxModFactor is not null)
-            {
-                var currentParams = ParamModel.GetParameters();
-                ParamModel.SetParameters(ParameterModulation.Apply(Engine, currentParams, auxModFactor));
-            }
-
-            var queryPred = MetaModel.Predict(task.QueryInput);
-            totalLoss += NumOps.ToDouble(ComputeLossFromOutput(queryPred, task.QueryOutput));
-        }
-
-        ParamModel.SetParameters(initParams);
-        return totalLoss / Math.Max(taskBatch.Tasks.Length, 1);
+        if (prototypes is null) throw new ArgumentNullException(nameof(prototypes));
+        using var noGrad = new NoGradScope<T>();
+        if (_layout is null && _featOptions.NumTransformerLayers <= 0)
+            return Tensor<T>.FromVector(prototypes.ToVector().Clone(), prototypes.Shape.ToArray());
+        EnsureHeadLayout(prototypes.Shape[1]);
+        var blocks = Blocks(_layout ?? new HeadLayout(), Tensor<T>.FromVector(_transformerParams));
+        var adapted = Transform(prototypes, blocks, _layers, _heads);
+        return Tensor<T>.FromVector(adapted.ToVector().Clone(), adapted.Shape.ToArray());
     }
 
-    /// <summary>
-    /// ||adapted - raw||^2 / dim over the first min(adapted.Length, raw.Length) entries (zero when that is none).
-    /// The squares accumulate in double, as the scalar loop did: a Half running sum stops growing past 2048.
-    /// </summary>
-    private T ContrastiveLoss(Vector<T> adapted, Vector<T> raw)
-    {
-        int minLen = Math.Min(raw.Length, adapted.Length);
-        if (minLen == 0)
-        {
-            return NumOps.Zero;
-        }
+    private static Tensor<T>[] Blocks(HeadLayout layout, Tensor<T> parameters)
+        => layout.Count == 0 ? Array.Empty<Tensor<T>>() : layout.Split(parameters);
 
-        var diff = Engine.Subtract(adapted.GetSubVector(0, minLen), raw.GetSubVector(0, minLen));
-        return NumOps.FromDouble(WideReduction.SumOfSquares(Engine, diff) / minLen);
+    /// <summary>The set-to-set function: <paramref name="layers"/> self-attention blocks over the prototypes.</summary>
+    private static Tensor<T> Transform(Tensor<T> prototypes, Tensor<T>[] blocks, int layers, int heads)
+    {
+        var x = prototypes;
+        for (int l = 0; l < layers; l++) x = HeadOps<T>.AttentionBlock(x, null, blocks, l * 7, heads);
+        return x;
     }
 
-    /// <summary>
-    /// Computes a scalar modulation factor by comparing adapted vs raw feature vectors.
-    /// Returns the clamped average ratio of adapted/raw values, or null if no valid ratios.
-    /// </summary>
-    private Vector<T>? ComputeModulationFactor(Vector<T>? rawFeatures, Vector<T>? adaptedFeatures)
-    {
-        if (rawFeatures == null || adaptedFeatures == null) return null;
-        return ParameterModulation.MeanClampedRatio(Engine, rawFeatures, adaptedFeatures, 0.5, 2.0, 1e-10);
-    }
-
-    /// <summary>
-    /// Adapts prototypes using the set-to-set transformer.
-    /// </summary>
-    /// <param name="prototypes">Initial class prototypes (support means).</param>
-    /// <returns>Task-adapted prototypes.</returns>
-    /// <remarks>
-    /// <para>
-    /// The transformer performs multi-head self-attention over the set of prototypes:
-    /// 1. Project prototypes to query, key, value vectors
-    /// 2. Compute attention weights between all prototype pairs
-    /// 3. Aggregate values using attention weights
-    /// 4. Add residual connection + layer normalization
-    ///
-    /// This allows each prototype to "see" and adjust based on all other prototypes,
-    /// producing task-specific representations.
-    /// </para>
-    /// <para><b>For Beginners:</b> The transformer works like a team meeting:
-    /// 1. Each prototype presents its current state (query)
-    /// 2. It also describes what it has to offer (key/value)
-    /// 3. Each prototype "listens" to relevant others (attention)
-    /// 4. Each adjusts its position based on what it learned
-    /// The result: prototypes that are spread apart for this specific task.
-    /// </para>
-    /// </remarks>
-    internal Vector<T> AdaptPrototypes(Vector<T> prototypes)
-    {
-        // A stack of zero set-to-set layers is the identity map: the prototypes come back unadapted.
-        int n = prototypes.Length;
-        var adapted = prototypes;
-        if (n == 0 || _featOptions.NumTransformerLayers <= 0)
-        {
-            return adapted;
-        }
-
-        // Attention weights are read from the transformer parameters in (layer, i, j) order; once they
-        // run out, every remaining pair uses the constant weight 0.01.
-        // The n x n attention is processed in blocks of rows, each reading its own slice of the parameter stream,
-        // so peak memory is O(block * n) rather than O(n^2) while every row's result is unchanged.
-        int paramIdx = 0;
-        long pairCount = (long)n * n;
-        int blockRows = Math.Max(1, Math.Min(n, AttentionBlockElements / n));
-        double invSqrtN = 1.0 / Math.Sqrt(n);
-        const double maxScore = 10.0;
-        double normCount = n;
-        const double layerNormEps = 1e-5;
-        T fallbackWeight = NumOps.FromDouble(0.01);
-        const double minTotalWeight = 1e-10;
-
-        for (int layer = 0; layer < _featOptions.NumTransformerLayers; layer++)
-        {
-            // Frozen layer input (avoid in-place mutation)
-            var x = Tensor<T>.FromVector(prototypes).Cast<double>();
-
-            int available = (int)Math.Max(0, Math.Min(pairCount, (long)_transformerParams.Length - paramIdx));
-            var xColumn = Engine.Reshape(x, new[] { n, 1 });
-            var attendedBlocks = new List<Tensor<double>>((n + blockRows - 1) / blockRows);
-            for (int start = 0; start < n; start += blockRows)
-            {
-                int rows = Math.Min(blockRows, n - start);
-                int blockPairs = rows * n;
-
-                // This block's weights w[start .. start + rows, 0 .. n): stream entries from offset start * n,
-                // the ones past the end of the parameters taking the fallback weight.
-                long blockOffset = (long)start * n;
-                int blockAvailable = (int)Math.Max(0, Math.Min(blockPairs, available - blockOffset));
-                var blockWeights = blockAvailable == blockPairs
-                    ? _transformerParams.GetSubVector(paramIdx + (int)blockOffset, blockPairs)
-                    : Vector<T>.Concatenate(
-                        blockAvailable > 0
-                            ? _transformerParams.GetSubVector(paramIdx + (int)blockOffset, blockAvailable)
-                            : new Vector<T>(0),
-                        Engine.Fill(blockPairs - blockAvailable, fallbackWeight));
-
-                // score[i, j] = x_i * x_j * w_ij / sqrt(n); weight = exp(min(score, 10))
-                var xRows = Engine.TensorSlice(x, new[] { start }, new[] { rows });
-                var pairWeights = Engine.Reshape(Tensor<T>.FromVector(blockWeights).Cast<double>(), new[] { rows, n });
-                var scores = Engine.TensorMultiplyScalar(
-                    Engine.TensorMultiply(Engine.TensorOuter(xRows, x), pairWeights), invSqrtN);
-                var weights = Engine.TensorExp(Engine.TensorMin(scores, maxScore));
-                var totalWeight = Engine.ReduceSum(weights, new[] { 1 }, false);
-                var weightedSum = Engine.Reshape(Engine.TensorMatMul(weights, xColumn), new[] { rows });
-
-                // Rows whose total weight underflows keep their input value.
-                var valid = Engine.TensorGreaterThan(totalWeight, minTotalWeight);
-                var safeTotal = Engine.TensorWhere(valid, totalWeight, Engine.TensorOnesLike(totalWeight));
-                attendedBlocks.Add(Engine.TensorWhere(valid, Engine.TensorDivide(weightedSum, safeTotal), xRows));
-            }
-
-            paramIdx += available;
-            var attended = attendedBlocks.Count == 1 ? attendedBlocks[0] : Engine.Concat(attendedBlocks.ToArray(), 0);
-
-            // Residual connection (uses frozen layer input)
-            var residual = Engine.TensorAdd(attended, x).ToVector();
-
-            // Layer normalization (population variance, eps = 1e-5)
-            double mean = Engine.Sum(residual) / normCount;
-            var centered = Engine.Subtract(residual, Engine.Fill(n, mean));
-            double variance = Engine.DotProduct(centered, centered) / normCount;
-            double std = Math.Sqrt(variance + layerNormEps);
-            adapted = Tensor<double>.FromVector(Engine.Divide(centered, std)).Cast<T>().ToVector();
-
-            prototypes = adapted;
-        }
-
-        return adapted;
-    }
-
-}
-
-/// <summary>
-/// Adapted model wrapper for FEAT with transformer-adapted prototypes.
-/// </summary>
-/// <remarks>
-/// <para><b>For Beginners:</b> This model classifies new examples using prototypes
-/// that have been adapted by the transformer to be task-specific. The adapted
-/// prototypes capture inter-class relationships for better discrimination.
-/// </para>
-/// <para><b>Thread Safety:</b> This class is NOT thread-safe. Predict mutates the shared
-/// model's parameters via SetParameters. Callers must ensure single-threaded access.</para>
-/// </remarks>
-internal class FEATModel<T, TInput, TOutput> : IModel<TInput, TOutput, ModelMetadata<T>>, IAdaptedMetaModel<T>
-{
-    private readonly IFullModel<T, TInput, TOutput> _model;
-    private readonly Vector<T> _backboneParams;
-    private readonly Vector<T>? _adaptedPrototypes;
-    private readonly double _temperature;
-    // Not readonly: a readonly Vector<T> field is not persisted by the generated model state, and these
-    // factors belong in the adapted model's checkpoint as the double[] they replace did.
-    private Vector<T>? _modulationFactors;
-
-    /// <inheritdoc/>
-    public Vector<T>? AdaptedSupportFeatures => _adaptedPrototypes;
-
-    /// <inheritdoc/>
-    public Vector<T>? ParameterModulationFactors => _modulationFactors;
-
-    /// <inheritdoc/>
-    public ModelMetadata<T> Metadata { get; } = new ModelMetadata<T>();
-
-    public FEATModel(
-        IFullModel<T, TInput, TOutput> model,
-        Vector<T> backboneParams,
-        Vector<T>? adaptedPrototypes,
-        double temperature,
-        Vector<T>? modulationFactors)
-    {
-        // Predict pushes the adapted parameters into this model, so it is a copy: holding the meta-learner's
-        // MetaModel would let every prediction overwrite the meta-model.
-        _model = (model ?? throw new ArgumentNullException(nameof(model))).Clone();
-        _backboneParams = backboneParams;
-        _adaptedPrototypes = adaptedPrototypes;
-        _temperature = temperature;
-        _modulationFactors = modulationFactors;
-    }
-
-    /// <inheritdoc/>
-    public TOutput Predict(TInput input)
-    {
-        if (_modulationFactors != null && _modulationFactors.Length > 0)
-        {
-            var modulated = ParameterModulation.Apply(AiDotNetEngine.Current, _backboneParams, _modulationFactors);
-            InterfaceGuard.Parameterizable(_model).SetParameters(modulated);
-        }
-        else
-        {
-            InterfaceGuard.Parameterizable(_model).SetParameters(_backboneParams);
-        }
-        return _model.Predict(input);
-    }
-
-    /// <summary>Training not supported on adapted models.</summary>
-    public void Train(TInput inputs, TOutput targets) =>
-        throw new NotSupportedException("Adapted meta-learning models do not support direct training. Use the meta-learning algorithm's MetaTrain method instead.");
-
-    /// <inheritdoc/>
-    public ModelMetadata<T> GetModelMetadata() => Metadata;
+    /// <summary>Negative squared distance to the adapted prototypes divided by the temperature (Ye et al. 2020, eq. 2).</summary>
+    private static Tensor<T> Head(FewShotSupport<T> support, Tensor<T> query, Tensor<T>[] blocks, int layers, int heads, double temperature)
+        => AiDotNetEngine.Current.TensorMultiplyScalar(
+            FewShotHeads<T>.NegativeSquaredDistance(query, Transform(support.Prototypes(), blocks, layers, heads)),
+            MathHelper.GetNumericOperations<T>().FromDouble(1.0 / temperature));
 }

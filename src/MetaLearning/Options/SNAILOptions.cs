@@ -185,12 +185,6 @@ public class SNAILOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOption
     /// </remarks>
     public int MaxSequenceLength { get; set; } = 100;
 
-    /// <summary>
-    /// Gets or sets the dropout rate for temporal convolutions and attention.
-    /// </summary>
-    /// <value>Default is 0.1.</value>
-    public double DropoutRate { get; set; } = 0.1;
-
     #endregion
 
     #region Constructors
@@ -221,8 +215,7 @@ public class SNAILOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOption
                AttentionValueDim > 0 &&
                NumTCFilters > 0 &&
                NumBlocks > 0 &&
-               MaxSequenceLength > 0 &&
-               DropoutRate >= 0 && DropoutRate < 1.0;
+               MaxSequenceLength > 0;
     }
 
     /// <inheritdoc/>
@@ -240,8 +233,7 @@ public class SNAILOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOption
             CheckpointFrequency = CheckpointFrequency, UseFirstOrder = UseFirstOrder,
             NumAttentionHeads = NumAttentionHeads, AttentionKeyDim = AttentionKeyDim,
             AttentionValueDim = AttentionValueDim, NumTCFilters = NumTCFilters,
-            NumBlocks = NumBlocks, MaxSequenceLength = MaxSequenceLength,
-            DropoutRate = DropoutRate
+            NumBlocks = NumBlocks, MaxSequenceLength = MaxSequenceLength
         };
     }
 
