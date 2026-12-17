@@ -1019,10 +1019,19 @@ public partial class AudioGenModel<T> : AudioNeuralNetworkBase<T>, IAudioGenerat
         return new Tensor<int>(sampled, [1, _numCodebooks, numTokens]).Cast<T>();
     }
 
+    /// <summary>
+    /// The next step's logits, [numCodebooks · codebookSize]: the language model over the code context
+    /// <paramref name="audioCodes"/> [1, numCodebooks, n], cross-attending to the text states, read at the last step.
+    /// </summary>
+    /// <remarks>
+    /// The K codebook streams are embedded and summed per step (AudioCraft's LM input) before the decoder runs; they
+    /// used to reach it as raw [1, K, n] ids, which no attention layer accepts, so generation always threw. The
+    /// sampler reads the logits of the LAST position, the one that predicts the next step; it used to read the first.
+    /// </remarks>
     private Tensor<T> ForwardLanguageModel(Tensor<T> textEmbeddings, Tensor<T> audioCodes)
     {
         if (Layers.FirstOrDefault() is AutoregressiveEncoderDecoderLayer<T> encoderDecoder)
-            return encoderDecoder.Decode(textEmbeddings, audioCodes);
+            return LastStep(encoderDecoder.DecodeStreams(textEmbeddings, audioCodes, _codebookSize));
 
         // Forward pass through language model portion of layers
         // Use layer boundaries instead of hard-coded fractions
@@ -1040,7 +1049,16 @@ public partial class AudioGenModel<T> : AudioNeuralNetworkBase<T>, IAudioGenerat
             }
         }
 
-        return x;
+        return LastStep(x);
+    }
+
+    /// <summary>The logits of the last position of [..., n, numCodebooks · codebookSize].</summary>
+    private Tensor<T> LastStep(Tensor<T> logits)
+    {
+        int width = _numCodebooks * _codebookSize;
+        if (logits.Rank < 2 || logits.Shape[logits.Rank - 1] != width || logits.Length == width) return logits;
+        int steps = logits.Length / width;
+        return Engine.Reshape(Engine.TensorNarrow(Engine.Reshape(logits, [steps, width]), 0, steps - 1, 1), [width]);
     }
 
     private Tensor<T> GenerateAudioCodesWithGuidance(
