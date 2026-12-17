@@ -580,8 +580,10 @@ internal sealed class OpenAiWhisperTranscriber<T>
         {
             var qk = scores[layer];
             int qkRows = qk.Shape[1], qkFrames = qk.Shape[2];
-            var qkValues = ConversionsHelper.ToDoubles<T>(qk.Contiguous().AsSpan());
-            int headOffset = head * qkRows * qkFrames;
+            // Convert only the selected head's [rows, frames] block.
+            int headSize = qkRows * qkFrames;
+            var qkValues = ConversionsHelper.ToDoubles<T>(qk.Contiguous().AsSpan().Slice(head * headSize, headSize));
+            int headOffset = 0;
             // softmax over the frames kept, then per frame the z-score across tokens, then the median filter.
             var weights = new double[rows, frames];
             for (int r = 0; r < rows; r++)

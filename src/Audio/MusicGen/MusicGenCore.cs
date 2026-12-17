@@ -250,6 +250,8 @@ internal sealed class MusicGenCore<T>
     public Tensor<T> Loss(int[,] codes, Tensor<T> memory, bool training, Random random, Tensor<T>? added = null)
     {
         var c = Configuration;
+        if (Array.Exists(c.Delays, delay => delay < 0))
+            throw new ArgumentOutOfRangeException(nameof(Configuration), "Codebook delays must be nonnegative.");
         int k = codes.GetLength(0), t = codes.GetLength(1);
         var logits = Logits(MusicGenDelayPattern.TrainingSequence(codes, c.Delays, Special), memory, training, random, added);   // [K, T+1, N]
         var logProbabilities = _engine.TensorLogSoftmax(logits, axis: 2);

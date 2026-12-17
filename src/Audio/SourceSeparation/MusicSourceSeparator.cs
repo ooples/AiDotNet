@@ -583,7 +583,9 @@ public partial class MusicSourceSeparator<T> : AudioNeuralNetworkBase<T>, IMusic
     private Tensor<T> AddScaledPrefix(Tensor<T> output, Tensor<T> source, double volume)
     {
         int count = Math.Min(output.Length, source.Length);
-        var values = ConversionsHelper.ToDoubles<T>(source.ToArray().AsSpan(0, count));
+        if (count == 0) return output;
+        // Contiguous() returns the tensor itself when it is already contiguous, so only the consumed prefix is converted.
+        var values = ConversionsHelper.ToDoubles<T>(source.Contiguous().AsSpan().Slice(0, count));
         for (int i = 0; i < count; i++) values[i] *= volume;
         var target = output.AsWritableSpan().Slice(0, count);
         NumOps.Add(target, ConversionsHelper.FromDoubles<T>(values), target);

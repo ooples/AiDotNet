@@ -599,11 +599,19 @@ public partial class MusicGenModel<T> : AudioNeuralNetworkBase<T>, IAudioGenerat
         }
         _emaCount = _emaCount * _options.EmaDecay + 1;
         double w = 1 / _emaCount;
+        // Convert in fixed-size chunks through one reusable buffer, so an update allocates no model-sized arrays.
+        const int ChunkSize = 4096;
+        var current = new double[ChunkSize];
         foreach (var p in parameters)
         {
             var shadow = _ema[p];
-            var current = ConversionsHelper.ToDoubles<T>(p.AsSpan());
-            for (int i = 0; i < shadow.Length; i++) shadow[i] = shadow[i] * (1 - w) + current[i] * w;
+            var values = p.AsSpan();
+            for (int start = 0; start < shadow.Length; start += ChunkSize)
+            {
+                int length = Math.Min(ChunkSize, shadow.Length - start);
+                ConversionsHelper.ToDoubles<T>(values.Slice(start, length), current.AsSpan(0, length));
+                for (int i = 0; i < length; i++) shadow[start + i] = shadow[start + i] * (1 - w) + current[i] * w;
+            }
         }
     }
 
