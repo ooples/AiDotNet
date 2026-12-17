@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Interfaces;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Validation;
@@ -158,7 +160,7 @@ public abstract class WeightedSamplerBase<T> : DataSamplerBase, IWeightedSampler
             throw new ArgumentNullException(nameof(weights));
         }
 
-        WeightsArray = weights.ToArray();
+        WeightsArray = weights is T[] weightArray ? (T[])weightArray.Clone() : weights.ToArray();
         if (WeightsArray.Length == 0)
         {
             throw new ArgumentException("Weights cannot be empty.", nameof(weights));
@@ -166,9 +168,8 @@ public abstract class WeightedSamplerBase<T> : DataSamplerBase, IWeightedSampler
 
         NumSamplesOverride = numSamples;
         ReplacementEnabled = replacement;
-        CumulativeProbabilities = new Tensor<double>(new[] { WeightsArray.Length });
         // Call the private core method directly to avoid virtual call in constructor
-        ComputeCumulativeProbabilitiesCore();
+        CumulativeProbabilities = ComputeCumulativeProbabilitiesCore();
     }
 
     /// <inheritdoc/>
@@ -181,7 +182,7 @@ public abstract class WeightedSamplerBase<T> : DataSamplerBase, IWeightedSampler
         set
         {
             Guard.NotNull(value);
-            var array = value.ToArray();
+            var array = value is T[] weightArray ? (T[])weightArray.Clone() : value.ToArray();
             if (array.Length == 0)
             {
                 throw new ArgumentException("Weights cannot be empty.", nameof(value));
@@ -211,48 +212,80 @@ public abstract class WeightedSamplerBase<T> : DataSamplerBase, IWeightedSampler
     /// </summary>
     protected virtual void ComputeCumulativeProbabilities()
     {
-        ComputeCumulativeProbabilitiesCore();
+        CumulativeProbabilities = ComputeCumulativeProbabilitiesCore();
     }
 
     /// <summary>
     /// Core implementation of cumulative probability computation.
     /// This method is called directly from the constructor to avoid virtual call issues.
     /// </summary>
-    private void ComputeCumulativeProbabilitiesCore()
+    [AiDotNet.Attributes.ScalarKernel("single-buffer double-precision prefix sum and non-negativity validation replaces 8 intermediate N-element tensors")]
+    private Tensor<double> ComputeCumulativeProbabilitiesCore()
     {
-        CumulativeProbabilities = new Tensor<double>(new[] { WeightsArray.Length });
-        if (WeightsArray.Length == 0)
+        int n = WeightsArray.Length;
+        if (n == 0)
         {
             throw new ArgumentException("Total weight must be greater than zero.");
         }
 
-        // Validate the weights with engine ops. The distribution is built in double (one cast), as the scalar
-        // accumulation was: in T the running sum drifts for large datasets and saturates in half precision.
-        var engine = AiDotNetEngine.Current;
-        var weights = new Tensor<T>((T[])WeightsArray.Clone(), new[] { WeightsArray.Length }).Cast<double>();
-        var negative = engine.TensorLessThan(weights, 0.0);
-        if (engine.TensorMaxValue(negative) > 0.0)
-        {
-            // ArgMax returns the first maximum, i.e. the first negative weight.
-            int i = engine.TensorArgMax(negative, 0).AsSpan()[0];
-            T w = WeightsArray[i];
-            throw new ArgumentException($"Weight at index {i} is negative ({w}). Weights must be non-negative.");
-        }
+        var cumulative = new double[n];
+        double sum = 0.0;
 
-        // Running sum (left to right, like the previous scalar accumulation); its last entry is the total
-        var runningSum = engine.TensorCumSum(weights, 0);
-        double sum = runningSum.AsSpan()[WeightsArray.Length - 1];
+        if (WeightsArray is double[] doubleWeights)
+        {
+            for (int i = 0; i < n; i++)
+            {
+                double w = doubleWeights[i];
+                if (w < 0.0)
+                {
+                    throw new ArgumentException($"Weight at index {i} is negative ({w}). Weights must be non-negative.");
+                }
+                sum += w;
+                cumulative[i] = sum;
+            }
+        }
+        else if (WeightsArray is float[] floatWeights)
+        {
+            for (int i = 0; i < n; i++)
+            {
+                double w = floatWeights[i];
+                if (w < 0.0)
+                {
+                    throw new ArgumentException($"Weight at index {i} is negative ({floatWeights[i]}). Weights must be non-negative.");
+                }
+                sum += w;
+                cumulative[i] = sum;
+            }
+        }
+        else
+        {
+            for (int i = 0; i < n; i++)
+            {
+                T raw = WeightsArray[i];
+                double w = NumOps.ToDouble(raw);
+                if (w < 0.0)
+                {
+                    throw new ArgumentException($"Weight at index {i} is negative ({raw}). Weights must be non-negative.");
+                }
+                sum += w;
+                cumulative[i] = sum;
+            }
+        }
 
         if (sum <= 0.0)
         {
             throw new ArgumentException("Total weight must be greater than zero.");
         }
 
-        // Compute cumulative probabilities: cumulative sum of w / sum
-        CumulativeProbabilities = engine.TensorCumSum(engine.TensorDivideScalar(weights, sum), 0);
+        int last = n - 1;
+        for (int i = 0; i < last; i++)
+        {
+            cumulative[i] /= sum;
+        }
 
         // Ensure last element is exactly 1.0 to avoid floating point issues
-        CumulativeProbabilities[WeightsArray.Length - 1] = 1.0;
+        cumulative[last] = 1.0;
+        return new Tensor<double>(cumulative, new[] { n });
     }
 
     /// <summary>
@@ -282,10 +315,29 @@ internal static class CumulativeSearch
     /// </summary>
     internal static int FirstAtOrAbove<T>(ReadOnlySpan<T> cumulative, T value)
     {
-        var comparer = Comparer<T>.Default;
         int left = 0;
         int right = cumulative.Length - 1;
 
+        if (typeof(T) == typeof(double))
+        {
+            double target = Unsafe.As<T, double>(ref value);
+            ref double baseRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(cumulative));
+            while (left < right)
+            {
+                int mid = left + ((right - left) >> 1);
+                if (Unsafe.Add(ref baseRef, mid) < target)
+                {
+                    left = mid + 1;
+                }
+                else
+                {
+                    right = mid;
+                }
+            }
+            return left;
+        }
+
+        var comparer = Comparer<T>.Default;
         while (left < right)
         {
             int mid = left + ((right - left) >> 1);
