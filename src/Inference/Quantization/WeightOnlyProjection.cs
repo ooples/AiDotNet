@@ -74,12 +74,15 @@ internal readonly struct WeightOnlyProjection
         if (weights is null) throw new ArgumentNullException(nameof(weights));
 
         // Transpose from [inDim, outDim] to row-major [outDim, inDim] so each output row is contiguous.
+        // Transpose [inDim, outDim] into [outDim, inDim] from the row-major values.
+        var source = weights.ToArray();
+        int stride = weights.Shape[1];
         var transposed = new float[(long)outDim * inDim];
         for (int o = 0; o < outDim; o++)
         {
             for (int i = 0; i < inDim; i++)
             {
-                transposed[o * inDim + i] = weights[i, o];
+                transposed[o * inDim + i] = source[i * stride + o];
             }
         }
 
