@@ -136,35 +136,38 @@ internal sealed class StyleTts2Losses<T>
     private Tensor<T> Tpr(List<Tensor<T>> real, List<Tensor<T>> generated)
     {
         var terms = new List<Tensor<T>>();
-        for (int d = 0; d < real.Count; d++)
-        {
-            int n = real[d].Length;
-            var diff = _engine.Reshape(_engine.TensorSubtract(real[d], generated[d]), new[] { n });
-            var diffValues = ConversionsHelper.ToDoubles<T>(diff.ToArray());
-            var order = Enumerable.Range(0, n).OrderBy(i => diffValues[i]).ThenBy(i => i).ToArray();
-            var median = _engine.TensorSlice(diff, new[] { order[(n - 1) / 2] }, new[] { 1 });
-            double m = ConversionsHelper.ToDoubles<T>(median.ToArray())[0];
-            var realValues = ConversionsHelper.ToDoubles<T>(real[d].ToArray());
-            var generatedValues = ConversionsHelper.ToDoubles<T>(generated[d].ToArray());
-            var maskValues = new T[n];
-            T one = NumOps.One;
-            int count = 0;
-            for (int i = 0; i < n; i++)
-                if (realValues[i] < generatedValues[i] + m)
-                {
-                    maskValues[i] = one;
-                    count++;
-                }
-            var mask = new Tensor<T>(maskValues, new[] { n });
-            var centered = _engine.TensorSubtract(diff, _engine.TensorTile(median, new[] { n }));
-            // The mean over an empty selection is NaN in the reference; it never selects nothing when m is a median of
-            // distinct values, and the term is then τ − relu(τ − NaN).
-            var relative = _engine.TensorMultiplyScalar(Sum(_engine.TensorMultiply(_engine.TensorMultiply(centered, centered), mask)),
-                NumOps.FromDouble(count == 0 ? double.NaN : 1.0 / count));
-            var tau = new Tensor<T>(new[] { NumOps.FromDouble(TprTau) }, new[] { 1 });
-            terms.Add(_engine.TensorSubtract(tau, _engine.ReLU(_engine.TensorSubtract(tau, relative))));
-        }
+        for (int d = 0; d < real.Count; d++) terms.Add(TprTerm(real[d], generated[d]));
         return AddAll(terms);
+    }
+
+    // One discriminator's TPR term.
+    private Tensor<T> TprTerm(Tensor<T> real, Tensor<T> generated)
+    {
+        int n = real.Length;
+        var diff = _engine.Reshape(_engine.TensorSubtract(real, generated), new[] { n });
+        var diffValues = ConversionsHelper.ToDoubles<T>(diff.ToArray());
+        var order = Enumerable.Range(0, n).OrderBy(i => diffValues[i]).ThenBy(i => i).ToArray();
+        var median = _engine.TensorSlice(diff, new[] { order[(n - 1) / 2] }, new[] { 1 });
+        double m = ConversionsHelper.ToDoubles<T>(median.ToArray())[0];
+        var realValues = ConversionsHelper.ToDoubles<T>(real.ToArray());
+        var generatedValues = ConversionsHelper.ToDoubles<T>(generated.ToArray());
+        var maskValues = new T[n];
+        T one = NumOps.One;
+        int count = 0;
+        for (int i = 0; i < n; i++)
+            if (realValues[i] < generatedValues[i] + m)
+            {
+                maskValues[i] = one;
+                count++;
+            }
+        var mask = new Tensor<T>(maskValues, new[] { n });
+        var centered = _engine.TensorSubtract(diff, _engine.TensorTile(median, new[] { n }));
+        // The mean over an empty selection is NaN in the reference; it never selects nothing when m is a median of
+        // distinct values, and the term is then τ − relu(τ − NaN).
+        var relative = _engine.TensorMultiplyScalar(Sum(_engine.TensorMultiply(_engine.TensorMultiply(centered, centered), mask)),
+            NumOps.FromDouble(count == 0 ? double.NaN : 1.0 / count));
+        var tau = new Tensor<T>(new[] { NumOps.FromDouble(TprTau) }, new[] { 1 });
+        return _engine.TensorSubtract(tau, _engine.ReLU(_engine.TensorSubtract(tau, relative)));
     }
 
     /// <summary>The generator's adversarial objective against the wave discriminators (the reference's

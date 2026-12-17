@@ -59,13 +59,14 @@ internal static class VocoderOps
                     engine.TensorSlice(ones, new[] { ch, 0, 0, 0 }, new[] { 1, 1, 1, kernel }), new[] { 1, stride }, new[] { 0, 0 }, new[] { 1, 1 });
             sums = engine.TensorConcatenate(parts, 1);
         }
-        var inverse = new Tensor<T>(new[] { 1, 1, 1, outLength });
+        var inverseValues = new double[outLength];
         for (int o = 0; o < outLength; o++)
         {
             int from = o * stride - padding, to = from + kernel;
             int count = Math.Min(to, t) - Math.Max(from, 0);
-            inverse[0, 0, 0, o] = ops.FromDouble(1.0 / Math.Max(count, 1));
+            inverseValues[o] = 1.0 / Math.Max(count, 1);
         }
+        var inverse = new Tensor<T>(ConversionsHelper.FromDoubles<T>(inverseValues), new[] { 1, 1, 1, outLength });
         var mean = engine.TensorMultiply(sums, engine.TensorTile(inverse, new[] { 1, c, 1, 1 }));
         return engine.Reshape(mean, new[] { 1, c, outLength });
     }
