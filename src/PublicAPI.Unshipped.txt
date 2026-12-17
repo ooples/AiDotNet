@@ -28561,3 +28561,23 @@ virtual AiDotNet.NeuralNetworks.Layers.SSM.RWKV6Layer<T>.GetParameterRoles() -> 
 *REMOVED*static AiDotNet.NeuralNetworks.Layers.SSM.HybridBlockScheduler<T>.CreateJambaSchedule(int sequenceLength, int modelDimension, int numLayers, int attentionFrequency = 4, int stateDimension = 16, int numAttentionHeads = 8) -> AiDotNet.NeuralNetworks.Layers.SSM.HybridBlockScheduler<T>!
 *REMOVED*static AiDotNet.NeuralNetworks.Layers.SSM.HybridBlockScheduler<T>.CreateSambaSchedule(int sequenceLength, int modelDimension, int numLayers, int stateDimension = 16, int numAttentionHeads = 8) -> AiDotNet.NeuralNetworks.Layers.SSM.HybridBlockScheduler<T>!
 *REMOVED*static AiDotNet.NeuralNetworks.Layers.SSM.HybridBlockScheduler<T>.CreateZambaSchedule(int sequenceLength, int modelDimension, int numLayers, int attentionFrequency = 3, int stateDimension = 16, int numAttentionHeads = 8) -> AiDotNet.NeuralNetworks.Layers.SSM.HybridBlockScheduler<T>!
+AiDotNet.NeuralNetworks.Layers.TanhGateLayer<T>
+AiDotNet.NeuralNetworks.Layers.TanhGateLayer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
+override AiDotNet.NeuralNetworks.Layers.TanhGateLayer<T>.AppendDeclaredParameterComponents(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>.DeclaredParameterComponent>! components) -> void
+override AiDotNet.NeuralNetworks.Layers.TanhGateLayer<T>.DeclaredParameterTensors() -> System.Collections.Generic.IReadOnlyList<(AiDotNet.Tensors.LinearAlgebra.Tensor<T>? Tensor, AiDotNet.Tensors.Engines.PersistentTensorRole Role)>!
+override AiDotNet.NeuralNetworks.Layers.TanhGateLayer<T>.ForwardTraced(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.Layers.TanhGateLayer<T>.GetTrainableParameters() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.NeuralNetworks.Layers.TanhGateLayer<T>.GetTrainableParametersUnmaterialized() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.NeuralNetworks.Layers.TanhGateLayer<T>.HasCompleteConstructionObjectState.get -> bool
+override AiDotNet.NeuralNetworks.Layers.TanhGateLayer<T>.IsShapePreserving.get -> bool
+override AiDotNet.NeuralNetworks.Layers.TanhGateLayer<T>.ResetState() -> void
+override AiDotNet.NeuralNetworks.Layers.TanhGateLayer<T>.ReturnPooledParameters() -> void
+override AiDotNet.NeuralNetworks.Layers.TanhGateLayer<T>.SetTrainableParameters(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> void
+override AiDotNet.NeuralNetworks.Layers.TanhGateLayer<T>.SupportsTraining.get -> bool
+override AiDotNet.NeuralNetworks.Layers.TanhGateLayer<T>.UpdateParameters(T learningRate) -> void
+override AiDotNet.NeuralNetworks.Layers.TanhGateLayer<T>.WriteConstructionObjects(System.Collections.Generic.Dictionary<string!, object!>! __values) -> void
+override AiDotNet.NeuralNetworks.Layers.TanhGateLayer<T>.WriteConstructionState(System.Collections.Generic.Dictionary<string!, string!>! __metadata) -> void
+override AiDotNet.NeuralNetworks.Layers.TanhGateLayer<T>.ZeroGrad() -> void
+virtual AiDotNet.NeuralNetworks.Layers.TanhGateLayer<T>.GetParameterRoles() -> System.Collections.Generic.Dictionary<string!, string!>!
+AiDotNet.NeuralNetworks.Layers.TanhGateLayer<T>.TanhGateLayer(double initialAlpha = 0) -> void
+AiDotNet.NeuralNetworks.Layers.TanhGateLayer<T>.Gate.get -> T

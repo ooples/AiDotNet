@@ -1054,15 +1054,22 @@ public partial class Blip2NeuralNetwork<T> : MultimodalModelLayoutBase<T>, IBlip
             inputTensor[i] = NumOps.FromDouble(inputIds[i]);
         }
 
-        // Get embeddings
-        var embeddings = _textTokenEmbedding.Forward(inputTensor);
-
-        // Use CLS token (first token)
-        var clsEmbedding = new Vector<T>(_qformerHiddenDim);
-        for (int i = 0; i < _qformerHiddenDim; i++)
+        // BLIP-2 image-text contrastive text feature (Li et al. 2023, §3.2): the tokens run through the
+        // Q-Former's text path -- the same self-attention and feed-forward blocks the queries use, without
+        // the cross-attention to the image -- and the [CLS] (first) token's output is the text feature.
+        var hidden = _textTokenEmbedding.Forward(inputTensor);
+        for (int layer = 0; layer < _numQformerLayers; layer++)
         {
-            clsEmbedding[i] = embeddings[0, i];
+            if (layer < _qformerSelfAttentionLayers.Count)
+                hidden = _qformerSelfAttentionLayers[layer].Forward(hidden);
+            if (layer < _qformerFeedForwardLayers.Count)
+                hidden = _qformerFeedForwardLayers[layer].Forward(hidden);
         }
+
+        var clsEmbedding = new Vector<T>(_qformerHiddenDim);
+        int width = Math.Min(_qformerHiddenDim, hidden.Shape[hidden.Shape.Length - 1]);
+        Engine.Reshape(Engine.TensorSlice(hidden, new[] { 0, 0 }, new[] { 1, width }), new[] { width })
+            .CopyTo(clsEmbedding.AsWritableSpan().Slice(0, width));
 
         // Project to embedding dimension
         if (_itcProjection is not null)

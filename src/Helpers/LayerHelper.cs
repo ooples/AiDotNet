@@ -32323,10 +32323,18 @@ public static partial class LayerHelper<T>
             yield return new DenseLayer<T>(lmHiddenDim, (IActivationFunction<T>?)null);
         }
 
-        // Gated cross-attention layers
+        // GATED XATTN-DENSE blocks (Alayrac et al. 2022, Sec. 2.2), five layers each:
+        //   y = x + tanh(a_xattn) * xattn(x, v);  y = y + tanh(a_dense) * ffw(y)
+        // with both alphas initialized to 0, so the untrained model equals the language model alone.
         int gatedCrossAttnCount = numLmLayers / 4;
         for (int i = 0; i < gatedCrossAttnCount; i++)
+        {
             yield return new CrossAttentionLayer<T>(lmHiddenDim, lmHiddenDim, numHeads);
+            yield return new TanhGateLayer<T>(0.0);
+            yield return new DenseLayer<T>(lmFfnDim, (IActivationFunction<T>)new GELUActivation<T>());
+            yield return new DenseLayer<T>(lmHiddenDim, (IActivationFunction<T>?)null);
+            yield return new TanhGateLayer<T>(0.0);
+        }
 
         // Text token embedding
         yield return LayerGraphContract.FromExternalInput(

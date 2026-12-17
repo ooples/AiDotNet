@@ -80,6 +80,10 @@ public partial class FlamingoNeuralNetwork<T> : MultimodalModelLayoutBase<T>, IF
     private readonly List<ILayer<T>> _visionEncoderLayers = [];
     private readonly List<ILayer<T>> _perceiverLayers = [];
     private readonly List<ILayer<T>> _gatedCrossAttentionLayers = [];
+    private readonly List<ILayer<T>> _gatedCrossAttentionGates = [];
+    private readonly List<ILayer<T>> _gatedFeedForwardExpand = [];
+    private readonly List<ILayer<T>> _gatedFeedForwardContract = [];
+    private readonly List<ILayer<T>> _gatedFeedForwardGates = [];
     private readonly List<ILayer<T>> _languageModelLayers = [];
     private Tensor<T>? _perceiverQueries;
     private Tensor<T>? _visionPositionalEmbeddings;
@@ -289,7 +293,7 @@ public partial class FlamingoNeuralNetwork<T> : MultimodalModelLayoutBase<T>, IF
     {
         int gatedCrossAttnCount = _numLmLayers / 4;
         int requiredLayers = 1 + _numVisionLayers + (3 * _numPerceiverLayers)
-            + gatedCrossAttnCount + 1 + _numLmLayers + 1;
+            + (5 * gatedCrossAttnCount) + 1 + _numLmLayers + 1;
         // EXACTLY requiredLayers, NOT "at least". The distribution loop below consumes exactly
         // requiredLayers entries, so a surplus passed this guard and was then bound to nothing --
         // yet stayed in the canonical Layers collection, so it was still serialized, still counted
@@ -324,10 +328,20 @@ public partial class FlamingoNeuralNetwork<T> : MultimodalModelLayoutBase<T>, IF
             _perceiverLayers.Add(Layers[idx++]); // FFN contract
         }
 
-        // Gated cross-attention layers
+        // GATED XATTN-DENSE blocks: CrossAttention, tanh gate, FFW expand, FFW contract, tanh gate
         _gatedCrossAttentionLayers.Clear();
+        _gatedCrossAttentionGates.Clear();
+        _gatedFeedForwardExpand.Clear();
+        _gatedFeedForwardContract.Clear();
+        _gatedFeedForwardGates.Clear();
         for (int i = 0; i < gatedCrossAttnCount; i++)
+        {
             _gatedCrossAttentionLayers.Add(Layers[idx++]);
+            _gatedCrossAttentionGates.Add(Layers[idx++]);
+            _gatedFeedForwardExpand.Add(Layers[idx++]);
+            _gatedFeedForwardContract.Add(Layers[idx++]);
+            _gatedFeedForwardGates.Add(Layers[idx++]);
+        }
 
         // Text token embedding
         _textTokenEmbedding = Layers[idx++];
@@ -941,11 +955,7 @@ public partial class FlamingoNeuralNetwork<T> : MultimodalModelLayoutBase<T>, IF
                 {
                     if (layer % 4 == 0 && gatedAttnIdx < _gatedCrossAttentionLayers.Count)
                     {
-                        if (_gatedCrossAttentionLayers[gatedAttnIdx] is CrossAttentionLayer<T> crossAttn)
-                        {
-                            var attnOut = crossAttn.Forward(current, combinedImageFeatures);
-                            current = AddTensors(current, attnOut);
-                        }
+                        current = ApplyGatedCrossAttentionDense(gatedAttnIdx, current, combinedImageFeatures);
                         gatedAttnIdx++;
                     }
 
@@ -1019,6 +1029,24 @@ public partial class FlamingoNeuralNetwork<T> : MultimodalModelLayoutBase<T>, IF
     private Tensor<T> AddTensors(Tensor<T> a, Tensor<T> b)
     {
         return Engine.TensorAdd(a, b);
+    }
+
+    /// <summary>
+    /// One GATED XATTN-DENSE block (Alayrac et al. 2022, Sec. 2.2):
+    /// <c>y = x + tanh(a_xattn) * xattn(x, v)</c>, then <c>y = y + tanh(a_dense) * ffw(y)</c>.
+    /// Both alphas start at 0, so an untrained block is the identity and the frozen language model's
+    /// output does not depend on the image until the gates are learned.
+    /// </summary>
+    private Tensor<T> ApplyGatedCrossAttentionDense(int block, Tensor<T> current, Tensor<T> visual)
+    {
+        if (_gatedCrossAttentionLayers[block] is CrossAttentionLayer<T> crossAttn)
+        {
+            var attnOut = crossAttn.Forward(current, visual);
+            current = AddTensors(current, _gatedCrossAttentionGates[block].Forward(attnOut));
+        }
+
+        var ffw = _gatedFeedForwardContract[block].Forward(_gatedFeedForwardExpand[block].Forward(current));
+        return AddTensors(current, _gatedFeedForwardGates[block].Forward(ffw));
     }
 
     #endregion
