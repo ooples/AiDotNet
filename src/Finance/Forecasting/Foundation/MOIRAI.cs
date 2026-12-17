@@ -553,52 +553,26 @@ public partial class MOIRAI<T> : TimeSeriesFoundationModelBase<T>
             return ForwardDecoderOnlyForTraining(input);
         }
 
-        // Tape-safe layer-stack forward. Mirrors ForwardDecoderOnly /
-        // Forward but uses Engine.Reshape for rank adaptation so the
-        // tape stays connected across each reshape (per
-        // feedback_tensor_reshape_gradient memory: tensor.Reshape detaches,
-        // Engine.Reshape preserves the gradient chain).
-        Tensor<T> current = input;
-        if (current.Rank == 1)
-        {
-            current = Engine.Reshape(current, new[] { 1, current.Length });
-        }
+        // The same instance normalization and forecast positions as ForecastCore (the most recent horizon
+        // positions of a per-position mixture head), so training fits the forecast that inference returns.
+        // Engine.Reshape keeps the tape connected across the rank adaptation.
+        Tensor<T> current = NormalizeInstanceOnTape(ContextRow(input), DefaultRevInEpsilon, out var mean, out var std);
 
         foreach (var layer in Layers)
         {
             current = layer.Forward(current);
         }
 
-        // After the layer stack, `current` shape is either
-        //   * [B, _numMixtures * 3]            — single per-batch mixture head, OR
-        //   * [B, contextLength, _numMixtures * 3] — per-position mixture head
-        //     (FeedForwardLayer applies on the last axis, so an [B, ctx, hiddenDim]
-        //      tensor flows through the encoder stack and emerges as
-        //      [B, ctx, numMixtures*3]).
-        //
-        // The training target shape is [B, forecastHorizon, 1] (Predict's output)
-        // for the smoke-test contract. Bridge both ranks tape-safely:
-        //   * Rank 3: ReduceMean across the context axis to a per-batch mixture
-        //     summary (paper-faithful: average the per-position predictive
-        //     distributions across the input window — equivalent to assuming the
-        //     forecast horizon is conditioned on the full context), then drop
-        //     into the rank-2 branch.
-        //   * Rank 2: ExtractPointPredictionsTapeSafe — (1) reshape mixture
-        //     params to (mixture, parameter) axes, (2) softmax the weight column
-        //     so every weight stays on the tape, (3) weighted sum of means via
-        //     ReduceSum / TensorMultiply (so every mean is a tape input too),
-        //     (4) tile across horizon. Gradients flow through every mixture
-        //     parameter the model emits.
         if (current.Rank == 3)
         {
-            current = Engine.ReduceMean(current, axes: new[] { 1 }, keepDims: false);
+            current = ExtractPerPositionPointPredictionsTapeSafe(current, _forecastHorizon);
         }
-        if (current.Rank == 2)
+        else if (current.Rank == 2)
         {
             current = ExtractPointPredictionsTapeSafe(current, _forecastHorizon);
         }
 
-        return current;
+        return Denormalize(current, mean, std);
     }
 
     /// <summary>
@@ -612,11 +586,12 @@ public partial class MOIRAI<T> : TimeSeriesFoundationModelBase<T>
     /// </summary>
     private Tensor<T> ForwardDecoderOnlyForTraining(Tensor<T> input)
     {
-        Tensor<T> current = input;
-        if (current.Rank == 1)
-        {
-            current = Engine.Reshape(current, new[] { 1, current.Length });
-        }
+        var normalized = NormalizeInstanceOnTape(ContextRow(input), DefaultRevInEpsilon, out var mean, out var std);
+        return Denormalize(DecoderOnlyPointForecast(normalized), mean, std);
+    }
+
+    private Tensor<T> DecoderOnlyPointForecast(Tensor<T> current)
+    {
         foreach (var layer in Layers)
         {
             current = layer.Forward(current);
@@ -816,8 +791,39 @@ public partial class MOIRAI<T> : TimeSeriesFoundationModelBase<T>
         if (_useNativeMode && historicalData is not null && historicalData.Rank == 3 && historicalData.Shape[0] > 1)
             return PredictEachRow(historicalData, row => ForecastCore(row, quantiles));
 
-        var output = _useNativeMode ? Forward(historicalData) : ForecastOnnx(historicalData);
+        if (historicalData is null) throw new ArgumentNullException(nameof(historicalData));
+        if (!_useNativeMode)
+            return ForecastFromOutput(ForecastOnnx(historicalData), quantiles);
 
+        // Instance normalization (Woo et al. 2024, Sec. 3.1): the context is scaled to zero mean and unit variance,
+        // and the forecast (point and quantiles, a location-scale family) is mapped back. The model used to see raw
+        // values, so Forecast(100 x + 50) was not 100 Forecast(x) + 50.
+        var normalized = NormalizeInstanceOnTape(ContextRow(historicalData), DefaultRevInEpsilon, out var mean, out var std);
+        return Denormalize(ForecastFromOutput(Forward(normalized), quantiles), mean, std);
+    }
+
+    // One context as [1, length]: NormalizeInstanceOnTape reads the leading axis as the batch.
+    private Tensor<T> ContextRow(Tensor<T> context)
+        => context.Rank == 1 || context.Shape[0] != 1
+            ? Engine.Reshape(context.IsContiguous ? context : context.Contiguous(), new[] { 1, context.Length })
+            : context;
+
+    private Tensor<T> Denormalize(Tensor<T> output, Vector<T> mean, Vector<T> std)
+    {
+        int batch = mean.Length;
+        if (batch == 0 || std.Length != batch || output.Length % batch != 0)
+            return output;
+
+        var meanT = new Tensor<T>(new[] { batch, 1 });
+        var stdT = new Tensor<T>(new[] { batch, 1 });
+        mean.AsSpan().CopyTo(meanT.Data.Span);
+        std.AsSpan().CopyTo(stdT.Data.Span);
+        var rows = Engine.Reshape(output.IsContiguous ? output : output.Contiguous(), new[] { batch, output.Length / batch });
+        return Engine.Reshape(Engine.TensorAdd(Engine.TensorMultiply(rows, stdT), meanT), output._shape);
+    }
+
+    private Tensor<T> ForecastFromOutput(Tensor<T> output, double[]? quantiles)
+    {
         if (_useDecoderOnly)
         {
             // Moirai 2.0: direct quantile output
@@ -829,15 +835,18 @@ public partial class MOIRAI<T> : TimeSeriesFoundationModelBase<T>
             return ExtractMedianFromQuantiles(output, _forecastHorizon);
         }
 
-        // Moirai v1: mixture distribution output
-        var pointPredictions = ExtractPointPredictions(output, _forecastHorizon);
+        // Moirai v1: one mixture per position. The forecast steps are the LAST horizon positions, as in the
+        // training forward; reading the first horizon positions made step h the mixture of the h-th OLDEST
+        // observation (a point forecast of 0.03 on a series around 2.6).
+        if (output.Rank == 3 && output.Shape[1] > _forecastHorizon)
+            output = Engine.TensorNarrow(output.Contiguous(), 1, output.Shape[1] - _forecastHorizon, _forecastHorizon).Contiguous();
 
         if (quantiles is not null && quantiles.Length > 0)
         {
             return GenerateMixtureQuantiles(output, _forecastHorizon, quantiles);
         }
 
-        return pointPredictions;
+        return ExtractPointPredictions(output, _forecastHorizon);
     }
 
     /// <summary>
@@ -1267,96 +1276,96 @@ public partial class MOIRAI<T> : TimeSeriesFoundationModelBase<T>
     /// </remarks>
     private Tensor<T> GenerateMixtureQuantiles(Tensor<T> mixtureOutput, int horizon, double[] quantiles)
     {
-        var result = new Tensor<T>(new[] { 1, horizon, quantiles.Length });
-        var rand = RandomHelper.CreateSecureRandom();
-        int numSamples = 1000; // Number of samples for quantile estimation
+        // Exact quantiles of the Gaussian mixture sum_m w_m N(mu_m, var_m) by bisection on its CDF (scipy brentq on
+        // the mixture CDF gives the same values). They used to be order statistics of 1,000 draws from an unseeded
+        // generator, so two identical calls differed by 0.2.
         int paramsPerStep = _numMixtures * 3;
+        var host = new float[mixtureOutput.Length];
+        NumOps.ToFloatSpan((mixtureOutput.IsContiguous ? mixtureOutput : mixtureOutput.Contiguous()).AsSpan(), host);
+        var values = new float[horizon * quantiles.Length];
+        var weights = new double[_numMixtures];
+        var means = new double[_numMixtures];
+        var scales = new double[_numMixtures];
 
         for (int t = 0; t < horizon; t++)
         {
-            // Collect samples from mixture
-            var samples = new List<double>();
-
-            // Parse mixture parameters for this timestep
-            var weights = new double[_numMixtures];
-            var means = new double[_numMixtures];
-            var variances = new double[_numMixtures];
-
+            int present = 0;
             for (int m = 0; m < _numMixtures; m++)
             {
                 int baseIdx = t * paramsPerStep + m * 3;
-                if (baseIdx + 2 < mixtureOutput.Length)
+                if (baseIdx + 2 < host.Length)
                 {
-                    weights[m] = NumOps.ToDouble(mixtureOutput.Data.Span[baseIdx]);
-                    means[m] = NumOps.ToDouble(mixtureOutput.Data.Span[baseIdx + 1]);
-                    variances[m] = Math.Max(0.01, Math.Exp(NumOps.ToDouble(mixtureOutput.Data.Span[baseIdx + 2])));
+                    weights[m] = host[baseIdx];
+                    means[m] = host[baseIdx + 1];
+                    scales[m] = Math.Sqrt(Math.Max(0.01, Math.Exp(host[baseIdx + 2])));
+                    present++;
+                }
+                else
+                {
+                    weights[m] = double.NegativeInfinity;
+                    means[m] = 0;
+                    scales[m] = 1;
                 }
             }
 
-            // Softmax weights
+            if (present == 0)
+            {
+                continue;
+            }
+
             double maxWeight = weights.Max();
-            double sumExp = 0;
+            double sum = 0;
             for (int m = 0; m < _numMixtures; m++)
             {
                 weights[m] = Math.Exp(weights[m] - maxWeight);
-                sumExp += weights[m];
+                sum += weights[m];
             }
+
+            double lo = double.PositiveInfinity;
+            double hi = double.NegativeInfinity;
             for (int m = 0; m < _numMixtures; m++)
             {
-                weights[m] /= sumExp;
-            }
-
-            // Sample from mixture
-            for (int s = 0; s < numSamples; s++)
-            {
-                // Select component
-                double u = rand.NextDouble();
-                double cumWeight = 0;
-                int component = _numMixtures - 1;
-                for (int m = 0; m < _numMixtures; m++)
+                weights[m] /= sum;
+                if (weights[m] > 0)
                 {
-                    cumWeight += weights[m];
-                    if (u < cumWeight)
-                    {
-                        component = m;
-                        break;
-                    }
+                    lo = Math.Min(lo, means[m] - 40 * scales[m]);
+                    hi = Math.Max(hi, means[m] + 40 * scales[m]);
                 }
-
-                // Sample from Gaussian
-                double z = SampleStandardNormal(rand);
-                double sample = means[component] + Math.Sqrt(variances[component]) * z;
-                samples.Add(sample);
             }
 
-            // Sort and extract quantiles
-            samples.Sort();
             for (int q = 0; q < quantiles.Length; q++)
             {
-                int idx = Math.Min((int)(quantiles[q] * numSamples), numSamples - 1);
-                result.Data.Span[t * quantiles.Length + q] = NumOps.FromDouble(samples[idx]);
+                values[t * quantiles.Length + q] = (float)MixtureQuantile(quantiles[q], weights, means, scales, lo, hi);
             }
         }
 
-        return result;
+        var result = new T[values.Length];
+        NumOps.FromFloatSpan(values, result);
+        return new Tensor<T>(result, new[] { 1, horizon, quantiles.Length });
     }
 
-    /// <summary>
-    /// Samples from a standard normal distribution using Box-Muller transform.
-    /// </summary>
-    /// <param name="rand">Random number generator.</param>
-    /// <returns>A sample from N(0,1).</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> The Box-Muller transform converts uniform random
-    /// numbers into Gaussian random numbers, which we need for sampling from
-    /// the mixture components.
-    /// </para>
-    /// </remarks>
-    private double SampleStandardNormal(Random rand)
+    /// <summary>The p-quantile of a Gaussian mixture by bisection on its CDF within [lo, hi].</summary>
+    internal static double MixtureQuantile(double p, double[] weights, double[] means, double[] scales, double lo, double hi)
     {
-        double u1 = 1.0 - rand.NextDouble();
-        double u2 = 1.0 - rand.NextDouble();
-        return Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2.0 * Math.PI * u2);
+        if (p <= 0) return lo;
+        if (p >= 1) return hi;
+        for (int i = 0; i < 200 && hi - lo > 1e-12 * Math.Max(1.0, Math.Abs(hi)); i++)
+        {
+            double mid = 0.5 * (lo + hi);
+            double cdf = 0;
+            for (int m = 0; m < weights.Length; m++)
+            {
+                if (weights[m] > 0)
+                    cdf += weights[m] * StatisticalSpecialFunctions.NormalCdf((mid - means[m]) / scales[m]);
+            }
+
+            if (cdf < p)
+                lo = mid;
+            else
+                hi = mid;
+        }
+
+        return 0.5 * (lo + hi);
     }
 
     /// <summary>

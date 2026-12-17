@@ -365,7 +365,7 @@ public sealed class FinanceRoundTwoRegressionTests
         for (int i = 0; i < f.Length; i++)
         {
             Assert.Equal(p[i], f[i], 9);
-            Assert.Equal(100 * f[i] + 50, fs[i], 3);
+            Assert.True(Math.Abs(100 * f[i] + 50 - fs[i]) < 1e-2, $"step {i}: {100 * f[i] + 50} vs {fs[i]}");
         }
 
         // Quantiles: [horizon, 3], non-decreasing across 0.025 < 0.5 < 0.975 (positive scale, df > 2).
@@ -377,5 +377,43 @@ public sealed class FinanceRoundTwoRegressionTests
             Assert.True(qa[h * 3] < qa[h * 3 + 1] && qa[h * 3 + 1] < qa[h * 3 + 2]);
             Assert.Equal(f[h], qa[h * 3 + 1], 9);
         }
+    }
+
+    [Theory]
+    [InlineData(0.1, -0.43073103808580826)]
+    [InlineData(0.5, 1.7423439710988282)]
+    [InlineData(0.9, 2.5390925886875926)]
+    [Trait("category", "unit")]
+    public void MOIRAI_mixture_quantile_matches_scipy_brentq(double q, double expected)
+    {
+        // #3004 item 3: quantiles were order statistics of 1,000 unseeded draws. Reference: scipy brentq on
+        // 0.3 N(0, 1) + 0.7 N(2, 0.5^2).
+        var value = MOIRAI<double>.MixtureQuantile(q, new[] { 0.3, 0.7 }, new[] { 0.0, 2.0 }, new[] { 1.0, 0.5 }, -40, 40);
+        Assert.Equal(expected, value, 9);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    [Trait("category", "unit")]
+    public void MOIRAI_forecast_is_scale_equivariant_and_quantiles_are_reproducible(bool decoderOnly)
+    {
+        // #3004 item 3: no instance normalization, so Forecast(100 x + 50) deviated from 100 Forecast(x) + 50 by 84.
+        var m = new MOIRAI<double>(Arch(32, 4), new MOIRAIOptions<double>
+        {
+            ContextLength = 32, ForecastHorizon = 4, HiddenDimension = 16, NumLayers = 1, NumHeads = 2,
+            IntermediateSize = 16, PatchSize = 8, NumMixtures = 2, DropoutRate = 0.0, UseDecoderOnly = decoderOnly, Seed = 1,
+        });
+        double S(int i) => Math.Sin(2 * Math.PI * i / 8) + 2 + 0.02 * i;
+        var x = new Tensor<double>(Enumerable.Range(0, 32).Select(S).ToArray(), new[] { 1, 32, 1 });
+        var xs = new Tensor<double>(Enumerable.Range(0, 32).Select(i => 100 * S(i) + 50).ToArray(), new[] { 1, 32, 1 });
+        var f = m.Forecast(x).ToArray();
+        var fs = m.Forecast(xs).ToArray();
+        // Equal up to the RevIN variance floor (1e-5), which the two scales feel differently.
+        for (int i = 0; i < f.Length; i++) Assert.True(Math.Abs(100 * f[i] + 50 - fs[i]) < 1e-2, $"step {i}: {100 * f[i] + 50} vs {fs[i]}");
+
+        var q1 = m.Forecast(x, new[] { 0.1, 0.5, 0.9 }).ToArray();
+        var q2 = m.Forecast(x, new[] { 0.1, 0.5, 0.9 }).ToArray();
+        Assert.Equal(q1, q2);
     }
 }
