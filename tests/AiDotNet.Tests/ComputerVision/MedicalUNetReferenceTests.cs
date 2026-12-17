@@ -22,6 +22,9 @@ namespace AiDotNet.Tests.ComputerVision;
 /// the nnU-Net plan for the patch, including the deep-supervision outputs.</item>
 /// <item>MedNeXt (2D S and B-k5, 3D S): nnunet_mednext's <c>MedNeXt</c> from the official repository, with its
 /// deep-supervision heads.</item>
+/// <item>UMamba (Bot and Enc in 2D, Bot in 3D): bowang-lab/U-Mamba's <c>UMambaBot</c> / <c>UMambaEnc</c> with
+/// mamba_ssm's Python sources and its pure-PyTorch <c>selective_scan_ref</c> (the CUDA scan cannot be built here),
+/// in float64.</item>
 /// </list>
 /// </summary>
 public class MedicalUNetReferenceTests
@@ -160,6 +163,38 @@ public class MedicalUNetReferenceTests
         var model = new MedNeXt<double>(Architecture(side, channels, classes),
             options: new MedNeXtOptions { NumClasses = classes, ModelSize = size, SpatialDimensions = dims, KernelSize = kernel });
         Assert.Equal(expected.GetProperty("parameter_count").GetInt64(), model.ParameterCount);
+
+        double gain = expected.GetProperty("gain").GetDouble();
+        model.LoadTorchWeights(TorchTensorSource.From((n, shape) => Weights(n, shape, gain)));
+        var input = Input(inputShape);
+        var outputs = model.Network.ForwardDeepSupervision(input);
+        AssertMatches(name, expected.GetProperty("output"), outputs[0], Tolerance);
+        var deep = expected.GetProperty("deep_supervision").EnumerateArray().ToArray();
+        Assert.Equal(deep.Length + 1, outputs.Count);
+        for (int i = 0; i < deep.Length; i++) AssertMatches($"{name} deep supervision {i + 1}", deep[i], outputs[i + 1], Tolerance);
+        AssertMatches($"{name} Predict", expected.GetProperty("output"), model.Predict(input), Tolerance);
+    }
+
+    [Theory]
+    [InlineData("UMambaBot2D", UMambaVariant.Bot, 2)]
+    [InlineData("UMambaEnc2D", UMambaVariant.Enc, 2)]
+    [InlineData("UMambaBot3D", UMambaVariant.Bot, 3)]
+    public void UMamba_MatchesTheOfficialImplementation(string name, UMambaVariant variant, int dims)
+    {
+        var expected = Model(name);
+        int[] inputShape = Ints(expected.GetProperty("input_shape"));
+        int channels = inputShape[1], side = inputShape[inputShape.Length - 1];
+        int classes = expected.GetProperty("output").GetProperty("shape")[1].GetInt32();
+        var model = new UMamba<double>(Architecture(side, channels, classes),
+            options: new UMambaOptions { NumClasses = classes, Variant = variant, SpatialDimensions = dims });
+
+        // The Mamba block carries input- and output-projection biases mamba_ssm does not have: 2 · 2d + d per layer.
+        long extra = 0;
+        foreach (var layer in model.Layers)
+            if (layer is AiDotNet.NeuralNetworks.Layers.SSM.MambaBlock<double> mamba)
+                extra += mamba.GetLiveParameterTensors()[1].Length + mamba.GetLiveParameterTensors()[10].Length;
+        Assert.True(extra > 0, "The network has no Mamba layer.");
+        Assert.Equal(expected.GetProperty("parameter_count").GetInt64() + extra, model.ParameterCount);
 
         double gain = expected.GetProperty("gain").GetDouble();
         model.LoadTorchWeights(TorchTensorSource.From((n, shape) => Weights(n, shape, gain)));

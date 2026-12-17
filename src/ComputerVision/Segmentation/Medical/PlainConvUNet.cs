@@ -164,7 +164,7 @@ internal sealed class UNetLayerFactory<T>
         Write(projectedBias, biases);
     }
 
-    private static void Write(double[] values, Tensor<T> destination)
+    internal static void Write(double[] values, Tensor<T> destination)
     {
         if (values.Length != destination.Length)
             throw new ArgumentException($"Expected {destination.Length} values, got {values.Length}.", nameof(values));

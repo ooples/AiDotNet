@@ -9,6 +9,11 @@ test regenerates the same values by name), runs it in float64 eval mode on a fix
   recorded too.
 - MedNeXt2D / MedNeXt2DBaseK5 / MedNeXt3D: nnunet_mednext's MedNeXt (create_mednext_v1 sizes: S with k3 in 2D and 3D,
   B with k5 in 2D), deep supervision on. Its unused dummy_tensor parameter is not part of the network.
+- UMambaBot2D / UMambaEnc2D / UMambaBot3D: the official U-Mamba networks (bowang-lab/U-Mamba umamba/nnunetv2/nets/
+  UMamba{Bot,Enc}_{2d,3d}.py) with the nnU-Net plan for the patch, deep supervision on. mamba_ssm needs CUDA, so its
+  2.2.2 Python sources are imported with the CUDA scan replaced by the package's own pure-PyTorch selective_scan_ref
+  (the slow path mamba_ssm.Mamba takes without causal_conv1d), run in float64. Set UMAMBA_NETS to the directory with
+  the four nets files and MAMBA_SSM_SRC to the extracted mamba_ssm-2.2.2 sdist.
 
 Run with the packages in F:/refvenv: python tools/reference-data/medical_unet_reference.py
 """
@@ -94,12 +99,58 @@ def mednext(size, dims, channels, classes, kernel):
     return model
 
 
+def load_umamba(name):
+    import importlib.util
+    import sys
+    import types
+    if "mamba_ssm" not in sys.modules:
+        sys.modules["selective_scan_cuda"] = types.ModuleType("selective_scan_cuda")
+        package = types.ModuleType("mamba_ssm")
+        package.__path__ = [os.path.join(os.environ["MAMBA_SSM_SRC"], "mamba_ssm")]
+        sys.modules["mamba_ssm"] = package
+        from mamba_ssm.modules import mamba_simple
+        from mamba_ssm.ops.selective_scan_interface import selective_scan_ref
+        mamba_simple.selective_scan_fn = selective_scan_ref
+        package.Mamba = mamba_simple.Mamba
+        for module in ("nnunetv2", "nnunetv2.utilities", "nnunetv2.utilities.plans_handling",
+                       "nnunetv2.utilities.plans_handling.plans_handler", "nnunetv2.utilities.network_initialization"):
+            sys.modules[module] = types.ModuleType(module)
+        sys.modules["nnunetv2.utilities.plans_handling.plans_handler"].ConfigurationManager = object
+        sys.modules["nnunetv2.utilities.plans_handling.plans_handler"].PlansManager = object
+        sys.modules["nnunetv2.utilities.network_initialization"].InitWeights_He = object
+    spec = importlib.util.spec_from_file_location(name, os.path.join(os.environ["UMAMBA_NETS"], name + ".py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def umamba(variant, dims, side, channels, classes):
+    module = load_umamba(f"UMamba{variant}_{dims}d")
+    pools = 0
+    while (side >> pools) % 2 == 0 and (side >> (pools + 1)) >= 4:
+        pools += 1
+    stages = pools + 1
+    cap = 512 if dims == 2 else 320
+    conv = torch.nn.Conv2d if dims == 2 else torch.nn.Conv3d
+    norm = torch.nn.InstanceNorm2d if dims == 2 else torch.nn.InstanceNorm3d
+    args = [channels, stages, [min(32 * 2 ** s, cap) for s in range(stages)], conv, [[3] * dims] * stages,
+            [[1] * dims] + [[2] * dims] * (stages - 1),
+            [2] * stages, classes, [2] * (stages - 1), True, norm, {"eps": 1e-5, "affine": True}, None, None,
+            torch.nn.LeakyReLU, {"inplace": True}, True]
+    if variant == "Enc":
+        return module.UMambaEnc([side] * dims, *args)
+    return module.UMambaBot(*args)
+
+
 MODELS = {
     "NnUNet2D": dict(build=lambda: nnunet(2, 32, 2, 3), input=[1, 2, 32, 32], gain=1.0),
     "NnUNet3D": dict(build=lambda: nnunet(3, 16, 2, 3), input=[1, 2, 16, 16, 16], gain=1.0),
     "MedNeXt2D": dict(build=lambda: mednext("S", 2, 2, 3, 3), input=[1, 2, 32, 32], gain=1.0),
     "MedNeXt2DBaseK5": dict(build=lambda: mednext("B", 2, 2, 3, 5), input=[1, 2, 32, 32], gain=1.0),
     "MedNeXt3D": dict(build=lambda: mednext("S", 3, 2, 3, 3), input=[1, 2, 16, 32, 32], gain=1.0),
+    "UMambaBot2D": dict(build=lambda: umamba("Bot", 2, 32, 2, 3), input=[1, 2, 32, 32], gain=1.0),
+    "UMambaEnc2D": dict(build=lambda: umamba("Enc", 2, 32, 2, 3), input=[1, 2, 32, 32], gain=1.0),
+    "UMambaBot3D": dict(build=lambda: umamba("Bot", 3, 16, 2, 3), input=[1, 2, 16, 16, 16], gain=1.0),
 }
 
 
@@ -117,7 +168,13 @@ def main():
     for name, spec in MODELS.items():
         model = fill(spec["build"]().double().eval(), spec["gain"])
         x = sample_input(spec["input"])
-        outputs = model(x)
+        # mamba_ssm's slow path casts to float32 with .float(); keep the whole computation in float64.
+        original_float = torch.Tensor.float
+        torch.Tensor.float = lambda self, *args, **kwargs: self.double()
+        try:
+            outputs = model(x)
+        finally:
+            torch.Tensor.float = original_float
         if isinstance(outputs, (list, tuple)):
             main_output, extra = outputs[0], list(outputs[1:])
         else:

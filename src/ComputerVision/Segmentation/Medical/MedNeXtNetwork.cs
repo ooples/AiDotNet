@@ -107,6 +107,24 @@ internal static class UNetResampling<T>
         return x;
     }
 
+    /// <summary><c>F.interpolate(x, scale_factor=factor, mode='nearest')</c> along every spatial axis.</summary>
+    internal static Tensor<T> NearestUpsample(Tensor<T> x, int spatialDims, int factor)
+    {
+        if (factor == 1) return x;
+        var engine = AiDotNetEngine.Current;
+        for (int axis = 2; axis < 2 + spatialDims; axis++)
+        {
+            int[] shape = x.Shape.ToArray();
+            var split = shape.Take(axis + 1).Concat(new[] { 1 }).Concat(shape.Skip(axis + 1)).ToArray();
+            var repeated = (int[])split.Clone();
+            repeated[axis + 1] = factor;
+            var merged = (int[])shape.Clone();
+            merged[axis] = shape[axis] * factor;
+            x = engine.Reshape(engine.TensorBroadcastTo(engine.Reshape(x, split), repeated), merged);
+        }
+        return x;
+    }
+
     /// <summary><c>F.pad(x, (1, 0) per spatial axis)</c>: one leading zero along every spatial axis.</summary>
     internal static Tensor<T> PadLeading(Tensor<T> x, int spatialDims)
     {
