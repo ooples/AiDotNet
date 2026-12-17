@@ -236,17 +236,17 @@ public class StepScheduler<T> : CurriculumSchedulerBase<T>
         _numSteps = _customFractions.Length;
 
         // Validate fractions are in [0, 1] and non-decreasing
-        var prev = NumOps.Zero;
-        foreach (var fraction in _customFractions)
+        // Range and order checks under CompareTo, on one bulk conversion.
+        double prev = 0.0;
+        foreach (double fraction in ConversionsHelper.ToDoubles<T>(_customFractions))
         {
-            if (NumOps.Compare(fraction, NumOps.Zero) < 0 ||
-                NumOps.Compare(fraction, NumOps.One) > 0)
+            if (fraction.CompareTo(0.0) < 0 || fraction.CompareTo(1.0) > 0)
             {
                 throw new ArgumentException(
                     "All step fractions must be between 0 and 1.");
             }
 
-            if (NumOps.Compare(fraction, prev) < 0)
+            if (fraction.CompareTo(prev) < 0)
             {
                 throw new ArgumentException(
                     "Step fractions must be non-decreasing.");
@@ -290,7 +290,7 @@ public class StepScheduler<T> : CurriculumSchedulerBase<T>
 
         if (_customFractions != null)
         {
-            stats["CustomFractions"] = _customFractions.Select(f => NumOps.ToDouble(f)).ToArray();
+            stats["CustomFractions"] = ConversionsHelper.ToDoubles<T>(_customFractions);
         }
 
         return stats;

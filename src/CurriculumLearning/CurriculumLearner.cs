@@ -575,9 +575,12 @@ public class CurriculumLearner<T, TInput, TOutput> : ICurriculumLearner<T, TInpu
                 return false;
             }
 
-            for (int i = 0; i < predVec.Length; i++)
+            // Element-wise equality under CompareTo, on bulk conversions.
+            var predicted = ConversionsHelper.ToDoubles<T>(predVec.AsSpan());
+            var expectedValues = ConversionsHelper.ToDoubles<T>(expVec.AsSpan());
+            for (int i = 0; i < predicted.Length; i++)
             {
-                if (NumOps.Compare(predVec[i], expVec[i]) != 0)
+                if (predicted[i].CompareTo(expectedValues[i]) != 0)
                 {
                     return false;
                 }
@@ -602,14 +605,13 @@ public class CurriculumLearner<T, TInput, TOutput> : ICurriculumLearner<T, TInpu
             return -1;
         }
 
+        // First index of the largest value, ordered like NumOps.Compare (CompareTo), on one bulk conversion.
+        var values = ConversionsHelper.ToDoubles<T>(vec.AsSpan());
         int maxIdx = 0;
-        T maxVal = vec[0];
-
-        for (int i = 1; i < vec.Length; i++)
+        for (int i = 1; i < values.Length; i++)
         {
-            if (NumOps.Compare(vec[i], maxVal) > 0)
+            if (values[i].CompareTo(values[maxIdx]) > 0)
             {
-                maxVal = vec[i];
                 maxIdx = i;
             }
         }
@@ -632,15 +634,9 @@ public class CurriculumLearner<T, TInput, TOutput> : ICurriculumLearner<T, TInpu
             return new Vector<T>(Enumerable.Repeat(NumOps.FromDouble(0.5), difficulties.Length));
         }
 
-        var normalized = new Vector<T>(difficulties.Length);
-        for (int i = 0; i < difficulties.Length; i++)
-        {
-            normalized[i] = NumOps.Divide(
-                NumOps.Subtract(difficulties[i], minVal),
-                range);
-        }
-
-        return normalized;
+        // (d − min) / range as two engine ops.
+        var engine = AiDotNetEngine.Current;
+        return engine.Divide(engine.Subtract(difficulties, Vector<T>.CreateDefault(difficulties.Length, minVal)), range);
     }
 
     /// <summary>
@@ -728,9 +724,19 @@ public class CurriculumLearner<T, TInput, TOutput> : ICurriculumLearner<T, TInpu
             result.FinalTrainingLoss = result.CurriculumProgression[^1].TrainingLoss;
             result.FinalValidationLoss = result.CurriculumProgression[^1].ValidationLoss;
 
-            result.BestTrainingLoss = result.CurriculumProgression
-                .Select(p => p.TrainingLoss)
-                .Aggregate((a, b) => NumOps.Compare(a, b) < 0 ? a : b);
+            // The fold keeps a only while a < b (CompareTo), so ties and NaN move to the later loss.
+            var losses = result.CurriculumProgression.Select(p => p.TrainingLoss).ToArray();
+            var lossValues = ConversionsHelper.ToDoubles<T>(losses);
+            int best = 0;
+            for (int i = 1; i < lossValues.Length; i++)
+            {
+                if (!(lossValues[best].CompareTo(lossValues[i]) < 0))
+                {
+                    best = i;
+                }
+            }
+
+            result.BestTrainingLoss = losses[best];
 
             if (validationData != null)
             {
