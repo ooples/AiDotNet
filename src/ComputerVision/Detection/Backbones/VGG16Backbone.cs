@@ -71,7 +71,8 @@ public partial class VGG16Backbone<T> : NeuralNetworkBase<T>, IDetectionBackbone
     /// <summary>Creates the backbone, initialized as torchvision initializes VGG.</summary>
     /// <param name="options">Input channels; defaults to three.</param>
     public VGG16Backbone(VGG16BackboneOptions? options = null)
-        : base(DetectionBackboneArchitecture<T>.Create(VGG16BackboneOptions.OrDefault(options).InChannels),
+        : base(DetectionBackboneArchitecture<T>.Create(VGG16BackboneOptions.OrDefault(options).InChannels,
+                  VGG16BackboneOptions.OrDefault(options).Seed),
               new MeanSquaredErrorLoss<T>(), maxGradNorm: VGG16BackboneOptions.OrDefault(options).MaxGradNorm)
     {
         var resolved = VGG16BackboneOptions.OrDefault(options);

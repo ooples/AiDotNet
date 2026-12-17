@@ -636,17 +636,23 @@ public partial class EdgeConvLayer<T> : LayerBase<T>, ILayerSerializationExtras<
     private int[,] BuildKNNGraph(Tensor<T> features, int k)
     {
         int numPoints = features.Shape[0];
+        // A cloud smaller than k has only numPoints candidates (the point itself included).
+        k = Math.Min(k, numPoints);
         var knnIndices = new int[numPoints, k];
 
         // Vectorized k-NN using IEngine operations
         // Compute pairwise squared distances: [numPoints, numPoints]
         var distancesSq = Engine.PairwiseDistanceSquared(features, features);
 
-        // Set diagonal to large value to exclude self-connections
-        T largeVal = NumOps.FromDouble(1e30);
+        // The graph INCLUDES the self-loop (Wang et al. 2019, Sec. 3.1: "the graph includes self-loop"),
+        // exactly as the reference knn() does: topk of -||x_i - x_j||^2 over every j, so point i is its
+        // own first neighbour and contributes the PointNet-style edge feature [x_i, 0]. The diagonal is
+        // pinned to its exact value 0 so rounding in the ||a||^2 + ||b||^2 - 2ab expansion can never push
+        // a point behind a near-duplicate neighbour. Excluding it (the former 1e30 diagonal) replaced the
+        // self term with the (k+1)-th neighbour and changed every EdgeConv output.
         for (int i = 0; i < numPoints; i++)
         {
-            distancesSq[i, i] = largeVal;
+            distancesSq[i, i] = NumOps.Zero;
         }
 
         // Get k smallest distances per row (largest=false)

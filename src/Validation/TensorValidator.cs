@@ -27,6 +27,25 @@ public static class TensorValidator
     }
 
     /// <summary>
+    /// Validates a single sample (exactly <paramref name="sampleShape"/>) or a batch of samples (any number of leading
+    /// axes followed by <paramref name="sampleShape"/>), the input contract of a network whose layers act on the
+    /// trailing feature axes. <see cref="ValidateShape{T}"/> demands the exact single-sample shape, which rejected
+    /// <c>[batch, features]</c> for networks that handle batches.
+    /// </summary>
+    /// <exception cref="TensorShapeMismatchException">Thrown when the trailing axes do not match.</exception>
+    internal static void ValidateSampleOrBatchShape<T>(Tensor<T> tensor, int[] sampleShape, string component = "", string operation = "")
+    {
+        var (resolvedComponent, resolvedOperation) = ValidationHelper<T>.ResolveCallerInfo(component, operation);
+
+        int[] shape = tensor._shape;
+        int lead = shape.Length - sampleShape.Length;
+        if (lead < 0 || !shape.Skip(lead).SequenceEqual(sampleShape))
+        {
+            throw new TensorShapeMismatchException(sampleShape, shape, resolvedComponent, resolvedOperation);
+        }
+    }
+
+    /// <summary>
     /// Validates that a forward pass has been performed before a dependent operation.
     /// </summary>
     /// <typeparam name="T">The numeric type of the tensor.</typeparam>

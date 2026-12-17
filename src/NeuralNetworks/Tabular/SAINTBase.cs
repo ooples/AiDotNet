@@ -53,7 +53,11 @@ public abstract partial class SAINTBase<T> : IParameterSource<T>
 
     // Transformer layers (alternating column and row attention)
     private readonly List<MultiHeadAttentionLayer<T>> _columnAttentionLayers;
-    private readonly List<MultiHeadAttentionLayer<T>>? _rowAttentionLayers;
+    // Intersample (row) attention: four embedding -> embedding projections per transformer layer, in the order
+    // query, key, value, output (index 4 * layer + j). They act on every (row, feature) token, so on a row's
+    // concatenated features they are block-diagonal, and the attention itself runs over the concatenation
+    // (IntersampleAttentionLayer.RowAttention).
+    private readonly List<FullyConnectedLayer<T>>? _rowAttentionLayers;
     private readonly List<FullyConnectedLayer<T>> _ffnLayers;
     private readonly List<LayerNormalizationLayer<T>>? _layerNorms;
 
@@ -206,10 +210,12 @@ public abstract partial class SAINTBase<T> : IParameterSource<T>
             // Row attention layer (if enabled)
             if (Options.UseIntersampleAttention)
             {
-                (_rowAttentionLayers ?? throw new InvalidOperationException("Row attention layers not initialized.")).Add(
-                    new MultiHeadAttentionLayer<T>(
-                        Options.NumHeads,
-                        Options.EmbeddingDimension / Options.NumHeads));
+                var rowLayers = _rowAttentionLayers ?? throw new InvalidOperationException("Row attention layers not initialized.");
+                for (int j = 0; j < 4; j++)
+                {
+                    rowLayers.Add(new FullyConnectedLayer<T>(
+                        Options.EmbeddingDimension, Options.EmbeddingDimension, (IActivationFunction<T>?)null));
+                }
             }
 
             // Feed-forward network
@@ -357,7 +363,7 @@ public abstract partial class SAINTBase<T> : IParameterSource<T>
                     rowAttnInput = ApplyLayerNorm(norms[normIdx++], rowAttnInput, batchSize);
                 }
 
-                var rowAttnOutput = ApplyRowAttention(_rowAttentionLayers[layer], rowAttnInput, batchSize);
+                var rowAttnOutput = ApplyRowAttention(layer, rowAttnInput, batchSize);
 
                 // Residual connection
                 current = AddTensors(current, rowAttnOutput);
@@ -408,15 +414,18 @@ public abstract partial class SAINTBase<T> : IParameterSource<T>
         return layer.Forward(samples).Reshape(input._shape);
     }
 
-    private Tensor<T> ApplyRowAttention(MultiHeadAttentionLayer<T> layer, Tensor<T> input, int batchSize)
+    private Tensor<T> ApplyRowAttention(int layer, Tensor<T> input, int batchSize)
     {
-        // Row attention: attention over the batch dimension for each feature
-        // Input shape: [batch, features, embedding_dim]
-        // Each feature attends across samples: transpose to [features, batch, dim] and attend in one call
-        var byFeature = Engine.TensorPermute(
-            input.Reshape(batchSize, TotalEmbeddedFeatures, Options.EmbeddingDimension), new[] { 1, 0, 2 });
-        var attended = layer.Forward(byFeature);
-        return Engine.TensorPermute(attended, new[] { 1, 0, 2 }).Reshape(input._shape);
+        // Intersample attention (Somepalli et al. 2021, sec. 3): each row's feature embeddings are concatenated and
+        // attention runs across the rows over the concatenated vectors. This used to attend across the rows
+        // separately for each feature.
+        var projections = _rowAttentionLayers ?? throw new InvalidOperationException("Row attention layers not initialized.");
+        int embDim = Options.EmbeddingDimension;
+        var tokens = input.Reshape(batchSize * TotalEmbeddedFeatures, embDim);
+        Tensor<T> Project(int j) => projections[4 * layer + j].Forward(tokens).Reshape(batchSize, TotalEmbeddedFeatures, embDim);
+
+        var context = IntersampleAttentionLayer<T>.RowAttention(Engine, Project(0), Project(1), Project(2), Options.NumHeads);
+        return projections[4 * layer + 3].Forward(context.Reshape(batchSize * TotalEmbeddedFeatures, embDim)).Reshape(input._shape);
     }
 
     private Tensor<T> ApplyFeedForward(FullyConnectedLayer<T> layer, Tensor<T> input, int batchSize)

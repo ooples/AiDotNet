@@ -135,11 +135,13 @@ public partial class MetaPACOHAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T,
         var pacBayesLoss = BoundPenalty(
             NumOps.Add(ComputeHierarchicalKL(adaptedParamsList), ComputeHyperPriorKL()), taskBatch.Tasks.Length);
 
-        // Update prior mean via meta-gradients
+        // Update prior mean along the gradient of the whole objective: the query meta-gradient plus the bound
+        // penalty's KL gradient (#3034), both at the current prior.
         ParamModel.SetParameters(_priorMean);
         if (metaGradients.Count > 0)
         {
-            var avgGrad = AverageVectors(metaGradients);
+            var avgGrad = Engine.Add(AverageVectors(metaGradients),
+                BoundPenaltyMeanGradient(adaptedParamsList, taskBatch.Tasks.Length));
             _priorMean = ApplyOuterGradients(_priorMean, avgGrad, _algoOptions.OuterLearningRate);
             ParamModel.SetParameters(_priorMean);
         }
@@ -201,6 +203,18 @@ public partial class MetaPACOHAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T,
         double confidence = Math.Log(2.0 * Math.Sqrt(n) / _algoOptions.Delta);
         return NumOps.Multiply(
             NumOps.FromDouble(_algoOptions.KLCoefficient / n), NumOps.Add(kl, NumOps.FromDouble(confidence)));
+    }
+
+    /// <summary>
+    /// The gradient of the bound penalty with respect to the prior mean, with the posterior moments held fixed:
+    /// (KLCoefficient / n) * (μ_P - μ_Q) / σ²_{g(d)}. The hyper-prior term does not depend on the mean.
+    /// </summary>
+    internal Vector<T> BoundPenaltyMeanGradient(List<Vector<T>> adaptedParams, int taskCount)
+    {
+        if (adaptedParams.Count == 0) return new Vector<T>(_paramDim);
+        var (posteriorMean, _) = PACOHAlgorithm<T, TInput, TOutput>.EmpiricalMoments(adaptedParams, _paramDim);
+        var klGradient = Engine.Divide(Engine.Subtract(_priorMean, posteriorMean), ParameterPriorVariance());
+        return Engine.Multiply(klGradient, NumOps.FromDouble(_algoOptions.KLCoefficient / Math.Max(taskCount, 1)));
     }
 
     private T ComputeHierarchicalKL(List<Vector<T>> adaptedParams)

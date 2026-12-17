@@ -964,8 +964,8 @@ public class SegmentationTrainingRobustnessTests : IDisposable
     [Fact(Timeout = 120000)]
     public async Task Concerto_MultiStepTrain_DoesNotThrow()
     {
-        using var model = new Concerto<float>(Arch(), options: new ConcertoOptions { NumClasses = 5, ModelSize = ConcertoModelSize.Base });
-        var input = Rand(42, 1, 3, 32, 32);
+        using var model = new Concerto<float>(Arch(), options: AiDotNet.Tests.ComputerVision.PointCloud.PointCloudTestOptions.SmallConcerto(5));
+        var input = Rand(42, 24, 9);
         var predicted = model.Predict(input);
 
         for (int step = 0; step < 3; step++)
