@@ -231,7 +231,7 @@ namespace AiDotNet.PhysicsInformed.NeuralOperators
 
             var projection = new FullyConnectedLayer<T>(_hiddenDim, _outputDim, (IActivationFunction<T>?)null);
             // FullyConnectedLayer's parameters are its [out, in] weights, then its biases (zero here).
-            var identity = new Vector<T>(projection.ParameterCount);
+            var identity = new Vector<T>(checked((int)projection.ParameterCount));
             Engine.TensorEye<T>(_hiddenDim).ToArray().AsSpan().CopyTo(identity.AsWritableSpan());
             projection.SetParameters(identity);
             AddLayerToCollection(projection);
