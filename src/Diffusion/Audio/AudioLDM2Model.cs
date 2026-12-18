@@ -293,21 +293,26 @@ public partial class AudioLDM2Model<T> : AudioDiffusionModelBase<T>
             baseChannels: VaeSize.BaseChannels,
             layersPerBlock: VaeSize.NumResBlocksPerLevel ?? 2);
 
+        // Every released AudioLDM 2 U-Net (diffusers cvssp/audioldm2, audioldm2-large and audioldm2-music
+        // unet/config.json) has block_out_channels [128, 256, 384, 640] and layers_per_block 2; the large checkpoint
+        // differs only in transformer_layers_per_block 2, which needs the LDM SpatialTransformer (U-Net fidelity
+        // PR (b)).
         var (baseChannels, numResBlocks) = variant switch
         {
-            AudioLDM2Variant.Base => (256, 2),
-            AudioLDM2Variant.Large => (384, 2),
-            AudioLDM2Variant.Music => (384, 3),
-            _ => (384, 2)
+            AudioLDM2Variant.Base => (128, 2),
+            AudioLDM2Variant.Large => (128, 2),
+            AudioLDM2Variant.Music => (128, 2),
+            _ => (128, 2)
         };
 
         _unet = unet ?? new UNetNoisePredictor<T>(
             inputChannels: AUDIOLDM2_LATENT_CHANNELS,
             outputChannels: AUDIOLDM2_LATENT_CHANNELS,
             baseChannels: PredictorSize.BaseChannels ?? baseChannels,
-            channelMultipliers: new[] { 1, 2, 3, 4, 4 },
+            // DownBlock2D at full resolution, CrossAttn blocks at the three lower levels: factors [8, 4, 2].
+            channelMultipliers: new[] { 1, 2, 3, 5 },
             numResBlocks: PredictorSize.NumResBlocks ?? numResBlocks,
-            attentionResolutions: new[] { 4, 2, 1 },
+            attentionResolutions: new[] { 8, 4, 2 },
             contextDim: AUDIOLDM2_CONTEXT_DIM,
             architecture: Architecture,
             seed: seed,
