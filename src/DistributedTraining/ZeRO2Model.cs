@@ -233,12 +233,14 @@ public partial class ZeRO2Model<T, TInput, TOutput> : ShardedModelBase<T, TInput
             // Update only our shard: params[shard] = params[shard] - lr * gradients[shard]
             // Create mutable copy of LocalShard to apply updates
             var updatedParams = LocalShard.ToArray();
-            for (int i = 0; i < _gradientShard.Length && (shardStart + i) < LocalShard.Length; i++)
+            int count = Math.Max(0, Math.Min(_gradientShard.Length, LocalShard.Length - shardStart));
+            if (count > 0)
             {
-                int globalIndex = shardStart + i;
-                updatedParams[globalIndex] = NumOps.Subtract(
-                    LocalShard[globalIndex],
-                    NumOps.Multiply(learningRate, _gradientShard[i]));
+                // One engine scale and subtract over the shard's slice.
+                var engine = AiDotNetEngine.Current;
+                var current = new Vector<T>(LocalShard.AsSpan().Slice(shardStart, count).ToArray());
+                var step = engine.Multiply(new Vector<T>(_gradientShard.AsSpan().Slice(0, count).ToArray()), learningRate);
+                engine.Subtract(current, step).AsSpan().CopyTo(updatedParams.AsSpan(shardStart, count));
             }
 
             // Update LocalShard with the modified parameters
