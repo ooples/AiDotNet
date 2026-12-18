@@ -278,6 +278,29 @@ internal static class FewShotHeads<T>
     private static IEngine Engine => AiDotNetEngine.Current;
 
     /// <summary>Rows scaled to unit L2 norm.</summary>
+    /// <summary>
+    /// The episode loss of <paramref name="embeddings"/> and its gradient with respect to each of
+    /// <paramref name="parameters"/>, read from one gradient tape (a zero gradient for a tensor the loss does not use).
+    /// </summary>
+    /// <remarks>Only reads gradients; the caller averages them over the batch and applies the update.</remarks>
+    internal static (T Loss, Vector<T>[] Gradients) LossAndGradients(
+        ILossFunction<T> objective, Tensor<T> embeddings, Tensor<T> placeholder, IReadOnlyList<Tensor<T>> parameters)
+    {
+        var result = new Vector<T>[parameters.Count];
+        using var tape = new GradientTape<T>();
+        var lossTensor = objective.ComputeTapeLoss(embeddings, placeholder);
+        if (parameters.Count > 0)
+        {
+            var gradients = tape.ComputeGradients(lossTensor, parameters.ToArray());
+            for (int i = 0; i < parameters.Count; i++)
+            {
+                result[i] = gradients.TryGetValue(parameters[i], out var g) ? g.ToVector() : new Vector<T>(parameters[i].Length);
+            }
+        }
+
+        return (lossTensor[0], result);
+    }
+
     internal static Tensor<T> L2Normalize(Tensor<T> rows) => PrototypeMetric<T>.Normalized(rows, normalize: true);
 
     /// <summary>Rows minus <paramref name="mean"/> (a <c>[width]</c> vector), then scaled to unit norm (CL2N).</summary>
