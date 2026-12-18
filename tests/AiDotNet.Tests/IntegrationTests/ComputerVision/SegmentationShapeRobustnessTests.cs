@@ -288,7 +288,7 @@ public class SegmentationShapeRobustnessTests : IDisposable
     [InlineData(new[] { 1, 3, 32, 32 })]
     public void TransUNet_Predict_DifferentRanks_ReturnsOutput(int[] shape)
     {
-        var model = new TransUNet<float>(Arch(), options: new TransUNetOptions { NumClasses = 5, ModelSize = TransUNetModelSize.Base });
+        var model = new TransUNet<float>(Arch(), options: new TransUNetOptions { NumClasses = 5, ModelSize = TransUNetModelSize.Base, HiddenSize = 32, TransformerLayers = 2, AttentionHeads = 4, MlpSize = 64 });
         var output = model.Predict(Rand(shape));
         Assert.NotNull(output);
         Assert.True(output.Length > 0);
@@ -299,7 +299,7 @@ public class SegmentationShapeRobustnessTests : IDisposable
     [InlineData(new[] { 1, 3, 32, 32 })]
     public void SwinUNETR_Predict_DifferentRanks_ReturnsOutput(int[] shape)
     {
-        var model = new SwinUNETR<float>(Arch(), options: new SwinUNETROptions { NumClasses = 5, ModelSize = SwinUNETRModelSize.Base });
+        var model = new SwinUNETR<float>(Arch(), options: new SwinUNETROptions { NumClasses = 5, ModelSize = SwinUNETRModelSize.Base, SpatialDimensions = 2 });
         var output = model.Predict(Rand(shape));
         Assert.NotNull(output);
         Assert.True(output.Length > 0);
@@ -567,7 +567,7 @@ public class SegmentationShapeRobustnessTests : IDisposable
     [Fact(Timeout = 120000)]
     public async Task TransUNet_Predict_SingleChannel_ReturnsOutput()
     {
-        var model = new TransUNet<float>(Arch(32, 32, 1), options: new TransUNetOptions { NumClasses = 5, ModelSize = TransUNetModelSize.Base });
+        var model = new TransUNet<float>(Arch(32, 32, 1), options: new TransUNetOptions { NumClasses = 5, ModelSize = TransUNetModelSize.Base, HiddenSize = 32, TransformerLayers = 2, AttentionHeads = 4, MlpSize = 64 });
         var output = model.Predict(Rand(1, 1, 32, 32));
         Assert.NotNull(output);
         Assert.True(output.Length > 0);
