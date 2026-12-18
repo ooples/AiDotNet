@@ -124,16 +124,18 @@ public class NonStationaryTransformerOptions<T> : ModelOptions
     public bool UseDeStationaryAttention { get; set; } = true;
 
     /// <summary>
-    /// Gets or sets the number of projection dimensions for stationarization.
-    /// Default: 64.
+    /// Gets or sets the hidden width of the projector MLPs that learn the de-stationary factors tau and delta.
+    /// Default: 128, the paper's and the reference code's <c>p_hidden_dims = [128, 128]</c>.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> This controls the dimensionality of the learnable
-    /// projections used in the de-stationarization process.
+    /// <b>For Beginners:</b> Normalizing each window removes its level and scale, and with them information the
+    /// attention needs. Two small networks (projectors) read the raw window together with its standard deviation
+    /// or mean and learn how to put that information back into the attention scores; this sets how wide their
+    /// two hidden layers are.
     /// </para>
     /// </remarks>
-    public int ProjectionDimension { get; set; } = 64;
+    public int ProjectionDimension { get; set; } = 128;
 
     #endregion
 

@@ -70,6 +70,13 @@ public class ForecasterOrderIssue3099Tests
             Assert.True(Math.Abs(expected[i] - actual[i]) < 1e-9, $"index {i}: expected {expected[i]:R}, got {actual[i]:R}");
     }
 
+    [Fact]
+    public void NonStationaryTransformer_ProjectorWidthDefaultsToPaper()
+    {
+        // Liu et al. (2022) and the thuml reference run.py: p_hidden_dims = [128, 128], p_hidden_layers = 2.
+        Assert.Equal(128, new NonStationaryTransformerOptions<double>().ProjectionDimension);
+    }
+
     private static NeuralNetworkArchitecture<double> Arch() => new(InputType.OneDimensional, NeuralNetworkTaskType.Regression,
         NetworkComplexity.Simple, inputSize: 1, outputSize: 2);
 
