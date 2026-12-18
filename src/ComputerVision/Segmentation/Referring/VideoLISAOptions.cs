@@ -47,6 +47,7 @@ public class VideoLISAOptions : ReferringSegmentationOptions
         MaxGradNorm = other.MaxGradNorm;
         NumClasses = other.NumClasses;
         DropRate = other.DropRate;
+        IgnoreIndex = other.IgnoreIndex;
         ChannelDimensions = (int[])other.ChannelDimensions.Clone();
         EncoderDepths = (int[])other.EncoderDepths.Clone();
         DecoderDimension = other.DecoderDimension;
