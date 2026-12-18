@@ -185,7 +185,7 @@ public class VideoDiffusionSegmentationIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task MedSegDiffV2Segmentation_Construction_Succeeds()
     {
-        var model = new MedSegDiffV2Segmentation<double>(Arch());
+        var model = new MedSegDiffV2Segmentation<double>(Arch(), options: new MedSegDiffV2SegmentationOptions { NumClasses = 1, ModelChannels = 32, ChannelMultipliers = new[] { 1, 2 }, ResBlocksPerLevel = 1, DiffusionSteps = 4, EnsembleSize = 1 });
         Assert.NotNull(model);
         Assert.True(model.SupportsTraining);
     }
@@ -193,7 +193,7 @@ public class VideoDiffusionSegmentationIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task MedSegDiffV2Segmentation_Predict_ReturnsOutput()
     {
-        var model = new MedSegDiffV2Segmentation<double>(Arch());
+        var model = new MedSegDiffV2Segmentation<double>(Arch(), options: new MedSegDiffV2SegmentationOptions { NumClasses = 1, ModelChannels = 32, ChannelMultipliers = new[] { 1, 2 }, ResBlocksPerLevel = 1, DiffusionSteps = 4, EnsembleSize = 1 });
         var output = model.Predict(Rand(1, 3, 32, 32));
         Assert.NotNull(output);
         Assert.True(output.Length > 0);
@@ -202,7 +202,7 @@ public class VideoDiffusionSegmentationIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task MedSegDiffV2Segmentation_Dispose_DoesNotThrow()
     {
-        var model = new MedSegDiffV2Segmentation<double>(Arch());
+        var model = new MedSegDiffV2Segmentation<double>(Arch(), options: new MedSegDiffV2SegmentationOptions { NumClasses = 1, ModelChannels = 32, ChannelMultipliers = new[] { 1, 2 }, ResBlocksPerLevel = 1, DiffusionSteps = 4, EnsembleSize = 1 });
         Assert.Null(Record.Exception(() => model.Dispose()));
     }
 

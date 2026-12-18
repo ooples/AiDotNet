@@ -23,11 +23,10 @@ namespace AiDotNet.Tests.ModelFamilyTests.Segmentation;
 /// configuration uses 14 segmentation classes and the network outputs a
 /// per-pixel class logit map at the input resolution. The 2D variant of the
 /// architecture (used here for smoke-test speed) takes <c>[C, H, W]</c>
-/// with H, W divisible by 32 — the encoder downsamples 32× across its four
-/// stages (initial 4× patch projection plus three 2× patch merges), and
-/// the decoder restores resolution via five 2× upsampling stages. We use
-/// 64×64 spatial dims (the smallest multiple of 32 that exercises every
-/// upsampling stage) and 1 input channel (BTCV's CT modality).
+/// with H, W divisible by 32 — the encoder downsamples 32× (a 2× patch
+/// embedding plus four 2× patch merges), and the decoder restores resolution
+/// via five 2× upsampling stages. The fixture is 32×32 with 1 input channel
+/// (BTCV's CT modality).
 /// </remarks>
 public class SwinUNETRTests : SegmentationTestBase
 {
@@ -68,7 +67,13 @@ public class SwinUNETRTests : SegmentationTestBase
             inputWidth: Width,
             inputDepth: InputChannels,
             outputSize: NumClasses);
-        return new SwinUNETR<double>(arch, options: new SwinUNETROptions { NumClasses = NumClasses });
+        // The 2D Swin UNETR at the smallest feature size (12): the papers' model is 3D at 48, far beyond a smoke budget.
+        return new SwinUNETR<double>(arch, options: new SwinUNETROptions
+        {
+            NumClasses = NumClasses,
+            ModelSize = SwinUNETRModelSize.Tiny,
+            SpatialDimensions = 2,
+        });
     }
 
     protected override int[] InputShape => new[] { InputChannels, Height, Width };
