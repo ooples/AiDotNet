@@ -554,17 +554,37 @@ public partial class SVTR<T> : DocumentNeuralNetworkBase<T>, ITextRecognizer<T>,
     }
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// The CTC head's softmax over the last recognition, <c>[steps, charset + 1]</c> (index 0 is the CTC blank):
+    /// the probabilities <see cref="CTCDecode"/> read. All zeros before the first recognition. This returned a
+    /// zero tensor whatever had been recognized (#3009).
+    /// </remarks>
     public Tensor<T> GetCharacterProbabilities()
     {
-        return Tensor<T>.CreateDefault([MaxSequenceLength, _charset.Length + 1], NumOps.Zero);
+        return _lastProbabilities?.Clone()
+            ?? Tensor<T>.CreateDefault([MaxSequenceLength, _charset.Length + 1], NumOps.Zero);
     }
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// The self-attention map of the last mixing block from the last forward, first batch item,
+    /// <c>[heads, tokens, tokens]</c> over the final stage's token grid. The stages have different token
+    /// counts and head counts, so their maps cannot share one tensor. Null before the first forward, and for a
+    /// custom architecture without SVTR mixing blocks.
+    /// </remarks>
     public Tensor<T>? GetAttentionWeights()
     {
-        // SVTR uses self-attention, can return attention maps
-        return Tensor<T>.CreateDefault([_numLayers, _numHeads, MaxSequenceLength, MaxSequenceLength], NumOps.Zero);
+        for (int i = _referenceBlocks.Count - 1; i >= 0; i--)
+        {
+            if (_referenceBlocks[i].LastAttentionWeights is { } weights)
+                return weights.Clone();
+        }
+
+        return null;
     }
+
+    /// <summary>The last <see cref="CTCDecode"/>'s softmax probabilities, <c>[steps, charset + 1]</c>.</summary>
+    private Tensor<T>? _lastProbabilities;
 
     /// <summary>
     /// PaddleOCR's <c>CTCLabelDecode</c>: the softmax of each step's logits (the CTC head's inference softmax),
@@ -588,7 +608,9 @@ public partial class SVTR<T> : DocumentNeuralNetworkBase<T>, ITextRecognizer<T>,
         // (Half [0, 2^-14, 2^-13] all give 0.33325), and the first-index tie then picks the blank. The softmax gives
         // only the probability.
         int[] best = DocumentTensorOps.RowArgMax(Engine, logits);
-        var probability = Engine.ReduceMax(Engine.Softmax(logits, 1), new[] { 1 }, false);
+        var softmax = Engine.Softmax(logits, 1);
+        _lastProbabilities = softmax.Clone();
+        var probability = Engine.ReduceMax(softmax, new[] { 1 }, false);
 
         int prevIdx = -1;
         for (int t = 0; t < seqLen; t++)

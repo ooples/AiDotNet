@@ -131,7 +131,7 @@ public abstract partial class TextConditioningBase<T> : NeuralNetworkBase<T>, IC
 
     /// <inheritdoc />
     public virtual Tensor<T> Encode(Tensor<T> input) =>
-        EncodeCompiled(input, () => RunLayerStack(input));
+        EncodeCompiled(input, RunLayerStack);
 
     /// <inheritdoc />
     public virtual Tensor<T> EncodeText(Tensor<T> tokenIds, Tensor<T>? attentionMask = null) =>
@@ -251,15 +251,23 @@ public abstract partial class TextConditioningBase<T> : NeuralNetworkBase<T>, IC
     /// host so the second + Nth call at the same input shape replays a cached
     /// compiled plan.
     /// </summary>
-    protected Tensor<T> EncodeCompiled(Tensor<T> input, System.Func<Tensor<T>> eagerEncode) =>
-        EnsureCompileHost().Predict(input, _compileStructureVersion, eagerEncode);
+    /// <param name="input">The caller's input; it is never written to.</param>
+    /// <param name="eagerEncode">The eager encoder. It must read its input only from its argument: the compiled trace
+    /// runs it on a host-owned copy. Tracing a closure over the caller's tensor made every later replay at the same
+    /// shape copy its input into the first caller's tensor (issue #3011).</param>
+    /// <returns>The encoding, a tensor the caller owns (the plan's resident output is copied).</returns>
+    protected Tensor<T> EncodeCompiled(Tensor<T> input, System.Func<Tensor<T>, Tensor<T>> eagerEncode) =>
+        EnsureCompileHost().Predict(input, _compileStructureVersion, eagerEncode).Clone();
 
     /// <summary>Async overload of <see cref="EncodeCompiled"/>.</summary>
-    protected System.Threading.Tasks.ValueTask<Tensor<T>> EncodeCompiledAsync(
+    protected async System.Threading.Tasks.ValueTask<Tensor<T>> EncodeCompiledAsync(
         Tensor<T> input,
-        System.Func<Tensor<T>> eagerEncode,
-        System.Threading.CancellationToken cancellationToken = default) =>
-        EnsureCompileHost().PredictAsync(input, _compileStructureVersion, eagerEncode, cancellationToken);
+        System.Func<Tensor<T>, Tensor<T>> eagerEncode,
+        System.Threading.CancellationToken cancellationToken = default)
+    {
+        var output = await EnsureCompileHost().PredictAsync(input, _compileStructureVersion, eagerEncode, cancellationToken).ConfigureAwait(false);
+        return output.Clone();
+    }
 
     /// <summary>Invalidates any cached compiled plan after layer-graph mutations.</summary>
     protected void InvalidateConditionerCompiledPlans()

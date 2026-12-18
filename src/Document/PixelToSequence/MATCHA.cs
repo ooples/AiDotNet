@@ -554,7 +554,11 @@ public partial class MATCHA<T> : DocumentNeuralNetworkBase<T>, IDocumentQA<T>, I
     /// (Lee et al. 2023; MatCha reuses it): <c>(x - mean) / max(std, 1 / sqrt(N))</c> over each whole page.
     /// </summary>
     protected override Tensor<T> ApplyDefaultPreprocessing(Tensor<T> rawImage)
-        => DocumentTensorOps.StandardizePerImage(Engine, EnsureBatchDimension(rawImage));
+        => Pix2Struct<T>.ResizeToPatchBudget(
+            DocumentTensorOps.StandardizePerImage(Engine, EnsureBatchDimension(rawImage)), _maxPatchesPerImage, MatchaPatchSize);
+
+    /// <summary>MatCha's (Pix2Struct's) patch size, the PatchEmbeddingLayer's in CreateDefaultMATCHALayers.</summary>
+    private const int MatchaPatchSize = 16;
 
     /// <summary>
     /// Applies MATCHA's industry-standard postprocessing: pass-through (chart QA outputs are already final).

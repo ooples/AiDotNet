@@ -372,14 +372,18 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
     /// get near-zero-overhead replay after the first trace.
     /// </summary>
     /// <param name="input">Shape key for the compile cache.</param>
-    /// <param name="eagerFallback">The eager forward pass (traced, replayed, or fallback).</param>
-    protected Tensor<T> PredictCompiled(Tensor<T> input, Func<Tensor<T>> eagerFallback)
+    /// <param name="eagerFallback">The eager forward pass (traced, replayed, or fallback). It must read its input only
+    /// from its argument: the compiled trace runs it on a host-owned copy, so <paramref name="input"/> is never written
+    /// to by a later replay.</param>
+    protected Tensor<T> PredictCompiled(Tensor<T> input, Func<Tensor<T>, Tensor<T>> eagerFallback)
     {
+        if (eagerFallback is null) throw new ArgumentNullException(nameof(eagerFallback));
+        Func<Tensor<T>> eager = () => eagerFallback(input);
         // Compiled inference replay is opt-in (see s_autoCompiledInferenceEnabled): the verify pass
         // corrupts the package's shared eager/compiled scratch for rejected shapes. Default to pure
         // eager, which is correct and bit-identical across calls.
         if (!s_autoCompiledInferenceEnabled)
-            return RunEagerInference(new[] { input }, eagerFallback);
+            return RunEagerInference(new[] { input }, eager);
 
         // #1622 L3b: front the compile host with the verify-then-trust gate so a compiled plan is
         // adopted for a shape only after it matches the eager forward — then replayed for the rest of
@@ -387,7 +391,7 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
         return DetachPlanOutput(_inferenceGate.Run(
             input,
             _layerStructureVersion,
-            eager: eagerFallback,
+            eager: eager,
             compiled: () => _compileHost.Predict(input, _layerStructureVersion, eagerFallback),
             onDecision: (enabled, reason) => AiDotNet.Helpers.InferenceDiagnostics.RecordDecision(
                 area: "NoisePredictorBase", feature: "AutoCompiledInference", enabled: enabled, reason: reason)));
@@ -406,9 +410,14 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
     /// </summary>
     /// <param name="inputs">The per-step mutable input leaves, in a stable order. Each must be a
     /// tensor the forward reads directly; otherwise compile fails closed and this falls back to eager.</param>
-    /// <param name="eagerFallback">The eager forward pass (traced, replayed, verified, or fallback).</param>
-    protected Tensor<T> PredictCompiledMulti(Tensor<T>[] inputs, Func<Tensor<T>> eagerFallback)
+    /// <param name="eagerFallback">The eager forward pass (traced, replayed, verified, or fallback), given the inputs in
+    /// the order of <paramref name="inputs"/>. It must read them only from its argument: the compiled path runs it on
+    /// host-owned copies, so the caller's tensors are never written to by a replay.</param>
+    protected Tensor<T> PredictCompiledMulti(Tensor<T>[] inputs, Func<IReadOnlyList<Tensor<T>>, Tensor<T>> eagerFallback)
     {
+        if (inputs is null) throw new ArgumentNullException(nameof(inputs));
+        if (eagerFallback is null) throw new ArgumentNullException(nameof(eagerFallback));
+        Func<Tensor<T>> eager = () => eagerFallback(inputs);
         // Under an active gradient tape (TRAINING), run eager directly. The compiled/lazy-graph
         // host is an INFERENCE replay optimization; building + realizing the lazy graph while a
         // tape is recording is pure overhead — measured ~14% of a foundation-scale diffusion
@@ -416,18 +425,18 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
         // record the backward needs anyway. Eager records the identical ops on the tape, so the
         // gradients are unchanged; inference (no tape / NoGradScope) still gets the fast replay.
         if (AiDotNet.Tensors.Engines.Autodiff.GradientRecording.IsRecording<T>())
-            return eagerFallback();
+            return eager();
 
         // Compiled inference replay is opt-in (see s_autoCompiledInferenceEnabled): the verify pass
         // corrupts the package's shared eager/compiled scratch for rejected shapes. Default to pure
         // eager, which is correct and bit-identical across the denoising loop and across calls.
         if (!s_autoCompiledInferenceEnabled)
-            return RunEagerInference(inputs, eagerFallback);
+            return RunEagerInference(inputs, eager);
 
         return DetachPlanOutput(_inferenceGate.Run(
             inputs,
             _layerStructureVersion,
-            eager: eagerFallback,
+            eager: eager,
             compiled: () => _compileHost.Predict(inputs, _layerStructureVersion, eagerFallback),
             onDecision: (enabled, reason) => AiDotNet.Helpers.InferenceDiagnostics.RecordDecision(
                 area: "NoisePredictorBase", feature: "AutoCompiledMultiInputInference", enabled: enabled, reason: reason)));
@@ -663,13 +672,16 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
     /// predictors call this from <see cref="PredictNoiseAsync"/> overrides
     /// to expose the same trace-and-replay benefit on their async surface.
     /// </summary>
-    protected System.Threading.Tasks.ValueTask<Tensor<T>> PredictCompiledAsync(
+    protected async System.Threading.Tasks.ValueTask<Tensor<T>> PredictCompiledAsync(
         Tensor<T> input,
-        Func<Tensor<T>> eagerFallback,
+        Func<Tensor<T>, Tensor<T>> eagerFallback,
         System.Threading.CancellationToken cancellationToken)
     {
         ThrowIfDisposed();
-        return _compileHost.PredictAsync(input, _layerStructureVersion, eagerFallback, cancellationToken);
+        // The trace reads a host-owned copy (the caller's tensor is never written to), and the plan's resident output
+        // is copied so the caller can keep it, as the synchronous path does.
+        var output = await _compileHost.PredictAsync(input, _layerStructureVersion, eagerFallback, cancellationToken).ConfigureAwait(false);
+        return DetachPlanOutput(output);
     }
 
     /// <summary>
@@ -2288,7 +2300,7 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
         // do for the same args; the host's shape key is just `noisySample`.
         return PredictCompiledAsync(
             noisySample,
-            () => PredictNoise(noisySample, timestep, conditioning),
+            sample => PredictNoise(sample, timestep, conditioning),
             cancellationToken);
     }
 

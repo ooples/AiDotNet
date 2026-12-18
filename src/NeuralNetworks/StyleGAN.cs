@@ -6,6 +6,7 @@ using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.NeuralNetworks.Options;
 using AiDotNet.Tensors.Helpers;
+using AiDotNet.NeuralNetworks.Layers;
 
 using System.Linq;
 
@@ -318,8 +319,13 @@ public partial class StyleGAN<T> : ImageGeneratorModelLayoutBase<T>
         _mappingNetworkArchitecture = mappingNetworkArchitecture;
         _synthesisNetworkArchitecture = synthesisNetworkArchitecture;
         _discriminatorArchitecture = discriminatorArchitecture;
-        MappingNetwork = CreateSubNetworkForInputType(mappingNetworkArchitecture, inputType);
-        SynthesisNetwork = CreateSubNetworkForInputType(synthesisNetworkArchitecture, inputType);
+        // The mapping network is the z -> w MLP (Karras et al. 2019, Sec. 2: eight fully-connected layers) whatever the
+        // image shape: z and w are flat vectors, so it follows its own architecture's input type, not the image's. Building
+        // it from the image input type made it a CNN on image GANs, which rejects the flat latent ("CNN requires 2D or 3D
+        // input").
+        MappingNetwork = CreateSubNetworkForInputType(mappingNetworkArchitecture, mappingNetworkArchitecture.InputType);
+        SynthesisNetwork = CreateSynthesisNetwork(synthesisNetworkArchitecture, discriminatorArchitecture,
+            intermediateLatentSize, _options.GeneratorChannels > 0 ? _options.GeneratorChannels : 32, inputType);
         Discriminator = CreateSubNetworkForInputType(discriminatorArchitecture, inputType);
 
         _mappingOptimizer = new AdamOptimizer<T, Tensor<T>, Tensor<T>>(MappingNetwork,
@@ -371,17 +377,19 @@ public partial class StyleGAN<T> : ImageGeneratorModelLayoutBase<T>
         // forwards that record nothing and leave the generator's running statistics to its own steps.
         bool mixing = _enableStyleMixing && RandomHelper.ThreadSafeRandom.NextDouble() < _styleMixingProbability;
         var mixLatents = mixing ? GenerateRandomLatentCodes(batchSize) : latentCodes;
-        var styles = MapToStylesDetached(latentCodes);
-        var mask = StyleMixingMask(batchSize, styles.Shape[1], mixing);
-        styles = BlendStyles(styles, MapToStylesDetached(mixLatents), mask);
-        var synthesisInput = ReshapeForCNN(styles, SynthesisNetwork.Architecture);
+        var mask = StyleMixingMask(batchSize, mixing);
+        var noise = GenerateSynthesisNoise(batchSize);
+        var styles = BlendStyles(ToStylesPlus(MapToStylesDetached(latentCodes)), ToStylesPlus(MapToStylesDetached(mixLatents)), mask);
+        var synthesisInput = Engine.Concat(new[] { styles, noise }, 1);
         var fakeImages = SynthesisNetwork.ForwardForTrainingDetached(synthesisInput);
         int[] realShape = realImages._shape;
         int[] fakeShape = fakeImages._shape;
         int[] latentShape = latentCodes._shape;
         int[] maskShape = mask._shape;
+        int[] noiseShape = noise._shape;
         int realLength = realImages.Length;
         int latentLength = latentCodes.Length;
+        int maskLength = mask.Length;
 
         // ----- Discriminator: non-saturating logistic loss plus R1 (Karras et al. 2019) -----
         T discriminatorLoss = Discriminator.TrainObjectiveFused(
@@ -404,14 +412,15 @@ public partial class StyleGAN<T> : ImageGeneratorModelLayoutBase<T>
         // first, through the synthesis network as it stands. The synthesis network's gradient treats the styles as
         // data, so its step trains on the styles this iteration's mapping produced, before the mapping moved.
         MappingNetwork.TrainObjectiveFused(
-            Training.StepInputPacking<T>.Pack(latentCodes, mixLatents, mask),
+            Training.StepInputPacking<T>.Pack(latentCodes, mixLatents, mask, noise),
             packed =>
             {
                 var mixed = BlendStyles(
-                    MapToStyles(Training.StepInputPacking<T>.Slice(packed, 0, latentShape)),
-                    MapToStyles(Training.StepInputPacking<T>.Slice(packed, latentLength, latentShape)),
+                    ToStylesPlus(MapToStyles(Training.StepInputPacking<T>.Slice(packed, 0, latentShape))),
+                    ToStylesPlus(MapToStyles(Training.StepInputPacking<T>.Slice(packed, latentLength, latentShape))),
                     Training.StepInputPacking<T>.Slice(packed, 2 * latentLength, maskShape));
-                var generated = SynthesisNetwork.ForwardForTraining(ReshapeForCNN(mixed, SynthesisNetwork.Architecture));
+                var stepNoise = Training.StepInputPacking<T>.Slice(packed, 2 * latentLength + maskLength, noiseShape);
+                var generated = SynthesisNetwork.ForwardForTraining(Engine.Concat(new[] { mixed, stepNoise }, 1));
                 return Discriminator.BinaryCrossEntropyOnTape(Discriminator.ForwardFrozenOnTape(generated), targetIsReal: true);
             },
             _mappingOptimizer);
@@ -506,15 +515,15 @@ public partial class StyleGAN<T> : ImageGeneratorModelLayoutBase<T>
         };
 
     /// <summary>
-    /// Mixes two sets of styles at a random layer.
+    /// Mixes two sets of per-layer styles at a random layer index.
     /// </summary>
     /// <remarks>
     /// <para><b>For Beginners:</b> Style mixing combines coarse and fine features.
     ///
     /// Process:
-    /// - Pick a random "mixing point"
-    /// - Use Style A before the mixing point (coarse features)
-    /// - Use Style B after the mixing point (fine features)
+    /// - Pick a random "mixing point" (a synthesis layer)
+    /// - Use Style A for the layers before the mixing point (coarse features)
+    /// - Use Style B for the layers from the mixing point on (fine features)
     /// - Result: Face shape from A, details from B
     /// </para>
     /// </remarks>
@@ -525,23 +534,116 @@ public partial class StyleGAN<T> : ImageGeneratorModelLayoutBase<T>
             throw new ArgumentException(
                 $"Batch size mismatch: styles1 has {styles1.Shape[0]} samples, styles2 has {styles2.Shape[0]} samples.");
         }
-        return BlendStyles(styles1, styles2, StyleMixingMask(styles1.Shape[0], styles1.Shape[1], mix: true));
+        return BlendStyles(styles1, styles2, StyleMixingMask(styles1.Shape[0], mix: true));
     }
 
     /// <summary>
-    /// The coarse-style mask of one mixing draw, [batch, styleSize]: ones on the layers before a crossover drawn from
-    /// [1, styleSize / 2), zeros after. All ones when the step does not mix, or the styles are too short to split
-    /// (at least 3 entries: one coarse, the crossover, one fine).
+    /// The coarse-layer mask of one mixing draw over the per-layer styles, [batch, NumStyles * w]: ones on the w of
+    /// the synthesis layers before a crossover layer drawn uniformly from [1, NumStyles) (StyleGAN2's
+    /// <c>cutoff = randint(1, num_ws)</c>), zeros after. All ones when the step does not mix.
     /// </summary>
-    private Tensor<T> StyleMixingMask(int batchSize, int styleSize, bool mix)
+    private Tensor<T> StyleMixingMask(int batchSize, bool mix)
     {
-        int crossover = styleSize;
-        if (mix && styleSize >= 3)
-            crossover = RandomHelper.ThreadSafeRandom.Next(1, Math.Max(2, styleSize / 2));
+        var synthesis = (StyleSynthesisNetwork)SynthesisNetwork;
+        int numStyles = synthesis.NumStyles;
+        int styleDimension = synthesis.StyleDimension;
+        int crossover = numStyles;
+        if (mix && numStyles >= 2)
+            crossover = RandomHelper.ThreadSafeRandom.Next(1, numStyles);
 
-        // 1 on the first `crossover` style columns of every row, 0 on the rest.
-        var coarseColumns = Engine.TensorLessThan(Engine.TensorArange<T>(0, styleSize, 1), NumOps.FromDouble(crossover));
-        return Engine.TensorTile(Engine.Reshape(coarseColumns, new[] { 1, styleSize }), new[] { batchSize, 1 });
+        // 1 on the columns of the first `crossover` layers' w, 0 on the rest.
+        int width = numStyles * styleDimension;
+        var coarseColumns = Engine.TensorLessThan(Engine.TensorArange<T>(0, width, 1), NumOps.FromDouble(crossover * styleDimension));
+        return Engine.TensorTile(Engine.Reshape(coarseColumns, new[] { 1, width }), new[] { batchSize, 1 });
+    }
+
+    /// <summary>
+    /// One w per synthesis layer, [batch, NumStyles * w]: the mapping output fitted to the intermediate latent size
+    /// and repeated for every layer (the W+ layout style mixing edits).
+    /// </summary>
+    private Tensor<T> ToStylesPlus(Tensor<T> mappedStyles)
+    {
+        var synthesis = (StyleSynthesisNetwork)SynthesisNetwork;
+        return BroadcastStyle(FitWidth(mappedStyles, synthesis.StyleDimension), synthesis.NumStyles);
+    }
+
+    /// <summary>Per-pixel Gaussian noise for every noise layer of the synthesis network, [batch, NoiseLength].</summary>
+    private Tensor<T> GenerateSynthesisNoise(int batchSize)
+    {
+        int length = ((StyleSynthesisNetwork)SynthesisNetwork).NoiseLength;
+        return Tensor<T>.FromVector(
+            Engine.GenerateGaussianNoise<T>(batchSize * length, NumOps.Zero, NumOps.One, Random.Next()),
+            [batchSize, length]);
+    }
+
+    /// <summary>Rows fitted to <paramref name="width"/> features by cycling or trimming, as engine ops.</summary>
+    private static Tensor<T> FitWidth(Tensor<T> input, int width)
+    {
+        var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+        int batch = input.Rank >= 2 ? input.Shape[0] : 1;
+        var rows = input.Rank == 2 ? input : engine.Reshape(input, new[] { batch, input.Length / batch });
+        int features = rows.Shape[1];
+        if (features == width) return rows;
+        int repeats = (width + features - 1) / features;
+        var tiled = repeats > 1 ? engine.TensorTile(rows, new[] { 1, repeats }) : rows;
+        return engine.TensorSlice(tiled, new[] { 0, 0 }, new[] { batch, width });
+    }
+
+    /// <summary>[batch, w] repeated for every synthesis layer: [batch, layers * w].</summary>
+    private static Tensor<T> BroadcastStyle(Tensor<T> style, int layers)
+    {
+        var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+        int batch = style.Shape[0];
+        int width = style.Shape[1];
+        var repeated = engine.TensorTile(engine.Reshape(style, new[] { batch, 1, width }), new[] { 1, layers, 1 });
+        return engine.Reshape(repeated, new[] { batch, layers * width });
+    }
+
+    /// <summary>
+    /// The style-based synthesis network for the image the discriminator takes: [depth, height, width] of the
+    /// discriminator's input when it describes an image of the synthesis output size, otherwise a 1 x 1 x size row.
+    /// </summary>
+    private NeuralNetworkBase<T> CreateSynthesisNetwork(
+        NeuralNetworkArchitecture<T> synthesisArchitecture,
+        NeuralNetworkArchitecture<T> discriminatorArchitecture,
+        int styleDimension,
+        int channels,
+        InputType inputType)
+    {
+        // The synthesis network is the built-in style-modulated chain (constant input, modulated convolutions,
+        // noise, toRGB); a caller-supplied layer list cannot receive per-layer styles, so refuse it rather than
+        // silently replacing it.
+        if (synthesisArchitecture.Layers is { Count: > 0 })
+        {
+            throw new ArgumentException(
+                "StyleGAN builds its own style-modulated synthesis layers; explicit Layers on the synthesis " +
+                "architecture are not supported. Configure the synthesis network through its OutputSize and " +
+                "the options (GeneratorChannels) instead.",
+                nameof(synthesisArchitecture));
+        }
+
+        int size = synthesisArchitecture.OutputSize > 0
+            ? synthesisArchitecture.OutputSize
+            : discriminatorArchitecture.InputDepth * discriminatorArchitecture.InputHeight * discriminatorArchitecture.InputWidth;
+        int imageChannels = 1, height = 1, width = size;
+        int depth = Math.Max(1, discriminatorArchitecture.InputDepth);
+        if (discriminatorArchitecture.InputHeight > 0 && discriminatorArchitecture.InputWidth > 0
+            && depth * discriminatorArchitecture.InputHeight * discriminatorArchitecture.InputWidth == size)
+        {
+            imageChannels = depth;
+            height = discriminatorArchitecture.InputHeight;
+            width = discriminatorArchitecture.InputWidth;
+        }
+
+        if (size <= 0)
+        {
+            throw new ArgumentException("The synthesis network architecture must declare its output size.",
+                nameof(synthesisArchitecture));
+        }
+
+        return new StyleSynthesisNetwork(styleDimension, channels, imageChannels, height, width,
+            flatOutput: inputType != InputType.ThreeDimensional,
+            NeuralNetworkHelper<T>.GetDefaultLossFunction(NeuralNetworkTaskType.Generative));
     }
 
     /// <summary>
@@ -558,6 +660,11 @@ public partial class StyleGAN<T> : ImageGeneratorModelLayoutBase<T>
     /// <summary>
     /// Generates images from latent codes.
     /// </summary>
+    /// <remarks>
+    /// z is mapped to w, w drives every modulated layer of the style-based synthesis network (one w per layer),
+    /// and fresh per-pixel noise is drawn for every noise layer, so two calls with the same z differ in their
+    /// stochastic detail.
+    /// </remarks>
     /// <param name="latentCodes">Latent codes Z. Can be any rank - will be reshaped/padded as needed.</param>
     /// <returns>Generated images.</returns>
     public Tensor<T> Generate(Tensor<T> latentCodes)
@@ -569,12 +676,11 @@ public partial class StyleGAN<T> : ImageGeneratorModelLayoutBase<T>
         // CNN expects 4D input [N, C, H, W]
         var reshapedLatent = ReshapeForCNN(latentCodes, MappingNetwork.Architecture);
 
-        var styles = MappingNetwork.Predict(reshapedLatent);
+        var styles = ToStylesPlus(MappingNetwork.Predict(reshapedLatent));
+        var noise = GenerateSynthesisNoise(styles.Shape[0]);
 
-        // Reshape styles for CNN synthesis network if needed
-        var reshapedStyles = ReshapeForCNN(styles, SynthesisNetwork.Architecture);
-
-        return SynthesisNetwork.Predict(reshapedStyles);
+        // One w per synthesis layer, then the noise of every noise layer.
+        return SynthesisNetwork.Predict(Engine.Concat(new[] { styles, noise }, 1));
     }
 
     /// <summary>
@@ -638,24 +744,13 @@ public partial class StyleGAN<T> : ImageGeneratorModelLayoutBase<T>
         var reshapedLatent1 = ReshapeForCNN(latentCodes1, MappingNetwork.Architecture);
         var reshapedLatent2 = ReshapeForCNN(latentCodes2, MappingNetwork.Architecture);
 
-        var styles1 = MappingNetwork.Predict(reshapedLatent1);
-        var styles2 = MappingNetwork.Predict(reshapedLatent2);
+        var styles1 = ToStylesPlus(MappingNetwork.Predict(reshapedLatent1));
+        var styles2 = ToStylesPlus(MappingNetwork.Predict(reshapedLatent2));
 
-        // Flatten styles for mixing if they were 4D
-        if (styles1.Shape.Length > 2)
-        {
-            int batchSize = styles1.Shape[0];
-            int totalSize = styles1.Length / batchSize;
-            styles1 = styles1.Reshape([batchSize, totalSize]);
-            styles2 = styles2.Reshape([batchSize, totalSize]);
-        }
-
+        // w1 drives the synthesis layers before a random crossover layer, w2 the rest.
         var mixedStyles = MixStyles(styles1, styles2);
-
-        // Reshape mixed styles for CNN synthesis network
-        var reshapedMixedStyles = ReshapeForCNN(mixedStyles, SynthesisNetwork.Architecture);
-
-        return SynthesisNetwork.Predict(reshapedMixedStyles);
+        var noise = GenerateSynthesisNoise(mixedStyles.Shape[0]);
+        return SynthesisNetwork.Predict(Engine.Concat(new[] { mixedStyles, noise }, 1));
     }
 
     /// <summary>
@@ -700,7 +795,8 @@ public partial class StyleGAN<T> : ImageGeneratorModelLayoutBase<T>
         foreach (var kv in MappingNetwork.GetNamedLayerActivations(latent))
             result["Mapping/" + kv.Key] = kv.Value;
 
-        var styles = ReshapeForCNN(MappingNetwork.Predict(latent), SynthesisNetwork.Architecture);
+        var stylesPlus = ToStylesPlus(MappingNetwork.Predict(latent));
+        var styles = Engine.Concat(new[] { stylesPlus, GenerateSynthesisNoise(stylesPlus.Shape[0]) }, 1);
         foreach (var kv in SynthesisNetwork.GetNamedLayerActivations(styles))
             result["Synthesis/" + kv.Key] = kv.Value;
 
@@ -752,4 +848,195 @@ public partial class StyleGAN<T> : ImageGeneratorModelLayoutBase<T>
     // UpdateParameters split the vector between MappingNetwork, SynthesisNetwork and Discriminator;
     // GetExtraTrainableLayers yields those three in the same order, so the base reproduces the
     // split. Removed under AIDN082.
+    /// <summary>
+    /// StyleGAN's style-based synthesis network: a learned constant, then style-modulated convolutions
+    /// with per-channel noise, doubling the resolution from block to block, and a final toRGB.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The layout is StyleGAN2's "orig" generator (Karras et al. 2020, fig. 2 and appendix): the first block
+    /// at the base resolution has one 3x3 modulated convolution on the constant; every later block upsamples
+    /// and applies two; a 1x1 modulated, non-demodulated toRGB produces the image. Every modulated layer takes
+    /// its own w, so the network has <see cref="NumStyles"/> style inputs and style mixing switches them by
+    /// layer index.
+    /// </para>
+    /// <para>
+    /// Input, flattened per sample: either <c>[NumStyles * StyleDimension + NoiseLength]</c> (one w per layer
+    /// followed by every noise layer's per-pixel noise, row-major, the form <see cref="StyleGAN{T}"/> passes),
+    /// <c>[NumStyles * StyleDimension]</c> (fresh noise is drawn), or any other width, which is fitted to one w
+    /// broadcast to every layer.
+    /// </para>
+    /// </remarks>
+    [ModelDomain(ModelDomain.Vision)]
+    [ModelDomain(ModelDomain.Generative)]
+    [ModelCategory(ModelCategory.NeuralNetwork)]
+    [ModelCategory(ModelCategory.GAN)]
+    [ModelTask(ModelTask.Generation)]
+    [ModelComplexity(ModelComplexity.High)]
+    [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
+    [ResearchPaper("Analyzing and Improving the Image Quality of StyleGAN", "https://arxiv.org/abs/1912.04958", Year = 2020, Authors = "Tero Karras, Samuli Laine, Miika Aittala, Janne Hellsten, Jaakko Lehtinen, Timo Aila")]
+    private sealed partial class StyleSynthesisNetwork : ImageGeneratorModelLayoutBase<T>
+    {
+        private readonly int _styleDimension;
+        private readonly int _channels;
+        private readonly int _imageChannels;
+        private readonly int _height;
+        private readonly int _width;
+        private readonly int _upsamplings;
+        private readonly bool _flatOutput;
+
+        public StyleSynthesisNetwork(
+            int styleDimension, int channels, int imageChannels, int height, int width, bool flatOutput,
+            ILossFunction<T> lossFunction)
+            : base(new NeuralNetworkArchitecture<T>(
+                    inputType: InputType.OneDimensional,
+                    taskType: NeuralNetworkTaskType.Generative,
+                    inputSize: styleDimension,
+                    outputSize: imageChannels * height * width),
+                lossFunction)
+        {
+            _styleDimension = styleDimension;
+            _channels = channels;
+            _imageChannels = imageChannels;
+            _height = height;
+            _width = width;
+            _flatOutput = flatOutput;
+
+            // As many 2x steps as keep both sides whole and the base at least 4 pixels (StyleGAN's 4x4 constant).
+            int upsamplings = 0;
+            while ((height >> (upsamplings + 1)) << (upsamplings + 1) == height
+                   && (width >> (upsamplings + 1)) << (upsamplings + 1) == width
+                   && Math.Min(height >> (upsamplings + 1), width >> (upsamplings + 1)) >= 4)
+            {
+                upsamplings++;
+            }
+
+            _upsamplings = upsamplings;
+            InitializeLayers();
+        }
+
+        /// <summary>Number of modulated layers, each with its own w.</summary>
+        public int NumStyles => 2 * _upsamplings + 2;
+
+        /// <summary>Per-sample noise values: one image per noise layer at its resolution.</summary>
+        public int NoiseLength
+        {
+            get
+            {
+                int baseArea = (_height >> _upsamplings) * (_width >> _upsamplings);
+                int total = baseArea;
+                for (int block = 1; block <= _upsamplings; block++)
+                {
+                    total += 2 * baseArea << (2 * block);
+                }
+
+                return total;
+            }
+        }
+
+        public int StyleDimension => _styleDimension;
+
+        protected override void InitializeLayers()
+        {
+            if (Layers.Count > 0) return;
+            int baseHeight = _height >> _upsamplings;
+            int baseWidth = _width >> _upsamplings;
+            Layers.Add(new LearnedConstantInputLayer<T>(_channels, baseHeight, baseWidth));
+            Layers.Add(new ModulatedConv2DLayer<T>(_channels, _channels, 3, _styleDimension));
+            for (int block = 1; block <= _upsamplings; block++)
+            {
+                Layers.Add(new ModulatedConv2DLayer<T>(_channels, _channels, 3, _styleDimension, upsample: true));
+                Layers.Add(new ModulatedConv2DLayer<T>(_channels, _channels, 3, _styleDimension));
+            }
+
+            Layers.Add(new ModulatedConv2DLayer<T>(_channels, _imageChannels, 1, _styleDimension,
+                demodulate: false, useNoise: false, activationFunction: new IdentityActivation<T>()));
+        }
+
+        public override bool SupportsTraining => true;
+
+        protected override Tensor<T> PredictCore(Tensor<T> input) => Synthesize(input, activations: null);
+
+        public override Tensor<T> ForwardForTraining(Tensor<T> input) => Synthesize(input, activations: null);
+
+        public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input)
+        {
+            var activations = new Dictionary<string, Tensor<T>>();
+            Synthesize(input, activations);
+            return activations;
+        }
+
+        private Tensor<T> Synthesize(Tensor<T> input, Dictionary<string, Tensor<T>>? activations)
+        {
+            int batch = input.Rank >= 2 ? input.Shape[0] : 1;
+            var rows = input.Rank == 2 ? input : Engine.Reshape(input, new[] { batch, input.Length / batch });
+            int features = rows.Shape[1];
+            int stylesLength = NumStyles * _styleDimension;
+            int noiseLength = NoiseLength;
+
+            Tensor<T> styles;
+            Tensor<T>? noise = null;
+            if (features == stylesLength + noiseLength)
+            {
+                styles = Engine.TensorSlice(rows, new[] { 0, 0 }, new[] { batch, stylesLength });
+                noise = Engine.TensorSlice(rows, new[] { 0, stylesLength }, new[] { batch, noiseLength });
+            }
+            else if (features == stylesLength)
+            {
+                styles = rows;
+            }
+            else
+            {
+                styles = BroadcastStyle(FitWidth(rows, _styleDimension), NumStyles);
+            }
+
+            var x = Layers[0].Forward(rows);
+            if (activations is not null) activations[$"Layer_0_{Layers[0].GetType().Name}"] = x.Clone();
+            int height = _height >> _upsamplings;
+            int width = _width >> _upsamplings;
+            int noiseOffset = 0;
+            for (int i = 1; i < Layers.Count; i++)
+            {
+                var layer = (ModulatedConv2DLayer<T>)Layers[i];
+                layer.SetStyle(Engine.TensorSlice(styles, new[] { 0, (i - 1) * _styleDimension }, new[] { batch, _styleDimension }));
+                if (layer.Upsample)
+                {
+                    height *= 2;
+                    width *= 2;
+                }
+
+                if (layer.UseNoise)
+                {
+                    int area = height * width;
+                    layer.SetNoise(noise is null
+                        ? null
+                        : Engine.Reshape(
+                            Engine.TensorSlice(noise, new[] { 0, noiseOffset }, new[] { batch, area }),
+                            new[] { batch, 1, height, width }));
+                    noiseOffset += area;
+                }
+
+                x = layer.Forward(x);
+                if (activations is not null) activations[$"Layer_{i}_{layer.GetType().Name}"] = x.Clone();
+            }
+
+            return _flatOutput ? Engine.Reshape(x, new[] { batch, _imageChannels * _height * _width }) : x;
+        }
+
+        public override ModelMetadata<T> GetModelMetadata()
+        {
+            return new ModelMetadata<T>
+            {
+                AdditionalInfo = new Dictionary<string, object>
+                {
+                    { "NumStyles", NumStyles },
+                    { "StyleDimension", _styleDimension },
+                    { "Channels", _channels },
+                    { "ImageShape", new[] { _imageChannels, _height, _width } },
+                    { "LayerCount", Layers.Count },
+                },
+                ModelDataProvider = () => SerializeForMetadata()
+            };
+        }
+    }
 }

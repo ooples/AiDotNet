@@ -1,42 +1,35 @@
-using System.Diagnostics.CodeAnalysis;
-using AiDotNet.ActivationFunctions;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
-using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
-using AiDotNet.LinearAlgebra;
-using AiDotNet.LossFunctions;
-using AiDotNet.NeuralNetworks.Layers;
 
 namespace AiDotNet.Diffusion.VAE;
 
 /// <summary>
-/// SDXL-optimized VAE with improved decoder fidelity for 1024x1024 generation.
+/// SDXL's VAE: latent diffusion's KL autoencoder (diffusers <c>AutoencoderKL</c>) in SDXL's configuration, with SDXL's
+/// latent scale of 0.13025.
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
-/// The SDXL VAE is a fine-tuned version of the Stable Diffusion VAE with improved
-/// decoder weights for higher fidelity reconstruction at 1024x1024 resolution. Uses
-/// the same architecture as StandardVAE but with SDXL-specific scale factors and
-/// optimized decoder weights trained on high-resolution data.
+/// SDXL (Podell et al. 2023, section 2.4) keeps the Stable Diffusion autoencoder's architecture and retrains it with a
+/// larger batch size and an exponential moving average of the weights. Its released VAE
+/// (<c>stabilityai/stable-diffusion-xl-base-1.0/vae</c>, <c>stabilityai/sdxl-vae</c>) is therefore a diffusers
+/// <c>AutoencoderKL</c> with <c>block_out_channels</c> (128, 256, 512, 512), two residual blocks per stage, 32 GroupNorm
+/// groups, a self-attention middle block, <c>quant_conv</c> / <c>post_quant_conv</c>, nearest-neighbour upsampling and
+/// <c>scaling_factor</c> 0.13025. This class is exactly that network (it is an <see cref="AutoencoderKL{T}"/>), so SDXL's
+/// weights load through <see cref="AutoencoderKL{T}.LoadDiffusersWeights(System.Func{string, int[], double[]})"/>.
 /// </para>
 /// <para>
-/// <b>For Beginners:</b> SDXL generates 1024x1024 images (4x more pixels than SD 1.5's
-/// 512x512). The VAE decoder was retrained specifically for this higher resolution to
-/// produce sharper, more detailed reconstructions. The encoder remains compatible with
-/// the standard SD VAE, but the decoder is significantly improved.
-/// </para>
-/// <para>
-/// Reference: Podell et al., "SDXL: Improving Latent Diffusion Models for High-Resolution
-/// Image Synthesis", ICLR 2024
+/// <b>For Beginners:</b> SDXL generates 1024x1024 images. Its VAE compresses an image 8x along each side into a
+/// 4-channel latent, and back. The architecture is the same as Stable Diffusion 1.5's; the weights and the latent scale
+/// differ.
 /// </para>
 /// </remarks>
 /// <example>
 /// <code>
-/// var vae = new SDXLVAEModel&lt;float&gt;(inputChannels: 3, latentChannels: 4, baseChannels: 128);
+/// var vae = new SDXLVAEModel&lt;float&gt;();
 /// var image = Tensor&lt;float&gt;.CreateRandom(new[] { 1, 3, 1024, 1024 });
-/// var latent = vae.Encode(image);
+/// var latent = vae.EncodeForDiffusion(image);   // [1, 4, 128, 128], scaled by 0.13025
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Generative)]
@@ -46,271 +39,92 @@ namespace AiDotNet.Diffusion.VAE;
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("SDXL: Improving Latent Diffusion Models for High-Resolution Image Synthesis", "https://arxiv.org/abs/2307.01952", Year = 2023, Authors = "Podell et al.")]
-public partial class SDXLVAEModel<T> : VAEModelBase<T>
+public partial class SDXLVAEModel<T> : AutoencoderKL<T>
 {
-    /// <inheritdoc />
-    /// <remarks>Encoder layers then decoder layers -- the order the previous hand-written
-    /// GetParameters concatenated, which is the serialization order.</remarks>
-    protected override void RegisterComponents()
-    {
-        foreach (var layer in _encoderLayers) RegisterParameterComponent(layer);
-        foreach (var layer in _decoderLayers) RegisterParameterComponent(layer);
-    }
-
-    private const double SDXL_LATENT_SCALE = 0.13025;
-    private const int SDXL_BASE_CHANNELS = 128;
-
-    private readonly int _inputChannels;
-    private readonly int _latentChannels;
-    private readonly int _baseChannels;
-    private readonly int[] _channelMultipliers;
-
-    private List<ILayer<T>> _encoderLayers;
-    private List<ILayer<T>> _decoderLayers;
-    private ConvolutionalLayer<T>? _inputConv;
-    private ConvolutionalLayer<T>? _meanConv;
-    private ConvolutionalLayer<T>? _logVarConv;
-    private ConvolutionalLayer<T>? _postQuantConv;
-    private ConvolutionalLayer<T>? _outputConv;
-
-    /// <inheritdoc />
-    public override int InputChannels => _inputChannels;
-
-    /// <inheritdoc />
-    public override int LatentChannels => _latentChannels;
-
-    /// <inheritdoc />
-    public override int DownsampleFactor => 8;
-
-    /// <inheritdoc />
-    public override double LatentScaleFactor => SDXL_LATENT_SCALE;
-
-    /// <inheritdoc />
-    /// <inheritdoc />
-    public override bool SupportsTiling => true;
-
-    /// <inheritdoc />
-    public override bool SupportsSlicing => true;
-
     /// <summary>
-    /// Initializes a new SDXL VAE model.
+    /// Initializes SDXL's VAE; the defaults are the released configuration (diffusers <c>AutoencoderKL</c> of
+    /// <c>stabilityai/stable-diffusion-xl-base-1.0</c>).
     /// </summary>
-    /// <param name="inputChannels">Input channels (default: 3 for RGB).</param>
-    /// <param name="latentChannels">Latent channels (default: 4).</param>
-    /// <param name="baseChannels">Base channel count (default: 128).</param>
-    /// <param name="channelMultipliers">Channel multipliers per level (default: [1, 2, 4, 4]).</param>
-    /// <param name="lossFunction">Optional loss function.</param>
-    /// <param name="seed">Optional random seed.</param>
+    /// <param name="inputChannels">Image channels (3).</param>
+    /// <param name="latentChannels">Latent channels (4).</param>
+    /// <param name="baseChannels">Width of the first stage (128).</param>
+    /// <param name="channelMultipliers">Each stage's width as a multiple of <paramref name="baseChannels"/>
+    /// (1, 2, 4, 4); each stage but the last halves both axes.</param>
+    /// <param name="numResBlocks">Residual blocks per encoder stage (2, <c>layers_per_block</c>).</param>
+    /// <param name="numGroups">GroupNorm groups (<c>norm_num_groups</c>). Null selects the largest count up to 32 that
+    /// divides every stage width: 32 for the released configuration. An explicit count that does not divide every
+    /// stage width is rejected.</param>
+    /// <param name="lossFunction">Reconstruction loss for training (mean squared error by default).</param>
+    /// <param name="seed">Seed for the weight initialization and the posterior sampling.</param>
     public SDXLVAEModel(
         int inputChannels = 3,
         int latentChannels = 4,
-        int baseChannels = SDXL_BASE_CHANNELS,
+        int baseChannels = 128,
         int[]? channelMultipliers = null,
+        int numResBlocks = 2,
+        int? numGroups = null,
         ILossFunction<T>? lossFunction = null,
         int? seed = null)
-        : base(lossFunction, seed)
+        : base(inputChannels, latentChannels, baseChannels, channelMultipliers, numResBlocks,
+            numGroups ?? DefaultNumGroups(baseChannels, channelMultipliers), SdxlLatentScale, lossFunction, seed)
     {
-        _inputChannels = inputChannels;
-        _latentChannels = latentChannels;
-        _baseChannels = baseChannels;
-        _channelMultipliers = channelMultipliers ?? [1, 2, 4, 4];
-
-        InitializeLayers();
     }
 
-    [MemberNotNull(nameof(_encoderLayers), nameof(_decoderLayers))]
-    private void InitializeLayers()
+    /// <summary>
+    /// Initializes SDXL's VAE with two residual blocks per stage and the largest GroupNorm group count up to 32 that
+    /// divides every stage width (the released configuration's 32 for its widths).
+    /// </summary>
+    /// <param name="inputChannels">Image channels (3 in the released configuration).</param>
+    /// <param name="latentChannels">Latent channels (4 in the released configuration).</param>
+    /// <param name="baseChannels">Width of the first stage (128 in the released configuration).</param>
+    /// <param name="channelMultipliers">Each stage's width as a multiple of <paramref name="baseChannels"/>; null is
+    /// (1, 2, 4, 4).</param>
+    /// <param name="lossFunction">Reconstruction loss for training; null is mean squared error.</param>
+    /// <param name="seed">Seed for the weight initialization and the posterior sampling.</param>
+    public SDXLVAEModel(
+        int inputChannels,
+        int latentChannels,
+        int baseChannels,
+        int[]? channelMultipliers,
+        ILossFunction<T>? lossFunction,
+        int? seed)
+        : this(inputChannels, latentChannels, baseChannels, channelMultipliers, numResBlocks: 2, numGroups: null,
+            lossFunction: lossFunction, seed: seed)
     {
-        _encoderLayers = new List<ILayer<T>>();
-        _decoderLayers = new List<ILayer<T>>();
-
-        int channels = _baseChannels;
-
-        // Input convolution
-        _inputConv = ConvolutionalLayer<T>.WithInputDepth(
-            inputDepth: _inputChannels,
-            outputDepth: channels,
-            kernelSize: 3, stride: 1, padding: 1,
-            activationFunction: new IdentityActivation<T>());
-
-        // Encoder blocks with progressive downsampling
-        for (int level = 0; level < _channelMultipliers.Length; level++)
-        {
-            int outChannels = _baseChannels * _channelMultipliers[level];
-
-            // Two ResBlocks per level
-            for (int block = 0; block < 2; block++)
-            {
-                int numGroups = CalculateGroupCount(channels, outChannels);
-                _encoderLayers.Add(new VAEResBlock<T>(channels, outChannels, numGroups, spatialSize: 32));
-                channels = outChannels;
-            }
-
-            // Downsample (except last level)
-            if (level < _channelMultipliers.Length - 1)
-            {
-                _encoderLayers.Add(ConvolutionalLayer<T>.WithInputDepth(
-                    inputDepth: channels,
-                    outputDepth: channels,
-                    kernelSize: 3, stride: 2, padding: 1,
-                    activationFunction: new IdentityActivation<T>()));
-            }
-        }
-
-        // Mean and log-var projections
-        int lastChannels = _baseChannels * _channelMultipliers[^1];
-        _meanConv = ConvolutionalLayer<T>.WithInputDepth(
-            inputDepth: lastChannels,
-            outputDepth: _latentChannels,
-            kernelSize: 3, stride: 1, padding: 1,
-            activationFunction: new IdentityActivation<T>());
-
-        _logVarConv = ConvolutionalLayer<T>.WithInputDepth(
-            inputDepth: lastChannels,
-            outputDepth: _latentChannels,
-            kernelSize: 3, stride: 1, padding: 1,
-            activationFunction: new IdentityActivation<T>());
-
-        // Decoder: improved SDXL decoder with higher fidelity
-        _postQuantConv = ConvolutionalLayer<T>.WithInputDepth(
-            inputDepth: _latentChannels,
-            outputDepth: lastChannels,
-            kernelSize: 3, stride: 1, padding: 1,
-            activationFunction: new IdentityActivation<T>());
-
-        channels = lastChannels;
-        for (int level = _channelMultipliers.Length - 1; level >= 0; level--)
-        {
-            int outChannels = _baseChannels * _channelMultipliers[level];
-
-            for (int block = 0; block < 3; block++) // SDXL uses 3 blocks in decoder (vs 2 in encoder)
-            {
-                int numGroups = CalculateGroupCount(channels, outChannels);
-                _decoderLayers.Add(new VAEResBlock<T>(channels, outChannels, numGroups, spatialSize: 32));
-                channels = outChannels;
-            }
-
-            if (level > 0)
-            {
-                _decoderLayers.Add(DeconvolutionalLayer<T>.WithInputDepth(
-                    inputDepth: channels,
-                    outputDepth: channels,
-                    kernelSize: 4, stride: 2, padding: 1,
-                    activationFunction: new IdentityActivation<T>()));
-            }
-        }
-
-        _outputConv = ConvolutionalLayer<T>.WithInputDepth(
-            inputDepth: channels,
-            outputDepth: _inputChannels,
-            kernelSize: 3, stride: 1, padding: 1,
-            activationFunction: new TanhActivation<T>());
     }
 
-    private static int CalculateGroupCount(int inChannels, int outChannels)
+    // The largest GroupNorm group count up to 32 that divides every stage width. Invalid widths are left to the base
+    // constructor's validation, so they report their own error rather than a group-count one.
+    private static int DefaultNumGroups(int baseChannels, int[]? channelMultipliers)
     {
-        int[] preferredGroups = [32, 16, 8, 4, 2, 1];
-        foreach (int groups in preferredGroups)
+        const int MaxGroups = 32;
+        var mults = channelMultipliers ?? new[] { 1, 2, 4, 4 };
+        int common = 0;
+        foreach (int mult in mults)
         {
-            if (inChannels % groups == 0 && outChannels % groups == 0)
-                return groups;
+            if (baseChannels <= 0 || mult <= 0) return MaxGroups;
+            common = Gcd(common, baseChannels * mult);
+        }
+        if (common <= 0) return MaxGroups;
+        for (int groups = Math.Min(MaxGroups, common); groups > 1; groups--)
+        {
+            if (common % groups == 0) return groups;
         }
         return 1;
     }
 
-    /// <inheritdoc />
-    public override Tensor<T> Encode(Tensor<T> image, bool sampleMode = true)
+    private static int Gcd(int a, int b)
     {
-        var (mean, logVar) = EncodeWithDistribution(image);
-        return sampleMode ? Sample(mean, logVar) : mean;
-    }
-
-    /// <inheritdoc />
-    public override (Tensor<T> Mean, Tensor<T> LogVariance) EncodeWithDistribution(Tensor<T> image)
-    {
-        if (_inputConv == null || _meanConv == null || _logVarConv == null)
-            throw new InvalidOperationException("Encoder layers not initialized.");
-
-        // Route the shared encoder backbone through the compile host (#1272 W1).
-        var x = EncodeCompiled(image, () =>
+        while (b != 0)
         {
-            var y = _inputConv.Forward(image);
-            foreach (var layer in _encoderLayers)
-                y = layer.Forward(y);
-            return y;
-        });
-
-        var mean = _meanConv.Forward(x);
-        var logVar = _logVarConv.Forward(x);
-
-        return (mean, logVar);
-    }
-
-    /// <inheritdoc />
-    public override Tensor<T> Decode(Tensor<T> latent)
-    {
-        if (_postQuantConv == null || _outputConv == null)
-            throw new InvalidOperationException("Decoder layers not initialized.");
-
-        // Route the full decoder body through the compile host. This is the
-        // hot path for every SDXL generation — replays a cached compiled plan
-        // on the second + Nth call at the same latent shape. (#1272 W1.)
-        return DecodeCompiled(latent, () =>
-        {
-            var x = _postQuantConv.Forward(latent);
-            foreach (var layer in _decoderLayers)
-                x = layer.Forward(x);
-            x = _outputConv.Forward(x);
-            return x;
-        });
-    }
-
-
-    private static void AddLayerParams(List<T> parameters, ILayer<T>? layer)
-    {
-        if (layer == null) return;
-        var p = layer.GetParameters();
-        parameters.AddRange(p);
-    }
-
-    private static void SetLayerParams(ILayer<T>? layer, Vector<T> parameters, ref int index)
-    {
-        if (layer == null) return;
-        var p = layer.GetParameters();
-        var np = new Vector<T>(p.Length);
-        int copyCount = Math.Max(0, Math.Min(p.Length, parameters.Length - index));
-        parameters.AsSpan().Slice(index, copyCount).CopyTo(np.AsWritableSpan());
-        index += copyCount;
-        layer.SetParameters(np);
-    }
-
-    /// <inheritdoc />
-    protected override Vector<T> GetParameterGradients()
-    {
-        var gradients = new List<T>();
-        foreach (var layer in _encoderLayers)
-        {
-            var g = layer.GetParameterGradients();
-            gradients.AddRange(g);
+            int t = a % b;
+            a = b;
+            b = t;
         }
-        foreach (var layer in _decoderLayers)
-        {
-            var g = layer.GetParameterGradients();
-            gradients.AddRange(g);
-        }
-        return new Vector<T>(gradients.ToArray());
-    }
-    /// <inheritdoc />
-    /// <remarks>
-    /// This concrete VAE does not implement layer-level backprop yet, so the
-    /// exact-gradient path is unsupported. The base class catches this and falls
-    /// through to SPSA in ComputeGradients.
-    /// </remarks>
-    protected override void BackpropagateLossGradient(Tensor<T> lossGradient)
-    {
-        throw new NotSupportedException(
-            $"{GetType().Name}: layer-level BackpropagateLossGradient is not " +
-            "implemented. ComputeGradients will fall through to SPSA.");
+        return a;
     }
 
+    /// <inheritdoc />
+    protected override string ArchitectureRevisionNote =>
+        "Revision 2 is SDXL's released VAE, diffusers AutoencoderKL; revision 1 was a different network (no middle block or attention, separate mean and log-variance convolutions, transposed-convolution upsampling, tanh output) that SDXL weights could not load into.";
 }
