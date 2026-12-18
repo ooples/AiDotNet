@@ -15,7 +15,7 @@ namespace AiDotNet.Diffusion.Control;
 /// a ControlNet adds its encoded hint after the input convolution. One 3x3 convolution then follows each of the
 /// U-Net's encoder blocks (stride 2 at its downsamples, so every feature lands at its skip's resolution) at
 /// <c>1 / widthDivisor</c> of the U-Net's width, and a 1x1 zero convolution maps each to the skip's width, plus one for
-/// the middle block. The U-Net adds the residuals to its skips and middle block, as for a ControlNet (Zhang et al.
+/// the input convolution's skip (on the encoded control image) and one for the middle block. The U-Net adds the residuals to its skips and middle block, as for a ControlNet (Zhang et al.
 /// 2023, section 3.3). With the zero convolutions a fresh branch leaves the base prediction unchanged.
 /// </para>
 /// <para>
@@ -29,7 +29,8 @@ internal sealed class ControlFeaturePyramid<T> : ControlLayerSet<T>
     private readonly UNetNoisePredictor<T> _unet;
     private readonly List<ConvolutionalLayer<T>> _hintEncoder;
     private readonly ConvolutionalLayer<T>? _latentInput;
-    private readonly List<(bool Downsample, ConvolutionalLayer<T> Conv, ConvolutionalLayer<T>? Zero)> _levels;
+    private readonly ConvolutionalLayer<T> _inputZero;
+    private readonly List<(bool Downsample, ConvolutionalLayer<T> Conv, ConvolutionalLayer<T> Zero)> _levels;
     private readonly ConvolutionalLayer<T> _middleConv;
     private readonly ConvolutionalLayer<T> _middleZero;
 
@@ -41,7 +42,7 @@ internal sealed class ControlFeaturePyramid<T> : ControlLayerSet<T>
 
     /// <summary>The zero convolutions on the skip features, in skip order, then the middle block's.</summary>
     internal IReadOnlyList<ConvolutionalLayer<T>> ZeroConvolutions =>
-        _levels.Where(level => level.Zero is not null).Select(level => level.Zero!).Append(_middleZero).ToList();
+        new[] { _inputZero }.Concat(_levels.Select(level => level.Zero)).Append(_middleZero).ToList();
 
     /// <summary>Builds a branch for <paramref name="unet"/>.</summary>
     /// <param name="unet">The U-Net whose skips and middle block receive the residuals.</param>
@@ -65,12 +66,15 @@ internal sealed class ControlFeaturePyramid<T> : ControlLayerSet<T>
         if (readsLatent)
             _latentInput = ControlResiduals.Convolution<T>(unet.InputChannels, width, 3, 1, silu: false);
 
-        _levels = new List<(bool, ConvolutionalLayer<T>, ConvolutionalLayer<T>?)>(layout.Count);
+        // One zero projection per U-Net skip connection: the input convolution's, then every encoder block's.
+        _inputZero = ControlResiduals.ZeroConvolution<T>(width, unet.BaseChannels, 1);
+        _levels = new List<(bool, ConvolutionalLayer<T>, ConvolutionalLayer<T>)>(layout.Count);
         foreach (var (downsample, channels) in layout)
         {
             if (downsample)
             {
-                _levels.Add((true, ControlResiduals.Convolution<T>(width, width, 3, 2, silu: true), null));
+                _levels.Add((true, ControlResiduals.Convolution<T>(width, width, 3, 2, silu: true),
+                    ControlResiduals.ZeroConvolution<T>(width, channels, 1)));
                 continue;
             }
 
@@ -90,10 +94,11 @@ internal sealed class ControlFeaturePyramid<T> : ControlLayerSet<T>
     {
         foreach (var conv in _hintEncoder) yield return conv;
         if (_latentInput is not null) yield return _latentInput;
+        yield return _inputZero;
         foreach (var (_, conv, zero) in _levels)
         {
             yield return conv;
-            if (zero is not null) yield return zero;
+            yield return zero;
         }
         yield return _middleConv;
         yield return _middleZero;
@@ -136,11 +141,11 @@ internal sealed class ControlFeaturePyramid<T> : ControlLayerSet<T>
             x = AiDotNetEngine.Current.TensorAdd(latentFeatures, x);
         }
 
-        var skips = new List<Tensor<T>>();
+        var skips = new List<Tensor<T>> { _inputZero.Forward(x) };
         foreach (var (_, conv, zero) in _levels)
         {
             x = conv.Forward(x);
-            if (zero is not null) skips.Add(zero.Forward(x));
+            skips.Add(zero.Forward(x));
         }
         return (skips, _middleZero.Forward(_middleConv.Forward(x)));
     }
