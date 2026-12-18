@@ -125,17 +125,17 @@ public class LayerActivationStats<T>
     /// <param name="activations">Tensor of activations from forward pass</param>
     public void Update(Tensor<T> activations)
     {
-        var values = ConversionsHelper.ToDoubles<T>(activations.Data.Span);
-        int n = values.Length;
-
         if (AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
             && !GraphMode.IsActive
             && GradientTape<T>.Current is null
             && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
         {
-            UpdateDirectCpu(dataSpan, activations._shape);
+            UpdateDirectCpu(activations.Data.Span, activations._shape);
             return;
         }
+
+        var values = ConversionsHelper.ToDoubles<T>(activations.Data.Span);
+        int n = values.Length;
 
         for (int i = 0; i < n; i++)
         {

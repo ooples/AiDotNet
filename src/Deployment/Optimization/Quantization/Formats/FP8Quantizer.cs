@@ -176,9 +176,7 @@ public class FP8Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
     /// </summary>
     private Vector<T> QuantizeToFP8(Vector<T> parameters, QuantizationConfiguration config)
     {
-        var sourceValues = ConversionsHelper.ToDoubles<T>(parameters.AsSpan());
         int n = parameters.Length;
-        var resultValues = new double[n];
 
         if (n > 0
             && AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
@@ -186,9 +184,13 @@ public class FP8Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
             && GradientTape<T>.Current is null
             && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
         {
+            var result = new T[n];
             QuantizeToFP8DirectCpu(parameters.AsSpan(), result);
             return new Vector<T>(result);
         }
+
+        var sourceValues = ConversionsHelper.ToDoubles<T>(parameters.AsSpan());
+        var resultValues = new double[n];
 
         // Get or compute scale factor
         double scale = _scaleFactors.TryGetValue("global", out var s) ? s : 1.0;

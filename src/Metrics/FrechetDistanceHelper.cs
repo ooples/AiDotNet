@@ -237,6 +237,7 @@ internal static class FrechetDistanceHelper<T>
         double meanDiffSq = 0.0;
         double maxAbs1 = 0.0;
         double maxAbs2 = 0.0;
+        bool hasNaN = false;
 
         if (typeof(T) == typeof(double))
         {
@@ -254,7 +255,7 @@ internal static class FrechetDistanceHelper<T>
             {
                 double v1 = Unsafe.Add(ref c1Ref, i);
                 double v2 = Unsafe.Add(ref c2Ref, i);
-                if (double.IsNaN(v1) || double.IsNaN(v2)) return NumOps.FromDouble(double.NaN);
+                if (double.IsNaN(v1) || double.IsNaN(v2)) { hasNaN = true; break; }
                 double a1 = Math.Abs(v1);
                 double a2 = Math.Abs(v2);
                 if (a1 > maxAbs1) maxAbs1 = a1;
@@ -277,7 +278,7 @@ internal static class FrechetDistanceHelper<T>
             {
                 float v1 = Unsafe.Add(ref c1Ref, i);
                 float v2 = Unsafe.Add(ref c2Ref, i);
-                if (float.IsNaN(v1) || float.IsNaN(v2)) return NumOps.FromDouble(double.NaN);
+                if (float.IsNaN(v1) || float.IsNaN(v2)) { hasNaN = true; break; }
                 double a1 = Math.Abs(v1);
                 double a2 = Math.Abs(v2);
                 if (a1 > maxAbs1) maxAbs1 = a1;
@@ -285,6 +286,7 @@ internal static class FrechetDistanceHelper<T>
             }
         }
 
+        if (hasNaN) return NumOps.FromDouble(double.NaN);
         double scale = maxAbs1 >= maxAbs2 ? maxAbs1 : maxAbs2;
         if (!(scale > 0.0)) return NumOps.FromDouble(meanDiffSq);
 

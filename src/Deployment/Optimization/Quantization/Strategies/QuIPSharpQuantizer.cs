@@ -142,8 +142,6 @@ public class QuIPSharpQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOut
     private Vector<T> QuantizeWithQuIPSharp(Vector<T> parameters)
     {
         int n = parameters.Length;
-        var result = new double[n];
-        var sourceValues = ConversionsHelper.ToDoubles<T>(parameters.AsSpan());
 
         if (n > 0
             && AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
@@ -151,9 +149,13 @@ public class QuIPSharpQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOut
             && GradientTape<T>.Current is null
             && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
         {
-            QuantizeWithQuIPSharpDirectCpu(parameters.AsSpan(), result);
-            return new Vector<T>(result);
+            var directResult = new T[n];
+            QuantizeWithQuIPSharpDirectCpu(parameters.AsSpan(), directResult);
+            return new Vector<T>(directResult);
         }
+
+        var result = new double[n];
+        var sourceValues = ConversionsHelper.ToDoubles<T>(parameters.AsSpan());
 
         // Process in groups
         int numGroups = (n + _groupSize - 1) / _groupSize;

@@ -179,9 +179,9 @@ public class ElasticNetRegularization<T, TInput, TOutput> : RegularizationBase<T
     /// </remarks>
     public override Matrix<T> Regularize(Matrix<T> data)
     {
-        var result = new Matrix<T>(data.Rows, data.Columns);
         if (CanUseDirectCpu())
         {
+            var result = new Matrix<T>(data.Rows, data.Columns);
             ElasticShrinkDirectCpu(data.AsSpan(), result.AsWritableSpan(), Options.Strength, Options.L1Ratio);
             return result;
         }
@@ -209,9 +209,9 @@ public class ElasticNetRegularization<T, TInput, TOutput> : RegularizationBase<T
     /// </remarks>
     public override Vector<T> Regularize(Vector<T> data)
     {
-        var result = new Vector<T>(data.Length);
         if (CanUseDirectCpu())
         {
+            var result = new Vector<T>(data.Length);
             ElasticShrinkDirectCpu(data.AsSpan(), result.AsWritableSpan(), Options.Strength, Options.L1Ratio);
             return result;
         }
