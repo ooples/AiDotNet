@@ -272,10 +272,10 @@ public class DecisionTreeNode<T>
             return _numOps.Zero;
         }
 
-        return Samples.Aggregate(_numOps.Zero, (sum, sample) =>
-        {
-            var error = _numOps.Subtract(sample.Target, Prediction);
-            return _numOps.Add(sum, _numOps.Multiply(error, error));
-        });
+        // Σ (target − prediction)², with the subtraction and the sum of squares as engine ops.
+        var engine = AiDotNetEngine.Current;
+        var targets = new Vector<T>(Samples.Select(sample => sample.Target).ToArray());
+        var errors = engine.Subtract(targets, Vector<T>.CreateDefault(targets.Length, Prediction));
+        return engine.DotProduct(errors, errors);
     }
 }
