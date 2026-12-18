@@ -193,7 +193,7 @@ public class MedSegDiffV2ReferenceTests
 
         var arch = new NeuralNetworkArchitecture<double>(InputType.ThreeDimensional, NeuralNetworkTaskType.MultiClassClassification,
             NetworkComplexity.Deep, inputSize: 0, inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 1);
-        var small = new MedSegDiffV2Options { NumClasses = 1, ModelChannels = 32, ChannelMultipliers = new[] { 1, 2 }, ResBlocksPerLevel = 1, DiffusionSteps = 4, EnsembleSize = 1 };
+        var small = new MedSegDiffV2Options { NumClasses = 1, ModelChannels = 32, ChannelMultipliers = new[] { 1, 2 }, ResBlocksPerLevel = 1, DiffusionSteps = 21, EnsembleSize = 1 };
         var model = new MedSegDiffV2<double>(arch, options: small);
         Assert.IsType<MeanSquaredErrorLoss<double>>(model.DefaultLossFunction);
         var recipe = PaperOptimizerFactory.Find(model);
@@ -214,7 +214,7 @@ public class MedSegDiffV2ReferenceTests
         model.Train(image, mask);
         var segmentation = new MedSegDiffV2Segmentation<double>(arch, options: new MedSegDiffV2SegmentationOptions
         {
-            NumClasses = 1, ModelChannels = 32, ChannelMultipliers = new[] { 1, 2 }, ResBlocksPerLevel = 1, DiffusionSteps = 4, EnsembleSize = 1,
+            NumClasses = 1, ModelChannels = 32, ChannelMultipliers = new[] { 1, 2 }, ResBlocksPerLevel = 1, DiffusionSteps = 21, EnsembleSize = 1,
         });
         Assert.Equal(new[] { 1, 1, 32, 32 }, segmentation.Predict(image).Shape.ToArray());
     }

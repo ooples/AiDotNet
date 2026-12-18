@@ -8315,7 +8315,8 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             {
                 // MedSegDiff-V2 (Wu et al. 2024): the repository's diffusion UNet (128 channels, six levels at 256
                 // pixels, 1000 steps, a five-sample ensemble) is far beyond a unit-test budget. A 32x32 input with a
-                // 32-channel, two-level UNet, four diffusion steps and one sample runs the same network and sampler.
+                // 32-channel, two-level UNet, 21 diffusion steps
+                // (the linear schedule's minimum) and one sample runs the same network and sampler.
                 string options = model.ClassName == "MedSegDiffV2"
                     ? "AiDotNet.ComputerVision.Segmentation.Medical.MedSegDiffV2Options"
                     : "AiDotNet.ComputerVision.Segmentation.Diffusion.MedSegDiffV2SegmentationOptions";
@@ -8323,7 +8324,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiClassClassification, " +
                     "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 1), " +
-                    $"options: new {options} {{ NumClasses = 1, ModelChannels = 32, ChannelMultipliers = new[] {{ 1, 2 }}, ResBlocksPerLevel = 1, DiffusionSteps = 4, EnsembleSize = 1 }})";
+                    $"options: new {options} {{ NumClasses = 1, ModelChannels = 32, ChannelMultipliers = new[] {{ 1, 2 }}, ResBlocksPerLevel = 1, DiffusionSteps = 21, EnsembleSize = 1 }})";
             }
             else if (model.ClassName == "MoG" && model.TypeParameterCount == 1)
             {
