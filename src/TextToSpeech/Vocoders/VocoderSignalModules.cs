@@ -128,6 +128,9 @@ internal sealed class MultiResolutionStftLoss<T>
         _engine = engine;
         for (int r = 0; r < fftSizes.Length; r++)
         {
+            if (fftSizes[r] < 1) throw new ArgumentOutOfRangeException(nameof(fftSizes));
+            if (hopSizes[r] < 1) throw new ArgumentOutOfRangeException(nameof(hopSizes));
+            if (windowSizes[r] < 1 || windowSizes[r] > fftSizes[r]) throw new ArgumentOutOfRangeException(nameof(windowSizes));
             int fft = fftSizes[r], win = windowSizes[r], bins = fft / 2 + 1, offset = (fft - win) / 2;
             var cos = new double[fft * bins];
             var sin = new double[fft * bins];
@@ -298,6 +301,11 @@ internal sealed class CenteredLogMel<T>
         _constantPadding = constantPadding;
         _exactMagnitude = exactMagnitude;
         if (spectrumPower <= 0) throw new ArgumentOutOfRangeException(nameof(spectrumPower));
+        // The window is centred inside the FFT frame, so it must fit in it; a flat-array write past the frame would
+        // otherwise surface as an IndexOutOfRangeException instead of naming the bad option.
+        if (fftSize < 1) throw new ArgumentOutOfRangeException(nameof(fftSize));
+        if (hopSize < 1) throw new ArgumentOutOfRangeException(nameof(hopSize));
+        if (windowSize < 1 || windowSize > fftSize) throw new ArgumentOutOfRangeException(nameof(windowSize));
         _spectrumPower = spectrumPower;
         _naturalLog = naturalLog;
         _engine = engine;
