@@ -122,6 +122,7 @@ public partial class SAN<T> : Common.OpenVocabSegmentationBase<T>
         // AdamW lazily via CreateDefaultOptimizer(), which a base-constructor argument cannot do.
         : base(architecture, optimizer, lossFunction, textEncoder, options ??= new SANOptions())
     {
+        options.Validate();
         _options = options; Options = _options;
         // SAN defaults to 640x640, not the base's 512x512, so the geometry fallback stays here.
         _height = architecture.InputHeight > 0 ? architecture.InputHeight : 640;
@@ -156,6 +157,7 @@ public partial class SAN<T> : Common.OpenVocabSegmentationBase<T>
         // InferenceSession - the same twenty lines this used to repeat.
         : base(architecture, onnxModelPath, textEncoder, options ??= new SANOptions(), maxCategories: 256, maxPromptLength: 77)
     {
+        options.Validate();
         _options = options; Options = _options;
         _height = architecture.InputHeight > 0 ? architecture.InputHeight : 640;
         _width = architecture.InputWidth > 0 ? architecture.InputWidth : 640;

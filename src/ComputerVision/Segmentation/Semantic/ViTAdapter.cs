@@ -129,6 +129,7 @@ public partial class ViTAdapter<T> : Common.SemanticSegmentationBase<T>
         ViTAdapterOptions? options = null)
         : base(architecture, optimizer, lossFunction, (options ??= new ViTAdapterOptions()).NumClasses)
     {
+        options.Validate();
         _options = options;
         Options = _options;
         _modelSize = _options.ModelSize;
@@ -159,6 +160,7 @@ public partial class ViTAdapter<T> : Common.SemanticSegmentationBase<T>
         ViTAdapterOptions? options = null)
         : base(architecture, onnxModelPath, (options ??= new ViTAdapterOptions()).NumClasses)
     {
+        options.Validate();
         _options = options;
         Options = _options;
         _modelSize = _options.ModelSize;

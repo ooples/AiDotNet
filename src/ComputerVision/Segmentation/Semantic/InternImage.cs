@@ -125,6 +125,7 @@ public partial class InternImage<T> : Common.SemanticSegmentationBase<T>
         InternImageOptions? options = null)
         : base(architecture, optimizer, lossFunction, (options ??= new InternImageOptions()).NumClasses)
     {
+        options.Validate();
         _options = options;
         Options = _options;
         _modelSize = _options.ModelSize;
@@ -177,6 +178,7 @@ public partial class InternImage<T> : Common.SemanticSegmentationBase<T>
         InternImageOptions? options = null)
         : base(architecture, onnxModelPath, (options ??= new InternImageOptions()).NumClasses)
     {
+        options.Validate();
         _options = options;
         Options = _options;
         _modelSize = _options.ModelSize;

@@ -116,6 +116,7 @@ public partial class LISA<T> : Common.ReferringSegmentationBase<T>
         // defaults `optimizer` lazily via CreateDefaultOptimizer(), so null is passed straight through.
         : base(architecture, optimizer, lossFunction, textEncoder, options ??= new LISAOptions())
     {
+        options.Validate();
         _options = options; Options = _options;
         // LISA's own fallback input geometry is 1024x1024, not the base's 512.
         if (architecture.InputHeight <= 0) _height = 1024;
@@ -150,6 +151,7 @@ public partial class LISA<T> : Common.ReferringSegmentationBase<T>
         // InferenceSession.
         : base(architecture, onnxModelPath, textEncoder, options ??= new LISAOptions(), maxTextLength: 512)
     {
+        options.Validate();
         _options = options; Options = _options;
         // LISA's own fallback input geometry is 1024x1024, not the base's 512.
         if (architecture.InputHeight <= 0) _height = 1024;

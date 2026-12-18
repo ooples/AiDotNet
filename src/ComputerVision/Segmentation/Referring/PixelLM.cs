@@ -161,6 +161,7 @@ public partial class PixelLM<T> : Common.ReferringSegmentationBase<T>
         // with its options-driven AdamW - so null is passed straight through.
         : base(architecture, optimizer, lossFunction, textEncoder, options ??= new PixelLMOptions())
     {
+        options.Validate();
         _options = options; Options = _options;
         // PixelLM's own fallback input geometry is 1024x1024, not the base's 512.
         if (architecture.InputHeight <= 0) _height = 1024;
@@ -196,6 +197,7 @@ public partial class PixelLM<T> : Common.ReferringSegmentationBase<T>
         // InferenceSession.
         : base(architecture, onnxModelPath, textEncoder, options ??= new PixelLMOptions(), maxTextLength: 512)
     {
+        options.Validate();
         _options = options; Options = _options;
         // PixelLM's own fallback input geometry is 1024x1024, not the base's 512.
         if (architecture.InputHeight <= 0) _height = 1024;

@@ -93,6 +93,7 @@ public partial class SegNeXt<T> : Common.SemanticSegmentationBase<T>
         SegNeXtOptions? options = null)
         : base(architecture, optimizer, lossFunction, (options ??= new SegNeXtOptions()).NumClasses)
     {
+        options.Validate();
         _options = options;
         Options = _options;
         InitializeLayers();
@@ -107,6 +108,7 @@ public partial class SegNeXt<T> : Common.SemanticSegmentationBase<T>
         SegNeXtOptions? options = null)
         : base(architecture, onnxModelPath, (options ??= new SegNeXtOptions()).NumClasses)
     {
+        options.Validate();
         _options = options;
         Options = _options;
         InitializeLayers();

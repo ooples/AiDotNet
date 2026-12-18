@@ -133,6 +133,7 @@ public partial class VideoLISA<T> : Common.ReferringSegmentationBase<T>
             ? (ILossFunction<T>)new BinaryCrossEntropyWithLogitsLoss<T>()
             : new CrossEntropyWithLogitsLoss<T>(classAxis: 1)), textEncoder, options ??= new VideoLISAOptions())
     {
+        options.Validate();
         _options = new VideoLISAOptions(options);
         ValidateOptions(_options);
         Options = _options;
@@ -164,6 +165,7 @@ public partial class VideoLISA<T> : Common.ReferringSegmentationBase<T>
         VideoLISAOptions? options)
         : base(architecture, onnxModelPath, textEncoder, options ??= new VideoLISAOptions(), maxTextLength: 512)
     {
+        options.Validate();
         _options = new VideoLISAOptions(options);
         ValidateOptions(_options);
         Options = _options;

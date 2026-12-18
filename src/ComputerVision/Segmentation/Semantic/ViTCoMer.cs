@@ -124,6 +124,7 @@ public partial class ViTCoMer<T> : Common.SemanticSegmentationBase<T>
         ViTCoMerOptions? options = null)
         : base(architecture, optimizer, lossFunction, (options ??= new ViTCoMerOptions()).NumClasses)
     {
+        options.Validate();
         _options = options;
         Options = _options;
         _modelSize = _options.ModelSize;
@@ -174,6 +175,7 @@ public partial class ViTCoMer<T> : Common.SemanticSegmentationBase<T>
         ViTCoMerOptions? options = null)
         : base(architecture, onnxModelPath, (options ??= new ViTCoMerOptions()).NumClasses)
     {
+        options.Validate();
         _options = options;
         Options = _options;
         _modelSize = _options.ModelSize;

@@ -122,6 +122,7 @@ public partial class SED<T> : Common.OpenVocabSegmentationBase<T>
         // defaults `optimizer` lazily via CreateDefaultOptimizer(), so null is passed straight through.
         : base(architecture, optimizer, lossFunction, textEncoder, options ??= new SEDOptions())
     {
+        options.Validate();
         _options = options; Options = _options;
         // SED's own fallback input geometry is 640x640, not the base's 512.
         if (architecture.InputHeight <= 0) _height = 640;
@@ -156,6 +157,7 @@ public partial class SED<T> : Common.OpenVocabSegmentationBase<T>
         // InferenceSession.
         : base(architecture, onnxModelPath, textEncoder, options ??= new SEDOptions(), maxCategories: 256, maxPromptLength: 77)
     {
+        options.Validate();
         _options = options; Options = _options;
         // SED's own fallback input geometry is 640x640, not the base's 512.
         if (architecture.InputHeight <= 0) _height = 640;

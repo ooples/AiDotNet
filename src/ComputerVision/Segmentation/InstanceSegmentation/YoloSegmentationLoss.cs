@@ -611,49 +611,67 @@ internal sealed class YoloSegmentationLoss<T>
 
     // calculate_segmentation_loss: per positive, BCE of coefficients · prototypes against its object's mask, cropped to
     // the object's box (scaled to the mask), mean over the mask, over the box's normalized area; mean over positives.
+    // Cells outside the crop carry zero weight, so only the crop is evaluated: the positives of one object share its crop
+    // and mask, and their logits cover just that crop. Memory then grows with the boxes' areas, not positives x mask.
     private static Tensor<T> MaskLoss(Tensor<T> coefficientRows, Tensor<T> prototypes, List<(int Batch, int Anchor, int Object)> foreground,
         YoloSegmentationTargets targets, int imageHeight, int imageWidth)
     {
         var engine = AiDotNetEngine.Current;
-        int batch = prototypes.Shape[0], nm = prototypes.Shape[1], mh = prototypes.Shape[2], mw = prototypes.Shape[3];
+        int nm = prototypes.Shape[1], mh = prototypes.Shape[2], mw = prototypes.Shape[3];
         int cells = mh * mw, count = foreground.Count;
-        var gold = new double[count * cells];
-        var weights = new double[count * cells];
+
+        var objects = new List<(int Batch, int Object)>();
+        var members = new Dictionary<(int Batch, int Object), List<int>>();
         for (int p = 0; p < count; p++)
         {
-            var (b, _, g) = foreground[p];
+            var key = (foreground[p].Batch, foreground[p].Object);
+            if (!members.TryGetValue(key, out var list))
+            {
+                list = new List<int>();
+                members[key] = list;
+                objects.Add(key);
+            }
+            list.Add(p);
+        }
+
+        Tensor<T>? total = null;
+        foreach (var (b, g) in objects)
+        {
             var box = targets.Boxes[b];
             double nx1 = box[4 * g] / imageWidth, ny1 = box[4 * g + 1] / imageHeight;
             double nx2 = box[4 * g + 2] / imageWidth, ny2 = box[4 * g + 3] / imageHeight;
             double area = (nx2 - nx1) * (ny2 - ny1);
-            double x1 = nx1 * mw, y1 = ny1 * mh, x2 = nx2 * mw, y2 = ny2 * mh;
-            double scale = BoxGain / (cells * area * count);
-            var map = targets.Masks[b];
-            for (int r = 0; r < mh; r++)
-                for (int c = 0; c < mw; c++)
-                {
-                    int i = p * cells + r * mw + c;
-                    gold[i] = map[r * mw + c] == g + 1 ? 1 : 0;
-                    if (c >= x1 && c < x2 && r >= y1 && r < y2) weights[i] = scale;
-                }
-        }
+            // Cell c is inside when x1 <= c < x2, i.e. ceil(x1) <= c < ceil(x2); rows likewise.
+            int c0 = Clamp((int)Math.Ceiling(nx1 * mw), mw), c1 = Clamp((int)Math.Ceiling(nx2 * mw), mw);
+            int r0 = Clamp((int)Math.Ceiling(ny1 * mh), mh), r1 = Clamp((int)Math.Ceiling(ny2 * mh), mh);
+            if (c1 <= c0 || r1 <= r0) continue;
+            int cropWidth = c1 - c0, cropHeight = r1 - r0, crop = cropWidth * cropHeight;
 
-        // Positives are ordered by image, so each image's rows are one contiguous block.
-        var blocks = new List<Tensor<T>>();
-        int start = 0;
-        while (start < count)
-        {
-            int b = foreground[start].Batch, end = start;
-            while (end < count && foreground[end].Batch == b) end++;
-            var rows = engine.TensorNarrow(coefficientRows, 0, start, end - start);
-            var proto = engine.Reshape(engine.TensorNarrow(prototypes, 0, b, 1), new[] { nm, cells });
-            blocks.Add(engine.TensorMatMul(rows, proto));
-            start = end;
+            var positives = members[(b, g)];
+            int k = positives.Count;
+            var map = targets.Masks[b];
+            var gold = new double[k * crop];
+            for (int r = 0; r < cropHeight; r++)
+                for (int c = 0; c < cropWidth; c++)
+                    gold[r * cropWidth + c] = map[(r0 + r) * mw + c0 + c] == g + 1 ? 1 : 0;
+            for (int j = 1; j < k; j++)
+                Array.Copy(gold, 0, gold, j * crop, crop);
+
+            var rows = engine.TensorEmbeddingLookupFromFloatIndices(coefficientRows,
+                Constant(positives.Select(p => (double)p).ToArray(), k));
+            var plane = engine.Reshape(engine.TensorNarrow(prototypes, 0, b, 1), new[] { nm, mh, mw });
+            var proto = engine.Reshape(engine.TensorNarrow(engine.TensorNarrow(plane, 1, r0, cropHeight), 2, c0, cropWidth),
+                new[] { nm, crop });
+            var logits = engine.TensorMatMul(rows, proto);
+            var bce = engine.TensorSubtract(engine.Softplus(logits), engine.TensorMultiply(logits, Constant(gold, k, crop)));
+            var term = Scale(engine.ReduceSum(bce, null), BoxGain / (cells * area * count));
+            total = total is null ? term : engine.TensorAdd(total, term);
         }
-        var logits = blocks.Count == 1 ? blocks[0] : engine.TensorConcatenate(blocks.ToArray(), 0);
-        var bce = engine.TensorSubtract(engine.Softplus(logits), engine.TensorMultiply(logits, Constant(gold, count, cells)));
-        return engine.ReduceSum(engine.TensorMultiply(bce, Constant(weights, count, cells)), null);
+        // No crop holds a mask cell: zero, still on the coefficients' gradient path.
+        return total ?? Scale(engine.ReduceSum(coefficientRows, null), 0.0);
     }
+
+    private static int Clamp(int value, int upper) => value < 0 ? 0 : value > upper ? upper : value;
 
     // The Proto26 semantic loss: 0.5 · BCE + 0.5 · Dice (smooth 1) of its logits against the one-hot classes of the
     // pixels the objects cover (nearest-reduced to the logits' size), times the box gain.

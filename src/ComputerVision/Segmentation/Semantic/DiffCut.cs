@@ -111,6 +111,7 @@ public partial class DiffCut<T> : Common.SemanticSegmentationBase<T>
         DiffCutOptions? options = null)
         : base(architecture, optimizer, lossFunction, (options ??= new DiffCutOptions()).NumClasses)
     {
+        options.Validate();
         _options = options;
         Options = _options;
         _dropRate = _options.DropRate;
@@ -141,6 +142,7 @@ public partial class DiffCut<T> : Common.SemanticSegmentationBase<T>
         DiffCutOptions? options = null)
         : base(architecture, onnxModelPath, (options ??= new DiffCutOptions()).NumClasses)
     {
+        options.Validate();
         _options = options;
         Options = _options;
         _dropRate = _options.DropRate;

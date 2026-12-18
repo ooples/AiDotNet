@@ -124,6 +124,7 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>
         // and only ever defaults it lazily through the Optimizer property, which UniVS never reads.
         : base(architecture, optimizer, lossFunction, (options ??= new UniVSOptions()).NumClasses, maxTrackedObjects: 256)
     {
+        options.Validate();
         _options = options; Options = _options;
         _modelSize = _options.ModelSize; _dropRate = _options.DropRate;
         _hasUserSuppliedOptimizer = optimizer is not null;
@@ -156,6 +157,7 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>
         UniVSOptions? options = null)
         : base(architecture, onnxModelPath, (options ??= new UniVSOptions()).NumClasses, maxTrackedObjects: 256)
     {
+        options.Validate();
         _options = options; Options = _options;
         _modelSize = _options.ModelSize; _dropRate = _options.DropRate;
         (_channelDims, _depths, _decoderDim) = GetModelConfig(_options.ModelSize);

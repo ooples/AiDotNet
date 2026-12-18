@@ -168,6 +168,7 @@ public partial class SegFormer<T> : Common.SemanticSegmentationBase<T>
         // argument, because `this` is not available there.
         : base(architecture, optimizer, lossFunction, (options ??= new SegFormerOptions()).NumClasses)
     {
+        options.Validate();
         _options = options;
         Options = _options;
         _modelSize = _options.ModelSize;
@@ -207,6 +208,7 @@ public partial class SegFormer<T> : Common.SemanticSegmentationBase<T>
         // geometry and opens the InferenceSession - the same twenty lines this used to repeat.
         : base(architecture, onnxModelPath, (options ??= new SegFormerOptions()).NumClasses)
     {
+        options.Validate();
         _options = options;
         Options = _options;
         _modelSize = _options.ModelSize;
