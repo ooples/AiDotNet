@@ -28889,3 +28889,5 @@ static AiDotNet.TransferLearning.Algorithms.TransferLearningBase<T, TInput, TOut
 *REMOVED*AiDotNet.MetaLearning.Options.R2D2Options<T, TInput, TOutput>.EmbeddingDimension.get -> int
 *REMOVED*AiDotNet.MetaLearning.Options.R2D2Options<T, TInput, TOutput>.EmbeddingDimension.set -> void
 override AiDotNet.Audio.MusicGen.MusicGenModel<T>.GetInputDomain(int[]? inputShape) -> AiDotNet.NeuralNetworks.Layers.LayerInputDomain
+override AiDotNet.Finance.Risk.TabNet<T>.ConsumeAuxiliaryTapeLoss() -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>?
+override AiDotNet.NeuralNetworks.Tabular.TabNetNetwork<T>.ConsumeAuxiliaryTapeLoss() -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>?
