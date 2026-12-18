@@ -257,9 +257,9 @@ public partial class IndexTTS2<T> : TtsModelBase<T>
 
     private readonly ConditionalWeakTable<TtsVoice<T>, PromptInfo> _prompts = new();
 
-    private static double[] Doubles(Tensor<T> audio) => audio.ToArray().Select(v => Ops.ToDouble(v)).ToArray();
+    private static double[] Doubles(Tensor<T> audio) => ConversionsHelper.ToDoubles<T>(audio.ToArray());
 
-    private static Tensor<T> Wave(double[] samples) => new(new[] { samples.Length }, new Vector<T>(samples.Select(v => Ops.FromDouble(v)).ToArray()));
+    private static Tensor<T> Wave(double[] samples) => new(ConversionsHelper.FromDoubles<T>(samples), new[] { samples.Length });
 
     private Tensor<T> ResampleTorchaudio(double[] samples, int from, int to) =>
         from == to ? Wave(samples) : AudioHelper<T>.ResampleBandLimited(Engine, Wave(samples), from, to);
@@ -638,9 +638,9 @@ public partial class IndexTTS2<T> : TtsModelBase<T>
         if (frames < 1) return Array.Empty<double>();
         var condition = Engine.TensorConcatenate(new[] { promptCondition, SemanticToMel.Regulator.Forward(semantic, frames) }, 0);
         int total = condition.Shape[0];
-        var draws = new T[total * o.MelChannels];
-        for (int i = 0; i < draws.Length; i++) draws[i] = Ops.FromDouble(IndexTtsOps.Gaussian(random));
-        var noise = new Tensor<T>(draws, new[] { total, o.MelChannels });
+        var draws = new double[total * o.MelChannels];
+        for (int i = 0; i < draws.Length; i++) draws[i] = IndexTtsOps.Gaussian(random);
+        var noise = new Tensor<T>(ConversionsHelper.FromDoubles<T>(draws), new[] { total, o.MelChannels });
         var mel = SemanticToMel.Solve(condition, prompt.Mel, prompt.Style, noise, o.DiffusionSteps, o.Guidance);
         var wave = Vocoder.Forward(Engine.Reshape(Engine.TensorTranspose(mel), new[] { 1, o.MelChannels, mel.Shape[0] }));
         return Doubles(wave);

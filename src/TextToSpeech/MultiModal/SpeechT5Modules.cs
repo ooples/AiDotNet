@@ -179,10 +179,14 @@ internal sealed class SpeechT5Attention<T>
         }
         if (causal && lq > 1)
         {
-            var mask = new Tensor<T>(new[] { lq, lk });
+            var maskValues = new T[lq * lk];
             var blocked = NumOps.FromDouble(double.NegativeInfinity);
             for (int i = 0; i < lq; i++)
-                for (int j = lk - lq + i + 1; j < lk; j++) mask[i, j] = blocked;
+            {
+                int first = Math.Max(0, lk - lq + i + 1);
+                maskValues.AsSpan(i * lk + first, lk - first).Fill(blocked);
+            }
+            var mask = new Tensor<T>(maskValues, new[] { lq, lk });
             scores = _engine.TensorAdd(scores, _engine.TensorBroadcastTo(_engine.Reshape(mask, new[] { 1, lq, lk }), new[] { _heads, lq, lk }));
         }
         var weights = _engine.Softmax(scores, axis: 2);

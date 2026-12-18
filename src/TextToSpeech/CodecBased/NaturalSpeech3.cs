@@ -242,7 +242,7 @@ public partial class NaturalSpeech3<T> : TtsModelBase<T>, IEndToEndTts<T>
 
 
     private static Tensor<T> Wave(IReadOnlyList<double> samples) =>
-        new(new[] { samples.Count }, new Vector<T>(samples.Select(v => Ops.FromDouble(v)).ToArray()));
+        new(ConversionsHelper.FromDoubles<T>(samples.ToArray()), new[] { samples.Count });
 
     private int[] PhonemeIds(Tensor<T> input, string name)
     {
