@@ -290,10 +290,7 @@ public sealed class EvolutionaryAutoML<T, TInput, TOutput> : BuiltInSupervisedAu
 
         if (range.Step.HasValue && range.Step.Value > 0)
         {
-            double step = range.Step.Value;
-            double steps = Math.Round((mutated - min) / step);
-            mutated = min + (steps * step);
-            mutated = Math.Max(min, Math.Min(max, mutated));
+            mutated = AutoMLParameterSampler.SnapToGrid(mutated, min, max, range.Step.Value);
         }
 
         return integer ? (object)Convert.ToInt32(Math.Round(mutated)) : mutated;
@@ -332,10 +329,7 @@ public sealed class EvolutionaryAutoML<T, TInput, TOutput> : BuiltInSupervisedAu
 
         if (range.Step.HasValue && range.Step.Value > 0)
         {
-            double step = range.Step.Value;
-            double steps = Math.Round((v - min) / step);
-            v = min + (steps * step);
-            v = Math.Max(min, Math.Min(max, v));
+            v = AutoMLParameterSampler.SnapToGrid(v, min, max, range.Step.Value);
         }
 
         return integer ? (object)Convert.ToInt32(Math.Round(v)) : v;

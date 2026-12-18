@@ -22,6 +22,49 @@ namespace AiDotNet.Tests.UnitTests.Finance.Portfolio;
 /// </remarks>
 public class GraphAttentionPortfolioComponentTests
 {
+    [Fact]
+    public void Tmfg_ties_break_on_the_assets_own_series_so_the_graph_permutes_with_them()
+    {
+        // Every dependency ties, so the old index-order tie-break kept the same edges after a column swap instead
+        // of moving them with the assets.
+        const int n = 5, steps = 4;
+        var random = new Random(3);
+        var panel = new double[steps, n];
+        for (int t = 0; t < steps; t++)
+            for (int a = 0; a < n; a++)
+                panel[t, a] = random.NextDouble();
+
+        int[] perm = { 4, 1, 2, 3, 0 };  // asset a moves to column perm[a]: swaps a seed node with a late one
+        var swapped = new double[steps, n];
+        for (int t = 0; t < steps; t++)
+            for (int a = 0; a < n; a++)
+                swapped[t, perm[a]] = panel[t, a];
+
+        var tied = new Tensor<double>(new[] { n, n });
+        for (int i = 0; i < n; i++)
+            for (int j = 0; j < n; j++)
+                tied[(i * n) + j] = i == j ? 1.0 : 0.5;
+
+        var builder = new AssetGraphBuilder<double>();
+        var edges = new HashSet<(int, int)>(builder.FilterTmfg(tied, Panel(panel)).Select(e => (e.Source, e.Target)));
+        var moved = new HashSet<(int, int)>(builder.FilterTmfg(tied, Panel(swapped))
+            .Select(e => (Math.Min(e.Source, e.Target), Math.Max(e.Source, e.Target))));
+        var expected = new HashSet<(int, int)>(edges
+            .Select(e => (Math.Min(perm[e.Item1], perm[e.Item2]), Math.Max(perm[e.Item1], perm[e.Item2]))));
+
+        Assert.True(expected.SetEquals(moved));
+    }
+
+    private static Tensor<double> Panel(double[,] values)
+    {
+        int steps = values.GetLength(0), n = values.GetLength(1);
+        var tensor = new Tensor<double>(new[] { steps, n });
+        for (int t = 0; t < steps; t++)
+            for (int a = 0; a < n; a++)
+                tensor[(t * n) + a] = values[t, a];
+        return tensor;
+    }
+
     private static Vector<double> Vec(params double[] values)
     {
         var v = new Vector<double>(values.Length);
