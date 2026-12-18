@@ -37,7 +37,8 @@ internal static class FeatureSelectionInformationOps
     {
         if (CanUseDirectCpuReal<T>() && IsDense(x) && x.Rank == 2 && x.Shape[0] > 0 && x.Shape[1] > 0 && bins > 0)
         {
-            return EqualWidthBinsDirect(x, bins, mode: 0);
+            var direct = EqualWidthBinsDirect(x, bins, mode: 0);
+            if (direct is not null) return direct;
         }
 
         var engine = AiDotNetEngine.Current;
@@ -58,7 +59,8 @@ internal static class FeatureSelectionInformationOps
     {
         if (CanUseDirectCpuReal<T>() && IsDense(x) && x.Rank == 2 && x.Shape[0] > 0 && x.Shape[1] > 0 && bins > 0)
         {
-            return EqualWidthBinsDirect(x, bins, mode: 1);
+            var direct = EqualWidthBinsDirect(x, bins, mode: 1);
+            if (direct is not null) return direct;
         }
 
         var engine = AiDotNetEngine.Current;
@@ -83,7 +85,8 @@ internal static class FeatureSelectionInformationOps
     {
         if (CanUseDirectCpuReal<T>() && IsDense(x) && x.Rank == 2 && x.Shape[0] > 0 && x.Shape[1] > 0 && bins > 0)
         {
-            return EqualWidthBinsDirect(x, bins, mode: 2);
+            var direct = EqualWidthBinsDirect(x, bins, mode: 2);
+            if (direct is not null) return direct;
         }
 
         var engine = AiDotNetEngine.Current;
@@ -97,12 +100,13 @@ internal static class FeatureSelectionInformationOps
         return engine.TensorMin(engine.TensorFloor(scaled), ops.FromDouble(bins - 1)).Cast<int>();
     }
 
-    private static Tensor<int> EqualWidthBinsDirect<T>(Tensor<T> x, int bins, int mode)
+    /// <summary>Returns null when any entry is NaN or infinite so the caller uses the engine path's nonfinite policy.</summary>
+    private static Tensor<int>? EqualWidthBinsDirect<T>(Tensor<T> x, int bins, int mode)
     {
         int n = x.Shape[0];
         int p = x.Shape[1];
         int maxBin = bins - 1;
-        var outArr = new int[n * p];
+        var outArr = new int[checked(n * p)];
 
         if (typeof(T) == typeof(double))
         {
@@ -115,6 +119,7 @@ internal static class FeatureSelectionInformationOps
                 for (int j = 0; j < p; j++)
                 {
                     double v = Unsafe.Add(ref xRef, j);
+                    if (double.IsNaN(v) || double.IsInfinity(v)) return null;
                     mins[j] = v;
                     maxs[j] = v;
                 }
@@ -125,6 +130,7 @@ internal static class FeatureSelectionInformationOps
                     for (int j = 0; j < p; j++)
                     {
                         double v = Unsafe.Add(ref xRef, rowOff + j);
+                        if (double.IsNaN(v) || double.IsInfinity(v)) return null;
                         if (v < mins[j]) mins[j] = v;
                         if (v > maxs[j]) maxs[j] = v;
                     }
@@ -205,6 +211,7 @@ internal static class FeatureSelectionInformationOps
                 for (int j = 0; j < p; j++)
                 {
                     float v = Unsafe.Add(ref xRef, j);
+                    if (float.IsNaN(v) || float.IsInfinity(v)) return null;
                     mins[j] = v;
                     maxs[j] = v;
                 }
@@ -215,6 +222,7 @@ internal static class FeatureSelectionInformationOps
                     for (int j = 0; j < p; j++)
                     {
                         float v = Unsafe.Add(ref xRef, rowOff + j);
+                        if (float.IsNaN(v) || float.IsInfinity(v)) return null;
                         if (v < mins[j]) mins[j] = v;
                         if (v > maxs[j]) maxs[j] = v;
                     }
@@ -300,12 +308,12 @@ internal static class FeatureSelectionInformationOps
         {
             int nRows = a.Shape[0];
             int pCols = a.Shape[1];
-            int cells = aCard * bCard;
+            int cells = checked(aCard * bCard);
             var outArr = new T[pCols];
             if (nRows == 0 || pCols == 0)
                 return new Tensor<T>(outArr, new[] { pCols });
 
-            int totalCells = pCols * cells;
+            int totalCells = checked(pCols * cells);
             int[] counts = ArrayPool<int>.Shared.Rent(totalCells);
             int[] pb = ArrayPool<int>.Shared.Rent(bCard);
             int[] pa = ArrayPool<int>.Shared.Rent(aCard);
@@ -465,48 +473,43 @@ internal static class FeatureSelectionInformationOps
     {
         int n = a.Shape[0];
         int p = a.Shape[1];
-        int cells = aCard * bCard;
+        int cells = checked(aCard * bCard);
         if (n == 0 || p == 0)
             return new Tensor<T>(new[] { p, aCard, bCard });
 
         if (CanUseDirectCpuReal<T>() && IsDense(a) && IsDense(b)
             && a.Rank == 2 && b.Length == n && aCard > 0 && bCard > 0)
         {
-            int totalCells = p * cells;
-            var outArr = new T[totalCells];
+            int totalCells = checked(p * cells);
+            // Count in integers (exact up to int.MaxValue observations per cell, like the engine's TensorBinCount),
+            // then convert once: float accumulation stops growing at 2^24.
+            var countArr = new int[totalCells];
             ref int aRef = ref MemoryMarshal.GetReference(a.AsSpan());
             ref int bRef = ref MemoryMarshal.GetReference(b.AsSpan());
+            ref int cRef = ref MemoryMarshal.GetReference(countArr.AsSpan());
+            for (int i = 0; i < n; i++)
+            {
+                int bv = Unsafe.Add(ref bRef, i);
+                if ((uint)bv >= (uint)bCard) goto Fallback;
+                int rowOff = i * p;
+                for (int j = 0; j < p; j++)
+                {
+                    int av = Unsafe.Add(ref aRef, rowOff + j);
+                    if ((uint)av >= (uint)aCard) goto Fallback;
+                    Unsafe.Add(ref cRef, j * cells + av * bCard + bv)++;
+                }
+            }
+
+            var outArr = new T[totalCells];
             if (typeof(T) == typeof(double))
             {
                 ref double oRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outArr.AsSpan()));
-                for (int i = 0; i < n; i++)
-                {
-                    int bv = Unsafe.Add(ref bRef, i);
-                    if ((uint)bv >= (uint)bCard) goto Fallback;
-                    int rowOff = i * p;
-                    for (int j = 0; j < p; j++)
-                    {
-                        int av = Unsafe.Add(ref aRef, rowOff + j);
-                        if ((uint)av >= (uint)aCard) goto Fallback;
-                        Unsafe.Add(ref oRef, j * cells + av * bCard + bv) += 1.0;
-                    }
-                }
+                for (int c = 0; c < totalCells; c++) Unsafe.Add(ref oRef, c) = countArr[c];
             }
             else
             {
                 ref float oRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outArr.AsSpan()));
-                for (int i = 0; i < n; i++)
-                {
-                    int bv = Unsafe.Add(ref bRef, i);
-                    if ((uint)bv >= (uint)bCard) goto Fallback;
-                    int rowOff = i * p;
-                    for (int j = 0; j < p; j++)
-                    {
-                        int av = Unsafe.Add(ref aRef, rowOff + j);
-                        if ((uint)av >= (uint)aCard) goto Fallback;
-                        Unsafe.Add(ref oRef, j * cells + av * bCard + bv) += 1f;
-                    }
-                }
+                for (int c = 0; c < totalCells; c++) Unsafe.Add(ref oRef, c) = countArr[c];
             }
 
             return new Tensor<T>(outArr, new[] { p, aCard, bCard });
@@ -534,7 +537,7 @@ internal static class FeatureSelectionInformationOps
         {
             int nRows = b.Shape[0];
             int qCols = b.Shape[1];
-            var outArr = new int[nRows * qCols];
+            var outArr = new int[checked(nRows * qCols)];
             ref int aRef = ref MemoryMarshal.GetReference(a.AsSpan());
             ref int bRef = ref MemoryMarshal.GetReference(b.AsSpan());
             ref int oRef = ref MemoryMarshal.GetReference(outArr.AsSpan());
