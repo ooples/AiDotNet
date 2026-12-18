@@ -344,7 +344,7 @@ public class TabularDataTransformer<T> : IModelSerializer
             var stds = Tensor<T>.FromVector(AuxLayerSerialization.ReadElements<T>(reader));
             var weights = Tensor<T>.FromVector(AuxLayerSerialization.ReadElements<T>(reader));
             var bounds = AuxLayerSerialization.ReadElements<T>(reader).ToArray();
-            if (bounds.Length >= 3) fittedDiscrete[i] = DiscreteFlagSet(bounds);
+            if (bounds.Length >= 3) fittedDiscrete[i] = ConversionsHelper.ToDoubles<T>(bounds)[2] != 0.0;
             _continuousColumnInfos.Add(new VGMColumnInfo(means, stds, weights, fittedDiscrete[i] ?? false, bounds[0], bounds[1]));
         }
 
