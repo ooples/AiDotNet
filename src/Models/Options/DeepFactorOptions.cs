@@ -182,12 +182,12 @@ public class DeepFactorOptions<T> : TimeSeriesRegressionOptions<T>
     /// <summary>
     /// Gets or sets the learning rate for training.
     /// </summary>
-    /// <value>The learning rate, defaulting to 0.001.</value>
+    /// <value>The learning rate, defaulting to 5e-3, the rate of Wang et al. 2019 (Sec. 5).</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> How big of a step to take when updating the model.
     /// </para>
     /// </remarks>
-    public double LearningRate { get; set; } = 0.001;
+    public double LearningRate { get; set; } = 5e-3;
 
     /// <summary>
     /// Gets or sets the number of training epochs.

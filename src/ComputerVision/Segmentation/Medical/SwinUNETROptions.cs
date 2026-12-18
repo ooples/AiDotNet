@@ -4,10 +4,12 @@ using AiDotNet.Models.Options;
 namespace AiDotNet.ComputerVision.Segmentation.Medical;
 
 /// <summary>
-/// Configuration options for Swin-UNETR brain tumor segmentation.
+/// Configuration options for Swin UNETR.
 /// </summary>
 /// <remarks>
-/// <para><b>For Beginners:</b> These options configure the SwinUNETR model. Default values follow the original paper settings.</para>
+/// <para><b>For Beginners:</b> These options configure the SwinUNETR model. The defaults are the papers' setting:
+/// volumes, the feature size 48 model (<see cref="SwinUNETRModelSize.Base"/>), no dropout, and the 14 classes of the
+/// BTCV multi-organ benchmark.</para>
 /// </remarks>
 public class SwinUNETROptions : SegmentationModelOptions
 {
@@ -15,13 +17,14 @@ public class SwinUNETROptions : SegmentationModelOptions
     public SwinUNETROptions()
     {
         NumClasses = 14;
-        DropRate = 0.1;
-        ModelSize = SwinUNETRModelSize.Tiny;
+        DropRate = 0.0;
+        ModelSize = SwinUNETRModelSize.Base;
+        SpatialDimensions = 3;
     }
 
     /// <summary>Initializes a new instance by copying from another instance.</summary>
     /// <param name="other">The options instance to copy from.</param>
-    /// <exception cref="ArgumentNullException">Thrown when other is null.</exception>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="other"/> is null.</exception>
     public SwinUNETROptions(SwinUNETROptions other)
     {
         if (other == null)
@@ -32,34 +35,34 @@ public class SwinUNETROptions : SegmentationModelOptions
         MaxGradNorm = other.MaxGradNorm;
         NumClasses = other.NumClasses;
         DropRate = other.DropRate;
+        IgnoreIndex = other.IgnoreIndex;
         ModelSize = other.ModelSize;
+        SpatialDimensions = other.SpatialDimensions;
     }
 
     /// <summary>
-    /// Gets or sets which published size variant of the model to build.
-    /// Default: <c>SwinUNETRModelSize.Tiny</c>.
+    /// The embedding width (MONAI's <c>feature_size</c>): Tiny 12, Small 24, Base 48 (the papers' model, about 62M
+    /// parameters in 3D).
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Most of these models were published in several sizes that
-    /// trade accuracy against speed and memory. Picking a variant selects the widths and
-    /// depths the paper reports for it; it is not a hint, it changes the network that gets
-    /// built.
-    /// </para>
-    /// <para>
-    /// Declared here rather than on <see cref="SegmentationModelOptions"/> because each
-    /// model names its own variants with its own enum, so there is no shared type to
-    /// declare.
-    /// </para>
-    /// </remarks>
     public SwinUNETRModelSize ModelSize { get; set; }
 
     /// <summary>
-    /// Throws when a value on this instance cannot produce a working model.
+    /// 3 (the default, the papers' setting) segments volumes <c>[C, D, H, W]</c>; 2 segments images <c>[C, H, W]</c>.
     /// </summary>
-    /// <exception cref="ArgumentException">
-    /// Thrown when <see cref="SegmentationModelOptions.NumClasses"/> is not positive, or when
-    /// <see cref="SegmentationModelOptions.DropRate"/> is not a fraction in [0, 1).
-    /// </exception>
-    public void Validate() => ValidateSegmentationCore();
+    /// <remarks>Every spatial side is zero-padded at its end to a multiple of 32 and the logits are cropped back.</remarks>
+    public int SpatialDimensions { get; set; }
+
+    /// <inheritdoc/>
+    /// <remarks>The default loss reads class labels, so <see cref="SegmentationModelOptions.IgnoreIndex"/> applies.</remarks>
+    private protected override bool SupportsIgnoreIndex => true;
+
+    /// <summary>Validates the options.</summary>
+    public void Validate()
+    {
+        ValidateSegmentationCore();
+        if (!Enum.IsDefined(typeof(SwinUNETRModelSize), ModelSize))
+            throw new ArgumentOutOfRangeException(nameof(ModelSize), ModelSize, "Unknown Swin UNETR model size.");
+        if (SpatialDimensions != 2 && SpatialDimensions != 3)
+            throw new ArgumentOutOfRangeException(nameof(SpatialDimensions), SpatialDimensions, "Swin UNETR runs in 2D or 3D.");
+    }
 }

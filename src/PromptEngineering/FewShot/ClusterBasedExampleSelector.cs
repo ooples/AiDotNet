@@ -268,20 +268,27 @@ public class ClusterBasedExampleSelector<T> : FewShotExampleSelectorBase<T>
         // Remaining centroids: k-means++ selection
         while (centroids.Count < k)
         {
+            // Each embedding's squared distance to its nearest centroid (the first of equal minima).
             var distances = new T[embeddings.Count];
-            T totalDistance = NumOps.Zero;
-
             for (int i = 0; i < embeddings.Count; i++)
             {
-                var minDist = centroids.Count == 0
-                    ? NumOps.Zero
-                    : centroids
-                        .Select(centroid => EuclideanDistanceSquared(embeddings[i], centroid))
-                        .Aggregate((currentMin, dist) => NumOps.LessThan(dist, currentMin) ? dist : currentMin);
+                var toCentroids = new T[centroids.Count];
+                for (int c = 0; c < centroids.Count; c++)
+                {
+                    toCentroids[c] = EuclideanDistanceSquared(embeddings[i], centroids[c]);
+                }
 
-                distances[i] = minDist;
-                totalDistance = NumOps.Add(totalDistance, minDist);
+                var asDoubles = ConversionsHelper.ToDoubles<T>(toCentroids);
+                int nearest = 0;
+                for (int c = 1; c < asDoubles.Length; c++)
+                {
+                    if (asDoubles[c] < asDoubles[nearest]) nearest = c;
+                }
+
+                distances[i] = toCentroids[nearest];
             }
+
+            T totalDistance = distances.Length == 0 ? NumOps.Zero : AiDotNetEngine.Current.Sum(new Vector<T>(distances));
 
             if (NumOps.Equals(totalDistance, NumOps.Zero))
             {
@@ -291,14 +298,15 @@ public class ClusterBasedExampleSelector<T> : FewShotExampleSelectorBase<T>
             }
 
             // Select next centroid with probability proportional to distance squared
-            var threshold = NumOps.Multiply(NumOps.FromDouble(_random.NextDouble()), totalDistance);
-            T cumulative = NumOps.Zero;
+            var threshold = NumOps.ToDouble(NumOps.Multiply(NumOps.FromDouble(_random.NextDouble()), totalDistance));
+            var distanceValues = ConversionsHelper.ToDoubles<T>(distances);
+            double cumulative = 0.0;
             bool selected = false;
 
-            for (int i = 0; i < embeddings.Count; i++)
+            for (int i = 0; i < distanceValues.Length; i++)
             {
-                cumulative = NumOps.Add(cumulative, distances[i]);
-                if (NumOps.GreaterThanOrEquals(cumulative, threshold))
+                cumulative += distanceValues[i];
+                if (cumulative >= threshold)
                 {
                     centroids.Add(new Vector<T>(embeddings[i]));
                     selected = true;
@@ -343,40 +351,39 @@ public class ClusterBasedExampleSelector<T> : FewShotExampleSelectorBase<T>
     /// </summary>
     private List<Vector<T>> UpdateCentroids(List<Vector<T>> embeddings, int[] assignments, int k, int dimension)
     {
-        var newCentroids = new List<T[]>();
+        // Per-cluster sums of whole embeddings (engine adds), then one engine divide per non-empty cluster.
+        var engine = AiDotNetEngine.Current;
+        var sums = new Vector<T>?[k];
         var counts = new int[k];
 
-        // Initialize new centroids
-        for (int i = 0; i < k; i++)
-        {
-            newCentroids.Add(new T[dimension]);
-        }
-
-        // Sum up embeddings for each cluster
         for (int i = 0; i < embeddings.Count; i++)
         {
             var cluster = assignments[i];
             counts[cluster]++;
-            for (int d = 0; d < dimension; d++)
-            {
-                newCentroids[cluster][d] = NumOps.Add(newCentroids[cluster][d], embeddings[i][d]);
-            }
+            var embedding = embeddings[i].Length == dimension
+                ? embeddings[i]
+                : new Vector<T>(embeddings[i].AsSpan().Slice(0, dimension).ToArray());
+            sums[cluster] = sums[cluster] is { } running ? engine.Add(running, embedding) : new Vector<T>(embedding.AsSpan().ToArray());
         }
 
-        // Average
+        // The cluster sizes as T, converted once.
+        var countValues = ConversionsHelper.FromDoubles<T>(Array.ConvertAll(counts, c => (double)c));
+        var centroids = new List<Vector<T>>(k);
         for (int i = 0; i < k; i++)
         {
-            if (counts[i] > 0)
+            if (sums[i] is { } total)
             {
-                var countValue = NumOps.FromDouble(counts[i]);
-                for (int d = 0; d < dimension; d++)
-                {
-                    newCentroids[i][d] = NumOps.Divide(newCentroids[i][d], countValue);
-                }
+                centroids.Add(engine.Divide(total, countValues[i]));
+            }
+            else
+            {
+                var zeros = new T[dimension];
+                zeros.AsSpan().Fill(NumOps.Zero);
+                centroids.Add(new Vector<T>(zeros));
             }
         }
 
-        return newCentroids.Select(arr => new Vector<T>(arr)).ToList();
+        return centroids;
     }
 
     /// <summary>

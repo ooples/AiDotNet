@@ -24,4 +24,12 @@ public class MelSpectrogramAxisTests
         Assert.Equal(8, mel.Shape[^1]);
         Assert.True(mel.Shape[^2] > 8);
     }
+
+    [Fact]
+    public void Uncentered_ShorterThanOneFrame_IsRejected_LikeLibrosa()
+    {
+        var mel = new MelSpectrogram<double>(sampleRate: 16000, nMels: 40, nFft: 512, hopLength: 160, center: false);
+        Assert.Throws<ArgumentException>(() => mel.Forward(new Tensor<double>(new[] { 511 })));
+        Assert.Equal(1, mel.Forward(new Tensor<double>(new[] { 512 })).Shape[0]);
+    }
 }

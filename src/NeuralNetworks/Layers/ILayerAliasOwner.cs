@@ -50,6 +50,24 @@ internal static class LayerAliasGraph
         Walk(root, map, new HashSet<object>(Helpers.TensorReferenceComparer<object>.Instance));
     }
 
+    /// <summary>
+    /// <see cref="Rebind{T}"/> for a helper that runs a fixed layer graph (a model's network built from its options):
+    /// a replacement list of another length comes from a model built with other options, whose layers cannot take
+    /// this graph's slots, so it is rejected instead of leaving the helper running some of the old layers.
+    /// </summary>
+    /// <exception cref="System.IO.InvalidDataException">The replacement holds a different number of layers.</exception>
+    public static void RebindFixedGraph<T>(object root, IReadOnlyList<ILayer<T>> previousLayers, IReadOnlyList<ILayer<T>> replacementLayers,
+        string owner)
+    {
+        if (previousLayers is null) throw new ArgumentNullException(nameof(previousLayers));
+        if (replacementLayers is null) throw new ArgumentNullException(nameof(replacementLayers));
+        if (previousLayers.Count != replacementLayers.Count)
+            throw new System.IO.InvalidDataException(
+                $"The saved {owner} has {replacementLayers.Count} layers but this model's network has {previousLayers.Count}; " +
+                "build the model with the options it was saved with before loading it.");
+        Rebind(root, previousLayers, replacementLayers);
+    }
+
     private static void Walk<T>(object node, Dictionary<ILayer<T>, ILayer<T>> map, HashSet<object> visited)
     {
         if (!visited.Add(node)) return;
@@ -63,8 +81,9 @@ internal static class LayerAliasGraph
                 {
                     if (map.TryGetValue(layer, out var replacement)) list[i] = replacement;
                 }
-                else if (item is not null && IsHelper(item))
+                else if (item is not null && (IsHelper(item) || (item is IList && HoldsReferences(item.GetType()))))
                 {
+                    // Nested collections (a jagged array of blocks, a list of lists) are walked like a field's.
                     Walk(item, map, visited);
                 }
             }

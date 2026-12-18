@@ -135,7 +135,7 @@ public class VideoGenerateFromImageFrameCountTests
                 inputHeight: LatentSize, inputWidth: LatentSize, numFrames: TypicalUNetFrames, seed: 42);
         if (t == typeof(UNetNoisePredictor<float>))
             return new UNetNoisePredictor<float>(inputChannels: latentChannels, baseChannels: 32,
-                channelMultipliers: new[] { 1, 2 }, numResBlocks: 1, numHeads: 8, contextDim: contextDim,
+                channelMultipliers: new[] { 1, 2 }, numResBlocks: 1, attentionResolutions: new[] { 2, 1 }, numHeads: 8, contextDim: contextDim,
                 inputHeight: LatentSize, seed: 42);
         if (t == typeof(TemporalVAE<float>))
             return new TemporalVAE<float>(inputChannels: 3, latentChannels: latentChannels, baseChannels: 16,

@@ -118,12 +118,13 @@ public class LowRankFactorizationCompression<T> : ModelCompressionBase<T>
 
         // Create matrix from weights
         var matrix = new double[rows, cols];
+        var weightValues = ConversionsHelper.ToDoubles<T>(weights.AsSpan());
         int idx = 0;
-        for (int i = 0; i < rows && idx < weights.Length; i++)
+        for (int i = 0; i < rows && idx < weightValues.Length; i++)
         {
-            for (int j = 0; j < cols && idx < weights.Length; j++)
+            for (int j = 0; j < cols && idx < weightValues.Length; j++)
             {
-                matrix[i, j] = NumOps.ToDouble(weights[idx++]);
+                matrix[i, j] = weightValues[idx++];
             }
         }
 
@@ -134,21 +135,21 @@ public class LowRankFactorizationCompression<T> : ModelCompressionBase<T>
         int rank = _targetRank > 0 ? Math.Min(_targetRank, effectiveRank) : effectiveRank;
 
         // Create compressed representation: [U columns, singular values, V columns]
-        var compressedList = new List<T>();
+        var compressedList = new List<double>();
 
         // Store U matrix (truncated to rank)
         for (int i = 0; i < rows; i++)
         {
             for (int r = 0; r < rank; r++)
             {
-                compressedList.Add(NumOps.FromDouble(U[i, r]));
+                compressedList.Add(U[i, r]);
             }
         }
 
         // Store singular values
         for (int r = 0; r < rank; r++)
         {
-            compressedList.Add(NumOps.FromDouble(singularValues[r]));
+            compressedList.Add(singularValues[r]);
         }
 
         // Store V matrix (truncated to rank)
@@ -156,7 +157,7 @@ public class LowRankFactorizationCompression<T> : ModelCompressionBase<T>
         {
             for (int j = 0; j < cols; j++)
             {
-                compressedList.Add(NumOps.FromDouble(V[r, j]));
+                compressedList.Add(V[r, j]);
             }
         }
 
@@ -167,7 +168,7 @@ public class LowRankFactorizationCompression<T> : ModelCompressionBase<T>
             rank: rank,
             originalLength: weights.Length);
 
-        return (new Vector<T>(compressedList.ToArray()), metadata);
+        return (new Vector<T>(ConversionsHelper.FromDoubles<T>(compressedList.ToArray())), metadata);
     }
 
     /// <summary>
@@ -201,6 +202,7 @@ public class LowRankFactorizationCompression<T> : ModelCompressionBase<T>
 
         // Extract U, S, V from compressed weights
         int idx = 0;
+        var compressedValues = ConversionsHelper.ToDoubles<T>(compressedWeights.AsSpan());
 
         // Extract U
         var U = new double[rows, rank];
@@ -208,7 +210,7 @@ public class LowRankFactorizationCompression<T> : ModelCompressionBase<T>
         {
             for (int r = 0; r < rank && idx < compressedWeights.Length; r++)
             {
-                U[i, r] = NumOps.ToDouble(compressedWeights[idx++]);
+                U[i, r] = compressedValues[idx++];
             }
         }
 
@@ -216,7 +218,7 @@ public class LowRankFactorizationCompression<T> : ModelCompressionBase<T>
         var S = new double[rank];
         for (int r = 0; r < rank && idx < compressedWeights.Length; r++)
         {
-            S[r] = NumOps.ToDouble(compressedWeights[idx++]);
+            S[r] = compressedValues[idx++];
         }
 
         // Extract V
@@ -225,12 +227,12 @@ public class LowRankFactorizationCompression<T> : ModelCompressionBase<T>
         {
             for (int j = 0; j < cols && idx < compressedWeights.Length; j++)
             {
-                V[r, j] = NumOps.ToDouble(compressedWeights[idx++]);
+                V[r, j] = compressedValues[idx++];
             }
         }
 
         // Reconstruct: W = U * diag(S) * V
-        var reconstructed = new T[lrMetadata.OriginalLength];
+        var reconstructed = new double[lrMetadata.OriginalLength];
         idx = 0;
         for (int i = 0; i < rows && idx < lrMetadata.OriginalLength; i++)
         {
@@ -241,11 +243,11 @@ public class LowRankFactorizationCompression<T> : ModelCompressionBase<T>
                 {
                     value += U[i, r] * S[r] * V[r, j];
                 }
-                reconstructed[idx++] = NumOps.FromDouble(value);
+                reconstructed[idx++] = value;
             }
         }
 
-        return new Vector<T>(reconstructed);
+        return new Vector<T>(ConversionsHelper.FromDoubles<T>(reconstructed));
     }
 
     /// <summary>

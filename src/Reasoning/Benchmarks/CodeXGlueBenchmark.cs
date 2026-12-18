@@ -63,6 +63,7 @@ public sealed class CodeXGlueBenchmark<T> : IBenchmark<T>
     }
 
     /// <inheritdoc/>
+    [AiDotNet.Attributes.ScalarKernel("Per-problem orchestration: awaits the evaluator once per problem; the numeric work is one scalar per problem or category.")]
     public async Task<BenchmarkResult<T>> EvaluateAsync(
         Func<string, Task<string>> evaluateFunction,
         int? sampleSize = null,

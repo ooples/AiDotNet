@@ -62,7 +62,7 @@ public class TimesNetPeriodSelectionTests
         var b = threeKeys.Predict(input).ToArray();
 
         Assert.Equal(a.Length, b.Length);
-        Assert.All(a.Concat(b), v => Assert.True(double.IsFinite(v)));
+        Assert.All(a.Concat(b), v => Assert.True((!double.IsNaN(v) && !double.IsInfinity(v))));
         double maxDiff = a.Zip(b, (x, y) => Math.Abs(x - y)).Max();
         Assert.True(maxDiff > 1e-6, $"TopK = 1 and TopK = 3 gave the same forecast (max |diff| = {maxDiff}).");
     }

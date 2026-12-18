@@ -348,6 +348,38 @@ internal sealed class TapeTrainingStepper<T>
     }
 
     /// <summary>
+    /// The value of an objective and its gradient with respect to each of <paramref name="parameters"/>, without
+    /// stepping anything: for a trainer that combines the gradients of several objectives before one update (a
+    /// meta-learner averaging its tasks' head gradients, or adding them to the embedding network's gradient).
+    /// </summary>
+    /// <param name="parameters">The tensors to differentiate with respect to.</param>
+    /// <param name="objective">Builds the scalar loss (a one-element tensor) from the live parameters; it runs once,
+    /// under the tape.</param>
+    /// <returns>The objective's value and one gradient per parameter, in order: zeros of the parameter's shape for a
+    /// parameter the objective does not reach.</returns>
+    internal static (T Loss, Tensor<T>[] Gradients) ObjectiveGradients(
+        IReadOnlyList<Tensor<T>> parameters,
+        Func<Tensor<T>> objective)
+    {
+        Guard.NotNull(parameters);
+        Guard.NotNull(objective);
+        var result = new Tensor<T>[parameters.Count];
+        using var tape = new GradientTape<T>();
+        var lossTensor = objective();
+        T loss = lossTensor[0];
+        if (parameters.Count == 0) return (loss, result);
+        var gradients = tape.ComputeGradients(lossTensor, parameters.ToArray());
+        for (int i = 0; i < parameters.Count; i++)
+        {
+            result[i] = gradients.TryGetValue(parameters[i], out var gradient) && gradient is not null
+                ? gradient
+                : new Tensor<T>(parameters[i]._shape);
+        }
+
+        return (loss, result);
+    }
+
+    /// <summary>
     /// One eager update of <paramref name="parameters"/> against an objective that is not a forward of one input
     /// tensor: an adversarial or contrastive loss, a multi-term loss over several networks, a typed task loss.
     /// </summary>
@@ -519,6 +551,7 @@ internal sealed class TapeTrainingStepper<T>
     /// rewinds the arena the gradients live in), summed in place, and scaled by 1/count, so the result equals the
     /// sum-then-scale a hand-written accumulation loop computes.
     /// </remarks>
+    [AiDotNet.Attributes.ScalarKernel("Per-micro-batch orchestration: the element work is engine ops; the loop reads one scalar loss per micro-batch.")]
     public static T EagerAccumulatedObjectiveStep(
         IReadOnlyList<Tensor<T>> parameters,
         int microBatchCount,
