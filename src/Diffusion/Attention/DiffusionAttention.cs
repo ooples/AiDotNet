@@ -434,6 +434,22 @@ public partial class DiffusionCrossAttention<T> : LayerBase<T>, IShapeContract
     public int ContextDim => _contextDim;
 
     /// <summary>
+    /// Initializes a new diffusion cross-attention layer (the cross-attention alone, without the transformer block).
+    /// </summary>
+    /// <param name="queryDim">Dimension of query (spatial channels).</param>
+    /// <param name="contextDim">Dimension of context (text embedding).</param>
+    /// <param name="numHeads">Number of attention heads.</param>
+    /// <param name="spatialSize">Spatial size of input feature maps.</param>
+    public DiffusionCrossAttention(
+        int queryDim,
+        int contextDim,
+        int numHeads,
+        int spatialSize)
+        : this(queryDim, contextDim, numHeads, spatialSize, transformerBlock: false)
+    {
+    }
+
+    /// <summary>
     /// Initializes a new diffusion cross-attention layer.
     /// </summary>
     /// <param name="queryDim">Dimension of query (spatial channels).</param>
@@ -485,6 +501,14 @@ public partial class DiffusionCrossAttention<T> : LayerBase<T>, IShapeContract
             _feedForwardIn = new DenseLayer<T>(queryDim * 8, identity);
             _feedForwardOut = new DenseLayer<T>(queryDim, identity);
             _projOut = new DenseLayer<T>(queryDim, identity);
+
+            // The block is not sequential (GEGLU halves the feed-forward width before _feedForwardOut), so the
+            // sequential shape walk cannot infer these widths. Declare them now, without allocating weights, so
+            // the parameter layout is fixed before the first forward pass and checkpoints round-trip.
+            _projIn.ResolveShapesOnly(new[] { queryDim });
+            _feedForwardIn.ResolveShapesOnly(new[] { queryDim });
+            _feedForwardOut.ResolveShapesOnly(new[] { queryDim * 4 });
+            _projOut.ResolveShapesOnly(new[] { queryDim });
         }
 
         _crossAttention = new CrossAttentionLayer<T>(

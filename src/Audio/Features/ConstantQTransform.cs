@@ -267,17 +267,39 @@ public partial class ConstantQTransform<T> : ModelBase<T, Tensor<T>, Tensor<T>>
         int paddedLength = pad + numSamples + frameLength;
         var samples = audio.Cast<double>().AsSpan();
         var padded = new double[paddedLength];
-        var frames = new double[batch * numFrames * frameLength];
+        int totalFrames = checked(batch * numFrames);
+        int numBins = _numBins;
+        var realOut = new double[checked(totalFrames * numBins)];
+        var imagOut = new double[realOut.Length];
+
+        // Overlapping windows are materialized one bounded block at a time (at most MaxFrameBlockElements doubles),
+        // so long recordings never need a [frames, frameLength] intermediate for the whole signal.
+        int blockFrames = Math.Max(1, Math.Min(numFrames, MaxFrameBlockElements / frameLength));
+        var block = new double[blockFrames * frameLength];
         for (int b = 0; b < batch; b++)
         {
+            Array.Clear(padded, 0, padded.Length);
             samples.Slice(b * numSamples, numSamples).CopyTo(padded.AsSpan(pad, numSamples));
-            for (int t = 0; t < numFrames; t++)
-                padded.AsSpan(t * _hopLength, frameLength).CopyTo(frames.AsSpan((b * numFrames + t) * frameLength, frameLength));
+            for (int start = 0; start < numFrames; start += blockFrames)
+            {
+                int count = Math.Min(blockFrames, numFrames - start);
+                var blockData = count == blockFrames ? block : new double[count * frameLength];
+                for (int t = 0; t < count; t++)
+                    padded.AsSpan((start + t) * _hopLength, frameLength).CopyTo(blockData.AsSpan(t * frameLength, frameLength));
+
+                var frameMatrix = new Tensor<double>(blockData, new[] { count, frameLength });
+                int offset = (b * numFrames + start) * numBins;
+                Engine.TensorMatMul(frameMatrix, _kernelReal).AsSpan().CopyTo(realOut.AsSpan(offset, count * numBins));
+                Engine.TensorMatMul(frameMatrix, _kernelImag).AsSpan().CopyTo(imagOut.AsSpan(offset, count * numBins));
+            }
         }
 
-        var frameMatrix = new Tensor<double>(frames, new[] { batch * numFrames, frameLength });
-        return (Engine.TensorMatMul(frameMatrix, _kernelReal), Engine.TensorMatMul(frameMatrix, _kernelImag), leading);
+        var outShape = new[] { totalFrames, numBins };
+        return (new Tensor<double>(realOut, outShape), new Tensor<double>(imagOut, outShape), leading);
     }
+
+    // Upper bound on the doubles held by one block of framed windows (4M doubles = 32 MB).
+    private const int MaxFrameBlockElements = 1 << 22;
 
     /// <summary>
     /// Computes CQT with power spectrum (magnitude squared).

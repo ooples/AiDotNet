@@ -109,7 +109,7 @@ public class ImageGenerationReferenceTests
         // With one context token the softmax is 1 everywhere; without the residual every position became the same
         // vector and the conditioned prediction ignored the latent (max |eps(xa) - eps(xb)| was exactly 0).
         var unet = new UNetNoisePredictor<double>(inputChannels: 4, outputChannels: 4, baseChannels: 32,
-            channelMultipliers: new[] { 1, 2 }, numResBlocks: 1, attentionResolutions: new[] { 0, 1 }, contextDim: 8,
+            channelMultipliers: new[] { 1, 2 }, numResBlocks: 1, attentionResolutions: new[] { 1, 2 }, contextDim: 8,
             seed: 1, numHeads: 2, inputHeight: 8);
         var xa = Ramp(new[] { 1, 4, 8, 8 }, j => Math.Sin(0.31 * j));
         var xb = Ramp(new[] { 1, 4, 8, 8 }, j => Math.Cos(0.17 * j + 1.0));

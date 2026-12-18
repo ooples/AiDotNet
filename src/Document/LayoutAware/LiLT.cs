@@ -1036,7 +1036,10 @@ public partial class LiLT<T> : DocumentNeuralNetworkBase<T>, ILayoutDetector<T>,
         int rows = input.Length / width;
         var leading = input.Shape.ToArray().Take(rank - 1).ToArray();
         var packed = Engine.Reshape(input, new[] { rows, width });
-        tokens = Engine.Reshape(Engine.TensorSlice(packed, new[] { 0, 0 }, new[] { rows, 1 }), leading).Clone();
+        // The token IDs keep an explicit trailing singleton ([.., seq, 1]): a bare [batch, 5] grid would be
+        // read as packed rows again by the text embedding, and a bare [batch, 1] would lose its sequence axis.
+        tokens = Engine.Reshape(Engine.TensorSlice(packed, new[] { 0, 0 }, new[] { rows, 1 }),
+            leading.Concat(new[] { 1 }).ToArray()).Clone();
         boxes = Engine.Reshape(Engine.TensorSlice(packed, new[] { 0, 1 }, new[] { rows, LayoutBoxWidth }),
             leading.Concat(new[] { LayoutBoxWidth }).ToArray()).Clone();
         return true;

@@ -193,10 +193,10 @@ public class DocumentAiIssue2985Tests
         return x;
     }
 
-    private static void AssertBatchMatchesSingles(Func<Tensor<double>, Tensor<double>> predict)
+    private static void AssertBatchMatchesSingles(Func<Tensor<double>, Tensor<double>> predict, int seq = 6)
     {
-        var a = PackedRows(6, 1);
-        var b = PackedRows(6, 2);
+        var a = PackedRows(seq, 1);
+        var b = PackedRows(seq, 2);
         var ya = predict(a).ToArray();
         var yb = predict(b).ToArray();
         var batched = predict(Stack(a, b));
@@ -250,5 +250,36 @@ public class DocumentAiIssue2985Tests
         { ImageSize = 32, HiddenDim = 16, NumHeads = 2, NumLayers = 1, VocabSize = 1000 });
         m.SetTrainingMode(false);
         AssertBatchMatchesSingles(m.Predict);
+    }
+
+    // A one-token packed batch [2, 1, 5]: the split token IDs must keep their sequence axis.
+    [Fact(Timeout = 120000)]
+    public void LiLT_BatchedSingleTokenPackedInput_MatchesPerDocument()
+    {
+        using var m = new LiLT<double>(Arch(), new LiLTOptions { HiddenDim = 16, NumHeads = 2, NumLayers = 1, VocabSize = 1000 });
+        m.SetTrainingMode(false);
+        AssertBatchMatchesSingles(m.Predict, seq: 1);
+    }
+
+    // An ordinary [2, 5] token batch (rows that are not layout rows: 900 > 100) stays two five-token documents.
+    [Fact(Timeout = 120000)]
+    public void LayoutLMv3_OrdinaryFiveTokenBatch_IsNotUnpacked()
+    {
+        using var m = new LayoutLMv3<double>(Arch(32), new LayoutLMv3Options
+        { ImageSize = 32, HiddenDim = 16, NumHeads = 2, NumLayers = 1, VocabSize = 1000 });
+        m.SetTrainingMode(false);
+        double[] first = { 500, 900, 800, 100, 50 };
+        double[] second = { 7, 600, 300, 20, 10 };
+        var batch = new Tensor<double>(new[] { 2, 5 }, new Vector<double>(first.Concat(second).ToArray()));
+        var ya = m.Predict(new Tensor<double>(new[] { 5 }, new Vector<double>(first))).ToArray();
+        var yb = m.Predict(new Tensor<double>(new[] { 5 }, new Vector<double>(second))).ToArray();
+        var batched = m.Predict(batch);
+        Assert.Equal(2, batched.Shape[0]);
+        var y = batched.ToArray();
+        Assert.Equal(ya.Length + yb.Length, y.Length);
+        for (int i = 0; i < ya.Length; i++)
+            Assert.True(Math.Abs(ya[i] - y[i]) <= 1e-9, $"doc 0 index {i}: {ya[i]} vs {y[i]}");
+        for (int i = 0; i < yb.Length; i++)
+            Assert.True(Math.Abs(yb[i] - y[ya.Length + i]) <= 1e-9, $"doc 1 index {i}: {yb[i]} vs {y[ya.Length + i]}");
     }
 }

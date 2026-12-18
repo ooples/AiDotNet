@@ -834,7 +834,9 @@ public partial class LayoutLMv3<T> : DocumentNeuralNetworkBase<T>, ILayoutDetect
     {
         int rank = input.Rank;
         int width = AiDotNet.NeuralNetworks.Layers.LayoutEmbeddingLayer<T>.PackedRowWidth;
-        if (rank < 2 || input.Shape[rank - 1] != width)
+        // An ordinary [batch, 5] token batch has the packed shape too; only rows that read as layout rows are
+        // unpacked, anything else stays a token grid for the word embedding.
+        if (rank < 2 || input.Shape[rank - 1] != width || !HasPackedLayoutRowContent(input))
             return input;
 
         int rows = input.Length / width;

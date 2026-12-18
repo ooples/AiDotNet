@@ -51,7 +51,9 @@ public partial class SDXLVAEModel<T> : AutoencoderKL<T>
     /// <param name="channelMultipliers">Each stage's width as a multiple of <paramref name="baseChannels"/>
     /// (1, 2, 4, 4); each stage but the last halves both axes.</param>
     /// <param name="numResBlocks">Residual blocks per encoder stage (2, <c>layers_per_block</c>).</param>
-    /// <param name="numGroups">GroupNorm groups (32, <c>norm_num_groups</c>).</param>
+    /// <param name="numGroups">GroupNorm groups (<c>norm_num_groups</c>). Null selects the largest count up to 32 that
+    /// divides every stage width: 32 for the released configuration. An explicit count that does not divide every
+    /// stage width is rejected.</param>
     /// <param name="lossFunction">Reconstruction loss for training (mean squared error by default).</param>
     /// <param name="seed">Seed for the weight initialization and the posterior sampling.</param>
     public SDXLVAEModel(
@@ -60,12 +62,66 @@ public partial class SDXLVAEModel<T> : AutoencoderKL<T>
         int baseChannels = 128,
         int[]? channelMultipliers = null,
         int numResBlocks = 2,
-        int numGroups = 32,
+        int? numGroups = null,
         ILossFunction<T>? lossFunction = null,
         int? seed = null)
-        : base(inputChannels, latentChannels, baseChannels, channelMultipliers, numResBlocks, numGroups, SdxlLatentScale,
-            lossFunction, seed)
+        : base(inputChannels, latentChannels, baseChannels, channelMultipliers, numResBlocks,
+            numGroups ?? DefaultNumGroups(baseChannels, channelMultipliers), SdxlLatentScale, lossFunction, seed)
     {
+    }
+
+    /// <summary>
+    /// Initializes SDXL's VAE with two residual blocks per stage and the largest GroupNorm group count up to 32 that
+    /// divides every stage width (the released configuration's 32 for its widths).
+    /// </summary>
+    /// <param name="inputChannels">Image channels (3 in the released configuration).</param>
+    /// <param name="latentChannels">Latent channels (4 in the released configuration).</param>
+    /// <param name="baseChannels">Width of the first stage (128 in the released configuration).</param>
+    /// <param name="channelMultipliers">Each stage's width as a multiple of <paramref name="baseChannels"/>; null is
+    /// (1, 2, 4, 4).</param>
+    /// <param name="lossFunction">Reconstruction loss for training; null is mean squared error.</param>
+    /// <param name="seed">Seed for the weight initialization and the posterior sampling.</param>
+    public SDXLVAEModel(
+        int inputChannels,
+        int latentChannels,
+        int baseChannels,
+        int[]? channelMultipliers,
+        ILossFunction<T>? lossFunction,
+        int? seed)
+        : this(inputChannels, latentChannels, baseChannels, channelMultipliers, numResBlocks: 2, numGroups: null,
+            lossFunction: lossFunction, seed: seed)
+    {
+    }
+
+    // The largest GroupNorm group count up to 32 that divides every stage width. Invalid widths are left to the base
+    // constructor's validation, so they report their own error rather than a group-count one.
+    private static int DefaultNumGroups(int baseChannels, int[]? channelMultipliers)
+    {
+        const int MaxGroups = 32;
+        var mults = channelMultipliers ?? new[] { 1, 2, 4, 4 };
+        int common = 0;
+        foreach (int mult in mults)
+        {
+            if (baseChannels <= 0 || mult <= 0) return MaxGroups;
+            common = Gcd(common, baseChannels * mult);
+        }
+        if (common <= 0) return MaxGroups;
+        for (int groups = Math.Min(MaxGroups, common); groups > 1; groups--)
+        {
+            if (common % groups == 0) return groups;
+        }
+        return 1;
+    }
+
+    private static int Gcd(int a, int b)
+    {
+        while (b != 0)
+        {
+            int t = a % b;
+            a = b;
+            b = t;
+        }
+        return a;
     }
 
     /// <inheritdoc />

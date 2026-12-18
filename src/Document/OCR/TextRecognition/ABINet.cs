@@ -593,15 +593,17 @@ public partial class ABINet<T> : DocumentNeuralNetworkBase<T>, ITextRecognizer<T
         var values = new float[steps * classes];
         NumOps.ToFloatSpan(source.AsSpan().Slice(0, steps * classes), values);
 
+        // The class is the argmax of the logits in T: narrowing the softmax to float can round distinct winners to
+        // equal probabilities (double logits [0, 1e-8] both give 0.5f). The probabilities only give the confidence.
+        int[] winners = DocumentTensorOps.RowArgMax(Engine, first);
+
         var chars = new List<char>();
         var keptProbabilities = new List<float>();
         double total = 0;
         for (int t = 0; t < Math.Min(steps, MaxSequenceLength); t++)
         {
             int row = t * classes;
-            int best = 0;
-            for (int c = 1; c < classes; c++)
-                if (values[row + c] > values[row + best]) best = c;
+            int best = winners[t];
 
             if (best == 0) break;   // end of text
             if (best - 1 >= _charset.Length) continue;

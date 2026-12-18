@@ -45,8 +45,18 @@ public partial class ModulatedConv2DLayer<T> : LayerBase<T>, IShapeContract
     /// <inheritdoc />
     public IReadOnlyList<OutputAxisContract>? OutputAxesFor(int inputRank)
     {
-        if (inputRank != 4) return null;
         int scale = Upsample ? 2 : 1;
+        if (inputRank == 3)
+        {
+            // Unbatched [Channels, Height, Width] input yields [OutputChannels, Height', Width'].
+            return new[]
+            {
+                new OutputAxisContract(TensorAxis.Channels, AxisRelation.Fixed(OutputChannels)),
+                new OutputAxisContract(TensorAxis.Height, AxisRelation.Scaled(TensorAxis.Height, scale)),
+                new OutputAxisContract(TensorAxis.Width, AxisRelation.Scaled(TensorAxis.Width, scale)),
+            };
+        }
+        if (inputRank != 4) return null;
         return new[]
         {
             new OutputAxisContract(TensorAxis.Batch, AxisRelation.Same(TensorAxis.Batch)),

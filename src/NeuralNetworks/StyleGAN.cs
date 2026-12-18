@@ -606,6 +606,18 @@ public partial class StyleGAN<T> : ImageGeneratorModelLayoutBase<T>
         int channels,
         InputType inputType)
     {
+        // The synthesis network is the built-in style-modulated chain (constant input, modulated convolutions,
+        // noise, toRGB); a caller-supplied layer list cannot receive per-layer styles, so refuse it rather than
+        // silently replacing it.
+        if (synthesisArchitecture.Layers is { Count: > 0 })
+        {
+            throw new ArgumentException(
+                "StyleGAN builds its own style-modulated synthesis layers; explicit Layers on the synthesis " +
+                "architecture are not supported. Configure the synthesis network through its OutputSize and " +
+                "the options (GeneratorChannels) instead.",
+                nameof(synthesisArchitecture));
+        }
+
         int size = synthesisArchitecture.OutputSize > 0
             ? synthesisArchitecture.OutputSize
             : discriminatorArchitecture.InputDepth * discriminatorArchitecture.InputHeight * discriminatorArchitecture.InputWidth;

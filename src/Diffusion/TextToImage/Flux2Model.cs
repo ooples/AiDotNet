@@ -141,8 +141,8 @@ public partial class Flux2Model<T> : LatentDiffusionModelBase<T>
     /// <inheritdoc />
     public override IVAEModel<T> VAE => _vae;
 
-    /// <summary>FLUX.2 packs 2x2 latent patches into one token; resolution-dependent shifting counts those tokens.</summary>
-    private protected override int LatentPatchSize => 2;
+    /// <summary>FLUX.2 packs PatchSize x PatchSize latent patches (2x2 by default) into one token; resolution-dependent shifting counts those tokens, so the size comes from the predictor actually in use.</summary>
+    private protected override int LatentPatchSize => _predictor.PatchSize;
 
     /// <inheritdoc />
     public override IConditioningModule<T>? Conditioner => _conditioner;

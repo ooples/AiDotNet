@@ -437,8 +437,9 @@ public partial class SileroVad<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
         var samples = audio.ToVector().ToArray();
         var segments = new List<(int, int)>();
 
-        int minSpeechFrames = (_minSpeechDurationMs * SampleRate) / (1000 * _frameSize);
-        int minSilenceFrames = (_minSilenceDurationMs * SampleRate) / (1000 * _frameSize);
+        // long arithmetic: a duration of minutes times the sample rate overflows int.
+        long minSpeechFrames = ((long)_minSpeechDurationMs * SampleRate) / (1000L * _frameSize);
+        long minSilenceFrames = ((long)_minSilenceDurationMs * SampleRate) / (1000L * _frameSize);
 
         int? segmentStart = null;
         int speechCount = 0;
@@ -549,14 +550,17 @@ public partial class SileroVad<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
             _speechFrameCount = 0;
         }
 
-        int minSpeechFrames = (_minSpeechDurationMs * SampleRate) / (1000 * _frameSize);
-        int minSilenceFrames = (_minSilenceDurationMs * SampleRate) / (1000 * _frameSize);
+        // long arithmetic: a duration of minutes times the sample rate overflows int.
+        long minSpeechFrames = ((long)_minSpeechDurationMs * SampleRate) / (1000L * _frameSize);
+        long minSilenceFrames = ((long)_minSilenceDurationMs * SampleRate) / (1000L * _frameSize);
 
-        if (!_inSpeech && _speechFrameCount >= minSpeechFrames)
+        // Each transition requires the current frame to agree with it, as DetectSpeechSegments does: with a zero
+        // (or sub-frame) minimum duration the opposite run counter is 0, which must not flip the state by itself.
+        if (!_inSpeech && isSpeech && _speechFrameCount >= minSpeechFrames)
         {
             _inSpeech = true;
         }
-        else if (_inSpeech && _silenceFrameCount >= minSilenceFrames)
+        else if (_inSpeech && !isSpeech && _silenceFrameCount >= minSilenceFrames)
         {
             _inSpeech = false;
         }

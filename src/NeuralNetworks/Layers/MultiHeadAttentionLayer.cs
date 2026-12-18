@@ -1779,7 +1779,8 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
         // so a training forward with a positive rate takes the explicit composition further down.
         bool attentionDropoutActive = IsTrainingMode && _attentionDropout is not null;
 
-        if (typeof(T) == typeof(float) && !attentionDropoutActive
+        // An additive mask (e.g. a data-flow graph) is not expressible by the fused op either.
+        if (typeof(T) == typeof(float) && !attentionDropoutActive && AdditiveAttentionMask is null
             && _ropeLayer == null && _alibiLayer == null && _attentionGroupSize <= 1 && !UseAuxiliaryLoss
             && (!cacheForManualBackward || !IsTrainingMode || AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive))
         {

@@ -49,6 +49,13 @@ namespace AiDotNet.NeuralNetworks.Layers;
 [AutoParameters]
 public partial class MeshPoolLayer<T> : LayerBase<T>, IShapeContract
 {
+    /// <summary>
+    /// Returns the parameter roles for per-role optimizer configuration. The layer has no trainable
+    /// parameters (edge collapse averages features), so the map is empty; kept for callers of the
+    /// previously generated query.
+    /// </summary>
+    public virtual Dictionary<string, string> GetParameterRoles() => new Dictionary<string, string>();
+
     /// <inheritdoc />
     /// <remarks>
     /// <para>
@@ -355,6 +362,7 @@ public partial class MeshPoolLayer<T> : LayerBase<T>, IShapeContract
         private readonly int[,] _edgeVertices;
         private readonly List<int>[] _vertexEdges;
         private readonly bool[] _mask;
+        private readonly bool[] _inert;
         private readonly HashSet<int>[] _groups;
         private readonly int _numEdges;
         private readonly int _target;
@@ -395,11 +403,21 @@ public partial class MeshPoolLayer<T> : LayerBase<T>, IShapeContract
                 }
             }
 
+            // A row with no neighbor at all is not part of any face: it is a padding row emitted by an earlier
+            // pool (the reference tracks those through mesh.edges_count and never queues them). Such inert rows
+            // are not live edges: they do not count toward the edge count and are never collapsed, so padding
+            // cannot trigger extra collapses of real edges. Finish re-emits them only into rows that would
+            // otherwise be padding.
             _mask = new bool[numEdges];
+            _inert = new bool[numEdges];
             _groups = new HashSet<int>[numEdges];
             for (int e = 0; e < numEdges; e++)
             {
-                _mask[e] = true;
+                bool inert = true;
+                for (int p = 0; p < 4 && inert; p++) inert = _gemm[e, p] < 0;
+                _inert[e] = inert;
+                _mask[e] = !inert;
+                if (inert) _edgesCount--;
                 _groups[e] = new HashSet<int> { e };
             }
 
@@ -490,6 +508,8 @@ public partial class MeshPoolLayer<T> : LayerBase<T>, IShapeContract
             // A mesh with boundaries or a non-manifold one-ring can run out of collapsible edges before reaching
             // the target (the reference implementation requires closed manifold meshes and fails there). Absorb
             // the remaining lowest-norm edges into an adjacent surviving edge so the output keeps the target size.
+            // Absorbing an edge deletes every face that contains it: the other edges of those faces lose that face
+            // as a whole (both entries of the pair become -1, the boundary encoding), so no half face survives.
             int surviving = 0;
             for (int e = 0; e < _numEdges; e++) if (_mask[e]) surviving++;
             foreach (int edgeId in queue)
@@ -505,13 +525,24 @@ public partial class MeshPoolLayer<T> : LayerBase<T>, IShapeContract
 
         private void AbsorbEdge(int edgeId)
         {
+            // Prefer a neighbor that keeps a face after the deletion (it shares only one face with edgeId).
             int into = -1;
+            int fallback = -1;
             for (int p = 0; p < 4 && into < 0; p++)
             {
                 int nb = _gemm[edgeId, p];
-                if (nb >= 0 && nb != edgeId && _mask[nb]) into = nb;
+                if (nb < 0 || nb == edgeId || !_mask[nb]) continue;
+                if (fallback < 0) fallback = nb;
+                int shared = 0;
+                for (int q = 0; q < 4; q += 2)
+                {
+                    if (_gemm[nb, q] == edgeId || _gemm[nb, q + 1] == edgeId) shared++;
+                }
+
+                if (shared < 2) into = nb;
             }
 
+            if (into < 0) into = fallback;
             if (into >= 0) _groups[into].UnionWith(_groups[edgeId]);
             _mask[edgeId] = false;
             for (int p = 0; p < 4; p++)
@@ -520,12 +551,18 @@ public partial class MeshPoolLayer<T> : LayerBase<T>, IShapeContract
                 if (nb < 0) continue;
                 for (int q = 0; q < 4; q++)
                 {
-                    if (_gemm[nb, q] == edgeId)
-                    {
-                        _gemm[nb, q] = -1;
-                        _sides[nb, q] = -1;
-                    }
+                    if (_gemm[nb, q] == edgeId) ClearFace(nb, q - (q % 2));
                 }
+            }
+        }
+
+        /// <summary>Removes the face stored at positions (pair, pair + 1) of <paramref name="edgeId"/>.</summary>
+        private void ClearFace(int edgeId, int pair)
+        {
+            for (int k = pair; k < pair + 2; k++)
+            {
+                _gemm[edgeId, k] = -1;
+                _sides[edgeId, k] = -1;
             }
         }
 
@@ -535,9 +572,17 @@ public partial class MeshPoolLayer<T> : LayerBase<T>, IShapeContract
             var remaining = new List<int>();
             for (int e = 0; e < _numEdges; e++)
             {
-                newIndex[e] = _mask[e] ? remaining.Count : -1;
+                newIndex[e] = -1;
                 if (_mask[e]) remaining.Add(e);
             }
+
+            // Inert rows (padding from an earlier pool) fill slots that would otherwise be padding.
+            for (int e = 0; e < _numEdges && remaining.Count < _target; e++)
+            {
+                if (_inert[e]) remaining.Add(e);
+            }
+
+            for (int r = 0; r < remaining.Count && r < _target; r++) newIndex[remaining[r]] = r;
 
             // The reference pads with zero rows when collapses overshoot the target (each collapse removes 3 edges).
             var remainingEdges = new int[_target];
@@ -553,10 +598,14 @@ public partial class MeshPoolLayer<T> : LayerBase<T>, IShapeContract
                     _groups[e].CopyTo(members);
                     Array.Sort(members);
                     groups[r] = members;
-                    for (int p = 0; p < 4; p++)
+                    for (int p = 0; p < 4; p += 2)
                     {
-                        int nb = _gemm[e, p];
-                        adjacency[r, p] = nb >= 0 ? newIndex[nb] : -1;
+                        // A face is a pair of neighbors; if either one is gone the face is gone (-1, -1).
+                        int nb0 = _gemm[e, p] >= 0 ? newIndex[_gemm[e, p]] : -1;
+                        int nb1 = _gemm[e, p + 1] >= 0 ? newIndex[_gemm[e, p + 1]] : -1;
+                        bool complete = nb0 >= 0 && nb1 >= 0;
+                        adjacency[r, p] = complete ? nb0 : -1;
+                        adjacency[r, p + 1] = complete ? nb1 : -1;
                     }
                 }
                 else
@@ -780,13 +829,20 @@ public partial class MeshPoolLayer<T> : LayerBase<T>, IShapeContract
             int va = _edgeVertices[edgeId, 0];
             int vb = _edgeVertices[edgeId, 1];
             if (va == vb) return;
-            for (int e = 0; e < _numEdges; e++)
+
+            // Relabel only the edges incident to vb instead of scanning the whole edge array. Every edge whose
+            // endpoint is ever read again is in _vertexEdges[vb]: only the collapsed edge and the pooled-side
+            // edges leave the lists (RemoveEdge), and their endpoints are never read afterwards. The lists are
+            // concatenated as the reference's ve[a].extend(ve[b]) (no de-duplication, for reference parity).
+            var listB = _vertexEdges[vb];
+            foreach (int e in listB)
             {
                 if (_edgeVertices[e, 0] == vb) _edgeVertices[e, 0] = va;
                 if (_edgeVertices[e, 1] == vb) _edgeVertices[e, 1] = va;
             }
 
-            _vertexEdges[va].AddRange(_vertexEdges[vb]);
+            _vertexEdges[va].AddRange(listB);
+            listB.Clear();
         }
     }
 }

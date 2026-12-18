@@ -175,6 +175,26 @@ public abstract class CodeModelBase<T> : NeuralNetworkBase<T>, ICodeModel<T>
                 $"got [{string.Join(", ", graph.Shape.ToArray())}].");
         }
 
+        // A [batch, seq, seq] graph is one graph per input document: any other count would be spread over the
+        // attention heads instead of the documents. A single graph is shared by every document.
+        int inputBatch = input.Rank >= 2 ? input.Shape[0] : 1;
+        if (graph.Rank == 3 && graph.Shape[0] != 1 && graph.Shape[0] != inputBatch)
+        {
+            throw new ArgumentException(
+                $"The data-flow attention graph has {graph.Shape[0]} batch items but the input has {inputBatch}; " +
+                "pass one graph per input document, or a single shared graph.");
+        }
+
+        var encoderBlocks = Layers.OfType<TransformerEncoderBlock<T>>().ToList();
+        if (encoderBlocks.Any(static block => block.AttentionLayer is not MultiHeadAttentionLayer<T>))
+        {
+            // A replaced attention (e.g. a flash-attention swap by the inference optimizer) cannot take the
+            // graph mask, and running it unmasked would silently drop the data flow.
+            throw new NotSupportedException(
+                "Data-flow attention masking needs MultiHeadAttentionLayer encoder attention; disable the " +
+                "flash-attention replacement for graph-aware predictions.");
+        }
+
         var source = graph.IsContiguous ? graph : graph.Contiguous();
         var allowed = new float[source.Length];
         NumOps.ToFloatSpan(source.AsSpan(), allowed);
@@ -187,7 +207,7 @@ public abstract class CodeModelBase<T> : NeuralNetworkBase<T>, ICodeModel<T>
         }
 
         var mask = new Tensor<double>(additive, graph.Shape.ToArray()).Cast<T>();
-        var attentions = Layers.OfType<TransformerEncoderBlock<T>>()
+        var attentions = encoderBlocks
             .Select(static block => block.AttentionLayer)
             .OfType<MultiHeadAttentionLayer<T>>()
             .ToList();
@@ -473,24 +493,12 @@ public abstract class CodeModelBase<T> : NeuralNetworkBase<T>, ICodeModel<T>
             return ids;
         }
 
+        // Argmax in T over the first batch item: narrowing double logits to float would tie distinct winners.
         int limit = Math.Max(1, Math.Min(dim, _tokenizer.VocabularySize));
-        for (int t = 0; t < seq; t++)
-        {
-            int row = t * dim;
-            int bestIndex = 0;
-            float bestValue = float.NegativeInfinity;
-            for (int i = 0; i < limit; i++)
-            {
-                if (values[row + i] > bestValue)
-                {
-                    bestValue = values[row + i];
-                    bestIndex = i;
-                }
-            }
-
-            ids.Add(bestIndex);
-        }
-
+        var logits = Engine.Reshape(
+            Engine.TensorSlice(source, new[] { 0, 0, 0 }, new[] { 1, seq, limit }),
+            new[] { seq, limit });
+        ids.AddRange(AiDotNet.Document.DocumentTensorOps.RowArgMax(Engine, logits));
         return ids;
     }
 

@@ -461,58 +461,89 @@ public partial class Pix2Struct<T> : DocumentNeuralNetworkBase<T>, IDocumentQA<T
         if (targetHeight >= height && targetWidth >= width)
             return engine.Interpolate(image, new[] { targetHeight, targetWidth }, InterpolateMode.Bilinear, alignCorners: false);
 
-        // Height: [B, C, H, W] -> [H, B*C*W], weights [H', H] on the left, and back.
+        // Height: [B, C, H, W] -> [H, B*C*W], resampled along the first axis, and back.
         var heightFirst = engine.Reshape(engine.TensorPermute(image, new[] { 2, 0, 1, 3 }),
             new[] { height, batch * channels * width });
-        var rows = engine.TensorMatMul(AntialiasedBilinearWeights(targetHeight, height), heightFirst);
+        var rows = ResampleLeadingAxis(engine, heightFirst, targetHeight, height);
         var x = engine.TensorPermute(engine.Reshape(rows, new[] { targetHeight, batch, channels, width }),
             new[] { 1, 2, 0, 3 });
 
-        // Width: [B*C*H', W] times the transposed weights [W, W'].
+        // Width: [B*C*H', W] -> [W, B*C*H'], resampled along the first axis, and back.
         var flat = engine.Reshape(x, new[] { batch * channels * targetHeight, width });
-        var columns = engine.TensorMatMul(flat, engine.TensorTranspose(AntialiasedBilinearWeights(targetWidth, width)));
+        var columns = engine.TensorTranspose(
+            ResampleLeadingAxis(engine, engine.TensorTranspose(flat), targetWidth, width));
         return engine.Reshape(columns, new[] { batch, channels, targetHeight, targetWidth });
     }
 
     /// <summary>
-    /// The [outputs, inputs] weights of PyTorch's antialiased bilinear resampling along one axis (ATen
-    /// <c>_compute_indices_weights_aa</c> with the triangle filter, align_corners = False).
+    /// Resamples the first axis of <paramref name="data"/> (<c>[inputs, M]</c> to <c>[outputs, M]</c>) with PyTorch's
+    /// antialiased bilinear weights (ATen <c>_compute_indices_weights_aa</c> with the triangle filter,
+    /// align_corners = False).
     /// </summary>
     /// <remarks>
     /// scale = inputs / outputs; output i is centred on source coordinate scale·(i + 0.5); the triangle's support is
     /// scale when shrinking and 1 otherwise; taps are the source pixels whose centres fall within the support, each
     /// weighted by the triangle at (pixel centre − centre) / max(scale, 1), and normalised to sum to one. The weights are
-    /// built in double and rounded to T once.
+    /// built in double and rounded to T once. Each output reads only its own taps (bounded support, as ATen does): a
+    /// dense [outputs, inputs] weight matrix overflowed its length for a 65536-pixel axis and grew quadratically.
     /// </remarks>
-    private static Tensor<T> AntialiasedBilinearWeights(int outputs, int inputs)
+    private static Tensor<T> ResampleLeadingAxis(AiDotNet.Tensors.Engines.IEngine engine, Tensor<T> data, int outputs, int inputs)
     {
         double scale = inputs / (double)outputs;
         double support = scale >= 1.0 ? scale : 1.0;
         double inverseScale = scale >= 1.0 ? 1.0 / scale : 1.0;
-        var weights = new double[outputs * inputs];
+
+        int taps = 1;
+        for (int i = 0; i < outputs; i++)
+        {
+            double center = scale * (i + 0.5);
+            int first = Math.Max((int)(center - support + 0.5), 0);
+            int end = Math.Min((int)(center + support + 0.5), inputs);
+            taps = Math.Max(taps, end - first);
+        }
+
+        long slots = (long)outputs * taps;
+        long gathered = slots * data.Shape[1];
+        if (slots > int.MaxValue || gathered > int.MaxValue)
+            throw new ArgumentException(
+                $"Resampling an axis of {inputs} to {outputs} pixels needs {gathered} gathered values, more than one tensor holds.");
+
+        var indices = new int[slots];
+        var weights = new double[slots];
         for (int i = 0; i < outputs; i++)
         {
             double center = scale * (i + 0.5);
             int first = Math.Max((int)(center - support + 0.5), 0);
             int end = Math.Min((int)(center + support + 0.5), inputs);
             double total = 0.0;
+            int slot = i * taps;
             for (int j = first; j < end; j++)
             {
                 double distance = Math.Abs((j - center + 0.5) * inverseScale);
                 double w = distance < 1.0 ? 1.0 - distance : 0.0;
-                weights[i * inputs + j] = w;
+                indices[slot + j - first] = j;
+                weights[slot + j - first] = w;
                 total += w;
             }
 
-            // The tent weights are non-negative, so a zero total means the row covers no input
+            // Unused taps point at a valid row with weight zero. The tent weights are non-negative, so a zero total
+            // means the row covers no input and stays zero.
+            for (int k = end - first; k < taps; k++)
+                indices[slot + k] = Math.Min(Math.Max(first, 0), inputs - 1);
             if (total > 0.0)
             {
-                for (int j = first; j < end; j++)
-                    weights[i * inputs + j] /= total;
+                for (int k = 0; k < end - first; k++)
+                    weights[slot + k] /= total;
             }
         }
 
-        return new Tensor<double>(weights, new[] { outputs, inputs }).Cast<T>();
+        int width = data.Shape[1];
+        var picked = engine.Reshape(
+            engine.TensorIndexSelect(data, new Tensor<int>(indices, new[] { (int)slots }), 0),
+            new[] { outputs, taps, width });
+        var tapWeights = engine.TensorBroadcastTo(
+            new Tensor<double>(weights, new[] { outputs, taps, 1 }).Cast<T>(), new[] { outputs, taps, width });
+        return engine.ReduceSum(engine.TensorMultiply(picked, tapWeights), new[] { 1 }, keepDims: false);
     }
 
     /// <summary>

@@ -96,6 +96,13 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
     private double[]? _scheduleTimes;
 
     /// <summary>
+    /// The schedule position the next <see cref="Step"/> expects. A shifted schedule can give neighbouring entries the
+    /// same timestep ID (each ID is the training timestep nearest its own noise level), so Step finds its entry from
+    /// here forward instead of by the first matching ID.
+    /// </summary>
+    private int _stepIndex;
+
+    /// <summary>
     /// Initializes a new flow matching scheduler with rectified flow defaults.
     /// </summary>
     /// <param name="config">
@@ -240,6 +247,7 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
         // (TrainTimesteps / inferenceSteps), which for non-divisor step counts stops well short of
         // t = 0 (e.g. 600 of 1000 steps covered only timesteps 999..400) and would discard this list.
         SetTimestepArray(timestepList.ToArray());
+        _stepIndex = 0;
 
         // Compute sigmas for optional stochastic sampling
         _sigmas = ComputeSigmas(inferenceSteps);
@@ -274,11 +282,12 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
 
         // Get continuous time t for current and previous timestep
         T currentT, prevT;
-        int scheduleIndex = _scheduleTimes is null ? -1 : IndexInSchedule(timestep);
+        int scheduleIndex = _scheduleTimes is null ? -1 : ScheduleEntryFor(timestep);
         if (_scheduleTimes is not null && scheduleIndex >= 0)
         {
             currentT = NumOps.FromDouble(_scheduleTimes[scheduleIndex]);
             prevT = NumOps.FromDouble(_scheduleTimes[scheduleIndex + 1]);
+            _stepIndex = scheduleIndex + 1;
         }
         else
         {
@@ -423,14 +432,54 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
         state["base_image_seq_len"] = _baseImageSequenceLength;
         state["max_image_seq_len"] = _maxImageSequenceLength;
         state["dynamic_shift_rule"] = _dynamicShiftRule.ToString();
+        // The exact shifted noise levels (empty for an unshifted schedule) and the position of the next step: the
+        // timestep IDs alone neither give the shifted levels nor tell repeated IDs apart.
+        state["schedule_times"] = _scheduleTimes is null ? Array.Empty<double>() : (double[])_scheduleTimes.Clone();
+        state["step_index"] = _stepIndex;
         return state;
+    }
+
+    /// <inheritdoc />
+    /// <exception cref="ArgumentException">The saved noise levels do not match the saved timesteps (one level per
+    /// timestep plus the final 0, each finite and in [0, 1]).</exception>
+    public override void LoadState(Dictionary<string, object> state)
+    {
+        if (state is null) throw new ArgumentNullException(nameof(state));
+        base.LoadState(state);
+
+        double[]? times = null;
+        if (state.TryGetValue("schedule_times", out var timesObj) && timesObj is double[] savedTimes && savedTimes.Length > 0)
+        {
+            if (savedTimes.Length != Timesteps.Length + 1)
+                throw new ArgumentException(
+                    $"The saved schedule has {savedTimes.Length} noise levels for {Timesteps.Length} timesteps; it needs one per "
+                    + "timestep plus the final 0.", nameof(state));
+            foreach (double t in savedTimes)
+            {
+                if (double.IsNaN(t) || double.IsInfinity(t) || t < 0.0 || t > 1.0)
+                    throw new ArgumentException($"The saved schedule has the noise level {t}, outside [0, 1].", nameof(state));
+            }
+            times = (double[])savedTimes.Clone();
+        }
+
+        // An unshifted (or older) checkpoint carries no levels: drop any this scheduler held for its previous schedule.
+        _scheduleTimes = times;
+        _stepIndex = state.TryGetValue("step_index", out var indexObj) && indexObj is int index
+            && index >= 0 && index <= Timesteps.Length ? index : 0;
+        _sigmas = ComputeSigmas(Timesteps.Length);
     }
 
     /// <summary>
     /// Shifts the linear schedule (diffusers' <c>sigmas = shift * sigmas / (1 + (shift - 1) * sigmas)</c>): replaces
-    /// each timestep in <paramref name="timesteps"/> by the training timestep nearest its shifted noise level, kept
-    /// strictly decreasing, and returns the exact shifted noise levels followed by 0.
+    /// each timestep in <paramref name="timesteps"/> by the training timestep nearest its shifted noise level, and
+    /// returns the exact shifted noise levels followed by 0.
     /// </summary>
+    /// <remarks>
+    /// The IDs are not forced apart: moving an ID off its noise level (as a strictly decreasing clamp did, putting
+    /// 1000 steps at shift 3 back on 999..0) would hand the predictor and <see cref="AddNoise"/> a noise level the step
+    /// does not integrate from. Neighbouring entries that round to the same ID are told apart by position in
+    /// <see cref="Step"/>.
+    /// </remarks>
     private double[] ShiftSchedule(List<int> timesteps, double shift)
     {
         int last = Config.TrainTimesteps - 1;
@@ -441,7 +490,6 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
             double shifted = shift * t / (1.0 + (shift - 1.0) * t);
             times[i] = shifted;
             int timestep = (int)Math.Round(shifted * last);
-            if (i > 0) timestep = Math.Min(timestep, timesteps[i - 1] - 1);
             timesteps[i] = Math.Max(0, Math.Min(timestep, last));
         }
         return times;
@@ -489,6 +537,23 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
         double a = (m200 - m10) / 190.0;
         double b = m200 - 200.0 * a;
         return a * numSteps + b;
+    }
+
+    /// <summary>
+    /// The schedule entry <see cref="Step"/> integrates for <paramref name="timestep"/>: the first entry with that ID at
+    /// or after the expected position (so a repeated ID advances to its next entry, and a loop that starts part-way, as
+    /// image-to-image does, finds its start), else the first entry with that ID (a loop restarted without a new
+    /// schedule); -1 when the ID is not scheduled.
+    /// </summary>
+    private int ScheduleEntryFor(int timestep)
+    {
+        var timesteps = Timesteps;
+        int from = Math.Min(Math.Max(0, _stepIndex), timesteps.Length);
+        for (int i = from; i < timesteps.Length; i++)
+            if (timesteps[i] == timestep) return i;
+        for (int i = 0; i < from; i++)
+            if (timesteps[i] == timestep) return i;
+        return -1;
     }
 
     /// <summary>

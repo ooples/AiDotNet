@@ -23,8 +23,8 @@ namespace AiDotNet.NeuralNetworks.Layers;
 [LayerTask(LayerTask.FeatureExtraction)]
 [LayerProperty(IsTrainable = true, ChangesShape = true, TestInputShape = "2, 6", TestConstructorArgs = "4, 4, 4")]
 [TensorLayout(TensorAxis.Batch, TensorAxis.Features,
-    Direction = TensorLayoutDirection.Input,
-    Note = "Only the batch size is read; the values are ignored.")]
+    BatchOptional = true, Direction = TensorLayoutDirection.Input,
+    Note = "Only the batch size is read; the values are ignored. A rank-1 input is a batch of one.")]
 [TensorLayout(TensorAxis.Batch, TensorAxis.Channels, TensorAxis.Height, TensorAxis.Width,
     Direction = TensorLayoutDirection.Output)]
 [AutoParameters]
@@ -34,9 +34,11 @@ public partial class LearnedConstantInputLayer<T> : LayerBase<T>, IShapeContract
     public IReadOnlyList<OutputAxisContract>? OutputAxesFor(int inputRank)
     {
         if (inputRank < 1) return null;
+        // Forward reads the batch from the leading axis of a rank>=2 input; a rank-1 input is one sample.
+        var batch = inputRank == 1 ? AxisRelation.Fixed(1) : AxisRelation.Same(TensorAxis.Batch);
         return new[]
         {
-            new OutputAxisContract(TensorAxis.Batch, AxisRelation.Same(TensorAxis.Batch)),
+            new OutputAxisContract(TensorAxis.Batch, batch),
             new OutputAxisContract(TensorAxis.Channels, AxisRelation.Fixed(Channels)),
             new OutputAxisContract(TensorAxis.Height, AxisRelation.Fixed(Height)),
             new OutputAxisContract(TensorAxis.Width, AxisRelation.Fixed(Width)),

@@ -221,6 +221,8 @@ public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape,
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
         if (eager is null) throw new ArgumentNullException(nameof(eager));
+        // The host checks the token before running the callback; the tape branch bypasses the host, so check here.
+        cancellationToken.ThrowIfCancellationRequested();
         if (IsRecordingGradients) return eager(input);
         var output = await host.PredictAsync(input, _vaeStructureVersion, eager, cancellationToken).ConfigureAwait(false);
         return DetachPlanOutput(output);
@@ -1172,7 +1174,7 @@ public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape,
         var reconstruction = lossFunction.ComputeTapeLoss(predicted, target);
         var mean = _trainingPosteriorMean;
         var logVariance = _trainingPosteriorLogVariance;
-        if (mean is null || logVariance is null || _klWeight == 0.0) return reconstruction;
+        if (mean is null || logVariance is null) return reconstruction;
 
         // KL(N(mu, sigma^2) || N(0, 1)) = 0.5 * sum(mu^2 + exp(logVar) - 1 - logVar).
         var term = Engine.TensorSubtract(
@@ -1180,7 +1182,13 @@ public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape,
             Engine.TensorAddScalar(logVariance, NumOps.One));
         var allAxes = Enumerable.Range(0, term.Shape.Length).ToArray();
         int batch = mean.Shape.Length > 0 ? Math.Max(1, mean.Shape[0]) : 1;
-        var kl = Engine.TensorMultiplyScalar(Engine.ReduceSum(term, allAxes, keepDims: false), NumOps.FromDouble(0.5 * _klWeight / batch));
+        // The weight enters as a per-step tensor whose fill reads KLWeight, not as a traced constant: a fused plan
+        // refills it before every replay, so a KLWeight change (including to or from 0) reaches the next fused step
+        // without rebuilding the plan or dropping the optimizer's moments.
+        var klScale = AiDotNet.Training.CompiledStepRandom<T>.Draw(
+            new[] { 1 }, t => t.AsWritableSpan()[0] = NumOps.FromDouble(0.5 * _klWeight / batch));
+        var klSum = Engine.Reshape(Engine.ReduceSum(term, allAxes, keepDims: false), new[] { 1 });
+        var kl = Engine.TensorMultiply(klSum, klScale);
         return Engine.TensorAdd(reconstruction, Engine.Reshape(kl, reconstruction.Shape.ToArray()));
     }
 

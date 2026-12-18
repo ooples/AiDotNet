@@ -28670,6 +28670,7 @@ override AiDotNet.NeuralNetworks.SyntheticData.TimeGANGenerator<T>.RegisterGener
 override AiDotNet.NeuralNetworks.Word2Vec<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
 AiDotNet.Diffusion.Attention.DiffusionCrossAttention<T>.DiffusionCrossAttention(int queryDim, int contextDim, int numHeads = 8, int spatialSize = 64, bool transformerBlock = false) -> void
 *REMOVED*AiDotNet.Diffusion.Attention.DiffusionCrossAttention<T>.DiffusionCrossAttention(int queryDim, int contextDim, int numHeads = 8, int spatialSize = 64) -> void
+AiDotNet.Diffusion.Attention.DiffusionCrossAttention<T>.DiffusionCrossAttention(int queryDim, int contextDim, int numHeads, int spatialSize) -> void
 *REMOVED*AiDotNet.Diffusion.VAE.VAEModelBase<T>.EncodeCompiled(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, System.Func<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! eagerEncode) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 *REMOVED*AiDotNet.Diffusion.VAE.VAEModelBase<T>.EncodeCompiledAsync(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, System.Func<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! eagerEncode, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>
 AiDotNet.Diffusion.VAE.VAEModelBase<T>.EncodeCompiled(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, System.Func<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! eagerEncode) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
@@ -28692,7 +28693,8 @@ AiDotNet.Diffusion.VAE.VAEModelBase<T>.DecodeCompiledAsync(AiDotNet.Tensors.Line
 *REMOVED*override AiDotNet.Diffusion.VAE.SDXLVAEModel<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
 *REMOVED*override AiDotNet.Diffusion.VAE.SDXLVAEModel<T>.SupportsSlicing.get -> bool
 *REMOVED*override AiDotNet.Diffusion.VAE.SDXLVAEModel<T>.SupportsTiling.get -> bool
-AiDotNet.Diffusion.VAE.SDXLVAEModel<T>.SDXLVAEModel(int inputChannels = 3, int latentChannels = 4, int baseChannels = 128, int[]? channelMultipliers = null, int numResBlocks = 2, int numGroups = 32, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, int? seed = null) -> void
+AiDotNet.Diffusion.VAE.SDXLVAEModel<T>.SDXLVAEModel(int inputChannels = 3, int latentChannels = 4, int baseChannels = 128, int[]? channelMultipliers = null, int numResBlocks = 2, int? numGroups = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, int? seed = null) -> void
+AiDotNet.Diffusion.VAE.SDXLVAEModel<T>.SDXLVAEModel(int inputChannels, int latentChannels, int baseChannels, int[]? channelMultipliers, AiDotNet.Interfaces.ILossFunction<T>? lossFunction, int? seed) -> void
 override AiDotNet.Diffusion.VAE.SDXLVAEModel<T>.ArchitectureRevisionNote.get -> string!
 AiDotNet.Diffusion.VAE.VAEModelBase<T>.KLWeight.get -> double
 AiDotNet.Diffusion.VAE.VAEModelBase<T>.KLWeight.set -> void
@@ -28726,7 +28728,6 @@ AiDotNet.Enums.FlowMatchingDynamicShiftRule.Linear = 0 -> AiDotNet.Enums.FlowMat
 *REMOVED*override AiDotNet.NeuralNetworks.Layers.MeshPoolLayer<T>.SetTrainableParameters(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> void
 *REMOVED*override AiDotNet.NeuralNetworks.Layers.MeshPoolLayer<T>.UpdateParameters(T learningRate) -> void
 *REMOVED*override AiDotNet.NeuralNetworks.Layers.MeshPoolLayer<T>.ZeroGrad() -> void
-*REMOVED*virtual AiDotNet.NeuralNetworks.Layers.MeshPoolLayer<T>.GetParameterRoles() -> System.Collections.Generic.Dictionary<string!, string!>!
 override AiDotNet.NeuralNetworks.Layers.MeshPoolLayer<T>.IsDeclaredParameterFree.get -> bool
 override AiDotNet.NeuralNetworks.SpiralNet<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.NeuralNetworks.SpiralNet<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!

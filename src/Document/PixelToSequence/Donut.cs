@@ -836,6 +836,51 @@ public partial class Donut<T> : DocumentNeuralNetworkBase<T>, IOCRModel<T>, IDoc
         return id;
     }
 
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Task tokens get the next free vocabulary ID on first use, so their IDs depend on the order the prompts were
+    /// seen. The decoder learns a row per ID, so a saved model records each registered task token with its ID and a
+    /// restored model registers them in the same order before any prompt runs; a tokenizer that would give a saved
+    /// token a different ID is rejected instead of conditioning on the wrong task row.
+    /// </remarks>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.DeclareObject<string[]>(
+            "Donut.TaskTokenIds",
+            EncodeTaskTokens,
+            RestoreTaskTokens);
+    }
+
+    private string[]? EncodeTaskTokens()
+    {
+        var vocabulary = _tokenizer.Vocabulary;
+        var entries = _tokenizer.SpecialTokens.AdditionalSpecialTokens
+            .Where(token => RegexHelper.IsMatch(token, "^" + TaskTokenPattern + "$") && vocabulary.ContainsToken(token))
+            .Select(token => vocabulary.GetTokenId(token).ToString(System.Globalization.CultureInfo.InvariantCulture) + "\t" + token)
+            .ToArray();
+        return entries.Length == 0 ? null : entries;
+    }
+
+    private void RestoreTaskTokens(string[]? entries)
+    {
+        if (entries is null) return;
+        var vocabulary = _tokenizer.Vocabulary;
+        foreach (var entry in entries)
+        {
+            int tab = entry.IndexOf('\t');
+            if (tab <= 0)
+                throw new InvalidOperationException($"Malformed Donut task-token entry '{entry}'.");
+            int savedId = int.Parse(entry.Substring(0, tab), System.Globalization.CultureInfo.InvariantCulture);
+            string token = entry.Substring(tab + 1);
+            int id = TaskTokenId(token);
+            if (id != savedId)
+                throw new InvalidOperationException(
+                    $"The saved Donut model learned task token {token} as id {savedId}, but this tokenizer assigns it " +
+                    $"id {id}. Load the model with the tokenizer it was trained with.");
+        }
+    }
+
     /// <summary>
     /// Only the generated continuation, as HF Donut's <c>batch_decode</c> of the new tokens: the prompt is not echoed
     /// back. Task and field tokens are kept so a structured parse keeps its <c>&lt;s_field&gt;value&lt;/s_field&gt;</c>

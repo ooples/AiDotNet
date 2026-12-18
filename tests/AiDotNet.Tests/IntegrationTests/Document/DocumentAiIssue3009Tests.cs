@@ -178,6 +178,7 @@ public class DocumentAiIssue3009Tests
     {
         using var m = new SVTR<double>(new NeuralNetworkArchitecture<double>(InputType.ThreeDimensional,
             NeuralNetworkTaskType.MultiClassClassification, inputHeight: 32, inputWidth: 128, inputDepth: 3));
+        m.SetTrainingMode(false);
         m.RecognizeText(Crop(32, 128, 5));
         var p = m.GetCharacterProbabilities();
         var f = p.ToArray();

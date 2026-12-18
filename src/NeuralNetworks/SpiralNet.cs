@@ -336,6 +336,8 @@ public partial class SpiralNet<T> : GraphModelLayoutBase<T>
 
         _spiralIndicesPerLevel.Clear();
         _spiralIndicesPerLevel.Add(spiralIndices);
+        // New topology: the cached pooling hierarchy no longer applies, even when level 0 is the same array.
+        _hierarchySource = null;
 
         PropagateSpiralIndicesToLayers();
     }
@@ -355,6 +357,8 @@ public partial class SpiralNet<T> : GraphModelLayoutBase<T>
 
         _spiralIndicesPerLevel.Clear();
         _spiralIndicesPerLevel.AddRange(spiralIndicesPerLevel);
+        // New topology: the cached pooling hierarchy no longer applies, even when level 0 is the same array.
+        _hierarchySource = null;
 
         PropagateSpiralIndicesToLayers();
     }
@@ -588,8 +592,19 @@ public partial class SpiralNet<T> : GraphModelLayoutBase<T>
         var activations = new Dictionary<string, Tensor<T>>();
         if (_spiralIndicesPerLevel.Count > 0)
         {
-            PropagateSpiralIndicesToLayers();
-            WalkLayersWithPooling(input, activations);
+            // Record what Predict computes: run in inference mode (as PredictCore does) so BatchNorm
+            // uses its running statistics without updating them and Dropout is inactive.
+            bool wasTraining = IsTrainingMode;
+            if (wasTraining) SetTrainingMode(false);
+            try
+            {
+                PropagateSpiralIndicesToLayers();
+                WalkLayersWithPooling(input, activations);
+            }
+            finally
+            {
+                if (wasTraining) SetTrainingMode(true);
+            }
         }
 
         return activations;

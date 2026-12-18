@@ -317,7 +317,41 @@ public abstract partial class DocumentNeuralNetworkBase<T> : NeuralNetworkBase<T
     private protected bool IsTokenSequenceInput(Tensor<T> input) =>
         input.Rank < 3
         || (AcceptsPackedLayoutRows && input.Rank == 3
-            && input.Shape[2] == LayoutEmbeddingLayer<T>.PackedRowWidth);
+            && input.Shape[2] == LayoutEmbeddingLayer<T>.PackedRowWidth
+            && HasPackedLayoutRowContent(input));
+
+    /// <summary>
+    /// True when every <see cref="LayoutEmbeddingLayer{T}.PackedRowWidth"/>-wide row of <paramref name="input"/>
+    /// is a layout row <c>(tokenId, x0, y0, x1, y1)</c>: non-negative integers with <c>x0 &lt;= x1</c> and
+    /// <c>y0 &lt;= y1</c>. The shape alone cannot separate a packed batch from a page that happens to be five
+    /// pixels wide (or, for a model whose text stream is a plain word embedding, from a batch of five-token
+    /// sequences); a normalized page has fractional pixels and token IDs rarely satisfy both box orderings in
+    /// every row, so the content decides.
+    /// </summary>
+    private protected bool HasPackedLayoutRowContent(Tensor<T> input)
+    {
+        int width = LayoutEmbeddingLayer<T>.PackedRowWidth;
+        if (input.Length == 0 || input.Length % width != 0)
+            return false;
+
+        var source = input.IsContiguous ? input : input.Contiguous();
+        var values = new float[input.Length];
+        NumOps.ToFloatSpan(source.AsSpan().Slice(0, input.Length), values);
+        for (int i = 0; i < values.Length; i++)
+        {
+            float v = values[i];
+            if (float.IsNaN(v) || float.IsInfinity(v) || v < 0f || v != (float)Math.Floor(v))
+                return false;
+        }
+
+        for (int row = 0; row < values.Length; row += width)
+        {
+            if (values[row + 1] > values[row + 3] || values[row + 2] > values[row + 4])
+                return false;
+        }
+
+        return true;
+    }
 
     /// <summary>
     /// Trains on the same prepared page that inference sees.
