@@ -54,6 +54,29 @@ public class SuperNetTrainingTests
         }
     }
 
+    [Fact]
+    public void KeepOnlyEdges_RemovesTheUnnamedEdgesFromTheCell()
+    {
+        // Two nodes, every edge identity: dense, node 1 = input + node 0 = 2x. A chain (input -> node 0 -> node 1)
+        // keeps only node 1's edge from node 0, so the cell returns x, as FBNet searched it.
+        var space = new SearchSpaceBase<double>();
+        var supernet = new SuperNet<double>(space, numNodes: 2);
+        Select(supernet, SuperNet<double>.OperationNamesOf(space).ToList().IndexOf("identity"));
+        var x = Random(3, 4, seed: 9);
+
+        var dense = supernet.Predict(x);
+        for (int i = 0; i < x.Length; i++) Assert.Equal(2 * x[i], dense[i], 9);
+
+        supernet.KeepOnlyEdges(new[] { (0, 0), (1, 1) });
+        var chain = supernet.Predict(x);
+        for (int i = 0; i < x.Length; i++) Assert.Equal(x[i], chain[i], 9);
+
+        // The mask is model state: a clone keeps the chain.
+        var clone = Assert.IsType<SuperNet<double>>(supernet.Clone());
+        var cloned = clone.Predict(x);
+        for (int i = 0; i < x.Length; i++) Assert.Equal(x[i], cloned[i], 9);
+    }
+
     [Fact(Timeout = 120000)]
     public async Task Train_MovesBothTheArchitectureAndTheWeights()
     {

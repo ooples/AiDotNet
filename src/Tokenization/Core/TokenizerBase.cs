@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+#if NET8_0_OR_GREATER
+using System.Runtime.InteropServices;
+#endif
 using AiDotNet.Tokenization.Interfaces;
 using AiDotNet.Tokenization.Models;
 using AiDotNet.Validation;
@@ -12,6 +15,7 @@ namespace AiDotNet.Tokenization.Core
     /// </summary>
     public abstract class TokenizerBase : ITokenizer
     {
+        private static readonly EncodingOptions DefaultEncodingOptions = new EncodingOptions();
         /// <summary>
         /// Gets the vocabulary.
         /// </summary>
@@ -43,7 +47,7 @@ namespace AiDotNet.Tokenization.Core
         /// </summary>
         public virtual TokenizationResult Encode(string text, EncodingOptions? options = null)
         {
-            options ??= new EncodingOptions();
+            options ??= DefaultEncodingOptions;
 
             if (text is null || (text.Length == 0 && !EncodesEmptyText))
                 return new TokenizationResult();
@@ -100,54 +104,84 @@ namespace AiDotNet.Tokenization.Core
 
             // Convert tokens to IDs
             var tokenIds = ConvertTokensToIds(tokens);
+            int contentLength = tokenIds.Count;
+            int paddingLength = 0;
+            bool padRight = true;
 
-            // Create attention mask
-            var attentionMask = Enumerable.Repeat(1, tokenIds.Count).ToList();
-
-            // Pad if necessary
+            // Pad if necessary without allocating intermediate LINQ lists
             if (options.Padding && options.MaxLength.HasValue)
             {
-                var paddingLength = options.MaxLength.Value - tokenIds.Count;
+                paddingLength = options.MaxLength.Value - contentLength;
                 if (paddingLength > 0)
                 {
-                    var padTokenId = Vocabulary.GetTokenId(SpecialTokens.PadToken);
-                    var padding = Enumerable.Repeat(padTokenId, paddingLength).ToList();
-                    var paddingMask = Enumerable.Repeat(0, paddingLength).ToList();
-                    var paddingOffsets = Enumerable.Repeat((0, 0), paddingLength).ToList();
+                    int finalLength = options.MaxLength.Value;
+                    var padToken = SpecialTokens.PadToken;
+                    var padTokenId = Vocabulary.GetTokenId(padToken);
+                    padRight = options.PaddingSide == "right";
 
-                    if (options.PaddingSide == "right")
+                    if (padRight)
                     {
-                        tokenIds.AddRange(padding);
-                        tokens.AddRange(Enumerable.Repeat(SpecialTokens.PadToken, paddingLength));
-                        attentionMask.AddRange(paddingMask);
-                        offsets?.AddRange(paddingOffsets);
+                        if (tokenIds.Capacity < finalLength)
+                            tokenIds.Capacity = finalLength;
+                        if (tokens.Capacity < finalLength)
+                            tokens.Capacity = finalLength;
+                        if (offsets is not null && offsets.Capacity < finalLength)
+                            offsets.Capacity = finalLength;
+
+                        for (int i = 0; i < paddingLength; i++)
+                        {
+                            tokenIds.Add(padTokenId);
+                            tokens.Add(padToken);
+                            offsets?.Add((0, 0));
+                        }
                     }
                     else
                     {
-                        tokenIds.InsertRange(0, padding);
-                        tokens.InsertRange(0, Enumerable.Repeat(SpecialTokens.PadToken, paddingLength));
-                        attentionMask.InsertRange(0, paddingMask);
-                        offsets?.InsertRange(0, paddingOffsets);
+                        var paddedIds = new List<int>(finalLength);
+                        var paddedTokens = new List<string>(finalLength);
+                        var paddedOffsets = offsets is not null ? new List<(int Start, int End)>(finalLength) : null;
+                        for (int i = 0; i < paddingLength; i++)
+                        {
+                            paddedIds.Add(padTokenId);
+                            paddedTokens.Add(padToken);
+                            paddedOffsets?.Add((0, 0));
+                        }
+                        paddedIds.AddRange(tokenIds);
+                        paddedTokens.AddRange(tokens);
+                        tokenIds = paddedIds;
+                        tokens = paddedTokens;
+                        if (paddedOffsets is not null && offsets is not null)
+                        {
+                            paddedOffsets.AddRange(offsets);
+                            offsets = paddedOffsets;
+                        }
                     }
+                }
+                else
+                {
+                    paddingLength = 0;
                 }
             }
 
+            int totalLength = tokenIds.Count;
             var result = new TokenizationResult
             {
                 Tokens = tokens,
                 TokenIds = tokenIds,
-                AttentionMask = options.ReturnAttentionMask ? attentionMask : new List<int>(),
+                AttentionMask = options.ReturnAttentionMask
+                    ? CreateAttentionMask(contentLength, paddingLength, padRight)
+                    : new List<int>(),
                 Offsets = offsets ?? new List<(int Start, int End)>()
             };
 
             if (options.ReturnTokenTypeIds)
             {
-                result.TokenTypeIds = Enumerable.Repeat(0, tokenIds.Count).ToList();
+                result.TokenTypeIds = CreateRepeatedIntList(0, totalLength);
             }
 
             if (options.ReturnPositionIds)
             {
-                result.PositionIds = Enumerable.Range(0, tokenIds.Count).ToList();
+                result.PositionIds = CreateRangeIntList(totalLength);
             }
 
             return result;
@@ -177,12 +211,80 @@ namespace AiDotNet.Tokenization.Core
             return AlignTokensToText(text, withSpecials);
         }
 
+        private static List<int> CreateAttentionMask(int contentLength, int paddingLength, bool padRight)
+        {
+            int totalLength = contentLength + paddingLength;
+            var mask = new List<int>(totalLength);
+#if NET8_0_OR_GREATER
+            CollectionsMarshal.SetCount(mask, totalLength);
+            var span = CollectionsMarshal.AsSpan(mask);
+            if (paddingLength == 0)
+            {
+                span.Fill(1);
+            }
+            else if (padRight)
+            {
+                span.Slice(0, contentLength).Fill(1);
+                span.Slice(contentLength, paddingLength).Clear();
+            }
+            else
+            {
+                span.Slice(0, paddingLength).Clear();
+                span.Slice(paddingLength, contentLength).Fill(1);
+            }
+#else
+            if (padRight)
+            {
+                for (int i = 0; i < contentLength; i++) mask.Add(1);
+                for (int i = 0; i < paddingLength; i++) mask.Add(0);
+            }
+            else
+            {
+                for (int i = 0; i < paddingLength; i++) mask.Add(0);
+                for (int i = 0; i < contentLength; i++) mask.Add(1);
+            }
+#endif
+            return mask;
+        }
+
+        private static List<int> CreateRepeatedIntList(int value, int count)
+        {
+            var list = new List<int>(count);
+#if NET8_0_OR_GREATER
+            CollectionsMarshal.SetCount(list, count);
+            CollectionsMarshal.AsSpan(list).Fill(value);
+#else
+            for (int i = 0; i < count; i++) list.Add(value);
+#endif
+            return list;
+        }
+
+        private static List<int> CreateRangeIntList(int count)
+        {
+            var list = new List<int>(count);
+#if NET8_0_OR_GREATER
+            CollectionsMarshal.SetCount(list, count);
+            var span = CollectionsMarshal.AsSpan(list);
+            for (int i = 0; i < span.Length; i++) span[i] = i;
+#else
+            for (int i = 0; i < count; i++) list.Add(i);
+#endif
+            return list;
+        }
+
         /// <summary>
         /// Encodes multiple texts into tokens.
         /// </summary>
         public virtual List<TokenizationResult> EncodeBatch(List<string> texts, EncodingOptions? options = null)
         {
-            return texts.Select(text => Encode(text, options)).ToList();
+            // Pass the caller's options through unchanged (null included): resolving null to the shared static
+            // defaults here would hand that mutable instance to Encode overrides.
+            var results = new List<TokenizationResult>(texts.Count);
+            for (int i = 0; i < texts.Count; i++)
+            {
+                results.Add(Encode(texts[i], options));
+            }
+            return results;
         }
 
         /// <summary>
@@ -382,18 +484,80 @@ namespace AiDotNet.Tokenization.Core
 
             if (skipSpecialTokens)
             {
-                // Filter special tokens in place with an O(1) set lookup. The previous
-                // Where(...).ToList() allocated a second size-n list and did an O(m) List.Contains
-                // per token; under streaming this ran once per generated token over the full
-                // sequence, making detokenization the top serving allocation site (dotnet-trace).
-                var specialTokenSet = new HashSet<string>(SpecialTokens.GetAllSpecialTokens());
-                if (specialTokenSet.Count > 0)
-                {
-                    tokens.RemoveAll(specialTokenSet.Contains);
-                }
+                RemoveSpecialTokensInPlace(tokens, SpecialTokens);
             }
 
             return CleanupTokens(tokens);
+        }
+
+        private static void RemoveSpecialTokensInPlace(List<string> tokens, SpecialTokens specialTokens)
+        {
+            int count = tokens.Count;
+            if (count == 0)
+                return;
+
+            var unk = specialTokens.UnkToken;
+            var pad = specialTokens.PadToken;
+            var cls = specialTokens.ClsToken;
+            var sep = specialTokens.SepToken;
+            var mask = specialTokens.MaskToken;
+            var bos = specialTokens.BosToken;
+            var eos = specialTokens.EosToken;
+            var additional = specialTokens.AdditionalSpecialTokens;
+
+            int write = 0;
+            if (additional is null || additional.Count == 0)
+            {
+                // Common case: compare directly against the 7 core special-token fields
+                // without allocating a List, HashSet, or Predicate delegate per Decode call.
+                for (int i = 0; i < count; i++)
+                {
+                    var token = tokens[i];
+                    if (!IsCoreSpecialToken(token, unk, pad, cls, sep, mask, bos, eos))
+                    {
+                        tokens[write++] = token;
+                    }
+                }
+            }
+            else
+            {
+                var additionalSet = new HashSet<string>(additional);
+                for (int i = 0; i < count; i++)
+                {
+                    var token = tokens[i];
+                    if (!IsCoreSpecialToken(token, unk, pad, cls, sep, mask, bos, eos) && !additionalSet.Contains(token))
+                    {
+                        tokens[write++] = token;
+                    }
+                }
+            }
+
+            if (write < count)
+            {
+                tokens.RemoveRange(write, count - write);
+            }
+        }
+
+        private static bool IsCoreSpecialToken(
+            string token,
+            string unk,
+            string pad,
+            string cls,
+            string sep,
+            string mask,
+            string bos,
+            string eos)
+        {
+            if (string.IsNullOrEmpty(token))
+                return false;
+
+            return string.Equals(token, unk, StringComparison.Ordinal)
+                || string.Equals(token, pad, StringComparison.Ordinal)
+                || string.Equals(token, cls, StringComparison.Ordinal)
+                || string.Equals(token, sep, StringComparison.Ordinal)
+                || string.Equals(token, mask, StringComparison.Ordinal)
+                || string.Equals(token, bos, StringComparison.Ordinal)
+                || string.Equals(token, eos, StringComparison.Ordinal);
         }
 
         /// <summary>
@@ -401,7 +565,12 @@ namespace AiDotNet.Tokenization.Core
         /// </summary>
         public virtual List<string> DecodeBatch(List<List<int>> tokenIdsBatch, bool skipSpecialTokens = true)
         {
-            return tokenIdsBatch.Select(ids => Decode(ids, skipSpecialTokens)).ToList();
+            var results = new List<string>(tokenIdsBatch.Count);
+            for (int i = 0; i < tokenIdsBatch.Count; i++)
+            {
+                results.Add(Decode(tokenIdsBatch[i], skipSpecialTokens));
+            }
+            return results;
         }
 
         /// <summary>
@@ -414,7 +583,13 @@ namespace AiDotNet.Tokenization.Core
         /// </summary>
         public virtual List<int> ConvertTokensToIds(List<string> tokens)
         {
-            return tokens.Select(t => Vocabulary.GetTokenId(t)).ToList();
+            var vocab = Vocabulary;
+            var result = new List<int>(tokens.Count);
+            for (int i = 0; i < tokens.Count; i++)
+            {
+                result.Add(vocab.GetTokenId(tokens[i]));
+            }
+            return result;
         }
 
         /// <summary>
@@ -422,7 +597,14 @@ namespace AiDotNet.Tokenization.Core
         /// </summary>
         public virtual List<string> ConvertIdsToTokens(List<int> ids)
         {
-            return ids.Select(id => Vocabulary.GetToken(id) ?? SpecialTokens.UnkToken).ToList();
+            var vocab = Vocabulary;
+            var unk = SpecialTokens.UnkToken;
+            var result = new List<string>(ids.Count);
+            for (int i = 0; i < ids.Count; i++)
+            {
+                result.Add(vocab.GetToken(ids[i]) ?? unk);
+            }
+            return result;
         }
 
         /// <summary>
@@ -430,14 +612,16 @@ namespace AiDotNet.Tokenization.Core
         /// </summary>
         protected virtual List<string> AddSpecialTokensToSequence(List<string> tokens)
         {
-            var result = new List<string>();
+            bool hasCls = !string.IsNullOrEmpty(SpecialTokens.ClsToken);
+            bool hasSep = !string.IsNullOrEmpty(SpecialTokens.SepToken);
+            var result = new List<string>(tokens.Count + (hasCls ? 1 : 0) + (hasSep ? 1 : 0));
 
-            if (!string.IsNullOrEmpty(SpecialTokens.ClsToken))
+            if (hasCls)
                 result.Add(SpecialTokens.ClsToken);
 
             result.AddRange(tokens);
 
-            if (!string.IsNullOrEmpty(SpecialTokens.SepToken))
+            if (hasSep)
                 result.Add(SpecialTokens.SepToken);
 
             return result;
@@ -451,10 +635,12 @@ namespace AiDotNet.Tokenization.Core
             if (tokens.Count <= maxLength)
                 return tokens;
 
-            return side == "left"
-                ? tokens.Skip(tokens.Count - maxLength).ToList()
+            if (maxLength <= 0)
+                return new List<string>();
 
-                : tokens.Take(maxLength).ToList();
+            return side == "left"
+                ? tokens.GetRange(tokens.Count - maxLength, maxLength)
+                : tokens.GetRange(0, maxLength);
         }
 
         /// <summary>

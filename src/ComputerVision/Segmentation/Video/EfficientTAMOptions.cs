@@ -156,5 +156,6 @@ public class EfficientTAMOptions : SegmentationModelOptions, ISam2Settings
         if (VitGlobalAttentionBlockIndexes is { } globals && globals.Any(g => g < 0))
             throw new ArgumentException("The global-attention blocks must be non-negative.", nameof(VitGlobalAttentionBlockIndexes));
         Sam2SettingsValidation.Validate(this, imageMultiple: 16);
+        ValidateIgnoreIndex();
     }
 }

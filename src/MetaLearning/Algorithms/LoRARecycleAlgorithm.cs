@@ -1,4 +1,4 @@
-using AiDotNet.Attributes;
+﻿using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
@@ -165,7 +165,7 @@ public partial class LoRARecycleAlgorithm<T, TInput, TOutput> : MetaLearnerBase<
 
             // Compute support set embedding for this task
             ParamModel.SetParameters(baseParams);
-            var supportEmbed = ComputeTaskEmbedding(task.SupportInput);
+            var supportEmbed = ComputeTaskEmbedding(baseParams, task);
 
             // Add adapter and prototype to bank (circular buffer)
             AddToBank(adapterDelta, supportEmbed);
@@ -222,24 +222,34 @@ public partial class LoRARecycleAlgorithm<T, TInput, TOutput> : MetaLearnerBase<
         }
 
         // Gradient-free adaptation: compute task embedding and fuse adapters
-        var taskEmbed = ComputeTaskEmbedding(task.SupportInput);
+        var taskEmbed = ComputeTaskEmbedding(baseParams, task);
         var finalParams = Engine.Add(baseParams, FuseAdapters(taskEmbed));
 
         return new AdaptedMetaModel<T, TInput, TOutput>(MetaModel, finalParams);
     }
 
     /// <summary>
-    /// Computes a task embedding by running support data through the model and projecting
-    /// the feature representation through the prototype encoder.
+    /// Computes a task embedding from the labeled support set and projects it through the prototype encoder.
     /// </summary>
-    private Vector<T> ComputeTaskEmbedding(TInput supportInput)
+    /// <remarks>
+    /// The encoder input is the support-loss gradient at the base parameters, sampled at evenly strided
+    /// coordinates. It depends on the support labels, so the adapters picked for a task follow its labeling; an
+    /// embedding of the support inputs alone returned the same fused adapter however the support set was labeled.
+    /// </remarks>
+    private Vector<T> ComputeTaskEmbedding(Vector<T> baseParams, IMetaLearningTask<T, TInput, TOutput> task)
     {
-        var features = ConvertToVector(MetaModel.Predict(supportInput));
-        if (features == null || features.Length == 0)
-            return new Vector<T>(_prototypeDim);
-
-        // Take first min(paramDim, MaxEncoderInputDim) features as encoder input
         int inputDim = Math.Min(_paramDim, MaxEncoderInputDim);
+        ParamModel.SetParameters(baseParams);
+        var gradient = ComputeGradients(MetaModel, task.SupportInput, task.SupportOutput);
+        ParamModel.SetParameters(baseParams);
+        int sampled = Math.Min(inputDim, gradient.Length);
+        if (sampled == 0)
+            return new Vector<T>(_prototypeDim);
+        int stride = Math.Max(1, gradient.Length / sampled);
+        var features = Engine.TensorSlice(
+            Tensor<T>.FromVector(gradient.GetSubVector(0, sampled * stride), new[] { sampled, stride }),
+            new[] { 0, 0 }, new[] { sampled, 1 }).ToVector();
+
         int featureLen = Math.Min(features.Length, inputDim);
 
         // Linear projection: output = W * input + bias, W stored [prototypeDim, inputDim]
@@ -316,7 +326,7 @@ public partial class LoRARecycleAlgorithm<T, TInput, TOutput> : MetaLearnerBase<
             ParamModel.SetParameters(baseParams);
             if (_adapterBank.Count == 0) continue;
 
-            var taskEmbed = ComputeTaskEmbedding(task.SupportInput);
+            var taskEmbed = ComputeTaskEmbedding(baseParams, task);
             ParamModel.SetParameters(Engine.Add(baseParams, FuseAdapters(taskEmbed)));
             losses.Add(ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput));
         }

@@ -1,4 +1,6 @@
-﻿using AiDotNet.Interfaces;
+﻿using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Interfaces;
 
 namespace AiDotNet.KnowledgeDistillation;
 
@@ -99,42 +101,7 @@ public abstract class TeacherModelBase<TInput, TOutput, T> : ITeacherModel<TInpu
         if (logits == null) throw new ArgumentNullException(nameof(logits));
         if (temperature <= 0) throw new ArgumentOutOfRangeException(nameof(temperature), "Temperature must be positive");
 
-        var scaledLogits = new T[logits.Length];
-        var tempValue = NumOps.FromDouble(temperature);
-
-        for (int i = 0; i < logits.Length; i++)
-        {
-            scaledLogits[i] = NumOps.Divide(logits[i], tempValue);
-        }
-
-        // Find max logit for numerical stability
-        var maxLogit = scaledLogits[0];
-        for (int i = 1; i < scaledLogits.Length; i++)
-        {
-            if (NumOps.GreaterThanOrEquals(scaledLogits[i], maxLogit))
-            {
-                maxLogit = scaledLogits[i];
-            }
-        }
-
-        // Compute exp(logit - maxLogit) and sum
-        T sumExp = NumOps.Zero;
-        var expValues = new T[scaledLogits.Length];
-        for (int i = 0; i < scaledLogits.Length; i++)
-        {
-            var shifted = NumOps.Subtract(scaledLogits[i], maxLogit);
-            expValues[i] = NumOps.Exp(shifted);
-            sumExp = NumOps.Add(sumExp, expValues[i]);
-        }
-
-        // Normalize to get probabilities
-        var probabilities = new T[scaledLogits.Length];
-        for (int i = 0; i < scaledLogits.Length; i++)
-        {
-            probabilities[i] = NumOps.Divide(expValues[i], sumExp);
-        }
-
-        return new Vector<T>(probabilities);
+        return SoftmaxCore(logits, temperature);
     }
     /// <summary>
     /// Applies temperature-scaled softmax to logits. Must be implemented by subclasses
@@ -150,35 +117,107 @@ public abstract class TeacherModelBase<TInput, TOutput, T> : ITeacherModel<TInpu
             throw new NotSupportedException(
                 $"Default softmax implementation only supports Vector<T>. Override ApplyTemperatureSoftmax for {typeof(TOutput).Name}.");
 
-        return (TOutput)(object)SoftmaxVector(vectorLogits, temperature);
+        return (TOutput)(object)SoftmaxCore(vectorLogits, temperature);
     }
 
-    private Vector<T> SoftmaxVector(Vector<T> logits, double temperature)
+    [AiDotNet.Attributes.ScalarKernel("single-allocation numerically stable softmax over contiguous spans eliminates intermediate arrays and Convert.ToDouble boxing")]
+    private Vector<T> SoftmaxCore(Vector<T> logits, double temperature)
     {
         int n = logits.Length;
+        if (n == 0)
+            return new Vector<T>(0);
+
         var result = new Vector<T>(n);
-        var scaled = new T[n];
+        var src = logits.AsSpan();
+        var dst = result.AsWritableSpan();
 
-        for (int i = 0; i < n; i++)
-            scaled[i] = NumOps.FromDouble(Convert.ToDouble(logits[i]) / temperature);
+        if (typeof(T) == typeof(double))
+        {
+            ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(src));
+            ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dst));
+            double max = sRef;
+            for (int i = 1; i < n; i++)
+            {
+                double v = Unsafe.Add(ref sRef, i);
+                if (v >= max) max = v;
+            }
 
-        T maxLogit = scaled[0];
+            // Each logit is divided by the temperature before the max is subtracted: a reciprocal of a tiny
+            // temperature overflows (1 / double.Epsilon), and a difference of opposite extreme logits overflows
+            // before it is scaled back into range.
+            double scaledMax = max / temperature;
+            double sum = 0.0;
+            for (int i = 0; i < n; i++)
+            {
+                double e = Math.Exp(Unsafe.Add(ref sRef, i) / temperature - scaledMax);
+                Unsafe.Add(ref dRef, i) = e;
+                sum += e;
+            }
+
+            double invSum = 1.0 / sum;
+            for (int i = 0; i < n; i++)
+            {
+                Unsafe.Add(ref dRef, i) *= invSum;
+            }
+
+            return result;
+        }
+
+        if (typeof(T) == typeof(float))
+        {
+            ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(src));
+            ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dst));
+            float max = sRef;
+            for (int i = 1; i < n; i++)
+            {
+                float v = Unsafe.Add(ref sRef, i);
+                if (v >= max) max = v;
+            }
+
+            // Widened and scaled before the max is subtracted (see the double branch).
+            double scaledMax = max / temperature;
+            double sum = 0.0;
+            for (int i = 0; i < n; i++)
+            {
+                double e = Math.Exp((double)Unsafe.Add(ref sRef, i) / temperature - scaledMax);
+                Unsafe.Add(ref dRef, i) = (float)e;
+                sum += e;
+            }
+
+            double invSum = 1.0 / sum;
+            for (int i = 0; i < n; i++)
+            {
+                Unsafe.Add(ref dRef, i) = (float)(Unsafe.Add(ref dRef, i) * invSum);
+            }
+
+            return result;
+        }
+
+        T tempValue = NumOps.FromDouble(temperature);
+        T maxLogit = NumOps.Divide(src[0], tempValue);
+        dst[0] = maxLogit;
         for (int i = 1; i < n; i++)
-            if (NumOps.GreaterThan(scaled[i], maxLogit))
-                maxLogit = scaled[i];
+        {
+            T scaled = NumOps.Divide(src[i], tempValue);
+            dst[i] = scaled;
+            if (NumOps.GreaterThanOrEquals(scaled, maxLogit))
+            {
+                maxLogit = scaled;
+            }
+        }
 
-        T sum = NumOps.Zero;
-        var expValues = new T[n];
-
+        T sumExp = NumOps.Zero;
         for (int i = 0; i < n; i++)
         {
-            double val = Convert.ToDouble(NumOps.Subtract(scaled[i], maxLogit));
-            expValues[i] = NumOps.FromDouble(Math.Exp(val));
-            sum = NumOps.Add(sum, expValues[i]);
+            T e = NumOps.Exp(NumOps.Subtract(dst[i], maxLogit));
+            dst[i] = e;
+            sumExp = NumOps.Add(sumExp, e);
         }
 
         for (int i = 0; i < n; i++)
-            result[i] = NumOps.Divide(expValues[i], sum);
+        {
+            dst[i] = NumOps.Divide(dst[i], sumExp);
+        }
 
         return result;
     }
