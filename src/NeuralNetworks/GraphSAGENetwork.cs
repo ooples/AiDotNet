@@ -805,9 +805,18 @@ public partial class GraphSAGENetwork<T> : GraphModelLayoutBase<T>
     /// <summary>
     /// Sets the adjacency matrix for graph operations.
     /// </summary>
+    /// <remarks>
+    /// The graph layers get it too: <see cref="TrainOnGraph"/> and <see cref="TrainMiniBatch"/> step through
+    /// <c>TrainWithTape</c>, whose forward reaches the layers without the <c>Train</c> step hook that installs it.
+    /// </remarks>
     public void SetAdjacencyMatrix(Tensor<T> adjacencyMatrix)
     {
         _cachedAdjacencyMatrix = adjacencyMatrix;
+        foreach (var layer in Layers)
+        {
+            if (layer is IGraphConvolutionLayer<T> graphLayer)
+                graphLayer.SetAdjacencyMatrix(adjacencyMatrix);
+        }
     }
 
     /// <inheritdoc/>
