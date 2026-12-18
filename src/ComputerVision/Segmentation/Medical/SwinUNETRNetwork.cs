@@ -352,7 +352,8 @@ internal sealed class SwinUNETRNetwork<T> : ILayerAliasOwner<T>
         var order = new[] { 0 }.Concat(Enumerable.Range(0, dims).Select(i => 1 + 2 * i))
             .Concat(Enumerable.Range(0, dims).Select(i => 2 + 2 * i)).Concat(new[] { 2 * dims + 1 }).ToArray();
         var permuted = _engine.TensorPermute(_engine.Reshape(x, split.ToArray()), order);
-        return _engine.Reshape(permuted, new[] { -1, window.Aggregate(1, (a, b) => a * b), channels });
+        int windowVolume = window.Aggregate(1, (a, b) => a * b);
+        return _engine.Reshape(permuted, new[] { permuted.Length / (windowVolume * channels), windowVolume, channels });
     }
 
     // window_reverse: [B · windows, n, C] -> [B, s..., C].

@@ -32,6 +32,12 @@ internal sealed class MedSegDiffV2Diffusion<T> : ILayerAliasOwner<T>
 
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private const int CoefficientCount = 7;
+
+    /// <summary>
+    /// The fewest steps the linear schedule allows: <c>get_named_beta_schedule("linear", n)</c> ends at beta = 20 / n, and
+    /// a final beta of 1 empties <c>alphas_cumprod</c>, so the x0 prediction divides by zero: the last beta must stay below 1.
+    /// </summary>
+    internal const int MinimumSteps = 21;
     private readonly IEngine _engine;
     private readonly double[] _sqrtAlphasCumprod, _sqrtOneMinusAlphasCumprod, _sqrtRecip, _sqrtRecipMinusOne;
     private readonly double[] _posteriorCoef1, _posteriorCoef2, _posteriorLogVarianceClipped, _logBetas;
@@ -39,7 +45,8 @@ internal sealed class MedSegDiffV2Diffusion<T> : ILayerAliasOwner<T>
     /// <summary>Creates the diffusion over <paramref name="network"/>.</summary>
     internal MedSegDiffV2Diffusion(IEngine engine, MedSegDiffV2Network<T> network, int steps)
     {
-        if (steps < 2) throw new ArgumentOutOfRangeException(nameof(steps), "The diffusion needs at least two steps.");
+        if (steps < MinimumSteps)
+            throw new ArgumentOutOfRangeException(nameof(steps), $"The linear schedule needs at least {MinimumSteps} steps (its last beta is 20 / steps).");
         _engine = engine;
         Network = network ?? throw new ArgumentNullException(nameof(network));
         Steps = steps;
@@ -351,8 +358,8 @@ internal static class MedSegDiffV2Settings
             throw new ArgumentException($"{owner}.AttentionResolutions must be a list of positive sides.", "options");
         if (settings.AttentionHeads <= 0)
             throw new ArgumentException($"{owner}.AttentionHeads must be positive; got {settings.AttentionHeads}.", "options");
-        if (settings.DiffusionSteps < 2)
-            throw new ArgumentException($"{owner}.DiffusionSteps must be at least 2; got {settings.DiffusionSteps}.", "options");
+        if (settings.DiffusionSteps < MedSegDiffV2Diffusion<double>.MinimumSteps)
+            throw new ArgumentException($"{owner}.DiffusionSteps must be at least {MedSegDiffV2Diffusion<double>.MinimumSteps} (the linear schedule's last beta is 20 / steps, which must stay below 1); got {settings.DiffusionSteps}.", "options");
         if (settings.EnsembleSize <= 0)
             throw new ArgumentException($"{owner}.EnsembleSize must be positive; got {settings.EnsembleSize}.", "options");
     }
