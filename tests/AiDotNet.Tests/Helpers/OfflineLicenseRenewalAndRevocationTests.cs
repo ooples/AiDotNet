@@ -3,8 +3,11 @@ using System.IO;
 using System.Text;
 using System.Threading.Tasks;
 using AiDotNet.Enums;
+using AiDotNet.Data.Loaders;
 using AiDotNet.Helpers;
 using AiDotNet.Models;
+using AiDotNet.Regression;
+using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
 namespace AiDotNet.Tests.Helpers;
@@ -99,6 +102,43 @@ public class OfflineLicenseRenewalAndRevocationTests
         Assert.Equal(payload, ModelPayloadEncryption.DecryptSigned(signed.Ciphertext, token, signed.Salt, signed.Nonce, signed.Tag, Aad));
     }
 
+
+    [Fact(Timeout = 120000)]
+    public async Task Builder_ModelSavedUnderOneFile_LoadsWithTheRenewedFile()
+    {
+        await Task.Yield();
+        string? previous = Environment.GetEnvironmentVariable(LicenseKeyResolver.EnvVarName);
+        string path = Path.Combine(Path.GetTempPath(), "aimf-renewal-" + Guid.NewGuid().ToString("N") + ".aimf");
+        try
+        {
+            Environment.SetEnvironmentVariable(LicenseKeyResolver.EnvVarName, FileFor("license-renew-builder", "issuance-a", 30));
+            var rng = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(7);
+            var x = new Matrix<double>(30, 2);
+            var y = new Vector<double>(30);
+            for (int i = 0; i < 30; i++)
+            {
+                x[i, 0] = rng.NextDouble();
+                x[i, 1] = rng.NextDouble();
+                y[i] = 2 * x[i, 0] - x[i, 1];
+            }
+
+            var result = new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+                .ConfigureDataLoader(DataLoaders.FromMatrixVector(x, y))
+                .ConfigureModel(new RidgeRegression<double>())
+                .BuildAsync().GetAwaiter().GetResult();
+            new AiModelBuilder<double, Matrix<double>, Vector<double>>().SaveModel(result, path);
+
+            // Renewal: a new file for the same license (new issuance id, expiry and signature).
+            Environment.SetEnvironmentVariable(LicenseKeyResolver.EnvVarName, FileFor("license-renew-builder", "issuance-b", 365));
+            var loaded = new AiModelBuilder<double, Matrix<double>, Vector<double>>().LoadModel(path);
+            Assert.Equal(result.Predict(x).ToArray(), loaded.Predict(x).ToArray());
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(LicenseKeyResolver.EnvVarName, previous);
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
 #endif
 
     [Fact(Timeout = 60000)]

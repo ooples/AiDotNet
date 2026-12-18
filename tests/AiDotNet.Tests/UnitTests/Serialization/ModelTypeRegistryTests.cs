@@ -148,4 +148,32 @@ public class ModelTypeRegistryTests
         // Clean up: remove the factory so other tests aren't affected
         ModelTypeRegistry.RegisterFactory(typeName, null);
     }
+
+    [Fact(Timeout = 60000)]
+    public async Task CreateInstance_TypeWithOnlyAnAllOptionalConstructor_RunsThatConstructor()
+    {
+        // RidgeRegression has no parameterless constructor, only (options = null, regularization = null).
+        // It must be constructed (field initializers run), not created uninitialized: an uninitialized
+        // instance has a null state registry and throws from Deserialize.
+        await Task.Yield();
+        var trained = new AiDotNet.Regression.RidgeRegression<double>();
+        var x = new AiDotNet.Tensors.LinearAlgebra.Matrix<double>(6, 1);
+        var y = new AiDotNet.Tensors.LinearAlgebra.Vector<double>(6);
+        for (int i = 0; i < 6; i++) { x[i, 0] = i; y[i] = 3 * i + 1; }
+        trained.Train(x, y);
+        byte[] bytes;
+        using (ModelPersistenceGuard.InternalOperation())
+        {
+            bytes = trained.Serialize();
+        }
+
+        var created = ModelTypeRegistry.CreateInstance<double>(typeof(AiDotNet.Regression.RidgeRegression<>));
+        using (ModelPersistenceGuard.InternalOperation())
+        {
+            created.Deserialize(bytes);
+        }
+
+        var restored = Assert.IsType<AiDotNet.Regression.RidgeRegression<double>>(created);
+        Assert.Equal(trained.Predict(x).ToArray(), restored.Predict(x).ToArray());
+    }
 }
