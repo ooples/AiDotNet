@@ -60,6 +60,11 @@ public partial class QLambdaAgent<T> : ReinforcementLearningAgentBase<T>
     private QLambdaOptions<T> _options;
 
     private Dictionary<string, Dictionary<int, T>> _qTable;
+
+    /// <summary>Q(s, a) from the table, or zero for a pair the agent has not seen.</summary>
+    internal T QValue(Vector<T> state, int action) =>
+        _qTable.TryGetValue(GetStateKey(state), out var row) && row.TryGetValue(action, out var value) ? value : NumOps.Zero;
+
     private Dictionary<string, Dictionary<int, T>> _eligibilityTraces;
     private HashSet<string> _activeTraceStates;
     private double _epsilon;
@@ -98,6 +103,22 @@ public partial class QLambdaAgent<T> : ReinforcementLearningAgentBase<T>
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// A truncated (time-limit) transition still bootstraps from its successor: only <paramref name="terminated"/>
+    /// removes the successor value. Either flag ends the episode.
+    /// </remarks>
+    public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState,
+        bool terminated, bool truncated)
+    {
+        StoreExperience(state, action, reward, nextState, terminated);
+        if (truncated && !terminated)
+        {
+            ResetEpisode();
+            _epsilon = Math.Max(_options.EpsilonEnd, _epsilon * _options.EpsilonDecay);
+        }
+    }
+
+    /// <inheritdoc />
     public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState, bool done)
     {
         if (state is null)
@@ -128,7 +149,8 @@ public partial class QLambdaAgent<T> : ReinforcementLearningAgentBase<T>
         EnsureStateExists(nextState);
 
         T currentQ = _qTable[stateKey][actionIndex];
-        T maxNextQ = GetMaxQValue(nextStateKey);
+        // A terminal transition has no successor value: its target is r alone (Sutton & Barto 2018, Sec. 6.5/12.10).
+        T maxNextQ = done ? NumOps.Zero : GetMaxQValue(nextStateKey);
         T delta = NumOps.Subtract(NumOps.Add(reward, NumOps.Multiply(DiscountFactor, maxNextQ)), currentQ);
 
         // Update eligibility trace for current state-action and mark as active

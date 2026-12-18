@@ -1,4 +1,4 @@
-using System.Linq;
+﻿using System.Linq;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
@@ -135,26 +135,10 @@ public partial class LSPIAgent<T> : ReinforcementLearningAgentBase<T>
     /// </summary>
     private Matrix<T> Lstdq(Matrix<T> policyWeights)
     {
-        var engine = AiDotNetEngine.Current;
-        int jointSize = JointFeatureSize;
         var flatPolicyWeights = Flatten(policyWeights);
-
-        var phiRows = _samples.Select(sample => StateActionFeaturesChecked(sample.state, sample.action)).ToList();
-        // phi(s, a) - gamma phi(s', pi(s')); a terminal step has no successor (phi(s', .) = 0).
-        var diffRows = _samples.Select((sample, i) => sample.done
-                ? phiRows[i]
-                : engine.Subtract(phiRows[i], engine.Multiply(
-                    StateActionFeaturesChecked(sample.nextState, GreedyAction(flatPolicyWeights, sample.nextState)), DiscountFactor)))
-            .ToList();
-        var rewards = _samples.Select(sample => sample.reward).ToList();
-
-        var (a, b) = RLTensorOps.LeastSquaresTdSystem(phiRows, diffRows, rewards, jointSize);
-        a = RLTensorOps.AddToDiagonal(a, NumOps.FromDouble(_options.RegularizationParam));
-
-        var solution = AiDotNet.Helpers.LinalgDispatch<T>.Solve(Tensor<T>.FromMatrix(a), new Tensor<T>(new[] { jointSize, 1 }, b));
-        var weights = new Matrix<T>(_options.ActionSize, _options.FeatureSize);
-        solution.AsSpan().CopyTo(weights.AsWritableSpan());
-        return weights;
+        return RLTensorOps.Lstdq(_samples, StateActionFeaturesChecked,
+            nextState => GreedyAction(flatPolicyWeights, nextState),
+            DiscountFactor, _options.RegularizationParam, _options.ActionSize, _options.FeatureSize);
     }
 
     /// <summary>Length of the joint state-action feature vector phi(s, a): ActionSize * FeatureSize.</summary>
@@ -169,11 +153,7 @@ public partial class LSPIAgent<T> : ReinforcementLearningAgentBase<T>
     protected virtual Vector<T> StateActionFeatures(Vector<T> state, int action)
     {
         Guard.NotNull(state);
-        int featureSize = _options.FeatureSize;
-        return RLTensorOps.Concat(
-            new Vector<T>(action * featureSize),
-            RLTensorOps.Head(state, featureSize),
-            new Vector<T>((_options.ActionSize - action - 1) * featureSize));
+        return RLTensorOps.BlockStateActionFeatures(state, action, _options.ActionSize, _options.FeatureSize);
     }
 
     private Vector<T> StateActionFeaturesChecked(Vector<T> state, int action)
