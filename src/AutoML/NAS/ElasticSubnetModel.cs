@@ -8,6 +8,7 @@ using AiDotNet.Models;
 using AiDotNet.Models.Parameters;
 using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Training;
 
 namespace AiDotNet.AutoML.NAS
 {
@@ -169,9 +170,21 @@ namespace AiDotNet.AutoML.NAS
         }
 
         /// <inheritdoc />
-        /// <remarks>One SGD step on the batch, at the last learning rate of the supernet's schedule.</remarks>
+        /// <remarks>One SGD step on the batch, at the last learning rate of the supernet's schedule, through the shared
+        /// tape step: the update writes the weight view in place, so <see cref="_weights"/> moves with it.</remarks>
         public override void Train(Tensor<T> input, Tensor<T> expectedOutput)
-            => ApplyGradients(ComputeGradients(input, expectedOutput), NumOps.FromDouble(FineTuneLearningRate));
+        {
+            var loss = DefaultLossFunction;
+            var source = View();
+            TapeTrainingStepper<T>.EagerSgdObjectiveStep(
+                () => new[] { source },
+                () =>
+                {
+                    var prediction = Forward(input);
+                    return loss.ComputeTapeLoss(prediction, expectedOutput.Reshape(prediction.Shape.ToArray()));
+                },
+                NumOps.FromDouble(FineTuneLearningRate));
+        }
 
         /// <inheritdoc />
         public override IFullModel<T, Tensor<T>, Tensor<T>> WithParameters(Vector<T> parameters)

@@ -69,6 +69,35 @@ namespace AiDotNet.Tests.UnitTests.AutoML.NAS
             return sum / target.Length;
         }
 
+        [Fact]
+        [Trait("category", "unit")]
+        public void Train_TakesOneSgdStepAtTheFineTuneRate()
+        {
+            // Train goes through the shared tape step; it must still be exactly w -= 0.001 * dLoss/dw for the MSE loss,
+            // the gradient ComputeGradients reports, and it must write the model's own weights.
+            var layout = ElasticSubnetModel<double>.Layout(6, 1, true, new[] { 1 }, new[] { 8 }, new[] { 3 });
+            int count = 6 * 1 + 1 + 3 + 2 * 6 * 8 + 6;
+            var weights = new Vector<double>(Enumerable.Range(0, count).Select(i => 0.2 * Math.Sin(0.37 * i + 0.11)).ToArray());
+            var trained = new ElasticSubnetModel<double>(layout, new Vector<double>(weights.ToArray()));
+            var reference = new ElasticSubnetModel<double>(layout, new Vector<double>(weights.ToArray()));
+            var (x, y) = Data(new Random(5), 16);
+
+            var gradient = reference.ComputeGradients(x, y);
+            trained.Train(x, y);
+
+            var after = trained.GetParameters();
+            Assert.Equal(count, after.Length);
+            double moved = 0;
+            for (int i = 0; i < count; i++)
+            {
+                double expected = weights[i] - 0.001 * gradient[i];
+                Assert.True(Math.Abs(after[i] - expected) <= 1e-12, $"weight {i}: {after[i]} after Train, {expected} expected.");
+                moved += Math.Abs(after[i] - weights[i]);
+            }
+
+            Assert.True(moved > 0, "Train left every weight where it was.");
+        }
+
         [Theory(Timeout = 300000)]
         [Trait("category", "unit")]
         [MemberData(nameof(Searches))]
