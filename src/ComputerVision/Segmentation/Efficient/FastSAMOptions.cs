@@ -49,15 +49,18 @@ public class FastSAMOptions : SegmentationModelOptions
     /// The confidence a mask needs to be kept (ultralytics' <c>conf</c>). Default: 0.4, the official
     /// <c>Inference.py</c> default.
     /// </summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("The post-processing of everything mode and the prompts reads it; Predict returns the raw Segment head output and training uses the loss, neither of which it changes. FastSAMReferenceTests checks it against FastSAMPredictor.")]
     public double ConfidenceThreshold { get; set; } = 0.4;
 
     /// <summary>
     /// The box IoU above which non-maximum suppression drops the less confident of two masks (ultralytics'
     /// <c>iou</c>). Default: 0.9, the official <c>Inference.py</c> default.
     /// </summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("The post-processing of everything mode and the prompts reads it; Predict returns the raw Segment head output and training uses the loss, neither of which it changes. FastSAMReferenceTests checks it against FastSAMPredictor.")]
     public double IouThreshold { get; set; } = 0.9;
 
     /// <summary>The most masks kept per image (ultralytics' <c>max_det</c>). Default: 300.</summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("The post-processing of everything mode and the prompts reads it; Predict returns the raw Segment head output and training uses the loss, neither of which it changes. FastSAMReferenceTests checks it against FastSAMPredictor.")]
     public int MaxDetections { get; set; } = 300;
 
     /// <summary>
