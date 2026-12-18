@@ -2027,7 +2027,6 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.Finance.Risk.NeuralStressTest`1::EncoderLayerCount", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Risk.NeuralStressTest`1::MaxGradNorm", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Risk.NeuralStressTest`1::TimeHorizon", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.Finance.Risk.NeuralVaR`1::ConfidenceLevel", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Risk.NeuralVaR`1::EncoderLayerCount", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Risk.NeuralVaR`1::MaxGradNorm", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Risk.NeuralVaR`1::TimeHorizon", OptionSensitivityOutcome.Insensitive },

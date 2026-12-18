@@ -14056,13 +14056,8 @@ public static partial class LayerHelper<T>
             }
         }
 
-        // Local prediction layer
-        yield return new DenseLayer<T>(
-            outputSize: forecastHorizon,
-            activationFunction: null);
-
-        // === Combination Layer ===
-        // Merge factor and local predictions
+        // Local noise-scale layer: the raw sigma of each forecast step (softplus in the model). The local model is the
+        // zero-mean random effect of Deep Factors, so there is no combination layer: the forecast is the factor path.
         yield return new DenseLayer<T>(
             outputSize: forecastHorizon,
             activationFunction: null);
