@@ -1,4 +1,8 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 
 namespace AiDotNet.Helpers;
@@ -71,6 +75,19 @@ internal static class TieBreakArgMax
         }
 
         var engine = AiDotNetEngine.Current;
+        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && scores is not SparseTensor<T> && scores.IsContiguous && !scores.HasPendingGpuData)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                return FirstMaxIndexPerRowDouble(scores.AsSpan(), rows, cols, scan);
+            }
+
+            if (typeof(T) == typeof(float))
+            {
+                return FirstMaxIndexPerRowFloat(scores.AsSpan(), rows, cols, scan);
+            }
+        }
+
         var ops = MathHelper.GetNumericOperations<T>();
         var zeros = engine.TensorZerosLike(scores);
         var ones = engine.TensorOnesLike(scores);
@@ -153,6 +170,19 @@ internal static class TieBreakArgMax
         }
 
         var engine = AiDotNetEngine.Current;
+        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && values is not SparseTensor<T> && values.IsContiguous && !values.HasPendingGpuData)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                return StableOrderRowsDouble(values.AsSpan(), rows, cols, cols, descending);
+            }
+
+            if (typeof(T) == typeof(float))
+            {
+                return StableOrderRowsFloat(values.AsSpan(), rows, cols, cols, descending);
+            }
+        }
+
         var ops = MathHelper.GetNumericOperations<T>();
         var pairShape = new[] { rows, cols, cols };
 
@@ -219,6 +249,19 @@ internal static class TieBreakArgMax
             return new Tensor<int>(new[] { rows, k });
         }
 
+        if (AiDotNetEngine.Current.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && values is not SparseTensor<T> && values.IsContiguous && !values.HasPendingGpuData)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                return StableOrderRowsDouble(values.AsSpan(), rows, cols, k, descending: false);
+            }
+
+            if (typeof(T) == typeof(float))
+            {
+                return StableOrderRowsFloat(values.AsSpan(), rows, cols, k, descending: false);
+            }
+        }
+
         return AiDotNetEngine.Current.TensorNarrow(StableOrderRows(values, descending: false), 1, 0, k);
     }
 
@@ -240,6 +283,33 @@ internal static class TieBreakArgMax
         if (n == 0)
         {
             return new Tensor<int>(new[] { 0 });
+        }
+
+        if (AiDotNetEngine.Current.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && values is not SparseTensor<T> && values.IsContiguous && !values.HasPendingGpuData)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                var result = new Tensor<int>(new[] { n });
+                StableOrderSingleRowDouble(
+                    ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(values.AsSpan())),
+                    n,
+                    ref MemoryMarshal.GetReference(result.AsWritableSpan()),
+                    n,
+                    descending: true);
+                return result;
+            }
+
+            if (typeof(T) == typeof(float))
+            {
+                var result = new Tensor<int>(new[] { n });
+                StableOrderSingleRowFloat(
+                    ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(values.AsSpan())),
+                    n,
+                    ref MemoryMarshal.GetReference(result.AsWritableSpan()),
+                    n,
+                    descending: true);
+                return result;
+            }
         }
 
         return StableOrderRows(values.Reshape(1, n), descending: true).Reshape(n);
@@ -317,6 +387,30 @@ internal static class TieBreakArgMax
             return new int[0];
         }
 
+        if (typeof(T) == typeof(double))
+        {
+            var topDouble = new int[take];
+            StableOrderSingleRowDouble(
+                ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scores.AsSpan())),
+                scores.Length,
+                ref MemoryMarshal.GetReference(topDouble.AsSpan()),
+                take,
+                descending: true);
+            return topDouble;
+        }
+
+        if (typeof(T) == typeof(float))
+        {
+            var topFloat = new int[take];
+            StableOrderSingleRowFloat(
+                ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scores.AsSpan())),
+                scores.Length,
+                ref MemoryMarshal.GetReference(topFloat.AsSpan()),
+                take,
+                descending: true);
+            return topFloat;
+        }
+
         var order = StableDescendingOrder1D(new Tensor<T>(scores, new[] { scores.Length })).ToArray();
         var top = new int[take];
         Array.Copy(order, top, take);
@@ -334,6 +428,532 @@ internal static class TieBreakArgMax
             throw new ArgumentNullException(nameof(values));
         }
 
+        if (values.Length > 0 && AiDotNetEngine.Current.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && values is not SparseTensor<T> && values.IsContiguous && !values.HasPendingGpuData)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                return FirstMaxDouble(
+                    ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(values.AsSpan())),
+                    values.Length,
+                    scan);
+            }
+
+            if (typeof(T) == typeof(float))
+            {
+                return FirstMaxFloat(
+                    ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(values.AsSpan())),
+                    values.Length,
+                    scan);
+            }
+        }
+
         return FirstMaxIndexPerRow(values.Reshape(1, values.Length), scan).GetFlat(0);
+    }
+
+    private static int FirstMaxDouble(ref double row, int cols, ArgMaxScan scan)
+    {
+        if (scan == ArgMaxScan.GreaterThanFromMinValue)
+        {
+            double best = double.MinValue;
+            int bestIdx = 0;
+            for (int c = 0; c < cols; c++)
+            {
+                double v = Unsafe.Add(ref row, c);
+                if (v > best)
+                {
+                    best = v;
+                    bestIdx = c;
+                }
+            }
+
+            return bestIdx;
+        }
+
+        double first = row;
+        if (scan == ArgMaxScan.GreaterThanFromFirst)
+        {
+            if (double.IsNaN(first)) return 0;
+            double best = first;
+            int bestIdx = 0;
+            for (int c = 1; c < cols; c++)
+            {
+                double v = Unsafe.Add(ref row, c);
+                if (v > best)
+                {
+                    best = v;
+                    bestIdx = c;
+                }
+            }
+
+            return bestIdx;
+        }
+
+        double bestCmp = first;
+        bool bestIsNan = double.IsNaN(bestCmp);
+        int bestCmpIdx = 0;
+        for (int c = 1; c < cols; c++)
+        {
+            double v = Unsafe.Add(ref row, c);
+            if (bestIsNan)
+            {
+                if (!double.IsNaN(v))
+                {
+                    bestCmp = v;
+                    bestIsNan = false;
+                    bestCmpIdx = c;
+                }
+            }
+            else if (v > bestCmp)
+            {
+                bestCmp = v;
+                bestCmpIdx = c;
+            }
+        }
+
+        return bestCmpIdx;
+    }
+
+    private static int FirstMaxFloat(ref float row, int cols, ArgMaxScan scan)
+    {
+        if (scan == ArgMaxScan.GreaterThanFromMinValue)
+        {
+            float best = float.MinValue;
+            int bestIdx = 0;
+            for (int c = 0; c < cols; c++)
+            {
+                float v = Unsafe.Add(ref row, c);
+                if (v > best)
+                {
+                    best = v;
+                    bestIdx = c;
+                }
+            }
+
+            return bestIdx;
+        }
+
+        float first = row;
+        if (scan == ArgMaxScan.GreaterThanFromFirst)
+        {
+            if (float.IsNaN(first)) return 0;
+            float best = first;
+            int bestIdx = 0;
+            for (int c = 1; c < cols; c++)
+            {
+                float v = Unsafe.Add(ref row, c);
+                if (v > best)
+                {
+                    best = v;
+                    bestIdx = c;
+                }
+            }
+
+            return bestIdx;
+        }
+
+        float bestCmp = first;
+        bool bestIsNan = float.IsNaN(bestCmp);
+        int bestCmpIdx = 0;
+        for (int c = 1; c < cols; c++)
+        {
+            float v = Unsafe.Add(ref row, c);
+            if (bestIsNan)
+            {
+                if (!float.IsNaN(v))
+                {
+                    bestCmp = v;
+                    bestIsNan = false;
+                    bestCmpIdx = c;
+                }
+            }
+            else if (v > bestCmp)
+            {
+                bestCmp = v;
+                bestCmpIdx = c;
+            }
+        }
+
+        return bestCmpIdx;
+    }
+
+    private static Tensor<int> FirstMaxIndexPerRowDouble<T>(ReadOnlySpan<T> scores, int rows, int cols, ArgMaxScan scan)
+    {
+        var result = new Tensor<int>(new[] { rows });
+        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scores));
+        ref int dst = ref MemoryMarshal.GetReference(result.AsWritableSpan());
+        for (int r = 0; r < rows; r++)
+        {
+            Unsafe.Add(ref dst, r) = FirstMaxDouble(ref Unsafe.Add(ref src, r * cols), cols, scan);
+        }
+
+        return result;
+    }
+
+    private static Tensor<int> FirstMaxIndexPerRowFloat<T>(ReadOnlySpan<T> scores, int rows, int cols, ArgMaxScan scan)
+    {
+        var result = new Tensor<int>(new[] { rows });
+        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scores));
+        ref int dst = ref MemoryMarshal.GetReference(result.AsWritableSpan());
+        for (int r = 0; r < rows; r++)
+        {
+            Unsafe.Add(ref dst, r) = FirstMaxFloat(ref Unsafe.Add(ref src, r * cols), cols, scan);
+        }
+
+        return result;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool ComesBeforeOrEqualDouble(double a, double b, bool descending)
+        => descending ? (double.IsNaN(b) || a >= b) : (double.IsNaN(a) || a <= b);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool ComesBeforeOrEqualFloat(float a, float b, bool descending)
+        => descending ? (float.IsNaN(b) || a >= b) : (float.IsNaN(a) || a <= b);
+
+    private static void InsertionSortDouble(ref double row, ref int idx, int left, int right, bool descending)
+    {
+        for (int i = left + 1; i < right; i++)
+        {
+            int keyIdx = Unsafe.Add(ref idx, i);
+            double keyVal = Unsafe.Add(ref row, keyIdx);
+            int j = i - 1;
+            while (j >= left)
+            {
+                int prevIdx = Unsafe.Add(ref idx, j);
+                if (ComesBeforeOrEqualDouble(Unsafe.Add(ref row, prevIdx), keyVal, descending))
+                {
+                    break;
+                }
+
+                Unsafe.Add(ref idx, j + 1) = prevIdx;
+                j--;
+            }
+
+            Unsafe.Add(ref idx, j + 1) = keyIdx;
+        }
+    }
+
+    private static void InsertionSortFloat(ref float row, ref int idx, int left, int right, bool descending)
+    {
+        for (int i = left + 1; i < right; i++)
+        {
+            int keyIdx = Unsafe.Add(ref idx, i);
+            float keyVal = Unsafe.Add(ref row, keyIdx);
+            int j = i - 1;
+            while (j >= left)
+            {
+                int prevIdx = Unsafe.Add(ref idx, j);
+                if (ComesBeforeOrEqualFloat(Unsafe.Add(ref row, prevIdx), keyVal, descending))
+                {
+                    break;
+                }
+
+                Unsafe.Add(ref idx, j + 1) = prevIdx;
+                j--;
+            }
+
+            Unsafe.Add(ref idx, j + 1) = keyIdx;
+        }
+    }
+
+    private static void StableSortIndicesDouble(ref double row, int[] idx, int[] tmp, int n, bool descending)
+    {
+        const int run = 16;
+        ref int idxRef = ref idx[0];
+        for (int i = 0; i < n; i += run)
+        {
+            InsertionSortDouble(ref row, ref idxRef, i, Math.Min(i + run, n), descending);
+        }
+
+        if (n <= run) return;
+
+        int[] srcArr = idx;
+        int[] dstArr = tmp;
+        for (int width = run; width < n; width <<= 1)
+        {
+            ref int sRef = ref srcArr[0];
+            ref int dRef = ref dstArr[0];
+            int step = width << 1;
+            for (int left = 0; left < n; left += step)
+            {
+                int mid = Math.Min(left + width, n);
+                int right = Math.Min(left + step, n);
+                int i = left;
+                int j = mid;
+                int k = left;
+                while (i < mid && j < right)
+                {
+                    int li = Unsafe.Add(ref sRef, i);
+                    int rj = Unsafe.Add(ref sRef, j);
+                    if (ComesBeforeOrEqualDouble(Unsafe.Add(ref row, li), Unsafe.Add(ref row, rj), descending))
+                    {
+                        Unsafe.Add(ref dRef, k++) = li;
+                        i++;
+                    }
+                    else
+                    {
+                        Unsafe.Add(ref dRef, k++) = rj;
+                        j++;
+                    }
+                }
+
+                while (i < mid) Unsafe.Add(ref dRef, k++) = Unsafe.Add(ref sRef, i++);
+                while (j < right) Unsafe.Add(ref dRef, k++) = Unsafe.Add(ref sRef, j++);
+            }
+
+            int[] swap = srcArr;
+            srcArr = dstArr;
+            dstArr = swap;
+        }
+
+        if (!ReferenceEquals(srcArr, idx))
+        {
+            Array.Copy(srcArr, 0, idx, 0, n);
+        }
+    }
+
+    private static void StableSortIndicesFloat(ref float row, int[] idx, int[] tmp, int n, bool descending)
+    {
+        const int run = 16;
+        ref int idxRef = ref idx[0];
+        for (int i = 0; i < n; i += run)
+        {
+            InsertionSortFloat(ref row, ref idxRef, i, Math.Min(i + run, n), descending);
+        }
+
+        if (n <= run) return;
+
+        int[] srcArr = idx;
+        int[] dstArr = tmp;
+        for (int width = run; width < n; width <<= 1)
+        {
+            ref int sRef = ref srcArr[0];
+            ref int dRef = ref dstArr[0];
+            int step = width << 1;
+            for (int left = 0; left < n; left += step)
+            {
+                int mid = Math.Min(left + width, n);
+                int right = Math.Min(left + step, n);
+                int i = left;
+                int j = mid;
+                int k = left;
+                while (i < mid && j < right)
+                {
+                    int li = Unsafe.Add(ref sRef, i);
+                    int rj = Unsafe.Add(ref sRef, j);
+                    if (ComesBeforeOrEqualFloat(Unsafe.Add(ref row, li), Unsafe.Add(ref row, rj), descending))
+                    {
+                        Unsafe.Add(ref dRef, k++) = li;
+                        i++;
+                    }
+                    else
+                    {
+                        Unsafe.Add(ref dRef, k++) = rj;
+                        j++;
+                    }
+                }
+
+                while (i < mid) Unsafe.Add(ref dRef, k++) = Unsafe.Add(ref sRef, i++);
+                while (j < right) Unsafe.Add(ref dRef, k++) = Unsafe.Add(ref sRef, j++);
+            }
+
+            int[] swap = srcArr;
+            srcArr = dstArr;
+            dstArr = swap;
+        }
+
+        if (!ReferenceEquals(srcArr, idx))
+        {
+            Array.Copy(srcArr, 0, idx, 0, n);
+        }
+    }
+
+    private static void StableSelectSmallKDouble(ref double row, int cols, ref int dst, int k, bool descending)
+    {
+        for (int i = 0; i < k; i++)
+        {
+            Unsafe.Add(ref dst, i) = i;
+        }
+
+        InsertionSortDouble(ref row, ref dst, 0, k, descending);
+        double boundary = Unsafe.Add(ref row, Unsafe.Add(ref dst, k - 1));
+        for (int c = k; c < cols; c++)
+        {
+            double v = Unsafe.Add(ref row, c);
+            // c > every index in dst, so strictly better is required to displace boundary
+            if (ComesBeforeOrEqualDouble(boundary, v, descending))
+            {
+                continue;
+            }
+
+            int j = k - 2;
+            while (j >= 0)
+            {
+                int prevIdx = Unsafe.Add(ref dst, j);
+                if (ComesBeforeOrEqualDouble(Unsafe.Add(ref row, prevIdx), v, descending))
+                {
+                    break;
+                }
+
+                Unsafe.Add(ref dst, j + 1) = prevIdx;
+                j--;
+            }
+
+            Unsafe.Add(ref dst, j + 1) = c;
+            boundary = Unsafe.Add(ref row, Unsafe.Add(ref dst, k - 1));
+        }
+    }
+
+    private static void StableSelectSmallKFloat(ref float row, int cols, ref int dst, int k, bool descending)
+    {
+        for (int i = 0; i < k; i++)
+        {
+            Unsafe.Add(ref dst, i) = i;
+        }
+
+        InsertionSortFloat(ref row, ref dst, 0, k, descending);
+        float boundary = Unsafe.Add(ref row, Unsafe.Add(ref dst, k - 1));
+        for (int c = k; c < cols; c++)
+        {
+            float v = Unsafe.Add(ref row, c);
+            if (ComesBeforeOrEqualFloat(boundary, v, descending))
+            {
+                continue;
+            }
+
+            int j = k - 2;
+            while (j >= 0)
+            {
+                int prevIdx = Unsafe.Add(ref dst, j);
+                if (ComesBeforeOrEqualFloat(Unsafe.Add(ref row, prevIdx), v, descending))
+                {
+                    break;
+                }
+
+                Unsafe.Add(ref dst, j + 1) = prevIdx;
+                j--;
+            }
+
+            Unsafe.Add(ref dst, j + 1) = c;
+            boundary = Unsafe.Add(ref row, Unsafe.Add(ref dst, k - 1));
+        }
+    }
+
+    private static void StableOrderSingleRowDouble(ref double row, int cols, ref int dst, int take, bool descending)
+    {
+        if (take <= 32 && take * 2 < cols)
+        {
+            StableSelectSmallKDouble(ref row, cols, ref dst, take, descending);
+            return;
+        }
+
+        int[] idx = ArrayPool<int>.Shared.Rent(cols);
+        int[] tmp = ArrayPool<int>.Shared.Rent(cols);
+        try
+        {
+            for (int c = 0; c < cols; c++) idx[c] = c;
+            StableSortIndicesDouble(ref row, idx, tmp, cols, descending);
+            for (int i = 0; i < take; i++) Unsafe.Add(ref dst, i) = idx[i];
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(idx);
+            ArrayPool<int>.Shared.Return(tmp);
+        }
+    }
+
+    private static void StableOrderSingleRowFloat(ref float row, int cols, ref int dst, int take, bool descending)
+    {
+        if (take <= 32 && take * 2 < cols)
+        {
+            StableSelectSmallKFloat(ref row, cols, ref dst, take, descending);
+            return;
+        }
+
+        int[] idx = ArrayPool<int>.Shared.Rent(cols);
+        int[] tmp = ArrayPool<int>.Shared.Rent(cols);
+        try
+        {
+            for (int c = 0; c < cols; c++) idx[c] = c;
+            StableSortIndicesFloat(ref row, idx, tmp, cols, descending);
+            for (int i = 0; i < take; i++) Unsafe.Add(ref dst, i) = idx[i];
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(idx);
+            ArrayPool<int>.Shared.Return(tmp);
+        }
+    }
+
+    private static Tensor<int> StableOrderRowsDouble<T>(ReadOnlySpan<T> values, int rows, int cols, int take, bool descending)
+    {
+        var result = new Tensor<int>(new[] { rows, take });
+        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(values));
+        ref int dst = ref MemoryMarshal.GetReference(result.AsWritableSpan());
+        if (take <= 32 && take * 2 < cols)
+        {
+            for (int r = 0; r < rows; r++)
+            {
+                StableSelectSmallKDouble(ref Unsafe.Add(ref src, r * cols), cols, ref Unsafe.Add(ref dst, r * take), take, descending);
+            }
+
+            return result;
+        }
+
+        int[] idx = ArrayPool<int>.Shared.Rent(cols);
+        int[] tmp = ArrayPool<int>.Shared.Rent(cols);
+        try
+        {
+            for (int r = 0; r < rows; r++)
+            {
+                for (int c = 0; c < cols; c++) idx[c] = c;
+                StableSortIndicesDouble(ref Unsafe.Add(ref src, r * cols), idx, tmp, cols, descending);
+                ref int rowDst = ref Unsafe.Add(ref dst, r * take);
+                for (int i = 0; i < take; i++) Unsafe.Add(ref rowDst, i) = idx[i];
+            }
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(idx);
+            ArrayPool<int>.Shared.Return(tmp);
+        }
+
+        return result;
+    }
+
+    private static Tensor<int> StableOrderRowsFloat<T>(ReadOnlySpan<T> values, int rows, int cols, int take, bool descending)
+    {
+        var result = new Tensor<int>(new[] { rows, take });
+        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(values));
+        ref int dst = ref MemoryMarshal.GetReference(result.AsWritableSpan());
+        if (take <= 32 && take * 2 < cols)
+        {
+            for (int r = 0; r < rows; r++)
+            {
+                StableSelectSmallKFloat(ref Unsafe.Add(ref src, r * cols), cols, ref Unsafe.Add(ref dst, r * take), take, descending);
+            }
+
+            return result;
+        }
+
+        int[] idx = ArrayPool<int>.Shared.Rent(cols);
+        int[] tmp = ArrayPool<int>.Shared.Rent(cols);
+        try
+        {
+            for (int r = 0; r < rows; r++)
+            {
+                for (int c = 0; c < cols; c++) idx[c] = c;
+                StableSortIndicesFloat(ref Unsafe.Add(ref src, r * cols), idx, tmp, cols, descending);
+                ref int rowDst = ref Unsafe.Add(ref dst, r * take);
+                for (int i = 0; i < take; i++) Unsafe.Add(ref rowDst, i) = idx[i];
+            }
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(idx);
+            ArrayPool<int>.Shared.Return(tmp);
+        }
+
+        return result;
     }
 }

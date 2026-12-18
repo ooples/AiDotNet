@@ -84,7 +84,13 @@ public abstract class AugmentationBase<T, TData> : IAugmentation<T, TData>
     /// <returns>The augmented data (or original if not applied).</returns>
     public TData Apply(TData data, AugmentationContext<T>? context = null)
     {
-        context = context ?? new AugmentationContext<T>();
+        // Fast path: avoid allocating a default AugmentationContext when disabled and no listener is attached.
+        if (!IsEnabled && OnAugmentationApplied is null)
+        {
+            return data;
+        }
+
+        context ??= new AugmentationContext<T>();
 
         // Check if enabled
         if (!IsEnabled)
@@ -188,7 +194,12 @@ public abstract class SpatialAugmentationBase<T, TData> : AugmentationBase<T, TD
     /// <returns>The augmented sample with transformed targets.</returns>
     public AugmentedSample<T, TData> ApplyWithTargets(AugmentedSample<T, TData> sample, AugmentationContext<T>? context = null)
     {
-        context = context ?? new AugmentationContext<T>();
+        if (!IsEnabled)
+        {
+            return sample;
+        }
+
+        context ??= new AugmentationContext<T>();
 
         // Check if should apply
         if (!IsEnabled || (IsTrainingOnly && !context.IsTraining) || !context.ShouldApply(Probability))
@@ -211,8 +222,24 @@ public abstract class SpatialAugmentationBase<T, TData> : AugmentationBase<T, TD
                 result.BoundingBoxes[i] = TransformBoundingBox(result.BoundingBoxes[i], transformParams.parameters, context);
             }
 
-            // Remove invalid boxes
-            result.BoundingBoxes = result.BoundingBoxes.Where(b => b.IsValid()).ToList();
+            // Remove invalid boxes in place to avoid LINQ enumerator and list reallocations when all boxes remain valid.
+            var boxes = result.BoundingBoxes;
+            int write = 0;
+            for (int i = 0; i < boxes.Count; i++)
+            {
+                if (boxes[i].IsValid())
+                {
+                    if (write != i)
+                    {
+                        boxes[write] = boxes[i];
+                    }
+                    write++;
+                }
+            }
+            if (write < boxes.Count)
+            {
+                boxes.RemoveRange(write, boxes.Count - write);
+            }
         }
 
         // Transform keypoints
