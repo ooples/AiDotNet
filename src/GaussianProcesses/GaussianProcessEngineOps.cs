@@ -1,3 +1,10 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
+using AiDotNet.Tensors.LinearAlgebra;
+
 namespace AiDotNet.GaussianProcesses;
 
 /// <summary>
@@ -5,11 +12,49 @@ namespace AiDotNet.GaussianProcesses;
 /// </summary>
 internal static class GaussianProcessEngineOps
 {
+    private static bool IsDirectCpu<T>()
+        => AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null;
+
+    private static bool IsDirectTensor<T>(Tensor<T> tensor)
+        => tensor is not SparseTensor<T> && tensor.IsContiguous && !tensor.HasPendingGpuData;
+
     /// <summary>
     /// Returns <paramref name="matrix"/> + <paramref name="value"/> * I as a new matrix.
     /// </summary>
     internal static Matrix<T> AddToDiagonal<T>(Matrix<T> matrix, T value)
     {
+        if (IsDirectCpu<T>() && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int rows = matrix.Rows;
+            int cols = matrix.Columns;
+            var result = new Matrix<T>(rows, cols);
+            if (rows == 0 || cols == 0)
+                return result;
+
+            var dstSpan = result.AsWritableSpan();
+            matrix.AsSpan().CopyTo(dstSpan);
+            int diag = Math.Min(rows, cols);
+            int stride = cols + 1;
+            if (typeof(T) == typeof(double))
+            {
+                double v = Unsafe.As<T, double>(ref value);
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstSpan));
+                for (int i = 0; i < diag; i++)
+                    Unsafe.Add(ref dst, i * stride) += v;
+            }
+            else
+            {
+                float v = Unsafe.As<T, float>(ref value);
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstSpan));
+                for (int i = 0; i < diag; i++)
+                    Unsafe.Add(ref dst, i * stride) += v;
+            }
+
+            return result;
+        }
+
         var engine = AiDotNetEngine.Current;
         var identity = engine.TensorEye<T>(matrix.Rows);
         if (matrix.Columns != matrix.Rows)
@@ -26,6 +71,36 @@ internal static class GaussianProcessEngineOps
     /// </summary>
     internal static Matrix<T> AddToDiagonal<T>(Matrix<T> matrix, Vector<T> diagonal)
     {
+        int rows = matrix.Rows;
+        int cols = matrix.Columns;
+        if (IsDirectCpu<T>() && rows == cols && diagonal.Length == rows
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            var result = new Matrix<T>(rows, cols);
+            if (rows == 0)
+                return result;
+
+            var dstSpan = result.AsWritableSpan();
+            matrix.AsSpan().CopyTo(dstSpan);
+            int stride = cols + 1;
+            if (typeof(T) == typeof(double))
+            {
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstSpan));
+                ref double d = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(diagonal.AsSpan()));
+                for (int i = 0; i < rows; i++)
+                    Unsafe.Add(ref dst, i * stride) += Unsafe.Add(ref d, i);
+            }
+            else
+            {
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstSpan));
+                ref float d = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(diagonal.AsSpan()));
+                for (int i = 0; i < rows; i++)
+                    Unsafe.Add(ref dst, i * stride) += Unsafe.Add(ref d, i);
+            }
+
+            return result;
+        }
+
         var engine = AiDotNetEngine.Current;
         return engine.TensorAdd(Tensor<T>.FromMatrix(matrix), engine.TensorDiag(Tensor<T>.FromVector(diagonal))).ToMatrix();
     }
@@ -35,6 +110,33 @@ internal static class GaussianProcessEngineOps
     /// </summary>
     internal static void AddToDiagonalInPlace<T>(Matrix<T> matrix, T value)
     {
+        if (IsDirectCpu<T>() && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int rows = matrix.Rows;
+            int cols = matrix.Columns;
+            int diag = Math.Min(rows, cols);
+            if (diag == 0)
+                return;
+
+            int stride = cols + 1;
+            if (typeof(T) == typeof(double))
+            {
+                double v = Unsafe.As<T, double>(ref value);
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(matrix.AsWritableSpan()));
+                for (int i = 0; i < diag; i++)
+                    Unsafe.Add(ref dst, i * stride) += v;
+            }
+            else
+            {
+                float v = Unsafe.As<T, float>(ref value);
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(matrix.AsWritableSpan()));
+                for (int i = 0; i < diag; i++)
+                    Unsafe.Add(ref dst, i * stride) += v;
+            }
+
+            return;
+        }
+
         var updated = AddToDiagonal(matrix, value);
         updated.AsSpan().CopyTo(matrix.AsWritableSpan());
     }
@@ -44,6 +146,33 @@ internal static class GaussianProcessEngineOps
     /// </summary>
     internal static void AddToDiagonalInPlace<T>(Matrix<T> matrix, Vector<T> diagonal)
     {
+        int rows = matrix.Rows;
+        int cols = matrix.Columns;
+        if (IsDirectCpu<T>() && rows == cols && diagonal.Length == rows
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            if (rows == 0)
+                return;
+
+            int stride = cols + 1;
+            if (typeof(T) == typeof(double))
+            {
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(matrix.AsWritableSpan()));
+                ref double d = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(diagonal.AsSpan()));
+                for (int i = 0; i < rows; i++)
+                    Unsafe.Add(ref dst, i * stride) += Unsafe.Add(ref d, i);
+            }
+            else
+            {
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(matrix.AsWritableSpan()));
+                ref float d = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(diagonal.AsSpan()));
+                for (int i = 0; i < rows; i++)
+                    Unsafe.Add(ref dst, i * stride) += Unsafe.Add(ref d, i);
+            }
+
+            return;
+        }
+
         var updated = AddToDiagonal(matrix, diagonal);
         updated.AsSpan().CopyTo(matrix.AsWritableSpan());
     }
@@ -53,7 +182,52 @@ internal static class GaussianProcessEngineOps
     /// </summary>
     internal static Vector<T> Diagonal<T>(Matrix<T> matrix)
     {
+        if (IsDirectCpu<T>())
+        {
+            int diag = Math.Min(matrix.Rows, matrix.Columns);
+            var result = new Vector<T>(diag);
+            if (diag == 0)
+                return result;
+
+            int stride = matrix.Columns + 1;
+            ref T src = ref MemoryMarshal.GetReference(matrix.AsSpan());
+            ref T dst = ref MemoryMarshal.GetReference(result.AsWritableSpan());
+            for (int i = 0; i < diag; i++)
+                Unsafe.Add(ref dst, i) = Unsafe.Add(ref src, i * stride);
+            return result;
+        }
+
         return AiDotNetEngine.Current.TensorDiagonal(Tensor<T>.FromMatrix(matrix)).ToVector();
+    }
+
+    private static bool AllFiniteSpan<T>(ReadOnlySpan<T> span)
+    {
+        int n = span.Length;
+        if (n == 0)
+            return true;
+
+        if (typeof(T) == typeof(double))
+        {
+            ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(span));
+            for (int i = 0; i < n; i++)
+            {
+                double v = Unsafe.Add(ref src, i);
+                if (double.IsNaN(v) || double.IsInfinity(v))
+                    return false;
+            }
+
+            return true;
+        }
+
+        ref float fsrc = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(span));
+        for (int i = 0; i < n; i++)
+        {
+            float v = Unsafe.Add(ref fsrc, i);
+            if (float.IsNaN(v) || float.IsInfinity(v))
+                return false;
+        }
+
+        return true;
     }
 
     /// <summary>
@@ -64,6 +238,12 @@ internal static class GaussianProcessEngineOps
         if (values.Length == 0)
             return true;
 
+        if (IsDirectCpu<T>() && IsDirectTensor(values)
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return AllFiniteSpan(values.AsSpan());
+        }
+
         var engine = AiDotNetEngine.Current;
         return engine.TensorMinValue(engine.TensorIsFinite(values)) != AiDotNet.Tensors.Bit.False;
     }
@@ -71,12 +251,30 @@ internal static class GaussianProcessEngineOps
     /// <summary>
     /// True when every element is finite (no NaN and no infinity). An empty vector is finite.
     /// </summary>
-    internal static bool AllFinite<T>(Vector<T> values) => AllFinite(Tensor<T>.FromVector(values));
+    internal static bool AllFinite<T>(Vector<T> values)
+    {
+        if (values.Length == 0)
+            return true;
+
+        if (IsDirectCpu<T>() && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+            return AllFiniteSpan(values.AsSpan());
+
+        return AllFinite(Tensor<T>.FromVector(values));
+    }
 
     /// <summary>
     /// True when every element is finite (no NaN and no infinity). An empty matrix is finite.
     /// </summary>
-    internal static bool AllFinite<T>(Matrix<T> values) => AllFinite(Tensor<T>.FromMatrix(values));
+    internal static bool AllFinite<T>(Matrix<T> values)
+    {
+        if (values.Rows == 0 || values.Columns == 0)
+            return true;
+
+        if (IsDirectCpu<T>() && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+            return AllFiniteSpan(values.AsSpan());
+
+        return AllFinite(Tensor<T>.FromMatrix(values));
+    }
 
     /// <summary>
     /// Adds the smallest jitter from 1e-6, 1e-5, ..., 1e-1 to the diagonal of <paramref name="K"/> (in place) for
@@ -149,6 +347,36 @@ internal static class GaussianProcessEngineOps
     /// </summary>
     internal static Matrix<T> SelectRows<T>(Matrix<T> matrix, int[] rows)
     {
+        if (IsDirectCpu<T>())
+        {
+            int cols = matrix.Columns;
+            int outRows = rows.Length;
+            int srcRows = matrix.Rows;
+            bool valid = true;
+            for (int i = 0; i < outRows; i++)
+            {
+                if ((uint)rows[i] >= (uint)srcRows)
+                {
+                    valid = false;
+                    break;
+                }
+            }
+
+            if (valid)
+            {
+                var result = new Matrix<T>(outRows, cols);
+                if (outRows > 0 && cols > 0)
+                {
+                    var srcSpan = matrix.AsSpan();
+                    var dstSpan = result.AsWritableSpan();
+                    for (int i = 0; i < outRows; i++)
+                        srcSpan.Slice(rows[i] * cols, cols).CopyTo(dstSpan.Slice(i * cols, cols));
+                }
+
+                return result;
+            }
+        }
+
         var index = new Tensor<int>(rows, new[] { rows.Length });
         return AiDotNetEngine.Current.TensorIndexSelect(Tensor<T>.FromMatrix(matrix), index, 0).ToMatrix();
     }
@@ -158,6 +386,35 @@ internal static class GaussianProcessEngineOps
     /// </summary>
     internal static Vector<T> Select<T>(Vector<T> vector, int[] indices)
     {
+        if (IsDirectCpu<T>())
+        {
+            int outLen = indices.Length;
+            int srcLen = vector.Length;
+            bool valid = true;
+            for (int i = 0; i < outLen; i++)
+            {
+                if ((uint)indices[i] >= (uint)srcLen)
+                {
+                    valid = false;
+                    break;
+                }
+            }
+
+            if (valid)
+            {
+                var result = new Vector<T>(outLen);
+                if (outLen > 0)
+                {
+                    ref T src = ref MemoryMarshal.GetReference(vector.AsSpan());
+                    ref T dst = ref MemoryMarshal.GetReference(result.AsWritableSpan());
+                    for (int i = 0; i < outLen; i++)
+                        Unsafe.Add(ref dst, i) = Unsafe.Add(ref src, indices[i]);
+                }
+
+                return result;
+            }
+        }
+
         var index = new Tensor<int>(indices, new[] { indices.Length });
         return AiDotNetEngine.Current.TensorIndexSelect(Tensor<T>.FromVector(vector), index, 0).ToVector();
     }

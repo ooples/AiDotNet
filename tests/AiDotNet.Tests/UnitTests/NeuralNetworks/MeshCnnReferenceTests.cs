@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using AiDotNet.ActivationFunctions;
+using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
@@ -169,7 +170,7 @@ public class MeshCnnReferenceTests
 
     private static MeshEdgeConvLayer<double> CreateReferenceConv()
     {
-        var conv = new MeshEdgeConvLayer<double>(Channels, 2, 4, new IdentityActivation<double>());
+        var conv = new MeshEdgeConvLayer<double>(Channels, 2, 4, (IActivationFunction<double>)new IdentityActivation<double>());
         conv.SetParameters(new Vector<double>(ConvWeights.Concat(ConvBias).ToArray()));
         return conv;
     }
