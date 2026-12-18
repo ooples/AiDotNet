@@ -1,6 +1,13 @@
-﻿using AiDotNet.Attributes;
+﻿using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Engines.Gpu;
+using AiDotNet.Tensors.Helpers;
 using AiDotNet.Helpers;
 
 namespace AiDotNet.LossFunctions;
@@ -56,6 +63,11 @@ public class PoissonLoss<T> : LossFunctionBase<T>
     {
         ValidateVectorLengths(predicted, actual);
 
+        if (predicted.Length > 0 && CanUseDirectCpu())
+        {
+            return ComputeMeanDirectCpu(predicted.AsSpan(), actual.AsSpan(), NumericalStabilityHelper.SmallEpsilon, additiveEps: false);
+        }
+
         // Poisson loss: predicted - actual * log(predicted)
         // (Omitting log(actual!) as it's constant wrt predictions)
         var p = predicted.AsTensor();
@@ -99,6 +111,23 @@ public class PoissonLoss<T> : LossFunctionBase<T>
     /// <inheritdoc />
     public override Tensor<T> ComputeTapeLoss(Tensor<T> predicted, Tensor<T> target)
     {
+        if (CanUseDirectCpu()
+            && predicted.Length > 0
+            && predicted.Length == target.Length
+            && predicted is not SparseTensor<T>
+            && target is not SparseTensor<T>
+            && predicted.IsContiguous
+            && target.IsContiguous
+            && !predicted.HasPendingGpuData
+            && !target.HasPendingGpuData
+            && predicted._shape.AsSpan().SequenceEqual(target._shape.AsSpan()))
+        {
+            T val = ComputeMeanDirectCpu(predicted.AsSpan(), target.AsSpan(), 1e-7, additiveEps: true);
+            var scalar = TensorAllocator.Rent<T>(Array.Empty<int>());
+            MemoryMarshal.GetReference(scalar.AsWritableSpan()) = val;
+            return scalar;
+        }
+
         // Poisson = mean(predicted - target * log(predicted))
         var safePred = Engine.TensorAddScalar(predicted, NumOps.FromDouble(1e-7));
         var logPred = Engine.TensorLog(safePred);
@@ -106,5 +135,48 @@ public class PoissonLoss<T> : LossFunctionBase<T>
         var result = Engine.TensorSubtract(predicted, targetLogPred);
         var allAxes = Enumerable.Range(0, result.Shape.Length).ToArray();
         return Engine.ReduceMean(result, allAxes, keepDims: false);
+    }
+
+    private bool CanUseDirectCpu()
+    {
+        return Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
+    }
+
+    private static T ComputeMeanDirectCpu(ReadOnlySpan<T> pSpan, ReadOnlySpan<T> ySpan, double eps, bool additiveEps)
+    {
+        int n = pSpan.Length;
+        double sum = 0.0;
+        if (typeof(T) == typeof(double))
+        {
+            ref double pRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(pSpan));
+            ref double yRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(ySpan));
+            for (int i = 0; i < n; i++)
+            {
+                double p = Unsafe.Add(ref pRef, i);
+                double pSafe = additiveEps ? p + eps : (p < eps ? eps : p);
+                sum += p - Unsafe.Add(ref yRef, i) * Math.Log(pSafe);
+            }
+
+            double res = sum / n;
+            return Unsafe.As<double, T>(ref res);
+        }
+        else
+        {
+            float epsF = (float)eps;
+            ref float pRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(pSpan));
+            ref float yRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(ySpan));
+            for (int i = 0; i < n; i++)
+            {
+                float p = Unsafe.Add(ref pRef, i);
+                double pSafe = additiveEps ? (double)(p + epsF) : (double)(p < epsF ? epsF : p);
+                sum += p - Unsafe.Add(ref yRef, i) * Math.Log(pSafe);
+            }
+
+            float res = (float)(sum / n);
+            return Unsafe.As<float, T>(ref res);
+        }
     }
 }
