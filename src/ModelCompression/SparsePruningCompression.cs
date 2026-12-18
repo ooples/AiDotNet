@@ -136,11 +136,12 @@ public class SparsePruningCompression<T> : ModelCompressionBase<T>
         // Collect the kept values with their indices
         var nonZeroValues = new List<T>();
         var nonZeroIndices = new List<int>();
+        var weightValues = weights.AsSpan();
         for (int i = 0; i < keep.Length; i++)
         {
             if (keep[i])
             {
-                nonZeroValues.Add(weights[i]);
+                nonZeroValues.Add(weightValues[i]);
                 nonZeroIndices.Add(i);
             }
         }
@@ -178,18 +179,16 @@ public class SparsePruningCompression<T> : ModelCompressionBase<T>
         var denseArray = new T[sparseMetadata.OriginalLength];
 
         // Initialize with zeros
-        for (int i = 0; i < denseArray.Length; i++)
-        {
-            denseArray[i] = NumOps.Zero;
-        }
+        denseArray.AsSpan().Fill(NumOps.Zero);
 
         // Fill in non-zero values
-        for (int i = 0; i < sparseMetadata.NonZeroIndices.Length && i < compressedWeights.Length; i++)
+        var kept = compressedWeights.AsSpan();
+        for (int i = 0; i < sparseMetadata.NonZeroIndices.Length && i < kept.Length; i++)
         {
             int idx = sparseMetadata.NonZeroIndices[i];
             if (idx >= 0 && idx < denseArray.Length)
             {
-                denseArray[idx] = compressedWeights[i];
+                denseArray[idx] = kept[i];
             }
         }
 

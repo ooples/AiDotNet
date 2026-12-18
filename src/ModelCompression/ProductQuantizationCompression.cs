@@ -147,10 +147,7 @@ public class ProductQuantizationCompression<T> : ModelCompressionBase<T>
             var paddedWeights = new T[paddedLength];
             Array.Copy(weights.ToArray(), paddedWeights, weights.Length);
             // Pad with zeros
-            for (int i = weights.Length; i < paddedLength; i++)
-            {
-                paddedWeights[i] = NumOps.Zero;
-            }
+            paddedWeights.AsSpan(weights.Length).Fill(NumOps.Zero);
             weights = new Vector<T>(paddedWeights);
             subvectorDim = paddedLength / _numSubvectors;
         }
@@ -162,12 +159,8 @@ public class ProductQuantizationCompression<T> : ModelCompressionBase<T>
         for (int m = 0; m < _numSubvectors; m++)
         {
             // Extract subvector
-            var subvector = new T[subvectorDim];
             int startIdx = m * subvectorDim;
-            for (int i = 0; i < subvectorDim; i++)
-            {
-                subvector[i] = weights[startIdx + i];
-            }
+            var subvector = weights.AsSpan().Slice(startIdx, subvectorDim).ToArray();
 
             // Create codebook using K-means on this subvector's values
             var (codebook, code) = CreateCodebookForSubvector(subvector);
@@ -184,11 +177,13 @@ public class ProductQuantizationCompression<T> : ModelCompressionBase<T>
             originalLength: originalLength);
 
         // Convert codes to Vector<T>
-        var compressedArray = new T[allCodes.Count];
+        var codeValues = new double[allCodes.Count];
         for (int i = 0; i < allCodes.Count; i++)
         {
-            compressedArray[i] = NumOps.FromDouble(allCodes[i]);
+            codeValues[i] = allCodes[i];
         }
+
+        var compressedArray = ConversionsHelper.FromDoubles<T>(codeValues);
 
         return (new Vector<T>(compressedArray), metadata);
     }
@@ -213,9 +208,10 @@ public class ProductQuantizationCompression<T> : ModelCompressionBase<T>
 
         var decompressedArray = new T[pqMetadata.OriginalLength];
 
-        for (int m = 0; m < pqMetadata.NumSubvectors && m < compressedWeights.Length; m++)
+        var codes = ConversionsHelper.ToDoubles<T>(compressedWeights.AsSpan());
+        for (int m = 0; m < pqMetadata.NumSubvectors && m < codes.Length; m++)
         {
-            int code = (int)NumOps.ToDouble(compressedWeights[m]);
+            int code = (int)codes[m];
             var codebook = pqMetadata.Codebooks[m];
 
             // Reconstruct subvector from codebook
@@ -279,11 +275,7 @@ public class ProductQuantizationCompression<T> : ModelCompressionBase<T>
         var codebook = new T[_numCentroids * subvectorDim];
 
         // Convert subvector to double array
-        var subvectorValues = new double[subvectorDim];
-        for (int d = 0; d < subvectorDim; d++)
-        {
-            subvectorValues[d] = NumOps.ToDouble(subvector[d]);
-        }
+        var subvectorValues = ConversionsHelper.ToDoubles<T>(subvector);
 
         // Initialize centroids - for a single subvector, use K-means++ style initialization
         // The centroids array stores all centroid vectors: centroids[c * dim + d]
@@ -306,13 +298,7 @@ public class ProductQuantizationCompression<T> : ModelCompressionBase<T>
         // In a full implementation with training data, K-means would iterate here
 
         // Build codebook - store centroid vectors
-        for (int c = 0; c < _numCentroids; c++)
-        {
-            for (int d = 0; d < subvectorDim; d++)
-            {
-                codebook[c * subvectorDim + d] = NumOps.FromDouble(centroids[c * subvectorDim + d]);
-            }
-        }
+        ConversionsHelper.FromDoubles<T>(centroids, codebook);
 
         // Find the best code for this subvector using squared Euclidean distance
         double minError = double.MaxValue;

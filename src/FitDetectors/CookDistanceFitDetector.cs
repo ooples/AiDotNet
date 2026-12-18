@@ -130,9 +130,23 @@ public class CookDistanceFitDetector<T, TInput, TOutput> : FitDetectorBase<T, TI
     /// </list>
     /// </para>
     /// </remarks>
+    // How many distances exceed the threshold. The threshold goes through T first, so the double
+    // comparison matches the comparison in T.
+    private int CountAbove(Vector<T> distances, double threshold)
+    {
+        double limit = NumOps.ToDouble(NumOps.FromDouble(threshold));
+        int count = 0;
+        foreach (double d in ConversionsHelper.ToDoubles<T>(distances.AsSpan()))
+        {
+            if (d > limit) count++;
+        }
+
+        return count;
+    }
+
     private FitType DetermineFitType(Vector<T> cookDistances)
     {
-        var influentialPointsCount = cookDistances.Count(d => NumOps.GreaterThan(d, NumOps.FromDouble(_options.InfluentialThreshold)));
+        var influentialPointsCount = CountAbove(cookDistances, _options.InfluentialThreshold);
         var influentialRatio = NumOps.Divide(NumOps.FromDouble(influentialPointsCount), NumOps.FromDouble(cookDistances.Length));
 
         if (NumOps.GreaterThan(influentialRatio, NumOps.FromDouble(_options.OverfitThreshold)))
@@ -168,7 +182,7 @@ public class CookDistanceFitDetector<T, TInput, TOutput> : FitDetectorBase<T, TI
     protected override T CalculateConfidenceLevel(ModelEvaluationData<T, TInput, TOutput> evaluationData)
     {
         var cookDistances = CalculateCookDistances(evaluationData);
-        var influentialPointsCount = cookDistances.Count(d => NumOps.GreaterThan(d, NumOps.FromDouble(_options.InfluentialThreshold)));
+        var influentialPointsCount = CountAbove(cookDistances, _options.InfluentialThreshold);
         var influentialRatio = NumOps.Divide(NumOps.FromDouble(influentialPointsCount), NumOps.FromDouble(cookDistances.Length));
 
         // Normalize confidence level to be between 0 and 1
@@ -220,17 +234,19 @@ public class CookDistanceFitDetector<T, TInput, TOutput> : FitDetectorBase<T, TI
         var hatMatrix = X.Multiply(X.Transpose().Multiply(X).Inverse()).Multiply(X.Transpose());
         var mse = NumOps.Divide(residuals.DotProduct(residuals), NumOps.FromDouble(n - p));
 
-        var cookDistances = new Vector<T>(n);
+        // D_i = r_i² / (p·MSE) · h_ii / (1 − h_ii)², computed in double for every i.
+        double pMse = p * NumOps.ToDouble(mse);
+        var r = ConversionsHelper.ToDoubles<T>(residuals.AsSpan());
+        var hat = ConversionsHelper.ToDoubles<T>(hatMatrix.AsSpan());
+        var cookDistances = new double[n];
         for (int i = 0; i < n; i++)
         {
-            var hii = hatMatrix[i, i];
-            var ri = residuals[i];
-            var di = NumOps.Divide(NumOps.Multiply(ri, ri), NumOps.Multiply(NumOps.FromDouble(p), mse));
-            di = NumOps.Multiply(di, NumOps.Divide(hii, NumOps.Multiply(NumOps.Subtract(NumOps.One, hii), NumOps.Subtract(NumOps.One, hii))));
-            cookDistances[i] = di;
+            double hii = hat[i * hatMatrix.Columns + i];
+            double oneMinus = 1.0 - hii;
+            cookDistances[i] = r[i] * r[i] / pMse * (hii / (oneMinus * oneMinus));
         }
 
-        return cookDistances;
+        return new Vector<T>(ConversionsHelper.FromDoubles<T>(cookDistances));
     }
 
     /// <summary>

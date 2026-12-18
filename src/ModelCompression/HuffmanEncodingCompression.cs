@@ -97,9 +97,10 @@ public class HuffmanEncodingCompression<T> : ModelCompressionBase<T>
         {
             // Round weights to specified precision to reduce unique values
             var roundedWeights = new T[weights.Length];
-            for (int i = 0; i < weights.Length; i++)
+            var source = weights.AsSpan();
+            for (int i = 0; i < source.Length; i++)
             {
-                roundedWeights[i] = RoundToPrecision(weights[i]);
+                roundedWeights[i] = RoundToPrecision(source[i]);
             }
 
             // Build frequency table
@@ -128,11 +129,14 @@ public class HuffmanEncodingCompression<T> : ModelCompressionBase<T>
 
             // Convert BitArray to byte array and then to Vector<T> for storage
             var compressedBytes = ConvertBitArrayToBytes(encodedBits);
-            var compressedArray = new T[compressedBytes.Length];
+            // The bytes as T, converted in one pass.
+            var byteValues = new double[compressedBytes.Length];
             for (int i = 0; i < compressedBytes.Length; i++)
             {
-                compressedArray[i] = NumOps.FromDouble(compressedBytes[i]);
+                byteValues[i] = compressedBytes[i];
             }
+
+            var compressedArray = ConversionsHelper.FromDoubles<T>(byteValues);
 
             return (new Vector<T>(compressedArray), metadata);
         }
@@ -160,9 +164,10 @@ public class HuffmanEncodingCompression<T> : ModelCompressionBase<T>
         {
             // Convert Vector<T> back to byte array
             var compressedBytes = new byte[compressedWeights.Length];
-            for (int i = 0; i < compressedWeights.Length; i++)
+            var compressedValues = ConversionsHelper.ToDoubles<T>(compressedWeights.AsSpan());
+            for (int i = 0; i < compressedValues.Length; i++)
             {
-                double value = NumOps.ToDouble(compressedWeights[i]);
+                double value = compressedValues[i];
                 if (value < 0 || value > 255)
                 {
                     throw new InvalidOperationException($"Invalid compressed byte value {value} at position {i}.");
