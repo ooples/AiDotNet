@@ -457,27 +457,27 @@ public partial class ControlNetModel<T> : LatentDiffusionModelBase<T>, AiDotNet.
 
         // Set up scheduler
         Scheduler.SetTimesteps(numInferenceSteps);
+        latents = ScaleInitialNoise(latents);
 
         // Denoising loop
         foreach (var timestep in Scheduler.Timesteps)
         {
-            Tensor<T> noisePrediction;
-
-            if (effectiveGuidanceScale > 1.0 && negativeEmbedding != null && promptEmbedding != null)
+            latents = DenoiseStep(latents, timestep, modelInput =>
             {
-                var condPred = PredictWithControl(latents, timestep, promptEmbedding, controls);
-                var uncondPred = PredictWithControl(latents, timestep, negativeEmbedding, controls);
-                noisePrediction = ApplyGuidance(uncondPred, condPred, effectiveGuidanceScale);
-            }
-            else
-            {
-                noisePrediction = PredictWithControl(latents, timestep, promptEmbedding, controls);
-            }
+                Tensor<T> noisePrediction;
 
-            var latentVector = latents.ToVector();
-            var noiseVector = noisePrediction.ToVector();
-            latentVector = Scheduler.Step(noiseVector, timestep, latentVector, NumOps.Zero);
-            latents = new Tensor<T>(latentShape, latentVector);
+                if (effectiveGuidanceScale > 1.0 && negativeEmbedding != null && promptEmbedding != null)
+                {
+                    var condPred = PredictWithControl(modelInput, timestep, promptEmbedding, controls);
+                    var uncondPred = PredictWithControl(modelInput, timestep, negativeEmbedding, controls);
+                    noisePrediction = ApplyGuidance(uncondPred, condPred, effectiveGuidanceScale);
+                }
+                else
+                {
+                    noisePrediction = PredictWithControl(modelInput, timestep, promptEmbedding, controls);
+                }
+                return noisePrediction;
+            });
         }
 
         return DecodeFromLatent(latents);

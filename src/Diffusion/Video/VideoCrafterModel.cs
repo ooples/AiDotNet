@@ -344,20 +344,22 @@ public partial class VideoCrafterModel<T> : VideoDiffusionModelBase<T>
         var latents = DiffusionNoiseHelper<T>.SampleGaussian(videoLatentShape, rng);
 
         Scheduler.SetTimesteps(numInferenceSteps);
+        latents = ScaleInitialNoise(latents);
 
         foreach (var timestep in Scheduler.Timesteps)
         {
+            var modelInput = ScaleModelInputForStep(latents, timestep);
             Tensor<T> noisePrediction;
 
             if (useCFG && negativeEmbedding != null)
             {
-                var condPred = PredictVideoNoiseWithText(latents, timestep, promptEmbedding);
-                var uncondPred = PredictVideoNoiseWithText(latents, timestep, negativeEmbedding);
+                var condPred = PredictVideoNoiseWithText(modelInput, timestep, promptEmbedding);
+                var uncondPred = PredictVideoNoiseWithText(modelInput, timestep, negativeEmbedding);
                 noisePrediction = ApplyGuidanceVideo(uncondPred, condPred, guidanceScale);
             }
             else
             {
-                noisePrediction = PredictVideoNoiseWithText(latents, timestep, promptEmbedding);
+                noisePrediction = PredictVideoNoiseWithText(modelInput, timestep, promptEmbedding);
             }
 
             latents = SchedulerStepVideo(latents, noisePrediction, timestep);
@@ -401,10 +403,12 @@ public partial class VideoCrafterModel<T> : VideoDiffusionModelBase<T>
         var latents = DiffusionNoiseHelper<T>.SampleGaussian(videoLatentShape, rng);
 
         Scheduler.SetTimesteps(numInferenceSteps);
+        latents = ScaleInitialNoise(latents);
 
         foreach (var timestep in Scheduler.Timesteps)
         {
-            var noisePrediction = PredictVideoNoise(latents, timestep, imageEmbedding, motionEmbedding);
+            var modelInput = ScaleModelInputForStep(latents, timestep);
+            var noisePrediction = PredictVideoNoise(modelInput, timestep, imageEmbedding, motionEmbedding);
             latents = SchedulerStepVideo(latents, noisePrediction, timestep);
         }
 
@@ -486,24 +490,26 @@ public partial class VideoCrafterModel<T> : VideoDiffusionModelBase<T>
         var latents = DiffusionNoiseHelper<T>.SampleGaussian(videoLatentShape, rng);
 
         Scheduler.SetTimesteps(numInferenceSteps);
+        latents = ScaleInitialNoise(latents);
 
         foreach (var timestep in Scheduler.Timesteps)
         {
+            var modelInput = ScaleModelInputForStep(latents, timestep);
             Tensor<T> noisePrediction;
 
             if (useCFG && negativeEmbedding != null)
             {
                 // Dual conditioning: combine image and text embeddings
                 var condPred = PredictWithDualConditioning(
-                    latents, timestep, imageEmbedding, promptEmbedding, imageScale);
+                    modelInput, timestep, imageEmbedding, promptEmbedding, imageScale);
                 var uncondPred = PredictWithDualConditioning(
-                    latents, timestep, imageEmbedding, negativeEmbedding, imageScale);
+                    modelInput, timestep, imageEmbedding, negativeEmbedding, imageScale);
                 noisePrediction = ApplyGuidanceVideo(uncondPred, condPred, guidanceScale);
             }
             else
             {
                 noisePrediction = PredictWithDualConditioning(
-                    latents, timestep, imageEmbedding, promptEmbedding, imageScale);
+                    modelInput, timestep, imageEmbedding, promptEmbedding, imageScale);
             }
 
             latents = SchedulerStepVideo(latents, noisePrediction, timestep);

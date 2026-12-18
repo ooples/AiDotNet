@@ -785,14 +785,7 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
         }
         else
         {
-            var schedulerConfig = new SchedulerConfig<T>(
-                trainTimesteps: _options.TrainTimesteps,
-                betaStart: NumOps.FromDouble(_options.BetaStart),
-                betaEnd: NumOps.FromDouble(_options.BetaEnd),
-                betaSchedule: _options.BetaSchedule,
-                clipSample: _options.ClipSample,
-                predictionType: _options.PredictionType);
-            _scheduler = new DDIMScheduler<T>(schedulerConfig);
+            _scheduler = new DDIMScheduler<T>(_options.CreateSchedulerConfig());
         }
 
         // Set loss function from options or default
@@ -890,7 +883,7 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
 
         Vector<T> sample = ResolveInitialSample(shape, numInferenceSteps, seed, initialSample, totalElements);
 
-        _scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, shape);
         var inputScaling = SchedulerInputScaling;
         if (inputScaling is not null)
             sample = Engine.Multiply(sample, inputScaling.InitialNoiseSigma);
@@ -1031,14 +1024,14 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
     /// <c>latents * scheduler.init_noise_sigma</c>). Call after <c>SetTimesteps</c>.
     /// </summary>
     private protected Tensor<T> ScaleInitialNoise(Tensor<T> noise)
-        => SchedulerInputScaling is { } scaling ? Engine.TensorMultiplyScalar(noise, scaling.InitialNoiseSigma) : noise;
+        => DiffusionSamplingSteps.ScaleInitialNoise(_scheduler, noise);
 
     /// <summary>
     /// The denoiser input for <paramref name="sample"/> at <paramref name="timestep"/> (diffusers'
     /// <c>scheduler.scale_model_input</c>); the sample itself is not modified.
     /// </summary>
     private protected Tensor<T> ScaleModelInputForStep(Tensor<T> sample, int timestep)
-        => SchedulerInputScaling is { } scaling ? scaling.ScaleModelInput(sample, timestep) : sample;
+        => DiffusionSamplingSteps.ScaleModelInput(_scheduler, sample, timestep);
 
     /// <summary>
     /// Converts a variance-preserving noisy sample sqrt(a_t) x0 + sqrt(1 - a_t) eps (what <c>AddNoise</c> returns)
@@ -1046,12 +1039,39 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
     /// x0 + sigma_t eps = x / sqrt(a_t) for sigma-space ones (diffusers' Euler/LMS/Heun <c>add_noise</c>).
     /// </summary>
     private protected Vector<T> ToSchedulerSampleSpace(Vector<T> varPreservingSample, int timestep)
-    {
-        if (SchedulerInputScaling is null)
-            return varPreservingSample;
-        T sqrtAlphaCumprod = NumOps.Sqrt(_scheduler.GetAlphaCumulativeProduct(timestep));
-        return Engine.Divide(varPreservingSample, sqrtAlphaCumprod);
-    }
+        => DiffusionSamplingSteps.ToSchedulerSampleSpace(_scheduler, varPreservingSample, timestep);
+
+    /// <summary>
+    /// One step of a sampling loop in the scheduler's coordinates: <paramref name="predictNoise"/> sees
+    /// <paramref name="sample"/> scaled to the denoiser's input coordinates (diffusers' <c>scale_model_input</c>), and
+    /// the scheduler steps the unscaled sample.
+    /// </summary>
+    /// <param name="sample">The evolving sample, in the scheduler's sampling coordinates.</param>
+    /// <param name="timestep">The current timestep.</param>
+    /// <param name="predictNoise">
+    /// The denoiser call for the step (both classifier-free guidance branches included); it receives the scaled input.
+    /// </param>
+    /// <returns>The sample at the next timestep, with the shape of <paramref name="sample"/>.</returns>
+    /// <remarks>
+    /// Every generation loop goes through this and starts from <see cref="ScaleInitialNoise"/> of its unit noise
+    /// (after <c>SetTimesteps</c>) or from <see cref="NoiseToTimestep"/> of a clean latent, so sigma-space schedulers
+    /// (Euler, Euler ancestral, Heun, LMS, DPM++ SDE) sample in every loop as in diffusers. For variance-preserving
+    /// schedulers (DDIM, DDPM, DPM-Solver++, UniPC) the scaling is the identity.
+    /// </remarks>
+    private protected Tensor<T> DenoiseStep(Tensor<T> sample, int timestep, Func<Tensor<T>, Tensor<T>> predictNoise)
+        => DiffusionSamplingSteps.DenoiseStep(_scheduler, sample, timestep, predictNoise);
+
+    /// <summary>
+    /// The start of an image-to-X loop: <paramref name="clean"/> noised with <paramref name="noise"/> to
+    /// <paramref name="timestep"/> by the scheduler's forward process, in the scheduler's sampling coordinates
+    /// (<see cref="ToSchedulerSampleSpace"/> of <c>AddNoise</c>).
+    /// </summary>
+    /// <param name="clean">The clean latent.</param>
+    /// <param name="noise">Unit Gaussian noise of the same length.</param>
+    /// <param name="timestep">The timestep denoising starts from.</param>
+    /// <returns>The noisy start, with the shape of <paramref name="clean"/>.</returns>
+    private protected Tensor<T> NoiseToTimestep(Tensor<T> clean, Tensor<T> noise, int timestep)
+        => DiffusionSamplingSteps.NoiseToTimestep(_scheduler, clean, noise, timestep);
 
     /// <summary>
     /// Copies the evolving sample into the reusable model-input tensor, scaled to the denoiser's input
@@ -1090,6 +1110,46 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
         return sanitizedCount;
     }
 
+    /// <summary>
+    /// Sets the scheduler's inference timesteps for a sample of <paramref name="sampleShape"/>. A scheduler with
+    /// resolution-dependent timestep shifting (diffusers' <c>use_dynamic_shifting</c>) first reads the sample's token
+    /// count (<see cref="LatentTokenCount"/>), as diffusers' pipelines compute <c>image_seq_len</c> for <c>mu</c>.
+    /// </summary>
+    private protected void SetSchedulerTimesteps(int numInferenceSteps, int[] sampleShape)
+    {
+        if (_scheduler is IImageSequenceLengthAware sequenceAware && sampleShape.Length >= 2)
+            sequenceAware.SetImageSequenceLength(LatentTokenCount(sampleShape));
+        _scheduler.SetTimesteps(numInferenceSteps);
+        OnSchedulerTimestepsSet();
+    }
+
+    /// <summary>
+    /// Runs after <see cref="SetSchedulerTimesteps"/> installs a schedule; a latent model hands the denoiser the
+    /// scheduler's continuous model timesteps (EDM's c_noise) here.
+    /// </summary>
+    private protected virtual void OnSchedulerTimestepsSet()
+    {
+    }
+
+    /// <summary>
+    /// The number of tokens the denoiser reads from a latent of <paramref name="sampleShape"/>:
+    /// (height / <see cref="LatentPatchSize"/>) x (width / <see cref="LatentPatchSize"/>), times the frame count of a
+    /// rank-5 video latent [batch, frames, channels, height, width] (LTX-Video's <c>video_sequence_length</c>).
+    /// </summary>
+    private protected virtual int LatentTokenCount(int[] sampleShape)
+    {
+        int patch = Math.Max(1, LatentPatchSize);
+        int rank = sampleShape.Length;
+        int tokens = Math.Max(1, sampleShape[rank - 2] / patch) * Math.Max(1, sampleShape[rank - 1] / patch);
+        return rank == 5 ? tokens * Math.Max(1, sampleShape[1]) : tokens;
+    }
+
+    /// <summary>
+    /// The side of the square latent patch the denoiser reads as one token (2 for FLUX's and CogView4's packed
+    /// latents); the token count of a sample is what resolution-dependent timestep shifting reads.
+    /// </summary>
+    private protected virtual int LatentPatchSize => 1;
+
     protected virtual Tensor<T> Generate(int[] shape, int numInferenceSteps, int? seed, Vector<T>? initialSample)
         => GenerateCore(shape, numInferenceSteps, seed, initialSample, conditionalPrediction: null);
 
@@ -1122,7 +1182,7 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
         Vector<T> sample = ResolveInitialSample(shape, numInferenceSteps, seed, initialSample, totalElements);
 
         // Set up the scheduler for inference
-        _scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, shape);
 
         // Sigma-space schedulers start from noise of standard deviation sigma_max and take the denoiser input
         // scaled back to unit variance (diffusers' init_noise_sigma and scale_model_input), on every path.

@@ -372,26 +372,26 @@ public partial class ShapEModel<T> : ThreeDDiffusionModelBase<T>
         var latent = SampleNoiseTensor(latentShape, rng);
 
         Scheduler.SetTimesteps(numInferenceSteps);
+        latent = ScaleInitialNoise(latent);
 
         foreach (var timestep in Scheduler.Timesteps)
         {
-            Tensor<T> noisePrediction;
-
-            if (useCFG && negativeEmbedding != null)
+            latent = DenoiseStep(latent, timestep, modelInput =>
             {
-                var condPred = _latentPredictor.PredictNoise(latent, timestep, promptEmbedding);
-                var uncondPred = _latentPredictor.PredictNoise(latent, timestep, negativeEmbedding);
-                noisePrediction = ApplyGuidance(uncondPred, condPred, guidanceScale);
-            }
-            else
-            {
-                noisePrediction = _latentPredictor.PredictNoise(latent, timestep, promptEmbedding);
-            }
+                Tensor<T> noisePrediction;
 
-            var latentVector = latent.ToVector();
-            var noiseVector = noisePrediction.ToVector();
-            latentVector = Scheduler.Step(noiseVector, timestep, latentVector, NumOps.Zero);
-            latent = new Tensor<T>(latentShape, latentVector);
+                if (useCFG && negativeEmbedding != null)
+                {
+                    var condPred = _latentPredictor.PredictNoise(modelInput, timestep, promptEmbedding);
+                    var uncondPred = _latentPredictor.PredictNoise(modelInput, timestep, negativeEmbedding);
+                    noisePrediction = ApplyGuidance(uncondPred, condPred, guidanceScale);
+                }
+                else
+                {
+                    noisePrediction = _latentPredictor.PredictNoise(modelInput, timestep, promptEmbedding);
+                }
+                return noisePrediction;
+            });
         }
 
         return latent;
@@ -430,20 +430,20 @@ public partial class ShapEModel<T> : ThreeDDiffusionModelBase<T>
         var latent = SampleNoiseTensor(latentShape, rng);
 
         Scheduler.SetTimesteps(numInferenceSteps);
+        latent = ScaleInitialNoise(latent);
 
         foreach (var timestep in Scheduler.Timesteps)
         {
-            var noisePrediction = useCFG
-                ? ApplyGuidance(
-                    _latentPredictor.PredictNoise(latent, timestep, unconditional),
-                    _latentPredictor.PredictNoise(latent, timestep, imageCondition),
-                    guidanceScale)
-                : _latentPredictor.PredictNoise(latent, timestep, imageCondition);
-
-            var latentVector = latent.ToVector();
-            var noiseVector = noisePrediction.ToVector();
-            latentVector = Scheduler.Step(noiseVector, timestep, latentVector, NumOps.Zero);
-            latent = new Tensor<T>(latentShape, latentVector);
+            latent = DenoiseStep(latent, timestep, modelInput =>
+            {
+                var noisePrediction = useCFG
+                    ? ApplyGuidance(
+                        _latentPredictor.PredictNoise(modelInput, timestep, unconditional),
+                        _latentPredictor.PredictNoise(modelInput, timestep, imageCondition),
+                        guidanceScale)
+                    : _latentPredictor.PredictNoise(modelInput, timestep, imageCondition);
+                return noisePrediction;
+            });
         }
 
         return latent;

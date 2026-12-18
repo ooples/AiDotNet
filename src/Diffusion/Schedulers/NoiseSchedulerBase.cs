@@ -120,6 +120,70 @@ public abstract class NoiseSchedulerBase<T> : INoiseScheduler<T>
 
         InitializeBetaSchedule();
         ComputeAlphas();
+        ApplyNoiseScheduleModifiers();
+    }
+
+    /// <summary>
+    /// Whether this scheduler keeps an exact zero terminal alpha_cumprod under
+    /// <see cref="SchedulerConfig{T}.RescaleBetasZeroSnr"/> (DDIM, DDPM). Sigma-space schedulers return false and,
+    /// as diffusers does, set the last alpha_cumprod to 2^-24 so sigma_max stays finite.
+    /// </summary>
+    private protected virtual bool KeepsZeroTerminalSnr => false;
+
+    /// <summary>
+    /// Whether the linspace / leading grids span N + 1 points and drop the last (diffusers' DPM-Solver, UniPC and DEIS
+    /// <c>set_timesteps</c>) instead of N points (DDIM, DDPM, Euler).
+    /// </summary>
+    private protected virtual bool SpacesOverExtraStep => false;
+
+    /// <summary>
+    /// Whether linspace timesteps stay fractional and noise levels are interpolated between training steps
+    /// (diffusers' Euler-family schedulers), instead of rounding them.
+    /// </summary>
+    private protected virtual bool InterpolatesFractionalTimesteps => false;
+
+    /// <summary>
+    /// The SNR shift (CogVideoX's <c>snr_shift_scale</c>) and then the zero-terminal-SNR rescale (Lin et al. 2024,
+    /// Algorithm 1) on alpha_cumprod; alphas and betas are re-derived so every table stays consistent.
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("one pass over the T training-step schedule in double precision at construction, as diffusers computes it")]
+    private void ApplyNoiseScheduleModifiers()
+    {
+        double scale = Config.SnrShiftScale;
+        bool rescale = Config.RescaleBetasZeroSnr;
+        if (scale == 1.0 && !rescale) return;
+
+        int steps = Config.TrainTimesteps;
+        var abar = new double[steps];
+        for (int i = 0; i < steps; i++)
+        {
+            double a = NumOps.ToDouble(AlphasCumulativeProduct[i]);
+            abar[i] = scale == 1.0 ? a : a / (scale + (1.0 - scale) * a);
+        }
+
+        if (rescale)
+        {
+            double first = Math.Sqrt(abar[0]);
+            double last = Math.Sqrt(abar[steps - 1]);
+            double factor = first / (first - last);
+            for (int i = 0; i < steps; i++)
+            {
+                double root = (Math.Sqrt(abar[i]) - last) * factor;
+                abar[i] = root * root;
+            }
+            abar[steps - 1] = 0.0;
+        }
+
+        for (int i = 0; i < steps; i++)
+        {
+            double alpha = i == 0 ? abar[0] : abar[i] / abar[i - 1];
+            AlphasCumulativeProduct[i] = NumOps.FromDouble(abar[i]);
+            Alphas[i] = NumOps.FromDouble(alpha);
+            Betas[i] = NumOps.FromDouble(1.0 - alpha);
+        }
+
+        if (rescale && !KeepsZeroTerminalSnr)
+            AlphasCumulativeProduct[steps - 1] = NumOps.FromDouble(Math.Pow(2, -24));
     }
 
     /// <summary>
@@ -258,7 +322,59 @@ public abstract class NoiseSchedulerBase<T> : INoiseScheduler<T>
             throw new ArgumentOutOfRangeException(nameof(inferenceSteps),
                 $"Inference steps ({inferenceSteps}) cannot exceed training timesteps ({Config.TrainTimesteps}).");
 
-        _timesteps = ComputeTrailingTimesteps(Config.TrainTimesteps, inferenceSteps);
+        _timesteps = ComputeSpacedTimesteps(inferenceSteps);
+    }
+
+    /// <summary>
+    /// The fractional linspace timesteps of the current schedule (Euler-family schedulers), or null when the grid is
+    /// integral. Same length and order as <see cref="Timesteps"/>.
+    /// </summary>
+    private double[]? _fractionalTimesteps;
+
+    /// <summary>
+    /// The inference timesteps for <see cref="SchedulerConfig{T}.TimestepSpacing"/>, highest first, as diffusers'
+    /// <c>set_timesteps</c> builds them.
+    /// </summary>
+    private protected int[] ComputeSpacedTimesteps(int inferenceSteps)
+    {
+        int trainSteps = Config.TrainTimesteps;
+        int n = inferenceSteps;
+        _fractionalTimesteps = null;
+        int[] grid;
+        switch (Config.TimestepSpacing)
+        {
+            case TimestepSpacing.Linspace:
+            {
+                int points = SpacesOverExtraStep ? n + 1 : n;
+                var values = new double[n];
+                for (int i = 0; i < n; i++)
+                {
+                    int k = points - 1 - i;
+                    values[i] = points == 1 ? 0.0 : (double)k * (trainSteps - 1) / (points - 1);
+                }
+                grid = new int[n];
+                for (int i = 0; i < n; i++)
+                    grid[i] = (int)Math.Round(values[i], MidpointRounding.ToEven);
+                if (InterpolatesFractionalTimesteps)
+                    _fractionalTimesteps = values;
+                break;
+            }
+            case TimestepSpacing.Leading:
+            {
+                int points = SpacesOverExtraStep ? n + 1 : n;
+                int ratio = trainSteps / points;
+                grid = new int[n];
+                for (int i = 0; i < n; i++)
+                    grid[i] = (points - 1 - i) * ratio + Config.StepsOffset;
+                break;
+            }
+            default:
+                return ComputeTrailingTimesteps(trainSteps, n);
+        }
+
+        for (int i = 0; i < grid.Length; i++)
+            grid[i] = Math.Min(trainSteps - 1, Math.Max(0, grid[i]));
+        return grid;
     }
 
     /// <summary>
@@ -344,14 +460,38 @@ public abstract class NoiseSchedulerBase<T> : INoiseScheduler<T>
     /// <c>((1 - alphas_cumprod) / alphas_cumprod) ** 0.5</c> schedule with a trailing 0).
     /// </summary>
     /// <returns>A vector of length <c>Timesteps.Length + 1</c>.</returns>
+    [AiDotNet.Attributes.ScalarKernel("per inference step (N scalars) interpolation of the noise level, once per SetTimesteps")]
     private protected Vector<T> ComputeTimestepSigmas()
     {
         var timesteps = Timesteps;
+        var fractional = _fractionalTimesteps;
+        if (fractional is not null && fractional.Length == timesteps.Length)
+        {
+            // diffusers' Euler family: np.interp of the training sigma table at the fractional linspace timesteps.
+            var interpolated = new Vector<T>(timesteps.Length + 1);
+            for (int i = 0; i < fractional.Length; i++)
+            {
+                double t = fractional[i];
+                int lo = Math.Max(0, Math.Min((int)Math.Floor(t), AlphasCumulativeProduct.Length - 1));
+                int hi = Math.Min(lo + 1, AlphasCumulativeProduct.Length - 1);
+                double w = t - lo;
+                double sLo = SigmaAt(lo), sHi = SigmaAt(hi);
+                interpolated[i] = NumOps.FromDouble(sLo + (w * (sHi - sLo)));
+            }
+            return interpolated;
+        }
+
         var index = new Tensor<int>(new[] { timesteps.Length }, new Vector<int>(timesteps));
         var alphaCumprod = Engine.TensorIndexSelect(AlphasCumulativeProduct.AsTensor(), index, 0).ToVector();
         var oneMinusAlpha = Engine.Subtract(DiffusionVectorOps.Ones<T>(timesteps.Length), alphaCumprod);
         var sigmas = Engine.Sqrt(Engine.Divide(oneMinusAlpha, alphaCumprod));
         return Vector<T>.Concatenate(sigmas, new Vector<T>(1));
+    }
+
+    private double SigmaAt(int timestep)
+    {
+        double a = NumOps.ToDouble(AlphasCumulativeProduct[timestep]);
+        return Math.Sqrt((1.0 - a) / a);
     }
 
     /// <inheritdoc />

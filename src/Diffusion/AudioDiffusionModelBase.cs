@@ -175,30 +175,29 @@ public abstract partial class AudioDiffusionModelBase<T> : LatentDiffusionModelB
         var rng = CreateInferenceRng(seed);
         var latents = DiffusionNoiseHelper<T>.SampleGaussian(latentShape, rng);
 
-        // Set up scheduler
+        // Set up scheduler; sigma-space schedulers start from noise of standard deviation sigma_max
         Scheduler.SetTimesteps(numInferenceSteps);
+        latents = ScaleInitialNoise(latents);
 
         // Denoising loop
         foreach (var timestep in Scheduler.Timesteps)
         {
-            Tensor<T> noisePrediction;
-
-            if (useCFG && negativeEmbedding != null)
+            latents = DenoiseStep(latents, timestep, modelInput =>
             {
-                var condPred = NoisePredictor.PredictNoise(latents, timestep, promptEmbedding);
-                var uncondPred = NoisePredictor.PredictNoise(latents, timestep, negativeEmbedding);
-                noisePrediction = ApplyGuidance(uncondPred, condPred, guidanceScale);
-            }
-            else
-            {
-                noisePrediction = NoisePredictor.PredictNoise(latents, timestep, promptEmbedding);
-            }
+                Tensor<T> noisePrediction;
 
-            // Scheduler step
-            var latentVector = latents.ToVector();
-            var noiseVector = noisePrediction.ToVector();
-            latentVector = Scheduler.Step(noiseVector, timestep, latentVector, NumOps.Zero);
-            latents = new Tensor<T>(latentShape, latentVector);
+                if (useCFG && negativeEmbedding != null)
+                {
+                    var condPred = NoisePredictor.PredictNoise(modelInput, timestep, promptEmbedding);
+                    var uncondPred = NoisePredictor.PredictNoise(modelInput, timestep, negativeEmbedding);
+                    noisePrediction = ApplyGuidance(uncondPred, condPred, guidanceScale);
+                }
+                else
+                {
+                    noisePrediction = NoisePredictor.PredictNoise(modelInput, timestep, promptEmbedding);
+                }
+                return noisePrediction;
+            });
         }
 
         // Decode to mel spectrogram
@@ -260,18 +259,18 @@ public abstract partial class AudioDiffusionModelBase<T> : LatentDiffusionModelB
         var rng = CreateInferenceRng(seed);
         var latents = DiffusionNoiseHelper<T>.SampleGaussian(latentShape, rng);
 
-        // Set up scheduler
+        // Set up scheduler; sigma-space schedulers start from noise of standard deviation sigma_max
         Scheduler.SetTimesteps(numInferenceSteps);
+        latents = ScaleInitialNoise(latents);
 
         // Denoising loop
         foreach (var timestep in Scheduler.Timesteps)
         {
-            var noisePrediction = NoisePredictor.PredictNoise(latents, timestep, textEmbedding);
-
-            var latentVector = latents.ToVector();
-            var noiseVector = noisePrediction.ToVector();
-            latentVector = Scheduler.Step(noiseVector, timestep, latentVector, NumOps.Zero);
-            latents = new Tensor<T>(latentShape, latentVector);
+            latents = DenoiseStep(latents, timestep, modelInput =>
+            {
+                var noisePrediction = NoisePredictor.PredictNoise(modelInput, timestep, textEmbedding);
+                return noisePrediction;
+            });
         }
 
         // Decode to mel spectrogram
@@ -333,29 +332,27 @@ public abstract partial class AudioDiffusionModelBase<T> : LatentDiffusionModelB
         // Add noise to latents at starting timestep
         var rng = CreateInferenceRng(seed);
         var noise = DiffusionNoiseHelper<T>.SampleGaussian(latentShape, rng);
-        var noisyLatents = Scheduler.AddNoise(latents.ToVector(), noise.ToVector(), startTimestep);
-        latents = new Tensor<T>(latentShape, noisyLatents);
+        latents = NoiseToTimestep(latents, noise, startTimestep);
 
         // Denoising loop (starting from startStep)
         foreach (var timestep in Scheduler.Timesteps.Skip(startStep))
         {
-            Tensor<T> noisePrediction;
-
-            if (useCFG && negativeEmbedding != null)
+            latents = DenoiseStep(latents, timestep, modelInput =>
             {
-                var condPred = NoisePredictor.PredictNoise(latents, timestep, promptEmbedding);
-                var uncondPred = NoisePredictor.PredictNoise(latents, timestep, negativeEmbedding);
-                noisePrediction = ApplyGuidance(uncondPred, condPred, guidanceScale);
-            }
-            else
-            {
-                noisePrediction = NoisePredictor.PredictNoise(latents, timestep, promptEmbedding);
-            }
+                Tensor<T> noisePrediction;
 
-            var latentVector = latents.ToVector();
-            var noiseVector = noisePrediction.ToVector();
-            latentVector = Scheduler.Step(noiseVector, timestep, latentVector, NumOps.Zero);
-            latents = new Tensor<T>(latentShape, latentVector);
+                if (useCFG && negativeEmbedding != null)
+                {
+                    var condPred = NoisePredictor.PredictNoise(modelInput, timestep, promptEmbedding);
+                    var uncondPred = NoisePredictor.PredictNoise(modelInput, timestep, negativeEmbedding);
+                    noisePrediction = ApplyGuidance(uncondPred, condPred, guidanceScale);
+                }
+                else
+                {
+                    noisePrediction = NoisePredictor.PredictNoise(modelInput, timestep, promptEmbedding);
+                }
+                return noisePrediction;
+            });
         }
 
         // Decode to mel spectrogram
@@ -394,8 +391,9 @@ public abstract partial class AudioDiffusionModelBase<T> : LatentDiffusionModelB
         // Get conditioning from end of input
         var contextLatents = ExtractLatentContext(inputLatents);
 
-        // Set up scheduler
+        // Set up scheduler; sigma-space schedulers start from noise of standard deviation sigma_max
         Scheduler.SetTimesteps(numInferenceSteps);
+        extensionLatents = ScaleInitialNoise(extensionLatents);
 
         // Encode prompt if provided
         Tensor<T>? promptEmbedding = null;
@@ -408,14 +406,13 @@ public abstract partial class AudioDiffusionModelBase<T> : LatentDiffusionModelB
         // Denoising loop for extension
         foreach (var timestep in Scheduler.Timesteps)
         {
-            // Predict noise (using context-aware prediction)
-            var noisePrediction = PredictNoiseWithContext(
-                extensionLatents, timestep, contextLatents, promptEmbedding);
-
-            var latentVector = extensionLatents.ToVector();
-            var noiseVector = noisePrediction.ToVector();
-            latentVector = Scheduler.Step(noiseVector, timestep, latentVector, NumOps.Zero);
-            extensionLatents = new Tensor<T>(extensionShape, latentVector);
+            extensionLatents = DenoiseStep(extensionLatents, timestep, modelInput =>
+            {
+                // Predict noise (using context-aware prediction)
+                var noisePrediction = PredictNoiseWithContext(
+                    modelInput, timestep, contextLatents, promptEmbedding);
+                return noisePrediction;
+            });
         }
 
         // Decode extension to mel spectrogram

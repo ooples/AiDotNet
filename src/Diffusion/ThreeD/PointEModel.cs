@@ -403,29 +403,28 @@ public partial class PointEModel<T> : ThreeDDiffusionModelBase<T>
 
         // Set up scheduler
         Scheduler.SetTimesteps(numInferenceSteps);
+        points = ScaleInitialNoise(points);
 
         // Denoising loop
         foreach (var timestep in Scheduler.Timesteps)
         {
-            // Reshape for transformer: [batch, numPoints, 6] -> process through DiT
-            Tensor<T> noisePrediction;
-
-            if (useCFG && negativeEmbedding != null)
+            points = DenoiseStep(points, timestep, modelInput =>
             {
-                var condPred = PredictPointNoise(points, timestep, conditioning);
-                var uncondPred = PredictPointNoise(points, timestep, negativeEmbedding);
-                noisePrediction = ApplyGuidance(uncondPred, condPred, guidanceScale);
-            }
-            else
-            {
-                noisePrediction = PredictPointNoise(points, timestep, conditioning);
-            }
+                // Reshape for transformer: [batch, numPoints, 6] -> process through DiT
+                Tensor<T> noisePrediction;
 
-            // Scheduler step
-            var pointVector = points.ToVector();
-            var noiseVector = noisePrediction.ToVector();
-            pointVector = Scheduler.Step(noiseVector, timestep, pointVector, NumOps.Zero);
-            points = new Tensor<T>(pointCloudShape, pointVector);
+                if (useCFG && negativeEmbedding != null)
+                {
+                    var condPred = PredictPointNoise(modelInput, timestep, conditioning);
+                    var uncondPred = PredictPointNoise(modelInput, timestep, negativeEmbedding);
+                    noisePrediction = ApplyGuidance(uncondPred, condPred, guidanceScale);
+                }
+                else
+                {
+                    noisePrediction = PredictPointNoise(modelInput, timestep, conditioning);
+                }
+                return noisePrediction;
+            });
         }
 
         // Normalize coordinates to [-1, 1] and colors to [0, 1]
@@ -475,15 +474,15 @@ public partial class PointEModel<T> : ThreeDDiffusionModelBase<T>
         var points = SampleNoiseTensor(pointCloudShape, rng);
 
         Scheduler.SetTimesteps(numInferenceSteps);
+        points = ScaleInitialNoise(points);
 
         foreach (var timestep in Scheduler.Timesteps)
         {
-            var noisePrediction = PredictPointNoise(points, timestep, imageCondition);
-
-            var pointVector = points.ToVector();
-            var noiseVector = noisePrediction.ToVector();
-            pointVector = Scheduler.Step(noiseVector, timestep, pointVector, NumOps.Zero);
-            points = new Tensor<T>(pointCloudShape, pointVector);
+            points = DenoiseStep(points, timestep, modelInput =>
+            {
+                var noisePrediction = PredictPointNoise(modelInput, timestep, imageCondition);
+                return noisePrediction;
+            });
         }
 
         return NormalizePointCloud(points);

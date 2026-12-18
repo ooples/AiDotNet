@@ -1,6 +1,7 @@
 using AiDotNet.Enums;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Attributes;
+using AiDotNet.Interfaces;
 
 namespace AiDotNet.Diffusion.Schedulers;
 
@@ -41,7 +42,7 @@ namespace AiDotNet.Diffusion.Schedulers;
 /// </remarks>
 [ComponentType(ComponentType.Scheduler)]
 [PipelineStage(PipelineStage.Training)]
-public sealed class ConsistencyModelScheduler<T> : NoiseSchedulerBase<T>
+public sealed class ConsistencyModelScheduler<T> : NoiseSchedulerBase<T>, INoiseSchedulerInputScaling<T>
 {
     [AiDotNet.Attributes.Scratch]
     private Vector<T>? _sigmas;
@@ -75,6 +76,25 @@ public sealed class ConsistencyModelScheduler<T> : NoiseSchedulerBase<T>
     {
         base.SetTimesteps(inferenceSteps);
         ComputeSigmas(inferenceSteps);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Sampling starts from x = sigma_max z (Song et al. 2023, Algorithm 1; diffusers' <c>init_noise_sigma</c>).</remarks>
+    public T InitialNoiseSigma => _sigmas is { Length: > 0 }
+        ? _sigmas[0]
+        : throw new InvalidOperationException("Call SetTimesteps() before requesting the initial noise scale.");
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// The consistency function f(x, sigma) takes the sigma-space sample itself (its c_in preconditioning is part of
+    /// the model), so the sample is returned unchanged.
+    /// </remarks>
+    public Tensor<T> ScaleModelInput(Tensor<T> sample, int timestep)
+    {
+        if (sample is null) throw new ArgumentNullException(nameof(sample));
+        if (_sigmas is null)
+            throw new InvalidOperationException("Call SetTimesteps() before scaling the model input.");
+        return sample;
     }
 
     /// <summary>
@@ -147,12 +167,8 @@ public sealed class ConsistencyModelScheduler<T> : NoiseSchedulerBase<T>
                 break;
 
             case DiffusionPredictionType.VPrediction:
-                T alphaCumprod = AlphasCumulativeProduct[timestep];
-                T sqrtAlpha = NumOps.Sqrt(alphaCumprod);
-                T sqrtOneMinusAlpha = NumOps.Sqrt(NumOps.Subtract(NumOps.One, alphaCumprod));
-                var vX0 = Engine.Multiply(sample, sqrtAlpha);
-                var vEps = Engine.Multiply(modelOutput, sqrtOneMinusAlpha);
-                predOriginal = Engine.Subtract(vX0, vEps);
+                // The sample is in sigma space: x0 = sample / (sigma^2 + 1) - v sigma / sqrt(sigma^2 + 1).
+                predOriginal = SchedulerTensorOps.SigmaSpaceVPredictionToSample(modelOutput, sample, sigma);
                 break;
 
             default: // Epsilon
@@ -171,10 +187,11 @@ public sealed class ConsistencyModelScheduler<T> : NoiseSchedulerBase<T>
             return predOriginal;
         }
 
-        // Multi-step: add noise at sigma_next level for the next iteration
-        // x_next = pred_x0 + sigma_next * noise
+        // Multi-step: re-noise to sigma_next (Song et al. 2023, Algorithm 1):
+        // x_next = f(x, sigma) + sqrt(sigma_next^2 - sigma_min^2) z
         var stepNoise = noise ?? GenerateNoise(sample.Length);
-        var noisedSample = Engine.Add(predOriginal, Engine.Multiply(stepNoise, sigmaNext));
+        double noiseScale = Math.Sqrt(Math.Max(0.0, sigmaNextDbl * sigmaNextDbl - _sigmaMin * _sigmaMin));
+        var noisedSample = Engine.Add(predOriginal, Engine.Multiply(stepNoise, NumOps.FromDouble(noiseScale)));
 
         return noisedSample;
     }

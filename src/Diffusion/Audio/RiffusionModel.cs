@@ -374,27 +374,27 @@ public partial class RiffusionModel<T> : LatentDiffusionModelBase<T>
 
         // Set up scheduler
         Scheduler.SetTimesteps(numInferenceSteps);
+        latents = ScaleInitialNoise(latents);
 
         // Denoising loop
         foreach (var timestep in Scheduler.Timesteps)
         {
-            Tensor<T> noisePrediction;
-
-            if (effectiveGuidanceScale > 1.0 && negativeEmbedding != null && promptEmbedding != null)
+            latents = DenoiseStep(latents, timestep, modelInput =>
             {
-                var condPred = _unet.PredictNoise(latents, timestep, promptEmbedding);
-                var uncondPred = _unet.PredictNoise(latents, timestep, negativeEmbedding);
-                noisePrediction = ApplyGuidance(uncondPred, condPred, effectiveGuidanceScale);
-            }
-            else
-            {
-                noisePrediction = _unet.PredictNoise(latents, timestep, promptEmbedding);
-            }
+                Tensor<T> noisePrediction;
 
-            var latentVector = latents.ToVector();
-            var noiseVector = noisePrediction.ToVector();
-            latentVector = Scheduler.Step(noiseVector, timestep, latentVector, NumOps.Zero);
-            latents = new Tensor<T>(latentShape, latentVector);
+                if (effectiveGuidanceScale > 1.0 && negativeEmbedding != null && promptEmbedding != null)
+                {
+                    var condPred = _unet.PredictNoise(modelInput, timestep, promptEmbedding);
+                    var uncondPred = _unet.PredictNoise(modelInput, timestep, negativeEmbedding);
+                    noisePrediction = ApplyGuidance(uncondPred, condPred, effectiveGuidanceScale);
+                }
+                else
+                {
+                    noisePrediction = _unet.PredictNoise(modelInput, timestep, promptEmbedding);
+                }
+                return noisePrediction;
+            });
         }
 
         // Decode to spectrogram image
@@ -476,27 +476,27 @@ public partial class RiffusionModel<T> : LatentDiffusionModelBase<T>
 
         // Set up scheduler
         Scheduler.SetTimesteps(numInferenceSteps);
+        latents = ScaleInitialNoise(latents);
 
         // Denoising loop with interpolated embedding
         foreach (var timestep in Scheduler.Timesteps)
         {
-            Tensor<T> noisePrediction;
-
-            if (effectiveGuidanceScale > 1.0)
+            latents = DenoiseStep(latents, timestep, modelInput =>
             {
-                var condPred = _unet.PredictNoise(latents, timestep, interpolatedEmbed);
-                var uncondPred = _unet.PredictNoise(latents, timestep, uncondEmbed);
-                noisePrediction = ApplyGuidance(uncondPred, condPred, effectiveGuidanceScale);
-            }
-            else
-            {
-                noisePrediction = _unet.PredictNoise(latents, timestep, interpolatedEmbed);
-            }
+                Tensor<T> noisePrediction;
 
-            var latentVector = latents.ToVector();
-            var noiseVector = noisePrediction.ToVector();
-            latentVector = Scheduler.Step(noiseVector, timestep, latentVector, NumOps.Zero);
-            latents = new Tensor<T>(latentShape, latentVector);
+                if (effectiveGuidanceScale > 1.0)
+                {
+                    var condPred = _unet.PredictNoise(modelInput, timestep, interpolatedEmbed);
+                    var uncondPred = _unet.PredictNoise(modelInput, timestep, uncondEmbed);
+                    noisePrediction = ApplyGuidance(uncondPred, condPred, effectiveGuidanceScale);
+                }
+                else
+                {
+                    noisePrediction = _unet.PredictNoise(modelInput, timestep, interpolatedEmbed);
+                }
+                return noisePrediction;
+            });
         }
 
         return DecodeFromLatent(latents);

@@ -36,6 +36,19 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
     /// <inheritdoc />
     public abstract INoisePredictor<T> NoisePredictor { get; }
 
+    /// <inheritdoc />
+    /// <remarks>
+    /// A scheduler whose model timesteps are continuous (<see cref="Schedulers.IContinuousModelTimesteps"/>, EDM) maps
+    /// each integer timestep to the value the denoiser embeds; any other scheduler removes a map a previous one left.
+    /// </remarks>
+    private protected override void OnSchedulerTimestepsSet()
+    {
+        if (NoisePredictor is NoisePredictors.NoisePredictorBase<T> predictor)
+            predictor.SetContinuousTimestepMap(Scheduler is Schedulers.IContinuousModelTimesteps continuous
+                ? continuous.ModelTimestep
+                : null);
+    }
+
     /// <summary>
     /// Streams the network's trainable weight tensors per-tensor without
     /// materialising a flat aggregate, mirroring PyTorch's
@@ -464,7 +477,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         var latents = SampleNoiseTensor(latentShape, rng);
 
         // Set up scheduler; sigma-space schedulers start from noise of standard deviation sigma_max
-        Scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, latents._shape);
         latents = ScaleInitialNoise(latents);
 
         // Denoising loop
@@ -545,7 +558,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         }
 
         // Calculate starting timestep based on strength
-        Scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, latents._shape);
         var startStep = (int)(numInferenceSteps * (1.0 - strength));
 
         // If startStep equals numInferenceSteps, there's nothing to denoise
@@ -640,7 +653,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         var latents = SampleNoiseTensor(latentShape, rng);
 
         // Set up scheduler; sigma-space schedulers start from noise of standard deviation sigma_max
-        Scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, latents._shape);
         latents = ScaleInitialNoise(latents);
 
         // Denoising loop
@@ -715,19 +728,17 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
 
         var rng = CreateInferenceRng(seed);
         var latents = SampleNoiseTensor(latentShape, rng);
-        Scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, latents._shape);
+        latents = ScaleInitialNoise(latents);
 
         foreach (var timestep in Scheduler.Timesteps)
         {
-            var noisePrediction = negativeEmbedding != null
+            latents = DenoiseStep(latents, timestep, modelInput => negativeEmbedding != null
                 ? ApplyGuidance(
-                    predictNoise(latents, timestep, negativeEmbedding),
-                    predictNoise(latents, timestep, promptEmbedding),
+                    predictNoise(modelInput, timestep, negativeEmbedding),
+                    predictNoise(modelInput, timestep, promptEmbedding),
                     effectiveGuidanceScale)
-                : predictNoise(latents, timestep, promptEmbedding);
-
-            var latentVector = Scheduler.Step(noisePrediction.ToVector(), timestep, latents.ToVector(), NumOps.Zero);
-            latents = new Tensor<T>(latentShape, latentVector);
+                : predictNoise(modelInput, timestep, promptEmbedding));
         }
 
         return DecodeFromLatent(latents);
