@@ -82,7 +82,8 @@ public abstract partial class NeuralNetworkBase<T>
             autocast = MixedPrecision.MixedPrecisionAutocast.TryEnter(mpCtx);
             if (autocast is null)
             {
-                LastCompiledAccumulationMiss = "mixed precision compiles only under the GPU engine's matmul autocast (FP16/BF16)";
+                LastCompiledAccumulationMiss = "mixed precision compiles only under an engine's matmul autocast: "
+                    + MixedPrecision.MixedPrecisionAutocast.Unavailable(mpCtx.Config);
                 return false;
             }
             planFamily = MixedPrecision.MixedPrecisionAutocast.MatMulPrecision(mpCtx.Config) + "/" + mpCtx.Config.MatMulAutocastMode;

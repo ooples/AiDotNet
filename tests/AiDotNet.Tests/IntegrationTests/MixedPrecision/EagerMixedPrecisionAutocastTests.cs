@@ -20,8 +20,9 @@ namespace AiDotNet.Tests.IntegrationTests.MixedPrecision;
 /// <summary>
 /// An eager mixed-precision step on a GPU engine autocasts its matrix products, as the fused compiled step does
 /// (PyTorch's <c>torch.autocast</c>): the FP32 master weights are not rounded, every product inside the step rounds its
-/// operands to 16 bits, and restoring the masters closes the scope so the optimizer update runs outside it. On the CPU
-/// engine, which has no matmul autocast, the step keeps rounding its working weights.
+/// operands to 16 bits, and restoring the masters closes the scope so the optimizer update runs outside it. The CPU
+/// engine autocasts BF16 the same way; for FP16, which has no CPU product kernel, the step keeps rounding its working
+/// weights.
 /// </summary>
 // Sets AiDotNetEngine.Current, a process-wide static: run apart from every other test class.
 [Collection("EngineCurrentGlobalState")]
@@ -110,29 +111,56 @@ public class EagerMixedPrecisionAutocastTests
     }
 
     [Fact]
-    public void OnTheCpu_TheStepRoundsItsWorkingWeights_AndRestoresTheMasters()
+    public void OnTheCpu_ABf16StepAutocastsItsProducts_AndLeavesTheMasterWeightsUnrounded()
     {
-        var previous = AiDotNetEngine.Current;
+        var cpu = new CpuEngine();
+        using var current = AiDotNetEngine.UseInCurrentContext(cpu);
+        var net = BuildNet();
+        var parameters = net.GetParameterChunks().Where(p => p is not null && p.Length > 0).ToList();
+        var masters = parameters.Select(p => p.ToArray()).ToArray();
+        var a = new Tensor<float>(new[] { 1, 1 }, new Vector<float>(new[] { 1.001f }));
+        var b = new Tensor<float>(new[] { 1, 1 }, new Vector<float>(new[] { 3.0007f }));
+
+        using var context = new MixedPrecisionContext(new MixedPrecisionConfig { PrecisionType = MixedPrecisionType.BF16 });
+        bool restored = false;
+        net.PrepareMixedPrecisionWorkingWeights(context, parameters, out var snapshots, out var targets, ref restored);
         try
         {
-            AiDotNetEngine.Current = new CpuEngine();
-            var net = BuildNet();
-            var parameters = net.GetParameterChunks().Where(p => p is not null && p.Length > 0).ToList();
-            var masters = parameters.Select(p => p.ToArray()).ToArray();
-
-            using var context = new MixedPrecisionContext(new MixedPrecisionConfig { PrecisionType = MixedPrecisionType.BF16 });
-            bool restored = false;
-            net.PrepareMixedPrecisionWorkingWeights(context, parameters, out var snapshots, out var targets, ref restored);
-            Assert.IsNotType<AutocastWorkingWeights>(snapshots);
-            Assert.Contains(Enumerable.Range(0, parameters.Count),
-                k => !masters[k].SequenceEqual(parameters[k].ToArray()));
-            NeuralNetworkBase<float>.RestoreMixedPrecisionMasterWeights(snapshots, targets, ref restored);
+            Assert.False(restored);
+            Assert.IsType<AutocastWorkingWeights>(snapshots);
             for (int k = 0; k < parameters.Count; k++)
                 Assert.Equal(masters[k], parameters[k].ToArray());
+            // A product inside the step multiplies the BF16-rounded operands (exact in FP32 here: 1x1 inner dim).
+            Assert.Equal(RoundToBf16(1.001f) * RoundToBf16(3.0007f), cpu.TensorMatMul(a, b).ToArray()[0]);
         }
         finally
         {
-            AiDotNetEngine.Current = previous;
+            NeuralNetworkBase<float>.RestoreMixedPrecisionMasterWeights(snapshots, targets, ref restored);
         }
+
+        Assert.True(restored);
+        // Restoring the masters closed the scope: the next product is FP32 again.
+        Assert.Equal(1.001f * 3.0007f, cpu.TensorMatMul(a, b).ToArray()[0]);
+        for (int k = 0; k < parameters.Count; k++)
+            Assert.Equal(masters[k], parameters[k].ToArray());
+    }
+
+    [Fact]
+    public void OnTheCpu_AnFp16StepRoundsItsWorkingWeights_AndRestoresTheMasters()
+    {
+        using var current = AiDotNetEngine.UseInCurrentContext(new CpuEngine());
+        var net = BuildNet();
+        var parameters = net.GetParameterChunks().Where(p => p is not null && p.Length > 0).ToList();
+        var masters = parameters.Select(p => p.ToArray()).ToArray();
+
+        using var context = new MixedPrecisionContext(new MixedPrecisionConfig { PrecisionType = MixedPrecisionType.FP16 });
+        bool restored = false;
+        net.PrepareMixedPrecisionWorkingWeights(context, parameters, out var snapshots, out var targets, ref restored);
+        Assert.IsNotType<AutocastWorkingWeights>(snapshots);
+        Assert.Contains(Enumerable.Range(0, parameters.Count),
+            k => !masters[k].SequenceEqual(parameters[k].ToArray()));
+        NeuralNetworkBase<float>.RestoreMixedPrecisionMasterWeights(snapshots, targets, ref restored);
+        for (int k = 0; k < parameters.Count; k++)
+            Assert.Equal(masters[k], parameters[k].ToArray());
     }
 }

@@ -284,6 +284,24 @@ public class CompiledGradientAccumulationTests
     }
 
     [Fact]
+    public void CompiledAccumulation_Bf16OnTheCpuEngine_MatchesEagerBf16_AndScalesLikeIt()
+    {
+        // The CPU engine's matmul autocast multiplies in BF16, so a BF16 accumulation compiles there as on a GPU.
+        var schedule = Repeat(new[] { 3, 3, 3, 2 }, 5);
+        using var cpu = AiDotNetEngine.UseInCurrentContext(new CpuEngine());
+        var eager = TrainWith<float>(compile: false, schedule, MixedPrecisionConfig(MixedPrecisionType.BF16, 65536.0));
+        var compiled = TrainWith<float>(compile: true, schedule, MixedPrecisionConfig(MixedPrecisionType.BF16, 65536.0));
+        double maxRel = MaxRel(eager.Weights, compiled.Weights);
+        _output.WriteLine($"CPU BF16: route '{compiled.Route}', miss '{compiled.Miss}', compiled micro-batches {compiled.Compiled}, " +
+                          $"loss scale eager {eager.LossScale} compiled {compiled.LossScale}, max rel |d| {maxRel:E3}");
+        Assert.Equal(0, eager.Compiled);
+        Assert.Equal(20, compiled.Compiled);
+        Assert.Equal("compiled accumulation (per-micro-batch plan)", compiled.Route);
+        Assert.Equal(eager.LossScale, compiled.LossScale);
+        Assert.True(maxRel <= 1e-4, $"compiled BF16 accumulation drifts from eager BF16: max rel |d| {maxRel:E3}");
+    }
+
+    [Fact]
     public void CompiledAccumulation_MixedPrecisionOnAHostEngine_RunsEagerWithAReason()
     {
         var (_, compiled, _, miss, _) = TrainWith<float>(compile: true, Repeat(new[] { 3, 3 }, 2),

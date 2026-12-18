@@ -5,8 +5,8 @@ namespace AiDotNet.Training;
 
 /// <summary>
 /// Mixed precision for a fused compiled training step, the way PyTorch's <c>torch.autocast</c> + <c>GradScaler</c> run it:
-/// FP32 master weights and activations, matrix products multiplied in <see cref="MatMulPrecision"/> (FP16 or BF16 tensor
-/// cores, FP32 accumulation) inside the compiled plan, and, when <see cref="LossScaling"/> is set, the loss scaled into
+/// FP32 master weights and activations, matrix products multiplied in <see cref="MatMulPrecision"/> (FP16 or BF16 on a GPU,
+/// BF16 on the CPU; FP32 accumulation) inside the compiled plan (see <see cref="MixedPrecision.MixedPrecisionAutocast"/>), and, when <see cref="LossScaling"/> is set, the loss scaled into
 /// the backward and the gradients unscaled, checked and the scale updated inside the plan (on the device on CUDA).
 /// </summary>
 internal sealed class FusedMixedPrecision
