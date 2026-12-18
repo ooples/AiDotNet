@@ -148,7 +148,7 @@ public class PortfolioAllocatorEndToEndTests
     [Fact]
     public void GatAllocationIsStillLongOnlyAndFullyInvested()
     {
-        var options = new GraphAttentionPortfolioOptions<double> { NumAssets = Assets, CorrelationWindow = 40 };
+        var options = new GraphAttentionPortfolioOptions<double> { NumAssets = Assets, CorrelationWindow = 40, Seed = 11 };
         var model = new GraphAttentionPortfolio<double>(options);
 
         var w = model.OptimizePortfolio(Panel(40, Assets, 9));
@@ -166,7 +166,7 @@ public class PortfolioAllocatorEndToEndTests
     {
         // The graph pipeline end to end: returns -> volatility -> distance correlation -> TMFG.
         var options = new GraphAttentionPortfolioOptions<double>
-        { NumAssets = Assets, CorrelationWindow = 60, VolatilityLookback = 10 };
+        { NumAssets = Assets, CorrelationWindow = 60, VolatilityLookback = 10, Seed = 11 };
         var model = new GraphAttentionPortfolio<double>(options);
 
         var edges = model.BuildGraph(Panel(60, Assets, 13));
@@ -181,7 +181,7 @@ public class PortfolioAllocatorEndToEndTests
     [Fact]
     public void GatRealizedSharpeAndLossAreConsistent()
     {
-        var options = new GraphAttentionPortfolioOptions<double> { NumAssets = Assets, CorrelationWindow = 40 };
+        var options = new GraphAttentionPortfolioOptions<double> { NumAssets = Assets, CorrelationWindow = 40, Seed = 11 };
         var model = new GraphAttentionPortfolio<double>(options);
 
         var returns = Panel(40, Assets, 21);
