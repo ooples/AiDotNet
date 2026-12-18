@@ -2,6 +2,7 @@ using System;
 using AiDotNet.FitDetectors;
 using AiDotNet.Models;
 using AiDotNet.Models.Inputs;
+using AiDotNet.Statistics;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 

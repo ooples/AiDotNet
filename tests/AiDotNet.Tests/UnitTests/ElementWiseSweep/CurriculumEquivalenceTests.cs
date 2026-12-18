@@ -41,7 +41,7 @@ public class CurriculumEquivalenceTests
         Assert.Equal(d.Zip(w, (a, b) => a * b).Sum() / w.Sum(), Combine(ensemble, "CombineWeightedAverage", values), tolerance);
         Assert.Equal(d.Max(), Combine(ensemble, "CombineMaximum", values), tolerance);
         Assert.Equal(d.Min(), Combine(ensemble, "CombineMinimum", values), tolerance);
-        Assert.Equal(Math.Exp(d.Select(Math.Log).Average()), Combine(ensemble, "CombineGeometricMean", values), tolerance);
+        Assert.Equal(Math.Exp(d.Select(v => Math.Log(v)).Average()), Combine(ensemble, "CombineGeometricMean", values), tolerance);
         Assert.Equal(d.Length / d.Sum(v => 1.0 / v), Combine(ensemble, "CombineHarmonicMean", values), tolerance);
     }
 }
