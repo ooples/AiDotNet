@@ -1,3 +1,11 @@
+using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
+using AiDotNet.Tensors.LinearAlgebra;
+
 namespace AiDotNet.Regression;
 
 /// <summary>
@@ -13,12 +21,52 @@ internal static class SurvivalNetworkOps
     /// </summary>
     private const long PairwiseBlockElements = 1L << 24;
 
+    private static bool CanUseDirectCpu<T>()
+        => AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null;
+
+    private static bool CanUseDirectCpuReal<T>()
+        => CanUseDirectCpu<T>() && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
+
+    private static bool IsDense<T>(Tensor<T> tensor)
+        => tensor is not SparseTensor<T> && tensor.IsContiguous && !tensor.HasPendingGpuData;
+
     /// <summary>
     /// Uniform(-scale, scale) weights, drawn from <paramref name="random"/> in row-major order -- the
     /// same draw order as a nested row/column loop, so a seeded model initializes identically.
     /// </summary>
     public static Matrix<T> UniformWeights<T>(Random random, int rows, int columns, T scale)
     {
+        if (CanUseDirectCpuReal<T>() && rows >= 0 && columns >= 0)
+        {
+            var result = new Matrix<T>(rows, columns);
+            int total = rows * columns;
+            if (total > 0)
+            {
+                if (typeof(T) == typeof(double))
+                {
+                    double s = Unsafe.As<T, double>(ref scale);
+                    ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    for (int i = 0; i < total; i++)
+                    {
+                        Unsafe.Add(ref dRef, i) = (random.NextDouble() * 2.0 - 1.0) * s;
+                    }
+                }
+                else
+                {
+                    float s = Unsafe.As<T, float>(ref scale);
+                    ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    for (int i = 0; i < total; i++)
+                    {
+                        Unsafe.Add(ref dRef, i) = ((float)random.NextDouble() * 2.0f - 1.0f) * s;
+                    }
+                }
+            }
+
+            return result;
+        }
+
         var engine = AiDotNetEngine.Current;
         var numOps = MathHelper.GetNumericOperations<T>();
         var unit = Tensor<T>.FromMatrix(Matrix<T>.CreateRandom(random, rows, columns));
@@ -44,11 +92,42 @@ internal static class SurvivalNetworkOps
     /// </summary>
     public static Tensor<T> DropoutMask<T>(Random random, int rows, int columns, T dropoutRate, T keepScale)
     {
+        if (CanUseDirectCpuReal<T>() && rows >= 0 && columns >= 0)
+        {
+            var result = new Tensor<T>(new[] { rows, columns });
+            int total = rows * columns;
+            if (total > 0)
+            {
+                if (typeof(T) == typeof(double))
+                {
+                    double rate = Unsafe.As<T, double>(ref dropoutRate);
+                    double keep = Unsafe.As<T, double>(ref keepScale);
+                    ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    for (int i = 0; i < total; i++)
+                    {
+                        Unsafe.Add(ref dRef, i) = random.NextDouble() < rate ? 0.0 : keep;
+                    }
+                }
+                else
+                {
+                    float rate = Unsafe.As<T, float>(ref dropoutRate);
+                    float keep = Unsafe.As<T, float>(ref keepScale);
+                    ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    for (int i = 0; i < total; i++)
+                    {
+                        Unsafe.Add(ref dRef, i) = (float)random.NextDouble() < rate ? 0.0f : keep;
+                    }
+                }
+            }
+
+            return result;
+        }
+
         var engine = AiDotNetEngine.Current;
         var numOps = MathHelper.GetNumericOperations<T>();
         var unit = Tensor<T>.FromMatrix(Matrix<T>.CreateRandom(random, rows, columns));
-        var keep = engine.ScalarMinusTensor(numOps.One, engine.TensorLessThan(unit, dropoutRate));
-        return engine.TensorMultiplyScalar(keep, keepScale);
+        var keepMask = engine.ScalarMinusTensor(numOps.One, engine.TensorLessThan(unit, dropoutRate));
+        return engine.TensorMultiplyScalar(keepMask, keepScale);
     }
 
     /// <summary>
@@ -57,6 +136,88 @@ internal static class SurvivalNetworkOps
     /// </summary>
     public static (Vector<T> Mean, Vector<T> Std) ColumnMeanAndStd<T>(Matrix<T> x)
     {
+        if (CanUseDirectCpuReal<T>() && x.Rows > 0 && x.Columns > 0)
+        {
+            int rows = x.Rows;
+            int cols = x.Columns;
+            var meanVec = new Vector<T>(cols);
+            var stdVec = new Vector<T>(cols);
+            if (typeof(T) == typeof(double))
+            {
+                ref double xRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x.AsSpan()));
+                ref double mRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(meanVec.AsWritableSpan()));
+                ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(stdVec.AsWritableSpan()));
+                double invN = 1.0 / rows;
+                for (int r = 0; r < rows; r++)
+                {
+                    int rowOff = r * cols;
+                    for (int c = 0; c < cols; c++)
+                    {
+                        Unsafe.Add(ref mRef, c) += Unsafe.Add(ref xRef, rowOff + c);
+                    }
+                }
+
+                for (int c = 0; c < cols; c++)
+                {
+                    Unsafe.Add(ref mRef, c) *= invN;
+                }
+
+                for (int r = 0; r < rows; r++)
+                {
+                    int rowOff = r * cols;
+                    for (int c = 0; c < cols; c++)
+                    {
+                        double diff = Unsafe.Add(ref xRef, rowOff + c) - Unsafe.Add(ref mRef, c);
+                        Unsafe.Add(ref sRef, c) += diff * diff;
+                    }
+                }
+
+                for (int c = 0; c < cols; c++)
+                {
+                    double sd = Math.Sqrt(Unsafe.Add(ref sRef, c) * invN);
+                    Unsafe.Add(ref sRef, c) = sd < 1e-10 ? 1.0 : sd;
+                }
+            }
+            else
+            {
+                ref float xRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x.AsSpan()));
+                ref float mRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(meanVec.AsWritableSpan()));
+                ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(stdVec.AsWritableSpan()));
+                float invN = 1.0f / rows;
+                for (int r = 0; r < rows; r++)
+                {
+                    int rowOff = r * cols;
+                    for (int c = 0; c < cols; c++)
+                    {
+                        Unsafe.Add(ref mRef, c) += Unsafe.Add(ref xRef, rowOff + c);
+                    }
+                }
+
+                for (int c = 0; c < cols; c++)
+                {
+                    Unsafe.Add(ref mRef, c) *= invN;
+                }
+
+                for (int r = 0; r < rows; r++)
+                {
+                    int rowOff = r * cols;
+                    for (int c = 0; c < cols; c++)
+                    {
+                        float diff = Unsafe.Add(ref xRef, rowOff + c) - Unsafe.Add(ref mRef, c);
+                        Unsafe.Add(ref sRef, c) += diff * diff;
+                    }
+                }
+
+                for (int c = 0; c < cols; c++)
+                {
+                    float sd = (float)Math.Sqrt(Unsafe.Add(ref sRef, c) * invN);
+                    Unsafe.Add(ref sRef, c) = sd < 1e-10f ? 1.0f : sd;
+                }
+            }
+
+            return (meanVec, stdVec);
+        }
+
         var engine = AiDotNetEngine.Current;
         var numOps = MathHelper.GetNumericOperations<T>();
         int n = x.Rows;
@@ -80,6 +241,66 @@ internal static class SurvivalNetworkOps
     /// </summary>
     public static Tensor<T> StandardizedRows<T>(Matrix<T> x, int[] indices, int numFeatures, Vector<T>? mean, Vector<T>? std)
     {
+        if (CanUseDirectCpuReal<T>() && numFeatures >= 0 && numFeatures <= x.Columns)
+        {
+            int count = indices.Length;
+            int totalCols = x.Columns;
+            var result = new Tensor<T>(new[] { count, numFeatures });
+            if (count == 0 || numFeatures == 0)
+            {
+                return result;
+            }
+
+            var xSpan = x.AsSpan();
+            var dSpan = result.AsWritableSpan();
+
+            if (mean is null || std is null || mean.Length != numFeatures || std.Length != numFeatures)
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    int srcRow = indices[i];
+                    xSpan.Slice(srcRow * totalCols, numFeatures).CopyTo(dSpan.Slice(i * numFeatures, numFeatures));
+                }
+
+                return result;
+            }
+
+            if (typeof(T) == typeof(double))
+            {
+                ref double xRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(xSpan));
+                ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dSpan));
+                ref double mRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(mean.AsSpan()));
+                ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(std.AsSpan()));
+                for (int i = 0; i < count; i++)
+                {
+                    int srcOff = indices[i] * totalCols;
+                    int dstOff = i * numFeatures;
+                    for (int c = 0; c < numFeatures; c++)
+                    {
+                        Unsafe.Add(ref dRef, dstOff + c) = (Unsafe.Add(ref xRef, srcOff + c) - Unsafe.Add(ref mRef, c)) / Unsafe.Add(ref sRef, c);
+                    }
+                }
+            }
+            else
+            {
+                ref float xRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(xSpan));
+                ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dSpan));
+                ref float mRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(mean.AsSpan()));
+                ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(std.AsSpan()));
+                for (int i = 0; i < count; i++)
+                {
+                    int srcOff = indices[i] * totalCols;
+                    int dstOff = i * numFeatures;
+                    for (int c = 0; c < numFeatures; c++)
+                    {
+                        Unsafe.Add(ref dRef, dstOff + c) = (Unsafe.Add(ref xRef, srcOff + c) - Unsafe.Add(ref mRef, c)) / Unsafe.Add(ref sRef, c);
+                    }
+                }
+            }
+
+            return result;
+        }
+
         var engine = AiDotNetEngine.Current;
         int n = indices.Length;
         var source = x.Columns == numFeatures ? x : x.GetSubMatrix(0, 0, x.Rows, numFeatures);
@@ -100,6 +321,23 @@ internal static class SurvivalNetworkOps
     /// </summary>
     public static Tensor<T> BroadcastRow<T>(Vector<T> values, int rows)
     {
+        if (CanUseDirectCpu<T>() && rows >= 0)
+        {
+            int cols = values.Length;
+            var result = new Tensor<T>(new[] { rows, cols });
+            if (rows > 0 && cols > 0)
+            {
+                var src = values.AsSpan();
+                var dst = result.AsWritableSpan();
+                for (int r = 0; r < rows; r++)
+                {
+                    src.CopyTo(dst.Slice(r * cols, cols));
+                }
+            }
+
+            return result;
+        }
+
         return AiDotNetEngine.Current.TensorBroadcastTo(
             new Tensor<T>(new[] { 1, values.Length }, values), new[] { rows, values.Length });
     }
@@ -109,6 +347,23 @@ internal static class SurvivalNetworkOps
     /// </summary>
     public static Tensor<T> BroadcastColumn<T>(Vector<T> values, int columns)
     {
+        if (CanUseDirectCpu<T>() && columns >= 0)
+        {
+            int rows = values.Length;
+            var result = new Tensor<T>(new[] { rows, columns });
+            if (rows > 0 && columns > 0)
+            {
+                var src = values.AsSpan();
+                var dst = result.AsWritableSpan();
+                for (int r = 0; r < rows; r++)
+                {
+                    dst.Slice(r * columns, columns).Fill(src[r]);
+                }
+            }
+
+            return result;
+        }
+
         return AiDotNetEngine.Current.TensorBroadcastTo(
             new Tensor<T>(new[] { values.Length, 1 }, values), new[] { values.Length, columns });
     }
@@ -120,6 +375,39 @@ internal static class SurvivalNetworkOps
     {
         var engine = AiDotNetEngine.Current;
         var product = engine.TensorMatMul(input, Tensor<T>.FromMatrix(weights));
+        if (CanUseDirectCpuReal<T>() && IsDense(product) && product.Length == rows * biases.Length)
+        {
+            int cols = biases.Length;
+            if (typeof(T) == typeof(double))
+            {
+                ref double pRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(product.AsWritableSpan()));
+                ref double bRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(biases.AsSpan()));
+                for (int r = 0; r < rows; r++)
+                {
+                    int rowOff = r * cols;
+                    for (int c = 0; c < cols; c++)
+                    {
+                        Unsafe.Add(ref pRef, rowOff + c) += Unsafe.Add(ref bRef, c);
+                    }
+                }
+            }
+            else
+            {
+                ref float pRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(product.AsWritableSpan()));
+                ref float bRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(biases.AsSpan()));
+                for (int r = 0; r < rows; r++)
+                {
+                    int rowOff = r * cols;
+                    for (int c = 0; c < cols; c++)
+                    {
+                        Unsafe.Add(ref pRef, rowOff + c) += Unsafe.Add(ref bRef, c);
+                    }
+                }
+            }
+
+            return product;
+        }
+
         return engine.TensorAdd(product, BroadcastRow(biases, rows));
     }
 
@@ -132,7 +420,44 @@ internal static class SurvivalNetworkOps
     {
         var engine = AiDotNetEngine.Current;
         var weightGradient = engine.TensorMatMul(engine.TensorTranspose(input), outputDelta).ToMatrix();
-        var biasGradient = engine.ReduceSum(outputDelta, new[] { 0 }, keepDims: false).ToVector();
+        Vector<T> biasGradient;
+        if (CanUseDirectCpuReal<T>() && IsDense(outputDelta) && outputDelta.Shape.Length == 2)
+        {
+            int rows = outputDelta.Shape[0];
+            int cols = outputDelta.Shape[1];
+            biasGradient = new Vector<T>(cols);
+            if (typeof(T) == typeof(double))
+            {
+                ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outputDelta.AsSpan()));
+                ref double bRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(biasGradient.AsWritableSpan()));
+                for (int r = 0; r < rows; r++)
+                {
+                    int rowOff = r * cols;
+                    for (int c = 0; c < cols; c++)
+                    {
+                        Unsafe.Add(ref bRef, c) += Unsafe.Add(ref dRef, rowOff + c);
+                    }
+                }
+            }
+            else
+            {
+                ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outputDelta.AsSpan()));
+                ref float bRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(biasGradient.AsWritableSpan()));
+                for (int r = 0; r < rows; r++)
+                {
+                    int rowOff = r * cols;
+                    for (int c = 0; c < cols; c++)
+                    {
+                        Unsafe.Add(ref bRef, c) += Unsafe.Add(ref dRef, rowOff + c);
+                    }
+                }
+            }
+        }
+        else
+        {
+            biasGradient = engine.ReduceSum(outputDelta, new[] { 0 }, keepDims: false).ToVector();
+        }
+
         var inputDelta = engine.TensorMatMul(outputDelta, engine.TensorTranspose(Tensor<T>.FromMatrix(weights)));
         return (weightGradient, biasGradient, inputDelta);
     }
@@ -175,6 +500,15 @@ internal static class SurvivalNetworkOps
     public static void AdamStep<T>(Matrix<T> parameter, Matrix<T> gradient, Matrix<T> m, Matrix<T> v,
         AdamCoefficients<T> c, bool applyL2)
     {
+        if (CanUseDirectCpuReal<T>()
+            && parameter.Rows == gradient.Rows && parameter.Columns == gradient.Columns
+            && parameter.Rows == m.Rows && parameter.Columns == m.Columns
+            && parameter.Rows == v.Rows && parameter.Columns == v.Columns)
+        {
+            AdamStepDirect(parameter.AsWritableSpan(), gradient.AsSpan(), m.AsWritableSpan(), v.AsWritableSpan(), c, applyL2);
+            return;
+        }
+
         var (p, mNew, vNew) = AdamTensors(Tensor<T>.FromMatrix(parameter), Tensor<T>.FromMatrix(gradient),
             Tensor<T>.FromMatrix(m), Tensor<T>.FromMatrix(v), c, applyL2);
         p.CopyTo(parameter.AsWritableSpan());
@@ -188,11 +522,118 @@ internal static class SurvivalNetworkOps
     public static void AdamStep<T>(Vector<T> parameter, Vector<T> gradient, Vector<T> m, Vector<T> v,
         AdamCoefficients<T> c, bool applyL2)
     {
+        if (CanUseDirectCpuReal<T>()
+            && parameter.Length == gradient.Length
+            && parameter.Length == m.Length
+            && parameter.Length == v.Length)
+        {
+            AdamStepDirect(parameter.AsWritableSpan(), gradient.AsSpan(), m.AsWritableSpan(), v.AsWritableSpan(), c, applyL2);
+            return;
+        }
+
         var (p, mNew, vNew) = AdamTensors(Tensor<T>.FromVector(parameter), Tensor<T>.FromVector(gradient),
             Tensor<T>.FromVector(m), Tensor<T>.FromVector(v), c, applyL2);
         p.CopyTo(parameter.AsWritableSpan());
         mNew.CopyTo(m.AsWritableSpan());
         vNew.CopyTo(v.AsWritableSpan());
+    }
+
+    private static void AdamStepDirect<T>(
+        Span<T> parameter, ReadOnlySpan<T> gradient, Span<T> m, Span<T> v, AdamCoefficients<T> c, bool applyL2)
+    {
+        int n = parameter.Length;
+        if (typeof(T) == typeof(double))
+        {
+            T lrT = c.LearningRate, l2T = c.L2, b1T = c.Beta1, b2T = c.Beta2;
+            T omb1T = c.OneMinusBeta1, omb2T = c.OneMinusBeta2, epsT = c.Epsilon;
+            T c1T = c.Correction1, c2T = c.Correction2;
+            double stepScale = Unsafe.As<T, double>(ref lrT) / Unsafe.As<T, double>(ref c1T);
+            double invC2 = 1.0 / Unsafe.As<T, double>(ref c2T);
+            double l2 = Unsafe.As<T, double>(ref l2T);
+            double b1 = Unsafe.As<T, double>(ref b1T);
+            double b2 = Unsafe.As<T, double>(ref b2T);
+            double omb1 = Unsafe.As<T, double>(ref omb1T);
+            double omb2 = Unsafe.As<T, double>(ref omb2T);
+            double eps = Unsafe.As<T, double>(ref epsT);
+
+            ref double pRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(parameter));
+            ref double gRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(gradient));
+            ref double mRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(m));
+            ref double vRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(v));
+
+            if (applyL2)
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    double pVal = Unsafe.Add(ref pRef, i);
+                    double gVal = Unsafe.Add(ref gRef, i) + pVal * l2;
+                    double mVal = Unsafe.Add(ref mRef, i) * b1 + gVal * omb1;
+                    double vVal = Unsafe.Add(ref vRef, i) * b2 + (gVal * omb2) * gVal;
+                    Unsafe.Add(ref mRef, i) = mVal;
+                    Unsafe.Add(ref vRef, i) = vVal;
+                    Unsafe.Add(ref pRef, i) = pVal - (mVal * stepScale) / (Math.Sqrt(vVal * invC2) + eps);
+                }
+            }
+            else
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    double pVal = Unsafe.Add(ref pRef, i);
+                    double gVal = Unsafe.Add(ref gRef, i);
+                    double mVal = Unsafe.Add(ref mRef, i) * b1 + gVal * omb1;
+                    double vVal = Unsafe.Add(ref vRef, i) * b2 + (gVal * omb2) * gVal;
+                    Unsafe.Add(ref mRef, i) = mVal;
+                    Unsafe.Add(ref vRef, i) = vVal;
+                    Unsafe.Add(ref pRef, i) = pVal - (mVal * stepScale) / (Math.Sqrt(vVal * invC2) + eps);
+                }
+            }
+        }
+        else
+        {
+            T lrT = c.LearningRate, l2T = c.L2, b1T = c.Beta1, b2T = c.Beta2;
+            T omb1T = c.OneMinusBeta1, omb2T = c.OneMinusBeta2, epsT = c.Epsilon;
+            T c1T = c.Correction1, c2T = c.Correction2;
+            float stepScale = Unsafe.As<T, float>(ref lrT) / Unsafe.As<T, float>(ref c1T);
+            float invC2 = 1.0f / Unsafe.As<T, float>(ref c2T);
+            float l2 = Unsafe.As<T, float>(ref l2T);
+            float b1 = Unsafe.As<T, float>(ref b1T);
+            float b2 = Unsafe.As<T, float>(ref b2T);
+            float omb1 = Unsafe.As<T, float>(ref omb1T);
+            float omb2 = Unsafe.As<T, float>(ref omb2T);
+            float eps = Unsafe.As<T, float>(ref epsT);
+
+            ref float pRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(parameter));
+            ref float gRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(gradient));
+            ref float mRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(m));
+            ref float vRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(v));
+
+            if (applyL2)
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    float pVal = Unsafe.Add(ref pRef, i);
+                    float gVal = Unsafe.Add(ref gRef, i) + pVal * l2;
+                    float mVal = Unsafe.Add(ref mRef, i) * b1 + gVal * omb1;
+                    float vVal = Unsafe.Add(ref vRef, i) * b2 + (gVal * omb2) * gVal;
+                    Unsafe.Add(ref mRef, i) = mVal;
+                    Unsafe.Add(ref vRef, i) = vVal;
+                    Unsafe.Add(ref pRef, i) = pVal - (mVal * stepScale) / ((float)Math.Sqrt(vVal * invC2) + eps);
+                }
+            }
+            else
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    float pVal = Unsafe.Add(ref pRef, i);
+                    float gVal = Unsafe.Add(ref gRef, i);
+                    float mVal = Unsafe.Add(ref mRef, i) * b1 + gVal * omb1;
+                    float vVal = Unsafe.Add(ref vRef, i) * b2 + (gVal * omb2) * gVal;
+                    Unsafe.Add(ref mRef, i) = mVal;
+                    Unsafe.Add(ref vRef, i) = vVal;
+                    Unsafe.Add(ref pRef, i) = pVal - (mVal * stepScale) / ((float)Math.Sqrt(vVal * invC2) + eps);
+                }
+            }
+        }
     }
 
     private static (Tensor<T> Parameter, Tensor<T> M, Tensor<T> V) AdamTensors<T>(
@@ -221,13 +662,75 @@ internal static class SurvivalNetworkOps
     /// </summary>
     public static Vector<T> FirstLayerImportances<T>(Matrix<T>? firstLayer, int numFeatures)
     {
-        var engine = AiDotNetEngine.Current;
-        var numOps = MathHelper.GetNumericOperations<T>();
         if (firstLayer is null || numFeatures == 0 || firstLayer.Rows < numFeatures)
         {
             return new Vector<T>(numFeatures);
         }
 
+        if (CanUseDirectCpuReal<T>() && numFeatures > 0)
+        {
+            int cols = firstLayer.Columns;
+            var result = new Vector<T>(numFeatures);
+            if (typeof(T) == typeof(double))
+            {
+                ref double wRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(firstLayer.AsSpan()));
+                ref double rRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                double totalSum = 0.0;
+                for (int r = 0; r < numFeatures; r++)
+                {
+                    int rowOff = r * cols;
+                    double rowSum = 0.0;
+                    for (int c = 0; c < cols; c++)
+                    {
+                        rowSum += Math.Abs(Unsafe.Add(ref wRef, rowOff + c));
+                    }
+
+                    Unsafe.Add(ref rRef, r) = rowSum;
+                    totalSum += rowSum;
+                }
+
+                if (totalSum > 0.0)
+                {
+                    double invTotal = 1.0 / totalSum;
+                    for (int r = 0; r < numFeatures; r++)
+                    {
+                        Unsafe.Add(ref rRef, r) *= invTotal;
+                    }
+                }
+            }
+            else
+            {
+                ref float wRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(firstLayer.AsSpan()));
+                ref float rRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                float totalSum = 0.0f;
+                for (int r = 0; r < numFeatures; r++)
+                {
+                    int rowOff = r * cols;
+                    float rowSum = 0.0f;
+                    for (int c = 0; c < cols; c++)
+                    {
+                        rowSum += Math.Abs(Unsafe.Add(ref wRef, rowOff + c));
+                    }
+
+                    Unsafe.Add(ref rRef, r) = rowSum;
+                    totalSum += rowSum;
+                }
+
+                if (totalSum > 0.0f)
+                {
+                    float invTotal = 1.0f / totalSum;
+                    for (int r = 0; r < numFeatures; r++)
+                    {
+                        Unsafe.Add(ref rRef, r) *= invTotal;
+                    }
+                }
+            }
+
+            return result;
+        }
+
+        var engine = AiDotNetEngine.Current;
+        var numOps = MathHelper.GetNumericOperations<T>();
         var rows = firstLayer.Rows == numFeatures
             ? firstLayer
             : firstLayer.GetSubMatrix(0, 0, numFeatures, firstLayer.Columns);
@@ -249,14 +752,102 @@ internal static class SurvivalNetworkOps
     public static (int Concordant, int Discordant) ConcordanceCounts<T>(
         Vector<T> times, Vector<T> events, Vector<T> scores, bool higherScoreFailsFirst)
     {
-        var engine = AiDotNetEngine.Current;
-        var numOps = MathHelper.GetNumericOperations<T>();
         int n = times.Length;
         if (n == 0)
         {
             return (0, 0);
         }
 
+        if (CanUseDirectCpuReal<T>() && events.Length == n && scores.Length == n)
+        {
+            int conc = 0;
+            int disc = 0;
+            if (typeof(T) == typeof(double))
+            {
+                ref double tRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(times.AsSpan()));
+                ref double eRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(events.AsSpan()));
+                ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scores.AsSpan()));
+                for (int i = 0; i < n; i++)
+                {
+                    if (Unsafe.Add(ref eRef, i) == 0.0)
+                    {
+                        continue;
+                    }
+
+                    double ti = Unsafe.Add(ref tRef, i);
+                    double si = Unsafe.Add(ref sRef, i);
+                    if (higherScoreFailsFirst)
+                    {
+                        for (int j = 0; j < n; j++)
+                        {
+                            if (ti < Unsafe.Add(ref tRef, j))
+                            {
+                                double sj = Unsafe.Add(ref sRef, j);
+                                if (si > sj) conc++;
+                                else if (si < sj) disc++;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        for (int j = 0; j < n; j++)
+                        {
+                            if (ti < Unsafe.Add(ref tRef, j))
+                            {
+                                double sj = Unsafe.Add(ref sRef, j);
+                                if (si < sj) conc++;
+                                else if (si > sj) disc++;
+                            }
+                        }
+                    }
+                }
+            }
+            else
+            {
+                ref float tRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(times.AsSpan()));
+                ref float eRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(events.AsSpan()));
+                ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scores.AsSpan()));
+                for (int i = 0; i < n; i++)
+                {
+                    if (Unsafe.Add(ref eRef, i) == 0.0f)
+                    {
+                        continue;
+                    }
+
+                    float ti = Unsafe.Add(ref tRef, i);
+                    float si = Unsafe.Add(ref sRef, i);
+                    if (higherScoreFailsFirst)
+                    {
+                        for (int j = 0; j < n; j++)
+                        {
+                            if (ti < Unsafe.Add(ref tRef, j))
+                            {
+                                float sj = Unsafe.Add(ref sRef, j);
+                                if (si > sj) conc++;
+                                else if (si < sj) disc++;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        for (int j = 0; j < n; j++)
+                        {
+                            if (ti < Unsafe.Add(ref tRef, j))
+                            {
+                                float sj = Unsafe.Add(ref sRef, j);
+                                if (si < sj) conc++;
+                                else if (si > sj) disc++;
+                            }
+                        }
+                    }
+                }
+            }
+
+            return (conc, disc);
+        }
+
+        var engine = AiDotNetEngine.Current;
+        var numOps = MathHelper.GetNumericOperations<T>();
         var observed = engine.ScalarMinusTensor(
             numOps.One, engine.TensorEquals(Tensor<T>.FromVector(events), numOps.Zero)).ToVector();
         int blockRows = (int)Math.Max(1L, Math.Min(n, PairwiseBlockElements / n));
