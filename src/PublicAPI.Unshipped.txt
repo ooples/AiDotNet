@@ -28916,6 +28916,16 @@ override AiDotNet.ComputerVision.Segmentation.Mamba.ViMUNet<T>.RebindLayerAliase
 override AiDotNet.ComputerVision.Segmentation.Medical.MedNeXt<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
 override AiDotNet.ComputerVision.Segmentation.Medical.NnUNet<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
 override AiDotNet.ComputerVision.Segmentation.Medical.UMamba<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+*REMOVED*AiDotNet.MetaLearning.Options.R2D2Options<T, TInput, TOutput>.EmbeddingDimension.get -> int
+*REMOVED*AiDotNet.MetaLearning.Options.R2D2Options<T, TInput, TOutput>.EmbeddingDimension.set -> void
+override AiDotNet.MetaLearning.Algorithms.SNAILAlgorithm<T, TInput, TOutput>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+*REMOVED*override AiDotNet.MetaLearning.Algorithms.NeuralProcessBase<T, TInput, TOutput>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.NeuralNetworks.GloVe<T>.ValidateLossFunctionOverride(AiDotNet.Interfaces.ILossFunction<T>! lossFunction) -> void
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV5Layer<T>.OnRandomSeedAssigned() -> void
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV6Layer<T>.OnRandomSeedAssigned() -> void
+override AiDotNet.NeuralNetworks.SyntheticData.REaLTabFormerGenerator<T>.Dispose(bool disposing) -> void
+override AiDotNet.NeuralNetworks.Tasks.Graph.GraphClassificationModel<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+static AiDotNet.TransferLearning.Algorithms.TransferLearningBase<T, TInput, TOutput>.SourceInputWidth(object! sourceModel, int? sourceDataColumns = null) -> int
 *REMOVED*AiDotNet.Diffusion.Audio.MelSpectrogram<T>.MelSpectrogram(int sampleRate = 22050, int nMels = 128, int nFft = 2048, int? hopLength = null, double fMin = 0, double? fMax = null, AiDotNet.Interfaces.IWindowFunction<T>? windowFunction = null, bool logMel = true, double refDb = 1, double minDb = -80, double? logOffset = null) -> void
 AiDotNet.Diffusion.Audio.MelSpectrogram<T>.MelSpectrogram(int sampleRate = 22050, int nMels = 128, int nFft = 2048, int? hopLength = null, double fMin = 0, double? fMax = null, AiDotNet.Interfaces.IWindowFunction<T>? windowFunction = null, bool logMel = true, double refDb = 1, double minDb = -80, double? logOffset = null, int? windowLength = null, bool center = true) -> void
 AiDotNet.Models.Options.TiDEOptions<T>.DecoderOutputDim.get -> int
