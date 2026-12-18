@@ -1915,23 +1915,7 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
             }
         }
 
-        var headGradients = new Vector<T>[parameters.Count];
-        T loss;
-        using (var tape = new GradientTape<T>())
-        {
-            var lossTensor = objective.ComputeTapeLoss(embeddings, placeholder);
-            loss = lossTensor[0];
-            if (parameters.Count > 0)
-            {
-                var gradients = tape.ComputeGradients(lossTensor, parameters.ToArray());
-                for (int i = 0; i < parameters.Count; i++)
-                {
-                    headGradients[i] = gradients.TryGetValue(parameters[i], out var g)
-                        ? g.ToVector()
-                        : new Vector<T>(parameters[i].Length);
-                }
-            }
-        }
+        var (loss, headGradients) = AiDotNet.MetaLearning.Algorithms.FewShotHeads<T>.LossAndGradients(objective, embeddings, placeholder, parameters);
 
         double lossValue = NumOps.ToDouble(loss);
         if (double.IsNaN(lossValue) || double.IsInfinity(lossValue))
@@ -1988,23 +1972,7 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
             }
         }
 
-        var headGradients = new Vector<T>[headParameters.Count];
-        T loss;
-        using (var tape = new GradientTape<T>())
-        {
-            var lossTensor = objective.ComputeTapeLoss(embeddings, placeholder);
-            loss = lossTensor[0];
-            if (headParameters.Count > 0)
-            {
-                var gradients = tape.ComputeGradients(lossTensor, headParameters.ToArray());
-                for (int i = 0; i < headParameters.Count; i++)
-                {
-                    headGradients[i] = gradients.TryGetValue(headParameters[i], out var g)
-                        ? g.ToVector()
-                        : new Vector<T>(headParameters[i].Length);
-                }
-            }
-        }
+        var (loss, headGradients) = AiDotNet.MetaLearning.Algorithms.FewShotHeads<T>.LossAndGradients(objective, embeddings, placeholder, headParameters);
 
         double lossValue = NumOps.ToDouble(loss);
         if (double.IsNaN(lossValue) || double.IsInfinity(lossValue))

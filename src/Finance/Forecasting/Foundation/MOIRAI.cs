@@ -322,8 +322,7 @@ public partial class MOIRAI<T> : TimeSeriesFoundationModelBase<T>
         OnnxSession = new InferenceSession(onnxModelPath);
 
         _optimizer = optimizer
-    ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-    ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
+    ?? CreateRecipeOptimizer();
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
 
         _contextLength = options.ContextLength;
@@ -393,8 +392,7 @@ public partial class MOIRAI<T> : TimeSeriesFoundationModelBase<T>
         // moved ~1e-4 in 20 steps and memorization stayed flat). The explosion that workaround guarded
         // against no longer reproduces: at 1e-3 the training loss falls 0.93 -> 0.55 over 20 steps.
         _optimizer = optimizer
-            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-            ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
+            ?? CreateRecipeOptimizer();
         // Wire into the base train-optimizer slot so TrainWithTape uses our
         // configured Adam (initial lr=1e-6, ramping toward the paper's
         // headline lr=1e-3), not the framework default.

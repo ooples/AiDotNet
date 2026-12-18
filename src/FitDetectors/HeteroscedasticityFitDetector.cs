@@ -178,8 +178,9 @@ public class HeteroscedasticityFitDetector<T, TInput, TOutput> : FitDetectorBase
         }
 
         var residuals = y.Subtract(yPredicted);
-        var squaredResiduals = residuals.Select(r => NumOps.Multiply(r, r));
-        var meanSquaredResidual = NumOps.Divide(squaredResiduals.Sum(), NumOps.FromDouble(squaredResiduals.Length));
+        var engine = AiDotNetEngine.Current;
+        var squaredResiduals = engine.Multiply(residuals, residuals);
+        var meanSquaredResidual = NumOps.Divide(engine.Sum(squaredResiduals), NumOps.FromDouble(squaredResiduals.Length));
 
         var scaledResiduals = squaredResiduals.Divide(meanSquaredResidual);
         var auxiliaryRegression = new SimpleRegression<T>();
@@ -234,18 +235,21 @@ public class HeteroscedasticityFitDetector<T, TInput, TOutput> : FitDetectorBase
         }
 
         var residuals = y.Subtract(yPredicted);
-        var squaredResiduals = residuals.Select(r => NumOps.Multiply(r, r));
+        var engine = AiDotNetEngine.Current;
+        var squaredResiduals = engine.Multiply(residuals, residuals);
 
         // Create augmented X matrix with squared terms and cross products
         var augmentedX = new Matrix<T>(X.Rows, X.Columns * (X.Columns + 3) / 2 + 1);
         int column = 0;
+        var columns = new Vector<T>[X.Columns];
+        for (int i = 0; i < X.Columns; i++) columns[i] = X.GetColumn(i);
         for (int i = 0; i < X.Columns; i++)
         {
-            augmentedX.SetColumn(column++, X.GetColumn(i));
-            augmentedX.SetColumn(column++, X.GetColumn(i).Select(x => NumOps.Multiply(x, x)));
+            augmentedX.SetColumn(column++, columns[i]);
+            augmentedX.SetColumn(column++, engine.Multiply(columns[i], columns[i]));
             for (int j = i + 1; j < X.Columns; j++)
             {
-                augmentedX.SetColumn(column++, new Vector<T>(X.GetColumn(i).Zip(X.GetColumn(j), (a, b) => NumOps.Multiply(a, b))));
+                augmentedX.SetColumn(column++, engine.Multiply(columns[i], columns[j]));
             }
         }
         augmentedX.SetColumn(column, Vector<T>.CreateDefault(X.Rows, NumOps.One));

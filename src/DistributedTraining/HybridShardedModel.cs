@@ -300,15 +300,15 @@ public partial class HybridShardedModel<T, TInput, TOutput> : ShardedModelBase<T
 
         if (rank == leader)
         {
-            var sum = gradients.ToArray(); // leader's own contribution
+            var engine = AiDotNetEngine.Current;
+            var sum = new Vector<T>(gradients.ToArray()); // leader's own contribution
             for (int d = 1; d < _dataParallelSize; d++)
             {
                 var recv = backend.Receive(groupStart + d, n, TagToLeader);
-                for (int i = 0; i < n; i++) sum[i] = NumOps.Add(sum[i], recv[i]);
+                sum = engine.Add(sum, recv);
             }
             var invCount = NumOps.FromDouble(1.0 / _dataParallelSize);
-            for (int i = 0; i < n; i++) sum[i] = NumOps.Multiply(sum[i], invCount);
-            var averaged = new Vector<T>(sum);
+            var averaged = engine.Multiply(sum, invCount);
             for (int d = 1; d < _dataParallelSize; d++)
                 backend.Send(averaged, groupStart + d, TagFromLeader);
             return averaged;
@@ -351,8 +351,7 @@ public partial class HybridShardedModel<T, TInput, TOutput> : ShardedModelBase<T
             // data-parallel coordinate matches this rank's _dataRank; advance the concat offset for all.
             if (r % _dataParallelSize == _dataRank)
             {
-                for (int i = 0; i < sizeR; i++)
-                    full[startR + i] = gathered[concatOffset + i];
+                gathered.AsSpan().Slice(concatOffset, sizeR).CopyTo(full.AsSpan(startR, sizeR));
             }
             concatOffset += sizeR;
         }

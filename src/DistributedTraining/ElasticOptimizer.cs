@@ -256,13 +256,15 @@ public partial class ElasticOptimizer<T, TInput, TOutput> : ShardedOptimizerBase
         if (length <= 0)
             return; // optimizer has no serialized state to transfer
 
-        var payload = new T[length];
+        // Each byte travels as one element of T (exact for 0..255), converted in bulk both ways.
+        var payloadValues = new double[length];
         if (Rank == 0)
-            for (int i = 0; i < length; i++) payload[i] = NumOps.FromDouble(rootBytes[i]);
-        var received = backend.Broadcast(new Vector<T>(payload), root: 0);
+            for (int i = 0; i < length; i++) payloadValues[i] = rootBytes[i];
+        var received = backend.Broadcast(new Vector<T>(ConversionsHelper.FromDoubles<T>(payloadValues)), root: 0);
 
+        var receivedValues = ConversionsHelper.ToDoubles<T>(received.AsSpan());
         var stateBytes = new byte[length];
-        for (int i = 0; i < length; i++) stateBytes[i] = (byte)(NumOps.ToInt32(received[i]) & 0xFF);
+        for (int i = 0; i < length; i++) stateBytes[i] = (byte)((int)Math.Round(receivedValues[i]) & 0xFF);
         WrappedOptimizer.Deserialize(stateBytes);
     }
 

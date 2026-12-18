@@ -633,35 +633,11 @@ public partial class CTABGANPlusGenerator<T> : NeuralSyntheticTabularGeneratorBa
 
     /// <summary>
     /// Generator forward pass with CTGAN-style residual connections:
-    /// Each hidden layer receives [previous_output, original_input].
+    /// Each hidden layer receives the input concatenated with every earlier hidden output (ctgan Residual).
     /// </summary>
     private Tensor<T> GeneratorForwardWithResidual(Tensor<T> input)
     {
-        var inputTensor = input;
-        var current = input;
-
-        for (int i = 0; i < Layers.Count - 1; i++)
-        {
-            if (i > 0)
-            {
-                current = ConcatTensors(current, inputTensor);
-            }
-
-            current = Layers[i].Forward(current);
-
-            if (i < _genBNLayers.Count)
-            {
-                current = _genBNLayers[i].Forward(current);
-            }
-
-
-            current = ApplyReLU(current);
-        }
-
-        current = ConcatTensors(current, inputTensor);
-        current = Layers[^1].Forward(current);
-
-        return ApplyOutputActivations(current);
+        return ApplyOutputActivations(SyntheticTensorOps<T>.ResidualGeneratorForward(Layers, _genBNLayers, input));
     }
 
     #endregion

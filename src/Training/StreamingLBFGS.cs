@@ -147,11 +147,8 @@ internal sealed class StreamingLBFGS<T> : IStagedClippingStreamingOptimizer<T>, 
 
         EnsureFlatCapacity(_writeOffset + len);
         _layout.Add((param, _writeOffset, len));
-        for (int i = 0; i < len; i++)
-        {
-            _gradFlat[_writeOffset + i] = _ops.ToDouble(grad[i]);
-            _paramFlat[_writeOffset + i] = _ops.ToDouble(param[i]);
-        }
+        ConversionsHelper.ToDoubles<T>(grad.ToArray(), _gradFlat.AsSpan(_writeOffset, len));
+        ConversionsHelper.ToDoubles<T>(param.ToArray(), _paramFlat.AsSpan(_writeOffset, len));
         _writeOffset += len;
     }
 
@@ -291,11 +288,14 @@ internal sealed class StreamingLBFGS<T> : IStagedClippingStreamingOptimizer<T>, 
     {
         foreach (var (param, offset, length) in _layout)
         {
+            // Converted once, stepped in double, written back in one copy.
+            var values = ConversionsHelper.ToDoubles<T>(param.ToArray());
             for (int i = 0; i < length; i++)
             {
-                double next = _ops.ToDouble(param[i]) + delta[offset + i];
-                param[i] = _ops.FromDouble(next);
+                values[i] += delta[offset + i];
             }
+
+            param.CopyFromArray(ConversionsHelper.FromDoubles<T>(values));
         }
     }
 

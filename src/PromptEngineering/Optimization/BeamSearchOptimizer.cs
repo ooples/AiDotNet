@@ -111,6 +111,7 @@ public class BeamSearchOptimizer<T> : PromptOptimizerBase<T>
     /// <summary>
     /// Optimizes using beam search.
     /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("one score comparison per evaluated prompt; the prompt evaluation itself dominates, and there is no buffer to vectorize")]
     protected override IPromptTemplate OptimizeCore(
         string initialPrompt,
         Func<string, T> evaluationFunction,
@@ -170,6 +171,7 @@ public class BeamSearchOptimizer<T> : PromptOptimizerBase<T>
     /// <summary>
     /// Optimizes using beam search asynchronously.
     /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("one score comparison per evaluated prompt; the prompt evaluation itself dominates, and there is no buffer to vectorize")]
     protected override async Task<IPromptTemplate> OptimizeCoreAsync(
         string initialPrompt,
         Func<string, Task<T>> evaluationFunction,
