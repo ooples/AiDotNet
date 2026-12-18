@@ -438,7 +438,7 @@ public class TimestepDependentLoraTests : IDisposable
                 Enumerable.Range(0, 256).Select(i => (float)Math.Cos(i * 0.2)).ToArray())));
 
     [Fact]
-    public void Unconditional_model_steps_train_the_transformer_attention_blocks()
+    public void Unconditional_model_steps_train_every_attention_site_adapter_and_leave_the_base_frozen()
     {
         using var model = SmallModel();
         model.TrainingSampleSpace = AiDotNet.Enums.DiffusionTrainingSampleSpace.Latent;
@@ -448,10 +448,11 @@ public class TimestepDependentLoraTests : IDisposable
         var warmup = model.PredictNoise(input, 0).ToArray();
         Assert.All(warmup, value => Assert.True(!float.IsNaN(value) && !float.IsInfinity(value)));
         Assert.Contains(warmup, value => value != 0);
-        // A conditioned U-Net's attention levels are diffusers Transformer2DModel blocks (self-attention, cross-attention,
-        // feed-forward), with no separate self-attention block; without conditioning they run all but the cross-attention.
-        Assert.Equal(0, model.Adapters.Count(adapter => adapter.Inner is AiDotNet.Diffusion.Attention.DiffusionAttention<float>));
-        Assert.Equal(3, model.Adapters.Count(adapter => adapter.Inner is AiDotNet.Diffusion.Attention.DiffusionCrossAttention<float>));
+        // One adapter per spatial transformer (diffusers' Transformer2DModel): the level-0 encoder block, the middle
+        // block and the two level-0 decoder blocks. Without text the transformer still runs its self-attention and
+        // feed-forward, so every adapter is on the path.
+        Assert.Equal(4, model.Adapters.Count);
+        Assert.All(model.Adapters, adapter => Assert.IsType<AiDotNet.Diffusion.NoisePredictors.UNetTransformer2DLayer<float>>(adapter.Inner));
         var chunks = model.Adapters.Select(adapter => adapter.Adapter.GetParameterStateChunks().ToArray()).ToArray();
         var before = chunks.Select(row => row.Select(chunk => chunk.Tensor.ToArray()).ToArray()).ToArray();
         var baseWeights = model.NoisePredictor.GetParameters().ToArray();
@@ -459,7 +460,7 @@ public class TimestepDependentLoraTests : IDisposable
         for (int step = 0; step < 3; step++) model.Train(input, target);
         for (int adapter = 0; adapter < chunks.Length; adapter++)
         {
-            bool active = model.Adapters[adapter].Inner is AiDotNet.Diffusion.Attention.DiffusionCrossAttention<float>;
+            const bool active = true;
             for (int factor = 0; factor < 3; factor++)
             {
                 bool unchanged = before[adapter][factor].SequenceEqual(chunks[adapter][factor].Tensor.ToArray());

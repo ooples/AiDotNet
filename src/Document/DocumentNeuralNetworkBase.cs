@@ -453,6 +453,7 @@ public abstract partial class DocumentNeuralNetworkBase<T> : NeuralNetworkBase<T
     {
         Tensor<T> output = input;
         Tensor<T>? encoderOutput = null;
+        var keyMask = KeyPaddingMask(input);
         bool hasReshapedToSequence = false;
         bool hasPassedConvLayer = false;
         foreach (var layer in Layers)
@@ -491,9 +492,39 @@ public abstract partial class DocumentNeuralNetworkBase<T> : NeuralNetworkBase<T
             }
             else
             {
-                output = layer.Forward(output);
+                output = ForwardLayer(layer, output, keyMask);
             }
         }
+        return output;
+    }
+
+    /// <summary>
+    /// The key-padding mask of a token input, <c>[batch, seq]</c> (or <c>[seq]</c>), 1 for a real token and 0 for
+    /// padding, or null when the input has no padding (or the model has no token input). Token models override it from
+    /// their pad id, so padding a sequence leaves its real tokens' outputs unchanged (HF's <c>attention_mask</c>).
+    /// </summary>
+    private protected virtual Tensor<T>? KeyPaddingMask(Tensor<T> input) => null;
+
+    /// <summary>Runs one layer, handing the key-padding mask to the self-attention encoder layers.</summary>
+    private static Tensor<T> ForwardLayer(ILayer<T> layer, Tensor<T> input, Tensor<T>? keyMask)
+    {
+        if (keyMask is not null && layer is TransformerEncoderLayer<T> or TransformerEncoderBlock<T>
+            && layer is LayerBase<T> encoder)
+            return encoder.Forward(input, keyMask);
+        return layer.Forward(input);
+    }
+
+    /// <summary>
+    /// The training forward. When the input carries padding (<see cref="KeyPaddingMask"/>), the layers run in order
+    /// with the mask handed to the encoder layers, as in inference; otherwise the base training forward runs.
+    /// </summary>
+    public override Tensor<T> ForwardForTraining(Tensor<T> input)
+    {
+        var keyMask = KeyPaddingMask(input);
+        if (keyMask is null) return base.ForwardForTraining(input);
+        EnsureLayerRandomSeedsWired();
+        var output = input;
+        foreach (var layer in Layers) output = ForwardLayer(layer, output, keyMask);
         return output;
     }
 
