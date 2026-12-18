@@ -190,13 +190,16 @@ public class PR3108ReviewGroupATests
 
     private sealed class RetainingMetric : DistanceMetricBase<double>
     {
-        public List<Vector<double>> Seen { get; } = new();
+        public List<Vector<double>> SeenPoints { get; } = new();
+
+        public List<Vector<double>> SeenRows { get; } = new();
 
         public override string Name => "Retaining";
 
         public override double Compute(Vector<double> a, Vector<double> b)
         {
-            Seen.Add(a);
+            SeenPoints.Add(a);
+            SeenRows.Add(b);
             return Math.Abs(a[0] - b[0]);
         }
     }
@@ -225,8 +228,11 @@ public class PR3108ReviewGroupATests
         data[2, 0] = 30;
         var metric = new RetainingMetric();
         var point = new Vector<double>(new[] { 0.0 });
-        metric.ComputeToAll(point, data);
-        Assert.Equal(new[] { 10.0, 20.0, 30.0 }, metric.Seen.Select(v => v[0]).ToArray());
+        Assert.Equal(new[] { 10.0, 20.0, 30.0 }, metric.ComputeToAll(point, data).ToArray());
+        // ComputeToAll calls Compute(point, row): the rows retained after the call still hold their own values,
+        // and the point copies are all still the point.
+        Assert.Equal(new[] { 10.0, 20.0, 30.0 }, metric.SeenRows.Select(v => v[0]).ToArray());
+        Assert.Equal(new[] { 0.0, 0.0, 0.0 }, metric.SeenPoints.Select(v => v[0]).ToArray());
     }
 
     [Fact]
@@ -330,7 +336,18 @@ public class PR3108ReviewGroupATests
         var direct = MaskVectorOps.ReplicateMaxFilter2D(mask, 3).ToArray();
         var engine = RunFallback<double, double[]>(() => MaskVectorOps.ReplicateMaxFilter2D(mask, 3).ToArray());
         Assert.Equal(engine, direct);
-        Assert.Equal(new[] { 0.25, 0.25 }, direct);
+        // The engine seeds each window with its first cell and replaces only on strictly greater, so a NaN there sticks.
+        Assert.Equal(new[] { double.NaN, double.NaN }, direct);
+
+        // A NaN after the first cell never wins a strictly-greater comparison.
+        var trailing = new Tensor<double>(new[] { 0.25, double.NaN }, new[] { 1, 2 });
+        var directTrailing = MaskVectorOps.ReplicateMaxFilter2D(trailing, 3).ToArray();
+        Assert.Equal(RunFallback<double, double[]>(() => MaskVectorOps.ReplicateMaxFilter2D(trailing, 3).ToArray()), directTrailing);
+        Assert.Equal(new[] { 0.25, 0.25 }, directTrailing);
+
+        var maskF = new Tensor<float>(new[] { float.NaN, 0.25f }, new[] { 1, 2 });
+        var directF = MaskVectorOps.ReplicateMaxFilter2D(maskF, 3).ToArray();
+        Assert.Equal(RunFallback<float, float[]>(() => MaskVectorOps.ReplicateMaxFilter2D(maskF, 3).ToArray()), directF);
     }
 
     [Fact]
