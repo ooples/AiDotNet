@@ -463,7 +463,7 @@ public partial class NHiTSFinance<T> : ForecastingModelBase<T>
     /// block → coefficients → interpolate → residual subtract/forecast
     /// add) but through <see cref="ApplyPoolingTape"/> and
     /// <see cref="InterpolateToLengthTape"/>, which use
-    /// <c>Engine.ReduceMean</c> / <c>Engine.TensorMatMul</c> instead of
+    /// <c>Engine.ReduceMean</c> / <c>Engine.TensorIndexSelect</c> instead of
     /// the tape-breaking <c>Data.Span</c> loops in their inference-
     /// time counterparts. With this override the tape can propagate
     /// gradients into every block's backcast and forecast heads.
@@ -603,9 +603,10 @@ public partial class NHiTSFinance<T> : ForecastingModelBase<T>
     }
 
     /// <summary>
-    /// Tape-aware interpolation of the knots <paramref name="coeffs"/> to <paramref name="targetLength"/> steps, as a
-    /// fixed [coeffLen, targetLength] weight matrix applied with one matmul, in the stack's
-    /// <see cref="NHiTSInterpolationMode"/>. Training and prediction both run it.
+    /// Tape-aware interpolation of the knots <paramref name="coeffs"/> to <paramref name="targetLength"/> steps in the
+    /// stack's <see cref="NHiTSInterpolationMode"/>, as a sparse gather: each output step is the weighted sum of its two
+    /// (linear) or four (cubic) neighbouring knots, so storage and work grow linearly with the window and horizon.
+    /// The gather and weighted sum are Engine ops, so training differentiates through it; prediction runs the same path.
     /// </summary>
     private Tensor<T> InterpolateToLengthTape(Tensor<T> coeffs, int targetLength, NHiTSInterpolationMode mode)
     {
@@ -616,44 +617,20 @@ public partial class NHiTSFinance<T> : ForecastingModelBase<T>
 
         // torch F.interpolate (align_corners=False), as neuralforecast's N-HiTS calls it: output t samples the knots at
         // (t + 0.5) * coeffLen / targetLength - 0.5. Linear clamps that to 0 and blends the two neighbours; cubic uses
-        // the four neighbours with torch's cubic-convolution weights (A = -0.75), indices clamped to the ends.
-        var weightsD = new double[coeffLen * targetLength];
-        double scale = (double)coeffLen / targetLength;
-        for (int t = 0; t < targetLength; t++)
-        {
-            double src = (t + 0.5) * scale - 0.5;
-            if (mode == NHiTSInterpolationMode.Cubic)
-            {
-                int i0 = (int)Math.Floor(src);
-                double f = src - i0;
-                double[] w = { Cubic2(f + 1), Cubic1(f), Cubic1(1 - f), Cubic2(2 - f) };
-                for (int k = 0; k < 4; k++)
-                {
-                    int idx = Math.Min(Math.Max(i0 - 1 + k, 0), coeffLen - 1);
-                    weightsD[idx * targetLength + t] += w[k];
-                }
-            }
-            else
-            {
-                src = Math.Max(src, 0);
-                int idx0 = Math.Min((int)src, coeffLen - 1);
-                int idx1 = Math.Min(idx0 + 1, coeffLen - 1);
-                double frac = src - idx0;
-                weightsD[idx0 * targetLength + t] += 1.0 - frac;
-                weightsD[idx1 * targetLength + t] += frac;
-            }
-        }
+        // the four neighbours with torch's cubic-convolution weights (A = -0.75), indices clamped to the ends and the
+        // weights of clamped repeats accumulated on one tap.
+        var (indices, weightsD, taps) = AiDotNet.TimeSeries.NHiTSStackTensor<T>.InterpolationTaps(coeffLen, targetLength, mode);
+        var tapIndices = new Tensor<int>(new[] { targetLength * taps }, new Vector<int>(indices));
+        var tapWeights = new Tensor<T>(new[] { 1, targetLength, taps },
+            new Vector<T>(AiDotNet.Helpers.ConversionsHelper.FromDoubles<T>(weightsD)));
 
-        var weights = AiDotNet.Helpers.ConversionsHelper.FromDoubles<T>(weightsD);
-        var wMat = new Tensor<T>(new[] { coeffLen, targetLength }, new Vector<T>(weights));
-
-        // Ensure coeffs is shaped [batch, coeffLen] so the matmul
-        // produces [batch, targetLength]. Use Engine.Reshape to keep
-        // the tape live.
+        // Shape the knots [batch, coeffLen] (Engine.Reshape keeps the tape live), gather each step's taps into
+        // [batch, targetLength, taps] and sum their weighted values to [batch, targetLength].
         var coeffsMat = coeffs.Rank == 2
             ? coeffs
             : Engine.Reshape(coeffs, new[] { batchSize, coeffLen });
-        return Engine.TensorMatMul(coeffsMat, wMat);
+        var gathered = Engine.Reshape(Engine.TensorIndexSelect(coeffsMat, tapIndices, 1), new[] { batchSize, targetLength, taps });
+        return Engine.ReduceSum(Engine.TensorMultiply(gathered, tapWeights), new[] { 2 }, keepDims: false);
     }
 
     // The stack's pooling and interpolation modes (PoolingModes / InterpolationModes), the last entry for later stacks.
@@ -664,11 +641,6 @@ public partial class NHiTSFinance<T> : ForecastingModelBase<T>
     private NHiTSInterpolationMode InterpolationModeAt(int stack) => _interpolationModes.Length == 0
         ? NHiTSInterpolationMode.Linear
         : _interpolationModes[Math.Min(stack, _interpolationModes.Length - 1)];
-
-    // torch's cubic convolution kernel (A = -0.75) for |x| <= 1 and 1 < |x| < 2.
-    private static double Cubic1(double x) => ((-0.75 + 2) * x - (-0.75 + 3)) * x * x + 1;
-
-    private static double Cubic2(double x) => ((-0.75 * x - 5 * -0.75) * x + 8 * -0.75) * x - 4 * -0.75;
 
     // UpdateParameters was an empty override, silently dropping every restore. The base
     // distributes the vector over the declared enumeration.
