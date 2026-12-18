@@ -7,6 +7,7 @@ using AiDotNet.Kernels;
 using AiDotNet.LinearAlgebra;
 using AiDotNet.ReinforcementLearning;
 using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 using Xunit.Abstractions;
@@ -22,6 +23,17 @@ public class BaseClassWave6HotpathTests
         _output = output;
     }
 
+    // GC.GetAllocatedBytesForCurrentThread is absent from the net471 reference assembly; there the
+    // allocation column reads 0 (unavailable) while timings and the parity Facts still run.
+    private static long GetThreadAllocatedBytes()
+    {
+#if NET5_0_OR_GREATER
+        return GC.GetAllocatedBytesForCurrentThread();
+#else
+        return 0;
+#endif
+    }
+
     private static (double MedianMs, long AllocBytes) Measure(Action action, int warmup = 2, int runs = 7)
     {
         for (int i = 0; i < warmup; i++)
@@ -34,11 +46,11 @@ public class BaseClassWave6HotpathTests
         double tickToMs = 1000.0 / Stopwatch.Frequency;
         for (int i = 0; i < runs; i++)
         {
-            long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+            long allocBefore = GetThreadAllocatedBytes();
             long start = Stopwatch.GetTimestamp();
             action();
             long elapsed = Stopwatch.GetTimestamp() - start;
-            long allocAfter = GC.GetAllocatedBytesForCurrentThread();
+            long allocAfter = GetThreadAllocatedBytes();
             times[i] = elapsed * tickToMs;
             allocs[i] = allocAfter - allocBefore;
         }
@@ -96,8 +108,10 @@ public class BaseClassWave6HotpathTests
         Assert.Equal(new float[] { 1, 0, 0, 0, 1 }, fFin.ToArray());
         Assert.Equal(new float[] { 0, 1, 1, 1, 0 }, fNon.ToArray());
 
-        // Non-contiguous transposed tensor
-        var transposed = engine.TensorTranspose(dVals);
+        // Non-contiguous transposed tensor: Tensor.Transpose returns a strided view (engine.TensorTranspose returns a
+        // contiguous copy outside graph mode, which would not reach the layout fallback).
+        var transposed = dVals.Transpose(new[] { 1, 0 });
+        Assert.False(transposed.IsContiguous);
         var tFin = TensorFiniteness.FiniteMask(engine, transposed);
         Assert.Equal(new[] { 3, 2 }, tFin.Shape.ToArray());
         Assert.Equal(1.0, tFin[0, 0]);
@@ -306,6 +320,38 @@ public class BaseClassWave6HotpathTests
             Assert.Equal(expRet[i], returns[i], 10);
         }
 
+        // An active tape disables the direct scalar loop, so these calls run the 256-element blocked engine
+        // evaluation: indices 255/256 and 511/512 straddle the block edges where the decayed carry is applied.
+        Tensor<double> blockedSolve;
+        Tensor<double> blockedReturns;
+        using (new GradientTape<double>())
+        {
+            blockedSolve = LinearRecurrence<double>.Solve(new Tensor<double>(data, new[] { n }), decay, initial);
+            blockedReturns = LinearRecurrence<double>.DiscountedReturns(new Tensor<double>(data, new[] { n }), gamma);
+        }
+
+        Assert.Equal(new[] { n }, blockedSolve.Shape.ToArray());
+        Assert.Equal(new[] { n }, blockedReturns.Shape.ToArray());
+        var expSolve = new double[n];
+        double s = initial;
+        for (int i = 0; i < n; i++)
+        {
+            s = data[i] + decay * s;
+            expSolve[i] = s;
+        }
+
+        foreach (int idx in new[] { 0, 255, 256, 511, 512, n - 1 })
+        {
+            Assert.Equal(expSolve[idx], blockedSolve[idx], 9);
+            Assert.Equal(expRet[idx], blockedReturns[idx], 9);
+        }
+
+        for (int i = 0; i < n; i++)
+        {
+            Assert.Equal(expSolve[i], blockedSolve[i], 9);
+            Assert.Equal(expRet[i], blockedReturns[i], 9);
+        }
+
         // Float parity
         var fData = new float[] { 1.0f, 2.0f, 3.0f, 4.0f };
         var fRet = LinearRecurrence<float>.DiscountedReturns(new Tensor<float>(fData, new[] { 4 }), 0.5f);
@@ -380,6 +426,12 @@ public class BaseClassWave6HotpathTests
         var sm = RLTensorOps.StableSoftmax(logits);
         Assert.Equal(1.0, sm[0] + sm[1] + sm[2], 12);
         Assert.Equal(Math.Log(sm[1]), RLTensorOps.LogSoftmaxAt(logits, 1), 12);
+        double zSm = Math.Exp(-2.0) + Math.Exp(-1.0) + 1.0;
+        Assert.Equal(3, sm.Length);
+        Assert.Equal(Math.Exp(-2.0) / zSm, sm[0], 12);
+        Assert.Equal(Math.Exp(-1.0) / zSm, sm[1], 12);
+        Assert.Equal(1.0 / zSm, sm[2], 12);
+        Assert.Equal(-1.0 - Math.Log(zSm), RLTensorOps.LogSoftmaxAt(logits, 1), 12);
 
         // GaussianLogProb & SquashedGaussianLogProb
         var mean = new Vector<double>(new[] { 0.0, 1.0 });
@@ -387,6 +439,9 @@ public class BaseClassWave6HotpathTests
         var act = new Vector<double>(new[] { 0.0, 1.0 });
         double expGlp = -0.5 * Math.Log(2.0 * Math.PI) * 2 - Math.Log(2.0);
         Assert.Equal(expGlp, RLTensorOps.GaussianLogProb(mean, logStd, act), 12);
+        // One standard deviation from the mean in each component adds -0.5 * z^2 = -0.5 twice.
+        var actOff = new Vector<double>(new[] { 1.0, 3.0 });
+        Assert.Equal(expGlp - 1.0, RLTensorOps.GaussianLogProb(mean, logStd, actOff), 12);
 
         // TdTargets & SoftUpdate
         var td = RLTensorOps.TdTargets(

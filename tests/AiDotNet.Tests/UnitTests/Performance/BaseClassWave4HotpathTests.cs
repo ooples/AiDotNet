@@ -539,6 +539,193 @@ public class BaseClassWave4HotpathTests
         var dummyArr = new double[] { 1.0 };
         var augDisabled = Measure(() => { for (int i = 0; i < 10000; i++) _ = aug.Apply(dummyArr, null); });
 
+        // Untimed validation of every benchmarked workload against independent brute-force references.
+        static void AssertClose(double expected, double actual, double tolerance)
+        {
+            if (double.IsNaN(expected))
+            {
+                Assert.True(double.IsNaN(actual));
+            }
+            else
+            {
+                Assert.Equal(expected, actual, tolerance);
+            }
+        }
+
+        // 1. Scalers: (x - shift) / scale, NaN-skipping population moments and minimum, column clipping.
+        var vShift = ScalerTensorOps.ShiftThenScale(sData, sShift, sScale);
+        var (vMean, vStd, vConst) = ScalerTensorOps.NanColumnMoments(sTensor);
+        var vMin = ScalerTensorOps.NanColumnMin(sTensor);
+        var vClip = ScalerTensorOps.ClipColumns(sTensor, sLow, sHigh);
+        int nanCount = 0;
+        for (int c = 0; c < cols; c++)
+        {
+            double colSum = 0;
+            int colCount = 0;
+            double colMin = double.MaxValue;
+            for (int r = 0; r < rows; r++)
+            {
+                double x = sData[r, c];
+                AssertClose((x - sShift[c]) / sScale[c], vShift[r, c], 1e-12);
+                AssertClose(double.IsNaN(x) ? double.NaN : Math.Min(Math.Max(x, -20.0), 20.0), vClip[r, c], 0.0);
+                if (double.IsNaN(x))
+                {
+                    nanCount++;
+                    continue;
+                }
+                colSum += x;
+                colCount++;
+                colMin = Math.Min(colMin, x);
+            }
+            double colMean = colSum / colCount;
+            double colSq = 0;
+            for (int r = 0; r < rows; r++)
+            {
+                double x = sData[r, c];
+                if (!double.IsNaN(x)) colSq += (x - colMean) * (x - colMean);
+            }
+            Assert.Equal(colMean, vMean[c], 1e-9);
+            Assert.Equal(Math.Sqrt(colSq / colCount), vStd[c], 1e-9);
+            Assert.Equal(0.0, vConst[c]);
+            Assert.Equal(colMin, vMin[c]);
+        }
+        Assert.True(nanCount > 0);
+
+        // 2. Preprocessing: first argmax, descending order, column selection, first non-zero, class labels, row norms.
+        int refArgMax = 0;
+        for (int i = 1; i < pSpan.Length; i++)
+        {
+            if (pSpan[i] > pSpan[refArgMax]) refArgMax = i;
+        }
+        Assert.Equal(refArgMax, PreprocessingTensorOps.FirstArgMax(pVec));
+        var vOrder = PreprocessingTensorOps.StableOrder(pVec, descending: true);
+        Assert.Equal(pSpan.Length, vOrder.Length);
+        var seenOrder = new bool[pSpan.Length];
+        for (int k = 0; k < vOrder.Length; k++)
+        {
+            Assert.False(seenOrder[vOrder[k]]);
+            seenOrder[vOrder[k]] = true;
+            if (k > 0) Assert.True(pSpan[vOrder[k - 1]] >= pSpan[vOrder[k]]);
+        }
+        Assert.Equal(refArgMax, vOrder[0]);
+        var vSel = PreprocessingTensorOps.SelectColumns(sData, selCols);
+        Assert.Equal(rows, vSel.Rows);
+        Assert.Equal(32, vSel.Columns);
+        for (int r = 0; r < rows; r++)
+        {
+            for (int j = 0; j < 32; j++) AssertClose(sData[r, j * 2], vSel[r, j], 0.0);
+        }
+        var vFirstNz = PreprocessingTensorOps.FirstNonZeroPerRow(maskTensor);
+        for (int r = 0; r < 2048; r++) Assert.Equal(r % 32, vFirstNz[r]);
+        var vLabels = PreprocessingTensorOps.ClassLabels(lblVec, out var vClasses, out var vClassIndex);
+        for (int i = 0; i < 16384; i++)
+        {
+            int expectedLabel = (int)Math.Round(lblVec[i]);
+            Assert.Equal(expectedLabel, vLabels[i]);
+            Assert.Equal(expectedLabel, vClasses[vClassIndex[i]]);
+        }
+        Assert.Equal(new[] { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 }, vClasses);
+        var vNorms = PreprocessingTensorOps.RowNorms(sTensor);
+        for (int r = 0; r < rows; r++)
+        {
+            double sq = 0;
+            for (int c = 0; c < cols; c++) sq += sData[r, c] * sData[r, c];
+            AssertClose(Math.Sqrt(sq), vNorms[r], 1e-9);
+        }
+
+        // 3. Clustering: nearest centers, finiteness, NaN-skipping row argmin, sampling, row Euclidean distances.
+        var vNearest = ClusteringTensorOps.NearestRowIndices(cPts, cCenters);
+        for (int r = 0; r < cPts.Rows; r++)
+        {
+            int best = -1;
+            double bestD = double.PositiveInfinity;
+            for (int k = 0; k < cCenters.Rows; k++)
+            {
+                double d = 0;
+                for (int c = 0; c < 32; c++)
+                {
+                    double diff = cPts[r, c] - cCenters[k, c];
+                    d += diff * diff;
+                }
+                if (d < bestD) { bestD = d; best = k; }
+            }
+            Assert.Equal(best, vNearest[r]);
+        }
+        Assert.False(ClusteringTensorOps.ContainsNonFinite(cPts));
+        Assert.True(ClusteringTensorOps.ContainsNonFinite(sData));
+        var vArgMinRows = ClusteringTensorOps.ArgMinRows(sData);
+        for (int r = 0; r < rows; r++)
+        {
+            int best = -1;
+            for (int c = 0; c < cols; c++)
+            {
+                double x = sData[r, c];
+                if (!double.IsNaN(x) && (best < 0 || x < sData[r, best])) best = c;
+            }
+            Assert.Equal(best, vArgMinRows[r]);
+        }
+        var vDraws = ClusteringTensorOps.SampleProportionalMany(wVec, new Random(7), 64);
+        var seqRandom = new Random(7);
+        Assert.Equal(64, vDraws.Length);
+        for (int i = 0; i < 64; i++)
+        {
+            Assert.InRange(vDraws[i], 0, wVec.Length - 1);
+            Assert.Equal(ClusteringTensorOps.SampleProportional(wVec, seqRandom), vDraws[i]);
+        }
+        var vSelfDist = ClusteringTensorOps.RowEuclidean(cTensorA, cTensorB);
+        for (int r = 0; r < cPts.Rows; r++) Assert.Equal(0.0, vSelfDist[r]);
+        // The benchmark pair is identical, so also check a non-zero pair: rows of cPts against rows of a shifted copy.
+        var cShifted = new Matrix<double>(256, 32);
+        for (int r = 0; r < 256; r++)
+        {
+            for (int c = 0; c < 32; c++) cShifted[r, c] = cPts[r, c] + (r % 5) * 0.25 + c * 0.01;
+        }
+        var vRowDist = ClusteringTensorOps.RowEuclidean(cTensorA, Tensor<double>.FromMatrix(cShifted));
+        for (int r = 0; r < 256; r++)
+        {
+            double sq = 0;
+            for (int c = 0; c < 32; c++)
+            {
+                double diff = cPts[r, c] - cShifted[r, c];
+                sq += diff * diff;
+            }
+            Assert.Equal(Math.Sqrt(sq), vRowDist[r], 1e-12);
+        }
+        Assert.True(vRowDist[1] > 0.0);
+
+        // 4. Pairwise L1 distances: brute-force sums above the diagonal, mirrored below, zero diagonal.
+        var vPw = l1.ComputePairwise(dmPts);
+        for (int i = 0; i < 64; i++)
+        {
+            Assert.Equal(0.0, vPw[i, i]);
+            for (int j = i + 1; j < 64; j++)
+            {
+                double d = 0;
+                for (int c = 0; c < 16; c++) d += Math.Abs(dmPts[i, c] - dmPts[j, c]);
+                Assert.Equal(d, vPw[i, j], 1e-12);
+                Assert.Equal(d, vPw[j, i], 1e-12);
+            }
+        }
+        Assert.True(vPw[0, 1] > 0.0);
+
+        // 5. Distillation loss: (sum (s - t)^2 + sum onehot(label) * s) / rows, label of row r is column r.
+        double refLoss = 0;
+        for (int r = 0; r < 128; r++)
+        {
+            for (int c = 0; c < 256; c++)
+            {
+                double d = dsSpan[r * 256 + c] - dtSpan[r * 256 + c];
+                refLoss += d * d;
+            }
+            refLoss += dsSpan[r * 256 + r];
+        }
+        refLoss /= 128;
+        Assert.True(refLoss > 0.0);
+        Assert.Equal(refLoss, strat.ComputeLossTensor(dStu, dTea, trueLabelIndices: dIdx).GetFlat(0), 1e-9);
+
+        // 6. Disabled augmentation returns its input unchanged.
+        Assert.Same(dummyArr, aug.Apply(dummyArr, null));
+
         _output.WriteLine($"BENCH_RESULT|ScalerShiftThenScale(20x,1024x64)|{scShift.MedianMs:F3} ms|{scShift.AllocBytes:N0} B");
         _output.WriteLine($"BENCH_RESULT|ScalerNanColumnMoments(10x,1024x64)|{scMom.MedianMs:F3} ms|{scMom.AllocBytes:N0} B");
         _output.WriteLine($"BENCH_RESULT|ScalerNanColumnMin(20x,1024x64)|{scMin.MedianMs:F3} ms|{scMin.AllocBytes:N0} B");

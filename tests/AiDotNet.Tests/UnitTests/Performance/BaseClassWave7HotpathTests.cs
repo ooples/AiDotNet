@@ -5,6 +5,7 @@ using AiDotNet.Helpers;
 using AiDotNet.LinearAlgebra;
 using AiDotNet.Solvers;
 using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 using Xunit.Abstractions;
@@ -20,6 +21,17 @@ public class BaseClassWave7HotpathTests
         _output = output;
     }
 
+    // GC.GetAllocatedBytesForCurrentThread is absent from the net471 reference assembly; there the
+    // allocation column reads 0 (unavailable) while timings and the parity Facts still run.
+    private static long GetThreadAllocatedBytes()
+    {
+#if NET5_0_OR_GREATER
+        return GC.GetAllocatedBytesForCurrentThread();
+#else
+        return 0;
+#endif
+    }
+
     private static (double MedianMs, long AllocBytes) Measure(Action action, int warmup = 2, int runs = 7)
     {
         for (int i = 0; i < warmup; i++)
@@ -32,11 +44,11 @@ public class BaseClassWave7HotpathTests
         double tickToMs = 1000.0 / Stopwatch.Frequency;
         for (int i = 0; i < runs; i++)
         {
-            long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+            long allocBefore = GetThreadAllocatedBytes();
             long start = Stopwatch.GetTimestamp();
             action();
             long elapsed = Stopwatch.GetTimestamp() - start;
-            long allocAfter = GC.GetAllocatedBytesForCurrentThread();
+            long allocAfter = GetThreadAllocatedBytes();
             times[i] = elapsed * tickToMs;
             allocs[i] = allocAfter - allocBefore;
         }
@@ -87,6 +99,29 @@ public class BaseClassWave7HotpathTests
         for (int i = 0; i < n; i++)
         {
             Assert.Equal(expected[i], spanD[i], 10);
+        }
+
+        // An active tape disables the direct scalar loop, so this call runs the 256-step blocked engine
+        // evaluation (blocks [344,600), [88,344), [0,88)); the carry crosses the edges at 343/344 and 87/88.
+        Tensor<double> blockedD;
+        using (new GradientTape<double>())
+        {
+            blockedD = EpisodicRecurrence<double>.SolveBackward(
+                new Tensor<double>(driveArr, new[] { n }),
+                new Tensor<double>(doneArr, new[] { n }),
+                decay,
+                new Tensor<double>(new[] { 1.25 }, new[] { 1 }));
+        }
+
+        Assert.Equal(new[] { n }, blockedD.Shape.ToArray());
+        foreach (int idx in new[] { 0, 87, 88, 343, 344, n - 1 })
+        {
+            Assert.Equal(expected[idx], blockedD.GetFlat(idx), 9);
+        }
+
+        for (int i = 0; i < n; i++)
+        {
+            Assert.Equal(expected[i], blockedD.GetFlat(i), 9);
         }
 
         // Float parity
@@ -145,12 +180,48 @@ public class BaseClassWave7HotpathTests
                 Assert.InRange(v, 0, 99);
             }
 
+            // The full-population branch is a seeded Fisher-Yates shuffle of 0..n-1: replay it independently.
+            var fullRng = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(12345);
+            var expectedFull = new int[100];
+            for (int i = 0; i < 100; i++) expectedFull[i] = i;
+            for (int i = 99; i > 0; i--)
+            {
+                int j = fullRng.Next(i + 1);
+                int tmp = expectedFull[i];
+                expectedFull[i] = expectedFull[j];
+                expectedFull[j] = tmp;
+            }
+
+            Assert.Equal(expectedFull, full);
+            bool isIdentity = true;
+            for (int i = 0; i < 100; i++) isIdentity &= full[i] == i;
+            Assert.False(isIdentity, "seeded shuffle returned the identity permutation");
+
             SamplingHelper.SetSeed(99);
             var sub1 = SamplingHelper.SampleWithoutReplacement(500, 120);
             SamplingHelper.SetSeed(99);
             var sub2 = SamplingHelper.SampleWithoutReplacement(500, 120);
             Assert.Equal(sub1, sub2);
             Assert.Equal(120, new HashSet<int>(sub1).Count);
+            foreach (int v in sub1)
+            {
+                Assert.InRange(v, 0, 499);
+            }
+
+            // The partial branch draws from the shrinking pool (swap-with-last): replay it independently.
+            var subRng = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(99);
+            var pool = new int[500];
+            for (int i = 0; i < 500; i++) pool[i] = i;
+            var expectedSub = new int[120];
+            for (int i = 0; i < 120; i++)
+            {
+                int remaining = 500 - i;
+                int index = subRng.Next(remaining);
+                expectedSub[i] = pool[index];
+                pool[index] = pool[remaining - 1];
+            }
+
+            Assert.Equal(expectedSub, sub1);
 
             var data = new int[50];
             for (int i = 0; i < data.Length; i++) data[i] = i * 3 + 1;
@@ -160,11 +231,24 @@ public class BaseClassWave7HotpathTests
             SamplingHelper.SetSeed(77);
             var b2 = SamplingHelper.CreateBootstrapSamples(data, 5, 20);
             Assert.Equal(5, b1.Count);
+            var bootRng = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(77);
             for (int i = 0; i < 5; i++)
             {
                 Assert.Equal(b1[i], b2[i]);
                 Assert.Equal(20, b1[i].Length);
+                var expectedSample = new int[20];
+                for (int j = 0; j < 20; j++) expectedSample[j] = data[bootRng.Next(data.Length)];
+                Assert.Equal(expectedSample, b1[i]);
             }
+
+            // With replacement: a population of one can only repeat index 0, and seeded draws follow Next(n).
+            Assert.Equal(new[] { 0, 0, 0 }, SamplingHelper.SampleWithReplacement(1, 3));
+            SamplingHelper.SetSeed(5);
+            var withRep = SamplingHelper.SampleWithReplacement(10, 8);
+            var repRng = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(5);
+            var expectedRep = new int[8];
+            for (int i = 0; i < 8; i++) expectedRep[i] = repRng.Next(10);
+            Assert.Equal(expectedRep, withRep);
 
             // Empty bootstrap
             Assert.Empty(SamplingHelper.CreateBootstrapSamples(data, 0, 10));
@@ -305,24 +389,37 @@ public class BaseClassWave7HotpathTests
         var actions = new Tensor<double>(new[] { 0.25, 0.1, 0.8, -0.3 }, new[] { 2, 2 });
 
         var gLp = PolicyDistributionHelper<double>.ComputeGaussianLogProb(engine, means, logStds, actions);
+        Assert.Equal(new[] { 2 }, gLp.Shape.ToArray());
         double c = -0.5 * Math.Log(2.0 * Math.PI);
-        double expG0 = 0.0;
-        for (int j = 0; j < 2; j++)
+        var expG = new double[2];
+        for (int row = 0; row < 2; row++)
         {
-            double std = Math.Exp(logStds[0, j]) + 1e-8;
-            double z = (actions[0, j] - means[0, j]) / std;
-            expG0 += -0.5 * z * z - logStds[0, j] + c;
+            for (int j = 0; j < 2; j++)
+            {
+                double std = Math.Exp(logStds[row, j]) + 1e-8;
+                double z = (actions[row, j] - means[row, j]) / std;
+                expG[row] += -0.5 * z * z - logStds[row, j] + c;
+            }
+
+            Assert.Equal(expG[row], gLp.GetFlat(row), 10);
         }
-        Assert.Equal(expG0, gLp.GetFlat(0), 10);
 
         var gEnt = PolicyDistributionHelper<double>.ComputeGaussianEntropy(engine, logStds);
+        Assert.Equal(new[] { 2 }, gEnt.Shape.ToArray());
         double ec = 0.5 * (1.0 + Math.Log(2.0 * Math.PI));
-        Assert.Equal(2 * ec + logStds[0, 0] + logStds[0, 1], gEnt.GetFlat(0), 10);
+        for (int row = 0; row < 2; row++)
+        {
+            Assert.Equal(2 * ec + logStds[row, 0] + logStds[row, 1], gEnt.GetFlat(row), 10);
+        }
 
         var sqLp = PolicyDistributionHelper<double>.ComputeSquashedGaussianLogProb(engine, means, logStds, actions, 2.0);
-        double th0 = Math.Tanh(actions[0, 0]), th1 = Math.Tanh(actions[0, 1]);
-        double expSq0 = expG0 - Math.Log(1.0 - th0 * th0 + 1e-6) - Math.Log(1.0 - th1 * th1 + 1e-6) - 2.0 * Math.Log(2.0);
-        Assert.Equal(expSq0, sqLp.GetFlat(0), 10);
+        Assert.Equal(new[] { 2 }, sqLp.Shape.ToArray());
+        for (int row = 0; row < 2; row++)
+        {
+            double th0 = Math.Tanh(actions[row, 0]), th1 = Math.Tanh(actions[row, 1]);
+            double expSq = expG[row] - Math.Log(1.0 - th0 * th0 + 1e-6) - Math.Log(1.0 - th1 * th1 + 1e-6) - 2.0 * Math.Log(2.0);
+            Assert.Equal(expSq, sqLp.GetFlat(row), 10);
+        }
 
         // Out-of-range action index still throws
         Assert.Throws<ArgumentOutOfRangeException>(() =>

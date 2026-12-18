@@ -22,6 +22,15 @@ public class BaseClassWave8HotpathTests
         _output = output;
     }
 
+    private static long GetThreadAllocatedBytes()
+    {
+#if NET5_0_OR_GREATER
+        return GC.GetAllocatedBytesForCurrentThread();
+#else
+        return 0;
+#endif
+    }
+
     private static (double MedianMs, long AllocBytes) Measure(Action action, int warmup = 2, int runs = 7)
     {
         for (int i = 0; i < warmup; i++)
@@ -34,11 +43,11 @@ public class BaseClassWave8HotpathTests
         double tickToMs = 1000.0 / Stopwatch.Frequency;
         for (int i = 0; i < runs; i++)
         {
-            long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+            long allocBefore = GetThreadAllocatedBytes();
             long start = Stopwatch.GetTimestamp();
             action();
             long elapsed = Stopwatch.GetTimestamp() - start;
-            long allocAfter = GC.GetAllocatedBytesForCurrentThread();
+            long allocAfter = GetThreadAllocatedBytes();
             times[i] = elapsed * tickToMs;
             allocs[i] = allocAfter - allocBefore;
         }
@@ -134,6 +143,17 @@ public class BaseClassWave8HotpathTests
             Assert.Equal((y[i] - yMean) / yStd, yScaled[i], 12);
         }
 
+        // Independent expected values (hand-computed means / sample stds, not the returned statistics).
+        double sx0 = Math.Sqrt(5.0 / 3.0);
+        double sx2 = Math.Sqrt(20.0 / 3.0);
+        double sy = Math.Sqrt(500.0 / 3.0);
+        for (int i = 0; i < 4; i++)
+        {
+            Assert.Equal((x[i, 0] - 2.5) / sx0, xScaled[i, 0], 12);
+            Assert.Equal((x[i, 2] - 1.0) / sx2, xScaled[i, 2], 12);
+            Assert.Equal((y[i] - 25.0) / sy, yScaled[i], 12);
+        }
+
         // Single row: std falls back to 1
         var x1 = new Matrix<double>(1, 2);
         x1[0, 0] = 3.0; x1[0, 1] = 7.0;
@@ -164,6 +184,27 @@ public class BaseClassWave8HotpathTests
         Assert.Equal(4f, rF.xMean[0], 4);
         Assert.Equal(1f, rF.xStd[1], 4);
         Assert.Equal(1f, rF.yStd, 4);
+        float sF = (float)Math.Sqrt(20.0 / 3.0); // sample std of [1, 3, 5, 7] and of [2, 4, 6, 8]
+        Assert.Equal(sF, rF.xStd[0], 4);
+        for (int i = 0; i < 4; i++)
+        {
+            Assert.Equal((xF[i, 0] - 4f) / sF, rF.xScaled[i, 0], 4);
+            Assert.Equal(0f, rF.xScaled[i, 1], 4); // constant feature column
+            Assert.Equal(0f, rF.yScaled[i], 4);    // constant target with unit scale
+        }
+
+        // Non-constant float target
+        var yF2 = new Vector<float>(new[] { 2f, 4f, 6f, 8f });
+        var rF2 = RegressionHelper<float>.CenterAndScale(xF, yF2);
+        Assert.Equal(5f, rF2.yMean, 4);
+        Assert.Equal(sF, rF2.yStd, 4);
+        float[] expectedYF2 = { -3f / sF, -1f / sF, 1f / sF, 3f / sF };
+        for (int i = 0; i < 4; i++)
+        {
+            Assert.Equal((xF[i, 0] - 4f) / sF, rF2.xScaled[i, 0], 4);
+            Assert.Equal(0f, rF2.xScaled[i, 1], 4);
+            Assert.Equal(expectedYF2[i], rF2.yScaled[i], 4);
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -176,6 +217,7 @@ public class BaseClassWave8HotpathTests
         var y = new Vector<double>(new[] { 10.0, 13.0, 15.0, 19.0, 26.0, 30.0 });
         var d0 = TimeSeriesHelper<double>.DifferenceSeries(y, 0);
         Assert.Equal(y.Length, d0.Length);
+        Assert.Equal(new[] { 10.0, 13.0, 15.0, 19.0, 26.0, 30.0 }, d0.ToArray());
         var d1 = TimeSeriesHelper<double>.DifferenceSeries(y, 1);
         Assert.Equal(new[] { 3.0, 2.0, 4.0, 7.0, 4.0 }, d1.ToArray());
         var d2 = TimeSeriesHelper<double>.DifferenceSeries(y, 2);
@@ -197,6 +239,23 @@ public class BaseClassWave8HotpathTests
             Assert.Equal(single, acf[lag], 12);
         }
 
+        // Independent reference: the src ACF is the uncentred ratio
+        // sum_{i<n-lag} y[i] * y[i+lag] / sum_{i<n-lag} y[i]^2.
+        Assert.Equal(1884.0 / 1531.0, acf[1], 12);
+        Assert.Equal(1884.0 / 1531.0, TimeSeriesHelper<double>.CalculateAutoCorrelation(y, 1), 12);
+        var yArr = y.ToArray();
+        for (int lag = 1; lag <= 3; lag++)
+        {
+            double num = 0.0, den = 0.0;
+            for (int i = 0; i < yArr.Length - lag; i++)
+            {
+                num += yArr[i] * yArr[i + lag];
+                den += yArr[i] * yArr[i];
+            }
+            Assert.Equal(num / den, acf[lag], 12);
+            Assert.Equal(num / den, TimeSeriesHelper<double>.CalculateAutoCorrelation(y, lag), 12);
+        }
+
         // Zero series autocorrelation
         Assert.Equal(0.0, TimeSeriesHelper<double>.CalculateAutoCorrelation(new Vector<double>(5), 1), 12);
 
@@ -210,6 +269,18 @@ public class BaseClassWave8HotpathTests
         for (int i = 0; i < series.Length; i++) series[i] = rng.NextDouble() * 2.0 - 1.0;
         var est = TimeSeriesHelper<double>.EstimateARCoefficients(new Vector<double>(series), 3, MatrixDecompositionType.Qr);
         Assert.Equal(3, est.Length);
+
+        // Exact AR(1): least squares of [4, 2, 1] on [8, 4, 2] gives 42 / 84 = 0.5.
+        var ar1 = TimeSeriesHelper<double>.EstimateARCoefficients(
+            new Vector<double>(new[] { 8.0, 4.0, 2.0, 1.0 }), 1, MatrixDecompositionType.Qr);
+        Assert.Equal(1, ar1.Length);
+        Assert.Equal(0.5, ar1[0], 10);
+
+        // Exact MA: lag-1 ACF of [1, 0, 0.5, 0] is 0 / 1.25 = 0, lag-2 is 0.5 / 1 = 0.5 (sum < 0.99, no rescale).
+        var maExact = TimeSeriesHelper<double>.EstimateMACoefficients(new Vector<double>(new[] { 1.0, 0.0, 0.5, 0.0 }), 2);
+        Assert.Equal(2, maExact.Length);
+        Assert.Equal(0.0, maExact[0], 12);
+        Assert.Equal(0.5, maExact[1], 12);
 
         // Float parity
         var yF = new Vector<float>(new[] { 10f, 13f, 15f, 19f, 26f });
@@ -334,12 +405,38 @@ public class BaseClassWave8HotpathTests
         var integ = SchedulerTensorOps.IntegrateLagrangeBasis(nodes, 0.0, 2.5);
         // Partition of unity: integral of sum L_j = 2.5
         Assert.Equal(2.5, integ[0] + integ[1] + integ[2], 10);
+        // Exact integrals of each basis polynomial over [0, 2.5], in node order.
+        Assert.Equal(5.0 / 24.0, integ[0], 12);
+        Assert.Equal(125.0 / 72.0, integ[1], 12);
+        Assert.Equal(5.0 / 9.0, integ[2], 12);
 
         var offsets = new Vector<double>(new[] { 0.0, -0.5, -1.2, -2.0 });
         var adams = SchedulerTensorOps.ExponentialAdamsCoefficients(offsets, 0.3, 1.5);
         Assert.Equal(4, adams.Length);
         // Sum of weights = c * J_0 = 1 - exp(-c * h)
         Assert.Equal(1.0 - Math.Exp(-0.45), adams[0] + adams[1] + adams[2] + adams[3], 10);
+        // Independent reference: b_i = c * integral over [-h, 0] of e^{c u} l_i(u) du by composite Simpson.
+        {
+            double hA = 0.3, cA = 1.5;
+            const int intervals = 2000;
+            double step = hA / intervals;
+            for (int j = 0; j < 4; j++)
+            {
+                double acc = 0.0;
+                for (int q = 0; q <= intervals; q++)
+                {
+                    double u = -hA + q * step;
+                    double basis = 1.0;
+                    for (int k = 0; k < 4; k++)
+                    {
+                        if (k != j) basis *= (u - offsets[k]) / (offsets[j] - offsets[k]);
+                    }
+                    double wq = (q == 0 || q == intervals) ? 1.0 : (q % 2 == 1 ? 4.0 : 2.0);
+                    acc += wq * Math.Exp(cA * u) * basis;
+                }
+                Assert.Equal(cA * acc * step / 3.0, adams[j], 9);
+            }
+        }
 
         var rhs = new Vector<double>(new[] { 1.0, 2.0, 3.0 });
         var w = SchedulerTensorOps.SolveTransposedVandermonde(nodes, rhs);
@@ -424,9 +521,11 @@ public class BaseClassWave8HotpathTests
             new List<double> { 1.0 });
         Assert.Equal(3, ax.Rows);
         Assert.Equal(2, ax.Columns);
-        Assert.Equal(5.0, ax[2, 0], 12);
-        Assert.Equal(6.0, ax[2, 1], 12);
-        Assert.Equal(1.0, ay[2], 12);
+        double[,] expectedAx = { { 1.0, 2.0 }, { 3.0, 4.0 }, { 5.0, 6.0 } };
+        for (int r = 0; r < 3; r++)
+            for (int cIdx = 0; cIdx < 2; cIdx++)
+                Assert.Equal(expectedAx[r, cIdx], ax[r, cIdx], 12);
+        Assert.Equal(new[] { 0.0, 1.0, 1.0 }, ay.ToArray());
 
         // Float parity
         var yF = new Vector<float>(new[] { 1f, 0f, float.NaN, 1f });
