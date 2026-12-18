@@ -132,5 +132,6 @@ public class MedSAM2Options : SegmentationModelOptions, ISam2Settings
         if (NumClasses != 1) throw new ArgumentException("MedSAM2 segments one prompted structure at a time: NumClasses must be 1.", nameof(NumClasses));
         if (DropRate != 0) throw new ArgumentException("MedSAM2 regularizes with stochastic depth: set DropPath, not DropRate.", nameof(DropRate));
         Sam2SettingsValidation.Validate(this);
+        ValidateIgnoreIndex();
     }
 }

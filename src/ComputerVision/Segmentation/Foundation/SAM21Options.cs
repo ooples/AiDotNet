@@ -137,5 +137,6 @@ public class SAM21Options : SegmentationModelOptions, ISam2Settings
         if (NumClasses != 1) throw new ArgumentException("SAM 2.1 segments one prompted object at a time: NumClasses must be 1.", nameof(NumClasses));
         if (DropRate != 0) throw new ArgumentException("SAM 2.1 regularizes with stochastic depth: set DropPath, not DropRate.", nameof(DropRate));
         Sam2SettingsValidation.Validate(this);
+        ValidateIgnoreIndex();
     }
 }
