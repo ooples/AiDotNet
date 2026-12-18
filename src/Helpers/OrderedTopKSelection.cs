@@ -32,7 +32,7 @@ internal static class OrderedTopKSelection<T>
         int rows = scores.Shape[0], n = scores.Shape[1];
         if (k < 1 || k > n) throw new ArgumentOutOfRangeException(nameof(k), $"k must be in [1, {n}].");
 
-        if (engine is CpuEngine && !GraphMode.IsActive && scores is not SparseTensor<T> && scores.IsContiguous)
+        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && scores is not SparseTensor<T> && scores.IsContiguous && !scores.HasPendingGpuData)
         {
             if (typeof(T) == typeof(double) && TrySelectCpuDouble(scores, rows, n, k, out var dResult))
             {

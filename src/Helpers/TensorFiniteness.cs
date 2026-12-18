@@ -32,7 +32,7 @@ internal static class TensorFiniteness
             throw new ArgumentNullException(nameof(values));
         }
 
-        if (engine is CpuEngine && !GraphMode.IsActive && values is not SparseTensor<T> && values.IsContiguous)
+        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && values is not SparseTensor<T> && values.IsContiguous && !values.HasPendingGpuData)
         {
             if (typeof(T) == typeof(double))
             {
@@ -75,7 +75,7 @@ internal static class TensorFiniteness
             throw new ArgumentNullException(nameof(values));
         }
 
-        if (engine is CpuEngine && !GraphMode.IsActive && values is not SparseTensor<T> && values.IsContiguous)
+        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && values is not SparseTensor<T> && values.IsContiguous && !values.HasPendingGpuData)
         {
             if (typeof(T) == typeof(double))
             {

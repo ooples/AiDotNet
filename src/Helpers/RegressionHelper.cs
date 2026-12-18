@@ -158,6 +158,29 @@ public static class RegressionHelper<T>
                 Unsafe.Add(ref meanRef, j) *= invRows;
             }
 
+            // A constant column must standardize to exactly zero: its rounded mean (seven 3f rows average to
+            // 3.0000002f) would otherwise leave a spurious spread, a non-unit scale and a nonzero column.
+            // A finite column whose rows all equal the first takes that value as its exact mean.
+            for (int j = 0; j < columns; j++)
+            {
+                double first = Unsafe.Add(ref xSrc, j);
+                if (double.IsNaN(first) || double.IsInfinity(first))
+                {
+                    continue;
+                }
+
+                bool constant = true;
+                for (int i = 1; i < rows && constant; i++)
+                {
+                    constant = Unsafe.Add(ref xSrc, i * columns + j) == first;
+                }
+
+                if (constant)
+                {
+                    Unsafe.Add(ref meanRef, j) = first;
+                }
+            }
+
             if (rows >= 2)
             {
                 for (int i = 0; i < rows; i++)
@@ -209,6 +232,22 @@ public static class RegressionHelper<T>
         }
 
         double yMeanVal = ySum / yLen;
+
+        // A constant finite target keeps its exact value as the mean, so it standardizes to zero (see above).
+        double yFirst = Unsafe.Add(ref ySrc, 0);
+        if (!double.IsNaN(yFirst) && !double.IsInfinity(yFirst))
+        {
+            bool yConstant = true;
+            for (int i = 1; i < yLen && yConstant; i++)
+            {
+                yConstant = Unsafe.Add(ref ySrc, i) == yFirst;
+            }
+
+            if (yConstant)
+            {
+                yMeanVal = yFirst;
+            }
+        }
         double yStdVal = 0.0;
         if (yLen >= 2)
         {
@@ -270,6 +309,29 @@ public static class RegressionHelper<T>
                 Unsafe.Add(ref meanRef, j) *= invRows;
             }
 
+            // A constant column must standardize to exactly zero: its rounded mean (seven 3f rows average to
+            // 3.0000002f) would otherwise leave a spurious spread, a non-unit scale and a nonzero column.
+            // A finite column whose rows all equal the first takes that value as its exact mean.
+            for (int j = 0; j < columns; j++)
+            {
+                float first = Unsafe.Add(ref xSrc, j);
+                if (float.IsNaN(first) || float.IsInfinity(first))
+                {
+                    continue;
+                }
+
+                bool constant = true;
+                for (int i = 1; i < rows && constant; i++)
+                {
+                    constant = Unsafe.Add(ref xSrc, i * columns + j) == first;
+                }
+
+                if (constant)
+                {
+                    Unsafe.Add(ref meanRef, j) = first;
+                }
+            }
+
             if (rows >= 2)
             {
                 for (int i = 0; i < rows; i++)
@@ -321,6 +383,22 @@ public static class RegressionHelper<T>
         }
 
         float yMeanVal = ySum / yLen;
+
+        // A constant finite target keeps its exact value as the mean, so it standardizes to zero (see above).
+        float yFirst = Unsafe.Add(ref ySrc, 0);
+        if (!float.IsNaN(yFirst) && !float.IsInfinity(yFirst))
+        {
+            bool yConstant = true;
+            for (int i = 1; i < yLen && yConstant; i++)
+            {
+                yConstant = Unsafe.Add(ref ySrc, i) == yFirst;
+            }
+
+            if (yConstant)
+            {
+                yMeanVal = yFirst;
+            }
+        }
         float yStdVal = 0.0f;
         if (yLen >= 2)
         {
