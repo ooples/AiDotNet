@@ -246,7 +246,9 @@ public partial class PlaygroundV25Model<T> : LatentDiffusionModelBase<T>
             attentionResolutions: [4, 2],
             contextDim: PG_CROSS_ATTENTION_DIM,
             seed: seed,
-            numHeads: PredictorSize.NumHeads ?? 8);
+            numHeads: PredictorSize.NumHeads ?? 8,
+            transformerLayersPerBlock: UNetNoisePredictor<T>.SdxlTransformerLayersPerBlock,
+            addEmbeddingInputDim: UNetNoisePredictor<T>.SdxlAddEmbeddingInputDim);
 
         // SDXL VAE (slightly different scale factor: 0.13025)
         _vae = vae ?? new StandardVAE<T>(
