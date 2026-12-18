@@ -308,6 +308,14 @@ public abstract class LossFunctionBase<T> : ILossFunction<T>
             }
 
             int classIdx = (int)dv;
+            // The double view can round a fractional label onto an integer (1.0000000000000000000000000001m
+            // becomes 1.0): the original value must equal its class index exactly.
+            if (!NumOps.Equals(raw, NumOps.FromDouble(classIdx)))
+            {
+                throw new ArgumentException(
+                    $"Target value {raw} at position {i} is not an integer class index.");
+            }
+
             if (classIdx < 0 || classIdx >= numClasses)
             {
                 throw new ArgumentOutOfRangeException(nameof(target),
@@ -324,7 +332,16 @@ public abstract class LossFunctionBase<T> : ILossFunction<T>
         try
         {
             var dstSpan = oneHot.AsWritableSpan();
-            dstSpan.Clear();
+            // default(T) is the numeric zero only for primitive types; others (e.g. Multivector<T>, a class)
+            // are filled with their own zero.
+            if (typeof(T) == typeof(float) || typeof(T) == typeof(double))
+            {
+                dstSpan.Clear();
+            }
+            else
+            {
+                dstSpan.Fill(NumOps.Zero);
+            }
 
             int length = target.Length;
             if (length == 0)
@@ -402,6 +419,13 @@ public abstract class LossFunctionBase<T> : ILossFunction<T>
                 }
 
                 int classIdx = (int)dv;
+                // Exact check on the original value (see ValidateClassIndicesOnHost).
+                if (!NumOps.Equals(raw, NumOps.FromDouble(classIdx)))
+                {
+                    throw new ArgumentException(
+                        $"Target value {raw} at position {i} is not an integer class index.");
+                }
+
                 if (classIdx < 0 || classIdx >= numClasses)
                 {
                     throw new ArgumentOutOfRangeException(nameof(target),
