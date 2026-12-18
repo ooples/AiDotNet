@@ -1,7 +1,12 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.LinearAlgebra;
 using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 
 namespace AiDotNet.Deployment.Optimization.Quantization.Strategies;
 
@@ -18,6 +23,18 @@ internal static class TransformQuantizationHelper
 {
     private static IEngine Engine => AiDotNetEngine.Current;
 
+    private static bool CanUseDirectCpu()
+        => AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<double>.Current is null;
+
+    private static bool CanUseDirectCpu<T>()
+        => AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && GradientTape<double>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
+
     /// <summary>
     /// Inverts a square matrix by Gauss-Jordan elimination with partial pivoting.
     /// Returns <c>null</c> when the matrix is (numerically) singular.
@@ -26,6 +43,11 @@ internal static class TransformQuantizationHelper
         + "(moved from SpinQuantQuantizer); pivot choice and row swaps are inherently per element.")]
     internal static Matrix<T>? InvertMatrix<T>(Matrix<T> matrix)
     {
+        if (CanUseDirectCpu<T>() && matrix.Rows > 0 && matrix.Rows == matrix.Columns)
+        {
+            return InvertMatrixDirectCpu(matrix);
+        }
+
         var numOps = MathHelper.GetNumericOperations<T>();
         int n = matrix.Rows;
         var augmented = new Matrix<T>(n, 2 * n);
@@ -99,6 +121,11 @@ internal static class TransformQuantizationHelper
     [AiDotNet.Attributes.ScalarKernel("Cayley transform of a small generic rotation parameter (moved from SpinQuantQuantizer).")]
     internal static Matrix<T>? CayleyToRotation<T>(Matrix<T> skew)
     {
+        if (CanUseDirectCpu<T>() && skew.Rows > 0 && skew.Rows == skew.Columns)
+        {
+            return CayleyToRotationDirectCpu(skew);
+        }
+
         var numOps = MathHelper.GetNumericOperations<T>();
         int n = skew.Rows;
         var iPlusA = new Matrix<T>(n, n);
@@ -142,6 +169,11 @@ internal static class TransformQuantizationHelper
     /// </summary>
     internal static double[]? Invert(double[] matrix, int n)
     {
+        if (CanUseDirectCpu() && n > 0 && matrix.Length >= n * n)
+        {
+            return InvertDirectCpu(matrix, n);
+        }
+
         int w = 2 * n;
         var aug = new double[n * w];
         for (int i = 0; i < n; i++)
@@ -195,6 +227,11 @@ internal static class TransformQuantizationHelper
     /// </summary>
     internal static double[]? Cayley(double[] skew, int n)
     {
+        if (CanUseDirectCpu() && n > 0 && skew.Length >= n * n)
+        {
+            return CayleyDirectCpu(skew, n);
+        }
+
         var iPlusA = new double[n * n];
         var iMinusA = new double[n * n];
         for (int i = 0; i < n * n; i++)
@@ -298,8 +335,25 @@ internal static class TransformQuantizationHelper
     {
         rowCount = Math.Max(1, (parameters.Length + blockSize - 1) / blockSize);
         var data = new double[rowCount * blockSize];
-        if (parameters.Length > 0)
+        int len = parameters.Length;
+        if (len > 0)
         {
+            if (CanUseDirectCpu<T>())
+            {
+                ref double dst = ref MemoryMarshal.GetReference(data.AsSpan());
+                if (typeof(T) == typeof(double))
+                {
+                    ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(parameters.AsSpan()));
+                    for (int i = 0; i < len; i++) Unsafe.Add(ref dst, i) = Unsafe.Add(ref src, i);
+                }
+                else
+                {
+                    ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(parameters.AsSpan()));
+                    for (int i = 0; i < len; i++) Unsafe.Add(ref dst, i) = Unsafe.Add(ref src, i);
+                }
+                return data;
+            }
+
             var values = ToDoubles(parameters);
             Array.Copy(values, data, values.Length);
         }
@@ -307,13 +361,51 @@ internal static class TransformQuantizationHelper
     }
 
     /// <summary>Converts a vector to a double array with a single tensor cast.</summary>
-    internal static double[] ToDoubles<T>(Vector<T> values) =>
-        values.Length == 0 ? Array.Empty<double>() : values.AsTensor().Cast<double>().ToArray();
+    internal static double[] ToDoubles<T>(Vector<T> values)
+    {
+        int len = values.Length;
+        if (len == 0) return Array.Empty<double>();
+        if (CanUseDirectCpu<T>())
+        {
+            var result = new double[len];
+            ref double dst = ref MemoryMarshal.GetReference(result.AsSpan());
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(values.AsSpan()));
+                for (int i = 0; i < len; i++) Unsafe.Add(ref dst, i) = Unsafe.Add(ref src, i);
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(values.AsSpan()));
+                for (int i = 0; i < len; i++) Unsafe.Add(ref dst, i) = Unsafe.Add(ref src, i);
+            }
+            return result;
+        }
+
+        return values.AsTensor().Cast<double>().ToArray();
+    }
 
     /// <summary>Converts the first <paramref name="length"/> values back to a <see cref="Vector{T}"/>.</summary>
     internal static Vector<T> FromPadded<T>(double[] data, int length)
     {
         if (length == 0) return new Vector<T>(0);
+        if (CanUseDirectCpu<T>())
+        {
+            var result = new Vector<T>(length);
+            ref double src = ref MemoryMarshal.GetReference(data.AsSpan());
+            if (typeof(T) == typeof(double))
+            {
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int i = 0; i < length; i++) Unsafe.Add(ref dst, i) = Unsafe.Add(ref src, i);
+            }
+            else
+            {
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int i = 0; i < length; i++) Unsafe.Add(ref dst, i) = (float)Unsafe.Add(ref src, i);
+            }
+            return result;
+        }
+
         var head = new double[length];
         Array.Copy(data, head, length);
         return new Tensor<double>(new[] { length }, new Vector<double>(head)).Cast<T>().ToVector();
@@ -322,6 +414,13 @@ internal static class TransformQuantizationHelper
     /// <summary>Row-major (rows x inner) * (inner x cols) product computed with the engine's tensor matmul.</summary>
     internal static double[] MatMul(double[] a, int rows, int inner, double[] b, int cols)
     {
+        if (CanUseDirectCpu() && rows >= 0 && inner >= 0 && cols >= 0 && (long)rows * inner * cols <= 2_000_000L)
+        {
+            var c = new double[rows * cols];
+            MatMulIntoDirectCpu(a, 0, rows, inner, b, cols, c);
+            return c;
+        }
+
         var ta = new Tensor<double>(new[] { rows, inner }, new Vector<double>(a));
         var tb = new Tensor<double>(new[] { inner, cols }, new Vector<double>(b));
         return Engine.TensorMatMul(ta, tb).ToArray();
@@ -402,6 +501,11 @@ internal static class TransformQuantizationHelper
         double[] rows, int rowCount, int n, BlockTransform transform, int bits, double[] clipGrid,
         double[]? output, out double meanScale)
     {
+        if (CanUseDirectCpu() && rowCount > 0 && n > 0 && clipGrid.Length > 0)
+        {
+            return TransformQuantizeCoreDirectCpu(rows, rowCount, n, transform, bits, clipGrid, output, out meanScale);
+        }
+
         double qMax = SymmetricQMax(bits);
         int batchRows = Math.Max(1, Math.Min(Math.Max(1, rowCount), ScoringBatchElements / Math.Max(1, n)));
         double totalError = 0;
@@ -484,6 +588,11 @@ internal static class TransformQuantizationHelper
     /// </remarks>
     internal static double FlatnessSurrogate(double[] rows, int rowCount, int n, BlockTransform transform, double[] gradient)
     {
+        if (CanUseDirectCpu() && rowCount > 0 && n > 0 && gradient.Length >= n * n)
+        {
+            return FlatnessSurrogateDirectCpu(rows, rowCount, n, transform, gradient);
+        }
+
         const double p = 16.0;
         var z = MatMul(rows, rowCount, n, transform.ForwardFlat, n);
         var d = new double[z.Length];
@@ -579,6 +688,10 @@ internal static class TransformQuantizationHelper
         int n = Math.Min(teacherLogits.Length, studentLogits.Length);
         if (n == 0) return 0;
         k = Math.Max(1, Math.Min(k, n));
+        if (CanUseDirectCpu())
+        {
+            return KlTopDirectCpu(teacherLogits, studentLogits, n, k);
+        }
 
         var indices = Enumerable.Range(0, n)
             .OrderByDescending(i => teacherLogits[i])
@@ -629,6 +742,714 @@ internal static class TransformQuantizationHelper
         }
 
         return SquaredError(teacher, student) / teacher.Length;
+    }
+
+    private static bool GaussJordanSolveInPlace(ref double aug, int n, double threshold)
+    {
+        int w = 2 * n;
+        for (int col = 0; col < n; col++)
+        {
+            int maxRow = col;
+            double maxAbs = Math.Abs(Unsafe.Add(ref aug, col * w + col));
+            for (int row = col + 1; row < n; row++)
+            {
+                double v = Math.Abs(Unsafe.Add(ref aug, row * w + col));
+                if (v > maxAbs)
+                {
+                    maxAbs = v;
+                    maxRow = row;
+                }
+            }
+
+            if (!(maxAbs >= threshold)) return false;
+
+            int pivotOff = col * w;
+            if (maxRow != col)
+            {
+                int swapOff = maxRow * w;
+                for (int j = col; j < w; j++)
+                {
+                    double t = Unsafe.Add(ref aug, pivotOff + j);
+                    Unsafe.Add(ref aug, pivotOff + j) = Unsafe.Add(ref aug, swapOff + j);
+                    Unsafe.Add(ref aug, swapOff + j) = t;
+                }
+            }
+
+            double invPivot = 1.0 / Unsafe.Add(ref aug, pivotOff + col);
+            Unsafe.Add(ref aug, pivotOff + col) = 1.0;
+            for (int j = col + 1; j < w; j++)
+            {
+                Unsafe.Add(ref aug, pivotOff + j) *= invPivot;
+            }
+
+            for (int row = 0; row < n; row++)
+            {
+                if (row == col) continue;
+                int rowOff = row * w;
+                double factor = Unsafe.Add(ref aug, rowOff + col);
+                if (factor == 0.0) continue;
+                Unsafe.Add(ref aug, rowOff + col) = 0.0;
+                for (int j = col + 1; j < w; j++)
+                {
+                    Unsafe.Add(ref aug, rowOff + j) -= factor * Unsafe.Add(ref aug, pivotOff + j);
+                }
+            }
+        }
+
+        return true;
+    }
+
+    private static Matrix<T>? InvertMatrixDirectCpu<T>(Matrix<T> matrix)
+    {
+        int n = matrix.Rows;
+        int w = 2 * n;
+        double[] augArr = ArrayPool<double>.Shared.Rent(n * w);
+        try
+        {
+            ref double aug = ref MemoryMarshal.GetReference(augArr.AsSpan());
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(matrix.AsSpan()));
+                for (int i = 0; i < n; i++)
+                {
+                    int sOff = i * n;
+                    int aOff = i * w;
+                    for (int j = 0; j < n; j++)
+                    {
+                        Unsafe.Add(ref aug, aOff + j) = Unsafe.Add(ref src, sOff + j);
+                        Unsafe.Add(ref aug, aOff + n + j) = i == j ? 1.0 : 0.0;
+                    }
+                }
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(matrix.AsSpan()));
+                for (int i = 0; i < n; i++)
+                {
+                    int sOff = i * n;
+                    int aOff = i * w;
+                    for (int j = 0; j < n; j++)
+                    {
+                        Unsafe.Add(ref aug, aOff + j) = Unsafe.Add(ref src, sOff + j);
+                        Unsafe.Add(ref aug, aOff + n + j) = i == j ? 1.0 : 0.0;
+                    }
+                }
+            }
+
+            if (!GaussJordanSolveInPlace(ref aug, n, 1e-10)) return null;
+
+            var inverse = new Matrix<T>(n, n);
+            if (typeof(T) == typeof(double))
+            {
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(inverse.AsWritableSpan()));
+                for (int i = 0; i < n; i++)
+                {
+                    int dOff = i * n;
+                    int aOff = i * w + n;
+                    for (int j = 0; j < n; j++) Unsafe.Add(ref dst, dOff + j) = Unsafe.Add(ref aug, aOff + j);
+                }
+            }
+            else
+            {
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(inverse.AsWritableSpan()));
+                for (int i = 0; i < n; i++)
+                {
+                    int dOff = i * n;
+                    int aOff = i * w + n;
+                    for (int j = 0; j < n; j++) Unsafe.Add(ref dst, dOff + j) = (float)Unsafe.Add(ref aug, aOff + j);
+                }
+            }
+
+            return inverse;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(augArr);
+        }
+    }
+
+    private static Matrix<T>? CayleyToRotationDirectCpu<T>(Matrix<T> skew)
+    {
+        int n = skew.Rows;
+        int w = 2 * n;
+        double[] augArr = ArrayPool<double>.Shared.Rent(n * w);
+        try
+        {
+            ref double aug = ref MemoryMarshal.GetReference(augArr.AsSpan());
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(skew.AsSpan()));
+                for (int i = 0; i < n; i++)
+                {
+                    int sOff = i * n;
+                    int aOff = i * w;
+                    for (int j = 0; j < n; j++)
+                    {
+                        double v = Unsafe.Add(ref src, sOff + j);
+                        double id = i == j ? 1.0 : 0.0;
+                        Unsafe.Add(ref aug, aOff + j) = id + v;
+                        Unsafe.Add(ref aug, aOff + n + j) = id - v;
+                    }
+                }
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(skew.AsSpan()));
+                for (int i = 0; i < n; i++)
+                {
+                    int sOff = i * n;
+                    int aOff = i * w;
+                    for (int j = 0; j < n; j++)
+                    {
+                        double v = Unsafe.Add(ref src, sOff + j);
+                        double id = i == j ? 1.0 : 0.0;
+                        Unsafe.Add(ref aug, aOff + j) = id + v;
+                        Unsafe.Add(ref aug, aOff + n + j) = id - v;
+                    }
+                }
+            }
+
+            if (!GaussJordanSolveInPlace(ref aug, n, 1e-10)) return null;
+
+            var rot = new Matrix<T>(n, n);
+            if (typeof(T) == typeof(double))
+            {
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(rot.AsWritableSpan()));
+                for (int i = 0; i < n; i++)
+                {
+                    int dOff = i * n;
+                    int aOff = i * w + n;
+                    for (int j = 0; j < n; j++) Unsafe.Add(ref dst, dOff + j) = Unsafe.Add(ref aug, aOff + j);
+                }
+            }
+            else
+            {
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(rot.AsWritableSpan()));
+                for (int i = 0; i < n; i++)
+                {
+                    int dOff = i * n;
+                    int aOff = i * w + n;
+                    for (int j = 0; j < n; j++) Unsafe.Add(ref dst, dOff + j) = (float)Unsafe.Add(ref aug, aOff + j);
+                }
+            }
+
+            return rot;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(augArr);
+        }
+    }
+
+    private static double[]? InvertDirectCpu(double[] matrix, int n)
+    {
+        int w = 2 * n;
+        double[] augArr = ArrayPool<double>.Shared.Rent(n * w);
+        try
+        {
+            ref double src = ref MemoryMarshal.GetReference(matrix.AsSpan());
+            ref double aug = ref MemoryMarshal.GetReference(augArr.AsSpan());
+            double scaleRef = 0.0;
+            for (int i = 0; i < n; i++)
+            {
+                int sOff = i * n;
+                int aOff = i * w;
+                for (int j = 0; j < n; j++)
+                {
+                    double v = Unsafe.Add(ref src, sOff + j);
+                    double av = Math.Abs(v);
+                    if (av > scaleRef) scaleRef = av;
+                    Unsafe.Add(ref aug, aOff + j) = v;
+                    Unsafe.Add(ref aug, aOff + n + j) = i == j ? 1.0 : 0.0;
+                }
+            }
+
+            double threshold = 1e-12 * Math.Max(1.0, scaleRef);
+            if (!GaussJordanSolveInPlace(ref aug, n, threshold)) return null;
+
+            var inverse = new double[n * n];
+            ref double dst = ref MemoryMarshal.GetReference(inverse.AsSpan());
+            for (int i = 0; i < n; i++)
+            {
+                int dOff = i * n;
+                int aOff = i * w + n;
+                for (int j = 0; j < n; j++) Unsafe.Add(ref dst, dOff + j) = Unsafe.Add(ref aug, aOff + j);
+            }
+
+            return inverse;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(augArr);
+        }
+    }
+
+    private static double[]? CayleyDirectCpu(double[] skew, int n)
+    {
+        int w = 2 * n;
+        double[] augArr = ArrayPool<double>.Shared.Rent(n * w);
+        try
+        {
+            ref double src = ref MemoryMarshal.GetReference(skew.AsSpan());
+            ref double aug = ref MemoryMarshal.GetReference(augArr.AsSpan());
+            double scaleRef = 0.0;
+            for (int i = 0; i < n; i++)
+            {
+                int sOff = i * n;
+                int aOff = i * w;
+                for (int j = 0; j < n; j++)
+                {
+                    double v = Unsafe.Add(ref src, sOff + j);
+                    double id = i == j ? 1.0 : 0.0;
+                    double ip = id + v;
+                    double av = Math.Abs(ip);
+                    if (av > scaleRef) scaleRef = av;
+                    Unsafe.Add(ref aug, aOff + j) = ip;
+                    Unsafe.Add(ref aug, aOff + n + j) = id - v;
+                }
+            }
+
+            double threshold = 1e-12 * Math.Max(1.0, scaleRef);
+            if (!GaussJordanSolveInPlace(ref aug, n, threshold)) return null;
+
+            var result = new double[n * n];
+            ref double dst = ref MemoryMarshal.GetReference(result.AsSpan());
+            for (int i = 0; i < n; i++)
+            {
+                int dOff = i * n;
+                int aOff = i * w + n;
+                for (int j = 0; j < n; j++) Unsafe.Add(ref dst, dOff + j) = Unsafe.Add(ref aug, aOff + j);
+            }
+
+            return result;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(augArr);
+        }
+    }
+
+    private static void MatMulIntoDirectCpu(double[] a, int aOffset, int rows, int inner, double[] b, int cols, double[] c)
+    {
+        c.AsSpan(0, rows * cols).Clear();
+        ref double aRef = ref Unsafe.Add(ref MemoryMarshal.GetReference(a.AsSpan()), aOffset);
+        ref double bRef = ref MemoryMarshal.GetReference(b.AsSpan());
+        ref double cRef = ref MemoryMarshal.GetReference(c.AsSpan());
+        for (int i = 0; i < rows; i++)
+        {
+            int aRow = i * inner;
+            int cRow = i * cols;
+            for (int k = 0; k < inner; k++)
+            {
+                double aik = Unsafe.Add(ref aRef, aRow + k);
+                if (aik == 0.0) continue;
+                int bRow = k * cols;
+                for (int j = 0; j < cols; j++)
+                {
+                    Unsafe.Add(ref cRef, cRow + j) += aik * Unsafe.Add(ref bRef, bRow + j);
+                }
+            }
+        }
+    }
+
+    private static double TransformQuantizeCoreDirectCpu(
+        double[] rows, int rowCount, int n, BlockTransform transform, int bits, double[] clipGrid,
+        double[]? output, out double meanScale)
+    {
+        double qMax = SymmetricQMax(bits);
+        int batchRows = Math.Max(1, Math.Min(rowCount, ScoringBatchElements / n));
+        int maxLen = batchRows * n;
+        double[] transformed = ArrayPool<double>.Shared.Rent(maxLen);
+        double[] candidate = ArrayPool<double>.Shared.Rent(maxLen);
+        double[] reconstructed = ArrayPool<double>.Shared.Rent(maxLen);
+        double[] bestError = ArrayPool<double>.Shared.Rent(batchRows);
+        double[] bestRawError = ArrayPool<double>.Shared.Rent(batchRows);
+        double[] bestScale = ArrayPool<double>.Shared.Rent(batchRows);
+        double[] units = ArrayPool<double>.Shared.Rent(batchRows);
+        double[] rowMaxTrans = ArrayPool<double>.Shared.Rent(batchRows);
+        double[]? best = output is not null ? ArrayPool<double>.Shared.Rent(maxLen) : null;
+        try
+        {
+            double totalError = 0.0;
+            double scaleSum = 0.0;
+            ref double rowsRef = ref MemoryMarshal.GetReference(rows.AsSpan());
+            ref double transRef = ref MemoryMarshal.GetReference(transformed.AsSpan());
+            ref double candRef = ref MemoryMarshal.GetReference(candidate.AsSpan());
+            ref double recRef = ref MemoryMarshal.GetReference(reconstructed.AsSpan());
+            ref double beRef = ref MemoryMarshal.GetReference(bestError.AsSpan());
+            ref double breRef = ref MemoryMarshal.GetReference(bestRawError.AsSpan());
+            ref double bsRef = ref MemoryMarshal.GetReference(bestScale.AsSpan());
+            ref double uRef = ref MemoryMarshal.GetReference(units.AsSpan());
+            ref double rmtRef = ref MemoryMarshal.GetReference(rowMaxTrans.AsSpan());
+
+            for (int first = 0; first < rowCount; first += batchRows)
+            {
+                int count = Math.Min(batchRows, rowCount - first);
+                int length = count * n;
+                int srcBase = first * n;
+                MatMulIntoDirectCpu(rows, srcBase, count, n, transform.ForwardFlat, n, transformed);
+
+                for (int r = 0; r < count; r++)
+                {
+                    Unsafe.Add(ref beRef, r) = double.PositiveInfinity;
+                    int rOff = r * n;
+                    double rowMax = 0.0;
+                    double tMax = 0.0;
+                    for (int j = 0; j < n; j++)
+                    {
+                        double sv = Math.Abs(Unsafe.Add(ref rowsRef, srcBase + rOff + j));
+                        if (sv > rowMax) rowMax = sv;
+                        double tv = Math.Abs(Unsafe.Add(ref transRef, rOff + j));
+                        if (tv > tMax) tMax = tv;
+                    }
+
+                    Unsafe.Add(ref uRef, r) = rowMax > 0.0 && !double.IsInfinity(rowMax) ? 1.0 / rowMax : 1.0;
+                    Unsafe.Add(ref rmtRef, r) = tMax;
+                }
+
+                for (int ci = 0; ci < clipGrid.Length; ci++)
+                {
+                    double clip = clipGrid[ci];
+                    for (int r = 0; r < count; r++)
+                    {
+                        int rOff = r * n;
+                        double tMax = Unsafe.Add(ref rmtRef, r);
+                        if (tMax <= 0.0)
+                        {
+                            for (int j = 0; j < n; j++) Unsafe.Add(ref candRef, rOff + j) = Unsafe.Add(ref transRef, rOff + j);
+                            continue;
+                        }
+
+                        double scale = clip * tMax / qMax;
+                        double invScale = 1.0 / scale;
+                        for (int j = 0; j < n; j++)
+                        {
+                            double q = Math.Round(Unsafe.Add(ref transRef, rOff + j) * invScale);
+                            if (q > qMax) q = qMax;
+                            else if (q < -qMax) q = -qMax;
+                            Unsafe.Add(ref candRef, rOff + j) = q * scale;
+                        }
+                    }
+
+                    MatMulIntoDirectCpu(candidate, 0, count, n, transform.InverseFlat, n, reconstructed);
+                    for (int r = 0; r < count; r++)
+                    {
+                        int rOff = r * n;
+                        double invU = Unsafe.Add(ref uRef, r);
+                        double err = 0.0;
+                        double rawErr = 0.0;
+                        for (int j = 0; j < n; j++)
+                        {
+                            double diff = Unsafe.Add(ref recRef, rOff + j) - Unsafe.Add(ref rowsRef, srcBase + rOff + j);
+                            double ds = diff * invU;
+                            err += ds * ds;
+                            if (best is null) rawErr += diff * diff;
+                        }
+
+                        double curBest = Unsafe.Add(ref beRef, r);
+                        if (err < curBest || double.IsPositiveInfinity(curBest))
+                        {
+                            Unsafe.Add(ref beRef, r) = err;
+                            Unsafe.Add(ref breRef, r) = rawErr;
+                            double tMax = Unsafe.Add(ref rmtRef, r);
+                            Unsafe.Add(ref bsRef, r) = tMax > 0.0 ? clip * tMax / qMax : 1.0;
+                            if (best is not null)
+                            {
+                                Array.Copy(reconstructed, rOff, best, rOff, n);
+                            }
+                        }
+                    }
+                }
+
+                if (best is not null)
+                {
+                    ref double bestRef = ref MemoryMarshal.GetReference(best.AsSpan());
+                    for (int i = 0; i < length; i++)
+                    {
+                        double d = Unsafe.Add(ref bestRef, i) - Unsafe.Add(ref rowsRef, srcBase + i);
+                        totalError += d * d;
+                    }
+
+                    if (output is not null) Array.Copy(best, 0, output, srcBase, length);
+                }
+                else
+                {
+                    for (int r = 0; r < count; r++) totalError += Unsafe.Add(ref breRef, r);
+                }
+
+                for (int r = 0; r < count; r++) scaleSum += Unsafe.Add(ref bsRef, r);
+            }
+
+            meanScale = scaleSum / rowCount;
+            return totalError;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(transformed);
+            ArrayPool<double>.Shared.Return(candidate);
+            ArrayPool<double>.Shared.Return(reconstructed);
+            ArrayPool<double>.Shared.Return(bestError);
+            ArrayPool<double>.Shared.Return(bestRawError);
+            ArrayPool<double>.Shared.Return(bestScale);
+            ArrayPool<double>.Shared.Return(units);
+            ArrayPool<double>.Shared.Return(rowMaxTrans);
+            if (best is not null) ArrayPool<double>.Shared.Return(best);
+        }
+    }
+
+    private static double FlatnessSurrogateDirectCpu(double[] rows, int rowCount, int n, BlockTransform transform, double[] gradient)
+    {
+        int len = rowCount * n;
+        int nn = n * n;
+        double[] zArr = ArrayPool<double>.Shared.Rent(len);
+        double[] dArr = ArrayPool<double>.Shared.Rent(len);
+        double[] gradAArr = ArrayPool<double>.Shared.Rent(nn);
+        double[] gtgArr = ArrayPool<double>.Shared.Rent(nn);
+        double[] gradBArr = ArrayPool<double>.Shared.Rent(nn);
+        try
+        {
+            MatMulIntoDirectCpu(rows, 0, rowCount, n, transform.ForwardFlat, n, zArr);
+            ref double zRef = ref MemoryMarshal.GetReference(zArr.AsSpan());
+            ref double dRef = ref MemoryMarshal.GetReference(dArr.AsSpan());
+            double sumM2 = 0.0;
+            for (int r = 0; r < rowCount; r++)
+            {
+                int off = r * n;
+                double maxAbs = 0.0;
+                for (int j = 0; j < n; j++)
+                {
+                    double av = Math.Abs(Unsafe.Add(ref zRef, off + j));
+                    if (av > maxAbs) maxAbs = av;
+                }
+
+                if (maxAbs <= 0.0)
+                {
+                    for (int j = 0; j < n; j++) Unsafe.Add(ref dRef, off + j) = 0.0;
+                    continue;
+                }
+
+                double invMax = 1.0 / maxAbs;
+                double acc = 0.0;
+                for (int j = 0; j < n; j++)
+                {
+                    double u = Unsafe.Add(ref zRef, off + j) * invMax;
+                    double u2 = u * u;
+                    double u4 = u2 * u2;
+                    double u8 = u4 * u4;
+                    acc += u8 * u8;
+                }
+
+                double m = maxAbs * Math.Sqrt(Math.Sqrt(Math.Sqrt(Math.Sqrt(acc))));
+                sumM2 += m * m;
+                double invM = 1.0 / m;
+                double twoM = 2.0 * m;
+                for (int j = 0; j < n; j++)
+                {
+                    double u = Unsafe.Add(ref zRef, off + j) * invM;
+                    double u2 = u * u;
+                    double u4 = u2 * u2;
+                    double u8 = u4 * u4;
+                    Unsafe.Add(ref dRef, off + j) = twoM * (u8 * u4 * u2 * u);
+                }
+            }
+
+            // gradA = W^T * D without transposing W
+            gradAArr.AsSpan(0, nn).Clear();
+            ref double wRef = ref MemoryMarshal.GetReference(rows.AsSpan());
+            ref double gaRef = ref MemoryMarshal.GetReference(gradAArr.AsSpan());
+            for (int r = 0; r < rowCount; r++)
+            {
+                int rOff = r * n;
+                for (int i = 0; i < n; i++)
+                {
+                    double wri = Unsafe.Add(ref wRef, rOff + i);
+                    if (wri == 0.0) continue;
+                    int gaRow = i * n;
+                    for (int j = 0; j < n; j++)
+                    {
+                        Unsafe.Add(ref gaRef, gaRow + j) += wri * Unsafe.Add(ref dRef, rOff + j);
+                    }
+                }
+            }
+
+            var g = transform.InverseFlat;
+            ref double gRef = ref MemoryMarshal.GetReference(g.AsSpan());
+            double normG2 = 0.0;
+            for (int i = 0; i < nn; i++)
+            {
+                double gi = Unsafe.Add(ref gRef, i);
+                normG2 += gi * gi;
+            }
+
+            // gtg = G^T * G
+            gtgArr.AsSpan(0, nn).Clear();
+            ref double gtgRef = ref MemoryMarshal.GetReference(gtgArr.AsSpan());
+            for (int r = 0; r < n; r++)
+            {
+                int rOff = r * n;
+                for (int i = 0; i < n; i++)
+                {
+                    double gri = Unsafe.Add(ref gRef, rOff + i);
+                    int gtgRow = i * n;
+                    for (int j = 0; j < n; j++)
+                    {
+                        Unsafe.Add(ref gtgRef, gtgRow + j) += gri * Unsafe.Add(ref gRef, rOff + j);
+                    }
+                }
+            }
+
+            // gradB = gtg * G^T
+            ref double gbRef = ref MemoryMarshal.GetReference(gradBArr.AsSpan());
+            for (int i = 0; i < n; i++)
+            {
+                int gtgRow = i * n;
+                int gbRow = i * n;
+                for (int j = 0; j < n; j++)
+                {
+                    int gjRow = j * n;
+                    double sum = 0.0;
+                    for (int t = 0; t < n; t++)
+                    {
+                        sum += Unsafe.Add(ref gtgRef, gtgRow + t) * Unsafe.Add(ref gRef, gjRow + t);
+                    }
+
+                    Unsafe.Add(ref gbRef, gbRow + j) = sum;
+                }
+            }
+
+            ref double gradRef = ref MemoryMarshal.GetReference(gradient.AsSpan());
+            double twoSumM2 = 2.0 * sumM2;
+            for (int i = 0; i < nn; i++)
+            {
+                Unsafe.Add(ref gradRef, i) = normG2 * Unsafe.Add(ref gaRef, i) - twoSumM2 * Unsafe.Add(ref gbRef, i);
+            }
+
+            return sumM2 * normG2;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(zArr);
+            ArrayPool<double>.Shared.Return(dArr);
+            ArrayPool<double>.Shared.Return(gradAArr);
+            ArrayPool<double>.Shared.Return(gtgArr);
+            ArrayPool<double>.Shared.Return(gradBArr);
+        }
+    }
+
+    private static bool IsBetterTopK(double vA, int idxA, double vB, int idxB)
+        => vA > vB || (vA == vB && idxA < idxB);
+
+    private static double KlTopDirectCpu(double[] teacherLogits, double[] studentLogits, int n, int k)
+    {
+        int[] heap = ArrayPool<int>.Shared.Rent(k);
+        try
+        {
+            ref double tRef = ref MemoryMarshal.GetReference(teacherLogits.AsSpan());
+            ref double sRef = ref MemoryMarshal.GetReference(studentLogits.AsSpan());
+            ref int hRef = ref MemoryMarshal.GetReference(heap.AsSpan());
+
+            // Min-heap of size k where root is the WORST among the current top-k.
+            for (int i = 0; i < k; i++)
+            {
+                Unsafe.Add(ref hRef, i) = i;
+                int child = i;
+                while (child > 0)
+                {
+                    int parent = (child - 1) >> 1;
+                    int ci = Unsafe.Add(ref hRef, child);
+                    int pi = Unsafe.Add(ref hRef, parent);
+                    if (IsBetterTopK(Unsafe.Add(ref tRef, pi), pi, Unsafe.Add(ref tRef, ci), ci))
+                    {
+                        Unsafe.Add(ref hRef, child) = pi;
+                        Unsafe.Add(ref hRef, parent) = ci;
+                        child = parent;
+                    }
+                    else
+                    {
+                        break;
+                    }
+                }
+            }
+
+            int rootIdx = Unsafe.Add(ref hRef, 0);
+            double rootVal = Unsafe.Add(ref tRef, rootIdx);
+            for (int i = k; i < n; i++)
+            {
+                double vi = Unsafe.Add(ref tRef, i);
+                if (!IsBetterTopK(vi, i, rootVal, rootIdx)) continue;
+                Unsafe.Add(ref hRef, 0) = i;
+                int cur = 0;
+                while (true)
+                {
+                    int left = (cur << 1) + 1;
+                    if (left >= k) break;
+                    int worst = cur;
+                    int wIdx = Unsafe.Add(ref hRef, worst);
+                    int lIdx = Unsafe.Add(ref hRef, left);
+                    if (IsBetterTopK(Unsafe.Add(ref tRef, wIdx), wIdx, Unsafe.Add(ref tRef, lIdx), lIdx))
+                    {
+                        worst = left;
+                        wIdx = lIdx;
+                    }
+
+                    int right = left + 1;
+                    if (right < k)
+                    {
+                        int rIdx = Unsafe.Add(ref hRef, right);
+                        if (IsBetterTopK(Unsafe.Add(ref tRef, wIdx), wIdx, Unsafe.Add(ref tRef, rIdx), rIdx))
+                        {
+                            worst = right;
+                            wIdx = rIdx;
+                        }
+                    }
+
+                    if (worst == cur) break;
+                    Unsafe.Add(ref hRef, worst) = Unsafe.Add(ref hRef, cur);
+                    Unsafe.Add(ref hRef, cur) = wIdx;
+                    cur = worst;
+                }
+
+                rootIdx = Unsafe.Add(ref hRef, 0);
+                rootVal = Unsafe.Add(ref tRef, rootIdx);
+            }
+
+            double tMax = double.NegativeInfinity;
+            double sMax = double.NegativeInfinity;
+            for (int i = 0; i < k; i++)
+            {
+                int idx = Unsafe.Add(ref hRef, i);
+                double tv = Unsafe.Add(ref tRef, idx);
+                double sv = Unsafe.Add(ref sRef, idx);
+                if (tv > tMax) tMax = tv;
+                if (sv > sMax) sMax = sv;
+            }
+
+            double tSum = 0.0;
+            double sSum = 0.0;
+            for (int i = 0; i < k; i++)
+            {
+                int idx = Unsafe.Add(ref hRef, i);
+                tSum += Math.Exp(Unsafe.Add(ref tRef, idx) - tMax);
+                sSum += Math.Exp(Unsafe.Add(ref sRef, idx) - sMax);
+            }
+
+            double logTSum = Math.Log(tSum);
+            double logSSum = Math.Log(sSum);
+            double kl = 0.0;
+            for (int i = 0; i < k; i++)
+            {
+                int idx = Unsafe.Add(ref hRef, i);
+                double logP = Unsafe.Add(ref tRef, idx) - tMax - logTSum;
+                double logQ = Unsafe.Add(ref sRef, idx) - sMax - logSSum;
+                kl += Math.Exp(logP) * (logP - logQ);
+            }
+
+            return Math.Max(0.0, kl);
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(heap);
+        }
     }
 }
 

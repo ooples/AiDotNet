@@ -1,6 +1,10 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.ActivationFunctions;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 
 namespace AiDotNet.Helpers;
 
@@ -78,16 +82,77 @@ public static class PatchEmbedHelper
 
         var patched = patchEmbed.Forward(input);
         int b, ch, h, w;
-        if (patched.Rank == 4)
+        bool isRank4 = patched.Rank == 4;
+        if (isRank4)
         {
             b = patched.Shape[0]; ch = patched.Shape[1]; h = patched.Shape[2]; w = patched.Shape[3];
         }
         else
         {
             b = 1; ch = patched.Shape[0]; h = patched.Shape[1]; w = patched.Shape[2];
+        }
+
+        int hw = h * w;
+        if (engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float))
+            && b > 0 && ch > 0 && hw > 0
+            && patched is not SparseTensor<T> && patched.IsContiguous && !patched.HasPendingGpuData)
+        {
+            return PermuteNchwToBscDirectCpu(patched, b, ch, hw);
+        }
+
+        if (!isRank4)
+        {
             patched = engine.Reshape(patched, new[] { 1, ch, h, w });
         }
+
         var bhwc = engine.TensorPermute(patched, new[] { 0, 2, 3, 1 }).Contiguous();
-        return engine.Reshape(bhwc, new[] { b, h * w, ch });
+        return engine.Reshape(bhwc, new[] { b, hw, ch });
+    }
+
+    private static Tensor<T> PermuteNchwToBscDirectCpu<T>(Tensor<T> src, int b, int ch, int hw)
+    {
+        var dst = new Tensor<T>(new[] { b, hw, ch });
+        int batchStride = ch * hw;
+        if (typeof(T) == typeof(double))
+        {
+            ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(src.AsSpan()));
+            ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dst.AsWritableSpan()));
+            for (int n = 0; n < b; n++)
+            {
+                int baseOff = n * batchStride;
+                for (int c = 0; c < ch; c++)
+                {
+                    int srcOff = baseOff + c * hw;
+                    int dstOff = baseOff + c;
+                    for (int s = 0; s < hw; s++)
+                    {
+                        Unsafe.Add(ref dRef, dstOff + s * ch) = Unsafe.Add(ref sRef, srcOff + s);
+                    }
+                }
+            }
+        }
+        else
+        {
+            ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(src.AsSpan()));
+            ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dst.AsWritableSpan()));
+            for (int n = 0; n < b; n++)
+            {
+                int baseOff = n * batchStride;
+                for (int c = 0; c < ch; c++)
+                {
+                    int srcOff = baseOff + c * hw;
+                    int dstOff = baseOff + c;
+                    for (int s = 0; s < hw; s++)
+                    {
+                        Unsafe.Add(ref dRef, dstOff + s * ch) = Unsafe.Add(ref sRef, srcOff + s);
+                    }
+                }
+            }
+        }
+
+        return dst;
     }
 }
