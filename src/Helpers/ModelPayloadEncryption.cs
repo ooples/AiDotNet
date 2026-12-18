@@ -200,25 +200,43 @@ internal static class ModelPayloadEncryption
 
     /// <summary>
     /// Returns the string a model file's encryption key is derived from. For a signed <c>aidn2</c> license
-    /// token this is the token's stable license id (<c>sub</c>), so a renewed token for the same license
-    /// (new expiry, issuance id and signature) still opens models saved under the previous one. Any other
-    /// key, and an aidn2 token whose signature this build cannot verify, is used as-is.
+    /// token that carries a model-key secret (<c>mk</c>), this is derived from the license id and that
+    /// secret, so a renewed token for the same license (new expiry, issuance id and signature, same
+    /// <c>mk</c>) still opens models saved under the previous one. Any other key, an aidn2 token without
+    /// <c>mk</c>, and an aidn2 token whose signature this build cannot verify, is used as-is.
     /// </summary>
     /// <remarks>
-    /// The license id is only used after the token's Ed25519 signature verifies, so deriving a model key
-    /// still requires a genuine token for that license, not just knowledge of its id. Files written before
+    /// The secret is a random 256-bit value only present inside genuine signed tokens for the license, so
+    /// the model key cannot be reconstructed from public data such as the license id. Files written before
     /// this change were keyed by the whole token string; the decrypt methods fall back to that.
     /// </remarks>
     internal static string ModelKeyMaterial(string licenseKey)
     {
-        if (AsymmetricLicenseVerifier.IsAsymmetricKeyFormat(licenseKey)
-            && AsymmetricLicenseVerifier.TryVerifySignature(licenseKey, out LicenseClaims claims, out _)
-            && claims.Sub is { Length: > 0 } sub)
+        string trimmed = licenseKey.Trim();
+        if (AsymmetricLicenseVerifier.IsAsymmetricKeyFormat(trimmed)
+            && AsymmetricLicenseVerifier.TryVerifySignature(trimmed, out LicenseClaims claims, out _)
+            && claims.Sub is { Length: > 0 } sub
+            && IsModelKeySecret(claims.Mk))
         {
-            return "aidn2-license:" + sub;
+            return "aidn2-model-key:v1:" + sub + ":" + claims.Mk;
         }
 
         return licenseKey;
+    }
+
+    // A model-key secret is exactly 32 random bytes in canonical unpadded base64url (43 characters).
+    private static bool IsModelKeySecret(string? mk)
+    {
+        if (mk is null || mk.Length != 43) return false;
+        try
+        {
+            byte[] bytes = Base64UrlHelper.Decode(mk);
+            return bytes.Length == 32 && string.Equals(Base64UrlHelper.Encode(bytes), mk, StringComparison.Ordinal);
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
     }
 
     /// <summary>
