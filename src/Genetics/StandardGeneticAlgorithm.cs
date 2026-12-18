@@ -109,10 +109,11 @@ public partial class StandardGeneticAlgorithm<T, TInput, TOutput> :
 
     private ICollection<ModelParameterGene<T>> CreateGenesFromParameters(Vector<T> parameters)
     {
-        var genes = new List<ModelParameterGene<T>>();
-        for (int i = 0; i < parameters.Length; i++)
+        var genes = new List<ModelParameterGene<T>>(parameters.Length);
+        var values = parameters.AsSpan();
+        for (int i = 0; i < values.Length; i++)
         {
-            genes.Add(new ModelParameterGene<T>(i, parameters[i]));
+            genes.Add(new ModelParameterGene<T>(i, values[i]));
         }
         return genes;
     }
@@ -123,12 +124,7 @@ public partial class StandardGeneticAlgorithm<T, TInput, TOutput> :
 
         // Create a parameters vector from the genes
         var genesList = genes.OrderBy(g => g.Index).ToList();
-        var parameters = new Vector<T>(genesList.Count);
-
-        for (int i = 0; i < genesList.Count; i++)
-        {
-            parameters[i] = genesList[i].Value;
-        }
+        var parameters = new Vector<T>(genesList.Select(g => g.Value).ToArray());
 
         return InterfaceGuard.Parameterizable(model).WithParameters(parameters);
     }
@@ -136,23 +132,34 @@ public partial class StandardGeneticAlgorithm<T, TInput, TOutput> :
     private void InitializeParameters(Vector<T> parameters, IFullModel<T, TInput, TOutput> model,
     InitializationMethod method)
     {
+        // Every case draws in the same order as before into double buffers; values become T in one pass, and
+        // offsets (the case-based perturbation and the grid noise) are then added in T by one engine add.
+        var values = new double[parameters.Length];
+        double[]? offsets = null;
+        bool[]? fromCase = null;
+        Vector<T>? caseBase = null;
+
         switch (method)
         {
             case InitializationMethod.Random:
                 // Simple random initialization between -1 and 1
                 for (int i = 0; i < parameters.Length; i++)
                 {
-                    parameters[i] = NumOps.FromDouble(Random.NextDouble() * 2 - 1);
+                    values[i] = Random.NextDouble() * 2 - 1;
                 }
                 break;
 
             case InitializationMethod.CaseBased:
+                offsets = new double[parameters.Length];
+                fromCase = new bool[parameters.Length];
                 // Initialize based on known good solutions from a case library
                 var caseLibrary = GetCaseLibrary();
                 if (caseLibrary.Count > 0)
                 {
                     // Select a random case from the library
                     var selectedCase = caseLibrary[Random.Next(caseLibrary.Count)];
+                    var caseValues = ConversionsHelper.ToDoubles<T>(selectedCase.AsSpan());
+                    caseBase = selectedCase;
 
                     // Copy its parameters with slight variations
                     for (int i = 0; i < parameters.Length; i++)
@@ -161,15 +168,13 @@ public partial class StandardGeneticAlgorithm<T, TInput, TOutput> :
                         {
                             // Add small perturbation to the case parameters
                             double perturbation = (Random.NextDouble() * 0.2 - 0.1); // ±10% variation
-                            parameters[i] = NumOps.Add(
-                                selectedCase[i],
-                                NumOps.FromDouble(perturbation * Convert.ToDouble(selectedCase[i]))
-                            );
+                            offsets[i] = perturbation * caseValues[i];
+                            fromCase[i] = true;
                         }
                         else
                         {
                             // Fill remaining parameters randomly
-                            parameters[i] = NumOps.FromDouble(Random.NextDouble() * 2 - 1);
+                            values[i] = Random.NextDouble() * 2 - 1;
                         }
                     }
                 }
@@ -178,7 +183,7 @@ public partial class StandardGeneticAlgorithm<T, TInput, TOutput> :
                     // Fall back to random if no cases available
                     for (int i = 0; i < parameters.Length; i++)
                     {
-                        parameters[i] = NumOps.FromDouble(Random.NextDouble() * 2 - 1);
+                        values[i] = Random.NextDouble() * 2 - 1;
                     }
                 }
                 break;
@@ -199,7 +204,7 @@ public partial class StandardGeneticAlgorithm<T, TInput, TOutput> :
                         // Give non-zero weights to active features, smaller weights to others
                         bool isActiveParameter = i < activeFeatures.Count;
                         double paramScale = isActiveParameter ? scale : scale * 0.5;
-                        parameters[i] = NumOps.FromDouble((Random.NextDouble() * 2 - 1) * paramScale);
+                        values[i] = (Random.NextDouble() * 2 - 1) * paramScale;
                     }
                 }
                 else
@@ -207,7 +212,7 @@ public partial class StandardGeneticAlgorithm<T, TInput, TOutput> :
                     // Fall back to random if no feature information available
                     for (int i = 0; i < parameters.Length; i++)
                     {
-                        parameters[i] = NumOps.FromDouble(Random.NextDouble() * 2 - 1);
+                        values[i] = Random.NextDouble() * 2 - 1;
                     }
                 }
                 break;
@@ -222,7 +227,7 @@ public partial class StandardGeneticAlgorithm<T, TInput, TOutput> :
                         // Uniform distribution in [-1, 1]
                         for (int i = 0; i < parameters.Length; i++)
                         {
-                            parameters[i] = NumOps.FromDouble(Random.NextDouble() * 2 - 1);
+                            values[i] = Random.NextDouble() * 2 - 1;
                         }
                         break;
 
@@ -230,7 +235,7 @@ public partial class StandardGeneticAlgorithm<T, TInput, TOutput> :
                         // Normal distribution with mean 0, std 0.5
                         for (int i = 0; i < parameters.Length; i++)
                         {
-                            parameters[i] = NumOps.FromDouble(Random.NextGaussian() * 0.5);
+                            values[i] = Random.NextGaussian() * 0.5;
                         }
                         break;
 
@@ -238,7 +243,7 @@ public partial class StandardGeneticAlgorithm<T, TInput, TOutput> :
                         // Small values [-0.1, 0.1]
                         for (int i = 0; i < parameters.Length; i++)
                         {
-                            parameters[i] = NumOps.FromDouble((Random.NextDouble() * 0.2) - 0.1);
+                            values[i] = (Random.NextDouble() * 0.2) - 0.1;
                         }
                         break;
 
@@ -248,13 +253,14 @@ public partial class StandardGeneticAlgorithm<T, TInput, TOutput> :
                         {
                             double sign = Random.NextDouble() < 0.5 ? -1.0 : 1.0;
                             double value = 0.5 + (Random.NextDouble() * 0.2 - 0.1); // 0.4 to 0.6
-                            parameters[i] = NumOps.FromDouble(sign * value);
+                            values[i] = sign * value;
                         }
                         break;
                 }
                 break;
 
             case InitializationMethod.Grid:
+                offsets = new double[parameters.Length];
                 // Systematically cover the parameter space
                 int populationIndex = GetPopulationIndex();
                 int totalParameters = parameters.Length;
@@ -277,11 +283,11 @@ public partial class StandardGeneticAlgorithm<T, TInput, TOutput> :
                 {
                     double normalizedValue = coordinates[i] / (double)(gridPointsPerDimension - 1); // 0.0 to 1.0
                     double value = normalizedValue * 2.0 - 1.0; // Map to [-1.0, 1.0]
-                    parameters[i] = NumOps.FromDouble(value);
+                    values[i] = value;
 
                     // Add small random noise to prevent exact duplication at grid points
                     double noise = (Random.NextDouble() * 0.02) - 0.01; // ±1% noise
-                    parameters[i] = NumOps.Add(parameters[i], NumOps.FromDouble(noise));
+                    offsets[i] = noise;
                 }
                 break;
 
@@ -294,7 +300,7 @@ public partial class StandardGeneticAlgorithm<T, TInput, TOutput> :
 
                 for (int i = 0; i < parameters.Length; i++)
                 {
-                    parameters[i] = NumOps.FromDouble(Random.NextDouble() * 2 * limit - limit);
+                    values[i] = Random.NextDouble() * 2 * limit - limit;
                 }
                 break;
 
@@ -302,10 +308,29 @@ public partial class StandardGeneticAlgorithm<T, TInput, TOutput> :
                 // Default to random initialization
                 for (int i = 0; i < parameters.Length; i++)
                 {
-                    parameters[i] = NumOps.FromDouble(Random.NextDouble() * 2 - 1);
+                    values[i] = Random.NextDouble() * 2 - 1;
                 }
                 break;
         }
+
+        var converted = ConversionsHelper.FromDoubles<T>(values);
+        if (fromCase != null && caseBase != null)
+        {
+            // Case-based entries start from the selected case's value itself, not its double image.
+            var caseSpan = caseBase.AsSpan();
+            for (int i = 0; i < converted.Length; i++)
+            {
+                if (fromCase[i]) converted[i] = caseSpan[i];
+            }
+        }
+
+        var result = new Vector<T>(converted);
+        if (offsets != null && (fromCase == null || caseBase != null))
+        {
+            result = AiDotNetEngine.Current.Add(result, new Vector<T>(ConversionsHelper.FromDoubles<T>(offsets)));
+        }
+
+        result.AsSpan().CopyTo(parameters.AsWritableSpan());
     }
 
     // Helper methods

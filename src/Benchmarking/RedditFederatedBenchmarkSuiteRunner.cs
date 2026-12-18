@@ -242,10 +242,13 @@ internal static class RedditFederatedBenchmarkSuiteRunner
             return (0.0, 0.0);
         }
 
+        // Both vectors converted to double in bulk, then the same squared-difference sum.
+        var actualValues = ConversionsHelper.ToDoubles<T>(actual.AsSpan());
+        var predictedValues = ConversionsHelper.ToDoubles<T>(predicted.AsSpan().Slice(0, actual.Length));
         double sum = 0.0;
-        for (int i = 0; i < actual.Length; i++)
+        for (int i = 0; i < actualValues.Length; i++)
         {
-            double diff = numOps.ToDouble(actual[i]) - numOps.ToDouble(predicted[i]);
+            double diff = actualValues[i] - predictedValues[i];
             sum += diff * diff;
         }
 

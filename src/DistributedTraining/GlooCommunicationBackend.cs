@@ -1103,12 +1103,7 @@ public class GlooCommunicationBackend<T> : CommunicationBackendBase<T>
     /// </summary>
     private double[] VectorToDoubleArray(Vector<T> vector)
     {
-        var result = new double[vector.Length];
-        for (int i = 0; i < vector.Length; i++)
-        {
-            result[i] = NumOps.ToDouble(vector[i]);
-        }
-        return result;
+        return ConversionsHelper.ToDoubles<T>(vector.AsSpan());
     }
 
     /// <summary>
@@ -1116,12 +1111,7 @@ public class GlooCommunicationBackend<T> : CommunicationBackendBase<T>
     /// </summary>
     private Vector<T> DoubleArrayToVector(double[] array)
     {
-        var result = new T[array.Length];
-        for (int i = 0; i < array.Length; i++)
-        {
-            result[i] = NumOps.FromDouble(array[i]);
-        }
-        return new Vector<T>(result);
+        return new Vector<T>(ConversionsHelper.FromDoubles<T>(array));
     }
 
     /// <summary>
@@ -1139,19 +1129,14 @@ public class GlooCommunicationBackend<T> : CommunicationBackendBase<T>
         _allReduceDelegate(_nativeGlooContext, doubleData, glooOp);
 
         // Write results back to the vector
-        for (int i = 0; i < data.Length; i++)
-        {
-            data[i] = NumOps.FromDouble(doubleData[i]);
-        }
+        ConversionsHelper.FromDoubles<T>(doubleData.AsSpan(0, data.Length), data.AsWritableSpan());
+        data.NotifyWrittenThroughLease();
 
-        // Apply averaging using NumOps (consistent with TCP ring-allreduce path)
+        // Apply averaging as one engine divide (the same per-element division as the TCP ring-allreduce path)
         if (operation == ReductionOperation.Average)
         {
             T divisor = NumOps.FromDouble(_worldSize);
-            for (int i = 0; i < data.Length; i++)
-            {
-                data[i] = NumOps.Divide(data[i], divisor);
-            }
+            DistributedVectorMath.CopyInto(data, AiDotNetEngine.Current.Divide(data, divisor));
         }
     }
 
@@ -1243,12 +1228,7 @@ public class GlooCommunicationBackend<T> : CommunicationBackendBase<T>
         if (operation == ReductionOperation.Average)
         {
             T divisor = NumOps.FromDouble(_worldSize);
-            var resultArray = result.ToArray();
-            for (int i = 0; i < resultArray.Length; i++)
-            {
-                resultArray[i] = NumOps.Divide(resultArray[i], divisor);
-            }
-            result = new Vector<T>(resultArray);
+            result = AiDotNetEngine.Current.Divide(result, divisor);
         }
 
         return result;

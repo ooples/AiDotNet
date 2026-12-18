@@ -129,11 +129,13 @@ public class WeightClusteringCompression<T> : ModelCompressionBase<T>
             originalLength: weights.Length);
 
         // Compressed weights are the cluster assignments (as indices)
-        var compressedArray = new T[assignments.Length];
+        var assignmentValues = new double[assignments.Length];
         for (int i = 0; i < assignments.Length; i++)
         {
-            compressedArray[i] = NumOps.FromDouble(assignments[i]);
+            assignmentValues[i] = assignments[i];
         }
+
+        var compressedArray = ConversionsHelper.FromDoubles<T>(assignmentValues);
 
         return (new Vector<T>(compressedArray), metadata);
     }
@@ -157,9 +159,10 @@ public class WeightClusteringCompression<T> : ModelCompressionBase<T>
         }
 
         var decompressedArray = new T[compressedWeights.Length];
-        for (int i = 0; i < compressedWeights.Length; i++)
+        var indices = ConversionsHelper.ToDoubles<T>(compressedWeights.AsSpan());
+        for (int i = 0; i < indices.Length; i++)
         {
-            int clusterIndex = (int)NumOps.ToDouble(compressedWeights[i]);
+            int clusterIndex = (int)indices[i];
             if ((uint)clusterIndex >= (uint)clusterMetadata.ClusterCenters.Length)
             {
                 throw new ArgumentOutOfRangeException(nameof(compressedWeights),
@@ -228,8 +231,9 @@ public class WeightClusteringCompression<T> : ModelCompressionBase<T>
     /// </remarks>
     private (T[] clusterCenters, int[] assignments) PerformKMeansClustering(Vector<T> weights, int k)
     {
-        // Initialize cluster centers using k-means++ for better initial placement
-        var clusterCenters = InitializeClusterCentersKMeansPlusPlus(weights, k);
+        // Lloyd iterations on one double image of the weights; the centres are kept in T between iterations.
+        var weightValues = ConversionsHelper.ToDoubles<T>(weights.AsSpan());
+        var clusterCenters = InitializeClusterCentersKMeansPlusPlus(weights, weightValues, k);
         var assignments = new int[weights.Length];
         var clusterSums = new double[k];
         var clusterCounts = new int[k];
@@ -238,34 +242,45 @@ public class WeightClusteringCompression<T> : ModelCompressionBase<T>
 
         for (int iteration = 0; iteration < _maxIterations; iteration++)
         {
-            // Assign each weight to nearest cluster
             Array.Clear(clusterSums, 0, k);
             Array.Clear(clusterCounts, 0, k);
 
-            for (int i = 0; i < weights.Length; i++)
+            // Assign each weight to its nearest centre
+            var centerValues = ConversionsHelper.ToDoubles<T>(clusterCenters);
+            for (int i = 0; i < weightValues.Length; i++)
             {
-                double weightValue = NumOps.ToDouble(weights[i]);
-                int nearestCluster = FindNearestCluster(weightValue, clusterCenters);
+                double weightValue = weightValues[i];
+                int nearestCluster = FindNearestCluster(weightValue, centerValues);
                 assignments[i] = nearestCluster;
                 clusterSums[nearestCluster] += weightValue;
                 clusterCounts[nearestCluster]++;
             }
 
-            // Update cluster centers
+            // Move each non-empty centre to its cluster mean
+            var means = ConversionsHelper.ToDoubles<T>(clusterCenters);
             for (int j = 0; j < k; j++)
             {
                 if (clusterCounts[j] > 0)
                 {
-                    clusterCenters[j] = NumOps.FromDouble(clusterSums[j] / clusterCounts[j]);
+                    means[j] = clusterSums[j] / clusterCounts[j];
                 }
             }
 
-            // Check convergence
-            double inertia = CalculateInertia(weights, clusterCenters, assignments);
+            var updated = ConversionsHelper.FromDoubles<T>(means);
+            for (int j = 0; j < k; j++)
+            {
+                if (clusterCounts[j] > 0)
+                {
+                    clusterCenters[j] = updated[j];
+                }
+            }
+
+            double inertia = CalculateInertia(weightValues, ConversionsHelper.ToDoubles<T>(clusterCenters), assignments);
             if (Math.Abs(previousInertia - inertia) < _tolerance)
             {
                 break;
             }
+
             previousInertia = inertia;
         }
 
@@ -275,39 +290,45 @@ public class WeightClusteringCompression<T> : ModelCompressionBase<T>
     /// <summary>
     /// Initializes cluster centers using the K-means++ algorithm for better initial placement.
     /// </summary>
-    private T[] InitializeClusterCentersKMeansPlusPlus(Vector<T> weights, int k)
+    private T[] InitializeClusterCentersKMeansPlusPlus(Vector<T> weights, double[] weightValues, int k)
     {
         var centers = new T[k];
-        var distances = new double[weights.Length];
+        var centerValues = new double[k];
+        var distances = new double[weightValues.Length];
+        var source = weights.AsSpan();
 
-        // Choose first center randomly
-        centers[0] = weights[_random.Next(weights.Length)];
+        // First center: random
+        int first = _random.Next(weightValues.Length);
+        centers[0] = source[first];
+        centerValues[0] = weightValues[first];
 
         for (int i = 1; i < k; i++)
         {
-            // Calculate distances to nearest center for each point
+            // Squared distance from each weight to its nearest chosen center
             double totalDistance = 0;
-            for (int j = 0; j < weights.Length; j++)
+            for (int j = 0; j < weightValues.Length; j++)
             {
                 double minDist = double.MaxValue;
                 for (int c = 0; c < i; c++)
                 {
-                    double dist = Math.Abs(NumOps.ToDouble(weights[j]) - NumOps.ToDouble(centers[c]));
+                    double dist = Math.Abs(weightValues[j] - centerValues[c]);
                     minDist = Math.Min(minDist, dist);
                 }
+
                 distances[j] = minDist * minDist;
                 totalDistance += distances[j];
             }
 
-            // Choose next center with probability proportional to distance squared
+            // Next center with probability proportional to that distance
             double randomValue = _random.NextDouble() * totalDistance;
             double cumulative = 0;
-            for (int j = 0; j < weights.Length; j++)
+            for (int j = 0; j < weightValues.Length; j++)
             {
                 cumulative += distances[j];
                 if (cumulative >= randomValue)
                 {
-                    centers[i] = weights[j];
+                    centers[i] = source[j];
+                    centerValues[i] = weightValues[j];
                     break;
                 }
             }
@@ -319,14 +340,14 @@ public class WeightClusteringCompression<T> : ModelCompressionBase<T>
     /// <summary>
     /// Finds the nearest cluster center for a given weight value.
     /// </summary>
-    private int FindNearestCluster(double weight, T[] clusterCenters)
+    private static int FindNearestCluster(double weight, double[] clusterCenters)
     {
         int nearestCluster = 0;
         double minDistance = double.MaxValue;
 
         for (int i = 0; i < clusterCenters.Length; i++)
         {
-            double distance = Math.Abs(weight - NumOps.ToDouble(clusterCenters[i]));
+            double distance = Math.Abs(weight - clusterCenters[i]);
             if (distance < minDistance)
             {
                 minDistance = distance;
@@ -340,16 +361,15 @@ public class WeightClusteringCompression<T> : ModelCompressionBase<T>
     /// <summary>
     /// Calculates the total inertia (sum of squared distances to cluster centers).
     /// </summary>
-    private double CalculateInertia(Vector<T> weights, T[] clusterCenters, int[] assignments)
+    private static double CalculateInertia(double[] weights, double[] clusterCenters, int[] assignments)
     {
         double inertia = 0;
         for (int i = 0; i < weights.Length; i++)
         {
-            double weight = NumOps.ToDouble(weights[i]);
-            double center = NumOps.ToDouble(clusterCenters[assignments[i]]);
-            double diff = weight - center;
+            double diff = weights[i] - clusterCenters[assignments[i]];
             inertia += diff * diff;
         }
+
         return inertia;
     }
 }

@@ -225,33 +225,32 @@ public class ResidualBootstrapFitDetector<T, TInput, TOutput> : FitDetectorBase<
         }
 
         // Calculate residuals (differences between actual and predicted values)
-        var residuals = new Vector<T>(sampleSize);
-        for (int i = 0; i < sampleSize; i++)
-        {
-            residuals[i] = NumOps.Subtract(actual[i], predicted[i]);
-        }
+        var engine = AiDotNetEngine.Current;
+        var residuals = (engine.Subtract(actual, predicted)).AsSpan().ToArray();
 
         // Create a vector to store MSE values from each bootstrap sample
-        var bootstrapMSEs = new Vector<T>(_options.NumBootstrapSamples);
+        var bootstrapMSEs = new T[_options.NumBootstrapSamples];
+        var predictedValues = predicted.AsSpan().ToArray();
 
         // Generate multiple bootstrap samples and calculate their MSEs
         for (int i = 0; i < _options.NumBootstrapSamples; i++)
         {
-            var bootstrapSample = new Vector<T>(sampleSize);
-            var bootstrapPredicted = new Vector<T>(sampleSize);
+            var resampled = new T[sampleSize];
 
             // Create a bootstrap sample by adding randomly selected residuals to predictions
             for (int j = 0; j < sampleSize; j++)
             {
-                int randomIndex = _random.Next(sampleSize);
-                bootstrapSample[j] = NumOps.Add(predicted[j], residuals[randomIndex]);
-                bootstrapPredicted[j] = predicted[j];
+                resampled[j] = residuals[_random.Next(sampleSize)];
             }
+
+            // y* = ŷ + resampled residuals, as one engine add; the predictions are unchanged.
+            var bootstrapPredicted = new Vector<T>((T[])predictedValues.Clone());
+            var bootstrapSample = engine.Add(bootstrapPredicted, new Vector<T>(resampled));
 
             // Calculate and store the MSE for this bootstrap sample
             bootstrapMSEs[i] = StatisticsHelper<T>.CalculateMeanSquaredError(bootstrapSample, bootstrapPredicted);
         }
 
-        return bootstrapMSEs;
+        return new Vector<T>(bootstrapMSEs);
     }
 }

@@ -96,9 +96,14 @@ public sealed partial class Stage3ShardedLinear<T> : LayerBase<T>, IShapeContrac
         double scale = System.Math.Sqrt(2.0 / (_inputSize + _outputSize));
         var rng = AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom();
         int start = _backend.Rank * _shardLen;
+        // Only the slots inside the full weight draw a value (in order); the padding tail is zero.
+        var draws = new double[_shardLen];
         for (int i = 0; i < _shardLen; i++)
-            _weightShard[i] = start + i < _fullLen ? NumOps.FromDouble((rng.NextDouble() * 2 - 1) * scale) : NumOps.Zero;
-        for (int o = 0; o < _outputSize; o++) _bias[o] = NumOps.Zero;
+            draws[i] = start + i < _fullLen ? (rng.NextDouble() * 2 - 1) * scale : 0.0;
+        ConversionsHelper.FromDoubles<T>(draws, _weightShard.AsWritableSpan());
+        _bias.AsWritableSpan().Fill(NumOps.Zero);
+        Engine.InvalidatePersistentTensor(_weightShard);
+        Engine.InvalidatePersistentTensor(_bias);
     }
 
     /// <inheritdoc />
@@ -121,13 +126,15 @@ public sealed partial class Stage3ShardedLinear<T> : LayerBase<T>, IShapeContrac
     /// used to build a Stage-3 layer from an unsharded reference in equivalence tests.</summary>
     public void SetFromFullWeights(Tensor<T> fullWeight, Tensor<T> fullBias)
     {
+        // This rank's slice of the row-major full weight, zero-padded past its end.
         int start = _backend.Rank * _shardLen;
-        for (int i = 0; i < _shardLen; i++)
-        {
-            int flat = start + i;
-            _weightShard[i] = flat < _fullLen ? fullWeight[flat / _inputSize, flat % _inputSize] : NumOps.Zero;
-        }
-        for (int o = 0; o < _outputSize; o++) _bias[o] = fullBias[o];
+        var shard = _weightShard.AsWritableSpan();
+        int valid = Math.Max(0, Math.Min(_shardLen, _fullLen - start));
+        if (valid > 0) fullWeight.ToArray().AsSpan(start, valid).CopyTo(shard);
+        shard.Slice(valid).Fill(NumOps.Zero);
+        fullBias.ToArray().AsSpan(0, _outputSize).CopyTo(_bias.AsWritableSpan());
+        Engine.InvalidatePersistentTensor(_weightShard);
+        Engine.InvalidatePersistentTensor(_bias);
     }
 
     /// <inheritdoc />

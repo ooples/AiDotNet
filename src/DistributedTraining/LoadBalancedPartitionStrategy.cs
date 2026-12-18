@@ -184,20 +184,25 @@ public class LoadBalancedPartitionStrategy<T> : IPipelinePartitionStrategy<T>
 
     private Vector<T> ComputeLayerCosts(int[] layerSizes)
     {
-        var costs = new Vector<T>(layerSizes.Length);
-        T exponent = NumOps.FromDouble(1.5);
-
-        for (int i = 0; i < layerSizes.Length; i++)
+        if (_costEstimator is not null)
         {
-            // Default heuristic: cost scales as paramCount^1.5
-            // For a square weight matrix of dimension n: params = n^2, FLOPs = 2*n^3 = 2*(params)^1.5.
-            // This is a reasonable approximation for dense/linear layers.
-            costs[i] = _costEstimator is not null
-                ? _costEstimator(layerSizes[i])
-                : NumOps.Power(NumOps.FromDouble(layerSizes[i]), exponent);
+            var estimated = new T[layerSizes.Length];
+            for (int i = 0; i < layerSizes.Length; i++)
+            {
+                estimated[i] = _costEstimator(layerSizes[i]);
+            }
+
+            return new Vector<T>(estimated);
         }
 
-        return costs;
+        // Default cost model: size^1.5, computed in double and converted once.
+        var costs = new double[layerSizes.Length];
+        for (int i = 0; i < layerSizes.Length; i++)
+        {
+            costs[i] = Math.Pow(layerSizes[i], 1.5);
+        }
+
+        return new Vector<T>(ConversionsHelper.FromDoubles<T>(costs));
     }
 
     /// <summary>
@@ -223,16 +228,18 @@ public class LoadBalancedPartitionStrategy<T> : IPipelinePartitionStrategy<T>
     /// <summary>
     /// Computes prefix sums for parameter sizes and layer costs.
     /// </summary>
-    private static (long[] ParamPrefix, Vector<T> CostPrefix) ComputePrefixSums(int[] layerSizes, Vector<T> layerCosts)
+    private static (long[] ParamPrefix, double[] CostPrefix) ComputePrefixSums(int[] layerSizes, Vector<T> layerCosts)
     {
         int n = layerSizes.Length;
         var paramPrefix = new long[n + 1];
-        var costPrefix = new Vector<T>(n + 1);
+        var costs = ConversionsHelper.ToDoubles<T>(layerCosts.AsSpan());
+        var costPrefix = new double[n + 1];
 
+        // Running sums in layer order; the partition search works on the costs in double.
         for (int i = 0; i < n; i++)
         {
             paramPrefix[i + 1] = paramPrefix[i] + layerSizes[i];
-            costPrefix[i + 1] = NumOps.Add(costPrefix[i], layerCosts[i]);
+            costPrefix[i + 1] = costPrefix[i] + costs[i];
         }
 
         return (paramPrefix, costPrefix);
@@ -241,7 +248,7 @@ public class LoadBalancedPartitionStrategy<T> : IPipelinePartitionStrategy<T>
     /// <summary>
     /// Fills the DP table: dp[s][l] = min of max stage cost assigning layers 0..l-1 to stages 0..s-1.
     /// </summary>
-    private static (Matrix<T> Dp, Matrix<int> SplitPoint) SolveMinMaxDP(Vector<T> costPrefix, int numLayers, int numStages)
+    private static (double[,] Dp, int[,] SplitPoint) SolveMinMaxDP(double[] costPrefix, int numLayers, int numStages)
     {
         var (dp, splitPoint) = InitializeDPTables(costPrefix, numLayers, numStages);
 
@@ -251,11 +258,10 @@ public class LoadBalancedPartitionStrategy<T> : IPipelinePartitionStrategy<T>
             {
                 for (int k = s - 1; k < l; k++)
                 {
-                    T lastStageCost = NumOps.Subtract(costPrefix[l], costPrefix[k]);
-                    T prevBest = dp[s - 1, k];
-                    T candidate = NumOps.GreaterThan(prevBest, lastStageCost) ? prevBest : lastStageCost;
-
-                    if (NumOps.LessThan(candidate, dp[s, l]))
+                    // The bottleneck if the last stage holds layers k..l−1.
+                    double lastStageCost = costPrefix[l] - costPrefix[k];
+                    double candidate = Math.Max(dp[s - 1, k], lastStageCost);
+                    if (candidate < dp[s, l])
                     {
                         dp[s, l] = candidate;
                         splitPoint[s, l] = k;
@@ -270,23 +276,23 @@ public class LoadBalancedPartitionStrategy<T> : IPipelinePartitionStrategy<T>
     /// <summary>
     /// Creates and initializes DP tables with base cases for single-stage partitioning.
     /// </summary>
-    private static (Matrix<T> Dp, Matrix<int> SplitPoint) InitializeDPTables(
-        Vector<T> costPrefix, int numLayers, int numStages)
+    private static (double[,] Dp, int[,] SplitPoint) InitializeDPTables(
+        double[] costPrefix, int numLayers, int numStages)
     {
-        var dp = new Matrix<T>(numStages + 1, numLayers + 1);
-        var splitPoint = new Matrix<int>(numStages + 1, numLayers + 1);
+        var dp = new double[numStages + 1, numLayers + 1];
+        var splitPoint = new int[numStages + 1, numLayers + 1];
 
-        // Fill DP table with MaxValue
         for (int s = 0; s <= numStages; s++)
         {
             for (int l = 0; l <= numLayers; l++)
             {
-                dp[s, l] = NumOps.MaxValue;
+                dp[s, l] = double.MaxValue;
             }
         }
 
-        dp[0, 0] = NumOps.Zero;
+        dp[0, 0] = 0.0;
 
+        // One stage: its cost is the prefix sum.
         for (int l = 1; l <= numLayers; l++)
         {
             dp[1, l] = costPrefix[l];
@@ -299,7 +305,7 @@ public class LoadBalancedPartitionStrategy<T> : IPipelinePartitionStrategy<T>
     /// <summary>
     /// Backtracks from the DP split points to find the optimal layer-to-stage assignment.
     /// </summary>
-    private static int[] BacktrackSplitPoints(Matrix<int> splitPoint, int numLayers, int numStages)
+    private static int[] BacktrackSplitPoints(int[,] splitPoint, int numLayers, int numStages)
     {
         var stageEndLayers = new int[numStages];
         int currentLayer = numLayers;
