@@ -96,14 +96,14 @@ public class AudioIssue2984Tests
     public async Task SpeakerVerifier_DeserializeRestoresThePrediction()
     {
         await Task.Yield();
-        SpeakerVerifier<double> Make() => new(
+        SpeakerVerifier<double> Make(int seed) => new(
             new NeuralNetworkArchitecture<double>(inputFeatures: 8, outputSize: 8),
-            options: new SpeakerVerifierOptions { EmbeddingDimension = 8, HiddenDim = 16 });
+            options: new SpeakerVerifierOptions { EmbeddingDimension = 8, HiddenDim = 16, Seed = seed });
         var x = Sine(16000, 500.0);
-        var a = Make();
-        var b = Make();
+        var a = Make(1);
+        var b = Make(2);
         var expected = a.Predict(x);
-        Assert.True(MaxAbsDifference(expected, b.Predict(x)) > 1e-6, "Independent instances must start from different weights.");
+        Assert.True(MaxAbsDifference(expected, b.Predict(x)) > 1e-6, "Different seeds must start from different weights.");
 
         b.Deserialize(a.Serialize());
 

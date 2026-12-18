@@ -319,7 +319,11 @@ public partial class StyleGAN<T> : ImageGeneratorModelLayoutBase<T>
         _mappingNetworkArchitecture = mappingNetworkArchitecture;
         _synthesisNetworkArchitecture = synthesisNetworkArchitecture;
         _discriminatorArchitecture = discriminatorArchitecture;
-        MappingNetwork = CreateSubNetworkForInputType(mappingNetworkArchitecture, inputType);
+        // The mapping network is the z -> w MLP (Karras et al. 2019, Sec. 2: eight fully-connected layers) whatever the
+        // image shape: z and w are flat vectors, so it follows its own architecture's input type, not the image's. Building
+        // it from the image input type made it a CNN on image GANs, which rejects the flat latent ("CNN requires 2D or 3D
+        // input").
+        MappingNetwork = CreateSubNetworkForInputType(mappingNetworkArchitecture, mappingNetworkArchitecture.InputType);
         SynthesisNetwork = CreateSynthesisNetwork(synthesisNetworkArchitecture, discriminatorArchitecture,
             intermediateLatentSize, _options.GeneratorChannels > 0 ? _options.GeneratorChannels : 32, inputType);
         Discriminator = CreateSubNetworkForInputType(discriminatorArchitecture, inputType);

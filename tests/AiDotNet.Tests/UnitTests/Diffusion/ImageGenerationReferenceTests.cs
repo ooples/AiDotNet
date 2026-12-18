@@ -115,6 +115,14 @@ public class ImageGenerationReferenceTests
         var xb = Ramp(new[] { 1, 4, 8, 8 }, j => Math.Cos(0.17 * j + 1.0));
         var oneToken = Ramp(new[] { 1, 1, 8 }, j => 0.5 - 0.1 * j);
 
+        // The output convolution starts at zero (LDM's zero_module), so an untrained predictor returns zeros for every
+        // latent. Give every weight a non-zero value first (one forward materializes the lazy layers), so the
+        // comparison sees what the network computes from the latent.
+        _ = unet.PredictNoise(xa, 500, oneToken);
+        var weights = unet.GetParameters();
+        unet.SetParameters(new AiDotNet.Tensors.LinearAlgebra.Vector<double>(Enumerable.Range(0, weights.Length)
+            .Select(i => 0.05 * Math.Sin(0.37 * i + 0.1)).ToArray()));
+
         var ea = unet.PredictNoise(xa, 500, oneToken).ToArray();
         var eb = unet.PredictNoise(xb, 500, oneToken).ToArray();
 

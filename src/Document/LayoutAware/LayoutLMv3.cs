@@ -779,6 +779,19 @@ public partial class LayoutLMv3<T> : DocumentNeuralNetworkBase<T>, ILayoutDetect
     #region NeuralNetworkBase Implementation
 
     /// <summary>
+    /// Deferred to the first forward. The base walk treats <see cref="Layers"/> as one chain, and the spatial-bias
+    /// bucket tables are graph roots there, so it handed their <c>[.., numHeads]</c> output to the next layer and
+    /// sized every lazy transformer layer to <c>numHeads</c> instead of the hidden width (an image-shaped
+    /// architecture reaches them; "Input embedding dimension (16) does not match weight dimension (2)"). The tables
+    /// are read by the attention, not run on the sequence, so only the modality routing in
+    /// <see cref="RunModalityForward"/> sees the real shapes.
+    /// </summary>
+    protected override void ResolveLazyLayerShapes()
+    {
+        if (_spatialBiasTables.Count == 0) base.ResolveLazyLayerShapes();
+    }
+
+    /// <summary>
     /// Overrides Forward to handle LayoutLMv3's multimodal architecture.
     /// Image input is routed through image embedding (skipping text embedding),
     /// then through transformer layers and classification head.
