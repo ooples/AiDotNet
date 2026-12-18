@@ -112,12 +112,12 @@ with the values that differ. A mismatch exits with code 1.
 The segmentation generators (`medical_unet_reference.py`, `swinunetr_reference.py`, `transunet_reference.py`,
 `universeg_reference.py`, `vimunet_reference.py`, `yolo_seg_reference.py`, `medsegdiffv2_reference.py`) run in their own environment, built with
 the PyTorch release their fixtures record (`"torch": "2.15.0+cpu"`) rather than the shared `requirements.txt` pin.
-Every package goes in with `--no-deps`, so nothing upgrades numpy or torch behind the pins:
+The pinned packages go in with one pip command, so pip installs their dependencies (torch's `typing_extensions`,
+`sympy`, `filelock` and so on) but cannot move any of them off its pin:
 
 ```
 python -m venv .venv-seg
-.venv-seg\Scripts\python -m pip install --no-deps torch==2.15.0+cpu --extra-index-url https://download.pytorch.org/whl/cpu
-.venv-seg\Scripts\python -m pip install --no-deps numpy==2.5.5 scipy==1.18.1 einops==0.8.2 timm==1.0.32 pydantic==2.14.4 monai==1.5.1 ultralytics==8.4.244 dynamic_network_architectures==0.4.4
+.venv-seg\Scripts\python -m pip install torch==2.15.0+cpu numpy==2.5.5 scipy==1.18.1 einops==0.8.2 timm==1.0.32 pydantic==2.14.4 monai==1.5.1 ultralytics==8.4.244 dynamic_network_architectures==0.4.4 --extra-index-url https://download.pytorch.org/whl/cpu
 .venv-seg\Scripts\python -m pip install --no-deps git+https://github.com/MIC-DKFZ/MedNeXt.git@0b78ed869fbd1cc2fd38754d2f8519f1b72d43ba
 ```
 
