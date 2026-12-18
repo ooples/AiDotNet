@@ -35,9 +35,9 @@ public class WordEmbeddingObjectiveTests
         return new Tensor<double>(values, new[] { ids.Length });
     }
 
-    private static Vector<double> ReferenceParameters(long count)
+    private static Vector<double> ReferenceParameters(int count)
     {
-        var values = new double[checked((int)count)];
+        var values = new double[count];
         for (int k = 0; k < count; k++) values[k] = 0.5 * Math.Sin(0.37 * k + 0.11);
         return new Vector<double>(values);
     }
@@ -67,7 +67,7 @@ public class WordEmbeddingObjectiveTests
 
         var output = model.Predict(corpus); // resolves the lazily sized output projection
         Assert.Equal(vocab * dim + dim * vocab + vocab, model.ParameterCount);
-        model.SetParameters(ReferenceParameters(model.ParameterCount));
+        model.SetParameters(ReferenceParameters(checked((int)model.ParameterCount)));
 
         var unusedTarget = new Tensor<double>(output.Shape.ToArray());
         model.Train(corpus, unusedTarget);
@@ -95,7 +95,7 @@ public class WordEmbeddingObjectiveTests
         if (setThroughFacadeSetter) model.SetLossFunction(smoothed);
 
         var output = model.Predict(corpus);
-        model.SetParameters(ReferenceParameters(model.ParameterCount));
+        model.SetParameters(ReferenceParameters(checked((int)model.ParameterCount)));
         var unusedTarget = new Tensor<double>(output.Shape.ToArray());
         model.Train(corpus, unusedTarget);
         Assert.Equal(1.9678912535162445, model.GetLastLoss(), Tolerance);
@@ -115,7 +115,7 @@ public class WordEmbeddingObjectiveTests
                 new Word2VecOptions { VocabSize = 7, EmbeddingDimension = 3, WindowSize = window, Type = type, MaxGradNorm = 1e9 },
                 optimizer: Sgd(0.1));
             var output = model.Predict(corpus);
-            model.SetParameters(ReferenceParameters(model.ParameterCount));
+            model.SetParameters(ReferenceParameters(checked((int)model.ParameterCount)));
             var target = new Tensor<double>(output.Shape.ToArray());
             for (int step = 0; step < 3; step++) model.Train(corpus, target);
             return model.GetParameters();
@@ -143,7 +143,7 @@ public class WordEmbeddingObjectiveTests
 
         var output = model.Predict(corpus);
         Assert.Equal(2 * vocab * dim + 2 * vocab, model.ParameterCount);
-        model.SetParameters(ReferenceParameters(model.ParameterCount));
+        model.SetParameters(ReferenceParameters(checked((int)model.ParameterCount)));
 
         var unusedTarget = new Tensor<double>(output.Shape.ToArray());
         model.Train(corpus, unusedTarget);
@@ -209,7 +209,7 @@ public class WordEmbeddingObjectiveTests
                 new GloVeOptions { VocabSize = vocab, EmbeddingDimension = dim, WindowSize = 2, XMax = 10.0, MaxGradNorm = 1e9 },
                 optimizer: Sgd(0.01));
             model.Predict(oneCopy);
-            model.SetParameters(ReferenceParameters(model.ParameterCount));
+            model.SetParameters(ReferenceParameters(checked((int)model.ParameterCount)));
             return model;
         }
 
