@@ -312,6 +312,26 @@ public static class FeatureSelectorHelper<T, TInput>
         }
         else if (source.Rank == 3 || source.Rank == 4)
         {
+            // A feature is the trailing block of one sample, so both tensors must agree on the trailing shape and
+            // every coordinate must lie on its own axis: a flat offset alone would silently land in another
+            // sample or feature.
+            if (destination.Rank != source.Rank)
+                throw new ArgumentException(
+                    $"The destination has rank {destination.Rank}, but the source has rank {source.Rank}.", nameof(destination));
+            for (int d = 2; d < source.Rank; d++)
+            {
+                if (source.Shape[d] != destination.Shape[d])
+                    throw new ArgumentException(
+                        $"The destination's dimension {d} is {destination.Shape[d]}, but the source's is {source.Shape[d]}.", nameof(destination));
+            }
+
+            if ((uint)sampleIndex >= (uint)source.Shape[0] || (uint)sampleIndex >= (uint)destination.Shape[0])
+                throw new ArgumentOutOfRangeException(nameof(sampleIndex));
+            if ((uint)sourceFeatureIndex >= (uint)source.Shape[1])
+                throw new ArgumentOutOfRangeException(nameof(sourceFeatureIndex));
+            if ((uint)destFeatureIndex >= (uint)destination.Shape[1])
+                throw new ArgumentOutOfRangeException(nameof(destFeatureIndex));
+
             if (IsDenseHost(source) && IsDenseHost(destination) && source.Length > 0)
             {
                 int srcFeatures = source.Shape[1];

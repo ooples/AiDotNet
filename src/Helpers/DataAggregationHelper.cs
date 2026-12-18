@@ -124,7 +124,7 @@ public static class DataAggregationHelper
                     $"Cannot aggregate matrices with different column counts. " +
                     $"Matrix 0 has {cols} columns, but matrix {i} has {matrix.Columns} columns.");
             }
-            totalRows += matrix.Rows;
+            totalRows = checked(totalRows + matrix.Rows);
         }
 
         var result = new Matrix<T>(totalRows, cols);
@@ -155,7 +155,7 @@ public static class DataAggregationHelper
         for (int i = 0; i < items.Count; i++)
         {
             var vector = items[i] as Vector<T> ?? throw new InvalidCastException();
-            totalLength += vector.Length;
+            totalLength = checked(totalLength + vector.Length);
         }
 
         var result = new Vector<T>(totalLength);
@@ -207,7 +207,7 @@ public static class DataAggregationHelper
                 }
             }
 
-            totalSamples += currentShape[0];
+            totalSamples = checked(totalSamples + currentShape[0]);
         }
 
         // Create new shape with updated first dimension
@@ -218,7 +218,7 @@ public static class DataAggregationHelper
         int sampleSize = 1;
         for (int d = 1; d < referenceShape.Length; d++)
         {
-            sampleSize *= referenceShape[d];
+            sampleSize = checked(sampleSize * referenceShape[d]);
         }
 
         var dest = result.AsWritableSpan();

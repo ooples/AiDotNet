@@ -94,7 +94,7 @@ internal static class TensorReductionHelper
             return 0.0;
         }
 
-        if (engine is CpuEngine && !GraphMode.IsActive && tensor is not SparseTensor<T> && tensor.IsContiguous)
+        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && tensor is not SparseTensor<T> && tensor.IsContiguous && !tensor.HasPendingGpuData)
         {
             if (typeof(T) == typeof(double))
             {
@@ -174,7 +174,7 @@ internal static class TensorReductionHelper
             return (double.NaN, double.NaN);
         }
 
-        if (engine is CpuEngine && !GraphMode.IsActive && tensor is not SparseTensor<T> && tensor.IsContiguous)
+        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && tensor is not SparseTensor<T> && tensor.IsContiguous && !tensor.HasPendingGpuData)
         {
             if (typeof(T) == typeof(double))
             {
@@ -215,9 +215,9 @@ internal static class TensorReductionHelper
             return 0.0;
         }
 
-        if (engine is CpuEngine && !GraphMode.IsActive
+        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive
             && left is not SparseTensor<T> && right is not SparseTensor<T>
-            && left.IsContiguous && right.IsContiguous)
+            && left.IsContiguous && right.IsContiguous && !left.HasPendingGpuData && !right.HasPendingGpuData)
         {
             if (typeof(T) == typeof(double))
             {
@@ -228,6 +228,13 @@ internal static class TensorReductionHelper
             {
                 return DotFloat(left.AsSpan(), right.AsSpan());
             }
+        }
+
+        // The product pairs elements in flat order on every path: a right operand of another shape (e.g. [1,2]
+        // against [2,1]) is viewed in the left's shape so the engine multiply cannot broadcast it.
+        if (!left._shape.SequenceEqual(right._shape))
+        {
+            right = right.Reshape(left._shape);
         }
 
         var numOps = MathHelper.GetNumericOperations<T>();
@@ -245,7 +252,7 @@ internal static class TensorReductionHelper
     {
         if (engine is null) throw new ArgumentNullException(nameof(engine));
         if (tensor is null) throw new ArgumentNullException(nameof(tensor));
-        if (engine is CpuEngine && !GraphMode.IsActive && tensor is not SparseTensor<T> && tensor.IsContiguous)
+        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && tensor is not SparseTensor<T> && tensor.IsContiguous && !tensor.HasPendingGpuData)
         {
             if (tensor.Length == 0) return true;
             if (typeof(T) == typeof(double))

@@ -21,7 +21,7 @@ internal static class KernelVectorOps<T>
         if (x1 is null) throw new ArgumentNullException(nameof(x1));
         if (x2 is null) throw new ArgumentNullException(nameof(x2));
         var engine = AiDotNetEngine.Current;
-        if (engine is CpuEngine && !GraphMode.IsActive && x1.Length == x2.Length)
+        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && x1.Length == x2.Length)
         {
             int n = x1.Length;
             if (typeof(T) == typeof(double))
@@ -86,7 +86,7 @@ internal static class KernelVectorOps<T>
             return new Matrix<T>(0, 0);
 
         var engine = AiDotNetEngine.Current;
-        if (engine is CpuEngine && !GraphMode.IsActive)
+        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive)
         {
             var result = new Matrix<T>(n, n);
             ref T dst = ref MemoryMarshal.GetReference(result.AsWritableSpan());
@@ -169,7 +169,7 @@ internal static class KernelVectorOps<T>
             return false;
         }
 
-        if (engine is CpuEngine && !GraphMode.IsActive && factor.IsContiguous)
+        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && factor.IsContiguous && !factor.HasPendingGpuData)
         {
             int n = matrix.Rows;
             int stride = n + 1;

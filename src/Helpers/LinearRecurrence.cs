@@ -34,8 +34,8 @@ internal static class LinearRecurrence<T>
             return drive;
         }
 
-        if (engine is CpuEngine && !GraphMode.IsActive && GradientTape<T>.Current is null
-            && drive is not SparseTensor<T> && drive.IsContiguous)
+        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && drive is not SparseTensor<T> && drive.IsContiguous && !drive.HasPendingGpuData)
         {
             if (typeof(T) == typeof(double))
             {
@@ -58,12 +58,14 @@ internal static class LinearRecurrence<T>
                 var result = new Tensor<T>(new[] { n });
                 ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(drive.AsSpan()));
                 ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
-                float d = Unsafe.As<T, float>(ref decay);
-                float s = Unsafe.As<T, float>(ref initial);
+                // The running state stays in double and is rounded only when written: rounding it each step
+                // would drop every small drive term once the state is large (1f + 1e8f == 1e8f).
+                double d = Unsafe.As<T, float>(ref decay);
+                double s = Unsafe.As<T, float>(ref initial);
                 for (int t = 0; t < n; t++)
                 {
                     s = Unsafe.Add(ref src, t) + d * s;
-                    Unsafe.Add(ref dst, t) = s;
+                    Unsafe.Add(ref dst, t) = (float)s;
                 }
 
                 return result;
@@ -116,8 +118,8 @@ internal static class LinearRecurrence<T>
             return rewards;
         }
 
-        if (engine is CpuEngine && !GraphMode.IsActive && GradientTape<T>.Current is null
-            && rewards is not SparseTensor<T> && rewards.IsContiguous)
+        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && rewards is not SparseTensor<T> && rewards.IsContiguous && !rewards.HasPendingGpuData)
         {
             if (typeof(T) == typeof(double))
             {
@@ -140,12 +142,13 @@ internal static class LinearRecurrence<T>
                 var result = new Tensor<T>(new[] { n });
                 ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(rewards.AsSpan()));
                 ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
-                float g = Unsafe.As<T, float>(ref gamma);
-                float running = 0.0f;
+                // Accumulated in double, rounded only when written (see Solve).
+                double g = Unsafe.As<T, float>(ref gamma);
+                double running = 0.0;
                 for (int t = n - 1; t >= 0; t--)
                 {
                     running = Unsafe.Add(ref src, t) + g * running;
-                    Unsafe.Add(ref dst, t) = running;
+                    Unsafe.Add(ref dst, t) = (float)running;
                 }
 
                 return result;

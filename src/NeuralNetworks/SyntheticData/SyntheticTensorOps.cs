@@ -729,6 +729,29 @@ internal static class SyntheticTensorOps<T>
     }
 
     /// <summary>
+    /// The interpolation rank u (n + 1) - 1 clipped to [0, maxIdx]: false for a NaN u, which has no rank. The rank is
+    /// computed in double against the exact integer bound (in float, maxIdx of a large column can round upward past
+    /// the last index), so lo and hi always lie in [0, maxIdx].
+    /// </summary>
+    private static bool TryCopulaRank(double u, int maxIdx, out int lo, out int hi, out double frac)
+    {
+        if (double.IsNaN(u))
+        {
+            lo = hi = 0;
+            frac = 0.0;
+            return false;
+        }
+
+        if (u < 0.0) u = 0.0; else if (u > 1.0) u = 1.0;
+        double r = u * (maxIdx + 2.0) - 1.0;
+        if (r < 0.0) r = 0.0; else if (r > maxIdx) r = maxIdx;
+        lo = (int)Math.Floor(r);
+        hi = lo < maxIdx ? lo + 1 : maxIdx;
+        frac = r - lo;
+        return true;
+    }
+
+    /// <summary>
     /// Inverse of <see cref="GaussianCopulaForward"/>: u = Phi(z), rank = u (n + 1) - 1 clipped to [0, n - 1], and
     /// the value linearly interpolated between the sorted entries around that rank.
     /// </summary>
@@ -749,16 +772,14 @@ internal static class SyntheticTensorOps<T>
                 ref double uRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(uTensor.AsSpan()));
                 ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(sorted.AsSpan()));
                 ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
-                double scale = n + 1.0;
                 for (int i = 0; i < m; i++)
                 {
-                    double uVal = Unsafe.Add(ref uRef, i);
-                    if (uVal < 0.0) uVal = 0.0; else if (uVal > 1.0) uVal = 1.0;
-                    double r = uVal * scale - 1.0;
-                    if (r < 0.0) r = 0.0; else if (r > maxIdx) r = maxIdx;
-                    int loIdx = (int)Math.Floor(r);
-                    int hiIdx = loIdx < maxIdx ? loIdx + 1 : maxIdx;
-                    double fracVal = r - loIdx;
+                    if (!TryCopulaRank(Unsafe.Add(ref uRef, i), maxIdx, out int loIdx, out int hiIdx, out double fracVal))
+                    {
+                        Unsafe.Add(ref dRef, i) = double.NaN;
+                        continue;
+                    }
+
                     double belowVal = Unsafe.Add(ref sRef, loIdx);
                     double aboveVal = Unsafe.Add(ref sRef, hiIdx);
                     Unsafe.Add(ref dRef, i) = belowVal + (aboveVal - belowVal) * fracVal;
@@ -769,19 +790,17 @@ internal static class SyntheticTensorOps<T>
                 ref float uRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(uTensor.AsSpan()));
                 ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(sorted.AsSpan()));
                 ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
-                float scale = n + 1.0f;
                 for (int i = 0; i < m; i++)
                 {
-                    float uVal = Unsafe.Add(ref uRef, i);
-                    if (uVal < 0.0f) uVal = 0.0f; else if (uVal > 1.0f) uVal = 1.0f;
-                    float r = uVal * scale - 1.0f;
-                    if (r < 0.0f) r = 0.0f; else if (r > maxIdx) r = maxIdx;
-                    int loIdx = (int)Math.Floor(r);
-                    int hiIdx = loIdx < maxIdx ? loIdx + 1 : maxIdx;
-                    float fracVal = r - loIdx;
+                    if (!TryCopulaRank(Unsafe.Add(ref uRef, i), maxIdx, out int loIdx, out int hiIdx, out double fracVal))
+                    {
+                        Unsafe.Add(ref dRef, i) = float.NaN;
+                        continue;
+                    }
+
                     float belowVal = Unsafe.Add(ref sRef, loIdx);
                     float aboveVal = Unsafe.Add(ref sRef, hiIdx);
-                    Unsafe.Add(ref dRef, i) = belowVal + (aboveVal - belowVal) * fracVal;
+                    Unsafe.Add(ref dRef, i) = belowVal + (aboveVal - belowVal) * (float)fracVal;
                 }
             }
             return result;
