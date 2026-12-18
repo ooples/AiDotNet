@@ -49,10 +49,11 @@ public partial class Dia<T>
         if (tokens is null) throw new ArgumentNullException(nameof(tokens));
         if (tokens.Rank != 2 || tokens.Shape[1] != books) throw new ArgumentException($"Dia's codes are [frames, {books}].", nameof(tokens));
         var codes = new int[tokens.Shape[0], books];
+        var values = ConversionsHelper.ToDoubles<T>(tokens.ToArray());
         for (int f = 0; f < tokens.Shape[0]; f++)
             for (int k = 0; k < books; k++)
             {
-                codes[f, k] = (int)Math.Round(Ops.ToDouble(tokens[f, k]));
+                codes[f, k] = (int)Math.Round(values[f * books + k]);
                 if (codes[f, k] < 0 || codes[f, k] >= size) throw new ArgumentException($"Codes lie in [0, {size}).", nameof(tokens));
             }
         return codes;
@@ -216,21 +217,14 @@ public partial class Dia<T>
     {
         var o = _options;
         int channels = o.Channels, vocab = o.AudioVocabSize, end = o.EndToken;
+        var all = ConversionsHelper.ToDoubles<T>(logits);
         if (StepLogits is not null)
-        {
-            var all = logits.Select(v => Ops.ToDouble(v)).ToArray();
             StepLogits(all.Take(channels * vocab).ToArray(), all.Skip(channels * vocab).ToArray());
-        }
         var frame = new int[channels];
         for (int c = 0; c < channels; c++)
         {
-            var uncond = new double[vocab];
-            var cond = new double[vocab];
-            for (int v = 0; v < vocab; v++)
-            {
-                uncond[v] = Ops.ToDouble(logits[c * vocab + v]);
-                cond[v] = Ops.ToDouble(logits[(channels + c) * vocab + v]);
-            }
+            var uncond = all.AsSpan(c * vocab, vocab).ToArray();
+            var cond = all.AsSpan((channels + c) * vocab, vocab).ToArray();
             var guided = cond.Select((x, v) => x + o.CfgScale * (x - uncond[v])).ToArray();
             var keep = TopK(guided, o.CfgFilterTopK);
             var scores = new double[vocab];

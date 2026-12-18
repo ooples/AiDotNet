@@ -144,14 +144,10 @@ public partial class PixArtSigmaModel<T> : LatentDiffusionModelBase<T>
         IConditioningModule<T>? conditioner = null,
         int? seed = null)
         : base(
-            options ?? new DiffusionModelOptions<T>
-            {
-                TrainTimesteps = 1000,
-                BetaStart = 0.0001,
-                BetaEnd = 0.02,
-                BetaSchedule = BetaSchedule.Linear
-            },
-            scheduler ?? new DPMSolverMultistepScheduler<T>(SchedulerConfig<T>.CreateStableDiffusion()),
+            options ?? CreateDefaultOptions(),
+            // The scheduler samples the noise process of the options (PixArt-Sigma-XL-2-1024-MS: DPM-Solver++ 2M,
+            // linear betas 0.0001 to 0.02, epsilon).
+            scheduler ?? new DPMSolverMultistepScheduler<T>((options ?? CreateDefaultOptions()).CreateSchedulerConfig()),
             architecture)
     {
         _conditioner = conditioner;
@@ -245,4 +241,17 @@ public partial class PixArtSigmaModel<T> : LatentDiffusionModelBase<T>
     }
 
     #endregion
+
+    /// <summary>
+    /// PixArt-Sigma's noise process (PixArt-alpha/PixArt-Sigma-XL-2-1024-MS): linear betas 0.0001 to 0.02 over 1000 steps, epsilon prediction.
+    /// </summary>
+    private static DiffusionModelOptions<T> CreateDefaultOptions() => new DiffusionModelOptions<T>
+        {
+            TrainTimesteps = 1000,
+            BetaStart = 0.0001,
+            BetaEnd = 0.02,
+            BetaSchedule = BetaSchedule.Linear,
+            PredictionType = DiffusionPredictionType.Epsilon,
+            TimestepSpacing = TimestepSpacing.Linspace
+        };
 }

@@ -58,7 +58,7 @@ internal sealed class FireRedTtsProductQuantizer<T>
         for (int b = 0; b < c.Codebooks; b++)
         {
             var values = Enumerable.Range(0, c.CodebookSize * c.CodebookDim).Select(_ => bound * (2 * random.NextDouble() - 1)).ToArray();
-            Codebooks[b] = new Tensor<T>(new[] { c.CodebookSize, c.CodebookDim }, new Vector<T>(values.Select(v => NumOps.FromDouble(v)).ToArray()));
+            Codebooks[b] = new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), new[] { c.CodebookSize, c.CodebookDim });
             _clusterSize[b] = new double[c.CodebookSize];
             _embedAverage[b] = values;
         }
@@ -110,13 +110,14 @@ internal sealed class FireRedTtsProductQuantizer<T>
     {
         var c = Configuration;
         int n = chunk.Shape[0], k = c.CodebookSize, dim = c.CodebookDim;
-        var book = Codebooks[b];
+        var book = ConversionsHelper.ToDoubles<T>(Codebooks[b].ToArray());
+        var rows = ConversionsHelper.ToDoubles<T>(chunk.ToArray());
         var index = new int[n];
         var e2 = new double[k];
         for (int j = 0; j < k; j++)
             for (int i = 0; i < dim; i++)
             {
-                double v = NumOps.ToDouble(book[j, i]);
+                double v = book[j * dim + i];
                 e2[j] += v * v;
             }
         for (int t = 0; t < n; t++)
@@ -124,14 +125,14 @@ internal sealed class FireRedTtsProductQuantizer<T>
             double x2 = 0;
             for (int i = 0; i < dim; i++)
             {
-                double v = NumOps.ToDouble(chunk[t, i]);
+                double v = rows[t * dim + i];
                 x2 += v * v;
             }
             double best = double.NegativeInfinity;
             for (int j = 0; j < k; j++)
             {
                 double dot = 0;
-                for (int i = 0; i < dim; i++) dot += NumOps.ToDouble(chunk[t, i]) * NumOps.ToDouble(book[j, i]);
+                for (int i = 0; i < dim; i++) dot += rows[t * dim + i] * book[j * dim + i];
                 double score = -(x2 - 2 * dot + e2[j]);
                 if (score > best)
                 {
@@ -242,12 +243,13 @@ internal sealed class FireRedTtsProductQuantizer<T>
     private void Update(Tensor<T> projected, int[,] tokens, Random random)
     {
         var c = Configuration;
-        int n = projected.Shape[0], k = c.CodebookSize, dim = c.CodebookDim;
+        int n = projected.Shape[0], k = c.CodebookSize, dim = c.CodebookDim, width = projected.Shape[1];
+        var projectedValues = ConversionsHelper.ToDoubles<T>(projected.ToArray());
         for (int b = 0; b < c.Codebooks; b++)
         {
             var x = new double[n, dim];
             for (int t = 0; t < n; t++)
-                for (int i = 0; i < dim; i++) x[t, i] = NumOps.ToDouble(projected[t, b * dim + i]);
+                for (int i = 0; i < dim; i++) x[t, i] = projectedValues[t * width + b * dim + i];
             var index = Enumerable.Range(0, n).Select(t => Index(tokens, t, b)).ToArray();
             var size = _clusterSize[b];
             var average = _embedAverage[b];
@@ -262,15 +264,11 @@ internal sealed class FireRedTtsProductQuantizer<T>
                     int[] picks = n >= k
                         ? Enumerable.Range(0, n).OrderBy(_ => random.Next()).Take(k).ToArray()
                         : Enumerable.Range(0, k).Select(_ => random.Next(n)).ToArray();
+                    // The reset codewords themselves are rewritten with every other codeword below.
                     for (int j = 0; j < k; j++)
                     {
                         if (size[j] >= threshold) continue;
-                        for (int i = 0; i < dim; i++)
-                        {
-                            double v = x[picks[j], i];
-                            book[j, i] = NumOps.FromDouble(v);
-                            average[j * dim + i] = v * reset;
-                        }
+                        for (int i = 0; i < dim; i++) average[j * dim + i] = x[picks[j], i] * reset;
                         size[j] = reset;
                     }
                 }
@@ -287,11 +285,14 @@ internal sealed class FireRedTtsProductQuantizer<T>
             for (int i = 0; i < average.Length; i++) average[i] = average[i] * decay + sum[i] * (1 - decay);
             const double epsilon = 1e-5;
             double total = size.Sum();
+            var codewords = new double[k * dim];
             for (int j = 0; j < k; j++)
             {
                 double smoothed = (size[j] + epsilon) / (total + k * epsilon) * total;
-                for (int i = 0; i < dim; i++) book[j, i] = NumOps.FromDouble(average[j * dim + i] / smoothed);
+                for (int i = 0; i < dim; i++) codewords[j * dim + i] = average[j * dim + i] / smoothed;
             }
+            if (!book.IsContiguous) throw new InvalidOperationException("The codebook is a contiguous tensor.");
+            ConversionsHelper.FromDoubles<T>(codewords, book.AsWritableSpan());
             _engine.InvalidatePersistentTensor(book);
         }
     }
@@ -336,7 +337,8 @@ internal sealed class FireRedTtsProductQuantizer<T>
     {
         var book = Codebooks[b];
         if (values.Length != book.Length) throw new ArgumentException($"Expected {book.Length} values.", nameof(values));
-        for (int i = 0; i < values.Length; i++) book.SetFlat(i, NumOps.FromDouble(values[i]));
+        if (!book.IsContiguous) throw new InvalidOperationException("The codebook is a contiguous tensor.");
+        ConversionsHelper.FromDoubles<T>(values, book.AsWritableSpan());
         _engine.InvalidatePersistentTensor(book);
     }
 }
@@ -456,7 +458,7 @@ internal sealed class FireRedTtsSpeechTokenizer<T>
         int frames = (int)Math.Ceiling(wave.Length / (double)c.SslHop);
         var mask = new bool[frames + 9];
         for (int i = frames; i < mask.Length; i++) mask[i] = true;
-        var audio = new Tensor<T>(new[] { padded.Length }, new Vector<T>(padded.Select(v => NumOps.FromDouble(v)).ToArray()));
+        var audio = new Tensor<T>(ConversionsHelper.FromDoubles<T>(padded), new[] { padded.Length });
         var states = Hubert.Forward(audio, Hubert.EncoderLayers.Count, mask);
         var last = Hubert.EncoderNorm.Forward(states[states.Count - 1]);
         return _engine.TensorNarrow(last, 0, 0, Math.Min(frames, last.Shape[0]));

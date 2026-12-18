@@ -245,7 +245,7 @@ internal sealed class InstructionEditGuidance<T>
 
         var (guidance, _) = Encode(engine, instruction, batch);
         var steps = new double[batch];
-        for (int b = 0; b < batch; b++) steps[b] = timesteps[timesteps.Length == batch ? b : 0];
+        for (int b = 0; b < batch; b++) steps[b] = unet.ModelTimestep(timesteps[timesteps.Length == batch ? b : 0]);
         var stepTensor = new Tensor<T>(new[] { batch }, Vector<T>.Wrap(ConversionsHelper.FromDoubles<T>(steps)));
         var input = engine.TensorConcatenate(new[] { target, source }, axis: 1);
         var prediction = unet.PredictNoiseWithEmbedding(input, unet.GetTimestepEmbedding(stepTensor), guidance);

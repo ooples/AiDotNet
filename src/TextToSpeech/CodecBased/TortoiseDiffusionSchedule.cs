@@ -95,15 +95,21 @@ internal sealed class TortoiseDiffusionSchedule<T>
             }
             var plus = Cdf(_engine.TensorMultiply(inverseStd, _engine.TensorAddScalar(centered, Num.FromDouble(1.0 / 255))));
             var minus = Cdf(_engine.TensorMultiply(inverseStd, _engine.TensorAddScalar(centered, Num.FromDouble(-1.0 / 255))));
-            var low = new Tensor<T>(clean.Shape.ToArray()); var high = new Tensor<T>(clean.Shape.ToArray());
-            var middle = new Tensor<T>(clean.Shape.ToArray());
-            for (int i = 0; i < clean.Length; i++)
+            var cleanValues = ConversionsHelper.ToDoubles<T>(clean.ToArray());
+            var lowValues = new T[cleanValues.Length];
+            var highValues = new T[cleanValues.Length];
+            var middleValues = new T[cleanValues.Length];
+            T one = Num.One;
+            for (int i = 0; i < cleanValues.Length; i++)
             {
-                double value = Num.ToDouble(clean[i]);
-                if (value < -0.999) low[i] = Num.One;
-                else if (value > 0.999) high[i] = Num.One;
-                else middle[i] = Num.One;
+                double value = cleanValues[i];
+                if (value < -0.999) lowValues[i] = one;
+                else if (value > 0.999) highValues[i] = one;
+                else middleValues[i] = one;
             }
+            var low = new Tensor<T>(lowValues, clean.Shape.ToArray());
+            var high = new Tensor<T>(highValues, clean.Shape.ToArray());
+            var middle = new Tensor<T>(middleValues, clean.Shape.ToArray());
             Tensor<T> Log(Tensor<T> x) => _engine.TensorLog(_engine.TensorClampMin(x, Num.FromDouble(1e-12)));
             var logProbability = _engine.TensorAdd(_engine.TensorAdd(_engine.TensorMultiply(low, Log(plus)),
                 _engine.TensorMultiply(high, Log(_engine.TensorAddScalar(_engine.TensorNegate(minus), Num.One)))),

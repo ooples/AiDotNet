@@ -322,24 +322,20 @@ public partial class PixArtModel<T> : LatentDiffusionModelBase<T>
             TrainTimesteps = 1000,
             BetaStart = 0.0001,
             BetaEnd = 0.02,
-            BetaSchedule = BetaSchedule.SquaredCosine
+            BetaSchedule = BetaSchedule.Linear,
+            PredictionType = DiffusionPredictionType.Epsilon,
+            TimestepSpacing = TimestepSpacing.Linspace
         };
     }
 
     /// <summary>
     /// Creates the default scheduler for PixArt-α.
     /// </summary>
+    /// <remarks>
+    /// PixArt-alpha/PixArt-XL-2-1024-MS samples with DPM-Solver++ 2M over linear betas 0.0001 to 0.02 (epsilon).
+    /// </remarks>
     private static INoiseScheduler<T> CreateDefaultScheduler(int? seed)
-    {
-        var ops = MathHelper.GetNumericOperations<T>();
-        var config = new SchedulerConfig<T>(
-            trainTimesteps: 1000,
-            betaStart: ops.FromDouble(0.0001),
-            betaEnd: ops.FromDouble(0.02),
-            betaSchedule: BetaSchedule.SquaredCosine,
-            predictionType: DiffusionPredictionType.Epsilon);
-        return new DDIMScheduler<T>(config);
-    }
+        => new DPMSolverMultistepScheduler<T>(CreateDefaultOptions().CreateSchedulerConfig());
 
     /// <summary>
     /// Gets model configuration based on size variant.

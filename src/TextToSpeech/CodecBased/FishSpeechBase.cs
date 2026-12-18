@@ -190,9 +190,10 @@ public abstract partial class FishSpeechBase<T> : TtsModelBase<T>, ICodecTts<T>,
     private int[] TextIds(Tensor<T> tensor, string name)
     {
         var ids = new int[tensor.Length];
+        var values = ConversionsHelper.ToDoubles<T>(tensor.ToArray());
         for (int i = 0; i < ids.Length; i++)
         {
-            ids[i] = (int)Math.Round(Ops.ToDouble(tensor.GetFlat(i)));
+            ids[i] = (int)Math.Round(values[i]);
             if (ids[i] < 0 || ids[i] >= Tokenizer.Size)
                 throw new ArgumentOutOfRangeException(name, $"Token ids lie in [0, {Tokenizer.Size}).");
         }
@@ -258,8 +259,9 @@ public abstract partial class FishSpeechBase<T> : TtsModelBase<T>, ICodecTts<T>,
         if (tokens.Rank != 2 || tokens.Shape[1] != _options.NumCodebooks)
             throw new ArgumentException($"Codec tokens are [frames, {_options.NumCodebooks}].", nameof(tokens));
         var codes = new int[tokens.Shape[1], tokens.Shape[0]];
+        var values = ConversionsHelper.ToDoubles<T>(tokens.ToArray());
         for (int t = 0; t < tokens.Shape[0]; t++)
-            for (int b = 0; b < tokens.Shape[1]; b++) codes[b, t] = (int)Math.Round(Ops.ToDouble(tokens[t, b]));
+            for (int b = 0; b < tokens.Shape[1]; b++) codes[b, t] = (int)Math.Round(values[t * tokens.Shape[1] + b]);
         return DecodeAudio(codes);
     }
 
