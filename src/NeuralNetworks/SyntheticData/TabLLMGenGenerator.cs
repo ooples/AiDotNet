@@ -202,19 +202,40 @@ public partial class TabLLMGenGenerator<T> : NeuralSyntheticTabularGeneratorBase
             // widths (nn.Linear(in, out)), so the base's sequential shape walk -- which starts from the architecture
             // input -- cannot size them to the raw column count instead.
             _ffnDropouts.Clear();
+            _usingCustomLayers = false;
+            AddPredictInputProjection(embDim, identity);
             for (int layer = 0; layer < _options.NumLayers; layer++)
             {
                 Layers.Add(new FullyConnectedLayer<T>(embDim, ffnDim, gelu));
                 Layers.Add(new FullyConnectedLayer<T>(ffnDim, embDim, identity));
                 _ffnDropouts.Add(new DropoutLayer<T>(_options.DropoutRate));
             }
-            _usingCustomLayers = false;
         }
     }
 
     /// <summary>
     /// Rebuilds the auxiliary transformer layers with actual vocabulary dimensions discovered during Fit().
     /// </summary>
+    /// <summary>
+    /// The index in <see cref="NeuralNetworkBase{T}.Layers"/> of the first FFN layer: 1 when the default stack starts
+    /// with the NN-Predict input projection, else 0.
+    /// </summary>
+    private int FfnStart => !_usingCustomLayers && NeedsPredictInputProjection ? 1 : 0;
+
+    private bool NeedsPredictInputProjection
+        => Architecture.InputSize > 0 && Architecture.InputSize != _options.EmbeddingDimension;
+
+    /// <summary>
+    /// Adds the architecture-width-to-embedding projection the NN Predict/Train path needs when the architecture's
+    /// input is not embedding-wide. The FFN layers read EmbeddingDimension-wide hidden states, so an architecture of
+    /// any other input width reaches them through this projection first; the transformer's hidden states skip it.
+    /// </summary>
+    private void AddPredictInputProjection(int embDim, IActivationFunction<T> identity)
+    {
+        if (NeedsPredictInputProjection)
+            Layers.Add(new FullyConnectedLayer<T>(Architecture.InputSize, embDim, identity));
+    }
+
     private void RebuildAuxiliaryLayers()
     {
         _queryLayers.Clear();
@@ -245,6 +266,7 @@ public partial class TabLLMGenGenerator<T> : NeuralSyntheticTabularGeneratorBase
             Layers.Clear();
             int ffnDim = _options.FeedForwardDimension;
             var gelu = new GELUActivation<T>() as IActivationFunction<T>;
+            AddPredictInputProjection(embDim, identity);
 
             for (int layer = 0; layer < _options.NumLayers; layer++)
             {
@@ -424,15 +446,14 @@ public partial class TabLLMGenGenerator<T> : NeuralSyntheticTabularGeneratorBase
     /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
-        // The FFN layers process a single embedding position
-        var current = input;
-        for (int i = 0; i < Layers.Count; i += 2)
+        // The FFN layers process a single embedding position, after the projection from the architecture's input
+        // width when the default stack has one.
+        int start = FfnStart;
+        var current = start == 1 ? Layers[0].Forward(input) : input;
+        for (int i = start; i + 1 < Layers.Count; i += 2)
         {
-            if (i + 1 < Layers.Count)
-            {
-                var ffn1Out = Layers[i].Forward(current);
-                current = Layers[i + 1].Forward(ffn1Out);
-            }
+            var ffn1Out = Layers[i].Forward(current);
+            current = Layers[i + 1].Forward(ffn1Out);
         }
         return current;
     }
@@ -747,7 +768,7 @@ public partial class TabLLMGenGenerator<T> : NeuralSyntheticTabularGeneratorBase
         for (int l = 0; l < _queryLayers.Count; l++)
         {
             x = Engine.TensorAdd(x, CausalSelfAttention(x, n, length, l, mask));
-            if (l * 2 + 1 < Layers.Count)
+            if (FfnStart + l * 2 + 1 < Layers.Count)
             {
                 x = Engine.TensorAdd(x, FeedForward(x, l));
             }
@@ -784,7 +805,8 @@ public partial class TabLLMGenGenerator<T> : NeuralSyntheticTabularGeneratorBase
     /// <summary>Position-wise FFN (the two layers of block <paramref name="layerIdx"/> in Layers) with residual dropout.</summary>
     private Tensor<T> FeedForward(Tensor<T> x, int layerIdx)
     {
-        var ffnOut = Layers[layerIdx * 2 + 1].Forward(Layers[layerIdx * 2].Forward(x));
+        int first = FfnStart + layerIdx * 2;
+        var ffnOut = Layers[first + 1].Forward(Layers[first].Forward(x));
         if (layerIdx < _ffnDropouts.Count)
         {
             _ffnDropouts[layerIdx].SetTrainingMode(IsTrainingMode);
