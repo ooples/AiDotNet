@@ -1,3 +1,5 @@
+using System.Buffers;
+
 namespace AiDotNet.Helpers;
 
 /// <summary>
@@ -38,17 +40,49 @@ public static class SamplingHelper
     {
         if (sampleSize > populationSize)
             throw new ArgumentException("Sample size cannot be greater than population size.");
+        if (populationSize < 0)
+            throw new ArgumentOutOfRangeException(nameof(populationSize), "Population size cannot be negative.");
+        if (sampleSize < 0)
+            throw new ArgumentOutOfRangeException(nameof(sampleSize), "Sample size cannot be negative.");
+        if (sampleSize == 0)
+            return Array.Empty<int>();
 
-        var indices = new List<int>(populationSize);
-        for (int i = 0; i < populationSize; i++)
-            indices.Add(i);
-
+        var random = CurrentRandom;
         var result = new int[sampleSize];
-        for (int i = 0; i < sampleSize; i++)
+
+        if (sampleSize == populationSize)
         {
-            int index = CurrentRandom.Next(indices.Count);
-            result[i] = indices[index];
-            indices.RemoveAt(index);
+            for (int i = 0; i < populationSize; i++)
+                result[i] = i;
+
+            for (int i = populationSize - 1; i > 0; i--)
+            {
+                int j = random.Next(i + 1);
+                int tmp = result[i];
+                result[i] = result[j];
+                result[j] = tmp;
+            }
+
+            return result;
+        }
+
+        int[] pool = ArrayPool<int>.Shared.Rent(populationSize);
+        try
+        {
+            for (int i = 0; i < populationSize; i++)
+                pool[i] = i;
+
+            for (int i = 0; i < sampleSize; i++)
+            {
+                int remaining = populationSize - i;
+                int index = random.Next(remaining);
+                result[i] = pool[index];
+                pool[index] = pool[remaining - 1];
+            }
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(pool);
         }
 
         return result;
@@ -70,10 +104,14 @@ public static class SamplingHelper
     /// </remarks>
     public static int[] SampleWithReplacement(int populationSize, int sampleSize)
     {
+        if (sampleSize == 0)
+            return Array.Empty<int>();
+
+        var random = CurrentRandom;
         var result = new int[sampleSize];
         for (int i = 0; i < sampleSize; i++)
         {
-            result[i] = CurrentRandom.Next(populationSize);
+            result[i] = random.Next(populationSize);
         }
         return result;
     }
@@ -103,12 +141,19 @@ public static class SamplingHelper
     public static List<T[]> CreateBootstrapSamples<T>(T[] data, int numberOfSamples, int? sampleSize = null)
     {
         int actualSampleSize = sampleSize ?? data.Length;
-        var samples = new List<T[]>();
+        var samples = new List<T[]>(numberOfSamples);
+        if (numberOfSamples == 0)
+            return samples;
 
+        var random = CurrentRandom;
+        int dataLength = data.Length;
         for (int i = 0; i < numberOfSamples; i++)
         {
-            var sampleIndices = SampleWithReplacement(data.Length, actualSampleSize);
-            var sample = sampleIndices.Select(index => data[index]).ToArray();
+            var sample = actualSampleSize == 0 ? Array.Empty<T>() : new T[actualSampleSize];
+            for (int j = 0; j < actualSampleSize; j++)
+            {
+                sample[j] = data[random.Next(dataLength)];
+            }
             samples.Add(sample);
         }
 

@@ -1,6 +1,13 @@
+using System;
+using System.Buffers;
+using System.Collections.Generic;
+using System.Linq;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Interfaces;
 using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 
 namespace AiDotNet.Audio.Classification;
@@ -17,6 +24,17 @@ namespace AiDotNet.Audio.Classification;
 /// </remarks>
 internal static class AudioEventDetectionOps
 {
+    private static bool CanUseDirectCpu<T>(IEngine engine)
+        => engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null;
+
+    private static bool CanUseDirectCpuReal<T>(IEngine engine)
+        => CanUseDirectCpu<T>(engine) && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
+
+    private static bool IsDense<T>(Tensor<T> tensor)
+        => tensor is not SparseTensor<T> && tensor.IsContiguous && !tensor.HasPendingGpuData;
+
     /// <summary>
     /// Element-wise logistic sigmoid, detached from the gradient tape (the detectors' post-processing
     /// always produced a fresh tensor that never joined the tape).
@@ -36,6 +54,34 @@ internal static class AudioEventDetectionOps
         var scores = new T[count];
         int n = Math.Min(output.Length, count);
         if (n <= 0) return scores;
+
+        if (engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && IsDense(output)
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            if (typeof(T) == typeof(double))
+            {
+                ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(output.AsSpan()));
+                ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scores.AsSpan()));
+                for (int i = 0; i < n; i++)
+                {
+                    Unsafe.Add(ref dRef, i) = 1.0 / (1.0 + Math.Exp(-Unsafe.Add(ref sRef, i)));
+                }
+            }
+            else
+            {
+                ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(output.AsSpan()));
+                ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scores.AsSpan()));
+                for (int i = 0; i < n; i++)
+                {
+                    Unsafe.Add(ref dRef, i) = (float)(1.0 / (1.0 + Math.Exp(-Unsafe.Add(ref sRef, i))));
+                }
+            }
+
+            return scores;
+        }
+
         using var noGrad = new NoGradScope<T>();
         var flat = Flatten(engine, output);
         var head = n == flat.Length ? flat : engine.TensorSlice(flat, new[] { 0 }, new[] { n });
@@ -96,7 +142,19 @@ internal static class AudioEventDetectionOps
     /// </summary>
     internal static T[] HeadScores<T>(IEngine engine, Tensor<T> output, int count)
     {
-        if (count == 0) return new T[0];
+        if (count == 0) return Array.Empty<T>();
+        if (CanUseDirectCpu<T>(engine) && IsDense(output))
+        {
+            var scores = new T[count];
+            int n = Math.Min(output.Length, count);
+            if (n > 0)
+            {
+                output.AsSpan().Slice(0, n).CopyTo(scores.AsSpan(0, n));
+            }
+
+            return scores;
+        }
+
         return AudioEngineOps.FitLength(engine, output, count).ToArray();
     }
 
@@ -112,6 +170,54 @@ internal static class AudioEventDetectionOps
     /// </summary>
     internal static List<Tensor<T>> SplitIntoWindows<T>(IEngine engine, Tensor<T> audio, int windowSamples, int hopSamples, double minTailSamples)
     {
+        if (CanUseDirectCpu<T>(engine) && IsDense(audio) && windowSamples >= 0 && hopSamples > 0)
+        {
+            int total = audio.Length;
+            int fullCount = total >= windowSamples ? ((total - windowSamples) / hopSamples) + 1 : 0;
+            var src = audio.AsSpan();
+            var winShape = new[] { windowSamples };
+            var direct = new List<Tensor<T>>(fullCount + 1);
+            int lastStartDirect = 0;
+            for (int start = 0; start + windowSamples <= total; start += hopSamples)
+            {
+                var buf = new T[windowSamples];
+                if (windowSamples > 0)
+                {
+                    src.Slice(start, windowSamples).CopyTo(buf);
+                }
+
+                direct.Add(new Tensor<T>(buf, winShape));
+                lastStartDirect = start + hopSamples;
+            }
+
+            int remStart = direct.Count > 0 ? lastStartDirect : 0;
+            int rem = total - remStart;
+            if (rem > minTailSamples)
+            {
+                int take = Math.Min(rem, windowSamples);
+                var buf = new T[windowSamples];
+                if (take > 0)
+                {
+                    src.Slice(remStart, take).CopyTo(buf.AsSpan(0, take));
+                }
+
+                direct.Add(new Tensor<T>(buf, winShape));
+            }
+            else if (direct.Count == 0 && total > 0)
+            {
+                int take = Math.Min(total, windowSamples);
+                var buf = new T[windowSamples];
+                if (take > 0)
+                {
+                    src.Slice(0, take).CopyTo(buf.AsSpan(0, take));
+                }
+
+                direct.Add(new Tensor<T>(buf, winShape));
+            }
+
+            return direct;
+        }
+
         var windows = new List<Tensor<T>>();
         var flat = Flatten(engine, audio);
         int lastStart = 0;
@@ -141,6 +247,18 @@ internal static class AudioEventDetectionOps
     /// <summary>Appends zeros to a rank-1 tensor so it has <paramref name="length"/> elements.</summary>
     internal static Tensor<T> ZeroPadTo<T>(IEngine engine, Tensor<T> x, int length)
     {
+        if (CanUseDirectCpu<T>(engine) && IsDense(x) && length >= 0)
+        {
+            var buf = new T[length];
+            int take = Math.Min(x.Length, length);
+            if (take > 0)
+            {
+                x.AsSpan().Slice(0, take).CopyTo(buf.AsSpan(0, take));
+            }
+
+            return new Tensor<T>(buf, new[] { length });
+        }
+
         if (x.Length >= length) return x.Length == length ? x.Clone() : engine.TensorSlice(x, new[] { 0 }, new[] { length });
         return engine.Concat(new[] { x, new Tensor<T>(new[] { length - x.Length }) }, 0);
     }
@@ -153,6 +271,12 @@ internal static class AudioEventDetectionOps
     {
         int n = Math.Min(scores.Length, count);
         if (n <= 0) return Array.Empty<int>();
+
+        if (CanUseDirectCpuReal<T>(engine))
+        {
+            return IndicesAtOrAboveSpan(scores.AsSpan(0, n), threshold);
+        }
+
         var values = new Tensor<T>(n == scores.Length ? scores : scores.AsSpan(0, n).ToArray(), new[] { n });
         var mask = engine.TensorGreaterEqual(values, Tensor<T>.CreateDefault(new[] { n }, threshold));
         return engine.TensorNonzero(mask).ToArray();
@@ -166,10 +290,60 @@ internal static class AudioEventDetectionOps
     {
         int n = Math.Min(scores.Length, count);
         if (n <= 0) return Array.Empty<int>();
+
+        if (CanUseDirectCpuReal<T>(engine) && IsDense(scores))
+        {
+            return IndicesAtOrAboveSpan(scores.AsSpan().Slice(0, n), threshold);
+        }
+
         var flat = Flatten(engine, scores);
         var head = n == flat.Length ? flat : engine.TensorSlice(flat, new[] { 0 }, new[] { n });
         var mask = engine.TensorGreaterEqual(head, Tensor<T>.CreateDefault(new[] { n }, threshold));
         return engine.TensorNonzero(mask).ToArray();
+    }
+
+    private static int[] IndicesAtOrAboveSpan<T>(ReadOnlySpan<T> span, T threshold)
+    {
+        int n = span.Length;
+        int matched = 0;
+        if (typeof(T) == typeof(double))
+        {
+            ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(span));
+            double thr = Unsafe.As<T, double>(ref threshold);
+            for (int i = 0; i < n; i++)
+            {
+                if (Unsafe.Add(ref sRef, i) >= thr) matched++;
+            }
+
+            if (matched == 0) return Array.Empty<int>();
+            var result = new int[matched];
+            int w = 0;
+            for (int i = 0; i < n; i++)
+            {
+                if (Unsafe.Add(ref sRef, i) >= thr) result[w++] = i;
+            }
+
+            return result;
+        }
+        else
+        {
+            ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(span));
+            float thr = Unsafe.As<T, float>(ref threshold);
+            for (int i = 0; i < n; i++)
+            {
+                if (Unsafe.Add(ref sRef, i) >= thr) matched++;
+            }
+
+            if (matched == 0) return Array.Empty<int>();
+            var result = new int[matched];
+            int w = 0;
+            for (int i = 0; i < n; i++)
+            {
+                if (Unsafe.Add(ref sRef, i) >= thr) result[w++] = i;
+            }
+
+            return result;
+        }
     }
 
     /// <summary>
@@ -180,6 +354,13 @@ internal static class AudioEventDetectionOps
     {
         int n = Math.Min(scores.Length, classCount);
         if (n <= 0) return new Tensor<T>(new[] { classCount });
+        if (CanUseDirectCpu<T>(engine) && IsDense(scores))
+        {
+            var buf = new T[classCount];
+            scores.AsSpan().Slice(0, n).CopyTo(buf.AsSpan(0, n));
+            return new Tensor<T>(buf, new[] { classCount });
+        }
+
         var flat = Flatten(engine, scores);
         return ZeroPadTo(engine, n == flat.Length ? flat : engine.TensorSlice(flat, new[] { 0 }, new[] { n }), classCount);
     }
@@ -194,7 +375,35 @@ internal static class AudioEventDetectionOps
 
     /// <summary>Stacks per-window score rows into a [windows, classCount] tensor.</summary>
     internal static Tensor<T> StackScoreRows<T>(IEngine engine, List<Tensor<T>> rows, int classCount)
-        => rows.Count == 0 ? new Tensor<T>(new[] { 0, classCount }) : engine.TensorStack(rows.ToArray(), 0);
+    {
+        if (rows.Count == 0) return new Tensor<T>(new[] { 0, classCount });
+        if (CanUseDirectCpu<T>(engine))
+        {
+            bool allDense = true;
+            for (int i = 0; i < rows.Count; i++)
+            {
+                if (!IsDense(rows[i]) || rows[i].Length != classCount)
+                {
+                    allDense = false;
+                    break;
+                }
+            }
+
+            if (allDense)
+            {
+                var buf = new T[rows.Count * classCount];
+                var dst = buf.AsSpan();
+                for (int i = 0; i < rows.Count; i++)
+                {
+                    rows[i].AsSpan().CopyTo(dst.Slice(i * classCount, classCount));
+                }
+
+                return new Tensor<T>(buf, new[] { rows.Count, classCount });
+            }
+        }
+
+        return engine.TensorStack(rows.ToArray(), 0);
+    }
 
     /// <summary>
     /// Merges detections of the same class that overlap or are separated by at most
@@ -228,7 +437,9 @@ internal static class AudioEventDetectionOps
                 segmentOf[i] = segmentStarts.Count - 1;
             }
 
-            int[] winners = ArgMaxPerSegment(engine, sorted.Select(e => e.Confidence).ToArray(), segmentOf, segmentStarts.Count, latestWinsTies);
+            var confs = new T[sorted.Count];
+            for (int i = 0; i < sorted.Count; i++) confs[i] = sorted[i].Confidence;
+            int[] winners = ArgMaxPerSegment(engine, confs, segmentOf, segmentStarts.Count, latestWinsTies);
             for (int s = 0; s < segmentStarts.Count; s++)
             {
                 int first = segmentStarts[s];
@@ -260,6 +471,76 @@ internal static class AudioEventDetectionOps
     /// </summary>
     internal static int[] ArgMaxPerSegment<T>(IEngine engine, T[] values, int[] segmentOf, int segmentCount, bool last)
     {
+        if (CanUseDirectCpuReal<T>(engine) && values.Length == segmentOf.Length && segmentCount > 0)
+        {
+            int nLen = values.Length;
+            var direct = new int[segmentCount];
+            bool[] seen = ArrayPool<bool>.Shared.Rent(segmentCount);
+            try
+            {
+                Array.Clear(seen, 0, segmentCount);
+                if (typeof(T) == typeof(double))
+                {
+                    double[] bestVals = ArrayPool<double>.Shared.Rent(segmentCount);
+                    try
+                    {
+                        ref double vRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(values.AsSpan()));
+                        for (int i = 0; i < nLen; i++)
+                        {
+                            int s = segmentOf[i];
+                            if ((uint)s >= (uint)segmentCount) goto Fallback;
+                            double val = Unsafe.Add(ref vRef, i);
+                            if (double.IsNaN(val)) goto Fallback;
+                            if (!seen[s] || val > bestVals[s] || (last && val == bestVals[s]))
+                            {
+                                seen[s] = true;
+                                bestVals[s] = val;
+                                direct[s] = i;
+                            }
+                        }
+
+                        return direct;
+                    }
+                    finally
+                    {
+                        ArrayPool<double>.Shared.Return(bestVals);
+                    }
+                }
+                else
+                {
+                    float[] bestVals = ArrayPool<float>.Shared.Rent(segmentCount);
+                    try
+                    {
+                        ref float vRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(values.AsSpan()));
+                        for (int i = 0; i < nLen; i++)
+                        {
+                            int s = segmentOf[i];
+                            if ((uint)s >= (uint)segmentCount) goto Fallback;
+                            float val = Unsafe.Add(ref vRef, i);
+                            if (float.IsNaN(val)) goto Fallback;
+                            if (!seen[s] || val > bestVals[s] || (last && val == bestVals[s]))
+                            {
+                                seen[s] = true;
+                                bestVals[s] = val;
+                                direct[s] = i;
+                            }
+                        }
+
+                        return direct;
+                    }
+                    finally
+                    {
+                        ArrayPool<float>.Shared.Return(bestVals);
+                    }
+                }
+            }
+            finally
+            {
+                ArrayPool<bool>.Shared.Return(seen);
+            }
+        }
+
+    Fallback:
         int n = values.Length;
         var v = new Tensor<T>(values, new[] { n });
         var seg = new Tensor<int>(segmentOf, new[] { n });
@@ -274,6 +555,14 @@ internal static class AudioEventDetectionOps
         return result;
     }
 
+    private sealed class EventAccumulator
+    {
+        public int Count;
+        public double TotalDuration;
+        public double SumConfidence;
+        public double MaxConfidence;
+    }
+
     /// <summary>
     /// Per-class statistics: count, total duration, mean and maximum confidence.
     /// </summary>
@@ -281,6 +570,71 @@ internal static class AudioEventDetectionOps
     {
         var stats = new Dictionary<string, EventStatistics<T>>();
         if (events.Count == 0) return stats;
+
+        if (CanUseDirectCpuReal<T>(engine) && GradientTape<double>.Current is null)
+        {
+            var accum = new Dictionary<string, EventAccumulator>();
+            bool isDouble = typeof(T) == typeof(double);
+            for (int i = 0; i < events.Count; i++)
+            {
+                var ev = events[i];
+                if (ev.EventType is null) goto Fallback;
+                T confT = ev.Confidence;
+                double conf = isDouble ? Unsafe.As<T, double>(ref confT) : Unsafe.As<T, float>(ref confT);
+                if (double.IsNaN(conf)) goto Fallback;
+                if (!accum.TryGetValue(ev.EventType, out var acc))
+                {
+                    acc = new EventAccumulator
+                    {
+                        Count = 1,
+                        TotalDuration = ev.Duration,
+                        SumConfidence = conf,
+                        MaxConfidence = conf
+                    };
+                    accum[ev.EventType] = acc;
+                }
+                else
+                {
+                    acc.Count++;
+                    acc.TotalDuration += ev.Duration;
+                    acc.SumConfidence += conf;
+                    if (conf > acc.MaxConfidence) acc.MaxConfidence = conf;
+                }
+            }
+
+            foreach (var kv in accum)
+            {
+                var acc = kv.Value;
+                double avg = acc.SumConfidence / acc.Count;
+                double max = acc.MaxConfidence;
+                T avgT;
+                T maxT;
+                if (isDouble)
+                {
+                    avgT = Unsafe.As<double, T>(ref avg);
+                    maxT = Unsafe.As<double, T>(ref max);
+                }
+                else
+                {
+                    float avgF = (float)avg;
+                    float maxF = (float)max;
+                    avgT = Unsafe.As<float, T>(ref avgF);
+                    maxT = Unsafe.As<float, T>(ref maxF);
+                }
+
+                stats[kv.Key] = new EventStatistics<T>
+                {
+                    Count = acc.Count,
+                    TotalDuration = acc.TotalDuration,
+                    AverageConfidence = avgT,
+                    MaxConfidence = maxT
+                };
+            }
+
+            return stats;
+        }
+
+    Fallback:
         var groups = events.GroupBy(e => e.EventType).Select(g => g.ToList()).ToList();
         var confidences = groups.SelectMany(g => g.Select(e => e.Confidence)).ToArray();
         var groupOf = groups.SelectMany((g, gi) => Enumerable.Repeat(gi, g.Count)).ToArray();

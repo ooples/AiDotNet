@@ -1,3 +1,10 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
+using AiDotNet.Tensors.LinearAlgebra;
+
 namespace AiDotNet.Geometry;
 
 /// <summary>
@@ -10,12 +17,38 @@ internal static class GeometryEngineOps<T>
 
     private static IEngine Engine => AiDotNetEngine.Current;
 
+    private static bool IsDirectCpu()
+        => AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null;
+
+    private static bool IsDirectCpuFor<TValue>()
+        => AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<TValue>.Current is null;
+
+    private static bool IsDirectTensor<TValue>(Tensor<TValue> tensor)
+        => tensor is not SparseTensor<TValue> && tensor.IsContiguous && !tensor.HasPendingGpuData;
+
     /// <summary>
     /// Returns one column of a [rows, columns] tensor as a rank-1 tensor.
     /// </summary>
     internal static Tensor<TValue> Column<TValue>(Tensor<TValue> table, int column)
     {
         int rows = table.Shape[0];
+        if (IsDirectCpuFor<TValue>() && IsDirectTensor(table) && table.Rank == 2
+            && (uint)column < (uint)table.Shape[1])
+        {
+            var result = new Tensor<TValue>(new[] { rows });
+            if (rows == 0) return result;
+            int cols = table.Shape[1];
+            ref TValue src = ref MemoryMarshal.GetReference(table.AsSpan());
+            ref TValue dst = ref MemoryMarshal.GetReference(result.AsWritableSpan());
+            for (int r = 0; r < rows; r++)
+                Unsafe.Add(ref dst, r) = Unsafe.Add(ref src, r * cols + column);
+            return result;
+        }
+
         return Engine.TensorSlice(table, new[] { 0, column }, new[] { rows, 1 }).Reshape(rows);
     }
 
@@ -24,6 +57,41 @@ internal static class GeometryEngineOps<T>
     /// </summary>
     internal static Tensor<T> FaceCorner(Tensor<T> vertices, Tensor<int> faces, int corner)
     {
+        if (IsDirectCpu() && IsDirectTensor(vertices) && IsDirectTensor(faces)
+            && vertices.Rank == 2 && faces.Rank == 2 && (uint)corner < (uint)faces.Shape[1])
+        {
+            int numFaces = faces.Shape[0];
+            int faceCols = faces.Shape[1];
+            int numVerts = vertices.Shape[0];
+            int width = vertices.Shape[1];
+            ref int fRef = ref MemoryMarshal.GetReference(faces.AsSpan());
+            bool valid = true;
+            for (int f = 0; f < numFaces; f++)
+            {
+                if ((uint)Unsafe.Add(ref fRef, f * faceCols + corner) >= (uint)numVerts)
+                {
+                    valid = false;
+                    break;
+                }
+            }
+
+            if (valid)
+            {
+                var result = new Tensor<T>(new[] { numFaces, width });
+                if (numFaces > 0 && width > 0)
+                {
+                    var vSpan = vertices.AsSpan();
+                    var dSpan = result.AsWritableSpan();
+                    for (int f = 0; f < numFaces; f++)
+                    {
+                        int vi = Unsafe.Add(ref fRef, f * faceCols + corner);
+                        vSpan.Slice(vi * width, width).CopyTo(dSpan.Slice(f * width, width));
+                    }
+                }
+                return result;
+            }
+        }
+
         return Engine.TensorIndexSelect(vertices, Column(faces, corner), 0);
     }
 
@@ -32,6 +100,75 @@ internal static class GeometryEngineOps<T>
     /// </summary>
     internal static Tensor<T> FaceCrossProducts(Tensor<T> vertices, Tensor<int> faces)
     {
+        if (IsDirectCpu() && IsDirectTensor(vertices) && IsDirectTensor(faces)
+            && vertices.Rank == 2 && vertices.Shape[1] == 3
+            && faces.Rank == 2 && faces.Shape[1] >= 3
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int numFaces = faces.Shape[0];
+            int faceCols = faces.Shape[1];
+            int numVerts = vertices.Shape[0];
+            var result = new Tensor<T>(new[] { numFaces, 3 });
+            if (numFaces == 0) return result;
+
+            ref int fRef = ref MemoryMarshal.GetReference(faces.AsSpan());
+            bool valid = true;
+            for (int f = 0; f < numFaces; f++)
+            {
+                int fo = f * faceCols;
+                if ((uint)Unsafe.Add(ref fRef, fo) >= (uint)numVerts
+                    || (uint)Unsafe.Add(ref fRef, fo + 1) >= (uint)numVerts
+                    || (uint)Unsafe.Add(ref fRef, fo + 2) >= (uint)numVerts)
+                {
+                    valid = false;
+                    break;
+                }
+            }
+
+            if (valid)
+            {
+                if (typeof(T) == typeof(double))
+                {
+                    ref double v = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(vertices.AsSpan()));
+                    ref double d = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    for (int f = 0; f < numFaces; f++)
+                    {
+                        int fo = f * faceCols;
+                        int i0 = Unsafe.Add(ref fRef, fo) * 3;
+                        int i1 = Unsafe.Add(ref fRef, fo + 1) * 3;
+                        int i2 = Unsafe.Add(ref fRef, fo + 2) * 3;
+                        double x0 = Unsafe.Add(ref v, i0), y0 = Unsafe.Add(ref v, i0 + 1), z0 = Unsafe.Add(ref v, i0 + 2);
+                        double e1x = Unsafe.Add(ref v, i1) - x0, e1y = Unsafe.Add(ref v, i1 + 1) - y0, e1z = Unsafe.Add(ref v, i1 + 2) - z0;
+                        double e2x = Unsafe.Add(ref v, i2) - x0, e2y = Unsafe.Add(ref v, i2 + 1) - y0, e2z = Unsafe.Add(ref v, i2 + 2) - z0;
+                        int dstOff = f * 3;
+                        Unsafe.Add(ref d, dstOff) = e1y * e2z - e1z * e2y;
+                        Unsafe.Add(ref d, dstOff + 1) = e1z * e2x - e1x * e2z;
+                        Unsafe.Add(ref d, dstOff + 2) = e1x * e2y - e1y * e2x;
+                    }
+                }
+                else
+                {
+                    ref float v = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(vertices.AsSpan()));
+                    ref float d = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    for (int f = 0; f < numFaces; f++)
+                    {
+                        int fo = f * faceCols;
+                        int i0 = Unsafe.Add(ref fRef, fo) * 3;
+                        int i1 = Unsafe.Add(ref fRef, fo + 1) * 3;
+                        int i2 = Unsafe.Add(ref fRef, fo + 2) * 3;
+                        float x0 = Unsafe.Add(ref v, i0), y0 = Unsafe.Add(ref v, i0 + 1), z0 = Unsafe.Add(ref v, i0 + 2);
+                        float e1x = Unsafe.Add(ref v, i1) - x0, e1y = Unsafe.Add(ref v, i1 + 1) - y0, e1z = Unsafe.Add(ref v, i1 + 2) - z0;
+                        float e2x = Unsafe.Add(ref v, i2) - x0, e2y = Unsafe.Add(ref v, i2 + 1) - y0, e2z = Unsafe.Add(ref v, i2 + 2) - z0;
+                        int dstOff = f * 3;
+                        Unsafe.Add(ref d, dstOff) = e1y * e2z - e1z * e2y;
+                        Unsafe.Add(ref d, dstOff + 1) = e1z * e2x - e1x * e2z;
+                        Unsafe.Add(ref d, dstOff + 2) = e1x * e2y - e1y * e2x;
+                    }
+                }
+                return result;
+            }
+        }
+
         var p0 = FaceCorner(vertices, faces, 0);
         var edge1 = Engine.TensorSubtract(FaceCorner(vertices, faces, 1), p0);
         var edge2 = Engine.TensorSubtract(FaceCorner(vertices, faces, 2), p0);
@@ -43,6 +180,48 @@ internal static class GeometryEngineOps<T>
     /// </summary>
     internal static Tensor<T> RowSquaredNorms(Tensor<T> rows)
     {
+        if (IsDirectCpu() && IsDirectTensor(rows) && rows.Rank == 2
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int rCount = rows.Shape[0];
+            int cCount = rows.Shape[1];
+            var result = new Tensor<T>(new[] { rCount, 1 });
+            if (rCount == 0 || cCount == 0) return result;
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(rows.AsSpan()));
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int r = 0; r < rCount; r++)
+                {
+                    int off = r * cCount;
+                    double sum = 0.0;
+                    for (int c = 0; c < cCount; c++)
+                    {
+                        double v = Unsafe.Add(ref src, off + c);
+                        sum += v * v;
+                    }
+                    Unsafe.Add(ref dst, r) = sum;
+                }
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(rows.AsSpan()));
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int r = 0; r < rCount; r++)
+                {
+                    int off = r * cCount;
+                    float sum = 0.0f;
+                    for (int c = 0; c < cCount; c++)
+                    {
+                        float v = Unsafe.Add(ref src, off + c);
+                        sum += v * v;
+                    }
+                    Unsafe.Add(ref dst, r) = sum;
+                }
+            }
+            return result;
+        }
+
         return Engine.ReduceSum(Engine.TensorSquare(rows), new[] { 1 }, true);
     }
 
@@ -51,17 +230,49 @@ internal static class GeometryEngineOps<T>
     /// </summary>
     internal static Tensor<T> ScaleRows(Tensor<T> rows, Tensor<T> factors)
     {
+        if (IsDirectCpu() && IsDirectTensor(rows) && IsDirectTensor(factors)
+            && rows.Rank == 2 && factors.Length == rows.Shape[0]
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int rCount = rows.Shape[0];
+            int cCount = rows.Shape[1];
+            var result = new Tensor<T>(new[] { rCount, cCount });
+            if (rCount == 0 || cCount == 0) return result;
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(rows.AsSpan()));
+                ref double fac = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(factors.AsSpan()));
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int r = 0; r < rCount; r++)
+                {
+                    double f = Unsafe.Add(ref fac, r);
+                    int off = r * cCount;
+                    for (int c = 0; c < cCount; c++)
+                        Unsafe.Add(ref dst, off + c) = Unsafe.Add(ref src, off + c) * f;
+                }
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(rows.AsSpan()));
+                ref float fac = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(factors.AsSpan()));
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int r = 0; r < rCount; r++)
+                {
+                    float f = Unsafe.Add(ref fac, r);
+                    int off = r * cCount;
+                    for (int c = 0; c < cCount; c++)
+                        Unsafe.Add(ref dst, off + c) = Unsafe.Add(ref src, off + c) * f;
+                }
+            }
+            return result;
+        }
+
         return Engine.TensorMultiply(rows, Engine.TensorBroadcastTo(factors, rows.Shape.ToArray()));
     }
 
     /// <summary>
     /// Scales every row to unit length; rows whose squared length is not positive (zero or NaN) become zero.
     /// </summary>
-    /// <remarks>
-    /// The division uses a safe denominator of one on the rows that are zeroed, so decimal never divides by zero,
-    /// and the rows are divided directly by their length (no reciprocal), so integral types keep their whole-number
-    /// quotient. Half is normalized in float: its squared lengths overflow above 255.
-    /// </remarks>
     internal static Tensor<T> NormalizeRowsOrZero(Tensor<T> rows)
     {
         if (rows.Shape[0] == 0)
@@ -72,6 +283,58 @@ internal static class GeometryEngineOps<T>
         if (typeof(T) == typeof(Half))
         {
             return GeometryEngineOps<float>.NormalizeRowsOrZero(rows.Cast<float>()).Cast<T>();
+        }
+
+        if (IsDirectCpu() && IsDirectTensor(rows) && rows.Rank == 2
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int rCount = rows.Shape[0];
+            int cCount = rows.Shape[1];
+            var result = new Tensor<T>(new[] { rCount, cCount });
+            if (cCount == 0) return result;
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(rows.AsSpan()));
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int r = 0; r < rCount; r++)
+                {
+                    int off = r * cCount;
+                    double lenSq = 0.0;
+                    for (int c = 0; c < cCount; c++)
+                    {
+                        double v = Unsafe.Add(ref src, off + c);
+                        lenSq += v * v;
+                    }
+                    if (lenSq > 0.0)
+                    {
+                        double len = Math.Sqrt(lenSq);
+                        for (int c = 0; c < cCount; c++)
+                            Unsafe.Add(ref dst, off + c) = Unsafe.Add(ref src, off + c) / len;
+                    }
+                }
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(rows.AsSpan()));
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int r = 0; r < rCount; r++)
+                {
+                    int off = r * cCount;
+                    float lenSq = 0.0f;
+                    for (int c = 0; c < cCount; c++)
+                    {
+                        float v = Unsafe.Add(ref src, off + c);
+                        lenSq += v * v;
+                    }
+                    if (lenSq > 0.0f)
+                    {
+                        float len = (float)Math.Sqrt(lenSq);
+                        for (int c = 0; c < cCount; c++)
+                            Unsafe.Add(ref dst, off + c) = Unsafe.Add(ref src, off + c) / len;
+                    }
+                }
+            }
+            return result;
         }
 
         var shape = rows.Shape.ToArray();
@@ -98,6 +361,70 @@ internal static class GeometryEngineOps<T>
             return GeometryEngineOps<float>.NormalizeRowsAbove(rows.Cast<float>(), NumOps.ToFloat(minLength)).Cast<T>();
         }
 
+        if (IsDirectCpu() && IsDirectTensor(rows) && rows.Rank == 2
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int rCount = rows.Shape[0];
+            int cCount = rows.Shape[1];
+            var result = new Tensor<T>(new[] { rCount, cCount });
+            if (cCount == 0) return result;
+            if (typeof(T) == typeof(double))
+            {
+                double minL = Unsafe.As<T, double>(ref minLength);
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(rows.AsSpan()));
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int r = 0; r < rCount; r++)
+                {
+                    int off = r * cCount;
+                    double lenSq = 0.0;
+                    for (int c = 0; c < cCount; c++)
+                    {
+                        double v = Unsafe.Add(ref src, off + c);
+                        lenSq += v * v;
+                    }
+                    double len = Math.Sqrt(lenSq);
+                    if (len > minL)
+                    {
+                        for (int c = 0; c < cCount; c++)
+                            Unsafe.Add(ref dst, off + c) = Unsafe.Add(ref src, off + c) / len;
+                    }
+                    else
+                    {
+                        for (int c = 0; c < cCount; c++)
+                            Unsafe.Add(ref dst, off + c) = Unsafe.Add(ref src, off + c);
+                    }
+                }
+            }
+            else
+            {
+                float minL = Unsafe.As<T, float>(ref minLength);
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(rows.AsSpan()));
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int r = 0; r < rCount; r++)
+                {
+                    int off = r * cCount;
+                    float lenSq = 0.0f;
+                    for (int c = 0; c < cCount; c++)
+                    {
+                        float v = Unsafe.Add(ref src, off + c);
+                        lenSq += v * v;
+                    }
+                    float len = (float)Math.Sqrt(lenSq);
+                    if (len > minL)
+                    {
+                        for (int c = 0; c < cCount; c++)
+                            Unsafe.Add(ref dst, off + c) = Unsafe.Add(ref src, off + c) / len;
+                    }
+                    else
+                    {
+                        for (int c = 0; c < cCount; c++)
+                            Unsafe.Add(ref dst, off + c) = Unsafe.Add(ref src, off + c);
+                    }
+                }
+            }
+            return result;
+        }
+
         var length = Engine.TensorBroadcastTo(Engine.TensorSqrt(RowSquaredNorms(rows)), rows.Shape.ToArray());
         var usable = Engine.TensorGreaterThan(length, minLength);
         var safeLength = Engine.TensorWhere(usable, length, Engine.TensorOnesLike(length));
@@ -115,6 +442,59 @@ internal static class GeometryEngineOps<T>
         if (numFaces == 0)
         {
             return sums;
+        }
+
+        if (IsDirectCpu() && IsDirectTensor(faceValues) && IsDirectTensor(faces)
+            && faceValues.Rank == 2 && faces.Rank == 2 && faces.Shape[1] == 3
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            ref int fRef = ref MemoryMarshal.GetReference(faces.AsSpan());
+            bool valid = true;
+            for (int i = 0; i < numFaces * 3; i++)
+            {
+                if ((uint)Unsafe.Add(ref fRef, i) >= (uint)numVertices)
+                {
+                    valid = false;
+                    break;
+                }
+            }
+
+            if (valid)
+            {
+                if (typeof(T) == typeof(double))
+                {
+                    ref double fv = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(faceValues.AsSpan()));
+                    ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(sums.AsWritableSpan()));
+                    for (int f = 0; f < numFaces; f++)
+                    {
+                        int fOff = f * width;
+                        int iOff = f * 3;
+                        for (int k = 0; k < 3; k++)
+                        {
+                            int dOff = Unsafe.Add(ref fRef, iOff + k) * width;
+                            for (int c = 0; c < width; c++)
+                                Unsafe.Add(ref dst, dOff + c) += Unsafe.Add(ref fv, fOff + c);
+                        }
+                    }
+                }
+                else
+                {
+                    ref float fv = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(faceValues.AsSpan()));
+                    ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(sums.AsWritableSpan()));
+                    for (int f = 0; f < numFaces; f++)
+                    {
+                        int fOff = f * width;
+                        int iOff = f * 3;
+                        for (int k = 0; k < 3; k++)
+                        {
+                            int dOff = Unsafe.Add(ref fRef, iOff + k) * width;
+                            for (int c = 0; c < width; c++)
+                                Unsafe.Add(ref dst, dOff + c) += Unsafe.Add(ref fv, fOff + c);
+                        }
+                    }
+                }
+                return sums;
+            }
         }
 
         var cornerVertices = faces.Reshape(numFaces * 3);
@@ -151,6 +531,65 @@ internal static class GeometryEngineOps<T>
     /// </summary>
     internal static (Tensor<T> min, Tensor<T> max) ColumnBounds(Tensor<T> rows)
     {
+        if (IsDirectCpu() && IsDirectTensor(rows) && rows.Rank == 2
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int rCount = rows.Shape[0];
+            int cCount = rows.Shape[1];
+            var minT = new Tensor<T>(new[] { cCount });
+            var maxT = new Tensor<T>(new[] { cCount });
+            if (cCount == 0) return (minT, maxT);
+            if (typeof(T) == typeof(double))
+            {
+                ref double pMin = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(minT.AsWritableSpan()));
+                ref double pMax = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(maxT.AsWritableSpan()));
+                for (int c = 0; c < cCount; c++)
+                {
+                    Unsafe.Add(ref pMin, c) = double.MaxValue;
+                    Unsafe.Add(ref pMax, c) = double.MinValue;
+                }
+                if (rCount > 0)
+                {
+                    ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(rows.AsSpan()));
+                    for (int r = 0; r < rCount; r++)
+                    {
+                        int off = r * cCount;
+                        for (int c = 0; c < cCount; c++)
+                        {
+                            double v = Unsafe.Add(ref src, off + c);
+                            if (v < Unsafe.Add(ref pMin, c)) Unsafe.Add(ref pMin, c) = v;
+                            if (v > Unsafe.Add(ref pMax, c)) Unsafe.Add(ref pMax, c) = v;
+                        }
+                    }
+                }
+            }
+            else
+            {
+                ref float pMin = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(minT.AsWritableSpan()));
+                ref float pMax = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(maxT.AsWritableSpan()));
+                for (int c = 0; c < cCount; c++)
+                {
+                    Unsafe.Add(ref pMin, c) = float.MaxValue;
+                    Unsafe.Add(ref pMax, c) = float.MinValue;
+                }
+                if (rCount > 0)
+                {
+                    ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(rows.AsSpan()));
+                    for (int r = 0; r < rCount; r++)
+                    {
+                        int off = r * cCount;
+                        for (int c = 0; c < cCount; c++)
+                        {
+                            float v = Unsafe.Add(ref src, off + c);
+                            if (v < Unsafe.Add(ref pMin, c)) Unsafe.Add(ref pMin, c) = v;
+                            if (v > Unsafe.Add(ref pMax, c)) Unsafe.Add(ref pMax, c) = v;
+                        }
+                    }
+                }
+            }
+            return (minT, maxT);
+        }
+
         var isNan = Engine.TensorIsNan(rows);
         var forMin = Engine.TensorWhere(isNan, Engine.TensorFullLike(rows, NumOps.MaxValue), rows);
         var forMax = Engine.TensorWhere(isNan, Engine.TensorFullLike(rows, NumOps.MinValue), rows);
@@ -164,6 +603,38 @@ internal static class GeometryEngineOps<T>
     /// </summary>
     internal static Tensor<T> ColumnHasNan(Tensor<T> rows)
     {
+        if (IsDirectCpu() && IsDirectTensor(rows) && rows.Rank == 2
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int rCount = rows.Shape[0];
+            int cCount = rows.Shape[1];
+            var result = new Tensor<T>(new[] { cCount });
+            if (rCount == 0 || cCount == 0) return result;
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(rows.AsSpan()));
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int r = 0; r < rCount; r++)
+                {
+                    int off = r * cCount;
+                    for (int c = 0; c < cCount; c++)
+                        if (double.IsNaN(Unsafe.Add(ref src, off + c))) Unsafe.Add(ref dst, c) = 1.0;
+                }
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(rows.AsSpan()));
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int r = 0; r < rCount; r++)
+                {
+                    int off = r * cCount;
+                    for (int c = 0; c < cCount; c++)
+                        if (float.IsNaN(Unsafe.Add(ref src, off + c))) Unsafe.Add(ref dst, c) = 1.0f;
+                }
+            }
+            return result;
+        }
+
         var isNan = Engine.TensorIsNan(rows);
         var flags = Engine.TensorWhere(isNan, Engine.TensorOnesLike(rows), Engine.TensorZerosLike(rows));
         return Engine.TensorGreaterThan(Engine.ReduceMax(flags, new[] { 0 }, false), NumOps.Zero);
@@ -186,6 +657,57 @@ internal static class GeometryEngineOps<T>
     {
         int fromCount = from.Shape[0];
         int toCount = to.Shape[0];
+        if (IsDirectCpu() && IsDirectTensor(from) && IsDirectTensor(to)
+            && from.Rank == 2 && to.Rank == 2 && from.Shape[1] >= 3 && to.Shape[1] >= 3
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            var result = new Tensor<T>(new[] { fromCount, toCount });
+            if (fromCount == 0 || toCount == 0) return result;
+            int fStride = from.Shape[1];
+            int tStride = to.Shape[1];
+            if (typeof(T) == typeof(double))
+            {
+                ref double pf = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(from.AsSpan()));
+                ref double pt = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(to.AsSpan()));
+                ref double pd = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int i = 0; i < fromCount; i++)
+                {
+                    int fOff = i * fStride;
+                    double fx = Unsafe.Add(ref pf, fOff), fy = Unsafe.Add(ref pf, fOff + 1), fz = Unsafe.Add(ref pf, fOff + 2);
+                    int dOff = i * toCount;
+                    for (int j = 0; j < toCount; j++)
+                    {
+                        int tOff = j * tStride;
+                        double dx = fx - Unsafe.Add(ref pt, tOff);
+                        double dy = fy - Unsafe.Add(ref pt, tOff + 1);
+                        double dz = fz - Unsafe.Add(ref pt, tOff + 2);
+                        Unsafe.Add(ref pd, dOff + j) = (dx * dx + dy * dy) + dz * dz;
+                    }
+                }
+            }
+            else
+            {
+                ref float pf = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(from.AsSpan()));
+                ref float pt = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(to.AsSpan()));
+                ref float pd = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int i = 0; i < fromCount; i++)
+                {
+                    int fOff = i * fStride;
+                    float fx = Unsafe.Add(ref pf, fOff), fy = Unsafe.Add(ref pf, fOff + 1), fz = Unsafe.Add(ref pf, fOff + 2);
+                    int dOff = i * toCount;
+                    for (int j = 0; j < toCount; j++)
+                    {
+                        int tOff = j * tStride;
+                        float dx = fx - Unsafe.Add(ref pt, tOff);
+                        float dy = fy - Unsafe.Add(ref pt, tOff + 1);
+                        float dz = fz - Unsafe.Add(ref pt, tOff + 2);
+                        Unsafe.Add(ref pd, dOff + j) = (dx * dx + dy * dy) + dz * dz;
+                    }
+                }
+            }
+            return result;
+        }
+
         var shape = new[] { fromCount, toCount };
         var fromPositions = Positions(from);
         var toPositions = Positions(to);
@@ -234,6 +756,72 @@ internal static class GeometryEngineOps<T>
     /// </summary>
     internal static (Tensor<T> FromMin, Tensor<T> ToMin) NearestSquaredDistances(Tensor<T> from, Tensor<T> to)
     {
+        int fromCount = from.Shape[0];
+        int toCount = to.Shape[0];
+        if (IsDirectCpu() && fromCount > 0 && toCount > 0
+            && IsDirectTensor(from) && IsDirectTensor(to)
+            && from.Rank == 2 && to.Rank == 2 && from.Shape[1] >= 3 && to.Shape[1] >= 3
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            var fromMinT = new Tensor<T>(new[] { fromCount });
+            var toMinT = new Tensor<T>(new[] { toCount });
+            int fStride = from.Shape[1];
+            int tStride = to.Shape[1];
+            if (typeof(T) == typeof(double))
+            {
+                ref double pf = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(from.AsSpan()));
+                ref double pt = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(to.AsSpan()));
+                ref double pfm = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(fromMinT.AsWritableSpan()));
+                ref double ptm = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(toMinT.AsWritableSpan()));
+                for (int j = 0; j < toCount; j++)
+                    Unsafe.Add(ref ptm, j) = double.MaxValue;
+                for (int i = 0; i < fromCount; i++)
+                {
+                    int fOff = i * fStride;
+                    double fx = Unsafe.Add(ref pf, fOff), fy = Unsafe.Add(ref pf, fOff + 1), fz = Unsafe.Add(ref pf, fOff + 2);
+                    double bestI = double.MaxValue;
+                    for (int j = 0; j < toCount; j++)
+                    {
+                        int tOff = j * tStride;
+                        double dx = fx - Unsafe.Add(ref pt, tOff);
+                        double dy = fy - Unsafe.Add(ref pt, tOff + 1);
+                        double dz = fz - Unsafe.Add(ref pt, tOff + 2);
+                        double dist = (dx * dx + dy * dy) + dz * dz;
+                        if (dist < bestI) bestI = dist;
+                        if (dist < Unsafe.Add(ref ptm, j)) Unsafe.Add(ref ptm, j) = dist;
+                    }
+                    Unsafe.Add(ref pfm, i) = bestI;
+                }
+            }
+            else
+            {
+                ref float pf = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(from.AsSpan()));
+                ref float pt = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(to.AsSpan()));
+                ref float pfm = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(fromMinT.AsWritableSpan()));
+                ref float ptm = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(toMinT.AsWritableSpan()));
+                for (int j = 0; j < toCount; j++)
+                    Unsafe.Add(ref ptm, j) = float.MaxValue;
+                for (int i = 0; i < fromCount; i++)
+                {
+                    int fOff = i * fStride;
+                    float fx = Unsafe.Add(ref pf, fOff), fy = Unsafe.Add(ref pf, fOff + 1), fz = Unsafe.Add(ref pf, fOff + 2);
+                    float bestI = float.MaxValue;
+                    for (int j = 0; j < toCount; j++)
+                    {
+                        int tOff = j * tStride;
+                        float dx = fx - Unsafe.Add(ref pt, tOff);
+                        float dy = fy - Unsafe.Add(ref pt, tOff + 1);
+                        float dz = fz - Unsafe.Add(ref pt, tOff + 2);
+                        float dist = (dx * dx + dy * dy) + dz * dz;
+                        if (dist < bestI) bestI = dist;
+                        if (dist < Unsafe.Add(ref ptm, j)) Unsafe.Add(ref ptm, j) = dist;
+                    }
+                    Unsafe.Add(ref pfm, i) = bestI;
+                }
+            }
+            return (fromMinT, toMinT);
+        }
+
         var fromMins = new List<Tensor<T>>();
         Tensor<T>? toMin = null;
         foreach (var (_, distances) in SquaredDistanceBlocks(from, to))
@@ -253,6 +841,48 @@ internal static class GeometryEngineOps<T>
     /// </summary>
     internal static Tensor<T> RowMinSkippingNan(Tensor<T> table)
     {
+        if (IsDirectCpu() && IsDirectTensor(table) && table.Rank == 2
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int rCount = table.Shape[0];
+            int cCount = table.Shape[1];
+            var result = new Tensor<T>(new[] { rCount });
+            if (rCount == 0) return result;
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(table.AsSpan()));
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int r = 0; r < rCount; r++)
+                {
+                    int off = r * cCount;
+                    double best = double.MaxValue;
+                    for (int c = 0; c < cCount; c++)
+                    {
+                        double v = Unsafe.Add(ref src, off + c);
+                        if (v < best) best = v;
+                    }
+                    Unsafe.Add(ref dst, r) = best;
+                }
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(table.AsSpan()));
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int r = 0; r < rCount; r++)
+                {
+                    int off = r * cCount;
+                    float best = float.MaxValue;
+                    for (int c = 0; c < cCount; c++)
+                    {
+                        float v = Unsafe.Add(ref src, off + c);
+                        if (v < best) best = v;
+                    }
+                    Unsafe.Add(ref dst, r) = best;
+                }
+            }
+            return result;
+        }
+
         var masked = Engine.TensorWhere(Engine.TensorIsNan(table), Engine.TensorFullLike(table, NumOps.MaxValue), table);
         var min = AxisMin(masked, 1);
         return Engine.TensorMin(min, NumOps.MaxValue);
@@ -361,6 +991,27 @@ internal static class GeometryEngineOps<T>
     /// </summary>
     internal static bool AnyNan(Tensor<T> values)
     {
+        if (IsDirectCpu() && IsDirectTensor(values)
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int n = values.Length;
+            if (n == 0) return false;
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(values.AsSpan()));
+                for (int i = 0; i < n; i++)
+                    if (double.IsNaN(Unsafe.Add(ref src, i))) return true;
+                return false;
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(values.AsSpan()));
+                for (int i = 0; i < n; i++)
+                    if (float.IsNaN(Unsafe.Add(ref src, i))) return true;
+                return false;
+            }
+        }
+
         var flags = Engine.TensorWhere(Engine.TensorIsNan(values), Engine.TensorOnesLike(values), Engine.TensorZerosLike(values));
         return Engine.TensorCountNonzero(flags) > 0;
     }

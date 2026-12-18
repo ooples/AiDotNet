@@ -1,4 +1,7 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 
@@ -18,7 +21,8 @@ internal static class TensorReductionHelper
         if (engine is null) throw new ArgumentNullException(nameof(engine));
         if (tensor is null) throw new ArgumentNullException(nameof(tensor));
 
-        return engine.TensorSumOfSquares(tensor);
+        // The CPU engine reads the storage as one span on some targets (net471), which a strided view cannot give.
+        return engine.TensorSumOfSquares(tensor.IsContiguous ? tensor : tensor.Contiguous());
     }
 
     /// <summary>
@@ -91,6 +95,19 @@ internal static class TensorReductionHelper
             return 0.0;
         }
 
+        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && tensor is not SparseTensor<T> && tensor.IsContiguous && !tensor.HasPendingGpuData)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                return SumAbsoluteDouble(tensor.AsSpan());
+            }
+
+            if (typeof(T) == typeof(float))
+            {
+                return SumAbsoluteFloat(tensor.AsSpan());
+            }
+        }
+
         var numOps = MathHelper.GetNumericOperations<T>();
         var source = tensor is SparseTensor<T> sparse ? sparse.ToDense() : tensor;
         var absolute = engine.TensorAbs(source);
@@ -158,6 +175,19 @@ internal static class TensorReductionHelper
             return (double.NaN, double.NaN);
         }
 
+        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && tensor is not SparseTensor<T> && tensor.IsContiguous && !tensor.HasPendingGpuData)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                return MeanAndVarianceDouble(tensor.AsSpan());
+            }
+
+            if (typeof(T) == typeof(float))
+            {
+                return MeanAndVarianceFloat(tensor.AsSpan());
+            }
+        }
+
         var values = Widen(tensor);
         double mean = engine.TensorSum(values) / length;
         double sumSquares = SumOfSquares(engine, engine.TensorSubtractScalar(values, mean));
@@ -186,6 +216,28 @@ internal static class TensorReductionHelper
             return 0.0;
         }
 
+        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive
+            && left is not SparseTensor<T> && right is not SparseTensor<T>
+            && left.IsContiguous && right.IsContiguous && !left.HasPendingGpuData && !right.HasPendingGpuData)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                return DotDouble(left.AsSpan(), right.AsSpan());
+            }
+
+            if (typeof(T) == typeof(float))
+            {
+                return DotFloat(left.AsSpan(), right.AsSpan());
+            }
+        }
+
+        // The product pairs elements in flat order on every path: a right operand of another shape (e.g. [1,2]
+        // against [2,1]) is viewed in the left's shape so the engine multiply cannot broadcast it.
+        if (!left._shape.SequenceEqual(right._shape))
+        {
+            right = right.Reshape(left._shape);
+        }
+
         var numOps = MathHelper.GetNumericOperations<T>();
         T direct = engine.TensorSum(engine.TensorMultiply(left, right));
         if (!numOps.IsInfinity(direct) || numOps.IsNaN(direct))
@@ -201,6 +253,20 @@ internal static class TensorReductionHelper
     {
         if (engine is null) throw new ArgumentNullException(nameof(engine));
         if (tensor is null) throw new ArgumentNullException(nameof(tensor));
+        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && tensor is not SparseTensor<T> && tensor.IsContiguous && !tensor.HasPendingGpuData)
+        {
+            if (tensor.Length == 0) return true;
+            if (typeof(T) == typeof(double))
+            {
+                return AllFiniteDouble(tensor.AsSpan());
+            }
+
+            if (typeof(T) == typeof(float))
+            {
+                return AllFiniteFloat(tensor.AsSpan());
+            }
+        }
+
         var numOps = MathHelper.GetNumericOperations<T>();
         return engine.TensorCountNonzero(engine.TensorEquals(engine.TensorSubtract(tensor, tensor), numOps.Zero)) == tensor.Length;
     }
@@ -289,5 +355,219 @@ internal static class TensorReductionHelper
         var mean = engine.TensorAdd(engine.TensorMultiplyScalar(engine.TensorMultiply(unitMean, magnitude), root), shift);
         var std = engine.TensorMultiply(scaledStd, magnitude);
         return (standardized, mean, std);
+    }
+
+    private static double SumAbsoluteDouble<T>(ReadOnlySpan<T> values)
+    {
+        int n = values.Length;
+        ref double r = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(values));
+        double s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0;
+        int i = 0;
+        int limit = n - 3;
+        for (; i < limit; i += 4)
+        {
+            s0 += Math.Abs(Unsafe.Add(ref r, i));
+            s1 += Math.Abs(Unsafe.Add(ref r, i + 1));
+            s2 += Math.Abs(Unsafe.Add(ref r, i + 2));
+            s3 += Math.Abs(Unsafe.Add(ref r, i + 3));
+        }
+
+        for (; i < n; i++)
+        {
+            s0 += Math.Abs(Unsafe.Add(ref r, i));
+        }
+
+        return (s0 + s1) + (s2 + s3);
+    }
+
+    private static double SumAbsoluteFloat<T>(ReadOnlySpan<T> values)
+    {
+        int n = values.Length;
+        ref float r = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(values));
+        double s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0;
+        int i = 0;
+        int limit = n - 3;
+        for (; i < limit; i += 4)
+        {
+            s0 += Math.Abs((double)Unsafe.Add(ref r, i));
+            s1 += Math.Abs((double)Unsafe.Add(ref r, i + 1));
+            s2 += Math.Abs((double)Unsafe.Add(ref r, i + 2));
+            s3 += Math.Abs((double)Unsafe.Add(ref r, i + 3));
+        }
+
+        for (; i < n; i++)
+        {
+            s0 += Math.Abs((double)Unsafe.Add(ref r, i));
+        }
+
+        return (s0 + s1) + (s2 + s3);
+    }
+
+    private static (double Mean, double Variance) MeanAndVarianceDouble<T>(ReadOnlySpan<T> values)
+    {
+        int n = values.Length;
+        ref double r = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(values));
+        double s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0;
+        int i = 0;
+        int limit = n - 3;
+        for (; i < limit; i += 4)
+        {
+            s0 += Unsafe.Add(ref r, i);
+            s1 += Unsafe.Add(ref r, i + 1);
+            s2 += Unsafe.Add(ref r, i + 2);
+            s3 += Unsafe.Add(ref r, i + 3);
+        }
+
+        for (; i < n; i++)
+        {
+            s0 += Unsafe.Add(ref r, i);
+        }
+
+        double mean = ((s0 + s1) + (s2 + s3)) / n;
+        double v0 = 0.0, v1 = 0.0, v2 = 0.0, v3 = 0.0;
+        i = 0;
+        for (; i < limit; i += 4)
+        {
+            double d0 = Unsafe.Add(ref r, i) - mean;
+            double d1 = Unsafe.Add(ref r, i + 1) - mean;
+            double d2 = Unsafe.Add(ref r, i + 2) - mean;
+            double d3 = Unsafe.Add(ref r, i + 3) - mean;
+            v0 += d0 * d0;
+            v1 += d1 * d1;
+            v2 += d2 * d2;
+            v3 += d3 * d3;
+        }
+
+        for (; i < n; i++)
+        {
+            double d = Unsafe.Add(ref r, i) - mean;
+            v0 += d * d;
+        }
+
+        return (mean, ((v0 + v1) + (v2 + v3)) / n);
+    }
+
+    private static (double Mean, double Variance) MeanAndVarianceFloat<T>(ReadOnlySpan<T> values)
+    {
+        int n = values.Length;
+        ref float r = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(values));
+        double s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0;
+        int i = 0;
+        int limit = n - 3;
+        for (; i < limit; i += 4)
+        {
+            s0 += Unsafe.Add(ref r, i);
+            s1 += Unsafe.Add(ref r, i + 1);
+            s2 += Unsafe.Add(ref r, i + 2);
+            s3 += Unsafe.Add(ref r, i + 3);
+        }
+
+        for (; i < n; i++)
+        {
+            s0 += Unsafe.Add(ref r, i);
+        }
+
+        double mean = ((s0 + s1) + (s2 + s3)) / n;
+        double v0 = 0.0, v1 = 0.0, v2 = 0.0, v3 = 0.0;
+        i = 0;
+        for (; i < limit; i += 4)
+        {
+            double d0 = Unsafe.Add(ref r, i) - mean;
+            double d1 = Unsafe.Add(ref r, i + 1) - mean;
+            double d2 = Unsafe.Add(ref r, i + 2) - mean;
+            double d3 = Unsafe.Add(ref r, i + 3) - mean;
+            v0 += d0 * d0;
+            v1 += d1 * d1;
+            v2 += d2 * d2;
+            v3 += d3 * d3;
+        }
+
+        for (; i < n; i++)
+        {
+            double d = Unsafe.Add(ref r, i) - mean;
+            v0 += d * d;
+        }
+
+        return (mean, ((v0 + v1) + (v2 + v3)) / n);
+    }
+
+    private static double DotDouble<T>(ReadOnlySpan<T> left, ReadOnlySpan<T> right)
+    {
+        int n = left.Length;
+        ref double l = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(left));
+        ref double r = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(right));
+        double s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0;
+        int i = 0;
+        int limit = n - 3;
+        for (; i < limit; i += 4)
+        {
+            s0 += Unsafe.Add(ref l, i) * Unsafe.Add(ref r, i);
+            s1 += Unsafe.Add(ref l, i + 1) * Unsafe.Add(ref r, i + 1);
+            s2 += Unsafe.Add(ref l, i + 2) * Unsafe.Add(ref r, i + 2);
+            s3 += Unsafe.Add(ref l, i + 3) * Unsafe.Add(ref r, i + 3);
+        }
+
+        for (; i < n; i++)
+        {
+            s0 += Unsafe.Add(ref l, i) * Unsafe.Add(ref r, i);
+        }
+
+        return (s0 + s1) + (s2 + s3);
+    }
+
+    private static double DotFloat<T>(ReadOnlySpan<T> left, ReadOnlySpan<T> right)
+    {
+        int n = left.Length;
+        ref float l = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(left));
+        ref float r = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(right));
+        double s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0;
+        int i = 0;
+        int limit = n - 3;
+        for (; i < limit; i += 4)
+        {
+            s0 += (double)Unsafe.Add(ref l, i) * Unsafe.Add(ref r, i);
+            s1 += (double)Unsafe.Add(ref l, i + 1) * Unsafe.Add(ref r, i + 1);
+            s2 += (double)Unsafe.Add(ref l, i + 2) * Unsafe.Add(ref r, i + 2);
+            s3 += (double)Unsafe.Add(ref l, i + 3) * Unsafe.Add(ref r, i + 3);
+        }
+
+        for (; i < n; i++)
+        {
+            s0 += (double)Unsafe.Add(ref l, i) * Unsafe.Add(ref r, i);
+        }
+
+        return (s0 + s1) + (s2 + s3);
+    }
+
+    private static bool AllFiniteDouble<T>(ReadOnlySpan<T> values)
+    {
+        int n = values.Length;
+        ref double r = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(values));
+        for (int i = 0; i < n; i++)
+        {
+            double v = Unsafe.Add(ref r, i);
+            if (double.IsNaN(v) || double.IsInfinity(v))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool AllFiniteFloat<T>(ReadOnlySpan<T> values)
+    {
+        int n = values.Length;
+        ref float r = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(values));
+        for (int i = 0; i < n; i++)
+        {
+            float v = Unsafe.Add(ref r, i);
+            if (float.IsNaN(v) || float.IsInfinity(v))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 }
