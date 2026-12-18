@@ -1,5 +1,12 @@
-﻿using AiDotNet.Attributes;
+﻿using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
+using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.Regularization;
 
@@ -74,6 +81,13 @@ public class L1Regularization<T, TInput, TOutput> : RegularizationBase<T, TInput
     /// </remarks>
     public override Vector<T> Regularize(Vector<T> gradient, Vector<T> coefficients)
     {
+        if (CanUseDirectCpu() && gradient.Length == coefficients.Length)
+        {
+            var result = new Vector<T>(gradient.Length);
+            AddL1GradDirectCpu(gradient.AsSpan(), coefficients.AsSpan(), result.AsWritableSpan(), Options.Strength);
+            return result;
+        }
+
         var regularizationStrength = NumOps.FromDouble(Options.Strength);
         return gradient.Add(coefficients.Transform(c =>
             NumOps.Multiply(regularizationStrength, NumOps.SignOrZero(c))));
@@ -84,6 +98,13 @@ public class L1Regularization<T, TInput, TOutput> : RegularizationBase<T, TInput
     {
         if (gradient is Vector<T> gradientVector && coefficients is Vector<T> coefficientVector)
         {
+            if (CanUseDirectCpu() && gradientVector.Length == coefficientVector.Length)
+            {
+                var direct = new Vector<T>(gradientVector.Length);
+                AddL1GradDirectCpu(gradientVector.AsSpan(), coefficientVector.AsSpan(), direct.AsWritableSpan(), Options.Strength);
+                return (TOutput)(object)direct;
+            }
+
             var regularizationStrength = NumOps.FromDouble(Options.Strength);
             var result = gradientVector.Add(coefficientVector.Transform(c =>
                 NumOps.Multiply(regularizationStrength, NumOps.SignOrZero(c))
@@ -93,6 +114,19 @@ public class L1Regularization<T, TInput, TOutput> : RegularizationBase<T, TInput
         }
         else if (gradient is Tensor<T> gradientTensor && coefficients is Tensor<T> coefficientTensor)
         {
+            if (CanUseDirectCpu()
+                && gradientTensor is not SparseTensor<T>
+                && coefficientTensor is not SparseTensor<T>
+                && gradientTensor.IsContiguous
+                && coefficientTensor.IsContiguous
+                && !gradientTensor.HasPendingGpuData
+                && !coefficientTensor.HasPendingGpuData
+                && gradientTensor.Length == coefficientTensor.Length)
+            {
+                var pooled = TensorAllocator.Rent<T>(gradientTensor._shape);
+                AddL1GradDirectCpu(gradientTensor.AsSpan(), coefficientTensor.AsSpan(), pooled.AsWritableSpan(), Options.Strength);
+                return (TOutput)(object)pooled;
+            }
             var regularizationStrength = NumOps.FromDouble(Options.Strength);
             var gradientFlattenedVector = gradientTensor.ToVector();
             var coefficientFlattenedVector = coefficientTensor.ToVector();
@@ -130,6 +164,13 @@ public class L1Regularization<T, TInput, TOutput> : RegularizationBase<T, TInput
     /// </remarks>
     public override Matrix<T> Regularize(Matrix<T> data)
     {
+        if (CanUseDirectCpu())
+        {
+            var result = new Matrix<T>(data.Rows, data.Columns);
+            SoftThresholdDirectCpu(data.AsSpan(), result.AsWritableSpan(), Options.Strength);
+            return result;
+        }
+
         // sign(x) · max(|x| − strength, 0) for every entry, as engine ops.
         var regularizationStrength = NumOps.FromDouble(Options.Strength);
         return RegularizationMath.SoftThreshold(data, regularizationStrength, NumOps.One);
@@ -149,8 +190,87 @@ public class L1Regularization<T, TInput, TOutput> : RegularizationBase<T, TInput
     /// </remarks>
     public override Vector<T> Regularize(Vector<T> data)
     {
+        if (CanUseDirectCpu())
+        {
+            var result = new Vector<T>(data.Length);
+            SoftThresholdDirectCpu(data.AsSpan(), result.AsWritableSpan(), Options.Strength);
+            return result;
+        }
+
         // sign(x) · max(|x| − strength, 0) for every entry, as engine ops.
         var regularizationStrength = NumOps.FromDouble(Options.Strength);
         return RegularizationMath.SoftThreshold(data, regularizationStrength);
+    }
+
+    private bool CanUseDirectCpu()
+    {
+        return Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
+    }
+
+    private static void AddL1GradDirectCpu(ReadOnlySpan<T> gradSpan, ReadOnlySpan<T> coefSpan, Span<T> dstSpan, double strength)
+    {
+        int len = gradSpan.Length;
+        if (len == 0) return;
+
+        if (typeof(T) == typeof(double))
+        {
+            ref double g = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(gradSpan));
+            ref double c = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(coefSpan));
+            ref double d = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstSpan));
+            for (int i = 0; i < len; i++)
+            {
+                double cv = Unsafe.Add(ref c, i);
+                double penalty = cv > 0.0 ? strength : (cv < 0.0 ? -strength : 0.0);
+                Unsafe.Add(ref d, i) = Unsafe.Add(ref g, i) + penalty;
+            }
+        }
+        else
+        {
+            float s = (float)strength;
+            ref float g = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(gradSpan));
+            ref float c = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(coefSpan));
+            ref float d = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstSpan));
+            for (int i = 0; i < len; i++)
+            {
+                float cv = Unsafe.Add(ref c, i);
+                float penalty = cv > 0.0f ? s : (cv < 0.0f ? -s : 0.0f);
+                Unsafe.Add(ref d, i) = Unsafe.Add(ref g, i) + penalty;
+            }
+        }
+    }
+
+    private static void SoftThresholdDirectCpu(ReadOnlySpan<T> srcSpan, Span<T> dstSpan, double strength)
+    {
+        int len = srcSpan.Length;
+        if (len == 0) return;
+
+        if (typeof(T) == typeof(double))
+        {
+            ref double s = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(srcSpan));
+            ref double d = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstSpan));
+            for (int i = 0; i < len; i++)
+            {
+                double v = Unsafe.Add(ref s, i);
+                double abs = Math.Abs(v);
+                double mag = abs > strength ? abs - strength : 0.0;
+                Unsafe.Add(ref d, i) = v > 0.0 ? mag : (v < 0.0 ? -mag : 0.0);
+            }
+        }
+        else
+        {
+            float st = (float)strength;
+            ref float s = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(srcSpan));
+            ref float d = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstSpan));
+            for (int i = 0; i < len; i++)
+            {
+                float v = Unsafe.Add(ref s, i);
+                float abs = Math.Abs(v);
+                float mag = abs > st ? abs - st : 0.0f;
+                Unsafe.Add(ref d, i) = v > 0.0f ? mag : (v < 0.0f ? -mag : 0.0f);
+            }
+        }
     }
 }

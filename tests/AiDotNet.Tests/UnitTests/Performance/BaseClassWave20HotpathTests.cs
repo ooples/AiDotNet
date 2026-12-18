@@ -1,0 +1,535 @@
+using System;
+using System.Diagnostics;
+using AiDotNet.Deployment.Optimization.Quantization;
+using AiDotNet.Deployment.Optimization.Quantization.Formats;
+using AiDotNet.Enums;
+using AiDotNet.Helpers;
+using AiDotNet.Interfaces;
+using AiDotNet.LinearAlgebra;
+using AiDotNet.Models;
+using AiDotNet.Regularization;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Helpers;
+using AiDotNet.Tensors.LinearAlgebra;
+using Xunit;
+using Xunit.Abstractions;
+
+namespace AiDotNetTests.UnitTests.Performance;
+
+public class BaseClassWave20HotpathTests
+{
+    private readonly ITestOutputHelper _output;
+
+    public BaseClassWave20HotpathTests(ITestOutputHelper output)
+    {
+        _output = output;
+    }
+
+    private static (double MedianMs, long AllocBytes) Measure(Action action, int warmup = 2, int runs = 7)
+    {
+        for (int i = 0; i < warmup; i++)
+        {
+            action();
+        }
+
+        var times = new double[runs];
+        var allocs = new long[runs];
+        double tickToMs = 1000.0 / Stopwatch.Frequency;
+        for (int i = 0; i < runs; i++)
+        {
+            long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+            long start = Stopwatch.GetTimestamp();
+            action();
+            long elapsed = Stopwatch.GetTimestamp() - start;
+            long allocAfter = GC.GetAllocatedBytesForCurrentThread();
+            times[i] = elapsed * tickToMs;
+            allocs[i] = allocAfter - allocBefore;
+        }
+
+        Array.Sort(times);
+        Array.Sort(allocs);
+        return (times[runs / 2], allocs[runs / 2]);
+    }
+
+    private static double[] MakeRandomDoubles(int count, int seed, double min = -5.0, double max = 5.0)
+    {
+        var rng = new Random(seed);
+        var arr = new double[count];
+        double span = max - min;
+        for (int i = 0; i < count; i++)
+        {
+            arr[i] = min + rng.NextDouble() * span;
+        }
+
+        return arr;
+    }
+
+    private static float[] MakeRandomFloats(int count, int seed, float min = -5.0f, float max = 5.0f)
+    {
+        var rng = new Random(seed);
+        var arr = new float[count];
+        float span = max - min;
+        for (int i = 0; i < count; i++)
+        {
+            arr[i] = min + (float)rng.NextDouble() * span;
+        }
+
+        return arr;
+    }
+
+    private static void AssertClose(ReadOnlySpan<double> expected, ReadOnlySpan<double> actual, double tol)
+    {
+        Assert.Equal(expected.Length, actual.Length);
+        for (int i = 0; i < expected.Length; i++)
+        {
+            if (double.IsNaN(expected[i]))
+            {
+                Assert.True(double.IsNaN(actual[i]), $"Index {i}: expected NaN, got {actual[i]}");
+            }
+            else if (double.IsInfinity(expected[i]))
+            {
+                Assert.Equal(expected[i], actual[i]);
+            }
+            else
+            {
+                double diff = Math.Abs(expected[i] - actual[i]);
+                Assert.True(diff <= tol, $"Index {i}: expected {expected[i]}, actual {actual[i]}, diff {diff} > tol {tol}");
+            }
+        }
+    }
+
+    private static void AssertClose(ReadOnlySpan<float> expected, ReadOnlySpan<float> actual, float tol)
+    {
+        Assert.Equal(expected.Length, actual.Length);
+        for (int i = 0; i < expected.Length; i++)
+        {
+            if (float.IsNaN(expected[i]))
+            {
+                Assert.True(float.IsNaN(actual[i]), $"Index {i}: expected NaN, got {actual[i]}");
+            }
+            else if (float.IsInfinity(expected[i]))
+            {
+                Assert.Equal(expected[i], actual[i]);
+            }
+            else
+            {
+                float diff = Math.Abs(expected[i] - actual[i]);
+                Assert.True(diff <= tol, $"Index {i}: expected {expected[i]}, actual {actual[i]}, diff {diff} > tol {tol}");
+            }
+        }
+    }
+
+    [Fact]
+    public void Float16Quantizer_DirectCpu_MatchesFallback()
+    {
+        var previous = AiDotNetEngine.Current;
+        AiDotNetEngine.Current = new CpuEngine();
+        try
+        {
+            var cfg = new QuantizationConfiguration { Mode = QuantizationMode.Float16, CalibrationMethod = CalibrationMethod.None };
+            var wD = MakeRandomDoubles(2048, 1001, -10.0, 10.0);
+            wD[0] = 0.0;
+            wD[1] = -0.0;
+            wD[2] = double.NaN;
+            wD[3] = double.PositiveInfinity;
+            wD[4] = double.NegativeInfinity;
+            wD[5] = 1e-8;
+            wD[6] = 100000.0;
+            var modelD = new VectorModel<double>(new Vector<double>(wD));
+            var qD = new Float16Quantizer<double, Matrix<double>, Vector<double>>(cfg);
+
+            IFullModel<double, Matrix<double>, Vector<double>> refD;
+            using (new GradientTape<double>())
+            {
+                refD = qD.Quantize(modelD, cfg);
+            }
+
+            var fastD = qD.Quantize(modelD, cfg);
+            AssertClose(
+                InterfaceGuard.Parameterizable(refD).GetParameters().AsSpan(),
+                InterfaceGuard.Parameterizable(fastD).GetParameters().AsSpan(),
+                0.0);
+
+            var wF = MakeRandomFloats(2048, 1002, -10.0f, 10.0f);
+            wF[0] = 0.0f;
+            wF[1] = float.NaN;
+            wF[2] = float.PositiveInfinity;
+            wF[3] = float.NegativeInfinity;
+            wF[4] = 1e-8f;
+            wF[5] = 100000.0f;
+            var modelF = new VectorModel<float>(new Vector<float>(wF));
+            var qF = new Float16Quantizer<float, Matrix<float>, Vector<float>>(cfg);
+
+            IFullModel<float, Matrix<float>, Vector<float>> refF;
+            using (new GradientTape<float>())
+            {
+                refF = qF.Quantize(modelF, cfg);
+            }
+
+            var fastF = qF.Quantize(modelF, cfg);
+            AssertClose(
+                InterfaceGuard.Parameterizable(refF).GetParameters().AsSpan(),
+                InterfaceGuard.Parameterizable(fastF).GetParameters().AsSpan(),
+                0.0f);
+        }
+        finally
+        {
+            AiDotNetEngine.Current = previous;
+        }
+    }
+
+    [Fact]
+    public void Int4Quantizer_DirectCpu_MatchesFallback()
+    {
+        var previous = AiDotNetEngine.Current;
+        AiDotNetEngine.Current = new CpuEngine();
+        try
+        {
+            var cfgCal = new QuantizationConfiguration { Mode = QuantizationMode.Int4, CalibrationMethod = CalibrationMethod.MinMax };
+            var cfgNone = new QuantizationConfiguration { Mode = QuantizationMode.Int4, CalibrationMethod = CalibrationMethod.None };
+
+            var wD = MakeRandomDoubles(4096, 2001, -3.0, 2.5);
+            var modelD = new VectorModel<double>(new Vector<double>(wD));
+            var calD = new[] { new Matrix<double>(1, 4096) };
+
+            var qRefD = new Int4Quantizer<double, Matrix<double>, Vector<double>>(cfgCal);
+            IFullModel<double, Matrix<double>, Vector<double>> outRefD;
+            using (new GradientTape<double>())
+            {
+                qRefD.Calibrate(modelD, calD);
+                outRefD = qRefD.Quantize(modelD, cfgCal);
+            }
+
+            var qFastD = new Int4Quantizer<double, Matrix<double>, Vector<double>>(cfgCal);
+            qFastD.Calibrate(modelD, calD);
+            var outFastD = qFastD.Quantize(modelD, cfgCal);
+            Assert.Equal(qRefD.GetScaleFactor("global"), qFastD.GetScaleFactor("global"), 12);
+            AssertClose(
+                InterfaceGuard.Parameterizable(outRefD).GetParameters().AsSpan(),
+                InterfaceGuard.Parameterizable(outFastD).GetParameters().AsSpan(),
+                1e-12);
+
+            // Uncalibrated weight-only path
+            var qRefF = new Int4Quantizer<float, Matrix<float>, Vector<float>>(cfgNone);
+            var wF = MakeRandomFloats(4096, 2002, -3.0f, 2.5f);
+            var modelF = new VectorModel<float>(new Vector<float>(wF));
+            IFullModel<float, Matrix<float>, Vector<float>> outRefF;
+            using (new GradientTape<float>())
+            {
+                outRefF = qRefF.Quantize(modelF, cfgNone);
+            }
+
+            var qFastF = new Int4Quantizer<float, Matrix<float>, Vector<float>>(cfgNone);
+            var outFastF = qFastF.Quantize(modelF, cfgNone);
+            AssertClose(
+                InterfaceGuard.Parameterizable(outRefF).GetParameters().AsSpan(),
+                InterfaceGuard.Parameterizable(outFastF).GetParameters().AsSpan(),
+                1e-6f);
+        }
+        finally
+        {
+            AiDotNetEngine.Current = previous;
+        }
+    }
+
+    [Fact]
+    public void NF4Quantizer_DirectCpu_MatchesFallback()
+    {
+        var previous = AiDotNetEngine.Current;
+        AiDotNetEngine.Current = new CpuEngine();
+        try
+        {
+            var cfg = new QuantizationConfiguration { Mode = QuantizationMode.Int4, CalibrationMethod = CalibrationMethod.None };
+            var wD = MakeRandomDoubles(4111, 3001, -2.0, 2.0);
+            wD[0] = 0.0;
+            wD[1] = -2.0;
+            wD[2] = 2.0;
+            var modelD = new VectorModel<double>(new Vector<double>(wD));
+
+            var qRefD = new NF4Quantizer<double, Matrix<double>, Vector<double>>(cfg, blockSize: 64);
+            IFullModel<double, Matrix<double>, Vector<double>> outRefD;
+            using (new GradientTape<double>())
+            {
+                outRefD = qRefD.Quantize(modelD, cfg);
+            }
+
+            var qFastD = new NF4Quantizer<double, Matrix<double>, Vector<double>>(cfg, blockSize: 64);
+            var outFastD = qFastD.Quantize(modelD, cfg);
+            Assert.Equal(qRefD.GetScaleFactor("block_0"), qFastD.GetScaleFactor("block_0"), 14);
+            AssertClose(
+                InterfaceGuard.Parameterizable(outRefD).GetParameters().AsSpan(),
+                InterfaceGuard.Parameterizable(outFastD).GetParameters().AsSpan(),
+                1e-12);
+
+            var wF = MakeRandomFloats(4111, 3002, -2.0f, 2.0f);
+            var modelF = new VectorModel<float>(new Vector<float>(wF));
+            var qRefF = new NF4Quantizer<float, Matrix<float>, Vector<float>>(cfg, blockSize: 64);
+            IFullModel<float, Matrix<float>, Vector<float>> outRefF;
+            using (new GradientTape<float>())
+            {
+                outRefF = qRefF.Quantize(modelF, cfg);
+            }
+
+            var qFastF = new NF4Quantizer<float, Matrix<float>, Vector<float>>(cfg, blockSize: 64);
+            var outFastF = qFastF.Quantize(modelF, cfg);
+            AssertClose(
+                InterfaceGuard.Parameterizable(outRefF).GetParameters().AsSpan(),
+                InterfaceGuard.Parameterizable(outFastF).GetParameters().AsSpan(),
+                1e-6f);
+        }
+        finally
+        {
+            AiDotNetEngine.Current = previous;
+        }
+    }
+
+    [Fact]
+    public void MXFP4Quantizer_DirectCpu_MatchesFallback()
+    {
+        var previous = AiDotNetEngine.Current;
+        AiDotNetEngine.Current = new CpuEngine();
+        try
+        {
+            var cfg = new QuantizationConfiguration { Mode = QuantizationMode.Int4, CalibrationMethod = CalibrationMethod.None };
+            var wD = MakeRandomDoubles(4111, 4001, -4.0, 4.0);
+            var modelD = new VectorModel<double>(new Vector<double>(wD));
+
+            var qRefD = new MXFP4Quantizer<double, Matrix<double>, Vector<double>>(cfg, blockSize: 32);
+            IFullModel<double, Matrix<double>, Vector<double>> outRefD;
+            using (new GradientTape<double>())
+            {
+                outRefD = qRefD.Quantize(modelD, cfg);
+            }
+
+            var qFastD = new MXFP4Quantizer<double, Matrix<double>, Vector<double>>(cfg, blockSize: 32);
+            var outFastD = qFastD.Quantize(modelD, cfg);
+            Assert.Equal(qRefD.GetScaleFactor("block_0"), qFastD.GetScaleFactor("block_0"), 14);
+            AssertClose(
+                InterfaceGuard.Parameterizable(outRefD).GetParameters().AsSpan(),
+                InterfaceGuard.Parameterizable(outFastD).GetParameters().AsSpan(),
+                1e-12);
+
+            var wF = MakeRandomFloats(4111, 4002, -4.0f, 4.0f);
+            var modelF = new VectorModel<float>(new Vector<float>(wF));
+            var qRefF = new MXFP4Quantizer<float, Matrix<float>, Vector<float>>(cfg, blockSize: 32);
+            IFullModel<float, Matrix<float>, Vector<float>> outRefF;
+            using (new GradientTape<float>())
+            {
+                outRefF = qRefF.Quantize(modelF, cfg);
+            }
+
+            var qFastF = new MXFP4Quantizer<float, Matrix<float>, Vector<float>>(cfg, blockSize: 32);
+            var outFastF = qFastF.Quantize(modelF, cfg);
+            AssertClose(
+                InterfaceGuard.Parameterizable(outRefF).GetParameters().AsSpan(),
+                InterfaceGuard.Parameterizable(outFastF).GetParameters().AsSpan(),
+                1e-6f);
+        }
+        finally
+        {
+            AiDotNetEngine.Current = previous;
+        }
+    }
+
+    [Fact]
+    public void L2Regularization_DirectCpu_MatchesFallback()
+    {
+        var previous = AiDotNetEngine.Current;
+        AiDotNetEngine.Current = new CpuEngine();
+        try
+        {
+            foreach (double strength in new[] { 0.01, 0.25, 1.5 })
+            {
+                var opts = new RegularizationOptions { Type = RegularizationType.L2, Strength = strength };
+                var regT = new L2Regularization<double, Matrix<double>, Tensor<double>>(opts);
+                var gArr = MakeRandomDoubles(512, 5001);
+                var cArr = MakeRandomDoubles(512, 5002);
+                var gV = new Vector<double>(gArr);
+                var cV = new Vector<double>(cArr);
+                var gT = new Tensor<double>((double[])gArr.Clone(), new[] { 16, 32 });
+                var cT = new Tensor<double>((double[])cArr.Clone(), new[] { 16, 32 });
+                var mat = new Matrix<double>(16, 32);
+                cArr.AsSpan().CopyTo(mat.AsWritableSpan());
+
+                Vector<double> refGV;
+                Tensor<double> refGT;
+                Matrix<double> refM;
+                Vector<double> refV;
+                using (new GradientTape<double>())
+                {
+                    refGV = regT.Regularize(gV, cV);
+                    refGT = regT.Regularize(gT, cT);
+                    refM = regT.Regularize(mat);
+                    refV = regT.Regularize(cV);
+                }
+
+                AssertClose(refGV.AsSpan(), regT.Regularize(gV, cV).AsSpan(), 1e-13);
+                AssertClose(refGT.AsSpan(), regT.Regularize(gT, cT).AsSpan(), 1e-13);
+                AssertClose(refM.AsSpan(), regT.Regularize(mat).AsSpan(), 1e-13);
+                AssertClose(refV.AsSpan(), regT.Regularize(cV).AsSpan(), 1e-13);
+            }
+
+            var regF = new L2Regularization<float, Matrix<float>, Tensor<float>>(
+                new RegularizationOptions { Type = RegularizationType.L2, Strength = 0.05 });
+            var gTF = new Tensor<float>(MakeRandomFloats(512, 5003), new[] { 16, 32 });
+            var cTF = new Tensor<float>(MakeRandomFloats(512, 5004), new[] { 16, 32 });
+            Tensor<float> refGTF;
+            using (new GradientTape<float>())
+            {
+                refGTF = regF.Regularize(gTF, cTF);
+            }
+
+            AssertClose(refGTF.AsSpan(), regF.Regularize(gTF, cTF).AsSpan(), 1e-5f);
+        }
+        finally
+        {
+            AiDotNetEngine.Current = previous;
+        }
+    }
+
+    [Fact]
+    public void L1Regularization_DirectCpu_MatchesFallback()
+    {
+        var previous = AiDotNetEngine.Current;
+        AiDotNetEngine.Current = new CpuEngine();
+        try
+        {
+            var opts = new RegularizationOptions { Type = RegularizationType.L1, Strength = 0.15, L1Ratio = 1.0 };
+            var regT = new L1Regularization<double, Matrix<double>, Tensor<double>>(opts);
+            var gArr = MakeRandomDoubles(512, 6001);
+            var cArr = MakeRandomDoubles(512, 6002, -1.0, 1.0);
+            cArr[0] = 0.0;
+            cArr[1] = 0.15;
+            cArr[2] = -0.15;
+            var gV = new Vector<double>(gArr);
+            var cV = new Vector<double>(cArr);
+            var gT = new Tensor<double>((double[])gArr.Clone(), new[] { 16, 32 });
+            var cT = new Tensor<double>((double[])cArr.Clone(), new[] { 16, 32 });
+            var mat = new Matrix<double>(16, 32);
+            cArr.AsSpan().CopyTo(mat.AsWritableSpan());
+
+            Vector<double> refGV;
+            Tensor<double> refGT;
+            Matrix<double> refM;
+            Vector<double> refV;
+            using (new GradientTape<double>())
+            {
+                refGV = regT.Regularize(gV, cV);
+                refGT = regT.Regularize(gT, cT);
+                refM = regT.Regularize(mat);
+                refV = regT.Regularize(cV);
+            }
+
+            AssertClose(refGV.AsSpan(), regT.Regularize(gV, cV).AsSpan(), 1e-14);
+            AssertClose(refGT.AsSpan(), regT.Regularize(gT, cT).AsSpan(), 1e-14);
+            AssertClose(refM.AsSpan(), regT.Regularize(mat).AsSpan(), 1e-14);
+            AssertClose(refV.AsSpan(), regT.Regularize(cV).AsSpan(), 1e-14);
+
+            var regF = new L1Regularization<float, Matrix<float>, Tensor<float>>(opts);
+            var gTF = new Tensor<float>(MakeRandomFloats(512, 6003), new[] { 16, 32 });
+            var cTF = new Tensor<float>(MakeRandomFloats(512, 6004, -1.0f, 1.0f), new[] { 16, 32 });
+            Tensor<float> refGTF;
+            using (new GradientTape<float>())
+            {
+                refGTF = regF.Regularize(gTF, cTF);
+            }
+
+            AssertClose(refGTF.AsSpan(), regF.Regularize(gTF, cTF).AsSpan(), 1e-6f);
+        }
+        finally
+        {
+            AiDotNetEngine.Current = previous;
+        }
+    }
+
+    [Fact]
+    public void Benchmark_Wave20_Hotpaths()
+    {
+        var previous = AiDotNetEngine.Current;
+        AiDotNetEngine.Current = new CpuEngine();
+        try
+        {
+            void Report(string name, (double MedianMs, long AllocBytes) r) =>
+                _output.WriteLine($"WAVE20_BENCH | {name,-48} | {r.MedianMs,9:F4} ms | {r.AllocBytes,12:N0} B");
+
+            var wD = MakeRandomDoubles(65536, 7001, -3.0, 3.0);
+            var modelD = new VectorModel<double>(new Vector<double>(wD));
+            var calD = new[] { new Matrix<double>(1, 65536) };
+
+            // 1. Float16Quantizer
+            var cfgFp16 = new QuantizationConfiguration { Mode = QuantizationMode.Float16, CalibrationMethod = CalibrationMethod.None };
+            var qFp16 = new Float16Quantizer<double, Matrix<double>, Vector<double>>(cfgFp16);
+            Report("Float16Quantizer.Quantize_65536_double", Measure(() =>
+                _ = qFp16.Quantize(modelD, cfgFp16)));
+
+            // 2. Int4Quantizer
+            var cfgInt4 = new QuantizationConfiguration { Mode = QuantizationMode.Int4, CalibrationMethod = CalibrationMethod.MinMax };
+            var qInt4 = new Int4Quantizer<double, Matrix<double>, Vector<double>>(cfgInt4);
+            Report("Int4Quantizer.Calibrate_65536_double", Measure(() =>
+                qInt4.Calibrate(modelD, calD)));
+            qInt4.Calibrate(modelD, calD);
+            Report("Int4Quantizer.Quantize_65536_double", Measure(() =>
+                _ = qInt4.Quantize(modelD, cfgInt4)));
+
+            // 3. NF4Quantizer
+            var cfgNone = new QuantizationConfiguration { Mode = QuantizationMode.Int4, CalibrationMethod = CalibrationMethod.None };
+            var qNf4 = new NF4Quantizer<double, Matrix<double>, Vector<double>>(cfgNone, blockSize: 64);
+            Report("NF4Quantizer.Quantize_65536_double", Measure(() =>
+                _ = qNf4.Quantize(modelD, cfgNone)));
+
+            // 4. MXFP4Quantizer
+            var qMxfp4 = new MXFP4Quantizer<double, Matrix<double>, Vector<double>>(cfgNone, blockSize: 32);
+            Report("MXFP4Quantizer.Quantize_65536_double", Measure(() =>
+                _ = qMxfp4.Quantize(modelD, cfgNone)));
+
+            // 5. L2Regularization
+            var l2 = new L2Regularization<float, Matrix<float>, Tensor<float>>(
+                new RegularizationOptions { Type = RegularizationType.L2, Strength = 0.01 });
+            var gTF = new Tensor<float>(MakeRandomFloats(262144, 7002), new[] { 512, 512 });
+            var cTF = new Tensor<float>(MakeRandomFloats(262144, 7003), new[] { 512, 512 });
+            Report("L2Reg.RegularizeTensor_262144_float_x10", Measure(() =>
+            {
+                for (int i = 0; i < 10; i++)
+                {
+                    var r = l2.Regularize(gTF, cTF);
+                    TensorAllocator.Return(r);
+                }
+            }));
+            var gVF = new Vector<float>(MakeRandomFloats(262144, 7004));
+            var cVF = new Vector<float>(MakeRandomFloats(262144, 7005));
+            Report("L2Reg.RegularizeGradVec_262144_float_x10", Measure(() =>
+            {
+                for (int i = 0; i < 10; i++) _ = l2.Regularize(gVF, cVF);
+            }));
+
+            // 6. L1Regularization
+            var l1 = new L1Regularization<float, Matrix<float>, Tensor<float>>(
+                new RegularizationOptions { Type = RegularizationType.L1, Strength = 0.05, L1Ratio = 1.0 });
+            Report("L1Reg.RegularizeTensor_262144_float_x10", Measure(() =>
+            {
+                for (int i = 0; i < 10; i++)
+                {
+                    var r = l1.Regularize(gTF, cTF);
+                    TensorAllocator.Return(r);
+                }
+            }));
+            Report("L1Reg.RegularizeGradVec_262144_float_x10", Measure(() =>
+            {
+                for (int i = 0; i < 10; i++) _ = l1.Regularize(gVF, cVF);
+            }));
+            var matD = new Matrix<double>(256, 256);
+            wD.AsSpan().CopyTo(matD.AsWritableSpan());
+            var l1D = new L1Regularization<double, Matrix<double>, Tensor<double>>(
+                new RegularizationOptions { Type = RegularizationType.L1, Strength = 0.05, L1Ratio = 1.0 });
+            Report("L1Reg.RegularizeMatrix_256x256_double_x10", Measure(() =>
+            {
+                for (int i = 0; i < 10; i++) _ = l1D.Regularize(matD);
+            }));
+        }
+        finally
+        {
+            AiDotNetEngine.Current = previous;
+        }
+    }
+}

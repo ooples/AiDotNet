@@ -1,7 +1,13 @@
+using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.LinearAlgebra;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 
 namespace AiDotNet.Deployment.Optimization.Quantization.Formats;
 
@@ -154,6 +160,16 @@ public class MXFP4Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
         int n = parameters.Length;
         int numBlocks = (n + _blockSize - 1) / _blockSize;
 
+        if (n > 0
+            && AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            ComputeBlockScalesDirectCpu(parameters.AsSpan(), _blockSize);
+            return;
+        }
+
         for (int b = 0; b < numBlocks; b++)
         {
             int start = b * _blockSize;
@@ -181,9 +197,21 @@ public class MXFP4Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
     /// <param name="blockSize">Block size for microscaling (defaults to constructor value if 0)</param>
     private Vector<T> QuantizeWithMXFP4(Vector<T> parameters, int blockSize = 0)
     {
-        var sourceValues = ConversionsHelper.ToDoubles<T>(parameters.AsSpan());
         int effectiveBlockSize = blockSize > 0 ? blockSize : _blockSize;
         int n = parameters.Length;
+
+        if (n > 0
+            && AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            var result = new T[n];
+            QuantizeWithMXFP4DirectCpu(parameters.AsSpan(), result, effectiveBlockSize);
+            return new Vector<T>(result);
+        }
+
+        var sourceValues = ConversionsHelper.ToDoubles<T>(parameters.AsSpan());
         var resultValues = new double[n];
         int numBlocks = (n + effectiveBlockSize - 1) / effectiveBlockSize;
 
@@ -297,5 +325,123 @@ public class MXFP4Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
 
         double value = MXFP4Positive[index];
         return isNegative ? -value : value;
+    }
+
+    private void ComputeBlockScalesDirectCpu(ReadOnlySpan<T> srcSpan, int blockSize)
+    {
+        int n = srcSpan.Length;
+        int numBlocks = (n + blockSize - 1) / blockSize;
+        bool isDouble = typeof(T) == typeof(double);
+        const double invMaxMxfp4 = 1.0 / 6.0;
+
+        for (int b = 0; b < numBlocks; b++)
+        {
+            int start = b * blockSize;
+            int end = Math.Min(start + blockSize, n);
+            double maxAbs = 0.0;
+            if (isDouble)
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(srcSpan));
+                for (int i = start; i < end; i++)
+                {
+                    double a = Math.Abs(Unsafe.Add(ref src, i));
+                    if (a > maxAbs) maxAbs = a;
+                }
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(srcSpan));
+                for (int i = start; i < end; i++)
+                {
+                    double a = Math.Abs((double)Unsafe.Add(ref src, i));
+                    if (a > maxAbs) maxAbs = a;
+                }
+            }
+
+            _scaleFactors[$"block_{b}"] = maxAbs > 0.0 ? maxAbs * invMaxMxfp4 : 1.0;
+        }
+    }
+
+    private void QuantizeWithMXFP4DirectCpu(ReadOnlySpan<T> srcSpan, T[] dstArr, int effectiveBlockSize)
+    {
+        int n = srcSpan.Length;
+        int numBlocks = (n + effectiveBlockSize - 1) / effectiveBlockSize;
+        bool isDouble = typeof(T) == typeof(double);
+
+        for (int b = 0; b < numBlocks; b++)
+        {
+            int start = b * effectiveBlockSize;
+            int end = Math.Min(start + effectiveBlockSize, n);
+            double scale;
+            string blockKey = $"block_{b}";
+            if (_scaleFactors.TryGetValue(blockKey, out var calibratedScale))
+            {
+                scale = calibratedScale;
+            }
+            else
+            {
+                double maxAbs = 0.0;
+                if (isDouble)
+                {
+                    ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(srcSpan));
+                    for (int i = start; i < end; i++)
+                    {
+                        double a = Math.Abs(Unsafe.Add(ref src, i));
+                        if (a > maxAbs) maxAbs = a;
+                    }
+                }
+                else
+                {
+                    ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(srcSpan));
+                    for (int i = start; i < end; i++)
+                    {
+                        double a = Math.Abs((double)Unsafe.Add(ref src, i));
+                        if (a > maxAbs) maxAbs = a;
+                    }
+                }
+
+                scale = maxAbs > 0.0 ? maxAbs / 6.0 : 1.0;
+                _scaleFactors[blockKey] = scale;
+            }
+
+            if (isDouble)
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(srcSpan));
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstArr.AsSpan()));
+                for (int i = start; i < end; i++)
+                {
+                    Unsafe.Add(ref dst, i) = FindNearestMXFP4Fast(Unsafe.Add(ref src, i) / scale) * scale;
+                }
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(srcSpan));
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstArr.AsSpan()));
+                for (int i = start; i < end; i++)
+                {
+                    Unsafe.Add(ref dst, i) = (float)(FindNearestMXFP4Fast(Unsafe.Add(ref src, i) / scale) * scale);
+                }
+            }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static double FindNearestMXFP4Fast(double value)
+    {
+        bool isNegative = value < 0.0;
+        double a = isNegative ? -value : value;
+        double best;
+        if (a <= 1.75)
+        {
+            if (a <= 0.75) best = a <= 0.25 ? 0.0 : 0.5;
+            else best = a <= 1.25 ? 1.0 : 1.5;
+        }
+        else
+        {
+            if (a <= 3.5) best = a <= 2.5 ? 2.0 : 3.0;
+            else best = a <= 5.0 ? 4.0 : 6.0;
+        }
+
+        return isNegative ? -best : best;
     }
 }

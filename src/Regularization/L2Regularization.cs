@@ -1,5 +1,12 @@
-﻿using AiDotNet.Attributes;
+﻿using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
+using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.Regularization;
 
@@ -96,6 +103,20 @@ public class L2Regularization<T, TInput, TOutput> : RegularizationBase<T, TInput
         }
         else if (gradient is Tensor<T> gradientTensor && coefficients is Tensor<T> coefficientTensor)
         {
+            if (CanUseDirectCpu()
+                && gradientTensor is not SparseTensor<T>
+                && coefficientTensor is not SparseTensor<T>
+                && gradientTensor.IsContiguous
+                && coefficientTensor.IsContiguous
+                && !gradientTensor.HasPendingGpuData
+                && !coefficientTensor.HasPendingGpuData
+                && gradientTensor.Length == coefficientTensor.Length)
+            {
+                var pooled = TensorAllocator.Rent<T>(gradientTensor._shape);
+                AddScaledDirectCpu(gradientTensor.AsSpan(), coefficientTensor.AsSpan(), pooled.AsWritableSpan(), Options.Strength);
+                return (TOutput)(object)pooled;
+            }
+
             // Convert tensors to vectors for calculation
             var gradientFlattenedVector = gradientTensor.ToVector();
             var coefficientFlattenedVector = coefficientTensor.ToVector();
@@ -140,6 +161,15 @@ public class L2Regularization<T, TInput, TOutput> : RegularizationBase<T, TInput
             return new Matrix<T>(data.Rows, data.Columns);
         }
 
+        if (CanUseDirectCpu())
+        {
+            var result = new Matrix<T>(data.Rows, data.Columns);
+            double factor = 1.0 - Options.Strength;
+            if (factor < 0.0) factor = 0.0;
+            ScaleDirectCpu(data.AsSpan(), result.AsWritableSpan(), factor);
+            return result;
+        }
+
         // Through the tensor op, not MatrixMultiplyScalar: a GPU engine runs the matrix op through its float32
         // scale kernel whatever T is, which cost a double normal-equation matrix half its digits (and overflowed
         // entries above float.MaxValue). The tensor op keeps T's precision on every engine.
@@ -169,5 +199,75 @@ public class L2Regularization<T, TInput, TOutput> : RegularizationBase<T, TInput
         }
 
         return Engine.Multiply(data, shrinkageFactor);
+    }
+
+    private bool CanUseDirectCpu()
+    {
+        return Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
+    }
+
+    private static void AddScaledDirectCpu(ReadOnlySpan<T> gradSpan, ReadOnlySpan<T> coefSpan, Span<T> dstSpan, double strength)
+    {
+        int len = gradSpan.Length;
+        if (len == 0) return;
+
+        if (typeof(T) == typeof(double))
+        {
+            ref double g = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(gradSpan));
+            ref double c = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(coefSpan));
+            ref double d = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstSpan));
+            int i = 0;
+            int limit = len - 3;
+            for (; i < limit; i += 4)
+            {
+                Unsafe.Add(ref d, i) = Unsafe.Add(ref g, i) + Unsafe.Add(ref c, i) * strength;
+                Unsafe.Add(ref d, i + 1) = Unsafe.Add(ref g, i + 1) + Unsafe.Add(ref c, i + 1) * strength;
+                Unsafe.Add(ref d, i + 2) = Unsafe.Add(ref g, i + 2) + Unsafe.Add(ref c, i + 2) * strength;
+                Unsafe.Add(ref d, i + 3) = Unsafe.Add(ref g, i + 3) + Unsafe.Add(ref c, i + 3) * strength;
+            }
+
+            for (; i < len; i++) Unsafe.Add(ref d, i) = Unsafe.Add(ref g, i) + Unsafe.Add(ref c, i) * strength;
+        }
+        else
+        {
+            float s = (float)strength;
+            ref float g = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(gradSpan));
+            ref float c = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(coefSpan));
+            ref float d = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstSpan));
+            int i = 0;
+            int limit = len - 3;
+            for (; i < limit; i += 4)
+            {
+                Unsafe.Add(ref d, i) = Unsafe.Add(ref g, i) + Unsafe.Add(ref c, i) * s;
+                Unsafe.Add(ref d, i + 1) = Unsafe.Add(ref g, i + 1) + Unsafe.Add(ref c, i + 1) * s;
+                Unsafe.Add(ref d, i + 2) = Unsafe.Add(ref g, i + 2) + Unsafe.Add(ref c, i + 2) * s;
+                Unsafe.Add(ref d, i + 3) = Unsafe.Add(ref g, i + 3) + Unsafe.Add(ref c, i + 3) * s;
+            }
+
+            for (; i < len; i++) Unsafe.Add(ref d, i) = Unsafe.Add(ref g, i) + Unsafe.Add(ref c, i) * s;
+        }
+    }
+
+    private static void ScaleDirectCpu(ReadOnlySpan<T> srcSpan, Span<T> dstSpan, double factor)
+    {
+        int len = srcSpan.Length;
+        if (len == 0) return;
+
+        if (typeof(T) == typeof(double))
+        {
+            ref double s = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(srcSpan));
+            ref double d = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstSpan));
+            for (int i = 0; i < len; i++) Unsafe.Add(ref d, i) = Unsafe.Add(ref s, i) * factor;
+        }
+        else
+        {
+            float f = (float)factor;
+            ref float s = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(srcSpan));
+            ref float d = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstSpan));
+            for (int i = 0; i < len; i++) Unsafe.Add(ref d, i) = Unsafe.Add(ref s, i) * f;
+        }
     }
 }
