@@ -13,7 +13,9 @@ output bias 2.0 and class-branch output bias -4.0 (plus the hash term), like Det
 predictions overlap the objects and every task-aligned ranking is free of ties; the generator checks that.
 
 Set up the environment as tools/reference-data/README.md ("Segmentation references") describes, then run:
-python tools/reference-data/yolo_seg_reference.py
+python tools/reference-data/yolo_seg_reference.py [--write]
+
+With no argument it compares the result with the committed fixture and exits with code 1 on a mismatch; --write rewrites the fixture instead.
 """
 import json
 import math
@@ -227,6 +229,7 @@ def loss_reference(yaml, gain):
 
 
 def main():
+    args = _fixture.parse_args(__doc__)
     torch.set_grad_enabled(False)
     data = {"generator": "tools/reference-data/yolo_seg_reference.py", "ultralytics": ultralytics.__version__,
             "torch": torch.__version__, "num_classes": NC, "size": SIZE,
@@ -258,7 +261,8 @@ def main():
                 "masks": [[int(v) for v in index.reshape(-1)] for _, _, index in images],
                 "mask_size": MASK,
             }
-    _fixture.write_json(OUT, data)
+    _fixture.write_or_verify(OUT, data, args.write, relative_tolerance=1e-12,
+                             versions=("generator", "torch", "ultralytics"))
 
 
 if __name__ == "__main__":

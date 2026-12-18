@@ -197,8 +197,8 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
 
             for (int l = 0; l < _options.NumLayers; l++)
             {
-                Layers.Add(new FullyConnectedLayer<T>(_options.FeedForwardDimension, relu));
-                Layers.Add(new FullyConnectedLayer<T>(d, identity));
+                Layers.Add(new FullyConnectedLayer<T>(d, _options.FeedForwardDimension, relu));
+                Layers.Add(new FullyConnectedLayer<T>(_options.FeedForwardDimension, d, identity));
             }
             _usingCustomLayers = false;
         }
@@ -223,10 +223,10 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
 
         for (int l = 0; l < _options.NumLayers; l++)
         {
-            _attentionQueryLayers.Add(new FullyConnectedLayer<T>(d, identity));
-            _attentionKeyLayers.Add(new FullyConnectedLayer<T>(d, identity));
-            _attentionValueLayers.Add(new FullyConnectedLayer<T>(d, identity));
-            _attentionOutputLayers.Add(new FullyConnectedLayer<T>(d, identity));
+            _attentionQueryLayers.Add(new FullyConnectedLayer<T>(d, d, identity));
+            _attentionKeyLayers.Add(new FullyConnectedLayer<T>(d, d, identity));
+            _attentionValueLayers.Add(new FullyConnectedLayer<T>(d, d, identity));
+            _attentionOutputLayers.Add(new FullyConnectedLayer<T>(d, d, identity));
 
             // FFN layers reference the Layers list for user-overridable layers
             if (!_usingCustomLayers && Layers.Count >= (l + 1) * 2)
@@ -236,8 +236,8 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
             }
             else
             {
-                _ffnLayer1s.Add(new FullyConnectedLayer<T>(_options.FeedForwardDimension, relu));
-                _ffnLayer2s.Add(new FullyConnectedLayer<T>(d, identity));
+                _ffnLayer1s.Add(new FullyConnectedLayer<T>(d, _options.FeedForwardDimension, relu));
+                _ffnLayer2s.Add(new FullyConnectedLayer<T>(_options.FeedForwardDimension, d, identity));
             }
 
             _ffnDropouts.Add(new DropoutLayer<T>(_options.DropoutRate));
@@ -254,7 +254,7 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
 
         for (int col = 0; col < _seqLength; col++)
         {
-            _outputHeads.Add(new FullyConnectedLayer<T>(_vocabSizes[col], identity));
+            _outputHeads.Add(new FullyConnectedLayer<T>(_embDim, _vocabSizes[col], identity));
         }
     }
 
@@ -326,8 +326,8 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
         var relu = new ReLUActivation<T>() as IActivationFunction<T>;
         for (int l = 0; l < _options.NumLayers; l++)
         {
-            Layers.Add(new FullyConnectedLayer<T>(_options.FeedForwardDimension, relu));
-            Layers.Add(new FullyConnectedLayer<T>(_embDim, identity));
+            Layers.Add(new FullyConnectedLayer<T>(_embDim, _options.FeedForwardDimension, relu));
+            Layers.Add(new FullyConnectedLayer<T>(_options.FeedForwardDimension, _embDim, identity));
         }
     }
 
@@ -643,7 +643,7 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
     }
 
     /// <summary>
-    /// The [n, length] global input ids of rows start..start+n-1: BOS at position 0 and, at position p, the token of
+    /// The flat [n * length] global input ids (row r * length + p) of rows start..start+n-1: BOS at position 0 and, at position p, the token of
     /// column p - 1. Position c therefore carries only the columns before c.
     /// </summary>
     private Tensor<int> InputIds(int[] tokens, int start, int n, int length)
@@ -658,7 +658,7 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
             }
         }
 
-        return new Tensor<int>(ids, new[] { n, length });
+        return new Tensor<int>(ids, new[] { n * length });
     }
 
     #endregion
@@ -668,7 +668,7 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
     private int NumHeads => _options.NumHeads > 0 && _embDim % _options.NumHeads == 0 ? _options.NumHeads : 1;
 
     /// <summary>
-    /// The causal transformer over [n, length] input ids: learned token + position embeddings, then per block
+    /// The causal transformer over flat [n * length] input ids (row r * length + p): learned token + position embeddings, then per block
     /// x += Attn(x) and x += Dropout(FFN(x)). Returns the [n * length, d] states, row r * length + p for position p.
     /// </summary>
     private Tensor<T> HiddenStates(Tensor<int> ids, int n, int length)
@@ -679,7 +679,7 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
 
         // Row gathers from the embedding tables (tape-tracked: the gradient scatters back into the looked-up rows).
         var tokenRows = Engine.TensorEmbeddingLookup<T, int>(
-            tokenEmbedding.GetMaterializedEmbeddingTable(), ids.Reshape(new[] { n * length }));
+            tokenEmbedding.GetMaterializedEmbeddingTable(), ids);
         var positionRows = Engine.TensorEmbeddingLookup<T, int>(
             positionEmbedding.GetMaterializedEmbeddingTable(),
             new Tensor<int>(Enumerable.Range(0, length).ToArray(), new[] { length }));

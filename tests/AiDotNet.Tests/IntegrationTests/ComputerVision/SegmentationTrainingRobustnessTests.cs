@@ -1068,7 +1068,7 @@ public class SegmentationTrainingRobustnessTests : IDisposable
     [Fact(Timeout = 120000)]
     public async Task FastSAM_MultiStepTrain_DoesNotThrow()
     {
-        using var model = new FastSAM<float>(Arch(), options: new FastSAMOptions { NumClasses = 1 });
+        using var model = new FastSAM<float>(Arch(), options: new FastSAMOptions { ModelSize = FastSAMModelSize.S });
         var input = Rand(42, 1, 3, 32, 32);
         var predicted = model.Predict(input);
 

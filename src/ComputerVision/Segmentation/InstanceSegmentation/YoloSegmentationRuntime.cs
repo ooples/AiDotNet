@@ -88,8 +88,9 @@ internal sealed class YoloSegmentationRuntime<T> : ILayerAliasOwner<T>
     /// Ultralytics' segmentation prediction for one image: the boxes that pass <paramref name="confidence"/>, reduced
     /// by class-aware NMS at <paramref name="iou"/> (or, for the end-to-end YOLO26 head, by its top-k), each with the
     /// mask <c>sigmoid(coefficients · prototypes) &gt; 0.5</c> upsampled bilinearly to the image and cropped to the box.
+    /// A detection whose mask is empty is dropped, as <c>SegmentationPredictor.construct_result</c> drops it.
     /// </summary>
-    [AiDotNet.Attributes.ScalarKernel("One score conversion per kept detection candidate (at most the NMS candidate cap), not per tensor element; the head's tensors are read through spans.")]
+    [AiDotNet.Attributes.ScalarKernel("One score conversion per kept detection candidate (at most the NMS candidate cap), not per tensor element; the head's tensors are read as whole arrays.")]
     internal InstanceSegmentationResult<T> DetectInstances(Tensor<T> image, int maxInstances, double confidence, double iou)
     {
         var sw = System.Diagnostics.Stopwatch.StartNew();
@@ -100,15 +101,15 @@ internal sealed class YoloSegmentationRuntime<T> : ILayerAliasOwner<T>
         var (predictions, prototypes) = Run(image);
         // The network ran on the image padded at the bottom and right to multiples of 32; a box wholly in that
         // padding shows nothing of the image and is dropped before it can take a result slot.
-        bool Visible(float[] values, int anchors, int a)
+        bool Visible(double[] values, int anchors, int a)
         {
             var (left, top, right, bottom) = Corners(values, anchors, a);
             return right > 0 && bottom > 0 && left < width && top < height && right > left && bottom > top;
         }
 
         int channels = predictions.Shape[1], anchors = predictions.Shape[2], masks = channels - 4 - NumClasses;
-        var p = ToFloats(predictions);
-        var candidates = new List<(int Anchor, int Class, float Score)>();
+        var p = ToDoubles(predictions);
+        var candidates = new List<(int Anchor, int Class, double Score)>();
         if (Network.CornerBoxes)
         {
             // Detect.get_topk_index: the max_det anchors with the highest class score, then the max_det best
@@ -129,7 +130,7 @@ internal sealed class YoloSegmentationRuntime<T> : ILayerAliasOwner<T>
                 int bestClass = 0;
                 for (int c = 1; c < NumClasses; c++)
                     if (p[(4 + c) * anchors + a] > p[(4 + bestClass) * anchors + a]) bestClass = c;
-                float score = p[(4 + bestClass) * anchors + a];
+                double score = p[(4 + bestClass) * anchors + a];
                 if (score > confidence && Visible(p, anchors, a)) candidates.Add((a, bestClass, score));
             }
             candidates = candidates.OrderByDescending(t => t.Score).Take(MaxNmsCandidates).ToList();
@@ -147,18 +148,20 @@ internal sealed class YoloSegmentationRuntime<T> : ILayerAliasOwner<T>
             kept = detections.Where(d => survivors.Contains(d.Detection)).Take(maxInstances).ToList();
         }
 
-        var protos = ToFloats(prototypes);
+        var protos = ToDoubles(prototypes);
         int ph = prototypes.Shape[2], pw = prototypes.Shape[3];
         // The prototypes cover the padded image; the masks are read at the original pixels.
         int paddedHeight = height + (32 - height % 32) % 32, paddedWidth = width + (32 - width % 32) % 32;
         var instances = new List<InstanceMask<T>>(kept.Count);
         foreach (var (anchor, detection) in kept)
         {
-            var coefficients = new float[masks];
+            var coefficients = new double[masks];
             for (int k = 0; k < masks; k++) coefficients[k] = p[(4 + NumClasses + k) * anchors + anchor];
             // ops.scale_boxes clips every box to the image.
             var box = Clip(detection.Box, height, width);
-            var mask = AssembleMask(coefficients, protos, ph, pw, height, width, paddedHeight, paddedWidth, box);
+            box.ClassIndex = detection.ClassId;
+            var mask = AssembleMask(coefficients, protos, ph, pw, height, width, paddedHeight, paddedWidth, box, out bool any);
+            if (!any) continue;
             instances.Add(new InstanceMask<T>(box, mask, detection.ClassId, detection.Confidence));
         }
         sw.Stop();
@@ -171,14 +174,10 @@ internal sealed class YoloSegmentationRuntime<T> : ILayerAliasOwner<T>
         };
     }
 
-    private static float[] ToFloats(Tensor<T> tensor)
-    {
-        var values = new float[tensor.Length];
-        NumOps.ToFloatSpan(tensor.AsSpan(), values);
-        return values;
-    }
+    // The head's outputs at full precision, so thresholds, NMS and mask signs see the values the network computed.
+    private static double[] ToDoubles(Tensor<T> tensor) => tensor.Contiguous().Cast<double>().ToArray();
 
-    private BoundingBox<T> Box(float[] p, int anchors, int a)
+    private BoundingBox<T> Box(double[] p, int anchors, int a)
     {
         var (x1, y1, x2, y2) = Corners(p, anchors, a);
         return new BoundingBox<T>(NumOps.FromDouble(x1), NumOps.FromDouble(y1), NumOps.FromDouble(x2), NumOps.FromDouble(y2),
@@ -186,7 +185,7 @@ internal sealed class YoloSegmentationRuntime<T> : ILayerAliasOwner<T>
     }
 
     // The anchor's box as (x1, y1, x2, y2): the end-to-end head emits corners, the others centre and size.
-    private (double X1, double Y1, double X2, double Y2) Corners(float[] p, int anchors, int a)
+    private (double X1, double Y1, double X2, double Y2) Corners(double[] p, int anchors, int a)
     {
         double b0 = p[a], b1 = p[anchors + a], b2 = p[2 * anchors + a], b3 = p[3 * anchors + a];
         return Network.CornerBoxes ? (b0, b1, b2, b3) : (b0 - b2 / 2, b1 - b3 / 2, b0 + b2 / 2, b1 + b3 / 2);
@@ -246,7 +245,8 @@ internal sealed class YoloSegmentationRuntime<T> : ILayerAliasOwner<T>
             var best = instances[0];
             kept.Add(best);
             instances.RemoveAt(0);
-            instances = instances.Where(inst => best.ComputeMaskIoU(inst, NumOps) < nms).ToList();
+            // Suppressed only above the threshold, as the native path's NMS: at 0, disjoint masks are all kept.
+            instances = instances.Where(inst => best.ComputeMaskIoU(inst, NumOps) <= nms).ToList();
         }
         sw.Stop();
         return new InstanceSegmentationResult<T>
@@ -260,10 +260,11 @@ internal sealed class YoloSegmentationRuntime<T> : ILayerAliasOwner<T>
 
     // ops.process_mask(upsample=True): the prototype mix, bilinearly resized to the padded image the network saw
     // (half-pixel centres, as F.interpolate with align_corners=False), read at the original pixels, positive values
-    // kept, then cropped to the box.
-    private static Tensor<T> AssembleMask(float[] coefficients, float[] protos, int ph, int pw, int height, int width,
-        int paddedHeight, int paddedWidth, BoundingBox<T> box)
+    // kept, then cropped to the box. any reports whether a pixel was kept.
+    private static Tensor<T> AssembleMask(double[] coefficients, double[] protos, int ph, int pw, int height, int width,
+        int paddedHeight, int paddedWidth, BoundingBox<T> box, out bool any)
     {
+        any = false;
         int cells = ph * pw;
         var logits = new double[cells];
         for (int k = 0; k < coefficients.Length; k++)
@@ -289,7 +290,11 @@ internal sealed class YoloSegmentationRuntime<T> : ILayerAliasOwner<T>
                 double fx = sx - x0;
                 double v = (1 - fy) * ((1 - fx) * logits[y0 * pw + x0] + fx * logits[y0 * pw + xb])
                     + fy * ((1 - fx) * logits[yb * pw + x0] + fx * logits[yb * pw + xb]);
-                values[y * width + x] = v > 0 ? 1f : 0f;
+                if (v > 0)
+                {
+                    values[y * width + x] = 1f;
+                    any = true;
+                }
             }
         }
         var typed = new T[values.Length];
