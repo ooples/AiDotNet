@@ -390,6 +390,8 @@ public partial class Kairos<T> : TimeSeriesFoundationModelBase<T>
         foreach (var layer in Layers)
             current = layer.Forward(current);
 
+        // RevIN is reversible (Kim et al. 2022): the forecast goes back onto the window's own scale.
+        current = DenormalizeInstance(current);
         if (addedBatchDim && current.Rank == 2 && current.Shape[0] == 1)
             current = Engine.Reshape(current, new[] { current.Shape[1] });
         return current;
@@ -401,7 +403,7 @@ public partial class Kairos<T> : TimeSeriesFoundationModelBase<T>
         addedBatchDim = current.Rank == 1;
         if (addedBatchDim)
             current = Engine.Reshape(current, new[] { 1, current.Length });
-        return DenormalizeInstance(current);
+        return current;
     }
 
     /// <inheritdoc />
