@@ -42,8 +42,9 @@ namespace AiDotNet.ComputerVision.Segmentation.Medical;
 /// the nnU-Net plan for the architecture's input size: a residual encoder (a residual stem, then per stage a strided
 /// residual block with a 1x1 projection and further residual blocks, one per stage in the deeper half), conv biases,
 /// instance norm (eps 1e-5), LeakyReLU(0.01), widths <c>min(32 · 2^s, 512)</c> (320 in 3D); a decoder that upsamples
-/// (nearest, then a 1x1 convolution), concatenates the encoder skip (not at full resolution, as the reference does)
-/// and runs residual blocks, with a segmentation convolution per stage (deep supervision). U-Mamba_Bot runs one Mamba
+/// (nearest, then a 1x1 convolution), concatenates the encoder skip (at every stage in 3D; in 2D not at full
+/// resolution, as the reference's 2D networks do) and runs residual blocks, with a segmentation convolution per
+/// stage (deep supervision). U-Mamba_Bot runs one Mamba
 /// layer (layer norm, then <c>mamba_ssm.Mamba</c> with state 16, convolution 4, expansion 2) over the bottleneck's
 /// positions; U-Mamba_Enc runs one after every other encoder stage, with the channels as tokens where a stage has no
 /// more positions than channels.
