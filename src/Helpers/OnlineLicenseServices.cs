@@ -44,6 +44,9 @@ internal static class OnlineLicenseServices
 
     private static string CrlPath => Path.Combine(CacheDir, "revocations.crl");
 
+    /// <summary>Durable record of token ids (jti) and signing-key ids (kid) a verified revocation list denied.</summary>
+    internal static string RevokedTokensPath => Path.Combine(CacheDir, "revoked-tokens.txt");
+
     // One cache file per key (keyed by a short hash of the key, never the plaintext key) so multiple keys on
     // one machine don't clobber each other's offline tokens.
     private static string TokenPath(string licenseKey) =>
@@ -194,6 +197,88 @@ internal static class OnlineLicenseServices
             // Even scheduling the work is best-effort — a thread-pool/thread failure must not surface.
             System.Diagnostics.Trace.TraceWarning(
                 "OnlineLicenseServices: failed to schedule refresh: " + ex.GetType().Name + ": " + ex.Message);
+        }
+    }
+
+    /// <summary>Minimum spacing between revocation-list-only refreshes (aidn2 tokens on connected hosts).</summary>
+    private static readonly TimeSpan RevocationListRefreshInterval = TimeSpan.FromDays(1);
+    private static long _lastRevocationListAttemptTicks;
+
+    /// <summary>TEST-ONLY: the test host sets this so validations never reach the network in the background.</summary>
+    internal static bool RevocationListRefreshDisabledForTesting { get; set; }
+
+    /// <summary>
+    /// Fetches the signed revocation list in the background, at most once a day, for a host that validates a
+    /// signed aidn2 token locally but is not in offline-only mode. The request is an anonymous GET of
+    /// get-revocations: no license key, token, machine id or other license data is sent. Never blocks the
+    /// caller and never throws; a failure is retried on a later validation, no sooner than the interval.
+    /// </summary>
+    internal static void RefreshRevocationListInBackground(IReadOnlyList<string> validateUrls)
+    {
+        if (RevocationListRefreshDisabledForTesting && LicensingHttp.OverrideClient is null) return;
+        long now = DateTime.UtcNow.Ticks;
+        long last = System.Threading.Interlocked.Read(ref _lastRevocationListAttemptTicks);
+        if (now - last < RevocationListRefreshInterval.Ticks) return;
+        if (System.Threading.Interlocked.CompareExchange(ref _lastRevocationListAttemptTicks, now, last) != last) return;
+        if (!RevocationListIsStale()) return;
+
+        try
+        {
+#if AIDN_LEGACY_TFM
+            var thread = new System.Threading.Thread(() => RefreshRevocationListNow(validateUrls))
+            {
+                IsBackground = true,
+                Name = "aidotnet-license-crl-refresh"
+            };
+            thread.Start();
+#else
+            _ = System.Threading.Tasks.Task.Run(() => RefreshRevocationListNow(validateUrls));
+#endif
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Trace.TraceWarning(
+                "OnlineLicenseServices: failed to schedule the revocation-list refresh: " + ex.GetType().Name + ": " + ex.Message);
+        }
+    }
+
+    /// <summary>TEST-ONLY: resets the in-process revocation-list refresh throttle.</summary>
+    internal static void ResetRevocationListThrottleForTesting() =>
+        System.Threading.Interlocked.Exchange(ref _lastRevocationListAttemptTicks, 0);
+
+    private static bool RevocationListIsStale()
+    {
+        try
+        {
+            lock (FileLock)
+            {
+                return !File.Exists(CrlPath) || DateTime.UtcNow - File.GetLastWriteTimeUtc(CrlPath) >= RevocationListRefreshInterval;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            System.Diagnostics.Trace.TraceWarning("OnlineLicenseServices: cannot read the cached revocation list's age: " + ex.Message);
+            return true;
+        }
+    }
+
+    /// <summary>Fetches, verifies, installs and caches the signed revocation list (anonymous GET). Never throws.</summary>
+    internal static void RefreshRevocationListNow(IReadOnlyList<string> validateUrls)
+    {
+        try
+        {
+            var crlUrls = DeriveFunctionUrls(validateUrls, "get-revocations");
+            if (crlUrls.Count == 0) return;
+            string crl = LicensingHttp.SendWithFallback(crlUrls, url => Send(url, null)).Body;
+            if (crl.Trim().Length > 0 && LicenseRevocationProvider.TryInstallFetched(crl, DateTimeOffset.UtcNow))
+            {
+                WriteAtomic(CrlPath, crl);
+            }
+        }
+        catch (Exception ex) when (!EphemeralSeatRenewal.IsFatal(ex))
+        {
+            System.Diagnostics.Trace.TraceWarning(
+                "OnlineLicenseServices: revocation-list refresh failed: " + ex.GetType().Name + ": " + ex.Message);
         }
     }
 

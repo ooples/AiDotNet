@@ -94,6 +94,14 @@ internal static class AsymmetricLicenseVerifier
     /// grants a license — <see cref="Verify"/> remains the sole path that can return
     /// <see cref="LicenseKeyStatus.Active"/>. Returns false on any malformed input or absent kid.
     /// </summary>
+    /// <summary>
+    /// True when <paramref name="key"/> claims to be an aidn2 token: it starts with <c>aidn2.</c> after trimming,
+    /// whether or not the rest is well formed. Such a key is a self-contained credential and is only ever
+    /// verified locally; a malformed one is rejected locally, never sent to a server.
+    /// </summary>
+    internal static bool LooksLikeToken(string? key) =>
+        key is not null && key.Trim().StartsWith(Prefix + ".", StringComparison.Ordinal);
+
     internal static bool TryGetKid(string? key, out string kid)
     {
         kid = string.Empty;
@@ -146,6 +154,15 @@ internal static class AsymmetricLicenseVerifier
         catch (FormatException)
         {
             return Fail(out claims, out error, "License token encoding is malformed.");
+        }
+
+        // Canonical encoding only: unpadded base64url that re-encodes to exactly the same text. Otherwise the
+        // same signed claims would have many spellings (padding, non-zero trailing bits), so anything keyed by
+        // the token text could be sidestepped by re-spelling it.
+        if (!string.Equals(Base64UrlHelper.Encode(claimsBytes), parts[1], StringComparison.Ordinal) ||
+            !string.Equals(Base64UrlHelper.Encode(signature), parts[2], StringComparison.Ordinal))
+        {
+            return Fail(out claims, out error, "License token encoding is not canonical base64url.");
         }
 
         if (claimsBytes.Length == 0 || signature.Length == 0)
@@ -259,7 +276,7 @@ internal static class AsymmetricLicenseVerifier
 
         // Revocation (CRL deny-list): a specific leaked token (jti) or a compromised signing key (kid)
         // can be killed before exp. Absent/expired/unsigned CRL => not enforced (token exp still bounds).
-        if (LicenseRevocationProvider.IsRevoked(kid, claims.Jti))
+        if (LicenseRevocationProvider.IsRevoked(kid, claims.Jti, claims.Exp))
         {
             return new LicenseValidationResult(
                 LicenseKeyStatus.Revoked,

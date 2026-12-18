@@ -117,17 +117,21 @@ internal sealed class LicenseValidator
             _hasLocalResult = false;
         }
 
-        bool asymmetric = AsymmetricLicenseVerifier.IsAsymmetricKeyFormat(_licenseKey.Key);
-        bool explicitOffline = serverUrl is not null && serverUrl.Trim().Length == 0;
-        // An aidn2 token is a self-contained signed credential: it is verified locally on the default
-        // endpoint, and it is NEVER sent to a server when this build cannot verify its signing key (unknown
-        // kid) — a token this build cannot check is rejected here (fail closed) rather than transmitted. Only
-        // an explicitly configured custom endpoint sees a token whose kid this build does embed.
-        bool offline = asymmetric
-            ? serverUrl is null || explicitOffline || !HasEmbeddedSigningKey(_licenseKey.Key)
-            : explicitOffline;
+        bool asymmetric = AsymmetricLicenseVerifier.LooksLikeToken(_licenseKey.Key);
+        bool explicitOffline = (serverUrl is not null && serverUrl.Trim().Length == 0) || OfflineOnlyRequested();
+        // An aidn2 token is a self-contained signed credential and is ALWAYS verified locally, whatever the
+        // endpoint: it is never sent to a server, so no server answer can override a local verdict (bad
+        // signature, wrong machine, wrong scope, revoked) or clear a recorded revocation, and a token this build
+        // cannot check (unknown kid, malformed, extra whitespace) is rejected here rather than transmitted.
+        // A connected host only fetches the anonymous signed revocation list in the background.
+        bool offline = asymmetric || explicitOffline;
         if (offline)
         {
+            if (asymmetric && !explicitOffline)
+            {
+                OnlineLicenseServices.RefreshRevocationListInBackground(ResolveValidateUrls());
+            }
+
             if (OnlineLicenseServices.HasRecordedRevocation(_licenseKey.Key))
             {
                 _hasLocalResult = false;
@@ -136,7 +140,7 @@ internal sealed class LicenseValidator
             // A signed v2 token's expiry, scope and signed revocation list can change between calls.
             if (!asymmetric && _hasLocalResult) return _cached;
             _hasLocalResult = true;
-            return _cached = IsOfflineVerifiableKeyFormat(_licenseKey.Key)
+            return _cached = asymmetric || IsOfflineVerifiableKeyFormat(_licenseKey.Key)
                 ? ValidateOffline()
                 : new LicenseValidationResult(LicenseKeyStatus.Invalid,
                     message: "Offline-only mode requires a signed aidn2.{claims}.{signature} license token. " +
@@ -164,8 +168,28 @@ internal sealed class LicenseValidator
         return result;
     }
 
-    private static bool HasEmbeddedSigningKey(string key) =>
-        AsymmetricLicenseVerifier.TryGetKid(key, out string kid) && LicensePublicKeyProvider.TryGetPublicKey(kid, out _);
+    /// <summary>
+    /// The environment variable that puts a host in fully offline mode (no network at all, including the
+    /// background revocation-list refresh) without code changes: <c>1</c> or <c>true</c>.
+    /// </summary>
+    internal const string OfflineEnvVarName = "AIDOTNET_LICENSE_OFFLINE";
+
+    private static bool OfflineOnlyRequested()
+    {
+        string? value;
+        try
+        {
+            value = System.Environment.GetEnvironmentVariable(OfflineEnvVarName)?.Trim();
+        }
+        catch (System.Security.SecurityException ex)
+        {
+            System.Diagnostics.Trace.TraceWarning("LicenseValidator: unable to read " + OfflineEnvVarName + ": " + ex.Message);
+            return false;
+        }
+
+        return string.Equals(value, "1", StringComparison.Ordinal)
+            || string.Equals(value, "true", StringComparison.OrdinalIgnoreCase);
+    }
 
     private LicenseValidationResult? TryReuseOnlineSuccess(TimeSpan window)
     {
@@ -209,7 +233,7 @@ internal sealed class LicenseValidator
             if (!OnlineLicenseServices.TryClearRevocation(_licenseKey.Key, observedRevocation))
                 return _cached = _lastOnline = OnlineLicenseServices.RecordedRevocation();
             // A revocation recorded after the clear above (for example by a concurrent validation) wins.
-            if (!OnlineValidationAttestation.RecordUnlessRevoked(_licenseKey.Key))
+            if (!OnlineValidationAttestation.RecordUnlessRevoked(_licenseKey.Key, result.Capabilities))
                 return _cached = _lastOnline = OnlineLicenseServices.RecordedRevocation();
             // The server accepts the key again: a denial an earlier background renewal recorded no longer applies.
             EphemeralSeatRenewal.ClearDenial(_licenseKey);
@@ -280,9 +304,9 @@ internal sealed class LicenseValidator
         // token's kid, then enforce exp. This is the industry-standard, strictly-stronger path — the
         // verifier holds only a public key, so it CANNOT forge a token. Fails closed on any problem
         // (bad signature, unknown kid, no embedded public key, expired).
-        if (AsymmetricLicenseVerifier.IsAsymmetricKeyFormat(_licenseKey.Key))
+        if (AsymmetricLicenseVerifier.LooksLikeToken(_licenseKey.Key))
         {
-            return PersistIfRevoked(AsymmetricLicenseVerifier.Verify(_licenseKey.Key, _utcNow()));
+            return PersistIfRevoked(AsymmetricLicenseVerifier.Verify(_licenseKey.Key.Trim(), _utcNow()));
         }
 
         // Legacy v1 aidn.{id}.{signature} keys were verified with HMAC-SHA256 against the build key embedded
