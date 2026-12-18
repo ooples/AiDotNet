@@ -28936,4 +28936,5 @@ static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultNonStationaryTransformerLaye
 static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultNonStationaryTransformerLayers(int sequenceLength = 96, int predictionHorizon = 24, int numFeatures = 7, int modelDimension = 64, int feedForwardDim = 128, int numEncoderLayers = 2, int numDecoderLayers = 1, int numHeads = 4, int projectionDim = 128, double dropout = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 override AiDotNet.NeuralNetworks.SyntheticData.TVAEGenerator<T>.CopyGeneratedTrainableTensorsTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
 override AiDotNet.NeuralNetworks.SyntheticData.TVAEGenerator<T>.GetExtraTrainableTensors() -> System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.Finance.Forecasting.Transformers.Crossformer<T>.ResolveLazyLayerShapes() -> void
 override AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>.OnRandomSeedAssigned() -> void

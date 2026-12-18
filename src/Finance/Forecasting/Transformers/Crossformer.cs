@@ -421,6 +421,51 @@ public partial class Crossformer<T> : ForecastingModelBase<T>
             _outputProjection = Layers[idx];
     }
 
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The default topology is not a sequential chain: the segment embedding reads segments of <c>SegmentLength</c>
+    /// steps, the attention stages run over regrouped tokens and the head reads the flattened tokens. The inherited
+    /// walk would size the embedding from the architecture's feature width and the head from the token width, so the
+    /// parameters read before the first forecast would not match those the forecast then resizes the layers to. Each
+    /// layer is resolved here from the shape <see cref="ForwardSegments"/> feeds it, without drawing weights.
+    /// </remarks>
+    protected override void ResolveLazyLayerShapes()
+    {
+        if (!_useNativeMode || _positionEmbedding is null || _dseLayer is null)
+        {
+            base.ResolveLazyLayerShapes();
+            return;
+        }
+
+        int segment = Math.Max(1, _segmentLength);
+        int segments = (_sequenceLength + segment - 1) / segment;
+        int tokens = _numFeatures * segments;
+        int width = _modelDimension;
+        ResolveShape(_dseLayer, new[] { 1, tokens, segment });
+        ResolveShape(_positionEmbedding, new[] { 1, tokens, width });
+        if (_preNorm is not null) ResolveShape(_preNorm, new[] { 1, tokens, width });
+        for (int i = 0; i < _crossTimeAttentionLayers.Count; i++)
+        {
+            ResolveShape(_crossTimeAttentionLayers[i], new[] { _numFeatures, segments, width });
+            if (i < _crossDimAttentionLayers.Count)
+                ResolveShape(_crossDimAttentionLayers[i], new[] { segments, _numFeatures, width });
+            if (i < _dropoutLayers.Count)
+                ResolveShape(_dropoutLayers[i], new[] { 1, tokens, width });
+        }
+
+        if (_finalNorm is not null) ResolveShape(_finalNorm, new[] { 1, tokens, width });
+        if (_outputProjection is not null) ResolveShape(_outputProjection, new[] { 1, tokens * width });
+    }
+
+    private static void ResolveShape(ILayer<T> layer, int[] inputShape)
+    {
+        // LayerNorm defers a speculative walk; the width this topology feeds it is authoritative.
+        if (layer is LayerNormalizationLayer<T> norm)
+            norm.ResolveArchitectureFeatureSizeOnly(inputShape[inputShape.Length - 1]);
+        else if (layer is LayerBase<T> resolvable)
+            resolvable.ResolveShapesOnly(inputShape);
+    }
+
     /// <summary>
     /// Validates that custom layers meet Crossformer's architectural requirements.
     /// </summary>

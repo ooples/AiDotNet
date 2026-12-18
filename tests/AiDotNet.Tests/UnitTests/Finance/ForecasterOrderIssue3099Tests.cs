@@ -113,4 +113,27 @@ public class ForecasterOrderIssue3099Tests
         double change = forward.Zip(reversed, (a, b) => Math.Abs(a - b)).Max() / scale;
         Assert.True(change > 1e-6, $"{name}: reversing the window changed the forecast by only {change:E2} (relative).");
     }
+
+    /// <summary>
+    /// Crossformer's parameters read before the first forecast describe the layers the forecast runs: the segment
+    /// embedding reads SegmentLength steps and the head the flattened tokens, so a forecast does not resize them and
+    /// the saved vector restores afterwards.
+    /// </summary>
+    [Fact]
+    public void Crossformer_ParametersReadBeforeTheFirstForecast_RestoreAfterIt()
+    {
+        var model = new Crossformer<double>(Arch(), new CrossformerOptions<double>
+            { SequenceLength = 16, PredictionHorizon = 2, NumFeatures = 1, SegmentLength = 4, ModelDimension = 8, NumHeads = 2, NumLayers = 1, Dropout = 0, Seed = 3 });
+        model.SetTrainingMode(false);
+        var saved = model.GetParameters();
+        long count = model.ParameterCount;
+        Assert.Equal(count, saved.Length);
+
+        var first = model.Predict(Window(S)).ToArray();
+        Assert.Equal(count, model.ParameterCount);
+        Assert.Equal(saved.ToArray(), model.GetParameters().ToArray());
+
+        model.SetParameters(saved);
+        Assert.Equal(first, model.Predict(Window(S)).ToArray());
+    }
 }
