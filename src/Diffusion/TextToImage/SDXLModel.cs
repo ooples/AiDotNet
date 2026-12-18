@@ -410,9 +410,14 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
             inputChannels: SDXL_LATENT_CHANNELS,
             outputChannels: SDXL_LATENT_CHANNELS,
             baseChannels: PredictorSize.BaseChannels ?? 320,
-            channelMultipliers: new[] { 1, 2, 4, 4 },
+            // SDXL base U-Net (sgm configs/inference/sd_xl_base.yaml; diffusers stable-diffusion-xl-base-1.0
+            // unet/config.json): block_out_channels [320, 640, 1280], attention_resolutions [4, 2] (DownBlock2D at
+            // full resolution, CrossAttn blocks below), cross_attention_dim 2048. The SD 1.5 layout
+            // ([1, 2, 4, 4] with [4, 2, 1]) used here before put attention where SDXL has none.
+            // The paper's transformer depth [0, 2, 10] needs the LDM SpatialTransformer (U-Net fidelity PR (b)).
+            channelMultipliers: new[] { 1, 2, 4 },
             numResBlocks: PredictorSize.NumResBlocks ?? 2,
-            attentionResolutions: new[] { 4, 2, 1 },
+            attentionResolutions: new[] { 4, 2 },
             contextDim: _crossAttentionDim,
             seed: seed,
             numHeads: PredictorSize.NumHeads ?? 8);

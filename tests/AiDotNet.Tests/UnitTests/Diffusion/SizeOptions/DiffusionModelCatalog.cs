@@ -115,6 +115,22 @@ internal static class DiffusionModelCatalog
     /// Parameter counts of every model built with default options, recorded from origin/master before the size
     /// settings existed (57f2abe861). Unset size settings must reproduce these exactly.
     /// </summary>
+    /// <remarks>
+    /// A REGRESSION SNAPSHOT, NOT PAPER TOTALS. The U-Net's attention is a simplified self- plus cross-attention pair
+    /// (no SpatialTransformer projections or GEGLU feed-forward, depth 1, two decoder blocks per level where LDM has
+    /// three), so no U-Net model here reaches its paper's count yet; the LDM SpatialTransformer work replaces these
+    /// rows with the diffusers config totals. Rows change only for a cited architecture fix:
+    /// <list type="bullet">
+    /// <item>#3050 read <c>attentionResolutions</c> as LDM downsampling factors and added LDM's output GroupNorm. Every
+    /// U-Net now attends where its declared config says (SD 1.5 family [4, 2, 1] from LDM v1-inference.yaml: +4,429,440
+    /// = 4 attention pairs at 320 channels + GroupNorm(320); SD 1.5 itself -42,776,960, its 1280-channel level-3
+    /// attention moving to level 0; SDXL family [4, 2] from sgm sd_xl_base.yaml: +20,327,040 = 4 pairs at 640 channels,
+    /// context 2048, + GroupNorm(320); DDPM +256 = GroupNorm(128), diffusers google/ddpm-cifar10-32 conv_norm_out).</item>
+    /// <item>SDXL, DALL-E 2 (unCLIP decoder), Kandinsky 2.1, AudioLDM and AudioLDM 2 declared another model's layout and
+    /// now declare their diffusers configs (stable-diffusion-xl-base-1.0, karlo-v1-alpha, kandinsky-2-1,
+    /// audioldm-l-full, audioldm2).</item>
+    /// </list>
+    /// </remarks>
     internal static readonly IReadOnlyDictionary<string, long> PaperParameterCounts = new Dictionary<string, long>(StringComparer.Ordinal)
     {
         ["AiDotNet.AutoML.DiffusionAutoMLModel"] = 120858211L,
