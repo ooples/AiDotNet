@@ -105,15 +105,15 @@ internal sealed class MusicGenCore<T>
     private Tensor<T> Positions(int offset, int length)
     {
         int d = Configuration.ModelDim, half = d / 2;
-        var table = new Tensor<T>(new[] { length, d });
+        var values = new double[length * d];
         for (int p = 0; p < length; p++)
             for (int i = 0; i < half; i++)
             {
                 double phase = (offset + p) / Math.Pow(10000.0, (double)i / (half - 1));
-                table[p, i] = NumOps.FromDouble(Math.Cos(phase));
-                table[p, half + i] = NumOps.FromDouble(Math.Sin(phase));
+                values[p * d + i] = Math.Cos(phase);
+                values[p * d + half + i] = Math.Sin(phase);
             }
-        return table;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), new[] { length, d });
     }
 
     private Tensor<T> Drop(Tensor<T> x, bool training, Random random)
@@ -140,15 +140,16 @@ internal sealed class MusicGenCore<T>
         var scores = _engine.BatchMatMul(q, _engine.TensorPermute(SplitHeads(keys), new[] { 0, 2, 1 }));       // [H, Lq, Lk]
         if (causal && lk > 1)
         {
-            var mask = new Tensor<T>(new[] { 1, lq, lk });
+            var maskValues = new T[lq * lk];
             var blocked = NumOps.FromDouble(-1e9);
             bool any = false;
             for (int i = 0; i < lq; i++)
                 for (int j = queryOffset + i + 1; j < lk; j++)
                 {
-                    mask[0, i, j] = blocked;
+                    maskValues[i * lk + j] = blocked;
                     any = true;
                 }
+            var mask = new Tensor<T>(maskValues, new[] { 1, lq, lk });
             if (any) scores = _engine.TensorAdd(scores, _engine.TensorTile(mask, new[] { heads, 1, 1 }));
         }
         var weights = Drop(_engine.Softmax(scores, axis: 2), training, random);
@@ -198,8 +199,9 @@ internal sealed class MusicGenCore<T>
         Tensor<T>? sum = null;
         for (int q = 0; q < Configuration.Codebooks; q++)
         {
-            var ids = new Tensor<T>(new[] { length });
-            for (int s = 0; s < length; s++) ids[s] = NumOps.FromDouble(sequence[q, from + s]);
+            var idValues = new double[length];
+            for (int s = 0; s < length; s++) idValues[s] = sequence[q, from + s];
+            var ids = new Tensor<T>(ConversionsHelper.FromDoubles<T>(idValues), new[] { length });
             var embedded = Embeddings[q].Forward(ids);                                                         // [L, D]
             sum = sum is null ? embedded : _engine.TensorAdd(sum, embedded);
         }
@@ -248,10 +250,13 @@ internal sealed class MusicGenCore<T>
     public Tensor<T> Loss(int[,] codes, Tensor<T> memory, bool training, Random random, Tensor<T>? added = null)
     {
         var c = Configuration;
+        if (Array.Exists(c.Delays, delay => delay < 0))
+            throw new ArgumentOutOfRangeException(nameof(Configuration), "Codebook delays must be nonnegative.");
         int k = codes.GetLength(0), t = codes.GetLength(1);
         var logits = Logits(MusicGenDelayPattern.TrainingSequence(codes, c.Delays, Special), memory, training, random, added);   // [K, T+1, N]
         var logProbabilities = _engine.TensorLogSoftmax(logits, axis: 2);
-        var weights = new Tensor<T>(logits._shape);
+        int positions = logits.Shape[1], vocabulary = logits.Shape[2];
+        var weightValues = new T[logits.Length];
         for (int q = 0; q < k; q++)
         {
             int valid = 0;
@@ -259,8 +264,9 @@ internal sealed class MusicGenCore<T>
             if (valid == 0) throw new ArgumentException($"{t} frames leave no target for codebook {q} after its {c.Delays[q]}-step delay.");
             var weight = NumOps.FromDouble(-1.0 / ((double)valid * k));
             for (int time = 0; time < t; time++)
-                if (MusicGenDelayPattern.Predicted(time, q, t, c.Delays)) weights[q, time + c.Delays[q], codes[q, time]] = weight;
+                if (MusicGenDelayPattern.Predicted(time, q, t, c.Delays)) weightValues[(q * positions + time + c.Delays[q]) * vocabulary + codes[q, time]] = weight;
         }
+        var weights = new Tensor<T>(weightValues, logits._shape);
         return _engine.ReduceSum(_engine.TensorMultiply(logProbabilities, weights), new[] { 0, 1, 2 }, keepDims: false);
     }
 
@@ -301,15 +307,19 @@ internal sealed class MusicGenCore<T>
             Tensor<T>? uncondLogits = unconditional is null || uncondCache is null
                 ? null
                 : Run(sequence, previous, length, unconditional, uncondCache, false, random, added);
+            var condValues = ConversionsHelper.ToDoubles<T>(condLogits.ToArray());
+            var uncondValues = uncondLogits is null ? null : ConversionsHelper.ToDoubles<T>(uncondLogits.ToArray());
+            int vocabulary = condLogits.Shape[2];
             for (int q = 0; q < k; q++)
             {
                 var logits = new double[c.CodebookSize];
+                int row = (q * condLogits.Shape[1] + length - 1) * vocabulary;
                 for (int v = 0; v < logits.Length; v++)
                 {
-                    double conditional = NumOps.ToDouble(condLogits[q, length - 1, v]);
-                    logits[v] = uncondLogits is null
+                    double conditional = condValues[row + v];
+                    logits[v] = uncondValues is null
                         ? conditional
-                        : NumOps.ToDouble(uncondLogits[q, length - 1, v]) + guidance * (conditional - NumOps.ToDouble(uncondLogits[q, length - 1, v]));
+                        : uncondValues[row + v] + guidance * (conditional - uncondValues[row + v]);
                 }
                 if (sequence[q, offset] == Unknown) sequence[q, offset] = choose(logits);
             }
@@ -342,9 +352,9 @@ internal sealed class MusicGenCore<T>
         }
         void Fill(BiasFreeLinearLayer<T> layer, int inputs, int outputs, Func<double> sample)
         {
-            var values = new Vector<T>(inputs * outputs);
-            for (int i = 0; i < values.Length; i++) values[i] = NumOps.FromDouble(sample());
-            layer.SetParameters(values);
+            var samples = new double[inputs * outputs];
+            for (int i = 0; i < samples.Length; i++) samples[i] = sample();
+            layer.SetParameters(Vector<T>.Wrap(ConversionsHelper.FromDoubles<T>(samples)));
         }
         foreach (var embedding in Embeddings) embedding.Reinitialize(() => TruncatedNormal(1 / Math.Sqrt(c.ModelDim)));
         for (int i = 0; i < Blocks.Count; i++)

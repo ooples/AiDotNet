@@ -43,18 +43,20 @@ internal sealed class PseudoQmf<T>
             double kaiser = BesselI0(beta * Math.Sqrt(Math.Max(0.0, 1 - ratio * ratio))) / i0Beta;
             prototype[i] = sinc * kaiser;
         }
-        _analysis = new Tensor<T>(new[] { bands, 1, 1, n });
-        _synthesis = new Tensor<T>(new[] { 1, bands, 1, n });
+        var analysis = new double[bands * n];
+        var synthesis = new double[bands * n];
         for (int k = 0; k < bands; k++)
         {
             double phase = (k % 2 == 0 ? 1 : -1) * Math.PI / 4;
             for (int i = 0; i < n; i++)
             {
                 double arg = (2.0 * k + 1) * (Math.PI / (2.0 * bands)) * (i - taps / 2.0);
-                _analysis[k, 0, 0, i] = NumOps.FromDouble(2 * prototype[i] * Math.Cos(arg + phase));
-                _synthesis[0, k, 0, i] = NumOps.FromDouble(2 * prototype[i] * Math.Cos(arg - phase));
+                analysis[k * n + i] = 2 * prototype[i] * Math.Cos(arg + phase);
+                synthesis[k * n + i] = 2 * prototype[i] * Math.Cos(arg - phase);
             }
         }
+        _analysis = new Tensor<T>(ConversionsHelper.FromDoubles<T>(analysis), new[] { bands, 1, 1, n });
+        _synthesis = new Tensor<T>(ConversionsHelper.FromDoubles<T>(synthesis), new[] { 1, bands, 1, n });
     }
 
     /// <summary>The number of bands.</summary>
@@ -80,8 +82,9 @@ internal sealed class PseudoQmf<T>
         var padded = _engine.Reshape(VocoderOps.ZeroPad(_engine, x, _taps / 2, _taps / 2), new[] { 1, 1, 1, t + _taps });
         var filtered = _engine.Conv2D(padded, _analysis, new[] { 1, 1 }, new[] { 0, 0 }, new[] { 1, 1 });        // [1, K, 1, t]
         int kept = (t - _bands) / _bands + 1;                                                   // conv1d(·, eye, stride K)
-        var index = new Tensor<int>(new[] { kept });
-        for (int i = 0; i < kept; i++) index[i] = i * _bands;
+        var keptRows = new int[kept];
+        for (int i = 0; i < kept; i++) keptRows[i] = i * _bands;
+        var index = new Tensor<int>(keptRows, new[] { kept });
         var rows = _engine.TensorIndexSelect(_engine.TensorTranspose(_engine.Reshape(filtered, new[] { _bands, t })), index, 0);   // [kept, K]
         return _engine.Reshape(_engine.TensorTranspose(rows), new[] { 1, _bands, kept });
     }
@@ -125,20 +128,24 @@ internal sealed class MultiResolutionStftLoss<T>
         _engine = engine;
         for (int r = 0; r < fftSizes.Length; r++)
         {
+            if (fftSizes[r] < 1) throw new ArgumentOutOfRangeException(nameof(fftSizes));
+            if (hopSizes[r] < 1) throw new ArgumentOutOfRangeException(nameof(hopSizes));
+            if (windowSizes[r] < 1 || windowSizes[r] > fftSizes[r]) throw new ArgumentOutOfRangeException(nameof(windowSizes));
             int fft = fftSizes[r], win = windowSizes[r], bins = fft / 2 + 1, offset = (fft - win) / 2;
-            var cos = new Tensor<T>(new[] { fft, bins });
-            var sin = new Tensor<T>(new[] { fft, bins });
+            var cos = new double[fft * bins];
+            var sin = new double[fft * bins];
             for (int n = 0; n < win; n++)
             {
-                double w = 0.5 - 0.5 * Math.Cos(2 * Math.PI * n / win);
+                double w = PeriodicHann.Coefficient(n, win);
                 for (int k = 0; k < bins; k++)
                 {
                     double a = 2 * Math.PI * (offset + n) * k / fft;
-                    cos[offset + n, k] = NumOps.FromDouble(w * Math.Cos(a));
-                    sin[offset + n, k] = NumOps.FromDouble(-w * Math.Sin(a));
+                    cos[(offset + n) * bins + k] = w * Math.Cos(a);
+                    sin[(offset + n) * bins + k] = -w * Math.Sin(a);
                 }
             }
-            _resolutions.Add((fft, hopSizes[r], cos, sin));
+            _resolutions.Add((fft, hopSizes[r], new Tensor<T>(ConversionsHelper.FromDoubles<T>(cos), new[] { fft, bins }),
+                new Tensor<T>(ConversionsHelper.FromDoubles<T>(sin), new[] { fft, bins })));
         }
     }
 
@@ -146,10 +153,11 @@ internal sealed class MultiResolutionStftLoss<T>
     private Tensor<T> Magnitude(Tensor<T> audio, int fft, int hop, Tensor<T> cos, Tensor<T> sin)
     {
         int length = audio.Length, pad = fft / 2, frames = 1 + length / hop;
-        var index = new Tensor<int>(new[] { frames * fft });
+        var rows = new int[frames * fft];
         for (int f = 0; f < frames; f++)
             for (int n = 0; n < fft; n++)
-                index[f * fft + n] = DifferentiableMel<T>.Reflect(f * hop + n - pad, length);
+                rows[f * fft + n] = DifferentiableMel<T>.Reflect(f * hop + n - pad, length);
+        var index = new Tensor<int>(rows, new[] { rows.Length });
         var framed = _engine.Reshape(_engine.TensorIndexSelect(_engine.Reshape(audio, new[] { length, 1 }), index, 0), new[] { frames, fft });
         var re = _engine.TensorMatMul(framed, cos);
         var im = _engine.TensorMatMul(framed, sin);
@@ -293,6 +301,11 @@ internal sealed class CenteredLogMel<T>
         _constantPadding = constantPadding;
         _exactMagnitude = exactMagnitude;
         if (spectrumPower <= 0) throw new ArgumentOutOfRangeException(nameof(spectrumPower));
+        // The window is centred inside the FFT frame, so it must fit in it; a flat-array write past the frame would
+        // otherwise surface as an IndexOutOfRangeException instead of naming the bad option.
+        if (fftSize < 1) throw new ArgumentOutOfRangeException(nameof(fftSize));
+        if (hopSize < 1) throw new ArgumentOutOfRangeException(nameof(hopSize));
+        if (windowSize < 1 || windowSize > fftSize) throw new ArgumentOutOfRangeException(nameof(windowSize));
         _spectrumPower = spectrumPower;
         _naturalLog = naturalLog;
         _engine = engine;
@@ -301,21 +314,23 @@ internal sealed class CenteredLogMel<T>
         _mels = melChannels;
         _floor = floor;
         int bins = fftSize / 2 + 1, offset = (fftSize - windowSize) / 2;
-        _cos = new Tensor<T>(new[] { fftSize, bins });
-        _sin = new Tensor<T>(new[] { fftSize, bins });
+        var cos = new double[fftSize * bins];
+        var sin = new double[fftSize * bins];
         double energy = 0;
-        for (int n = 0; n < windowSize; n++) energy += Math.Pow(0.5 - 0.5 * Math.Cos(2 * Math.PI * n / windowSize), 2);
+        for (int n = 0; n < windowSize; n++) energy += Math.Pow(PeriodicHann.Coefficient(n, windowSize), 2);
         double scale = normalizedWindow ? 1 / Math.Sqrt(energy) : 1.0;
         for (int n = 0; n < windowSize; n++)
         {
-            double w = scale * (0.5 - 0.5 * Math.Cos(2 * Math.PI * n / windowSize));
+            double w = scale * PeriodicHann.Coefficient(n, windowSize);
             for (int k = 0; k < bins; k++)
             {
                 double a = 2 * Math.PI * (offset + n) * k / fftSize;
-                _cos[offset + n, k] = NumOps.FromDouble(w * Math.Cos(a));
-                _sin[offset + n, k] = NumOps.FromDouble(-w * Math.Sin(a));
+                cos[(offset + n) * bins + k] = w * Math.Cos(a);
+                sin[(offset + n) * bins + k] = -w * Math.Sin(a);
             }
         }
+        _cos = new Tensor<T>(ConversionsHelper.FromDoubles<T>(cos), new[] { fftSize, bins });
+        _sin = new Tensor<T>(ConversionsHelper.FromDoubles<T>(sin), new[] { fftSize, bins });
         if (htkScale)
         {
             _mel = AiDotNet.TextToSpeech.EndToEnd.HaspSpeakerEncoder<T>.HtkMelFilterbank(bins, melChannels, sampleRate, fMin, fMax);
@@ -323,15 +338,22 @@ internal sealed class CenteredLogMel<T>
             {
                 double lowMel = 2595 * Math.Log10(1 + fMin / 700), highMel = 2595 * Math.Log10(1 + fMax / 700);
                 double Hz(int i) => 700 * (Math.Pow(10, (lowMel + i * (highMel - lowMel) / (melChannels + 1)) / 2595) - 1);
-                for (int m = 0; m < melChannels; m++) for (int k = 0; k < bins; k++)
-                    _mel[k, m] = NumOps.Multiply(_mel[k, m], NumOps.FromDouble(2 / (Hz(m + 2) - Hz(m))));
+                var areas = new double[melChannels];
+                for (int m = 0; m < melChannels; m++) areas[m] = 2 / (Hz(m + 2) - Hz(m));
+                // Each filter (column m of the [bins, mels] bank) is scaled by its area factor, element by element in T.
+                var areaRow = ConversionsHelper.FromDoubles<T>(areas);
+                var factors = new T[bins * melChannels];
+                for (int k = 0; k < bins; k++) areaRow.CopyTo(factors, k * melChannels);
+                var melValues = _mel.AsWritableSpan();
+                NumOps.Multiply(melValues, factors, melValues);
             }
             return;
         }
         var basis = new TacotronSpectrogram(sampleRate, fftSize, hopSize, windowSize, melChannels, fMin, fMax).MelBasis;
-        _mel = new Tensor<T>(new[] { bins, melChannels });
+        var bank = new double[bins * melChannels];
         for (int m = 0; m < melChannels; m++)
-            for (int k = 0; k < bins; k++) _mel[k, m] = NumOps.FromDouble(basis[m, k]);
+            for (int k = 0; k < bins; k++) bank[k * melChannels + m] = basis[m, k];
+        _mel = new Tensor<T>(ConversionsHelper.FromDoubles<T>(bank), new[] { bins, melChannels });
     }
 
     /// <summary>The log-mel <c>[1, mel, 1 + samples / hop]</c> of <paramref name="audio"/> <c>[samples]</c>, standardized
@@ -339,10 +361,11 @@ internal sealed class CenteredLogMel<T>
     public Tensor<T> Forward(Tensor<T> audio, double[]? mean = null, double[]? scale = null)
     {
         int length = audio.Length, pad = _fft / 2, frames = 1 + length / _hop;
-        var index = new Tensor<int>(new[] { frames * _fft });
+        var rows = new int[frames * _fft];
         for (int f = 0; f < frames; f++)
             for (int n = 0; n < _fft; n++)
-                index[f * _fft + n] = _constantPadding ? f * _hop + n : DifferentiableMel<T>.Reflect(f * _hop + n - pad, length);
+                rows[f * _fft + n] = _constantPadding ? f * _hop + n : DifferentiableMel<T>.Reflect(f * _hop + n - pad, length);
+        var index = new Tensor<int>(rows, new[] { rows.Length });
         if (_constantPadding) audio = _engine.TensorConcatenate(new[]
             { new Tensor<T>(new[] { pad }), _engine.Reshape(audio, new[] { length }), new Tensor<T>(new[] { pad }) }, 0);
         var framed = _engine.Reshape(_engine.TensorIndexSelect(_engine.Reshape(audio, new[] { audio.Length, 1 }), index, 0), new[] { frames, _fft });
@@ -363,13 +386,15 @@ internal sealed class CenteredLogMel<T>
             : _engine.TensorMultiplyScalar(_engine.TensorLog(floored), NumOps.FromDouble(1.0 / Math.Log(10.0)));       // [frames, mel]
         if (mean is not null && scale is not null)
         {
-            var shift = new Tensor<T>(new[] { 1, _mels });
-            var inverse = new Tensor<T>(new[] { 1, _mels });
+            var shiftValues = new double[_mels];
+            var inverseValues = new double[_mels];
             for (int m = 0; m < _mels; m++)
             {
-                shift[0, m] = NumOps.FromDouble(-mean[m]);
-                inverse[0, m] = NumOps.FromDouble(1.0 / scale[m]);
+                shiftValues[m] = -mean[m];
+                inverseValues[m] = 1.0 / scale[m];
             }
+            var shift = new Tensor<T>(ConversionsHelper.FromDoubles<T>(shiftValues), new[] { 1, _mels });
+            var inverse = new Tensor<T>(ConversionsHelper.FromDoubles<T>(inverseValues), new[] { 1, _mels });
             logMel = _engine.TensorMultiply(_engine.TensorAdd(logMel, _engine.TensorTile(shift, new[] { frames, 1 })),
                 _engine.TensorTile(inverse, new[] { frames, 1 }));
         }
@@ -407,7 +432,7 @@ internal sealed class InverseStft<T>
         _hop = hopSize;
         _windowSize = windowSize;
         var hann = new double[windowSize];
-        for (int n = 0; n < windowSize; n++) hann[n] = 0.5 - 0.5 * Math.Cos(2 * Math.PI * n / windowSize);
+        for (int n = 0; n < windowSize; n++) hann[n] = PeriodicHann.Coefficient(n, windowSize);
         _window = FrameWindow(hann);
         _windowTensor = WindowTensor();
     }
@@ -428,15 +453,14 @@ internal sealed class InverseStft<T>
         return framed;
     }
 
-    private Tensor<T> WindowTensor() => new(new[] { 1, _fft },
-        new Vector<T>(_window.Select(NumOps.FromDouble).ToArray()));
+    private Tensor<T> WindowTensor() => new(new[] { 1, _fft }, Vector<T>.Wrap(ConversionsHelper.FromDoubles<T>(_window)));
 
     // Preserve support for numeric types outside the FFT module's float/double implementations.
     private (Tensor<T> Cos, Tensor<T> Sin) Tables()
     {
         int bins = _fft / 2 + 1;
-        var cos = new Tensor<T>(new[] { bins, _fft });
-        var sin = new Tensor<T>(new[] { bins, _fft });
+        var cos = new double[bins * _fft];
+        var sin = new double[bins * _fft];
         for (int k = 0; k < bins; k++)
         {
             bool realOnly = k == 0 || (_fft % 2 == 0 && k == _fft / 2);
@@ -444,11 +468,12 @@ internal sealed class InverseStft<T>
             for (int n = 0; n < _fft; n++)
             {
                 double a = 2 * Math.PI * k * n / _fft;
-                cos[k, n] = NumOps.FromDouble(weight * Math.Cos(a) * _window[n]);
-                sin[k, n] = NumOps.FromDouble(realOnly ? 0.0 : -weight * Math.Sin(a) * _window[n]);
+                cos[k * _fft + n] = weight * Math.Cos(a) * _window[n];
+                sin[k * _fft + n] = realOnly ? 0.0 : -weight * Math.Sin(a) * _window[n];
             }
         }
-        return (cos, sin);
+        return (new Tensor<T>(ConversionsHelper.FromDoubles<T>(cos), new[] { bins, _fft }),
+            new Tensor<T>(ConversionsHelper.FromDoubles<T>(sin), new[] { bins, _fft }));
     }
 
     /// <summary>The normalized, overlap-added waveform of magnitude and phase [1, bins, frames].</summary>
@@ -473,13 +498,13 @@ internal sealed class InverseStft<T>
             framesTime = _engine.TensorAdd(_engine.TensorMatMul(re, _cos), _engine.TensorMatMul(im, _sin));
         }
         int length = checked((frames - 1) * _hop + _fft);
-        var indices = new Tensor<int>(new[] { checked(frames * _fft) });
+        var positions = new int[checked(frames * _fft)];
         for (int f = 0; f < frames; f++)
-            for (int n = 0; n < _fft; n++) indices[f * _fft + n] = f * _hop + n;
+            for (int n = 0; n < _fft; n++) positions[f * _fft + n] = f * _hop + n;
+        var indices = new Tensor<int>(positions, new[] { positions.Length });
         // Scatter the frame samples directly instead of convolving an N-by-N identity.
         var summed = _engine.TensorIndexAdd(new Tensor<T>(new[] { length }), 0, indices,
             _engine.Reshape(framesTime, new[] { indices.Length }));
-        var envelope = new Tensor<T>(new[] { length });
         var sums = new double[length];
         for (int f = 0; f < frames; f++)
             for (int n = 0; n < _fft; n++) sums[f * _hop + n] += _window[n] * _window[n];
@@ -488,9 +513,21 @@ internal sealed class InverseStft<T>
         {
             if (i >= start && i < start + outLength && sums[i] < 1e-11)
                 throw new InvalidOperationException("The window envelope vanishes inside the signal (NOLA fails for this window and hop).");
-            envelope[i] = NumOps.FromDouble(sums[i] > 1e-11 ? 1.0 / sums[i] : 0.0);
+            sums[i] = sums[i] > 1e-11 ? 1.0 / sums[i] : 0.0;
         }
+        var envelope = new Tensor<T>(ConversionsHelper.FromDoubles<T>(sums), new[] { length });
         var normalized = _engine.TensorMultiply(summed, envelope);
         return _engine.TensorSlice(normalized, new[] { start }, new[] { outLength });
     }
+}
+
+/// <summary>
+/// The periodic Hann window of <c>torch.hann_window</c> and <c>scipy.signal.get_window("hann", n)</c>, including their
+/// one-sample case, which is <c>[1]</c> rather than the formula's <c>[0]</c> (a zero window would leave every frame silent
+/// and the normalised window's scale infinite).
+/// </summary>
+internal static class PeriodicHann
+{
+    public static double Coefficient(int n, int length)
+        => length == 1 ? 1.0 : 0.5 - 0.5 * Math.Cos(2 * Math.PI * n / length);
 }

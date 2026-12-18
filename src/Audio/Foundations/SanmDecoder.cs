@@ -93,7 +93,8 @@ internal sealed class SanmDecoder<T>
             if (lastAttention is not null && index == Blocks.Count - 2)
             {
                 var weights = Weights(_engine, q, _engine.TensorSlice(kv, new[] { 0, 0 }, new[] { m, d }), _heads);
-                for (int i = 0; i < weights.Length; i++) lastAttention[i % m] += NumOps.ToDouble(weights.GetFlat(i));
+                var weightValues = ConversionsHelper.ToDoubles<T>(weights.ToArray());
+                for (int i = 0; i < weightValues.Length; i++) lastAttention[i % m] += weightValues[i];
                 return x;
             }
             x = _engine.TensorAdd(x, b.CrossOutput.Forward(Attend(_engine, q, _engine.TensorSlice(kv, new[] { 0, 0 }, new[] { m, d }),

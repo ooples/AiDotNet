@@ -43,8 +43,6 @@ namespace AiDotNet.Deployment.Optimization.Quantization.Formats;
 /// <typeparam name="TOutput">The output type for the model</typeparam>
 public class MXFP4Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
 {
-    private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-
     private readonly QuantizationConfiguration _config;
     private readonly Dictionary<string, double> _scaleFactors = new();
     private readonly int _blockSize;
@@ -152,6 +150,7 @@ public class MXFP4Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
     /// </summary>
     private void ComputeBlockScales(Vector<T> parameters)
     {
+        var sourceValues = ConversionsHelper.ToDoubles<T>(parameters.AsSpan());
         int n = parameters.Length;
         int numBlocks = (n + _blockSize - 1) / _blockSize;
 
@@ -163,7 +162,7 @@ public class MXFP4Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
             double maxAbs = 0;
             for (int i = start; i < end; i++)
             {
-                maxAbs = Math.Max(maxAbs, Math.Abs(Convert.ToDouble(parameters[i])));
+                maxAbs = Math.Max(maxAbs, Math.Abs(sourceValues[i]));
             }
 
             // Compute shared exponent (scale factor)
@@ -182,9 +181,10 @@ public class MXFP4Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
     /// <param name="blockSize">Block size for microscaling (defaults to constructor value if 0)</param>
     private Vector<T> QuantizeWithMXFP4(Vector<T> parameters, int blockSize = 0)
     {
+        var sourceValues = ConversionsHelper.ToDoubles<T>(parameters.AsSpan());
         int effectiveBlockSize = blockSize > 0 ? blockSize : _blockSize;
         int n = parameters.Length;
-        var result = new T[n];
+        var resultValues = new double[n];
         int numBlocks = (n + effectiveBlockSize - 1) / effectiveBlockSize;
 
         for (int b = 0; b < numBlocks; b++)
@@ -205,7 +205,7 @@ public class MXFP4Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
                 double maxAbs = 0;
                 for (int i = start; i < end; i++)
                 {
-                    maxAbs = Math.Max(maxAbs, Math.Abs(Convert.ToDouble(parameters[i])));
+                    maxAbs = Math.Max(maxAbs, Math.Abs(sourceValues[i]));
                 }
 
                 double maxMXFP4 = 6.0;
@@ -216,7 +216,7 @@ public class MXFP4Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
             // Quantize each value in the block
             for (int i = start; i < end; i++)
             {
-                double value = Convert.ToDouble(parameters[i]);
+                double value = sourceValues[i];
                 double scaled = value / scale;
 
                 // Find nearest MXFP4 value
@@ -224,11 +224,12 @@ public class MXFP4Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
 
                 // Dequantize
                 double dequantized = quantized * scale;
-                result[i] = NumOps.FromDouble(dequantized);
+                resultValues[i] = dequantized;
             }
         }
 
-        return new Vector<T>(result);
+        // One bulk conversion: the same value per element as NumOps.FromDouble.
+        return new Vector<T>(ConversionsHelper.FromDoubles<T>(resultValues));
     }
 
     /// <summary>

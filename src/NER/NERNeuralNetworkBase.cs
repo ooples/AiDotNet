@@ -406,6 +406,9 @@ public abstract partial class NERNeuralNetworkBase<T> : NeuralNetworkBase<T>, IS
             embDim = embeddings.Shape[1];
         }
 
+        // One double image in, one conversion out; each row is scaled by its L2 norm (floored at 1e-12).
+        var values = ConversionsHelper.ToDoubles<T>(embeddings.Data.Span);
+        var scaled = new double[values.Length];
         for (int b = 0; b < batchSize; b++)
         {
             for (int s = 0; s < seqLen; s++)
@@ -417,7 +420,7 @@ public abstract partial class NERNeuralNetworkBase<T> : NeuralNetworkBase<T>, IS
 
                 for (int e = 0; e < embDim; e++)
                 {
-                    double val = NumOps.ToDouble(embeddings.Data.Span[baseIdx + e]);
+                    double val = values[baseIdx + e];
                     norm += val * val;
                 }
 
@@ -426,12 +429,12 @@ public abstract partial class NERNeuralNetworkBase<T> : NeuralNetworkBase<T>, IS
 
                 for (int e = 0; e < embDim; e++)
                 {
-                    double val = NumOps.ToDouble(embeddings.Data.Span[baseIdx + e]);
-                    normalized.Data.Span[baseIdx + e] = NumOps.FromDouble(val / norm);
+                    scaled[baseIdx + e] = values[baseIdx + e] / norm;
                 }
             }
         }
 
+        ConversionsHelper.FromDoubles<T>(scaled, normalized.Data.Span);
         return normalized;
     }
 

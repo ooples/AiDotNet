@@ -239,8 +239,7 @@ public partial class WordCharBiLSTMCRF<T> : SequenceLabelingNERBase<T>
     {
         if (tokens is null) throw new ArgumentNullException(nameof(tokens));
         double[] packed = _encoder.EncodePacked(tokens, _options.MaxSequenceLength);
-        var data = new T[packed.Length];
-        for (int i = 0; i < packed.Length; i++) data[i] = NumOps.FromDouble(packed[i]);
+        var data = ConversionsHelper.FromDoubles<T>(packed);
         return new Tensor<T>(new Vector<T>(data),
             [_options.MaxSequenceLength, 1 + _encoder.MaxWordLength]);
     }
@@ -279,9 +278,10 @@ public partial class WordCharBiLSTMCRF<T> : SequenceLabelingNERBase<T>
 
             int rowBase = id * dim;
             if (rowBase + dim > paramsVec.Length) continue;
+            var row = new double[dim];
             for (int d = 0; d < dim; d++)
-                paramsVec[rowBase + d] = NumOps.FromDouble(
-                    double.Parse(parts[d + 1], CultureInfo.InvariantCulture));
+                row[d] = double.Parse(parts[d + 1], CultureInfo.InvariantCulture);
+            ConversionsHelper.FromDoubles<T>(row, paramsVec.AsWritableSpan().Slice(rowBase, dim));
             matched++;
         }
 
@@ -332,12 +332,7 @@ public partial class WordCharBiLSTMCRF<T> : SequenceLabelingNERBase<T>
         int seqLen = rawIndices.Shape[0];
         if (seqLen == maxLen) return rawIndices;
 
-        var padded = new Tensor<T>([maxLen, width]);
-        int copyLen = Math.Min(seqLen, maxLen);
-        for (int s = 0; s < copyLen; s++)
-            for (int w = 0; w < width; w++)
-                padded[s, w] = rawIndices[s, w];
-        return padded;
+        return NERTensorOps.FitSequence(rawIndices, maxLen, width);
     }
 
     /// <inheritdoc/>

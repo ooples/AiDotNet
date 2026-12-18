@@ -37,8 +37,9 @@ internal sealed partial class DiffWaveUpsampleLayer<T> : LayerBase<T>, IShapeCon
             : AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom();
         // PyTorch's ConvTranspose2d default: U(−1/√fan_in, 1/√fan_in) with fan_in = out_channels · 3 · 2·stride.
         double bound = 1.0 / Math.Sqrt(3.0 * 2 * stride);
-        _kernel = new Tensor<T>(new[] { 1, 1, 3, 2 * stride });
-        for (int i = 0; i < _kernel.Length; i++) _kernel[i] = NumOps.FromDouble((2 * random.NextDouble() - 1) * bound);
+        var draws = new double[3 * 2 * stride];
+        for (int i = 0; i < draws.Length; i++) draws[i] = (2 * random.NextDouble() - 1) * bound;
+        _kernel = new Tensor<T>(ConversionsHelper.FromDoubles<T>(draws), new[] { 1, 1, 3, 2 * stride });
         _bias = new Tensor<T>(new[] { 1 });
         _bias[0] = NumOps.FromDouble((2 * random.NextDouble() - 1) * bound);
         RegisterTrainableParameter(_kernel, PersistentTensorRole.Weights);
@@ -222,9 +223,9 @@ internal sealed class DiffWaveNetwork<T>
         int low = (int)Math.Floor(t), high = (int)Math.Ceiling(t);
         var a = Row(low);
         var b = Row(high);
-        var encoding = new Tensor<T>(new[] { 1, 128, 1 });
-        for (int i = 0; i < 128; i++) encoding[0, i, 0] = NumOps.FromDouble(a[i] + (b[i] - a[i]) * (t - low));
-        return encoding;
+        var values = new double[128];
+        for (int i = 0; i < 128; i++) values[i] = a[i] + (b[i] - a[i]) * (t - low);
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), new[] { 1, 128, 1 });
     }
 
     // Freq-DConv: Haar bands of the hidden signal, concatenated, one dilated convolution, split, inverse Haar.

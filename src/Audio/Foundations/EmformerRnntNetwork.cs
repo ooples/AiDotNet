@@ -177,19 +177,21 @@ internal sealed class EmformerRnntNetwork<T>
     /// <summary>Log-mel features <c>[frames, bins]</c>, each bin normalized over the utterance.</summary>
     public double[,] Features(IReadOnlyList<double> waveform)
     {
-        var samples = new Tensor<T>(new[] { waveform.Count });
-        for (int i = 0; i < waveform.Count; i++) samples[i] = NumOps.FromDouble(waveform[i]);
+        var waveformValues = new double[waveform.Count];
+        for (int i = 0; i < waveformValues.Length; i++) waveformValues[i] = waveform[i];
+        var samples = new Tensor<T>(ConversionsHelper.FromDoubles<T>(waveformValues), new[] { waveform.Count });
         var mel = _mel.Forward(samples);
         int frames = mel.Shape[0], bins = mel.Shape[1];
+        var melValues = ConversionsHelper.ToDoubles<T>(mel.ToArray().AsSpan(0, frames * bins));
         var features = new double[frames, bins];
         for (int b = 0; b < bins; b++)
         {
             double mean = 0, square = 0;
-            for (int t = 0; t < frames; t++) mean += NumOps.ToDouble(mel[t, b]);
+            for (int t = 0; t < frames; t++) mean += melValues[t * bins + b];
             mean /= frames;
-            for (int t = 0; t < frames; t++) { double v = NumOps.ToDouble(mel[t, b]) - mean; square += v * v; }
+            for (int t = 0; t < frames; t++) { double v = melValues[t * bins + b] - mean; square += v * v; }
             double std = Math.Sqrt(square / frames);
-            for (int t = 0; t < frames; t++) features[t, b] = std > 1e-8 ? (NumOps.ToDouble(mel[t, b]) - mean) / std : 0.0;
+            for (int t = 0; t < frames; t++) features[t, b] = std > 1e-8 ? (melValues[t * bins + b] - mean) / std : 0.0;
         }
         return features;
     }
@@ -220,9 +222,9 @@ internal sealed class EmformerRnntNetwork<T>
     public Tensor<T> Encode(double[,] features, bool training)
     {
         int frames = features.GetLength(0), bins = features.GetLength(1);
-        var x = new Tensor<T>(new[] { frames, bins });
-        for (int t = 0; t < frames; t++)
-            for (int b = 0; b < bins; b++) x[t, b] = NumOps.FromDouble(features[t, b]);
+        var flat = new double[frames * bins];
+        Buffer.BlockCopy(features, 0, flat, 0, flat.Length * sizeof(double));
+        var x = new Tensor<T>(ConversionsHelper.FromDoubles<T>(flat), new[] { frames, bins });
         return Encode(x, training);
     }
 
@@ -277,22 +279,21 @@ internal sealed class EmformerRnntNetwork<T>
     private Tensor<T> AttentionMask(int length, int segments, int segment, int rc)
     {
         int rows = segments * rc + length;
-        var mask = new Tensor<T>(new[] { rows, rows });
-        var blocked = NumOps.FromDouble(-1e9);
-        for (int r = 0; r < rows; r++)
-            for (int c = 0; c < rows; c++) mask[r, c] = blocked;
+        var maskValues = new T[rows * rows];
+        maskValues.AsSpan().Fill(NumOps.FromDouble(-1e9));
+        var zero = NumOps.Zero;
         for (int s = 0; s < segments; s++)
         {
             int start = Math.Max(s * segment - _o.LeftContextLength, 0), end = Math.Min((s + 1) * segment, length);
             void Open(int row)
             {
-                for (int c = s * rc; c < (s + 1) * rc; c++) mask[row, c] = NumOps.Zero;
-                for (int c = start; c < end; c++) mask[row, segments * rc + c] = NumOps.Zero;
+                maskValues.AsSpan(row * rows + s * rc, rc).Fill(zero);
+                if (end > start) maskValues.AsSpan(row * rows + segments * rc + start, end - start).Fill(zero);
             }
             for (int i = 0; i < rc; i++) Open(s * rc + i);
             for (int t = s * segment; t < end; t++) Open(segments * rc + t);
         }
-        return mask;
+        return new Tensor<T>(maskValues, new[] { rows, rows });
     }
 
     /// <summary>The prediction network's output <c>[U + 1, EncodingDim]</c> for the label history: the blank, then each label.</summary>
@@ -300,7 +301,9 @@ internal sealed class EmformerRnntNetwork<T>
     {
         int n = labels.Count + 1, s = _o.SymbolEmbeddingDim;
         var history = new Tensor<T>(new[] { 1, n });
-        for (int u = 0; u < labels.Count; u++) history[0, u + 1] = NumOps.FromDouble(labels[u]);
+        var historyValues = new double[labels.Count + 1];
+        for (int u = 0; u < labels.Count; u++) historyValues[u + 1] = labels[u];
+        ConversionsHelper.FromDoubles<T>(historyValues, history.AsWritableSpan());
         var x = PredictorInputNorm.Forward(_engine.Reshape(Embedding.Forward(history), new[] { n, s }));
         foreach (var lstm in Lstms)
         {
@@ -348,9 +351,7 @@ internal sealed class EmformerRnntNetwork<T>
                 var g = Predict(labels);
                 var last = _engine.TensorSlice(g, new[] { labels.Count, 0 }, new[] { 1, _o.EncodingDim });
                 var logProbs = Joint(frame, last);
-                int best = 0;
-                for (int k = 1; k < _o.VocabSize; k++)
-                    if (NumOps.GreaterThan(logProbs[0, 0, k], logProbs[0, 0, best])) best = k;
+                int best = AudioEngineOps.FirstArgMaxSequential(_engine, _engine.TensorSlice(logProbs, new[] { 0, 0, 0 }, new[] { 1, 1, _o.VocabSize }));
                 if (best == 0) break;
                 labels.Add(best);
             }

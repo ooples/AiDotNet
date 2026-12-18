@@ -145,8 +145,7 @@ internal sealed class StreamingConjugateGradient<T> : IStagedClippingStreamingOp
 
         EnsureFlatCapacity(_writeOffset + len);
         _layout.Add((param, _writeOffset, len));
-        for (int i = 0; i < len; i++)
-            _gradFlat[_writeOffset + i] = _ops.ToDouble(grad[i]);
+        ConversionsHelper.ToDoubles<T>(grad.ToArray(), _gradFlat.AsSpan(_writeOffset, len));
         _writeOffset += len;
     }
 
@@ -242,14 +241,31 @@ internal sealed class StreamingConjugateGradient<T> : IStagedClippingStreamingOp
     {
         foreach (var (param, offset, length) in _layout)
         {
+            // Each parameter is converted once, stepped in double and written back in one copy. Elements whose step
+            // or result is not finite keep their exact original value.
+            var original = param.ToArray();
+            var values = ConversionsHelper.ToDoubles<T>(original);
+            var kept = new bool[length];
             for (int i = 0; i < length; i++)
             {
                 double step = _learningRate * dir[offset + i];
-                if (double.IsNaN(step) || double.IsInfinity(step)) continue;
-                double next = _ops.ToDouble(param[i]) + step;
-                if (!double.IsNaN(next) && !double.IsInfinity(next))
-                    param[i] = _ops.FromDouble(next);
+                double next = values[i] + step;
+                if (double.IsNaN(step) || double.IsInfinity(step) || double.IsNaN(next) || double.IsInfinity(next))
+                {
+                    kept[i] = true;
+                    continue;
+                }
+
+                values[i] = next;
             }
+
+            var updated = ConversionsHelper.FromDoubles<T>(values);
+            for (int i = 0; i < length; i++)
+            {
+                if (kept[i]) updated[i] = original[i];
+            }
+
+            param.CopyFromArray(updated);
         }
     }
 

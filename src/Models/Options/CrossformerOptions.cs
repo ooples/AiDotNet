@@ -170,9 +170,14 @@ public class CrossformerOptions<T> : ModelOptions
 
     /// <summary>
     /// Gets or sets the learning rate.
-    /// Default: 0.0001.
+    /// Default: 1e-3, the initial rate of Zhang and Yan 2023 (Sec. 4).
     /// </summary>
-    public double LearningRate { get; set; } = 0.0001;
+    /// <value>The optimizer's initial step size; must be finite and positive. Default is 1e-3.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> How big a step training takes when it adjusts the weights. Too large and training
+    /// can diverge; too small and it learns slowly. The default is the rate the Crossformer paper trained with.</para>
+    /// </remarks>
+    public double LearningRate { get; set; } = 1e-3;
 
     #endregion
 

@@ -182,7 +182,11 @@ public class BootstrapFitDetector<T, TInput, TOutput> : FitDetectorBase<T, TInpu
     {
         var bootstrapResults = PerformBootstrap(evaluationData);
 
-        var r2Differences = bootstrapResults.Select(r => NumOps.Abs(NumOps.Subtract(r.TrainingR2, r.ValidationR2))).ToList();
+        // |R²_train − R²_validation| per bootstrap, as one engine subtract and abs.
+        var training = new Vector<T>(bootstrapResults.Select(r => r.TrainingR2).ToArray());
+        var validation = new Vector<T>(bootstrapResults.Select(r => r.ValidationR2).ToArray());
+        var engine = AiDotNetEngine.Current;
+        var r2Differences = (engine.Abs(engine.Subtract(training, validation))).ToList();
         r2Differences.Sort();
 
         int lowerIndex = (int)Math.Floor((1 - _options.ConfidenceInterval) / 2 * _options.NumberOfBootstraps);

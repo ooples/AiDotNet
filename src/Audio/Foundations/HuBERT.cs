@@ -249,9 +249,9 @@ public partial class HuBERT<T> : AudioNeuralNetworkBase<T>, IAudioFoundationMode
                     nameof(layerWeights));
 
             double sum = 0;
+            ConversionsHelper.ToDoubles<T>(layerWeights, weights);
             for (int li = 0; li < count; li++)
             {
-                weights[li] = NumOps.ToDouble(layerWeights[li]);
                 sum += weights[li];
             }
 
@@ -269,9 +269,10 @@ public partial class HuBERT<T> : AudioNeuralNetworkBase<T>, IAudioFoundationMode
         // min-length loop on shape mismatch (kept identical behaviour for
         // any caller that ships layer outputs of different lengths).
         var result = new Tensor<T>(layerOutputs[0].Shape.ToArray());
+        var weightsT = ConversionsHelper.FromDoubles<T>(weights);
         for (int li = 0; li < count; li++)
         {
-            T wT = NumOps.FromDouble(weights[li]);
+            T wT = weightsT[li];
             if (layerOutputs[li].Length == result.Length
                 && layerOutputs[li]._shape.SequenceEqual(result._shape))
             {
@@ -280,11 +281,18 @@ public partial class HuBERT<T> : AudioNeuralNetworkBase<T>, IAudioFoundationMode
             }
             else
             {
-                for (int i = 0; i < result.Length && i < layerOutputs[li].Length; i++)
-                    result[i] = NumOps.Add(result[i], NumOps.Multiply(layerOutputs[li][i], wT));
+                AddPrefix(result, Engine.TensorMultiplyScalar(layerOutputs[li], wT));
             }
         }
         return result;
+    }
+
+    /// <summary>Adds the first min(result, scaled) elements of <paramref name="scaled"/> into <paramref name="result"/>.</summary>
+    private void AddPrefix(Tensor<T> result, Tensor<T> scaled)
+    {
+        int overlap = Math.Min(result.Length, scaled.Length);
+        var target = result.AsWritableSpan().Slice(0, overlap);
+        NumOps.Add(target, scaled.ToArray().AsSpan(0, overlap), target);
     }
 
     #endregion

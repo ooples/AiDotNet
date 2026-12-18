@@ -221,23 +221,6 @@ public class R2D2Options<T, TInput, TOutput> : ModelOptions, IMetaLearnerOptions
     public bool LearnLambda { get; set; } = true;
 
     /// <summary>
-    /// Gets or sets the feature embedding dimension for ridge regression.
-    /// </summary>
-    /// <value>Default is 0 (uses the feature extractor's output dimension automatically).</value>
-    /// <remarks>
-    /// <para>
-    /// If 0, the ridge regression operates on the raw feature extractor output.
-    /// If positive, an additional linear projection maps features to this dimension before
-    /// ridge regression. This can help when the feature dimension is too large.
-    /// </para>
-    /// <para><b>For Beginners:</b> The size of the feature representation used for classification.
-    /// Set to 0 to automatically match the feature extractor's output. Set to a smaller number
-    /// (e.g., 64) if the feature extractor outputs very high-dimensional features.
-    /// </para>
-    /// </remarks>
-    public int EmbeddingDimension { get; set; } = 0;
-
-    /// <summary>
     /// Gets or sets whether to use Woodbury identity for efficient matrix inversion.
     /// </summary>
     /// <value>Default is true.</value>
@@ -282,8 +265,7 @@ public class R2D2Options<T, TInput, TOutput> : ModelOptions, IMetaLearnerOptions
                MetaBatchSize > 0 &&
                NumMetaIterations > 0 &&
                EvaluationTasks > 0 &&
-               Lambda > 0 &&
-               EmbeddingDimension >= 0;
+               Lambda > 0;
     }
 
     /// <inheritdoc/>
@@ -309,7 +291,6 @@ public class R2D2Options<T, TInput, TOutput> : ModelOptions, IMetaLearnerOptions
             UseFirstOrder = UseFirstOrder,
             Lambda = Lambda,
             LearnLambda = LearnLambda,
-            EmbeddingDimension = EmbeddingDimension,
             UseWoodburyIdentity = UseWoodburyIdentity
         };
     }

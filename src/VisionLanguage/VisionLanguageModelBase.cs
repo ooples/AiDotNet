@@ -343,20 +343,20 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
                 throw new ArgumentOutOfRangeException(nameof(std), "Channel standard deviations must be positive and finite.");
         }
 
-        var result = new Tensor<T>(image._shape);
         int batches = image.Rank == 4 ? image.Shape[0] : 1;
         int spatialSize = image.Length / batches / channels;
+        var values = ConversionsHelper.ToDoubles<T>(image.ToArray());
         for (int batch = 0; batch < batches; batch++)
         {
             for (int c = 0; c < channels; c++)
             {
                 int offset = (batch * channels + c) * spatialSize;
                 for (int i = 0; i < spatialSize; i++)
-                    result[offset + i] = NumOps.FromDouble((NumOps.ToDouble(image[offset + i]) - mean[c]) / std[c]);
+                    values[offset + i] = (values[offset + i] - mean[c]) / std[c];
             }
         }
 
-        return result;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), image._shape);
     }
 
     /// <summary>

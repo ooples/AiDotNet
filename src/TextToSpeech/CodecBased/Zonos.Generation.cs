@@ -50,10 +50,11 @@ public partial class Zonos<T>
         if (tokens is null) throw new ArgumentNullException(nameof(tokens));
         if (tokens.Rank != 2 || tokens.Shape[1] != books) throw new ArgumentException($"Zonos's codes are [frames, {books}].", nameof(tokens));
         var codes = new int[tokens.Shape[0], books];
+        var values = ConversionsHelper.ToDoubles<T>(tokens.ToArray());
         for (int f = 0; f < tokens.Shape[0]; f++)
             for (int k = 0; k < books; k++)
             {
-                codes[f, k] = (int)Math.Round(Ops.ToDouble(tokens[f, k]));
+                codes[f, k] = (int)Math.Round(values[f * books + k]);
                 if (codes[f, k] < 0 || codes[f, k] >= size) throw new ArgumentException($"Codes lie in [0, {size}).", nameof(tokens));
             }
         return codes;
@@ -112,7 +113,7 @@ public partial class Zonos<T>
         if (!HasPaperLayers) return base.Synthesize(text);
         var voice = Voice;
         double[]? speaker = null;
-        if (voice?.SpeakerEmbedding is not null) speaker = voice.SpeakerEmbedding.ToArray().Select(v => Ops.ToDouble(v)).ToArray();
+        if (voice?.SpeakerEmbedding is not null) speaker = ConversionsHelper.ToDoubles<T>(voice.SpeakerEmbedding.ToArray());
         else if (voice?.ReferenceAudio is not null) speaker = SpeakerEmbedding(voice.ReferenceAudio, _options.SampleRate);
         return Generate(text, speaker);
     }
@@ -182,13 +183,13 @@ public partial class Zonos<T>
         {
             var hidden = Network.Forward(inputs, cache);
             var last = Engine.TensorSlice(hidden, new[] { 0, hidden.Shape[1] - 1, 0 }, new[] { 2, 1, hidden.Shape[2] });
-            var logits = Network.ApplyHeads(last).ToArray();                                                          // [2, 1, 9, 1025]
+            var logits = ConversionsHelper.ToDoubles<T>(Network.ApplyHeads(last).ToArray());                         // [2, 1, 9, 1025]
             int v = o.Codec.CodebookSize + 1, per = books * v;
             var guided = new double[books, v];
             var flat = new double[per];
             for (int i = 0; i < per; i++)
             {
-                double cond = Ops.ToDouble(logits[i]), uncond = Ops.ToDouble(logits[per + i]);
+                double cond = logits[i], uncond = logits[per + i];
                 flat[i] = guided[i / v, i % v] = uncond + (cond - uncond) * o.CfgScale;
             }
             GuidedLogits?.Invoke(flat);
@@ -344,7 +345,7 @@ public partial class Zonos<T>
         if (IsOnnxMode && OnnxModel is not null) return OnnxModel.Run(input);
         if (!HasPaperLayers) return base.PredictCore(input);
         if (input.Length == 0) throw new ArgumentException("There is no text.", nameof(input));
-        var ids = input.ToArray().Select(v => (int)Math.Round(Ops.ToDouble(v))).ToArray();
+        var ids = ConversionsHelper.ToDoubles<T>(input.ToArray()).Select(v => (int)Math.Round(v)).ToArray();
         bool wasTraining = IsTrainingMode;
         SetTrainingMode(false);
         try
@@ -373,7 +374,7 @@ public partial class Zonos<T>
     {
         if (!HasPaperLayers) return base.PreprocessText(text);
         var ids = ZonosPrefixConditioner<T>.PhonemeIds(Phonemes(text, _options.Language));
-        return new Tensor<T>(new[] { ids.Length }, new Vector<T>(ids.Select(i => NumOps.FromDouble(i)).ToArray()));
+        return TtsIdTensors.From<T>(ids);
     }
 
     /// <inheritdoc />

@@ -165,10 +165,13 @@ internal static class SyntheticTabularFederatedBenchmarkSuiteRunner
             return (0.0, 0.0);
         }
 
+        // Both vectors converted to double in bulk, then the same squared-difference sum.
+        var actualValues = ConversionsHelper.ToDoubles<T>(actual.AsSpan());
+        var predictedValues = ConversionsHelper.ToDoubles<T>(predicted.AsSpan().Slice(0, actual.Length));
         double sum = 0.0;
-        for (int i = 0; i < actual.Length; i++)
+        for (int i = 0; i < actualValues.Length; i++)
         {
-            double diff = numOps.ToDouble(actual[i]) - numOps.ToDouble(predicted[i]);
+            double diff = actualValues[i] - predictedValues[i];
             sum += diff * diff;
         }
 
@@ -211,10 +214,11 @@ internal static class SyntheticTabularFederatedBenchmarkSuiteRunner
         int totalTrain = checked(clientCount * trainSamplesPerClient);
         int totalTest = checked(clientCount * testSamplesPerClient);
 
-        var trainX = new Matrix<T>(totalTrain, featureCount);
-        var trainY = new Vector<T>(totalTrain);
-        var testX = new Matrix<T>(totalTest, featureCount);
-        var testY = new Vector<T>(totalTest);
+        // Generated in double (row-major, same draw order), then converted to T in bulk.
+        var trainX = new double[checked(totalTrain * featureCount)];
+        var trainY = new double[totalTrain];
+        var testX = new double[checked(totalTest * featureCount)];
+        var testY = new double[totalTest];
 
         if (taskType == SyntheticTabularTaskType.Regression)
         {
@@ -239,12 +243,12 @@ internal static class SyntheticTabularFederatedBenchmarkSuiteRunner
                     for (int f = 0; f < featureCount; f++)
                     {
                         double x = NextGaussian(random);
-                        trainX[trainRow, f] = numOps.FromDouble(x);
+                        trainX[trainRow * featureCount + f] = x;
                         y += weights[f] * x;
                     }
 
                     y += noiseStdDev * NextGaussian(random);
-                    trainY[trainRow] = numOps.FromDouble(y);
+                    trainY[trainRow] = y;
                 }
 
                 for (int i = 0; i < testSamplesPerClient; i++, testRow++)
@@ -253,16 +257,16 @@ internal static class SyntheticTabularFederatedBenchmarkSuiteRunner
                     for (int f = 0; f < featureCount; f++)
                     {
                         double x = NextGaussian(random);
-                        testX[testRow, f] = numOps.FromDouble(x);
+                        testX[testRow * featureCount + f] = x;
                         y += weights[f] * x;
                     }
 
                     y += noiseStdDev * NextGaussian(random);
-                    testY[testRow] = numOps.FromDouble(y);
+                    testY[testRow] = y;
                 }
             }
 
-            return (trainX, trainY, testX, testY, PredictionType.Regression);
+            return ToDataset<T>(trainX, trainY, testX, testY, featureCount, PredictionType.Regression);
         }
 
         int effectiveClassCount = taskType == SyntheticTabularTaskType.BinaryClassification ? 2 : classCount;
@@ -289,24 +293,24 @@ internal static class SyntheticTabularFederatedBenchmarkSuiteRunner
             for (int i = 0; i < trainSamplesPerClient; i++, trainIndex++)
             {
                 int label = SampleCategorical(classProportions, random);
-                trainY[trainIndex] = numOps.FromDouble(label);
+                trainY[trainIndex] = label;
 
                 for (int f = 0; f < featureCount; f++)
                 {
                     double x = classMeans[label][f] + noiseStdDev * NextGaussian(random);
-                    trainX[trainIndex, f] = numOps.FromDouble(x);
+                    trainX[trainIndex * featureCount + f] = x;
                 }
             }
 
             for (int i = 0; i < testSamplesPerClient; i++, testIndex++)
             {
                 int label = SampleCategorical(classProportions, random);
-                testY[testIndex] = numOps.FromDouble(label);
+                testY[testIndex] = label;
 
                 for (int f = 0; f < featureCount; f++)
                 {
                     double x = classMeans[label][f] + noiseStdDev * NextGaussian(random);
-                    testX[testIndex, f] = numOps.FromDouble(x);
+                    testX[testIndex * featureCount + f] = x;
                 }
             }
         }
@@ -315,7 +319,19 @@ internal static class SyntheticTabularFederatedBenchmarkSuiteRunner
             ? PredictionType.BinaryClassification
             : PredictionType.MultiClass;
 
-        return (trainX, trainY, testX, testY, predictionType);
+        return ToDataset<T>(trainX, trainY, testX, testY, featureCount, predictionType);
+    }
+
+    // The generated double buffers as T matrices and vectors, one bulk conversion each.
+    private static (Matrix<T> TrainX, Vector<T> TrainY, Matrix<T> TestX, Vector<T> TestY, PredictionType PredictionType)
+        ToDataset<T>(double[] trainX, double[] trainY, double[] testX, double[] testY, int featureCount, PredictionType predictionType)
+    {
+        var trainMatrix = new Matrix<T>(trainY.Length, featureCount);
+        ConversionsHelper.FromDoubles<T>(trainX, trainMatrix.AsWritableSpan());
+        var testMatrix = new Matrix<T>(testY.Length, featureCount);
+        ConversionsHelper.FromDoubles<T>(testX, testMatrix.AsWritableSpan());
+        return (trainMatrix, new Vector<T>(ConversionsHelper.FromDoubles<T>(trainY)),
+            testMatrix, new Vector<T>(ConversionsHelper.FromDoubles<T>(testY)), predictionType);
     }
 
     private static double[] SampleDirichlet(int dimension, double alpha, Random random)

@@ -70,13 +70,15 @@ internal sealed partial class ParamSincFilterbankLayer<T> : LayerBase<T>, IShape
             float mel = i == bands ? (float)highMel : (float)(lowMel + i * ((highMel - lowMel) / bands));
             hz[i] = 700f * ((float)Math.Pow(10f, mel / 2595f) - 1f);
         }
-        _lowHz = new Tensor<T>(new[] { bands, 1 });
-        _bandHz = new Tensor<T>(new[] { bands, 1 });
+        var lows = new double[bands];
+        var widths = new double[bands];
         for (int i = 0; i < bands; i++)
         {
-            _lowHz[i, 0] = NumOps.FromDouble(hz[i]);
-            _bandHz[i, 0] = NumOps.FromDouble(hz[i + 1] - hz[i]);
+            lows[i] = hz[i];
+            widths[i] = hz[i + 1] - hz[i];
         }
+        _lowHz = new Tensor<T>(ConversionsHelper.FromDoubles<T>(lows), new[] { bands, 1 });
+        _bandHz = new Tensor<T>(ConversionsHelper.FromDoubles<T>(widths), new[] { bands, 1 });
         RegisterTrainableParameter(_lowHz, PersistentTensorRole.Weights);
         RegisterTrainableParameter(_bandHz, PersistentTensorRole.Weights);
     }
@@ -108,15 +110,18 @@ internal sealed partial class ParamSincFilterbankLayer<T> : LayerBase<T>, IShape
             Engine.TensorAdd(Engine.TensorAddScalar(low, NumOps.FromDouble(_minBandHz)), Engine.TensorAbs(_bandHz)),
             NumOps.FromDouble(_minLowHz), NumOps.FromDouble(_sampleRate / 2));
         var band = Engine.TensorSubtract(high, low);                                                                     // [B, 1]
-        var time = new Tensor<T>(new[] { 1, half });
-        var window = new Tensor<T>(new[] { 1, half });
-        var halfTime = new Tensor<T>(new[] { 1, half });
+        var timeValues = new double[half];
+        var windowValues = new double[half];
+        var halfTimeValues = new double[half];
         for (int n = 0; n < half; n++)
         {
-            time[0, n] = NumOps.FromDouble(_time[n]);
-            window[0, n] = NumOps.FromDouble(_window[n]);
-            halfTime[0, n] = NumOps.FromDouble(_time[n] / 2);
+            timeValues[n] = _time[n];
+            windowValues[n] = _window[n];
+            halfTimeValues[n] = _time[n] / 2;
         }
+        var time = new Tensor<T>(ConversionsHelper.FromDoubles<T>(timeValues), new[] { 1, half });
+        var window = new Tensor<T>(ConversionsHelper.FromDoubles<T>(windowValues), new[] { 1, half });
+        var halfTime = new Tensor<T>(ConversionsHelper.FromDoubles<T>(halfTimeValues), new[] { 1, half });
         var ftLow = Engine.TensorMatMul(low, time);                                                                      // [B, half]
         var ftHigh = Engine.TensorMatMul(high, time);
         var windowTiled = Engine.TensorTile(window, new[] { bands, 1 });

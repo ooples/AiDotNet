@@ -153,14 +153,11 @@ internal static class TensorParallelLayerPartitioner<T>
         if (flat is null || flat.Length != expected)
             return false;
 
-        var w = new Tensor<T>(new[] { outputSize, inputSize });
-        int idx = 0;
-        for (int o = 0; o < outputSize; o++)
-            for (int k = 0; k < inputSize; k++)
-                w[o, k] = flat[idx++];
-        var bvec = new Tensor<T>(new[] { outputSize });
-        for (int o = 0; o < outputSize; o++)
-            bvec[o] = flat[idx++];
+        // The flat parameters are the row-major [out, in] weight followed by the bias.
+        var values = flat.AsSpan();
+        int weightCount = outputSize * inputSize;
+        var w = new Tensor<T>(values.Slice(0, weightCount).ToArray(), new[] { outputSize, inputSize });
+        var bvec = new Tensor<T>(values.Slice(weightCount, outputSize).ToArray(), new[] { outputSize });
 
         activation = fc.ScalarActivation;
         weight = w;
