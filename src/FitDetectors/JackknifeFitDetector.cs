@@ -219,28 +219,24 @@ public class JackknifeFitDetector<T, TInput, TOutput> : FitDetectorBase<T, TInpu
             throw new InvalidOperationException($"Sample size ({sampleSize}) is too small for jackknife resampling. Minimum required: {_options.MinSampleSize}");
         }
 
-        var jackknifeMSEs = new Vector<T>(Math.Min(sampleSize, _options.MaxIterations));
+        int iterations = Math.Min(sampleSize, _options.MaxIterations);
+        var jackknifeMSEs = new T[iterations];
+        var actualValues = actual.AsSpan().ToArray();
+        var predictedValues = predicted.AsSpan().ToArray();
 
-        for (int i = 0; i < Math.Min(sampleSize, _options.MaxIterations); i++)
+        for (int i = 0; i < iterations; i++)
         {
-            var jackknifeSample = new Vector<T>(sampleSize - 1);
-            var jackknifePredicted = new Vector<T>(sampleSize - 1);
-            int index = 0;
+            // Every sample but the i-th, in order: the block before it and the block after it.
+            var jackknifeSample = new T[sampleSize - 1];
+            var jackknifePredicted = new T[sampleSize - 1];
+            Array.Copy(actualValues, 0, jackknifeSample, 0, i);
+            Array.Copy(actualValues, i + 1, jackknifeSample, i, sampleSize - 1 - i);
+            Array.Copy(predictedValues, 0, jackknifePredicted, 0, i);
+            Array.Copy(predictedValues, i + 1, jackknifePredicted, i, sampleSize - 1 - i);
 
-            for (int j = 0; j < sampleSize; j++)
-            {
-                if (j != i)
-                {
-                    jackknifeSample[index] = actual[j];
-                    jackknifePredicted[index] = predicted[j];
-                    index++;
-                }
-            }
-
-            var mse = StatisticsHelper<T>.CalculateMeanSquaredError(jackknifeSample, jackknifePredicted);
-            jackknifeMSEs[i] = mse;
+            jackknifeMSEs[i] = StatisticsHelper<T>.CalculateMeanSquaredError(new Vector<T>(jackknifeSample), new Vector<T>(jackknifePredicted));
         }
 
-        return StatisticsHelper<T>.CalculateMean(jackknifeMSEs);
+        return StatisticsHelper<T>.CalculateMean(new Vector<T>(jackknifeMSEs));
     }
 }

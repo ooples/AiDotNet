@@ -291,7 +291,7 @@ public class FeatureImportanceFitDetector<T, TInput, TOutput> : FitDetectorBase<
         }
 
         var baselineError = CalculateError(actualVector, predictedVector);
-        var featureImportances = new Vector<T>(featuresMatrix.Columns);
+        var permutedErrors = new T[featuresMatrix.Columns];
 
         for (int i = 0; i < featuresMatrix.Columns; i++)
         {
@@ -305,10 +305,12 @@ public class FeatureImportanceFitDetector<T, TInput, TOutput> : FitDetectorBase<
 
             var permutedError = CalculateError(actualVector, permutedPredictedVector);
 
-            featureImportances[i] = NumOps.Subtract(permutedError, baselineError);
+            permutedErrors[i] = permutedError;
         }
 
-        return featureImportances;
+        // Importance = permuted error − baseline error, for every feature at once.
+        return AiDotNetEngine.Current.Subtract(
+            new Vector<T>(permutedErrors), Vector<T>.CreateDefault(permutedErrors.Length, baselineError));
     }
 
     /// <summary>
@@ -363,18 +365,17 @@ public class FeatureImportanceFitDetector<T, TInput, TOutput> : FitDetectorBase<
     /// </remarks>
     private Vector<T> PermuteFeature(Vector<T> feature)
     {
-        var permutedFeature = feature.Clone();
-        int n = permutedFeature.Length;
+        var values = feature.AsSpan().ToArray();
+        int n = values.Length;
 
+        // Fisher–Yates, drawing the same random sequence as before.
         for (int i = n - 1; i > 0; i--)
         {
             int j = Random.Next(i + 1);
-            T temp = permutedFeature[i];
-            permutedFeature[i] = permutedFeature[j];
-            permutedFeature[j] = temp;
+            (values[i], values[j]) = (values[j], values[i]);
         }
 
-        return permutedFeature;
+        return new Vector<T>(values);
     }
 
     /// <summary>
@@ -403,14 +404,17 @@ public class FeatureImportanceFitDetector<T, TInput, TOutput> : FitDetectorBase<
     {
         int numFeatures = features.Columns;
         var correlations = new Matrix<T>(numFeatures, numFeatures);
+        var values = correlations.AsWritableSpan();
+        var columns = new Vector<T>[numFeatures];
+        for (int i = 0; i < numFeatures; i++) columns[i] = features.GetColumn(i);
 
         for (int i = 0; i < numFeatures; i++)
         {
             for (int j = i; j < numFeatures; j++)
             {
-                var correlation = StatisticsHelper<T>.CalculatePearsonCorrelation(features.GetColumn(i), features.GetColumn(j));
-                correlations[i, j] = correlation;
-                correlations[j, i] = correlation;
+                var correlation = StatisticsHelper<T>.CalculatePearsonCorrelation(columns[i], columns[j]);
+                values[i * numFeatures + j] = correlation;
+                values[j * numFeatures + i] = correlation;
             }
         }
 
@@ -440,12 +444,15 @@ public class FeatureImportanceFitDetector<T, TInput, TOutput> : FitDetectorBase<
     {
         int numFeatures = correlations.Rows;
         int uncorrelatedCount = 0;
+        var values = ConversionsHelper.ToDoubles<T>(correlations.AsSpan());
+        // The threshold goes through T so the double comparison matches the comparison in T.
+        double threshold = NumOps.ToDouble(NumOps.FromDouble(_options.CorrelationThreshold));
 
         for (int i = 0; i < numFeatures; i++)
         {
             for (int j = i + 1; j < numFeatures; j++)
             {
-                if (NumOps.LessThan(NumOps.Abs(correlations[i, j]), NumOps.FromDouble(_options.CorrelationThreshold)))
+                if (Math.Abs(values[i * correlations.Columns + j]) < threshold)
                 {
                     uncorrelatedCount++;
                 }
@@ -481,19 +488,21 @@ public class FeatureImportanceFitDetector<T, TInput, TOutput> : FitDetectorBase<
     /// </remarks>
     private T AverageAbsoluteCorrelation(Matrix<T> correlations)
     {
+        // The strict upper triangle's |r|, gathered in row order and summed by the engine.
         int numFeatures = correlations.Rows;
-        T sum = NumOps.Zero;
-        int count = 0;
+        var source = correlations.AsSpan();
+        var upper = new List<T>();
 
         for (int i = 0; i < numFeatures; i++)
         {
             for (int j = i + 1; j < numFeatures; j++)
             {
-                sum = NumOps.Add(sum, NumOps.Abs(correlations[i, j]));
-                count++;
+                upper.Add(source[i * correlations.Columns + j]);
             }
         }
 
-        return NumOps.Divide(sum, NumOps.FromDouble(count));
+        var engine = AiDotNetEngine.Current;
+        var sum = upper.Count == 0 ? NumOps.Zero : engine.Sum(engine.Abs(new Vector<T>(upper.ToArray())));
+        return NumOps.Divide(sum, NumOps.FromDouble(upper.Count));
     }
 }
