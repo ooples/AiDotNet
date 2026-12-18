@@ -36,8 +36,6 @@ namespace AiDotNet.Deployment.Optimization.Quantization.Formats;
 /// <typeparam name="TOutput">The output type for the model</typeparam>
 public class FP8Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
 {
-    private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-
     private readonly QuantizationConfiguration _config;
     private readonly FP8Format _format;
     private readonly Dictionary<string, double> _scaleFactors = new();
@@ -123,11 +121,12 @@ public class FP8Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
 
         // Collect parameter statistics
         var parameters = InterfaceGuard.Parameterizable(model).GetParameters();
+        var sourceValues = ConversionsHelper.ToDoubles<T>(parameters.AsSpan());
         double paramMaxAbs = 0;
 
         for (int i = 0; i < parameters.Length; i++)
         {
-            paramMaxAbs = Math.Max(paramMaxAbs, Math.Abs(Convert.ToDouble(parameters[i])));
+            paramMaxAbs = Math.Max(paramMaxAbs, Math.Abs(sourceValues[i]));
         }
 
         // Also consider activation max values for scaling
@@ -171,8 +170,9 @@ public class FP8Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
     /// </summary>
     private Vector<T> QuantizeToFP8(Vector<T> parameters, QuantizationConfiguration config)
     {
+        var sourceValues = ConversionsHelper.ToDoubles<T>(parameters.AsSpan());
         int n = parameters.Length;
-        var result = new T[n];
+        var resultValues = new double[n];
 
         // Get or compute scale factor
         double scale = _scaleFactors.TryGetValue("global", out var s) ? s : 1.0;
@@ -185,7 +185,7 @@ public class FP8Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
             double maxAbs = 0;
             for (int i = 0; i < n; i++)
             {
-                maxAbs = Math.Max(maxAbs, Math.Abs(Convert.ToDouble(parameters[i])));
+                maxAbs = Math.Max(maxAbs, Math.Abs(sourceValues[i]));
             }
             scale = maxAbs > 0 ? fp8Max / maxAbs : 1.0;
             _scaleFactors["global"] = scale;
@@ -193,7 +193,7 @@ public class FP8Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
 
         for (int i = 0; i < n; i++)
         {
-            double value = Convert.ToDouble(parameters[i]);
+            double value = sourceValues[i];
 
             // Scale value to FP8 range
             double scaled = value * scale;
@@ -204,10 +204,11 @@ public class FP8Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
             // Scale back
             double dequantized = fp8Value / scale;
 
-            result[i] = NumOps.FromDouble(dequantized);
+            resultValues[i] = dequantized;
         }
 
-        return new Vector<T>(result);
+        // One bulk conversion: the same value per element as NumOps.FromDouble.
+        return new Vector<T>(ConversionsHelper.FromDoubles<T>(resultValues));
     }
 
     /// <summary>

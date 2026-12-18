@@ -73,6 +73,7 @@ public class HumanEvalBenchmark<T> : IBenchmark<T>
         CancellationToken cancellationToken = default)
         => await EvaluateAsync(evaluateFunction, executionEvaluator: null, sampleSize, cancellationToken).ConfigureAwait(false);
 
+    [AiDotNet.Attributes.ScalarKernel("Per-problem orchestration: awaits the evaluator once per problem; the numeric work is one scalar per problem or category.")]
     public async Task<BenchmarkResult<T>> EvaluateAsync(
         Func<string, Task<string>> evaluateFunction,
         Func<string, string[], CancellationToken, Task<bool>>? executionEvaluator,
