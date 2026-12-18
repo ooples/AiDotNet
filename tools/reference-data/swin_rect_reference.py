@@ -91,7 +91,14 @@ def main():
         return 0
     with open(FIXTURE) as f:
         old = json.load(f)
-    diff = max(abs(a - b) for a, b in zip(old["output"], data["output"]))
+    for key in ("height", "width", "dim", "heads", "window", "shift"):
+        if old.get(key) != data[key]:
+            print(key, old.get(key), "!=", data[key])
+            return 1
+    if len(old["output"]) != len(data["output"]):
+        print("output length", len(old["output"]), "!=", len(data["output"]))
+        return 1
+    diff = max(abs(a - b) for a, b in zip(old["output"], data["output"], strict=True))
     print("max diff", diff)
     return 0 if diff < 1e-12 else 1
 

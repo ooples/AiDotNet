@@ -1,5 +1,9 @@
+using System;
+using System.Collections.Generic;
 using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
+using AiDotNet.Tensors.LinearAlgebra;
 
 namespace AiDotNet.Finance.Base;
 
@@ -21,6 +25,9 @@ namespace AiDotNet.Finance.Base;
 /// </remarks>
 internal static class ForecastWindowOps
 {
+    private static bool IsDirectTensor<T>(Tensor<T> tensor)
+        => tensor is not SparseTensor<T> && tensor.IsContiguous && !tensor.HasPendingGpuData;
+
     /// <summary>
     /// The next input window <c>[batch, length, features]</c>: steps <c>steps .. length - 1</c> of
     /// <paramref name="input"/> followed by the first <paramref name="steps"/> steps of
@@ -60,6 +67,80 @@ internal static class ForecastWindowOps
             return new Tensor<T>([batch, length, features]);
 
         var engine = AiDotNetEngine.Current;
+        if (engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && IsDirectTensor(input)
+            && (steps == 0 || (predictions is not null && IsDirectTensor(predictions))))
+        {
+            var result = new Tensor<T>(new[] { batch, length, features });
+            var dst = result.AsWritableSpan();
+            var inSpan = input.AsSpan();
+            int inStrideT = features;
+            int inStrideB = input.Shape[1] * inStrideT;
+            int outStrideB = length * features;
+
+            if (steps == 0)
+            {
+                // The input's feature stride is its own feature count, so each batch row's leading window is
+                // one contiguous run: copy it whole, or all batches at once when the time extents match.
+                if (inStrideB == outStrideB)
+                {
+                    inSpan.Slice(0, batch * outStrideB).CopyTo(dst);
+                }
+                else
+                {
+                    for (int b = 0; b < batch; b++)
+                    {
+                        inSpan.Slice(b * inStrideB, outStrideB).CopyTo(dst.Slice(b * outStrideB, outStrideB));
+                    }
+                }
+
+                return result;
+            }
+
+            var predTensor = predictions ?? throw new ArgumentNullException(nameof(predictions));
+            var predSpan = predTensor.AsSpan();
+            int predStrideT = predTensor.Shape[2];
+            int predStrideB = predTensor.Shape[1] * predStrideT;
+
+            if (predStrideT == features)
+            {
+                int keepLen = keep * features;
+                int stepLen = steps * features;
+                int keepSrcOff = steps * features;
+                for (int b = 0; b < batch; b++)
+                {
+                    int outB = b * outStrideB;
+                    if (keep > 0)
+                    {
+                        inSpan.Slice(b * inStrideB + keepSrcOff, keepLen).CopyTo(dst.Slice(outB, keepLen));
+                    }
+
+                    predSpan.Slice(b * predStrideB, stepLen).CopyTo(dst.Slice(outB + keepLen, stepLen));
+                }
+            }
+            else
+            {
+                for (int b = 0; b < batch; b++)
+                {
+                    int inB = b * inStrideB;
+                    int predB = b * predStrideB;
+                    int outB = b * outStrideB;
+                    for (int t = 0; t < keep; t++)
+                    {
+                        inSpan.Slice(inB + (steps + t) * inStrideT, features).CopyTo(dst.Slice(outB + t * features, features));
+                    }
+
+                    for (int t = 0; t < steps; t++)
+                    {
+                        predSpan.Slice(predB + t * predStrideT, features).CopyTo(dst.Slice(outB + (keep + t) * features, features));
+                    }
+                }
+            }
+
+            return result;
+        }
+
         using var noGrad = new NoGradScope<T>();
         if (steps == 0)
             return engine.TensorSlice(input, [0, 0, 0], [batch, length, features]).Contiguous();
@@ -85,6 +166,83 @@ internal static class ForecastWindowOps
 
         int batch = predictions[0].Shape[0];
         var engine = AiDotNetEngine.Current;
+        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && totalSteps >= 0 && batch > 0 && features > 0)
+        {
+            bool allDirect = true;
+            int probeFilled = 0;
+            for (int i = 0; i < predictions.Count; i++)
+            {
+                var chunk = predictions[i];
+                int take = Math.Min(chunk.Shape[1], totalSteps - probeFilled);
+                if (take <= 0)
+                {
+                    continue;
+                }
+
+                if (chunk.Rank != 3)
+                {
+                    throw new ArgumentException("Predictions must be rank 3 [batch, time, features].", nameof(predictions));
+                }
+
+                if (chunk.Shape[0] < batch || chunk.Shape[2] < features)
+                {
+                    throw new ArgumentOutOfRangeException(nameof(predictions), "A prediction is smaller than the forecast.");
+                }
+
+                if (!IsDirectTensor(chunk))
+                {
+                    allDirect = false;
+                    break;
+                }
+
+                probeFilled += take;
+            }
+
+            if (allDirect)
+            {
+                var result = new Tensor<T>(new[] { batch, totalSteps, features });
+                if (probeFilled > 0)
+                {
+                    var dst = result.AsWritableSpan();
+                    int outStrideB = totalSteps * features;
+                    for (int b = 0; b < batch; b++)
+                    {
+                        int outB = b * outStrideB;
+                        int dstStep = 0;
+                        for (int i = 0; i < predictions.Count; i++)
+                        {
+                            var chunk = predictions[i];
+                            int take = Math.Min(chunk.Shape[1], totalSteps - dstStep);
+                            if (take <= 0)
+                            {
+                                continue;
+                            }
+
+                            var src = chunk.AsSpan();
+                            int srcStrideT = chunk.Shape[2];
+                            int srcB = b * chunk.Shape[1] * srcStrideT;
+                            int outStepOff = outB + dstStep * features;
+                            if (srcStrideT == features)
+                            {
+                                src.Slice(srcB, take * features).CopyTo(dst.Slice(outStepOff, take * features));
+                            }
+                            else
+                            {
+                                for (int t = 0; t < take; t++)
+                                {
+                                    src.Slice(srcB + t * srcStrideT, features).CopyTo(dst.Slice(outStepOff + t * features, features));
+                                }
+                            }
+
+                            dstStep += take;
+                        }
+                    }
+                }
+
+                return result;
+            }
+        }
+
         using var noGrad = new NoGradScope<T>();
         var parts = new List<Tensor<T>>();
         int filled = 0;

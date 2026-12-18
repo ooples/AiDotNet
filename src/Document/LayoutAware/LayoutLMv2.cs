@@ -340,10 +340,11 @@ public partial class LayoutLMv2<T> : DocumentNeuralNetworkBase<T>, ILayoutDetect
     /// sequences, and runs the shared multimodal transformer + head — so it also handles OCR-text-only
     /// or image-only documents (graceful degradation), which the reference model cannot.
     /// </remarks>
-    private Tensor<T> RunMultimodal(Tensor<T>? textTokens, Tensor<T>? documentImage)
+    private Tensor<T> RunMultimodal(Tensor<T>? textTokens, Tensor<T>? documentImage,
+        Action<ILayer<T>, Tensor<T>>? onLayerOutput = null)
     {
-        Tensor<T>? textSeq = textTokens is not null ? RunTextStream(textTokens) : null;
-        Tensor<T>? visualSeq = documentImage is not null ? RunVisualStream(documentImage) : null;
+        Tensor<T>? textSeq = textTokens is not null ? RunTextStream(textTokens, onLayerOutput) : null;
+        Tensor<T>? visualSeq = documentImage is not null ? RunVisualStream(documentImage, onLayerOutput) : null;
 
         Tensor<T> seq;
         if (textSeq is not null && visualSeq is not null)
@@ -370,7 +371,7 @@ public partial class LayoutLMv2<T> : DocumentNeuralNetworkBase<T>, ILayoutDetect
         // Spatial-aware self-attention (Xu et al. 2021, Sec. 2.1): one bias over the joint sequence, text tokens
         // first, shared by every encoder layer; and the text's pad tokens (id 0) kept out of every token's attention.
         var (bias, keyMask) = SpatialBiasAndMask(textTokens, textSeq, visualSeq, seq);
-        return LayoutSpatialAttentionBias.RunLayers(_transformerLayers, seq, bias, keyMask);
+        return LayoutSpatialAttentionBias.RunLayers(_transformerLayers, seq, bias, keyMask, onLayerOutput);
     }
 
     /// <summary>
@@ -402,23 +403,29 @@ public partial class LayoutLMv2<T> : DocumentNeuralNetworkBase<T>, ILayoutDetect
     }
 
     // Text stream: token IDs -> word embedding -> position -> layernorm -> dropout => [seq, hidden].
-    private Tensor<T> RunTextStream(Tensor<T> textTokens)
+    private Tensor<T> RunTextStream(Tensor<T> textTokens, Action<ILayer<T>, Tensor<T>>? onLayerOutput = null)
     {
         var x = textTokens;
         foreach (var layer in _textEmbeddingLayers)
+        {
             x = layer.Forward(x);
+            onLayerOutput?.Invoke(layer, x);
+        }
         return x;
     }
 
     // Visual stream: image -> conv/BN/pool backbone -> flatten spatial grid to a token sequence ->
     // channel projection => [numPatches, hidden]. The final backbone layer is the C->hidden projection,
     // applied AFTER the spatial->token reshape so it maps channels (not width) to the hidden dim.
-    private Tensor<T> RunVisualStream(Tensor<T> documentImage)
+    private Tensor<T> RunVisualStream(Tensor<T> documentImage, Action<ILayer<T>, Tensor<T>>? onLayerOutput = null)
     {
         var x = documentImage;
         int projIndex = _visualBackboneLayers.Count - 1;
         for (int i = 0; i < projIndex; i++)
+        {
             x = _visualBackboneLayers[i].Forward(x);
+            onLayerOutput?.Invoke(_visualBackboneLayers[i], x);
+        }
 
         if (x.Rank >= 3)
         {
@@ -428,7 +435,10 @@ public partial class LayoutLMv2<T> : DocumentNeuralNetworkBase<T>, ILayoutDetect
 
         x = FlattenSpatialToTokens(x);
         if (projIndex >= 0 && projIndex < _visualBackboneLayers.Count)
+        {
             x = _visualBackboneLayers[projIndex].Forward(x);
+            onLayerOutput?.Invoke(_visualBackboneLayers[projIndex], x);
+        }
         return x;
     }
 
@@ -478,7 +488,8 @@ public partial class LayoutLMv2<T> : DocumentNeuralNetworkBase<T>, ILayoutDetect
     public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input)
     {
         // The base walks Layers linearly feeding the raw input, which crashes the visual conv backbone
-        // on a token-only input (rank-1). Replay the real two-stream forward, capturing each layer.
+        // on a token-only input (rank-1). Replay the real two-stream forward, capturing each layer; it is the same
+        // RunMultimodal as prediction, so the transformer runs with the spatial bias and the padding mask.
         var activations = new Dictionary<string, Tensor<T>>();
         if (!_useNativeMode)
             return activations;
@@ -487,52 +498,8 @@ public partial class LayoutLMv2<T> : DocumentNeuralNetworkBase<T>, ILayoutDetect
         var (tokens, image) = prepared.Rank <= 2 ? (prepared, (Tensor<T>?)null) : ((Tensor<T>?)null, prepared);
 
         int idx = 0;
-        Tensor<T>? textSeq = null, visualSeq = null;
-
-        if (tokens is not null)
-        {
-            var x = tokens;
-            foreach (var layer in _textEmbeddingLayers)
-            {
-                x = layer.Forward(x);
-                activations[$"Layer_{idx++}_{layer.GetType().Name}"] = x.Clone();
-            }
-            textSeq = x;
-        }
-
-        if (image is not null)
-        {
-            var x = image;
-            int projIndex = _visualBackboneLayers.Count - 1;
-            for (int i = 0; i < projIndex; i++)
-            {
-                x = _visualBackboneLayers[i].Forward(x);
-                activations[$"Layer_{idx++}_{_visualBackboneLayers[i].GetType().Name}"] = x.Clone();
-            }
-            x = FlattenSpatialToTokens(x);
-            if (projIndex >= 0 && projIndex < _visualBackboneLayers.Count)
-            {
-                x = _visualBackboneLayers[projIndex].Forward(x);
-                activations[$"Layer_{idx++}_{_visualBackboneLayers[projIndex].GetType().Name}"] = x.Clone();
-            }
-            visualSeq = x;
-        }
-
-        Tensor<T> seq;
-        if (textSeq is not null && visualSeq is not null)
-            // Same sequence-axis fusion as RunMultimodal: normalize both streams to [B, L, D] and
-            // concatenate along the sequence axis (concatenating on axis 0 with unequal-rank streams
-            // grows the batch dimension and leaves an uninitialized output tail).
-            seq = Engine.TensorConcatenate(
-                [AlignToBatchedSequence(visualSeq), AlignToBatchedSequence(textSeq)], axis: 1);
-        else
-            seq = textSeq ?? visualSeq ?? new Tensor<T>(new[] { 1, _hiddenDim });
-
-        foreach (var layer in _transformerLayers)
-        {
-            seq = layer.Forward(seq);
-            activations[$"Layer_{idx++}_{layer.GetType().Name}"] = seq.Clone();
-        }
+        RunMultimodal(tokens, image, (layer, layerOutput) =>
+            activations[$"Layer_{idx++}_{layer.GetType().Name}"] = layerOutput.Clone());
         return activations;
     }
 

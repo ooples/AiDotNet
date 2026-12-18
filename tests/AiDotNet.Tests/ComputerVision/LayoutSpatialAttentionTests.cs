@@ -102,6 +102,48 @@ public class LayoutSpatialAttentionTests
             Assert.Equal(expected[i], actual[i], 10);
     }
 
+    [Fact]
+    public void SpatialAttentionBias_OneToken_KeepsFourDimensions()
+    {
+        // A one-token sequence looks up [batch, 1, 1] bucket indices, which EmbeddingLayer returns as [batch, 1, heads];
+        // the bias must still be [batch, heads, 1, 1] (bucket 0 of each table, the offset to itself).
+        var tables = LayoutSpatialAttentionBias.CreateTables<double>(2);
+        Fill(tables[0], "rel1d");
+        Fill(tables[1], "relx");
+        Fill(tables[2], "rely");
+        var bias = LayoutSpatialAttentionBias.Compute(AiDotNetEngine.Current, tables, 2, 1, new[] { 0, 0 },
+            new[] { 10, 20 }, new[] { 30, 40 }, 1.0);
+
+        Assert.Equal(new[] { 2, 2, 1, 1 }, bias.Shape.ToArray());
+        var full = LayoutSpatialAttentionBias.Compute(AiDotNetEngine.Current, tables, 1, 2, new[] { 0, 1 },
+            new[] { 10, 10 }, new[] { 30, 30 }, 1.0);
+        for (int h = 0; h < 2; h++)
+        {
+            Assert.Equal(full[0, h, 0, 0], bias[0, h, 0, 0], 12);
+            Assert.Equal(full[0, h, 0, 0], bias[1, h, 0, 0], 12);
+        }
+    }
+
+    [Fact]
+    public void LayoutLMv3_ActivationInspector_RunsThePredictionForward()
+    {
+        // Non-uniform bias tables and a padded token: the inspector's last activation is the prediction only when the
+        // transformer runs with the spatial bias and the key-padding mask, as Predict does.
+        using var model = SmallV3();
+        foreach (var table in model.Layers.OfType<EmbeddingLayer<double>>()
+                     .Where(t => t.ParameterCount == 32 * 2 || t.ParameterCount == 64 * 2))
+            table.SetParameters(new Vector<double>(Enumerable.Range(0, table.ParameterCount).Select(i => 0.05 * (i % 7) - 0.15).ToArray()));
+        var rows = new Tensor<double>(new double[] { 5, 10, 10, 50, 30, 7, 600, 10, 650, 40, 1, 0, 0, 0, 0 }, new[] { 3, 5 });
+
+        var predicted = model.Predict(rows).ToArray();
+        var activations = model.GetNamedLayerActivations(rows);
+        var last = activations.OrderBy(kv => int.Parse(kv.Key.Split('_')[1])).Last().Value.ToArray();
+
+        Assert.Equal(predicted.Length, last.Length);
+        for (int i = 0; i < predicted.Length; i++)
+            Assert.Equal(predicted[i], last[i], 10);
+    }
+
     private static LayoutLMv3<double> SmallV3() => new(new NeuralNetworkArchitecture<double>(
             inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.MultiClassClassification,
             inputSize: 16, outputSize: 4),

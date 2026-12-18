@@ -193,8 +193,9 @@ public partial class FewTUREAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, T
 
     /// <summary>
     /// Token-level matching with uncertainty-weighted aggregation (Hiller et al. 2022). Every query token is matched to
-    /// its most similar token of each class's support examples (cosine, patch to patch), giving token-class
-    /// similarities <c>s_tc</c>. Each token's weight is <c>softmax_t(g(q_t) - u_t)</c> over the query's tokens: the
+    /// its best token of each class's support examples, scoring support token <c>j</c> by its cosine plus
+    /// <c>g(s_j) / 10</c> - the learned log-importance added to the logits as the paper's importance weights are - giving
+    /// token-class similarities <c>s_tc</c>. Each token's weight is <c>softmax_t(g(q_t) - u_t)</c> over the query's tokens: the
     /// learned log-importance minus the token's uncertainty - the entropy of <c>softmax_c(10 s_tc)</c>, the negative
     /// spread of <c>s_t.</c> across classes, or the entropy of the posterior averaged over Monte Carlo dropout passes on
     /// the query tokens. The class score is <c>10 sum_t w_t s_tc</c>. Only the first
@@ -209,10 +210,18 @@ public partial class FewTUREAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, T
         int used = Math.Min(locations, maxTokens);
         int m = query.Shape[0], s = support.Embeddings.Shape[0];
         var queryTokens = FirstTokens(support.LocalFeatures(query), m, locations, used);
-        var supportTokens = FewShotHeads<T>.L2Normalize(FirstTokens(support.LocalFeatures(support.Embeddings), s, locations, used));
+        var rawSupportTokens = FirstTokens(support.LocalFeatures(support.Embeddings), s, locations, used);
+        var supportTokens = FewShotHeads<T>.L2Normalize(rawSupportTokens);
         var classTokens = ClassTokenMask(support, used);
-        var similarity = ClassSimilarity(FewShotHeads<T>.L2Normalize(queryTokens), supportTokens, classTokens);
         var scale = ops.FromDouble(SimilarityScale);
+
+        // Each support token's learned log-importance v_j is added to its logits (Hiller et al. 2022, Eq. 1: the
+        // importance weights are added column-wise to the similarity logits). The similarities are scaled by 10 below,
+        // so v_j / 10 is added to the cosines. This keeps the importance network in the loss when every example is a
+        // single token, where the softmax over a query's tokens is the constant 1.
+        var supportImportance = engine.TensorMultiplyScalar(
+            engine.TensorTranspose(HeadOps<T>.Mlp(rawSupportTokens, p, 0, hiddenLayers: 1)), ops.FromDouble(1.0 / SimilarityScale));
+        var similarity = ClassSimilarity(FewShotHeads<T>.L2Normalize(queryTokens), supportTokens, classTokens, supportImportance);
         Tensor<T> uncertainty;
         switch (method)
         {
@@ -230,7 +239,7 @@ public partial class FewTUREAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, T
                 {
                     var dropped = engine.TensorMultiply(queryTokens, DropoutMask(queryTokens.Shape[0], queryTokens.Shape[1], pass));
                     var posterior = engine.Softmax(engine.TensorMultiplyScalar(
-                        ClassSimilarity(FewShotHeads<T>.L2Normalize(dropped), supportTokens, classTokens), scale), axis: 1);
+                        ClassSimilarity(FewShotHeads<T>.L2Normalize(dropped), supportTokens, classTokens, supportImportance), scale), axis: 1);
                     total = total is null ? posterior : engine.TensorAdd(total, posterior);
                 }
 
@@ -275,12 +284,18 @@ public partial class FewTUREAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, T
             support.Episode.Membership, new Tensor<double>(expand, new[] { s, s * used }).Cast<T>());
     }
 
-    /// <summary>For unit query tokens and support tokens, each query token's best cosine to each class's tokens, <c>[tokens, classes]</c>.</summary>
-    private static Tensor<T> ClassSimilarity(Tensor<T> queryTokens, Tensor<T> supportTokens, Tensor<T> classTokens)
+    /// <summary>
+    /// For unit query tokens and support tokens, each query token's best cosine plus support-token log-importance
+    /// (<paramref name="supportImportance"/>, <c>[1, support tokens]</c>, on the cosine scale) to each class's tokens,
+    /// <c>[tokens, classes]</c>.
+    /// </summary>
+    private static Tensor<T> ClassSimilarity(
+        Tensor<T> queryTokens, Tensor<T> supportTokens, Tensor<T> classTokens, Tensor<T> supportImportance)
     {
         var engine = AiDotNetEngine.Current;
         var ops = MathHelper.GetNumericOperations<T>();
-        var cosine = engine.TensorMatMul(queryTokens, engine.TensorTranspose(supportTokens));
+        var raw = engine.TensorMatMul(queryTokens, engine.TensorTranspose(supportTokens));
+        var cosine = engine.TensorAdd(raw, engine.TensorBroadcastTo(supportImportance, raw._shape));
         int classes = classTokens.Shape[0];
         var minusOne = ops.FromDouble(-1.0);
         var far = ops.FromDouble(1e4);

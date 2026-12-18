@@ -32,6 +32,7 @@ public class ODISEOptions : SegmentationModelOptions
         MaxGradNorm = other.MaxGradNorm;
         NumClasses = other.NumClasses;
         DropRate = other.DropRate;
+        IgnoreIndex = other.IgnoreIndex;
         ModelSize = other.ModelSize;
         ClassNames = other.ClassNames?.ToArray();
         InVocabularyClassNames = other.InVocabularyClassNames?.ToArray();
