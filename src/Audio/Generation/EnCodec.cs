@@ -422,10 +422,12 @@ public partial class EnCodec<T> : NeuralAudioCodecBase<T>
         ThrowIfDisposed();
         SetTrainingMode(false);
         using var _ = new NoGradScope<T>();
-        var decoded = frames.Select(f =>
+        // Each frame's scale converts once, outside the per-frame decode.
+        var scales = AiDotNet.Helpers.ConversionsHelper.FromDoubles<T>(frames.Select(f => f.Scale).ToArray());
+        var decoded = frames.Select((f, i) =>
         {
             var y = DecodeLatent(Quantizer!.Decode(f.Codes));
-            return ScaleChunk(y, f.Scale);
+            return f.Scale == 1.0 ? y : Engine.TensorMultiplyScalar(y, scales[i]);
         }).ToList();
         if (decoded.Count == 1) return decoded[0];
         int stride = Chunked ? ChunkGeometry().Stride : decoded[0].Shape[2];
