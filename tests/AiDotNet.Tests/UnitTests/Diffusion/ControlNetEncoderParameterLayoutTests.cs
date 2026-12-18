@@ -147,6 +147,42 @@ public sealed class ControlNetEncoderParameterLayoutTests
             channelMultipliers: new[] { 1, 2 }, numResBlocksPerLevel: 1, seed: seed),
         seed: seed);
 
+    /// <summary>
+    /// The FLUX ControlNet copies the transformer's blocks and holds more than int.MaxValue parameters at full size,
+    /// so the model's chunk stream (Clone, SaveState) must carry it per layer, never as one flat vector, which
+    /// overflowed in Vector.Concatenate. A small model checks the per-layer chunks restore the same values.
+    /// </summary>
+    [Fact]
+    public void ParameterChunks_CarryTheTransformerControlNetPerLayer()
+    {
+        static ControlNetFluxModel<float> Build(int seed) => new ControlNetFluxModel<float>(
+            predictor: new FluxDoubleStreamPredictor<float>(
+                inputChannels: 16, hiddenSize: 64, numJointLayers: 1, numSingleLayers: 1,
+                numHeads: 4, contextDim: 32, seed: seed),
+            vae: new StandardVAE<float>(
+                inputChannels: 3, latentChannels: 16, baseChannels: 8,
+                channelMultipliers: new[] { 1, 2 }, numResBlocksPerLevel: 1, seed: seed),
+            seed: seed);
+
+        var source = Build(1);
+        var sourceConv = source.ControlNet.ControlInputEmbedding;
+        sourceConv.MaterializeParameters();
+        sourceConv.SetParameters(Ramp(checked((int)sourceConv.ParameterCount), offset: 0.25f));
+
+        var controlChunks = source.ControlNet.GetParameterChunks().ToList();
+        Assert.True(controlChunks.Count > 1, "The ControlNet must stream one chunk per layer, not one flat vector.");
+        Assert.Equal(source.ControlNet.ParameterCount, controlChunks.Sum(c => (long)c.Length));
+        Assert.Equal(
+            source.ControlNet.GetParameters().ToArray(),
+            controlChunks.SelectMany(c => c.ToVector().ToArray()).ToArray());
+
+        var target = Build(2);
+        target.SetParameterChunks(source.GetParameterChunks());
+
+        Assert.Equal(source.ControlNet.GetParameters().ToArray(), target.ControlNet.GetParameters().ToArray());
+        Assert.Equal(sourceConv.GetParameters().ToArray(), target.ControlNet.ControlInputEmbedding.GetParameters().ToArray());
+    }
+
     private static AiDotNet.Tensors.LinearAlgebra.Vector<float> Ramp(int length, float offset)
     {
         var values = new AiDotNet.Tensors.LinearAlgebra.Vector<float>(length);

@@ -595,16 +595,13 @@ public class FastGenContractTests : DiffusionUnitTestBase
     public async Task SDXLTurboModel_GetSetParameters_RoundTrips()
     {
         // FP32: same rationale as SDXLTurboModel_Clone_CreatesIndependentCopy.
-        // GetParameters allocates a single contiguous Vector<T> sized to all
-        // ~348M params; FP64 requires 2.7 GB which OOMs at the LOH boundary.
         var model = new SDXLTurboModel<float>();
 
-        var parameters = model.GetParameters();
-        Assert.True(parameters.Length > 0);
-
-        model.SetParameters(parameters);
-        var retrieved = model.GetParameters();
-        Assert.Equal(parameters.Length, retrieved.Length);
+        // The SDXL UNet with its published transformer depths (1/2/10 blocks per level, #3117) holds ~2.6 B
+        // parameters: more than int.MaxValue, so the flat int-indexed GetParameters()/SetParameters() vector
+        // cannot carry it. The long-counted streaming chunk API is the round-trip path at this scale.
+        Assert.True(model.ParameterCount > int.MaxValue, $"Expected a >2^31-parameter SDXL UNet, got {model.ParameterCount}.");
+        AssertParameterChunksRoundTrip(model.GetParameterChunks, model.SetParameterChunks);
     }
 
     // FP32 (production-canonical) so a materialized foundation-scale model fits the 16 GB CI runner —

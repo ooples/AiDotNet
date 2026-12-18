@@ -46,7 +46,9 @@ public class AudioIssue3030Tests
 
         // diffusers 0.43 FlowMatchEulerDiscreteScheduler(sigmas=[1 - i/10]).step(v, t_5, x).prev_sample
         // diffusers runs the step in float32 (it upcasts the sample to float32 and its sigmas are float32), so the
-        // reference carries float32 rounding (about 2e-8 here) and is compared to 6 places.
+        // reference carries float32 rounding (about 2e-8 here). It is compared within an absolute 1e-7: rounding both
+        // values to 6 places fails whenever they straddle a rounding boundary (element 11 differs by 1e-8 yet rounds to
+        // 0.393332 against 0.393331).
         double[] expected =
         {
             -0.9405672948324572, -0.6968644797156256, -0.07456265077787835, 0.5882482412974499, 0.9314701720725099,
@@ -54,7 +56,7 @@ public class AudioIssue3030Tests
             -0.2990513347183955, 0.3933315010542642, 0.8720215392172601, 0.8769516820951032, 0.40544337113491635,
             -0.2863379653952613,
         };
-        for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], next[i], 6);
+        for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], next[i], 1e-7);
     }
 
     private static Tensor<double> ProbeSignal(int length, int sampleRate)
