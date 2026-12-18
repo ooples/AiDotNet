@@ -6872,6 +6872,8 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
 
     private static void WriteNumericValues(BinaryWriter writer, ReadOnlySpan<T> values)
     {
+        if (TryWriteNumericValuesInBulk(writer, values)) return;
+
         // Preserve the double wire format without requiring T to implement IConvertible.
         // Bound conversion memory even when a model owns a very large parameter tensor.
         using var noGradSource = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
@@ -6884,6 +6886,107 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
                 .Cast<double>().ToArray();
             for (int i = 0; i < converted.Length; i++) writer.Write(converted[i]);
         }
+    }
+
+    /// <summary>Doubles converted per block by the bulk value readers and writers.</summary>
+    private const int NumericValueBlock = 4096;
+
+    /// <summary>
+    /// Writes float or double <paramref name="values"/> in the double wire format a block at a time: widen into a
+    /// pooled double block, copy its bytes, one stream write per block. The bytes are the ones the per-element
+    /// <see cref="BinaryWriter.Write(double)"/> loop wrote (little-endian IEEE 754), so the format is unchanged.
+    /// </summary>
+    /// <returns><see langword="false"/> for any other element type or on a big-endian host, where the caller keeps
+    /// its per-element path.</returns>
+    /// <remarks>
+    /// #1622: a CI CPU-sampling trace of one kMaX-DeepLab clone spent about 2.9 s of a 10.2 s DeepCopy in the
+    /// per-element write (a vector, a tensor, a cast tensor and an array allocated per 4096 values, then one stream
+    /// call per value); the matching per-element read sat inside 2.4 s of layer Deserialize. Clone, save and load all
+    /// go through these methods.
+    /// </remarks>
+    private static bool TryWriteNumericValuesInBulk(BinaryWriter writer, ReadOnlySpan<T> values)
+    {
+        if (!BitConverter.IsLittleEndian || (typeof(T) != typeof(float) && typeof(T) != typeof(double))) return false;
+        var block = System.Buffers.ArrayPool<T>.Shared.Rent(NumericValueBlock);
+        var doubles = System.Buffers.ArrayPool<double>.Shared.Rent(NumericValueBlock);
+        var bytes = System.Buffers.ArrayPool<byte>.Shared.Rent(NumericValueBlock * sizeof(double));
+        try
+        {
+            for (int offset = 0; offset < values.Length; offset += NumericValueBlock)
+            {
+                int count = Math.Min(NumericValueBlock, values.Length - offset);
+                values.Slice(offset, count).CopyTo(block);
+                // float -> double widening and double -> double are exact, as Cast<double> was.
+                if ((object)block is float[] floats)
+                {
+                    for (int i = 0; i < count; i++) doubles[i] = floats[i];
+                    Buffer.BlockCopy(doubles, 0, bytes, 0, count * sizeof(double));
+                }
+                else
+                {
+                    Buffer.BlockCopy(block, 0, bytes, 0, count * sizeof(double));
+                }
+
+                writer.Write(bytes, 0, count * sizeof(double));
+            }
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<byte>.Shared.Return(bytes);
+            System.Buffers.ArrayPool<double>.Shared.Return(doubles);
+            System.Buffers.ArrayPool<T>.Shared.Return(block);
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Fills float or double <paramref name="destination"/> from the double wire format written by
+    /// <see cref="WriteNumericValues"/>, a block of bytes per stream read. Each value is the double read, narrowed for
+    /// float exactly as <c>FromDouble</c> does.
+    /// </summary>
+    /// <returns><see langword="false"/> for any other element type or on a big-endian host, where the caller reads one
+    /// value at a time.</returns>
+    private static bool TryReadNumericValuesInBulk(BinaryReader reader, T[] destination)
+    {
+        if (!BitConverter.IsLittleEndian) return false;
+        var floats = (object)destination as float[];
+        var doublesOut = (object)destination as double[];
+        if (floats is null && doublesOut is null) return false;
+
+        var doubles = System.Buffers.ArrayPool<double>.Shared.Rent(NumericValueBlock);
+        var bytes = System.Buffers.ArrayPool<byte>.Shared.Rent(NumericValueBlock * sizeof(double));
+        try
+        {
+            for (int offset = 0; offset < destination.Length; offset += NumericValueBlock)
+            {
+                int count = Math.Min(NumericValueBlock, destination.Length - offset);
+                int byteCount = count * sizeof(double);
+                for (int read = 0; read < byteCount;)
+                {
+                    int got = reader.Read(bytes, read, byteCount - read);
+                    if (got <= 0) throw new EndOfStreamException("The layer payload ended inside its parameter values.");
+                    read += got;
+                }
+
+                if (doublesOut is not null)
+                {
+                    Buffer.BlockCopy(bytes, 0, doublesOut, offset * sizeof(double), byteCount);
+                }
+                else if (floats is not null)
+                {
+                    Buffer.BlockCopy(bytes, 0, doubles, 0, byteCount);
+                    for (int i = 0; i < count; i++) floats[offset + i] = (float)doubles[i];
+                }
+            }
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<byte>.Shared.Return(bytes);
+            System.Buffers.ArrayPool<double>.Shared.Return(doubles);
+        }
+
+        return true;
     }
 
     /// <summary>
@@ -6983,12 +7086,13 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
         ReadRegisteredBuffers(reader);
 
         int count = reader.ReadInt32();
-        var parameters = new Vector<T>(count);
-        for (int i = 0; i < count; i++)
+        if (count < 0) throw new InvalidDataException($"Negative parameter count {count} in a layer payload.");
+        var values = new T[count];
+        if (!TryReadNumericValuesInBulk(reader, values))
         {
-            parameters[i] = NumOps.FromDouble(reader.ReadDouble());
+            for (int i = 0; i < count; i++) values[i] = NumOps.FromDouble(reader.ReadDouble());
         }
-        SetParameters(parameters);
+        SetParameters(Vector<T>.FromArray(values));
     }
 
     // Bumped 0xA1D07E01 -> 0xA1D07E02 when the resolved input shape joined the payload. A reader
