@@ -29194,6 +29194,8 @@ AiDotNet.Diffusion.Schedulers.SchedulerConfig<T>.StepsOffset.get -> int
 AiDotNet.Diffusion.Schedulers.SchedulerConfig<T>.StepsOffset.init -> void
 AiDotNet.Diffusion.Schedulers.SchedulerConfig<T>.SnrShiftScale.get -> double
 AiDotNet.Diffusion.Schedulers.SchedulerConfig<T>.SnrShiftScale.init -> void
+AiDotNet.Diffusion.Schedulers.SchedulerConfig<T>.SetAlphaToOne.get -> bool
+AiDotNet.Diffusion.Schedulers.SchedulerConfig<T>.SetAlphaToOne.init -> void
 AiDotNet.Models.Options.DiffusionModelOptions<T>.RescaleBetasZeroSnr.get -> bool
 AiDotNet.Models.Options.DiffusionModelOptions<T>.RescaleBetasZeroSnr.set -> void
 AiDotNet.Models.Options.DiffusionModelOptions<T>.TimestepSpacing.get -> AiDotNet.Enums.TimestepSpacing
@@ -29202,6 +29204,8 @@ AiDotNet.Models.Options.DiffusionModelOptions<T>.StepsOffset.get -> int
 AiDotNet.Models.Options.DiffusionModelOptions<T>.StepsOffset.set -> void
 AiDotNet.Models.Options.DiffusionModelOptions<T>.SnrShiftScale.get -> double
 AiDotNet.Models.Options.DiffusionModelOptions<T>.SnrShiftScale.set -> void
+AiDotNet.Models.Options.DiffusionModelOptions<T>.SetAlphaToOne.get -> bool
+AiDotNet.Models.Options.DiffusionModelOptions<T>.SetAlphaToOne.set -> void
 AiDotNet.Diffusion.Schedulers.UniPCMultistepScheduler<T>
 AiDotNet.Diffusion.Schedulers.UniPCMultistepScheduler<T>.UniPCMultistepScheduler(AiDotNet.Diffusion.Schedulers.SchedulerConfig<T>! config, int solverOrder = 2, bool useFlowSigmas = false, double flowShift = 1) -> void
 AiDotNet.Diffusion.Schedulers.UniPCMultistepScheduler<T>.GetTrainingTarget(AiDotNet.Tensors.LinearAlgebra.Vector<T>! originalSample, AiDotNet.Tensors.LinearAlgebra.Vector<T>! noise, int timestep) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!

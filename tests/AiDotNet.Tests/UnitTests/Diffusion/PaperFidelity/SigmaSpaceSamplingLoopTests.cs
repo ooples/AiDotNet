@@ -289,8 +289,11 @@ public class SigmaSpaceSamplingLoopTests
     [Fact]
     public void PointCloud_WithDdim_IsUnchanged()
     {
-        // Variance-preserving schedulers need no scaling: DDIM ends on the data point with or without it.
-        var model = new TinyPoints(new DDIMScheduler<double>(Config()));
+        // Variance-preserving schedulers need no scaling: DDIM ends on the data point with or without it, when its
+        // last step lands on alpha_cumprod = 1 (set_alpha_to_one; with alpha_cumprod[0] it stops short of x0).
+        var model = new TinyPoints(new DDIMScheduler<double>(
+            new SchedulerConfig<double>(1000, 0.00085, 0.012, BetaSchedule.ScaledLinear, false, DiffusionPredictionType.Epsilon)
+            { SetAlphaToOne = true }));
 
         AssertOnTarget(model.GeneratePointCloud("a", numPoints: 4, numInferenceSteps: 20, guidanceScale: 1.0, seed: 7));
     }

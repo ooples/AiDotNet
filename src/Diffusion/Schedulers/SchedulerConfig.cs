@@ -131,6 +131,13 @@ public sealed class SchedulerConfig<T>
     public TimestepSpacing TimestepSpacing { get; init; } = TimestepSpacing.Trailing;
 
     /// <summary>
+    /// Gets whether the step after the last inference timestep lands on alpha_cumprod = 1 (diffusers'
+    /// <c>set_alpha_to_one</c>) instead of alpha_cumprod[0], for the schedulers that use it (DDIM, PNDM). Default false,
+    /// as Stable Diffusion configures it; CogVideoX's checkpoints set it.
+    /// </summary>
+    public bool SetAlphaToOne { get; init; }
+
+    /// <summary>
     /// Gets the offset added to every <see cref="TimestepSpacing.Leading"/> timestep (diffusers' <c>steps_offset</c>;
     /// Stable Diffusion checkpoints use 1). Default 0.
     /// </summary>

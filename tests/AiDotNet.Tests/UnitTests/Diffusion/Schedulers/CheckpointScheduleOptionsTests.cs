@@ -48,6 +48,7 @@ public class CheckpointScheduleOptionsTests
             TimestepSpacing = TimestepSpacing.Trailing,
             RescaleBetasZeroSnr = true,
             SnrShiftScale = snrShift,
+            SetAlphaToOne = true,
         };
 
     [Theory]
@@ -55,7 +56,7 @@ public class CheckpointScheduleOptionsTests
     [InlineData(3.0, 0.09532810086292638, new[] { -0.009068176505844822, 0.11377184870585126, -0.12284002521169607, -0.05688592435292563, 0.036574174212782806, -0.14315177535183893 })]
     public void CogVideoX_ZeroSnrTrailingDdim_MatchesDiffusers(double snrShift, double alphaCumprod500, double[] expected)
     {
-        // CogVideoXDDIMScheduler (THUDM/CogVideoX-5b: snr_shift_scale 1.0; -2b: 3.0), 4 trailing steps.
+        // CogVideoXDDIMScheduler (THUDM/CogVideoX-5b: snr_shift_scale 1.0; -2b: 3.0), 4 trailing steps, set_alpha_to_one True.
         var scheduler = new DDIMScheduler<double>(CogVideoX(snrShift));
         Assert.Equal(0.0, scheduler.GetAlphaCumulativeProduct(999));
         Assert.Equal(alphaCumprod500, scheduler.GetAlphaCumulativeProduct(500), 12);

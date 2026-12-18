@@ -55,6 +55,7 @@ public class DiffusionModelOptions<T> : ModelOptions
         RescaleBetasZeroSnr = other.RescaleBetasZeroSnr;
         TimestepSpacing = other.TimestepSpacing;
         StepsOffset = other.StepsOffset;
+        SetAlphaToOne = other.SetAlphaToOne;
         SnrShiftScale = other.SnrShiftScale;
         DefaultInferenceSteps = other.DefaultInferenceSteps;
         LossFunction = other.LossFunction;
@@ -287,6 +288,12 @@ public class DiffusionModelOptions<T> : ModelOptions
     public int StepsOffset { get; set; } = 0;
 
     /// <summary>
+    /// Gets or sets whether DDIM and PNDM end on alpha_cumprod = 1 after the last timestep (diffusers'
+    /// <c>set_alpha_to_one</c>). Default false; see <see cref="AiDotNet.Diffusion.Schedulers.SchedulerConfig{T}.SetAlphaToOne"/>.
+    /// </summary>
+    public bool SetAlphaToOne { get; set; } = false;
+
+    /// <summary>
     /// Gets or sets CogVideoX's SNR shift scale (diffusers' <c>snr_shift_scale</c>). Default 1 (no shift).
     /// </summary>
     public double SnrShiftScale { get; set; } = 1.0;
@@ -376,6 +383,7 @@ public class DiffusionModelOptions<T> : ModelOptions
             RescaleBetasZeroSnr = RescaleBetasZeroSnr,
             TimestepSpacing = TimestepSpacing,
             StepsOffset = StepsOffset,
+            SetAlphaToOne = SetAlphaToOne,
             SnrShiftScale = SnrShiftScale,
         };
     }

@@ -421,8 +421,16 @@ public abstract class NoiseSchedulerBase<T> : INoiseScheduler<T>
     }
 
     /// <summary>
+    /// alpha_cumprod at <paramref name="timestep"/>, or for -1 (past the last inference timestep) diffusers'
+    /// <c>final_alpha_cumprod</c>: 1 under <see cref="SchedulerConfig{T}.SetAlphaToOne"/>, else alpha_cumprod[0].
+    /// </summary>
+    private protected T AlphaCumprodOrFinal(int timestep)
+        => timestep >= 0 ? AlphasCumulativeProduct[timestep]
+            : Config.SetAlphaToOne ? NumOps.One : AlphasCumulativeProduct[0];
+
+    /// <summary>
     /// The timestep a step from <paramref name="timestep"/> lands on: the next entry of <see cref="Timesteps"/>,
-    /// or -1 after the last one (the fully denoised end, alpha_cumprod = 1). A timestep that is not on the grid
+    /// or -1 after the last one (the fully denoised end, see <see cref="AlphaCumprodOrFinal"/>). A timestep that is not on the grid
     /// falls back to the uniform stride <c>timestep - trainTimesteps / inferenceSteps</c> (diffusers'
     /// <c>previous_timestep</c>).
     /// </summary>

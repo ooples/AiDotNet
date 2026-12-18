@@ -105,13 +105,13 @@ public sealed class DDIMScheduler<T> : NoiseSchedulerBase<T>
         ValidateStepParameters(modelOutput, sample, timestep);
 
         int t = timestep;
-        // The step lands on the next inference timestep; after the last one it goes to alpha_cumprod[0]
-        // (diffusers DDIMScheduler with set_alpha_to_one=False, as Stable Diffusion configures it).
+        // The step lands on the next inference timestep; after the last one it goes to alpha_cumprod[0], or to 1
+        // under SetAlphaToOne (diffusers' set_alpha_to_one; Stable Diffusion sets it False, CogVideoX True).
         int prevT = GetPreviousTimestep(t);
 
         // Get alpha cumulative products for current and previous timesteps
         T alphaCumprod = AlphasCumulativeProduct[t];
-        T alphaCumprodPrev = prevT >= 0 ? AlphasCumulativeProduct[prevT] : AlphasCumulativeProduct[0];
+        T alphaCumprodPrev = AlphaCumprodOrFinal(prevT);
 
         T oneMinusAlphaCumprod = NumOps.Subtract(NumOps.One, alphaCumprod);
 
