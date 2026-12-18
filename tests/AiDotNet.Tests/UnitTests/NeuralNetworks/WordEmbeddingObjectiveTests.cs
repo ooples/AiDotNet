@@ -38,7 +38,7 @@ public class WordEmbeddingObjectiveTests
 
     private static Vector<double> ReferenceParameters(long count)
     {
-        var values = new double[count];
+        var values = new double[checked((int)count)];
         for (int k = 0; k < count; k++) values[k] = 0.5 * Math.Sin(0.37 * k + 0.11);
         return new Vector<double>(values);
     }

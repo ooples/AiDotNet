@@ -154,6 +154,19 @@ public partial class MusicGenModel<T> : AudioNeuralNetworkBase<T>, IAudioGenerat
     /// <inheritdoc />
     protected override void EnsureParametersReady() => EnsureBuilt();
 
+    /// <summary>
+    /// The model reads T5 token ids, indices into the text encoder's <see cref="MusicGenOptions.TextVocabularySize"/>
+    /// embedding rows.
+    /// </summary>
+    /// <remarks>
+    /// The base answer walks the built layers, and the networks are built on first use, so before a forward it saw no
+    /// layers and reported a continuous input. A caller that asked for the contract first (and generated input from it)
+    /// then had its continuous values rejected by the forward's own check. The domain depends only on the options, so
+    /// it is declared from them and the question builds nothing.
+    /// </remarks>
+    public override LayerInputDomain GetInputDomain(int[]? inputShape) =>
+        LayerInputDomain.Indices(_options.TextVocabularySize);
+
     /// <summary>Whether the networks have been built, for tests.</summary>
     internal bool IsBuiltForTests => _codec is not null;
 
@@ -315,7 +328,9 @@ public partial class MusicGenModel<T> : AudioNeuralNetworkBase<T>, IAudioGenerat
         Layers.Add(_projection);
         if (_melodyProjection is not null) Layers.Add(_melodyProjection);
         Layers.AddRange(_lmLayers);
-        Layers.Add(_codec);
+        // The frozen codec is not a sequential layer: the parameter walk reaches it through _codec, as AudioLM's and
+        // Bark's do. Listed here, a clone rebuilt it from the serialized layer list, which needs EnCodec to have a
+        // parameterless constructor it does not have, so Clone threw.
     }
 
     /// <inheritdoc />

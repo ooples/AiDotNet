@@ -17256,6 +17256,42 @@ public static partial class LayerHelper<T>
         yield return new DenseLayer<T>(numClasses, GetTabularOutputActivation(architecture));
     }
 
+    /// <summary>
+    /// Creates TabNet's layers from its options: the encoder with every architecture setting the options carry, and the
+    /// linear head.
+    /// </summary>
+    /// <remarks>
+    /// n_d (the decision width the head reads) is <see cref="AiDotNet.Models.Options.TabNetOptions{T}.OutputDimension"/> and n_a (the attention
+    /// width) is <see cref="AiDotNet.Models.Options.TabNetOptions{T}.FeatureDimension"/>; both default to 64, the width the encoder always had.
+    /// The public overload above passes only the widths and step count, so the shared and step-specific depth, the
+    /// relaxation factor and the ghost batch-norm settings never reached the encoder.
+    /// </remarks>
+    internal static IEnumerable<ILayer<T>> CreateDefaultTabNetLayers(
+        NeuralNetworkArchitecture<T> architecture,
+        int numFeatures,
+        int numClasses,
+        AiDotNet.Models.Options.TabNetOptions<T> options)
+    {
+        yield return new TabNetEncoderLayer<T>(
+            numFeatures: numFeatures,
+            decisionDim: options.OutputDimension,
+            attentionDim: options.FeatureDimension,
+            numSteps: options.NumDecisionSteps,
+            numSharedLayers: options.NumSharedLayers,
+            numStepSpecificLayers: options.NumStepSpecificLayers,
+            relaxationFactor: options.RelaxationFactor,
+            virtualBatchSize: options.VirtualBatchSize,
+            momentum: options.BatchNormalizationMomentum,
+            epsilon: options.Epsilon);
+
+        // The paper has no dropout, which the default of 0 keeps (no layer). A positive rate drops units of the
+        // aggregated decision representation before the head.
+        if (options.DropoutRate > 0.0)
+            yield return new DropoutLayer<T>(options.DropoutRate);
+
+        yield return new DenseLayer<T>(numClasses, GetTabularOutputActivation(architecture));
+    }
+
 
     /// <summary>
     /// Builds a hidden dense layer, honouring a caller-supplied vector activation when one is given.

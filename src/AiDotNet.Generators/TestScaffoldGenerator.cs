@@ -9076,14 +9076,6 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "EncoderDepths = new[] { 1, 1 }, EncoderChannels = new[] { 8, 16 }, EncoderNumHeads = new[] { 2, 2 }, " +
                     $"EncoderPatchSizes = new[] {{ 16, 16 }}, {tail}, Seed = 7 }})";
             }
-            else if (model.ClassName == "OnlinePassiveAggressiveRegressor" && model.TypeParameterCount == 1)
-            {
-                // Keep the paper's one-pass default for online PartialFit and the default
-                // offline Train wrapper. The generated batch invariants use the public epoch
-                // control to let the bounded PA-I updates converge even when targets are
-                // deliberately scaled by 100x.
-                constructorExpr = $"new {typeName}<double>(batchEpochs: 5)";
-            }
             else if (model.ClassName == "Oscar" && model.TypeParameterCount == 1)
             {
                 // Oscar keeps its paper-faithful Faster-RCNN 2048-D region features, BERT-base
@@ -23284,6 +23276,11 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // The model's documented contract is [batch, sequence=96, features=7]. The former
             // family fallback emitted a rank-1 [512] vector and failed in the first attention.
             "NonStationaryTransformer" => "1, 96, 7",
+
+            // TSMixer reads [batch, SequenceLength = 96, NumFeatures = 7] (Chen et al. 2023): its time-mixing MLPs act on
+            // the 96-step axis and RevIN normalizes each channel over it. The rank-1 [512] family fallback put 512
+            // channels on one step, which the per-channel RevIN rejects.
+            "TSMixer" => "1, 96, 7",
 
             // Kronos (financial OHLCV decoder): paper-faithful multi-feature
             // candlestick input. KronosOptions.NumCandlestickFeatures = 5
