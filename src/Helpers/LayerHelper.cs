@@ -12520,13 +12520,28 @@ public static partial class LayerHelper<T>
             yield return new DropoutLayer<T>(dropout);
         }
 
-        // Final layer normalization
-        yield return new LayerNormalizationLayer<T>();
-
-        // Output projection to prediction horizon
-        yield return new DenseLayer<T>(
-            outputSize: predictionHorizon * numFeatures,
-            activationFunction: null);
+        // Decoder (Zhang and Yan 2023, Sec. 3.3; the reference Decoder): learned positions of the forecast's
+        // (variable, segment) tokens - dec_pos_embedding - then numLayers + 1 decoder layers, layer i attending to
+        // the encoder output after i blocks. Each layer mixes the variables of every forecast segment, attends over
+        // the forecast segments of each variable and from them to that variable's encoder tokens, and predicts each
+        // segment's seg_len values with one linear map (linear_pred); the forecast is the sum of those predictions.
+        int forecastSegments = (predictionHorizon + segmentLength - 1) / segmentLength;
+        yield return new LearnedPositionalEmbeddingLayer<T>(numFeatures * forecastSegments, modelDimension);
+        for (int i = 0; i <= numLayers; i++)
+        {
+            yield return new TransformerEncoderLayer<T>(
+                numHeads: numHeads,
+                feedForwardDim: modelDimension * 4);
+            yield return new TransformerDecoderLayer<T>(
+                numHeads: numHeads,
+                feedForwardDim: modelDimension * 4,
+                sequenceLength: forecastSegments,
+                dropoutRate: dropout,
+                causal: false);
+            yield return new DenseLayer<T>(
+                outputSize: segmentLength,
+                activationFunction: (IActivationFunction<T>?)null);
+        }
     }
 
     /// <summary>Builds the same layers as the overload without <paramref name="architecture"/>, which this

@@ -122,9 +122,23 @@ public partial class Crossformer<T> : ForecastingModelBase<T>
     private ILayer<T>? _preNorm;
 
     /// <summary>
-    /// Final layer normalization.
+    /// Final layer normalization of a custom layer list (the default topology ends in the decoder instead).
     /// </summary>
     private ILayer<T>? _finalNorm;
+
+    /// <summary>
+    /// Learned position embedding of every forecast (dimension, segment) token, the reference <c>dec_pos_embedding</c>.
+    /// </summary>
+    private ILayer<T>? _decoderPositionEmbedding;
+
+    /// <summary>Per decoder layer: attention over the variables of each forecast segment.</summary>
+    private readonly List<ILayer<T>> _decoderCrossDimLayers = [];
+
+    /// <summary>Per decoder layer: attention over each variable's forecast segments and to its encoder tokens.</summary>
+    private readonly List<TransformerDecoderLayer<T>> _decoderLayers = [];
+
+    /// <summary>Per decoder layer: the reference <c>linear_pred</c>, d_model to SegmentLength values per token.</summary>
+    private readonly List<ILayer<T>> _decoderPredictionLayers = [];
 
     /// <summary>
     /// Output projection layer.
@@ -390,6 +404,12 @@ public partial class Crossformer<T> : ForecastingModelBase<T>
         _crossTimeAttentionLayers.Clear();
         _crossDimAttentionLayers.Clear();
         _dropoutLayers.Clear();
+        _decoderCrossDimLayers.Clear();
+        _decoderLayers.Clear();
+        _decoderPredictionLayers.Clear();
+        _decoderPositionEmbedding = null;
+        _finalNorm = null;
+        _outputProjection = null;
 
         int idx = 0;
 
@@ -414,7 +434,22 @@ public partial class Crossformer<T> : ForecastingModelBase<T>
             _dropoutLayers.Add(Layers[idx++]);
         }
 
-        // Final norm and output projection
+        // The default topology's decoder: its position embedding, then (cross-dimension, decoder, linear_pred) triples.
+        if (_positionEmbedding is not null && idx < Layers.Count && Layers[idx] is LearnedPositionalEmbeddingLayer<T>)
+        {
+            _decoderPositionEmbedding = Layers[idx++];
+            while (idx + 2 < Layers.Count && Layers[idx + 1] is TransformerDecoderLayer<T> decoder)
+            {
+                _decoderCrossDimLayers.Add(Layers[idx]);
+                _decoderLayers.Add(decoder);
+                _decoderPredictionLayers.Add(Layers[idx + 2]);
+                idx += 3;
+            }
+
+            return;
+        }
+
+        // A custom layer list: final norm and output projection.
         if (Layers.Count > idx)
             _finalNorm = Layers[idx++];
         if (Layers.Count > idx)
@@ -424,7 +459,7 @@ public partial class Crossformer<T> : ForecastingModelBase<T>
     /// <inheritdoc/>
     /// <remarks>
     /// The default topology is not a sequential chain: the segment embedding reads segments of <c>SegmentLength</c>
-    /// steps, the attention stages run over regrouped tokens and the head reads the flattened tokens. The inherited
+    /// steps, the attention stages run over regrouped tokens and the decoder over the forecast's tokens. The inherited
     /// walk would size the embedding from the architecture's feature width and the head from the token width, so the
     /// parameters read before the first forecast would not match those the forecast then resizes the layers to. Each
     /// layer is resolved here from the shape <see cref="ForwardSegments"/> feeds it, without drawing weights.
@@ -451,6 +486,19 @@ public partial class Crossformer<T> : ForecastingModelBase<T>
                 ResolveShape(_crossDimAttentionLayers[i], new[] { segments, _numFeatures, width });
             if (i < _dropoutLayers.Count)
                 ResolveShape(_dropoutLayers[i], new[] { 1, tokens, width });
+        }
+
+        if (_decoderPositionEmbedding is not null)
+        {
+            int forecastSegments = (_predictionHorizon + segment - 1) / segment;
+            int forecastTokens = _numFeatures * forecastSegments;
+            ResolveShape(_decoderPositionEmbedding, new[] { 1, forecastTokens, width });
+            for (int i = 0; i < _decoderLayers.Count; i++)
+            {
+                ResolveShape(_decoderCrossDimLayers[i], new[] { forecastSegments, _numFeatures, width });
+                ResolveShape(_decoderLayers[i], new[] { _numFeatures, forecastSegments, width });
+                ResolveShape(_decoderPredictionLayers[i], new[] { 1, forecastTokens, width });
+            }
         }
 
         if (_finalNorm is not null) ResolveShape(_finalNorm, new[] { 1, tokens, width });
@@ -747,8 +795,9 @@ public partial class Crossformer<T> : ForecastingModelBase<T>
     /// repeating the first value, as the reference does), each segment is embedded by one linear map, and a
     /// learned position vector per (variable, segment) is added before the pre-norm. Cross-time attention then
     /// runs over the segments of each variable and cross-dimension attention over the variables of each segment.
-    /// The head reads the flattened tokens. Without the segment positions the window's order was invisible:
-    /// a reversed window gave the same forecast to 1e-16 (#3099).
+    /// The reference decoder (see <see cref="Decode"/>) then forecasts each segment from the encoder outputs.
+    /// Without the segment positions the window's order was invisible: a reversed window gave the same forecast to
+    /// 1e-16 (#3099).
     /// </remarks>
     private Tensor<T> ForwardSegments(Tensor<T> input)
     {
@@ -769,12 +818,15 @@ public partial class Crossformer<T> : ForecastingModelBase<T>
         current = (_positionEmbedding ?? throw new InvalidOperationException("Crossformer's position embedding is missing.")).Forward(current);
         if (_preNorm is not null) current = _preNorm.Forward(current);
         int width = current.Shape[2];
+        // The encoder output at every scale - the embedded tokens, then each block's - for the decoder's layers.
+        var encoderOutputs = new List<Tensor<T>> { current };
 
         for (int i = 0; i < _crossTimeAttentionLayers.Count; i++)
         {
-            // Cross-time stage: attention over the segments of each variable.
+            // Cross-time stage: attention over the segments of each variable. Each stage is the reference's
+            // post-norm block (x + attention, norm, + MLP, norm), which carries its own residual connections.
             var byVariable = Engine.Reshape(current, new[] { batch * dims, segments, width });
-            byVariable = AddResidualConnection(byVariable, _crossTimeAttentionLayers[i].Forward(byVariable));
+            byVariable = _crossTimeAttentionLayers[i].Forward(byVariable);
             current = Engine.Reshape(byVariable, new[] { batch, dims * segments, width });
 
             // Cross-dimension stage: attention over the variables of each segment.
@@ -783,7 +835,7 @@ public partial class Crossformer<T> : ForecastingModelBase<T>
                 var bySegment = Engine.Reshape(
                     Engine.TensorPermute(Engine.Reshape(current, new[] { batch, dims, segments, width }), new[] { 0, 2, 1, 3 }),
                     new[] { batch * segments, dims, width });
-                bySegment = AddResidualConnection(bySegment, _crossDimAttentionLayers[i].Forward(bySegment));
+                bySegment = _crossDimAttentionLayers[i].Forward(bySegment);
                 current = Engine.Reshape(
                     Engine.TensorPermute(Engine.Reshape(bySegment, new[] { batch, segments, dims, width }), new[] { 0, 2, 1, 3 }),
                     new[] { batch, dims * segments, width });
@@ -791,7 +843,11 @@ public partial class Crossformer<T> : ForecastingModelBase<T>
 
             if (i < _dropoutLayers.Count)
                 current = _dropoutLayers[i].Forward(current);
+            encoderOutputs.Add(current);
         }
+
+        if (_decoderPositionEmbedding is not null && _decoderLayers.Count > 0)
+            return AdjustToPredictionHorizon(Decode(encoderOutputs, batch, dims, segments, segment, width));
 
         if (_finalNorm is not null)
             current = _finalNorm.Forward(current);
@@ -804,6 +860,43 @@ public partial class Crossformer<T> : ForecastingModelBase<T>
             current = Engine.Reshape(current, new[] { batch, _predictionHorizon, dims });
 
         return AdjustToPredictionHorizon(current);
+    }
+
+    /// <summary>
+    /// The reference decoder (Zhang and Yan 2023, Sec. 3.3): forecast tokens start from their learned positions; decoder
+    /// layer i attends from them to the encoder output after i blocks and predicts SegmentLength values per token; the
+    /// forecast is the sum of the layers' predictions, [B, forecast segments * SegmentLength, D].
+    /// </summary>
+    private Tensor<T> Decode(List<Tensor<T>> encoderOutputs, int batch, int dims, int segments, int segment, int width)
+    {
+        int forecastSegments = (_predictionHorizon + segment - 1) / segment;
+        var decoderPositions = _decoderPositionEmbedding ?? throw new InvalidOperationException("Crossformer's decoder positions are missing.");
+        var current = decoderPositions.Forward(new Tensor<T>(new[] { batch, dims * forecastSegments, width }));
+        Tensor<T>? prediction = null;
+        for (int i = 0; i < _decoderLayers.Count; i++)
+        {
+            // Cross-dimension stage over the variables of each forecast segment.
+            var bySegment = Engine.Reshape(
+                Engine.TensorPermute(Engine.Reshape(current, new[] { batch, dims, forecastSegments, width }), new[] { 0, 2, 1, 3 }),
+                new[] { batch * forecastSegments, dims, width });
+            bySegment = _decoderCrossDimLayers[i].Forward(bySegment);
+            var byVariable = Engine.Reshape(
+                Engine.TensorPermute(Engine.Reshape(bySegment, new[] { batch, forecastSegments, dims, width }), new[] { 0, 2, 1, 3 }),
+                new[] { batch * dims, forecastSegments, width });
+
+            // Attention over each variable's forecast segments, then from them to that variable's encoder tokens.
+            var encoder = Engine.Reshape(encoderOutputs[Math.Min(i, encoderOutputs.Count - 1)], new[] { batch * dims, segments, width });
+            byVariable = _decoderLayers[i].Forward(byVariable, encoder);
+            current = Engine.Reshape(byVariable, new[] { batch, dims * forecastSegments, width });
+
+            // linear_pred: each token's SegmentLength values.
+            var layerPrediction = _decoderPredictionLayers[i].Forward(current);
+            prediction = prediction is null ? layerPrediction : Engine.TensorAdd(prediction, layerPrediction);
+        }
+
+        // [B, D * forecast segments, seg] -> [B, D, forecast segments * seg] -> [B, forecast segments * seg, D].
+        var values = Engine.Reshape(prediction!, new[] { batch, dims, forecastSegments * segment });
+        return Engine.TensorPermute(values, new[] { 0, 2, 1 });
     }
 
     /// <summary>
