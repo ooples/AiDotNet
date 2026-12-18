@@ -103,6 +103,12 @@ public partial class DeconvolutionalLayer<T> : LayerBase<T>, IShapeContract
 
     private Tensor<T> _biases;
 
+    /// <summary>The kernel, <c>[inputDepth, OutputDepth, K, K]</c>, PyTorch <c>ConvTranspose2d</c>'s layout (empty until the first forward resolves the input width).</summary>
+    internal Tensor<T> GetKernelTensor() => _kernels;
+
+    /// <summary>The bias, one per kernel row (empty until the first forward).</summary>
+    internal Tensor<T> GetBiasTensor() => _biases;
+
     /// <summary>
     /// Calculated gradients for the kernels during the backward pass.
     /// </summary>

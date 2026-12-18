@@ -32,6 +32,7 @@ public class YOLOv12SegOptions : SegmentationModelOptions
         MaxGradNorm = other.MaxGradNorm;
         NumClasses = other.NumClasses;
         DropRate = other.DropRate;
+        IgnoreIndex = other.IgnoreIndex;
         ModelSize = other.ModelSize;
     }
 
