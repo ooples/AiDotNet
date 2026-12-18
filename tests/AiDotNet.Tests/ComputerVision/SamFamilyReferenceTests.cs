@@ -45,6 +45,12 @@ public class SamFamilyReferenceTests
             Assert.True(Math.Abs(expected[i] - actual[i]) < tolerance, $"{what}[{i}]: {expected[i]} vs {actual[i]}");
     }
 
+    /// <summary>
+    /// The official models register pixel_mean and pixel_std as float32 buffers (torch.Tensor), and the fixtures run them
+    /// as those float32 values in float64, so the tests normalize with the same float32 values of the published constants.
+    /// </summary>
+    private static double[] Float32(double[] values, double scale = 1) => values.Select(v => (double)(float)v * scale).ToArray();
+
     /// <summary>The fixtures' prompt encoder and decoder: 16 wide, two heads, MLP 32, IoU head hidden 16.</summary>
     private static SamConfiguration Small(SamConfiguration c) => c with
     {
@@ -87,7 +93,7 @@ public class SamFamilyReferenceTests
     private static void SamStyle(string model, SamConfiguration configuration)
     {
         var k = Fixture(model);
-        var (net, layers) = Load(k, Small(configuration));
+        var (net, layers) = Load(k, Small(configuration with { PixelMean = Float32(configuration.PixelMean), PixelStd = Float32(configuration.PixelStd) }));
         var imageShape = k.GetProperty("image_shape").EnumerateArray().Select(v => v.GetInt32()).ToArray();
         int h = imageShape[1], w = imageShape[2];
         var image = new Tensor<double>(new[] { 1, 3, h, w }, new Vector<double>(Values(k.GetProperty("image"))));
@@ -214,8 +220,8 @@ public class SamFamilyReferenceTests
         {
             Encoder = SamEncoderKind.PlainViT, EncoderDim = 16, EncoderDepth = 2, EncoderHeads = 2, RelativePositions = false,
             GlobalAttention = new[] { 0, 1 }, DecoderStyle = SamDecoderStyle.EfficientSam, MaxPromptPoints = 6,
-            PixelMean = new[] { 0.485 * 255, 0.456 * 255, 0.406 * 255 },
-            PixelStd = new[] { 0.229 * 255, 0.224 * 255, 0.225 * 255 },
+            PixelMean = Float32(new[] { 0.485, 0.456, 0.406 }, 255),
+            PixelStd = Float32(new[] { 0.229, 0.224, 0.225 }, 255),
         }));
         var predictor = new SamPredictor<double>(engine, net, SamImageTransform.SquareBilinear);
         var imageShape = k.GetProperty("image_shape").EnumerateArray().Select(v => v.GetInt32()).ToArray();

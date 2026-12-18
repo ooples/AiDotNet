@@ -215,6 +215,10 @@ def randomize(sam, g):
             elif ".bn." in name and name.endswith("weight"):
                 p.copy_(1.0 + 0.2 * torch.randn(p.shape, generator=g))
             p.copy_(p.float().double())
+    # TinyViT's Attention caches attention_biases gathered by offset (ab) when it enters eval mode, which build() did
+    # before the table was randomized; re-entering eval mode gathers the randomized table.
+    sam.train()
+    sam.eval()
 
 
 def float64_patches():
