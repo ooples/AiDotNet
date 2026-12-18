@@ -352,18 +352,11 @@ public static class DiffusionNoiseHelper<T>
         dot = dot / (norm1 * norm2 + 1e-10);
         dot = MathPolyfill.Clamp(dot, -1.0, 1.0);
 
-        // Compute angle
-        var theta = Math.Acos(dot);
-
-        // If angle is very small, fall back to linear interpolation
-        if (Math.Abs(theta) < 1e-6)
+        // Nearly parallel or nearly opposite noise falls back to linear interpolation
+        if (!TrySlerpScales(dot, t, out var scale1, out var scale2))
         {
             return LerpNoise(noise1, noise2, t);
         }
-
-        var sinTheta = Math.Sin(theta);
-        var scale1 = Math.Sin((1.0 - t) * theta) / sinTheta;
-        var scale2 = Math.Sin(t * theta) / sinTheta;
 
         return engine.TensorAdd(
             engine.TensorMultiplyScalar(noise1, NumOps.FromDouble(scale1)),
@@ -472,6 +465,27 @@ public static class DiffusionNoiseHelper<T>
         return result;
     }
 
+    /// <summary>
+    /// The spherical weights for a normalized dot product, or false when the angle is within 1e-6 of 0 or of
+    /// pi: there sin(theta) is too small to divide by (at theta = pi it is about 1.2e-16, which would scale the
+    /// noise by ~1e16), so the caller interpolates linearly. Both the CPU and the engine path use this rule.
+    /// </summary>
+    private static bool TrySlerpScales(double dot, double t, out double scale1, out double scale2)
+    {
+        double theta = Math.Acos(dot);
+        if (theta < 1e-6 || Math.PI - theta < 1e-6)
+        {
+            scale1 = 0.0;
+            scale2 = 0.0;
+            return false;
+        }
+
+        double sinTheta = Math.Sin(theta);
+        scale1 = Math.Sin((1.0 - t) * theta) / sinTheta;
+        scale2 = Math.Sin(t * theta) / sinTheta;
+        return true;
+    }
+
     private static Tensor<T> SlerpNoiseCpu(Tensor<T> noise1, Tensor<T> noise2, double t)
     {
         int n = noise1.Length;
@@ -510,19 +524,10 @@ public static class DiffusionNoiseHelper<T>
 
         double dot = ab / (Math.Sqrt(aa) * Math.Sqrt(bb) + 1e-10);
         dot = MathPolyfill.Clamp(dot, -1.0, 1.0);
-        double theta = Math.Acos(dot);
-        double scale1;
-        double scale2;
-        if (Math.Abs(theta) < 1e-6)
+        if (!TrySlerpScales(dot, t, out double scale1, out double scale2))
         {
             scale1 = 1.0 - t;
             scale2 = t;
-        }
-        else
-        {
-            double sinTheta = Math.Sin(theta);
-            scale1 = Math.Sin((1.0 - t) * theta) / sinTheta;
-            scale2 = Math.Sin(t * theta) / sinTheta;
         }
 
         return typeof(T) == typeof(double)
