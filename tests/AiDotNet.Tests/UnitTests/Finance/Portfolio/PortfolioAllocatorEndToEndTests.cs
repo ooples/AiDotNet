@@ -129,7 +129,11 @@ public class PortfolioAllocatorEndToEndTests
         // exact zeros, and sum-normalization turns those into exact zero weights, dropping firms
         // entirely. A softmax head cannot emit a zero, so every asset would be held — the "many tiny
         // holdings" the paper rejected softmax to avoid.
-        var options = new GraphAttentionPortfolioOptions<double> { NumAssets = Assets, CorrelationWindow = 40 };
+        // Seeded: unseeded, the initial weights came from the thread's shared generator, so whether this untrained
+        // model's ReLU head zeroed any firm depended on which tests ran first (it passed alone and failed in this
+        // class). The property is a capability of the architecture, not of every draw: across seeds 0-29 about half
+        // of the initializations exclude at least one firm, and seed 3 holds 6 of the 12.
+        var options = new GraphAttentionPortfolioOptions<double> { NumAssets = Assets, CorrelationWindow = 40, Seed = 3 };
         var model = new GraphAttentionPortfolio<double>(options);
 
         var w = model.OptimizePortfolio(Panel(40, Assets, 7));
