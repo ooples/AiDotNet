@@ -91,12 +91,14 @@ public class MedNeXtOptions : SegmentationModelOptions
     /// </summary>
     /// <exception cref="ArgumentException">
     /// Thrown when <see cref="SegmentationModelOptions.NumClasses"/> is not positive, or when
-    /// <see cref="SegmentationModelOptions.DropRate"/> is not a fraction in [0, 1), when
+    /// <see cref="SegmentationModelOptions.DropRate"/> is not 0 (the MedNeXt network has no dropout), when
     /// <see cref="SpatialDimensions"/> is not 2 or 3, or when <see cref="KernelSize"/> is not a positive odd number.
     /// </exception>
     public void Validate()
     {
         ValidateSegmentationCore();
+        if (DropRate != 0)
+            throw new ArgumentException($"MedNeXt has no dropout (nnunet_mednext's network has none), so DropRate must be 0 (was {DropRate}).", nameof(DropRate));
         if (SpatialDimensions != 2 && SpatialDimensions != 3)
             throw new ArgumentException($"SpatialDimensions must be 2 or 3 (was {SpatialDimensions}).", nameof(SpatialDimensions));
         if (KernelSize <= 0 || KernelSize % 2 == 0)

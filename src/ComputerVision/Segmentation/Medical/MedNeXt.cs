@@ -110,7 +110,15 @@ public partial class MedNeXt<T> : Common.MedicalSegmentationBase<T>, ITrainingOb
     internal MedNeXtNetwork<T> Network
         => _network ?? throw new InvalidOperationException("The native network is not initialized (ONNX mode has none).");
 
-    private int SpatialDims => _options.SpatialDimensions;
+    // Fixed at construction: the native graph and its loss are built for it. In ONNX mode the export's input rank
+    // decides it.
+    private readonly int _configuredSpatialDims;
+
+    private int SpatialDims => MedicalUNetIO<T>.SpatialDims(_useNativeMode ? null : _onnxSession, _configuredSpatialDims);
+
+    /// <inheritdoc />
+    /// <remarks>Only a 2D network (or a 2D ONNX export) segments single slices; a 3D one segments volumes.</remarks>
+    public override bool Supports2D => SpatialDims == 2;
 
     /// <inheritdoc />
     /// <remarks>The 3D network reads a rank-4 input as one volume <c>[C, D, H, W]</c> and returns <c>[classes, D, H, W]</c>.</remarks>
@@ -151,6 +159,7 @@ public partial class MedNeXt<T> : Common.MedicalSegmentationBase<T>, ITrainingOb
             (options ??= new MedNeXtOptions()).NumClasses, MedNeXtModalities)
     {
         options.Validate();
+        _configuredSpatialDims = options.SpatialDimensions;
         _options = options; Options = _options;
         ApplyMedNeXtInputFallback(architecture);
         _modelSize = _options.ModelSize;
@@ -194,13 +203,20 @@ public partial class MedNeXt<T> : Common.MedicalSegmentationBase<T>, ITrainingOb
         // The base's ONNX constructor already validates the path, sets ONNX mode, resolves the input
         // geometry, stores the modality list and opens the InferenceSession - the same lines this
         // used to repeat.
-        : base(architecture, onnxModelPath, (options ??= new MedNeXtOptions()).NumClasses, MedNeXtModalities)
+        : base(architecture, onnxModelPath, ValidatedClasses(options ??= new MedNeXtOptions()), MedNeXtModalities)
     {
-        options.Validate();
+        _configuredSpatialDims = options.SpatialDimensions;
         _options = options; Options = _options;
         ApplyMedNeXtInputFallback(architecture);
         _modelSize = _options.ModelSize;
         InitializeLayers();
+    }
+
+    // Validates the options while the base initializer runs, so invalid options fail before the ONNX session opens.
+    private static int ValidatedClasses(MedNeXtOptions options)
+    {
+        options.Validate();
+        return options.NumClasses;
     }
     #endregion
 
@@ -223,10 +239,6 @@ public partial class MedNeXt<T> : Common.MedicalSegmentationBase<T>, ITrainingOb
             ? NnUNetTraining<T>.Objectives(loss, input, expectedOutput, x => Network.ForwardDeepSupervision(x))
             : null;
 
-    // The deep-supervised loss of one (input, target) pair; an unbatched input and its target gain a batch axis.
-    internal Tensor<T> DeepSupervisionLoss(NnUNetDiceCrossEntropyLoss<T> loss, Tensor<T> input, Tensor<T> target)
-        => NnUNetTraining<T>.Loss(loss, input, target, x => Network.ForwardDeepSupervision(x));
-
     TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
 
     Tensor<T> ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
@@ -237,8 +249,7 @@ public partial class MedNeXt<T> : Common.MedicalSegmentationBase<T>, ITrainingOb
     {
         if (!(_useNativeMode && LossFunction is NnUNetDiceCrossEntropyLoss<T> loss))
             return EvaluateTrainingObjective(input, target);
-        using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        return DeepSupervisionLoss(loss, input, target).ToArray()[0];
+        return NnUNetTraining<T>.Evaluate(loss, input, target, x => Network.ForwardDeepSupervision(x));
     }
 
     internal void LoadTorchWeights(TorchTensorSource source) => Network.LoadTorchWeights(source);
@@ -343,8 +354,14 @@ public partial class MedNeXt<T> : Common.MedicalSegmentationBase<T>, ITrainingOb
     /// <inheritdoc/>
     public override MedicalSegmentationResult<T> SegmentVolume(Tensor<T> volume)
     {
-        // [C, D, H, W] through the 3D network at once.
-        if (SpatialDims == 3) return MedicalUNetIO<T>.VolumeResult(Predict(volume));
+        if (volume is null) throw new ArgumentNullException(nameof(volume));
+        // One [C, D, H, W] volume through the 3D network at once; a batch of volumes goes through Predict.
+        if (SpatialDims == 3)
+        {
+            if (volume.Rank != 4)
+                throw new ArgumentException($"SegmentVolume takes one volume [C, D, H, W], got rank {volume.Rank}.", nameof(volume));
+            return MedicalUNetIO<T>.VolumeResult(Predict(volume));
+        }
         if (volume.Rank <= 3)
             return SegmentSlice(volume);
         int numC = volume.Shape[0], depth = volume.Shape[1], h = volume.Shape[2], w = volume.Shape[3];

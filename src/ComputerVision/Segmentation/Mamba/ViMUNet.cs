@@ -155,12 +155,18 @@ public partial class ViMUNet<T> : Common.SemanticSegmentationBase<T>
     public ViMUNet(NeuralNetworkArchitecture<T> architecture,
         string onnxModelPath,
         ViMUNetOptions? options = null)
-        : base(architecture, onnxModelPath, (options ??= new ViMUNetOptions()).NumClasses)
+        : base(architecture, onnxModelPath, ValidatedClasses(options ??= new ViMUNetOptions()))
     {
-        options.Validate();
         _options = options; Options = _options;
         ApplyViMUNetInputFallback(architecture);
         InitializeLayers();
+    }
+
+    // Validates the options while the base initializer runs, so invalid options fail before the ONNX session opens.
+    private static int ValidatedClasses(ViMUNetOptions options)
+    {
+        options.Validate();
+        return options.NumClasses;
     }
     #endregion
 

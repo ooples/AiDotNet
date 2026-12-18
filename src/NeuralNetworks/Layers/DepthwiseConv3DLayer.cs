@@ -38,7 +38,8 @@ internal sealed partial class DepthwiseConv3DLayer<T> : LayerBase<T>, IShapeCont
     /// <param name="channels">Input and output channels.</param>
     /// <param name="kernelSize">Kernel side (odd).</param>
     /// <param name="stride">1, or 2 to halve every side.</param>
-    internal DepthwiseConv3DLayer(int channels, int kernelSize, int stride = 1)
+    /// <remarks>Public on the internal type so a saved model can rebuild the layer from its recorded state.</remarks>
+    public DepthwiseConv3DLayer([LayerState] int channels, [LayerState] int kernelSize, [LayerState] int stride = 1)
         : base(new[] { channels, -1, -1, -1 }, new[] { channels, -1, -1, -1 }, (IActivationFunction<T>)new IdentityActivation<T>())
     {
         if (channels <= 0) throw new ArgumentOutOfRangeException(nameof(channels));

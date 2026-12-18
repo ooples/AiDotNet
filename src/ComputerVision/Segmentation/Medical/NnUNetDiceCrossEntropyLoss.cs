@@ -82,6 +82,10 @@ internal sealed class NnUNetDiceCrossEntropyLoss<T> : LossFunctionBase<T>, Commo
         if (predicted is null) throw new ArgumentNullException(nameof(predicted));
         if (target is null) throw new ArgumentNullException(nameof(target));
         var (logits, batchedTarget) = Batched(predicted, target);
+        // Scoring a mask directly: its class labels are checked as training checks them, so a label that names no class
+        // is rejected rather than scored as an all-zero target. Training runs the deep-supervised objective, which checks
+        // its targets before the step, so a compiled plan never replays this check.
+        ValidateLabels(batchedTarget);
         var (oneHot, valid) = OneHot(logits, batchedTarget);
         return Compute(logits, oneHot, valid);
     }
@@ -121,6 +125,13 @@ internal sealed class NnUNetDiceCrossEntropyLoss<T> : LossFunctionBase<T>, Commo
         double sum = weights.Sum();
         for (int i = 0; i < outputs; i++) weights[i] /= sum;
         return weights;
+    }
+
+    /// <summary>Rejects a batched class-label target with a label that names no class and is not the ignored one.</summary>
+    internal void ValidateLabels(Tensor<T> batchedTarget)
+    {
+        if (Common.SegmentationTargets.IsClassLabels(batchedTarget, SpatialDims, NumClasses))
+            Common.SegmentationTargets.ValidateClassLabels(batchedTarget, NumClasses, "target", IgnoreIndex);
     }
 
     // Adds the batch axis to an unbatched prediction and its target.
@@ -213,17 +224,36 @@ internal static class NnUNetTraining<T>
         if (input is null) throw new ArgumentNullException(nameof(input));
         if (expectedOutput is null) throw new ArgumentNullException(nameof(expectedOutput));
         if (forwardDeepSupervision is null) throw new ArgumentNullException(nameof(forwardDeepSupervision));
-        var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
-        var batchedTarget = input.Rank == loss.SpatialDims + 1
-            ? engine.Reshape(expectedOutput, new[] { 1 }.Concat(expectedOutput.Shape.ToArray()).ToArray())
-            : expectedOutput;
-        if (Common.SegmentationTargets.IsClassLabels(batchedTarget, loss.SpatialDims, loss.NumClasses))
-            Common.SegmentationTargets.ValidateClassLabels(batchedTarget, loss.NumClasses, nameof(expectedOutput), loss.IgnoreIndex);
+        ValidateTarget(loss, input, expectedOutput);
         return new[]
         {
             new AiDotNet.Training.TrainingObjective<T>(new[] { input, expectedOutput },
                 data => Loss(loss, data[0], data[1], forwardDeepSupervision)),
         };
+    }
+
+    /// <summary>
+    /// The deep-supervised loss of one (input, target) pair evaluated directly (not as a training step), after the
+    /// same host check of its class labels that <see cref="Objectives"/> makes.
+    /// </summary>
+    internal static T Evaluate(NnUNetDiceCrossEntropyLoss<T> loss, Tensor<T> input, Tensor<T> target,
+        Func<Tensor<T>, IReadOnlyList<Tensor<T>>> forwardDeepSupervision)
+    {
+        if (loss is null) throw new ArgumentNullException(nameof(loss));
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        if (target is null) throw new ArgumentNullException(nameof(target));
+        ValidateTarget(loss, input, target);
+        using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        return Loss(loss, input, target, forwardDeepSupervision).ToArray()[0];
+    }
+
+    // Each class label of the target (batched to match the input) must name a class or be the ignored label.
+    private static void ValidateTarget(NnUNetDiceCrossEntropyLoss<T> loss, Tensor<T> input, Tensor<T> target)
+    {
+        var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+        loss.ValidateLabels(input.Rank == loss.SpatialDims + 1
+            ? engine.Reshape(target, new[] { 1 }.Concat(target.Shape.ToArray()).ToArray())
+            : target);
     }
 
     /// <summary>The deep-supervised loss of one (input, target) pair; an unbatched input and its target gain a batch axis.</summary>

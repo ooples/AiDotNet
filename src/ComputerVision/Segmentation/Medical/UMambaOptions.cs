@@ -70,12 +70,15 @@ public class UMambaOptions : SegmentationModelOptions
     /// </summary>
     /// <exception cref="ArgumentException">
     /// Thrown when <see cref="SegmentationModelOptions.NumClasses"/> is not positive, or when
-    /// <see cref="SegmentationModelOptions.DropRate"/> is not a fraction in [0, 1).
+    /// <see cref="SegmentationModelOptions.DropRate"/> is not 0 (the U-Mamba networks have no dropout), or when
+    /// <see cref="SpatialDimensions"/> is not 2 or 3.
     /// </exception>
     /// <exception cref="ArgumentOutOfRangeException">Thrown when <see cref="Variant"/> is not a defined variant.</exception>
     public void Validate()
     {
         ValidateSegmentationCore();
+        if (DropRate != 0)
+            throw new ArgumentException($"U-Mamba has no dropout (the official networks set no dropout_op), so DropRate must be 0 (was {DropRate}).", nameof(DropRate));
         if (!Enum.IsDefined(typeof(UMambaVariant), Variant))
             throw new ArgumentOutOfRangeException(nameof(Variant), Variant, "Unknown U-Mamba variant.");
         if (SpatialDimensions != 2 && SpatialDimensions != 3)
