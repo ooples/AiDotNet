@@ -7539,7 +7539,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.ThreeDimensional, taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 1), " +
                     "options: new AiDotNet.ComputerVision.Segmentation.Efficient.FastSAMOptions { " +
-                    "NumClasses = 1, ChannelDims = new[] { 8, 16, 24, 32 }, Depths = new[] { 1, 1, 1, 1 }, DecoderDim = 8 })";
+                    "ModelSize = AiDotNet.Enums.FastSAMModelSize.S })";
             }
             else if (model.ClassName == "EfficientSAM" && model.TypeParameterCount == 1)
             {
@@ -14974,8 +14974,10 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         }
         else if (model.ClassName == "FastSAM")
         {
+            // FastSAM-s (yolov8s-seg, one class) predicts per grid cell: 4 box values, 1 score and 32 mask
+            // coefficients for each of the 4x4 + 2x2 + 1x1 cells of a 32x32 image.
             sb.AppendLine("    protected override int[] InputShape => new[] { 1, 3, 32, 32 };");
-            sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 1, 32, 32 };");
+            sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 37, 21 };");
             sb.AppendLine("    protected override int TrainingIterations => 1;");
             sb.AppendLine("    protected override int MoreDataShortIterations => 1;");
             sb.AppendLine("    protected override int MoreDataLongIterations => 2;");
