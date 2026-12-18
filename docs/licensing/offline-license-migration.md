@@ -15,8 +15,16 @@ change** for anyone who relied on legacy `aidn.{id}.{signature}` keys offline.
    only by the capability it needs (`model:save`, `model:load`, ...). The hosted license server and every
    `aidn2` token already carry capabilities. A self-hosted endpoint that omits the `capabilities` field must
    add it.
-3. **An `aidn2` token whose signing key the build does not embed is rejected locally.** It is never sent to
-   a server, and `AiModelBuilder` no longer accepts "validation pending" for an `aidn2` token.
+3. **An `aidn2` token is always verified locally and never sent to a license server**, even with a custom
+   `ServerUrl`. A server can no longer override a local verdict (bad signature, wrong machine, revoked).
+   A token whose signing key the build does not embed, or that is malformed or not in canonical base64url,
+   is rejected. Surrounding whitespace is ignored. Revocation of `aidn2` tokens travels only through the
+   signed revocation list.
+4. **Saving and loading through `AiModelBuilder` follow the same capability rule as everything else.** An
+   active license without `model:save` / `model:load` falls back to the trial allowance. While the license
+   server is unreachable, a server key keeps working for up to 30 days only for the capabilities its last
+   successful online validation granted (the receipt now records them; a receipt from an earlier version
+   grants none until the next successful online validation).
 
 The build key itself is unchanged and still protects model files (AIMF), so existing model files keep opening.
 It is no longer used for licensing.
@@ -59,11 +67,17 @@ Use either of these:
 
 `AIDOTNET_LICENSE_KEY` (the token itself) still takes precedence over both.
 
+### Seats
+
+Offline files and online activations share the license's seat count (`max_activations`). A machine takes one
+seat whether it validates online, holds a bound offline file, or both; each unbound file takes a seat of its
+own. Issuing a file when every seat is in use fails: revoke a file or deactivate a machine first.
+
 ### Renewal
 
-Files expire after at most a year and never outlive the license. Ask for a new file before then. Model files
-are encrypted with a key derived from the license id, not from the token, so models saved under the old file
-open with the renewed one. Files saved by earlier SDK versions, which were keyed by the whole token, open
+Files expire after at most a year and never outlive the license. Ask for a new file before then. Every file for
+a license carries the same random model-key secret, and model files are encrypted with a key derived from it,
+not from the token, so models saved under the old file open with the renewed one. Files saved by earlier SDK versions, which were keyed by the whole token, open
 only with that same token, because the old derivation is retried with the token you load with. So
 **before replacing a token or a legacy key, load each model it saved and save it again under the new file.**
 Files saved under a legacy `aidn.` key need that key; it still validates online, so do this on a connected
@@ -75,12 +89,14 @@ Revoking a license, cancelling or downgrading it off Enterprise, or deleting it 
 files. A single file can be revoked with **Revoke offline file**, using the `# Issuance:` id from its header.
 Hosts learn about revocations from signed revocation lists:
 
-- **Online hosts** fetch the list automatically, and it lasts a day.
+- **Connected hosts** fetch the list in the background at most once a day. The request is an anonymous GET:
+  no license key, token or machine id is sent. Set `AIDOTNET_LICENSE_OFFLINE=1` (or `ServerUrl = ""`) to make
+  no network request at all. A fetched list lasts a day.
 - **Air-gapped hosts** never fetch it. Export one with **Export revocation list** (valid up to 365 days), copy
   it to the host, and set `AIDOTNET_LICENSE_CRL_FILE` to its path. Re-export after every revocation and before
   the list expires.
 
-When any valid list denies a token, the SDK records the denial on the machine (`~/.aidotnet`). The token stays
-refused after the list expires. Limitation: an air-gapped host that never receives a list cannot learn about a
+When any valid list denies a token, the SDK records the denial on the machine (`~/.aidotnet`), by the token's
+issuance id. The token stays refused after the list expires, in any spelling. Limitation: an air-gapped host that never receives a list cannot learn about a
 revocation, so a leaked file there stays usable until it expires. Keep lifetimes short for exposed hosts, and
 bind files to machines.

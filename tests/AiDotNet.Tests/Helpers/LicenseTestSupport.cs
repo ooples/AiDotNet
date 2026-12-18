@@ -88,7 +88,8 @@ internal static class LicenseTestSupport
         string? jti = null,
         string[]? caps = null,
         string? mach = null,
-        string? scope = null)
+        string? scope = null,
+        string? mk = null)
     {
         var claims = new LicenseClaims
         {
@@ -102,7 +103,8 @@ internal static class LicenseTestSupport
             Jti = jti,
             Caps = caps,
             Mach = mach,
-            Scope = scope
+            Scope = scope,
+            Mk = mk
         };
 
         byte[] claimsBytes = Encoding.UTF8.GetBytes(claims.ToCanonicalJson());
@@ -183,6 +185,28 @@ internal static class LicenseTestSupport
     /// restoring the previous set on dispose. Pass <see langword="null"/> to simulate a dev/fork build with
     /// NO embedded public key and assert fail-closed behaviour.
     /// </summary>
+    /// <summary>
+    /// Points the license cache (offline tokens, revocation list, recorded revocations) at a fresh temporary
+    /// directory for the scope. A revocation is recorded durably by token id, so a test that revokes a jti
+    /// keeps that record from reaching other tests that reuse the id.
+    /// </summary>
+    internal static IDisposable WithTempLicenseCache() => new TempLicenseCache();
+
+    private sealed class TempLicenseCache : IDisposable
+    {
+        private readonly string _dir = System.IO.Path.Combine(
+            System.IO.Path.GetTempPath(), "aidotnet-license-cache-" + System.Guid.NewGuid().ToString("N"));
+        private readonly IDisposable _scope;
+
+        public TempLicenseCache() => _scope = OnlineLicenseServices.OverrideCacheDirForTesting(_dir);
+
+        public void Dispose()
+        {
+            _scope.Dispose();
+            if (System.IO.Directory.Exists(_dir)) System.IO.Directory.Delete(_dir, recursive: true);
+        }
+    }
+
     internal static IDisposable WithLicensePublicKeys(IReadOnlyDictionary<string, byte[]>? keys)
     {
         var previous = LicensePublicKeyProvider.CurrentSnapshot();

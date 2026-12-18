@@ -22,14 +22,21 @@ public class OfflineLicenseRenewalAndRevocationTests
 {
     private const string Aad = "aidotnet-renewal-test";
 
+    // The per-license model-key secret ("mk") the server signs into every file of a license.
+    private static string ModelKeyFor(string licenseId)
+    {
+        using var sha = System.Security.Cryptography.SHA256.Create();
+        return Base64UrlHelper.Encode(sha.ComputeHash(Encoding.UTF8.GetBytes("test-mk:" + licenseId)));
+    }
+
     private static string FileFor(string licenseId, string issuance, int days) =>
         LicenseTestSupport.SignedKeyV2(
             sub: licenseId, tier: "enterprise", seats: 1,
             exp: DateTimeOffset.UtcNow.AddDays(days), jti: issuance,
-            caps: LicenseTestSupport.AllCapabilities);
+            caps: LicenseTestSupport.AllCapabilities, mk: ModelKeyFor(licenseId));
 
     [Fact(Timeout = 60000)]
-    public async Task ModelKey_IsDerivedFromTheLicenseId_NotTheWholeToken()
+    public async Task ModelKey_IsDerivedFromTheLicenseModelKeySecret_NotTheWholeToken()
     {
         await Task.Yield();
         string first = FileFor("license-renew-1", "issuance-a", 30);
@@ -42,12 +49,37 @@ public class OfflineLicenseRenewalAndRevocationTests
     }
 
     [Fact(Timeout = 60000)]
-    public async Task ModelKey_TokenWithForgedSignature_IsNotMappedToTheLicenseId()
+    public async Task ModelKey_IsNotReachableFromTheLicenseIdAlone()
     {
-        // Knowing a license id is not enough to derive its model key: only a genuinely signed token is.
+        // Codex N1: the model key must not be derivable from public data. Neither the license id nor the
+        // previous "aidn2-license:<id>" material yields the key a genuine file derives.
+        await Task.Yield();
+        string material = ModelPayloadEncryption.ModelKeyMaterial(FileFor("license-renew-1", "issuance-a", 30));
+        Assert.DoesNotContain("aidn2-license:", material);
+        Assert.NotEqual("license-renew-1", material);
+        Assert.NotEqual(material, ModelPayloadEncryption.ModelKeyMaterial("aidn2-license:license-renew-1"));
+        Assert.Contains(ModelKeyFor("license-renew-1"), material);
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task ModelKey_TokenWithoutASecret_IsKeyedByTheWholeToken()
+    {
+        await Task.Yield();
+        string noSecret = LicenseTestSupport.SignedKeyV2(sub: "license-renew-1", caps: LicenseTestSupport.AllCapabilities);
+        Assert.Equal(noSecret, ModelPayloadEncryption.ModelKeyMaterial(noSecret));
+
+        string badSecret = LicenseTestSupport.SignedKeyV2(sub: "license-renew-1", mk: "too-short");
+        Assert.Equal(badSecret, ModelPayloadEncryption.ModelKeyMaterial(badSecret));
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task ModelKey_TokenWithForgedSignature_IsNotMappedToTheSecret()
+    {
+        // A secret only counts inside a genuinely signed token.
         await Task.Yield();
         string forged = LicenseTestSupport.SignedKeyV2(
-            sub: "license-renew-1", signingKey: LicenseTestSupport.CreateForeignSigningKey());
+            sub: "license-renew-1", mk: ModelKeyFor("license-renew-1"),
+            signingKey: LicenseTestSupport.CreateForeignSigningKey());
         Assert.Equal(forged, ModelPayloadEncryption.ModelKeyMaterial(forged));
     }
 

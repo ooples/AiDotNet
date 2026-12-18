@@ -184,6 +184,10 @@ internal static class TestModuleInitializer
             _trustedKeys[Helpers.LicenseTestSupport.TestKid] = Helpers.LicenseTestSupport.TestPublicKey;
             AiDotNet.Helpers.LicensePublicKeyProvider.OverrideForTesting(_trustedKeys);
 
+            // The test host never fetches the real revocation list in the background (tests that exercise
+            // the refresh install their own HTTP client, which re-enables it for that flow).
+            AiDotNet.Helpers.OnlineLicenseServices.RevocationListRefreshDisabledForTesting = true;
+
             // A REAL signed enterprise aidn2 token carrying every paid capability.
             System.Environment.SetEnvironmentVariable("AIDOTNET_LICENSE_KEY",
                 Helpers.LicenseTestSupport.ValidOfflineKey("testdefault1"));
