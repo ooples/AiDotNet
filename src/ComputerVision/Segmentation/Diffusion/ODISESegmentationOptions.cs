@@ -30,6 +30,7 @@ public class ODISESegmentationOptions : SegmentationModelOptions
         MaxGradNorm = other.MaxGradNorm;
         NumClasses = other.NumClasses;
         DropRate = other.DropRate;
+        IgnoreIndex = other.IgnoreIndex;
         ChannelDimensions = (int[])other.ChannelDimensions.Clone();
         StageDepths = (int[])other.StageDepths.Clone();
         DecoderDimension = other.DecoderDimension;
