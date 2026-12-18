@@ -493,7 +493,14 @@ internal static class SchedulerTensorOps
         {
             for (int i = k + 1; i < m; i++)
             {
-                w[i] /= x[i] - x[i - k - 1];
+                double gap = x[i] - x[i - k - 1];
+                if (gap == 0.0)
+                {
+                    // Repeated nodes make the Vandermonde matrix singular; fail like the inverse-based solve.
+                    throw new InvalidOperationException("Matrix is singular and cannot be inverted.");
+                }
+
+                w[i] /= gap;
             }
 
             for (int i = k; i < m - 1; i++)
@@ -527,14 +534,15 @@ internal static class SchedulerTensorOps
     internal static Vector<T> AddWeightedSum<T>(Vector<T> sample, Vector<T> coefficients, IReadOnlyList<Vector<T>> terms)
     {
         int m = coefficients.Length;
-        if (CanUseCpuFastPath<T>() && terms.Count >= m
+        if (CanUseCpuFastPath<T>() && terms.Count >= m && AllTermsMatch(sample.Length, m, terms)
             && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
         {
+            // Same order of operations as the stacked product below: the weighted terms are reduced first
+            // (every coefficient, zero included, so 0 * Inf stays NaN) and the sample is added once at the end.
             int n = sample.Length;
             var result = new Vector<T>(n);
             if (n > 0)
             {
-                sample.AsSpan().CopyTo(result.AsWritableSpan());
                 if (typeof(T) == typeof(double))
                 {
                     ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
@@ -543,12 +551,17 @@ internal static class SchedulerTensorOps
                     {
                         T ct = cSpan[j];
                         double c = Unsafe.As<T, double>(ref ct);
-                        if (c == 0.0) continue;
                         ref double tRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(terms[j].AsSpan()));
                         for (int i = 0; i < n; i++)
                         {
                             Unsafe.Add(ref dRef, i) += c * Unsafe.Add(ref tRef, i);
                         }
+                    }
+
+                    ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(sample.AsSpan()));
+                    for (int i = 0; i < n; i++)
+                    {
+                        Unsafe.Add(ref dRef, i) = Unsafe.Add(ref sRef, i) + Unsafe.Add(ref dRef, i);
                     }
                 }
                 else
@@ -559,12 +572,17 @@ internal static class SchedulerTensorOps
                     {
                         T ct = cSpan[j];
                         float c = Unsafe.As<T, float>(ref ct);
-                        if (c == 0.0f) continue;
                         ref float tRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(terms[j].AsSpan()));
                         for (int i = 0; i < n; i++)
                         {
                             Unsafe.Add(ref dRef, i) += c * Unsafe.Add(ref tRef, i);
                         }
+                    }
+
+                    ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(sample.AsSpan()));
+                    for (int i = 0; i < n; i++)
+                    {
+                        Unsafe.Add(ref dRef, i) = Unsafe.Add(ref sRef, i) + Unsafe.Add(ref dRef, i);
                     }
                 }
             }
@@ -579,6 +597,24 @@ internal static class SchedulerTensorOps
         var matrix = engine.TensorStack(stacked, 0);
         var weighted = engine.TensorMatMul(coefficients.AsTensor().Reshape(new[] { 1, m }), matrix);
         return engine.Add(sample, weighted.Reshape(new[] { sample.Length }).ToVector());
+    }
+
+    /// <summary>
+    /// True when each of the first <paramref name="count"/> terms has <paramref name="length"/> entries. A
+    /// mismatch (a history vector from a step with a different sample size) takes the engine path, whose
+    /// stack rejects it, instead of reading past the shorter vector.
+    /// </summary>
+    private static bool AllTermsMatch<T>(int length, int count, IReadOnlyList<Vector<T>> terms)
+    {
+        for (int j = 0; j < count; j++)
+        {
+            if (terms[j].Length != length)
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /// <summary>
