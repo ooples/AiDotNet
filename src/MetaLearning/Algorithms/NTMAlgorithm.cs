@@ -250,6 +250,58 @@ public partial class NTMAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInpu
         RegisterParameterComponent(new ControllerParameterSource(() => _controller));
     }
 
+    /// <summary>Set while <see cref="Deserialize"/> runs, so a controller-only parameter vector is recognised.</summary>
+    [AiDotNet.Attributes.Scratch]
+    private bool _restoringCheckpoint;
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// A checkpoint written before the meta-model joined the parameter vector holds only the controller's
+    /// parameters; it is restored into the controller, keeping the meta-model restored from its own child state. A
+    /// parameter vector of any other wrong length is rejected with <see cref="System.IO.InvalidDataException"/>.
+    /// </remarks>
+    /// <exception cref="System.IO.InvalidDataException">The checkpoint does not match this algorithm.</exception>
+    public override void Deserialize(byte[] data)
+    {
+        _restoringCheckpoint = true;
+        try
+        {
+            base.Deserialize(data);
+        }
+        catch (ArgumentException ex)
+        {
+            throw new System.IO.InvalidDataException(
+                "The checkpoint's parameters do not match this NTM's meta-model and controller.", ex);
+        }
+        finally
+        {
+            _restoringCheckpoint = false;
+        }
+    }
+
+    /// <inheritdoc/>
+    public override void SetParameters(Vector<T> parameters)
+    {
+        Guard.NotNull(parameters);
+        if (_restoringCheckpoint && _controller is not null)
+        {
+            long controllerCount = _controller.GetParameterTensors().Sum(t => (long)t.Length);
+            var current = GetParameters();
+            long metaCount = current.Length - controllerCount;
+            if (metaCount > 0 && parameters.Length == controllerCount)
+            {
+                // Legacy layout: the controller alone. The meta-model keeps the values its child state restored.
+                var full = new T[current.Length];
+                current.AsSpan().Slice(0, (int)metaCount).CopyTo(full);
+                parameters.AsSpan().CopyTo(full.AsSpan((int)metaCount));
+                base.SetParameters(new Vector<T>(full));
+                return;
+            }
+        }
+
+        base.SetParameters(parameters);
+    }
+
     /// <summary>The controller's flat parameter vector as a parameter component.</summary>
     private sealed class ControllerParameterSource : IParameterSource<T>
     {
@@ -534,11 +586,12 @@ public partial class NTMAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInpu
     /// </summary>
     /// <remarks>
     /// <para>
-    /// The meta-model's features for every support and query example come from one batched forward (it maps each
-    /// example independently). The controller core's gradient is taken on a tape over the episode with those
-    /// features held fixed; the meta-model's gradient by its own backpropagation, with a loss that runs the same
-    /// episode from the features it is handed - so the chain rule runs through the memory, the heads and the
-    /// recurrence into the meta-model. Both passes start from the same initial memory.
+    /// The meta-model's gradient comes from its own backpropagation over one batched forward of every support and
+    /// query example (it maps each example independently), with a loss that runs the episode from the features it
+    /// is handed - so the chain rule runs through the memory, the heads and the recurrence into the meta-model. The
+    /// features that forward produced are kept, and the controller core's gradient and the returned loss are taken
+    /// on a tape over the episode from those same features, so a meta-model with dropout is not scored on one mask
+    /// and differentiated on another. Both passes start from the same initial memory.
     /// </para>
     /// <para>
     /// The meta-model used to be required but never called or trained: the controller read the raw inputs, and a
@@ -554,19 +607,49 @@ public partial class NTMAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInpu
         // would reissue arena tensors under other shapes before the second pass reads them.
         TInput stacked;
         TOutput stackedTarget;
-        Tensor<T> features;
         Tensor<T> initialMemory;
         Tensor<T>[]? supportLabels;
         using (AiDotNet.Tensors.Helpers.TensorArena.Suspend())
         {
-            stacked = ClassifierOutputs<T>.StackRows(task.SupportInput, task.QueryInput);
+            // A rank-1 tensor is one example (GetBatchSize counts it so); stack it as one row of features, not as
+            // Shape[0] scalar rows.
+            stacked = ClassifierOutputs<T>.StackRows(AsExampleRows(task.SupportInput), AsExampleRows(task.QueryInput));
             stackedTarget = ClassifierOutputs<T>.ToOutput<TOutput>(new Tensor<T>(new[] { support + query, 1 }));
-            features = NTMSequences<T>.Encode(MetaModel, stacked, support + query);
             ResetMemoryState(null);
             initialMemory = NTMControllerMath<T>.CloneNonPooled(_memory.Contents);
             supportLabels = _ntmOptions.PresentPreviousLabel
                 ? ConvertOutputToSequence(task.SupportOutput, support)
                 : null;
+        }
+
+        // The meta-model's gradient comes first, through its own forward (a training forward, with whatever dropout
+        // it draws). The features that forward produced are kept, so the core's gradient and the returned loss are
+        // taken on the very features the meta-model's gradient differentiates: the two gradients describe one loss.
+        // A zeroth-order meta-model evaluates its unperturbed features first, and those are the ones kept.
+        Tensor<T>? features = null;
+        var composed = new EmbeddingObjectiveLoss<T>(rows =>
+        {
+            if (features is null)
+            {
+                if (rows.Shape[0] != support + query)
+                {
+                    throw new InvalidOperationException(
+                        $"The NTM meta-model produced {rows.Shape[0]} rows for {support + query} examples; it must "
+                        + "return one row of controller features per example.");
+                }
+
+                using (AiDotNet.Tensors.Helpers.TensorArena.Suspend())
+                {
+                    features = NTMControllerMath<T>.CloneNonPooled(rows);
+                }
+            }
+
+            return EpisodeObjective(rows, support, supportLabels, task.QueryOutput, initialMemory);
+        });
+        var bodyGradient = ComputeGradients(MetaModel, stacked, stackedTarget, composed);
+        if (features is null)
+        {
+            throw new InvalidOperationException("The NTM meta-model's gradient never evaluated the episode objective.");
         }
 
         T loss;
@@ -580,16 +663,26 @@ public partial class NTMAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInpu
             var parameters = _controller.GetParameterTensors();
             var gradients = tape.ComputeGradients(objective, parameters);
             loss = objective[0];
-            // Copied to the heap: the meta-model pass below may reset an enclosing step arena.
             controllerGradient = new Vector<T>(FlattenGradients(parameters, gradients).AsSpan().ToArray());
         }
 
-        var composed = new EmbeddingObjectiveLoss<T>(
-            rows => EpisodeObjective(rows, support, supportLabels, task.QueryOutput, initialMemory));
-        var bodyGradient = ComputeGradients(MetaModel, stacked, stackedTarget, composed);
-
         return new NtmEpisodeGradient(loss, bodyGradient, controllerGradient);
     }
+
+    /// <summary>A rank-1 tensor as a one-row batch <c>[1, features]</c>; any other input unchanged.</summary>
+    private static TInput AsExampleRows(TInput input) =>
+        input is Tensor<T> tensor && tensor.Rank == 1
+            ? (TInput)(object)tensor.Reshape(new[] { 1, tensor.Length })
+            : input;
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// A <see cref="Matrix{T}"/> output (which <see cref="NTMOptions{T, TInput, TOutput}.MetaModel"/> allows) is
+    /// flattened row-major, so the zeroth-order gradient path scores a Matrix-output meta-model as it does a Tensor
+    /// one.
+    /// </remarks>
+    protected override Vector<T>? ConvertToVector(TOutput output) =>
+        output is Matrix<T> matrix ? Tensor<T>.FromMatrix(matrix).ToVector() : base.ConvertToVector(output);
 
     /// <summary>
     /// Runs one episode from the controller features <paramref name="features"/> (<c>[support + query, width]</c>)

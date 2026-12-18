@@ -34,3 +34,34 @@ def step(msl, first_order, weights=(0.3, 0.5), inner=0.1, outer=0.5, k=2):
 for msl in (False, True):
     for fo in (False, True):
         print(msl, fo, [round(v, 12) for v in step(msl, fo)])
+
+
+def clip(g, threshold):
+    """MetaLearnerBase.ClipGradients: L2-norm clipping, differentiated through when create_graph is set."""
+    if threshold is None:
+        return g
+    norm = torch.sqrt(torch.sum(g * g))
+    return g * (threshold / norm) if norm > threshold else g
+
+
+def step_lslr(first_order, clip_threshold=None, rates=(0.1, 0.3), weights=(0.3, 0.5), outer=0.5):
+    """One MAML++ step with learned per-step rates (LSLR) and the multi-step loss. Returns the updated
+    initialisation and rates. First order detaches each support gradient but keeps the rate in the graph, so the
+    rate gradient is -sum_{i>k} w_i grad L_query(theta_i) . g_k. The meta-gradient is clipped like the inner ones."""
+    theta0 = torch.tensor([0.3, -0.2, 0.1], requires_grad=True)
+    alphas = torch.tensor(rates, requires_grad=True)
+    theta = theta0
+    objective = 0.0
+    for i in range(len(rates)):
+        g = torch.autograd.grad(loss(theta, Xs, ys), theta, create_graph=not first_order)[0]
+        theta = theta - alphas[i] * clip(g, clip_threshold)
+        objective = objective + weights[i] * loss(theta, Xq, yq)
+    g_theta, g_alpha = torch.autograd.grad(objective, (theta0, alphas))
+    new_theta = theta0 - outer * clip(g_theta, clip_threshold)
+    new_alphas = torch.clamp(alphas - outer * g_alpha, 1e-6, 1.0)
+    return [round(v, 12) for v in new_theta.detach().tolist()], [round(v, 12) for v in new_alphas.detach().tolist()]
+
+
+for fo in (False, True):
+    for threshold in (None, 0.5):
+        print('lslr', fo, threshold, *step_lslr(fo, threshold))

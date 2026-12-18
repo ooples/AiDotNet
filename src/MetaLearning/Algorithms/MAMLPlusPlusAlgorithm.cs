@@ -212,39 +212,66 @@ public partial class MAMLPlusPlusAlgorithm<T, TInput, TOutput> : MetaLearnerBase
         double effectiveOuterLR = ComputeCosineAnnealedLR();
         double[] stepRates = GetStepLearningRates();
         double[] queryWeights = GetQueryLossWeights();
+        bool learnRates = _mamlOptions.UsePerStepLearningRates;
+        var rateGradientSum = new double[stepRates.Length];
+        var taskRateGradients = learnRates ? new double[stepRates.Length] : null;
 
         foreach (var task in taskBatch.Tasks)
         {
             // d/dθ₀ of Σ_i v_i L_query(θ_i) (MSL, Antoniou et al. 2019 §4) or of L_query(θ_K); second order
-            // backpropagates through every inner update, first order treats each one as the identity.
+            // backpropagates through every inner update, first order treats each one as the identity. The same
+            // reverse pass yields d/dα_i of that objective, so the step rates (LSLR) descend exactly the objective
+            // and the training-mode gradients the initialisation does.
             var metaGrad = ComputeUnrolledMetaGradient(
-                initParams, task, stepRates, queryWeights, !useFirstOrder, out T queryLoss);
+                initParams, task, stepRates, queryWeights, !useFirstOrder, out T queryLoss, taskRateGradients);
             losses.Add(queryLoss);
             metaGradients.Add(ClipGradients(metaGrad));
+            if (taskRateGradients is not null)
+            {
+                for (int step = 0; step < stepRates.Length; step++)
+                    rateGradientSum[step] += taskRateGradients[step];
+            }
         }
 
         // Restore and apply averaged meta-gradients
         ApplyOuterUpdate(initParams, metaGradients, effectiveOuterLR);
 
-        // Update per-step learning rates via finite differences (LSLR meta-learning)
-        // Per paper: alpha = alpha - beta * grad(meta_loss, alpha)
-        if (_mamlOptions.UsePerStepLearningRates)
+        // LSLR: alpha_i <- alpha_i - beta * dL/d(alpha_i), with the derivative taken at the pre-update initialisation
+        // where the meta-loss was measured (Antoniou et al. 2019 update theta and alpha from the same loss).
+        if (learnRates)
         {
-            UpdatePerStepLearningRates(taskBatch, initParams, effectiveOuterLR);
+            double numTasks = Math.Max(taskBatch.Tasks.Length, 1);
+            // Rates beyond a lowered AdaptationSteps are kept as learned.
+            double[] updated = Array.ConvertAll(_perStepLearningRates.ToArray(), NumOps.ToDouble);
+            for (int step = 0; step < stepRates.Length; step++)
+                updated[step] = UpdatedStepRate(stepRates[step], rateGradientSum[step] / numTasks, effectiveOuterLR);
+            _perStepLearningRates = new Vector<T>(Array.ConvertAll(updated, NumOps.FromDouble));
         }
 
         return ComputeMean(losses);
     }
 
     /// <summary>
-    /// The inner learning rate of each adaptation step: the meta-learned per-step rates, or InnerLearningRate.
+    /// The inner learning rate of each of the configured <c>AdaptationSteps</c>: the meta-learned per-step rates, or
+    /// InnerLearningRate. Both <see cref="MetaTrain"/> and <see cref="Adapt"/> read the rates here.
     /// </summary>
+    /// <exception cref="InvalidOperationException">
+    /// AdaptationSteps was raised after construction beyond the number of learned per-step rates.
+    /// </exception>
     private double[] GetStepLearningRates()
     {
-        if (_mamlOptions.UsePerStepLearningRates)
-            return Array.ConvertAll(_perStepLearningRates.ToArray(), NumOps.ToDouble);
+        int steps = _mamlOptions.AdaptationSteps;
+        if (steps < 1)
+            throw new InvalidOperationException($"AdaptationSteps must be at least 1, got {steps}.");
+        if (!_mamlOptions.UsePerStepLearningRates)
+            return Enumerable.Repeat(_mamlOptions.InnerLearningRate, steps).ToArray();
 
-        return Enumerable.Repeat(_mamlOptions.InnerLearningRate, _mamlOptions.AdaptationSteps).ToArray();
+        if (steps > _perStepLearningRates.Length)
+            throw new InvalidOperationException(
+                $"AdaptationSteps ({steps}) exceeds the {_perStepLearningRates.Length} per-step learning rates learned " +
+                "for this learner; it can be lowered after construction but not raised.");
+
+        return Array.ConvertAll(_perStepLearningRates.ToArray(), NumOps.ToDouble).Take(steps).ToArray();
     }
 
     /// <summary>
@@ -262,111 +289,26 @@ public partial class MAMLPlusPlusAlgorithm<T, TInput, TOutput> : MetaLearnerBase
         }
 
         if (_mamlOptions.MultiStepLossWeights is { } custom)
+        {
+            if (custom.Length != steps)
+                throw new InvalidOperationException(
+                    $"MultiStepLossWeights needs one weight per adaptation step ({steps}), got {custom.Length}.");
             return (double[])custom.Clone();
+        }
 
         return Enumerable.Repeat(1.0 / steps, steps).ToArray();
     }
 
     /// <summary>
-    /// Updates per-step learning rates using finite differences.
-    /// For each step k, perturbs alpha_k by epsilon, re-runs the inner loop,
-    /// measures loss change, and updates alpha_k via: alpha_k -= lr * dL/d(alpha_k).
+    /// alpha - outerLR * dL/d(alpha), clamped to [1e-6, 1.0] for stability (NaN passes through).
     /// </summary>
-    /// <param name="taskBatch">Current task batch.</param>
-    /// <param name="initParams">Initial backbone parameters.</param>
-    /// <param name="outerLR">Outer learning rate.</param>
-    /// <remarks>
-    /// The alpha gradient is taken at the pre-update initialisation, where the meta-loss was measured (Antoniou
-    /// et al. 2019 update theta and alpha from the same loss). Each evaluation leaves the backbone at
-    /// <paramref name="initParams"/>, and MetaTrain calls this after the outer update, so the update used to be
-    /// silently undone: MAML++ reported a falling loss while its initialisation never moved. The parameters the
-    /// model holds on entry are restored on exit.
-    /// </remarks>
-    private void UpdatePerStepLearningRates(
-        TaskBatch<T, TInput, TOutput> taskBatch,
-        Vector<T> initParams,
-        double outerLR)
+    private static double UpdatedStepRate(double current, double gradient, double outerLR)
     {
-        var resume = ParamModel.GetParameters();
-        const double epsilon = 1e-3;
-        double[] rates = GetStepLearningRates();
-        var updated = (double[])rates.Clone();
-
-        // Every alpha_k's derivative is taken at the same rates, then all of them step together.
-        for (int step = 0; step < rates.Length; step++)
-        {
-            double original = rates[step];
-            rates[step] = original + epsilon;
-            double lossPlus = BatchObjective(taskBatch, initParams, rates);
-            rates[step] = original - epsilon;
-            double lossMinus = BatchObjective(taskBatch, initParams, rates);
-            rates[step] = original;
-
-            updated[step] = UpdatedStepRate(original, lossPlus, lossMinus, taskBatch.Tasks.Length, epsilon, outerLR);
-        }
-
-        _perStepLearningRates = new Vector<T>(Array.ConvertAll(updated, NumOps.FromDouble));
-        ParamModel.SetParameters(resume);
-    }
-
-    /// <summary>The summed meta-objective of every task in the batch under the given step rates.</summary>
-    private double BatchObjective(TaskBatch<T, TInput, TOutput> taskBatch, Vector<T> initParams, double[] stepRates)
-    {
-        double total = 0.0;
-        foreach (var task in taskBatch.Tasks)
-            total += EvaluateTaskLoss(task, initParams, stepRates);
-        return total;
-    }
-
-    /// <summary>
-    /// alpha - outerLR * dL/d(alpha), with dL/d(alpha) ≈ (L+ / n - L- / n) / (2 * epsilon) and n = max(tasks, 1),
-    /// clamped to [1e-6, 1.0] for stability (NaN passes through).
-    /// </summary>
-    private static double UpdatedStepRate(
-        double current, double lossPlus, double lossMinus, int taskCount, double epsilon, double outerLR)
-    {
-        double numTasks = Math.Max(taskCount, 1);
-        double grad = (lossPlus / numTasks - lossMinus / numTasks) / (2.0 * epsilon);
-        double newLR = current - outerLR * grad;
+        double newLR = current - outerLR * gradient;
         if (newLR > 1.0) newLR = 1.0;
         if (newLR < 1e-6) newLR = 1e-6;
         return newLR;
     }
-
-    /// <summary>
-    /// Evaluates the meta-objective for a single task after running the full inner loop: Σ_i v_i L_query(θ_i) with
-    /// the multi-step loss, otherwise L_query(θ_K). Used by the LSLR update, so the step rates descend the same
-    /// objective as the initialisation.
-    /// </summary>
-    /// <param name="task">The task to evaluate.</param>
-    /// <param name="initParams">Starting backbone parameters.</param>
-    /// <param name="stepRates">The inner learning rate of each step.</param>
-    /// <returns>The task's meta-objective.</returns>
-    private double EvaluateTaskLoss(IMetaLearningTask<T, TInput, TOutput> task, Vector<T> initParams, double[] stepRates)
-    {
-        double[] queryWeights = GetQueryLossWeights();
-        var taskParams = initParams;
-        double objective = 0.0;
-
-        for (int step = 0; step < stepRates.Length; step++)
-        {
-            ParamModel.SetParameters(taskParams);
-            var grad = ClipGradients(ComputeGradients(MetaModel, task.SupportInput, task.SupportOutput));
-            taskParams = ApplyInnerGradients(taskParams, grad, stepRates[step], step == 0);
-            if (queryWeights[step] != 0.0)
-            {
-                ParamModel.SetParameters(taskParams);
-                objective += queryWeights[step] * QueryLoss(task);
-            }
-        }
-
-        ParamModel.SetParameters(initParams); // Restore base parameters
-        return objective;
-    }
-
-    /// <summary>The query loss of the model at its current parameters.</summary>
-    private double QueryLoss(IMetaLearningTask<T, TInput, TOutput> task) =>
-        NumOps.ToDouble(ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput));
 
     /// <summary>
     /// Adapts the meta-learned model to a new task using MAML++ per-step learning rates.
@@ -391,23 +333,26 @@ public partial class MAMLPlusPlusAlgorithm<T, TInput, TOutput> : MetaLearnerBase
         var initParams = ParamModel.GetParameters();
         var adaptedParams = initParams.Clone();
 
-        ParamModel.SetParameters(adaptedParams);
+        double[] stepRates = GetStepLearningRates();
 
-        // Inner loop with per-step learning rates
-        for (int step = 0; step < _mamlOptions.AdaptationSteps; step++)
+        try
         {
-            var gradients = ComputeGradients(MetaModel, task.SupportInput, task.SupportOutput);
-            gradients = ClipGradients(gradients);
-
-            double stepLR = _mamlOptions.UsePerStepLearningRates
-                ? NumOps.ToDouble(_perStepLearningRates[step])
-                : _mamlOptions.InnerLearningRate;
-
-            adaptedParams = ApplyInnerGradients(adaptedParams, gradients, stepLR, step == 0);
             ParamModel.SetParameters(adaptedParams);
+
+            // Inner loop with per-step learning rates
+            for (int step = 0; step < stepRates.Length; step++)
+            {
+                var gradients = ComputeGradients(MetaModel, task.SupportInput, task.SupportOutput);
+                gradients = ClipGradients(gradients);
+                adaptedParams = ApplyInnerGradients(adaptedParams, gradients, stepRates[step], step == 0);
+                ParamModel.SetParameters(adaptedParams);
+            }
+        }
+        finally
+        {
+            ParamModel.SetParameters(initParams); // Restore base parameters
         }
 
-        ParamModel.SetParameters(initParams); // Restore base parameters
         return new MAMLPlusPlusModel<T, TInput, TOutput>(MetaModel, adaptedParams);
     }
 

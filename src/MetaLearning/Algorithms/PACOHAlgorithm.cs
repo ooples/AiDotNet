@@ -94,6 +94,7 @@ public partial class PACOHAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
             throw new ArgumentOutOfRangeException(nameof(options), "Delta must lie in (0, 1).");
 
         _algoOptions = options;
+        RequirePlainSgdInnerSteps(!options.UseFirstOrder, "full-order meta-gradients through the MAP adaptation");
         SizeForMetaModel();
     }
 
@@ -125,11 +126,15 @@ public partial class PACOHAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
         var adaptedParamsList = new List<Vector<T>>();
         var metaGradients = new List<Vector<T>>();
         var logVarianceGradients = new List<Vector<T>>();
+        bool fullOrder = !_algoOptions.UseFirstOrder;
+        var trajectories = new List<AdaptationTrajectory>();
 
         foreach (var task in taskBatch.Tasks)
         {
             // Inner loop: MAP estimation with prior regularization, from the prior mean
-            var theta = AdaptToTask(task, clipTaskGradients: true);
+            var trajectory = AdaptTrajectory(task, clipTaskGradients: true);
+            var theta = trajectory.Parameters[trajectory.Parameters.Count - 1];
+            if (fullOrder) trajectories.Add(trajectory);
             adaptedParamsList.Add(theta);
 
             // Gibbs risk of the task posterior on the query set, with its reparameterised location and
@@ -148,8 +153,6 @@ public partial class PACOHAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
         ParamModel.SetParameters(_priorMean);
         if (metaGradients.Count > 0)
         {
-            var meanGradient = Engine.Add(AverageVectors(metaGradients),
-                BoundPenaltyMeanGradient(adaptedParamsList, taskBatch.Tasks.Length));
             // d(bound)/d(log sigma_P^2) = mean Gibbs-risk gradient + KLCoefficient / n * dKL/d(log sigma_P^2), both
             // analytic, so a unit-variance prior takes a bounded gradient step instead of a zeroth-order jump.
             var logVarianceGradient = Engine.Add(
@@ -157,6 +160,22 @@ public partial class PACOHAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
                 ScaleVector(
                     KLLogVarianceGradient(adaptedParamsList),
                     _algoOptions.KLCoefficient / Math.Max(taskBatch.Tasks.Length, 1)));
+            Vector<T> meanGradient;
+            if (fullOrder)
+            {
+                // The adapted parameters depend on both prior parameters through every MAP step; differentiate them.
+                var (adaptationMean, adaptationLogVariance) = AdaptationPathGradients(
+                    taskBatch, trajectories, adaptedParamsList, metaGradients);
+                meanGradient = Engine.Add(adaptationMean,
+                    BoundPenaltyMeanGradient(adaptedParamsList, taskBatch.Tasks.Length));
+                logVarianceGradient = Engine.Add(logVarianceGradient, adaptationLogVariance);
+            }
+            else
+            {
+                // First order: the adapted parameters move one-for-one with the prior mean and ignore the variance.
+                meanGradient = Engine.Add(AverageVectors(metaGradients),
+                    BoundPenaltyMeanGradient(adaptedParamsList, taskBatch.Tasks.Length));
+            }
             logVarianceGradient = ClipGradients(logVarianceGradient);
 
             var updated = ApplyOuterGradients(
@@ -176,7 +195,8 @@ public partial class PACOHAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
     /// <inheritdoc/>
     public override IModel<TInput, TOutput, ModelMetadata<T>> Adapt(IMetaLearningTask<T, TInput, TOutput> task)
     {
-        var theta = AdaptToTask(task, clipTaskGradients: true);
+        var trajectory = AdaptTrajectory(task, clipTaskGradients: true);
+        var theta = trajectory.Parameters[trajectory.Parameters.Count - 1];
         ParamModel.SetParameters(_priorMean);
         return new AdaptedMetaModel<T, TInput, TOutput>(MetaModel, theta);
     }
@@ -185,25 +205,123 @@ public partial class PACOHAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
     /// MAP adaptation from the prior mean: each step descends the support loss plus
     /// KLCoefficient * (theta - mu_P) / sigma_P^2, the gradient of the prior's negative log-density.
     /// </summary>
-    private Vector<T> AdaptToTask(IMetaLearningTask<T, TInput, TOutput> task, bool clipTaskGradients)
+    private AdaptationTrajectory AdaptTrajectory(IMetaLearningTask<T, TInput, TOutput> task, bool clipTaskGradients)
     {
         var theta = _priorMean.Clone();
         var priorVariance = Engine.Exp(_priorLogVar) + NumOps.FromDouble(1e-10);
         var klCoefficient = NumOps.FromDouble(_algoOptions.KLCoefficient);
+        var trajectory = new AdaptationTrajectory(task);
+        trajectory.Parameters.Add(theta);
 
         for (int step = 0; step < _algoOptions.AdaptationSteps; step++)
         {
             ParamModel.SetParameters(theta);
-            var taskGrad = ComputeGradients(MetaModel, task.SupportInput, task.SupportOutput);
-            if (clipTaskGradients) taskGrad = ClipGradients(taskGrad);
+            var rawGrad = ComputeGradients(MetaModel, task.SupportInput, task.SupportOutput);
+            var taskGrad = clipTaskGradients ? ClipGradients(rawGrad) : rawGrad;
+            trajectory.RawGradients.Add(ReferenceEquals(rawGrad, taskGrad) ? null : rawGrad);
+            trajectory.ClipScales.Add(ClipScale(rawGrad, taskGrad));
 
             // Prior gradient: (θ - μ_P) / σ²_P, then combined gradient: task + KL regularization
             var priorGrad = Engine.Divide(Engine.Subtract(theta, _priorMean), priorVariance);
             var stepGradient = Engine.Add(taskGrad, Engine.Multiply(priorGrad, klCoefficient));
             theta = ApplyInnerGradients(theta, stepGradient, _algoOptions.InnerLearningRate, step == 0);
+            trajectory.Parameters.Add(theta);
         }
 
-        return theta;
+        return trajectory;
+    }
+
+    /// <summary>One task's MAP adaptation: θ_0 = μ_P, …, θ_K, and each step's support gradient clipping.</summary>
+    private sealed class AdaptationTrajectory
+    {
+        public AdaptationTrajectory(IMetaLearningTask<T, TInput, TOutput> task) => Task = task;
+
+        public IMetaLearningTask<T, TInput, TOutput> Task { get; }
+
+        public List<Vector<T>> Parameters { get; } = new();
+
+        /// <summary>The raw support gradient of each actively clipped step; null where clipping did not act.</summary>
+        public List<Vector<T>?> RawGradients { get; } = new();
+
+        public List<double> ClipScales { get; } = new();
+    }
+
+    /// <summary>
+    /// The part of d(objective)/dμ_P and d(objective)/d(ln σ²_P) that flows through the adapted parameters θ_K of
+    /// every task, by reverse-mode accumulation through the MAP steps
+    /// θ_{k+1} = θ_k − α (clip(∇L_support(θ_k)) + c (θ_k − μ_P) / σ²_P), with c = KLCoefficient.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The adjoint at θ_K of task i is (1/n) ∇_θ Gibbs-risk_i plus (c/n) ∂KL/∂θ_i through the posterior moments
+    /// μ_Q = mean θ_i and σ²_Q = mean (θ_i − μ_Q)². Each step maps the adjoint λ to
+    /// λ − α (H_k P λ · s_k + c λ / σ²_P), where H_k is the support Hessian (a central difference of gradients), and
+    /// P and s_k are the projection and scale of an actively norm-clipped step (identity and 1 otherwise). The step's
+    /// direct dependence adds α c λ / σ²_P to the mean gradient and α c (θ_k − μ_P) e^s / σ⁴_P ⊙ λ to the
+    /// log-variance gradient; θ_0 = μ_P adds the final adjoint to the mean gradient.
+    /// </para>
+    /// </remarks>
+    private (Vector<T> Mean, Vector<T> LogVariance) AdaptationPathGradients(
+        TaskBatch<T, TInput, TOutput> taskBatch,
+        List<AdaptationTrajectory> trajectories,
+        List<Vector<T>> adaptedParams,
+        List<Vector<T>> riskGradients)
+    {
+        int n = Math.Max(taskBatch.Tasks.Length, 1);
+        double alpha = _algoOptions.InnerLearningRate;
+        double c = _algoOptions.KLCoefficient;
+        var exp = Engine.Exp(_priorLogVar);
+        var priorVariance = exp + NumOps.FromDouble(1e-10);
+        var inversePriorVariance = Engine.Divide(Engine.Fill(_paramDim, NumOps.One), priorVariance);
+        // d(1/σ²)/ds = −e^s / σ⁴; the step's log-variance sensitivity is α c (θ_k − μ_P) e^s / σ⁴.
+        var varianceSensitivity = Engine.Divide(exp, Engine.Multiply(priorVariance, priorVariance));
+
+        var (posteriorMean, posteriorVariance) = EmpiricalMoments(adaptedParams, _paramDim);
+        posteriorVariance = posteriorVariance + NumOps.FromDouble(1e-10);
+        // ∂KL/∂θ_i = [(μ_Q − μ_P)/σ²_P + (1/σ²_P − 1/σ²_Q)(θ_i − μ_Q)] / n.
+        var meanTerm = Engine.Multiply(Engine.Subtract(posteriorMean, _priorMean), inversePriorVariance);
+        var spreadFactor = Engine.Subtract(
+            inversePriorVariance, Engine.Divide(Engine.Fill(_paramDim, NumOps.One), posteriorVariance));
+
+        var meanGradient = new Vector<T>(_paramDim);
+        var logVarianceGradient = new Vector<T>(_paramDim);
+        var resume = ParamModel.GetParameters();
+        try
+        {
+            for (int i = 0; i < trajectories.Count; i++)
+            {
+                var trajectory = trajectories[i];
+                var theta = trajectory.Parameters[trajectory.Parameters.Count - 1];
+                var klGradient = ScaleVector(
+                    Engine.Add(meanTerm, Engine.Multiply(spreadFactor, Engine.Subtract(theta, posteriorMean))), 1.0 / n);
+                var adjoint = Engine.Add(ScaleVector(riskGradients[i], 1.0 / n), ScaleVector(klGradient, c / n));
+
+                for (int k = trajectory.Parameters.Count - 2; k >= 0; k--)
+                {
+                    var thetaK = trajectory.Parameters[k];
+                    var scaledAdjoint = Engine.Multiply(adjoint, inversePriorVariance);
+                    meanGradient = Engine.Add(meanGradient, ScaleVector(scaledAdjoint, alpha * c));
+                    logVarianceGradient = Engine.Add(logVarianceGradient, ScaleVector(
+                        Engine.Multiply(Engine.Multiply(adjoint, Engine.Subtract(thetaK, _priorMean)), varianceSensitivity),
+                        alpha * c));
+
+                    var direction = trajectory.RawGradients[k] is { } raw ? ProjectOffDirection(adjoint, raw) : adjoint;
+                    var hessianTimesAdjoint = HessianVectorProduct(
+                        MetaModel, thetaK, direction, trajectory.Task.SupportInput, trajectory.Task.SupportOutput);
+                    adjoint = Engine.Subtract(adjoint, Engine.Add(
+                        ScaleVector(hessianTimesAdjoint, alpha * trajectory.ClipScales[k]),
+                        ScaleVector(scaledAdjoint, alpha * c)));
+                }
+
+                meanGradient = Engine.Add(meanGradient, adjoint);
+            }
+        }
+        finally
+        {
+            ParamModel.SetParameters(resume);
+        }
+
+        return (meanGradient, logVarianceGradient);
     }
 
     /// <summary>

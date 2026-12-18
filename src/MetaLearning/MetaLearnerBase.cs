@@ -812,36 +812,39 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
         var delta = new Vector<T>(parameters.Length);
         int numSamples = 3;
 
-        for (int s = 0; s < numSamples; s++)
+        // The probes install perturbed parameters; a Predict or loss that throws must not leave them installed.
+        try
         {
-            for (int i = 0; i < parameters.Length; i++)
-                delta[i] = RandomGenerator.NextDouble() < 0.5 ? NumOps.FromDouble(-1.0) : NumOps.FromDouble(1.0);
+            for (int s = 0; s < numSamples; s++)
+            {
+                for (int i = 0; i < parameters.Length; i++)
+                    delta[i] = RandomGenerator.NextDouble() < 0.5 ? NumOps.FromDouble(-1.0) : NumOps.FromDouble(1.0);
 
-            var eDelta = Engine.Multiply(delta, epsilon);
-            InterfaceGuard.Parameterizable(model).SetParameters(Engine.Add(parameters, eDelta));
-            var predPlus = ConvertToVector(model.Predict(input));
-            T lossPlus = predPlus is not null
-                ? lossFunction.CalculateLoss(predPlus, expectedVector)
-                : baseLoss;
+                var eDelta = Engine.Multiply(delta, epsilon);
+                InterfaceGuard.Parameterizable(model).SetParameters(Engine.Add(parameters, eDelta));
+                var predPlus = ConvertToVector(model.Predict(input));
+                T lossPlus = predPlus is not null
+                    ? lossFunction.CalculateLoss(predPlus, expectedVector)
+                    : baseLoss;
 
-            InterfaceGuard.Parameterizable(model).SetParameters(Engine.Subtract(parameters, eDelta));
-            var predMinus = ConvertToVector(model.Predict(input));
-            T lossMinus = predMinus is not null
-                ? lossFunction.CalculateLoss(predMinus, expectedVector)
-                : baseLoss;
+                InterfaceGuard.Parameterizable(model).SetParameters(Engine.Subtract(parameters, eDelta));
+                var predMinus = ConvertToVector(model.Predict(input));
+                T lossMinus = predMinus is not null
+                    ? lossFunction.CalculateLoss(predMinus, expectedVector)
+                    : baseLoss;
 
-            T lossDiff = NumOps.Subtract(lossPlus, lossMinus);
-            var scaledDelta = Engine.Multiply(delta, twoEpsilon);
-            gradients = Engine.Add(gradients, Engine.Divide(
-                Engine.Fill(parameters.Length, lossDiff), scaledDelta));
+                T lossDiff = NumOps.Subtract(lossPlus, lossMinus);
+                var scaledDelta = Engine.Multiply(delta, twoEpsilon);
+                gradients = Engine.Add(gradients, Engine.Divide(
+                    Engine.Fill(parameters.Length, lossDiff), scaledDelta));
+            }
+        }
+        finally
+        {
+            InterfaceGuard.Parameterizable(model).SetParameters(parameters);
         }
 
-        gradients = Engine.Multiply(gradients, NumOps.FromDouble(1.0 / numSamples));
-
-        // Restore original parameters
-        InterfaceGuard.Parameterizable(model).SetParameters(parameters);
-
-        return gradients;
+        return Engine.Multiply(gradients, NumOps.FromDouble(1.0 / numSamples));
     }
 
     /// <summary>
@@ -1008,6 +1011,11 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
     /// treats each dθ_{i+1}/dθ_i as the identity (first-order MAML).
     /// </param>
     /// <param name="finalQueryLoss">The query loss at the fully adapted parameters θ_K.</param>
+    /// <param name="stepRateGradients">
+    /// When supplied (length K), receives d/dα_i of the same objective: −λ_{i+1}·clip(∇L_support(θ_i)), where λ_{i+1}
+    /// is the adjoint at θ_{i+1}. In first order the later step Jacobians are the identity, matching a step whose
+    /// support gradient is detached but whose learning rate is not (Antoniou et al. 2019, LSLR).
+    /// </param>
     /// <returns>The meta-gradient with respect to θ₀.</returns>
     /// <remarks>
     /// <para>
@@ -1015,7 +1023,10 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
     /// w_i ∇L_query(θ_i) and, in second order, multiplies by the transposed step Jacobian I − α_i H(θ_i). The
     /// Hessian-vector products are central differences of the model's own analytic gradients, so the result matches
     /// autograd with <c>create_graph=True</c> up to O(ε²) (exactly, up to rounding, for losses quadratic in the
-    /// parameters). Gradient clipping in the inner loop enters through its scale, which is held constant.
+    /// parameters). An actively norm-clipped step θ − α τ g/‖g‖ has the transposed Jacobian
+    /// I − α (τ/‖g‖) H (I − ĝĝᵀ), so the adjoint is projected off the raw support gradient before the Hessian product;
+    /// unclipped steps use the adjoint unchanged. Each support step's random draws (dropout masks) are replayed for
+    /// both Hessian probes, and the forward pass's random progress is restored afterwards.
     /// </para>
     /// <para>
     /// The model is left at <paramref name="initParams"/>. Second order requires plain SGD inner steps; a supplied
@@ -1028,7 +1039,8 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
         double[] stepLearningRates,
         double[] queryLossWeights,
         bool secondOrder,
-        out T finalQueryLoss)
+        out T finalQueryLoss,
+        double[]? stepRateGradients = null)
     {
         Guard.NotNull(initParams);
         Guard.NotNull(task);
@@ -1039,52 +1051,103 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
             throw new ArgumentException(
                 $"Expected one query-loss weight per inner step ({steps}), got {queryLossWeights.Length}.",
                 nameof(queryLossWeights));
+        if (stepRateGradients is not null && stepRateGradients.Length != steps)
+            throw new ArgumentException(
+                $"Expected one step-rate gradient slot per inner step ({steps}), got {stepRateGradients.Length}.",
+                nameof(stepRateGradients));
         if (secondOrder && InnerOptimizer is not null)
             throw new InvalidOperationException(
                 "Second-order meta-gradients differentiate plain SGD inner steps; leave InnerOptimizer null.");
 
         var trajectory = new Vector<T>[steps + 1];
         var clipScales = new double[steps];
+        // Raw support gradient of each actively clipped step (null when clipping did not change the step).
+        var clippedRaw = new Vector<T>?[steps];
+        var stepGradients = new Vector<T>[steps];
+        // Each support step's random progress (dropout masks): the Hessian probes must differentiate the loss that
+        // step actually evaluated, so both of their gradient evaluations replay the step's draws.
+        var randomProgress = new Action?[steps];
+        var network = MetaModel as AiDotNet.NeuralNetworks.NeuralNetworkBase<T>;
         trajectory[0] = initParams;
-        for (int k = 0; k < steps; k++)
+        try
         {
-            ParamModel.SetParameters(trajectory[k]);
-            var raw = ComputeGradients(MetaModel, task.SupportInput, task.SupportOutput);
-            var clipped = ClipGradients(raw);
-            clipScales[k] = ClipScale(raw, clipped);
-            trajectory[k + 1] = ApplyInnerGradients(trajectory[k], clipped, stepLearningRates[k], k == 0);
-        }
-
-        ParamModel.SetParameters(trajectory[steps]);
-        finalQueryLoss = ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput);
-
-        var adjoint = new Vector<T>(initParams.Length);
-        for (int i = steps; i >= 1; i--)
-        {
-            if (queryLossWeights[i - 1] != 0.0)
+            for (int k = 0; k < steps; k++)
             {
-                ParamModel.SetParameters(trajectory[i]);
-                var queryGradient = ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput);
-                adjoint = Engine.Add(adjoint, ScaleVector(queryGradient, queryLossWeights[i - 1]));
+                ParamModel.SetParameters(trajectory[k]);
+                randomProgress[k] = network?.CaptureRandomProgress();
+                var raw = ComputeGradients(MetaModel, task.SupportInput, task.SupportOutput);
+                var clipped = ClipGradients(raw);
+                clipScales[k] = ClipScale(raw, clipped);
+                clippedRaw[k] = ReferenceEquals(raw, clipped) ? null : raw;
+                stepGradients[k] = clipped;
+                trajectory[k + 1] = ApplyInnerGradients(trajectory[k], clipped, stepLearningRates[k], k == 0);
             }
 
-            if (secondOrder)
-            {
-                var hessianTimesAdjoint = HessianVectorProduct(
-                    MetaModel, trajectory[i - 1], adjoint, task.SupportInput, task.SupportOutput);
-                adjoint = Engine.Subtract(
-                    adjoint, ScaleVector(hessianTimesAdjoint, stepLearningRates[i - 1] * clipScales[i - 1]));
-            }
-        }
+            ParamModel.SetParameters(trajectory[steps]);
+            finalQueryLoss = ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput);
 
-        ParamModel.SetParameters(initParams);
-        return adjoint;
+            var queryGradients = new Vector<T>?[steps + 1];
+            for (int i = steps; i >= 1; i--)
+            {
+                if (queryLossWeights[i - 1] != 0.0)
+                {
+                    ParamModel.SetParameters(trajectory[i]);
+                    queryGradients[i] = ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput);
+                }
+            }
+
+            var afterForward = network?.CaptureRandomProgress();
+
+            var adjoint = new Vector<T>(initParams.Length);
+            for (int i = steps; i >= 1; i--)
+            {
+                if (queryGradients[i] is { } queryGradient)
+                    adjoint = Engine.Add(adjoint, ScaleVector(queryGradient, queryLossWeights[i - 1]));
+
+                if (stepRateGradients is not null)
+                    stepRateGradients[i - 1] = -Dot(adjoint, stepGradients[i - 1]);
+
+                if (secondOrder)
+                {
+                    var direction = clippedRaw[i - 1] is { } rawGradient
+                        ? ProjectOffDirection(adjoint, rawGradient)
+                        : adjoint;
+                    var hessianTimesAdjoint = HessianVectorProduct(
+                        MetaModel, trajectory[i - 1], direction, task.SupportInput, task.SupportOutput,
+                        randomProgress[i - 1]);
+                    adjoint = Engine.Subtract(
+                        adjoint, ScaleVector(hessianTimesAdjoint, stepLearningRates[i - 1] * clipScales[i - 1]));
+                }
+            }
+
+            afterForward?.Invoke();
+            return adjoint;
+        }
+        finally
+        {
+            ParamModel.SetParameters(initParams);
+        }
     }
+
+    /// <summary>
+    /// Returns <c>v − g (g·v)/(g·g)</c>: <paramref name="vector"/> with its component along <paramref name="direction"/>
+    /// removed, or <paramref name="vector"/> itself when <paramref name="direction"/> is zero.
+    /// </summary>
+    private protected Vector<T> ProjectOffDirection(Vector<T> vector, Vector<T> direction)
+    {
+        double directionNormSquared = L2NormSquared(direction);
+        if (!(directionNormSquared > 0) || double.IsInfinity(directionNormSquared))
+            return vector;
+        return Engine.Subtract(vector, ScaleVector(direction, Dot(vector, direction) / directionNormSquared));
+    }
+
+    /// <summary>The dot product a·b, in double.</summary>
+    private double Dot(Vector<T> a, Vector<T> b) => NumOps.ToDouble(Engine.Sum(Engine.Multiply(a, b)));
 
     /// <summary>
     /// The factor <see cref="ClipGradients"/> scaled <paramref name="raw"/> by to produce <paramref name="clipped"/>.
     /// </summary>
-    private double ClipScale(Vector<T> raw, Vector<T> clipped)
+    private protected double ClipScale(Vector<T> raw, Vector<T> clipped)
     {
         if (ReferenceEquals(raw, clipped))
             return 1.0;
@@ -1102,6 +1165,10 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
     /// <param name="direction">The vector v.</param>
     /// <param name="input">The loss's input.</param>
     /// <param name="target">The loss's target.</param>
+    /// <param name="replayRandomDraws">
+    /// Restores the random progress (dropout masks) of the gradient evaluation being differentiated, invoked before
+    /// each probe so both probes see the same draws; <c>null</c> for a deterministic model.
+    /// </param>
     /// <returns>H(θ)·v; zero when v is zero.</returns>
     /// <remarks>
     /// (∇L(θ + εv) − ∇L(θ − εv)) / (2ε) has error O(ε²) and is exact for losses quadratic in θ. The step is scaled
@@ -1112,7 +1179,8 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
         Vector<T> parameters,
         Vector<T> direction,
         TInput input,
-        TOutput target)
+        TOutput target,
+        Action? replayRandomDraws = null)
     {
         double directionNorm = Math.Sqrt(L2NormSquared(direction));
         if (!(directionNorm > 0) || double.IsInfinity(directionNorm))
@@ -1123,11 +1191,21 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
         var offset = ScaleVector(direction, epsilon);
         var parameterizable = InterfaceGuard.Parameterizable(model);
 
-        parameterizable.SetParameters(Engine.Add(parameters, offset));
-        var gradientPlus = ComputeGradients(model, input, target);
-        parameterizable.SetParameters(Engine.Subtract(parameters, offset));
-        var gradientMinus = ComputeGradients(model, input, target);
-        parameterizable.SetParameters(parameters);
+        Vector<T> gradientPlus;
+        Vector<T> gradientMinus;
+        try
+        {
+            replayRandomDraws?.Invoke();
+            parameterizable.SetParameters(Engine.Add(parameters, offset));
+            gradientPlus = ComputeGradients(model, input, target);
+            replayRandomDraws?.Invoke();
+            parameterizable.SetParameters(Engine.Subtract(parameters, offset));
+            gradientMinus = ComputeGradients(model, input, target);
+        }
+        finally
+        {
+            parameterizable.SetParameters(parameters);
+        }
 
         return ScaleVector(Engine.Subtract(gradientPlus, gradientMinus), 1.0 / (2.0 * epsilon));
     }
