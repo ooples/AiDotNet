@@ -177,7 +177,7 @@ public partial class PlaygroundV25Model<T> : LatentDiffusionModelBase<T>
     /// Configuration options. If null, uses Playground v2.5 defaults with EDM schedule.
     /// </param>
     /// <param name="scheduler">
-    /// Custom noise scheduler. If null, creates a DDIM scheduler with EDM settings.
+    /// Custom noise scheduler. If null, creates the checkpoint's EDM DPM-Solver++ (2M) scheduler.
     /// </param>
     /// <param name="unet">
     /// Custom U-Net. If null, creates the standard SDXL-architecture U-Net.
@@ -205,7 +205,11 @@ public partial class PlaygroundV25Model<T> : LatentDiffusionModelBase<T>
                 BetaEnd = 0.012,
                 BetaSchedule = BetaSchedule.ScaledLinear
             },
-            scheduler ?? new DDIMScheduler<T>(SchedulerConfig<T>.CreateStableDiffusion()),
+            // playgroundai/playground-v2.5-1024px-aesthetic scheduler_config.json: EDMDPMSolverMultistepScheduler,
+            // dpmsolver++ 2M midpoint, epsilon, sigma 0.002-80, sigma_data 0.5, rho 7, final sigma 0.
+            scheduler ?? new EDMDPMSolverMultistepScheduler<T>(
+                SchedulerConfig<T>.CreateStableDiffusion(),
+                sigmaMin: 0.002, sigmaMax: 80.0, sigmaData: 0.5, rho: 7.0, solverOrder: 2),
             architecture)
     {
         _conditioner = conditioner;
