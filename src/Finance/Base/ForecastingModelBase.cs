@@ -227,34 +227,31 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
     /// </remarks>
     protected const double DefaultRevInEpsilon = 1e-5;
 
-    // The statistics of the last NormalizeInstanceReversibly, for DenormalizeInstance.
-    [AiDotNet.Attributes.Scratch]
-    private Vector<T> _reversibleInstanceMean = new Vector<T>(0);
-    [AiDotNet.Attributes.Scratch]
-    private Vector<T> _reversibleInstanceStd = new Vector<T>(0);
-
     /// <summary>
-    /// RevIN forward (Kim et al. 2022) per instance, keeping the statistics so <see cref="DenormalizeInstance"/> can put
-    /// the forecast back on the input's scale.
+    /// RevIN forward (Kim et al. 2022) per instance, returning the statistics so <see cref="DenormalizeInstance"/> can put
+    /// the forecast back on the input's scale. The statistics belong to the caller's own call: concurrent predictions on
+    /// one model each restore their forecast with their own window's mean and std.
     /// </summary>
-    private protected Tensor<T> NormalizeInstanceReversibly(Tensor<T> input)
-        => NormalizeInstanceOnTape(input, DefaultRevInEpsilon, out _reversibleInstanceMean, out _reversibleInstanceStd);
+    private protected Tensor<T> NormalizeInstanceReversibly(Tensor<T> input, out Vector<T> mean, out Vector<T> std)
+        => NormalizeInstanceOnTape(input, DefaultRevInEpsilon, out mean, out std);
 
     /// <summary>
-    /// RevIN reverse (Kim et al. 2022): <c>forecast * std + mean</c> with the statistics of the last
+    /// RevIN reverse (Kim et al. 2022): <c>forecast * std + mean</c> with the statistics returned by the same call's
     /// <see cref="NormalizeInstanceReversibly"/>, one pair per batch row. RevIN is reversible by construction; a model
     /// that normalizes without this step forecasts in normalized space, so <c>P(a x + b) = P(x)</c>.
     /// </summary>
-    private protected Tensor<T> DenormalizeInstance(Tensor<T> forecast)
+    private protected Tensor<T> DenormalizeInstance(Tensor<T> forecast, Vector<T> mean, Vector<T> std)
     {
         if (forecast is null) throw new ArgumentNullException(nameof(forecast));
+        if (mean is null) throw new ArgumentNullException(nameof(mean));
+        if (std is null) throw new ArgumentNullException(nameof(std));
         int batch = forecast.Rank > 1 ? forecast.Shape[0] : 1;
-        if (_reversibleInstanceMean.Length != batch || forecast.Length % batch != 0)
+        if (mean.Length != batch || std.Length != batch || forecast.Length % batch != 0)
             throw new InvalidOperationException(
-                $"The forecast has {batch} rows but the last instance normalization had {_reversibleInstanceMean.Length}.");
+                $"The forecast has {batch} rows but the instance normalization had {mean.Length}.");
 
-        var meanT = new Tensor<T>(new[] { batch, 1 }, _reversibleInstanceMean);
-        var stdT = new Tensor<T>(new[] { batch, 1 }, _reversibleInstanceStd);
+        var meanT = new Tensor<T>(new[] { batch, 1 }, mean);
+        var stdT = new Tensor<T>(new[] { batch, 1 }, std);
         var work = Engine.Reshape(forecast, new[] { batch, forecast.Length / batch });
         var restored = Engine.TensorAdd(Engine.TensorMultiply(work, stdT), meanT);
         return Engine.Reshape(restored, (int[])forecast._shape.Clone());

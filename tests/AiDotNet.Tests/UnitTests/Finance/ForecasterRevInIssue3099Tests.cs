@@ -65,6 +65,30 @@ public class ForecasterRevInIssue3099Tests
                 $"{name}[{i}]: P(100x + 50) = {b[i]}, 100 P(x) + 50 = {100 * a[i] + 50}");
     }
 
+    /// <summary>
+    /// The RevIN statistics belong to each call: concurrent predictions on one model, on windows of very different
+    /// scale, each restore their forecast with their own window's mean and std, so every result equals its serial one.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Models))]
+    public void Forecast_ConcurrentCalls_KeepTheirOwnStatistics(string name, Func<ForecastingModelBase<double>> create)
+    {
+        var model = create();
+        model.SetTrainingMode(false);
+        var small = Window(i => 10 * S(i));
+        var large = Window(i => 1000 * S(i) + 50);
+        var expectedSmall = model.Predict(small).ToArray();
+        var expectedLarge = model.Predict(large).ToArray();
+
+        var results = new double[64][];
+        System.Threading.Tasks.Parallel.For(0, results.Length, new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = 8 },
+            k => results[k] = model.Predict(k % 2 == 0 ? small : large).ToArray());
+
+        for (int k = 0; k < results.Length; k++)
+            Assert.True((k % 2 == 0 ? expectedSmall : expectedLarge).SequenceEqual(results[k]),
+                $"{name}: concurrent call {k} did not reproduce its serial forecast.");
+    }
+
     // The architecture states the horizon it is built for; the base rejects one that disagrees with the output.
     private static TimesFM<double> TimesFm(int horizon) => new(Arch(horizon), new TimesFMOptions<double>
     {

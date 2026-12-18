@@ -208,16 +208,6 @@ public partial class TimesFM<T> : TimeSeriesFoundationModelBase<T>
     private int _numQuantiles;
     private int _quantileHeadDimension;
 
-    // RevIN (reversible instance normalization, Kim et al. 2022). TimesFM (Das
-    // et al. 2024 §3.1) scales each input context by its mean/std before the
-    // patch embedding and reverses the transform on the output, so the decoder
-    // only ever sees a zero-mean unit-std series and the forecast is restored to
-    // the input's level. Per-instance stats keyed by batch row.
-    [Scratch]
-    private Vector<T> _revinMean = new Vector<T>(0);
-    [Scratch]
-    private Vector<T> _revinStd = new Vector<T>(0);
-
     #endregion
 
     #region IForecastingModel Properties
@@ -811,34 +801,7 @@ public partial class TimesFM<T> : TimeSeriesFoundationModelBase<T>
         // output through result.Data.Span[...], which the autodiff tape cannot observe: the normalised
         // tensor came back as a LEAF, so no gradient could flow through the normalisation. RevIN is a
         // differentiable layer in the paper, not a preprocessing step.
-        => NormalizeInstanceOnTape(input, DefaultRevInEpsilon, out _revinMean, out _revinStd);
-
-    /// <summary>
-    /// RevIN reverse step: restores each instance's mean/std to the forecast so it
-    /// is expressed on the input's original scale (Kim et al. 2022). The forecast
-    /// rows align with the instances normalized in <see cref="ApplyInstanceNormalization"/>.
-    /// </summary>
-    private Tensor<T> DenormalizeForecast(Tensor<T> forecast)
-    {
-        int batch = forecast.Shape.Length > 1 ? forecast.Shape[0] : 1;
-        if (_revinMean.Length != batch)
-            return forecast;
-
-        // Build per-instance scale/shift as [batch, 1] constants that broadcast
-        // over the forecast's trailing dimension. The multiply/add go through the
-        // Engine so the forecast stays on the autodiff tape (a manual element fill
-        // would detach it and starve the forecast head of gradients).
-        var meanT = new Tensor<T>(new[] { batch, 1 });
-        var stdT = new Tensor<T>(new[] { batch, 1 });
-        _revinMean.AsSpan().Slice(0, batch).CopyTo(meanT.Data.Span);
-        _revinStd.AsSpan().Slice(0, batch).CopyTo(stdT.Data.Span);
-
-        bool reshaped = forecast.Rank < 2;
-        var work = reshaped ? Engine.Reshape(forecast, new[] { batch, forecast.Length / batch }) : forecast;
-        var scaled = Engine.TensorMultiply(work, stdT);
-        var shifted = Engine.TensorAdd(scaled, meanT);
-        return reshaped ? Engine.Reshape(shifted, forecast._shape) : shifted;
-    }
+        => NormalizeInstanceReversibly(input, out _, out _);
 
     /// <inheritdoc/>
     /// <remarks>
@@ -942,6 +905,8 @@ public partial class TimesFM<T> : TimeSeriesFoundationModelBase<T>
         {
             int take = Math.Min(_outputPatchLength, _forecastHorizon - produced);
             var patch = ForecastNextPatch(window, batch, take);
+            // A custom head narrower than OutputPatchLength emits fewer values per step; count what it produced.
+            take = patch.Shape[1];
             pieces.Add(patch);
             produced += take;
             if (produced < _forecastHorizon)
@@ -955,18 +920,22 @@ public partial class TimesFM<T> : TimeSeriesFoundationModelBase<T>
     /// <summary>
     /// The first <paramref name="take"/> values of the output patch decoded from the last token of
     /// <paramref name="window"/> ([batch, context]), on the window's own scale (RevIN forward, decoder, RevIN reverse).
+    /// A custom head that emits fewer than OutputPatchLength values yields at most what it emitted.
     /// </summary>
     private Tensor<T> ForecastNextPatch(Tensor<T> window, int batch, int take)
     {
-        var current = ApplyInstanceNormalization(window);
+        var current = NormalizeInstanceReversibly(window, out var revinMean, out var revinStd);
         foreach (var layer in Layers)
             current = layer.Forward(current);
 
         // The head emits [batch, numPatches * OutputPatchLength]; the last token's patch is the final block.
         current = Engine.Reshape(current, new[] { batch, current.Length / batch });
         int total = current.Shape[1];
-        current = Engine.TensorNarrow(current, 1, total - _outputPatchLength, take);
-        return DenormalizeForecast(current);
+        if (total < 1)
+            throw new InvalidOperationException("The TimesFM forecast head produced no values.");
+        int start = Math.Max(0, total - _outputPatchLength);
+        current = Engine.TensorNarrow(current, 1, start, Math.Min(take, total - start));
+        return DenormalizeInstance(current, revinMean, revinStd);
     }
 
     /// <summary>
