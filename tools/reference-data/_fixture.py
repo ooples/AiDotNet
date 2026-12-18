@@ -71,6 +71,16 @@ class Comparison:
             return
         if not want.size:
             return
+        # NaN fails every comparison, so a NaN would pass the tolerance check below and could hide another wrong
+        # value. Non-finite values must sit at the same positions with the same values; the rest is compared.
+        finite = np.isfinite(want)
+        if not np.array_equal(finite, np.isfinite(got)) or not np.array_equal(want[~finite], got[~finite], equal_nan=True):
+            self.failures.append(f"{label}: non-finite values differ ({int((~finite).sum())} committed, "
+                                 f"{int((~np.isfinite(got)).sum())} recomputed)")
+            return
+        if not finite.any():
+            return
+        want, got = want[finite], got[finite]
         excess = np.abs(want - got) - relative_tolerance * np.maximum(1.0, np.abs(want))
         if float(excess.max()) > 0.0:
             self.failures.append(f"{label}: max |difference| {float(np.abs(want - got).max()):.3g}"

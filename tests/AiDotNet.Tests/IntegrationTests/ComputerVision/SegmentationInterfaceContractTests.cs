@@ -429,7 +429,7 @@ public class SegmentationInterfaceContractTests : IDisposable
     [Fact(Timeout = 120000)]
     public async Task MedNeXt_MedicalInterface_SegmentSlice()
     {
-        var model = new MedNeXt<float>(Arch(), options: new MedNeXtOptions { NumClasses = 5, ModelSize = MedNeXtModelSize.Small });
+        var model = new MedNeXt<float>(Arch(), options: new MedNeXtOptions { NumClasses = 5, ModelSize = MedNeXtModelSize.Small, SpatialDimensions = 2 });
         var medical = (IMedicalSegmentation<float>)model;
         var result = medical.SegmentSlice(Rand(3, 32, 32));
         Assert.NotNull(result);
