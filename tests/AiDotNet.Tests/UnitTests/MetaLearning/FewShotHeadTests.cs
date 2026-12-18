@@ -530,7 +530,7 @@ public class FewShotHeadTests
 
         var adapted = Assert.IsType<NeuralProcessModel<double, Matrix<double>, Tensor<double>>>(learner.Adapt(task));
         var (mean, std) = adapted.PredictDistribution(new Matrix<double>(QueryX));
-        Assert.Equal(new[] { 6, 1 }, mean.Shape);
+        Assert.Equal(new[] { 6, 1 }, mean.Shape.ToArray());
         Assert.All(std.ToArray(), s => Assert.True(s > 0.0999));
 
         // Negated context labels give a different prediction.
@@ -545,7 +545,7 @@ public class FewShotHeadTests
             for (int c = 0; c < 3; c++)
                 reversedX[r, c] = SupportX[n - 1 - r, c];
         var reversed = Assert.IsType<NeuralProcessModel<double, Matrix<double>, Tensor<double>>>(
-            learner.Adapt(Regression(reversedX, targets.Reverse().ToArray())));
+            learner.Adapt(Regression(reversedX, Enumerable.Reverse(targets).ToArray())));
         var reversedMean = reversed.PredictDistribution(new Matrix<double>(QueryX)).Mean.ToArray();
         var original = mean.ToArray();
         for (int q = 0; q < original.Length; q++)
