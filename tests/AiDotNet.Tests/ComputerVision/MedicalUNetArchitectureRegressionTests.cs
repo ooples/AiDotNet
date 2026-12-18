@@ -5,6 +5,7 @@ using AiDotNet.ComputerVision.Segmentation.Common;
 using AiDotNet.ComputerVision.Segmentation.Mamba;
 using AiDotNet.ComputerVision.Segmentation.Medical;
 using AiDotNet.Enums;
+using AiDotNet.Interfaces;
 using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
@@ -141,5 +142,44 @@ public class MedicalUNetArchitectureRegressionTests
         Assert.Equal(model.Predict(image).ToArray(), model.GetProbabilityMap(image).ToArray());
         model.Train(Pattern(1, 3, 32, 32), Labels(new[] { 1, 32, 32 }, 2));
         Assert.Throws<ArgumentException>(() => model.Train(Pattern(1, 3, 32, 32), Labels(new[] { 1, 32, 32 }, 2, 2.0)));
+    }
+
+    // ---- MedNeXt and U-Mamba train with nnU-Net's deep-supervised Dice + cross-entropy, as their trainers do ----
+
+    [Fact]
+    public void MedNeXt_DefaultObjective_IsTheDeepSupervisedNnUNetLoss()
+    {
+        var model = new MedNeXt<double>(Architecture(32, 32, 1, 3),
+            options: new MedNeXtOptions { NumClasses = 3, ModelSize = MedNeXtModelSize.Small, SpatialDimensions = 2 });
+        var loss = Assert.IsType<NnUNetDiceCrossEntropyLoss<double>>(model.DefaultLossFunction);
+        Assert.Equal(2, loss.SpatialDims);
+        Assert.True(loss.BatchDice);
+        var input = Pattern(2, 1, 32, 32);
+        var labels = Labels(new[] { 2, 1, 32, 32 }, 3);
+        var outputs = model.Network.ForwardDeepSupervision(input);
+        Assert.Equal(5, outputs.Count);
+        double expected = loss.DeepSupervised(outputs, labels).ToArray()[0];
+        double objective = ((ITrainingObjectiveProvider<double>)model).EvaluateTrainingObjective(input, labels);
+        Assert.Equal(expected, objective, 12);
+        // Deep supervision changes the value: the full-resolution term alone differs.
+        Assert.NotEqual(loss.ComputeTapeLoss(outputs[0], labels).ToArray()[0], objective, 6);
+        Assert.Throws<ArgumentException>(() => model.Train(input, Labels(new[] { 2, 1, 32, 32 }, 3, 3.0)));
+    }
+
+    [Theory]
+    [InlineData(UMambaVariant.Bot)]
+    [InlineData(UMambaVariant.Enc)]
+    public void UMamba_DefaultObjective_IsTheDeepSupervisedNnUNetLoss(UMambaVariant variant)
+    {
+        var model = new UMamba<double>(Architecture(32, 32, 1, 3),
+            options: new UMambaOptions { NumClasses = 3, Variant = variant, SpatialDimensions = 2 });
+        var loss = Assert.IsType<NnUNetDiceCrossEntropyLoss<double>>(model.DefaultLossFunction);
+        var input = Pattern(2, 1, 32, 32);
+        var labels = Labels(new[] { 2, 1, 32, 32 }, 3);
+        var outputs = model.Network.ForwardDeepSupervision(input);
+        Assert.True(outputs.Count > 1);
+        double expected = loss.DeepSupervised(outputs, labels).ToArray()[0];
+        Assert.Equal(expected, ((ITrainingObjectiveProvider<double>)model).EvaluateTrainingObjective(input, labels), 12);
+        Assert.Throws<ArgumentException>(() => model.Train(input, Labels(new[] { 2, 1, 32, 32 }, 3, -1.0)));
     }
 }
