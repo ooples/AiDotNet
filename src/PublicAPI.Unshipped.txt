@@ -29261,3 +29261,5 @@ override AiDotNet.Diffusion.Schedulers.ConsistencyModelScheduler<T>.AddNoise(AiD
 override AiDotNet.Diffusion.Schedulers.ConsistencyModelScheduler<T>.GetAlphaCumulativeProduct(int timestep) -> T
 override AiDotNet.Diffusion.Schedulers.EDMDPMSolverMultistepScheduler<T>.LoadState(System.Collections.Generic.Dictionary<string!, object!>! state) -> void
 override AiDotNet.Diffusion.Schedulers.UniPCMultistepScheduler<T>.LoadState(System.Collections.Generic.Dictionary<string!, object!>! state) -> void
+override AiDotNet.Finance.Portfolio.SignatureInformedTransformer<T>.SupportsFusedCompiledTraining.get -> bool
+override AiDotNet.Finance.Portfolio.SignatureInformedTransformer<T>.TryGetArchitectureInputShape() -> int[]?

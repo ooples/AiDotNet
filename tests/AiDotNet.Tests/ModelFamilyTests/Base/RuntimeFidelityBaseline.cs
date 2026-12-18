@@ -1854,7 +1854,6 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.Finance.Forecasting.Transformers.TFT`1::UseEarlyStopping", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Forecasting.Transformers.TFT`1::UseIntercept", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Forecasting.Transformers.TSMixer`1::FeaturesFirst", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.Finance.Forecasting.Transformers.TSMixer`1::LearningRate", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Forecasting.Transformers.TimesNet`1::LearningRate", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Forecasting.Transformers.TimesNet`1::TopK", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Forecasting.Transformers.TimesNet`1::UseInstanceNormalization", OptionSensitivityOutcome.Insensitive },

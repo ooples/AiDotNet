@@ -247,7 +247,12 @@ public partial class NTMAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInpu
     protected override void RegisterComponents()
     {
         base.RegisterComponents();
-        RegisterParameterComponent(new ControllerParameterSource(() => _controller));
+
+        // The flat layout is ordered by stable ID, not by registration order. Registered without one, the core got a
+        // "legacy-v1/<digest>" ID that sorts before the base's "meta-model", so the vector held the core first and
+        // the meta-model last - the reverse of the documented order that the update and the gradients use.
+        // "ntm-controller" sorts after "meta-model".
+        RegisterParameterComponent("ntm-controller", new ControllerParameterSource(() => _controller));
     }
 
     /// <summary>The controller's flat parameter vector as a parameter component.</summary>
@@ -604,6 +609,14 @@ public partial class NTMAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInpu
             return EpisodeObjective(rows, support, supportLabels, task.QueryOutput, initialMemory);
         });
         var bodyGradient = ComputeGradients(MetaModel, stacked, stackedTarget, composed);
+        if (features is null && MetaModel is IGradientComputable<T, TInput, TOutput>)
+        {
+            // The network differentiated its own loss against the placeholder targets instead of the episode
+            // objective, so its gradient is not the episode's: estimate the objective's gradient from its forward
+            // passes instead (the first of which, unperturbed, supplies the features), as the few-shot learners do.
+            bodyGradient = ComputeGradientsFallback(MetaModel, stacked, stackedTarget, composed);
+        }
+
         if (features is null)
         {
             throw new InvalidOperationException("The NTM meta-model's gradient never evaluated the episode objective.");
@@ -2527,9 +2540,19 @@ public class MLPNTMController<T, TInput, TOutput> : INTMController<T>, INTMContr
         _addressingWeights = InitializeTensor(new int[] { addressingSize, _hiddenSize }, projScale);
         _addressingBiases = new Tensor<T>(new int[] { addressingSize });
 
+        // The ReLU layers' biases, uniform in [-1/sqrt(fan_in), 1/sqrt(fan_in)] as PyTorch's nn.Linear draws them,
+        // and last so every weight keeps its seeded value. They used to start at exactly zero: whenever the first
+        // layer fell silent for an example (h1 = 0), the second layer's pre-activation was exactly its zero bias,
+        // the ReLU's kink, so those units got no gradient from that step and the loss was not differentiable there.
+        FillUniform(_layer1Biases, 1.0 / Math.Sqrt(_inputSize));
+        FillUniform(_layer2Biases, 1.0 / Math.Sqrt(_hiddenSize));
+
         // Initialize cached hidden state
         _lastHiddenState = new Tensor<T>(new int[] { _hiddenSize });
     }
+
+    private void FillUniform(Tensor<T> tensor, double scale)
+        => InitializeTensor(tensor._shape, scale).Data.Span.CopyTo(tensor.AsWritableSpan());
 
     private Tensor<T> InitializeTensor(int[] shape, double scale)
     {

@@ -78,6 +78,13 @@ public partial class SignatureInformedTransformer<T> : PortfolioOptimizerBase<T>
     [TrainableParameter]
     private Tensor<T>? _gammaLogit;
 
+    // The learnable per-asset embedding e_asset^j of the token x_{k,j} = W_proj[e_sig ⊕ e_date ⊕ e_asset^j]
+    // (Hwang and Zohren 2025, Eq. 4): one ModelDimension-wide row per asset of the NumAssets universe, appended to
+    // the asset's signature token. It starts at zero, so a fresh model carries no asset identity and its scores
+    // permute with the assets; training learns each asset's row.
+    [TrainableParameter]
+    private Tensor<T>? _assetEmbedding;
+
     /// <summary>Gets the CVaR objective and the weight parameterization.</summary>
     public CVaRPortfolioObjective<T> Objective { get; }
 
@@ -173,6 +180,7 @@ public partial class SignatureInformedTransformer<T> : PortfolioOptimizerBase<T>
         _dynamicQueryProjector.Clear();
         _relationalProjector.Clear();
         _gammaLogit = null;
+        _assetEmbedding = new Tensor<T>(new[] { _options.NumAssets, _options.ModelDimension });
         var attentionLayers = Layers.OfType<MultiHeadAttentionLayer<T>>().ToList();
         if (attentionLayers.Count == 0)
             return;
@@ -183,14 +191,41 @@ public partial class SignatureInformedTransformer<T> : PortfolioOptimizerBase<T>
 
         // The signature-augmented bias of the trunk's attention: MLP_q reads each asset's token, MLP_beta each pair's
         // signed area, both into heads x dBeta; the gate starts at Attention.GammaLogit (softplus(0) = ln 2).
+        // They are sized here, from the widths they always read, rather than on the first forward: a projector that
+        // materialized its weights inside the first training step changed the model's parameter set between steps.
         int heads = _options.NumHeads;
         int dBeta = Math.Max(1, _options.ModelDimension / heads);
-        _dynamicQueryProjector.Add(new DenseLayer<T>(outputSize: heads * dBeta, activationFunction: (IActivationFunction<T>?)null));
-        _relationalProjector.Add(new DenseLayer<T>(outputSize: _options.RelationalHiddenDimension,
-            activationFunction: new AiDotNet.ActivationFunctions.ReLUActivation<T>()));
-        _relationalProjector.Add(new DenseLayer<T>(outputSize: heads * dBeta, activationFunction: (IActivationFunction<T>?)null));
+        int assets = _options.NumAssets;
+        var queryProjector = new DenseLayer<T>(outputSize: heads * dBeta, activationFunction: (IActivationFunction<T>?)null);
+        queryProjector.ResolveFromShape(new[] { assets, EmbeddedTokenWidth });
+        _dynamicQueryProjector.Add(queryProjector);
+        var relationalHidden = new DenseLayer<T>(outputSize: _options.RelationalHiddenDimension,
+            activationFunction: new AiDotNet.ActivationFunctions.ReLUActivation<T>());
+        relationalHidden.ResolveFromShape(new[] { assets * assets, 1 });
+        var relationalOut = new DenseLayer<T>(outputSize: heads * dBeta, activationFunction: (IActivationFunction<T>?)null);
+        relationalOut.ResolveFromShape(new[] { assets * assets, _options.RelationalHiddenDimension });
+        _relationalProjector.Add(relationalHidden);
+        _relationalProjector.Add(relationalOut);
         _gammaLogit = new Tensor<T>(new[] { 1 }, new Vector<T>(new[] { NumOps.FromDouble(Attention.GammaLogit) }));
     }
+
+    /// <summary>The width of a token the layer stack reads: the signature token plus the asset embedding.</summary>
+    private int EmbeddedTokenWidth => Signatures.FeatureCount(2) + 2 + _options.ModelDimension;
+
+    /// <summary>
+    /// The layer stack reads <c>[assets, token]</c> tokens, not the <c>[lookback, assets]</c> price window the
+    /// architecture declares, so its lazy layers are sized from the token shape.
+    /// </summary>
+    protected override int[]? TryGetArchitectureInputShape()
+        => _options is null || Signatures is null ? null : new[] { _options.NumAssets, EmbeddedTokenWidth };
+
+    /// <summary>
+    /// SIT does not train through the compiled replay: its tokens are truncated signatures of each window's paths,
+    /// computed on the host, and the signature bias is set on the attention layers per window. A replayed plan
+    /// would reuse the tokens and bias of the batch it traced, so training stays on the eager tape, which
+    /// recomputes them for every batch.
+    /// </summary>
+    protected override bool SupportsFusedCompiledTraining => false;
 
     /// <summary>
     /// Scores each asset from its own signature token (see <see cref="AssetTokens"/>).
@@ -208,7 +243,7 @@ public partial class SignatureInformedTransformer<T> : PortfolioOptimizerBase<T>
         {
             return ScoreAssetTokens(input, window =>
             {
-                var tokens = AssetTokens(window);
+                var tokens = EmbedAssets(AssetTokens(window));
                 ApplySignatureBias(window, tokens, attentionLayers);
                 return tokens;
             });
@@ -218,6 +253,21 @@ public partial class SignatureInformedTransformer<T> : PortfolioOptimizerBase<T>
             foreach (var attention in attentionLayers)
                 attention.AdditiveLogitBias = null;
         }
+    }
+
+    /// <summary>
+    /// Appends each asset's learnable embedding <c>e_asset^j</c> to its token (Eq. 4 of the paper), on the tape so
+    /// the embedding trains. The universe is the <c>NumAssets</c> assets the embedding was built for.
+    /// </summary>
+    private Tensor<T> EmbedAssets(Tensor<T> tokens)
+    {
+        if (_assetEmbedding is null)
+            return tokens;
+        if (tokens.Shape[0] != _options.NumAssets)
+            throw new ArgumentException(
+                $"The window holds {tokens.Shape[0]} assets, but the model's per-asset embeddings are built for " +
+                $"NumAssets = {_options.NumAssets}.", nameof(tokens));
+        return Engine.TensorConcatenate(new[] { tokens, _assetEmbedding }, 1);
     }
 
     /// <summary>

@@ -19316,6 +19316,25 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             sb.AppendLine("    }");
         }
 
+        if (model.ClassName == "SignatureInformedTransformer")
+        {
+            // SIT (Hwang and Zohren 2025) reads a price window only through the truncated signatures of its paths and
+            // their pairwise signed areas. A signature depends on a path's increments alone (it is invariant to
+            // translation), and the paths are scaled by their mean price, so every constant window is the same flat
+            // path and the model necessarily scores 0.1-everywhere and 0.9-everywhere alike. Give each probe value its
+            // own price PATTERN, as VideoLISA does for its normalizing encoder, so the input-sensitivity invariants
+            // still catch a model that ignores its prices.
+            sb.AppendLine();
+            sb.AppendLine("    protected override AiDotNet.Tensors.LinearAlgebra.Tensor<double> CreateConstantTensor(int[] shape, double value)");
+            sb.AppendLine("    {");
+            sb.AppendLine("        var tensor = new AiDotNet.Tensors.LinearAlgebra.Tensor<double>(shape);");
+            sb.AppendLine("        if (value == 0.0) return tensor;");
+            sb.AppendLine("        for (int i = 0; i < tensor.Length; i++)");
+            sb.AppendLine($"            tensor[i] = {(useFloat ? "(float)" : string.Empty)}(1.0 + value + 0.25 * System.Math.Sin((i + 1) * (value + 0.5) * 2.0));");
+            sb.AppendLine("        return tensor;");
+            sb.AppendLine("    }");
+        }
+
         if (model.ClassName == "DCCRN")
         {
             // DCCRN's public Train method preprocesses raw waveforms, but its differentiable
@@ -23105,7 +23124,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // architecture, so the family default of 512 below was stated for models built for 96, 12 or 168 steps
             // without anyone noticing. FinancialModelBase now refuses an architecture that disagrees, so each states
             // its own options' default sequence length here.
-            "Crossformer" or "FEDformer" or "ITransformer" or "NonStationaryTransformer" or "PatchTST" => 96,
+            "Crossformer" or "FEDformer" or "ITransformer" or "NonStationaryTransformer" or "PatchTST" or "TSMixer" => 96,
             "DCRNN" or "GraphWaveNet" or "MTGNN" or "RelationalGCN" or "STGNN" or "TemporalGCN" => 12,
             "CSDI" => 100,
             "CCDM" or "ScoreGrad" or "TimeDiff" => 168,
@@ -23206,6 +23225,10 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // below so the generated fixture exercises the real training contract.
             "NonStationaryTransformer" => "1, 24, 7",
 
+            // TSMixer (Chen et al. 2023) maps [batch, L, C] to [batch, H, C]; TSMixerOptions defaults L = 96,
+            // H = 24, C = 7. Pairs with the "1, 96, 7" input below.
+            "TSMixer" => "1, 24, 7",
+
             // STGNN (Yu et al. 2018): per-node output [numNodes, forecastHorizon*
             // numFeatures] = [207, 12] (METR-LA defaults numNodes=207,
             // forecastHorizon=12, numFeatures=1). Pairs with input "207, 12, 1".
@@ -23290,6 +23313,11 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // channel of [batch, seqLen, features]; ctor defaults seqLen=96,
             // numFeatures=7.
             "PatchTST" => "1, 96, 7",
+
+            // TSMixer (Chen et al. 2023) mixes along time with Linear(L) and along channels with Linear(C) over
+            // [batch, L, C] and applies RevIN per instance and channel; options defaults L = 96, C = 7. The family
+            // fallback emitted a flat [512] vector, which reached the model as one step of 512 channels.
+            "TSMixer" => "1, 96, 7",
 
             // Crossformer (Zhang & Yan 2023) dimension-segment embedding +
             // two-stage attention over [batch, seqLen, features]; options defaults
