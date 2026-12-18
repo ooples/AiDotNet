@@ -1,0 +1,248 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+using AiDotNet.ActivationFunctions;
+using AiDotNet.ComputerVision.Segmentation.Efficient;
+using AiDotNet.ComputerVision.Segmentation.Foundation;
+using AiDotNet.Data.Loaders;
+using AiDotNet.Enums;
+using AiDotNet.Interfaces;
+using AiDotNet.KnowledgeDistillation;
+using AiDotNet.LossFunctions;
+using AiDotNet.ModelCompression;
+using AiDotNet.Models.Options;
+using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.Optimizers;
+using AiDotNet.Pruning;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Helpers;
+using AiDotNet.Tensors.LinearAlgebra;
+using Xunit;
+
+namespace AiDotNet.Tests.IntegrationTests.Pruning;
+
+/// <summary>
+/// Structured pruning during training through <see cref="AiModelBuilder{T, TInput, TOutput}"/>'s
+/// <c>ConfigureModelCompressionStrategy</c> with a <see cref="PruningCompressionStrategy{T}"/>, on the in-memory and
+/// streaming paths: a dense chain zeroed and then slimmed, by magnitude and by Taylor importance; and SlimSAM's
+/// alternate slimming of its ViT while it distills from a SAM teacher.
+/// </summary>
+[Collection("TrainingDiagnosticsSequential")]
+public class StructuredPruningCompressionTests
+{
+    private const int InputDim = 6, Classes = 4, Rows = 16, Epochs = 6;
+
+    private static NeuralNetwork<float> Chain(int seed, bool batchNorm = false)
+    {
+        var layers = new List<ILayer<float>> { new DenseLayer<float>(16, activationFunction: new ReLUActivation<float>()) };
+        if (batchNorm) layers.Add(new BatchNormalizationLayer<float>(16));
+        layers.Add(new DenseLayer<float>(8, activationFunction: new ReLUActivation<float>()));
+        layers.Add(new DenseLayer<float>(Classes, activationFunction: new IdentityActivation<float>()));
+        var arch = new NeuralNetworkArchitecture<float>(
+            inputType: InputType.OneDimensional,
+            taskType: NeuralNetworkTaskType.MultiClassClassification,
+            complexity: NetworkComplexity.Simple,
+            inputSize: InputDim,
+            outputSize: Classes,
+            layers: layers);
+        var network = new NeuralNetwork<float>(arch, lossFunction: new CrossEntropyLoss<float>());
+        _ = network.Predict(new Tensor<float>(new[] { 1, InputDim }));   // resolves the lazily sized layers
+        network.SetParameters(Random(seed, network.GetParameters().Length, 0.5));
+        return network;
+    }
+
+    private static Vector<float> Random(int seed, int length, double scale)
+    {
+        var rng = RandomHelper.CreateSeededRandom(seed);
+        var values = new float[length];
+        for (int i = 0; i < length; i++) values[i] = (float)((rng.NextDouble() * 2 - 1) * scale);
+        return new Vector<float>(values);
+    }
+
+    private static Tensor<float> Tensor(int seed, double scale, params int[] shape)
+        => new(shape, Random(seed, shape.Aggregate(1, (a, b) => a * b), scale));
+
+    private static StreamingDataLoader<float, Tensor<float>, Tensor<float>> Streaming(Tensor<float> x, Tensor<float> y, int batchSize)
+    {
+        int rows = x.Shape[0];
+        Tensor<float> Row(Tensor<float> t, int r)
+        {
+            var shape = t.Shape.ToArray().Skip(1).ToArray();
+            int size = shape.Aggregate(1, (a, b) => a * b);
+            return new Tensor<float>(shape, new Vector<float>(t.ToArray().Skip(r * size).Take(size).ToArray()));
+        }
+        var inputs = Enumerable.Range(0, rows).Select(r => Row(x, r)).ToArray();
+        var targets = Enumerable.Range(0, rows).Select(r => Row(y, r)).ToArray();
+        return new StreamingDataLoader<float, Tensor<float>, Tensor<float>>(
+            sampleCount: rows,
+            sampleReader: (idx, ct) => Task.FromResult((inputs[idx], targets[idx])),
+            batchSize: batchSize,
+            prefetchCount: 1,
+            numWorkers: 1);
+    }
+
+    private static async Task WithCpuEngine(Func<Task> body)
+    {
+        await Task.Yield();
+        var previous = AiDotNetEngine.Current;
+        AiDotNetEngine.Current = new CpuEngine();
+        try { await body(); }
+        finally { AiDotNetEngine.Current = previous; }
+    }
+
+    private static int Parameters(ILayer<float> layer) => Convert.ToInt32(layer.ParameterCount);
+
+    private static void AssertFinite(Tensor<float> t)
+        => Assert.All(t.ToArray(), v => Assert.False(float.IsNaN(v) || float.IsInfinity(v), "A prediction is not finite."));
+
+    [Theory(Timeout = 120000)]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public Task Dense_chain_is_pruned_while_training_and_slimmed_after(bool streaming, bool taylor) => WithCpuEngine(async () =>
+    {
+        var network = Chain(1);
+        var x = Tensor(3, 1.0, Rows, InputDim);
+        var y = Tensor(4, 1.0, Rows, Classes);
+        var options = new StructuredPruningOptions
+        {
+            TargetRatio = 0.5, ImportanceSteps = 1, StepsBetweenPrunings = 1, PruningIterations = 2, UseTaylorImportance = taylor,
+        };
+        var strategy = new PruningCompressionStrategy<float>(
+            new StructuredPruningStrategy<float>(StructuredPruningStrategy<float>.StructurePruningType.Neuron, options), options);
+        var builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+            .ConfigureModel(network)
+            .ConfigureOptimizer(new AdamOptimizer<float, Tensor<float>, Tensor<float>>(network,
+                new AdamOptimizerOptions<float, Tensor<float>, Tensor<float>> { InitialLearningRate = 0.01, MaxIterations = Epochs }))
+            .ConfigureCompilation(CompilationOptions.Eager)
+            .ConfigureModelCompressionStrategy(strategy);
+        if (streaming)
+            _ = await builder.ConfigureDataLoader(Streaming(x, y, 4)).BuildAsync();
+        else
+            _ = await builder.BuildAsync(x, y);
+
+        // Half of each hidden layer's neurons are gone, from its outputs and from the next layer's inputs; the
+        // network's own outputs are kept.
+        Assert.Equal(InputDim * 8 + 8, Parameters(network.Layers[0]));
+        Assert.Equal(8 * 4 + 4, Parameters(network.Layers[1]));
+        Assert.Equal(4 * Classes + Classes, Parameters(network.Layers[2]));
+        Assert.Equal(network.Layers.Sum(Parameters), network.GetParameters().Length);
+        var prediction = network.Predict(x);
+        Assert.Equal(new[] { Rows, Classes }, prediction.Shape.ToArray());
+        AssertFinite(prediction);
+        Assert.Null(network.PruningSchedule);
+    });
+
+    [Fact(Timeout = 120000)]
+    public Task Slimming_keeps_what_the_zeroed_network_computes() => WithCpuEngine(() =>
+    {
+        // Dense -> BatchNorm -> Dense -> Dense: zeroing a neuron (and its BatchNorm channel) and then removing it, with
+        // the next layer's input, must not change the network's output.
+        var network = Chain(2, batchNorm: true);
+        network.SetTrainingMode(false);
+        var x = Tensor(5, 1.0, 8, InputDim);
+        var schedule = new NetworkPruningSchedule<float>(
+            new StructuredPruningStrategy<float>(StructuredPruningStrategy<float>.StructurePruningType.Neuron),
+            new StructuredPruningOptions { TargetRatio = 0.5, ImportanceSteps = 1, PruningIterations = 1 });
+        schedule.Attach(network);
+        schedule.AfterOptimizerStep(network);
+        Assert.Equal(1, schedule.Prunings);
+        var zeroed = network.Predict(x).ToArray();
+        int before = network.GetParameters().Length;
+
+        schedule.Complete(network);
+
+        var slimmed = network.Predict(x).ToArray();
+        Assert.True(network.GetParameters().Length < before, "Slimming removed no parameters.");
+        Assert.Equal(InputDim * 8 + 8, Parameters(network.Layers[0]));
+        Assert.Equal(2 * 8, Parameters(network.Layers[1]));
+        Assert.Equal(zeroed.Length, slimmed.Length);
+        for (int i = 0; i < zeroed.Length; i++) Assert.Equal(zeroed[i], slimmed[i], 4);
+        return Task.CompletedTask;
+    });
+
+    [Fact(Timeout = 120000)]
+    public Task Pruning_strategy_checks_its_settings_and_compresses_weight_vectors() => WithCpuEngine(() =>
+    {
+        Assert.Throws<ArgumentException>(() => new StructuredPruningOptions { TargetRatio = 1.0 }.Validate());
+        Assert.Throws<ArgumentException>(() => new StructuredPruningOptions { ImportanceSteps = 0 }.Validate());
+        Assert.Throws<ArgumentException>(() => new StructuredPruningOptions { ImportanceSteps = 10, StepsBetweenPrunings = 5 }.Validate());
+        // A strategy that scores with gradients needs Taylor importance to receive them.
+        Assert.Throws<ArgumentException>(() => new PruningCompressionStrategy<float>(new GradientPruningStrategy<float>()));
+
+        var strategy = new PruningCompressionStrategy<float>(new MagnitudePruningStrategy<float>(),
+            new StructuredPruningOptions { TargetRatio = 0.25 });
+        var weights = new Vector<float>(new[] { 0.5f, -0.1f, 2f, 0.05f, -3f, 0.3f, 0.01f, 1f });
+        var (packed, metadata) = strategy.Compress(weights);
+        Assert.Equal(6, packed.Length);
+        var restored = strategy.Decompress(packed, metadata).ToArray();
+        Assert.Equal(new[] { 0.5f, -0.1f, 2f, 0f, -3f, 0.3f, 0f, 1f }, restored);
+        Assert.True(strategy.GetCompressedSize(packed, metadata) > 0);
+        return Task.CompletedTask;
+    });
+
+    private static NeuralNetworkArchitecture<float> ImageArchitecture()
+        => new(InputType.ThreeDimensional, NeuralNetworkTaskType.Regression, NetworkComplexity.Deep, 0, 32, 32, 3, 0);
+
+    [Theory(Timeout = 300000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task SlimSam_slims_its_vit_alternately_while_distilling_from_sam(bool streaming) => WithCpuEngine(async () =>
+    {
+        // SlimSAM's recipe at a small size: start from a SAM-width ViT, distill its image embedding toward the SAM
+        // teacher's, and prune the embedding width and then the bottlenecks by Taylor importance.
+        var teacher = new SAM<float>(ImageArchitecture(), options: new SAMOptions
+        {
+            NumClasses = 1, EncoderDim = 32, EncoderDepth = 2, EncoderHeads = 2, GlobalAttentionBlocks = new[] { 1 },
+        });
+        var slimOptions = new SlimSAMOptions
+        {
+            EncoderDim = 32, MlpDim = 64, EncoderDepth = 2, EncoderHeads = 2, GlobalAttentionBlocks = new[] { 1 },
+        };
+        var student = new SlimSAM<float>(ImageArchitecture(), options: slimOptions);
+        const int images = 4;
+        var x = AiDotNetEngine.Current.TensorAddScalar(Tensor(5, 127.5, images, 3, 32, 32), 127.5f);
+        var y = new Tensor<float>(new[] { images, 1, 32, 32 });
+        var options = new StructuredPruningOptions
+        {
+            TargetRatio = 0.5, ImportanceSteps = 1, StepsBetweenPrunings = 2, PruningIterations = 2, UseTaylorImportance = true,
+        };
+        var kd = new KnowledgeDistillationOptions<float, Tensor<float>, Tensor<float>>
+        {
+            TeacherModel = teacher,
+            FeatureLayerPairs = new Vector<string>(new[] { "image_encoder:image_encoder" }),
+            FeatureWeight = 1.0,
+            BatchSize = 2,
+            Epochs = 4,
+            FreezeTeacher = true,
+            ValidateAfterEpoch = false,
+            UseEarlyStopping = false,
+        };
+        var builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+            .ConfigureModel(student)
+            .ConfigureOptimizer(new AdamWOptimizer<float, Tensor<float>, Tensor<float>>(student,
+                new AdamWOptimizerOptions<float, Tensor<float>, Tensor<float>> { InitialLearningRate = 1e-3, MaxIterations = 4 }))
+            .ConfigureCompilation(CompilationOptions.Eager)
+            .ConfigureKnowledgeDistillation(kd)
+            .ConfigureModelCompressionStrategy(new PruningCompressionStrategy<float>(
+                new StructuredPruningStrategy<float>(StructuredPruningStrategy<float>.StructurePruningType.Neuron, options), options));
+        if (streaming)
+            _ = await builder.ConfigureDataLoader(Streaming(x, y, 2)).BuildAsync();
+        else
+            _ = await builder.BuildAsync(x, y);
+
+        // Head dimension 16 keeps 8 in both heads, so the embedding and attention widths are 16; the MLP keeps 32.
+        var encoder = Assert.IsType<SamViTImageEncoder<float>>(student.Network.ImageEncoder);
+        Assert.Equal((16, 16, 32), encoder.Widths);
+        Assert.Equal(16, slimOptions.EncoderDim);
+        Assert.Equal(32, slimOptions.MlpDim);
+        using var tap = new DistillationFeatureTap<float>(copy: true);
+        _ = student.Predict(x);
+        var embedding = tap.Features["image_encoder"];
+        Assert.Equal(teacher.Predict(x).Shape[0], embedding.Shape[0]);
+        AssertFinite(embedding);
+    });
+}

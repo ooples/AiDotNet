@@ -48,7 +48,7 @@ public sealed partial class BiasFreeLinearLayer<T> : LayerBase<T>, IShapeContrac
     }
 
     private readonly int _inputSize;
-    private readonly int _outputSize;
+    private int _outputSize;
 
     [TrainableParameter(Role = PersistentTensorRole.Weights)]
     private Tensor<T> _weights;
@@ -71,6 +71,22 @@ public sealed partial class BiasFreeLinearLayer<T> : LayerBase<T>, IShapeContrac
 
     /// <summary>The weight matrix <c>[input, output]</c>.</summary>
     internal Tensor<T> Weights => _weights;
+
+    /// <summary>
+    /// Replaces the weights with <paramref name="weights"/> of shape <c>[inputs, outputs']</c>, a narrower output width
+    /// (structured pruning keeping some of a learned table's columns).
+    /// </summary>
+    internal void ReplaceOutputs(Tensor<T> weights)
+    {
+        if (weights is null) throw new ArgumentNullException(nameof(weights));
+        if (weights.Rank != 2 || weights.Shape[0] != _inputSize || weights.Shape[1] <= 0)
+            throw new ArgumentException($"Expected [{_inputSize}, outputs] weights, got [{string.Join(",", weights.Shape.ToArray())}].", nameof(weights));
+        int before = _outputSize;
+        ReplaceTrainableParameter(_weights, weights, PersistentTensorRole.Weights);
+        _weights = weights;
+        _outputSize = weights.Shape[1];
+        ResizeChannelShapes(before, _outputSize, channelsFirst: false, input: false, output: true);
+    }
 
     /// <inheritdoc/>
     protected override Tensor<T> ForwardTraced(Tensor<T> input)

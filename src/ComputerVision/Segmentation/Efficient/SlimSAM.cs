@@ -55,7 +55,8 @@ namespace AiDotNet.ComputerVision.Segmentation.Efficient;
 [ResearchPaper("SlimSAM: 0.1% Data Frees Slim Segment Anything Model", "https://arxiv.org/abs/2312.05284", Year = 2023, Authors = "Zigeng Chen, Gongfan Fang, Xinyin Ma, Xinchao Wang")]
 [ArchitectureFromPaper("https://arxiv.org/abs/2304.02643",
     "SlimSAM is SAM ViT-B pruned to narrower widths; its prompt encoder and mask decoder are SAM's, so it runs SAM's network at the pruned sizes.")]
-public partial class SlimSAM<T> : Common.PromptableSegmentationBase<T>, Foundation.ISamFamilyModel<T>
+public partial class SlimSAM<T> : Common.PromptableSegmentationBase<T>, Foundation.ISamFamilyModel<T>,
+    AiDotNet.Pruning.IStructuredSlimmingNetwork<T>
 {
     private readonly SlimSAMOptions _options;
     private SamNetwork<T>? _network;
@@ -75,6 +76,26 @@ public partial class SlimSAM<T> : Common.PromptableSegmentationBase<T>, Foundati
     Foundation.SamNetwork<T> Foundation.ISamFamilyModel<T>.SamNetwork => Network;
 
     Foundation.SamPredictor<T> Foundation.ISamFamilyModel<T>.SamPredictor => Predictor;
+
+    /// <summary>SlimSAM's alternate slimming of its ViT (see <see cref="SamViTImageEncoder{T}.PruningGroups"/>), used when
+    /// the builder prunes this model with a <c>PruningCompressionStrategy</c>: start from SAM ViT-B's widths
+    /// (<see cref="SlimSAMOptions.EncoderDim"/> 768, <see cref="SlimSAMOptions.MlpDim"/> 3072) and SAM's weights. Each
+    /// removal records the new widths in the options, so the model rebuilds at its pruned size.</summary>
+    IReadOnlyList<AiDotNet.Pruning.ChannelGroup<T>> AiDotNet.Pruning.IStructuredSlimmingNetwork<T>.PruningGroups(int pruning, int prunings,
+        AiDotNet.Pruning.StructuredPruningOptions options)
+    {
+        if (Network.ImageEncoder is not SamViTImageEncoder<T> encoder)
+            throw new NotSupportedException("SlimSAM slims SAM's ViT encoder.");
+        return encoder.PruningGroups(pruning, prunings, options, () =>
+        {
+            var (embedding, attention, mlp) = encoder.Widths;
+            // The options describe one width for the embedding and the attention; between the two prunings of the
+            // alternate schedule they differ, and the options keep the embedding width until the attention catches up.
+            if (embedding == attention) _options.EncoderDim = embedding;
+            _options.MlpDim = mlp;
+            _predictor = null;
+        });
+    }
 
     /// <summary>Creates a trainable SlimSAM.</summary>
     /// <param name="architecture">The architecture; its input height and width set the encoder's square size (1024 by

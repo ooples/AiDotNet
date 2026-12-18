@@ -29202,3 +29202,26 @@ override AiDotNet.KnowledgeDistillation.Strategies.PromptInTheLoopDistillationSt
 override AiDotNet.KnowledgeDistillation.Strategies.PromptInTheLoopDistillationStrategy<T>.ComputeGradient(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! studentBatchOutput, AiDotNet.Tensors.LinearAlgebra.Matrix<T>! teacherBatchOutput, AiDotNet.Tensors.LinearAlgebra.Matrix<T>? trueLabelsBatch = null) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
 override AiDotNet.KnowledgeDistillation.Strategies.PromptInTheLoopDistillationStrategy<T>.SupportsTensorExecution.get -> bool
 override AiDotNet.KnowledgeDistillation.Strategies.PromptInTheLoopDistillationStrategy<T>.SupportsCompiledTrainingPlan.get -> bool
+AiDotNet.Pruning.StructuredPruningOptions
+AiDotNet.Pruning.StructuredPruningOptions.StructuredPruningOptions() -> void
+AiDotNet.Pruning.StructuredPruningOptions.Validate() -> void
+AiDotNet.Pruning.StructuredPruningOptions.TargetRatio.get -> double
+AiDotNet.Pruning.StructuredPruningOptions.TargetRatio.set -> void
+AiDotNet.Pruning.StructuredPruningOptions.ImportanceSteps.get -> int
+AiDotNet.Pruning.StructuredPruningOptions.ImportanceSteps.set -> void
+AiDotNet.Pruning.StructuredPruningOptions.PruningIterations.get -> int
+AiDotNet.Pruning.StructuredPruningOptions.PruningIterations.set -> void
+AiDotNet.Pruning.StructuredPruningOptions.StepsBetweenPrunings.get -> int
+AiDotNet.Pruning.StructuredPruningOptions.StepsBetweenPrunings.set -> void
+AiDotNet.Pruning.StructuredPruningOptions.RoundToHeadCount.get -> bool
+AiDotNet.Pruning.StructuredPruningOptions.RoundToHeadCount.set -> void
+AiDotNet.Pruning.StructuredPruningOptions.UseTaylorImportance.get -> bool
+AiDotNet.Pruning.StructuredPruningOptions.UseTaylorImportance.set -> void
+AiDotNet.ModelCompression.PruningCompressionStrategy<T>
+AiDotNet.ModelCompression.PruningCompressionStrategy<T>.PruningCompressionStrategy(AiDotNet.Interfaces.IPruningStrategy<T>! pruningStrategy, AiDotNet.Pruning.StructuredPruningOptions? options = null) -> void
+AiDotNet.ModelCompression.PruningCompressionStrategy<T>.PruningStrategy.get -> AiDotNet.Interfaces.IPruningStrategy<T>!
+AiDotNet.ModelCompression.PruningCompressionStrategy<T>.Options.get -> AiDotNet.Pruning.StructuredPruningOptions!
+override AiDotNet.ModelCompression.PruningCompressionStrategy<T>.Compress(AiDotNet.Tensors.LinearAlgebra.Vector<T>! weights) -> (AiDotNet.Tensors.LinearAlgebra.Vector<T>! compressedWeights, AiDotNet.Interfaces.ICompressionMetadata<T>! metadata)
+override AiDotNet.ModelCompression.PruningCompressionStrategy<T>.Decompress(AiDotNet.Tensors.LinearAlgebra.Vector<T>! compressedWeights, AiDotNet.Interfaces.ICompressionMetadata<T>! metadata) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+override AiDotNet.ModelCompression.PruningCompressionStrategy<T>.GetCompressedSize(AiDotNet.Tensors.LinearAlgebra.Vector<T>! compressedWeights, AiDotNet.Interfaces.ICompressionMetadata<T>! metadata) -> long
+AiDotNet.Pruning.StructuredPruningStrategy<T>.StructuredPruningStrategy(AiDotNet.Pruning.StructuredPruningStrategy<T>.StructurePruningType pruningType, AiDotNet.Pruning.StructuredPruningOptions! options) -> void

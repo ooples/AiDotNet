@@ -3194,6 +3194,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // exported model no longer carries that QAT.
         bool postTrainingStageRanAfterQat = false;
         List<TInput>? streamingCalibrationSamples = null;
+        AiDotNet.Pruning.NetworkPruningSchedule<T>? streamingPruning = null;
 
         try
         {
@@ -3241,6 +3242,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             Func<TInput[], TOutput[], long, (T Loss, int Updates)>? distillationStep = null;
             StreamingDistillationAccumulator? distillationAccumulator = null;
             Action? endStreamingDistillationSession = null;
+            // A configured PruningCompressionStrategy prunes the network as it trains, on every streaming step.
+            streamingPruning = AttachConfiguredPruning(_model);
 
             // Per-epoch callback + abort-tracking state for the streaming loop.
             var streamingStart = DateTime.UtcNow;
@@ -4195,6 +4198,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 }
             }
 
+            // Structured pruning ends with training, before any post-training stage.
+            CompleteConfiguredPruning(streamingPruning, _model);
+            streamingPruning = null;
+
             // Fine-tuning, the training pipeline and the curriculum pass train on data of their own, so they run on
             // the stream-trained model exactly as they run after the in-memory fit.
             if (HasConfiguredPostTrainingStage)
@@ -4208,6 +4215,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
         finally
         {
+            streamingPruning?.Detach();
             _activeStreamingQat = null;
             _resumedStreamingQatState = null;
             if (_model is NeuralNetworks.NeuralNetworkBase<T> cleanupNet
@@ -5990,6 +5998,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // The non-streaming monitor session is normally closed (with final metrics) far below; if the
         // dispatch throws we never reach that, so track completion and close the session in the finally.
         bool trainingDispatchCompleted = false;
+        // A configured PruningCompressionStrategy prunes the network as it trains, on every in-memory training path.
+        var pruningSchedule = AttachConfiguredPruning(model);
         try
         {
             // A distillation strategy configured without ConfigureKnowledgeDistillation still expresses
@@ -6539,6 +6549,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
         finally
         {
+            if (!trainingDispatchCompleted) pruningSchedule?.Detach();
             // OnTrainEnd ALWAYS fires — whether the dispatch completed every epoch, was aborted, or threw.
             // Also lift the abort state off the bridge for the result surface. Isolate the callback from the
             // session cleanup so a throwing OnTrainEnd can't leak the monitor session.
@@ -6566,6 +6577,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // Knowledge distillation trains the student in place above and jumps here, skipping the
         // optimizer dispatch and its epoch-bridge handling (distillation runs its own gradient loop).
     knowledgeDistillationHandled:
+
+        // Structured pruning ends with training: the network trained is the pruned one, and it is the built model.
+        if (pruningSchedule is not null)
+        {
+            CompleteConfiguredPruning(pruningSchedule, model);
+            optimizationResult.BestSolution = model;
+        }
 
         // Post-training stages, each on its own data: one-shot fine-tuning (#1357 / #1361), the staged training
         // pipeline (#1361 #2) and the curriculum-scheduled refinement pass (#1361 #3). The streaming path runs

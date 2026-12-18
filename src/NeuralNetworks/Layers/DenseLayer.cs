@@ -83,7 +83,7 @@ public partial class DenseLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, IShap
 {
 
     /// <summary>Construction state, retained so the layer can be rebuilt exactly rather than inferred from its shape.</summary>
-    private readonly int _outputSize;
+    private int _outputSize;
 
     /// <inheritdoc />
     /// <remarks>

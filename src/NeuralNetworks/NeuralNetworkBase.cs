@@ -5722,6 +5722,9 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
 
         if (grads is null || grads.Count == 0) return 0;
 
+        // Structured pruning's Taylor importance reads each step's gradients here, on every training path.
+        PruningSchedule?.ObserveGradients(this, grads);
+
         int matched = ScatterParameterGradientsToLayers(grads, ownership);
         Dictionary<Tensor<T>, Vector<T>>? extras = null;
         foreach (var tensor in GetExtraTrainableTensors())
@@ -15998,6 +16001,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         {
             step();
             succeeded = true;
+            // Structured pruning counts the step, prunes on its schedule and zeroes pruned channels again.
+            PruningSchedule?.AfterOptimizerStep(this);
         }
         finally
         {
