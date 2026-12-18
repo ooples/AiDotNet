@@ -67,7 +67,7 @@ public partial class ModifiedPolicyIterationAgent<T> : ReinforcementLearningAgen
 
     private Dictionary<string, T> _valueTable;
     private Dictionary<string, int> _policy;
-    private Dictionary<string, Dictionary<int, List<(string nextState, T reward, T probability)>>> _model;
+    private EmpiricalTransitionModel<T> _model;
 
     /// <summary>
     /// Initializes a new instance with default options (StateSize=4, ActionSize=2).
@@ -89,7 +89,7 @@ public partial class ModifiedPolicyIterationAgent<T> : ReinforcementLearningAgen
         Options = _options;
         _valueTable = new Dictionary<string, T>();
         _policy = new Dictionary<string, int>();
-        _model = new Dictionary<string, Dictionary<int, List<(string, T, T)>>>();
+        _model = new EmpiricalTransitionModel<T>();
     }
 
     /// <inheritdoc />
@@ -116,31 +116,27 @@ public partial class ModifiedPolicyIterationAgent<T> : ReinforcementLearningAgen
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// A truncated (time-limit) transition still bootstraps from its successor: only <paramref name="terminated"/>
+    /// removes the successor value and marks the outcome terminal in the model.
+    /// </remarks>
+    public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState,
+        bool terminated, bool truncated)
+    {
+        StoreExperience(state, action, reward, nextState, terminated);
+    }
+
+    /// <inheritdoc />
     public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState, bool done)
     {
-        string stateKey = GetStateKey(state);
-        string nextStateKey = GetStateKey(nextState);
-        int actionIndex = ArgMax(action);
-
-        if (!_model.ContainsKey(stateKey))
-        {
-            _model[stateKey] = new Dictionary<int, List<(string, T, T)>>();
-        }
-
-        if (!_model[stateKey].ContainsKey(actionIndex))
-        {
-            _model[stateKey][actionIndex] = new List<(string, T, T)>();
-        }
-
-        // Store transition with count of 1 initially
-        // Probabilities will be normalized when computing expected values
-        _model[stateKey][actionIndex].Add((nextStateKey, reward, NumOps.One));
+        // Tally the transition in the count-based empirical model: p(s', done | s, a) = n(s, a, s', done) / n(s, a).
+        _model.Add(GetStateKey(state), ArgMax(action), reward, GetStateKey(nextState), done);
     }
 
     /// <inheritdoc />
     public override T Train()
     {
-        if (_model.Count == 0)
+        if (_model.StateCount == 0)
         {
             return NumOps.Zero;
         }
@@ -248,31 +244,7 @@ public partial class ModifiedPolicyIterationAgent<T> : ReinforcementLearningAgen
 
     private T ComputeActionValue(string stateKey, int action)
     {
-        if (!_model.ContainsKey(stateKey) || !_model[stateKey].ContainsKey(action))
-        {
-            return NumOps.Zero;
-        }
-
-        // Normalize probabilities by total count to prevent blow-up
-        var transitions = _model[stateKey][action];
-        if (transitions.Count == 0)
-        {
-            return NumOps.Zero;
-        }
-
-        T totalCount = NumOps.FromDouble(transitions.Count);
-
-        // Expected value sum_s' (p(s') / N) * (r + gamma * V(s')), with V = 0 for unseen states;
-        // each transition's probability is normalized by the transition count N.
-        var engine = AiDotNetEngine.Current;
-        var zero = NumOps.Zero;
-        var rewards = Vector<T>.FromEnumerable(transitions.Select(transition => transition.Item2));
-        var probabilities = Vector<T>.FromEnumerable(transitions.Select(transition => transition.Item3));
-        var nextValues = Vector<T>.FromEnumerable(transitions.Select(
-            transition => _valueTable.TryGetValue(transition.Item1, out var value) ? value : zero));
-        var normalized = engine.Divide(probabilities, totalCount);
-        var transitionValues = engine.Add(rewards, engine.Multiply(nextValues, DiscountFactor));
-        return engine.DotProduct(normalized, transitionValues);
+        return _model.ActionValue(stateKey, action, _valueTable, DiscountFactor);
     }
 
     private string GetStateKey(Vector<T> state)
@@ -291,7 +263,7 @@ public partial class ModifiedPolicyIterationAgent<T> : ReinforcementLearningAgen
         return new Dictionary<string, T>
         {
             ["states_visited"] = NumOps.FromDouble(_valueTable.Count),
-            ["model_transitions"] = NumOps.FromDouble(_model.Count)
+            ["model_transitions"] = NumOps.FromDouble(_model.StateCount)
         };
     }
 
