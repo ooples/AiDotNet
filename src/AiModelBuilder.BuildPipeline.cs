@@ -5999,7 +5999,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // dispatch throws we never reach that, so track completion and close the session in the finally.
         bool trainingDispatchCompleted = false;
         // A configured PruningCompressionStrategy prunes the network as it trains, on every in-memory training path.
-        var pruningSchedule = AttachConfiguredPruning(model);
+        var pruningSchedule = AttachConfiguredPruning(model, finalOptimizer);
         try
         {
             // A distillation strategy configured without ConfigureKnowledgeDistillation still expresses
@@ -6578,12 +6578,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // optimizer dispatch and its epoch-bridge handling (distillation runs its own gradient loop).
     knowledgeDistillationHandled:
 
-        // Structured pruning ends with training: the network trained is the pruned one, and it is the built model.
+        // Structured pruning ends with training; the best snapshot after the last pruning (best-epoch tracking restarted
+        // there) is the pruned network built.
         if (pruningSchedule is not null)
-        {
-            CompleteConfiguredPruning(pruningSchedule, model);
-            optimizationResult.BestSolution = model;
-        }
+            optimizationResult.BestSolution = FinishConfiguredPruning(pruningSchedule, model, optimizationResult.BestSolution);
 
         // Post-training stages, each on its own data: one-shot fine-tuning (#1357 / #1361), the staged training
         // pipeline (#1361 #2) and the curriculum-scheduled refinement pass (#1361 #3). The streaming path runs

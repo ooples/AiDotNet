@@ -1696,6 +1696,16 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
     /// This is a key part of optimization - always keeping track of the best solution found so far.
     /// </para>
     /// </remarks>
+    /// <summary>Set by <see cref="RestartBestSolutionTracking"/>: the next evaluated step becomes the best outright.</summary>
+    private bool _restartBestSolution;
+
+    /// <summary>
+    /// Makes the next evaluated step the best solution regardless of earlier ones, so best-epoch tracking starts over.
+    /// Structured pruning calls this after its last pruning: a snapshot from before it is a different (unpruned)
+    /// network, so only steps after it compete for best.
+    /// </summary>
+    internal void RestartBestSolutionTracking() => _restartBestSolution = true;
+
     protected void UpdateBestSolution(OptimizationStepData<T, TInput, TOutput> currentStepData, ref OptimizationStepData<T, TInput, TOutput> bestStepData)
     {
         try
@@ -1749,8 +1759,9 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         // optimization result (observed as a Transformer build returning a 3-layer default
         // NeuralNetwork only under parallel test execution).
         var bestSolution = bestStepData.Solution;
-        if (bestSolution is null || bestStepData.IsUninitializedPlaceholder)
+        if (bestSolution is null || bestStepData.IsUninitializedPlaceholder || _restartBestSolution)
         {
+            _restartBestSolution = false;
             bestStepData.Solution = currentStepData.Solution;
             bestStepData.FitnessScore = currentStepData.FitnessScore;
             bestStepData.FitDetectionResult = currentStepData.FitDetectionResult;

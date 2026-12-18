@@ -50,6 +50,8 @@ public partial class BatchNormalizationLayer<T> : IChannelPrunableLayer<T>
         ResizeChannelShapes(before, keep.Length, channelsFirst: true, input: true, output: true);
     }
 
+    bool IChannelPrunableLayer<T>.SlimChangesFunction => false;
+
     bool IChannelPrunableLayer<T>.CanSlimInputs => false;
 
     void IChannelPrunableLayer<T>.SlimInputChannels(int[] keep)

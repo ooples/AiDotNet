@@ -48,6 +48,8 @@ public partial class ConvolutionalLayer<T> : IChannelPrunableLayer<T>
         ResizeChannelShapes(before, keep.Length, channelsFirst: true, input: false, output: true);
     }
 
+    bool IChannelPrunableLayer<T>.SlimChangesFunction => false;
+
     bool IChannelPrunableLayer<T>.CanSlimInputs => PrunableKernels;
 
     void IChannelPrunableLayer<T>.SlimInputChannels(int[] keep)

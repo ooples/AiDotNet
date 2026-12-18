@@ -59,6 +59,11 @@ internal interface IChannelPrunableLayer<T>
     /// <summary>Whether removing zeroed channels leaves the layer computing what it computed with them zeroed.</summary>
     bool CanSlim { get; }
 
+    /// <summary>Whether removing channels changes what the remaining ones compute (a layer normalization's statistics,
+    /// an attention layer's scale), so they are removed as soon as they are pruned and training adapts, rather than zeroed
+    /// until training ends.</summary>
+    bool SlimChangesFunction { get; }
+
     /// <summary>Keeps only the channels <paramref name="keep"/> lists (ascending), on the output side.</summary>
     void SlimChannels(int[] keep);
 

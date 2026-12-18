@@ -39,7 +39,8 @@ internal sealed class ChannelGroup<T>
 
     public string Name { get; }
 
-    public int Channels { get; }
+    /// <summary>The channels the group holds now (fewer after a removal at pruning time).</summary>
+    public int Channels { get; private set; }
 
     /// <summary>Which channels are still in use (zeroed channels are false).</summary>
     public bool[] Kept { get; private set; }
@@ -102,6 +103,8 @@ internal sealed class ChannelGroup<T>
         if (SlimWhenPruned && _slim is not null)
         {
             _slim(order);
+            Channels = order.Length;
+            Kept = Enumerable.Repeat(true, Channels).ToArray();
             return true;
         }
         var kept = new bool[Channels];
@@ -123,6 +126,14 @@ internal sealed class ChannelGroup<T>
         if (_slim is null || SlimWhenPruned || Kept.All(k => k)) return false;
         _slim(Enumerable.Range(0, Channels).Where(c => Kept[c]).ToArray());
         return true;
+    }
+
+    /// <summary>Removes the channels <paramref name="kept"/> marks unused (the same group of a copy of the network).</summary>
+    public bool SlimZeroed(bool[] kept)
+    {
+        if (kept.Length != Channels) throw new ArgumentException($"{Name} has {Channels} channels, not {kept.Length}.", nameof(kept));
+        Kept = (bool[])kept.Clone();
+        return SlimZeroed();
     }
 
     /// <summary>The usual rounding: keep <c>n − round(n·ratio)</c> channels, a whole multiple of

@@ -45,6 +45,8 @@ public partial class DenseLayer<T> : IChannelPrunableLayer<T>
         ResizeChannelShapes(before, keep.Length, channelsFirst: false, input: false, output: true);
     }
 
+    bool IChannelPrunableLayer<T>.SlimChangesFunction => false;
+
     bool IChannelPrunableLayer<T>.CanSlimInputs => _isInitialized && _weights.Rank == 2 && !LowPrecisionResident;
 
     void IChannelPrunableLayer<T>.SlimInputChannels(int[] keep)

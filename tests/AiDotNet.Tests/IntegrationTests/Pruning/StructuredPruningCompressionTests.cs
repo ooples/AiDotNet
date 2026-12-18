@@ -26,18 +26,20 @@ namespace AiDotNet.Tests.IntegrationTests.Pruning;
 /// <summary>
 /// Structured pruning during training through <see cref="AiModelBuilder{T, TInput, TOutput}"/>'s
 /// <c>ConfigureModelCompressionStrategy</c> with a <see cref="PruningCompressionStrategy{T}"/>, on the in-memory and
-/// streaming paths: a dense chain zeroed and then slimmed, by magnitude and by Taylor importance; and SlimSAM's
-/// alternate slimming of its ViT while it distills from a SAM teacher.
+/// streaming paths: a dense chain zeroed and then slimmed, by magnitude and by Taylor importance; a layer-normalized
+/// chain and an attention layer's inner width removed when pruned; and SlimSAM's alternate slimming of its ViT while it
+/// distills from a SAM teacher.
 /// </summary>
 [Collection("TrainingDiagnosticsSequential")]
 public class StructuredPruningCompressionTests
 {
     private const int InputDim = 6, Classes = 4, Rows = 16, Epochs = 6;
 
-    private static NeuralNetwork<float> Chain(int seed, bool batchNorm = false)
+    private static NeuralNetwork<float> Chain(int seed, bool batchNorm = false, bool layerNorm = false)
     {
         var layers = new List<ILayer<float>> { new DenseLayer<float>(16, activationFunction: new ReLUActivation<float>()) };
         if (batchNorm) layers.Add(new BatchNormalizationLayer<float>(16));
+        if (layerNorm) layers.Add(new LayerNormalizationLayer<float>());
         layers.Add(new DenseLayer<float>(8, activationFunction: new ReLUActivation<float>()));
         layers.Add(new DenseLayer<float>(Classes, activationFunction: new IdentityActivation<float>()));
         var arch = new NeuralNetworkArchitecture<float>(
@@ -159,6 +161,72 @@ public class StructuredPruningCompressionTests
         Assert.True(network.GetParameters().Length < before, "Slimming removed no parameters.");
         Assert.Equal(InputDim * 8 + 8, Parameters(network.Layers[0]));
         Assert.Equal(2 * 8, Parameters(network.Layers[1]));
+        Assert.Equal(zeroed.Length, slimmed.Length);
+        for (int i = 0; i < zeroed.Length; i++) Assert.Equal(zeroed[i], slimmed[i], 4);
+        return Task.CompletedTask;
+    });
+
+    [Fact(Timeout = 120000)]
+    public Task Layer_norm_chain_loses_its_features_as_soon_as_they_are_pruned() => WithCpuEngine(() =>
+    {
+        // Dense -> LayerNorm -> Dense -> Dense: the layer normalization normalizes the whole width, so removing features
+        // changes what it computes; the chain loses them at each pruning, while training goes on, not when it ends.
+        var network = Chain(6, layerNorm: true);
+        var x = Tensor(7, 1.0, 8, InputDim);
+        var schedule = new NetworkPruningSchedule<float>(
+            new StructuredPruningStrategy<float>(StructuredPruningStrategy<float>.StructurePruningType.Neuron),
+            new StructuredPruningOptions { TargetRatio = 0.5, ImportanceSteps = 1, StepsBetweenPrunings = 1, PruningIterations = 2 });
+        schedule.Attach(network);
+
+        schedule.AfterOptimizerStep(network);
+        Assert.Equal(1, schedule.Prunings);
+        Assert.Equal(InputDim * 12 + 12, Parameters(network.Layers[0]));
+        Assert.Equal(2 * 12, Parameters(network.Layers[1]));
+        Assert.Equal(12 * 8 + 8, Parameters(network.Layers[2]));
+        Assert.Equal(network.Layers.Sum(Parameters), network.GetParameters().Length);
+        AssertFinite(network.Predict(x));
+
+        schedule.AfterOptimizerStep(network);
+        schedule.Complete(network);
+        Assert.Equal(InputDim * 8 + 8, Parameters(network.Layers[0]));
+        Assert.Equal(2 * 8, Parameters(network.Layers[1]));
+        Assert.Equal(8 * 4 + 4, Parameters(network.Layers[2]));
+        Assert.Equal(new[] { 8, Classes }, network.Predict(x).Shape.ToArray());
+        return Task.CompletedTask;
+    });
+
+    [Fact(Timeout = 120000)]
+    public Task Attention_inner_width_is_removed_separately_from_its_embedding_width() => WithCpuEngine(() =>
+    {
+        // Two heads of width 4 over an embedding of 8. Removing head dimension 1 in both heads narrows the query, key and
+        // value projections to 6 (the embedding stays 8) and changes the attention scale from 1/sqrt(4) to 1/sqrt(3); so
+        // the slimmed layer computes what the zeroed layer computes with its queries scaled by sqrt(4)/sqrt(3).
+        var layer = new MultiHeadAttentionLayer<float>(headCount: 2, headDimension: 4);
+        layer.SetTrainingMode(false);
+        var x = Tensor(8, 1.0, 1, 3, 8);
+        _ = layer.Forward(x);
+        layer.SetParameters(Random(9, layer.GetParameters().Length, 0.5));
+        var prunable = (IChannelPrunableLayer<float>)layer;
+        Assert.Equal(8, prunable.PrunableChannels);
+        Assert.True(prunable.CanSlim);
+
+        prunable.ZeroChannels(new[] { true, false, true, true });
+        var query = prunable.ChannelWeights[0].Weight;
+        var zeroedQuery = query.ToArray();
+        float factor = (float)(2.0 / Math.Sqrt(3.0));
+        zeroedQuery.Select(v => v * factor).ToArray().CopyTo(query.AsWritableSpan());
+        AiDotNetEngine.Current.InvalidatePersistentTensor(query);
+        var zeroed = layer.Forward(x).ToArray();
+        zeroedQuery.CopyTo(query.AsWritableSpan());
+        AiDotNetEngine.Current.InvalidatePersistentTensor(query);
+
+        prunable.SlimChannels(new[] { 0, 2, 3 });
+
+        Assert.Equal(6, prunable.PrunableChannels);
+        Assert.Equal(new[] { 8, 6 }, prunable.ChannelWeights[0].Weight.Shape.ToArray());
+        Assert.Equal(new[] { 6, 8 }, prunable.ChannelWeights[3].Weight.Shape.ToArray());
+        Assert.Equal(3 * 8 * 6 + 6 * 8 + 8, Parameters(layer));
+        var slimmed = layer.Forward(x).ToArray();
         Assert.Equal(zeroed.Length, slimmed.Length);
         for (int i = 0; i < zeroed.Length; i++) Assert.Equal(zeroed[i], slimmed[i], 4);
         return Task.CompletedTask;

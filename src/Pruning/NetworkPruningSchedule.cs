@@ -25,8 +25,9 @@ internal interface IStructuredSlimmingNetwork<T>
 /// <see cref="IStructuredSlimmingNetwork{T}"/>. Otherwise they come from its layers: an attention layer's per-head
 /// widths, and, when the layers are the network's literal chain, each dense layer's or convolution's outputs together
 /// with the normalizations, activations and dropout that follow it and the next layer that reads them. A chain that
-/// ends in that next layer, through layers that keep a zero channel at zero, is removed physically when training
-/// ends; any other group stays zeroed.</para>
+/// ends in that next layer, through layers that keep a zero channel at zero, is removed physically: when training ends,
+/// or as soon as it is pruned when removing changes what the rest compute (a layer normalization in the chain, an
+/// attention layer's head width). Any other group stays zeroed.</para>
 /// </remarks>
 internal sealed class NetworkPruningSchedule<T>
 {
@@ -45,6 +46,9 @@ internal sealed class NetworkPruningSchedule<T>
 
     /// <summary>The prunings done so far.</summary>
     public int Prunings { get; private set; }
+
+    /// <summary>Runs when training reaches the last pruning (the builder restarts best-epoch tracking there).</summary>
+    public Action? FinalPruningReached { get; set; }
 
     /// <summary>The optimizer steps seen so far.</summary>
     public int Steps => _steps;
@@ -84,7 +88,11 @@ internal sealed class NetworkPruningSchedule<T>
     internal void AfterOptimizerStep(NeuralNetworkBase<T> network)
     {
         _steps++;
-        if (!Finished && _steps >= NextPruningStep) Prune(network);
+        if (!Finished && _steps >= NextPruningStep)
+        {
+            Prune(network);
+            if (Finished) FinalPruningReached?.Invoke();
+        }
         Remask();
     }
 
@@ -107,6 +115,32 @@ internal sealed class NetworkPruningSchedule<T>
         {
             Detach();
         }
+    }
+
+    /// <summary>
+    /// Ends pruning on <paramref name="network"/> (see <see cref="Complete(NeuralNetworkBase{T})"/>) and on
+    /// <paramref name="snapshot"/>, a copy of it the optimizer kept as its best: the snapshot loses the same zeroed
+    /// channels. Returns the pruned snapshot, or null when it cannot be pruned the same way: the last pruning happened
+    /// only now (best-epoch tracking restarts after it, so no snapshot is from after it), or its layers differ.
+    /// </summary>
+    public NeuralNetworkBase<T>? Complete(NeuralNetworkBase<T> network, NeuralNetworkBase<T> snapshot)
+    {
+        if (snapshot is null) throw new ArgumentNullException(nameof(snapshot));
+        bool prunedInTraining = Finished;
+        var zeroed = _layerGroups?.Select(group => group.SlimWhenPruned ? null : (bool[])group.Kept.Clone()).ToList();
+        Complete(network);
+        if (!prunedInTraining) return null;
+        // A network that declares its own groups removes them when they are pruned: the snapshot already lost them.
+        if (zeroed is null || network is IStructuredSlimmingNetwork<T>) return snapshot;
+        var groups = LayerGroupsOf(snapshot, _options);
+        if (groups.Count != zeroed.Count) return null;
+        for (int i = 0; i < groups.Count; i++)
+            if (zeroed[i] is { } kept && groups[i].Channels != kept.Length) return null;
+        bool slimmed = false;
+        for (int i = 0; i < groups.Count; i++)
+            if (zeroed[i] is { } kept) slimmed |= groups[i].SlimZeroed(kept);
+        if (slimmed) snapshot.InvalidateAfterPruning();
+        return snapshot;
     }
 
     private void Prune(NeuralNetworkBase<T> network)
@@ -194,31 +228,39 @@ internal sealed class NetworkPruningSchedule<T>
                 if (layer is IChannelPrunableLayer<T> perChannel) perChannel.ZeroChannels(keep);
         }
         Action<int[]>? slim = null;
+        bool slimWhenPruned = false;
         if (reader is not null)
         {
             slim = keep =>
             {
+                int before = producer.PrunableChannels;
                 producer.SlimChannels(keep);
                 foreach (var layer in through)
                 {
                     if (layer is IChannelPrunableLayer<T> perChannel) perChannel.SlimChannels(keep);
-                    else if (layer is LayerBase<T> passing) passing.ResizeChannelShapes(channels, keep.Length, channelsFirst, input: true, output: true);
+                    else if (layer is LayerBase<T> passing) passing.ResizeChannelShapes(before, keep.Length, channelsFirst, input: true, output: true);
                 }
                 reader.SlimInputChannels(keep);
             };
+            // A layer normalization between them normalizes over the whole width, so removing channels changes what
+            // the rest compute: the chain loses them when they are pruned, and training adapts.
+            slimWhenPruned = through.Any(layer => layer is IChannelPrunableLayer<T> { SlimChangesFunction: true });
         }
         return new ChannelGroup<T>($"layer {index} ({producer.GetType().Name}) outputs", channels,
-            () => producer.ChannelWeights, ratio => ChannelGroup<T>.KeepAtRatio(channels, ratio), Mask, slim, slimWhenPruned: false);
+            () => producer.ChannelWeights, ratio => ChannelGroup<T>.KeepAtRatio(channels, ratio), Mask, slim, slimWhenPruned);
     }
 
     private static ChannelGroup<T> AttentionGroup(IChannelPrunableLayer<T> attention, int index, bool perHead)
     {
         int width = attention.PrunableChannels, heads = Math.Max(1, attention.ChannelHeads);
         // Rounded to the head count, every head keeps the same dimensions: the group is one head's width, and each
-        // channel stands for that dimension in every head.
-        int channels = perHead && width % heads == 0 ? width / heads : width;
+        // channel stands for that dimension in every head. Only then can the width be removed (heads stay equal); the
+        // attention scale follows the head width, so it is removed as soon as it is pruned.
+        bool grouped = perHead && width % heads == 0;
+        int channels = grouped ? width / heads : width;
+        Action<int[]>? slim = grouped && attention.CanSlim ? attention.SlimChannels : null;
         return new ChannelGroup<T>($"layer {index} ({attention.GetType().Name}) attention width", channels,
             () => attention.ChannelWeights, ratio => ChannelGroup<T>.KeepAtRatio(channels, ratio), attention.ZeroChannels,
-            slim: null, slimWhenPruned: false);
+            slim, slimWhenPruned: slim is not null);
     }
 }

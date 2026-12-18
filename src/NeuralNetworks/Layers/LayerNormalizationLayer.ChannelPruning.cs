@@ -3,10 +3,10 @@ using AiDotNet.Pruning;
 namespace AiDotNet.NeuralNetworks.Layers;
 
 /// <summary>
-/// Structured pruning of a layer normalization over the last axis: one scale and shift per feature. A pruned feature's
-/// scale and shift are zeroed, so it outputs zero. Removing features changes the mean and variance the layer normalizes
-/// by, so the generic schedule keeps them zeroed rather than removing them; networks that prune and then keep training
-/// (SlimSAM) remove them with <see cref="IChannelPrunableLayer{T}.SlimChannels"/>.
+/// Structured pruning of a layer normalization over the last axis: one scale and shift per feature. It drops pruned
+/// features when the whole width it normalizes is pruned together (the layer making them and the layer reading them lose
+/// the same channels). Removing features changes the mean and variance it normalizes by, so they are removed as soon as
+/// they are pruned and training adapts, as SlimSAM does; where they cannot be removed they are zeroed.
 /// </summary>
 public partial class LayerNormalizationLayer<T> : IChannelPrunableLayer<T>
 {
@@ -30,7 +30,7 @@ public partial class LayerNormalizationLayer<T> : IChannelPrunableLayer<T>
         if (ChannelSlicing.ZeroInPlace(_beta, 0, keep)) Engine.InvalidatePersistentTensor(_beta);
     }
 
-    bool IChannelPrunableLayer<T>.CanSlim => false;
+    bool IChannelPrunableLayer<T>.CanSlim => _gamma.Length > 0;
 
     void IChannelPrunableLayer<T>.SlimChannels(int[] keep)
     {
@@ -48,6 +48,8 @@ public partial class LayerNormalizationLayer<T> : IChannelPrunableLayer<T>
         _betaVelocity = null;
         ResizeChannelShapes(before, keep.Length, channelsFirst: false, input: true, output: true);
     }
+
+    bool IChannelPrunableLayer<T>.SlimChangesFunction => true;
 
     bool IChannelPrunableLayer<T>.CanSlimInputs => false;
 

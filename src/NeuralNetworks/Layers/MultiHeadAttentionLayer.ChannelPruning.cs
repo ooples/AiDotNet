@@ -3,11 +3,11 @@ using AiDotNet.Pruning;
 namespace AiDotNet.NeuralNetworks.Layers;
 
 /// <summary>
-/// Structured pruning of multi-head attention's inner width: dimension <c>j</c> of head <c>h</c> is column
-/// <c>h·headDim + j</c> of the query, key and value projections and row <c>h·headDim + j</c> of the output projection.
-/// Pruned dimensions are zeroed (the attention scale stays that of the full head width, so the zeroed layer computes
-/// what the remaining dimensions alone would at that scale). The width is not removed physically: this layer's
-/// projections are square in the embedding width.
+/// Structured pruning of multi-head attention's inner (query, key and value) width, separate from its embedding width as
+/// in SlimSAM's pruned ViT: dimension <c>j</c> of head <c>h</c> is column <c>h·headDim + j</c> of the query, key and value
+/// projections (and their biases) and row <c>h·headDim + j</c> of the output projection. The same dimensions are pruned
+/// in every head, so heads stay equal; removing them narrows the projections, and the attention scale follows the new
+/// head width. Layers with rotary positions, which are sized by the head width, are only zeroed.
 /// </summary>
 public partial class MultiHeadAttentionLayer<T> : IChannelPrunableLayer<T>
 {
@@ -47,10 +47,47 @@ public partial class MultiHeadAttentionLayer<T> : IChannelPrunableLayer<T>
         if (_useValueBias) Zero(_valueBias, 0);
     }
 
-    bool IChannelPrunableLayer<T>.CanSlim => false;
+    bool IChannelPrunableLayer<T>.CanSlim => PrunableProjections && _ropeLayer is null;
 
+    /// <summary>Keeps the head dimensions <paramref name="keep"/> lists (indices within one head) in every head.</summary>
     void IChannelPrunableLayer<T>.SlimChannels(int[] keep)
-        => throw new NotSupportedException("Multi-head attention's inner width is pruned by zeroing; its projections stay square.");
+    {
+        int headDim = InnerHeadDimension;
+        var inner = new int[_headCount * keep.Length];
+        for (int h = 0; h < _headCount; h++)
+            for (int j = 0; j < keep.Length; j++)
+            {
+                if (keep[j] < 0 || keep[j] >= headDim)
+                    throw new ArgumentOutOfRangeException(nameof(keep), $"Head dimension {keep[j]} is outside 0..{headDim - 1}.");
+                inner[h * keep.Length + j] = h * headDim + keep[j];
+            }
+        Tensor<T> Slim(Tensor<T> tensor, int axis, PersistentTensorRole role)
+        {
+            var slimmed = ChannelSlicing.Keep(tensor, axis, inner);
+            ReplaceTrainableParameter(tensor, slimmed, role);
+            return slimmed;
+        }
+        _queryWeights = Slim(_queryWeights, 1, PersistentTensorRole.Weights);
+        _keyWeights = Slim(_keyWeights, 1, PersistentTensorRole.Weights);
+        _valueWeights = Slim(_valueWeights, 1, PersistentTensorRole.Weights);
+        _outputWeights = Slim(_outputWeights, 0, PersistentTensorRole.Weights);
+        if (_useQueryBias && _queryBias is { Length: > 0 } queryBias) _queryBias = Slim(queryBias, 0, PersistentTensorRole.Biases);
+        if (_useValueBias && _valueBias is { Length: > 0 } valueBias) _valueBias = Slim(valueBias, 0, PersistentTensorRole.Biases);
+        _queryWeightsGradient = null;
+        _keyWeightsGradient = null;
+        _valueWeightsGradient = null;
+        _outputWeightsGradient = null;
+        _queryWeightsVelocity = null;
+        _keyWeightsVelocity = null;
+        _valueWeightsVelocity = null;
+        _outputWeightsVelocity = null;
+        _lastProjectedQueries = null;
+        _lastProjectedKeys = null;
+        _lastProjectedValues = null;
+        _lastAttentionContext = null;
+    }
+
+    bool IChannelPrunableLayer<T>.SlimChangesFunction => true;
 
     bool IChannelPrunableLayer<T>.CanSlimInputs => false;
 
