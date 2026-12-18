@@ -157,11 +157,7 @@ internal sealed class ControlNetBranch<T> : IParameterSource<T>, AiDotNet.Models
     /// <param name="controlImage">The control image, [batch, hint channels, 8 x latent height, 8 x latent width].</param>
     internal Tensor<T> EncodeHint(Tensor<T> controlImage)
     {
-        if (controlImage is null) throw new ArgumentNullException(nameof(controlImage));
-        if (controlImage.Shape.Length != 4 || controlImage.Shape[1] != HintChannels)
-            throw new ArgumentException(
-                $"The control image must be [batch, {HintChannels}, height, width]; got [{string.Join(", ", controlImage.Shape)}].",
-                nameof(controlImage));
+        controlImage = ControlResiduals.AsHintImage(controlImage, HintChannels);
 
         return ControlResiduals.InInferenceMode(_hintBlock, () =>
         {
