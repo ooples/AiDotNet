@@ -31,7 +31,8 @@ internal static class ClusteringTensorOps
     /// True when a paired-row kernel may write its result directly: the CPU engine is current with no graph
     /// recording or gradient tape (either needs the engine operations), both operands are dense, contiguous,
     /// host-resident float/double tensors, and both have the same [rows, cols] shape. Anything else takes the
-    /// engine path, which records the operation and rejects mismatched shapes.
+    /// engine path, which records the operation. Shapes are checked first by <see cref="RequirePairedRows"/>: the
+    /// engine subtraction broadcasts, so it would pair one row against many instead of rejecting the mismatch.
     /// </summary>
     private static bool CanPairRowsDirectly<T>(Tensor<T> a, Tensor<T> b)
         => (typeof(T) == typeof(double) || typeof(T) == typeof(float))
@@ -44,12 +45,23 @@ internal static class ClusteringTensorOps
             && a.Rank == 2 && b.Rank == 2
             && a.Shape[0] == b.Shape[0] && a.Shape[1] == b.Shape[1];
 
+    /// <summary>Rejects operands that are not two [p, d] tensors of the same shape.</summary>
+    private static void RequirePairedRows<T>(Tensor<T> a, Tensor<T> b)
+    {
+        if (a is null) throw new ArgumentNullException(nameof(a));
+        if (b is null) throw new ArgumentNullException(nameof(b));
+        if (a.Rank != 2 || b.Rank != 2 || a.Shape[0] != b.Shape[0] || a.Shape[1] != b.Shape[1])
+            throw new ArgumentException(
+                $"Paired-row distances need two [p, d] tensors of the same shape; got [{string.Join(", ", a._shape)}] and [{string.Join(", ", b._shape)}].");
+    }
+
     /// <summary>Copies a matrix into a rank-2 tensor.</summary>
     internal static Tensor<T> ToTensor<T>(Matrix<T> matrix) => Tensor<T>.FromMatrix(matrix);
 
     /// <summary>Squared Euclidean distance between the paired rows of two [p, d] tensors, returned as [p].</summary>
     internal static Tensor<T> RowSquaredEuclidean<T>(Tensor<T> a, Tensor<T> b)
     {
+        RequirePairedRows(a, b);
         if (CanPairRowsDirectly(a, b))
         {
             int rows = a.Shape[0];
@@ -148,6 +160,7 @@ internal static class ClusteringTensorOps
     /// </remarks>
     internal static Tensor<T> RowEuclidean<T>(Tensor<T> a, Tensor<T> b)
     {
+        RequirePairedRows(a, b);
         if (CanPairRowsDirectly(a, b))
         {
             int p = a.Shape[0];
@@ -248,6 +261,7 @@ internal static class ClusteringTensorOps
     /// <summary>Manhattan (L1) distance between the paired rows of two [p, d] tensors, returned as [p].</summary>
     internal static Tensor<T> RowManhattan<T>(Tensor<T> a, Tensor<T> b)
     {
+        RequirePairedRows(a, b);
         if (CanPairRowsDirectly(a, b))
         {
             int rows = a.Shape[0];
@@ -293,6 +307,7 @@ internal static class ClusteringTensorOps
     /// <summary>Chebyshev (L-infinity) distance between the paired rows of two [p, d] tensors, returned as [p].</summary>
     internal static Tensor<T> RowChebyshev<T>(Tensor<T> a, Tensor<T> b)
     {
+        RequirePairedRows(a, b);
         if (a.Shape[1] == 0)
         {
             return Tensor<T>.CreateZeros(new[] { a.Shape[0] });
