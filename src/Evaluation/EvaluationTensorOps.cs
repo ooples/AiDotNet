@@ -1,3 +1,6 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
 using AiDotNet.Tensors.Engines.Autodiff;
 
@@ -145,6 +148,11 @@ internal static class EvaluationTensorOps<T>
     internal static (int TruePositives, int PredictedPositives, int ActualPositives) LabelCounts(
         Tensor<T> predictions, Tensor<T> actuals, T label)
     {
+        if (predictions.IsContiguous && actuals.IsContiguous && predictions.Length == actuals.Length)
+        {
+            return LabelCountsSpan(predictions.AsSpan(), actuals.AsSpan(), label);
+        }
+
         var predicted = EqualMask(predictions, label);
         var actual = EqualMask(actuals, label);
         return (Count(And(predicted, actual)), Count(predicted), Count(actual));
@@ -156,8 +164,97 @@ internal static class EvaluationTensorOps<T>
     internal static (int Tp, int Tn, int Fp, int Fn) BinaryConfusion(
         ReadOnlySpan<T> predictions, ReadOnlySpan<T> actuals, T positiveLabel)
     {
-        var counts = LabelCounts(ToTensor(predictions), ToTensor(actuals), positiveLabel);
-        return FromCounts(predictions.Length, counts.TruePositives, counts.PredictedPositives, counts.ActualPositives);
+        if (predictions.Length == actuals.Length)
+        {
+            var counts = LabelCountsSpan(predictions, actuals, positiveLabel);
+            return FromCounts(predictions.Length, counts.TruePositives, counts.PredictedPositives, counts.ActualPositives);
+        }
+
+        var fallback = LabelCounts(ToTensor(predictions), ToTensor(actuals), positiveLabel);
+        return FromCounts(predictions.Length, fallback.TruePositives, fallback.PredictedPositives, fallback.ActualPositives);
+    }
+
+    [AiDotNet.Attributes.ScalarKernel("single-pass zero-allocation span reduction for label confusion counts")]
+    private static (int TruePositives, int PredictedPositives, int ActualPositives) LabelCountsSpan(
+        ReadOnlySpan<T> predictions, ReadOnlySpan<T> actuals, T label)
+    {
+        int n = predictions.Length;
+        if (n == 0) return (0, 0, 0);
+
+        int tp = 0;
+        int pp = 0;
+        int ap = 0;
+
+        if (typeof(T) == typeof(double))
+        {
+            double target = Unsafe.As<T, double>(ref label);
+            ref double pRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(predictions));
+            ref double aRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(actuals));
+            if (double.IsNaN(target))
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    bool p = double.IsNaN(Unsafe.Add(ref pRef, i));
+                    bool a = double.IsNaN(Unsafe.Add(ref aRef, i));
+                    if (p) pp++;
+                    if (a) ap++;
+                    if (p && a) tp++;
+                }
+            }
+            else
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    bool p = Unsafe.Add(ref pRef, i) == target;
+                    bool a = Unsafe.Add(ref aRef, i) == target;
+                    if (p) pp++;
+                    if (a) ap++;
+                    if (p && a) tp++;
+                }
+            }
+            return (tp, pp, ap);
+        }
+
+        if (typeof(T) == typeof(float))
+        {
+            float target = Unsafe.As<T, float>(ref label);
+            ref float pRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(predictions));
+            ref float aRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(actuals));
+            if (float.IsNaN(target))
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    bool p = float.IsNaN(Unsafe.Add(ref pRef, i));
+                    bool a = float.IsNaN(Unsafe.Add(ref aRef, i));
+                    if (p) pp++;
+                    if (a) ap++;
+                    if (p && a) tp++;
+                }
+            }
+            else
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    bool p = Unsafe.Add(ref pRef, i) == target;
+                    bool a = Unsafe.Add(ref aRef, i) == target;
+                    if (p) pp++;
+                    if (a) ap++;
+                    if (p && a) tp++;
+                }
+            }
+            return (tp, pp, ap);
+        }
+
+        var numOps = NumOps;
+        for (int i = 0; i < n; i++)
+        {
+            bool p = numOps.Compare(predictions[i], label) == 0;
+            bool a = numOps.Compare(actuals[i], label) == 0;
+            if (p) pp++;
+            if (a) ap++;
+            if (p && a) tp++;
+        }
+        return (tp, pp, ap);
     }
 
     /// <summary>
@@ -167,9 +264,70 @@ internal static class EvaluationTensorOps<T>
     internal static (int Tp, int Tn, int Fp, int Fn) ThresholdConfusion(
         ReadOnlySpan<T> predictions, ReadOnlySpan<T> actuals, T threshold)
     {
+        if (predictions.Length == actuals.Length)
+        {
+            var counts = ThresholdCountsSpan(predictions, actuals, threshold);
+            return FromCounts(predictions.Length, counts.TruePositives, counts.PredictedPositives, counts.ActualPositives);
+        }
+
         var predicted = GreaterOrEqualMask(ToTensor(predictions), threshold);
         var actual = GreaterOrEqualMask(ToTensor(actuals), threshold);
         return FromCounts(predictions.Length, Count(And(predicted, actual)), Count(predicted), Count(actual));
+    }
+
+    [AiDotNet.Attributes.ScalarKernel("single-pass zero-allocation span reduction for threshold confusion counts")]
+    private static (int TruePositives, int PredictedPositives, int ActualPositives) ThresholdCountsSpan(
+        ReadOnlySpan<T> predictions, ReadOnlySpan<T> actuals, T threshold)
+    {
+        int n = predictions.Length;
+        if (n == 0) return (0, 0, 0);
+
+        int tp = 0;
+        int pp = 0;
+        int ap = 0;
+
+        if (typeof(T) == typeof(double))
+        {
+            double thr = Unsafe.As<T, double>(ref threshold);
+            ref double pRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(predictions));
+            ref double aRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(actuals));
+            for (int i = 0; i < n; i++)
+            {
+                bool p = Unsafe.Add(ref pRef, i) >= thr;
+                bool a = Unsafe.Add(ref aRef, i) >= thr;
+                if (p) pp++;
+                if (a) ap++;
+                if (p && a) tp++;
+            }
+            return (tp, pp, ap);
+        }
+
+        if (typeof(T) == typeof(float))
+        {
+            float thr = Unsafe.As<T, float>(ref threshold);
+            ref float pRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(predictions));
+            ref float aRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(actuals));
+            for (int i = 0; i < n; i++)
+            {
+                bool p = Unsafe.Add(ref pRef, i) >= thr;
+                bool a = Unsafe.Add(ref aRef, i) >= thr;
+                if (p) pp++;
+                if (a) ap++;
+                if (p && a) tp++;
+            }
+            return (tp, pp, ap);
+        }
+
+        var numOps = NumOps;
+        for (int i = 0; i < n; i++)
+        {
+            bool p = numOps.GreaterThanOrEquals(predictions[i], threshold);
+            bool a = numOps.GreaterThanOrEquals(actuals[i], threshold);
+            if (p) pp++;
+            if (a) ap++;
+            if (p && a) tp++;
+        }
+        return (tp, pp, ap);
     }
 
     private static (int Tp, int Tn, int Fp, int Fn) FromCounts(int n, int tp, int predictedPositives, int actualPositives)
@@ -250,8 +408,50 @@ internal static class EvaluationTensorOps<T>
     }
 
     /// <summary>The sum and the number of the finite entries (neither NaN nor infinite).</summary>
+    [AiDotNet.Attributes.ScalarKernel("single-pass zero-allocation span sum and count of finite values")]
     internal static (T Sum, int Count) FiniteSumAndCount(Tensor<T> values)
     {
+        if (values.IsContiguous)
+        {
+            var span = values.AsSpan();
+            int n = span.Length;
+            if (n == 0) return (NumOps.Zero, 0);
+
+            if (typeof(T) == typeof(double))
+            {
+                ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(span));
+                double sum = 0.0;
+                int count = 0;
+                for (int i = 0; i < n; i++)
+                {
+                    double v = Unsafe.Add(ref sRef, i);
+                    if (!double.IsNaN(v) && !double.IsInfinity(v))
+                    {
+                        sum += v;
+                        count++;
+                    }
+                }
+                return (Unsafe.As<double, T>(ref sum), count);
+            }
+
+            if (typeof(T) == typeof(float))
+            {
+                ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(span));
+                float sum = 0.0f;
+                int count = 0;
+                for (int i = 0; i < n; i++)
+                {
+                    float v = Unsafe.Add(ref sRef, i);
+                    if (!float.IsNaN(v) && !float.IsInfinity(v))
+                    {
+                        sum += v;
+                        count++;
+                    }
+                }
+                return (Unsafe.As<float, T>(ref sum), count);
+            }
+        }
+
         using var noGrad = new NoGradScope<T>();
         var engine = AiDotNetEngine.Current;
         var finite = engine.TensorIsFinite(values);
@@ -498,7 +698,20 @@ internal static class EvaluationTensorOps<T>
     /// then ascending).
     /// </summary>
     internal static (T Lower, T Upper) OrderStatistics(List<T> values, int lowerIndex, int upperIndex)
-        => OrderStatistics(new Tensor<T>(values.ToArray(), new[] { values.Count }), lowerIndex, upperIndex);
+    {
+        int n = values.Count;
+        T[] buffer = ArrayPool<T>.Shared.Rent(n);
+        try
+        {
+            values.CopyTo(buffer, 0);
+            Array.Sort(buffer, 0, n);
+            return (buffer[lowerIndex], buffer[upperIndex]);
+        }
+        finally
+        {
+            ArrayPool<T>.Shared.Return(buffer);
+        }
+    }
 
     /// <summary>
     /// Returns two order statistics of a rank-1 tensor, ordered as <c>Array.Sort</c> orders doubles (NaN first,
@@ -506,6 +719,22 @@ internal static class EvaluationTensorOps<T>
     /// </summary>
     internal static (T Lower, T Upper) OrderStatistics(Tensor<T> tensor, int lowerIndex, int upperIndex)
     {
+        if (tensor.IsContiguous)
+        {
+            int n = tensor.Length;
+            T[] buffer = ArrayPool<T>.Shared.Rent(n);
+            try
+            {
+                tensor.AsSpan().CopyTo(buffer.AsSpan(0, n));
+                Array.Sort(buffer, 0, n);
+                return (buffer[lowerIndex], buffer[upperIndex]);
+            }
+            finally
+            {
+                ArrayPool<T>.Shared.Return(buffer);
+            }
+        }
+
         using var noGrad = new NoGradScope<T>();
         var engine = AiDotNetEngine.Current;
         var sorted = engine.TensorSort(tensor).Values;
@@ -589,8 +818,65 @@ internal static class EvaluationTensorOps<T>
     /// Index of the first element equal to <paramref name="target"/> under <c>Compare</c> semantics (NaN equals
     /// NaN), or -1 when none matches.
     /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("early-exit zero-allocation span search replaces CumSum + mask allocation")]
     internal static int FirstIndexOf(Tensor<T> values, T target)
     {
+        if (values.IsContiguous)
+        {
+            var span = values.AsSpan();
+            int n = span.Length;
+            if (n == 0) return -1;
+
+            if (typeof(T) == typeof(double))
+            {
+                double t = Unsafe.As<T, double>(ref target);
+                ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(span));
+                if (double.IsNaN(t))
+                {
+                    for (int i = 0; i < n; i++)
+                    {
+                        if (double.IsNaN(Unsafe.Add(ref sRef, i))) return i;
+                    }
+                }
+                else
+                {
+                    for (int i = 0; i < n; i++)
+                    {
+                        if (Unsafe.Add(ref sRef, i) == t) return i;
+                    }
+                }
+                return -1;
+            }
+
+            if (typeof(T) == typeof(float))
+            {
+                float t = Unsafe.As<T, float>(ref target);
+                ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(span));
+                if (float.IsNaN(t))
+                {
+                    for (int i = 0; i < n; i++)
+                    {
+                        if (float.IsNaN(Unsafe.Add(ref sRef, i))) return i;
+                    }
+                }
+                else
+                {
+                    for (int i = 0; i < n; i++)
+                    {
+                        if (Unsafe.Add(ref sRef, i) == t) return i;
+                    }
+                }
+                return -1;
+            }
+
+            var numOps = NumOps;
+            for (int i = 0; i < n; i++)
+            {
+                if (numOps.Compare(span[i], target) == 0) return i;
+            }
+            return -1;
+        }
+
         using var noGrad = new NoGradScope<T>();
         var engine = AiDotNetEngine.Current;
         var matches = EqualMask(values, target);

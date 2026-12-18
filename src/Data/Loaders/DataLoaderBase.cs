@@ -31,7 +31,6 @@ public abstract class DataLoaderBase<T> : IDataLoader<T>
     private int _currentBatchIndex;
     private bool _isLoaded;
     private int _batchSize;
-    private readonly object _lock = new();
 
     /// <summary>
     /// Initializes a new instance of the DataLoaderBase class.
@@ -51,20 +50,8 @@ public abstract class DataLoaderBase<T> : IDataLoader<T>
     /// <inheritdoc/>
     public bool IsLoaded
     {
-        get
-        {
-            lock (_lock)
-            {
-                return _isLoaded;
-            }
-        }
-        protected set
-        {
-            lock (_lock)
-            {
-                _isLoaded = value;
-            }
-        }
+        get => Volatile.Read(ref _isLoaded);
+        protected set => Volatile.Write(ref _isLoaded, value);
     }
 
     /// <inheritdoc/>
@@ -73,20 +60,8 @@ public abstract class DataLoaderBase<T> : IDataLoader<T>
     /// <inheritdoc/>
     public int CurrentIndex
     {
-        get
-        {
-            lock (_lock)
-            {
-                return _currentIndex;
-            }
-        }
-        protected set
-        {
-            lock (_lock)
-            {
-                _currentIndex = value;
-            }
-        }
+        get => Volatile.Read(ref _currentIndex);
+        protected set => Volatile.Write(ref _currentIndex, value);
     }
 
     /// <summary>
@@ -99,25 +74,26 @@ public abstract class DataLoaderBase<T> : IDataLoader<T>
     }
 
     /// <inheritdoc/>
-    public int BatchCount => TotalCount > 0 ? (int)Math.Ceiling((double)TotalCount / BatchSize) : 0;
+    public int BatchCount
+    {
+        get
+        {
+            int total = TotalCount;
+            if (total <= 0)
+            {
+                return 0;
+            }
+
+            int batchSize = BatchSize;
+            return (int)(((long)total + batchSize - 1) / batchSize);
+        }
+    }
 
     /// <inheritdoc/>
     public int CurrentBatchIndex
     {
-        get
-        {
-            lock (_lock)
-            {
-                return _currentBatchIndex;
-            }
-        }
-        protected set
-        {
-            lock (_lock)
-            {
-                _currentBatchIndex = value;
-            }
-        }
+        get => Volatile.Read(ref _currentBatchIndex);
+        protected set => Volatile.Write(ref _currentBatchIndex, value);
     }
 
     /// <inheritdoc/>
@@ -126,11 +102,8 @@ public abstract class DataLoaderBase<T> : IDataLoader<T>
     /// <inheritdoc/>
     public virtual void Reset()
     {
-        lock (_lock)
-        {
-            _currentIndex = 0;
-            _currentBatchIndex = 0;
-        }
+        Volatile.Write(ref _currentIndex, 0);
+        Volatile.Write(ref _currentBatchIndex, 0);
         OnReset();
     }
 
@@ -214,10 +187,15 @@ public abstract class DataLoaderBase<T> : IDataLoader<T>
     /// <param name="count">Number of samples to advance by.</param>
     protected void AdvanceIndex(int count)
     {
-        lock (_lock)
+        int total = TotalCount;
+        int current;
+        int next;
+        do
         {
-            _currentIndex = Math.Min(_currentIndex + count, TotalCount);
+            current = Volatile.Read(ref _currentIndex);
+            next = Math.Min(current + count, total);
         }
+        while (Interlocked.CompareExchange(ref _currentIndex, next, current) != current);
     }
 
     /// <summary>
@@ -225,9 +203,6 @@ public abstract class DataLoaderBase<T> : IDataLoader<T>
     /// </summary>
     protected void AdvanceBatchIndex()
     {
-        lock (_lock)
-        {
-            _currentBatchIndex++;
-        }
+        Interlocked.Increment(ref _currentBatchIndex);
     }
 }
