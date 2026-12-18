@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 
 namespace AiDotNet.Preprocessing;
@@ -1006,7 +1008,7 @@ internal static class PreprocessingTensorOps
     /// </summary>
     public static Tensor<T> DigitBlock<T>(int[] codes, int digits, int radix)
     {
-        var result = new int[codes.Length * digits];
+        var result = new int[checked(codes.Length * digits)];
         for (int i = 0; i < codes.Length; i++)
         {
             int value = codes[i];
@@ -1045,7 +1047,7 @@ internal static class PreprocessingTensorOps
     /// </summary>
     public static Tensor<T> RationalMatrix<T>(int rows, int cols, Func<int, int, int> numerator, Func<int, int> denominator)
     {
-        var num = new int[rows * cols];
+        var num = new int[checked(rows * cols)];
         var den = new int[cols];
         for (int c = 0; c < cols; c++)
             den[c] = denominator(c);
@@ -1171,7 +1173,10 @@ internal static class PreprocessingTensorOps
     /// </summary>
     public static Tensor<T> RowNorms<T>(Tensor<T> x)
     {
-        if (x.IsContiguous && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        // The span loop records nothing on a tape, so recording, graph-capture and non-CPU calls use the engine.
+        if (AiDotNetEngine.Current.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && x.Rank == 2 && x is not SparseTensor<T> && x.IsContiguous && !x.HasPendingGpuData
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
         {
             int n = x.Shape[0];
             int p = x.Shape[1];
@@ -1210,11 +1215,14 @@ internal static class PreprocessingTensorOps
                         Unsafe.Add(ref dstRef, r) = double.PositiveInfinity;
                         continue;
                     }
+                    // A subnormal scale (e.g. a row of double.Epsilon) has an infinite reciprocal: divide instead.
                     double invScale = 1.0 / scale;
+                    bool divide = double.IsInfinity(invScale);
                     double sum = 0.0;
                     for (int c = 0; c < p; c++)
                     {
-                        double u = Unsafe.Add(ref srcRef, rowOffset + c) * invScale;
+                        double v = Unsafe.Add(ref srcRef, rowOffset + c);
+                        double u = divide ? v / scale : v * invScale;
                         sum += u * u;
                     }
                     Unsafe.Add(ref dstRef, r) = scale * Math.Sqrt(sum);
@@ -1253,10 +1261,12 @@ internal static class PreprocessingTensorOps
                         continue;
                     }
                     float invScale = 1.0f / scale;
+                    bool divide = float.IsInfinity(invScale);
                     double sum = 0.0;
                     for (int c = 0; c < p; c++)
                     {
-                        float u = Unsafe.Add(ref srcRef, rowOffset + c) * invScale;
+                        float v = Unsafe.Add(ref srcRef, rowOffset + c);
+                        float u = divide ? v / scale : v * invScale;
                         sum += u * u;
                     }
                     Unsafe.Add(ref dstRef, r) = scale * (float)Math.Sqrt(sum);

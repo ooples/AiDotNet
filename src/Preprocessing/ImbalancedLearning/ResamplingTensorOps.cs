@@ -205,6 +205,14 @@ internal static class ResamplingTensorOps
             int n = data.Shape[0];
             int p = data.Shape[1];
             var result = new Tensor<T>(new[] { m });
+            // Validate every candidate before the p > 0 guard so a zero-column matrix rejects an out-of-range id
+            // exactly like the per-candidate check below does when p > 0.
+            for (int i = 0; i < m; i++)
+            {
+                if ((uint)candidates[i] >= (uint)n)
+                    throw new ArgumentOutOfRangeException(nameof(candidates));
+            }
+
             if (p > 0)
             {
                 int sampleOff = sampleIndex * p;
@@ -215,8 +223,6 @@ internal static class ResamplingTensorOps
                     for (int i = 0; i < m; i++)
                     {
                         int c = candidates[i];
-                        if ((uint)c >= (uint)n)
-                            throw new ArgumentOutOfRangeException(nameof(candidates));
                         int rowOff = c * p;
                         double sumSq = 0.0;
                         for (int f = 0; f < p; f++)
@@ -235,8 +241,6 @@ internal static class ResamplingTensorOps
                     for (int i = 0; i < m; i++)
                     {
                         int c = candidates[i];
-                        if ((uint)c >= (uint)n)
-                            throw new ArgumentOutOfRangeException(nameof(candidates));
                         int rowOff = c * p;
                         float sumSq = 0.0f;
                         for (int f = 0; f < p; f++)

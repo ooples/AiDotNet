@@ -62,12 +62,23 @@ internal static class ScalerTensorOps
         }
     }
 
+    /// <summary>Throws when a per-column parameter vector does not have one entry per data column.</summary>
+    private static void EnsureParameterWidth<T>(Vector<T> parameter, int columns, string name)
+    {
+        if (parameter.Length != columns)
+        {
+            throw new ArgumentException(
+                $"Parameter has {parameter.Length} entries, but the data has {columns} columns.", name);
+        }
+    }
+
     /// <summary><c>(x - shift) / scale</c> column-wise. A column with shift 0 and scale 1 is returned unchanged.</summary>
     public static Matrix<T> ShiftThenScale<T>(Matrix<T> data, Vector<T> shift, Vector<T> scale)
     {
         EnsureColumnCount(data, shift.Length);
         int rows = data.Rows;
         int cols = data.Columns;
+        EnsureParameterWidth(scale, cols, nameof(scale));
         if (rows == 0 || cols == 0)
             return new Matrix<T>(rows, cols);
 
@@ -120,6 +131,7 @@ internal static class ScalerTensorOps
         EnsureColumnCount(data, shift.Length);
         int rows = data.Rows;
         int cols = data.Columns;
+        EnsureParameterWidth(scale, cols, nameof(scale));
         if (rows == 0 || cols == 0)
             return new Matrix<T>(rows, cols);
 
@@ -476,7 +488,9 @@ internal static class ScalerTensorOps
             var result = new Tensor<T>(new[] { cols });
             if (cols == 0) return result;
             ref double dstRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
-            for (int c = 0; c < cols; c++) Unsafe.Add(ref dstRef, c) = double.MinValue;
+            // NaN marks a column with no observation yet, so the first non-NaN value (even an infinity) seeds it;
+            // the finite sentinel is used only for an all-NaN column.
+            for (int c = 0; c < cols; c++) Unsafe.Add(ref dstRef, c) = double.NaN;
             ref double srcRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x.AsSpan()));
             for (int r = 0; r < rows; r++)
             {
@@ -484,9 +498,16 @@ internal static class ScalerTensorOps
                 for (int c = 0; c < cols; c++)
                 {
                     double v = Unsafe.Add(ref srcRef, rowOffset + c);
-                    if (v > Unsafe.Add(ref dstRef, c)) Unsafe.Add(ref dstRef, c) = v;
+                    ref double d = ref Unsafe.Add(ref dstRef, c);
+                    if (v > d || (double.IsNaN(d) && !double.IsNaN(v))) d = v;
                 }
             }
+
+            for (int c = 0; c < cols; c++)
+            {
+                if (double.IsNaN(Unsafe.Add(ref dstRef, c))) Unsafe.Add(ref dstRef, c) = double.MinValue;
+            }
+
             return result;
         }
 
@@ -497,7 +518,9 @@ internal static class ScalerTensorOps
             var result = new Tensor<T>(new[] { cols });
             if (cols == 0) return result;
             ref float dstRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
-            for (int c = 0; c < cols; c++) Unsafe.Add(ref dstRef, c) = float.MinValue;
+            // NaN marks a column with no observation yet, so the first non-NaN value (even an infinity) seeds it;
+            // the finite sentinel is used only for an all-NaN column.
+            for (int c = 0; c < cols; c++) Unsafe.Add(ref dstRef, c) = float.NaN;
             ref float srcRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x.AsSpan()));
             for (int r = 0; r < rows; r++)
             {
@@ -505,9 +528,16 @@ internal static class ScalerTensorOps
                 for (int c = 0; c < cols; c++)
                 {
                     float v = Unsafe.Add(ref srcRef, rowOffset + c);
-                    if (v > Unsafe.Add(ref dstRef, c)) Unsafe.Add(ref dstRef, c) = v;
+                    ref float d = ref Unsafe.Add(ref dstRef, c);
+                    if (v > d || (float.IsNaN(d) && !float.IsNaN(v))) d = v;
                 }
             }
+
+            for (int c = 0; c < cols; c++)
+            {
+                if (float.IsNaN(Unsafe.Add(ref dstRef, c))) Unsafe.Add(ref dstRef, c) = float.MinValue;
+            }
+
             return result;
         }
 
@@ -524,7 +554,9 @@ internal static class ScalerTensorOps
             var result = new Tensor<T>(new[] { cols });
             if (cols == 0) return result;
             ref double dstRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
-            for (int c = 0; c < cols; c++) Unsafe.Add(ref dstRef, c) = double.MaxValue;
+            // NaN marks a column with no observation yet, so the first non-NaN value (even an infinity) seeds it;
+            // the finite sentinel is used only for an all-NaN column.
+            for (int c = 0; c < cols; c++) Unsafe.Add(ref dstRef, c) = double.NaN;
             ref double srcRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x.AsSpan()));
             for (int r = 0; r < rows; r++)
             {
@@ -532,9 +564,16 @@ internal static class ScalerTensorOps
                 for (int c = 0; c < cols; c++)
                 {
                     double v = Unsafe.Add(ref srcRef, rowOffset + c);
-                    if (v < Unsafe.Add(ref dstRef, c)) Unsafe.Add(ref dstRef, c) = v;
+                    ref double d = ref Unsafe.Add(ref dstRef, c);
+                    if (v < d || (double.IsNaN(d) && !double.IsNaN(v))) d = v;
                 }
             }
+
+            for (int c = 0; c < cols; c++)
+            {
+                if (double.IsNaN(Unsafe.Add(ref dstRef, c))) Unsafe.Add(ref dstRef, c) = double.MaxValue;
+            }
+
             return result;
         }
 
@@ -545,7 +584,9 @@ internal static class ScalerTensorOps
             var result = new Tensor<T>(new[] { cols });
             if (cols == 0) return result;
             ref float dstRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
-            for (int c = 0; c < cols; c++) Unsafe.Add(ref dstRef, c) = float.MaxValue;
+            // NaN marks a column with no observation yet, so the first non-NaN value (even an infinity) seeds it;
+            // the finite sentinel is used only for an all-NaN column.
+            for (int c = 0; c < cols; c++) Unsafe.Add(ref dstRef, c) = float.NaN;
             ref float srcRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x.AsSpan()));
             for (int r = 0; r < rows; r++)
             {
@@ -553,9 +594,16 @@ internal static class ScalerTensorOps
                 for (int c = 0; c < cols; c++)
                 {
                     float v = Unsafe.Add(ref srcRef, rowOffset + c);
-                    if (v < Unsafe.Add(ref dstRef, c)) Unsafe.Add(ref dstRef, c) = v;
+                    ref float d = ref Unsafe.Add(ref dstRef, c);
+                    if (v < d || (float.IsNaN(d) && !float.IsNaN(v))) d = v;
                 }
             }
+
+            for (int c = 0; c < cols; c++)
+            {
+                if (float.IsNaN(Unsafe.Add(ref dstRef, c))) Unsafe.Add(ref dstRef, c) = float.MaxValue;
+            }
+
             return result;
         }
 
@@ -608,6 +656,8 @@ internal static class ScalerTensorOps
     {
         int rows = x.Shape[0];
         int cols = x.Shape[1];
+        EnsureParameterWidth(lower, cols, nameof(lower));
+        EnsureParameterWidth(upper, cols, nameof(upper));
         if (x.IsContiguous && typeof(T) == typeof(double))
         {
             var result = new Tensor<T>(new[] { rows, cols });
