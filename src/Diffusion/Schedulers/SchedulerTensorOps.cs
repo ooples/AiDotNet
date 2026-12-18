@@ -640,12 +640,18 @@ internal static class SchedulerTensorOps
 
     /// <summary>
     /// The initial-noise scale of a k-diffusion sigma-space schedule: sigma_max, the first entry of the
-    /// (decreasing) sigma table, as diffusers' <c>init_noise_sigma</c> with trailing or linspace spacing.
+    /// (decreasing) sigma table, as diffusers' <c>init_noise_sigma</c> with trailing or linspace spacing, and
+    /// sqrt(sigma_max^2 + 1) with leading spacing (diffusers' Euler-family rule).
     /// </summary>
-    internal static T SigmaSpaceInitialNoiseSigma<T>(Vector<T>? sigmas)
-        => sigmas is { Length: > 1 }
-            ? sigmas[0]
-            : throw new InvalidOperationException("Call SetTimesteps() before requesting the initial noise scale.");
+    internal static T SigmaSpaceInitialNoiseSigma<T>(Vector<T>? sigmas, AiDotNet.Enums.TimestepSpacing spacing = AiDotNet.Enums.TimestepSpacing.Trailing)
+    {
+        if (sigmas is not { Length: > 1 })
+            throw new InvalidOperationException("Call SetTimesteps() before requesting the initial noise scale.");
+        if (spacing != AiDotNet.Enums.TimestepSpacing.Leading) return sigmas[0];
+        var ops = MathHelper.GetNumericOperations<T>();
+        double max = ops.ToDouble(sigmas[0]);
+        return ops.FromDouble(Math.Sqrt((max * max) + 1.0));
+    }
 
     /// <summary>
     /// The denoiser input of a sigma-space sample, sample / sqrt(sigma^2 + 1) = sqrt(alpha_cumprod) x_sigma,

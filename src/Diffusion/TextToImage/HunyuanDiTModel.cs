@@ -143,14 +143,9 @@ public partial class HunyuanDiTModel<T> : LatentDiffusionModelBase<T>
         IConditioningModule<T>? conditioner = null,
         int? seed = null)
         : base(
-            options ?? new DiffusionModelOptions<T>
-            {
-                TrainTimesteps = 1000,
-                BetaStart = 0.00085,
-                BetaEnd = 0.012,
-                BetaSchedule = BetaSchedule.ScaledLinear
-            },
-            scheduler ?? new DPMSolverMultistepScheduler<T>(SchedulerConfig<T>.CreateStableDiffusion()),
+            options ?? CreateDefaultOptions(),
+            // HunyuanDiT-v1.2-Diffusers: scaled-linear betas 0.00085 to 0.018, v-prediction.
+            scheduler ?? new DPMSolverMultistepScheduler<T>((options ?? CreateDefaultOptions()).CreateSchedulerConfig()),
             architecture)
     {
         _conditioner = conditioner;
@@ -253,4 +248,18 @@ public partial class HunyuanDiTModel<T> : LatentDiffusionModelBase<T>
     }
 
     #endregion
+
+    /// <summary>
+    /// HunyuanDiT's noise process (Tencent-Hunyuan/HunyuanDiT-v1.2-Diffusers): scaled-linear betas 0.00085 to 0.018 over 1000 steps, v-prediction.
+    /// </summary>
+    private static DiffusionModelOptions<T> CreateDefaultOptions() => new DiffusionModelOptions<T>
+        {
+            TrainTimesteps = 1000,
+            BetaStart = 0.00085,
+            BetaEnd = 0.018,
+            BetaSchedule = BetaSchedule.ScaledLinear,
+            PredictionType = DiffusionPredictionType.VPrediction,
+            TimestepSpacing = TimestepSpacing.Leading,
+            StepsOffset = 1
+        };
 }

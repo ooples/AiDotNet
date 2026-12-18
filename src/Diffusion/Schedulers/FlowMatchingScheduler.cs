@@ -95,12 +95,14 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
     /// </summary>
     private double[]? _scheduleTimes;
 
+    /// <summary>diffusers' <c>shift_terminal</c>, or null.</summary>
+    private readonly double? _shiftTerminal;
+
     /// <summary>
-    /// The schedule position the next <see cref="Step"/> expects. A shifted schedule can give neighbouring entries the
-    /// same timestep ID (each ID is the training timestep nearest its own noise level), so Step finds its entry from
-    /// here forward instead of by the first matching ID.
+    /// Which unshifted noise-level grid the schedule starts from; each diffusers pipeline builds its own (internal: the
+    /// model that owns the scheduler sets it).
     /// </summary>
-    private int _stepIndex;
+    internal FlowMatchingSigmaGrid SigmaGrid { get; init; } = FlowMatchingSigmaGrid.OneOverSteps;
 
     /// <summary>
     /// Initializes a new flow matching scheduler with rectified flow defaults.
@@ -160,9 +162,14 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
     /// <c>calculate_shift</c> above (FLUX.1); <see cref="FlowMatchingDynamicShiftRule.Flux2Empirical"/> is diffusers'
     /// <c>compute_empirical_mu(image_seq_len, num_steps)</c> (FLUX.2), which ignores the four interpolation settings.
     /// </param>
+    /// <param name="shiftTerminal">
+    /// The noise level the last inference step ends on (diffusers' <c>shift_terminal</c>, LTX-Video 0.1): after the
+    /// shift, 1 - t is rescaled so the last step's t is exactly this value. Null (the default) leaves the shifted
+    /// schedule as it is.
+    /// </param>
     /// <exception cref="ArgumentOutOfRangeException">
-    /// The shift is not a positive finite number, the shifts are not finite, or the sequence lengths are not positive
-    /// and increasing.
+    /// The shift is not a positive finite number, the shifts are not finite, the sequence lengths are not positive
+    /// and increasing, or the terminal shift is outside (0, 1).
     /// </exception>
     public FlowMatchingScheduler(
         SchedulerConfig<T> config,
@@ -172,9 +179,13 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
         double maxShift = 1.15,
         int baseImageSequenceLength = 256,
         int maxImageSequenceLength = 4096,
-        FlowMatchingDynamicShiftRule dynamicShiftRule = FlowMatchingDynamicShiftRule.Linear)
+        FlowMatchingDynamicShiftRule dynamicShiftRule = FlowMatchingDynamicShiftRule.Linear,
+        double? shiftTerminal = null)
         : base(config)
     {
+        if (shiftTerminal is double terminal && (!(terminal > 0) || !(terminal < 1)))
+            throw new ArgumentOutOfRangeException(nameof(shiftTerminal), terminal, "The terminal shift must lie in (0, 1).");
+        _shiftTerminal = shiftTerminal;
         if (!(shift > 0) || double.IsInfinity(shift))
             throw new ArgumentOutOfRangeException(nameof(shift), shift, "The timestep shift must be a positive finite number.");
         if (double.IsNaN(baseShift) || double.IsInfinity(baseShift))
@@ -240,14 +251,15 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
             timestepList.Add(timestep);
         }
 
-        double shift = EffectiveShift(inferenceSteps);
-        _scheduleTimes = shift == 1.0 ? null : ShiftSchedule(timestepList, shift);
+        var (shiftValue, linearTimeShift) = EffectiveShift(inferenceSteps);
+        bool exactSchedule = shiftValue != 1.0 || linearTimeShift || _shiftTerminal is not null
+            || SigmaGrid != FlowMatchingSigmaGrid.OneOverSteps;
+        _scheduleTimes = exactSchedule ? ShiftSchedule(timestepList, shiftValue, linearTimeShift) : null;
 
         // Install this linearly spaced schedule. The base SetTimesteps uses an integer stride
         // (TrainTimesteps / inferenceSteps), which for non-divisor step counts stops well short of
         // t = 0 (e.g. 600 of 1000 steps covered only timesteps 999..400) and would discard this list.
         SetTimestepArray(timestepList.ToArray());
-        _stepIndex = 0;
 
         // Compute sigmas for optional stochastic sampling
         _sigmas = ComputeSigmas(inferenceSteps);
@@ -282,12 +294,11 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
 
         // Get continuous time t for current and previous timestep
         T currentT, prevT;
-        int scheduleIndex = _scheduleTimes is null ? -1 : ScheduleEntryFor(timestep);
+        int scheduleIndex = _scheduleTimes is null ? -1 : IndexInSchedule(timestep);
         if (_scheduleTimes is not null && scheduleIndex >= 0)
         {
             currentT = NumOps.FromDouble(_scheduleTimes[scheduleIndex]);
             prevT = NumOps.FromDouble(_scheduleTimes[scheduleIndex + 1]);
-            _stepIndex = scheduleIndex + 1;
         }
         else
         {
@@ -403,6 +414,30 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
     /// The target matches how <see cref="Step"/> reads the model output for x_t = (1 - t) x_0 + t noise: the velocity
     /// noise - x_0 for v-prediction (rectified flow), the noise for epsilon prediction and x_0 for sample prediction.
     /// </remarks>
+    /// <summary>
+    /// Forward-noises to the exact (shifted) schedule time the sampler steps from at <paramref name="timestep"/>,
+    /// so an image-to-X start lies on the trajectory <see cref="Step"/> integrates (diffusers' <c>scale_noise</c>
+    /// at the step index); <see cref="AddNoise"/> stays on the training table.
+    /// </summary>
+    internal override Vector<T> AddNoiseOnSchedule(Vector<T> originalSample, Vector<T> noise, int timestep)
+    {
+        int index = _scheduleTimes is null ? -1 : IndexInSchedule(timestep);
+        if (index < 0)
+            return AddNoise(originalSample, noise, timestep);
+
+        if (originalSample == null)
+            throw new ArgumentNullException(nameof(originalSample));
+        if (noise == null)
+            throw new ArgumentNullException(nameof(noise));
+        if (originalSample.Length != noise.Length)
+            throw new ArgumentException("Original sample and noise must have the same length.", nameof(noise));
+
+        T t = NumOps.FromDouble(_scheduleTimes![index]);
+        var signalPart = Engine.Multiply(originalSample, NumOps.Subtract(NumOps.One, t));
+        var noisePart = Engine.Multiply(noise, t);
+        return Engine.Add(signalPart, noisePart);
+    }
+
     public Vector<T> GetTrainingTarget(Vector<T> originalSample, Vector<T> noise, int timestep)
     {
         if (originalSample == null)
@@ -432,67 +467,131 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
         state["base_image_seq_len"] = _baseImageSequenceLength;
         state["max_image_seq_len"] = _maxImageSequenceLength;
         state["dynamic_shift_rule"] = _dynamicShiftRule.ToString();
-        // The exact shifted noise levels (empty for an unshifted schedule) and the position of the next step: the
-        // timestep IDs alone neither give the shifted levels nor tell repeated IDs apart.
-        state["schedule_times"] = _scheduleTimes is null ? Array.Empty<double>() : (double[])_scheduleTimes.Clone();
-        state["step_index"] = _stepIndex;
+        if (_shiftTerminal is double terminal) state["shift_terminal"] = terminal;
+        if (_scheduleTimes is not null) state["schedule_times"] = (double[])_scheduleTimes.Clone();
         return state;
     }
 
     /// <inheritdoc />
-    /// <exception cref="ArgumentException">The saved noise levels do not match the saved timesteps (one level per
-    /// timestep plus the final 0, each finite and in [0, 1]).</exception>
+    /// <remarks>
+    /// The exact (shifted) schedule times are restored with the timestep IDs they belong to, and the sigmas are
+    /// rebuilt from them. A state without <c>schedule_times</c> (an unshifted schedule, or one saved before they
+    /// were checkpointed) samples on the training table at the restored IDs.
+    /// </remarks>
+    /// <exception cref="ArgumentException">The schedule times are not a double array of finite values in [0, 1]
+    /// one longer than the restored timesteps.</exception>
     public override void LoadState(Dictionary<string, object> state)
     {
-        if (state is null) throw new ArgumentNullException(nameof(state));
-        base.LoadState(state);
-
-        double[]? times = null;
-        if (state.TryGetValue("schedule_times", out var timesObj) && timesObj is double[] savedTimes && savedTimes.Length > 0)
+        if (state is null)
+            throw new ArgumentNullException(nameof(state));
+        if (!state.TryGetValue("timesteps", out var timestepsObj) || timestepsObj is not int[] timesteps)
         {
-            if (savedTimes.Length != Timesteps.Length + 1)
-                throw new ArgumentException(
-                    $"The saved schedule has {savedTimes.Length} noise levels for {Timesteps.Length} timesteps; it needs one per "
-                    + "timestep plus the final 0.", nameof(state));
-            foreach (double t in savedTimes)
-            {
-                if (double.IsNaN(t) || double.IsInfinity(t) || t < 0.0 || t > 1.0)
-                    throw new ArgumentException($"The saved schedule has the noise level {t}, outside [0, 1].", nameof(state));
-            }
-            times = (double[])savedTimes.Clone();
+            base.LoadState(state);
+            return;
         }
 
-        // An unshifted (or older) checkpoint carries no levels: drop any this scheduler held for its previous schedule.
+        double[]? times = null;
+        if (state.TryGetValue("schedule_times", out var timesObj))
+        {
+            if (timesObj is not double[] saved)
+                throw new ArgumentException("The checkpointed schedule_times must be a double array.", nameof(state));
+            if (saved.Length != timesteps.Length + 1)
+                throw new ArgumentException(
+                    $"The checkpoint has {saved.Length} schedule times for {timesteps.Length} timesteps; expected "
+                    + $"{timesteps.Length + 1}.", nameof(state));
+            foreach (double value in saved)
+            {
+                if (!(value >= 0.0 && value <= 1.0))
+                    throw new ArgumentException(
+                        $"The checkpointed schedule time {value:R} is not a finite value in [0, 1].", nameof(state));
+            }
+            times = (double[])saved.Clone();
+        }
+
+        base.LoadState(state);
         _scheduleTimes = times;
-        _stepIndex = state.TryGetValue("step_index", out var indexObj) && indexObj is int index
-            && index >= 0 && index <= Timesteps.Length ? index : 0;
         _sigmas = ComputeSigmas(Timesteps.Length);
     }
 
     /// <summary>
     /// Shifts the linear schedule (diffusers' <c>sigmas = shift * sigmas / (1 + (shift - 1) * sigmas)</c>): replaces
-    /// each timestep in <paramref name="timesteps"/> by the training timestep nearest its shifted noise level, and
-    /// returns the exact shifted noise levels followed by 0.
+    /// each timestep in <paramref name="timesteps"/> by the training timestep nearest its shifted noise level, kept
+    /// strictly decreasing, and returns the exact shifted noise levels followed by 0.
     /// </summary>
-    /// <remarks>
-    /// The IDs are not forced apart: moving an ID off its noise level (as a strictly decreasing clamp did, putting
-    /// 1000 steps at shift 3 back on 999..0) would hand the predictor and <see cref="AddNoise"/> a noise level the step
-    /// does not integrate from. Neighbouring entries that round to the same ID are told apart by position in
-    /// <see cref="Step"/>.
-    /// </remarks>
-    private double[] ShiftSchedule(List<int> timesteps, double shift)
+    private double[] ShiftSchedule(List<int> timesteps, double shift, bool linearTimeShift)
     {
         int last = Config.TrainTimesteps - 1;
-        var times = new double[timesteps.Count + 1];
-        for (int i = 0; i < timesteps.Count; i++)
+        int n = timesteps.Count;
+        var times = new double[n + 1];
+        // 1 - shifted t, formed from the unshifted t: subtracting an already-shifted t from 1 cancels to 0 once a
+        // large shift (e.g. dynamic mu ~ 178 at LTX-Video's default token count) rounds every shifted t to 1.
+        var complements = new double[n];
+        for (int i = 0; i < n; i++)
         {
-            double t = (double)timesteps[i] / last;
-            double shifted = shift * t / (1.0 + (shift - 1.0) * t);
-            times[i] = shifted;
-            int timestep = (int)Math.Round(shifted * last);
+            double t = BaseGridTime(i, n, shift);
+            // Fixed shift and exponential time shift (shift = e^mu): shift t / (1 + (shift - 1) t), complement
+            // (1 - t) / (1 + (shift - 1) t). Linear time shift (diffusers' _time_shift_linear, shift = mu):
+            // mu / (mu + 1 / t - 1) = mu t / (mu t + 1 - t), complement (1 - t) / (mu t + 1 - t).
+            times[i] = linearTimeShift
+                ? shift / (shift + (1.0 / t) - 1.0)
+                : shift * t / (1.0 + (shift - 1.0) * t);
+            complements[i] = linearTimeShift
+                ? (1.0 - t) / ((shift * t) + 1.0 - t)
+                : (1.0 - t) / (1.0 + ((shift - 1.0) * t));
+        }
+
+        if (_shiftTerminal is double terminal && n > 1)
+        {
+            // diffusers' stretch_shift_to_terminal: 1 - t scaled so the last step lands on shift_terminal. A single
+            // step (n == 1) has only t = 1 and stays the pure-noise-to-clean update (stretching it is 0 / 0).
+            double lastComplement = complements[n - 1];
+            if (!(lastComplement > 0))
+                throw new InvalidOperationException(
+                    $"The timestep shift {shift:R} is too large to stretch the schedule to the terminal shift {terminal:R}.");
+            for (int i = 0; i < n; i++)
+                times[i] = 1.0 - (complements[i] / lastComplement * (1.0 - terminal));
+        }
+
+        for (int i = 0; i < n; i++)
+        {
+            if (double.IsNaN(times[i]) || double.IsInfinity(times[i]))
+                throw new InvalidOperationException(
+                    $"The timestep shift {shift:R} produces a non-finite noise level at step {i} of {n}.");
+        }
+
+        for (int i = 0; i < n; i++)
+        {
+            int timestep = (int)Math.Round(times[i] * last);
+            if (i > 0) timestep = Math.Min(timestep, timesteps[i - 1] - 1);
+            // Leave room for the remaining entries: a shift below 1 crowds the tail toward t = 0, and rounded IDs
+            // that collapse onto 0 would make the first-match lookup in Step repeat an interval and skip the
+            // terminal one. n <= TrainTimesteps, so n - 1 - i never exceeds the previous ID minus one.
+            timestep = Math.Max(timestep, n - 1 - i);
             timesteps[i] = Math.Max(0, Math.Min(timestep, last));
         }
         return times;
+    }
+
+    /// <summary>The unshifted noise level of inference step <paramref name="i"/> of <paramref name="n"/>.</summary>
+    private double BaseGridTime(int i, int n, double shift)
+    {
+        int trainSteps = Config.TrainTimesteps;
+        switch (SigmaGrid)
+        {
+            case FlowMatchingSigmaGrid.OneToOneOverTrainSteps:
+                // CogView4: linspace(T, 1, N) / T.
+                return n == 1 ? 1.0 : 1.0 - (i * (1.0 - (1.0 / trainSteps)) / (n - 1));
+            case FlowMatchingSigmaGrid.SchedulerDefault:
+            {
+                // diffusers' set_timesteps without sigmas: linspace(1, sigma_min, N), sigma_min the shifted training
+                // sigma of 1 / T, and the grid is then shifted (again).
+                double minimum = shift * (1.0 / trainSteps) / (1.0 + (shift - 1.0) * (1.0 / trainSteps));
+                return n == 1 ? 1.0 : 1.0 - (i * (1.0 - minimum) / (n - 1));
+            }
+            default:
+                // FLUX, HunyuanVideo, LTX-Video pipelines: linspace(1, 1 / N, N).
+                return 1.0 - ((double)i / n);
+        }
     }
 
     /// <inheritdoc />
@@ -508,19 +607,28 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
     /// The shift of this schedule: the fixed shift, or with dynamic shifting e^mu for the current token count
     /// (time_shift(mu, 1, t) is the fixed-shift map with shift = e^mu).
     /// </summary>
-    private double EffectiveShift(int inferenceSteps)
+    private (double Shift, bool LinearTimeShift) EffectiveShift(int inferenceSteps)
     {
-        if (!_useDynamicShifting) return _shift;
+        if (!_useDynamicShifting) return (_shift, false);
         if (_imageSequenceLength is not int sequenceLength)
             throw new InvalidOperationException(
                 "This scheduler shifts its timesteps by resolution (useDynamicShifting) and needs the token count of the "
                 + "sample first; generate through the diffusion model, which sets it from the latent size.");
-        if (_dynamicShiftRule == FlowMatchingDynamicShiftRule.Flux2Empirical)
-            return Math.Exp(EmpiricalMu(sequenceLength, inferenceSteps));
-        // diffusers' calculate_shift: mu = n * m + b, the line through (base_seq_len, base_shift) and (max_seq_len, max_shift).
-        double slope = (_maxShift - _baseShift) / (_maxImageSequenceLength - _baseImageSequenceLength);
-        double mu = sequenceLength * slope + (_baseShift - slope * _baseImageSequenceLength);
-        return Math.Exp(mu);
+        switch (_dynamicShiftRule)
+        {
+            case FlowMatchingDynamicShiftRule.Flux2Empirical:
+                return (Math.Exp(EmpiricalMu(sequenceLength, inferenceSteps)), false);
+            case FlowMatchingDynamicShiftRule.SquareRootLinearTimeShift:
+                // CogView4's calculate_shift: mu = sqrt(n / base_seq_len) * max_shift + base_shift, used linearly.
+                return (Math.Sqrt((double)sequenceLength / _baseImageSequenceLength) * _maxShift + _baseShift, true);
+            default:
+            {
+                // diffusers' calculate_shift: mu = n * m + b, the line through (base_seq_len, base_shift) and (max_seq_len, max_shift).
+                double slope = (_maxShift - _baseShift) / (_maxImageSequenceLength - _baseImageSequenceLength);
+                double mu = sequenceLength * slope + (_baseShift - slope * _baseImageSequenceLength);
+                return (Math.Exp(mu), false);
+            }
+        }
     }
 
     /// <summary>
@@ -537,23 +645,6 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
         double a = (m200 - m10) / 190.0;
         double b = m200 - 200.0 * a;
         return a * numSteps + b;
-    }
-
-    /// <summary>
-    /// The schedule entry <see cref="Step"/> integrates for <paramref name="timestep"/>: the first entry with that ID at
-    /// or after the expected position (so a repeated ID advances to its next entry, and a loop that starts part-way, as
-    /// image-to-image does, finds its start), else the first entry with that ID (a loop restarted without a new
-    /// schedule); -1 when the ID is not scheduled.
-    /// </summary>
-    private int ScheduleEntryFor(int timestep)
-    {
-        var timesteps = Timesteps;
-        int from = Math.Min(Math.Max(0, _stepIndex), timesteps.Length);
-        for (int i = from; i < timesteps.Length; i++)
-            if (timesteps[i] == timestep) return i;
-        for (int i = 0; i < from; i++)
-            if (timesteps[i] == timestep) return i;
-        return -1;
     }
 
     /// <summary>
@@ -647,4 +738,17 @@ internal interface IImageSequenceLengthAware
     /// <summary>Sets the token count of the sample the next schedule is for.</summary>
     /// <param name="imageSequenceLength">The number of latent tokens.</param>
     void SetImageSequenceLength(int imageSequenceLength);
+}
+
+/// <summary>The unshifted noise-level grid a flow-matching schedule starts from (each diffusers pipeline builds one).</summary>
+internal enum FlowMatchingSigmaGrid
+{
+    /// <summary>linspace(1, 1 / N, N): the FLUX, HunyuanVideo and LTX-Video pipelines.</summary>
+    OneOverSteps,
+
+    /// <summary>linspace(T, 1, N) / T: the CogView4 pipeline.</summary>
+    OneToOneOverTrainSteps,
+
+    /// <summary>FlowMatchEulerDiscreteScheduler.set_timesteps without sigmas (AuraFlow).</summary>
+    SchedulerDefault,
 }

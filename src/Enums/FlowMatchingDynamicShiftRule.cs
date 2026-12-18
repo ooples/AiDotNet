@@ -23,5 +23,11 @@ public enum FlowMatchingDynamicShiftRule
     /// mu = 0.00016927 n + 0.45666666; otherwise mu is interpolated in the step count between its 10-step value
     /// 8.73809524e-05 n + 1.89833333 and its 200-step value 0.00016927 n + 0.45666666.
     /// </summary>
-    Flux2Empirical
+    Flux2Empirical,
+
+    /// <summary>
+    /// The CogView4 pipeline's <c>calculate_shift</c> with the linear time shift (<c>time_shift_type="linear"</c>):
+    /// mu = sqrt(n / base_image_seq_len) * max_shift + base_shift, and each noise level t becomes mu / (mu + 1 / t - 1).
+    /// </summary>
+    SquareRootLinearTimeShift
 }

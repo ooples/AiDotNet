@@ -306,8 +306,10 @@ public partial class MegaTTS2<T>
         int n = s.Targets.Length, v = _options.Codes + 1;
         var logits = Network.ProsodyModel.Forward(s.Tokens, s.Features, s.Positions, s.Speakers);
         var logp = Engine.TensorLogSoftmax(logits, axis: -1);
-        var pick = new Tensor<T>(new[] { n, v });
-        for (int i = 0; i < n; i++) pick[i, s.Targets[i]] = NumOps.FromDouble(-1.0 / n);
+        var pickValues = new T[n * v];
+        var weight = NumOps.FromDouble(-1.0 / n);
+        for (int i = 0; i < n; i++) pickValues[i * v + s.Targets[i]] = weight;
+        var pick = new Tensor<T>(pickValues, new[] { n, v });
         return Engine.Reshape(Engine.ReduceSum(Engine.TensorMultiply(logp, pick), new[] { 0, 1 }, false), new[] { 1 });
     }
 
@@ -317,8 +319,8 @@ public partial class MegaTTS2<T>
         int n = s.Durations.Length;
         double count = Math.Max(1, s.DurationKept.Count(k => k));
         var predicted = Network.DurationModel.Forward(s.DurationTokens, s.DurationFeatures, s.DurationPositions, s.DurationSpeakers);
-        var target = new Tensor<T>(new[] { n }, new Vector<T>(s.Durations.Select(d => NumOps.FromDouble(d)).ToArray()));
-        var weight = new Tensor<T>(new[] { n }, new Vector<T>(s.DurationKept.Select(k => NumOps.FromDouble(k ? 1.0 / count : 0)).ToArray()));
+        var target = new Tensor<T>(ConversionsHelper.FromDoubles<T>(s.Durations.Select(d => (double)d).ToArray()), new[] { n });
+        var weight = new Tensor<T>(ConversionsHelper.FromDoubles<T>(s.DurationKept.Select(k => k ? 1.0 / count : 0).ToArray()), new[] { n });
         var d = Engine.TensorSubtract(predicted, target);
         return Engine.Reshape(Engine.ReduceSum(Engine.TensorMultiply(Engine.TensorMultiply(d, d), weight), new[] { 0 }, false), new[] { 1 });
     }

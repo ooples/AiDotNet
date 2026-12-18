@@ -433,37 +433,37 @@ internal static class NaturalSpeechOps
             // R on diagonal d at the given rows (the boundary, +∞ or 0, outside it).
             if (d < 0)
             {
-                var b = new Tensor<T>(new[] { rows.Length, 1 });
-                for (int r = 0; r < rows.Length; r++) b[r, 0] = ops.FromDouble(d == -2 && rows[r] == -1 ? 0.0 : Infinity);
-                return b;
+                var boundary = new double[rows.Length];
+                for (int r = 0; r < rows.Length; r++) boundary[r] = d == -2 && rows[r] == -1 ? 0.0 : Infinity;
+                return new Tensor<T>(ConversionsHelper.FromDoubles<T>(boundary), new[] { rows.Length, 1 });
             }
             var (lo, values) = diagonals[d];
             int count = values.Shape[0];
             // Pad with +∞ on both ends so out-of-range rows read the boundary.
             var padded = engine.TensorConcatenate(new[] { Const(1, Infinity), values, Const(1, Infinity) }, 0);
-            var index = new Tensor<int>(new[] { rows.Length });
+            var indices = new int[rows.Length];
             for (int r = 0; r < rows.Length; r++)
             {
                 int k = rows[r] - lo;
-                index[r] = k < 0 ? 0 : k >= count ? count + 1 : k + 1;
+                indices[r] = k < 0 ? 0 : k >= count ? count + 1 : k + 1;
             }
+            var index = new Tensor<int>(indices, new[] { rows.Length });
             var picked = engine.TensorIndexSelect(padded, index, 0);
             if (edge == 0.0 && d == -2) return picked;
             return picked;
         }
         Tensor<T> Const(int count, double value)
         {
-            var t = new Tensor<T>(new[] { count, 1 });
-            for (int i = 0; i < count; i++) t[i, 0] = ops.FromDouble(value);
-            return t;
+            var values = new T[count];
+            values.AsSpan().Fill(ops.FromDouble(value));
+            return new Tensor<T>(values, new[] { count, 1 });
         }
         for (int d = 0; d <= m + n - 2; d++)
         {
             int lo = Math.Max(0, d - (n - 1)), hi = Math.Min(m - 1, d);
             int count = hi - lo + 1;
             var rows = Enumerable.Range(lo, count).ToArray();
-            var index = new Tensor<int>(new[] { count });
-            for (int r = 0; r < count; r++) index[r] = rows[r] * n + (d - rows[r]);
+            var index = new Tensor<int>(rows.Select(row => row * n + (d - row)).ToArray(), new[] { count });
             var dCost = engine.TensorIndexSelect(flat, index, 0);                                      // [count, 1]
             Tensor<T> diag, up, left;
             if (d == 0)
