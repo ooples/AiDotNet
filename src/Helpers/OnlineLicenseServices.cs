@@ -385,6 +385,21 @@ internal static class OnlineLicenseServices
         }
     }
 
+    /// <summary>Last-write time of the cached CRL, or <see cref="DateTime.MinValue"/> when there is none.</summary>
+    internal static DateTime CachedCrlWriteTimeUtc()
+    {
+        try
+        {
+            var info = new FileInfo(CrlPath);
+            return info.Exists ? info.LastWriteTimeUtc : DateTime.MinValue;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            System.Diagnostics.Trace.TraceWarning("OnlineLicenseServices: cannot stat the cached CRL: " + ex.Message);
+            return DateTime.MinValue;
+        }
+    }
+
     /// <summary>Reads the last-fetched CRL from disk (or null). Used by <see cref="LicenseRevocationProvider"/>
     /// to enforce the most recent online revocation list even on a fully offline start.</summary>
     internal static string? ReadCachedCrl()

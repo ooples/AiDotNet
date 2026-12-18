@@ -43,6 +43,7 @@ internal static class LicenseRevocationProvider
     private static readonly object _lock = new();
     private static bool _embeddedLoaded;
     private static bool _diskCacheLoaded;
+    private static DateTime _diskCacheStamp;
     private static Crl? _embedded;   // release-embedded CRL (verified once)
     private static Crl? _fetched;    // newer CRL installed from an online refresh (verified on install)
 
@@ -243,6 +244,7 @@ internal static class LicenseRevocationProvider
             // Also mark the disk cache as "handled" so a test's explicit CRL isn't silently overridden by a
             // real ~/.aidotnet/revocations.crl left on the machine — tests must be deterministic.
             _diskCacheLoaded = true;
+            _diskCacheStamp = OnlineLicenseServices.CachedCrlWriteTimeUtc();
             _embedded = null;
             _fetched = crlJson is null ? null : ParseAndVerify(crlJson, nowUtc);
         }
@@ -369,14 +371,17 @@ internal static class LicenseRevocationProvider
         c is not null && (c.Exp <= 0 || DateTimeOffset.FromUnixTimeSeconds(c.Exp) >= now);
 
     /// <summary>
-    /// Loads the last online-fetched CRL cached on disk (by <see cref="OnlineLicenseServices"/>) once per
-    /// process, so revocation is enforced even on a fully-offline start that never refreshes. A later live
-    /// refresh via <see cref="TryInstallFetched"/> supersedes it (newer iat wins). Fail-open on any error.
+    /// Loads the last online-fetched CRL cached on disk (by <see cref="OnlineLicenseServices"/>), so revocation
+    /// is enforced even on a fully-offline start that never refreshes, and reloads it whenever the file changes,
+    /// so a list another process fetched reaches this one too. A newer iat wins over what is in memory.
+    /// Fail-open on any error.
     /// </summary>
     private static void EnsureDiskCacheLoadedNoLock()
     {
-        if (_diskCacheLoaded) return;
+        DateTime stamp = OnlineLicenseServices.CachedCrlWriteTimeUtc();
+        if (_diskCacheLoaded && stamp == _diskCacheStamp) return;
         _diskCacheLoaded = true;
+        _diskCacheStamp = stamp;
         try
         {
             string? json = OnlineLicenseServices.ReadCachedCrl();
