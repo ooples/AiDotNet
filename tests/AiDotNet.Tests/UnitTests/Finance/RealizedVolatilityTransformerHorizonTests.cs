@@ -39,7 +39,7 @@ public class RealizedVolatilityTransformerHorizonTests
 
         var after = model.Predict(x).ToArray();
         Assert.Equal(2 * 5, after.Length);
-        Assert.All(after, v => Assert.True(double.IsFinite(v) && v > 0.0));
+        Assert.All(after, v => Assert.True(!(double.IsNaN(v) || double.IsInfinity(v)) && v > 0.0));
         Assert.Equal(new[] { 3, 1 }, model.ForecastVolatility(x, 3).Shape.ToArray());
     }
 
