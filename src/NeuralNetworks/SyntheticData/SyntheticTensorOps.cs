@@ -1,4 +1,5 @@
 using AiDotNet.Helpers;
+using AiDotNet.NeuralNetworks.Layers;
 
 namespace AiDotNet.NeuralNetworks.SyntheticData;
 
@@ -12,6 +13,32 @@ internal static class SyntheticTensorOps<T>
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
 
     private static IEngine Engine => AiDotNetEngine.Current;
+
+    /// <summary>
+    /// The CTGAN generator (Xu et al., 2019; sdv-dev/CTGAN <c>Generator</c>): every hidden stage is ctgan's
+    /// <c>Residual</c>, <c>h_{i+1} = [ReLU(BN(FC_i(h_i))), h_i]</c>, so stage i sees the input together with every
+    /// earlier stage's output (dense concatenation, widths d, d + h_1, d + h_1 + h_2, ...), and the last linear layer
+    /// reads the whole stack. A rank-1 input is one sample; otherwise the features are the last axis.
+    /// </summary>
+    /// <param name="layers">The hidden linear layers followed by the output linear layer.</param>
+    /// <param name="batchNorms">One batch norm per hidden layer.</param>
+    /// <param name="input">The noise-plus-condition input.</param>
+    public static Tensor<T> ResidualGeneratorForward(
+        IReadOnlyList<ILayer<T>> layers, IReadOnlyList<BatchNormalizationLayer<T>> batchNorms, Tensor<T> input)
+    {
+        var engine = Engine;
+        int featureAxis = input.Rank - 1;
+        var h = input;
+        for (int i = 0; i < layers.Count - 1; i++)
+        {
+            var stage = layers[i].Forward(h);
+            if (i < batchNorms.Count) stage = batchNorms[i].Forward(stage);
+            stage = engine.ReLU(stage);
+            h = engine.TensorConcatenate(new[] { stage, h }, featureAxis);
+        }
+
+        return layers[layers.Count - 1].Forward(h);
+    }
 
     /// <summary>
     /// x where x &gt; 0, else 0. A NaN entry compares false and becomes 0.
