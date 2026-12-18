@@ -7656,6 +7656,28 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "options: new AiDotNet.ComputerVision.Segmentation.Medical.TransUNetOptions { " +
                     "NumClasses = 4, HiddenSize = 32, TransformerLayers = 2, AttentionHeads = 4, MlpSize = 64 })";
             }
+            else if (model.ClassName == "ViMUNet" && model.TypeParameterCount == 1)
+            {
+                // ViM-UNet keeps its paper configuration (Vim-Tiny: 24 bidirectional Mamba layers of width 192, the
+                // torch_em UNETR decoder); the fixture bounds only the image, 32x32 (a 2x2 patch grid), and the classes.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 4), " +
+                    "options: new AiDotNet.ComputerVision.Segmentation.Mamba.ViMUNetOptions { NumClasses = 4 })";
+            }
+            else if (model.ClassName is "NnUNet" or "MedNeXt" or "UMamba" && model.TypeParameterCount == 1
+                && model.FullyQualifiedName.IndexOf("Segmentation.Medical.", System.StringComparison.Ordinal) >= 0)
+            {
+                // nnU-Net (3D full resolution), MedNeXt and U-Mamba default to the papers' volumetric networks, so the
+                // fixture keeps every option at its default and only bounds the input: a single-channel 16^3 volume
+                // (inputHeight 16 plans a 16x16x16 patch; inputDepth is the channel count) and four classes.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputHeight: 16, inputWidth: 16, inputDepth: 1, outputSize: 4), " +
+                    $"options: new AiDotNet.ComputerVision.Segmentation.Medical.{model.ClassName}Options {{ NumClasses = 4 }})";
+            }
             else if (model.ClassName == "SegMamba" && model.TypeParameterCount == 1)
             {
                 // SegMamba keeps the paper's [48,96,192,384] widths, [2,2,2,2]

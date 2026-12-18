@@ -42,8 +42,9 @@ namespace AiDotNet.ComputerVision.Segmentation.Medical;
 /// the nnU-Net plan for the architecture's input size: a residual encoder (a residual stem, then per stage a strided
 /// residual block with a 1x1 projection and further residual blocks, one per stage in the deeper half), conv biases,
 /// instance norm (eps 1e-5), LeakyReLU(0.01), widths <c>min(32 · 2^s, 512)</c> (320 in 3D); a decoder that upsamples
-/// (nearest, then a 1x1 convolution), concatenates the encoder skip (not at full resolution, as the reference does)
-/// and runs residual blocks, with a segmentation convolution per stage (deep supervision). U-Mamba_Bot runs one Mamba
+/// (nearest, then a 1x1 convolution), concatenates the encoder skip (at every stage in 3D; in 2D not at full
+/// resolution, as the reference's 2D networks do) and runs residual blocks, with a segmentation convolution per
+/// stage (deep supervision). U-Mamba_Bot runs one Mamba
 /// layer (layer norm, then <c>mamba_ssm.Mamba</c> with state 16, convolution 4, expansion 2) over the bottleneck's
 /// positions; U-Mamba_Enc runs one after every other encoder stage, with the channels as tokens where a stage has no
 /// more positions than channels.
@@ -51,8 +52,10 @@ namespace AiDotNet.ComputerVision.Segmentation.Medical;
 /// <para>
 /// The default optimizer is the nnU-Net recipe U-Mamba trains with: SGD with Nesterov momentum 0.99, rate 1e-2, weight
 /// decay 3e-5, gradient norm clipped at 12 and the poly schedule with power 0.9; pass an optimizer to change it.
-/// Not covered: the nnU-Net pipeline U-Mamba trains in and its deep-supervision loss; <c>Train</c> fits the
-/// full-resolution logits with the configured loss. The Mamba block has input and output projection biases the
+/// The default loss is nnU-Net v2's, which U-Mamba's trainers keep: soft Dice over the foreground classes (batch Dice,
+/// smoothing 1e-5) plus cross-entropy on every decoder output, with weights <c>1 / 2^i</c> (the lowest resolution's 0,
+/// normalized), against targets downsampled as nnU-Net does; targets are one-hot or class labels. Not covered:
+/// nnU-Net's preprocessing, patch sampling and sliding-window inference. The Mamba block has input and output projection biases the
 /// reference does not have; loaded weights set them to zero.
 /// </para>
 /// </remarks>
@@ -81,7 +84,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Medical;
 [PaperOptimizer(OptimizerKind.SgdMomentum, LearningRate = 1e-2, Momentum = 0.99, UseNesterov = true, WeightDecay = 3e-5,
                 MaxGradientNorm = 12, Schedule = LearningRateSchedulerType.Polynomial, DecayRate = 0.9, MinLearningRate = 0,
                 Source = "Ma et al. 2024: U-Mamba trains with nnU-Net v2's nnUNetTrainer recipe: SGD with Nesterov momentum 0.99, initial rate 1e-2, weight decay 3e-5, gradient norm clipped at 12, and the poly schedule (1 - epoch / max)^0.9.")]
-public partial class UMamba<T> : Common.MedicalSegmentationBase<T>
+public partial class UMamba<T> : Common.MedicalSegmentationBase<T>, ITrainingObjectiveProvider<T>
 {
     private readonly UMambaOptions _options;
 
@@ -120,8 +123,12 @@ public partial class UMamba<T> : Common.MedicalSegmentationBase<T>
     /// Initializes UMamba in native (trainable) mode.
     /// </summary>
     /// <param name="architecture">Neural network architecture defining input dimensions.</param>
-    /// <param name="optimizer">Gradient-based optimizer (default: AdamW).</param>
-    /// <param name="lossFunction">Loss function (default: CrossEntropyWithLogitsLoss).</param>
+    /// <param name="optimizer">Gradient-based optimizer (default: nnU-Net's SGD recipe).</param>
+    /// <param name="lossFunction">
+    /// Loss function (default: nnU-Net's Dice + cross-entropy on every decoder output, deep supervision; binary
+    /// cross-entropy for a single class). With <see cref="AiDotNet.Models.Options.SegmentationModelOptions.IgnoreIndex"/>
+    /// set, a loss passed here sees the prediction and the target masked at the ignored pixels.
+    /// </param>
     /// <param name="options">Optional model options.</param>
     /// <remarks>
     /// <para>
@@ -132,9 +139,12 @@ public partial class UMamba<T> : Common.MedicalSegmentationBase<T>
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null,
         UMambaOptions? options = null)
-        // `optimizer` is passed straight through - INCLUDING null. The base resolves the default
-        // AdamW lazily via CreateDefaultOptimizer(), which a base-constructor argument cannot do.
-        : base(architecture, optimizer, lossFunction, (options ??= new UMambaOptions()).NumClasses, ModalitiesSupported)
+        // `optimizer` is passed straight through - INCLUDING null. The base resolves the paper's
+        // optimizer lazily via CreateDefaultOptimizer(), which a base-constructor argument cannot do.
+        : base(architecture, optimizer,
+            Common.IgnoreIndexMaskedLoss<T>.Apply(lossFunction, (options ??= new UMambaOptions()).IgnoreIndex, options.SpatialDimensions)
+                ?? NnUNetTraining<T>.DefaultLoss(options.SpatialDimensions, options.NumClasses, options.IgnoreIndex),
+            (options ??= new UMambaOptions()).NumClasses, ModalitiesSupported)
     {
         options.Validate();
         _options = options; Options = _options;
@@ -190,6 +200,35 @@ public partial class UMamba<T> : Common.MedicalSegmentationBase<T>
 
     #region Private Methods
     /// <summary>Loads a <c>UMambaBot</c> / <c>UMambaEnc</c> state dict (bowang-lab/U-Mamba names).</summary>
+    /// <summary>
+    /// With nnU-Net's loss, a training step fits every decoder output (deep supervision); any other loss trains the
+    /// full-resolution logits.
+    /// </summary>
+    /// <remarks>Class-index targets are checked on the host before the objective runs: each must name a class
+    /// (<c>[0, classes)</c>) or be the ignored label, since the loss one-hots them.</remarks>
+    protected override IReadOnlyList<AiDotNet.Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> expectedOutput)
+        => _useNativeMode && LossFunction is NnUNetDiceCrossEntropyLoss<T> loss
+            ? NnUNetTraining<T>.Objectives(loss, input, expectedOutput, x => Network.ForwardDeepSupervision(x))
+            : null;
+
+    // The deep-supervised loss of one (input, target) pair; an unbatched input and its target gain a batch axis.
+    internal Tensor<T> DeepSupervisionLoss(NnUNetDiceCrossEntropyLoss<T> loss, Tensor<T> input, Tensor<T> target)
+        => NnUNetTraining<T>.Loss(loss, input, target, x => Network.ForwardDeepSupervision(x));
+
+    TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
+
+    Tensor<T> ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
+
+    /// <inheritdoc />
+    /// <remarks>The objective a training step minimizes: the deep-supervised nnU-Net loss, or the configured loss.</remarks>
+    T ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
+    {
+        if (!(_useNativeMode && LossFunction is NnUNetDiceCrossEntropyLoss<T> loss))
+            return EvaluateTrainingObjective(input, target);
+        using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        return DeepSupervisionLoss(loss, input, target).ToArray()[0];
+    }
+
     internal void LoadTorchWeights(TorchTensorSource source) => Network.LoadTorchWeights(source);
 
     /// <inheritdoc />

@@ -71,9 +71,9 @@ namespace AiDotNet.ComputerVision.Segmentation.Mamba;
 [ResearchPaper("ViM-UNet: Vision Mamba for Biomedical Segmentation", "https://arxiv.org/abs/2404.07705", Year = 2024, Authors = "Archit and Pape")]
 [ArchitectureFromPaper("https://arxiv.org/abs/2401.09417",
     "ViM-UNet's encoder is the Vision Mamba network (Archit and Pape 2024, section 2: torch_em's get_vim_encoder builds Vim with its middle class token and bidirectional v2 layers); only the UNETR decoder is new, so it runs on the Vision Mamba network.")]
-[PaperOptimizer(OptimizerKind.Adam, LearningRate = 1e-4, DecayRate = 0.1,
-                Schedule = LearningRateSchedulerType.ReduceOnPlateau,
-                Source = "Archit and Pape 2024: Adam with an initial learning rate of 1e-4 and reduction on plateau, over 100k iterations. The reduction factor is not stated, so the library default of 0.1 applies and is declared explicitly.")]
+[PaperOptimizer(OptimizerKind.Adam, LearningRate = 1e-4, DecayRate = 0.9, StepSize = 10,
+                Schedule = LearningRateSchedulerType.ReduceOnPlateau, ScheduleStepMode = SchedulerStepMode.StepPerEpoch,
+                Source = "Archit and Pape 2024: Adam with an initial learning rate of 1e-4 and reduction on plateau, over 100k iterations. The plateau settings are the authors' training script (torch-em experiments/vision-mamba/vimunet/run_livecell.py at 4c1ab1d, the ViM-UNet release): ReduceLROnPlateau with factor 0.9 and patience 10.")]
 public partial class ViMUNet<T> : Common.SemanticSegmentationBase<T>
 {
     private readonly ViMUNetOptions _options;

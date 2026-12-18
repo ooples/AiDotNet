@@ -108,13 +108,14 @@ public class ViMUNetReferenceTests
         var layers = new List<LayerBase<double>>();
         var network = new ViMUNetNetwork<double>(AiDotNetEngine.Current, layers, encoder, outputShape[1]);
 
-        // The reference also holds VisionMamba's 1000-class head, which ViM-UNet never runs.
+        network.LoadTorchWeights(TorchTensorSource.From(Weights));
+
+        // The reference also holds VisionMamba's 1000-class head, which ViM-UNet never runs. torch's parameters() leaves
+        // out BatchNorm's running statistics, which ParameterCount includes as buffers, so the trainable count is
+        // compared; it is taken after loading, because the Vim dt projections size their input on first use.
         long expectedParameters = expected.GetProperty("parameter_count").GetInt64()
             - expected.GetProperty("classifier_head_parameters").GetInt64();
-        long parameters = layers.Where(l => l is not InstanceNormalizationLayer<double>).Sum(l => (long)l.ParameterCount);
-        Assert.Equal(expectedParameters, parameters);
-
-        network.LoadTorchWeights(TorchTensorSource.From(Weights));
+        Assert.Equal(expectedParameters, layers.Sum(l => l.TrainableParameterCount));
         foreach (var layer in layers) layer.SetTrainingMode(false);
         var actual = network.Forward(Input(inputShape), training: false, new Random(0));
 
