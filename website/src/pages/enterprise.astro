@@ -47,9 +47,12 @@ import BaseLayout from '../layouts/BaseLayout.astro';
         <section>
           <h2 class="text-2xl font-bold text-slate-900 dark:text-white">Offline / air-gapped license validation</h2>
           <p class="text-slate-600 dark:text-slate-300">
-            Enterprise customers receive a signed license file (JSON document with ed25519 signature
-            over license metadata). License validation runs entirely offline — no network callout to
-            a CrowdTrainer LLC license server is required at any point during build, install, or runtime.
+            Enterprise customers receive a signed license file: a text file holding an <code>aidn2</code>
+            token, which is an Ed25519 signature over the license's JSON claims (tier, capabilities, expiry
+            and, by default, the machine it is bound to). The SDK verifies it against the public key built
+            into the package, so validation runs entirely offline — no network callout to a CrowdTrainer
+            LLC license server is required at any point during build, install, or runtime. Save the file as
+            <code>~/.aidotnet/license.key</code> or point <code>AIDOTNET_LICENSE_FILE</code> at it.
             License files expire annually per BSL terms and can be renewed by contacting
             <a href="mailto:admin@aidotnet.dev" class="text-blue-600 dark:text-blue-400 hover:underline">admin@aidotnet.dev</a>.
           </p>
