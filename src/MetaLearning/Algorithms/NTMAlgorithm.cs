@@ -250,58 +250,6 @@ public partial class NTMAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInpu
         RegisterParameterComponent(new ControllerParameterSource(() => _controller));
     }
 
-    /// <summary>Set while <see cref="Deserialize"/> runs, so a controller-only parameter vector is recognised.</summary>
-    [AiDotNet.Attributes.Scratch]
-    private bool _restoringCheckpoint;
-
-    /// <inheritdoc/>
-    /// <remarks>
-    /// A checkpoint written before the meta-model joined the parameter vector holds only the controller's
-    /// parameters; it is restored into the controller, keeping the meta-model restored from its own child state. A
-    /// parameter vector of any other wrong length is rejected with <see cref="System.IO.InvalidDataException"/>.
-    /// </remarks>
-    /// <exception cref="System.IO.InvalidDataException">The checkpoint does not match this algorithm.</exception>
-    public override void Deserialize(byte[] data)
-    {
-        _restoringCheckpoint = true;
-        try
-        {
-            base.Deserialize(data);
-        }
-        catch (ArgumentException ex)
-        {
-            throw new System.IO.InvalidDataException(
-                "The checkpoint's parameters do not match this NTM's meta-model and controller.", ex);
-        }
-        finally
-        {
-            _restoringCheckpoint = false;
-        }
-    }
-
-    /// <inheritdoc/>
-    public override void SetParameters(Vector<T> parameters)
-    {
-        Guard.NotNull(parameters);
-        if (_restoringCheckpoint && _controller is not null)
-        {
-            long controllerCount = _controller.GetParameterTensors().Sum(t => (long)t.Length);
-            var current = GetParameters();
-            long metaCount = current.Length - controllerCount;
-            if (metaCount > 0 && parameters.Length == controllerCount)
-            {
-                // Legacy layout: the controller alone. The meta-model keeps the values its child state restored.
-                var full = new T[current.Length];
-                current.AsSpan().Slice(0, (int)metaCount).CopyTo(full);
-                parameters.AsSpan().CopyTo(full.AsSpan((int)metaCount));
-                base.SetParameters(new Vector<T>(full));
-                return;
-            }
-        }
-
-        base.SetParameters(parameters);
-    }
-
     /// <summary>The controller's flat parameter vector as a parameter component.</summary>
     private sealed class ControllerParameterSource : IParameterSource<T>
     {
@@ -399,8 +347,17 @@ public partial class NTMAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInpu
     public override void Load(string filePath)
     {
         Guard.NotNull(filePath);
-        // The after-restore hook resets the optimizer state.
-        Deserialize(System.IO.File.ReadAllBytes(filePath));
+        // The after-restore hook resets the optimizer state. A parameter vector of the wrong length (for example a
+        // checkpoint saved before the meta-model joined the parameter vector) is reported as a mismatched checkpoint.
+        try
+        {
+            Deserialize(System.IO.File.ReadAllBytes(filePath));
+        }
+        catch (ArgumentException ex)
+        {
+            throw new System.IO.InvalidDataException(
+                "The checkpoint's parameters do not match this NTM's meta-model and controller.", ex);
+        }
     }
 
     /// <summary>
