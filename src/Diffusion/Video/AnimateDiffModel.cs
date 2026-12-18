@@ -376,7 +376,7 @@ public partial class AnimateDiffModel<T> : VideoDiffusionModelBase<T>
         var rng = CreateInferenceRng(seed);
         var latents = DiffusionNoiseHelper<T>.SampleGaussian(videoLatentShape, rng);
 
-        Scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, videoLatentShape);
         latents = ScaleInitialNoise(latents);
 
         foreach (var timestep in Scheduler.Timesteps)
@@ -415,7 +415,7 @@ public partial class AnimateDiffModel<T> : VideoDiffusionModelBase<T>
         var videoLatentShape = new[] { 1, totalFrames, LatentChannels, latentHeight, latentWidth };
         var latents = DiffusionNoiseHelper<T>.SampleGaussian(videoLatentShape, rng);
 
-        Scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, videoLatentShape);
         latents = ScaleInitialNoise(latents);
 
         // Calculate window positions
@@ -710,7 +710,7 @@ public partial class AnimateDiffModel<T> : VideoDiffusionModelBase<T>
 
         // Set up scheduler; sigma-space schedulers start from noise of standard deviation sigma_max (the image frame
         // below is clean, so it is inserted after the scaling)
-        Scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, videoLatentShape);
         latents = ScaleInitialNoise(latents);
 
         // Copy first frame from image latent (with noise aug)

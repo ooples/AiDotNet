@@ -551,7 +551,7 @@ public partial class AudioLDM2Model<T> : AudioDiffusionModelBase<T>
         var latent = SampleNoiseTensor(latentShape, rng);
 
         // Set up scheduler
-        Scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, latentShape);
         latent = ScaleInitialNoise(latent);
 
         // Denoising loop
@@ -694,17 +694,21 @@ public partial class AudioLDM2Model<T> : AudioDiffusionModelBase<T>
         }
 
         // Calculate starting timestep based on strength
-        Scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, latent._shape);
         var startStep = (int)(numInferenceSteps * (1.0 - strength));
-        var startTimestep = Scheduler.Timesteps.Skip(startStep).FirstOrDefault();
+        var remainingTimesteps = Scheduler.Timesteps.Skip(startStep).ToArray();
 
-        // Add noise at starting timestep
-        var rng = CreateInferenceRng(seed);
-        var noise = SampleNoiseTensor(latent._shape, rng);
-        latent = NoiseToTimestep(latent, noise, startTimestep);
+        // Add noise at starting timestep. Zero strength leaves no steps to run, so the input latent is kept
+        // unchanged rather than noised with nothing to remove that noise.
+        if (remainingTimesteps.Length > 0)
+        {
+            var rng = CreateInferenceRng(seed);
+            var noise = SampleNoiseTensor(latent._shape, rng);
+            latent = NoiseToTimestep(latent, noise, remainingTimesteps[0]);
+        }
 
         // Denoising loop
-        foreach (var timestep in Scheduler.Timesteps.Skip(startStep))
+        foreach (var timestep in remainingTimesteps)
         {
             latent = DenoiseStep(latent, timestep, modelInput =>
             {

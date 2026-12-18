@@ -343,7 +343,7 @@ public partial class VideoCrafterModel<T> : VideoDiffusionModelBase<T>
         var rng = CreateInferenceRng(seed);
         var latents = DiffusionNoiseHelper<T>.SampleGaussian(videoLatentShape, rng);
 
-        Scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, videoLatentShape);
         latents = ScaleInitialNoise(latents);
 
         foreach (var timestep in Scheduler.Timesteps)
@@ -402,7 +402,7 @@ public partial class VideoCrafterModel<T> : VideoDiffusionModelBase<T>
         var rng = CreateInferenceRng(seed);
         var latents = DiffusionNoiseHelper<T>.SampleGaussian(videoLatentShape, rng);
 
-        Scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, videoLatentShape);
         latents = ScaleInitialNoise(latents);
 
         foreach (var timestep in Scheduler.Timesteps)
@@ -489,7 +489,7 @@ public partial class VideoCrafterModel<T> : VideoDiffusionModelBase<T>
         var rng = CreateInferenceRng(seed);
         var latents = DiffusionNoiseHelper<T>.SampleGaussian(videoLatentShape, rng);
 
-        Scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, videoLatentShape);
         latents = ScaleInitialNoise(latents);
 
         foreach (var timestep in Scheduler.Timesteps)

@@ -49,6 +49,14 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
                 : null);
     }
 
+    /// <inheritdoc />
+    /// <remarks>The continuous model timestep <see cref="OnSchedulerTimestepsSet"/> installs on the denoiser.</remarks>
+    private protected override double TrainingModelTimestep(int timestep) =>
+        NoisePredictor is NoisePredictors.NoisePredictorBase<T>
+        && Scheduler is Schedulers.IContinuousModelTimesteps continuous
+            ? continuous.ModelTimestep(timestep)
+            : timestep;
+
     /// <summary>
     /// Streams the network's trainable weight tensors per-tensor without
     /// materialising a flat aggregate, mirroring PyTorch's

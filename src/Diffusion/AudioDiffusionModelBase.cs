@@ -176,7 +176,7 @@ public abstract partial class AudioDiffusionModelBase<T> : LatentDiffusionModelB
         var latents = DiffusionNoiseHelper<T>.SampleGaussian(latentShape, rng);
 
         // Set up scheduler; sigma-space schedulers start from noise of standard deviation sigma_max
-        Scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, latentShape);
         latents = ScaleInitialNoise(latents);
 
         // Denoising loop
@@ -260,7 +260,7 @@ public abstract partial class AudioDiffusionModelBase<T> : LatentDiffusionModelB
         var latents = DiffusionNoiseHelper<T>.SampleGaussian(latentShape, rng);
 
         // Set up scheduler; sigma-space schedulers start from noise of standard deviation sigma_max
-        Scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, latentShape);
         latents = ScaleInitialNoise(latents);
 
         // Denoising loop
@@ -325,17 +325,21 @@ public abstract partial class AudioDiffusionModelBase<T> : LatentDiffusionModelB
         }
 
         // Calculate starting timestep based on strength
-        Scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, latentShape);
         var startStep = (int)(numInferenceSteps * (1.0 - strength));
-        var startTimestep = Scheduler.Timesteps.Skip(startStep).First();
+        var remainingTimesteps = Scheduler.Timesteps.Skip(startStep).ToArray();
 
-        // Add noise to latents at starting timestep
-        var rng = CreateInferenceRng(seed);
-        var noise = DiffusionNoiseHelper<T>.SampleGaussian(latentShape, rng);
-        latents = NoiseToTimestep(latents, noise, startTimestep);
+        // Add noise to latents at starting timestep. Zero strength leaves no steps to run, so the input latent is kept
+        // unchanged rather than noised with nothing to remove that noise.
+        if (remainingTimesteps.Length > 0)
+        {
+            var rng = CreateInferenceRng(seed);
+            var noise = DiffusionNoiseHelper<T>.SampleGaussian(latentShape, rng);
+            latents = NoiseToTimestep(latents, noise, remainingTimesteps[0]);
+        }
 
         // Denoising loop (starting from startStep)
-        foreach (var timestep in Scheduler.Timesteps.Skip(startStep))
+        foreach (var timestep in remainingTimesteps)
         {
             latents = DenoiseStep(latents, timestep, modelInput =>
             {
@@ -392,7 +396,7 @@ public abstract partial class AudioDiffusionModelBase<T> : LatentDiffusionModelB
         var contextLatents = ExtractLatentContext(inputLatents);
 
         // Set up scheduler; sigma-space schedulers start from noise of standard deviation sigma_max
-        Scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, extensionShape);
         extensionLatents = ScaleInitialNoise(extensionLatents);
 
         // Encode prompt if provided

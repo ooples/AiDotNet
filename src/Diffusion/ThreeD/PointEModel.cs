@@ -402,7 +402,7 @@ public partial class PointEModel<T> : ThreeDDiffusionModelBase<T>
         var points = SampleNoiseTensor(pointCloudShape, rng);
 
         // Set up scheduler
-        Scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, pointCloudShape);
         points = ScaleInitialNoise(points);
 
         // Denoising loop
@@ -473,7 +473,7 @@ public partial class PointEModel<T> : ThreeDDiffusionModelBase<T>
         var rng = CreateInferenceRng(seed);
         var points = SampleNoiseTensor(pointCloudShape, rng);
 
-        Scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, pointCloudShape);
         points = ScaleInitialNoise(points);
 
         foreach (var timestep in Scheduler.Timesteps)

@@ -690,7 +690,8 @@ public partial class UpscaleAVideoModel<T> : VideoDiffusionModelBase<T>
             : null;
 
         var latentShape = new[] { batch, LATENT_CHANNELS, frames, height, width };
-        SetSchedulerTimesteps(numInferenceSteps, latentShape);
+        // The token count reads a rank-5 latent as frame-first [batch, frames, channels, height, width].
+        SetSchedulerTimesteps(numInferenceSteps, new[] { batch, frames, LATENT_CHANNELS, height, width });
         var rng = CreateInferenceRng(seed);
         var conditionNoise = DiffusionNoiseHelper<T>.SampleGaussian(cleanCondition.Shape.ToArray(), rng);
         var noisedCondition = new Tensor<T>(cleanCondition._shape,
@@ -860,7 +861,7 @@ public partial class UpscaleAVideoModel<T> : VideoDiffusionModelBase<T>
         Tensor<T> modelOutput,
         int timestep)
     {
-        double alpha = NumOps.ToDouble(Scheduler.GetAlphaCumulativeProduct(timestep));
+        double alpha = InferenceAlphaCumulativeProduct(timestep);
         double sqrtAlpha = System.Math.Sqrt(alpha);
         double sqrtOneMinusAlpha = System.Math.Sqrt(System.Math.Max(0.0, 1.0 - alpha));
         var sample = Scheduler is INoiseSchedulerInputScaling<T>
@@ -894,6 +895,26 @@ public partial class UpscaleAVideoModel<T> : VideoDiffusionModelBase<T>
     }
 
     /// <summary>
+    /// The cumulative alpha of the noise level the scheduler actually samples at <paramref name="timestep"/>. A
+    /// sigma-space scheduler scales the model input by 1 / sqrt(sigma^2 + 1) = sqrt(alpha) at its inference sigma,
+    /// which the Euler family interpolates between training timesteps for fractional linspace schedules, so the
+    /// integer training table would misstate it; other schedulers (DDIM) sample at the integer table value.
+    /// </summary>
+    private protected double InferenceAlphaCumulativeProduct(int timestep)
+    {
+        if (Scheduler is INoiseSchedulerInputScaling<T> inputScaling)
+        {
+            var unit = new Tensor<T>(new[] { 1 }, new Vector<T>(new[] { NumOps.One }));
+            double scale = NumOps.ToDouble(inputScaling.ScaleModelInput(unit, timestep).AsSpan()[0]);
+            // An identity input scaling carries no noise level; fall back to the training table for it.
+            if (scale > 0.0 && scale < 1.0)
+                return scale * scale;
+        }
+
+        return NumOps.ToDouble(Scheduler.GetAlphaCumulativeProduct(timestep));
+    }
+
+    /// <summary>
     /// The released scheduler's <c>step_vt</c> at eta = 0: x(t-1) = sqrt(a') x0 + sqrt(1 - a') eps from a possibly
     /// propagated x0 and the step's noise estimate, returned in the scheduler's sampling coordinates (divided by
     /// sqrt(a') for a sigma-space scheduler, i.e. x0 + sigma' eps).
@@ -906,7 +927,7 @@ public partial class UpscaleAVideoModel<T> : VideoDiffusionModelBase<T>
         bool last = stepIndex + 1 >= Scheduler.Timesteps.Length;
         double alphaPrevious = last
             ? 1.0
-            : NumOps.ToDouble(Scheduler.GetAlphaCumulativeProduct(Scheduler.Timesteps[stepIndex + 1]));
+            : InferenceAlphaCumulativeProduct(Scheduler.Timesteps[stepIndex + 1]);
         if (last && Scheduler is not INoiseSchedulerInputScaling<T>)
             alphaPrevious = NumOps.ToDouble(Scheduler.GetAlphaCumulativeProduct(0));
         var previous = Engine.TensorAdd(

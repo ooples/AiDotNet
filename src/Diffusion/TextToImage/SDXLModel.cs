@@ -570,7 +570,7 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
             var latents = SampleNoiseTensor(latentShape, rng);
 
             // Set up scheduler
-            Scheduler.SetTimesteps(numInferenceSteps);
+            SetSchedulerTimesteps(numInferenceSteps, latentShape);
             latents = ScaleInitialNoise(latents);
 
             // Denoising loop
@@ -770,7 +770,7 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
         var rng = CreateInferenceRng(seed);
         var latents = SampleNoiseTensor(latentShape, rng);
 
-        Scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, latentShape);
         latents = ScaleInitialNoise(latents);
 
         int stepIndex = 0;
@@ -885,7 +885,7 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
         var rng = CreateInferenceRng(seed);
         var latents = SampleNoiseTensor(latentShape, rng);
 
-        Scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, latentShape);
         latents = ScaleInitialNoise(latents);
 
         int stepIndex = 0;
@@ -1423,18 +1423,29 @@ public class SDXLRefiner<T>
         var negativeAdd = negativeEmbedding is null ? null : RefinerAddConditions(negativeEmbedding, pixelHeight, pixelWidth, 2.5);
 
         // Set up scheduler for refining (partial denoising)
+        if (_scheduler is IImageSequenceLengthAware sequenceAware && latent._shape.Length >= 2)
+            sequenceAware.SetImageSequenceLength(
+                latent._shape[latent._shape.Length - 2] * latent._shape[latent._shape.Length - 1]);
         _scheduler.SetTimesteps(numInferenceSteps);
+        // DenoiseStep does not touch the denoiser: a scheduler with continuous model timesteps (EDM's c_noise)
+        // needs its map installed on the refiner U-Net, and any stale map from an earlier scheduler removed.
+        _refinerUNet.SetContinuousTimestepMap(_scheduler is IContinuousModelTimesteps continuous
+            ? continuous.ModelTimestep
+            : null);
         var startStep = (int)(numInferenceSteps * (1.0 - denoiseStrength));
+        var remainingTimesteps = _scheduler.Timesteps.Skip(startStep).ToArray();
 
-        // Add noise at the starting point
-        var rng = seed.HasValue ? RandomHelper.CreateSeededRandom(seed.Value) : _random;
-        var noise = SampleNoise(latent._shape, rng);
-
-        var startTimestep = _scheduler.Timesteps.Skip(startStep).FirstOrDefault();
-        latent = DiffusionSamplingSteps.NoiseToTimestep(_scheduler, latent, noise, startTimestep);
+        // Add noise at the starting point. Zero strength leaves no steps to run, so the input latent is kept
+        // unchanged rather than noised with nothing to remove that noise.
+        if (remainingTimesteps.Length > 0)
+        {
+            var rng = seed.HasValue ? RandomHelper.CreateSeededRandom(seed.Value) : _random;
+            var noise = SampleNoise(latent._shape, rng);
+            latent = DiffusionSamplingSteps.NoiseToTimestep(_scheduler, latent, noise, remainingTimesteps[0]);
+        }
 
         // Denoising loop (only the remaining steps), in the scheduler's sampling coordinates
-        foreach (var timestep in _scheduler.Timesteps.Skip(startStep))
+        foreach (var timestep in remainingTimesteps)
         {
             latent = DiffusionSamplingSteps.DenoiseStep(_scheduler, latent, timestep, modelInput =>
             {

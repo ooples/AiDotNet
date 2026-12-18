@@ -369,7 +369,7 @@ public partial class StableVideoDiffusion<T> : VideoDiffusionModelBase<T>
         var latents = DiffusionNoiseHelper<T>.SampleGaussian(videoLatentShape, rng);
 
         // Set up scheduler
-        Scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, videoLatentShape);
         latents = ScaleInitialNoise(latents);
 
         // Denoising loop
@@ -614,7 +614,7 @@ public partial class StableVideoDiffusion<T> : VideoDiffusionModelBase<T>
         var motionEmbedding = CreateMotionEmbedding(MotionBucketId, DefaultFPS);
 
         // Set up scheduler
-        Scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, videoLatentShape);
         latents = ScaleInitialNoise(latents);
 
         // Denoising with end-image guidance blending

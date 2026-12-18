@@ -130,6 +130,15 @@ public class SigmaSpaceSamplingLoopTests
 
         protected override Tensor<double> EncodeVideoToLatent(Tensor<double> video) => video;
         protected override Tensor<double> DecodeVideoLatents(Tensor<double> latents) => latents;
+
+        /// <summary>One scheduler step, inside a generation's ancestral-noise scope when <paramref name="rng"/> is set.</summary>
+        public Tensor<double> Step(Tensor<double> latents, Tensor<double> prediction, int timestep, Random? rng)
+        {
+            if (rng is null)
+                return SchedulerStepVideo(latents, prediction, timestep);
+            using var scope = UseAncestralStepNoise(rng);
+            return SchedulerStepVideo(latents, prediction, timestep);
+        }
     }
 
     private sealed class TinyPoints : ThreeDDiffusionModelBase<double>
@@ -189,6 +198,67 @@ public class SigmaSpaceSamplingLoopTests
         var input = Constant(new[] { 1, 1, 2, 8 }, -0.3);
 
         AssertOnTarget(model.AudioToAudio(input, "a", strength: 0.6, numInferenceSteps: 20, guidanceScale: 1.0, seed: 7));
+    }
+
+    [Fact]
+    public void AudioToAudio_ZeroStrength_KeepsTheInputUnchanged()
+    {
+        // Zero strength leaves no denoising steps; noising the latent with nothing to remove it returned noise.
+        var model = new TinyAudio(new EulerDiscreteScheduler<double>(Config()));
+        var input = Constant(new[] { 1, 1, 2, 8 }, -0.3);
+
+        var result = model.AudioToAudio(input, "a", strength: 0.0, numInferenceSteps: 20, guidanceScale: 1.0, seed: 7);
+
+        Assert.Equal(input.ToArray(), result.ToArray());
+    }
+
+    [Fact]
+    public void VideoStep_AncestralScheduler_DrawsStepNoiseFromTheGenerationsGenerator()
+    {
+        // diffusers' EulerAncestralDiscreteScheduler always takes its ancestral step, with noise from the pipeline's
+        // generator; eta = 0 without noise reduced it to plain Euler.
+        var shape = new[] { 1, 2, 1, 2, 2 };
+        var latents = Constant(shape, 1.0);
+        var prediction = Constant(shape, 0.2);
+
+        var ancestralModel = new TinyVideo(new EulerAncestralDiscreteScheduler<double>(Config()));
+        ancestralModel.Scheduler.SetTimesteps(10);
+        int timestep = ancestralModel.Scheduler.Timesteps[0];
+        var ancestral = ancestralModel.Step(latents, prediction, timestep,
+            AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(3));
+
+        var reference = new EulerAncestralDiscreteScheduler<double>(Config());
+        reference.SetTimesteps(10);
+        var stepNoise = AiDotNet.Helpers.DiffusionNoiseHelper<double>.SampleGaussian(
+            shape, AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(3));
+        var expected = reference.Step(prediction.ToVector(), timestep, latents.ToVector(), 1.0, stepNoise.ToVector());
+        Assert.Equal(expected.ToArray(), ancestral.ToArray());
+
+        // Outside a generation's scope the step stays deterministic (eta = 0), and it differs from the ancestral one.
+        var deterministicModel = new TinyVideo(new EulerAncestralDiscreteScheduler<double>(Config()));
+        deterministicModel.Scheduler.SetTimesteps(10);
+        var deterministic = deterministicModel.Step(latents, prediction, timestep, rng: null);
+        var euler = new EulerAncestralDiscreteScheduler<double>(Config());
+        euler.SetTimesteps(10);
+        Assert.Equal(euler.Step(prediction.ToVector(), timestep, latents.ToVector(), 0.0).ToArray(), deterministic.ToArray());
+        Assert.NotEqual(deterministic.ToArray(), ancestral.ToArray());
+    }
+
+    [Fact]
+    public void VideoStep_DeterministicScheduler_IgnoresTheGenerator()
+    {
+        var shape = new[] { 1, 2, 1, 2, 2 };
+        var latents = Constant(shape, 1.0);
+        var prediction = Constant(shape, 0.2);
+        var withRng = new TinyVideo(new EulerDiscreteScheduler<double>(Config()));
+        var withoutRng = new TinyVideo(new EulerDiscreteScheduler<double>(Config()));
+        withRng.Scheduler.SetTimesteps(10);
+        withoutRng.Scheduler.SetTimesteps(10);
+        int timestep = withRng.Scheduler.Timesteps[0];
+
+        Assert.Equal(
+            withoutRng.Step(latents, prediction, timestep, rng: null).ToArray(),
+            withRng.Step(latents, prediction, timestep, AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(3)).ToArray());
     }
 
     [Fact]
