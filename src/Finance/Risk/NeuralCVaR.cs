@@ -179,11 +179,30 @@ public partial class NeuralCVaR<T> : RiskModelBase<T>
         }
         else if (UseNativeMode)
         {
-            Layers.AddRange(LayerHelper<T>.CreateDefaultLayers(
-                Architecture,
-                _options.HiddenLayers,
-                _options.HiddenDimension,
-                HeadCount));
+            // The reference network of Barrera et al., whose joint VaR / expected-shortfall objective this model
+            // trains: Softplus hidden layers of width 2 x input (HiddenDimension = 0) and two affine heads. The generic
+            // ReLU stack used before (two layers of 64, ~5,000 weights for a 10-feature input) memorized the training
+            // losses: its VaR head moved onto each tail row's loss, so the Rockafellar-Uryasev excess (L - VaR)+
+            // vanished and the shortfall head fell back onto the VaR.
+            int inputSize = Architecture.CalculatedInputSize > 0 ? Architecture.CalculatedInputSize : NumFeatures;
+            int width = _options.HiddenDimension > 0 ? _options.HiddenDimension : checked(inputSize * 2);
+            if (_options.HiddenLayers < 1)
+                throw new ArgumentException("HiddenLayers must be at least 1.", nameof(_options.HiddenLayers));
+            if (_options.HiddenDimension < 0)
+                throw new ArgumentException("HiddenDimension must be zero (automatic) or at least 1.", nameof(_options.HiddenDimension));
+
+            int fanIn = inputSize;
+            for (int i = 0; i < _options.HiddenLayers; i++)
+            {
+                var hidden = new DenseLayer<T>(width, new SoftPlusActivation<T>() as IActivationFunction<T>);
+                hidden.ResolveFromShape(new[] { 1, fanIn });
+                Layers.Add(hidden);
+                fanIn = width;
+            }
+
+            var heads = new DenseLayer<T>(HeadCount, new IdentityActivation<T>() as IActivationFunction<T>);
+            heads.ResolveFromShape(new[] { 1, fanIn });
+            Layers.Add(heads);
         }
     }
 
