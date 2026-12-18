@@ -384,7 +384,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.SignatureInformedTransformerOptions<T>.LearningRate",
             "AiDotNet.Models.Options.SignatureInformedTransformerOptions<T>.MaxEpochs",
             "AiDotNet.Models.Options.SignatureInformedTransformerOptions<T>.NumLayers",
-            "AiDotNet.Models.Options.SignatureInformedTransformerOptions<T>.RelationalHiddenDimension",
             "AiDotNet.Models.Options.SignatureInformedTransformerOptions<T>.TransactionCostBasisPoints",
             "AiDotNet.Models.Options.SpiralNetOptions.IncludeCoordinates",
             "AiDotNet.Models.Options.SpiralNetOptions.IncludeNormals",

@@ -1,4 +1,4 @@
-using AiDotNet.Attributes;
+﻿using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
@@ -605,9 +605,6 @@ public partial class MetaSGDAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, T
     private const double ExponentialFinalFraction = 0.01;
     private const double CyclicalMinimumFraction = 0.1;
 
-    // Relative finite-difference step of the Hessian-vector product: h = HessianProbeScale (1 + |at|) / |v|.
-    private const double HessianProbeScale = 1e-5;
-
     // Starting value of every learned momentum coefficient (the common SGD-momentum default).
     private const double InitialMomentum = 0.9;
 
@@ -856,29 +853,6 @@ public partial class MetaSGDAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, T
                 a.Rate = Engine.Add(a.Rate, Engine.Multiply(lambdaU, g));
                 return Engine.Multiply(lambdaU, c.Rate);
         }
-    }
-
-    /// <summary>
-    /// H v at <paramref name="at"/> by a central difference of support gradients, with a step scaled to the
-    /// parameter and direction norms.
-    /// </summary>
-    private Vector<T> HessianVectorProduct(
-        IFullModel<T, TInput, TOutput> model, Vector<T> at, Vector<T> v, TInput input, TOutput target)
-    {
-        T vNorm = Engine.Norm(v);
-        if (NumOps.Equals(vNorm, NumOps.Zero)) return new Vector<T>(v.Length);
-
-        T h = NumOps.Divide(
-            NumOps.Multiply(NumOps.FromDouble(HessianProbeScale), NumOps.Add(NumOps.One, Engine.Norm(at))), vNorm);
-        var offset = Engine.Multiply(v, h);
-
-        var parameters = InterfaceGuard.Parameterizable(model);
-        parameters.SetParameters(Engine.Add(at, offset));
-        var gradientPlus = ComputeGradients(model, input, target).Clone();
-        parameters.SetParameters(Engine.Subtract(at, offset));
-        var gradientMinus = ComputeGradients(model, input, target).Clone();
-
-        return Engine.Divide(Engine.Subtract(gradientPlus, gradientMinus), NumOps.Multiply(NumOps.FromDouble(2), h));
     }
 
     /// <summary>The per-parameter optimizer holding the learned coefficients (for tests and inspection).</summary>

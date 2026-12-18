@@ -758,7 +758,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
     /// </remarks>
     private static readonly System.Collections.Generic.HashSet<string> MetaLearnersFrozenByDesign =
         new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal)
-        { "CAMLAlgorithm", "NTMAlgorithm", "SImPaAlgorithm" };
+        { "CAMLAlgorithm", "SImPaAlgorithm" };
 
     /// <summary>Overridable surface of <c>DeepfakeDetectorTestBase</c>.</summary>
     private static readonly System.Collections.Generic.HashSet<string> DeepfakeDetectorTestBaseMembers =

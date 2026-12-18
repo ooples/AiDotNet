@@ -363,10 +363,14 @@ namespace AiDotNet.AutoML
                         var score = await EvaluateModelAsync(model, validationInputs, validationTargets).ConfigureAwait(false);
 
                         trialStopwatch.Stop();
+
+                        // Compare against the best score BEFORE reporting: ReportTrialResultAsync already
+                        // moves BestScore to an improving score, after which "score < BestScore" is false.
+                        double previousBest = BestScore;
                         await ReportTrialResultAsync(parameters, score, trialStopwatch.Elapsed).ConfigureAwait(false);
 
                         // Update best model
-                        bool isBetter = _maximize ? score > BestScore : score < BestScore;
+                        bool isBetter = BestModel is null || (_maximize ? score > previousBest : score < previousBest);
                         if (isBetter)
                         {
                             BestScore = score;
@@ -555,22 +559,10 @@ namespace AiDotNet.AutoML
 
         private double SampleFloatParameter(ParameterRange range)
         {
-            double min = Convert.ToDouble(range.MinValue);
-            double max = Convert.ToDouble(range.MaxValue);
-
-            if (range.UseLogScale)
-            {
-                // Log-uniform sampling
-                double logMin = Math.Log(min);
-                double logMax = Math.Log(max);
-                double logValue = logMin + _random.NextDouble() * (logMax - logMin);
-                return Math.Exp(logValue);
-            }
-            else
-            {
-                // Uniform sampling
-                return min + _random.NextDouble() * (max - min);
-            }
+            // Shared sampler: log-uniform when UseLogScale is set, otherwise uniform, snapped to the
+            // min + k * Step grid (within [min, max]) when Step is set.
+            var single = new Dictionary<string, ParameterRange>(StringComparer.Ordinal) { ["value"] = range };
+            return Convert.ToDouble(AutoMLParameterSampler.Sample(_random, single)["value"]);
         }
 
         /// <summary>

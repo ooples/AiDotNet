@@ -139,8 +139,8 @@ public class SignatureAugmentedAttention<T>
                 nameof(relationalEmbeddings));
 
         // bias[h, j, l] = sum_d q[j, h, d] * beta[j, l, h, d]: broadcast q over l, reduce d, move heads first.
+        // Recorded on the gradient tape: SignatureInformedTransformer trains MLP_q and MLP_beta through it.
         var engine = AiDotNetEngine.Current;
-        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
         var queries = engine.Reshape(dynamicQueries, new[] { assets, 1, heads, dBeta });
         var dots = engine.ReduceSum(engine.TensorMultiply(queries, relationalEmbeddings), new[] { 3 }, false);
         return engine.TensorPermute(dots, new[] { 2, 0, 1 });
