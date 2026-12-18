@@ -689,14 +689,15 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
 
         // Additive causal mask: position i never attends to a later position j.
         int heads = NumHeads;
-        var future = Engine.TensorGreaterThan(
-            Engine.TensorSubtract(
-                Engine.Reshape(Engine.TensorArange<int>(0, length, 1), new[] { 1, length }),
-                Engine.Reshape(Engine.TensorArange<int>(0, length, 1), new[] { length, 1 })),
-            0).Cast<T>();
-        // Selected, not multiplied: in Half the blocked value is -infinity and 0 * -infinity would be NaN.
-        var additive = Engine.TensorWhere(
-            future, Engine.TensorFullLike(future, NumOps.FromDouble(-1e9)), Engine.TensorZerosLike(future));
+        // A constant of the length alone, built on the host: deriving it from engine ops and casting the comparison
+        // read a traced value on the host, which the fused training step cannot replay. Blocked entries are set, not
+        // multiplied in: in Half the blocked value is -infinity and 0 * -infinity would be NaN.
+        var blockedValue = NumOps.FromDouble(-1e9);
+        var blocked = new T[length * length];
+        for (int i = 0; i < length; i++)
+            for (int j = i + 1; j < length; j++)
+                blocked[i * length + j] = blockedValue;
+        var additive = new Tensor<T>(blocked, new[] { length, length });
         var mask = Engine.TensorBroadcastTo(
             Engine.Reshape(additive, new[] { 1, length, length }),
             new[] { n * heads, length, length }).Contiguous();

@@ -134,9 +134,14 @@ public class NeuralProcessHeadTests
     public void Context_changes_how_predictions_vary_across_targets()
     {
         // With an affine decoder of [z_t, r] the context representation only shifts every target's mean by the same
-        // amount, so the gap between two targets' means cannot depend on the context. The hidden layer couples them.
+        // amount, so the gap between two targets' means cannot depend on the context. The hidden layer couples them,
+        // but only where the context moves a ReLU unit across its kink for one target and not the other: the ReLU
+        // decoder is affine in r wherever its active units stay put. With the shared 0.3-scale encoder the context
+        // representation moves too little for any label in [-6, 6] to switch a decoder unit (numpy replica), so this
+        // test uses a unit-scale encoder, under which the changed context switches one.
         var head = new NeuralProcessHead<double>(2, 1, new NeuralProcessSpec(4));
-        var (encoder, decoder) = Parameters(head);
+        var (_, decoder) = Parameters(head);
+        var encoder = Packed(head.EncoderLength, i => Math.Sin(0.7 * i + 1));
         double Gap(Tensor<double> contextY)
         {
             var (mean, _) = head.Predict(encoder, decoder, ContextZ, contextY, TargetZ, null, null);
