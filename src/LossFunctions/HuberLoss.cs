@@ -1,6 +1,13 @@
-﻿using AiDotNet.Attributes;
+﻿using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Engines.Gpu;
+using AiDotNet.Tensors.Helpers;
 using AiDotNet.Helpers;
 
 namespace AiDotNet.LossFunctions;
@@ -63,6 +70,11 @@ public class HuberLoss<T> : LossFunctionBase<T>
     {
         ValidateVectorLengths(predicted, actual);
 
+        if (predicted.Length > 0 && CanUseDirectCpu())
+        {
+            return ComputeMeanDirectCpu(predicted.AsSpan(), actual.AsSpan(), NumOps.ToDouble(_delta));
+        }
+
         T half = NumOps.FromDouble(0.5);
         var diff = Engine.TensorAbs(Engine.TensorSubtract(predicted.AsTensor(), actual.AsTensor()));
 
@@ -118,6 +130,23 @@ public class HuberLoss<T> : LossFunctionBase<T>
     /// <inheritdoc />
     public override Tensor<T> ComputeTapeLoss(Tensor<T> predicted, Tensor<T> target)
     {
+        if (CanUseDirectCpu()
+            && predicted.Length > 0
+            && predicted.Length == target.Length
+            && predicted is not SparseTensor<T>
+            && target is not SparseTensor<T>
+            && predicted.IsContiguous
+            && target.IsContiguous
+            && !predicted.HasPendingGpuData
+            && !target.HasPendingGpuData
+            && predicted._shape.AsSpan().SequenceEqual(target._shape.AsSpan()))
+        {
+            T val = ComputeMeanDirectCpu(predicted.AsSpan(), target.AsSpan(), NumOps.ToDouble(_delta));
+            var scalar = TensorAllocator.Rent<T>(Array.Empty<int>());
+            MemoryMarshal.GetReference(scalar.AsWritableSpan()) = val;
+            return scalar;
+        }
+
         // Huber: |d| <= delta ? 0.5*d² : delta*(|d| - 0.5*delta)
         var diff = Engine.TensorSubtract(predicted, target);
         var absDiff = Engine.TensorAbs(diff);
@@ -130,5 +159,46 @@ public class HuberLoss<T> : LossFunctionBase<T>
         var result = Engine.TensorWhere(mask, quadratic, linear);
         var allAxes = Enumerable.Range(0, result.Shape.Length).ToArray();
         return Engine.ReduceMean(result, allAxes, keepDims: false);
+    }
+
+    private bool CanUseDirectCpu()
+    {
+        return Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
+    }
+
+    private static T ComputeMeanDirectCpu(ReadOnlySpan<T> pSpan, ReadOnlySpan<T> ySpan, double delta)
+    {
+        int n = pSpan.Length;
+        double halfDelta = 0.5 * delta;
+        double sum = 0.0;
+        if (typeof(T) == typeof(double))
+        {
+            ref double pRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(pSpan));
+            ref double yRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(ySpan));
+            for (int i = 0; i < n; i++)
+            {
+                double a = Math.Abs(Unsafe.Add(ref pRef, i) - Unsafe.Add(ref yRef, i));
+                sum += a <= delta ? 0.5 * a * a : delta * (a - halfDelta);
+            }
+
+            double res = sum / n;
+            return Unsafe.As<double, T>(ref res);
+        }
+        else
+        {
+            ref float pRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(pSpan));
+            ref float yRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(ySpan));
+            for (int i = 0; i < n; i++)
+            {
+                double a = Math.Abs((double)Unsafe.Add(ref pRef, i) - Unsafe.Add(ref yRef, i));
+                sum += a <= delta ? 0.5 * a * a : delta * (a - halfDelta);
+            }
+
+            float res = (float)(sum / n);
+            return Unsafe.As<float, T>(ref res);
+        }
     }
 }
