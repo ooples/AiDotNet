@@ -103,6 +103,22 @@ public partial class QLambdaAgent<T> : ReinforcementLearningAgentBase<T>
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// A truncated (time-limit) transition still bootstraps from its successor: only <paramref name="terminated"/>
+    /// removes the successor value. Either flag ends the episode.
+    /// </remarks>
+    public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState,
+        bool terminated, bool truncated)
+    {
+        StoreExperience(state, action, reward, nextState, terminated);
+        if (truncated && !terminated)
+        {
+            ResetEpisode();
+            _epsilon = Math.Max(_options.EpsilonEnd, _epsilon * _options.EpsilonDecay);
+        }
+    }
+
+    /// <inheritdoc />
     public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState, bool done)
     {
         if (state is null)

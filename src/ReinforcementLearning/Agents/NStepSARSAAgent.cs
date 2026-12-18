@@ -129,8 +129,18 @@ public partial class NStepSARSAAgent<T> : ReinforcementLearningAgentBase<T>, IGr
     /// </remarks>
     public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState, bool done)
     {
-        string stateKey = VectorToStateKey(state);
+        Guard.NotNull(state);
+        Guard.NotNull(action);
+        Guard.NotNull(nextState);
+        // Validated before any pending work changes: an out-of-range action buffered here would fail the next call
+        // and every ResetEpisode after it.
+        if (action.Length != _options.ActionSize)
+            throw new ArgumentException(
+                $"Action length {action.Length} does not match ActionSize {_options.ActionSize}.", nameof(action));
         int actionIndex = GetActionIndex(action);
+        if (actionIndex < 0 || actionIndex >= _options.ActionSize)
+            throw new ArgumentException("The action selects no index in the configured action space.", nameof(action));
+        string stateKey = VectorToStateKey(state);
 
         if (_pendingBootstrapState is not null)
         {

@@ -117,6 +117,10 @@ public partial class LinearSARSAAgent<T> : ReinforcementLearningAgentBase<T>
         Guard.NotNull(state);
         Guard.NotNull(action);
         Guard.NotNull(nextState);
+        // Validated before any pending work changes, so a bad action cannot leave an update that breaks a later call.
+        if (action.Length != _options.ActionSize)
+            throw new ArgumentException(
+                $"Action length {action.Length} does not match ActionSize {_options.ActionSize}.", nameof(action));
         int actionIndex = RLTensorOps.ArgMax(action);
 
         if (_pending is { } pending)
@@ -137,7 +141,8 @@ public partial class LinearSARSAAgent<T> : ReinforcementLearningAgentBase<T>
         }
         else
         {
-            _pending = (state, actionIndex, reward, nextState);
+            // Copies: the update is deferred to the next call, and the caller may reuse its vectors before then.
+            _pending = (state.Clone(), actionIndex, reward, nextState.Clone());
         }
     }
 

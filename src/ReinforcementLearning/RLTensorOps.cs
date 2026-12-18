@@ -967,6 +967,56 @@ internal static class RLTensorOps
     }
 
     /// <summary>
+    /// <see cref="Lstdq{T}"/> on the block state-action basis (<see cref="BlockStateActionFeatures{T}"/>), solved
+    /// over the actions the samples took rather than all <paramref name="actionSize"/> blocks.
+    /// </summary>
+    /// <remarks>
+    /// A block whose action no sample took has a zero row in sum phi (phi - gamma phi')^T and a zero right-hand side,
+    /// so its equations read lambda w_a = 0 and its weights are zero; with lambda = 0 they are unconstrained and zero
+    /// is chosen. Those weights multiply every coupling term that reaches them, so the remaining blocks satisfy the
+    /// same system restricted to the sampled actions, cross-action terms included. The solve is then
+    /// (sampled actions * featureSize) square instead of (actionSize * featureSize) square, which a large action
+    /// space cannot allocate.
+    /// </remarks>
+    internal static Matrix<T> LstdqBlockBasis<T>(
+        IReadOnlyList<(Vector<T> state, int action, T reward, Vector<T> nextState, bool done)> samples,
+        Func<Vector<T>, int> policy,
+        T gamma,
+        double regularization,
+        int actionSize,
+        int featureSize)
+    {
+        if (samples is null) throw new ArgumentNullException(nameof(samples));
+        if (policy is null) throw new ArgumentNullException(nameof(policy));
+
+        var sampled = samples.Select(sample => sample.action).Distinct().OrderBy(action => action).ToArray();
+        var block = new Dictionary<int, int>(sampled.Length);
+        for (int i = 0; i < sampled.Length; i++)
+        {
+            if (sampled[i] < 0 || sampled[i] >= actionSize)
+                throw new ArgumentOutOfRangeException(nameof(samples), $"Sample action {sampled[i]} is outside [0, {actionSize}).");
+            block[sampled[i]] = i;
+        }
+
+        int blocks = sampled.Length;
+        var reduced = Lstdq(
+            samples,
+            (state, action) => block.TryGetValue(action, out int index)
+                ? BlockStateActionFeatures(state, index, blocks, featureSize)
+                : new Vector<T>(blocks * featureSize),
+            policy,
+            gamma,
+            regularization,
+            blocks,
+            featureSize);
+
+        var weights = new Matrix<T>(actionSize, featureSize);
+        for (int i = 0; i < blocks; i++)
+            reduced.AsSpan().Slice(i * featureSize, featureSize).CopyTo(weights.AsWritableSpan().Slice(sampled[i] * featureSize, featureSize));
+        return weights;
+    }
+
+    /// <summary>
     /// The block state-action basis of LSTDQ: the first <paramref name="featureSize"/> state entries placed in
     /// <paramref name="action"/>'s block of an actionSize * featureSize vector, zeros elsewhere.
     /// </summary>

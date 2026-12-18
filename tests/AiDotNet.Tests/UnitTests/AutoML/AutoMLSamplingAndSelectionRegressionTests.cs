@@ -178,7 +178,8 @@ public class AutoMLSamplingAndSelectionRegressionTests
         var best = await automl.SearchAsync(x, y, xv, yv, TimeSpan.FromMinutes(5));
 
         // #2980.3a: the top rung always runs (9 trials gave rungs [7, 2, 0]).
-        var history = automl.GetTrialHistory();
+        // GetTrialHistory redacts parameters; read the search's own record.
+        var history = InternalHistory(automl);
         Assert.Contains(history, t => t.Success && t.Parameters.TryGetValue("FidelityFraction", out var f) && (double)f >= 1.0 - 1e-12);
 
         // #2980.3b: the returned model is the full-fidelity trial's own model, so its validation RMSE is BestScore.
@@ -283,12 +284,29 @@ public class AutoMLSamplingAndSelectionRegressionTests
 
         await automl.SearchAsync(Fill(4, 8), Fill(4, 3, 16, 16), Fill(2, 8), Fill(2, 3, 16, 16), TimeSpan.FromMinutes(8));
 
-        var successful = automl.GetTrialHistory().Where(t => t.Success).ToList();
+        var successful = InternalHistory(automl).Where(t => t.Success).ToList();
         Assert.NotEmpty(successful);
         var bestTrial = successful.OrderBy(t => t.Score).First();
         Assert.Equal(bestTrial.Score, automl.BestScore, 12);
         var config = Assert.IsType<DiffusionTrialConfig<double>>(automl.BestConfig);
         Assert.Equal(Convert.ToDouble(bestTrial.Parameters["LearningRate"]), config.LearningRate, 12);
         Assert.Equal(Convert.ToDouble(bestTrial.Parameters["GuidanceScale"]), config.GuidanceScale, 12);
+    }
+
+    /// <summary>
+    /// A copy of the search's unredacted trial history. The public GetTrialHistory clears every trial's parameters,
+    /// so a test that checks which parameters a trial ran with reads the protected record instead.
+    /// </summary>
+    private static List<TrialResult> InternalHistory(object automl)
+    {
+        for (var type = automl.GetType(); type is not null; type = type.BaseType)
+        {
+            var field = type.GetField("_trialHistory",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            if (field is not null)
+                return Assert.IsType<List<TrialResult>>(field.GetValue(automl)).Select(t => t.Clone()).ToList();
+        }
+
+        throw new InvalidOperationException("Trial history field not found.");
     }
 }

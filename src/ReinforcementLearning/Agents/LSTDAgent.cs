@@ -105,8 +105,18 @@ public partial class LSTDAgent<T> : ReinforcementLearningAgentBase<T>
     /// <inheritdoc />
     public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState, bool done)
     {
+        Guard.NotNull(state);
+        Guard.NotNull(action);
+        Guard.NotNull(nextState);
+        // Validated before the sample is kept: an out-of-range action stays in the batch and fails every later Train.
+        if (action.Length != _options.ActionSize)
+            throw new ArgumentException(
+                $"Action length {action.Length} does not match ActionSize {_options.ActionSize}.", nameof(action));
         int actionIndex = ArgMax(action);
-        _samples.Add((state, actionIndex, reward, nextState, done));
+        if (actionIndex < 0 || actionIndex >= _options.ActionSize)
+            throw new ArgumentOutOfRangeException(nameof(action), "Action index is outside the configured action space.");
+        // Copies: the samples are kept for every later Train, and the caller may reuse its vectors.
+        _samples.Add((state.Clone(), actionIndex, reward, nextState.Clone(), done));
     }
 
     /// <inheritdoc />
@@ -123,9 +133,8 @@ public partial class LSTDAgent<T> : ReinforcementLearningAgentBase<T>
         int actionSize = _options.ActionSize;
         int featureSize = _options.FeatureSize;
         var policyWeights = _weights;
-        _weights = RLTensorOps.Lstdq(
+        _weights = RLTensorOps.LstdqBlockBasis(
             _samples,
-            (state, action) => RLTensorOps.BlockStateActionFeatures(state, action, actionSize, featureSize),
             nextState => RLTensorOps.ArgMax(RLTensorOps.LinearQValues(policyWeights, nextState)),
             DiscountFactor,
             _options.RegularizationParam,
