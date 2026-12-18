@@ -236,24 +236,9 @@ public class StepScheduler<T> : CurriculumSchedulerBase<T>
         _numSteps = _customFractions.Length;
 
         // Validate fractions are in [0, 1] and non-decreasing
-        var prev = NumOps.Zero;
-        foreach (var fraction in _customFractions)
-        {
-            if (NumOps.Compare(fraction, NumOps.Zero) < 0 ||
-                NumOps.Compare(fraction, NumOps.One) > 0)
-            {
-                throw new ArgumentException(
-                    "All step fractions must be between 0 and 1.");
-            }
-
-            if (NumOps.Compare(fraction, prev) < 0)
-            {
-                throw new ArgumentException(
-                    "Step fractions must be non-decreasing.");
-            }
-
-            prev = fraction;
-        }
+        // Range and order checks under NumOps.Compare, in T (a double image would hide decimal excesses).
+        NumericOrdering.RequireNonDecreasingWithin<T>(_customFractions, NumOps.Zero, NumOps.One,
+            "All step fractions must be between 0 and 1.", "Step fractions must be non-decreasing.");
     }
 
     /// <summary>
@@ -290,7 +275,7 @@ public class StepScheduler<T> : CurriculumSchedulerBase<T>
 
         if (_customFractions != null)
         {
-            stats["CustomFractions"] = _customFractions.Select(f => NumOps.ToDouble(f)).ToArray();
+            stats["CustomFractions"] = ConversionsHelper.ToDoubles<T>(_customFractions);
         }
 
         return stats;

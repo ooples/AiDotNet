@@ -185,10 +185,13 @@ internal static class CifarFederatedBenchmarkSuiteRunner
             return (0.0, 0.0);
         }
 
+        // Both vectors converted to double in bulk, then the same squared-difference sum.
+        var actualValues = ConversionsHelper.ToDoubles<T>(actual.AsSpan());
+        var predictedValues = ConversionsHelper.ToDoubles<T>(predicted.AsSpan().Slice(0, actual.Length));
         double sum = 0.0;
-        for (int i = 0; i < actual.Length; i++)
+        for (int i = 0; i < actualValues.Length; i++)
         {
-            double diff = numOps.ToDouble(actual[i]) - numOps.ToDouble(predicted[i]);
+            double diff = actualValues[i] - predictedValues[i];
             sum += diff * diff;
         }
 
@@ -304,6 +307,8 @@ internal static class CifarFederatedBenchmarkSuiteRunner
 
         var x = new Matrix<T>(count, featureCount);
         var y = new Vector<T>(count);
+        var labelValues = new double[count];
+        var pixels = new double[featureCount];
 
         var record = new byte[recordSize];
         int row = 0;
@@ -338,14 +343,16 @@ internal static class CifarFederatedBenchmarkSuiteRunner
                     throw new InvalidDataException($"CIFAR binary file '{path}' ended with a partial record.");
                 }
 
-                byte label = record[labelOffset];
-                y[row] = numOps.FromDouble(label);
+                labelValues[row] = record[labelOffset];
 
+                // One record's pixels, scaled in double and written to its row in one conversion.
                 for (int i = 0; i < featureCount; i++)
                 {
                     double pixel = record[pixelOffset + i];
-                    x[row, i] = numOps.FromDouble(normalizePixels ? pixel / 255.0 : pixel);
+                    pixels[i] = normalizePixels ? pixel / 255.0 : pixel;
                 }
+
+                ConversionsHelper.FromDoubles<T>(pixels, x.AsWritableSpan().Slice(row * featureCount, featureCount));
 
                 row++;
             }
@@ -356,6 +363,7 @@ internal static class CifarFederatedBenchmarkSuiteRunner
             }
         }
 
+        ConversionsHelper.FromDoubles<T>(labelValues, y.AsWritableSpan());
         return (x, y);
     }
 
@@ -402,6 +410,15 @@ internal static class CifarFederatedBenchmarkSuiteRunner
         return clients;
     }
 
+    // Integer class ids, rounded like INumericOperations.ToInt32, from one bulk conversion.
+    private static int[] LabelIds<T>(Vector<T> labels)
+    {
+        var values = ConversionsHelper.ToDoubles<T>(labels.AsSpan());
+        var ids = new int[values.Length];
+        for (int i = 0; i < values.Length; i++) ids[i] = (int)Math.Round(values[i]);
+        return ids;
+    }
+
     private static IReadOnlyDictionary<int, List<int>> PartitionShardByLabel<T>(
         Vector<T> labels,
         int clientCount,
@@ -412,8 +429,9 @@ internal static class CifarFederatedBenchmarkSuiteRunner
         int sampleCount = labels.Length;
         int shardCount = clientCount * shardsPerClient;
 
+        var labelIds = LabelIds(labels);
         var indices = Enumerable.Range(0, sampleCount)
-            .OrderBy(i => numOps.ToInt32(labels[i]))
+            .OrderBy(i => labelIds[i])
             .ToArray();
 
         int shardSize = Math.Max(1, sampleCount / shardCount);
@@ -475,9 +493,10 @@ internal static class CifarFederatedBenchmarkSuiteRunner
         }
 
         var labelToIndices = new Dictionary<int, List<int>>();
-        for (int i = 0; i < labels.Length; i++)
+        var labelIds = LabelIds(labels);
+        for (int i = 0; i < labelIds.Length; i++)
         {
-            int label = numOps.ToInt32(labels[i]);
+            int label = labelIds[i];
             if (!labelToIndices.TryGetValue(label, out var list))
             {
                 list = new List<int>();
