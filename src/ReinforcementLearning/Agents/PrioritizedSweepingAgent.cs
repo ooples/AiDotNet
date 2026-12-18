@@ -45,7 +45,12 @@ public partial class PrioritizedSweepingAgent<T> : ReinforcementLearningAgentBas
     private PrioritizedSweepingOptions<T> _options;
 
     private Dictionary<string, Dictionary<int, T>> _qTable;
-    private Dictionary<string, Dictionary<int, (string nextState, T reward)>> _model;
+
+    /// <summary>Q(s, a) from the table, or zero for a pair the agent has not seen.</summary>
+    internal T QValue(Vector<T> state, int action) =>
+        _qTable.TryGetValue(GetStateKey(state), out var row) && row.TryGetValue(action, out var value) ? value : NumOps.Zero;
+
+    private Dictionary<string, Dictionary<int, (string nextState, T reward, bool done)>> _model;
     private Dictionary<string, List<(string predecessor, int action)>> _predecessors;
     private SortedSet<(double priority, string state, int action)> _priorityQueue;
     private double _epsilon;
@@ -64,7 +69,7 @@ public partial class PrioritizedSweepingAgent<T> : ReinforcementLearningAgentBas
         _options = options;
         Options = _options;
         _qTable = new Dictionary<string, Dictionary<int, T>>();
-        _model = new Dictionary<string, Dictionary<int, (string, T)>>();
+        _model = new Dictionary<string, Dictionary<int, (string, T, bool)>>();
         _predecessors = new Dictionary<string, List<(string, int)>>();
         _priorityQueue = new SortedSet<(double, string, int)>(Comparer<(double, string, int)>.Create((a, b) =>
         {
@@ -89,6 +94,21 @@ public partial class PrioritizedSweepingAgent<T> : ReinforcementLearningAgentBas
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// A truncated (time-limit) transition still bootstraps from its successor: only <paramref name="terminated"/>
+    /// removes the successor value and marks the outcome terminal in the model. Either flag ends the episode.
+    /// </remarks>
+    public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState,
+        bool terminated, bool truncated)
+    {
+        StoreExperience(state, action, reward, nextState, terminated);
+        if (truncated && !terminated)
+        {
+            _epsilon = Math.Max(_options.EpsilonEnd, _epsilon * _options.EpsilonDecay);
+        }
+    }
+
+    /// <inheritdoc />
     public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState, bool done)
     {
         string stateKey = GetStateKey(state);
@@ -101,9 +121,9 @@ public partial class PrioritizedSweepingAgent<T> : ReinforcementLearningAgentBas
         // Model learning
         if (!_model.ContainsKey(stateKey))
         {
-            _model[stateKey] = new Dictionary<int, (string, T)>();
+            _model[stateKey] = new Dictionary<int, (string, T, bool)>();
         }
-        _model[stateKey][actionIndex] = (nextStateKey, reward);
+        _model[stateKey][actionIndex] = (nextStateKey, reward, done);
 
         // Track predecessors
         if (!_predecessors.ContainsKey(nextStateKey))
@@ -140,10 +160,11 @@ public partial class PrioritizedSweepingAgent<T> : ReinforcementLearningAgentBas
 
             if (_model.ContainsKey(s) && _model[s].ContainsKey(a))
             {
-                var (nextS, r) = _model[s][a];
+                var (nextS, r, d) = _model[s][a];
 
                 // Update Q-value (one entry per sweep step; later steps read what it wrote)
-                T t = RLTensorOps.BootstrapTarget(NumOps, r, DiscountFactor, GetMaxQValue(nextS));
+                // A terminal modeled transition does not bootstrap (the same backup as the direct update).
+                T t = d ? r : RLTensorOps.BootstrapTarget(NumOps, r, DiscountFactor, GetMaxQValue(nextS));
                 _qTable[s][a] = RLTensorOps.TdStep(NumOps, _qTable[s][a], t, LearningRate);
 
                 // Update predecessors
@@ -153,8 +174,8 @@ public partial class PrioritizedSweepingAgent<T> : ReinforcementLearningAgentBas
                     {
                         if (_model.ContainsKey(predState) && _model[predState].ContainsKey(predAction))
                         {
-                            var (predNextState, predReward) = _model[predState][predAction];
-                            double predPriority = PredecessorPriority(predState, predAction, predNextState, predReward);
+                            var (predNextState, predReward, predDone) = _model[predState][predAction];
+                            double predPriority = PredecessorPriority(predState, predAction, predNextState, predReward, predDone);
 
                             if (predPriority > _options.PriorityThreshold)
                             {
@@ -192,9 +213,11 @@ public partial class PrioritizedSweepingAgent<T> : ReinforcementLearningAgentBas
 
     private string GetStateKey(Vector<T> state) => string.Join(",", Enumerable.Range(0, state.Length).Select(i => NumOps.ToDouble(state[i]).ToString("F4")));
     /// <summary>Priority |r + gamma * max Q(s') - Q(s,a)| of one predecessor entry.</summary>
-    private double PredecessorPriority(string predState, int predAction, string predNextState, T predReward)
+    private double PredecessorPriority(string predState, int predAction, string predNextState, T predReward, bool predDone)
     {
-        T predTarget = RLTensorOps.BootstrapTarget(NumOps, predReward, DiscountFactor, GetMaxQValue(predNextState));
+        T predTarget = predDone
+            ? predReward
+            : RLTensorOps.BootstrapTarget(NumOps, predReward, DiscountFactor, GetMaxQValue(predNextState));
         T predDelta = NumOps.Subtract(predTarget, _qTable[predState][predAction]);
         return Math.Abs(NumOps.ToDouble(predDelta));
     }

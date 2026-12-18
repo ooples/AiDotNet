@@ -48,7 +48,11 @@ public partial class ValueIterationAgent<T> : ReinforcementLearningAgentBase<T>
     private ValueIterationOptions<T> _options;
 
     private Dictionary<string, T> _valueTable;
-    private Dictionary<string, Dictionary<int, List<(string nextState, T reward, T probability)>>> _model;
+    private EmpiricalTransitionModel<T> _model;
+
+    /// <summary>The value table's estimate for a state, or zero for a state the agent has not seen.</summary>
+    internal T StateValue(Vector<T> state) => _valueTable.TryGetValue(GetStateKey(state), out var value) ? value : NumOps.Zero;
+
     private Random _random;
 
     /// <summary>
@@ -70,7 +74,7 @@ public partial class ValueIterationAgent<T> : ReinforcementLearningAgentBase<T>
         _options = options;
         Options = _options;
         _valueTable = new Dictionary<string, T>();
-        _model = new Dictionary<string, Dictionary<int, List<(string, T, T)>>>();
+        _model = new EmpiricalTransitionModel<T>();
         _random = Random;
     }
 
@@ -94,51 +98,27 @@ public partial class ValueIterationAgent<T> : ReinforcementLearningAgentBase<T>
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// A truncated (time-limit) transition still bootstraps from its successor: only <paramref name="terminated"/>
+    /// removes the successor value and marks the outcome terminal in the model.
+    /// </remarks>
+    public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState,
+        bool terminated, bool truncated)
+    {
+        StoreExperience(state, action, reward, nextState, terminated);
+    }
+
+    /// <inheritdoc />
     public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState, bool done)
     {
-        // Build model from experience
-        string stateKey = GetStateKey(state);
-        string nextStateKey = GetStateKey(nextState);
-        int actionIndex = ArgMax(action);
-
-        if (!_model.ContainsKey(stateKey))
-        {
-            _model[stateKey] = new Dictionary<int, List<(string, T, T)>>();
-        }
-
-        if (!_model[stateKey].ContainsKey(actionIndex))
-        {
-            _model[stateKey][actionIndex] = new List<(string, T, T)>();
-        }
-
-        // For deterministic transitions, replace existing transition instead of accumulating
-        // This prevents duplicate entries for the same (state, action) pair
-        var transitions = _model[stateKey][actionIndex];
-
-        // Check if this exact transition already exists
-        bool exists = false;
-        for (int i = 0; i < transitions.Count; i++)
-        {
-            if (transitions[i].Item1 == nextStateKey)
-            {
-                // Update existing transition with latest reward
-                transitions[i] = (nextStateKey, reward, NumOps.One);
-                exists = true;
-                break;
-            }
-        }
-
-        // Add new transition if it doesn't exist
-        if (!exists)
-        {
-            transitions.Add((nextStateKey, reward, NumOps.One));
-        }
+        // Tally the transition in the count-based empirical model: p(s', done | s, a) = n(s, a, s', done) / n(s, a).
+        _model.Add(GetStateKey(state), ArgMax(action), reward, GetStateKey(nextState), done);
     }
 
     /// <inheritdoc />
     public override T Train()
     {
-        if (_model.Count == 0)
+        if (_model.StateCount == 0)
         {
             return NumOps.Zero;
         }
@@ -194,26 +174,7 @@ public partial class ValueIterationAgent<T> : ReinforcementLearningAgentBase<T>
 
     private T ComputeActionValue(string stateKey, int action)
     {
-        if (!_model.ContainsKey(stateKey) || !_model[stateKey].ContainsKey(action))
-        {
-            return NumOps.Zero;
-        }
-
-        var transitions = _model[stateKey][action];
-        if (transitions.Count == 0)
-        {
-            return NumOps.Zero;
-        }
-
-        // Expected value sum_s' p(s') * (r + gamma * V(s')), with V = 0 for unseen states.
-        var engine = AiDotNetEngine.Current;
-        var zero = NumOps.Zero;
-        var rewards = Vector<T>.FromEnumerable(transitions.Select(transition => transition.Item2));
-        var probabilities = Vector<T>.FromEnumerable(transitions.Select(transition => transition.Item3));
-        var nextValues = Vector<T>.FromEnumerable(transitions.Select(
-            transition => _valueTable.TryGetValue(transition.Item1, out var value) ? value : zero));
-        var transitionValues = engine.Add(rewards, engine.Multiply(nextValues, DiscountFactor));
-        return engine.DotProduct(probabilities, transitionValues);
+        return _model.ActionValue(stateKey, action, _valueTable, DiscountFactor);
     }
 
     private string GetStateKey(Vector<T> state)
@@ -232,7 +193,7 @@ public partial class ValueIterationAgent<T> : ReinforcementLearningAgentBase<T>
         return new Dictionary<string, T>
         {
             ["states_visited"] = NumOps.FromDouble(_valueTable.Count),
-            ["model_transitions"] = NumOps.FromDouble(_model.Count)
+            ["model_transitions"] = NumOps.FromDouble(_model.StateCount)
         };
     }
 
