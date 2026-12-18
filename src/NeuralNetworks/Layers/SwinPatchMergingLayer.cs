@@ -30,8 +30,8 @@ namespace AiDotNet.NeuralNetworks.Layers;
 // Roles straight from ForwardTraced, which reads batch = Shape[0], seqLen = Shape[1], dim = Shape[2]
 // and from the summary on that method - "[batch, seqLen, dim] where seqLen = H*W". The sequence axis is
 // Time rather than Height/Width because that is how the tensor is actually laid out here: the 2D patch
-// grid has already been flattened into one token axis, and this layer re-derives h and w from seqLen
-// (FindSpatialDimensions) rather than receiving them as separate axes.
+// grid has already been flattened into one token axis; h and w come from the constructor's grid (or a square
+// map) rather than from separate axes.
 //
 // Rank 3 only, and batch is NOT optional: the three Shape[...] reads above are unconditional, so a
 // rank-2 input would throw rather than be treated as unbatched.
@@ -82,14 +82,37 @@ public partial class SwinPatchMergingLayer<T> : LayerBase<T>, IShapeContract
     /// <inheritdoc/>
     public override bool SupportsTraining => true;
 
+    /// <summary>Height of the token map the merge reads; 0 when only square maps are accepted.</summary>
+    public int InputHeight { get; }
+
+    /// <summary>Width of the token map the merge reads; 0 when only square maps are accepted.</summary>
+    public int InputWidth { get; }
+
+    /// <summary>Persists the grid so a deserialized merge reads the same token map.</summary>
+    internal override Dictionary<string, string> GetMetadata()
+    {
+        var metadata = base.GetMetadata();
+        metadata["InputDim"] = _inputDim.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        metadata["InputHeight"] = InputHeight.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        metadata["InputWidth"] = InputWidth.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return metadata;
+    }
+
     /// <summary>
     /// Creates a new Swin patch merging layer.
     /// </summary>
     /// <param name="inputDim">Input channel dimension.</param>
+    /// <param name="inputHeight">Height of the row-major token map (transformers <c>input_dimensions</c>). 0 with
+    /// <paramref name="inputWidth"/> 0 accepts only square maps; a non-square token count then throws instead of
+    /// guessing a factorization.</param>
+    /// <param name="inputWidth">Width of the token map; see <paramref name="inputHeight"/>.</param>
     /// <exception cref="ArgumentException">Thrown if inputDim is not positive.</exception>
-    public SwinPatchMergingLayer(int inputDim)
+    public SwinPatchMergingLayer(int inputDim, int inputHeight = 0, int inputWidth = 0)
         : base([inputDim], [inputDim * 2])
     {
+        SwinTokenGrid.Validate(inputHeight, inputWidth);
+        InputHeight = inputHeight;
+        InputWidth = inputWidth;
         if (inputDim <= 0)
             throw new ArgumentException("Input dimension must be positive.", nameof(inputDim));
 
@@ -115,7 +138,7 @@ public partial class SwinPatchMergingLayer<T> : LayerBase<T>, IShapeContract
     /// Hand-written because the sequence axis shrinks. From <c>ForwardTraced</c>:
     /// <c>newH = h / 2</c>, <c>newW = w / 2</c>, <c>newSeqLen = newH * newW</c>, and the final
     /// <c>Engine.Reshape(flatOut, [batch, newSeqLen, _outputDim])</c>. Since <c>h * w == seqLen</c> and
-    /// <c>FindSpatialDimensions</c> only returns a factorization in which BOTH are even - it throws
+    /// the forward accepts only grids in which BOTH are even - it throws
     /// otherwise - <c>newSeqLen</c> is exactly <c>seqLen / 4</c> for every input this layer accepts.
     /// That makes <c>Scaled(Time, 1, 4)</c> exact rather than approximate, and its refusal to divide
     /// unevenly mirrors the layer's own "spatial dimensions must be even" guard.
@@ -152,9 +175,9 @@ public partial class SwinPatchMergingLayer<T> : LayerBase<T>, IShapeContract
         int seqLen = input.Shape[1];
         int dim = input.Shape[2];
 
-        // Infer spatial dimensions
-        int h, w;
-        FindSpatialDimensions(seqLen, out h, out w);
+        // The real grid: the one the merge was built for, or a square map (a guessed factorization read an
+        // 8 x 12 map as 12 x 8).
+        var (h, w) = SwinTokenGrid.Resolve(seqLen, InputHeight, InputWidth, nameof(SwinPatchMergingLayer<T>));
 
         // Validate dimensions are even
         if (h % 2 != 0 || w % 2 != 0)
@@ -274,35 +297,6 @@ public partial class SwinPatchMergingLayer<T> : LayerBase<T>, IShapeContract
         }
     }
 
-    private static void FindSpatialDimensions(int seqLen, out int h, out int w)
-    {
-        // Find valid factorization where both h and w are even
-        int sqrtSeq = (int)Math.Sqrt(seqLen);
-
-        h = 0;
-        w = 0;
-
-        // Search for factors close to square
-        for (int candidate = sqrtSeq; candidate >= 1; candidate--)
-        {
-            if (seqLen % candidate == 0)
-            {
-                int other = seqLen / candidate;
-                // Both dimensions must be even for 2×2 patch merging
-                if (candidate % 2 == 0 && other % 2 == 0)
-                {
-                    h = other;
-                    w = candidate;
-                    return;
-                }
-            }
-        }
-
-        throw new ArgumentException(
-            $"Swin patch merging requires the sequence-length dimension ({seqLen}) to be " +
-            "factorizable into two even spatial dimensions.",
-            nameof(seqLen));
-    }
 
     /// <inheritdoc/>
     public override void ClearGradients()
