@@ -255,7 +255,7 @@ public class SyntheticSchemaAndRowwiseFixTests
 
         // The fitted embeddings, attention projections and heads live outside Layers; the flat parameter vector
         // must still carry them, or exporting and re-applying it cannot restore the trained generator.
-        int layerParameters = generator.Layers.Sum(layer => layer.ParameterCount);
+        long layerParameters = generator.Layers.Sum(layer => layer.ParameterCount);
         var parameters = generator.GetParameters();
         Assert.Equal(generator.ParameterCount, parameters.Length);
         Assert.True(parameters.Length > layerParameters,

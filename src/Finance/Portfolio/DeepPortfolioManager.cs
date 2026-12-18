@@ -103,8 +103,7 @@ public partial class DeepPortfolioManager<T> : PortfolioOptimizerBase<T>
         _allowShortSelling = options.AllowShortSelling;
         _maxWeight = options.MaxWeight;
         _optimizer = optimizer
-    ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-    ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
+    ?? CreateRecipeOptimizer();
 
         InitializeLayers();
     }
@@ -132,8 +131,7 @@ public partial class DeepPortfolioManager<T> : PortfolioOptimizerBase<T>
         _allowShortSelling = options.AllowShortSelling;
         _maxWeight = options.MaxWeight;
         _optimizer = optimizer
-    ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-    ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
+    ?? CreateRecipeOptimizer();
 
         InitializeLayers();
     }

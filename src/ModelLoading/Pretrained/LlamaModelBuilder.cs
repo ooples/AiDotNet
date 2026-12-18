@@ -2,6 +2,7 @@ using AiDotNet.ActivationFunctions;
 using AiDotNet.Agentic.Models.Local;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
+using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tensors.Helpers;
@@ -182,10 +183,16 @@ public static class LlamaModelBuilder<T>
     /// threshold (500M parameters) that warmup, in inference mode, moved every weight into a read-only bf16 streaming
     /// store, and the load's first SetParameters threw (a read-only streaming store cannot be written). Imported weights
     /// stay resident at full precision; a caller that wants streaming configures it explicitly after the load.
+    /// <para>
+    /// The LM head emits raw logits (no softmax), so the training loss is softmax cross-entropy on logits, Hugging Face's
+    /// <c>labels=</c> loss (<c>torch.nn.functional.cross_entropy</c>). The TextGeneration task default,
+    /// CategoricalCrossEntropyLoss, expects probabilities and takes log(clamp(p, 1e-7)) of the logits, which leaves every
+    /// non-positive logit without gradient.
+    /// </para>
     /// </summary>
     internal static NeuralNetwork<T> CreateImportNetwork(NeuralNetworkArchitecture<T> architecture)
     {
-        var network = new NeuralNetwork<T>(architecture);
+        var network = new NeuralNetwork<T>(architecture, lossFunction: new CrossEntropyWithLogitsLoss<T>());
         network.DisableAutoStreaming();
         return network;
     }

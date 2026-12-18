@@ -79,11 +79,12 @@ public class Float16Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutpu
 
     private Vector<T> QuantizeParametersToFp16(Vector<T> parameters)
     {
+        var sourceValues = ConversionsHelper.ToDoubles<T>(parameters.AsSpan());
         var quantizedValues = new T[parameters.Length];
 
         for (int i = 0; i < parameters.Length; i++)
         {
-            var value = Convert.ToDouble(parameters[i]);
+            var value = sourceValues[i];
 
             // Convert to FP16 (Half) and back to simulate precision loss
             var fp16Value = ConvertToFloat16(value);

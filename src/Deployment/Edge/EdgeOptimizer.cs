@@ -150,10 +150,12 @@ public class EdgeOptimizer<T, TInput, TOutput>
         var numOps = MathHelper.GetNumericOperations<T>();
 
         // Calculate pruning threshold based on magnitude distribution
+        var source = parameters.AsSpan();
+        var values = ConversionsHelper.ToDoubles<T>(source);
         var magnitudes = new double[parameters.Length];
         for (int i = 0; i < parameters.Length; i++)
         {
-            magnitudes[i] = Math.Abs(Convert.ToDouble(parameters[i]));
+            magnitudes[i] = Math.Abs(values[i]);
         }
 
         Array.Sort(magnitudes);
@@ -163,17 +165,18 @@ public class EdgeOptimizer<T, TInput, TOutput>
 
         // Apply pruning: set weights below threshold to zero
         int prunedCount = 0;
+        T zero = numOps.Zero;
         for (int i = 0; i < parameters.Length; i++)
         {
-            var magnitude = Math.Abs(Convert.ToDouble(parameters[i]));
+            var magnitude = Math.Abs(values[i]);
             if (magnitude < threshold)
             {
-                prunedParams[i] = numOps.Zero;
+                prunedParams[i] = zero;
                 prunedCount++;
             }
             else
             {
-                prunedParams[i] = parameters[i];
+                prunedParams[i] = source[i];
             }
         }
 

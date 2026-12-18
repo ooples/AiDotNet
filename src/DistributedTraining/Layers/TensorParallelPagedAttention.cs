@@ -178,7 +178,7 @@ internal sealed class TensorParallelPagedAttention<T>
             }
 
             int ctxBase = t * _localDim;
-            for (int d = 0; d < _localDim; d++) ctx[ctxBase + d] = NumOps.FromDouble(acc[d]);
+            ConversionsHelper.FromDoubles<T>(acc, ctx.Slice(ctxBase, _localDim));
         }
 
         // Row-parallel output projection: all-reduce the per-rank head contributions into the full output.

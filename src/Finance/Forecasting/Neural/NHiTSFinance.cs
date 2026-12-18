@@ -327,7 +327,7 @@ public partial class NHiTSFinance<T> : ForecastingModelBase<T>
         {
             Layers.AddRange(LayerHelper<T>.CreateDefaultNHiTSLayers(
                 Architecture, _lookbackWindow, _forecastHorizon, _numStacks,
-                _numBlocksPerStack, _hiddenSize, _numHiddenLayers, _dropout));
+                _numBlocksPerStack, _hiddenSize, _numHiddenLayers, _dropout, _poolingKernelSizes));
 
             ExtractLayerReferences();
         }
@@ -463,7 +463,7 @@ public partial class NHiTSFinance<T> : ForecastingModelBase<T>
     /// block → coefficients → interpolate → residual subtract/forecast
     /// add) but through <see cref="ApplyPoolingTape"/> and
     /// <see cref="InterpolateToLengthTape"/>, which use
-    /// <c>Engine.ReduceMean</c> / <c>Engine.TensorMatMul</c> instead of
+    /// <c>Engine.ReduceMean</c> / <c>Engine.TensorIndexSelect</c> instead of
     /// the tape-breaking <c>Data.Span</c> loops in their inference-
     /// time counterparts. With this override the tape can propagate
     /// gradients into every block's backcast and forecast heads.
@@ -486,7 +486,7 @@ public partial class NHiTSFinance<T> : ForecastingModelBase<T>
             {
                 if (blockLayers.Count == 0) continue;
 
-                var pooledInput = ApplyPoolingTape(residual, kernelSize);
+                var pooledInput = ApplyPoolingTape(residual, kernelSize, PoolingModeAt(stackIdx));
 
                 var current = pooledInput;
                 int numHidden = blockLayers.Count - 2;
@@ -504,7 +504,7 @@ public partial class NHiTSFinance<T> : ForecastingModelBase<T>
 
                 if (backcastCoeffs is not null)
                 {
-                    var backcast = InterpolateToLengthTape(backcastCoeffs, _lookbackWindow);
+                    var backcast = InterpolateToLengthTape(backcastCoeffs, _lookbackWindow, InterpolationModeAt(stackIdx));
                     // Align rank when element counts match but shapes differ
                     // (e.g. residual [1, 8] vs backcast [1, 8, 1] when the
                     // interpolator adds a trailing singleton). Engine.Reshape
@@ -516,7 +516,7 @@ public partial class NHiTSFinance<T> : ForecastingModelBase<T>
 
                 if (forecastCoeffs is not null)
                 {
-                    var forecast = InterpolateToLengthTape(forecastCoeffs, _forecastHorizon);
+                    var forecast = InterpolateToLengthTape(forecastCoeffs, _forecastHorizon, InterpolationModeAt(stackIdx));
                     if (totalForecast is null)
                     {
                         totalForecast = forecast;
@@ -569,14 +569,11 @@ public partial class NHiTSFinance<T> : ForecastingModelBase<T>
     }
 
     /// <summary>
-    /// Tape-aware average pooling. Trims the last-axis length to a
-    /// multiple of <paramref name="kernelSize"/> via
-    /// <see cref="IEngine.TensorNarrow"/>, reshapes to pull out the
-    /// kernel dimension, and <see cref="IEngine.ReduceMean"/>s along
-    /// it. Equivalent math to <see cref="ApplyPooling"/> — which uses
-    /// <c>.Data.Span</c> loops and severs the gradient tape.
+    /// Tape-aware max or average pooling with stride = kernel, the stack's <see cref="NHiTSPoolingMode"/>. Trims the
+    /// last axis to a multiple of <paramref name="kernelSize"/>, reshapes out the kernel axis and reduces it. Training
+    /// and prediction both run it, so they pool alike.
     /// </summary>
-    private Tensor<T> ApplyPoolingTape(Tensor<T> input, int kernelSize)
+    private Tensor<T> ApplyPoolingTape(Tensor<T> input, int kernelSize, NHiTSPoolingMode mode)
     {
         if (kernelSize <= 1)
             return input;
@@ -584,8 +581,7 @@ public partial class NHiTSFinance<T> : ForecastingModelBase<T>
         int batchSize = input.Shape[0];
         int seqLen = input.Shape.Length > 1 ? input.Shape[1] : input.Length / batchSize;
         int pooledLen = Math.Max(1, seqLen / kernelSize);
-        // Same windows as ApplyPooling: when the sequence is shorter than the kernel, the single
-        // window averages the whole (shorter) sequence.
+        // When the sequence is shorter than the kernel, the single window covers the whole (shorter) sequence.
         int windowLen = seqLen < kernelSize ? seqLen : kernelSize;
         int keptLen = pooledLen * windowLen;
 
@@ -593,59 +589,58 @@ public partial class NHiTSFinance<T> : ForecastingModelBase<T>
         if (keptLen != seqLen)
         {
             // Trim the trailing (seqLen % kernelSize) elements so the reshape splits cleanly,
-            // exactly as ApplyPooling ignores the incomplete trailing window. TensorNarrow is
+            // ignoring the incomplete trailing window. TensorNarrow is
             // tape-recorded, so the gradient scatters back to the kept positions.
             working = Engine.TensorNarrow(working, 1, 0, keptLen);
         }
 
         // Reshape [batch, keptLen] → [batch, pooledLen, windowLen], mean over axis 2.
         var reshaped = Engine.Reshape(working, new[] { batchSize, pooledLen, windowLen });
-        var pooled = Engine.ReduceMean(reshaped, new[] { 2 }, keepDims: false);
-        return pooled;
+        // The stack's pooling mode (Challu et al. 2023; neuralforecast MaxPool1d / AvgPool1d, stride = kernel).
+        return mode == NHiTSPoolingMode.MaxPool
+            ? Engine.ReduceMax(reshaped, new[] { 2 }, keepDims: false, out _)
+            : Engine.ReduceMean(reshaped, new[] { 2 }, keepDims: false);
     }
 
     /// <summary>
-    /// Tape-aware linear interpolation from <paramref name="coeffs"/>
-    /// of length <c>coeffLen</c> to a target length. Builds a fixed
-    /// interpolation matrix <c>W ∈ R^(coeffLen × targetLength)</c> —
-    /// each output position pulls two coefficients with weights
-    /// <c>(1-frac, frac)</c> — and multiplies
-    /// <c>coeffs @ W</c> via <see cref="IEngine.TensorMatMul"/>. The
-    /// result is <c>[batch, targetLength]</c> and the matmul keeps
-    /// the tape connected, unlike
-    /// <see cref="InterpolateToLength"/>'s <c>.Data.Span</c> path.
+    /// Tape-aware interpolation of the knots <paramref name="coeffs"/> to <paramref name="targetLength"/> steps in the
+    /// stack's <see cref="NHiTSInterpolationMode"/>, as a sparse gather: each output step is the weighted sum of its two
+    /// (linear) or four (cubic) neighbouring knots, so storage and work grow linearly with the window and horizon.
+    /// The gather and weighted sum are Engine ops, so training differentiates through it; prediction runs the same path.
     /// </summary>
-    private Tensor<T> InterpolateToLengthTape(Tensor<T> coeffs, int targetLength)
+    private Tensor<T> InterpolateToLengthTape(Tensor<T> coeffs, int targetLength, NHiTSInterpolationMode mode)
     {
         int batchSize = coeffs.Shape[0];
         int coeffLen = coeffs.Shape.Length > 1 ? coeffs.Shape[1] : coeffs.Length / batchSize;
         if (coeffLen == targetLength)
             return coeffs;
 
-        var weights = new T[coeffLen * targetLength];
-        for (int t = 0; t < targetLength; t++)
-        {
-            double pos = (double)t / targetLength * coeffLen;
-            int idx0 = (int)pos;
-            int idx1 = Math.Min(idx0 + 1, coeffLen - 1);
-            double frac = pos - idx0;
-            // Column t of W (layout row-major as [coeffLen, targetLength]).
-            weights[idx0 * targetLength + t] = NumOps.FromDouble(1.0 - frac);
-            if (idx1 != idx0)
-                weights[idx1 * targetLength + t] = NumOps.Add(
-                    weights[idx1 * targetLength + t],
-                    NumOps.FromDouble(frac));
-        }
-        var wMat = new Tensor<T>(new[] { coeffLen, targetLength }, new Vector<T>(weights));
+        // torch F.interpolate (align_corners=False), as neuralforecast's N-HiTS calls it: output t samples the knots at
+        // (t + 0.5) * coeffLen / targetLength - 0.5. Linear clamps that to 0 and blends the two neighbours; cubic uses
+        // the four neighbours with torch's cubic-convolution weights (A = -0.75), indices clamped to the ends and the
+        // weights of clamped repeats accumulated on one tap.
+        var (indices, weightsD, taps) = AiDotNet.TimeSeries.NHiTSStackTensor<T>.InterpolationTaps(coeffLen, targetLength, mode);
+        var tapIndices = new Tensor<int>(new[] { targetLength * taps }, new Vector<int>(indices));
+        var tapWeights = new Tensor<T>(new[] { 1, targetLength, taps },
+            new Vector<T>(AiDotNet.Helpers.ConversionsHelper.FromDoubles<T>(weightsD)));
 
-        // Ensure coeffs is shaped [batch, coeffLen] so the matmul
-        // produces [batch, targetLength]. Use Engine.Reshape to keep
-        // the tape live.
+        // Shape the knots [batch, coeffLen] (Engine.Reshape keeps the tape live), gather each step's taps into
+        // [batch, targetLength, taps] and sum their weighted values to [batch, targetLength].
         var coeffsMat = coeffs.Rank == 2
             ? coeffs
             : Engine.Reshape(coeffs, new[] { batchSize, coeffLen });
-        return Engine.TensorMatMul(coeffsMat, wMat);
+        var gathered = Engine.Reshape(Engine.TensorIndexSelect(coeffsMat, tapIndices, 1), new[] { batchSize, targetLength, taps });
+        return Engine.ReduceSum(Engine.TensorMultiply(gathered, tapWeights), new[] { 2 }, keepDims: false);
     }
+
+    // The stack's pooling and interpolation modes (PoolingModes / InterpolationModes), the last entry for later stacks.
+    private NHiTSPoolingMode PoolingModeAt(int stack) => _poolingModes.Length == 0
+        ? NHiTSPoolingMode.AvgPool
+        : _poolingModes[Math.Min(stack, _poolingModes.Length - 1)];
+
+    private NHiTSInterpolationMode InterpolationModeAt(int stack) => _interpolationModes.Length == 0
+        ? NHiTSInterpolationMode.Linear
+        : _interpolationModes[Math.Min(stack, _interpolationModes.Length - 1)];
 
     // UpdateParameters was an empty override, silently dropping every restore. The base
     // distributes the vector over the declared enumeration.
@@ -820,7 +815,7 @@ public partial class NHiTSFinance<T> : ForecastingModelBase<T>
                 if (blockLayers.Count == 0) continue;
 
                 // Pool input to stack's resolution (updated per block to reflect residuals)
-                var pooledInput = ApplyPooling(residual, kernelSize);
+                var pooledInput = ApplyPoolingTape(residual, kernelSize, PoolingModeAt(stackIdx));
 
                 // Forward through block layers
                 var current = pooledInput;
@@ -848,13 +843,13 @@ public partial class NHiTSFinance<T> : ForecastingModelBase<T>
                 // Interpolate backcast and forecast to full resolution
                 if (backcastCoeffs is not null)
                 {
-                    var backcast = InterpolateToLength(backcastCoeffs, _lookbackWindow);
+                    var backcast = InterpolateToLengthTape(backcastCoeffs, _lookbackWindow, InterpolationModeAt(stackIdx));
                     residual = SubtractTensors(residual, backcast);
                 }
 
                 if (forecastCoeffs is not null)
                 {
-                    var forecast = InterpolateToLength(forecastCoeffs, _forecastHorizon);
+                    var forecast = InterpolateToLengthTape(forecastCoeffs, _forecastHorizon, InterpolationModeAt(stackIdx));
                     totalForecast = AddTensors(totalForecast, forecast);
                 }
             }
@@ -921,148 +916,6 @@ public partial class NHiTSFinance<T> : ForecastingModelBase<T>
     #endregion
 
     #region Helper Methods
-
-    /// <summary>
-    /// Applies pooling to reduce input resolution.
-    /// </summary>
-    /// <param name="input">Input tensor.</param>
-    /// <param name="kernelSize">Pooling kernel size.</param>
-    /// <returns>Pooled tensor.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Pooling reduces the length of the input by combining
-    /// multiple values into one. With kernel size 4, every 4 values become 1.
-    /// </para>
-    /// </remarks>
-    private Tensor<T> ApplyPooling(Tensor<T> input, int kernelSize)
-    {
-        if (kernelSize <= 1)
-            return input;
-
-        int batchSize = input.Shape[0];
-        int seqLen = input.Shape.Length > 1 ? input.Shape[1] : input.Length / batchSize;
-        int pooledLen = Math.Max(1, seqLen / kernelSize);
-
-        if (batchSize > 0 && seqLen >= kernelSize && batchSize * seqLen <= input.Length)
-        {
-            // Every window is full here: the mean of each kernelSize run along the sequence (detached).
-            using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-            var rows = Engine.Reshape(
-                Engine.TensorNarrow(Engine.Reshape(input.Contiguous(), new[] { input.Length }), 0, 0, batchSize * seqLen).Contiguous(),
-                new[] { batchSize, seqLen });
-            var windows = Engine.Reshape(
-                Engine.TensorNarrow(rows, 1, 0, pooledLen * kernelSize).Contiguous(), new[] { batchSize, pooledLen, kernelSize });
-            return Engine.TensorDivideScalar(Engine.ReduceSum(windows, new[] { 2 }, false), NumOps.FromDouble(kernelSize));
-        }
-
-        var pooled = new Tensor<T>(new[] { batchSize, pooledLen });
-
-        for (int b = 0; b < batchSize; b++)
-        {
-            for (int p = 0; p < pooledLen; p++)
-            {
-                // Average pooling
-                T sum = NumOps.Zero;
-                int count = 0;
-                for (int k = 0; k < kernelSize && p * kernelSize + k < seqLen; k++)
-                {
-                    int srcIdx = b * seqLen + p * kernelSize + k;
-                    if (srcIdx < input.Length)
-                    {
-                        sum = NumOps.Add(sum, input.Data.Span[srcIdx]);
-                        count++;
-                    }
-                }
-                int dstIdx = b * pooledLen + p;
-                if (dstIdx < pooled.Length && count > 0)
-                {
-                    pooled.Data.Span[dstIdx] = NumOps.Divide(sum, NumOps.FromDouble(count));
-                }
-            }
-        }
-
-        return pooled;
-    }
-
-    /// <summary>
-    /// Interpolates coefficients to target length.
-    /// </summary>
-    /// <param name="coeffs">Coefficient tensor.</param>
-    /// <param name="targetLength">Target output length.</param>
-    /// <returns>Interpolated tensor.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Interpolation expands the coefficients back to the
-    /// original resolution by estimating values between known points.
-    /// </para>
-    /// </remarks>
-    private Tensor<T> InterpolateToLength(Tensor<T> coeffs, int targetLength)
-    {
-        int batchSize = coeffs.Shape[0];
-        int coeffLen = coeffs.Shape.Length > 1 ? coeffs.Shape[1] : coeffs.Length / batchSize;
-
-        if (coeffLen == targetLength)
-            return coeffs;
-
-        if (coeffLen > 0 && targetLength > 0 && batchSize > 0 && coeffs.Length >= batchSize * coeffLen)
-        {
-            // Linear interpolation at pos = t / targetLength * coeffLen between floor(pos) and the next
-            // (clamped) coefficient, for every batch row at once.
-            using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-            var lower = new int[targetLength];
-            var upper = new int[targetLength];
-            for (int t = 0; t < targetLength; t++)
-            {
-                lower[t] = (int)((double)t / targetLength * coeffLen);
-                upper[t] = Math.Min(lower[t] + 1, coeffLen - 1);
-            }
-
-            var rows = Engine.Reshape(
-                Engine.TensorNarrow(Engine.Reshape(coeffs.Contiguous(), new[] { coeffs.Length }), 0, 0, batchSize * coeffLen),
-                new[] { batchSize, coeffLen });
-            var lowerIndex = new Tensor<int>(new[] { targetLength }, new Vector<int>(lower));
-            var position = Engine.TensorMultiplyScalar(
-                Engine.TensorDivideScalar(Engine.TensorArange<T>(0, targetLength, 1), NumOps.FromDouble(targetLength)),
-                NumOps.FromDouble(coeffLen));
-            var frac = Engine.TensorSubtract(position, lowerIndex.Cast<T>());
-            var shape = new[] { batchSize, targetLength };
-            var fracGrid = Engine.TensorBroadcastTo(Engine.Reshape(frac, new[] { 1, targetLength }), shape);
-            var keepGrid = Engine.TensorSubtract(Engine.TensorFullLike(fracGrid, NumOps.One), fracGrid);
-            var val0 = Engine.TensorIndexSelect(rows, lowerIndex, 1);
-            var val1 = Engine.TensorIndexSelect(rows, new Tensor<int>(new[] { targetLength }, new Vector<int>(upper)), 1);
-            return Engine.TensorAdd(Engine.TensorMultiply(val0, keepGrid), Engine.TensorMultiply(val1, fracGrid));
-        }
-
-        var result = new Tensor<T>(new[] { batchSize, targetLength });
-
-        for (int b = 0; b < batchSize; b++)
-        {
-            for (int t = 0; t < targetLength; t++)
-            {
-                // Linear interpolation
-                double pos = (double)t / targetLength * coeffLen;
-                int idx0 = (int)pos;
-                int idx1 = Math.Min(idx0 + 1, coeffLen - 1);
-                double frac = pos - idx0;
-
-                int src0 = b * coeffLen + idx0;
-                int src1 = b * coeffLen + idx1;
-                int dst = b * targetLength + t;
-
-                if (src0 < coeffs.Length && src1 < coeffs.Length && dst < result.Length)
-                {
-                    T val0 = coeffs.Data.Span[src0];
-                    T val1 = coeffs.Data.Span[src1];
-                    T interpolated = NumOps.Add(
-                        NumOps.Multiply(val0, NumOps.FromDouble(1 - frac)),
-                        NumOps.Multiply(val1, NumOps.FromDouble(frac)));
-                    result.Data.Span[dst] = interpolated;
-                }
-            }
-        }
-
-        return result;
-    }
 
     /// <summary>
     /// Subtracts two tensors element-wise.

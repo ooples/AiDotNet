@@ -362,16 +362,16 @@ public class ConfusionMatrix<T> : MatrixBase<T>
                 $"Class index {classIndex} is out of range [0, {Rows - 1}]");
         }
 
-        T sum = _numOps.Zero;
+        // Row classIndex without its diagonal entry, summed by the engine.
+        var row = CellValues();
+        var others = new T[Columns - 1 < 0 ? 0 : Columns - 1];
+        int n = 0;
         for (int j = 0; j < Columns; j++)
         {
-            if (j != classIndex)
-            {
-                sum = _numOps.Add(sum, this[classIndex, j]);
-            }
+            if (j != classIndex) others[n++] = row[classIndex * Columns + j];
         }
 
-        return sum;
+        return SumOf(others);
     }
 
     /// <summary>
@@ -399,16 +399,16 @@ public class ConfusionMatrix<T> : MatrixBase<T>
                 $"Class index {classIndex} is out of range [0, {Columns - 1}]");
         }
 
-        T sum = _numOps.Zero;
+        // Column classIndex without its diagonal entry, summed by the engine.
+        var cells = CellValues();
+        var others = new T[Rows - 1 < 0 ? 0 : Rows - 1];
+        int n = 0;
         for (int i = 0; i < Rows; i++)
         {
-            if (i != classIndex)
-            {
-                sum = _numOps.Add(sum, this[i, classIndex]);
-            }
+            if (i != classIndex) others[n++] = cells[i * Columns + classIndex];
         }
 
-        return sum;
+        return SumOf(others);
     }
 
     /// <summary>
@@ -436,19 +436,30 @@ public class ConfusionMatrix<T> : MatrixBase<T>
                 $"Class index {classIndex} is out of range [0, {Rows - 1}]");
         }
 
-        T sum = _numOps.Zero;
+        // Every cell outside row and column classIndex: each other row without that column, summed by the engine
+        // through one row-sized scratch buffer, then the per-row sums summed.
+        var cells = CellValues();
+        var scratch = new T[Columns - 1 < 0 ? 0 : (classIndex < Columns ? Columns - 1 : Columns)];
+        var rowSums = new T[Rows - 1];
+        int kept = 0;
         for (int i = 0; i < Rows; i++)
         {
-            for (int j = 0; j < Columns; j++)
+            if (i == classIndex) continue;
+            var row = cells.Slice(i * Columns, Columns);
+            if (classIndex < Columns)
             {
-                if (i != classIndex && j != classIndex)
-                {
-                    sum = _numOps.Add(sum, this[i, j]);
-                }
+                row.Slice(0, classIndex).CopyTo(scratch);
+                row.Slice(classIndex + 1).CopyTo(scratch.AsSpan(classIndex));
             }
+            else
+            {
+                row.CopyTo(scratch);
+            }
+
+            rowSums[kept++] = SumOf(scratch);
         }
 
-        return sum;
+        return SumOf(rowSums);
     }
 
     /// <summary>
@@ -466,21 +477,13 @@ public class ConfusionMatrix<T> : MatrixBase<T>
     /// </remarks>
     public T GetAccuracy()
     {
-        T correctPredictions = _numOps.Zero;
-        T totalPredictions = _numOps.Zero;
+        return AccuracyGiven(Total());
+    }
 
-        for (int i = 0; i < Rows; i++)
-        {
-            for (int j = 0; j < Columns; j++)
-            {
-                totalPredictions = _numOps.Add(totalPredictions, this[i, j]);
-                if (i == j)
-                {
-                    correctPredictions = _numOps.Add(correctPredictions, this[i, j]);
-                }
-            }
-        }
-
+    // Trace over the given total of all cells, both summed by the engine.
+    private T AccuracyGiven(T totalPredictions)
+    {
+        T correctPredictions = SumOf(DiagonalValues());
         return _numOps.Equals(totalPredictions, _numOps.Zero) ? _numOps.Zero : _numOps.Divide(correctPredictions, totalPredictions);
     }
 
@@ -575,13 +578,13 @@ public class ConfusionMatrix<T> : MatrixBase<T>
     /// </remarks>
     public T GetMacroPrecision()
     {
-        T sum = _numOps.Zero;
+        var values = new T[ClassCount];
         for (int i = 0; i < ClassCount; i++)
         {
-            sum = _numOps.Add(sum, GetPrecision(i));
+            values[i] = GetPrecision(i);
         }
 
-        return _numOps.Divide(sum, _numOps.FromDouble(ClassCount));
+        return _numOps.Divide(SumOf(values), _numOps.FromDouble(ClassCount));
     }
 
     /// <summary>
@@ -600,13 +603,13 @@ public class ConfusionMatrix<T> : MatrixBase<T>
     /// </remarks>
     public T GetMacroRecall()
     {
-        T sum = _numOps.Zero;
+        var values = new T[ClassCount];
         for (int i = 0; i < ClassCount; i++)
         {
-            sum = _numOps.Add(sum, GetRecall(i));
+            values[i] = GetRecall(i);
         }
 
-        return _numOps.Divide(sum, _numOps.FromDouble(ClassCount));
+        return _numOps.Divide(SumOf(values), _numOps.FromDouble(ClassCount));
     }
 
     /// <summary>
@@ -625,13 +628,13 @@ public class ConfusionMatrix<T> : MatrixBase<T>
     /// </remarks>
     public T GetMacroF1Score()
     {
-        T sum = _numOps.Zero;
+        var values = new T[ClassCount];
         for (int i = 0; i < ClassCount; i++)
         {
-            sum = _numOps.Add(sum, GetF1Score(i));
+            values[i] = GetF1Score(i);
         }
 
-        return _numOps.Divide(sum, _numOps.FromDouble(ClassCount));
+        return _numOps.Divide(SumOf(values), _numOps.FromDouble(ClassCount));
     }
 
     /// <summary>
@@ -708,21 +711,16 @@ public class ConfusionMatrix<T> : MatrixBase<T>
     /// </remarks>
     public T GetWeightedPrecision()
     {
-        T weightedSum = _numOps.Zero;
-        T totalSupport = _numOps.Zero;
-
+        // Σ metric_i·support_i / Σ support_i, with support_i the column sum of class i.
+        var support = ColumnSums(ClassCount);
+        var metric = new T[ClassCount];
         for (int i = 0; i < ClassCount; i++)
         {
-            T support = _numOps.Zero;
-            for (int j = 0; j < Rows; j++)
-            {
-                support = _numOps.Add(support, this[j, i]);
-            }
-
-            T precision = GetPrecision(i);
-            weightedSum = _numOps.Add(weightedSum, _numOps.Multiply(precision, support));
-            totalSupport = _numOps.Add(totalSupport, support);
+            metric[i] = GetPrecision(i);
         }
+
+        T weightedSum = ClassCount == 0 ? _numOps.Zero : AiDotNetEngine.Current.DotProduct(new Vector<T>(metric), new Vector<T>(support));
+        T totalSupport = SumOf(support);
 
         return _numOps.Equals(totalSupport, _numOps.Zero) ? _numOps.Zero : _numOps.Divide(weightedSum, totalSupport);
     }
@@ -743,21 +741,16 @@ public class ConfusionMatrix<T> : MatrixBase<T>
     /// </remarks>
     public T GetWeightedRecall()
     {
-        T weightedSum = _numOps.Zero;
-        T totalSupport = _numOps.Zero;
-
+        // Σ metric_i·support_i / Σ support_i, with support_i the column sum of class i.
+        var support = ColumnSums(ClassCount);
+        var metric = new T[ClassCount];
         for (int i = 0; i < ClassCount; i++)
         {
-            T support = _numOps.Zero;
-            for (int j = 0; j < Rows; j++)
-            {
-                support = _numOps.Add(support, this[j, i]);
-            }
-
-            T recall = GetRecall(i);
-            weightedSum = _numOps.Add(weightedSum, _numOps.Multiply(recall, support));
-            totalSupport = _numOps.Add(totalSupport, support);
+            metric[i] = GetRecall(i);
         }
+
+        T weightedSum = ClassCount == 0 ? _numOps.Zero : AiDotNetEngine.Current.DotProduct(new Vector<T>(metric), new Vector<T>(support));
+        T totalSupport = SumOf(support);
 
         return _numOps.Equals(totalSupport, _numOps.Zero) ? _numOps.Zero : _numOps.Divide(weightedSum, totalSupport);
     }
@@ -778,21 +771,16 @@ public class ConfusionMatrix<T> : MatrixBase<T>
     /// </remarks>
     public T GetWeightedF1Score()
     {
-        T weightedSum = _numOps.Zero;
-        T totalSupport = _numOps.Zero;
-
+        // Σ metric_i·support_i / Σ support_i, with support_i the column sum of class i.
+        var support = ColumnSums(ClassCount);
+        var metric = new T[ClassCount];
         for (int i = 0; i < ClassCount; i++)
         {
-            T support = _numOps.Zero;
-            for (int j = 0; j < Rows; j++)
-            {
-                support = _numOps.Add(support, this[j, i]);
-            }
-
-            T f1 = GetF1Score(i);
-            weightedSum = _numOps.Add(weightedSum, _numOps.Multiply(f1, support));
-            totalSupport = _numOps.Add(totalSupport, support);
+            metric[i] = GetF1Score(i);
         }
+
+        T weightedSum = ClassCount == 0 ? _numOps.Zero : AiDotNetEngine.Current.DotProduct(new Vector<T>(metric), new Vector<T>(support));
+        T totalSupport = SumOf(support);
 
         return _numOps.Equals(totalSupport, _numOps.Zero) ? _numOps.Zero : _numOps.Divide(weightedSum, totalSupport);
     }
@@ -834,40 +822,16 @@ public class ConfusionMatrix<T> : MatrixBase<T>
         //   tk = sum of column k (actual class k)
         //   MCC = (c * s - sum_k(pk * tk)) / sqrt((s^2 - sum_k(pk^2)) * (s^2 - sum_k(tk^2)))
 
-        T c = _numOps.Zero;          // trace (correct predictions)
-        T s = _numOps.Zero;          // total sum of all elements
-        T sumPkTk = _numOps.Zero;    // sum of pk * tk
-        T sumPk2 = _numOps.Zero;     // sum of pk^2
-        T sumTk2 = _numOps.Zero;     // sum of tk^2
+        // c = trace, s = total, pk = row sums, tk = column sums; the sums of products are engine dot products.
+        var engine = AiDotNetEngine.Current;
+        T c = SumOf(DiagonalValues());
+        T s = SumOf(RowSums(ClassCount, ClassCount));
+        var pk = new Vector<T>(RowSums(ClassCount));
+        var tk = new Vector<T>(ColumnSums(ClassCount));
+        T sumPkTk = ClassCount == 0 ? _numOps.Zero : engine.DotProduct(pk, tk);
+        T sumPk2 = ClassCount == 0 ? _numOps.Zero : engine.DotProduct(pk, pk);
+        T sumTk2 = ClassCount == 0 ? _numOps.Zero : engine.DotProduct(tk, tk);
 
-        // First pass: compute trace (c) and total sum (s)
-        for (int i = 0; i < ClassCount; i++)
-        {
-            c = _numOps.Add(c, this[i, i]);
-            for (int j = 0; j < ClassCount; j++)
-            {
-                s = _numOps.Add(s, this[i, j]);
-            }
-        }
-
-        // Second pass: compute pk, tk and aggregate sums
-        for (int k = 0; k < ClassCount; k++)
-        {
-            T pk = _numOps.Zero; // sum over row k (predicted as class k)
-            T tk = _numOps.Zero; // sum over column k (actual class k)
-
-            for (int j = 0; j < ClassCount; j++)
-            {
-                pk = _numOps.Add(pk, this[k, j]);
-                tk = _numOps.Add(tk, this[j, k]);
-            }
-
-            sumPkTk = _numOps.Add(sumPkTk, _numOps.Multiply(pk, tk));
-            sumPk2 = _numOps.Add(sumPk2, _numOps.Multiply(pk, pk));
-            sumTk2 = _numOps.Add(sumTk2, _numOps.Multiply(tk, tk));
-        }
-
-        // Numerator: c * s - sum(pk * tk)
         T numerator = _numOps.Subtract(
             _numOps.Multiply(c, s),
             sumPkTk);
@@ -916,44 +880,24 @@ public class ConfusionMatrix<T> : MatrixBase<T>
     public T GetCohenKappa()
     {
         // Calculate total predictions
-        T total = _numOps.Zero;
-        for (int i = 0; i < Rows; i++)
-        {
-            for (int j = 0; j < Columns; j++)
-            {
-                total = _numOps.Add(total, this[i, j]);
-            }
-        }
+        T total = Total();
 
         if (_numOps.Equals(total, _numOps.Zero))
         {
             return _numOps.Zero;
         }
 
-        // Observed agreement (accuracy)
-        T observedAgreement = GetAccuracy();
+        // Observed agreement (accuracy), reusing the total
+        T observedAgreement = AccuracyGiven(total);
 
         // Expected agreement by chance
+        // Σ_k rowSum_k·colSum_k / total, element-wise by the engine and then summed.
+        var engine = AiDotNetEngine.Current;
         T expectedAgreement = _numOps.Zero;
-        for (int k = 0; k < ClassCount; k++)
+        if (ClassCount > 0)
         {
-            // Row sum (predicted as class k)
-            T rowSum = _numOps.Zero;
-            for (int j = 0; j < Columns; j++)
-            {
-                rowSum = _numOps.Add(rowSum, this[k, j]);
-            }
-
-            // Column sum (actually class k)
-            T colSum = _numOps.Zero;
-            for (int i = 0; i < Rows; i++)
-            {
-                colSum = _numOps.Add(colSum, this[i, k]);
-            }
-
-            // Expected count for class k = (rowSum * colSum) / total
-            T expectedCount = _numOps.Divide(_numOps.Multiply(rowSum, colSum), total);
-            expectedAgreement = _numOps.Add(expectedAgreement, expectedCount);
+            var products = engine.Multiply(new Vector<T>(RowSums(ClassCount)), new Vector<T>(ColumnSums(ClassCount)));
+            expectedAgreement = engine.Sum(engine.Divide(products, total));
         }
 
         expectedAgreement = _numOps.Divide(expectedAgreement, total);
@@ -1020,31 +964,98 @@ public class ConfusionMatrix<T> : MatrixBase<T>
     /// </remarks>
     public T GetJaccardScore()
     {
-        T sum = _numOps.Zero;
-        int validClasses = 0;
-
+        // Per class tp / (tp + fp + fn), averaged over the classes whose denominator is non-zero.
+        var tp = new T[ClassCount];
+        var fp = new T[ClassCount];
+        var fn = new T[ClassCount];
         for (int i = 0; i < ClassCount; i++)
         {
-            T tp = GetTruePositives(i);
-            T fp = GetFalsePositives(i);
-            T fn = GetFalseNegatives(i);
+            tp[i] = GetTruePositives(i);
+            fp[i] = GetFalsePositives(i);
+            fn[i] = GetFalseNegatives(i);
+        }
 
-            T denominator = _numOps.Add(_numOps.Add(tp, fp), fn);
+        if (ClassCount == 0)
+        {
+            return _numOps.Zero;
+        }
 
-            if (!_numOps.Equals(denominator, _numOps.Zero))
+        var engine = AiDotNetEngine.Current;
+        var denominators = engine.Add(engine.Add(new Vector<T>(tp), new Vector<T>(fp)), new Vector<T>(fn)).AsSpan();
+        var keptTp = new List<T>();
+        var keptDenominators = new List<T>();
+        T zero = _numOps.Zero;
+        for (int i = 0; i < ClassCount; i++)
+        {
+            if (!EqualityComparer<T>.Default.Equals(denominators[i], zero))
             {
-                sum = _numOps.Add(sum, _numOps.Divide(tp, denominator));
-                validClasses++;
+                keptTp.Add(tp[i]);
+                keptDenominators.Add(denominators[i]);
             }
         }
 
+        int validClasses = keptTp.Count;
         if (validClasses == 0)
         {
             return _numOps.Zero;
         }
 
+        T sum = engine.Sum(engine.Divide(new Vector<T>(keptTp.ToArray()), new Vector<T>(keptDenominators.ToArray())));
         return _numOps.Divide(sum, _numOps.FromDouble(validClasses));
     }
+
+    // The cells in row-major order.
+    private ReadOnlySpan<T> CellValues() => AsSpan();
+
+    // The sum of every cell: per-row engine sums (row-sized scratch), then their sum.
+    private T Total() => SumOf(RowSums(Rows, Columns));
+
+    // The diagonal entries of the leading square block.
+    private T[] DiagonalValues()
+    {
+        var cells = CellValues();
+        int n = Math.Min(Rows, Columns);
+        var values = new T[n];
+        for (int i = 0; i < n; i++) values[i] = cells[i * Columns + i];
+        return values;
+    }
+
+    // Sum of each of the first `count` rows over all columns.
+    private T[] RowSums(int count) => RowSums(count, Columns);
+
+    // Sum of each of the first `count` rows over their first `width` columns, through one row-sized scratch buffer.
+    private T[] RowSums(int count, int width)
+    {
+        var cells = CellValues();
+        var sums = new T[count];
+        var row = new T[width];
+        for (int r = 0; r < count; r++)
+        {
+            cells.Slice(r * Columns, width).CopyTo(row);
+            sums[r] = SumOf(row);
+        }
+
+        return sums;
+    }
+
+    // Sum of each of the first `count` columns over all rows.
+    private T[] ColumnSums(int count)
+    {
+        var cells = CellValues();
+        var sums = new T[count];
+        var column = new T[Rows];
+        for (int c = 0; c < count; c++)
+        {
+            for (int r = 0; r < Rows; r++) column[r] = cells[r * Columns + c];
+            sums[c] = SumOf(column);
+        }
+
+        return sums;
+    }
+
+    // Engine sum of the values (zero when empty).
+    private static T SumOf(T[] values)
+        => values.Length == 0 ? _numOps.Zero : AiDotNetEngine.Current.Sum(new Vector<T>(values));
 
     /// <summary>
     /// Gets the Jaccard Score for a specific class.
