@@ -67,7 +67,7 @@ public class TabularBackboneReferenceIssue3046Tests
         var attend = block.GetType().GetMethod("ComputeAttention", Private) ?? throw new InvalidOperationException("ComputeAttention not found");
 
         var shape = new[] { 5, 8 };
-        var output = (Tensor<double>)(attend.Invoke(block, new object[] { Sine(shape, 0.6, 0.2), Sine(shape, 0.6, 0.9), Sine(shape, 0.6, 1.6), 5 })
+        var output = (Tensor<double>)(attend.Invoke(block, new object[] { Sine(shape, 0.6, 0.2), Sine(shape, 0.6, 0.9), Sine(shape, 0.6, 1.6), 1, 5 })
             ?? throw new InvalidOperationException("null output"));
 
         // torch: q, k, v [5, 8] split into 4 heads of 2, F.scaled_dot_product_attention, heads concatenated.
