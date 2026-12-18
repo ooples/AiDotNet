@@ -36,6 +36,7 @@ public abstract class PointTransformerV3EncoderOptions : SegmentationModelOption
         MaxGradNorm = other.MaxGradNorm;
         NumClasses = other.NumClasses;
         DropRate = other.DropRate;
+        IgnoreIndex = other.IgnoreIndex;
         InputChannels = other.InputChannels;
         GridSize = other.GridSize;
         Strides = (int[])other.Strides.Clone();
@@ -133,6 +134,7 @@ public abstract class PointTransformerV3EncoderOptions : SegmentationModelOption
     /// <param name="encoderOnly">Whether the decoder arrays are ignored.</param>
     protected void ValidateBackbone(bool encoderOnly)
     {
+        ValidateIgnoreIndex();
         if (InputChannels <= 0) throw new ArgumentException("InputChannels must be positive.");
         if (!(GridSize > 0) || double.IsInfinity(GridSize)) throw new ArgumentException("GridSize must be positive and finite.");
         if (Strides is null || EncoderDepths is null || EncoderChannels is null || EncoderNumHeads is null

@@ -26,25 +26,24 @@ namespace AiDotNet.ComputerVision.Segmentation.Mamba;
 /// - Long-range dependency modeling in medical images
 /// </para>
 /// <para>
-/// <b>Technical Details:</b>
-/// - Vision Mamba encoder blocks in U-Net architecture
-/// - Bidirectional SSM for capturing global context
-/// - Skip connections between encoder and decoder
-/// - Linear complexity for efficient medical image processing
+/// <b>Architecture:</b> ViM-UNet as torch_em builds it (<c>get_vimunet_model</c>): a Vision Mamba encoder (Vim-Tiny by
+/// default: width 192, 24 bidirectional Mamba layers, 16-pixel patches, a class token in the middle of the sequence, an
+/// absolute position table, RMSNorm) whose tokens (all but the sequence's first, as torch_em drops it) form a feature
+/// map on the patch grid, and torch_em's UNETR decoder without skip connections: a chain of four bilinear upsampling
+/// blocks (512, 256, 128, 64 channels, each with a 3x3 convolution, BatchNorm and ReLU), three decoder levels that
+/// upsample and concatenate the middle channels of those maps, a last upsampling, a head on the concatenation with the
+/// finest map, a 1x1 convolution and a sigmoid. The encoder's image is square: <c>max(H, W)</c> of the architecture
+/// rounded up to 16 pixels (1024, the reference's, when the architecture gives none); smaller inputs are padded with
+/// zeros at the bottom and right and the output cropped back, as torch_em's UNETR does.
+/// </para>
+/// <para>
+/// The output is the sigmoid probabilities, one channel per class, as the reference's. The default loss is torch_em's
+/// <see cref="ChannelwiseDiceLoss{T}"/> (Dice per channel, summed), the loss the reference trains with; pass another
+/// loss to the constructor to change it.
+/// <see cref="ViMUNetOptions.DropRate"/> is the encoder's stochastic-depth rate.
 /// </para>
 /// <para>
 /// <b>Reference:</b> Archit and Pape, "ViM-UNet: Vision Mamba for Biomedical Segmentation", arXiv 2024.
-/// </para>
-/// <para>
-/// <b>Implementation status:</b> this class does not build the architecture described above. This note describes its
-/// default native layers; layers supplied through <c>Architecture.Layers</c>, or an ONNX model, run in their place
-/// and are whatever the caller provides. The default layers are the library's shared convolutional segmentation
-/// baseline: strided convolution stages with normalization and
-/// ReLU, followed by a small convolutional head that predicts per-pixel class logits. Several segmentation
-/// classes use this same network, so it trains and predicts as a dense segmentation CNN but has none of this
-/// paper's specific components (such as transformer attention, mask queries, state-space blocks or prompt
-/// encoders), its receptive field is bounded by its convolutions, and the paper's published checkpoints do not
-/// load into it.
 /// </para>
 /// </remarks>
 /// <example>
@@ -57,7 +56,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Mamba;
 /// var model = new ViMUNet&lt;double&gt;(architecture);
 /// // Every tunable is now set through the options object; these are the defaults:
 /// var custom = new ViMUNet&lt;double&gt;(architecture,
-///     options: new ViMUNetOptions { NumClasses = 14, DropRate = 0 });
+///     options: new ViMUNetOptions { NumClasses = 14, DropRate = 0, ModelSize = VisionMambaModelSize.Tiny });
 ///
 /// // Or load a pre-trained ONNX model for medical image analysis
 /// var onnxModel = new ViMUNet&lt;double&gt;(architecture, "vimunet.onnx");
@@ -70,9 +69,11 @@ namespace AiDotNet.ComputerVision.Segmentation.Mamba;
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("ViM-UNet: Vision Mamba for Biomedical Segmentation", "https://arxiv.org/abs/2404.07705", Year = 2024, Authors = "Archit and Pape")]
-[PaperOptimizer(OptimizerKind.Adam, LearningRate = 1e-4, DecayRate = 0.1,
-                Schedule = LearningRateSchedulerType.ReduceOnPlateau,
-                Source = "Archit and Pape 2024: Adam with an initial learning rate of 1e-4 and reduction on plateau, over 100k iterations. The reduction factor is not stated, so the library default of 0.1 applies and is declared explicitly.")]
+[ArchitectureFromPaper("https://arxiv.org/abs/2401.09417",
+    "ViM-UNet's encoder is the Vision Mamba network (Archit and Pape 2024, section 2: torch_em's get_vim_encoder builds Vim with its middle class token and bidirectional v2 layers); only the UNETR decoder is new, so it runs on the Vision Mamba network.")]
+[PaperOptimizer(OptimizerKind.Adam, LearningRate = 1e-4, DecayRate = 0.9, StepSize = 10,
+                Schedule = LearningRateSchedulerType.ReduceOnPlateau, ScheduleStepMode = SchedulerStepMode.StepPerEpoch,
+                Source = "Archit and Pape 2024: Adam with an initial learning rate of 1e-4 and reduction on plateau, over 100k iterations. The plateau settings are the authors' training script (torch-em experiments/vision-mamba/vimunet/run_livecell.py at 4c1ab1d, the ViM-UNet release): ReduceLROnPlateau with factor 0.9 and patience 10.")]
 public partial class ViMUNet<T> : Common.SemanticSegmentationBase<T>
 {
     private readonly ViMUNetOptions _options;
@@ -81,16 +82,23 @@ public partial class ViMUNet<T> : Common.SemanticSegmentationBase<T>
     // Only ViMUNet's OWN configuration lives here. _height, _width, _channels, _numClasses,
     // _useNativeMode, _onnxModelPath, _onnxSession, _optimizer, _disposed and _encoderLayerEnd all
     // come from SemanticSegmentationBase -> SegmentationModelBase.
-    private readonly int[] _channelDims;
-    private readonly int _decoderDim;
-    private readonly int[] _depths;
-    private readonly double _dropRate;
+    private ViMUNetNetwork<T>? _network;
+
+    /// <summary>Draws stochastic-depth decisions during training.</summary>
+    private Random _trainingRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(43);
     #endregion
 
     #region Properties
     // SupportsTraining, NumClasses, InputHeight, InputWidth and IsOnnxMode are inherited from
     // SegmentationModelBase and say exactly the same thing.
     internal bool UseNativeMode => _useNativeMode;
+
+    /// <summary>The native network (none in ONNX mode).</summary>
+    internal ViMUNetNetwork<T> Network
+        => _network ?? throw new InvalidOperationException("The native network is not initialized (ONNX mode has none).");
+
+    // The encoder's square image: the larger side rounded up to the 16-pixel patch.
+    private int ImageSize => (Math.Max(_height, _width) + 15) / 16 * 16;
     #endregion
 
     #region Constructors
@@ -98,8 +106,8 @@ public partial class ViMUNet<T> : Common.SemanticSegmentationBase<T>
     /// Initializes ViMUNet in native (trainable) mode.
     /// </summary>
     /// <param name="architecture">Neural network architecture defining input dimensions.</param>
-    /// <param name="optimizer">Gradient-based optimizer (default: AdamW).</param>
-    /// <param name="lossFunction">Loss function (default: CrossEntropyWithLogitsLoss).</param>
+    /// <param name="optimizer">Gradient-based optimizer (default: the paper's Adam recipe).</param>
+    /// <param name="lossFunction">Loss function (default: <see cref="ChannelwiseDiceLoss{T}"/>, torch_em's per-channel Dice).</param>
     /// <param name="options">Optional model options.</param>
     /// <remarks>
     /// <para>
@@ -110,37 +118,24 @@ public partial class ViMUNet<T> : Common.SemanticSegmentationBase<T>
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null,
         ViMUNetOptions? options = null)
-        // The base resolves height/width/channels/numClasses/native-mode from the architecture and
-        // defaults the loss to CrossEntropyWithLogitsLoss - exactly what the deleted lines did by
-        // hand. `optimizer` is passed straight through INCLUDING null; the base's lazy
-        // CreateDefaultOptimizer() produces the same `new AdamWOptimizer<...>(this)` default, which
-        // could never be written as a base-constructor argument because `this` is unavailable there.
-        : base(architecture, optimizer, lossFunction, (options ??= new ViMUNetOptions()).NumClasses)
+        : base(architecture, optimizer, Common.IgnoreIndexMaskedLoss<T>.Apply(lossFunction, (options ??= new ViMUNetOptions()).IgnoreIndex, 2)
+            ?? new ChannelwiseDiceLoss<T>(spatialDimensions: 2, ignoreIndex: options.IgnoreIndex),
+            (options ??= new ViMUNetOptions()).NumClasses)
     {
+        options.Validate();
         _options = options; Options = _options;
         ApplyViMUNetInputFallback(architecture);
-        _dropRate = _options.DropRate;
-        _channelDims = [32, 64, 128, 256];
-        _depths = [2, 2, 2, 2];
-        _decoderDim = 256;
         InitializeLayers();
     }
 
     /// <summary>
-    /// Re-applies ViMUNet's 256x256 fallback for architectures that carry no input geometry.
+    /// Re-applies ViMUNet's 1024x1024 fallback (the reference encoder's image size) for architectures that carry no
+    /// input geometry.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// SegmentationModelBase falls back to 512x512 when the architecture supplies no input height
-    /// or width. ViMUNet's documented fallback is 256x256 (the biomedical patch size the paper
-    /// trains at), so it is restored here for that unset case only - when the architecture does
-    /// specify dimensions, the base's value already matches and nothing changes.
-    /// </para>
-    /// </remarks>
     private void ApplyViMUNetInputFallback(NeuralNetworkArchitecture<T> architecture)
     {
-        if (architecture.InputHeight <= 0) _height = 256;
-        if (architecture.InputWidth <= 0) _width = 256;
+        if (architecture.InputHeight <= 0) _height = 1024;
+        if (architecture.InputWidth <= 0) _width = 1024;
     }
 
     /// <summary>
@@ -160,40 +155,74 @@ public partial class ViMUNet<T> : Common.SemanticSegmentationBase<T>
     public ViMUNet(NeuralNetworkArchitecture<T> architecture,
         string onnxModelPath,
         ViMUNetOptions? options = null)
-        // The base's ONNX constructor already validates the path, sets ONNX mode, resolves the input
-        // geometry and opens the InferenceSession - the same lines this used to repeat.
-        : base(architecture, onnxModelPath, (options ??= new ViMUNetOptions()).NumClasses)
+        : base(architecture, onnxModelPath, ValidatedClasses(options ??= new ViMUNetOptions()))
     {
         _options = options; Options = _options;
         ApplyViMUNetInputFallback(architecture);
-        _dropRate = _options.DropRate;
-        _channelDims = [32, 64, 128, 256];
-        _depths = [2, 2, 2, 2];
-        _decoderDim = 256;
         InitializeLayers();
+    }
+
+    // Validates the options while the base initializer runs, so invalid options fail before the ONNX session opens.
+    private static int ValidatedClasses(ViMUNetOptions options)
+    {
+        options.Validate();
+        return options.NumClasses;
     }
     #endregion
 
-    #region Public Methods
-    // PredictCore is inherited from SegmentationModelBase and dispatches to Forward / PredictOnnx
-    // exactly as the deleted override did.
-
-    #endregion
-
     #region Private Methods
+    /// <summary>Loads torch_em's ViM-UNet state dict (<c>encoder.*</c>, the decoder's modules).</summary>
+    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source) => Network.LoadTorchWeights(source);
+
     /// <inheritdoc />
+    /// <remarks>The sigmoid probabilities <c>[B, classes, H, W]</c> (or <c>[classes, H, W]</c>) at the image's size.</remarks>
     protected override Tensor<T> Forward(Tensor<T> input)
     {
         bool hasBatch = input.Rank == 4;
         if (!hasBatch) input = AddBatchDimension(input);
-
-        var features = input;
-        for (int i = 0; i < Layers.Count; i++)
-            features = Layers[i].Forward(features);
-
-        if (!hasBatch) features = RemoveBatchDimension(features);
-        return features;
+        var output = Network.Forward(input, IsTrainingMode, _trainingRandom);
+        return hasBatch ? output : RemoveBatchDimension(output);
     }
+
+    /// <summary>The native output has the input's resolution already; an ONNX export's logits are resampled as before.</summary>
+    private protected override bool ResamplesToInputResolution => !_useNativeMode;
+
+    /// <inheritdoc/>
+    /// <remarks>With the default per-channel Dice loss, a class-index mask <c>[B, H, W]</c> (or <c>[B, 1, H, W]</c>)
+    /// becomes per-class channel masks; each index must name a class. With an ignored label (the loss's ignore index,
+    /// from <see cref="AiDotNet.Models.Options.SegmentationModelOptions.IgnoreIndex"/> by default) the checked labels go to the loss as they are,
+    /// which one-hots them and masks the ignored pixels out. Channel masks and other losses' targets pass unchanged.</remarks>
+    protected override (Tensor<T> Input, Tensor<T>? Target) PrepareTrainingPair(Tensor<T> input, Tensor<T>? target, long draw)
+    {
+        var (preparedInput, preparedTarget) = base.PrepareTrainingPair(input, target, draw);
+        if (preparedTarget is null || !_useNativeMode || LossFunction is not ChannelwiseDiceLoss<T> dice || preparedInput.Rank != 4)
+            return (preparedInput, preparedTarget);
+        if (preparedTarget.Rank == 2 && preparedInput.Shape[0] == 1)
+            preparedTarget = Engine.Reshape(preparedTarget, new[] { 1, preparedTarget.Shape[0], preparedTarget.Shape[1] });
+        if (dice.IgnoreIndex is int ignored && _numClasses >= 2 && Common.SegmentationTargets.IsClassLabels(preparedTarget, 2, _numClasses))
+        {
+            Common.SegmentationTargets.ValidateClassLabels(preparedTarget, _numClasses, nameof(target), ignored);
+            return (preparedInput, preparedTarget);
+        }
+        return (preparedInput, Common.SegmentationTargets.ChannelTarget(Engine, preparedTarget, 2, _numClasses, nameof(target)));
+    }
+
+    /// <summary>Per-class probabilities: the native network ends in a sigmoid per channel (torch_em's ViM-UNet), so they
+    /// are its output as it is; an ONNX export's logits are normalized by the base.</summary>
+    public override Tensor<T> GetProbabilityMap(Tensor<T> image)
+        => _useNativeMode ? Segment(image) : base.GetProbabilityMap(image);
+
+    /// <inheritdoc/>
+    public override Tensor<T> ForwardForTraining(Tensor<T> input) => Forward(input);
+
+    /// <inheritdoc />
+    /// <remarks>Every layer is sized at construction and <see cref="NeuralNetworkBase{T}.Layers"/> is not a chain.</remarks>
+    protected override void ResolveLazyLayerShapes()
+    {
+    }
+
+    /// <inheritdoc />
+    public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input) => ObservedLayerActivations(input);
 
     /// <inheritdoc />
     protected override Tensor<T> PredictOnnx(Tensor<T> input)
@@ -214,30 +243,35 @@ public partial class ViMUNet<T> : Common.SemanticSegmentationBase<T>
 
     #region Abstract Implementation
     /// <summary>
-    /// Initializes the encoder and decoder layers.
+    /// Builds the encoder and decoder (Vim-Tiny or Vim-Small, the torch_em UNETR decoder).
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> In native mode, builds the neural network layers.
-    /// In ONNX mode, no layers are created.
-    /// </para>
-    /// </remarks>
     protected override void InitializeLayers()
     {
+        // The base constructor calls this before the options exist; the constructors call it again.
+        if (_options is null || _network is not null) return;
         if (!_useNativeMode) { ClearLayers(); return; }
-        if (Architecture.Layers != null && Architecture.Layers.Count > 0)
+        if (Architecture.Layers is { Count: > 0 })
+            throw new NotSupportedException("ViMUNet builds the paper's network; custom layers are not supported.");
+        var encoder = new VimConfiguration
         {
-            Layers.AddRange(Architecture.Layers);
-            _encoderLayerEnd = _options.EncoderLayerCount ?? Architecture.Layers.Count / 2;
-        }
-        else
-        {
-            var encoderLayers = LayerHelper<T>.CreateViMUNetEncoderLayers(_channels, _height, _width, _channelDims, _depths, _dropRate).ToList();
-            _encoderLayerEnd = encoderLayers.Count; Layers.AddRange(encoderLayers);
-            int fH = _height / 32, fW = _width / 32;
-            var decoderLayers = LayerHelper<T>.CreateViMUNetDecoderLayers(_channelDims[^1], _decoderDim, _numClasses, fH, fW);
-            Layers.AddRange(decoderLayers);
-        }
+            ImageHeight = ImageSize,
+            ImageWidth = ImageSize,
+            Channels = _channels,
+            PatchSize = 16,
+            Stride = 16,
+            Dim = _options.ModelSize == VisionMambaModelSize.Small ? 384 : 192,
+            Depth = 24,
+            StateDim = 16,
+            DropPathRate = _options.DropRate,
+            ClassToken = true,
+        };
+        var layers = new List<LayerBase<T>>();
+        _network = new ViMUNetNetwork<T>(Engine, layers, encoder, _numClasses);
+        int seed = _options.Seed ?? 42;
+        _network.Encoder.InitializeLikeReference(Tensors.Helpers.RandomHelper.CreateSeededRandom(seed));
+        _trainingRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(seed + 1);
+        Layers.AddRange(layers);
+        _encoderLayerEnd = _network.Encoder.OwnedLayers.Count;
     }
 
     // UpdateParameters folded one enumeration the base already folds. Removed under AIDN082.
@@ -252,7 +286,7 @@ public partial class ViMUNet<T> : Common.SemanticSegmentationBase<T>
     /// </remarks>
     public override ModelMetadata<T> GetModelMetadata() => new()
     {
-        AdditionalInfo = new Dictionary<string, object> { { "ModelName", "ViMUNet" }, { "InputHeight", _height }, { "InputWidth", _width }, { "NumClasses", _numClasses }, { "UseNativeMode", _useNativeMode }, { "NumLayers", Layers.Count } },
+        AdditionalInfo = new Dictionary<string, object> { { "ModelName", "ViMUNet" }, { "InputHeight", _height }, { "InputWidth", _width }, { "NumClasses", _numClasses }, { "ModelSize", _options.ModelSize.ToString() }, { "UseNativeMode", _useNativeMode }, { "NumLayers", Layers.Count } },
         ModelDataProvider = () => SerializeForMetadata()
     };
 
@@ -263,9 +297,7 @@ public partial class ViMUNet<T> : Common.SemanticSegmentationBase<T>
     #region ISemanticSegmentation Implementation
 
     // NumClasses, InputHeight, InputWidth, IsOnnxMode and Segment come from SegmentationModelBase.
-    // GetClassMap and GetProbabilityMap come from SemanticSegmentationBase, which computes
-    // ArgmaxAlongClassDim / SoftmaxAlongClassDim over Segment(image) - i.e. over Predict(image),
-    // the identical computation these explicit implementations performed.
+    // GetClassMap and GetProbabilityMap come from SemanticSegmentationBase over Segment(image).
 
     #endregion
 }

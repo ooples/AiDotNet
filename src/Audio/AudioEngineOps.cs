@@ -1,4 +1,9 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 
 namespace AiDotNet.Audio;
@@ -9,6 +14,16 @@ namespace AiDotNet.Audio;
 /// </summary>
 internal static class AudioEngineOps
 {
+    private static bool IsDirectCpu<T>(IEngine engine)
+        => engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null;
+
+    private static bool IsDirectCpuNoGrad(IEngine engine)
+        => engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive;
+
+    private static bool IsDirectTensor<T>(Tensor<T> tensor)
+        => tensor is not SparseTensor<T> && tensor.IsContiguous && !tensor.HasPendingGpuData;
     /// <summary>True for the element types that can hold NaN and infinities.</summary>
     internal static bool IsFloating<T>()
         => typeof(T) == typeof(double) || typeof(T) == typeof(float) || typeof(T) == typeof(Half);
@@ -89,10 +104,41 @@ internal static class AudioEngineOps
     /// </summary>
     internal static int FirstArgMaxSequential<T>(IEngine engine, Tensor<T> values)
     {
-        if (values.Length == 0) throw new ArgumentException("Cannot take the maximum of an empty tensor.", nameof(values));
+        int n = values.Length;
+        if (n == 0) throw new ArgumentException("Cannot take the maximum of an empty tensor.", nameof(values));
+        if (IsDirectCpu<T>(engine) && IsDirectTensor(values)
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(values.AsSpan()));
+                double bestVal = src;
+                if (double.IsNaN(bestVal)) return 0;
+                int bestIdx = 0;
+                for (int i = 1; i < n; i++)
+                {
+                    double x = Unsafe.Add(ref src, i);
+                    if (x > bestVal) { bestVal = x; bestIdx = i; }
+                }
+                return bestIdx;
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(values.AsSpan()));
+                float bestVal = src;
+                if (float.IsNaN(bestVal)) return 0;
+                int bestIdx = 0;
+                for (int i = 1; i < n; i++)
+                {
+                    float x = Unsafe.Add(ref src, i);
+                    if (x > bestVal) { bestVal = x; bestIdx = i; }
+                }
+                return bestIdx;
+            }
+        }
+
         var numOps = MathHelper.GetNumericOperations<T>();
         var v = Flatten(engine, values);
-        int n = v.Length;
         T first = v[0];
         if (numOps.IsNaN(first)) return 0;
         var isNan = engine.TensorIsNan(v);
@@ -114,6 +160,35 @@ internal static class AudioEngineOps
     {
         int n = audio.Length;
         if (n < 2) return 0;
+        if (IsDirectCpu<T>(engine) && IsDirectTensor(audio)
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int count = 0;
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(audio.AsSpan()));
+                double prev = src;
+                for (int i = 1; i < n; i++)
+                {
+                    double cur = Unsafe.Add(ref src, i);
+                    if ((prev >= 0.0 && cur < 0.0) || (prev < 0.0 && cur >= 0.0)) count++;
+                    prev = cur;
+                }
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(audio.AsSpan()));
+                float prev = src;
+                for (int i = 1; i < n; i++)
+                {
+                    float cur = Unsafe.Add(ref src, i);
+                    if ((prev >= 0.0f && cur < 0.0f) || (prev < 0.0f && cur >= 0.0f)) count++;
+                    prev = cur;
+                }
+            }
+            return count;
+        }
+
         var numOps = MathHelper.GetNumericOperations<T>();
         var flat = Flatten(engine, audio);
         var nonNegative = engine.TensorGreaterEqual(flat, Tensor<T>.CreateDefault(new[] { n }, numOps.Zero));
@@ -134,6 +209,35 @@ internal static class AudioEngineOps
     {
         int n = audio.Length;
         if (n < 2) return 0;
+        if (IsDirectCpu<T>(engine) && IsDirectTensor(audio)
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int count = 0;
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(audio.AsSpan()));
+                double prev = src;
+                for (int i = 1; i < n; i++)
+                {
+                    double cur = Unsafe.Add(ref src, i);
+                    if ((prev > 0.0 && cur < 0.0) || (prev < 0.0 && cur > 0.0)) count++;
+                    prev = cur;
+                }
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(audio.AsSpan()));
+                float prev = src;
+                for (int i = 1; i < n; i++)
+                {
+                    float cur = Unsafe.Add(ref src, i);
+                    if ((prev > 0.0f && cur < 0.0f) || (prev < 0.0f && cur > 0.0f)) count++;
+                    prev = cur;
+                }
+            }
+            return count;
+        }
+
         var numOps = MathHelper.GetNumericOperations<T>();
         var flat = Flatten(engine, audio);
         var positive = engine.TensorGreaterThan(flat, numOps.Zero);
@@ -147,7 +251,38 @@ internal static class AudioEngineOps
     }
 
     /// <summary>Sum of squared samples.</summary>
-    internal static T SumOfSquares<T>(IEngine engine, Tensor<T> x) => engine.TensorSum(engine.TensorSquare(x));
+    internal static T SumOfSquares<T>(IEngine engine, Tensor<T> x)
+    {
+        if (IsDirectCpu<T>(engine) && IsDirectTensor(x)
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int n = x.Length;
+            if (typeof(T) == typeof(double))
+            {
+                double sum = 0.0;
+                if (n > 0)
+                {
+                    ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x.AsSpan()));
+                    for (int i = 0; i < n; i++) { double v = Unsafe.Add(ref src, i); sum += v * v; }
+                }
+                return Unsafe.As<double, T>(ref sum);
+            }
+            else
+            {
+                // Each square is rounded to float, but the running sum is double: a float accumulator
+                // drifts by over 1% across a million samples.
+                double acc = 0.0;
+                if (n > 0)
+                {
+                    ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x.AsSpan()));
+                    for (int i = 0; i < n; i++) { float v = Unsafe.Add(ref src, i); acc += v * v; }
+                }
+                float sum = (float)acc;
+                return Unsafe.As<float, T>(ref sum);
+            }
+        }
+        return engine.TensorSum(engine.TensorSquare(x));
+    }
 
     /// <summary>
     /// For a [frames, bins] spectrogram: <c>(sum_f f * sum_t mag[t, f], sum of all magnitudes)</c>.
@@ -166,6 +301,35 @@ internal static class AudioEngineOps
     internal static double SpectralCentroidBins<T>(IEngine engine, Tensor<T> spec)
     {
         if (spec.Shape[0] == 0 || spec.Shape[1] == 0) return 0;
+        if (IsDirectCpu<T>(engine) && IsDirectTensor(spec) && spec.Rank == 2
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int frames = spec.Shape[0], bins = spec.Shape[1];
+            double weightedSum = 0.0, totalSum = 0.0;
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(spec.AsSpan()));
+                for (int b = 0; b < bins; b++)
+                {
+                    double col = 0.0;
+                    for (int f = 0; f < frames; f++) col += Unsafe.Add(ref src, f * bins + b);
+                    weightedSum += b * col;
+                    totalSum += col;
+                }
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(spec.AsSpan()));
+                for (int b = 0; b < bins; b++)
+                {
+                    double col = 0.0;
+                    for (int f = 0; f < frames; f++) col += Unsafe.Add(ref src, f * bins + b);
+                    weightedSum += b * col;
+                    totalSum += col;
+                }
+            }
+            return totalSum > 0 ? weightedSum / totalSum : 0;
+        }
         var (weighted, total) = BinMoment(engine, spec.Cast<double>());
         return total > 0 ? weighted / total : 0;
     }
@@ -178,6 +342,36 @@ internal static class AudioEngineOps
     {
         int count = spec.Shape[0] * spec.Shape[1];
         if (count == 0) return 0;
+        if (IsDirectCpu<T>(engine) && IsDirectTensor(spec) && spec.Rank == 2
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            double logS = 0.0, s = 0.0;
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(spec.AsSpan()));
+                for (int i = 0; i < count; i++)
+                {
+                    double v = Unsafe.Add(ref src, i);
+                    double m = v < 1e-10 ? 1e-10 : v;
+                    logS += Math.Log(m);
+                    s += m;
+                }
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(spec.AsSpan()));
+                for (int i = 0; i < count; i++)
+                {
+                    double v = Unsafe.Add(ref src, i);
+                    double m = v < 1e-10 ? 1e-10 : v;
+                    logS += Math.Log(m);
+                    s += m;
+                }
+            }
+            double gm = Math.Exp(logS / count);
+            double am = s / count;
+            return am > 0 ? gm / am : 0;
+        }
         var mag = engine.TensorMax(spec.Cast<double>(), 1e-10);
         double logSum = engine.TensorSum(engine.TensorLog(mag));
         double sum = engine.TensorSum(mag);
@@ -191,6 +385,72 @@ internal static class AudioEngineOps
     /// </summary>
     internal static (Tensor<T> Mean, Tensor<T> Std) ColumnMeanStd<T>(IEngine engine, Tensor<T> x)
     {
+        if (IsDirectCpu<T>(engine) && IsDirectTensor(x) && x.Rank == 2 && x.Shape[0] > 0 && x.Shape[1] > 0
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int rows = x.Shape[0], cols = x.Shape[1];
+            var meanT = new Tensor<T>(new[] { cols });
+            var stdT = new Tensor<T>(new[] { cols });
+            double invRows = 1.0 / rows;
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x.AsSpan()));
+                ref double pm = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(meanT.AsWritableSpan()));
+                ref double ps = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(stdT.AsWritableSpan()));
+                for (int r = 0; r < rows; r++)
+                {
+                    int off = r * cols;
+                    for (int c = 0; c < cols; c++) Unsafe.Add(ref pm, c) += Unsafe.Add(ref src, off + c);
+                }
+                for (int c = 0; c < cols; c++) Unsafe.Add(ref pm, c) *= invRows;
+                for (int r = 0; r < rows; r++)
+                {
+                    int off = r * cols;
+                    for (int c = 0; c < cols; c++)
+                    {
+                        double d = Unsafe.Add(ref src, off + c) - Unsafe.Add(ref pm, c);
+                        Unsafe.Add(ref ps, c) += d * d;
+                    }
+                }
+                for (int c = 0; c < cols; c++) Unsafe.Add(ref ps, c) = Math.Sqrt(Unsafe.Add(ref ps, c) * invRows);
+            }
+            else
+            {
+                double[] tmp = ArrayPool<double>.Shared.Rent(cols * 2);
+                try
+                {
+                    Array.Clear(tmp, 0, cols * 2);
+                    ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x.AsSpan()));
+                    for (int r = 0; r < rows; r++)
+                    {
+                        int off = r * cols;
+                        for (int c = 0; c < cols; c++) tmp[c] += Unsafe.Add(ref src, off + c);
+                    }
+                    for (int c = 0; c < cols; c++) tmp[c] *= invRows;
+                    for (int r = 0; r < rows; r++)
+                    {
+                        int off = r * cols;
+                        for (int c = 0; c < cols; c++)
+                        {
+                            double d = Unsafe.Add(ref src, off + c) - tmp[c];
+                            tmp[cols + c] += d * d;
+                        }
+                    }
+                    ref float pm = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(meanT.AsWritableSpan()));
+                    ref float ps = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(stdT.AsWritableSpan()));
+                    for (int c = 0; c < cols; c++)
+                    {
+                        Unsafe.Add(ref pm, c) = (float)tmp[c];
+                        Unsafe.Add(ref ps, c) = (float)Math.Sqrt(tmp[cols + c] * invRows);
+                    }
+                }
+                finally
+                {
+                    ArrayPool<double>.Shared.Return(tmp);
+                }
+            }
+            return (meanT, stdT);
+        }
         var wide = x.Cast<double>();
         var mean = engine.ReduceMean(wide, new[] { 0 }, keepDims: true);
         var deviation = engine.TensorSubtract(wide, engine.TensorBroadcastTo(mean, x.Shape.ToArray()));
@@ -205,6 +465,34 @@ internal static class AudioEngineOps
     internal static Tensor<T> ColumnAbsDiffSum<T>(IEngine engine, Tensor<T> x)
     {
         int rows = x.Shape[0], cols = x.Shape[1];
+        if (IsDirectCpu<T>(engine) && IsDirectTensor(x) && x.Rank == 2 && rows >= 2 && cols > 0
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            var result = new Tensor<T>(new[] { cols });
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x.AsSpan()));
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int r = 1; r < rows; r++)
+                {
+                    int cur = r * cols, prevOff = cur - cols;
+                    for (int c = 0; c < cols; c++)
+                        Unsafe.Add(ref dst, c) += Math.Abs(Unsafe.Add(ref src, cur + c) - Unsafe.Add(ref src, prevOff + c));
+                }
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x.AsSpan()));
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int r = 1; r < rows; r++)
+                {
+                    int cur = r * cols, prevOff = cur - cols;
+                    for (int c = 0; c < cols; c++)
+                        Unsafe.Add(ref dst, c) += Math.Abs(Unsafe.Add(ref src, cur + c) - Unsafe.Add(ref src, prevOff + c));
+                }
+            }
+            return result;
+        }
         var next = engine.TensorSlice(x, new[] { 1, 0 }, new[] { rows - 1, cols });
         var prev = engine.TensorSlice(x, new[] { 0, 0 }, new[] { rows - 1, cols });
         return engine.ReduceSum(engine.TensorAbs(engine.TensorSubtract(next, prev)), new[] { 0 }, keepDims: false);
@@ -311,6 +599,51 @@ internal static class AudioEngineOps
     /// </summary>
     internal static Tensor<T> OverlapAdd<T>(IEngine engine, IReadOnlyList<Tensor<T>> frames, IReadOnlyList<int> starts, int length)
     {
+        if (IsDirectCpu<T>(engine) && length >= 0 && frames.Count == starts.Count
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            bool ok = true;
+            for (int f = 0; f < frames.Count; f++)
+            {
+                if (!IsDirectTensor(frames[f]) || starts[f] < 0)
+                {
+                    ok = false;
+                    break;
+                }
+            }
+            if (ok)
+            {
+                var result = new Tensor<T>(new[] { length });
+                if (length == 0 || frames.Count == 0) return result;
+                if (typeof(T) == typeof(double))
+                {
+                    ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    for (int f = 0; f < frames.Count; f++)
+                    {
+                        var frame = frames[f];
+                        int keep = Math.Min(frame.Length, length - starts[f]);
+                        if (keep <= 0) continue;
+                        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(frame.AsSpan()));
+                        int off = starts[f];
+                        for (int i = 0; i < keep; i++) Unsafe.Add(ref dst, off + i) += Unsafe.Add(ref src, i);
+                    }
+                }
+                else
+                {
+                    ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    for (int f = 0; f < frames.Count; f++)
+                    {
+                        var frame = frames[f];
+                        int keep = Math.Min(frame.Length, length - starts[f]);
+                        if (keep <= 0) continue;
+                        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(frame.AsSpan()));
+                        int off = starts[f];
+                        for (int i = 0; i < keep; i++) Unsafe.Add(ref dst, off + i) += Unsafe.Add(ref src, i);
+                    }
+                }
+                return result;
+            }
+        }
         var values = new List<Tensor<T>>(frames.Count);
         var positions = new List<Tensor<int>>(frames.Count);
         for (int f = 0; f < frames.Count; f++)
@@ -333,6 +666,22 @@ internal static class AudioEngineOps
         if (size == 1) return Tensor<T>.CreateDefault(new[] { 1 }, MathHelper.GetNumericOperations<T>().One);
         if (size < 0) throw new ArgumentOutOfRangeException(nameof(size), "Window size must be non-negative.");
         if (size == 0) return new Tensor<T>(new[] { 0 });
+        if (IsDirectCpu<T>(engine) && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            var result = new Tensor<T>(new[] { size });
+            double factor = 2.0 * Math.PI / (size - 1);
+            if (typeof(T) == typeof(double))
+            {
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int i = 0; i < size; i++) Unsafe.Add(ref dst, i) = 0.5 * (1.0 - Math.Cos(factor * i));
+            }
+            else
+            {
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int i = 0; i < size; i++) Unsafe.Add(ref dst, i) = (float)(0.5 * (1.0 - Math.Cos(factor * i)));
+            }
+            return result;
+        }
         return engine.TensorHannWindow<double>(size, periodic: false).Cast<T>();
     }
 
@@ -417,8 +766,47 @@ internal static class AudioEngineOps
     /// </summary>
     internal static T[] L2NormalizedData<T>(IEngine engine, Tensor<T> embedding)
     {
+        int n = embedding.Length;
+        if (n == 0) return new T[0];
+        if (IsDirectCpuNoGrad(engine) && IsDirectTensor(embedding)
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            var result = new T[n];
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(embedding.AsSpan()));
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsSpan()));
+                double sq = 0.0;
+                for (int i = 0; i < n; i++) { double v = Unsafe.Add(ref src, i); sq += v * v; }
+                double l2Norm = Math.Sqrt(sq);
+                if (l2Norm > 0.0)
+                {
+                    for (int i = 0; i < n; i++) Unsafe.Add(ref dst, i) = Unsafe.Add(ref src, i) / l2Norm;
+                }
+                else
+                {
+                    embedding.AsSpan().CopyTo(result.AsSpan());
+                }
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(embedding.AsSpan()));
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsSpan()));
+                double sq = 0.0;
+                for (int i = 0; i < n; i++) { double v = Unsafe.Add(ref src, i); sq += v * v; }
+                double l2Norm = Math.Sqrt(sq);
+                if (l2Norm > 0.0)
+                {
+                    for (int i = 0; i < n; i++) Unsafe.Add(ref dst, i) = (float)(Unsafe.Add(ref src, i) / l2Norm);
+                }
+                else
+                {
+                    embedding.AsSpan().CopyTo(result.AsSpan());
+                }
+            }
+            return result;
+        }
         using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        if (embedding.Length == 0) return new T[0];
         var wide = embedding.Cast<double>();
         double norm = Math.Sqrt(engine.TensorSum(engine.TensorSquare(wide)));
         return norm > 0
@@ -444,6 +832,109 @@ internal static class AudioEngineOps
         int starts = refFrames - Math.Min(queryFrames, minMatchLength) + 1;
         if (queryFrames <= 0 || refFrames <= 0 || starts <= 0) return new double[0];
         if (embDim <= 0) return new double[starts];
+
+        if (IsDirectCpu<T>(engine) && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            var scores = new double[starts];
+            double[] qNorms = ArrayPool<double>.Shared.Rent(queryFrames);
+            double[] rNorms = ArrayPool<double>.Shared.Rent(refFrames);
+            float[]? qNormsF = null;
+            float[]? rNormsF = null;
+            try
+            {
+                if (typeof(T) == typeof(double))
+                {
+                    ref double pq = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(query.AsSpan()));
+                    ref double pr = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(reference.AsSpan()));
+                    for (int f = 0; f < queryFrames; f++)
+                    {
+                        int off = f * embDim;
+                        double s = 0.0;
+                        for (int d = 0; d < embDim; d++) { double v = Unsafe.Add(ref pq, off + d); s += v * v; }
+                        qNorms[f] = s;
+                    }
+                    for (int f = 0; f < refFrames; f++)
+                    {
+                        int off = f * embDim;
+                        double s = 0.0;
+                        for (int d = 0; d < embDim; d++) { double v = Unsafe.Add(ref pr, off + d); s += v * v; }
+                        rNorms[f] = s;
+                    }
+                    for (int st = 0; st < starts; st++)
+                    {
+                        int overlap = Math.Min(queryFrames, refFrames - st);
+                        double sim = 0.0, nq = 0.0, nr = 0.0;
+                        for (int f = 0; f < overlap; f++)
+                        {
+                            int qo = f * embDim;
+                            int ro = (st + f) * embDim;
+                            for (int d = 0; d < embDim; d++)
+                                sim += Unsafe.Add(ref pq, qo + d) * Unsafe.Add(ref pr, ro + d);
+                            nq += qNorms[f];
+                            nr += rNorms[st + f];
+                        }
+                        double denom = Math.Sqrt(nq) * Math.Sqrt(nr);
+                        scores[st] = denom > 1e-8 ? sim / denom : 0.0;
+                    }
+                }
+                else
+                {
+                    // The score is formed in double, but the 1e-8 cutoff is decided on the float
+                    // denominator the engine path forms (float squares, sums, square roots and product),
+                    // so both paths accept and reject the same near-zero denominators.
+                    ref float pq = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(query.AsSpan()));
+                    ref float pr = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(reference.AsSpan()));
+                    qNormsF = ArrayPool<float>.Shared.Rent(queryFrames);
+                    rNormsF = ArrayPool<float>.Shared.Rent(refFrames);
+                    for (int f = 0; f < queryFrames; f++)
+                    {
+                        int off = f * embDim;
+                        double s = 0.0;
+                        float sf = 0.0f;
+                        for (int d = 0; d < embDim; d++) { float v = Unsafe.Add(ref pq, off + d); s += (double)v * v; sf += v * v; }
+                        qNorms[f] = s;
+                        qNormsF[f] = sf;
+                    }
+                    for (int f = 0; f < refFrames; f++)
+                    {
+                        int off = f * embDim;
+                        double s = 0.0;
+                        float sf = 0.0f;
+                        for (int d = 0; d < embDim; d++) { float v = Unsafe.Add(ref pr, off + d); s += (double)v * v; sf += v * v; }
+                        rNorms[f] = s;
+                        rNormsF[f] = sf;
+                    }
+                    for (int st = 0; st < starts; st++)
+                    {
+                        int overlap = Math.Min(queryFrames, refFrames - st);
+                        double sim = 0.0, nq = 0.0, nr = 0.0;
+                        float nqF = 0.0f, nrF = 0.0f;
+                        for (int f = 0; f < overlap; f++)
+                        {
+                            int qo = f * embDim;
+                            int ro = (st + f) * embDim;
+                            for (int d = 0; d < embDim; d++)
+                                sim += (double)Unsafe.Add(ref pq, qo + d) * Unsafe.Add(ref pr, ro + d);
+                            nq += qNorms[f];
+                            nr += rNorms[st + f];
+                            nqF += qNormsF[f];
+                            nrF += rNormsF[st + f];
+                        }
+                        float denomF = (float)Math.Sqrt(nqF) * (float)Math.Sqrt(nrF);
+                        double denom = Math.Sqrt(nq) * Math.Sqrt(nr);
+                        scores[st] = denomF > 1e-8f && denom > 0.0 ? sim / denom : 0.0;
+                    }
+                }
+                return scores;
+            }
+            finally
+            {
+                ArrayPool<double>.Shared.Return(qNorms);
+                ArrayPool<double>.Shared.Return(rNorms);
+                if (qNormsF is not null) ArrayPool<float>.Shared.Return(qNormsF);
+                if (rNormsF is not null) ArrayPool<float>.Shared.Return(rNormsF);
+            }
+        }
 
         // Only the aligned pairs (start, f) -> reference frame start + f are needed, so the frame
         // products are gathered per block of starts instead of forming the full Gram matrix; each
@@ -578,6 +1069,71 @@ internal static class AudioEngineOps
     internal static Tensor<T> Standardize<T>(IEngine engine, Tensor<T> x, double floor)
     {
         if (x.Length == 0) return new Tensor<T>(x.Shape.ToArray());
+        if (IsDirectCpu<T>(engine) && IsDirectTensor(x)
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int len = x.Length;
+            var outT = new Tensor<T>(x.Shape.ToArray());
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x.AsSpan()));
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outT.AsWritableSpan()));
+                double maxAbs = 0.0;
+                for (int i = 0; i < len; i++)
+                {
+                    double a = Math.Abs(Unsafe.Add(ref src, i));
+                    if (a > maxAbs || double.IsNaN(a)) maxAbs = a;
+                }
+                double s = maxAbs == 0.0 ? 1.0 : maxAbs;
+                double sum = 0.0;
+                for (int i = 0; i < len; i++) sum += Unsafe.Add(ref src, i) / s;
+                double meanU = sum / len;
+                double varSum = 0.0;
+                for (int i = 0; i < len; i++)
+                {
+                    double dev = Unsafe.Add(ref src, i) / s - meanU;
+                    varSum += dev * dev;
+                }
+                double stdU = Math.Sqrt(varSum / len);
+                bool below = s * stdU < floor;
+                double invDiv = below ? s / floor : 1.0 / stdU;
+                for (int i = 0; i < len; i++)
+                {
+                    double dev = Unsafe.Add(ref src, i) / s - meanU;
+                    Unsafe.Add(ref dst, i) = dev == 0.0 ? 0.0 : (below ? dev * invDiv : dev / stdU);
+                }
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x.AsSpan()));
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outT.AsWritableSpan()));
+                double maxAbs = 0.0;
+                for (int i = 0; i < len; i++)
+                {
+                    double a = Math.Abs((double)Unsafe.Add(ref src, i));
+                    if (a > maxAbs || double.IsNaN(a)) maxAbs = a;
+                }
+                double s = maxAbs == 0.0 ? 1.0 : maxAbs;
+                double sum = 0.0;
+                for (int i = 0; i < len; i++) sum += Unsafe.Add(ref src, i) / s;
+                double meanU = sum / len;
+                double varSum = 0.0;
+                for (int i = 0; i < len; i++)
+                {
+                    double dev = Unsafe.Add(ref src, i) / s - meanU;
+                    varSum += dev * dev;
+                }
+                double stdU = Math.Sqrt(varSum / len);
+                bool below = s * stdU < floor;
+                double factor = below ? s / floor : 1.0 / stdU;
+                for (int i = 0; i < len; i++)
+                {
+                    double dev = Unsafe.Add(ref src, i) / s - meanU;
+                    Unsafe.Add(ref dst, i) = dev == 0.0 ? 0.0f : (float)(dev * factor);
+                }
+            }
+            return outT;
+        }
         var numOps = MathHelper.GetNumericOperations<T>();
         var shape = x.Shape.ToArray();
         var flat = Flatten(engine, x);
@@ -725,6 +1281,44 @@ internal static class AudioEngineOps
         int cols = matrix.Shape[1];
         if (rows == 0) return new int[0];
         if (cols == 0) return new int[rows];
+        if (IsDirectCpu<T>(engine) && IsDirectTensor(matrix) && matrix.Rank == 2
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            var result = new int[rows];
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(matrix.AsSpan()));
+                for (int r = 0; r < rows; r++)
+                {
+                    int off = r * cols;
+                    double rowBest = double.NegativeInfinity;
+                    int arg = 0;
+                    for (int c = 0; c < cols; c++)
+                    {
+                        double v = Unsafe.Add(ref src, off + c);
+                        if (v > rowBest) { rowBest = v; arg = c; }
+                    }
+                    result[r] = arg;
+                }
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(matrix.AsSpan()));
+                for (int r = 0; r < rows; r++)
+                {
+                    int off = r * cols;
+                    float rowBest = float.NegativeInfinity;
+                    int arg = 0;
+                    for (int c = 0; c < cols; c++)
+                    {
+                        float v = Unsafe.Add(ref src, off + c);
+                        if (v > rowBest) { rowBest = v; arg = c; }
+                    }
+                    result[r] = arg;
+                }
+            }
+            return result;
+        }
         var shape = new[] { rows, cols };
         var ranked = engine.TensorWhere(
             engine.TensorIsNan(matrix), Tensor<T>.CreateDefault(shape, NegativeInfinityOrMin<T>()), matrix);
